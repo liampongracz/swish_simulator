@@ -1,0 +1,20 @@
+# The data dictionary: every table and every column in the database, in plain words.
+#
+# A test builds an empty database from the migrations and fails if a table or column is missing here,
+# or if an entry here has no table or column behind it. A migration that adds a column adds its line
+# here in the same commit.
+#
+# Each table has:
+#   about    what one row means
+#   key      the columns that identify a row
+#   columns  one line for each column, in the table's order
+
+[ops.schema_migrations]
+about = "One row per applied migration."
+key = ["version"]
+
+[ops.schema_migrations.columns]
+version = "Number from the migration file name"
+name = "File name"
+checksum = "Hash of the file, to catch edits after it was applied"
+applied_at = "When it ran"

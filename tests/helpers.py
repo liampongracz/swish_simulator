@@ -23,3 +23,40 @@ def git(folder: Path, *arguments: str) -> None:
         check=True,
         capture_output=True,
     )
+
+
+def repo_paths(home: Path, environment: Environment = Environment.TEST) -> Paths:
+    """Paths that use this repository's own migrations and seeds, with data folders in ``home``."""
+    paths = Paths(environment=environment, home=home, checkout=REPO_ROOT)
+    for folder in paths.data_folders:
+        folder.mkdir(parents=True, exist_ok=True)
+    return paths
+
+
+def scratch_paths(
+    home: Path,
+    migrations: dict[str, str] | None = None,
+    seeds: dict[str, str] | None = None,
+    environment: Environment = Environment.TEST,
+) -> Paths:
+    """Paths for a stand-in checkout in ``home`` holding only the given migration and seed files."""
+    paths = make_paths(home, environment)
+    for folder in (*paths.data_folders, paths.migrations_dir, paths.seeds_dir):
+        folder.mkdir(parents=True, exist_ok=True)
+    for name, sql in (migrations or {}).items():
+        (paths.migrations_dir / name).write_text(sql)
+    for name, text in (seeds or {}).items():
+        (paths.seeds_dir / name).write_text(text)
+    return paths
+
+
+# The smallest first migration: the log the runner writes to, and nothing else.
+LOG_MIGRATION = """
+CREATE SCHEMA ops;
+CREATE TABLE ops.schema_migrations (
+    version INTEGER PRIMARY KEY,
+    name VARCHAR NOT NULL,
+    checksum VARCHAR NOT NULL,
+    applied_at TIMESTAMPTZ NOT NULL
+);
+"""

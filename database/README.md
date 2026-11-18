@@ -4,10 +4,50 @@ Data definitions for the DuckDB database. The code reads these files and never w
 
 - `migrations/`: numbered SQL files. A migration on `main` is never edited; a fix is a new numbered file.
 - `seeds/`: one CSV file for each lookup table.
-- The corrections file and the data dictionary sit beside them. A test fails when the database has a
-  column the dictionary lacks.
+- `data_dictionary.toml`: what every table and column means. A test fails when the database has a column
+  the dictionary lacks, or the dictionary has one the database lacks.
+- The corrections file will sit beside them when the parsers are built.
 
 The database itself is not here. It lives at `~/projects/NBA_SIM/data/live/db/swish.duckdb` (and
 `data/dev/db/` for development). The code that opens it is `src/swish/db/`.
 
 Design: [Database schema](https://docs.google.com/document/d/1dSMqilE7oqz1ozIgC_x8L93159iwZ1p5DiAaTuVWcJY/edit?tab=t.4eldpbnv485o).
+
+## Adding a migration
+
+1. Add the next numbered file to `migrations/`, such as `0002_add_pulls.sql`. The name is four digits, an
+   underscore and lowercase words. The numbers run with no gap.
+2. Write plain SQL. Leave out `BEGIN` and `COMMIT`: the runner applies each file as one transaction, so a
+   file that fails leaves nothing behind.
+3. Add every new table and column to `data_dictionary.toml` in the same commit.
+4. Run `uv run swish db migrate`, then `uv run pytest`.
+
+Follow the design's rules: new columns are nullable or have a default, and renaming or removing a column
+takes two migrations.
+
+**While a migration is still on your branch** you can edit it, but your dev database has recorded the old
+version and will refuse the new one. Delete `~/projects/NBA_SIM/data/dev/db/swish.duckdb` and run
+`uv run swish db migrate` again. Never do this to the live database: once a migration is on `main`, it
+stays as it is.
+
+## Adding a seed file
+
+A seed file is named for its table, such as `seeds/ref.venues.csv`. Its first line names the columns, and a
+column it leaves out is left empty. An empty field is loaded as a missing value.
+
+`uv run swish db seed` replaces every row of each table with its file's rows. All files load as one
+transaction, so a bad row in any file changes no table, and the error names the file and the line.
+
+## The data dictionary
+
+```toml
+[ops.schema_migrations]
+about = "One row per applied migration."
+key = ["version"]
+
+[ops.schema_migrations.columns]
+version = "Number from the migration file name"
+```
+
+Each table has `about` (what one row means), `key` (the columns that identify a row) and one line for each
+column. Views are documented the same way.

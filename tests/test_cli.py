@@ -7,7 +7,7 @@ import pytest
 import typer
 from typer.testing import CliRunner
 
-from swish.cli import app, create_app
+from swish.cli import app, create_app, main
 from swish.common import Environment, Runtime
 from tests.helpers import FAKE_KEY
 
@@ -89,3 +89,45 @@ def test_help_for_a_command_works_when_the_setup_is_broken(monkeypatch: pytest.M
     result = CliRunner().invoke(probe_app, ["probe", "--help"], env={"SWISH_ENV": "nonsense"})
     assert result.exit_code == 0
     assert "Usage" in result.output
+
+
+# The database commands.
+
+
+def test_the_db_commands_build_and_report_on_a_database(home: Path) -> None:
+    runner = CliRunner()
+    assert runner.invoke(app, ["doctor"]).exit_code == 0
+
+    status = runner.invoke(app, ["db", "status"])
+    assert status.exit_code == 0, status.output
+    assert "none applied, 1 to apply" in status.output
+    assert not (home / "data" / "test" / "db" / "swish.duckdb").exists()
+
+    migrated = runner.invoke(app, ["db", "migrate"])
+    assert migrated.exit_code == 0, migrated.output
+    assert "applied  0001_create_schemas.sql" in migrated.output
+    assert (home / "data" / "test" / "db" / "swish.duckdb").is_file()
+
+    again = runner.invoke(app, ["db", "migrate"])
+    assert again.exit_code == 0
+    assert "Nothing to apply" in again.output
+
+    status = runner.invoke(app, ["db", "status"])
+    assert "applied      0001_create_schemas.sql" in status.output
+    assert "to apply" not in status.output
+
+    seeded = runner.invoke(app, ["db", "seed"])
+    assert seeded.exit_code == 0, seeded.output
+
+
+def test_an_error_is_shown_as_its_message_with_no_traceback(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The data folders don't exist yet, so the database can't be created.
+    monkeypatch.setattr(sys, "argv", ["swish", "db", "migrate"])
+    with pytest.raises(SystemExit) as stopped:
+        main()
+    assert stopped.value.code == 1
+    captured = capsys.readouterr()
+    assert "Run `swish doctor` to create it." in captured.err
+    assert "Traceback" not in captured.err
