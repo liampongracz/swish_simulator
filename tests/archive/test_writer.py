@@ -4,6 +4,8 @@ import gzip
 import json
 import os
 import stat
+import subprocess
+import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -26,7 +28,7 @@ from swish.archive import (
 from swish.archive.writer import highest_file_id
 from swish.common import Environment, WrongEnvironmentError
 from tests.archive.helpers import GAME_DAY, GAME_ID, game_pull, json_reply, lineups_pull
-from tests.helpers import FakeClock, repo_paths
+from tests.helpers import REPO_ROOT, FakeClock, repo_paths
 
 
 def saved(result: Saved | Unchanged) -> Saved:
@@ -236,6 +238,32 @@ def test_a_counter_behind_the_files_can_be_moved_past_them(home: Path) -> None:
     assert archive.raise_next_file_id(highest_file_id(paths)) is True
     assert archive.raise_next_file_id(highest_file_id(paths)) is False
     assert saved(archive.save(game_pull("boxscorehustlev2"), json_reply())).companion.file_id == 4
+
+
+def test_two_programs_saving_at_once_never_share_a_file_id_or_a_name(home: Path) -> None:
+    paths = repo_paths(home)
+    script = (
+        "import sys\n"
+        "from datetime import UTC, datetime\n"
+        "from pathlib import Path\n"
+        "from swish.archive import Archive\n"
+        "from swish.common import Environment, Paths\n"
+        "from tests.archive.helpers import game_pull, json_reply\n"
+        "archive = Archive(Paths(Environment.TEST, Path(sys.argv[1]), Path(sys.argv[2])))\n"
+        "same_second = datetime(2025, 11, 19, 11, 5, 12, tzinfo=UTC)\n"
+        "for number in range(12):\n"
+        "    reply = json_reply({'from': sys.argv[3], 'number': number}, fetched_at=same_second)\n"
+        "    archive.save(game_pull(), reply)\n"
+    )
+    programs = [
+        subprocess.Popen([sys.executable, "-c", script, str(home), str(REPO_ROOT), name], cwd=REPO_ROOT)
+        for name in ("first", "second", "third")
+    ]
+    assert [program.wait(timeout=60) for program in programs] == [0, 0, 0]
+    companions = [read_companion(file) for file in companion_files(paths)]
+    assert sorted(companion.file_id for companion in companions) == list(range(1, 37))
+    assert len({companion.path for companion in companions}) == 36
+    assert all(problem_with(paths, companion) is None for companion in companions)
 
 
 # Leftovers.

@@ -7,9 +7,10 @@ the data sits in a local DuckDB database, and a Streamlit app shows the results.
 The design lives in the design doc, one tab per component. The folder layout is explained in its
 [Repository layout](https://docs.google.com/document/d/1dSMqilE7oqz1ozIgC_x8L93159iwZ1p5DiAaTuVWcJY/edit?tab=t.qmn354hhu5b0) tab.
 
-**Status:** setup steps G1 to G3. The project installs with one command, `swish` knows its paths, its
-environments and its settings, and it can build its database. The database has its schemas and no data
-tables yet; each component adds its own.
+**Status:** setup steps G1 to G3 and collector steps C1 and C2. The project installs with one command,
+`swish` knows its paths, its environments and its settings, and it can build its database. The raw archive
+can save a response, list what it holds and rebuild its manifest, and the rules for calling each host are
+in place. Nothing is collected yet: the collectors that fetch arrive with steps C3 to C7.
 
 ## Where things are
 
@@ -85,6 +86,43 @@ schemas and tables on the left and a place to run SQL. Press Enter in the termin
   `SWISH_ENV=live .venv/bin/swish db view`.
 
 Never open `swish.duckdb` itself in the DuckDB shell or a desktop viewer while swish is in use.
+
+## The raw archive
+
+Everything swish fetches is kept exactly as it arrived, one file for each request, under
+`data/<environment>/archive`. The files are laid out to be browsed by hand: by what was asked for, then
+by when they are about.
+
+```
+archive/
+└── nba_stats/                        the source: who was asked
+    └── boxscoretraditionalv3/        the endpoint: what was asked for
+        └── 2025-26/                  the season
+            └── 2025-11-18/           the game date, report date or day of the slate (Eastern)
+                ├── BOS-at-PHI_0022500123_20251119T110512Z.json.gz
+                ├── BOS-at-PHI_0022500123_20251119T110512Z.json.gz.meta.json
+                ├── DEN-at-LAL_0022500127_20251119T110547Z.json.gz
+                └── ...
+```
+
+- **A file's name** says what it covers and when it was fetched, in UTC. Every pull of a game sits in that
+  game's date folder, so a second pull or a backfill lands beside the first.
+- **The `.meta.json` companion** beside each file is readable JSON: the request, the fetch time, the status
+  and a hash of the content.
+- **JSON is gzipped and a PDF is kept as it is**, so an injury report opens with a click.
+- **Nothing is overwritten, changed or deleted.** A repeat pull is a new file, and files are read-only.
+
+| To | Run |
+| --- | --- |
+| See what the archive holds | `uv run swish archive status` |
+| Find a game's files under every endpoint | `uv run swish archive ls --game BOS-at-PHI --date 2025-11-18` |
+| Read a file, unzipped and laid out | `uv run swish archive show <path or file ID>` |
+| Read one without swish | `gunzip -c <file> \| less` |
+| Rebuild or catch up the manifest in the database | `uv run swish archive sync`, or `--dry-run` to see first |
+| Check files against their hashes | `uv run swish archive check` |
+
+Please don't unzip a file in place by double-clicking it in Finder, which leaves a second copy in the
+archive. `src/swish/archive/README.md` has the full layout and how the collectors use it.
 
 ## Settings and keys
 
@@ -162,6 +200,10 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish db migrate` | Applies the migrations the database hasn't had |
 | `uv run swish db seed` | Reloads the lookup tables from `database/seeds` |
 | `uv run swish db view` | Opens a copy of the database in the browser, to look at and query |
+| `uv run swish archive status` | Where the raw archive is, and the files for each source and endpoint |
+| `uv run swish archive ls` and `show` | Lists archive files, and prints one unzipped |
+| `uv run swish archive sync` | Adds a manifest row for every archive file that lacks one. `--dry-run` changes nothing |
+| `uv run swish archive check` | Checks that files have their companions and match their hashes |
 | `uv run pytest` | The fast tests, which include the import rules. `uv run pytest -m slow` runs the slow ones |
 | `uv run ruff check` and `uv run ruff format` | Lint and format |
 | `uv run mypy` | Types |

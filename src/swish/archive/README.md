@@ -81,7 +81,7 @@ pull = Pull(
 )
 result = archive.save(pull, Reply(content=response.content, extension="json", http_status=200))
 ...
-load_pending(runtime.paths)   # after a batch of saves, and never needed for a save to succeed
+load_pending(runtime.paths)  # after a batch of saves, and never needed for a save to succeed
 ```
 
 - **`save` never touches the database.** A pull that must happen at a set minute is saved even while
@@ -113,6 +113,11 @@ file ID. The writer hands out the ID, from a counter kept in the archive, and wr
 file. Everything in a manifest row except the parse status comes from the companion file, so
 `swish archive sync` on an empty table rebuilds the manifest exactly, IDs included. A rebuilt row starts
 again as `pending`, which is right for a database that is being rebuilt.
+
+Each environment's archive has its own counter. A file copied from the dev archive into the live one
+therefore needs a new ID, which the import command of
+`docs/decisions/2026-11-17-paid-pulls-land-in-live.md` will give it. If the counter is ever lost or behind
+the files, `swish archive sync` moves it past the highest ID on disk.
 
 ## Commands
 

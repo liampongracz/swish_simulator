@@ -16,9 +16,10 @@ Paths, settings, the clock, logging and the environment guard. Only this folder 
 | `settings.py` | The settings models and the one loader, which stops on an unknown key or a bad value. |
 | `runtime.py` | `start()`, which does all of the above once and returns a `Runtime`. |
 | `doctor.py`, `cli.py` | The `swish doctor` command. |
+| `clock.py` | `Clock`: the time and a pause, which a test can set. `EASTERN` is the NBA's time zone. |
 | `errors.py` | The errors swish raises on purpose, each with a message for a person. |
 
-The clock and logging arrive with the first component that needs them.
+Logging arrives with the first component that needs it.
 
 ## How other components use it
 
@@ -35,5 +36,7 @@ The clock and logging arrive with the first component that needs them.
   and range, and adds it to `Settings` as a field named after its file: the field `collectors` is read from
   `config/collectors.toml`. A key without a place in a model stops the program, and so does a `.toml` file
   in `config/` without a field.
+- **Code that needs the time takes a `Clock`.** It never calls `datetime.now` or `time.sleep` itself, so a
+  test can plan any day and never waits.
 - **A key is a `Secret`.** Its value is never shown when settings are printed, logged or reported in an
   error.

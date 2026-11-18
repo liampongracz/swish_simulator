@@ -36,6 +36,13 @@ def make_paths(home: Path, environment: Environment, checkout: str = WORKING_CLO
     return Paths(environment=environment, home=home, checkout=home / checkout)
 
 
+def copy_component_settings(paths: Paths) -> None:
+    """Give a stand-in checkout the repository's own settings files, which every program needs to start."""
+    paths.config_dir.mkdir(parents=True, exist_ok=True)
+    for file in (REPO_ROOT / "config").glob("*.toml"):
+        (paths.config_dir / file.name).write_text(file.read_text())
+
+
 def git(folder: Path, *arguments: str) -> None:
     subprocess.run(
         ["git", "-C", str(folder), "-c", "user.name=test", "-c", "user.email=test@example.com", *arguments],

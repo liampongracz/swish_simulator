@@ -8,9 +8,15 @@ from pydantic import Field
 
 from swish.common import Environment, Settings, SettingsError, SettingsModel
 from swish.common.settings import EXAMPLE_FILE, load_settings
-from tests.helpers import FAKE_KEY, REPO_ROOT, make_paths
+from tests.helpers import FAKE_KEY, REPO_ROOT, copy_component_settings, make_paths
 
 A_KEY = FAKE_KEY
+
+
+@pytest.fixture(autouse=True)
+def _a_checkout_with_settings(home: Path) -> None:
+    """The stand-in checkout starts with the repository's own settings files."""
+    copy_component_settings(make_paths(home, Environment.DEV))
 
 
 def write_local(home: Path, text: str) -> None:
@@ -153,4 +159,31 @@ def test_a_settings_file_swish_does_not_know_stops_the_program(home: Path) -> No
 def test_the_repositorys_own_settings_files_load(home: Path) -> None:
     paths = make_paths(home, Environment.DEV)
     real = type(paths)(environment=paths.environment, home=home, checkout=REPO_ROOT)
-    assert load_settings(real) == Settings()
+    settings = load_settings(real)
+    assert settings.local.unset() != []
+    stats = settings.collectors.hosts["stats.nba.com"]
+    assert (stats.min_gap_seconds, stats.max_gap_seconds, stats.timeout_seconds) == (2.0, 3.0, 30)
+    assert stats.retry_after_seconds == [30, 120, 600]
+    assert (stats.stop_after_failures, stats.stop_for_seconds) == (3, 3600)
+    assert settings.collectors.hosts["official.nba.com"].stop_after_failures is None
+
+
+# The collectors' own file.
+
+
+def test_a_host_whose_gap_is_not_a_range_stops_the_program(home: Path) -> None:
+    write_config(
+        home,
+        "collectors.toml",
+        '[hosts."stats.nba.com"]\nmin_gap_seconds = 3.0\nmax_gap_seconds = 2.0\n'
+        "timeout_seconds = 30\nretry_after_seconds = [30]\n",
+    )
+    [problem] = problems(home)
+    assert "collectors.toml" in problem
+    assert "max_gap_seconds must not be less than min_gap_seconds" in problem
+
+
+def test_a_missing_file_is_reported_once(home: Path) -> None:
+    (make_paths(home, Environment.DEV).config_dir / "collectors.toml").unlink()
+    [problem] = problems(home)
+    assert "collectors.toml: the file is missing." in problem

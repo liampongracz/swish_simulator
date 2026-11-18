@@ -13,7 +13,7 @@ import tomllib
 from pathlib import Path
 from typing import Annotated, Any, overload
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, model_validator
 
 from swish.common.errors import SettingsError
 from swish.common.paths import Paths
@@ -68,6 +68,32 @@ class LocalSettings(SettingsModel):
         return names
 
 
+class HostSettings(SettingsModel):
+    """How one host is called: its pace, its timeout and what happens after a failure."""
+
+    # The wait between two requests is picked at random between these two.
+    min_gap_seconds: Annotated[float, Field(ge=0, le=3600)]
+    max_gap_seconds: Annotated[float, Field(ge=0, le=3600)]
+    timeout_seconds: Annotated[float, Field(gt=0, le=300)]
+    # The wait before each further try of a failed pull. Empty means it isn't tried again.
+    retry_after_seconds: list[Annotated[float, Field(ge=0, le=86400)]]
+    # Failed pulls in a row before the host is left alone, and for how long. Unset means never.
+    stop_after_failures: Annotated[int, Field(ge=1)] | None = None
+    stop_for_seconds: Annotated[float, Field(gt=0, le=86400)] = 3600.0
+
+    @model_validator(mode="after")
+    def _gap_is_a_range(self) -> "HostSettings":
+        if self.max_gap_seconds < self.min_gap_seconds:
+            raise ValueError("max_gap_seconds must not be less than min_gap_seconds")
+        return self
+
+
+class CollectorsSettings(SettingsModel):
+    """``config/collectors.toml``."""
+
+    hosts: dict[str, HostSettings]
+
+
 class Settings(SettingsModel):
     """Every setting. ``local`` is the outside file; each other field is ``config/<field>.toml``.
 
@@ -75,6 +101,7 @@ class Settings(SettingsModel):
     """
 
     local: LocalSettings = LocalSettings()
+    collectors: CollectorsSettings
 
 
 @overload
@@ -88,16 +115,19 @@ def load_settings(paths: Paths, model: type[Settings] = Settings) -> Settings:
     files.update({name: paths.config_dir / f"{name}.toml" for name in model.model_fields if name != _LOCAL})
 
     raw: dict[str, Any] = {}
+    unread: set[str] = set()
     for name, file in files.items():
         if not file.is_file():
             # The outside file may be missing: every value in it is optional. A component's file may not.
             if name != _LOCAL:
                 problems.append(f"{file}: the file is missing.")
+                unread.add(name)
             continue
         try:
             raw[name] = tomllib.loads(file.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
             problems.append(f"{file}: can't be read as TOML: {error}")
+            unread.add(name)
 
     known = {file.name for file in files.values()} | {EXAMPLE_FILE}
     if paths.config_dir.is_dir():
@@ -113,6 +143,8 @@ def load_settings(paths: Paths, model: type[Settings] = Settings) -> Settings:
         # Only the place and the reason are reported. The value is left out, because it may be a key.
         for detail in error.errors(include_input=False, include_url=False):
             name, *keys = (str(part) for part in detail["loc"])
+            if name in unread and not keys:
+                continue  # Already reported: the file is missing or can't be read.
             where = ".".join(keys)
             if detail["type"] == "extra_forbidden":
                 problems.append(f"{files[name]}: unknown setting {where}.")
