@@ -69,6 +69,23 @@ Each environment has its own DuckDB file, at `data/<environment>/db/swish.duckdb
 
 `database/README.md` explains how to add a migration, a seed file and a dictionary entry.
 
+### Looking at the database
+
+`uv run swish db view` opens DuckDB's own viewer in the browser, at `http://localhost:4213`, with the
+schemas and tables on the left and a place to run SQL. Press Enter in the terminal to close it.
+
+- **It shows a copy.** DuckDB lets one program hold a database file, so a viewer open on the real file
+  would stop every job. The command copies the file between two visits, shows the copy and removes it when
+  the viewer closes. Jobs keep running, and what they write after the copy was made isn't shown. Run the
+  command again for a fresh copy.
+- **Nothing done there is kept.** A table changed in the viewer changes only the copy.
+- **The first run needs the internet.** The viewer is DuckDB's `ui` extension, which DuckDB downloads once
+  from `extensions.duckdb.org` and keeps in `~/.duckdb`. Nothing else in swish downloads an extension.
+- **The live database** is viewed from the live copy: in `swish_sim_live`, run
+  `SWISH_ENV=live .venv/bin/swish db view`.
+
+Never open `swish.duckdb` itself in the DuckDB shell or a desktop viewer while swish is in use.
+
 ## Settings and keys
 
 Settings a person might change live in `config/`, one TOML file for each component, and are committed.
@@ -144,6 +161,7 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish db status` | Where this environment's database is, and which migrations it has had |
 | `uv run swish db migrate` | Applies the migrations the database hasn't had |
 | `uv run swish db seed` | Reloads the lookup tables from `database/seeds` |
+| `uv run swish db view` | Opens a copy of the database in the browser, to look at and query |
 | `uv run pytest` | The fast tests, which include the import rules. `uv run pytest -m slow` runs the slow ones |
 | `uv run ruff check` and `uv run ruff format` | Lint and format |
 | `uv run mypy` | Types |

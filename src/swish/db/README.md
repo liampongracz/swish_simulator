@@ -15,8 +15,9 @@ The one door to the database, the migration runner and the seed loader.
 | `seeds.py` | Loads the CSV files in `database/seeds` into their tables. |
 | `dictionary.py` | Reads `database/data_dictionary.toml` and compares it with a database. |
 | `schema.py` | `schema_snapshot`: everything a database defines, for comparing two databases. |
+| `viewer.py` | Copies the database between two visits and opens DuckDB's browser UI on the copy. |
 | `queries.py` | Every SQL statement this folder runs. |
-| `cli.py` | The `swish db` commands: `migrate`, `seed` and `status`. |
+| `cli.py` | The `swish db` commands: `migrate`, `seed`, `status` and `view`. |
 
 ## How other components use it
 
@@ -41,4 +42,5 @@ with visit(runtime.paths) as db:
 - **SQL goes in a `queries.py`** in the component that needs it, never inline.
 
 Arriving with the scheduler (step J3): the working copy that long readers use, and the load test of the
-door under the four lanes.
+door under the four lanes. `swish db view` makes its own copy until then. It copies the whole file while it
+holds the lock, which takes moments now and will be worth changing to a clone once the database is large.

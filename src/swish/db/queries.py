@@ -6,6 +6,13 @@ import re
 
 SET_UTC = "SET TimeZone = 'UTC'"
 
+# The viewer: DuckDB's browser UI, which is an extension.
+
+INSTALL_UI = "INSTALL ui"
+LOAD_UI = "LOAD ui"
+SET_UTC_FOR_EVERY_CONNECTION = "SET GLOBAL TimeZone = 'UTC'"
+START_UI = "CALL start_ui()"
+
 # The migration log.
 
 HAS_MIGRATION_LOG = """

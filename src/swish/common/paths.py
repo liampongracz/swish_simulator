@@ -90,6 +90,16 @@ class Paths:
         return self.db / f"{DATABASE_FILE}.lock"
 
     @property
+    def database_view_file(self) -> Path:
+        """The copy of the database that `swish db view` shows. It exists only while a viewer is open."""
+        return self.db / "swish.view.duckdb"
+
+    @property
+    def database_view_lock_file(self) -> Path:
+        """The file a viewer locks, so one viewer is open at a time."""
+        return self.db / "swish.view.duckdb.lock"
+
+    @property
     def archive(self) -> Path:
         return self.data / "archive"
 

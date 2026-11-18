@@ -9,6 +9,8 @@ from typer.testing import CliRunner
 
 from swish.cli import app, create_app, main
 from swish.common import Environment, Runtime
+from swish.db import cli as db_cli
+from swish.db import queries
 from tests.helpers import FAKE_KEY
 
 
@@ -118,6 +120,25 @@ def test_the_db_commands_build_and_report_on_a_database(home: Path) -> None:
 
     seeded = runner.invoke(app, ["db", "seed"])
     assert seeded.exit_code == 0, seeded.output
+
+
+def test_db_view_shows_a_copy_and_removes_it_when_closed(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # DuckDB's ui extension is stood in for: a test must not download it or open a browser.
+    for name in ("INSTALL_UI", "LOAD_UI", "START_UI"):
+        monkeypatch.setattr(queries, name, "SELECT 1")
+    view_file = home / "data" / "test" / "db" / "swish.view.duckdb"
+    seen: list[bool] = []
+    monkeypatch.setattr(db_cli, "_wait_until_closed", lambda: seen.append(view_file.is_file()))
+    runner = CliRunner()
+    assert runner.invoke(app, ["doctor"]).exit_code == 0
+    assert runner.invoke(app, ["db", "migrate"]).exit_code == 0
+
+    viewed = runner.invoke(app, ["db", "view"])
+    assert viewed.exit_code == 0, viewed.output
+    assert "a copy of the test database" in viewed.output
+    assert "http://localhost:4213" in viewed.output
+    assert seen == [True]
+    assert not view_file.exists()
 
 
 def test_an_error_is_shown_as_its_message_with_no_traceback(

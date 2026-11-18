@@ -10,6 +10,7 @@ from swish.db.errors import DatabaseError, DictionaryError, MigrationError, Seed
 from swish.db.migrations import Migration, migrate
 from swish.db.schema import schema_snapshot
 from swish.db.seeds import Seed, load_seeds
+from swish.db.viewer import open_viewer, viewing_copy
 
 __all__ = [
     "DatabaseError",
@@ -22,8 +23,10 @@ __all__ = [
     "check_dictionary",
     "load_seeds",
     "migrate",
+    "open_viewer",
     "read_dictionary",
     "schema_snapshot",
     "transaction",
+    "viewing_copy",
     "visit",
 ]
