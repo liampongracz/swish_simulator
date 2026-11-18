@@ -287,7 +287,16 @@ def clock_change_zone(pairs: list[tuple[str, datetime]]) -> dict[str, Any]:
             "Not settled: neither reading, or both, keeps its distance from the tip across the clock change."
         )
     lineups = sum(len(values) for values in minutes["UTC"].values())
-    return {"verdict": verdict, "lineups": lineups, "median_minutes_after_tip": medians}
+    spans = {
+        name: {clock: [min(values), max(values)] for clock, values in sorted(clocks.items())}
+        for name, clocks in minutes.items()
+    }
+    return {
+        "verdict": verdict,
+        "lineups": lineups,
+        "median_minutes_after_tip": medians,
+        "least_and_most_minutes_after_tip": spans,
+    }
 
 
 # stats.nba.com responses.

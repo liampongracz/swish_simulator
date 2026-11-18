@@ -148,7 +148,8 @@ def _lineups(result: dict[str, Any]) -> list[str]:
     zone = result["time_zone"]
     lines = [
         f"Time zone of the stamps: **{zone['verdict']}** Measured on {zone['lineups']} confirmed lineups. "
-        f"Median minutes from tip to stamp under each reading: {zone['median_minutes_after_tip']}.",
+        f"Median minutes from tip to stamp under each reading: {zone['median_minutes_after_tip']}. "
+        f"Least and most: {zone.get('least_and_most_minutes_after_tip')}.",
         "",
     ]
     rows = [

@@ -410,6 +410,56 @@ def test_the_time_zone_needs_both_sides_of_a_clock_change() -> None:
     assert as_eastern["verdict"].startswith("Eastern: the typical stamp is 180 minutes after the tip")
 
 
+def test_the_time_zone_measured_on_the_mac_is_eastern() -> None:
+    # One team from each game of the two finished days the probe read on November 17, 2026: the stamp in
+    # the lineups file, and the scheduled tip in Eastern time.
+    measured = {
+        date(2026, 11, 16): [
+            ("2026-11-16T23:53:00", "19:00"),
+            ("2026-11-16T22:38:00", "19:00"),
+            ("2026-11-16T23:11:00", "19:00"),
+            ("2026-11-16T23:19:00", "19:30"),
+            ("2026-11-16T22:42:00", "19:30"),
+            ("2026-11-16T23:33:00", "20:00"),
+            ("2026-11-16T23:01:00", "20:00"),
+            ("2026-11-16T23:45:00", "21:00"),
+        ],
+        date(2026, 10, 28): [
+            ("2026-10-28T23:22:00", "19:00"),
+            ("2026-10-28T22:28:00", "19:00"),
+            ("2026-10-28T21:49:00", "19:00"),
+            ("2026-10-28T22:54:00", "19:00"),
+            ("2026-10-29T00:16:00", "19:30"),
+            ("2026-10-28T23:36:00", "20:00"),
+            ("2026-10-29T00:14:00", "20:00"),
+            ("2026-10-29T00:26:00", "20:00"),
+            ("2026-10-28T23:30:00", "20:00"),
+            ("2026-10-29T01:00:00", "21:00"),
+            ("2026-10-29T00:18:00", "21:30"),
+            ("2026-10-29T01:26:00", "22:30"),
+        ],
+    }
+    pairs = [
+        (stamp, datetime.combine(day, datetime.strptime(tip, "%H:%M").time(), tzinfo=analysis.EASTERN))
+        for day, games in measured.items()
+        for stamp, tip in games
+    ]
+
+    zone = analysis.clock_change_zone(pairs)
+
+    # Read as Eastern the stamps sit the same distance after the tip on both days. Read as UTC they move
+    # by about the hour the clocks changed.
+    assert zone["verdict"].startswith("Eastern: the typical stamp is 216 minutes after the tip")
+    assert zone["median_minutes_after_tip"] == {
+        "UTC": {"daylight": -15, "standard": -84},
+        "Eastern": {"daylight": 225, "standard": 216},
+    }
+    assert zone["least_and_most_minutes_after_tip"]["Eastern"] == {
+        "daylight": [168, 286],
+        "standard": [165, 293],
+    }
+
+
 def test_the_time_zone_is_left_open_when_neither_reading_fits() -> None:
     # A stamp four hours after the tip is not a confirmed lineup's stamp under either reading.
     late = (TIP + timedelta(hours=4)).replace(tzinfo=None).isoformat()

@@ -35,9 +35,12 @@ LAST_KNOWN_HOURLY = date(2025, 12, 19)
 FIRST_KNOWN_QUARTER_HOURLY = date(2025, 12, 24)
 REPORT_HOUR = 17
 MOST_GAPS_EXPLORED = 8
-# A game day of this season before the clocks went back on November 1, 2026. The lineups check needs
-# one day in daylight time to tell a stamp in UTC from a stamp in Eastern time.
+# Two finished game days of this season, on either side of the clock change of November 1, 2026. The
+# lineups check needs both to tell a stamp in UTC from a stamp in Eastern time. It needs finished days
+# because a stamp is rewritten while its game is played: the first real run read a day in progress, where
+# games that had just tipped were stamped 26 minutes before the tip and the others two hours after it.
 DAYLIGHT_DAY = date(2026, 10, 28)
+STANDARD_DAY = date(2026, 11, 16)
 
 STATS_ENDPOINTS = (
     endpoints.PlayByPlayV3,
@@ -317,14 +320,17 @@ def read_json(body: bytes) -> Any:
 def probe_lineups(fetcher: Fetcher, today: date) -> dict[str, Any]:
     """The time zone of the lineups file's stamps, and whether past seasons' files are served.
 
-    When the expected and confirmed versions appear takes a day of polling, which `watch-lineups` does.
+    The zone comes from two finished days, one in standard time and one in daylight time. Today's and
+    yesterday's files are read too, to show what a day in progress looks like. When the expected and
+    confirmed versions appear takes a day of polling, which `watch-lineups` does.
     """
     schedule = fetcher.get(SCHEDULE)
     tips = analysis.tips_by_game(schedule.json()) if schedule.ok else {}
     files = []
     stamps: list[dict[str, Any]] = []
     pairs: list[tuple[str, datetime]] = []
-    with_tips = (today, today - timedelta(days=1), DAYLIGHT_DAY)
+    finished = (STANDARD_DAY, DAYLIGHT_DAY)
+    with_tips = tuple(dict.fromkeys((today, today - timedelta(days=1), *finished)))
     for day in (*with_tips, *(date(season + 1, 1, 15) for season in BACKFILL_SEASONS)):
         reply = fetcher.get(LINEUPS.format(day))
         row: dict[str, Any] = {"day": day.isoformat(), "status": reply.status, "fetched_at": reply.fetched_at}
@@ -345,7 +351,8 @@ def probe_lineups(fetcher: Fetcher, today: date) -> dict[str, Any]:
             for name, team in teams.items() if day in with_tips else ():
                 tip = tips.get(name.split()[0])
                 if team["confirmed"] >= 5 and team["latest_stamp"] and tip:
-                    pairs.append((team["latest_stamp"], tip))
+                    if day in finished:
+                        pairs.append((team["latest_stamp"], tip))
                     stamps.append(
                         {
                             "day": day.isoformat(),
