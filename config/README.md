@@ -1,0 +1,18 @@
+# config
+
+Settings: anything a person might change without changing code. They live here, in git, so a changed
+threshold is a commit that can be reviewed and traced, and every run records the commit (and so the
+settings) it used.
+
+- One TOML file per component, such as `collectors.toml`, `parsers.toml` and `pricer.toml`.
+- `jobs.toml`: the scheduler's list of jobs (lane, due rule, what it waits for, time limit and alert level).
+- `config.example.toml`: the shape of the outside settings file, with no real values.
+
+API keys and this Mac's own paths never go here. They live in `~/projects/NBA_SIM/settings/config.toml`,
+readable only by its owner. Fitted numbers, such as model parameters, are not settings either; they are
+saved under the data folder and recorded in `model.model_versions`.
+
+One loader in `swish.common` reads every file, checks each value's type and range when a program starts,
+and refuses to start on a key it doesn't know.
+
+Design: [Repository layout](https://docs.google.com/document/d/1dSMqilE7oqz1ozIgC_x8L93159iwZ1p5DiAaTuVWcJY/edit?tab=t.qmn354hhu5b0), section "Settings and keys".

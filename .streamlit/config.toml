@@ -1,0 +1,7 @@
+# The UI's server settings. See the UI and overrides tab of the design doc.
+[server]
+address = "127.0.0.1"
+headless = true
+
+[browser]
+gatherUsageStats = false
