@@ -7,8 +7,9 @@ the data sits in a local DuckDB database, and a Streamlit app shows the results.
 The design lives in the design doc, one tab per component. The folder layout is explained in its
 [Repository layout](https://docs.google.com/document/d/1dSMqilE7oqz1ozIgC_x8L93159iwZ1p5DiAaTuVWcJY/edit?tab=t.qmn354hhu5b0) tab.
 
-**Status:** setup steps G1 and G2. The project installs with one command, and `swish` knows its paths,
-its environments and its settings. Its one command so far is `swish doctor`.
+**Status:** setup steps G1 to G3. The project installs with one command, `swish` knows its paths, its
+environments and its settings, and it can build its database. The database has its schemas and no data
+tables yet; each component adds its own.
 
 ## Where things are
 
@@ -54,6 +55,20 @@ Three rules keep the environments apart, and `swish` enforces them:
 - **A program stops on a setting it doesn't know.** A mistyped key in any settings file is reported when
   the program starts, with the file and the key.
 
+## The database
+
+Each environment has its own DuckDB file, at `data/<environment>/db/swish.duckdb`. Three rules apply:
+
+- **One door.** Every program opens the database through `swish.db.visit`, for one short piece of work. It
+  takes a lock file first, so a second program waits its turn.
+- **The schema comes only from `database/migrations`.** `swish db migrate` applies the numbered files in
+  order and records each one. A program is refused the database unless it has had exactly this checkout's
+  migrations, so code never runs against a schema it wasn't written for.
+- **Every column is documented.** `database/data_dictionary.toml` describes each table and column, and a
+  test fails when the two disagree.
+
+`database/README.md` explains how to add a migration, a seed file and a dictionary entry.
+
 ## Settings and keys
 
 Settings a person might change live in `config/`, one TOML file for each component, and are committed.
@@ -92,6 +107,7 @@ cd ~/projects/NBA_SIM/swish_sim
 uv sync                      # installs Python 3.12 and every package into ./.venv
 uv run pre-commit install    # turns on the checks that run before each commit
 uv run swish doctor          # creates the missing folders under ~/projects/NBA_SIM and checks the setup
+uv run swish db migrate      # creates the dev database, or brings it up to date
 ```
 
 ## The Python environment
@@ -125,6 +141,9 @@ folder, and running `pip install` by hand. With another project's environment ac
 | --- | --- |
 | `uv run swish` | The one command that starts everything; lists what it can do |
 | `uv run swish doctor` | Checks the setup and creates missing folders |
+| `uv run swish db status` | Where this environment's database is, and which migrations it has had |
+| `uv run swish db migrate` | Applies the migrations the database hasn't had |
+| `uv run swish db seed` | Reloads the lookup tables from `database/seeds` |
 | `uv run pytest` | The fast tests, which include the import rules. `uv run pytest -m slow` runs the slow ones |
 | `uv run ruff check` and `uv run ruff format` | Lint and format |
 | `uv run mypy` | Types |

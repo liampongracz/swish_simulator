@@ -85,6 +85,11 @@ class Paths:
         return self.db / DATABASE_FILE
 
     @property
+    def database_lock_file(self) -> Path:
+        """The file a program locks before it opens the database, so programs take turns."""
+        return self.db / f"{DATABASE_FILE}.lock"
+
+    @property
     def archive(self) -> Path:
         return self.data / "archive"
 
@@ -137,6 +142,10 @@ class Paths:
     @property
     def seeds_dir(self) -> Path:
         return self.checkout / "database" / "seeds"
+
+    @property
+    def data_dictionary_file(self) -> Path:
+        return self.checkout / "database" / "data_dictionary.toml"
 
     def writable(self, target: Path) -> Path:
         """Return ``target`` if this environment may write there, and raise if it may not.

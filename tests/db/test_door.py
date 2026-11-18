@@ -1,0 +1,169 @@
+"""Every program opens the database through one door, one at a time, in its own environment."""
+
+import logging
+import subprocess
+import sys
+import threading
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from swish.common import Environment, WrongEnvironmentError
+from swish.db import DatabaseError, MigrationError, connection, migrate, visit
+from tests.helpers import LOG_MIGRATION, repo_paths, scratch_paths
+
+
+def test_a_visit_reads_and_writes_the_database(home: Path) -> None:
+    paths = repo_paths(home)
+    migrate(paths)
+    with visit(paths) as db:
+        db.execute("CREATE TABLE ref.things (thing_id INTEGER, seen_at TIMESTAMPTZ)")
+        db.execute("INSERT INTO ref.things VALUES (1, '2026-01-02 19:30:00-05')")
+    with visit(paths) as db:
+        [(thing_id, seen_at)] = db.execute("SELECT * FROM ref.things").fetchall()
+    assert thing_id == 1
+    assert seen_at == datetime(2026, 1, 3, 0, 30, tzinfo=UTC)
+
+
+def test_the_database_is_where_paths_says(home: Path) -> None:
+    paths = repo_paths(home)
+    migrate(paths)
+    assert paths.database_file == home / "data" / "test" / "db" / "swish.duckdb"
+    assert paths.database_file.is_file()
+    assert paths.database_lock_file.is_file()
+
+
+def test_a_visit_is_refused_before_the_first_migration(home: Path) -> None:
+    with pytest.raises(MigrationError, match="has no tables yet"), visit(repo_paths(home)):
+        pass
+
+
+def test_a_visit_is_refused_when_the_database_is_behind_the_code(home: Path) -> None:
+    paths = scratch_paths(home, {"0001_log.sql": LOG_MIGRATION})
+    migrate(paths)
+    (paths.migrations_dir / "0002_things.sql").write_text("CREATE TABLE ops.things (thing_id INTEGER);")
+    with pytest.raises(MigrationError, match=r"behind this code.*0002_things\.sql"), visit(paths):
+        pass
+    migrate(paths)
+    with visit(paths) as db:
+        assert db.execute("SELECT count(*) FROM ops.things").fetchall() == [(0,)]
+
+
+def test_a_visit_is_refused_when_the_data_folder_is_missing(home: Path) -> None:
+    paths = scratch_paths(home, {"0001_log.sql": LOG_MIGRATION})
+    paths.db.rmdir()
+    with pytest.raises(DatabaseError, match="swish doctor"):
+        migrate(paths)
+
+
+def test_dev_cannot_open_the_live_database(home: Path) -> None:
+    live = repo_paths(home, Environment.LIVE)
+    migrate(live)
+    dev = repo_paths(home, Environment.DEV)
+    migrate(dev)
+    with visit(dev) as db:
+        db.execute("CREATE TABLE ref.dev_only (x INTEGER)")
+    with visit(live) as db:
+        assert db.execute(
+            "SELECT count(*) FROM duckdb_tables() WHERE table_name = 'dev_only'"
+        ).fetchall() == [(0,)]
+    # Even code that builds the live path by hand is stopped by the write guard.
+    with pytest.raises(WrongEnvironmentError):
+        dev.writable(live.database_file)
+
+
+def test_a_visit_inside_a_visit_is_refused(home: Path) -> None:
+    paths = repo_paths(home)
+    migrate(paths)
+    with visit(paths), pytest.raises(DatabaseError, match="already open"), visit(paths):
+        pass
+    with visit(paths):  # The door works again afterwards.
+        pass
+
+
+def test_a_second_thread_waits_its_turn(home: Path) -> None:
+    paths = repo_paths(home)
+    migrate(paths)
+    order: list[str] = []
+
+    def second() -> None:
+        with visit(paths):
+            order.append("second in")
+
+    with visit(paths):
+        thread = threading.Thread(target=second)
+        thread.start()
+        time.sleep(0.2)
+        order.append("first out")
+    thread.join(timeout=10)
+    assert order == ["first out", "second in"]
+
+
+def test_a_second_program_waits_its_turn(home: Path) -> None:
+    paths = repo_paths(home)
+    migrate(paths)
+    holder = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import fcntl, sys, time\n"
+            "handle = open(sys.argv[1], 'a')\n"
+            "fcntl.flock(handle, fcntl.LOCK_EX)\n"
+            "print('locked', flush=True)\n"
+            "time.sleep(0.5)\n",
+            str(paths.database_lock_file),
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert holder.stdout is not None
+    assert holder.stdout.readline().strip() == "locked"
+    started = time.monotonic()
+    with visit(paths) as db:
+        waited = time.monotonic() - started
+        assert db.execute("SELECT 1").fetchall() == [(1,)]
+    holder.wait(timeout=10)
+    assert waited > 0.3
+
+
+def test_a_program_holding_the_file_outside_the_door_gives_a_clear_error(home: Path) -> None:
+    paths = repo_paths(home)
+    migrate(paths)
+    outsider = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import duckdb, sys, time\n"
+            "connection = duckdb.connect(sys.argv[1])\n"
+            "print('open', flush=True)\n"
+            "time.sleep(30)\n",
+            str(paths.database_file),
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert outsider.stdout is not None
+        assert outsider.stdout.readline().strip() == "open"
+        with pytest.raises(DatabaseError, match="Another program may have it open"), visit(paths):
+            pass
+    finally:
+        outsider.kill()
+        outsider.wait(timeout=10)
+    with visit(paths):  # Once the other program has gone, the door opens again.
+        pass
+
+
+def test_slow_visits_and_long_waits_are_logged(
+    home: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    paths = repo_paths(home)
+    migrate(paths)
+    monkeypatch.setattr(connection, "SLOW_VISIT_SECONDS", 0.0)
+    monkeypatch.setattr(connection, "LONG_WAIT_SECONDS", 0.0)
+    with caplog.at_level(logging.WARNING), visit(paths):
+        pass
+    assert "Waited" in caplog.text
+    assert "took" in caplog.text

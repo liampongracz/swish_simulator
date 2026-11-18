@@ -14,12 +14,14 @@ dependencies = [
     "numpy==2.5.5",
     "pdfplumber==0.11.10",
     "pydantic==2.14.3",
+    # DuckDB needs pytz to hand a TIMESTAMPTZ value to Python.
+    "pytz==2026.6",
     "streamlit==1.67.0",
     "typer==0.29.1",
 ]
 
 [project.scripts]
-swish = "swish.cli:app"
+swish = "swish.cli:main"
 
 # The tools for working on the code. `uv sync` installs them; `uv sync --no-dev` (the live copy) doesn't.
 [dependency-groups]
