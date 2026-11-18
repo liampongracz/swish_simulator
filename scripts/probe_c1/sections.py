@@ -35,6 +35,9 @@ LAST_KNOWN_HOURLY = date(2025, 12, 19)
 FIRST_KNOWN_QUARTER_HOURLY = date(2025, 12, 24)
 REPORT_HOUR = 17
 MOST_GAPS_EXPLORED = 8
+# A game day of this season before the clocks went back on November 1, 2026. The lineups check needs
+# one day in daylight time to tell a stamp in UTC from a stamp in Eastern time.
+DAYLIGHT_DAY = date(2026, 10, 28)
 
 STATS_ENDPOINTS = (
     endpoints.PlayByPlayV3,
@@ -319,9 +322,10 @@ def probe_lineups(fetcher: Fetcher, today: date) -> dict[str, Any]:
     schedule = fetcher.get(SCHEDULE)
     tips = analysis.tips_by_game(schedule.json()) if schedule.ok else {}
     files = []
+    stamps: list[dict[str, Any]] = []
     pairs: list[tuple[str, datetime]] = []
-    recent = (today, today - timedelta(days=1))
-    for day in (*recent, *(date(season + 1, 1, 15) for season in BACKFILL_SEASONS)):
+    with_tips = (today, today - timedelta(days=1), DAYLIGHT_DAY)
+    for day in (*with_tips, *(date(season + 1, 1, 15) for season in BACKFILL_SEASONS)):
         reply = fetcher.get(LINEUPS.format(day))
         row: dict[str, Any] = {"day": day.isoformat(), "status": reply.status, "fetched_at": reply.fetched_at}
         if reply.ok:
@@ -338,15 +342,27 @@ def probe_lineups(fetcher: Fetcher, today: date) -> dict[str, Any]:
                 "teams_confirmed": sum(team["confirmed"] >= 5 for team in teams.values()),
                 "time_fields": analysis.time_fields(payload),
             }
-            if day in recent:
-                pairs += [
-                    (team["latest_stamp"], tips[name.split()[0]])
-                    for name, team in teams.items()
-                    if team["confirmed"] >= 5 and team["latest_stamp"] and name.split()[0] in tips
-                ]
+            for name, team in teams.items() if day in with_tips else ():
+                tip = tips.get(name.split()[0])
+                if team["confirmed"] >= 5 and team["latest_stamp"] and tip:
+                    pairs.append((team["latest_stamp"], tip))
+                    stamps.append(
+                        {
+                            "day": day.isoformat(),
+                            "team": name,
+                            "tip_eastern": f"{tip.astimezone(analysis.EASTERN):%I:%M %p}",
+                            "stamp": team["latest_stamp"],
+                            "minutes_after_tip": analysis.minutes_from(team["latest_stamp"], tip),
+                        }
+                    )
         print(f"  {day}: status {reply.status}, {row.get('teams_confirmed', 0)} teams confirmed")
         files.append(row)
-    return {"schedule_status": schedule.status, "files": files, "time_zone": analysis.stamp_zone(pairs)}
+    return {
+        "schedule_status": schedule.status,
+        "files": files,
+        "time_zone": analysis.clock_change_zone(pairs),
+        "stamps": stamps,
+    }
 
 
 def probe_stats(fetcher: Fetcher) -> dict[str, Any]:

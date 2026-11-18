@@ -16,7 +16,8 @@ from tests.helpers import FAKE_KEY
 
 TODAY = date(2026, 11, 18)
 YESTERDAY = TODAY - timedelta(days=1)
-TIP = datetime(2026, 11, 18, 0, 30, tzinfo=UTC)  # 7:30 PM Eastern on November 17
+TIP = datetime(2026, 11, 18, 0, 30, tzinfo=UTC)  # 7:30 PM Eastern on November 17, in standard time
+DAYLIGHT_TIP = datetime(2026, 10, 28, 23, 30, tzinfo=UTC)  # 7:30 PM Eastern on October 28, in daylight time
 QUARTER_HOURS_FROM = date(2025, 12, 22)
 ALL_STAR_BREAK = (date(2022, 2, 17), date(2022, 2, 21))
 ZONES_FROM = (2023, 700)
@@ -46,7 +47,8 @@ def game_file(season: int, number: int) -> dict[str, Any]:
 
 def lineups_file(day: date) -> dict[str, Any]:
     status = "Expected" if day == TODAY else "Confirmed"
-    stamp = (TIP - timedelta(minutes=35)).astimezone(analysis.EASTERN).replace(tzinfo=None).isoformat()
+    game, tip = ("0022600050", DAYLIGHT_TIP) if day == sections.DAYLIGHT_DAY else ("0022600200", TIP)
+    stamp = (tip - timedelta(minutes=35)).astimezone(analysis.EASTERN).replace(tzinfo=None).isoformat()
     players = [
         {"playerName": f"Player {index}", "lineupStatus": status, "position": "G", "timestamp": stamp}
         for index in range(5)
@@ -56,7 +58,7 @@ def lineups_file(day: date) -> dict[str, Any]:
         side: {"teamAbbreviation": name, "players": [*players, bench]}
         for side, name in (("homeTeam", "BOS"), ("awayTeam", "PHI"))
     }
-    return {"games": [{"gameId": "0022600200", **teams}]}
+    return {"games": [{"gameId": game, **teams}]}
 
 
 def box_score(*, numbers: bool, broadcasters: bool = True) -> dict[str, Any]:
@@ -83,9 +85,12 @@ class Hosts:
             season, number = 2000 + int(game[3:5]), int(game[5:])
             return Response(payload=game_file(season, number)) if season >= 2017 else Response(403)
         if host == "cdn.nba.com":
-            return Response(
-                payload={"games": [{"gameId": "0022600200", "gameDateTimeUTC": "2026-11-18T00:30:00Z"}]}
-            )
+            games = {"0022600200": TIP, "0022600050": DAYLIGHT_TIP}
+            listed = [
+                {"gameId": game, "gameDateTimeUTC": f"{tip:%Y-%m-%dT%H:%M:%SZ}"}
+                for game, tip in games.items()
+            ]
+            return Response(payload={"games": listed})
         if host == "ak-static.cms.nba.com":
             name = REPORT_NAME.search(path)
             assert name, path
@@ -196,7 +201,22 @@ def test_the_injury_check_stops_when_a_known_report_is_missing(tmp_path: Path, h
 def test_the_lineups_check_reads_the_stamps_as_eastern(tmp_path: Path, hosts: Hosts) -> None:
     result = sections.probe_lineups(fetcher_for(tmp_path, hosts), TODAY)
 
-    assert result["time_zone"]["verdict"].startswith("Eastern: the typical confirmed stamp is 35 minutes")
+    # Read as Eastern, the stamps are 35 minutes before the tip in November and in October. Read as UTC,
+    # they move an hour when the clocks change, which rules UTC out.
+    assert result["time_zone"]["verdict"].startswith(
+        "Eastern: the typical stamp is 35 minutes before the tip"
+    )
+    assert result["time_zone"]["median_minutes_after_tip"] == {
+        "UTC": {"daylight": -275, "standard": -335},
+        "Eastern": {"daylight": -35, "standard": -35},
+    }
+    assert result["stamps"][-1] == {
+        "day": "2026-10-28",
+        "team": "0022600050 PHI",
+        "tip_eastern": "07:30 PM",
+        "stamp": "2026-10-28T18:55:00",
+        "minutes_after_tip": {"UTC": -275, "Eastern": -35},
+    }
     files = {file["day"]: file for file in result["files"]}
     assert files[TODAY.isoformat()]["teams_expected"] == 2
     assert files[YESTERDAY.isoformat()]["teams_confirmed"] == 2
@@ -377,6 +397,17 @@ def test_report_names_carry_minutes_only_in_the_new_form() -> None:
         "2021-10-29",
         "2021-11-05",
     ]
+
+
+def test_the_time_zone_needs_both_sides_of_a_clock_change() -> None:
+    winter = ("2026-11-17T22:30:00", TIP)  # two hours before the tip as UTC, three hours after as Eastern
+    assert analysis.clock_change_zone([winter])["verdict"].startswith(
+        "Not settled: it takes confirmed lineups"
+    )
+    as_utc = analysis.clock_change_zone([winter, ("2026-10-28T21:30:00", DAYLIGHT_TIP)])
+    assert as_utc["verdict"].startswith("UTC: the typical stamp is 120 minutes before the tip")
+    as_eastern = analysis.clock_change_zone([winter, ("2026-10-28T22:30:00", DAYLIGHT_TIP)])
+    assert as_eastern["verdict"].startswith("Eastern: the typical stamp is 180 minutes after the tip")
 
 
 def test_the_time_zone_is_left_open_when_neither_reading_fits() -> None:

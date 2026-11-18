@@ -148,7 +148,7 @@ def _lineups(result: dict[str, Any]) -> list[str]:
     zone = result["time_zone"]
     lines = [
         f"Time zone of the stamps: **{zone['verdict']}** Measured on {zone['lineups']} confirmed lineups. "
-        f"Minutes from tip to stamp under each reading: {zone['minutes_after']}.",
+        f"Median minutes from tip to stamp under each reading: {zone['median_minutes_after_tip']}.",
         "",
     ]
     rows = [
@@ -167,7 +167,26 @@ def _lineups(result: dict[str, Any]) -> list[str]:
     note = (
         "Status 310 stands for a redirect that goes in a circle, which is how the host answers for some days."
     )
-    return [*lines, *_table(header, rows), "", note]
+    stamps = [
+        [
+            stamp["day"],
+            stamp["team"],
+            stamp["tip_eastern"],
+            stamp["stamp"],
+            stamp["minutes_after_tip"].get("UTC"),
+            stamp["minutes_after_tip"].get("Eastern"),
+        ]
+        for stamp in result.get("stamps", [])
+    ]
+    by_team = [
+        "Day",
+        "Team",
+        "Tip, Eastern",
+        "Stamp",
+        "Minutes after tip, as UTC",
+        "Minutes after tip, as Eastern",
+    ]
+    return [*lines, *_table(header, rows), "", note, "", *_table(by_team, stamps)]
 
 
 def _watch(result: dict[str, Any]) -> list[str]:

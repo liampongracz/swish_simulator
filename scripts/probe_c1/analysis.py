@@ -236,6 +236,60 @@ def stamp_zone(pairs: list[tuple[str, datetime]], before: str = "the tip") -> di
     return {"verdict": verdict, "lineups": len(readings["UTC"]) + explicit, "minutes_after": medians}
 
 
+def minutes_from(raw: str, moment: datetime) -> dict[str, int]:
+    """How many minutes a stamp falls after a moment, reading the stamp as UTC and as Eastern.
+
+    Empty if the stamp can't be read or names its own time zone.
+    """
+    stamp = parse_stamp(raw)
+    if stamp is None or stamp.tzinfo is not None:
+        return {}
+    return {
+        name: round((stamp.replace(tzinfo=zone) - moment).total_seconds() / 60)
+        for name, zone in (("UTC", UTC), ("Eastern", EASTERN))
+    }
+
+
+def clock_change_zone(pairs: list[tuple[str, datetime]]) -> dict[str, Any]:
+    """Work out the time zone of the stamps from games on both sides of a clock change.
+
+    ``pairs`` are (stamp of a confirmed lineup, that game's tip in UTC). The distance from a stamp to its
+    tip can't settle the zone alone: in winter a stamp two hours before the tip when read as UTC is three
+    hours after it when read as Eastern, and either could be what the stamp records. But a stamp read in
+    the wrong zone moves an hour against the tip when the clocks change. So the right reading is the one
+    that sits the same distance from the tip in standard time and in daylight time.
+    """
+    minutes: dict[str, dict[str, list[int]]] = {name: {} for name in ("UTC", "Eastern")}
+    for raw, tip in pairs:
+        clock = "daylight" if tip.astimezone(EASTERN).dst() else "standard"
+        for name, distance in minutes_from(raw, tip).items():
+            minutes[name].setdefault(clock, []).append(distance)
+    medians = {
+        name: {clock: round(statistics.median(values)) for clock, values in sorted(clocks.items())}
+        for name, clocks in minutes.items()
+    }
+    steady = [
+        name
+        for name, clocks in medians.items()
+        if len(clocks) == 2 and abs(clocks["standard"] - clocks["daylight"]) <= 20
+    ]
+    if len(steady) == 1:
+        distance = medians[steady[0]]["standard"]
+        side = "before" if distance < 0 else "after"
+        verdict = (
+            f"{steady[0]}: the typical stamp is {abs(distance)} minutes {side} the tip, "
+            "in standard time and in daylight time alike."
+        )
+    elif any(len(clocks) < 2 for clocks in medians.values()):
+        verdict = "Not settled: it takes confirmed lineups from both standard time and daylight time."
+    else:
+        verdict = (
+            "Not settled: neither reading, or both, keeps its distance from the tip across the clock change."
+        )
+    lineups = sum(len(values) for values in minutes["UTC"].values())
+    return {"verdict": verdict, "lineups": lineups, "median_minutes_after_tip": medians}
+
+
 # stats.nba.com responses.
 
 
