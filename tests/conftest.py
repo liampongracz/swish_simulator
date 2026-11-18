@@ -22,12 +22,21 @@ def home(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def live_copy(home: Path) -> Path:
-    """A committed, clean git checkout at the live copy's place in the temporary home."""
+def origin(tmp_path: Path) -> Path:
+    """An empty bare repository, standing in for GitHub."""
+    folder = tmp_path / "origin.git"
+    git(tmp_path, "init", "--quiet", "--bare", "--initial-branch=main", str(folder))
+    return folder
+
+
+@pytest.fixture
+def live_copy(home: Path, origin: Path) -> Path:
+    """A clean clone of ``origin`` at the live copy's place, at a commit pushed to main."""
     folder = home / LIVE_COPY
-    folder.mkdir(parents=True)
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    git(home, "clone", "--quiet", str(origin), str(folder))
     (folder / "pyproject.toml").write_text('[project]\nname = "swish"\n')
-    git(folder, "init", "--quiet")
     git(folder, "add", "-A")
     git(folder, "commit", "--quiet", "-m", "first")
+    git(folder, "push", "--quiet", "origin", "HEAD:main")
     return folder
