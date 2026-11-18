@@ -34,7 +34,7 @@ _owners: dict[Path, int] = {}
 
 
 @contextmanager
-def _turn(lock_file: Path) -> Iterator[None]:
+def take_turn(lock_file: Path) -> Iterator[None]:
     """Hold the lock file until the block ends. A second program or thread waits here."""
     key = lock_file.resolve()
     me = threading.get_ident()
@@ -65,7 +65,7 @@ def connect(paths: Paths) -> Iterator[duckdb.DuckDBPyConnection]:
     file = paths.writable(paths.database_file)
     if not file.parent.is_dir():
         raise DatabaseError(f"The folder {file.parent} doesn't exist. Run `swish doctor` to create it.")
-    with _turn(paths.database_lock_file):
+    with take_turn(paths.database_lock_file):
         opened = time.monotonic()
         try:
             connection = duckdb.connect(str(file), config=_CONFIG)
@@ -73,7 +73,7 @@ def connect(paths: Paths) -> Iterator[duckdb.DuckDBPyConnection]:
             raise DatabaseError(
                 f"The database at {file} can't be opened. Another program may have it open without going "
                 "through swish, such as the DuckDB shell or a database viewer. Close it and try again. "
-                f"{error}"
+                f"To look at the database, use `swish db view`, which opens a copy. {error}"
             ) from error
         try:
             connection.execute(queries.SET_UTC)
