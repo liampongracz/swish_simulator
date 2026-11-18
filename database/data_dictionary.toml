@@ -18,3 +18,23 @@ version = "Number from the migration file name"
 name = "File name"
 checksum = "Hash of the file, to catch edits after it was applied"
 applied_at = "When it ran"
+
+[ops.source_files]
+about = "The archive manifest: one row per file in the raw archive. It is loaded from the companion files that sit beside the archive files, and can be rebuilt from them."
+key = ["file_id"]
+
+[ops.source_files.columns]
+file_id = "Sequential ID that every parsed row points back to. The archive writer hands it out and writes it in the companion file"
+source = "Provider: nba_live, nba_stats, nba_lineups, espn, nba_injury, nba_officials or odds_api"
+endpoint = "Endpoint or feed name"
+params = "Request parameters"
+game_id = "Game the file covers, if any"
+game_date = "Date the file covers, if any"
+fetched_at = "Fetch time, and the default known_at for its contents"
+path = "Location below the data folder, such as archive/nba_stats/boxscoretraditionalv3/2025-26/2025-11-18/..."
+http_status = "Response status"
+content_hash = "SHA-256 of the content as it arrived, used to spot identical re-pulls"
+parse_status = "pending, parsed, failed or skipped. A file a collector's check turned down is skipped"
+parse_error = "Error message when parsing failed, or the reason a collector turned the file down"
+pull_id = "The pull that produced the file, in ops.pulls"
+is_backfill = "Fetched long after the fact, so fetched_at must not be used as a known_at"

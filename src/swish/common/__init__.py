@@ -4,6 +4,7 @@ Only this folder knows where anything sits on disk. Other components may call wh
 """
 
 from swish.common.checkout import Checkout
+from swish.common.clock import EASTERN, Clock, SystemClock
 from swish.common.environment import Environment
 from swish.common.errors import SettingsError, StartupError, SwishError, WrongEnvironmentError
 from swish.common.paths import Paths
@@ -11,7 +12,9 @@ from swish.common.runtime import Runtime, start
 from swish.common.settings import LocalSettings, Settings, SettingsModel
 
 __all__ = [
+    "EASTERN",
     "Checkout",
+    "Clock",
     "Environment",
     "LocalSettings",
     "Paths",
@@ -21,6 +24,7 @@ __all__ = [
     "SettingsModel",
     "StartupError",
     "SwishError",
+    "SystemClock",
     "WrongEnvironmentError",
     "start",
 ]

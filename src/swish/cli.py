@@ -12,6 +12,7 @@ from typing import Annotated
 import typer
 
 import swish
+from swish.archive import cli as archive_cli
 from swish.common import StartupError, SwishError, start
 from swish.common import cli as common_cli
 from swish.db import cli as db_cli
@@ -68,6 +69,7 @@ def create_app() -> typer.Typer:
     new_app.callback()(_start)
     new_app.command()(common_cli.doctor)
     new_app.add_typer(db_cli.app, name="db")
+    new_app.add_typer(archive_cli.app, name="archive")
     return new_app
 
 
