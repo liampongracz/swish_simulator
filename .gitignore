@@ -1,0 +1,36 @@
+# Data never goes in git. It lives under ~/projects/NBA_SIM/data.
+*.duckdb
+*.duckdb.wal
+*.parquet
+*.arrow
+/data/
+
+# Keys and machine settings live in ~/projects/NBA_SIM/settings.
+.env
+.env.*
+/settings/
+config.toml
+!.streamlit/config.toml
+*.key
+*.pem
+
+# Python and tooling
+__pycache__/
+*.py[cod]
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# Notebooks
+.ipynb_checkpoints/
+
+# Editors and macOS
+.DS_Store
+.vscode/
+.idea/

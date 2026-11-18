@@ -1,0 +1,16 @@
+# tests
+
+Tests mirror `src/swish`: one folder per component, plus cross-component tests and fixtures.
+
+- `integration/`: tests that cross components, such as the recorded day.
+- `fixtures/raw/`: a few real files from each source, including the hard cases.
+- `fixtures/recorded_day/`: one game day of saved responses, for the replay tests.
+- `fixtures/expected/`: the tables those files must parse to.
+
+Rules:
+
+- Fast tests run in seconds on every commit; slow ones (the recorded day, a full rebuild) run before a deploy.
+- No test calls a real source. A collector is tested against saved responses.
+- Tests never touch live data. They run in their own environment, in a temporary folder removed afterwards.
+
+Design: [Repository layout](https://docs.google.com/document/d/1dSMqilE7oqz1ozIgC_x8L93159iwZ1p5DiAaTuVWcJY/edit?tab=t.qmn354hhu5b0), section "Tests".
