@@ -65,7 +65,7 @@ select = [
 ]
 
 [tool.ruff.lint.isort]
-known-first-party = ["swish", "tests"]
+known-first-party = ["swish", "scripts", "tests"]
 
 [tool.mypy]
 python_version = "3.12"
@@ -77,6 +77,11 @@ strict = true
 warn_unreachable = true
 enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
 plugins = ["pydantic.mypy"]
+
+# nba_api ships no type information, so what it returns is untyped.
+[[tool.mypy.overrides]]
+module = ["nba_api.*"]
+ignore_missing_imports = true
 
 # The design asks for strict types on common, db and the data passed between components. Everything is
 # strict unless listed here; these folders keep the checks but may leave a function unannotated.

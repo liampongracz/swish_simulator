@@ -3,6 +3,7 @@
 Tests mirror `src/swish`: one folder per component, plus cross-component tests and fixtures.
 
 - `integration/`: tests that cross components, such as the recorded day.
+- `scripts/`: tests of the one-off helpers in the top-level `scripts` folder.
 - `fixtures/raw/`: a few real files from each source, including the hard cases.
 - `fixtures/recorded_day/`: one game day of saved responses, for the replay tests.
 - `fixtures/expected/`: the tables those files must parse to.
