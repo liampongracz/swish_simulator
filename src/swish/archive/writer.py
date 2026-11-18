@@ -259,17 +259,7 @@ class Archive:
 
     def last_saved(self, pull: Pull, folder: Path) -> Companion | None:
         """The newest copy of the same request in ``folder``, or None if there is none."""
-        if not folder.is_dir():
-            return None
-        params = dict(pull.params)
-        same = [
-            companion
-            for file in folder.glob(f"*{layout.COMPANION_SUFFIX}")
-            if (companion := read_companion(file)).params == params
-            and companion.game_id == pull.game_id
-            and companion.label == pull.label
-        ]
-        return max(same, key=lambda companion: (companion.fetched_at, companion.file_id), default=None)
+        return newest_in_folder(pull, folder)
 
     def clear_stale_staging(self) -> int:
         """Remove staged files that a killed program left behind. Returns how many were removed."""
@@ -356,6 +346,23 @@ class Archive:
         staged = self._paths.archive_staging / f"{uuid.uuid4().hex}.counter"
         staged.write_text(f"{value}\n")
         staged.replace(self._paths.archive_file_id_file)
+
+
+def newest_in_folder(pull: Pull, folder: Path) -> Companion | None:
+    """The newest copy of the same request in ``folder``, or None if there is none."""
+    if not folder.is_dir():
+        return None
+    params = dict(pull.params)
+    # A file's name starts with its label, so only the files that could match are opened.
+    named = f"{pull.label or pull.endpoint}_*{layout.COMPANION_SUFFIX}"
+    same = [
+        companion
+        for file in folder.glob(named)
+        if (companion := read_companion(file)).params == params
+        and companion.game_id == pull.game_id
+        and companion.label == pull.label
+    ]
+    return max(same, key=lambda companion: (companion.fetched_at, companion.file_id), default=None)
 
 
 def pending_name(file_id: int) -> str:

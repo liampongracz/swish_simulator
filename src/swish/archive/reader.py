@@ -1,13 +1,64 @@
-"""Reading the archive: a file's content as it arrived, and whether a file still matches its companion."""
+"""Reading the archive: what it already holds, a file's content as it arrived, and whether a file still
+matches its companion."""
 
 import gzip
 import zlib
+from datetime import UTC, datetime
 from pathlib import Path
 
-from swish.archive.companion import Companion
+from swish.archive import layout
+from swish.archive.companion import Companion, read_companion
 from swish.archive.errors import ArchiveError
-from swish.archive.writer import content_hash
+from swish.archive.writer import Pull, content_hash, newest_in_folder
 from swish.common import Paths
+
+
+def saved_copy(paths: Paths, pull: Pull) -> Companion | None:
+    """The newest good copy of a pull that is about a date, such as a game's file, or None.
+
+    This is how a collector knows a pull is done. A rejected copy doesn't count, so the pull is tried
+    again.
+    """
+    if pull.game_date is None:
+        raise ArchiveError(
+            "Only a pull about a date has one folder to look in. "
+            f"The {pull.source}/{pull.endpoint} pull has no date, so use `newest` instead."
+        )
+    spot = layout.place(
+        source=pull.source,
+        endpoint=pull.endpoint,
+        season=pull.season,
+        covers=pull.game_date,
+        label=pull.label,
+        # The folder depends on neither of these.
+        extension="json",
+        fetched_at=datetime.now(UTC),
+    )
+    return newest_in_folder(pull, paths.archive / spot.folder)
+
+
+def seasons(paths: Paths, source: str, endpoint: str) -> list[str]:
+    """The seasons an endpoint has good files for, oldest first."""
+    folder = paths.archive / layout.check_folder_name("source", source)
+    folder /= layout.check_folder_name("endpoint", endpoint)
+    if not folder.is_dir():
+        return []
+    return sorted(entry.name for entry in folder.iterdir() if entry.is_dir())
+
+
+def newest(paths: Paths, source: str, endpoint: str, season: str | None) -> Companion | None:
+    """The newest good file of an endpoint for a season, whichever date it is filed under, or None."""
+    folder = paths.archive / layout.check_folder_name("source", source)
+    folder = folder / layout.check_folder_name("endpoint", endpoint) / layout.check_season(season)
+    if not folder.is_dir():
+        return None
+    # A file with no date of its own is filed under the day it was fetched, so the last folder that
+    # holds anything holds the newest file.
+    for day in sorted((entry for entry in folder.iterdir() if entry.is_dir()), reverse=True):
+        found = [read_companion(file) for file in day.glob(f"*{layout.COMPANION_SUFFIX}")]
+        if found:
+            return max(found, key=lambda companion: (companion.fetched_at, companion.file_id))
+    return None
 
 
 def file_of(paths: Paths, companion: Companion) -> Path:

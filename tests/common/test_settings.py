@@ -162,7 +162,7 @@ def test_the_repositorys_own_settings_files_load(home: Path) -> None:
     settings = load_settings(real)
     assert settings.local.unset() != []
     stats = settings.collectors.hosts["stats.nba.com"]
-    assert (stats.min_gap_seconds, stats.max_gap_seconds, stats.timeout_seconds) == (2.0, 3.0, 30)
+    assert (stats.min_gap_seconds, stats.max_gap_seconds, stats.timeout_seconds) == (1.0, 2.0, 30)
     assert stats.retry_after_seconds == [30, 120, 600]
     assert (stats.stop_after_failures, stats.stop_for_seconds) == (3, 3600)
     assert settings.collectors.hosts["official.nba.com"].stop_after_failures is None

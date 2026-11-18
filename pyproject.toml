@@ -16,6 +16,8 @@ dependencies = [
     "pydantic==2.14.3",
     # DuckDB needs pytz to hand a TIMESTAMPTZ value to Python.
     "pytz==2026.6",
+    # The collectors send their own requests, so that the exact bytes that came back are saved.
+    "requests==2.34.2",
     "streamlit==1.67.0",
     "typer==0.29.1",
 ]
@@ -31,6 +33,7 @@ dev = [
     "pre-commit==4.7.0",
     "pytest==9.2.0",
     "ruff==0.17.5",
+    "types-requests==2.33.0.20261030",
 ]
 
 [build-system]
