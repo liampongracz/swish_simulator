@@ -1,6 +1,6 @@
 """The swish command, which gathers each component's commands.
 
-A component adds its group here once it has a ``cli.py`` of its own.
+A component adds its commands in ``create_app`` once it has a ``cli.py`` of its own.
 """
 
 import platform
@@ -12,13 +12,11 @@ from typing import Annotated
 import typer
 
 import swish
+from swish.common import StartupError, start
+from swish.common import cli as common_cli
 
-app = typer.Typer(
-    name="swish",
-    help="Swish: simulate NBA games, price props and game markets, and compare the prices with the books.",
-    no_args_is_help=True,
-    add_completion=False,
-)
+# Commands that must run when the setup is broken, because they are how it gets fixed.
+_STARTS_ITSELF = frozenset({"doctor"})
 
 
 def _print_version(requested: bool) -> None:
@@ -32,8 +30,8 @@ def _print_version(requested: bool) -> None:
     raise typer.Exit
 
 
-@app.callback()
-def main(
+def _start(
+    context: typer.Context,
     _version: Annotated[
         bool,
         typer.Option(
@@ -44,4 +42,31 @@ def main(
         ),
     ] = False,
 ) -> None:
-    """Start any part of swish. Cron, the jobs file and a person at the keyboard all use this command."""
+    """Start any part of swish. Cron, the jobs file and a person at the keyboard all use this command.
+
+    Before a command runs, swish finds its paths, runs the environment guard and checks every setting.
+    The command then reads them from ``context.obj``, a ``swish.common.Runtime``.
+    """
+    if context.invoked_subcommand in _STARTS_ITSELF or "--help" in sys.argv[1:]:
+        return
+    try:
+        context.obj = start()
+    except StartupError as error:
+        typer.echo(f"swish can't start.\n{error}", err=True)
+        raise typer.Exit(1) from None
+
+
+def create_app() -> typer.Typer:
+    """Build the swish command with every component's commands."""
+    new_app = typer.Typer(
+        name="swish",
+        help="Swish: simulate NBA games, price props and game markets, and compare prices with the books.",
+        no_args_is_help=True,
+        add_completion=False,
+    )
+    new_app.callback()(_start)
+    new_app.command()(common_cli.doctor)
+    return new_app
+
+
+app = create_app()

@@ -7,8 +7,8 @@ the data sits in a local DuckDB database, and a Streamlit app shows the results.
 The design lives in the design doc, one tab per component. The folder layout is explained in its
 [Repository layout](https://docs.google.com/document/d/1dSMqilE7oqz1ozIgC_x8L93159iwZ1p5DiAaTuVWcJY/edit?tab=t.qmn354hhu5b0) tab.
 
-**Status:** the folder skeleton and the project setup (step G1). The `swish` command exists and has no
-commands of its own yet.
+**Status:** setup steps G1 and G2. The project installs with one command, and `swish` knows its paths,
+its environments and its settings. Its one command so far is `swish doctor`.
 
 ## Where things are
 
@@ -43,6 +43,43 @@ home folder outside the repository, `~/projects/NBA_SIM` unless `SWISH_HOME` say
 working clone can't reach live data by accident. Never edit `swish_sim_live` by hand: it only moves to a
 new commit through the deploy command, from code pushed to `main`.
 
+Three rules keep the environments apart, and `swish` enforces them:
+
+- **A program writes data only below its own environment's folder.** A command in dev that tries to write
+  under `data/live` is stopped, even through a symbolic link.
+- **A live program starts only from the live copy, with nothing uncommitted.** `SWISH_ENV=live` in the
+  working clone, or in a live copy edited by hand, stops before it does anything.
+- **A program stops on a setting it doesn't know.** A mistyped key in any settings file is reported when
+  the program starts, with the file and the key.
+
+## Settings and keys
+
+Settings a person might change live in `config/`, one TOML file for each component, and are committed.
+Keys and this Mac's own settings live outside the repository, in `~/projects/NBA_SIM/settings/config.toml`.
+`config/config.example.toml` shows its shape. To create it:
+
+```
+cp config/config.example.toml ~/projects/NBA_SIM/settings/config.toml
+chmod 600 ~/projects/NBA_SIM/settings/config.toml
+```
+
+Every value in it is optional until the component that uses it is built.
+
+## The doctor
+
+`uv run swish doctor` checks the setup and can be run at any time. It creates the folders that are missing
+for its own environment, and never changes a file or folder that exists. It reports:
+
+- the environment, the checkout and its commit, and whether Python runs from this checkout's `.venv`;
+- whether the home folder sits somewhere cron can read and no service syncs;
+- whether the settings file is private, and whether every setting is known and valid;
+- which keys are not set yet, by name and never by value;
+- the free disk space.
+
+It exits with an error if a check fails. Run from the working clone it creates `data/dev`; the folders
+under `data/live` are created when it runs from the live copy with `SWISH_ENV=live`. The checks for the
+crontab lines and the Mac's wake time arrive with the scheduler.
+
 ## Setup
 
 You need [uv](https://docs.astral.sh/uv/) 0.11 or newer (`brew install uv`). uv installs Python 3.12 itself.
@@ -52,7 +89,7 @@ git clone git@github.com:liampongracz/swish_simulator.git ~/projects/NBA_SIM/swi
 cd ~/projects/NBA_SIM/swish_sim
 uv sync                      # installs Python 3.12 and every package into ./.venv
 uv run pre-commit install    # turns on the checks that run before each commit
-uv run swish --version       # prints the checkout and the environment in use
+uv run swish doctor          # creates the missing folders under ~/projects/NBA_SIM and checks the setup
 ```
 
 ## The Python environment
@@ -85,6 +122,7 @@ folder, and running `pip install` by hand. With another project's environment ac
 | Command | What it does |
 | --- | --- |
 | `uv run swish` | The one command that starts everything; lists what it can do |
+| `uv run swish doctor` | Checks the setup and creates missing folders |
 | `uv run pytest` | The fast tests, which include the import rules. `uv run pytest -m slow` runs the slow ones |
 | `uv run ruff check` and `uv run ruff format` | Lint and format |
 | `uv run mypy` | Types |

@@ -1,0 +1,214 @@
+"""The doctor: checks this Mac's setup, and creates the folders that are missing.
+
+It creates folders for its own environment only, never changes a file that exists, and can be run as
+often as you like. The scheduler adds its own checks (the crontab lines and the wake time) later.
+"""
+
+import os
+import platform
+import shutil
+import stat
+import sys
+from collections.abc import Mapping
+from dataclasses import dataclass
+from enum import StrEnum
+from pathlib import Path
+
+from swish.common.checkout import Checkout, read_checkout
+from swish.common.errors import SettingsError, StartupError, SwishError
+from swish.common.guard import check_start
+from swish.common.paths import DATA_FOLDERS, Paths, resolve_paths
+from swish.common.settings import EXAMPLE_FILE, load_settings
+
+# Below this much free disk, the scheduler will send an alert.
+MIN_FREE_GB = 20
+
+# macOS can refuse cron access to these folders in the user's home.
+_NO_CRON_ACCESS = ("Desktop", "Documents", "Downloads")
+# A folder that a sync service uploads would be read while the database is being written.
+_SYNCED = ("Mobile Documents", "CloudStorage", "iCloud Drive", "Dropbox", "OneDrive", "Google Drive")
+
+
+class Status(StrEnum):
+    OK = "ok"
+    CREATED = "created"
+    WARN = "warn"
+    FAIL = "FAIL"
+
+
+@dataclass(frozen=True)
+class Check:
+    status: Status
+    name: str
+    detail: str
+
+
+def _short(path: Path) -> str:
+    """A path as a person would type it, with ~ for the home directory."""
+    try:
+        return f"~/{path.relative_to(Path.home())}"
+    except ValueError:
+        return str(path)
+
+
+def _existing(path: Path) -> Path:
+    """The path itself, or its nearest parent that exists."""
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    return path
+
+
+def _environment(paths: Paths, checkout: Checkout) -> Check:
+    if checkout.commit is None:
+        state = "which git can't read"
+    else:
+        state = f"at commit {checkout.commit[:7]}"
+        if checkout.changes:
+            state += " with uncommitted changes"
+    return Check(
+        Status.OK,
+        "environment",
+        f"{paths.environment.value}, running the {checkout.kind} {_short(checkout.root)}, {state}",
+    )
+
+
+def _python(paths: Paths) -> Check:
+    version = platform.python_version()
+    own = paths.checkout.resolve() / ".venv"
+    if Path(sys.prefix).resolve() == own:
+        return Check(Status.OK, "python", f"{version}, from this checkout's own .venv")
+    return Check(
+        Status.WARN,
+        "python",
+        f"{version}, from {sys.prefix} and not from this checkout's own .venv. Run `uv sync` here.",
+    )
+
+
+def check_location(home: Path, user_home: Path) -> Check:
+    """The rules for where the home folder may sit, from the Repository layout tab."""
+    resolved = home.resolve()
+    for name in _NO_CRON_ACCESS:
+        if resolved.is_relative_to((user_home / name).resolve()):
+            return Check(
+                Status.FAIL,
+                "location",
+                f"{_short(home)} is inside {name}, where macOS can refuse cron access.",
+            )
+    synced = [part for part in resolved.parts if part in _SYNCED]
+    if synced:
+        return Check(
+            Status.FAIL,
+            "location",
+            f"{_short(home)} is inside a synced folder ({synced[0]}), which can damage the database.",
+        )
+    try:
+        same_disk = _existing(resolved).stat().st_dev == user_home.stat().st_dev
+    except OSError:
+        same_disk = True
+    if not same_disk:
+        return Check(
+            Status.WARN,
+            "location",
+            f"{_short(home)} is on a different disk from your home folder. It belongs on the internal disk.",
+        )
+    return Check(Status.OK, "location", f"{_short(home)} is outside the synced and protected folders")
+
+
+def _folders(paths: Paths) -> Check:
+    wanted = [
+        (paths.home, 0o755),
+        (paths.settings_dir, 0o700),
+        *((folder, 0o755) for folder in paths.data_folders),
+    ]
+    created: list[str] = []
+    try:
+        for folder, mode in wanted:
+            if folder.exists() and not folder.is_dir():
+                return Check(Status.FAIL, "folders", f"{_short(folder)} exists and is not a folder.")
+            if not folder.is_dir():
+                paths.writable(folder).mkdir(parents=True, mode=mode)
+                created.append(
+                    "the home folder" if folder == paths.home else str(folder.relative_to(paths.home))
+                )
+    except (OSError, SwishError) as error:
+        return Check(Status.FAIL, "folders", f"can't create a folder: {error}")
+    where = f"{_short(paths.data)} has its {len(DATA_FOLDERS)} folders, and the settings folder is in place"
+    if created:
+        return Check(
+            Status.CREATED, "folders", f"created {len(created)} in {_short(paths.home)}: {', '.join(created)}"
+        )
+    return Check(Status.OK, "folders", where)
+
+
+def _settings(paths: Paths) -> list[Check]:
+    checks: list[Check] = []
+    file = paths.settings_file
+    if file.is_file():
+        if stat.S_IMODE(file.stat().st_mode) & 0o077:
+            checks.append(
+                Check(
+                    Status.FAIL,
+                    "settings file",
+                    f"{_short(file)} can be read by other users. Run: chmod 600 {_short(file)}",
+                )
+            )
+        else:
+            checks.append(Check(Status.OK, "settings file", f"{_short(file)} can be read only by you"))
+    else:
+        checks.append(
+            Check(
+                Status.WARN,
+                "settings file",
+                f"{_short(file)} doesn't exist yet. When you have a key to add, copy "
+                f"config/{EXAMPLE_FILE} there and run: chmod 600 {_short(file)}",
+            )
+        )
+    try:
+        settings = load_settings(paths)
+    except SettingsError as error:
+        checks.extend(Check(Status.FAIL, "settings", problem) for problem in error.problems)
+        return checks
+    checks.append(Check(Status.OK, "settings", "every setting is known and has a valid value"))
+    unset = settings.local.unset()
+    if file.is_file() and unset:
+        checks.append(Check(Status.WARN, "keys", f"not set yet: {', '.join(unset)}"))
+    elif file.is_file():
+        checks.append(Check(Status.OK, "keys", "every key and address is set"))
+    return checks
+
+
+def _disk(paths: Paths) -> Check:
+    free_gb = shutil.disk_usage(_existing(paths.home)).free / 1e9
+    if free_gb < MIN_FREE_GB:
+        return Check(Status.WARN, "disk", f"{free_gb:.0f} GB free, which is below {MIN_FREE_GB} GB")
+    return Check(Status.OK, "disk", f"{free_gb:.0f} GB free")
+
+
+def run_doctor(environ: Mapping[str, str] | None = None) -> list[Check]:
+    """Run every check, creating this environment's missing folders on the way."""
+    environ = os.environ if environ is None else environ
+    try:
+        paths = resolve_paths(environ)
+    except StartupError as error:
+        return [Check(Status.FAIL, "environment", str(error))]
+    checkout = read_checkout(paths)
+    checks = [_environment(paths, checkout), _python(paths)]
+
+    may_create = True
+    try:
+        check_start(paths, checkout)
+    except StartupError as error:
+        checks.append(Check(Status.FAIL, "guard", str(error)))
+        may_create = False
+    user_home = Path(environ["HOME"]) if environ.get("HOME") else Path.home()
+    location = check_location(paths.home, user_home)
+    checks.append(location)
+    may_create = may_create and location.status is not Status.FAIL
+
+    if may_create:
+        checks.append(_folders(paths))
+    else:
+        checks.append(Check(Status.WARN, "folders", "not checked or created, because of the failure above"))
+    checks.extend(_settings(paths))
+    checks.append(_disk(paths))
+    return checks

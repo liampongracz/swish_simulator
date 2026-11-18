@@ -4,3 +4,36 @@ Paths, settings, the clock, logging and the environment guard. Only this folder 
 
 - Design: [Repository layout](https://docs.google.com/document/d/1dSMqilE7oqz1ozIgC_x8L93159iwZ1p5DiAaTuVWcJY/edit?tab=t.qmn354hhu5b0)
 - May import from: Nothing else in swish.
+
+## What is here
+
+| Module | What it does |
+| --- | --- |
+| `environment.py` | The three environments (live, dev and test) and `SWISH_ENV`, which chooses one. Unset means dev. |
+| `paths.py` | `Paths`: every folder and file swish uses, worked out from `SWISH_HOME` and the environment. |
+| `checkout.py` | Which copy of the repository is running, its commit and whether it has changes. |
+| `guard.py` | Stops a live program that isn't running from a clean live copy. |
+| `settings.py` | The settings models and the one loader, which stops on an unknown key or a bad value. |
+| `runtime.py` | `start()`, which does all of the above once and returns a `Runtime`. |
+| `doctor.py`, `cli.py` | The `swish doctor` command. |
+| `errors.py` | The errors swish raises on purpose, each with a message for a person. |
+
+The clock and logging arrive with the first component that needs them.
+
+## How other components use it
+
+- **A command gets a `Runtime`.** The `swish` command calls `start()` before any command runs and puts the
+  result in `context.obj`. It holds `paths`, `settings`, `checkout` and `environment`. Nothing else reads
+  `SWISH_ENV`, `SWISH_HOME` or a settings file.
+- **Paths come from `Paths`.** No other module joins folder names together. A path that isn't there yet is
+  added to `Paths`, not built where it is needed.
+- **Everything that writes a file calls `paths.writable(target)` first.** It returns the path, or raises
+  `WrongEnvironmentError` if the path is under another environment's data folder. This is what keeps a
+  command in dev from writing under `data/live`. Reading another environment's data is allowed, because
+  development reads raw files from the live archive.
+- **A component adds its settings in `settings.py`.** It writes a model that names every key with its type
+  and range, and adds it to `Settings` as a field named after its file: the field `collectors` is read from
+  `config/collectors.toml`. A key without a place in a model stops the program, and so does a `.toml` file
+  in `config/` without a field.
+- **A key is a `Secret`.** Its value is never shown when settings are printed, logged or reported in an
+  error.

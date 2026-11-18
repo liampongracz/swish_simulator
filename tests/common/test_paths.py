@@ -1,0 +1,109 @@
+"""Paths come from SWISH_HOME and SWISH_ENV, and one environment can't write another's data."""
+
+from pathlib import Path
+
+import pytest
+
+from swish.common import Environment, StartupError, WrongEnvironmentError
+from swish.common.paths import DATA_FOLDERS, resolve_paths
+from tests.helpers import REPO_ROOT, make_paths
+
+
+def test_the_home_folder_defaults_to_projects_nba_sim() -> None:
+    paths = resolve_paths({})
+    assert paths.home == Path.home() / "projects" / "NBA_SIM"
+    assert paths.environment is Environment.DEV
+    assert paths.data == paths.home / "data" / "dev"
+
+
+def test_swish_home_moves_everything(home: Path) -> None:
+    paths = resolve_paths({"SWISH_HOME": str(home), "SWISH_ENV": "live"})
+    assert paths.database_file == home / "data" / "live" / "db" / "swish.duckdb"
+    assert paths.settings_file == home / "settings" / "config.toml"
+    assert paths.working_clone == home / "swish_sim"
+    assert paths.live_copy == home / "swish_sim_live"
+
+
+def test_the_checkout_is_the_repository_the_code_runs_from() -> None:
+    paths = resolve_paths({})
+    assert paths.checkout == REPO_ROOT
+    assert paths.config_dir == REPO_ROOT / "config"
+    assert paths.migrations_dir.is_dir()
+    assert paths.seeds_dir.is_dir()
+
+
+def test_each_environment_has_the_same_folders(home: Path) -> None:
+    for environment in Environment:
+        paths = make_paths(home, environment)
+        assert [folder.name for folder in paths.data_folders] == list(DATA_FOLDERS)
+        assert all(folder.parent == home / "data" / environment.value for folder in paths.data_folders)
+
+
+def test_a_relative_home_stops_the_program() -> None:
+    with pytest.raises(StartupError, match="full path"):
+        resolve_paths({"SWISH_HOME": "somewhere/NBA_SIM"})
+
+
+def test_the_test_environment_needs_its_own_home() -> None:
+    with pytest.raises(StartupError, match="temporary folder"):
+        resolve_paths({"SWISH_ENV": "test"})
+
+
+# The write guard.
+
+
+def test_dev_cannot_write_under_the_live_data_folder(home: Path) -> None:
+    dev = make_paths(home, Environment.DEV)
+    live = make_paths(home, Environment.LIVE)
+    for target in [live.database_file, live.archive / "odds" / "2026" / "file.json", live.data, live.logs]:
+        with pytest.raises(WrongEnvironmentError, match="can't write"):
+            dev.writable(target)
+
+
+def test_dev_can_write_its_own_data(home: Path) -> None:
+    dev = make_paths(home, Environment.DEV)
+    assert dev.writable(dev.database_file) == dev.database_file
+    dev.writable(dev.runs / "run_1" / "sims.parquet")
+
+
+def test_live_cannot_write_dev_data_either(home: Path) -> None:
+    live = make_paths(home, Environment.LIVE)
+    with pytest.raises(WrongEnvironmentError):
+        live.writable(make_paths(home, Environment.DEV).database_file)
+
+
+def test_dot_dot_does_not_get_around_the_guard(home: Path) -> None:
+    dev = make_paths(home, Environment.DEV)
+    with pytest.raises(WrongEnvironmentError):
+        dev.writable(dev.data / ".." / "live" / "db" / "swish.duckdb")
+
+
+def test_a_link_into_live_does_not_get_around_the_guard(home: Path) -> None:
+    dev = make_paths(home, Environment.DEV)
+    live = make_paths(home, Environment.LIVE)
+    live.db.mkdir(parents=True)
+    dev.data.mkdir(parents=True)
+    (dev.data / "shortcut").symlink_to(live.db)
+    with pytest.raises(WrongEnvironmentError):
+        dev.writable(dev.data / "shortcut" / "swish.duckdb")
+
+
+def test_a_dev_folder_that_is_a_link_to_live_is_refused(home: Path) -> None:
+    dev = make_paths(home, Environment.DEV)
+    live = make_paths(home, Environment.LIVE)
+    live.data.mkdir(parents=True)
+    dev.data.symlink_to(live.data)
+    with pytest.raises(WrongEnvironmentError):
+        dev.writable(dev.database_file)
+
+
+def test_data_outside_any_environment_folder_is_refused(home: Path) -> None:
+    dev = make_paths(home, Environment.DEV)
+    with pytest.raises(WrongEnvironmentError, match="only below"):
+        dev.writable(dev.data_root / "stray.duckdb")
+
+
+def test_paths_outside_the_data_folder_are_not_the_guards_business(home: Path, tmp_path: Path) -> None:
+    dev = make_paths(home, Environment.DEV)
+    dev.writable(tmp_path / "report.html")
+    dev.writable(dev.settings_dir)
