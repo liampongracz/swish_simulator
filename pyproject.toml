@@ -1,0 +1,240 @@
+[project]
+name = "swish"
+version = "0.1.0"
+description = "An NBA game simulator and prop pricer."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+# Private code: this classifier makes PyPI refuse an upload made by mistake.
+classifiers = ["Private :: Do Not Upload"]
+# Every direct dependency is pinned to one version. To upgrade, change the pin, run `uv lock`, and
+# commit both files. uv.lock then pins everything these packages bring in.
+dependencies = [
+    "duckdb==2.0.0",
+    "nba_api==1.12.0",
+    "numpy==2.5.5",
+    "pdfplumber==0.11.10",
+    "streamlit==1.67.0",
+    "typer==0.29.1",
+]
+
+[project.scripts]
+swish = "swish.cli:app"
+
+# The tools for working on the code. `uv sync` installs them; `uv sync --no-dev` (the live copy) doesn't.
+[dependency-groups]
+dev = [
+    "import-linter==2.16",
+    "mypy==2.4.1",
+    "pre-commit==4.7.0",
+    "pytest==9.2.0",
+    "ruff==0.17.5",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.9,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.uv]
+required-version = ">=0.11"
+# Use a Python that uv installs itself, never Homebrew's or the system's, so an upgrade elsewhere on
+# the Mac can't break this project's environment.
+python-preference = "only-managed"
+# The system runs on a Mac and is checked on Linux. Nothing is locked for Windows.
+environments = ["sys_platform == 'darwin'", "sys_platform == 'linux'"]
+
+[tool.ruff]
+line-length = 110
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "W",   # pycodestyle warnings
+    "F",   # pyflakes
+    "I",   # import order
+    "N",   # naming
+    "UP",  # newer Python syntax
+    "B",   # likely bugs
+    "C4",  # comprehensions
+    "SIM", # simplifications
+    "PTH", # pathlib instead of os.path
+    "RUF", # ruff's own rules
+]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["src", "tests"]
+# Test files in different folders may share a name, so each is known by its full path from here.
+mypy_path = ["$MYPY_CONFIG_FILE_DIR/src", "$MYPY_CONFIG_FILE_DIR"]
+explicit_package_bases = true
+strict = true
+warn_unreachable = true
+enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
+
+# The design asks for strict types on common, db and the data passed between components. Everything is
+# strict unless listed here; these folders keep the checks but may leave a function unannotated.
+# swish.cli stays strict, and so does the module of handoff types once it exists.
+[[tool.mypy.overrides]]
+module = [
+    "swish.archive.*",
+    "swish.collectors.*",
+    "swish.parsers.*",
+    "swish.features.*",
+    "swish.models.*",
+    "swish.overrides.*",
+    "swish.simulator.*",
+    "swish.pricer.*",
+    "swish.backtest.*",
+    "swish.scheduler.*",
+    "swish.ui.*",
+]
+disallow_untyped_defs = false
+disallow_incomplete_defs = false
+disallow_untyped_calls = false
+disallow_any_generics = false
+warn_return_any = false
+
+[tool.pytest.ini_options]
+minversion = "9.0"
+testpaths = ["tests"]
+# `uv run pytest` runs the fast tests. `uv run pytest -m slow` runs the slow ones, which the deploy
+# command runs before it moves the live copy.
+addopts = ["-ra", "--strict-markers", "--strict-config", "--import-mode=importlib", "-m", "not slow"]
+xfail_strict = true
+markers = [
+    "slow: takes more than a few seconds, such as the recorded day or a full rebuild",
+]
+
+# The table of allowed imports from src/swish/README.md, one contract for each folder. A folder may
+# import only from the folders its row allows, so each contract forbids all the others. Indirect
+# imports are allowed because, for example, the pricer may use the simulator, which uses the models.
+[tool.importlinter]
+root_package = "swish"
+
+[[tool.importlinter.contracts]]
+name = "common imports nothing else in swish"
+type = "forbidden"
+source_modules = ["swish.common"]
+forbidden_modules = [
+    "swish.db", "swish.archive", "swish.collectors", "swish.parsers", "swish.features", "swish.models",
+    "swish.overrides", "swish.simulator", "swish.pricer", "swish.backtest", "swish.scheduler", "swish.ui",
+]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "db imports only common"
+type = "forbidden"
+source_modules = ["swish.db"]
+forbidden_modules = [
+    "swish.archive", "swish.collectors", "swish.parsers", "swish.features", "swish.models",
+    "swish.overrides", "swish.simulator", "swish.pricer", "swish.backtest", "swish.scheduler", "swish.ui",
+]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "archive imports only common and db"
+type = "forbidden"
+source_modules = ["swish.archive"]
+forbidden_modules = [
+    "swish.collectors", "swish.parsers", "swish.features", "swish.models", "swish.overrides",
+    "swish.simulator", "swish.pricer", "swish.backtest", "swish.scheduler", "swish.ui",
+]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "collectors import only common, db and archive"
+type = "forbidden"
+source_modules = ["swish.collectors"]
+forbidden_modules = [
+    "swish.parsers", "swish.features", "swish.models", "swish.overrides", "swish.simulator",
+    "swish.pricer", "swish.backtest", "swish.scheduler", "swish.ui",
+]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "parsers import only common, db and archive"
+type = "forbidden"
+source_modules = ["swish.parsers"]
+forbidden_modules = [
+    "swish.collectors", "swish.features", "swish.models", "swish.overrides", "swish.simulator",
+    "swish.pricer", "swish.backtest", "swish.scheduler", "swish.ui",
+]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "features import only common and db"
+type = "forbidden"
+source_modules = ["swish.features"]
+forbidden_modules = [
+    "swish.archive", "swish.collectors", "swish.parsers", "swish.models", "swish.overrides",
+    "swish.simulator", "swish.pricer", "swish.backtest", "swish.scheduler", "swish.ui",
+]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "models import only common, db and features"
+type = "forbidden"
+source_modules = ["swish.models"]
+forbidden_modules = [
+    "swish.archive", "swish.collectors", "swish.parsers", "swish.overrides", "swish.simulator",
+    "swish.pricer", "swish.backtest", "swish.scheduler", "swish.ui",
+]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "overrides import only common and db"
+type = "forbidden"
+source_modules = ["swish.overrides"]
+forbidden_modules = [
+    "swish.archive", "swish.collectors", "swish.parsers", "swish.features", "swish.models",
+    "swish.simulator", "swish.pricer", "swish.backtest", "swish.scheduler", "swish.ui",
+]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "simulator imports only common, db, features, models and overrides"
+type = "forbidden"
+source_modules = ["swish.simulator"]
+forbidden_modules = [
+    "swish.archive", "swish.collectors", "swish.parsers", "swish.pricer", "swish.backtest",
+    "swish.scheduler", "swish.ui",
+]
+allow_indirect_imports = true
+
+# "The simulator's run files" will be one module of the simulator. Until it has a name, the pricer and
+# the UI are allowed the simulator's top level.
+[[tool.importlinter.contracts]]
+name = "pricer imports only common, db and the simulator's run files"
+type = "forbidden"
+source_modules = ["swish.pricer"]
+forbidden_modules = [
+    "swish.archive", "swish.collectors", "swish.parsers", "swish.features", "swish.models",
+    "swish.overrides", "swish.backtest", "swish.scheduler", "swish.ui",
+]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "backtest imports only common, db, features, models, overrides, simulator and pricer"
+type = "forbidden"
+source_modules = ["swish.backtest"]
+forbidden_modules = [
+    "swish.archive", "swish.collectors", "swish.parsers", "swish.scheduler", "swish.ui",
+]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "scheduler imports every folder above it, and never the ui"
+type = "forbidden"
+source_modules = ["swish.scheduler"]
+forbidden_modules = ["swish.ui"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "ui imports only common, db, overrides and the simulator's run files"
+type = "forbidden"
+source_modules = ["swish.ui"]
+forbidden_modules = [
+    "swish.archive", "swish.collectors", "swish.parsers", "swish.features", "swish.models",
+    "swish.pricer", "swish.backtest", "swish.scheduler",
+]
+allow_indirect_imports = true
