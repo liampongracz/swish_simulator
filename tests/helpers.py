@@ -1,6 +1,7 @@
 """Helpers the tests share. Fixtures are in conftest.py."""
 
 import subprocess
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from swish.common import Environment, Paths
@@ -12,9 +13,34 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 FAKE_KEY = "-".join(["fake"] * 6)
 
 
+class FakeClock:
+    """A clock a test sets. ``sleep`` moves it forward at once, and ``slept`` lists every pause asked for."""
+
+    def __init__(self, start: datetime = datetime(2025, 11, 19, 11, 5, 12, tzinfo=UTC)) -> None:
+        self.time = start
+        self.slept: list[float] = []
+
+    def now(self) -> datetime:
+        return self.time
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.advance(seconds)
+
+    def advance(self, seconds: float) -> None:
+        self.time += timedelta(seconds=max(seconds, 0.0))
+
+
 def make_paths(home: Path, environment: Environment, checkout: str = WORKING_CLONE) -> Paths:
     """Paths for an environment, as if the code ran from the working clone or the live copy in ``home``."""
     return Paths(environment=environment, home=home, checkout=home / checkout)
+
+
+def copy_component_settings(paths: Paths) -> None:
+    """Give a stand-in checkout the repository's own settings files, which every program needs to start."""
+    paths.config_dir.mkdir(parents=True, exist_ok=True)
+    for file in (REPO_ROOT / "config").glob("*.toml"):
+        (paths.config_dir / file.name).write_text(file.read_text())
 
 
 def git(folder: Path, *arguments: str) -> None:

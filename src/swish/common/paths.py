@@ -103,6 +103,39 @@ class Paths:
     def archive(self) -> Path:
         return self.data / "archive"
 
+    # The raw archive. Its folders for sources, endpoints, seasons and dates are laid out by
+    # swish.archive.layout; the folders and files below are the archive's own bookkeeping.
+
+    @property
+    def archive_rejected(self) -> Path:
+        """Files a collector's check turned down, kept for inspection in the same layout as the rest."""
+        return self.archive / "_rejected"
+
+    @property
+    def archive_staging(self) -> Path:
+        """Where a file is written in full before it appears in the archive under its own name."""
+        return self.archive / "_staging"
+
+    @property
+    def archive_pending(self) -> Path:
+        """One link for each companion file that the manifest hasn't loaded yet."""
+        return self.archive / "_pending"
+
+    @property
+    def archive_file_id_file(self) -> Path:
+        """The next file ID to hand out."""
+        return self.archive / "_next_file_id"
+
+    @property
+    def archive_lock_file(self) -> Path:
+        """The file a program locks while it takes a file ID, so two programs never take the same one."""
+        return self.archive / "_lock"
+
+    @property
+    def archive_readme(self) -> Path:
+        """A short note for a person browsing the archive by hand."""
+        return self.archive / "README.txt"
+
     @property
     def plans(self) -> Path:
         return self.data / "plans"
@@ -134,6 +167,19 @@ class Paths:
     @property
     def state(self) -> Path:
         return self.data / "state"
+
+    @property
+    def host_state(self) -> Path:
+        """One lock file and one state file for each host the collectors call."""
+        return self.state / "hosts"
+
+    def host_lock_file(self, host: str) -> Path:
+        """The file a program locks while it calls ``host``, so two programs never call it together."""
+        return self.host_state / f"{host}.lock"
+
+    def host_state_file(self, host: str) -> Path:
+        """When ``host`` was last called, and whether it has been stopped after failures."""
+        return self.host_state / f"{host}.json"
 
     @property
     def logs(self) -> Path:

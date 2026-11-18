@@ -1,0 +1,50 @@
+# Settings for the data collectors.
+#
+# One table for each host the collectors call. Every swish program shares these rules: a lock for each
+# host lets one request through at a time, and the next waits until the gap has passed. The values are
+# the ones in the Data collectors tab, section "Pace, retries and blocks".
+#
+#   min_gap_seconds, max_gap_seconds   the wait between two requests, picked at random in this range
+#   timeout_seconds                    how long one request may take
+#   retry_after_seconds                the wait before each further try of a failed pull; empty for none
+#   stop_after_failures                failed pulls in a row before the host is left alone (optional)
+#   stop_for_seconds                   how long it is then left alone
+
+# Game files, reference data, season dashboards and the lineups file.
+[hosts."stats.nba.com"]
+min_gap_seconds = 2.0
+max_gap_seconds = 3.0
+timeout_seconds = 30
+retry_after_seconds = [30, 120, 600]
+stop_after_failures = 3
+stop_for_seconds = 3600
+
+# The live play-by-play feed and the schedule file.
+[hosts."cdn.nba.com"]
+min_gap_seconds = 1.0
+max_gap_seconds = 1.0
+timeout_seconds = 30
+retry_after_seconds = [30, 120, 600]
+stop_after_failures = 3
+stop_for_seconds = 3600
+
+# Injury report files. A report that isn't there yet is tried again 2, 5 and 10 minutes after its time.
+[hosts."ak-static.cms.nba.com"]
+min_gap_seconds = 1.0
+max_gap_seconds = 1.0
+timeout_seconds = 30
+retry_after_seconds = [120, 180, 300]
+
+# The referee assignments page: one request every 10 minutes at most, and a failure waits for the next poll.
+[hosts."official.nba.com"]
+min_gap_seconds = 600
+max_gap_seconds = 600
+timeout_seconds = 30
+retry_after_seconds = []
+
+# The Odds API. A timed snapshot can't wait, so it is retried three times within a minute.
+[hosts."api.the-odds-api.com"]
+min_gap_seconds = 1.0
+max_gap_seconds = 1.0
+timeout_seconds = 20
+retry_after_seconds = [5, 15, 30]
