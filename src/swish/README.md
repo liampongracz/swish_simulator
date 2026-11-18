@@ -27,6 +27,6 @@ Rules that hold in every folder:
 - SQL lives only in `database/migrations` and in a `queries.py` module inside the component that needs it.
 - Only `common` knows paths. No other module joins folder names together.
 
-`cli.py` here will be the `swish` command, which gathers each component's commands.
+`cli.py` here is the `swish` command, which gathers each component's commands.
 
 Design: [Repository layout](https://docs.google.com/document/d/1dSMqilE7oqz1ozIgC_x8L93159iwZ1p5DiAaTuVWcJY/edit?tab=t.qmn354hhu5b0), section "The code".

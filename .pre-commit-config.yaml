@@ -1,0 +1,60 @@
+# Checks that run before each commit. Set up once in a checkout with `uv run pre-commit install`.
+# GitHub runs the same checks on every push.
+#
+# ruff and uv run from this checkout's own .venv, so their versions come from uv.lock and nowhere else.
+# The other hooks are pinned here, and pre-commit keeps them in its own cache.
+default_install_hook_types: [pre-commit]
+
+repos:
+  - repo: local
+    hooks:
+      - id: uv-lock
+        name: uv.lock matches pyproject.toml
+        entry: uv lock
+        language: system
+        files: ^(pyproject\.toml|uv\.lock)$
+        pass_filenames: false
+      - id: ruff-check
+        name: ruff check
+        entry: .venv/bin/ruff check --fix --force-exclude
+        language: system
+        types_or: [python, pyi]
+        require_serial: true
+      - id: ruff-format
+        name: ruff format
+        entry: .venv/bin/ruff format --force-exclude
+        language: system
+        types_or: [python, pyi]
+        require_serial: true
+      - id: no-data-files
+        name: block data files
+        entry: Data never goes in git. It lives under ~/projects/NBA_SIM/data. Test fixtures are the one exception.
+        language: fail
+        files: \.(duckdb|wal|parquet|arrow|feather|sqlite3?|db|pkl|pickle|npy|npz|h5|hdf5)$
+        exclude: ^tests/fixtures/
+      - id: no-settings-file
+        name: block the outside settings file
+        entry: config.toml holds keys and belongs in ~/projects/NBA_SIM/settings, never in git.
+        language: fail
+        files: (^|/)(config\.toml|\.env(\..*)?)$
+        exclude: ^\.streamlit/config\.toml$
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-added-large-files
+        name: block files over 1 MB
+        args: [--maxkb=1024]
+        exclude: ^tests/fixtures/
+      - id: detect-private-key
+      - id: check-merge-conflict
+      - id: check-toml
+      - id: check-yaml
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+        name: scan for keys

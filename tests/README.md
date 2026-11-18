@@ -10,6 +10,8 @@ Tests mirror `src/swish`: one folder per component, plus cross-component tests a
 Rules:
 
 - Fast tests run in seconds on every commit; slow ones (the recorded day, a full rebuild) run before a deploy.
+  `uv run pytest` runs the fast ones. A slow test is marked `@pytest.mark.slow` and runs with
+  `uv run pytest -m slow`.
 - No test calls a real source. A collector is tested against saved responses.
 - Tests never touch live data. They run in their own environment, in a temporary folder removed afterwards.
 
