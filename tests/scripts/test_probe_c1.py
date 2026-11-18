@@ -9,6 +9,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import pytest
+import requests
 
 from scripts.probe_c1 import analysis, fetch, report, sections, watch
 from tests.helpers import FAKE_KEY
@@ -58,13 +59,13 @@ def lineups_file(day: date) -> dict[str, Any]:
     return {"games": [{"gameId": "0022600200", **teams}]}
 
 
-def box_score(*, numbers: bool) -> dict[str, Any]:
+def box_score(*, numbers: bool, broadcasters: bool = True) -> dict[str, Any]:
     players = [
         {"personId": index, "statistics": {"points": int(numbers), "minutes": "12:00"}} for index in range(9)
     ]
-    return {
-        "boxScore": {"homeTeam": {"players": players}, "awayTeam": {"players": players}, "officials": [1, 2]}
-    }
+    teams = {"homeTeam": {"players": players}, "awayTeam": {"players": players}}
+    shown_on = {"nationalBroadcasters": ["a network"] if broadcasters else []}
+    return {"boxScore": {**teams, "officials": [1, 2], "broadcasters": shown_on}}
 
 
 class Hosts:
@@ -96,10 +97,13 @@ class Hosts:
             return Response(200 if named_right and not in_break else 403)
         if host == "stats.nba.com" and "daily_lineups" in path:
             day = datetime.strptime(path[-13:-5], "%Y%m%d").date()
-            return Response(404) if day.year == 2022 else Response(payload=lineups_file(day))
+            if day.year == 2022:
+                raise requests.TooManyRedirects("Exceeded 5 redirects.")
+            return Response(payload=lineups_file(day))
         if host == "stats.nba.com":
+            old = parameters["GameID"].startswith("00221")
             empty = path.endswith("boxscorehustlev2") and parameters["GameID"] == "0022100001"
-            return Response(payload=box_score(numbers=not empty))
+            return Response(payload=box_score(numbers=not empty, broadcasters=not old))
         assert host == "api.the-odds-api.com" and parameters.pop("apiKey") == FAKE_KEY
         charged = 0 if path.endswith("events") else 30 if "historical" in path else 3
         events = [{"id": "a", "bookmakers": [{"key": "pinnacle"}, {"key": "fanduel"}]}]
@@ -196,7 +200,9 @@ def test_the_lineups_check_reads_the_stamps_as_eastern(tmp_path: Path, hosts: Ho
     files = {file["day"]: file for file in result["files"]}
     assert files[TODAY.isoformat()]["teams_expected"] == 2
     assert files[YESTERDAY.isoformat()]["teams_confirmed"] == 2
-    assert files["2022-01-15"]["status"] == 404
+    # A redirect that goes in a circle is an answer, and it doesn't stop the check or get asked twice.
+    assert files["2022-01-15"]["status"] == fetch.REDIRECT_LOOP
+    assert [url for _, url in hosts.calls].count(sections.LINEUPS.format(date(2022, 1, 15))) == 1
     assert files["2026-01-15"]["roster_statuses"] == {"": 10, "Inactive": 2}
 
 
@@ -208,6 +214,11 @@ def test_the_stats_check_names_the_endpoint_that_serves_empty_numbers(tmp_path: 
     assert hustle["games"][0]["empty_lists"] == [
         "boxScore.awayTeam.players with numbers",
         "boxScore.homeTeam.players with numbers",
+    ]
+    # A list that is empty for reasons of the game, not the season, is reported and doesn't count.
+    assert hustle["games"][1]["in_full"]
+    assert hustle["games"][1]["empty_lists_that_vary_by_game"] == [
+        "boxScore.broadcasters.nationalBroadcasters"
     ]
     assert len(hosts.calls) == 28
 

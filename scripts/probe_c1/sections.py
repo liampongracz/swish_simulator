@@ -51,6 +51,9 @@ GAMES_2021_22 = {
     "the last game of the Finals": "0042100406",
 }
 REFERENCE_GAME = "0022500615"
+# Lists that are empty in some games for reasons that have nothing to do with the season: a game need
+# not have a national broadcaster, and a team need not have an inactive player.
+VARIES_BY_GAME = ("broadcasters", "inactives")
 
 # Nine US books and Pinnacle. The real list is settled with the books seed file; ten books are what
 # the price check needs, because up to ten are charged as one region.
@@ -372,7 +375,8 @@ def probe_stats(fetcher: Fetcher) -> dict[str, Any]:
         }
         for label, game in GAMES_2021_22.items():
             status, measured = ask(endpoint, game)
-            missing = analysis.missing_against(reference, measured)
+            empty = analysis.missing_against(reference, measured)
+            missing = [path for path in empty if not any(word in path.lower() for word in VARIES_BY_GAME)]
             row["games"].append(
                 {
                     "game": label,
@@ -380,6 +384,7 @@ def probe_stats(fetcher: Fetcher) -> dict[str, Any]:
                     "status": status,
                     "in_full": status == 200 and bool(reference) and not missing,
                     "empty_lists": missing,
+                    "empty_lists_that_vary_by_game": [path for path in empty if path not in missing],
                     "shape": measured,
                 }
             )

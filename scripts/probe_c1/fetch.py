@@ -31,6 +31,10 @@ PACE = {STATS_HOST: 2.5}
 DEFAULT_PACE = 1.0
 TIMEOUT = 30
 STOP_AFTER = 3
+# stats.nba.com answers for a lineups file it doesn't have by redirecting in a circle. That is an answer,
+# not a failure, so it is given this status, kept, and not asked again. A short limit ends the circle early.
+REDIRECT_LOOP = 310
+MOST_REDIRECTS = 5
 KEPT_HEADERS = (
     "date",
     "last-modified",
@@ -89,6 +93,7 @@ class Fetcher:
         self.secret = secret
         self.fresh = fresh
         self.session = requests.Session()
+        self.session.max_redirects = MOST_REDIRECTS
         self.made: dict[str, int] = {}
         self._last_call: dict[str, float] = {}
         self._failures: dict[str, int] = {}
@@ -137,6 +142,7 @@ class Fetcher:
             raise FetchFailedError(f"{host} failed {STOP_AFTER} times in a row, so it isn't called again.")
 
         response = None
+        looped = False
         for attempt in (1, 2):
             self._wait(host)
             try:
@@ -147,6 +153,9 @@ class Fetcher:
                     headers=headers_for(host) | ({"Range": "bytes=0-0"} if method == "RANGE" else {}),
                     timeout=TIMEOUT,
                 )
+            except requests.TooManyRedirects:
+                looped = True
+                break
             except requests.RequestException as error:
                 problem = self.redact(f"{type(error).__name__}: {error}")
             else:
@@ -158,21 +167,25 @@ class Fetcher:
             if attempt == 2 or self._failures[host] >= STOP_AFTER or problem == "status 429":
                 raise FetchFailedError(f"{name} failed: {problem}")
             time.sleep(15)
-        assert response is not None
         self._failures[host] = 0
 
-        status = 200 if method == "RANGE" and response.status_code == 206 else response.status_code
+        if looped or response is None:
+            status, headers, body = REDIRECT_LOOP, {}, b""
+        else:
+            status = 200 if method == "RANGE" and response.status_code == 206 else response.status_code
+            headers = {key: response.headers[key] for key in KEPT_HEADERS if key in response.headers}
+            body = response.content if method == "GET" else b""
         reply = Reply(
             url=shown,
             status=status,
-            headers={key: response.headers[key] for key in KEPT_HEADERS if key in response.headers},
-            body=response.content if method == "GET" else b"",
+            headers=headers,
+            body=body,
             fetched_at=datetime.now(UTC).isoformat(timespec="seconds"),
             from_cache=False,
         )
         # A found file and a plainly missing one are remembered. Anything else is asked again next time.
-        if reuse and (reply.ok or (method != "GET" and status in (403, 404))):
-            self._remember(name, reply, keep_body=method == "GET")
+        if reuse and (reply.ok or looped or (method != "GET" and status in (403, 404))):
+            self._remember(name, reply, keep_body=method == "GET" and reply.ok)
         return reply
 
     def forgive(self, host: str) -> None:

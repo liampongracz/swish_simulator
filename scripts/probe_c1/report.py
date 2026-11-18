@@ -164,7 +164,10 @@ def _lineups(result: dict[str, Any]) -> list[str]:
         for file in result["files"]
     ]
     header = ["Day", "Status", "Teams", "Expected", "Confirmed", "Last changed, by the host", "Time fields"]
-    return [*lines, *_table(header, rows)]
+    note = (
+        "Status 310 stands for a redirect that goes in a circle, which is how the host answers for some days."
+    )
+    return [*lines, *_table(header, rows), "", note]
 
 
 def _watch(result: dict[str, Any]) -> list[str]:
@@ -235,5 +238,11 @@ def _stats(result: dict[str, Any]) -> list[str]:
             problems = (
                 f"The 2025-26 game to compare with wasn't served (status {endpoint['reference_status']})."
             )
-        rows.append([endpoint["endpoint"], "yes" if endpoint["in_full"] else "NO", problems])
-    return _table(["Endpoint", "Serves 2021-22 in full", "What is missing"], rows)
+        varies = sorted(
+            {path for game in endpoint["games"] for path in game.get("empty_lists_that_vary_by_game", [])}
+        )
+        rows.append(
+            [endpoint["endpoint"], "yes" if endpoint["in_full"] else "NO", problems, ", ".join(varies)]
+        )
+    header = ["Endpoint", "Serves 2021-22 in full", "What is missing", "Empty in some games, and not counted"]
+    return _table(header, rows)
