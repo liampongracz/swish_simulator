@@ -1,7 +1,8 @@
-"""The environment guard: a live program starts only from the live copy, with nothing uncommitted.
+"""The environment guard: a live program starts only from the live copy, at a commit pushed to main,
+with nothing uncommitted.
 
-The commit recorded with every run is then always the code that ran. The other half of the guard,
-which keeps one environment from writing another's data, is ``Paths.writable``.
+The commit recorded with every run is then always the code that ran, and GitHub always holds it. The
+other half of the guard, which keeps one environment from writing another's data, is ``Paths.writable``.
 """
 
 from swish.common.checkout import Checkout
@@ -30,4 +31,15 @@ def check_start(paths: Paths, checkout: Checkout) -> None:
             f"The live copy at {checkout.root} has uncommitted changes: {shown}"
             f"{f' and {more} more' if more > 0 else ''}. "
             "Make the change in the working clone and deploy it."
+        )
+    if checkout.on_main is None:
+        raise StartupError(
+            f"The live copy at {checkout.root} has no origin/main to check its commit against. "
+            "Run `git fetch origin` in the live copy."
+        )
+    if not checkout.on_main:
+        raise StartupError(
+            f"The live copy at {checkout.root} is at commit {checkout.commit[:7]}, "
+            "which isn't on origin/main. Only commits pushed to main run live. "
+            "Make the change in the working clone, push it to main and deploy it."
         )

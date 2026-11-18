@@ -11,8 +11,8 @@ Paths, settings, the clock, logging and the environment guard. Only this folder 
 | --- | --- |
 | `environment.py` | The three environments (live, dev and test) and `SWISH_ENV`, which chooses one. Unset means dev. |
 | `paths.py` | `Paths`: every folder and file swish uses, worked out from `SWISH_HOME` and the environment. |
-| `checkout.py` | Which copy of the repository is running, its commit and whether it has changes. |
-| `guard.py` | Stops a live program that isn't running from a clean live copy. |
+| `checkout.py` | Which copy of the repository is running, its commit, whether it has changes and whether the commit is on `origin/main`. |
+| `guard.py` | Stops a live program unless it runs from a clean live copy at a commit on `origin/main`. |
 | `settings.py` | The settings models and the one loader, which stops on an unknown key or a bad value. |
 | `runtime.py` | `start()`, which does all of the above once and returns a `Runtime`. |
 | `doctor.py`, `cli.py` | The `swish doctor` command. |

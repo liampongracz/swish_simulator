@@ -47,8 +47,10 @@ Three rules keep the environments apart, and `swish` enforces them:
 
 - **A program writes data only below its own environment's folder.** A command in dev that tries to write
   under `data/live` is stopped, even through a symbolic link.
-- **A live program starts only from the live copy, with nothing uncommitted.** `SWISH_ENV=live` in the
-  working clone, or in a live copy edited by hand, stops before it does anything.
+- **A live program starts only from the live copy, at a commit pushed to main, with nothing uncommitted.**
+  `SWISH_ENV=live` in the working clone stops before it does anything, and so does a live copy with a file
+  edited by hand or a commit made there that isn't on `origin/main`. The check uses `origin/main` as of
+  the live copy's last fetch, which the deploy command does first.
 - **A program stops on a setting it doesn't know.** A mistyped key in any settings file is reported when
   the program starts, with the file and the key.
 
