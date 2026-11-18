@@ -90,7 +90,7 @@ def plan() -> None:
         f"  injuries   ak-static.cms.nba.com: about {2 + 18 + 216 + fridays} existence checks, one a second,",
         f"             and no downloads. {fridays} are one Friday report a week over five seasons, and",
         "             each Friday without a report adds up to 6 more.",
-        f"  lineups    the schedule file and {2 + len(sections.BACKFILL_SEASONS)} lineups files",
+        f"  lineups    the schedule file and up to {4 + len(sections.BACKFILL_SEASONS)} lineups files",
         f"  stats      stats.nba.com: {stats} requests, 2.5 seconds apart",
         "",
         "odds --spend",
