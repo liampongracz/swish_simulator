@@ -1,0 +1,190 @@
+"""Where everything sits on disk. No other module in swish joins folder names together."""
+
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+
+from swish.common.environment import ENV_VARIABLE, Environment, current_environment
+from swish.common.errors import StartupError, WrongEnvironmentError
+
+HOME_VARIABLE = "SWISH_HOME"
+DEFAULT_HOME = Path("~/projects/NBA_SIM")
+WORKING_CLONE = "swish_sim"
+LIVE_COPY = "swish_sim_live"
+DATABASE_FILE = "swish.duckdb"
+
+# The folders inside data/live and data/dev, as the Repository layout tab lists them.
+DATA_FOLDERS = (
+    "db",
+    "archive",
+    "plans",
+    "models",
+    "features",
+    "contexts",
+    "runs",
+    "backtests",
+    "exports",
+    "state",
+    "logs",
+)
+
+
+@dataclass(frozen=True)
+class Paths:
+    """Every path swish uses, for one environment.
+
+    ``home`` is the NBA_SIM folder and ``checkout`` is the copy of the repository this code runs from.
+    """
+
+    environment: Environment
+    home: Path
+    checkout: Path
+
+    # The home folder.
+
+    @property
+    def working_clone(self) -> Path:
+        return self.home / WORKING_CLONE
+
+    @property
+    def live_copy(self) -> Path:
+        return self.home / LIVE_COPY
+
+    @property
+    def settings_dir(self) -> Path:
+        return self.home / "settings"
+
+    @property
+    def settings_file(self) -> Path:
+        """The outside settings file: keys and this Mac's own settings. Never in git."""
+        return self.settings_dir / "config.toml"
+
+    # The data, which is separate for each environment.
+
+    @property
+    def data_root(self) -> Path:
+        """The folder that holds every environment's data folder."""
+        return self.home / "data"
+
+    @property
+    def data(self) -> Path:
+        """This environment's data folder. Everything a program writes goes below it."""
+        return self.data_root / self.environment.value
+
+    @property
+    def data_folders(self) -> tuple[Path, ...]:
+        return tuple(self.data / name for name in DATA_FOLDERS)
+
+    @property
+    def db(self) -> Path:
+        return self.data / "db"
+
+    @property
+    def database_file(self) -> Path:
+        return self.db / DATABASE_FILE
+
+    @property
+    def archive(self) -> Path:
+        return self.data / "archive"
+
+    @property
+    def plans(self) -> Path:
+        return self.data / "plans"
+
+    @property
+    def models(self) -> Path:
+        return self.data / "models"
+
+    @property
+    def features(self) -> Path:
+        return self.data / "features"
+
+    @property
+    def contexts(self) -> Path:
+        return self.data / "contexts"
+
+    @property
+    def runs(self) -> Path:
+        return self.data / "runs"
+
+    @property
+    def backtests(self) -> Path:
+        return self.data / "backtests"
+
+    @property
+    def exports(self) -> Path:
+        return self.data / "exports"
+
+    @property
+    def state(self) -> Path:
+        return self.data / "state"
+
+    @property
+    def logs(self) -> Path:
+        return self.data / "logs"
+
+    # The checkout, which the code reads and never writes.
+
+    @property
+    def config_dir(self) -> Path:
+        return self.checkout / "config"
+
+    @property
+    def migrations_dir(self) -> Path:
+        return self.checkout / "database" / "migrations"
+
+    @property
+    def seeds_dir(self) -> Path:
+        return self.checkout / "database" / "seeds"
+
+    def writable(self, target: Path) -> Path:
+        """Return ``target`` if this environment may write there, and raise if it may not.
+
+        A program writes data only below its own environment's data folder. Symbolic links and ``..``
+        are followed first, so a link from data/dev into data/live doesn't get around the rule.
+        Everything that writes a file calls this.
+        """
+        resolved = target.expanduser().resolve()
+        others = [self.data_root / env.value for env in Environment if env is not self.environment]
+        for other in others:
+            if resolved.is_relative_to(other.resolve()):
+                raise WrongEnvironmentError(
+                    f"A program in the {self.environment.value} environment can't write to {target}, "
+                    f"which is under {other}."
+                )
+        if resolved.is_relative_to(self.data_root.resolve()) and not resolved.is_relative_to(
+            self.data.resolve()
+        ):
+            raise WrongEnvironmentError(
+                f"A program in the {self.environment.value} environment can't write to {target}. "
+                f"It writes data only below {self.data}."
+            )
+        return target
+
+
+def find_checkout() -> Path:
+    """The copy of the repository this code runs from. The package is always installed from one."""
+    checkout = Path(__file__).resolve().parents[3]
+    if not (checkout / "pyproject.toml").is_file():
+        raise StartupError(
+            f"swish isn't running from a checkout of the repository: {checkout} has no pyproject.toml. "
+            "Run `uv sync` inside the checkout."
+        )
+    return checkout
+
+
+def resolve_paths(environ: Mapping[str, str] | None = None) -> Paths:
+    """Work out the environment and every path from SWISH_ENV and SWISH_HOME."""
+    environ = os.environ if environ is None else environ
+    environment = current_environment(environ)
+    home_value = environ.get(HOME_VARIABLE, "")
+    if environment is Environment.TEST and not home_value:
+        raise StartupError(
+            f"{ENV_VARIABLE}=test needs {HOME_VARIABLE} set to a temporary folder, "
+            "so a test can never write under the real home folder."
+        )
+    home = Path(home_value).expanduser() if home_value else DEFAULT_HOME.expanduser()
+    if not home.is_absolute():
+        raise StartupError(f'{HOME_VARIABLE} is "{home_value}". It must be a full path.')
+    return Paths(environment=environment, home=home, checkout=find_checkout())

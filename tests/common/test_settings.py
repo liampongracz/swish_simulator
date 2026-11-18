@@ -1,0 +1,156 @@
+"""The loader reads every settings file and stops on anything it doesn't know."""
+
+import re
+from pathlib import Path
+
+import pytest
+from pydantic import Field
+
+from swish.common import Environment, Settings, SettingsError, SettingsModel
+from swish.common.settings import EXAMPLE_FILE, load_settings
+from tests.helpers import FAKE_KEY, REPO_ROOT, make_paths
+
+A_KEY = FAKE_KEY
+
+
+def write_local(home: Path, text: str) -> None:
+    file = make_paths(home, Environment.DEV).settings_file
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text)
+
+
+def problems(home: Path, model: type[Settings] = Settings) -> list[str]:
+    with pytest.raises(SettingsError) as caught:
+        load_settings(make_paths(home, Environment.DEV), model)
+    return caught.value.problems
+
+
+# The outside file, settings/config.toml.
+
+
+def test_no_outside_file_means_nothing_is_set(home: Path) -> None:
+    settings = load_settings(make_paths(home, Environment.DEV))
+    assert settings.local.odds_api.key is None
+    assert "odds_api.key" in settings.local.unset()
+
+
+def test_a_valid_file_loads_and_keeps_its_keys_hidden(home: Path) -> None:
+    write_local(home, f'[odds_api]\nkey = "{A_KEY}"\n\n[backup]\ntarget = "/Volumes/Backup/NBA_SIM"\n')
+    settings = load_settings(make_paths(home, Environment.DEV))
+    assert settings.local.odds_api.key is not None
+    assert settings.local.odds_api.key.get_secret_value() == A_KEY
+    assert A_KEY not in repr(settings)
+    assert settings.local.backup.target == Path("/Volumes/Backup/NBA_SIM")
+    assert "odds_api.key" not in settings.local.unset()
+
+
+def test_an_unknown_setting_stops_the_program(home: Path) -> None:
+    write_local(home, f'[odds_api]\nkee = "{A_KEY}"\n')
+    [problem] = problems(home)
+    assert "unknown setting odds_api.kee" in problem
+    assert "config.toml" in problem
+
+
+def test_an_unknown_table_stops_the_program(home: Path) -> None:
+    write_local(home, '[oddsapi]\nkey = "x"\n')
+    assert any("unknown setting oddsapi" in problem for problem in problems(home))
+
+
+def test_a_value_of_the_wrong_type_stops_the_program(home: Path) -> None:
+    write_local(home, "[odds_api]\nkey = 12345\n")
+    [problem] = problems(home)
+    assert "odds_api.key" in problem
+
+
+def test_an_empty_key_stops_the_program(home: Path) -> None:
+    write_local(home, '[odds_api]\nkey = ""\n')
+    assert "odds_api.key" in problems(home)[0]
+
+
+def test_a_file_that_is_not_toml_stops_the_program(home: Path) -> None:
+    write_local(home, "[odds_api\nkey = \n")
+    assert "can't be read as TOML" in problems(home)[0]
+
+
+def test_every_problem_is_reported_at_once_and_no_value_is_shown(home: Path) -> None:
+    write_local(home, f'[odds_api]\nkee = "{A_KEY}"\n\n[pushover]\napp_token = 7\nextra = "{A_KEY}"\n')
+    found = problems(home)
+    assert len(found) == 3
+    assert A_KEY not in "\n".join(found)
+
+
+def test_the_example_file_has_exactly_the_shape_the_loader_accepts(home: Path) -> None:
+    example = (REPO_ROOT / "config" / EXAMPLE_FILE).read_text()
+    # As shipped, with every line commented out, it is a valid file that sets nothing.
+    write_local(home, example)
+    assert load_settings(make_paths(home, Environment.DEV)).local.unset() != []
+    # With its settings uncommented, every key is one the loader knows, and none is left out.
+    write_local(home, re.sub(r"^# (\[|\w+ = )", r"\1", example, flags=re.MULTILINE))
+    assert load_settings(make_paths(home, Environment.DEV)).local.unset() == []
+
+
+# A component's file, config/<name>.toml. No component has settings yet, so these use a stand-in.
+
+
+class PricerSettings(SettingsModel):
+    min_edge: float = Field(ge=0, le=1)
+    books: list[str]
+
+
+class SettingsWithPricer(Settings):
+    pricer: PricerSettings
+
+
+def write_config(home: Path, name: str, text: str) -> None:
+    folder = make_paths(home, Environment.DEV).config_dir
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_text(text)
+
+
+def test_a_components_file_loads(home: Path) -> None:
+    write_config(home, "pricer.toml", 'min_edge = 0.03\nbooks = ["a", "b"]\n')
+    settings = load_settings(make_paths(home, Environment.DEV), SettingsWithPricer)
+    assert settings.pricer.min_edge == 0.03
+    assert settings.pricer.books == ["a", "b"]
+
+
+def test_a_value_out_of_range_stops_the_program(home: Path) -> None:
+    write_config(home, "pricer.toml", 'min_edge = 3.0\nbooks = ["a"]\n')
+    [problem] = problems(home, SettingsWithPricer)
+    assert "pricer.toml" in problem
+    assert "min_edge" in problem
+
+
+def test_an_unknown_setting_in_a_components_file_stops_the_program(home: Path) -> None:
+    write_config(home, "pricer.toml", 'min_edge = 0.03\nbooks = ["a"]\nmin_egde = 0.05\n')
+    [problem] = problems(home, SettingsWithPricer)
+    assert "unknown setting min_egde" in problem
+
+
+def test_a_missing_setting_stops_the_program(home: Path) -> None:
+    write_config(home, "pricer.toml", "min_edge = 0.03\n")
+    assert "books" in problems(home, SettingsWithPricer)[0]
+
+
+def test_a_text_value_is_never_read_as_a_number(home: Path) -> None:
+    write_config(home, "pricer.toml", 'min_edge = "0.03"\nbooks = ["a"]\n')
+    assert "min_edge" in problems(home, SettingsWithPricer)[0]
+
+
+def test_a_components_missing_file_stops_the_program(home: Path) -> None:
+    assert any(
+        "pricer.toml: the file is missing" in problem for problem in problems(home, SettingsWithPricer)
+    )
+
+
+def test_a_settings_file_swish_does_not_know_stops_the_program(home: Path) -> None:
+    write_config(home, "pricr.toml", "min_edge = 0.03\n")
+    write_config(home, EXAMPLE_FILE, "# the example is not a settings file\n")
+    [problem] = problems(home)
+    assert "pricr.toml: not a settings file swish knows" in problem
+
+
+def test_the_repositorys_own_settings_files_load(home: Path) -> None:
+    paths = make_paths(home, Environment.DEV)
+    real = type(paths)(environment=paths.environment, home=home, checkout=REPO_ROOT)
+    assert load_settings(real) == Settings()

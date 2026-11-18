@@ -1,16 +1,21 @@
-"""The swish command starts and reports where it runs from."""
+"""The swish command starts, reports where it runs from, and refuses to start on a bad setup."""
 
 import sys
+from pathlib import Path
 
+import pytest
+import typer
 from typer.testing import CliRunner
 
-from swish.cli import app
+from swish.cli import app, create_app
+from swish.common import Environment, Runtime
+from tests.helpers import FAKE_KEY
 
 
-def test_help_lists_the_command() -> None:
+def test_help_lists_the_commands() -> None:
     result = CliRunner().invoke(app, ["--help"])
     assert result.exit_code == 0
-    assert "swish" in result.output.lower()
+    assert "doctor" in result.output
 
 
 def test_version_shows_the_checkout_and_environment() -> None:
@@ -18,3 +23,69 @@ def test_version_shows_the_checkout_and_environment() -> None:
     assert result.exit_code == 0
     assert result.output.startswith("swish ")
     assert sys.prefix in result.output
+
+
+def test_doctor_sets_up_a_new_home_folder(home: Path) -> None:
+    result = CliRunner().invoke(app, ["doctor"], env={"SWISH_ENV": "dev"})
+    assert result.exit_code == 0, result.output
+    assert "created" in result.output
+    assert (home / "data" / "dev" / "db").is_dir()
+    assert not (home / "data" / "live").exists()
+
+
+def test_doctor_exits_with_an_error_when_a_check_fails(home: Path) -> None:
+    result = CliRunner().invoke(app, ["doctor"], env={"SWISH_ENV": "live"})
+    assert result.exit_code == 1
+    assert "FAIL" in result.output
+
+
+# Every other command goes through the start: paths, the guard and the settings.
+
+
+def app_with_probe() -> tuple[typer.Typer, list[Runtime]]:
+    """The real command plus one stand-in command, which records what it was started with."""
+    started: list[Runtime] = []
+    probe_app = create_app()
+
+    @probe_app.command()
+    def probe(context: typer.Context) -> None:
+        started.append(context.obj)
+
+    return probe_app, started
+
+
+def test_a_command_is_handed_its_runtime(home: Path) -> None:
+    probe_app, started = app_with_probe()
+    result = CliRunner().invoke(probe_app, ["probe"])
+    assert result.exit_code == 0, result.output
+    [runtime] = started
+    assert runtime.environment is Environment.TEST
+    assert runtime.paths.home == home
+
+
+def test_a_command_stops_on_an_unknown_setting(home: Path) -> None:
+    (home / "settings").mkdir(parents=True)
+    (home / "settings" / "config.toml").write_text(f'[odds_api]\nkee = "{FAKE_KEY}"\n')
+    probe_app, started = app_with_probe()
+    result = CliRunner().invoke(probe_app, ["probe"])
+    assert result.exit_code == 1
+    assert "swish can't start" in result.output
+    assert "unknown setting odds_api.kee" in result.output
+    assert FAKE_KEY not in result.output
+    assert started == []
+
+
+def test_a_live_command_stops_outside_the_live_copy() -> None:
+    probe_app, started = app_with_probe()
+    result = CliRunner().invoke(probe_app, ["probe"], env={"SWISH_ENV": "live"})
+    assert result.exit_code == 1
+    assert "runs only from the live copy" in result.output
+    assert started == []
+
+
+def test_help_for_a_command_works_when_the_setup_is_broken(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "argv", ["swish", "probe", "--help"])
+    probe_app, _ = app_with_probe()
+    result = CliRunner().invoke(probe_app, ["probe", "--help"], env={"SWISH_ENV": "nonsense"})
+    assert result.exit_code == 0
+    assert "Usage" in result.output

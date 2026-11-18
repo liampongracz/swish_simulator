@@ -13,6 +13,7 @@ dependencies = [
     "nba_api==1.12.0",
     "numpy==2.5.5",
     "pdfplumber==0.11.10",
+    "pydantic==2.14.3",
     "streamlit==1.67.0",
     "typer==0.29.1",
 ]
@@ -61,6 +62,9 @@ select = [
     "RUF", # ruff's own rules
 ]
 
+[tool.ruff.lint.isort]
+known-first-party = ["swish", "tests"]
+
 [tool.mypy]
 python_version = "3.12"
 files = ["src", "tests"]
@@ -70,6 +74,7 @@ explicit_package_bases = true
 strict = true
 warn_unreachable = true
 enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
+plugins = ["pydantic.mypy"]
 
 # The design asks for strict types on common, db and the data passed between components. Everything is
 # strict unless listed here; these folders keep the checks but may leave a function unannotated.
@@ -97,6 +102,8 @@ warn_return_any = false
 [tool.pytest.ini_options]
 minversion = "9.0"
 testpaths = ["tests"]
+# The tests import their shared helpers as tests.helpers.
+pythonpath = ["."]
 # `uv run pytest` runs the fast tests. `uv run pytest -m slow` runs the slow ones, which the deploy
 # command runs before it moves the live copy.
 addopts = ["-ra", "--strict-markers", "--strict-config", "--import-mode=importlib", "-m", "not slow"]

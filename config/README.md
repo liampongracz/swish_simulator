@@ -13,6 +13,7 @@ readable only by its owner. Fitted numbers, such as model parameters, are not se
 saved under the data folder and recorded in `model.model_versions`.
 
 One loader in `swish.common` reads every file, checks each value's type and range when a program starts,
-and refuses to start on a key it doesn't know.
+and refuses to start on a key it doesn't know. Each file has a model in `swish/common/settings.py` that
+names its keys. A `.toml` file here without a model stops the program too, so a misnamed file is caught.
 
 Design: [Repository layout](https://docs.google.com/document/d/1dSMqilE7oqz1ozIgC_x8L93159iwZ1p5DiAaTuVWcJY/edit?tab=t.qmn354hhu5b0), section "Settings and keys".

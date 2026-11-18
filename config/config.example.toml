@@ -1,0 +1,27 @@
+# The shape of the outside settings file. It holds keys and this Mac's own settings, and is never in git.
+#
+# To use it:
+#   cp config/config.example.toml ~/projects/NBA_SIM/settings/config.toml
+#   chmod 600 ~/projects/NBA_SIM/settings/config.toml
+# Then remove the "# " from the lines you need and fill in the values. `swish doctor` checks the file.
+#
+# Every value is optional until the component that uses it is built. A key that isn't listed here
+# stops swish when it starts, so a typing mistake is caught at once.
+
+# The Odds API, for the odds collector.
+# [odds_api]
+# key = "your-key"
+
+# Pushover, which sends alerts to the phone.
+# [pushover]
+# app_token = "your-application-token"
+# user_key = "your-user-key"
+
+# healthchecks.io, the outside watcher. Each check has its own ping address.
+# [healthchecks]
+# morning_chain_url = "https://hc-ping.com/your-check-id"
+# game_day_pulse_url = "https://hc-ping.com/your-check-id"
+
+# Where the backup step copies the archive, the weekly exports and the seed files.
+# [backup]
+# target = "/Volumes/Backup/NBA_SIM"

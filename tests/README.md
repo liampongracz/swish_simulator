@@ -7,6 +7,9 @@ Tests mirror `src/swish`: one folder per component, plus cross-component tests a
 - `fixtures/recorded_day/`: one game day of saved responses, for the replay tests.
 - `fixtures/expected/`: the tables those files must parse to.
 
+`conftest.py` puts every test in the test environment with a temporary folder as its home, so no test can
+reach `~/projects/NBA_SIM`. `helpers.py` holds what the tests share.
+
 Rules:
 
 - Fast tests run in seconds on every commit; slow ones (the recorded day, a full rebuild) run before a deploy.
