@@ -341,8 +341,9 @@ def daily_command(
     It plans each day from the first one that isn't complete up to today and fetches what is due and
     not done. After a gap it catches up in date order. Running it twice costs one schedule request.
     """
-    from swish.collectors import daily
+    from swish.collectors import daily, planner, plans
     from swish.collectors.daily import RunReport
+    from swish.collectors.sources import games
 
     runtime: Runtime = context.obj
     paths = runtime.paths
@@ -351,7 +352,11 @@ def daily_command(
     fetcher = _fetcher(runtime, clock)
     start = _day(first, "--from") if first is not None else None
 
+    earlier = [day for day in plans.days(paths) if day < planner.collecting_day(clock.now(), rules)]
+    names = {(file.source, file.endpoint): file.name for file in games.FILES}
+
     def show_plan(report: RunReport) -> None:
+        report_time = clock.now()
         outcome = report.schedule
         if outcome is not None and outcome.companion is not None and outcome.done:
             word = "fetched" if outcome.result is Result.SAVED else "unchanged since"
@@ -364,10 +369,12 @@ def daily_command(
             )
             typer.echo(f"The schedule {what}: {outcome.detail}. The last saved copy is used.")
         why = "as asked" if start is not None else "the first day that isn't complete"
-        if report.first_day == report.today:
+        if report.first_day != report.today:
+            typer.echo(f"Collecting day {report.today}. Starting from {report.first_day}, {why}.")
+        elif earlier:
             typer.echo(f"Collecting day {report.today}. Every day before it is complete.")
         else:
-            typer.echo(f"Collecting day {report.today}. Starting from {report.first_day}, {why}.")
+            typer.echo(f"Collecting day {report.today}, the first day with a plan.")
         hosts: Counter[str] = Counter()
         for work in report.days:
             standing = Counter(each.status.value for each in work.before.values())
@@ -375,23 +382,76 @@ def daily_command(
                 f"  {work.day}  {_many(len(work.plan.pulls), 'pull'):>10}: {_status_counts(standing)}. "
                 f"{len(work.to_fetch):,} to fetch."
             )
+            for label, reason in (("last night's games", "scheduled"), ("second pulls", "repull")):
+                played: dict[date, set[str]] = {}
+                for pull in work.plan.pulls:
+                    if pull.game_id is not None and pull.game_date is not None and pull.reason == reason:
+                        played.setdefault(pull.game_date, set()).add(pull.game_id)
+                for game_day, game_ids in sorted(played.items()):
+                    these = [
+                        pull
+                        for pull in work.plan.pulls
+                        if (pull.game_date, pull.reason) == (game_day, reason)
+                    ]
+                    fetching = {pull.pull_id for pull in work.to_fetch}
+                    open_pulls = [pull for pull in these if not work.before[pull.key].status.final]
+                    skipped = [pull for pull in open_pulls if pull.pull_id not in fetching]
+                    served = sum(1 for pull in skipped if work.before[pull.key].due(report_time))
+                    line = (
+                        f"      {label}, played {game_day}: {_many(len(game_ids), 'game')}, "
+                        f"{_many(len(open_pulls) - len(skipped), 'file')} to fetch"
+                    )
+                    if served:
+                        line += f", {served:,} more fetched for an earlier day in this run"
+                    if len(skipped) > served:
+                        line += f", {len(skipped) - served:,} waiting to be tried again"
+                    typer.echo(line)
             hosts.update(_host_of(pull) for pull in work.to_fetch)
         if hosts:
             typer.echo(f"{_many(sum(hosts.values()), 'pull')} to fetch: {_estimate(runtime, hosts)}")
 
-    done = 0
+    # A game's line is printed once all of its pulls in this run have ended, as `collect games` does.
+    waiting: Counter[tuple[date, str, str]] = Counter()
+    ended: dict[tuple[date, str, str], list[tuple[PlannedPull, Outcome]]] = {}
+    total = 0
+    shown = 0
+
+    def count_games(report: RunReport) -> None:
+        nonlocal total
+        show_plan(report)
+        for work in report.days:
+            for pull in work.to_fetch:
+                if pull.game_id is not None:
+                    waiting[work.day, pull.game_id, pull.reason] += 1
+        total = len(waiting)
 
     def show(day: date, pull: PlannedPull, outcome: Outcome) -> None:
-        nonlocal done
-        done += 1
-        if outcome.result in (Result.REJECTED, Result.FAILED):
-            typer.echo(f"  {_what(pull)}: {outcome.detail}")
-        elif done % 50 == 0:
-            typer.echo(f"  {done:,} pulls tried")
+        nonlocal shown
+        if pull.game_id is None:
+            if outcome.result in (Result.REJECTED, Result.FAILED):
+                typer.echo(f"  {_what(pull)}: {outcome.detail}")
+            return
+        key = (day, pull.game_id, pull.reason)
+        ended.setdefault(key, []).append((pull, outcome))
+        if len(ended[key]) < waiting[key]:
+            return
+        shown += 1
+        counts = Counter(each.result for _, each in ended[key])
+        parts = [f"{counts[result]} {word}" for result, word in _WORDS.items() if counts[result]]
+        teams = (pull.label or "").split("_")[0].split("-at-")
+        away, home = (teams[0], teams[1]) if len(teams) == 2 else ("?", "?")
+        second = "  second pull" if pull.reason == "repull" else ""
+        typer.echo(
+            f"[{shown:>{len(str(total))}}/{total}] {pull.game_date} {away:>3} at {home:<3}  "
+            f"{', '.join(parts)}{second}"
+        )
+        for each_pull, each in ended[key]:
+            if each.result in (Result.REJECTED, Result.FAILED):
+                typer.echo(f"      {names[each_pull.source, each_pull.endpoint]}: {each.detail}")
 
     report = daily.run(
         paths, rules, fetcher, clock, start=start, dry_run=dry_run, report=show, on_retry=_retry_note,
-        on_plan=show_plan,
+        on_plan=count_games,
     )  # fmt: skip
     if dry_run:
         typer.echo("Dry run: nothing was fetched and no plan was written.")
