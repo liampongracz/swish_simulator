@@ -233,8 +233,15 @@ def test_the_daily_command_fetches_the_days_plan_and_a_second_run_fetches_nothin
     output = run("daily")
 
     assert "Schedule: fetched Nov 12, " in output
-    assert "Collecting day 2026-11-12. Every day before it is complete." in output
+    assert "Collecting day 2026-11-12, the first day with a plan." in output
     assert "  2026-11-12    33 pulls: 1 done, 32 pending. 32 to fetch." in output
+    assert "      last night's games, played 2026-11-11: 2 games, 16 files to fetch" in output
+    assert "      second pulls, played 2026-11-10: 2 games, 16 files to fetch" in output
+    # One line for each game once its files have ended, as `collect games` prints.
+    assert "[1/4] 2026-11-10 MIL at NYK  8 saved  second pull\n" in output
+    assert "[2/4] 2026-11-10 BOS at PHI  8 saved  second pull\n" in output
+    assert "[3/4] 2026-11-11 WAS at IND  8 saved\n" in output
+    assert "[4/4] 2026-11-11 CLE at NYK  8 saved\n" in output
     assert "32 pulls to fetch: 4 from cdn.nba.com, 28 from stats.nba.com. That takes about " in output
     assert "32 pulls: 32 saved, 0 turned down, 0 failed, 0 not tried." in output
     assert "  2026-11-12  complete: 33 done" in output
@@ -245,6 +252,7 @@ def test_the_daily_command_fetches_the_days_plan_and_a_second_run_fetches_nothin
     transport.requests.clear()
     again = run("daily")
     assert "Schedule: unchanged since Nov 12, " in again
+    assert "Collecting day 2026-11-12, the first day with a plan." in again
     assert "  2026-11-12    33 pulls: 33 done. 0 to fetch." in again and "Nothing to fetch." in again
     assert transport.asked() == ["scheduleleaguev2"]
 
@@ -272,6 +280,13 @@ def test_after_a_gap_the_daily_command_says_where_it_starts_and_a_dry_run_only_p
     )
 
     output = run("daily")
+    # Thursday's games are Friday's first pulls and Saturday's second pulls, and are fetched once.
+    assert (
+        "      second pulls, played 2026-11-12: 2 games, 0 files to fetch, 16 more fetched for an earlier day"
+        in output
+    )
+    assert "[1/6] 2026-11-11 WAS at IND  8 saved  second pull\n" in output
+    assert "[6/6] 2026-11-13 " in output
     assert "48 pulls: 48 saved, 0 turned down, 0 failed, 0 not tried." in output
     assert "  2026-11-13  complete: 32 done, 1 missed" in output
     assert "  2026-11-14  complete: 33 done" in output
@@ -302,10 +317,8 @@ def test_the_plan_command_shows_what_is_open_and_everything_when_asked(
     assert "2026-11-12 has no plan. No day has a plan yet. `swish collect daily` writes them." in run("plan")
     transport.instead["boxscoreplayertrackv3"] = [Answer(200, b'{"boxScorePlayerTrack": null}')]
     output = run("daily")
-    assert (
-        'MIL at NYK 2026-11-10 boxscoreplayertrackv3 (second pull): it has no "boxScorePlayerTrack" part'
-        in output
-    )
+    assert "[1/4] 2026-11-10 MIL at NYK  7 saved, 1 turned down  second pull\n" in output
+    assert '      tracking box score: it has no "boxScorePlayerTrack" part\n' in output
     assert "32 pulls: 31 saved, 1 turned down, 0 failed, 0 not tried." in output
     assert "  2026-11-12  still open: 32 done, 1 failed" in output
 
@@ -323,6 +336,11 @@ def test_the_plan_command_shows_what_is_open_and_everything_when_asked(
     assert everything.count("  done  ") == 32 and "done         nba_live/scheduleleaguev2" in everything
     assert "done         WAS at IND 2026-11-11 playbyplay  1 try" in everything
     assert transport.requests == []
+
+    # Before the hour is up, the daily run says the file is waiting.
+    assert "second pulls, played 2026-11-10: 2 games, 0 files to fetch, 1 waiting to be tried again" in run(
+        "daily"
+    )
 
     # An hour later the daily run fetches it, and the day is complete.
     time.advance(3700)
@@ -366,6 +384,7 @@ def test_the_daily_command_carries_on_with_the_last_schedule_and_ends_with_an_er
     time.advance(3700)
     output = run("daily")
     assert "Schedule: fetched Nov 13, " in output and "  2026-11-13  complete: 33 done" in output
+    assert "Collecting day 2026-11-13. Every day before it is complete." in output
 
 
 def test_plans_and_files_are_saved_even_when_the_database_is_not_ready(
