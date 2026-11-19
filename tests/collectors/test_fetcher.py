@@ -20,7 +20,7 @@ from swish.collectors.fetcher import (
     WebTransport,
 )
 from swish.common import CollectorsSettings, Settings
-from tests.collectors.helpers import DAILY, HOSTS, SETTINGS, SavedResponses, clock
+from tests.collectors.helpers import DAILY, HOSTS, SETTINGS, TIMED, SavedResponses, clock
 from tests.helpers import FakeClock, repo_paths
 
 GAME = "0022600140"
@@ -119,7 +119,7 @@ def test_a_refusal_is_tried_again_after_each_of_the_hosts_waits_and_then_fails(h
     # With no stop rule, one job can use up all of its tries.
     never_stopped = HOSTS["stats.nba.com"].model_copy(update={"stop_after_failures": None})
     hosts = HOSTS | {"stats.nba.com": never_stopped}
-    settings = Settings(collectors=CollectorsSettings(hosts=hosts, daily=DAILY))
+    settings = Settings(collectors=CollectorsSettings(hosts=hosts, daily=DAILY, timed=TIMED))
     paths = repo_paths(home)
     runner = Fetcher(paths, settings, Archive(paths, time), transport, time)
     started = time.now()
@@ -228,12 +228,12 @@ def test_the_web_transport_sends_what_the_request_says_and_returns_the_bytes(
     answer = WebTransport().get(request, timeout=30)
 
     assert answer == Answer(200, b'{"ok": true}', {"Content-Type": "application/json"})
-    assert sent == [
-        (
-            "https://stats.nba.com/stats/x",
-            {"params": {"GameID": GAME}, "headers": {"Referer": "r"}, "timeout": 30},
-        )
-    ]
+    how = {"params": {"GameID": GAME}, "headers": {"Referer": "r"}, "timeout": 30}
+    assert sent == [("https://stats.nba.com/stats/x", how | {"allow_redirects": True})]
+
+    # A plain file whose host answers a missing one with a redirect: the redirect is the answer.
+    WebTransport().get(replace(request, follow_redirects=False), timeout=30)
+    assert sent[-1][1]["allow_redirects"] is False
 
 
 @pytest.mark.parametrize(
@@ -257,3 +257,54 @@ def test_the_web_transport_reports_no_answer_without_repeating_the_address(
     with pytest.raises(NoAnswerError) as raised:
         WebTransport().get(Request("stats.nba.com", "https://stats.nba.com/stats/x"), timeout=30)
     assert str(raised.value) == message
+
+
+# What the pulls made at a set minute need.
+
+
+def test_a_job_names_the_statuses_with_which_its_host_says_it_has_no_such_file(home: Path) -> None:
+    transport, time = SavedResponses(), clock()
+    transport.instead["boxscoretraditionalv3"] = [Answer(403, b"")] * 4
+    runner = fetcher(home, transport, time)
+    outcomes = runner.run([job(absent_statuses=frozenset({403, 404})) for _ in range(4)])
+
+    # A 403 that means "not there" is an answer: one try, no wait, and no mark against the host.
+    assert all(outcome.result is Result.FAILED and outcome.absent for outcome in outcomes)
+    assert all(outcome.tries == 1 for outcome in outcomes)
+    assert outcomes[0].detail == "stats.nba.com has no such file (403)"
+    assert not runner.stopped() and 30 not in time.slept
+
+    # For any other job a 403 is a refusal, tried again and counted against the host.
+    transport.instead["boxscoretraditionalv3"] = [Answer(403, b"")]
+    (refused,) = runner.run([job()])
+    assert refused.result is Result.SAVED and refused.tries == 2 and not refused.absent
+    assert 30 in time.slept
+
+
+def test_a_job_that_must_not_wait_is_tried_once(home: Path) -> None:
+    transport, time = SavedResponses(), clock()
+    transport.instead["boxscoretraditionalv3"] = [Answer(503, b""), NoAnswerError("timed out")]
+    runner = fetcher(home, transport, time)
+    first, second = runner.run([job(retry=False), job(retry=False)])
+
+    assert (first.result, first.tries, first.absent) == (Result.FAILED, 1, False)
+    assert first.detail == "stats.nba.com answered 503"
+    assert (second.result, second.tries) == (Result.FAILED, 1)
+    # Nothing waited for a retry. Only the host's own gap between two requests was slept.
+    assert all(pause <= 2.0 for pause in time.slept)
+    assert len(transport.requests) == 2
+
+
+def test_the_fetcher_says_when_a_host_can_next_be_asked(home: Path) -> None:
+    transport, time = SavedResponses(), clock()
+    runner = fetcher(home, transport, time)
+    assert runner.ready_at("official.nba.com") is None
+
+    page = job("referee_assignments", host="official.nba.com", retry=False)
+    asked = time.now()
+    (outcome,) = runner.run([page])
+    assert outcome.result is Result.SAVED
+    # The referee page's host is asked once in ten minutes.
+    assert runner.ready_at("official.nba.com") == asked + timedelta(minutes=10)
+    time.advance(600)
+    assert runner.ready_at("official.nba.com") is None

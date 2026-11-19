@@ -6,6 +6,7 @@ through the fetcher, for two reasons: every request then waits for its turn at t
 saved are the ones that arrived, not a copy nba_api has already read and rearranged.
 """
 
+from datetime import date
 from typing import Any
 
 from nba_api.live.nba.endpoints.playbyplay import PlayByPlay as LivePlayByPlay
@@ -18,16 +19,36 @@ from swish.collectors.fetcher import Request
 # The hosts, as config/collectors.toml names them.
 STATS_HOST = "stats.nba.com"
 LIVE_HOST = "cdn.nba.com"
+INJURY_HOST = "ak-static.cms.nba.com"
+OFFICIALS_HOST = "official.nba.com"
 
 # The sources, as the archive names them.
 STATS_SOURCE = "nba_stats"
 LIVE_SOURCE = "nba_live"
+INJURY_SOURCE = "nba_injury"
+LINEUPS_SOURCE = "nba_lineups"
+OFFICIALS_SOURCE = "nba_officials"
 
 # The current season's schedule, a plain file beside the live feed. nba_api has no entry for it.
 SCHEDULE_FILE_URL = "https://cdn.nba.com/static/json/staticData/scheduleLeagueV2.json"
 
+# Three plain files and pages that nba_api has no entry for. The injury report's name carries its date
+# and its time, such as 2026-11-18 and 05_15PM. The lineups file's carries its date, as 20261118.
+INJURY_REPORT_URL = "https://ak-static.cms.nba.com/referee/injury/Injury-Report_{day}_{stamp}.pdf"
+LINEUPS_FILE_URL = "https://stats.nba.com/js/data/leaders/00_daily_lineups_{day:%Y%m%d}.json"
+REFEREE_PAGE_URL = "https://official.nba.com/referee-assignments/"
+
 # nba_api also offers brotli, which the requests library can't unpack without an extra package.
 _ENCODINGS = "gzip, deflate"
+
+# What a browser sends for a page or a file on the NBA's sites.
+_BROWSER_HEADERS = {
+    "User-Agent": LIVE_HEADERS["User-Agent"],
+    "Accept": "*/*",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Referer": "https://www.nba.com/",
+    "Accept-Encoding": _ENCODINGS,
+}
 
 
 def stats_request(endpoint: Any, **arguments: str) -> Request:
@@ -57,3 +78,31 @@ def schedule_file_request() -> Request:
     return Request(
         host=LIVE_HOST, url=SCHEDULE_FILE_URL, headers=LIVE_HEADERS | {"Accept-Encoding": _ENCODINGS}
     )
+
+
+def injury_report_request(day: date, stamp: str) -> Request:
+    """A request for one injury report file. ``stamp`` is its Eastern time as the name has it: 05_15PM."""
+    return Request(
+        host=INJURY_HOST,
+        url=INJURY_REPORT_URL.format(day=day.isoformat(), stamp=stamp),
+        headers=_BROWSER_HEADERS,
+    )
+
+
+def lineups_file_request(day: date) -> Request:
+    """A request for one day's lineups file.
+
+    stats.nba.com answers for a file it doesn't have by redirecting in a circle, so redirects are not
+    followed and the redirect is the answer.
+    """
+    return Request(
+        host=STATS_HOST,
+        url=LINEUPS_FILE_URL.format(day=day),
+        headers=STATS_HEADERS | {"Accept-Encoding": _ENCODINGS},
+        follow_redirects=False,
+    )
+
+
+def referee_page_request() -> Request:
+    """A request for the referee assignments page, which shows the current day only."""
+    return Request(host=OFFICIALS_HOST, url=REFEREE_PAGE_URL, headers=_BROWSER_HEADERS)

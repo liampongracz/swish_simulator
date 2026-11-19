@@ -11,7 +11,7 @@ from swish.collectors.plans import Attempt, PlannedPull
 from swish.collectors.sources import schedule
 from swish.common import Paths
 from tests.archive.helpers import json_reply
-from tests.collectors.helpers import DAILY, eastern, schedule_file
+from tests.collectors.helpers import DAILY, TIMED, eastern, schedule_file
 from tests.helpers import FakeClock, repo_paths
 
 FRIDAY = date(2026, 11, 13)
@@ -295,3 +295,135 @@ def test_days_older_than_the_recheck_window_are_taken_at_their_plans_word(home: 
     for today, opens in ((date(2026, 11, 27), FRIDAY), (date(2026, 11, 28), saturday)):
         now = planner.day_start(today, DAILY)
         assert planner.first_open_day(paths, today, DAILY, now) == opens
+
+
+# Where a pull made at a set minute stands.
+
+SLOT = eastern(13, 17, 15)
+
+
+def timed_pull(paths: Paths, collector: str, slot: datetime) -> PlannedPull:
+    plan = planner.plan_day(paths, FRIDAY, [the_schedule()], DAILY, START, timed=TIMED)
+    return next(pull for pull in plan.pulls if pull.collector == collector and pull.slot_at == slot)
+
+
+def absent(pull: PlannedPull, at: datetime) -> Attempt:
+    detail = "ak-static.cms.nba.com has no such file (403)"
+    return tried(pull, at, "failed", detail=detail).model_copy(update={"absent": True})
+
+
+def minutes(count: float) -> timedelta:
+    return timedelta(minutes=count)
+
+
+def test_an_injury_report_that_is_not_there_is_asked_for_at_each_set_time_and_then_given_up(
+    home: Path,
+) -> None:
+    paths = repo_paths(home)
+    report = timed_pull(paths, "injuries", SLOT)
+
+    standing = planner.judge(paths, report, [], DAILY, SLOT)
+    assert (standing.status, standing.next_try_at) == (Status.PENDING, SLOT + minutes(1))
+    assert not standing.due(SLOT) and standing.due(SLOT + minutes(1))
+
+    # Not there a minute after its time: asked for again at two minutes, then five, then ten.
+    tries = [absent(report, SLOT + minutes(1))]
+    standing = planner.judge(paths, report, tries, DAILY, SLOT + minutes(1))
+    assert (standing.status, standing.next_try_at) == (Status.FAILED, SLOT + minutes(2))
+    assert not standing.due(SLOT + minutes(1.5))
+    tries.append(absent(report, SLOT + minutes(2.5)))
+    assert planner.judge(paths, report, tries, DAILY, SLOT + minutes(3)).next_try_at == SLOT + minutes(5)
+    tries.append(absent(report, SLOT + minutes(5)))
+    assert planner.judge(paths, report, tries, DAILY, SLOT + minutes(6)).next_try_at == SLOT + minutes(10)
+
+    # Still not there at ten minutes: no report was issued at that time.
+    tries.append(absent(report, SLOT + minutes(10)))
+    standing = planner.judge(paths, report, tries, DAILY, SLOT + minutes(11))
+    assert (standing.status, standing.attempts) == (Status.UNAVAILABLE, 4)
+    assert standing.finished_at == SLOT + minutes(10) and standing.status.final
+
+
+def test_an_injury_report_first_asked_for_long_after_its_time_is_given_up_at_once_if_not_there(
+    home: Path,
+) -> None:
+    paths = repo_paths(home)
+    report = timed_pull(paths, "injuries", SLOT)
+    next_morning = START + timedelta(days=1, minutes=5)
+    # It never expires, so the daily run can still fetch it the next day.
+    assert planner.judge(paths, report, [], DAILY, next_morning).due(next_morning)
+
+    standing = planner.judge(paths, report, [absent(report, next_morning)], DAILY, next_morning)
+    assert standing.status is Status.UNAVAILABLE
+
+
+def test_an_injury_report_whose_request_failed_is_due_again_and_a_saved_one_is_done(home: Path) -> None:
+    paths = repo_paths(home)
+    report = timed_pull(paths, "injuries", SLOT)
+    failed = [tried(report, SLOT + minutes(1), "failed", detail="ak-static.cms.nba.com gave no answer")]
+    standing = planner.judge(paths, report, failed, DAILY, SLOT + minutes(2))
+    assert standing.status is Status.FAILED and standing.due(SLOT + minutes(2))
+    # A request that failed says nothing about whether the report exists, however late it is.
+    late = [*failed, tried(report, SLOT + minutes(30), "failed", detail="no answer")]
+    assert planner.judge(paths, report, late, DAILY, SLOT + minutes(31)).status is Status.FAILED
+
+    saved = save(paths, report, SLOT + minutes(31))
+    tries = [*late, tried(report, SLOT + minutes(31), "saved", saved)]
+    assert planner.judge(paths, report, tries, DAILY, SLOT + minutes(32)).status is Status.DONE
+
+
+def test_a_poll_that_was_never_made_is_missed_once_the_next_poll_is_due(home: Path) -> None:
+    paths = repo_paths(home)
+    poll = timed_pull(paths, "lineups", SLOT)
+    assert poll.expires_at == SLOT + minutes(5)
+
+    assert planner.judge(paths, poll, [], DAILY, SLOT - minutes(1)).status is Status.PENDING
+    assert planner.judge(paths, poll, [], DAILY, SLOT + minutes(4)).due(SLOT + minutes(4))
+    standing = planner.judge(paths, poll, [], DAILY, SLOT + minutes(5))
+    assert (standing.status, standing.finished_at) == (Status.MISSED, SLOT + minutes(5))
+
+    # A request that failed and wasn't made good in time is a miss too.
+    failed = [tried(poll, SLOT, "failed", detail="stats.nba.com gave no answer")]
+    assert planner.judge(paths, poll, failed, DAILY, SLOT + minutes(1)).due(SLOT + minutes(1))
+    assert planner.judge(paths, poll, failed, DAILY, SLOT + minutes(5)).status is Status.MISSED
+
+
+def test_a_poll_the_source_answered_without_having_the_file_is_unavailable_not_missed(
+    home: Path,
+) -> None:
+    paths = repo_paths(home)
+    poll = timed_pull(paths, "lineups", SLOT)
+    tries = [absent(poll, SLOT)]
+
+    # The next poll asks again, so this one is not asked for a second time.
+    standing = planner.judge(paths, poll, tries, DAILY, SLOT + minutes(1))
+    assert standing.status is Status.FAILED and not standing.due(SLOT + minutes(4))
+    standing = planner.judge(paths, poll, tries, DAILY, SLOT + minutes(5))
+    assert standing.status is Status.UNAVAILABLE
+
+
+def test_a_poll_is_done_only_by_its_own_fetch_and_unchanged_when_the_page_is_the_same(home: Path) -> None:
+    paths = repo_paths(home)
+    poll = timed_pull(paths, "lineups", SLOT)
+    # Another poll of the same file saved a copy in this poll's time. That is not this poll's doing.
+    other = save(paths, replace_id(poll), SLOT + minutes(1))
+    assert planner.judge(paths, poll, [], DAILY, SLOT + minutes(2)).status is Status.PENDING
+
+    same = [tried(poll, SLOT + minutes(2), "unchanged", other)]
+    standing = planner.judge(paths, poll, same, DAILY, SLOT + minutes(9))
+    assert (standing.status, standing.finished_at) == (Status.UNCHANGED, SLOT + minutes(2))
+
+
+def test_a_referee_page_not_posted_yet_is_asked_for_again_after_ten_minutes(home: Path) -> None:
+    paths = repo_paths(home)
+    first = eastern(13, 8, 45)
+    poll = timed_pull(paths, "referees", first)
+    reason = "it doesn't show November 13, 2026, so the day's assignments aren't posted"
+    turned_down = [tried(poll, first, "rejected", save(paths, poll, first, rejected=reason), reason)]
+
+    standing = planner.judge(paths, poll, turned_down, DAILY, first + minutes(1))
+    assert (standing.status, standing.next_try_at) == (Status.FAILED, first + minutes(10))
+    assert not standing.due(first + minutes(9)) and standing.due(first + minutes(10))
+
+    # Once the next hourly poll is due, that one carries on asking and this one is closed.
+    standing = planner.judge(paths, poll, turned_down, DAILY, first + minutes(60))
+    assert (standing.status, standing.last_error) == (Status.UNAVAILABLE, reason)

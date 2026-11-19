@@ -169,6 +169,16 @@ def test_the_repositorys_own_settings_files_load(home: Path) -> None:
     daily = settings.collectors.daily
     assert (daily.starts_at, daily.repull_after_days, daily.recheck_days) == ("06:00", 2, 14)
     assert (daily.retry_turned_down_seconds, daily.give_up_after_seconds) == (3600, 86400)
+    timed = settings.collectors.timed
+    assert (timed.injury_every_minutes, timed.injury_try_after_seconds) == (15, [60, 120, 300, 600])
+    assert (timed.lineups_from, timed.lineups_every_minutes) == ("09:00", 5)
+    assert (timed.lineups_every_minute_from, timed.lineups_every_minute_to) == (45, 15)
+    assert (timed.referees_from, timed.referees_every_minutes, timed.referees_retry_seconds) == (
+        "08:45",
+        60,
+        600,
+    )
+    assert settings.collectors.hosts["ak-static.cms.nba.com"].retry_after_seconds == []
 
 
 # The collectors' own file.
@@ -181,11 +191,45 @@ def test_a_host_whose_gap_is_not_a_range_stops_the_program(home: Path) -> None:
         '[hosts."stats.nba.com"]\nmin_gap_seconds = 3.0\nmax_gap_seconds = 2.0\n'
         "timeout_seconds = 30\nretry_after_seconds = [30]\n"
         '[daily]\nstarts_at = "06:00"\nrepull_after_days = 2\nretry_turned_down_seconds = 3600\n'
-        "give_up_after_seconds = 86400\nrecheck_days = 14\n",
+        "give_up_after_seconds = 86400\nrecheck_days = 14\n"
+        "[timed]\ninjury_every_minutes = 15\ninjury_try_after_seconds = [60, 120, 300, 600]\n"
+        'lineups_from = "09:00"\nlineups_every_minutes = 5\nlineups_every_minute_from = 45\n'
+        'lineups_every_minute_to = 15\nreferees_from = "08:45"\nreferees_every_minutes = 60\n'
+        "referees_retry_seconds = 600\n",
     )
     [problem] = problems(home)
     assert "collectors.toml" in problem
     assert "max_gap_seconds must not be less than min_gap_seconds" in problem
+
+
+@pytest.mark.parametrize(
+    ("line", "becomes", "problem"),
+    [
+        ("injury_every_minutes = 15", "injury_every_minutes = 25", "must divide an hour evenly"),
+        (
+            "injury_try_after_seconds = [60, 120, 300, 600]",
+            "injury_try_after_seconds = [600, 60]",
+            "must run from the shortest wait to the longest",
+        ),
+        ("injury_try_after_seconds = [60, 120, 300, 600]", "injury_try_after_seconds = []", "at least 1"),
+        (
+            "lineups_every_minute_to = 15",
+            "lineups_every_minute_to = 50",
+            "lineups_every_minute_to must not be more than lineups_every_minute_from",
+        ),
+        ('lineups_from = "09:00"', 'lineups_from = "9 AM"', "lineups_from"),
+        ("referees_retry_seconds = 600", "referees_retry_seconds = 5", "referees_retry_seconds"),
+    ],
+)
+def test_timed_rules_that_make_no_sense_stop_the_program(
+    home: Path, line: str, becomes: str, problem: str
+) -> None:
+    file = make_paths(home, Environment.DEV).config_dir / "collectors.toml"
+    text = file.read_text()
+    assert text.count(line) == 1
+    file.write_text(text.replace(line, becomes))
+    [found] = problems(home)
+    assert "collectors.toml" in found and problem in found
 
 
 def test_a_missing_file_is_reported_once(home: Path) -> None:

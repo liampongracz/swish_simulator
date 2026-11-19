@@ -1,6 +1,7 @@
 # Settings for the data collectors.
 #
-# The [daily] table sets the daily run. Then there is one table for each host the collectors call. Every swish program shares these rules: a lock for each
+# The [daily] table sets the daily run and the [timed] table the pulls made at a set minute. Then there
+# is one table for each host the collectors call. Every swish program shares these rules: a lock for each
 # host lets one request through at a time, and the next waits until the gap has passed. The values are
 # the ones in the Data collectors tab, section "Pace, retries and blocks".
 #
@@ -28,6 +29,30 @@ retry_turned_down_seconds = 3600
 give_up_after_seconds = 86400
 recheck_days = 14
 
+# The timed pulls, from the Data collectors tab, section "A game day". Times are Eastern.
+#
+#   injury_every_minutes        the NBA issues an injury report this often, around the clock
+#   injury_try_after_seconds    a report is asked for this long after its time, and again at each later
+#                               wait while it isn't there. Still not there at the last, it is marked
+#                               unavailable. Reports are posted within half a minute of their time
+#   lineups_from                the lineups file is polled from this time to the last tip of the day,
+#   lineups_every_minutes       this often,
+#   lineups_every_minute_from   and every minute from this many minutes before each tip
+#   lineups_every_minute_to     to this many, which is when starters and inactive players are confirmed
+#   referees_from               the referee page is polled from this time to the first tip of the day,
+#   referees_every_minutes      this often once it shows the day's assignments,
+#   referees_retry_seconds      and after this wait until it does
+[timed]
+injury_every_minutes = 15
+injury_try_after_seconds = [60, 120, 300, 600]
+lineups_from = "09:00"
+lineups_every_minutes = 5
+lineups_every_minute_from = 45
+lineups_every_minute_to = 15
+referees_from = "08:45"
+referees_every_minutes = 60
+referees_retry_seconds = 600
+
 # Game files, reference data, season dashboards and the lineups file. The gap started at 2 to 3 seconds
 # and was shortened to see how the host takes it. Lengthen it again if requests start to be refused.
 [hosts."stats.nba.com"]
@@ -47,12 +72,13 @@ retry_after_seconds = [30, 120, 600]
 stop_after_failures = 3
 stop_for_seconds = 3600
 
-# Injury report files. A report that isn't there yet is tried again 2, 5 and 10 minutes after its time.
+# Injury report files. A report that isn't there yet is tried again by a later timed run, at the times
+# in [timed], so a failed request is not tried again within a run.
 [hosts."ak-static.cms.nba.com"]
 min_gap_seconds = 1.0
 max_gap_seconds = 1.0
 timeout_seconds = 30
-retry_after_seconds = [120, 180, 300]
+retry_after_seconds = []
 
 # The referee assignments page: one request every 10 minutes at most, and a failure waits for the next poll.
 [hosts."official.nba.com"]

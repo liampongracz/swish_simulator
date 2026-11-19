@@ -192,6 +192,11 @@ class Paths:
         """One lock file and one state file for each host the collectors call."""
         return self.state / "hosts"
 
+    @property
+    def timed_run_lock_file(self) -> Path:
+        """The file a timed run locks while it works, so two never fetch the same pulls together."""
+        return self.state / "timed_run.lock"
+
     def host_lock_file(self, host: str) -> Path:
         """The file a program locks while it calls ``host``, so two programs never call it together."""
         return self.host_state / f"{host}.lock"

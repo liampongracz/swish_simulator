@@ -1,5 +1,6 @@
 """Shared fixtures. Every test runs in the test environment, with a temporary folder as its home."""
 
+import time
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,13 @@ def _never_the_real_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     """Point SWISH_HOME at a temporary folder, so no test can reach ~/projects/NBA_SIM."""
     monkeypatch.setenv("SWISH_ENV", "test")
     monkeypatch.setenv("SWISH_HOME", str(tmp_path / "NBA_SIM"))
+
+
+@pytest.fixture(autouse=True)
+def _clock_times_in_utc(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Print local times in UTC, so a test of a command's output passes in any time zone."""
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
 
 
 @pytest.fixture

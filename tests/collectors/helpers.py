@@ -8,7 +8,14 @@ from functools import cache
 from typing import Any
 
 from swish.collectors.fetcher import Answer, NoAnswerError, Request
-from swish.common import EASTERN, CollectorsSettings, DailySettings, HostSettings, Settings
+from swish.common import (
+    EASTERN,
+    CollectorsSettings,
+    DailySettings,
+    HostSettings,
+    Settings,
+    TimedSettings,
+)
 from tests.helpers import REPO_ROOT, FakeClock
 
 RAW = REPO_ROOT / "tests" / "fixtures" / "raw"
@@ -39,6 +46,12 @@ HOSTS = {
         stop_after_failures=3,
         stop_for_seconds=3600,
     ),
+    "ak-static.cms.nba.com": HostSettings(
+        min_gap_seconds=1.0, max_gap_seconds=1.0, timeout_seconds=30, retry_after_seconds=[]
+    ),
+    "official.nba.com": HostSettings(
+        min_gap_seconds=600, max_gap_seconds=600, timeout_seconds=30, retry_after_seconds=[]
+    ),
 }
 DAILY = DailySettings(
     starts_at="06:00",
@@ -47,7 +60,18 @@ DAILY = DailySettings(
     give_up_after_seconds=86400,
     recheck_days=14,
 )
-SETTINGS = Settings(collectors=CollectorsSettings(hosts=HOSTS, daily=DAILY))
+TIMED = TimedSettings(
+    injury_every_minutes=15,
+    injury_try_after_seconds=[60, 120, 300, 600],
+    lineups_from="09:00",
+    lineups_every_minutes=5,
+    lineups_every_minute_from=45,
+    lineups_every_minute_to=15,
+    referees_from="08:45",
+    referees_every_minutes=60,
+    referees_retry_seconds=600,
+)
+SETTINGS = Settings(collectors=CollectorsSettings(hosts=HOSTS, daily=DAILY, timed=TIMED))
 
 
 def clock() -> FakeClock:
@@ -86,11 +110,31 @@ def changed(content: bytes, change: Callable[[Any], None]) -> bytes:
     return json.dumps(whole).encode()
 
 
+def injury_report(words: str = "a report") -> bytes:
+    """A stand-in for an injury report: a PDF of the size of a small real one."""
+    return b"%PDF-1.7\n" + words.encode() + b"\n" + b"0" * 60_000
+
+
+def lineups_file() -> bytes:
+    return saved("nba_lineups/daily_lineups_20261117")
+
+
+def referee_page(day: str = "November 13, 2026") -> bytes:
+    """A stand-in for the referee assignments page. Nobody has saved a real one yet."""
+    return f"<html><body><h1>Referee Assignments</h1><p>{day}</p><table></table></body></html>".encode()
+
+
 def endpoint_of(request: Request) -> str:
     """The endpoint a request asks for, as the archive names it. The live feed's is ``playbyplay``."""
-    last = request.url.rsplit("/", 1)[-1]
+    last = request.url.rstrip("/").rsplit("/", 1)[-1]
     if last.startswith("playbyplay_"):
         return "playbyplay"
+    if last.startswith("Injury-Report_"):
+        return "injury_report"
+    if last.startswith("00_daily_lineups_"):
+        return "daily_lineups"
+    if last == "referee-assignments":
+        return "referee_assignments"
     return "scheduleleaguev2" if last == "scheduleLeagueV2.json" else last
 
 
@@ -106,7 +150,8 @@ class SavedResponses:
     The saved game files are for one game, so the game ID asked for is written into the answer. Put an
     answer or an error in ``instead`` to have it given once, for the next request to that endpoint, put
     content in ``always`` to have an endpoint answer with it every time, and put content in ``for_game``
-    to have one file of one game answer with it every time.
+    to have one file of one game answer with it every time. ``pages`` holds what the injury report, the
+    lineups file and the referee page answer with.
     """
 
     def __init__(self) -> None:
@@ -115,6 +160,12 @@ class SavedResponses:
         self.always: dict[str, bytes] = {}
         self.for_game: dict[tuple[str, str], bytes] = {}
         self.schedule = schedule_file()
+        # The pages and files the timed pulls ask for. A test changes these as its day goes on.
+        self.pages: dict[str, bytes] = {
+            "injury_report": injury_report(),
+            "daily_lineups": lineups_file(),
+            "referee_assignments": referee_page(),
+        }
 
     def asked(self, host: str | None = None) -> list[str]:
         """The endpoints asked for, in order."""
@@ -132,6 +183,8 @@ class SavedResponses:
             return Answer(200, self.always[endpoint])
         if endpoint == "scheduleleaguev2":
             return Answer(200, self.schedule, {"Content-Type": "application/json", "Set-Cookie": "a=b"})
+        if endpoint in self.pages:
+            return Answer(200, self.pages[endpoint])
         game = game_of(request)
         assert game is not None
         if (endpoint, game) in self.for_game:

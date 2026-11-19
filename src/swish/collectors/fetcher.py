@@ -48,6 +48,8 @@ class Request:
     url: str
     params: Mapping[str, str] = field(default_factory=dict)
     headers: Mapping[str, str] = field(default_factory=dict)
+    # Off for a plain file whose host answers a missing one with a redirect, which is then the answer.
+    follow_redirects: bool = True
 
 
 @dataclass(frozen=True)
@@ -76,7 +78,11 @@ class WebTransport:
     def get(self, request: Request, timeout: float) -> Answer:
         try:
             response = self._session.get(
-                request.url, params=dict(request.params), headers=dict(request.headers), timeout=timeout
+                request.url,
+                params=dict(request.params),
+                headers=dict(request.headers),
+                timeout=timeout,
+                allow_redirects=request.follow_redirects,
             )
         except requests.Timeout:
             raise NoAnswerError(f"{request.host} gave no answer within {timeout:g} seconds") from None
@@ -100,6 +106,11 @@ class Job:
     only_if_changed: bool = False
     # Fills in what only the response can say, such as the season of the current schedule file.
     fill: Callable[[Pull, bytes], Pull] | None = None
+    # The statuses with which this host says it has no such file. The host is working, so the answer
+    # is no mark against it and the job is not tried again within the run.
+    absent_statuses: frozenset[int] = frozenset({404})
+    # Off for a pull made at a set minute: a failure ends the job, and a later run tries it again.
+    retry: bool = True
 
 
 class Result(StrEnum):
@@ -123,6 +134,8 @@ class Outcome:
     detail: str = ""
     companion: Companion | None = None
     tries: int = 0
+    # The job failed because the host said it has no such file.
+    absent: bool = False
 
     @property
     def done(self) -> bool:
@@ -169,6 +182,10 @@ class Fetcher:
     def stopped(self) -> dict[str, datetime]:
         """The hosts this fetcher found stopped, and until when."""
         return dict(self._stopped)
+
+    def ready_at(self, host_name: str) -> datetime | None:
+        """The earliest time ``host_name`` can be asked without waiting, or None if that is now."""
+        return self._host(host_name).ready_at()
 
     def run(
         self,
@@ -237,10 +254,11 @@ class Fetcher:
             self._stopped[name] = error.until
             return self._stopped_outcome(job, tries - 1)
 
-        if answer is not None and answer.status == 404:
+        if answer is not None and answer.status in job.absent_statuses:
             # The host is working and has no such file. Asking again straight away won't change that.
             called.succeeded()
-            return Outcome(job, Result.FAILED, f"{name} has no such file (404)", tries=tries)
+            detail = f"{name} has no such file ({answer.status})"
+            return Outcome(job, Result.FAILED, detail, tries=tries, absent=True)
         if answer is not None and answer.status != 200:
             problem = f"{name} answered {answer.status}"
         if answer is None or problem is not None:
@@ -249,7 +267,7 @@ class Fetcher:
             if stopped_until is not None:
                 self._stopped[name] = stopped_until
                 return Outcome(job, Result.FAILED, problem, tries=tries)
-            retry_at = called.retry_at(tries, fetched_at)
+            retry_at = called.retry_at(tries, fetched_at) if job.retry else None
             if retry_at is None:
                 return Outcome(job, Result.FAILED, problem, tries=tries)
             return Retry(job, problem, retry_at)

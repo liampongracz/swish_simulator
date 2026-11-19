@@ -9,6 +9,9 @@ first run after a week with the laptop shut:
 4. fetch whatever is planned, due and not done.
 
 A pull that is done is never fetched again, so running it twice costs one schedule request.
+
+The pulls made at a set minute are in the same plans. Today's are left to the timed run. Those of an
+earlier day that can still be fetched, which is its injury reports, are caught up here.
 """
 
 from collections import Counter
@@ -22,8 +25,7 @@ from swish.collectors.fetcher import Fetcher, Job, Outcome, Retry
 from swish.collectors.planner import Standing, Status
 from swish.collectors.plans import DayPlan, PlannedPull
 from swish.collectors.sources import schedule
-from swish.collectors.sources.schedule import Schedule
-from swish.common import Clock, DailySettings, Paths
+from swish.common import Clock, DailySettings, Paths, TimedSettings
 
 
 @dataclass(frozen=True)
@@ -57,14 +59,6 @@ class RunReport:
         return Counter(standing.status for standing in self.after[day].values())
 
 
-def _load_schedules(paths: Paths) -> list[Schedule]:
-    return [
-        loaded
-        for season in schedule.saved_seasons(paths)
-        if (loaded := schedule.load(paths, season)) is not None
-    ]
-
-
 def _work(
     paths: Paths,
     plan: DayPlan,
@@ -72,6 +66,7 @@ def _work(
     now: datetime,
     taken: set[tuple[str, str, str]],
     already_tried: set[int],
+    today: date,
 ) -> DayWork:
     """A day's work. ``taken`` holds the game files an earlier day of this run is already fetching.
 
@@ -82,6 +77,9 @@ def _work(
     to_fetch: list[PlannedPull] = []
     for pull in plan.pulls:
         if not before[pull.key].due(now) or pull.pull_id in already_tried:
+            continue
+        if pull.timed and plan.day == today:
+            # The timed run fetches today's at their minute.
             continue
         if pull.game_id is not None:
             file = (pull.source, pull.endpoint, pull.game_id)
@@ -103,12 +101,14 @@ def run(
     report: Callable[[date, PlannedPull, Outcome], None] | None = None,
     on_retry: Callable[[Retry], None] | None = None,
     on_plan: Callable[[RunReport], None] | None = None,
+    timed: TimedSettings | None = None,
 ) -> RunReport:
     """Carry out a daily run and return what it did.
 
     ``start`` plans from that day instead of the first day that isn't complete. With ``dry_run`` nothing
     is fetched and nothing is written: the report says what a run would do. ``on_plan`` hears the plan
-    before anything in it is fetched, and ``report`` hears of each pull as it ends.
+    before anything in it is fetched, and ``report`` hears of each pull as it ends. ``timed`` gives the
+    rules for the pulls made at a set minute. Without it none are planned.
     """
     now = clock.now()
     today = planner.collecting_day(now, rules)
@@ -124,13 +124,13 @@ def run(
     already_tried: set[int] = set()
     if not dry_run:
         # Schedule first. Today's plan needs a schedule pull to record this against.
-        opening = planner.plan_day(paths, today, _load_schedules(paths), rules, now)
+        opening = planner.plan_day(paths, today, schedule.load_all(paths), rules, now, timed=timed)
         pull = next(each for each in opening.pulls if each.collector == schedule.COLLECTOR)
         (result.schedule,) = fetcher.run([planner.job_for(paths, pull)], on_retry=on_retry)
         record(today, pull, result.schedule)
         already_tried.add(pull.pull_id)
 
-    schedules = _load_schedules(paths)
+    schedules = schedule.load_all(paths)
     if not schedules:
         raise CollectorError(
             "No schedule is saved and none could be fetched, so swish doesn't know which games exist."
@@ -148,8 +148,8 @@ def run(
     day = result.first_day
     taken: set[tuple[str, str, str]] = set()
     while day <= today:
-        plan = planner.plan_day(paths, day, schedules, rules, now, write=not dry_run)
-        result.days.append(_work(paths, plan, rules, now, taken, already_tried))
+        plan = planner.plan_day(paths, day, schedules, rules, now, write=not dry_run, timed=timed)
+        result.days.append(_work(paths, plan, rules, now, taken, already_tried, today))
         day += timedelta(days=1)
     if on_plan is not None:
         on_plan(result)

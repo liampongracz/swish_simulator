@@ -103,11 +103,46 @@ class DailySettings(SettingsModel):
     recheck_days: Annotated[int, Field(ge=0, le=366)]
 
 
+_CLOCK_TIME = r"^([01]\d|2[0-3]):[0-5]\d$"
+
+
+class TimedSettings(SettingsModel):
+    """The pulls that happen at a set minute: injury reports, the lineups file and the referee page."""
+
+    # The NBA issues an injury report this often, on the hour and at each step after it.
+    injury_every_minutes: Annotated[int, Field(ge=5, le=60)]
+    # A report is asked for this long after its time, and again at each later wait while it isn't
+    # there. Still not there at the last one, it is marked unavailable.
+    injury_try_after_seconds: Annotated[list[Annotated[float, Field(ge=0, le=86400)]], Field(min_length=1)]
+    # The lineups file is polled this often from this Eastern time to the last tip of the day,
+    lineups_from: Annotated[str, Field(pattern=_CLOCK_TIME)]
+    lineups_every_minutes: Annotated[int, Field(ge=1, le=60)]
+    # and every minute between these two numbers of minutes before each tip.
+    lineups_every_minute_from: Annotated[int, Field(ge=1, le=240)]
+    lineups_every_minute_to: Annotated[int, Field(ge=0, le=240)]
+    # The referee page is polled this often from this Eastern time to the first tip of the day. Until
+    # it shows the day's assignments it is asked for again after the retry wait.
+    referees_from: Annotated[str, Field(pattern=_CLOCK_TIME)]
+    referees_every_minutes: Annotated[int, Field(ge=10, le=240)]
+    referees_retry_seconds: Annotated[float, Field(ge=60, le=86400)]
+
+    @model_validator(mode="after")
+    def _in_order(self) -> "TimedSettings":
+        if 60 % self.injury_every_minutes:
+            raise ValueError("injury_every_minutes must divide an hour evenly, such as 15")
+        if sorted(self.injury_try_after_seconds) != self.injury_try_after_seconds:
+            raise ValueError("injury_try_after_seconds must run from the shortest wait to the longest")
+        if self.lineups_every_minute_to > self.lineups_every_minute_from:
+            raise ValueError("lineups_every_minute_to must not be more than lineups_every_minute_from")
+        return self
+
+
 class CollectorsSettings(SettingsModel):
     """``config/collectors.toml``."""
 
     hosts: dict[str, HostSettings]
     daily: DailySettings
+    timed: TimedSettings
 
 
 class Settings(SettingsModel):

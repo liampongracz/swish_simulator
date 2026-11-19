@@ -129,6 +129,19 @@ class Host:
             self._write(replace(state, failures_in_a_row=0, stopped_until=until))
             return until
 
+    def ready_at(self) -> datetime | None:
+        """The earliest time a request can be sent without waiting, or None if that is now.
+
+        A program that must not wait, such as a timed run, asks this before taking a turn at a host
+        with a long gap.
+        """
+        state = self.state()
+        times = [state.stopped_until] if state.stopped_until is not None else []
+        if state.last_request_at is not None:
+            times.append(state.last_request_at + timedelta(seconds=self.rule.max_gap_seconds))
+        latest = max(times, default=None)
+        return latest if latest is not None and latest > self._clock.now() else None
+
     def retry_at(self, tries: int, failed_at: datetime) -> datetime | None:
         """When a pull that has failed ``tries`` times may be tried again, or None if it has run out."""
         waits = self.rule.retry_after_seconds

@@ -13,7 +13,7 @@ parse into tables belongs to the parsers.
 
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from typing import Any
@@ -142,6 +142,24 @@ def load(paths: Paths, season: str) -> Schedule | None:
     if companion is None:
         return None
     return replace(read(read_content(paths, companion)), fetched_at=companion.fetched_at)
+
+
+def load_all(paths: Paths) -> list[Schedule]:
+    """The newest saved schedule of each season, oldest season first."""
+    return [loaded for season in saved_seasons(paths) if (loaded := load(paths, season)) is not None]
+
+
+def season_of(day: date, schedules: Iterable[Schedule]) -> str:
+    """The season a date belongs to, for a file that is about a date and not a game.
+
+    The saved schedules say, when one covers the date. Otherwise the calendar does: a season starts in
+    the autumn and is over by July.
+    """
+    for each in schedules:
+        if each.games and each.games[0].day <= day <= each.games[-1].day:
+            return each.season
+    first_year = day.year if day.month >= 7 else day.year - 1
+    return f"{first_year}-{(first_year + 1) % 100:02d}"
 
 
 def _check(paths: Paths, wanted: str | None) -> Check:

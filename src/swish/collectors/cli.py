@@ -4,9 +4,13 @@ Each command can be typed by a person, and cron uses the same ones. Every one is
 picks up where a stopped run left off, and has a ``--dry-run`` that prints the plan and fetches nothing.
 """
 
+import os
+import shutil
+import subprocess
 from collections import Counter
+from collections.abc import Iterable, Mapping
 from datetime import date, datetime
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import typer
 
@@ -15,6 +19,10 @@ from swish.collectors.errors import CollectorError
 from swish.collectors.fetcher import Fetcher, Outcome, Result, Retry, Transport, WebTransport
 from swish.collectors.plans import PlannedPull
 from swish.common import Clock, Paths, Runtime, SwishError, SystemClock
+
+if TYPE_CHECKING:
+    from swish.collectors.planner import Standing
+    from swish.collectors.timed import TimedReport
 
 # The modules in ``sources`` bring in nba_api, which takes a moment to load. The commands below import
 # them when they run, so every other swish command starts as fast as before.
@@ -42,6 +50,17 @@ def new_transport() -> Transport:
 
 def new_clock() -> Clock:
     return SystemClock()
+
+
+def keep_awake() -> "subprocess.Popen[bytes] | None":
+    """Ask macOS not to fall asleep while this program runs. It still sleeps when the lid is shut.
+
+    Does nothing on a computer without the caffeinate tool.
+    """
+    tool = shutil.which("caffeinate")
+    if tool is None:
+        return None
+    return subprocess.Popen([tool, "-i", "-s", "-w", str(os.getpid())])
 
 
 def _fetcher(runtime: Runtime, clock: Clock | None = None) -> Fetcher:
@@ -294,19 +313,72 @@ def games_command(
         raise typer.Exit(1 if counts[Result.FAILED] or counts[Result.STOPPED] else 0)
 
 
-_STATUS_ORDER = ("done", "unchanged", "pending", "failed", "unavailable", "missed")
+_STATUS_ORDER = ("done", "unchanged", "pending", "to come", "failed", "unavailable", "missed")
+
+# What a person calls each collector's pulls, in the order a plan is summed up.
+_KINDS = {
+    "schedule": "schedule",
+    "games": "game files",
+    "injuries": "injury reports",
+    "lineups": "lineups file",
+    "referees": "referee page",
+}
 
 
 def _status_counts(statuses: Counter[str]) -> str:
     return ", ".join(f"{statuses[status]:,} {status}" for status in _STATUS_ORDER if statuses[status])
 
 
+def _clock_time(when: datetime) -> str:
+    """A time of day on this computer's clock, such as 5:15 PM."""
+    return f"{when.astimezone():%-I:%M %p}"
+
+
 def _what(pull: PlannedPull) -> str:
-    """A planned pull in a few words, such as ``OKC at POR 2026-11-10 boxscorematchupsv3 (second pull)``."""
-    if pull.game_id is None or pull.label is None:
-        return f"{pull.source}/{pull.endpoint}"
-    teams = pull.label.split("_")[0].replace("-at-", " at ")
-    return f"{teams} {pull.game_date} {pull.endpoint}{' (second pull)' if pull.reason == 'repull' else ''}"
+    """A planned pull in a few words, such as ``OKC at POR 2026-11-10 boxscorematchupsv3 (second pull)``
+    or ``injury report 5:15 PM``."""
+    if pull.game_id is not None and pull.label is not None:
+        teams = pull.label.split("_")[0].replace("-at-", " at ")
+        second = " (second pull)" if pull.reason == "repull" else ""
+        return f"{teams} {pull.game_date} {pull.endpoint}{second}"
+    kind = _KINDS.get(pull.collector, f"{pull.source}/{pull.endpoint}").removesuffix("s")
+    return f"{kind} {_clock_time(pull.slot_at)}" if pull.timed and pull.slot_at is not None else kind
+
+
+def _standing_word(pull: PlannedPull, standing: "Standing", now: datetime) -> str:
+    """A pull's status, with a pull that isn't due yet called ``to come``."""
+    if standing.status.value == "pending" and pull.due_at > now:
+        return "to come"
+    return standing.status.value
+
+
+def _kind_lines(
+    pulls: Iterable[PlannedPull], standings: Mapping[str, "Standing"], now: datetime
+) -> list[str]:
+    """One line for each kind of pull: how many there are and where they stand."""
+    counts: dict[str, Counter[str]] = {}
+    for pull in pulls:
+        kind = _KINDS.get(pull.collector, pull.collector)
+        counts.setdefault(kind, Counter())[_standing_word(pull, standings[pull.key], now)] += 1
+    order = [*_KINDS.values(), *sorted(set(counts) - set(_KINDS.values()))]
+    return [
+        f"  {kind:<15} {sum(counts[kind].values()):>4}: {_status_counts(counts[kind])}"
+        for kind in order
+        if kind in counts
+    ]
+
+
+def _outcome_words(outcome: Outcome) -> str:
+    """How one pull ended, for a person: saved, unchanged, not there, turned down, failed or not tried."""
+    if outcome.result is Result.SAVED:
+        return "saved"
+    if outcome.result is Result.UNCHANGED:
+        return "unchanged"
+    if outcome.result is Result.REJECTED:
+        return f"turned down: {outcome.detail}"
+    if outcome.absent:
+        return "not there"
+    return "not tried" if outcome.result is Result.STOPPED else f"failed: {outcome.detail}"
 
 
 def _load_logs(runtime: Runtime, clock: Clock, days: list[date] | None = None) -> None:
@@ -342,18 +414,23 @@ def daily_command(
     not done. After a gap it catches up in date order. Running it twice costs one schedule request.
     """
     from swish.collectors import daily, planner, plans
-    from swish.collectors.daily import RunReport
+    from swish.collectors.daily import DayWork, RunReport
     from swish.collectors.sources import games
 
     runtime: Runtime = context.obj
     paths = runtime.paths
     rules = runtime.settings.collectors.daily
+    timed_rules = runtime.settings.collectors.timed
     clock = new_clock()
     fetcher = _fetcher(runtime, clock)
     start = _day(first, "--from") if first is not None else None
 
     earlier = [day for day in plans.days(paths) if day < planner.collecting_day(clock.now(), rules)]
     names = {(file.source, file.endpoint): file.name for file in games.FILES}
+
+    def its_own(work: DayWork, report: RunReport) -> list[PlannedPull]:
+        """The pulls of a day that this run looks after. Today's timed pulls belong to the timed run."""
+        return [pull for pull in work.plan.pulls if not (pull.timed and work.day == report.today)]
 
     def show_plan(report: RunReport) -> None:
         report_time = clock.now()
@@ -377,9 +454,10 @@ def daily_command(
             typer.echo(f"Collecting day {report.today}, the first day with a plan.")
         hosts: Counter[str] = Counter()
         for work in report.days:
-            standing = Counter(each.status.value for each in work.before.values())
+            own = its_own(work, report)
+            standing = Counter(work.before[pull.key].status.value for pull in own)
             typer.echo(
-                f"  {work.day}  {_many(len(work.plan.pulls), 'pull'):>10}: {_status_counts(standing)}. "
+                f"  {work.day}  {_many(len(own), 'pull'):>10}: {_status_counts(standing)}. "
                 f"{len(work.to_fetch):,} to fetch."
             )
             for label, reason in (("last night's games", "scheduled"), ("second pulls", "repull")):
@@ -406,6 +484,14 @@ def daily_command(
                     if len(skipped) > served:
                         line += f", {len(skipped) - served:,} waiting to be tried again"
                     typer.echo(line)
+            late = Counter(_KINDS.get(pull.collector, "") for pull in work.to_fetch if pull.timed)
+            for kind, count in sorted(late.items()):
+                typer.echo(f"      {kind} that were not fetched on the day: {count:,} to fetch")
+            if len(own) < len(work.plan.pulls):
+                typer.echo(
+                    f"      {len(work.plan.pulls) - len(own):,} timed pulls through the day are left to "
+                    "`swish collect timed`"
+                )
             hosts.update(_host_of(pull) for pull in work.to_fetch)
         if hosts:
             typer.echo(f"{_many(sum(hosts.values()), 'pull')} to fetch: {_estimate(runtime, hosts)}")
@@ -428,7 +514,7 @@ def daily_command(
     def show(day: date, pull: PlannedPull, outcome: Outcome) -> None:
         nonlocal shown
         if pull.game_id is None:
-            if outcome.result in (Result.REJECTED, Result.FAILED):
+            if outcome.result in (Result.REJECTED, Result.FAILED) and not outcome.absent:
                 typer.echo(f"  {_what(pull)}: {outcome.detail}")
             return
         key = (day, pull.game_id, pull.reason)
@@ -451,29 +537,36 @@ def daily_command(
 
     report = daily.run(
         paths, rules, fetcher, clock, start=start, dry_run=dry_run, report=show, on_retry=_retry_note,
-        on_plan=count_games,
+        on_plan=count_games, timed=timed_rules,
     )  # fmt: skip
     if dry_run:
         typer.echo("Dry run: nothing was fetched and no plan was written.")
         return
 
-    counts = Counter(outcome.result for outcome in report.outcomes)
+    # A report the NBA never issued is an answer, not a failure.
+    not_there = sum(1 for outcome in report.outcomes if outcome.absent)
+    counts = Counter(outcome.result for outcome in report.outcomes if not outcome.absent)
     if report.outcomes:
         typer.echo(
             f"{_many(len(report.outcomes), 'pull')}: "
             + ", ".join(f"{counts[result]:,} {word}" for result, word in _WORDS.items())
+            + (f", {not_there:,} not there" if not_there else "")
             + "."
         )
     else:
         typer.echo("Nothing to fetch.")
     for work in report.days:
-        after = Counter(each.status.value for each in report.after[work.day].values())
+        own = its_own(work, report)
+        standings = [report.after[work.day][pull.key] for pull in own]
+        after = Counter(standing.status.value for standing in standings)
         if work.day in report.complete:
             state = "complete"
-        elif all(each.status.final for each in report.after[work.day].values()):
+        elif not all(standing.status.final for standing in standings):
+            state = "still open"
+        elif not work.plan.settled:
             state = "not settled, so a later run may add pulls"
         else:
-            state = "still open"
+            state = "done but for the timed pulls"
         typer.echo(f"  {work.day}  {state}: {_status_counts(after)}")
     _load_logs(runtime, clock, [work.day for work in report.days])
     for note in _stop_notes(fetcher.stopped()):
@@ -486,7 +579,13 @@ def daily_command(
 def _host_of(pull: PlannedPull) -> str:
     from swish.collectors.sources import nba
 
-    return nba.LIVE_HOST if pull.source == nba.LIVE_SOURCE else nba.STATS_HOST
+    hosts = {
+        nba.LIVE_SOURCE: nba.LIVE_HOST,
+        nba.INJURY_SOURCE: nba.INJURY_HOST,
+        nba.OFFICIALS_SOURCE: nba.OFFICIALS_HOST,
+    }
+    # The game files and the lineups file both come from stats.nba.com.
+    return hosts.get(pull.source, nba.STATS_HOST)
 
 
 @app.command("plan")
@@ -519,23 +618,193 @@ def plan_command(
         f"Plan for {wanted}, the collecting day that starts {_local(start)}. "
         f"Written {_local(plan.written_at)}."
     )
-    counts = Counter(each.status.value for each in standings.values())
+    counts = Counter(_standing_word(pull, standings[pull.key], now) for pull in plan.pulls)
     state = "complete" if plan.settled and all(each.status.final for each in standings.values()) else "open"
     if not plan.settled:
         state = "not settled: a later run may add pulls"
     typer.echo(f"  {_many(len(plan.pulls), 'pull')}: {_status_counts(counts)}. The day is {state}.")
+    if any(pull.timed for pull in plan.pulls):
+        for line in _kind_lines(plan.pulls, standings, now):
+            typer.echo(f"  {line}")
+    hidden = 0
     for pull in plan.pulls:
         standing = standings[pull.key]
-        if standing.status.final and standing.status.value in ("done", "unchanged") and not everything:
+        word = _standing_word(pull, standings[pull.key], now)
+        # Without --all, only what needs a look: not what is done, and not what isn't due yet.
+        if word in ("done", "unchanged", "to come") and not everything:
             continue
-        line = f"  {pull.pull_id:>7}  {standing.status.value:<11}  {_what(pull)}"
+        # A day nothing ran on has a missed poll for every few minutes. The lines above count them.
+        if word == "missed" and pull.timed and not everything:
+            hidden += 1
+            continue
+        line = f"  {pull.pull_id:>7}  {word:<11}  {_what(pull)}"
         if standing.attempts:
             line += f"  {_many(standing.attempts, 'try', 'tries')}"
         if standing.last_error:
             line += f": {standing.last_error}"
-        if standing.next_try_at is not None and standing.next_try_at > now:
+        if word != "to come" and standing.next_try_at is not None and standing.next_try_at > now:
             line += f". Next try {_local(standing.next_try_at)}"
         typer.echo(line)
+    if hidden:
+        typer.echo(f"  The {_many(hidden, 'missed timed pull')} are counted above. --all lists each one.")
+
+
+def _timed_lines(report: "TimedReport", now: datetime, told: set[str] | None = None) -> list[str]:
+    """One line for each pull a timed run tried or left, with when it is tried next.
+
+    ``told`` holds the pulls already said to be left, so a watch says it once for each.
+    """
+    lines = []
+    for pull, outcome in report.ended:
+        line = f"  {_clock_time(now)}  {_what(pull):<26}  {_outcome_words(outcome)}"
+        standing = report.after[pull.key]
+        if standing.status.value == "unavailable":
+            line += ", and it is now marked unavailable"
+        elif not standing.status.final and standing.next_try_at is not None:
+            if standing.next_try_at > now:
+                line += f". Next try {_clock_time(standing.next_try_at)}"
+            else:
+                line += ". A later run tries it again"
+        lines.append(line)
+    for pull in report.left:
+        if told is not None:
+            if pull.key in told:
+                continue
+            told.add(pull.key)
+        lines.append(
+            f"  {_clock_time(now)}  {_what(pull):<26}  left for a later run: {_host_of(pull)} can't be asked "
+            "again yet"
+        )
+    return lines
+
+
+def _timed_plan_line(report: "TimedReport") -> str:
+    kinds = Counter(_KINDS.get(pull.collector, pull.collector) for pull in report.timed)
+    listed = ", ".join(f"{count:,} of the {kind}" for kind, count in kinds.items()) or "none"
+    return f"Collecting day {report.today}. Timed pulls: {listed}."
+
+
+@app.command("timed")
+def timed_command(
+    context: typer.Context,
+    watch: Annotated[
+        bool,
+        typer.Option("--watch", help="Keep going, fetching each pull as it comes due, until the last tip."),
+    ] = False,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Print what is due now. Fetch and write nothing.")
+    ] = False,
+) -> None:
+    """Fetch the pulls that are due at this minute: injury reports, the lineups file and the referee page.
+
+    One run fetches whatever of today's timed pulls is due and ends, which is what cron will start
+    every minute. With --watch it stays open and does the same whenever a pull comes due, until the
+    day's last poll has run out. Leave that running in a Terminal window on a game day.
+    """
+    from swish.collectors import timed
+    from swish.collectors.timed import TimedReport
+
+    if watch and dry_run:
+        raise CollectorError("--watch and --dry-run can't be used together.")
+    runtime: Runtime = context.obj
+    paths = runtime.paths
+    rules = runtime.settings.collectors.daily
+    timed_rules = runtime.settings.collectors.timed
+    clock = new_clock()
+    fetcher = _fetcher(runtime, clock)
+    problems = 0
+    told: set[str] | None = set() if watch else None
+
+    def show(report: TimedReport) -> None:
+        nonlocal problems
+        for line in _timed_lines(report, clock.now(), told):
+            typer.echo(line)
+        problems += sum(
+            1
+            for _, outcome in report.ended
+            if outcome.result in (Result.FAILED, Result.STOPPED) and not outcome.absent
+        )
+
+    def sum_up(report: TimedReport) -> None:
+        for line in _kind_lines(report.timed, report.after, clock.now()):
+            typer.echo(line)
+
+    if not watch:
+        report = timed.run(paths, rules, timed_rules, fetcher, clock, dry_run=dry_run)
+        typer.echo(_timed_plan_line(report))
+        if report.busy:
+            typer.echo("Another timed run is still working, so this one did nothing.")
+            return
+        if dry_run:
+            typer.echo(f"{_many(len(report.due), 'pull')} due now.")
+            for pull in report.due:
+                typer.echo(f"  {_what(pull)}")
+            typer.echo("Dry run: nothing was fetched and no plan was written.")
+            return
+        typer.echo(f"{_many(len(report.due), 'pull')} due now.")
+        show(report)
+        sum_up(report)
+        if report.next_at is None:
+            typer.echo("No more timed pulls are due today.")
+        else:
+            typer.echo(f"The next pull is due at {_clock_time(max(report.next_at, clock.now()))}.")
+        _load_logs(runtime, clock, [report.today])
+        for note in _stop_notes(fetcher.stopped()):
+            typer.echo(note, err=True)
+        if problems:
+            raise typer.Exit(1)
+        return
+
+    def started(report: TimedReport, until: datetime) -> None:
+        typer.echo(_timed_plan_line(report))
+        if report.polls_end_at is not None:
+            typer.echo(
+                f"Watching until {_clock_time(until)}, just after the last game tips off. "
+                "Ctrl-C stops it sooner."
+            )
+        else:
+            typer.echo(
+                f"No game today has a tip time, so only injury reports are due. Watching until "
+                f"{_local(until)}, when the collecting day ends. Ctrl-C stops it sooner."
+            )
+        if awake is not None:
+            typer.echo("The Mac is kept awake while this runs, as long as its lid stays open.")
+
+    awake = keep_awake()
+    runs: list[TimedReport] = []
+
+    def each(report: TimedReport) -> None:
+        runs.append(report)
+        show(report)
+
+    try:
+        timed.watch(paths, rules, timed_rules, fetcher, clock, on_start=started, on_run=each)
+        typer.echo("The watch is over.")
+    except KeyboardInterrupt:
+        typer.echo("\nStopped.")
+    finally:
+        if awake is not None:
+            awake.terminate()
+    if runs:
+        # Where the day stands now, worked out afresh, since the last run may be a while ago.
+        final = timed.run(paths, rules, timed_rules, fetcher, clock, dry_run=True)
+        sum_up(final)
+        to_come = [
+            pull
+            for pull in final.timed
+            if _standing_word(pull, final.after[pull.key], clock.now()) == "to come"
+        ]
+        if any(pull.expires_at is not None for pull in to_come):
+            # Stopped before the last tip: polls are still ahead, and each is lost once its time passes.
+            typer.echo(f"{_many(len(to_come), 'pull')} are still to come. Run this again to carry on.")
+        elif to_come:
+            typer.echo(
+                f"The {_many(len(to_come), 'injury report')} still to come can be fetched by running this "
+                "again, or are caught up by tomorrow's `swish collect daily`."
+            )
+        _load_logs(runtime, clock, [runs[0].today])
+    for note in _stop_notes(fetcher.stopped()):
+        typer.echo(note, err=True)
 
 
 @app.command("load-logs")

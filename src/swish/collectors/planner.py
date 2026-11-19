@@ -5,7 +5,9 @@ hours. Its plan lists the pulls due from then on:
 
 - the schedule;
 - the eight files of each game played the day before;
-- a second pull of the files of each game played two days before, once the NBA has corrected them.
+- a second pull of the files of each game played two days before, once the NBA has corrected them;
+- the pulls made at a set minute: every injury report, and on a game day the polls of the lineups file
+  and of the referee page. The timed run fetches those.
 
 The daily run, catch-up after a gap and a run that was stopped are the same thing: plan each day from
 the first one that isn't complete up to today, and fetch whatever is planned and not done.
@@ -15,9 +17,10 @@ Where a pull stands is worked out from files, never from memory:
 - **done**: the archive holds a good copy for it. If that file is deleted, the pull is no longer done.
 - **unchanged**: it was fetched and found the same as the last saved copy.
 - **failed**: it was tried without success, and is tried again.
-- **unavailable**: its response still failed its check a day after it first did, so the source has
-  nothing for it.
-- **missed**: its time passed before it succeeded.
+- **unavailable**: the source has nothing for it. Its response still failed its check a day after it
+  first did, or the source still said it has no such file at the last time set for asking, or its time
+  passed with the source answering and never having it.
+- **missed**: its time passed without the source being reached.
 - **pending**: none of those yet.
 """
 
@@ -31,9 +34,9 @@ from swish.collectors import plans
 from swish.collectors.errors import CollectorError
 from swish.collectors.fetcher import Job, Outcome, Result
 from swish.collectors.plans import Attempt, DayPlan, PlannedPull
-from swish.collectors.sources import games, schedule
+from swish.collectors.sources import games, injuries, lineups, referees, schedule
 from swish.collectors.sources.schedule import Schedule
-from swish.common import EASTERN, DailySettings, Paths
+from swish.common import EASTERN, DailySettings, Paths, TimedSettings
 
 
 class Status(StrEnum):
@@ -77,14 +80,17 @@ def collecting_day(now: datetime, rules: DailySettings) -> date:
     return (now.astimezone(EASTERN) - timedelta(hours=starts.hour, minutes=starts.minute)).date()
 
 
-def wanted(day: date, schedules: Sequence[Schedule], rules: DailySettings) -> tuple[list[PlannedPull], bool]:
+def wanted(
+    day: date, schedules: Sequence[Schedule], rules: DailySettings, timed: TimedSettings | None = None
+) -> tuple[list[PlannedPull], bool]:
     """The pulls a day's plan should hold, and whether that list is settled.
 
     The list is settled when the schedule it was made from was fetched on or after the day's start and
-    no game it covers is still being played. Until then a later run may find more.
+    no game it covers is still being played. Until then a later run may find more. The pulls made at a
+    set minute are planned only when ``timed`` gives their rules.
     """
-    start = day_start(day, rules)
-    pulls = [schedule.planned(start, start + timedelta(days=1))]
+    start, end = day_start(day, rules), day_start(day + timedelta(days=1), rules)
+    pulls = [schedule.planned(start, end)]
     first, second = day - timedelta(days=1), day - timedelta(days=rules.repull_after_days)
     waiting = False
     for each in schedules:
@@ -95,6 +101,13 @@ def wanted(day: date, schedules: Sequence[Schedule], rules: DailySettings) -> tu
                 pulls.extend(games.planned(game, start, repull=game.day == second))
             elif game.in_progress:
                 waiting = True
+    if timed is not None:
+        pulls.extend(injuries.planned(start, end, timed, schedules))
+        today = [game for each in schedules for game in each.games if game.day == day]
+        season = schedule.season_of(day, schedules)
+        # The schedule gives a game its tip time. A game with none yet is polled for once it has one.
+        pulls.extend(referees.planned(day, today, timed, season))
+        pulls.extend(lineups.planned(day, today, timed, season))
     fetched = [each.fetched_at for each in schedules if each.fetched_at is not None]
     fresh = bool(fetched) and max(fetched) >= start
     return pulls, fresh and not waiting
@@ -107,12 +120,13 @@ def plan_day(
     rules: DailySettings,
     now: datetime,
     write: bool = True,
+    timed: TimedSettings | None = None,
 ) -> DayPlan:
     """Plan one day: add what it should hold to its plan file, and return the plan.
 
     With ``write`` off nothing is written, and the pulls that would be new have no ID.
     """
-    pulls, settled = wanted(day, schedules, rules)
+    pulls, settled = wanted(day, schedules, rules, timed)
     if write:
         return plans.write_plan(paths, day, pulls, settled, now)
     return plans.merged(plans.read_plan(paths, day), day, pulls, settled, now)
@@ -128,8 +142,8 @@ def judge(
     saved = [attempt for attempt in held if attempt.result == Result.SAVED]
     if saved:
         return Standing(Status.DONE, tried, finished_at=saved[-1].at)
-    if pull.game_date is not None:
-        # A file fetched outside the plan counts too, such as one from `swish collect games`.
+    if pull.game_date is not None and pull.expires_at is None:
+        # A file that stays available counts however it was fetched, such as by `swish collect games`.
         copy = saved_copy(paths, pull.archive_pull())
         if copy is not None and (pull.not_before is None or copy.fetched_at >= pull.not_before):
             return Standing(Status.DONE, tried, finished_at=copy.fetched_at)
@@ -138,16 +152,32 @@ def judge(
         return Standing(Status.UNCHANGED, tried, finished_at=same[-1].at)
 
     last_error = next((attempt.detail for attempt in reversed(attempts) if attempt.detail), None)
-    if pull.expires_at is not None and now >= pull.expires_at:
-        return Standing(Status.MISSED, tried, last_error, finished_at=pull.expires_at)
     turned_down = [attempt for attempt in attempts if attempt.result == Result.REJECTED]
+    absent = [attempt for attempt in attempts if attempt.absent]
+    if pull.expires_at is not None and now >= pull.expires_at:
+        # The source was reached and never had it, or was never reached in time.
+        status = Status.UNAVAILABLE if turned_down or absent else Status.MISSED
+        return Standing(status, tried, last_error, finished_at=pull.expires_at)
+
+    last = attempts[-1] if attempts else None
+    if last is not None and last.absent:
+        if pull.retry_at:
+            # Still not there at the last time set for asking: the source has nothing for it.
+            if last.at >= pull.retry_at[-1]:
+                return Standing(Status.UNAVAILABLE, tried, last_error, finished_at=last.at)
+            again = next(time for time in pull.retry_at if time > last.at)
+            return Standing(Status.FAILED, tried, last_error, next_try_at=again)
+        if pull.expires_at is not None:
+            # A poll that found nothing. The next poll asks again, so this one waits out its time.
+            return Standing(Status.FAILED, tried, last_error)
     if turned_down:
         # Given up once it is turned down again a day or more after the first time. The last try decides
         # it, not the clock, so a pull is never given up on without a try a day later.
         give_up_from = turned_down[0].at + timedelta(seconds=rules.give_up_after_seconds)
         if pull.expires_at is None and turned_down[-1].at >= give_up_from:
             return Standing(Status.UNAVAILABLE, tried, last_error, finished_at=turned_down[-1].at)
-        again = turned_down[-1].at + timedelta(seconds=rules.retry_turned_down_seconds)
+        wait = pull.retry_turned_down_seconds or rules.retry_turned_down_seconds
+        again = turned_down[-1].at + timedelta(seconds=wait)
         return Standing(Status.FAILED, tried, last_error, next_try_at=max(again, pull.due_at))
     # A pull whose saved file has since been deleted has tries and no failure. It is simply due again.
     failed = any(attempt.result == Result.FAILED for attempt in attempts)
@@ -195,6 +225,12 @@ def job_for(paths: Paths, pull: PlannedPull) -> Job:
         job = schedule.job(paths)
     elif pull.collector == games.COLLECTOR:
         job = games.job_for_pull(pull)
+    elif pull.collector == injuries.COLLECTOR:
+        job = injuries.job_for_pull(pull)
+    elif pull.collector == lineups.COLLECTOR:
+        job = lineups.job_for_pull(pull)
+    elif pull.collector == referees.COLLECTOR:
+        job = referees.job_for_pull(pull)
     else:
         raise CollectorError(
             f'The plan names a collector called "{pull.collector}", which swish doesn\'t have.'
@@ -216,4 +252,5 @@ def attempt_of(outcome: Outcome, pull_id: int, at: datetime) -> Attempt | None:
         path=companion.path if companion is not None else None,
         file_id=companion.file_id if companion is not None else None,
         tries=outcome.tries,
+        absent=outcome.absent,
     )
