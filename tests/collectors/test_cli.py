@@ -1,5 +1,8 @@
 """The swish collect commands: what a person types to fetch a schedule, a range of dates or the day's plan."""
 
+import os
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -8,10 +11,17 @@ from typer.testing import CliRunner
 from swish.archive import companion_files, queries
 from swish.cli import app
 from swish.collectors import cli
-from swish.collectors.fetcher import Answer
+from swish.collectors.fetcher import Answer, NoAnswerError
 from swish.common import SwishError
 from swish.db import visit
-from tests.collectors.helpers import WEEK_GAMES, SavedResponses, clock, eastern, two_games_a_day
+from tests.collectors.helpers import (
+    WEEK_GAMES,
+    SavedResponses,
+    clock,
+    eastern,
+    referee_page,
+    two_games_a_day,
+)
 from tests.helpers import FakeClock, repo_paths
 
 
@@ -244,10 +254,12 @@ def test_the_daily_command_fetches_the_days_plan_and_a_second_run_fetches_nothin
     assert "[4/4] 2026-11-11 CLE at NYK  8 saved\n" in output
     assert "32 pulls to fetch: 4 from cdn.nba.com, 28 from stats.nba.com. That takes about " in output
     assert "32 pulls: 32 saved, 0 turned down, 0 failed, 0 not tried." in output
-    assert "  2026-11-12  complete: 33 done" in output
+    # The pulls made at a set minute are in the plan, and are the timed run's to fetch.
+    assert "      252 timed pulls through the day are left to `swish collect timed`" in output
+    assert "  2026-11-12  done but for the timed pulls: 33 done" in output
     # The files are in the database's list of files, and the pulls in its pull log.
     assert files(home) == 33 and manifest_rows(home) == 33
-    assert "33 pulls in the pull log: 33 done." in run("load-logs")
+    assert "285 pulls in the pull log: 33 done, 252 pending." in run("load-logs")
 
     transport.requests.clear()
     again = run("daily")
@@ -269,10 +281,16 @@ def test_after_a_gap_the_daily_command_says_where_it_starts_and_a_dry_run_only_p
     transport.requests.clear()
 
     output = run("daily", "--dry-run")
-    assert "Collecting day 2026-11-14. Starting from 2026-11-13, the first day that isn't complete." in output
-    assert "  2026-11-13    33 pulls: 32 pending, 1 missed. 32 to fetch." in output
+    assert "Collecting day 2026-11-14. Starting from 2026-11-12, the first day that isn't complete." in output
+    # Nothing ran on Thursday or Friday. Their injury reports can still be fetched, and their polls can't.
+    assert "  2026-11-12   285 pulls: 33 done, 96 pending, 156 missed. 96 to fetch." in output
+    assert "  2026-11-13   285 pulls: 128 pending, 157 missed. 128 to fetch." in output
+    assert "      injury reports that were not fetched on the day: 96 to fetch" in output
     assert "  2026-11-14    33 pulls: 33 pending. 17 to fetch." in output
-    assert "49 pulls to fetch: 7 from cdn.nba.com, 42 from stats.nba.com." in output
+    assert (
+        "241 pulls to fetch: 192 from ak-static.cms.nba.com, 7 from cdn.nba.com, 42 from stats.nba.com."
+        in output
+    )
     assert "Dry run: nothing was fetched and no plan was written." in output
     assert transport.requests == [] and files(home) == 33
     assert "2026-11-13 has no plan. Plans run from 2026-11-12 to 2026-11-12." in run(
@@ -287,9 +305,20 @@ def test_after_a_gap_the_daily_command_says_where_it_starts_and_a_dry_run_only_p
     )
     assert "[1/6] 2026-11-11 WAS at IND  8 saved  second pull\n" in output
     assert "[6/6] 2026-11-13 " in output
-    assert "48 pulls: 48 saved, 0 turned down, 0 failed, 0 not tried." in output
-    assert "  2026-11-13  complete: 32 done, 1 missed" in output
-    assert "  2026-11-14  complete: 33 done" in output
+    assert "240 pulls: 240 saved, 0 turned down, 0 failed, 0 not tried." in output
+    assert "  2026-11-12  complete: 129 done, 156 missed" in output
+    assert "  2026-11-13  complete: 128 done, 157 missed" in output
+    assert "  2026-11-14  done but for the timed pulls: 33 done" in output
+
+    # A day's missed polls are counted by kind, and listed one by one only when asked.
+    output = run("plan", "--date", "2026-11-13")
+    assert "  285 pulls: 128 done, 157 missed. The day is complete." in output
+    assert "    injury reports    96: 96 done\n" in output
+    assert "    lineups file     145: 145 missed\n" in output
+    assert "    referee page      11: 11 missed\n" in output
+    assert "  The 156 missed timed pulls are counted above. --all lists each one." in output
+    assert "missed       lineups file" not in output
+    assert run("plan", "--date", "2026-11-13", "--all").count("missed       lineups file ") == 145
 
 
 def test_the_daily_command_takes_a_day_to_start_from_and_turns_down_a_bad_one(
@@ -306,8 +335,8 @@ def test_the_daily_command_takes_a_day_to_start_from_and_turns_down_a_bad_one(
 
     output = run("daily", "--from", "2026-11-11")
     assert "Collecting day 2026-11-12. Starting from 2026-11-11, as asked." in output
-    assert "  2026-11-11  complete: 32 done, 1 missed" in output
-    assert "  2026-11-12  complete: 33 done" in output
+    assert "  2026-11-11  complete: 128 done, 157 missed" in output
+    assert "  2026-11-12  done but for the timed pulls: 33 done" in output
 
 
 def test_the_plan_command_shows_what_is_open_and_everything_when_asked(
@@ -325,7 +354,10 @@ def test_the_plan_command_shows_what_is_open_and_everything_when_asked(
     transport.requests.clear()
     output = run("plan")
     assert "Plan for 2026-11-12, the collecting day that starts Nov 12, " in output
-    assert "  33 pulls: 32 done, 1 failed. The day is open." in output
+    assert "  285 pulls: 32 done, 1 pending, 251 to come, 1 failed. The day is open." in output
+    assert "    game files        32: 31 done, 1 failed\n" in output
+    # The timed pulls that aren't due yet are counted and not listed.
+    assert "    lineups file     145: 145 to come\n" in output and "  to come  " not in output
     # Only the pull that is still open is listed, with why and when it is tried next.
     listed = [line for line in output.splitlines() if "  failed  " in line or "  done  " in line]
     assert len(listed) == 1
@@ -333,7 +365,7 @@ def test_the_plan_command_shows_what_is_open_and_everything_when_asked(
     assert 'it has no "boxScorePlayerTrack" part. Next try Nov 12, ' in listed[0]
 
     everything = run("plan", "--all")
-    assert everything.count("  done  ") == 32 and "done         nba_live/scheduleleaguev2" in everything
+    assert everything.count("  done  ") == 32 and "done         schedule  1 try\n" in everything
     assert "done         WAS at IND 2026-11-11 playbyplay  1 try" in everything
     assert transport.requests == []
 
@@ -345,7 +377,7 @@ def test_the_plan_command_shows_what_is_open_and_everything_when_asked(
     # An hour later the daily run fetches it, and the day is complete.
     time.advance(3700)
     assert "1 pull: 1 saved, 0 turned down, 0 failed, 0 not tried." in run("daily")
-    assert "  33 pulls: 33 done. The day is complete." in run("plan", "--date", "2026-11-12")
+    assert "    game files        32: 32 done\n" in run("plan", "--date", "2026-11-12")
     assert '--date "12/11" is not a date.' in run("plan", "--date", "12/11", code=1)
 
 
@@ -360,7 +392,7 @@ def test_the_daily_command_ends_with_an_error_when_a_host_is_left_alone(
     assert "32 pulls: 4 saved, 0 turned down, 1 failed, 27 not tried." in output
     assert "  2026-11-12  still open: 5 done, 27 pending, 1 failed" in output
     assert "stats.nba.com failed several requests in a row, so swish is leaving it alone until " in output
-    assert "5 done, 27 pending, 1 failed." in run("load-logs")
+    assert "5 done, 279 pending, 1 failed." in run("load-logs")
 
 
 def test_the_daily_command_carries_on_with_the_last_schedule_and_ends_with_an_error(
@@ -376,14 +408,19 @@ def test_the_daily_command_carries_on_with_the_last_schedule_and_ends_with_an_er
         "The schedule that came back was turned down: it is not valid JSON. The last saved copy is used."
         in output
     )
-    assert "32 pulls: 32 saved, 0 turned down, 0 failed, 0 not tried." in output
+    # Thursday's injury reports are caught up along with Friday's game files.
+    assert "128 pulls: 128 saved, 0 turned down, 0 failed, 0 not tried." in output
     assert "  2026-11-13  still open: 32 done, 1 failed" in output
     # Without today's schedule the plan may be short of pulls, so the day is not called complete.
-    assert "  33 pulls: 32 done, 1 failed. The day is not settled: a later run may add pulls." in run("plan")
+    assert (
+        "  285 pulls: 32 done, 1 pending, 251 to come, 1 failed. "
+        "The day is not settled: a later run may add pulls." in run("plan")
+    )
 
     time.advance(3700)
     output = run("daily")
-    assert "Schedule: fetched Nov 13, " in output and "  2026-11-13  complete: 33 done" in output
+    assert "Schedule: fetched Nov 13, " in output
+    assert "  2026-11-13  done but for the timed pulls: 33 done" in output
     assert "Collecting day 2026-11-13. Every day before it is complete." in output
 
 
@@ -397,7 +434,8 @@ def test_plans_and_files_are_saved_even_when_the_database_is_not_ready(
     assert CliRunner().invoke(app, ["doctor"]).exit_code == 0
 
     output = run("daily")
-    assert "32 pulls: 32 saved" in output and "  2026-11-12  complete: 33 done" in output
+    assert "32 pulls: 32 saved" in output
+    assert "  2026-11-12  done but for the timed pulls: 33 done" in output
     assert "The files and plans are saved, and the database's logs are still to load: " in output
     assert "Run `swish db migrate`. Then run `swish collect load-logs`." in output
     assert files(home) == 33
@@ -405,5 +443,215 @@ def test_plans_and_files_are_saved_even_when_the_database_is_not_ready(
     assert CliRunner().invoke(app, ["db", "migrate"]).exit_code == 0
     output = run("load-logs")
     assert "33 new files added to the list of archive files." in output
-    assert "33 pulls in the pull log: 33 done." in output
+    assert "285 pulls in the pull log: 33 done, 252 pending." in output
     assert "0 new files added" in run("load-logs")
+
+
+# The timed run.
+
+
+@pytest.fixture
+def friday(monkeypatch: pytest.MonkeyPatch) -> tuple[SavedResponses, FakeClock]:
+    """Friday 13 November at 6:05 AM Eastern, with two games that tip off at 7 PM. Times print in UTC."""
+    responses, time = SavedResponses(), FakeClock(eastern(13, 6, 5))
+    responses.schedule = two_games_a_day()
+    monkeypatch.setattr(cli, "new_transport", lambda: responses)
+    monkeypatch.setattr(cli, "new_clock", lambda: time)
+    monkeypatch.setattr(cli, "keep_awake", lambda: None)
+    assert CliRunner().invoke(app, ["doctor"]).exit_code == 0
+    assert CliRunner().invoke(app, ["db", "migrate"]).exit_code == 0
+    return responses, time
+
+
+PLAN_LINE = (
+    "Collecting day 2026-11-13. Timed pulls: 96 of the injury reports, 11 of the referee page, "
+    "145 of the lineups file.\n"
+)
+
+
+def test_the_timed_command_fetches_what_is_due_and_says_when_the_next_pull_is(
+    home: Path, friday: tuple[SavedResponses, FakeClock]
+) -> None:
+    transport, _ = friday
+    run("daily")
+    transport.requests.clear()
+
+    output = run("timed", "--dry-run")
+    assert PLAN_LINE in output and "1 pull due now.\n  injury report 11:00 AM\n" in output
+    assert "Dry run: nothing was fetched and no plan was written." in output
+    assert transport.requests == []
+
+    output = run("timed")
+    assert PLAN_LINE in output and "1 pull due now.\n" in output
+    assert "  injury report 11:00 AM      saved\n" in output
+    assert "  injury reports    96: 1 done, 95 to come\n" in output
+    assert "  lineups file     145: 145 to come\n" in output
+    assert "  referee page      11: 11 to come\n" in output
+    assert "The next pull is due at 11:16 AM." in output
+    assert transport.asked() == ["injury_report"]
+    # The report is in the database's list of files, and its pull in the pull log.
+    assert manifest_rows(home) == 34
+    assert "285 pulls in the pull log: 34 done, 251 pending." in run("load-logs")
+
+    assert "0 pulls due now.\n" in run("timed")
+    assert "    injury reports    96: 1 done, 95 to come\n" in run("plan")
+
+
+def test_the_timed_command_says_what_was_turned_down_not_there_or_left(
+    home: Path, friday: tuple[SavedResponses, FakeClock]
+) -> None:
+    transport, time = friday
+    run("daily")
+    time.time = eastern(13, 8, 46)
+    transport.pages["referee_assignments"] = referee_page("November 12, 2026")
+    transport.instead["injury_report"] = [Answer(403, b"")]
+
+    output = run("timed")
+    assert "13 pulls due now.\n" in output
+    assert (
+        "referee page 1:45 PM        turned down: it doesn't show November 13, 2026, so the day's "
+        "assignments aren't posted. Next try 1:56 PM\n" in output
+    )
+    # The 6:00 report isn't there nearly three hours after its time, so it never was issued.
+    assert "injury report 11:00 AM      not there, and it is now marked unavailable\n" in output
+    assert output.count("      saved\n") == 11
+    assert "  injury reports    96: 11 done, 84 to come, 1 unavailable\n" in output
+    assert "  referee page      11: 10 to come, 1 failed\n" in output
+
+    # A minute later the referee page's host can't be asked yet, and nothing else is due.
+    time.advance(60)
+    transport.requests.clear()
+    assert "0 pulls due now.\n" in run("timed")
+    assert transport.requests == []
+    output = run("plan")
+    assert (
+        "unavailable  injury report 11:00 AM  1 try: ak-static.cms.nba.com has no such file (403)" in output
+    )
+    assert "failed       referee page 1:45 PM  1 try: it doesn't show November 13, 2026" in output
+
+
+def test_the_timed_command_ends_with_an_error_when_a_request_fails(
+    home: Path, friday: tuple[SavedResponses, FakeClock]
+) -> None:
+    transport, time = friday
+    run("daily")
+    time.time = eastern(13, 9, 0)
+    transport.instead["daily_lineups"] = [NoAnswerError("timed out")]
+    output = run("timed", code=1)
+
+    assert "lineups file 2:00 PM        failed: timed out. A later run tries it again\n" in output
+    assert "  lineups file     145: 144 to come, 1 failed\n" in output
+
+    # The next run makes the poll good. The referee page was asked a moment ago, so it is left.
+    transport.pages["referee_assignments"] = referee_page("November 12, 2026")
+    output = run("timed")
+    assert "lineups file 2:00 PM        saved\n" in output
+
+
+def test_the_timed_command_works_before_the_days_daily_run_and_on_a_day_without_games(
+    home: Path, friday: tuple[SavedResponses, FakeClock]
+) -> None:
+    _, time = friday
+    # No schedule is saved yet, so the day's games aren't known. The injury reports still are.
+    output = run("timed")
+    assert "Collecting day 2026-11-13. Timed pulls: 96 of the injury reports.\n" in output
+    assert "injury report 11:00 AM      saved\n" in output
+    # The daily run adds the polls once it has the schedule.
+    assert "      252 timed pulls through the day are left to `swish collect timed`" in run("daily")
+    assert PLAN_LINE in run("timed")
+
+    time.time = eastern(16, 6, 5)
+    output = run("timed")
+    assert "Collecting day 2026-11-16. Timed pulls: 96 of the injury reports.\n" in output
+
+
+def test_a_watch_runs_until_just_after_the_last_tip_and_sums_up_the_day(
+    home: Path, friday: tuple[SavedResponses, FakeClock]
+) -> None:
+    transport, time = friday
+    run("daily")
+    assert "--watch and --dry-run can't be used together." in run("timed", "--watch", "--dry-run", code=1)
+    transport.requests.clear()
+
+    output = run("timed", "--watch")
+    assert PLAN_LINE in output
+    assert "Watching until 12:05 AM, just after the last game tips off. Ctrl-C stops it sooner.\n" in output
+    assert "kept awake" not in output
+    # One line for each pull as it ends, with the time it was made.
+    assert "  11:05 AM  injury report 11:00 AM      saved\n" in output
+    assert "  1:45 PM  referee page 1:45 PM        saved\n" in output
+    assert "  2:00 PM  lineups file 2:00 PM        saved\n" in output
+    assert "  2:05 PM  lineups file 2:05 PM        unchanged\n" in output
+    assert "  11:45 PM  lineups file 11:45 PM       unchanged\n" in output
+    assert output.count("lineups file ") == 145 + 1 and output.count("referee page ") == 11 + 1
+    assert "The watch is over.\n" in output
+    assert "  injury reports    96: 53 done, 43 to come\n" in output
+    assert "  lineups file     145: 1 done, 144 unchanged\n" in output
+    assert "  referee page      11: 1 done, 10 unchanged\n" in output
+    assert (
+        "The 43 injury reports still to come can be fetched by running this again, or are caught up by "
+        "tomorrow's `swish collect daily`." in output
+    )
+    assert time.now() >= eastern(13, 19, 5)
+    # Everything it fetched is in the database's logs.
+    assert "285 pulls in the pull log: 88 done, 154 unchanged, 43 pending." in run("load-logs")
+    assert "  285 pulls: 88 done, 154 unchanged, 43 to come. The day is open." in run("plan")
+
+
+def test_a_watch_keeps_the_mac_awake_and_lets_go_when_it_ends(
+    home: Path, friday: tuple[SavedResponses, FakeClock], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, time = friday
+    run("daily")
+    time.time = eastern(13, 18, 58)
+
+    class Awake:
+        ended = False
+
+        def terminate(self) -> None:
+            self.ended = True
+
+    awake = Awake()
+    monkeypatch.setattr(cli, "keep_awake", lambda: awake)
+    output = run("timed", "--watch")
+    assert "The Mac is kept awake while this runs, as long as its lid stays open." in output
+    assert "The watch is over." in output and awake.ended
+
+
+def test_keeping_awake_uses_caffeinate_where_there_is_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    started: list[list[str]] = []
+
+    def start(arguments: list[str]) -> object:
+        started.append(arguments)
+        return "process"
+
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    monkeypatch.setattr(subprocess, "Popen", start)
+    assert cli.keep_awake() is None and started == []
+
+    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+    assert cli.keep_awake() is not None
+    # It stops idle sleep, and lasts only as long as this program does.
+    assert started == [["/usr/bin/caffeinate", "-i", "-s", "-w", str(os.getpid())]]
+
+
+def test_a_watch_stopped_with_ctrl_c_says_what_is_still_to_come(
+    home: Path, friday: tuple[SavedResponses, FakeClock], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, time = friday
+    run("daily")
+
+    def sleep(seconds: float) -> None:
+        # Ctrl-C arrives while the watch is asleep, at noon.
+        if time.now() >= eastern(13, 12, 0):
+            raise KeyboardInterrupt
+        time.slept.append(seconds)
+        time.advance(seconds)
+
+    monkeypatch.setattr(time, "sleep", sleep)
+    output = run("timed", "--watch")
+    assert "Stopped.\n" in output and "The watch is over." not in output
+    assert "  lineups file     145: 1 done, 36 unchanged, 108 to come\n" in output
+    assert "pulls are still to come. Run this again to carry on." in output
+    # What it fetched before it was stopped is in the pull log.
+    assert " pulls in the pull log: " in run("load-logs")

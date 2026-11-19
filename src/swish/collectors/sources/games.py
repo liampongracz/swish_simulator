@@ -284,11 +284,7 @@ def plan(paths: Paths, first: date, last: date, reason: str = "manual") -> Plan:
 
     The games come from the newest saved schedule of each season.
     """
-    schedules = [
-        loaded
-        for season in schedule.saved_seasons(paths)
-        if (loaded := schedule.load(paths, season)) is not None
-    ]
+    schedules = schedule.load_all(paths)
     planned: list[GamePlan] = []
     not_finished: list[Game] = []
     for game in games_between(schedules, first, last):

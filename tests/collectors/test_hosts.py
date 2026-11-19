@@ -271,3 +271,22 @@ def test_a_host_with_no_rules_is_refused(home: Path) -> None:
     paths = repo_paths(home)
     with pytest.raises(CollectorError, match=r'has no \[hosts\."example\.com"\] table'):
         host(paths, load_settings(paths), "example.com")
+
+
+def test_a_host_says_when_it_can_next_be_asked_without_waiting(home: Path) -> None:
+    clock = FakeClock()
+    stats = stats_host(repo_paths(home), clock)
+    assert stats.ready_at() is None
+
+    with stats.turn():
+        pass
+    # The longest gap the host may ask for, so a caller that goes by this never has to wait.
+    assert stats.ready_at() == clock.now() + timedelta(seconds=2.5)
+    clock.advance(2.5)
+    assert stats.ready_at() is None
+
+    stats.failed(), stats.failed()
+    until = stats.failed()
+    assert until is not None and stats.ready_at() == until
+    clock.advance(3601)
+    assert stats.ready_at() is None

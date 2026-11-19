@@ -16,6 +16,7 @@ from swish.common.settings import (
     LocalSettings,
     Settings,
     SettingsModel,
+    TimedSettings,
 )
 
 __all__ = [
@@ -35,6 +36,7 @@ __all__ = [
     "StartupError",
     "SwishError",
     "SystemClock",
+    "TimedSettings",
     "WrongEnvironmentError",
     "start",
 ]

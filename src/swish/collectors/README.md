@@ -5,9 +5,10 @@ The eight collectors, the day's plan files, pacing and the pull log.
 - Design: [Data collectors](https://docs.google.com/document/d/1dSMqilE7oqz1ozIgC_x8L93159iwZ1p5DiAaTuVWcJY/edit?tab=t.sm4ktqebgomi)
 - May import from: common, db and archive.
 
-**Status:** step C4. The daily run plans each day, fetches the schedule and the games into the raw
-archive, records every pull and catches up after a gap. It is typed by hand for now. Cron and the other
-collectors arrive with steps C5 to C7.
+**Status:** step C5. The daily run plans each day, fetches the schedule and the games into the raw
+archive, records every pull and catches up after a gap. The timed run fetches injury reports, the
+lineups file and the referee page at their minutes. Both are typed by hand for now. Cron and the
+other collectors arrive with steps C6 and C7.
 
 ## What is here
 
@@ -18,9 +19,13 @@ collectors arrive with steps C5 to C7.
 | `sources/nba.py` | Builds requests to the NBA's hosts from nba_api's addresses, parameters and headers. |
 | `sources/schedule.py` | The schedule collector, and reading a saved schedule to the games to pull. |
 | `sources/games.py` | The games collector: the eight files of a finished game, and their checks. |
+| `sources/injuries.py` | The injury report collector: one PDF for every quarter of an hour. |
+| `sources/lineups.py` | The lineups collector: polls of the NBA's daily lineups file. |
+| `sources/referees.py` | The referees collector: polls of the referee assignments page. |
 | `plans.py` | The plan files: each day's list of pulls, and the record of every try at them. Hands out pull IDs. |
 | `planner.py` | Which pulls a day should hold, where each one stands, and the first day that isn't complete. |
 | `daily.py` | The daily run: schedule first, then every day from the first open one to today, in order. |
+| `timed.py` | The timed run: today's pulls that are due at this minute. `watch` repeats it through a game day. |
 | `pull_log.py` | Loads `ops.pulls` in the database from the plan files. |
 | `queries.py` | Every SQL statement the collectors run. |
 | `cli.py` | The `swish collect` commands. |
@@ -41,7 +46,8 @@ then on:
 
 - the schedule;
 - the eight files of each game played the day before;
-- a second pull of the files of each game played two days before, once the NBA has corrected them.
+- a second pull of the files of each game played two days before, once the NBA has corrected them;
+- the pulls made at a set minute, which [the timed run](#the-timed-run) fetches.
 
 Every run does the same four things, so the morning run, a second run and the first run after a week
 with the laptop shut are one and the same:
@@ -80,8 +86,8 @@ The status is worked out from the files each time, never stored and trusted:
 | `unchanged` | It was fetched and found the same as the last saved copy. |
 | `pending` | Not tried yet, or its host was being left alone. |
 | `failed` | Tried without success. The next run tries it again. |
-| `unavailable` | Its response still failed its check a day after it first did, so the source has nothing for it. |
-| `missed` | Its time passed before it succeeded. Only the schedule can be missed so far. |
+| `unavailable` | The source has nothing for it. Its response still failed its check a day after it first did, or the source still said it has no such file at the last time set for asking, or its time passed with the source answering and never having it. |
+| `missed` | Its time passed without the source being reached. A poll of a page that is overwritten can't be made up. |
 
 - **A file that fails its check**, such as a box score that isn't out yet, is tried again after an hour
   and given up on once it is turned down again a day after the first time. The times are in
@@ -98,6 +104,43 @@ The status is worked out from the files each time, never stored and trusted:
 `ops.pulls` in the database has one row for each planned pull, with its status, tries and last error.
 `swish collect daily` loads it when it finishes, and `swish collect load-logs` does it at any time. It
 can be rebuilt from the plan files, so a missing or old database never loses a pull.
+
+## The timed run
+
+```
+uv run swish collect timed --dry-run     # what is due at this minute
+uv run swish collect timed               # fetch it and end. Cron will start this every minute
+uv run swish collect timed --watch       # keep going until just after the day's last tip
+uv run swish collect plan                # how many of each kind are done, to come or missed
+```
+
+Three sources change through the day, so they are asked at set minutes. Their pulls are in the day's
+plan beside the morning's, each with the minute it is due:
+
+| Source | Asked | Kept |
+| --- | --- | --- |
+| Injury reports | One PDF for every quarter of an hour, all day. Asked a minute after its time, then again at 2, 5 and 10 minutes while it isn't there. | Every report. |
+| Lineups file | Every 5 minutes from 9:00 AM Eastern to the last tip, and every minute from 45 to 15 minutes before each tip. | Only a copy that differs from the last one saved. |
+| Referee page | Hourly from 8:45 AM Eastern to the first tip. Until it shows the day's date it is asked again every 10 minutes. | Only a copy that differs from the last one saved. |
+
+The times are in `config/collectors.toml` under `[timed]`. A day without games has injury reports only.
+
+- **A run never waits.** It reads the plan file, fetches what is due and ends. A failed request is left
+  for the next run, and so is a pull whose host can't be asked yet. One timed run works at a time.
+- **A poll belongs to its minute.** Once the next poll is due, an earlier one that didn't happen is
+  `missed`, and `swish collect plan` counts it. The page has been overwritten, so it can't be made up.
+- **An injury report can be fetched late.** The files stay on the NBA's server, so tomorrow's
+  `swish collect daily` fetches any that today's timed runs didn't. The daily run leaves today's timed
+  pulls alone.
+- **A report that isn't there** is answered with status 403. Still not there 10 minutes after its time,
+  it is `unavailable`: no report was issued at that time.
+- **`--watch` is for a game day before cron exists.** Start it in a Terminal window in the morning and
+  leave it. It sleeps until the next pull is due, prints a line for each pull, keeps the Mac awake
+  while the lid is open, and ends five minutes after the last tip. Ctrl-C stops it, and starting it
+  again carries on.
+- **The referee page's check is a loose one.** Nobody had saved the page when this was written, so a
+  copy is kept when it shows the day's date in any usual form. A copy that doesn't is kept under the
+  archive's `_rejected` folder, which is where to look if a game day ends with no referee page saved.
 
 ## Collecting by hand
 
@@ -142,6 +185,9 @@ request every 1 to 2 seconds.
 | PlayByPlayV3 | It is valid JSON for the right game, and its last action ends the fourth period or a later one with the score not tied. PlayByPlayV3 has no action for the end of a game. |
 | Box scores and GameRotation | They are for the right game, and both teams are there with players listed. |
 | Schedule | It reads as a schedule for the season asked for, and lists at least as many games as the last saved copy. |
+| Injury report | It is a PDF of more than 4 kilobytes. A real report is 60 to 100. |
+| Lineups file | It is valid JSON with a list of games. |
+| Referee page | It shows the day's date. |
 
 ## Adding a collector
 

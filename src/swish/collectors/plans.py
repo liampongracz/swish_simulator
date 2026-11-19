@@ -68,6 +68,14 @@ class PlannedPull(BaseModel):
     # A saved copy counts for this pull only if it was fetched at or after this time. A second pull of a
     # game sets it, so that the first pull's file doesn't count as the second.
     not_before: UtcTime | None = None
+    # A pull made at a set minute. The timed run fetches it on its day. The daily run fetches it only
+    # once that day has passed, if it can still be fetched.
+    timed: bool = False
+    # While the source says it has no such file, the pull is tried again at each of these times. Still
+    # not there at the last one, and it is unavailable.
+    retry_at: tuple[UtcTime, ...] = ()
+    # The wait before a response that failed its check is asked for again. Unset, the daily rule holds.
+    retry_turned_down_seconds: float | None = None
 
     @property
     def key(self) -> str:
@@ -127,6 +135,8 @@ class Attempt(BaseModel):
     file_id: int | None = None
     # Requests made, counting the retries after a failure.
     tries: Annotated[int, Field(ge=1)] = 1
+    # The source said it has no such file.
+    absent: bool = False
 
 
 @contextmanager
