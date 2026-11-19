@@ -3,12 +3,12 @@
 _INSERT_SOURCE_FILES = """
     INSERT INTO ops.source_files (
         file_id, source, endpoint, params, game_id, game_date, fetched_at, path, http_status,
-        content_hash, parse_status, parse_error, is_backfill
+        content_hash, parse_status, parse_error, is_backfill, pull_id
     )
     VALUES {rows}
     ON CONFLICT (file_id) DO NOTHING
 """
-_ONE_ROW = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+_ONE_ROW = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 
 
 def insert_source_files(rows: int) -> str:
@@ -28,7 +28,7 @@ FILE_BY_ID = "SELECT path FROM ops.source_files WHERE file_id = ?"
 # The facts a companion file holds, for comparing a rebuilt manifest with the one before it.
 ARCHIVE_FACTS = """
     SELECT file_id, source, endpoint, params, game_id, game_date, fetched_at, path, http_status,
-           content_hash, is_backfill
+           content_hash, is_backfill, pull_id
     FROM ops.source_files
     ORDER BY file_id
 """

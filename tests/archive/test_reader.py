@@ -30,6 +30,12 @@ def test_a_game_file_is_held_once_a_good_copy_is_saved(home: Path) -> None:
     assert isinstance(first, Saved) and isinstance(second, Saved)
     assert saved_copy(paths, pull) == second.companion
 
+    # A copy whose file has been deleted doesn't count, even though its companion is still there.
+    second.file.unlink()
+    assert saved_copy(paths, pull) == first.companion
+    first.file.unlink()
+    assert saved_copy(paths, pull) is None
+
 
 def test_only_a_pull_about_a_date_can_be_looked_up_by_its_folder(home: Path) -> None:
     with pytest.raises(ArchiveError, match="has no date"):

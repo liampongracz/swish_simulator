@@ -17,7 +17,7 @@ def saved_copy(paths: Paths, pull: Pull) -> Companion | None:
     """The newest good copy of a pull that is about a date, such as a game's file, or None.
 
     This is how a collector knows a pull is done. A rejected copy doesn't count, so the pull is tried
-    again.
+    again, and nor does a copy whose file has been deleted.
     """
     if pull.game_date is None:
         raise ArchiveError(
@@ -34,7 +34,7 @@ def saved_copy(paths: Paths, pull: Pull) -> Companion | None:
         extension="json",
         fetched_at=datetime.now(UTC),
     )
-    return newest_in_folder(pull, paths.archive / spot.folder)
+    return newest_in_folder(pull, paths.archive / spot.folder, only_whole=True)
 
 
 def seasons(paths: Paths, source: str, endpoint: str) -> list[str]:

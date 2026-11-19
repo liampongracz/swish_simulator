@@ -13,6 +13,7 @@ import typer
 from swish.archive import Archive, load_pending
 from swish.collectors.errors import CollectorError
 from swish.collectors.fetcher import Fetcher, Outcome, Result, Retry, Transport, WebTransport
+from swish.collectors.plans import PlannedPull
 from swish.common import Clock, Paths, Runtime, SwishError, SystemClock
 
 # The modules in ``sources`` bring in nba_api, which takes a moment to load. The commands below import
@@ -43,8 +44,8 @@ def new_clock() -> Clock:
     return SystemClock()
 
 
-def _fetcher(runtime: Runtime) -> Fetcher:
-    clock = new_clock()
+def _fetcher(runtime: Runtime, clock: Clock | None = None) -> Fetcher:
+    clock = clock or new_clock()
     archive = Archive(runtime.paths, clock, written_by=runtime.checkout.commit)
     return Fetcher(runtime.paths, runtime.settings, archive, new_transport(), clock)
 
@@ -58,6 +59,16 @@ def _load_manifest(paths: Paths) -> None:
             "The files are saved, and their rows in the database's list of files are still to add: "
             f"{error} Then run `swish archive sync`."
         )
+
+
+def _estimate(runtime: Runtime, hosts: Counter[str]) -> str:
+    """How many requests go to each host, and how long they take at each host's pace."""
+    seconds = 0.0
+    for name, count in hosts.items():
+        rule = runtime.settings.collectors.hosts[name]
+        seconds += count * ((rule.min_gap_seconds + rule.max_gap_seconds) / 2 + _ANSWER_SECONDS)
+    listed = ", ".join(f"{count:,} from {name}" for name, count in sorted(hosts.items()))
+    return f"{listed}. That takes {_minutes(seconds)}."
 
 
 def _local(when: datetime) -> str:
@@ -204,14 +215,8 @@ def games_command(
         f"{span}: {_many(len(plan.games), 'finished game')}, {_many(len(jobs) + plan.held, 'file')}. "
         f"{plan.held:,} already saved, {len(jobs):,} to fetch."
     )
-    by_host = Counter(job.request.host for job in jobs)
     if jobs:
-        seconds = 0.0
-        for name, count in by_host.items():
-            rule = runtime.settings.collectors.hosts[name]
-            seconds += count * ((rule.min_gap_seconds + rule.max_gap_seconds) / 2 + _ANSWER_SECONDS)
-        hosts = ", ".join(f"{count:,} from {name}" for name, count in sorted(by_host.items()))
-        typer.echo(f"  {hosts}. That takes {_minutes(seconds)}.")
+        typer.echo(f"  {_estimate(runtime, Counter(job.request.host for job in jobs))}")
     if plan.not_finished:
         typer.echo(
             f"  {_many(len(plan.not_finished), 'game')} in these dates "
@@ -287,3 +292,206 @@ def games_command(
         if not fetcher.stopped():
             typer.echo("Run the same command again to fetch what is missing.")
         raise typer.Exit(1 if counts[Result.FAILED] or counts[Result.STOPPED] else 0)
+
+
+_STATUS_ORDER = ("done", "unchanged", "pending", "failed", "unavailable", "missed")
+
+
+def _status_counts(statuses: Counter[str]) -> str:
+    return ", ".join(f"{statuses[status]:,} {status}" for status in _STATUS_ORDER if statuses[status])
+
+
+def _what(pull: PlannedPull) -> str:
+    """A planned pull in a few words, such as ``OKC at POR 2026-11-10 boxscorematchupsv3 (second pull)``."""
+    if pull.game_id is None or pull.label is None:
+        return f"{pull.source}/{pull.endpoint}"
+    teams = pull.label.split("_")[0].replace("-at-", " at ")
+    return f"{teams} {pull.game_date} {pull.endpoint}{' (second pull)' if pull.reason == 'repull' else ''}"
+
+
+def _load_logs(runtime: Runtime, clock: Clock, days: list[date] | None = None) -> None:
+    """Bring the manifest and the pull log up to date. The files are safe whether or not this works."""
+    from swish.collectors import pull_log
+
+    try:
+        load_pending(runtime.paths)
+        pull_log.load(runtime.paths, runtime.settings.collectors.daily, clock.now(), days)
+    except SwishError as error:
+        typer.echo(
+            f"The files and plans are saved, and the database's logs are still to load: {error} "
+            "Then run `swish collect load-logs`."
+        )
+
+
+@app.command("daily")
+def daily_command(
+    context: typer.Context,
+    first: Annotated[
+        str | None,
+        typer.Option(
+            "--from", help="Plan from this day on, such as 2026-11-12, and not from the first open day."
+        ),
+    ] = None,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Print the plan. Fetch and write nothing.")
+    ] = False,
+) -> None:
+    """The daily run: the schedule, last night's games, second pulls, and whatever an earlier day owes.
+
+    It plans each day from the first one that isn't complete up to today and fetches what is due and
+    not done. After a gap it catches up in date order. Running it twice costs one schedule request.
+    """
+    from swish.collectors import daily
+    from swish.collectors.daily import RunReport
+
+    runtime: Runtime = context.obj
+    paths = runtime.paths
+    rules = runtime.settings.collectors.daily
+    clock = new_clock()
+    fetcher = _fetcher(runtime, clock)
+    start = _day(first, "--from") if first is not None else None
+
+    def show_plan(report: RunReport) -> None:
+        outcome = report.schedule
+        if outcome is not None and outcome.companion is not None and outcome.done:
+            word = "fetched" if outcome.result is Result.SAVED else "unchanged since"
+            typer.echo(f"Schedule: {word} {_local(outcome.companion.fetched_at)}.")
+        elif outcome is not None:
+            what = (
+                "that came back was turned down"
+                if outcome.result is Result.REJECTED
+                else "could not be fetched"
+            )
+            typer.echo(f"The schedule {what}: {outcome.detail}. The last saved copy is used.")
+        why = "as asked" if start is not None else "the first day that isn't complete"
+        if report.first_day == report.today:
+            typer.echo(f"Collecting day {report.today}. Every day before it is complete.")
+        else:
+            typer.echo(f"Collecting day {report.today}. Starting from {report.first_day}, {why}.")
+        hosts: Counter[str] = Counter()
+        for work in report.days:
+            standing = Counter(each.status.value for each in work.before.values())
+            typer.echo(
+                f"  {work.day}  {_many(len(work.plan.pulls), 'pull'):>10}: {_status_counts(standing)}. "
+                f"{len(work.to_fetch):,} to fetch."
+            )
+            hosts.update(_host_of(pull) for pull in work.to_fetch)
+        if hosts:
+            typer.echo(f"{_many(sum(hosts.values()), 'pull')} to fetch: {_estimate(runtime, hosts)}")
+
+    done = 0
+
+    def show(day: date, pull: PlannedPull, outcome: Outcome) -> None:
+        nonlocal done
+        done += 1
+        if outcome.result in (Result.REJECTED, Result.FAILED):
+            typer.echo(f"  {_what(pull)}: {outcome.detail}")
+        elif done % 50 == 0:
+            typer.echo(f"  {done:,} pulls tried")
+
+    report = daily.run(
+        paths, rules, fetcher, clock, start=start, dry_run=dry_run, report=show, on_retry=_retry_note,
+        on_plan=show_plan,
+    )  # fmt: skip
+    if dry_run:
+        typer.echo("Dry run: nothing was fetched and no plan was written.")
+        return
+
+    counts = Counter(outcome.result for outcome in report.outcomes)
+    if report.outcomes:
+        typer.echo(
+            f"{_many(len(report.outcomes), 'pull')}: "
+            + ", ".join(f"{counts[result]:,} {word}" for result, word in _WORDS.items())
+            + "."
+        )
+    else:
+        typer.echo("Nothing to fetch.")
+    for work in report.days:
+        after = Counter(each.status.value for each in report.after[work.day].values())
+        if work.day in report.complete:
+            state = "complete"
+        elif all(each.status.final for each in report.after[work.day].values()):
+            state = "not settled, so a later run may add pulls"
+        else:
+            state = "still open"
+        typer.echo(f"  {work.day}  {state}: {_status_counts(after)}")
+    _load_logs(runtime, clock, [work.day for work in report.days])
+    for note in _stop_notes(fetcher.stopped()):
+        typer.echo(note, err=True)
+    schedule_failed = report.schedule is not None and not report.schedule.done
+    if schedule_failed or counts[Result.FAILED] or counts[Result.STOPPED]:
+        raise typer.Exit(1)
+
+
+def _host_of(pull: PlannedPull) -> str:
+    from swish.collectors.sources import nba
+
+    return nba.LIVE_HOST if pull.source == nba.LIVE_SOURCE else nba.STATS_HOST
+
+
+@app.command("plan")
+def plan_command(
+    context: typer.Context,
+    day: Annotated[
+        str | None, typer.Option("--date", help="The collecting day, such as 2026-11-18. Today without it.")
+    ] = None,
+    everything: Annotated[
+        bool, typer.Option("--all", help="List every pull, not only the open ones.")
+    ] = False,
+) -> None:
+    """Show a day's plan: its pulls and where each one stands. Nothing is fetched or changed."""
+    from swish.collectors import planner, plans
+
+    runtime: Runtime = context.obj
+    paths = runtime.paths
+    rules = runtime.settings.collectors.daily
+    now = new_clock().now()
+    wanted = _day(day, "--date") if day is not None else planner.collecting_day(now, rules)
+    plan = plans.read_plan(paths, wanted)
+    if plan is None:
+        have = plans.days(paths)
+        span = f" Plans run from {have[0]} to {have[-1]}." if have else " No day has a plan yet."
+        typer.echo(f"{wanted} has no plan.{span} `swish collect daily` writes them.")
+        return
+    standings = planner.standings(paths, plan, rules, now)
+    start = planner.day_start(wanted, rules)
+    typer.echo(
+        f"Plan for {wanted}, the collecting day that starts {_local(start)}. "
+        f"Written {_local(plan.written_at)}."
+    )
+    counts = Counter(each.status.value for each in standings.values())
+    state = "complete" if plan.settled and all(each.status.final for each in standings.values()) else "open"
+    if not plan.settled:
+        state = "not settled: a later run may add pulls"
+    typer.echo(f"  {_many(len(plan.pulls), 'pull')}: {_status_counts(counts)}. The day is {state}.")
+    for pull in plan.pulls:
+        standing = standings[pull.key]
+        if standing.status.final and standing.status.value in ("done", "unchanged") and not everything:
+            continue
+        line = f"  {pull.pull_id:>7}  {standing.status.value:<11}  {_what(pull)}"
+        if standing.attempts:
+            line += f"  {_many(standing.attempts, 'try', 'tries')}"
+        if standing.last_error:
+            line += f": {standing.last_error}"
+        if standing.next_try_at is not None and standing.next_try_at > now:
+            line += f". Next try {_local(standing.next_try_at)}"
+        typer.echo(line)
+
+
+@app.command("load-logs")
+def load_logs_command(context: typer.Context) -> None:
+    """Bring the database's two logs up to date: the list of archive files and the pull log.
+
+    The collectors write files, never the database, so this is what makes their work show up there.
+    Safe to run at any time. `swish collect daily` runs it when it finishes.
+    """
+    from swish.collectors import pull_log, queries
+    from swish.db import visit
+
+    runtime: Runtime = context.obj
+    files = load_pending(runtime.paths)
+    pulls = pull_log.load(runtime.paths, runtime.settings.collectors.daily, new_clock().now())
+    typer.echo(f"{_many(files, 'new file')} added to the list of archive files.")
+    with visit(runtime.paths) as db:
+        counts = Counter(dict(db.execute(queries.COUNT_PULLS_BY_STATUS).fetchall()))
+    typer.echo(f"{_many(pulls, 'pull')} in the pull log: {_status_counts(counts) or 'none yet'}.")

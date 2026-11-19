@@ -8,7 +8,7 @@ from functools import cache
 from typing import Any
 
 from swish.collectors.fetcher import Answer, NoAnswerError, Request
-from swish.common import CollectorsSettings, HostSettings, Settings
+from swish.common import EASTERN, CollectorsSettings, DailySettings, HostSettings, Settings
 from tests.helpers import REPO_ROOT, FakeClock
 
 RAW = REPO_ROOT / "tests" / "fixtures" / "raw"
@@ -40,7 +40,14 @@ HOSTS = {
         stop_for_seconds=3600,
     ),
 }
-SETTINGS = Settings(collectors=CollectorsSettings(hosts=HOSTS))
+DAILY = DailySettings(
+    starts_at="06:00",
+    repull_after_days=2,
+    retry_turned_down_seconds=3600,
+    give_up_after_seconds=86400,
+    recheck_days=14,
+)
+SETTINGS = Settings(collectors=CollectorsSettings(hosts=HOSTS, daily=DAILY))
 
 
 def clock() -> FakeClock:
@@ -55,6 +62,21 @@ def saved(name: str) -> bytes:
 
 def schedule_file() -> bytes:
     return saved("nba_live/scheduleleaguev2_2026-27_ten_days")
+
+
+def eastern(day: int, hour: int, minute: int = 0) -> datetime:
+    """A time in November 2026 on the NBA's clock, as the UTC time a clock gives."""
+    return datetime(2026, 11, day, hour, minute, tzinfo=EASTERN).astimezone(UTC)
+
+
+def two_games_a_day() -> bytes:
+    """The saved schedule with only the first two games of each date, to keep a day's plan small."""
+
+    def cut(whole: Any) -> None:
+        for day in whole["leagueSchedule"]["gameDates"]:
+            del day["games"][2:]
+
+    return changed(schedule_file(), cut)
 
 
 def changed(content: bytes, change: Callable[[Any], None]) -> bytes:
@@ -82,14 +104,16 @@ class SavedResponses:
     """A transport that answers every request with the saved response for its endpoint.
 
     The saved game files are for one game, so the game ID asked for is written into the answer. Put an
-    answer or an error in ``instead`` to have it given once, for the next request to that endpoint, and
-    put content in ``always`` to have an endpoint answer with it every time.
+    answer or an error in ``instead`` to have it given once, for the next request to that endpoint, put
+    content in ``always`` to have an endpoint answer with it every time, and put content in ``for_game``
+    to have one file of one game answer with it every time.
     """
 
     def __init__(self) -> None:
         self.requests: list[Request] = []
         self.instead: dict[str, list[Answer | NoAnswerError]] = {}
         self.always: dict[str, bytes] = {}
+        self.for_game: dict[tuple[str, str], bytes] = {}
         self.schedule = schedule_file()
 
     def asked(self, host: str | None = None) -> list[str]:
@@ -110,6 +134,8 @@ class SavedResponses:
             return Answer(200, self.schedule, {"Content-Type": "application/json", "Set-Cookie": "a=b"})
         game = game_of(request)
         assert game is not None
+        if (endpoint, game) in self.for_game:
+            return Answer(200, self.for_game[endpoint, game], {"Content-Type": "application/json"})
         if endpoint == "playbyplay":
             content = saved(f"nba_live/playbyplay_{LIVE_GAME}").replace(LIVE_GAME.encode(), game.encode())
         else:

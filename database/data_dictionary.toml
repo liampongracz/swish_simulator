@@ -38,3 +38,23 @@ parse_status = "pending, parsed, failed or skipped. A file a collector's check t
 parse_error = "Error message when parsing failed, or the reason a collector turned the file down"
 pull_id = "The pull that produced the file, in ops.pulls"
 is_backfill = "Fetched long after the fact, so fetched_at must not be used as a known_at"
+
+[ops.pulls]
+about = "The pull log: one row per planned pull. It is loaded from the collectors' plan files and their records of each try, and can be rebuilt from them."
+key = ["pull_id"]
+
+[ops.pulls.columns]
+pull_id = "Sequential ID. The planner hands it out and writes it in the plan file"
+source = "Provider, as in ops.source_files"
+endpoint = "Endpoint or feed name"
+params = "Request parameters"
+game_id = "Game the pull covers, if any"
+slot_at = "The time the pull is for, such as a report time or an odds grid time; null when it has no set time"
+reason = "scheduled, repull, backfill, buy_back or manual"
+due_at = "Earliest time to fetch"
+expires_at = "After this it can't be fetched; null when it always can"
+status = "pending, done, unchanged, failed, missed or unavailable"
+attempts = "Tries so far"
+last_error = "Error from the last failed try"
+finished_at = "When it reached its final status"
+credits_used = "Odds credits charged; null for other sources"

@@ -62,6 +62,7 @@ def row_of(paths: Paths, companion: Companion) -> tuple[Any, ...]:
         "skipped" if companion.rejected else "pending",
         companion.rejected,
         companion.is_backfill,
+        companion.pull_id,
     )
 
 

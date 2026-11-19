@@ -11,8 +11,8 @@ out yet gets fetched by a later run.
 
 import json
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
-from datetime import date
+from dataclasses import dataclass, replace
+from datetime import date, datetime
 from typing import Any
 
 from nba_api.stats.endpoints.boxscorehustlev2 import BoxScoreHustleV2
@@ -24,10 +24,15 @@ from nba_api.stats.endpoints.gamerotation import GameRotation
 from nba_api.stats.endpoints.playbyplayv3 import PlayByPlayV3
 
 from swish.archive import Pull, game_label, saved_copy
+from swish.collectors.errors import CollectorError
 from swish.collectors.fetcher import Check, Job, Request
+from swish.collectors.plans import PlannedPull
 from swish.collectors.sources import nba, schedule
 from swish.collectors.sources.schedule import Game
 from swish.common import Paths
+
+# The name a plan file gives this collector.
+COLLECTOR = "games"
 
 _NOT_JSON = "it is not valid JSON"
 
@@ -200,6 +205,43 @@ def job_for(game: Game, file: GameFile, reason: str = "manual", is_backfill: boo
         is_backfill=is_backfill,
     )
     return Job(pull, request, file.check(game.game_id))
+
+
+def planned(game: Game, due_at: datetime, repull: bool = False) -> list[PlannedPull]:
+    """The eight pulls of one finished game, for a day's plan.
+
+    ``repull`` is the second pull, made two days after the game once the NBA has corrected its
+    statistics. Only a copy fetched from ``due_at`` on counts for it, so the first pull's files don't.
+    """
+    label = game_label(game.away, game.home, game.game_id)
+    return [
+        PlannedPull(
+            collector=COLLECTOR,
+            source=file.source,
+            endpoint=file.endpoint,
+            params=dict(file.request(game.game_id).params),
+            season=game.season,
+            game_date=game.day,
+            game_id=game.game_id,
+            label=label,
+            reason="repull" if repull else "scheduled",
+            due_at=due_at,
+            not_before=due_at if repull else None,
+        )
+        for file in FILES
+    ]
+
+
+def job_for_pull(pull: PlannedPull) -> Job:
+    """The job that carries out one planned pull of a game's file."""
+    file = next(
+        (each for each in FILES if (each.source, each.endpoint) == (pull.source, pull.endpoint)), None
+    )
+    if file is None or pull.game_id is None or pull.game_date is None or pull.label is None:
+        raise CollectorError(f"The planned pull {pull.key} is not one of a game's eight files.")
+    request = file.request(pull.game_id)
+    filed = replace(pull.archive_pull(), params=dict(request.params), url=request.url)
+    return Job(filed, request, file.check(pull.game_id))
 
 
 @dataclass(frozen=True)

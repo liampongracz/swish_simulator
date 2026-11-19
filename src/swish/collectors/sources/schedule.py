@@ -23,14 +23,18 @@ from nba_api.stats.endpoints.scheduleleaguev2 import ScheduleLeagueV2
 from swish.archive import Companion, Pull, newest, read_content, seasons
 from swish.collectors.errors import CollectorError
 from swish.collectors.fetcher import Check, Job
+from swish.collectors.plans import PlannedPull
 from swish.collectors.sources import nba
 from swish.common import Paths
 
 ENDPOINT = "scheduleleaguev2"
+# The name a plan file gives this collector.
+COLLECTOR = "schedule"
 
 # The third digit of a game ID says what kind of game it is. Preseason (1) and All-Star (3) games are
 # left out: no feature uses them.
 KINDS = {"2": "regular season", "4": "playoffs", "5": "play-in", "6": "NBA Cup final"}
+IN_PROGRESS = 2
 FINISHED = 3
 
 _SEASON = re.compile(r"\d{4}-\d{2}")
@@ -53,6 +57,10 @@ class Game:
     @property
     def finished(self) -> bool:
         return self.status == FINISHED
+
+    @property
+    def in_progress(self) -> bool:
+        return self.status == IN_PROGRESS
 
     @property
     def kind(self) -> str:
@@ -182,3 +190,20 @@ def job(paths: Paths, season: str | None = None, reason: str = "manual") -> Job:
         reason=reason,
     )
     return Job(pull, request, _check(paths, season), only_if_changed=True)
+
+
+def planned(start: datetime, end: datetime) -> PlannedPull:
+    """The schedule pull in the plan of the collecting day that runs from ``start`` to ``end``.
+
+    A schedule can't be fetched as it stood on a past day, so the pull expires when its day ends.
+    """
+    return PlannedPull(
+        collector=COLLECTOR,
+        source=nba.LIVE_SOURCE,
+        endpoint=ENDPOINT,
+        slot_at=start,
+        reason="scheduled",
+        due_at=start,
+        expires_at=end,
+        not_before=start,
+    )

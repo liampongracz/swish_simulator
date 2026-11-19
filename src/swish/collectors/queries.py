@@ -1,0 +1,33 @@
+"""Every SQL statement the collectors run. The tables themselves are in database/migrations."""
+
+_UPSERT_PULLS = """
+    INSERT INTO ops.pulls (
+        pull_id, source, endpoint, params, game_id, slot_at, reason, due_at, expires_at, status,
+        attempts, last_error, finished_at
+    )
+    VALUES {rows}
+    ON CONFLICT (pull_id) DO UPDATE SET
+        status = EXCLUDED.status,
+        attempts = EXCLUDED.attempts,
+        last_error = EXCLUDED.last_error,
+        finished_at = EXCLUDED.finished_at
+"""
+_ONE_PULL = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+
+
+def upsert_pulls(rows: int) -> str:
+    """One statement that adds ``rows`` pulls to the pull log, with the columns in the order
+    ``pull_log.row_of`` gives them. A pull that is already there has its status brought up to date.
+    """
+    return _UPSERT_PULLS.format(rows=", ".join([_ONE_PULL] * rows))
+
+
+COUNT_PULLS_BY_STATUS = "SELECT status, count(*) FROM ops.pulls GROUP BY status ORDER BY status"
+
+# The whole pull log, for comparing a rebuilt one with the one before it.
+PULLS = """
+    SELECT pull_id, source, endpoint, game_id, slot_at, reason, due_at, expires_at, status, attempts,
+           last_error, finished_at
+    FROM ops.pulls
+    ORDER BY pull_id
+"""

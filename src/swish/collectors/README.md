@@ -5,8 +5,9 @@ The eight collectors, the day's plan files, pacing and the pull log.
 - Design: [Data collectors](https://docs.google.com/document/d/1dSMqilE7oqz1ozIgC_x8L93159iwZ1p5DiAaTuVWcJY/edit?tab=t.sm4ktqebgomi)
 - May import from: common, db and archive.
 
-**Status:** step C3. The schedule and game collectors fetch into the raw archive, by hand for now. The
-plan files, the pull log and catch-up arrive with step C4, and the other collectors with C5 to C7.
+**Status:** step C4. The daily run plans each day, fetches the schedule and the games into the raw
+archive, records every pull and catches up after a gap. It is typed by hand for now. Cron and the other
+collectors arrive with steps C5 to C7.
 
 ## What is here
 
@@ -17,12 +18,91 @@ plan files, the pull log and catch-up arrive with step C4, and the other collect
 | `sources/nba.py` | Builds requests to the NBA's hosts from nba_api's addresses, parameters and headers. |
 | `sources/schedule.py` | The schedule collector, and reading a saved schedule to the games to pull. |
 | `sources/games.py` | The games collector: the eight files of a finished game, and their checks. |
+| `plans.py` | The plan files: each day's list of pulls, and the record of every try at them. Hands out pull IDs. |
+| `planner.py` | Which pulls a day should hold, where each one stands, and the first day that isn't complete. |
+| `daily.py` | The daily run: schedule first, then every day from the first open one to today, in order. |
+| `pull_log.py` | Loads `ops.pulls` in the database from the plan files. |
+| `queries.py` | Every SQL statement the collectors run. |
 | `cli.py` | The `swish collect` commands. |
 | `errors.py` | The errors the collectors raise on purpose. |
 
+## The daily run
+
+```
+uv run swish collect daily --dry-run     # what it would fetch
+uv run swish collect daily               # fetch it
+uv run swish collect plan                # today's plan and where each pull stands
+uv run swish collect plan --date 2026-11-18 --all
+uv run swish collect load-logs           # bring the database's two logs up to date
+```
+
+A **collecting day** starts at 6:00 AM Eastern and runs for 24 hours. Its plan lists the pulls due from
+then on:
+
+- the schedule;
+- the eight files of each game played the day before;
+- a second pull of the files of each game played two days before, once the NBA has corrected them.
+
+Every run does the same four things, so the morning run, a second run and the first run after a week
+with the laptop shut are one and the same:
+
+1. fetch the schedule;
+2. find the first day that isn't complete;
+3. plan each day from there to today, in date order;
+4. fetch whatever is planned, due and not done.
+
+Running it twice costs one schedule request.
+
+### Plan files
+
+Each day has two plain files in `data/<environment>/plans`, so a pull never waits for the database:
+
+| File | What it holds |
+| --- | --- |
+| `2026-11-19.json` | The plan: every pull that should exist for the day, with its pull ID and due time. |
+| `2026-11-19.attempts.jsonl` | One line for each try at one of those pulls, added as it happens. |
+
+- **A plan only grows.** Planning a day again keeps every pull with its ID and adds the new ones, such
+  as the files of a game that finished since.
+- **A plan is settled** once it was made from a schedule fetched on or after the day's start, with no
+  game still being played. **A day is complete** once its plan is settled and every pull is finished
+  with. The plan file is stamped `complete`.
+- **Pull IDs** come from a counter beside the plans. Each saved file carries the ID of the pull that
+  asked for it, in its companion file and in `ops.source_files`.
+
+### Where a pull stands
+
+The status is worked out from the files each time, never stored and trusted:
+
+| Status | Meaning |
+| --- | --- |
+| `done` | The archive holds a good copy for it. Delete the file and the pull is due again. |
+| `unchanged` | It was fetched and found the same as the last saved copy. |
+| `pending` | Not tried yet, or its host was being left alone. |
+| `failed` | Tried without success. The next run tries it again. |
+| `unavailable` | Its response still failed its check a day after it first did, so the source has nothing for it. |
+| `missed` | Its time passed before it succeeded. Only the schedule can be missed so far. |
+
+- **A file that fails its check**, such as a box score that isn't out yet, is tried again after an hour
+  and given up on once it is turned down again a day after the first time. The times are in
+  `config/collectors.toml` under `[daily]`.
+- **A file fetched another way counts.** A first pull is done if `swish collect games` already saved
+  the file. A second pull needs a copy fetched once it was due.
+- **After a gap, one fetch can serve two pulls.** If a game's first and second pulls are both due, it
+  is fetched once.
+- **Deleted files come back.** Every run checks the last 14 days of plans against the archive. To have
+  an older day checked, run `swish collect daily --from <day>`.
+
+### The pull log
+
+`ops.pulls` in the database has one row for each planned pull, with its status, tries and last error.
+`swish collect daily` loads it when it finishes, and `swish collect load-logs` does it at any time. It
+can be rebuilt from the plan files, so a missing or old database never loses a pull.
+
 ## Collecting by hand
 
-NBA hosts refuse cloud machines, so these run on the Mac. Each has a `--dry-run` that prints what it
+These fetch outside the plan: a past season's schedule, or a range of game dates. NBA hosts refuse
+cloud machines, so every collect command runs on the Mac. Each has a `--dry-run` that prints what it
 would do and fetches nothing.
 
 ```

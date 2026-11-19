@@ -45,7 +45,8 @@ data/<environment>/archive/
 - **JSON and HTML are gzipped. A PDF is kept as it arrived**, so an injury report opens with a click.
 - **The companion file** sits beside its file, with `.meta.json` added to the name. It is readable JSON:
   the source, the request, the season, date and game, the fetch time, the status, the hash and size of the
-  content as it arrived, whether it was a backfill, and the file's ID.
+  content as it arrived, whether it was a backfill, the file's ID, and the ID of the planned pull that
+  asked for it, when one did.
 - **Nothing is overwritten or changed.** A repeat pull is a new file, and files are saved read-only. Swish
   never deletes an archive file.
 - **`layout.py` is the only module that decides** where a file goes and what it is called.
@@ -57,7 +58,7 @@ data/<environment>/archive/
 | `layout.py` | Where a file goes and what it is called. |
 | `writer.py` | `Archive.save`: one response in, one whole file and its companion out. Hands out file IDs. |
 | `companion.py` | The companion file's fields, and reading one. |
-| `reader.py` | What the archive already holds (`saved_copy`, `newest`), a file's content as it arrived, and whether a file still matches its companion. |
+| `reader.py` | What the archive already holds (`saved_copy`, `newest`), a file's content as it arrived, and whether a file still matches its companion. A companion whose file has been deleted doesn't count as a saved copy. |
 | `manifest.py` | Loads `ops.source_files` from the companion files: `load_pending` and `sync`. |
 | `check.py` | Every file has its companion, and files match their hashes. |
 | `queries.py` | Every SQL statement this folder runs. |

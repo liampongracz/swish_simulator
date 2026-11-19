@@ -1,6 +1,6 @@
 # Settings for the data collectors.
 #
-# One table for each host the collectors call. Every swish program shares these rules: a lock for each
+# The [daily] table sets the daily run. Then there is one table for each host the collectors call. Every swish program shares these rules: a lock for each
 # host lets one request through at a time, and the next waits until the gap has passed. The values are
 # the ones in the Data collectors tab, section "Pace, retries and blocks".
 #
@@ -9,6 +9,24 @@
 #   retry_after_seconds                the wait before each further try of a failed pull; empty for none
 #   stop_after_failures                failed pulls in a row before the host is left alone (optional)
 #   stop_for_seconds                   how long it is then left alone
+
+# The daily run, from the Data collectors tab, sections "A game day" and "The pull log".
+#
+#   starts_at                  when a collecting day starts, in Eastern time. The day's plan lists the
+#                              pulls due from then on: the schedule, last night's games and second pulls
+#   repull_after_days          a game's files are pulled a second time this many days after the game
+#   retry_turned_down_seconds  a file that failed its check, such as a box score that isn't out yet, is
+#                              tried again after this long
+#   give_up_after_seconds      and is marked unavailable once it is turned down again this long after
+#                              the first time
+#   recheck_days               every run checks the plans of this many past days against the archive,
+#                              so a file deleted in that time is fetched again
+[daily]
+starts_at = "06:00"
+repull_after_days = 2
+retry_turned_down_seconds = 3600
+give_up_after_seconds = 86400
+recheck_days = 14
 
 # Game files, reference data, season dashboards and the lineups file. The gap started at 2 to 3 seconds
 # and was shortened to see how the host takes it. Lengthen it again if requests start to be refused.
