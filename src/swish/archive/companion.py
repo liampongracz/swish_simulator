@@ -50,6 +50,8 @@ class Companion(BaseModel):
     reason: str | None = None
     # True when it was fetched long after the fact, so the fetch time says nothing about when it was known.
     is_backfill: bool = False
+    # The planned pull that produced the file, in ops.pulls. Empty for a file fetched outside a plan.
+    pull_id: int | None = None
     http_status: int | None = None
     # Response headers worth keeping, such as the credit counts The Odds API sends.
     headers: dict[str, str] = {}

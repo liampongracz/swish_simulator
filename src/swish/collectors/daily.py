@@ -1,0 +1,182 @@
+"""The daily run: the schedule, last night's games, second pulls, and whatever an earlier day still owes.
+
+Every run does the same four things, whether it is the morning run, a second run the same day or the
+first run after a week with the laptop shut:
+
+1. fetch the schedule, which says which games exist and which are finished;
+2. find the first day that isn't complete;
+3. plan each day from there up to today, in order;
+4. fetch whatever is planned, due and not done.
+
+A pull that is done is never fetched again, so running it twice costs one schedule request.
+"""
+
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+
+from swish.collectors import planner, plans
+from swish.collectors.errors import CollectorError
+from swish.collectors.fetcher import Fetcher, Job, Outcome, Retry
+from swish.collectors.planner import Standing, Status
+from swish.collectors.plans import DayPlan, PlannedPull
+from swish.collectors.sources import schedule
+from swish.collectors.sources.schedule import Schedule
+from swish.common import Clock, DailySettings, Paths
+
+
+@dataclass(frozen=True)
+class DayWork:
+    """One day of a run: its plan, where each pull stood before the run, and the pulls to fetch."""
+
+    plan: DayPlan
+    before: dict[str, Standing]
+    to_fetch: tuple[PlannedPull, ...]
+
+    @property
+    def day(self) -> date:
+        return self.plan.day
+
+
+@dataclass
+class RunReport:
+    """What a daily run found and did."""
+
+    today: date
+    first_day: date
+    days: list[DayWork] = field(default_factory=list)
+    # How the schedule pull at the start of the run ended. None on a dry run.
+    schedule: Outcome | None = None
+    outcomes: list[Outcome] = field(default_factory=list)
+    # Where each pull stands after the run, by day and then by the pull's key.
+    after: dict[date, dict[str, Standing]] = field(default_factory=dict)
+    complete: list[date] = field(default_factory=list)
+
+    def statuses(self, day: date) -> Counter[Status]:
+        return Counter(standing.status for standing in self.after[day].values())
+
+
+def _load_schedules(paths: Paths) -> list[Schedule]:
+    return [
+        loaded
+        for season in schedule.saved_seasons(paths)
+        if (loaded := schedule.load(paths, season)) is not None
+    ]
+
+
+def _work(
+    paths: Paths,
+    plan: DayPlan,
+    rules: DailySettings,
+    now: datetime,
+    taken: set[tuple[str, str, str]],
+    already_tried: set[int],
+) -> DayWork:
+    """A day's work. ``taken`` holds the game files an earlier day of this run is already fetching.
+
+    After a gap, a game's first pull and its second pull can both be due. One fetch then serves both,
+    because a file fetched now is as corrected as the second pull would be.
+    """
+    before = planner.standings(paths, plan, rules, now)
+    to_fetch: list[PlannedPull] = []
+    for pull in plan.pulls:
+        if not before[pull.key].due(now) or pull.pull_id in already_tried:
+            continue
+        if pull.game_id is not None:
+            file = (pull.source, pull.endpoint, pull.game_id)
+            if file in taken and (pull.not_before is None or pull.not_before <= now):
+                continue
+            taken.add(file)
+        to_fetch.append(pull)
+    return DayWork(plan, before, tuple(to_fetch))
+
+
+def run(
+    paths: Paths,
+    rules: DailySettings,
+    fetcher: Fetcher,
+    clock: Clock,
+    *,
+    start: date | None = None,
+    dry_run: bool = False,
+    report: Callable[[date, PlannedPull, Outcome], None] | None = None,
+    on_retry: Callable[[Retry], None] | None = None,
+    on_plan: Callable[[RunReport], None] | None = None,
+) -> RunReport:
+    """Carry out a daily run and return what it did.
+
+    ``start`` plans from that day instead of the first day that isn't complete. With ``dry_run`` nothing
+    is fetched and nothing is written: the report says what a run would do. ``on_plan`` hears the plan
+    before anything in it is fetched, and ``report`` hears of each pull as it ends.
+    """
+    now = clock.now()
+    today = planner.collecting_day(now, rules)
+    if start is not None and start > today:
+        raise CollectorError(f"{start} hasn't started yet. The collecting day is {today}.")
+
+    def record(day: date, pull: PlannedPull, outcome: Outcome) -> None:
+        attempt = planner.attempt_of(outcome, pull.pull_id, clock.now())
+        if attempt is not None:
+            plans.record_attempt(paths, day, attempt)
+
+    result = RunReport(today=today, first_day=today)
+    already_tried: set[int] = set()
+    if not dry_run:
+        # Schedule first. Today's plan needs a schedule pull to record this against.
+        opening = planner.plan_day(paths, today, _load_schedules(paths), rules, now)
+        pull = next(each for each in opening.pulls if each.collector == schedule.COLLECTOR)
+        (result.schedule,) = fetcher.run([planner.job_for(paths, pull)], on_retry=on_retry)
+        record(today, pull, result.schedule)
+        already_tried.add(pull.pull_id)
+
+    schedules = _load_schedules(paths)
+    if not schedules:
+        raise CollectorError(
+            "No schedule is saved and none could be fetched, so swish doesn't know which games exist."
+            if not dry_run
+            else "No schedule is saved yet. Run `swish collect schedule` first."
+        )
+    now = clock.now()
+    result.first_day = start if start is not None else planner.first_open_day(paths, today, rules, now)
+    if start is None and not dry_run:
+        # Every day before the first open one was just found complete. Say so in its plan file, so that
+        # the day is still known to be complete once it is too old to be checked against the archive.
+        for earlier in plans.days(paths):
+            if 0 < (today - earlier).days <= rules.recheck_days and earlier < result.first_day:
+                plans.mark_complete(paths, earlier)
+    day = result.first_day
+    taken: set[tuple[str, str, str]] = set()
+    while day <= today:
+        plan = planner.plan_day(paths, day, schedules, rules, now, write=not dry_run)
+        result.days.append(_work(paths, plan, rules, now, taken, already_tried))
+        day += timedelta(days=1)
+    if on_plan is not None:
+        on_plan(result)
+
+    if not dry_run:
+        owner: dict[int, tuple[date, PlannedPull]] = {}
+        jobs: list[Job] = []
+        for work in result.days:
+            for pull in work.to_fetch:
+                owner[pull.pull_id] = (work.day, pull)
+                jobs.append(planner.job_for(paths, pull))
+
+        def ended(outcome: Outcome) -> None:
+            pull_id = outcome.job.pull.pull_id
+            assert pull_id is not None
+            day, pull = owner[pull_id]
+            record(day, pull, outcome)
+            if report is not None:
+                report(day, pull, outcome)
+
+        result.outcomes = fetcher.run(jobs, ended, on_retry=on_retry)
+
+    now = clock.now()
+    for work in result.days:
+        result.after[work.day] = planner.standings(paths, work.plan, rules, now)
+        if work.plan.settled and all(each.status.final for each in result.after[work.day].values()):
+            result.complete.append(work.day)
+            if not dry_run:
+                plans.mark_complete(paths, work.day)
+    return result

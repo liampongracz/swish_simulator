@@ -39,7 +39,7 @@ def saved(result: Saved | Unchanged) -> Saved:
 def test_a_response_is_saved_compressed_under_its_folder_with_a_companion(home: Path) -> None:
     paths = repo_paths(home)
     reply = json_reply({"game": {"gameId": GAME_ID, "homeTeam": "PHI"}}, headers={"X-Requests-Used": "3"})
-    result = saved(Archive(paths, FakeClock(), written_by="abc1234").save(game_pull(), reply))
+    result = saved(Archive(paths, FakeClock(), written_by="abc1234").save(game_pull(pull_id=7), reply))
 
     folder = paths.archive / "nba_stats" / "boxscoretraditionalv3" / "2025-26" / "2025-11-18"
     assert result.file == folder / "BOS-at-PHI_0022500123_20251119T110512Z.json.gz"
@@ -65,6 +65,7 @@ def test_a_response_is_saved_compressed_under_its_folder_with_a_companion(home: 
         "slot_at": None,
         "reason": "scheduled",
         "is_backfill": False,
+        "pull_id": 7,
         "http_status": 200,
         "headers": {"x-requests-used": "3"},
         "content_hash": content_hash(reply.content),

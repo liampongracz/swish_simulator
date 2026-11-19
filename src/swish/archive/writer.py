@@ -82,6 +82,8 @@ class Pull:
     slot_at: datetime | None = None
     reason: str | None = None
     is_backfill: bool = False
+    # The planned pull this carries out, from the day's plan file, when there is one.
+    pull_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -224,6 +226,7 @@ class Archive:
                     slot_at=pull.slot_at,
                     reason=pull.reason,
                     is_backfill=pull.is_backfill,
+                    pull_id=pull.pull_id,
                     http_status=reply.http_status,
                     headers={name.lower(): value for name, value in reply.headers.items()},
                     content_hash=digest,
@@ -348,8 +351,11 @@ class Archive:
         staged.replace(self._paths.archive_file_id_file)
 
 
-def newest_in_folder(pull: Pull, folder: Path) -> Companion | None:
-    """The newest copy of the same request in ``folder``, or None if there is none."""
+def newest_in_folder(pull: Pull, folder: Path, only_whole: bool = False) -> Companion | None:
+    """The newest copy of the same request in ``folder``, or None if there is none.
+
+    With ``only_whole``, a companion whose file has been deleted doesn't count.
+    """
     if not folder.is_dir():
         return None
     params = dict(pull.params)
@@ -361,6 +367,7 @@ def newest_in_folder(pull: Pull, folder: Path) -> Companion | None:
         if (companion := read_companion(file)).params == params
         and companion.game_id == pull.game_id
         and companion.label == pull.label
+        and (not only_whole or file.with_name(file.name.removesuffix(layout.COMPANION_SUFFIX)).is_file())
     ]
     return max(same, key=lambda companion: (companion.fetched_at, companion.file_id), default=None)
 

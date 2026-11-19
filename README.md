@@ -7,11 +7,11 @@ the data sits in a local DuckDB database, and a Streamlit app shows the results.
 The design lives in the design doc, one tab per component. The folder layout is explained in its
 [Repository layout](https://docs.google.com/document/d/1dSMqilE7oqz1ozIgC_x8L93159iwZ1p5DiAaTuVWcJY/edit?tab=t.qmn354hhu5b0) tab.
 
-**Status:** setup steps G1 to G3 and collector steps C1 to C3. The project installs with one command,
+**Status:** setup steps G1 to G3 and collector steps C1 to C4. The project installs with one command,
 `swish` knows its paths, its environments and its settings, and it can build its database. The raw archive
-can save a response, list what it holds and rebuild its manifest. The schedule and the eight files of each
-finished game can be fetched by hand with `swish collect`. The daily plan, the pull log and the other
-collectors arrive with steps C4 to C7.
+can save a response, list what it holds and rebuild its manifest. `swish collect daily` fetches the
+schedule, last night's games and the second pulls, records every pull in the pull log, and catches up after
+a gap. It is typed by hand for now. Cron and the other collectors arrive with steps C5 to C7.
 
 ## Where things are
 
@@ -201,6 +201,9 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish db migrate` | Applies the migrations the database hasn't had |
 | `uv run swish db seed` | Reloads the lookup tables from `database/seeds` |
 | `uv run swish db view` | Opens a copy of the database in the browser, to look at and query |
+| `uv run swish collect daily` | The daily run: the schedule, last night's games, second pulls, and whatever an earlier day still owes. `--dry-run` prints the plan |
+| `uv run swish collect plan` | Shows a day's plan and where each pull stands. `--date 2026-11-18` picks the day, `--all` lists every pull |
+| `uv run swish collect load-logs` | Brings the database's list of archive files and its pull log up to date |
 | `uv run swish collect schedule` | Fetches the season's schedule. `--season 2025-26` fetches a past one |
 | `uv run swish collect games --from 2026-11-09 --to 2026-11-15` | Fetches the eight files of each finished game in those dates. `--dry-run` prints the plan |
 | `uv run swish archive status` | Where the raw archive is, and the files for each source and endpoint |

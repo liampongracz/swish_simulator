@@ -1,4 +1,4 @@
-"""The swish collect commands: what a person types to fetch a schedule and a range of game dates."""
+"""The swish collect commands: what a person types to fetch a schedule, a range of dates or the day's plan."""
 
 from pathlib import Path
 
@@ -11,7 +11,7 @@ from swish.collectors import cli
 from swish.collectors.fetcher import Answer
 from swish.common import SwishError
 from swish.db import visit
-from tests.collectors.helpers import WEEK_GAMES, SavedResponses, clock
+from tests.collectors.helpers import WEEK_GAMES, SavedResponses, clock, eastern, two_games_a_day
 from tests.helpers import FakeClock, repo_paths
 
 
@@ -212,3 +212,179 @@ def test_files_are_saved_even_when_the_database_is_not_ready(
     output = run("games", "--from", "2026-11-12")
     assert "32 files: 32 saved" in output and "Then run `swish archive sync`." in output
     assert files(home) == 33
+
+
+@pytest.fixture
+def mornings(monkeypatch: pytest.MonkeyPatch) -> tuple[SavedResponses, FakeClock]:
+    """A schedule with two games a date, and a clock at five past six on Thursday morning, Eastern."""
+    responses, time = SavedResponses(), FakeClock(eastern(12, 6, 5))
+    responses.schedule = two_games_a_day()
+    monkeypatch.setattr(cli, "new_transport", lambda: responses)
+    monkeypatch.setattr(cli, "new_clock", lambda: time)
+    assert CliRunner().invoke(app, ["doctor"]).exit_code == 0
+    assert CliRunner().invoke(app, ["db", "migrate"]).exit_code == 0
+    return responses, time
+
+
+def test_the_daily_command_fetches_the_days_plan_and_a_second_run_fetches_nothing(
+    home: Path, mornings: tuple[SavedResponses, FakeClock]
+) -> None:
+    transport, _ = mornings
+    output = run("daily")
+
+    assert "Schedule: fetched Nov 12, " in output
+    assert "Collecting day 2026-11-12. Every day before it is complete." in output
+    assert "  2026-11-12    33 pulls: 1 done, 32 pending. 32 to fetch." in output
+    assert "32 pulls to fetch: 4 from cdn.nba.com, 28 from stats.nba.com. That takes about " in output
+    assert "32 pulls: 32 saved, 0 turned down, 0 failed, 0 not tried." in output
+    assert "  2026-11-12  complete: 33 done" in output
+    # The files are in the database's list of files, and the pulls in its pull log.
+    assert files(home) == 33 and manifest_rows(home) == 33
+    assert "33 pulls in the pull log: 33 done." in run("load-logs")
+
+    transport.requests.clear()
+    again = run("daily")
+    assert "Schedule: unchanged since Nov 12, " in again
+    assert "  2026-11-12    33 pulls: 33 done. 0 to fetch." in again and "Nothing to fetch." in again
+    assert transport.asked() == ["scheduleleaguev2"]
+
+
+def test_after_a_gap_the_daily_command_says_where_it_starts_and_a_dry_run_only_prints(
+    home: Path, mornings: tuple[SavedResponses, FakeClock]
+) -> None:
+    transport, time = mornings
+    assert "No schedule is saved yet. Run `swish collect schedule` first." in run(
+        "daily", "--dry-run", code=1
+    )
+    run("daily")
+    time.advance(2 * 86400)
+    transport.requests.clear()
+
+    output = run("daily", "--dry-run")
+    assert "Collecting day 2026-11-14. Starting from 2026-11-13, the first day that isn't complete." in output
+    assert "  2026-11-13    33 pulls: 32 pending, 1 missed. 32 to fetch." in output
+    assert "  2026-11-14    33 pulls: 33 pending. 17 to fetch." in output
+    assert "49 pulls to fetch: 7 from cdn.nba.com, 42 from stats.nba.com." in output
+    assert "Dry run: nothing was fetched and no plan was written." in output
+    assert transport.requests == [] and files(home) == 33
+    assert "2026-11-13 has no plan. Plans run from 2026-11-12 to 2026-11-12." in run(
+        "plan", "--date", "2026-11-13"
+    )
+
+    output = run("daily")
+    assert "48 pulls: 48 saved, 0 turned down, 0 failed, 0 not tried." in output
+    assert "  2026-11-13  complete: 32 done, 1 missed" in output
+    assert "  2026-11-14  complete: 33 done" in output
+
+
+def test_the_daily_command_takes_a_day_to_start_from_and_turns_down_a_bad_one(
+    home: Path, mornings: tuple[SavedResponses, FakeClock]
+) -> None:
+    transport, _ = mornings
+    assert "2026-11-13 hasn't started yet. The collecting day is 2026-11-12." in run(
+        "daily", "--from", "2026-11-13", code=1
+    )
+    assert '--from "yesterday" is not a date. Write it like 2026-11-09.' in run(
+        "daily", "--from", "yesterday", code=1
+    )
+    assert transport.requests == []
+
+    output = run("daily", "--from", "2026-11-11")
+    assert "Collecting day 2026-11-12. Starting from 2026-11-11, as asked." in output
+    assert "  2026-11-11  complete: 32 done, 1 missed" in output
+    assert "  2026-11-12  complete: 33 done" in output
+
+
+def test_the_plan_command_shows_what_is_open_and_everything_when_asked(
+    home: Path, mornings: tuple[SavedResponses, FakeClock]
+) -> None:
+    transport, time = mornings
+    assert "2026-11-12 has no plan. No day has a plan yet. `swish collect daily` writes them." in run("plan")
+    transport.instead["boxscoreplayertrackv3"] = [Answer(200, b'{"boxScorePlayerTrack": null}')]
+    output = run("daily")
+    assert (
+        'MIL at NYK 2026-11-10 boxscoreplayertrackv3 (second pull): it has no "boxScorePlayerTrack" part'
+        in output
+    )
+    assert "32 pulls: 31 saved, 1 turned down, 0 failed, 0 not tried." in output
+    assert "  2026-11-12  still open: 32 done, 1 failed" in output
+
+    transport.requests.clear()
+    output = run("plan")
+    assert "Plan for 2026-11-12, the collecting day that starts Nov 12, " in output
+    assert "  33 pulls: 32 done, 1 failed. The day is open." in output
+    # Only the pull that is still open is listed, with why and when it is tried next.
+    listed = [line for line in output.splitlines() if "  failed  " in line or "  done  " in line]
+    assert len(listed) == 1
+    assert "failed       MIL at NYK 2026-11-10 boxscoreplayertrackv3 (second pull)  1 try: " in listed[0]
+    assert 'it has no "boxScorePlayerTrack" part. Next try Nov 12, ' in listed[0]
+
+    everything = run("plan", "--all")
+    assert everything.count("  done  ") == 32 and "done         nba_live/scheduleleaguev2" in everything
+    assert "done         WAS at IND 2026-11-11 playbyplay  1 try" in everything
+    assert transport.requests == []
+
+    # An hour later the daily run fetches it, and the day is complete.
+    time.advance(3700)
+    assert "1 pull: 1 saved, 0 turned down, 0 failed, 0 not tried." in run("daily")
+    assert "  33 pulls: 33 done. The day is complete." in run("plan", "--date", "2026-11-12")
+    assert '--date "12/11" is not a date.' in run("plan", "--date", "12/11", code=1)
+
+
+def test_the_daily_command_ends_with_an_error_when_a_host_is_left_alone(
+    home: Path, mornings: tuple[SavedResponses, FakeClock]
+) -> None:
+    transport, _ = mornings
+    for endpoint in ("playbyplayv3", "gamerotation", "boxscoretraditionalv3"):
+        transport.instead[endpoint] = [Answer(403, b"Access Denied")]
+    output = run("daily", code=1)
+
+    assert "32 pulls: 4 saved, 0 turned down, 1 failed, 27 not tried." in output
+    assert "  2026-11-12  still open: 5 done, 27 pending, 1 failed" in output
+    assert "stats.nba.com failed several requests in a row, so swish is leaving it alone until " in output
+    assert "5 done, 27 pending, 1 failed." in run("load-logs")
+
+
+def test_the_daily_command_carries_on_with_the_last_schedule_and_ends_with_an_error(
+    home: Path, mornings: tuple[SavedResponses, FakeClock]
+) -> None:
+    transport, time = mornings
+    run("daily")
+    time.advance(86400)
+    transport.instead["scheduleleaguev2"] = [Answer(200, b"<html>Access Denied</html>")]
+    output = run("daily", code=1)
+
+    assert (
+        "The schedule that came back was turned down: it is not valid JSON. The last saved copy is used."
+        in output
+    )
+    assert "32 pulls: 32 saved, 0 turned down, 0 failed, 0 not tried." in output
+    assert "  2026-11-13  still open: 32 done, 1 failed" in output
+    # Without today's schedule the plan may be short of pulls, so the day is not called complete.
+    assert "  33 pulls: 32 done, 1 failed. The day is not settled: a later run may add pulls." in run("plan")
+
+    time.advance(3700)
+    output = run("daily")
+    assert "Schedule: fetched Nov 13, " in output and "  2026-11-13  complete: 33 done" in output
+
+
+def test_plans_and_files_are_saved_even_when_the_database_is_not_ready(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    responses, time = SavedResponses(), FakeClock(eastern(12, 6, 5))
+    responses.schedule = two_games_a_day()
+    monkeypatch.setattr(cli, "new_transport", lambda: responses)
+    monkeypatch.setattr(cli, "new_clock", lambda: time)
+    assert CliRunner().invoke(app, ["doctor"]).exit_code == 0
+
+    output = run("daily")
+    assert "32 pulls: 32 saved" in output and "  2026-11-12  complete: 33 done" in output
+    assert "The files and plans are saved, and the database's logs are still to load: " in output
+    assert "Run `swish db migrate`. Then run `swish collect load-logs`." in output
+    assert files(home) == 33
+
+    assert CliRunner().invoke(app, ["db", "migrate"]).exit_code == 0
+    output = run("load-logs")
+    assert "33 new files added to the list of archive files." in output
+    assert "33 pulls in the pull log: 33 done." in output
+    assert "0 new files added" in run("load-logs")

@@ -88,10 +88,26 @@ class HostSettings(SettingsModel):
         return self
 
 
+class DailySettings(SettingsModel):
+    """The daily run: when a collecting day starts, and how long a pull that isn't there is tried."""
+
+    # A collecting day starts at this Eastern time, written as HH:MM, and runs for 24 hours.
+    starts_at: Annotated[str, Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")]
+    # A game's files are pulled again this many days after the game, once the NBA has corrected them.
+    repull_after_days: Annotated[int, Field(ge=2, le=14)]
+    # A file that failed its check is tried again after this long, and given up on once it is turned
+    # down again that long after the first time.
+    retry_turned_down_seconds: Annotated[float, Field(gt=0, le=86400)]
+    give_up_after_seconds: Annotated[float, Field(gt=0, le=30 * 86400)]
+    # Every run checks the plans of this many past days against the files in the archive.
+    recheck_days: Annotated[int, Field(ge=0, le=366)]
+
+
 class CollectorsSettings(SettingsModel):
     """``config/collectors.toml``."""
 
     hosts: dict[str, HostSettings]
+    daily: DailySettings
 
 
 class Settings(SettingsModel):

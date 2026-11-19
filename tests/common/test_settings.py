@@ -166,6 +166,9 @@ def test_the_repositorys_own_settings_files_load(home: Path) -> None:
     assert stats.retry_after_seconds == [30, 120, 600]
     assert (stats.stop_after_failures, stats.stop_for_seconds) == (3, 3600)
     assert settings.collectors.hosts["official.nba.com"].stop_after_failures is None
+    daily = settings.collectors.daily
+    assert (daily.starts_at, daily.repull_after_days, daily.recheck_days) == ("06:00", 2, 14)
+    assert (daily.retry_turned_down_seconds, daily.give_up_after_seconds) == (3600, 86400)
 
 
 # The collectors' own file.
@@ -176,7 +179,9 @@ def test_a_host_whose_gap_is_not_a_range_stops_the_program(home: Path) -> None:
         home,
         "collectors.toml",
         '[hosts."stats.nba.com"]\nmin_gap_seconds = 3.0\nmax_gap_seconds = 2.0\n'
-        "timeout_seconds = 30\nretry_after_seconds = [30]\n",
+        "timeout_seconds = 30\nretry_after_seconds = [30]\n"
+        '[daily]\nstarts_at = "06:00"\nrepull_after_days = 2\nretry_turned_down_seconds = 3600\n'
+        "give_up_after_seconds = 86400\nrecheck_days = 14\n",
     )
     [problem] = problems(home)
     assert "collectors.toml" in problem

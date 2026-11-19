@@ -9,13 +9,21 @@ from swish.common.environment import Environment
 from swish.common.errors import SettingsError, StartupError, SwishError, WrongEnvironmentError
 from swish.common.paths import Paths
 from swish.common.runtime import Runtime, start
-from swish.common.settings import CollectorsSettings, HostSettings, LocalSettings, Settings, SettingsModel
+from swish.common.settings import (
+    CollectorsSettings,
+    DailySettings,
+    HostSettings,
+    LocalSettings,
+    Settings,
+    SettingsModel,
+)
 
 __all__ = [
     "EASTERN",
     "Checkout",
     "Clock",
     "CollectorsSettings",
+    "DailySettings",
     "Environment",
     "HostSettings",
     "LocalSettings",

@@ -3,6 +3,7 @@
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 from swish.common.environment import ENV_VARIABLE, Environment, current_environment
@@ -139,6 +140,24 @@ class Paths:
     @property
     def plans(self) -> Path:
         return self.data / "plans"
+
+    def plan_file(self, day: date) -> Path:
+        """The plan of one day's pulls."""
+        return self.plans / f"{day.isoformat()}.json"
+
+    def attempts_file(self, day: date) -> Path:
+        """What happened each time one of that day's pulls was tried, one line for each try."""
+        return self.plans / f"{day.isoformat()}.attempts.jsonl"
+
+    @property
+    def plans_pull_id_file(self) -> Path:
+        """The next pull ID to hand out."""
+        return self.plans / "_next_pull_id"
+
+    @property
+    def plans_lock_file(self) -> Path:
+        """The file a program locks while it writes a plan, so two programs never take the same pull ID."""
+        return self.plans / "_lock"
 
     @property
     def models(self) -> Path:

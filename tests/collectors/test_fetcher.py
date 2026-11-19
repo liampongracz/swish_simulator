@@ -20,7 +20,7 @@ from swish.collectors.fetcher import (
     WebTransport,
 )
 from swish.common import CollectorsSettings, Settings
-from tests.collectors.helpers import HOSTS, SETTINGS, SavedResponses, clock
+from tests.collectors.helpers import DAILY, HOSTS, SETTINGS, SavedResponses, clock
 from tests.helpers import FakeClock, repo_paths
 
 GAME = "0022600140"
@@ -118,7 +118,8 @@ def test_a_refusal_is_tried_again_after_each_of_the_hosts_waits_and_then_fails(h
     transport.instead["playbyplayv3"] = [Answer(403, b"Access Denied")] * 4
     # With no stop rule, one job can use up all of its tries.
     never_stopped = HOSTS["stats.nba.com"].model_copy(update={"stop_after_failures": None})
-    settings = Settings(collectors=CollectorsSettings(hosts=HOSTS | {"stats.nba.com": never_stopped}))
+    hosts = HOSTS | {"stats.nba.com": never_stopped}
+    settings = Settings(collectors=CollectorsSettings(hosts=hosts, daily=DAILY))
     paths = repo_paths(home)
     runner = Fetcher(paths, settings, Archive(paths, time), transport, time)
     started = time.now()
