@@ -3,7 +3,7 @@ matches its companion."""
 
 import gzip
 import zlib
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 from swish.archive import layout
@@ -93,3 +93,27 @@ def problem_with(paths: Paths, companion: Companion) -> str | None:
     if len(content) != companion.content_bytes or content_hash(content) != companion.content_hash:
         return f"{companion.path}: the content no longer matches the hash in its companion."
     return None
+
+
+def saved_on(paths: Paths, source: str, endpoint: str, season: str | None, day: date) -> list[Companion]:
+    """Every good file of an endpoint in one date folder, oldest first. A companion whose file has been
+    deleted doesn't count."""
+    spot = layout.place(
+        source=source,
+        endpoint=endpoint,
+        season=season,
+        covers=day,
+        label=None,
+        # The folder depends on neither of these.
+        extension="json",
+        fetched_at=datetime.now(UTC),
+    )
+    folder = paths.archive / spot.folder
+    if not folder.is_dir():
+        return []
+    found = [
+        read_companion(file)
+        for file in folder.glob(f"*{layout.COMPANION_SUFFIX}")
+        if file.with_name(file.name.removesuffix(layout.COMPANION_SUFFIX)).is_file()
+    ]
+    return sorted(found, key=lambda companion: (companion.fetched_at, companion.file_id))

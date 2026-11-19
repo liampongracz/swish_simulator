@@ -58,3 +58,28 @@ attempts = "Tries so far"
 last_error = "Error from the last failed try"
 finished_at = "When it reached its final status"
 credits_used = "Odds credits charged; null for other sources"
+
+[market.books]
+about = "One row per sportsbook, loaded from a seed file. The odds collector asks for the books marked active."
+key = ["book_key"]
+
+[market.books.columns]
+book_key = "The Odds API key, such as draftkings"
+name = "Display name"
+region = "The Odds API region, such as us"
+is_sharp = "Counts twice in the market probability"
+is_active = "Still collected"
+is_bettable = "A book where bets can be placed. Best prices come only from these"
+
+[market.markets]
+about = "One row per market type, loaded from a seed file. A new market is a new row plus a settle function in the pricer."
+key = ["market_key"]
+
+[market.markets.columns]
+market_key = "The Odds API key, such as h2h, spreads, totals or player_points"
+scope = "game or player; team if those markets are added"
+period = "full_game, first_half or first_quarter"
+stat_name = "Box score statistic it settles on, such as margin, total_points, team_points or a player's points"
+settle_rule = "Name of the pricer function that settles it"
+description = "Readable name"
+collect_group = "game_lines, props_standard, props_alternate or props_first. The collectors' settings say when each group is pulled"

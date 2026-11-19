@@ -1,16 +1,21 @@
 """The timed run: the pulls that happen at a set minute.
 
-Injury reports, the lineups file and the referee page are in the day's plan beside the morning's pulls,
-each with the minute it is due. A timed run fetches whichever of today's are due now and ends. It is
-started every minute, by cron or by ``watch``, and each start works out afresh what is due, so a minute
-that was skipped costs only the polls that belonged to it.
+Injury reports, the lineups file, the referee page and the odds snapshots are in the day's plan beside
+the morning's pulls, each with the minute it is due. A timed run fetches whichever of today's are due
+now and ends. It is started every minute, by cron or by ``watch``, and each start works out afresh what
+is due, so a minute that was skipped costs only the polls that belonged to it.
 
 - **It never waits.** It reads the day's plan file and never the database. A pull whose host can't be
-  asked yet without a long wait is left for a later run, and a failed request is not tried again
-  within the run.
+  asked yet without a long wait is left for a later run, and a failed request to the NBA is not tried
+  again within the run. An odds call that fails is tried again within the minute, because a snapshot
+  has no later.
 - **One at a time.** A timed run that starts while another is still working ends at once.
 - **Today only.** What an earlier day still owes, such as injury reports from a night the laptop slept
   through, is caught up by the daily run.
+- **Credits are spent only with leave.** Odds pulls are planned and fetched only when the caller hands
+  over the odds rules. The game-line call goes first and each game's prop call after it, because a
+  prop call needs the game's ID from a saved game-line response. While fewer credits remain than the
+  reserve, the snapshots that aren't labeled are held back.
 """
 
 import fcntl
@@ -22,11 +27,11 @@ from datetime import date, datetime, timedelta
 
 from swish.collectors import planner, plans
 from swish.collectors.errors import CollectorError
-from swish.collectors.fetcher import Fetcher, Job, Outcome
+from swish.collectors.fetcher import Fetcher, Job, Outcome, Result
 from swish.collectors.planner import Standing, Status
-from swish.collectors.plans import DayPlan, PlannedPull
-from swish.collectors.sources import schedule
-from swish.common import Clock, DailySettings, Paths, TimedSettings
+from swish.collectors.plans import Attempt, DayPlan, PlannedPull
+from swish.collectors.sources import odds, schedule
+from swish.common import Clock, DailySettings, OddsSettings, Paths, TimedSettings
 
 # A pull waits this long at most for its host's turn. With a longer wait ahead it is left for a later
 # run, so that the referee page's ten-minute gap never holds up a poll of the lineups file.
@@ -49,6 +54,15 @@ class TimedReport:
     due: tuple[PlannedPull, ...] = ()
     left: tuple[PlannedPull, ...] = ()
     ended: list[tuple[PlannedPull, Outcome]] = field(default_factory=list)
+    # Odds pulls that were due and not fetched: ``unpaid`` because this run has no leave to spend
+    # credits, ``held`` because fewer credits remain than the reserve, and ``unlisted`` prop pulls
+    # because The Odds API's game lines don't list their game.
+    unpaid: tuple[PlannedPull, ...] = ()
+    held: tuple[PlannedPull, ...] = ()
+    unlisted: tuple[PlannedPull, ...] = ()
+    # The credits this run was charged, and The Odds API's last word on what remains.
+    charged: int = 0
+    credits: odds.Credits | None = None
     # Where each of today's timed pulls stands after the run, by the pull's key.
     after: dict[str, Standing] = field(default_factory=dict)
     # When a run next has something to do. None when today has no timed pull left.
@@ -86,38 +100,44 @@ def _only_one(paths: Paths) -> Iterator[bool]:
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
-def todays_plan(
-    paths: Paths, today: date, rules: DailySettings, timed: TimedSettings, now: datetime, write: bool
-) -> DayPlan:
-    """Today's plan. If the daily run hasn't written one with timed pulls yet, it is planned here, from
-    the newest saved schedule."""
-    plan = plans.read_plan(paths, today)
-    if plan is not None and any(pull.timed for pull in plan.pulls):
-        return plan
-    return planner.plan_day(paths, today, schedule.load_all(paths), rules, now, write=write, timed=timed)
-
-
 def _in_order(pulls: list[PlannedPull]) -> list[PlannedPull]:
-    """Polls first, because a poll that is late is lost. A report that is late is only late."""
-    return sorted(pulls, key=lambda pull: (pull.expires_at is None, pull.due_at, pull.pull_id))
+    """Game lines first, since a snapshot has the shortest time. Then polls, because a poll that is late
+    is lost. A report that is late is only late."""
+    return sorted(
+        pulls,
+        key=lambda pull: (
+            (pull.source, pull.endpoint) != (odds.SOURCE, odds.GAME_LINES),
+            pull.expires_at is None,
+            pull.due_at,
+            pull.pull_id,
+        ),
+    )
 
 
-def _next_run_at(paths: Paths, result: TimedReport, fetcher: Fetcher, now: datetime) -> datetime | None:
+def _is_props(pull: PlannedPull) -> bool:
+    return (pull.source, pull.endpoint) == (odds.SOURCE, odds.PROPS)
+
+
+def _next_run_at(
+    result: TimedReport, fetcher: Fetcher, now: datetime, not_fetched: set[str], waiting: set[str]
+) -> datetime | None:
     """When a run next has something to do: the earliest time one of today's timed pulls can be tried.
 
     For most pulls that is the time they come due. A pull that is due already is waiting for something
     else: for its host, if the host can't be asked yet, or for a short pause after a try that failed.
+    ``not_fetched`` holds the pulls no run will fetch as things stand, and ``waiting`` those that wait
+    for another pull to succeed first.
     """
-    tried = {pull.key for pull, _ in result.ended}
+    tried = {pull.key for pull, _ in result.ended} | waiting
     ready: dict[str, datetime | None] = {}
     times: list[datetime] = []
     for pull in result.timed:
         standing = result.after[pull.key]
-        if standing.status.final or standing.next_try_at is None:
+        if standing.status.final or standing.next_try_at is None or pull.key in not_fetched:
             continue
         at = standing.next_try_at
         if at <= now:
-            host = planner.job_for(paths, pull).request.host
+            host = planner.host_of(pull)
             if host not in ready:
                 ready[host] = fetcher.ready_at(host)
             free_at = ready[host]
@@ -136,29 +156,70 @@ def run(
     fetcher: Fetcher,
     clock: Clock,
     *,
+    odds_rules: OddsSettings | None = None,
     dry_run: bool = False,
     report: Callable[[PlannedPull, Outcome], None] | None = None,
 ) -> TimedReport:
     """Fetch today's timed pulls that are due now, and return what happened.
 
-    With ``dry_run`` nothing is fetched and nothing is written. ``report`` hears of each pull as it ends.
+    ``odds_rules`` is the leave to spend credits: without it no odds pull is planned or fetched. With
+    ``dry_run`` nothing is fetched and nothing is written. ``report`` hears of each pull as it ends.
     """
     now = clock.now()
     today = planner.collecting_day(now, rules)
+    schedules = schedule.load_all(paths)
+
+    def planned(write: bool) -> DayPlan:
+        # Planned afresh by every run: the odds snapshots around a game's start are known only once a
+        # game-line response has listed the game. A plan that already holds everything is not rewritten.
+        return planner.plan_day(
+            paths, today, schedules, rules, now, write=write, timed=timed, odds_rules=odds_rules
+        )
+
     with _only_one(paths) as free:
         if not free:
-            plan = todays_plan(paths, today, rules, timed, now, write=False)
-            return TimedReport(today=today, plan=plan, busy=True)
-        plan = todays_plan(paths, today, rules, timed, now, write=not dry_run)
-        result = TimedReport(today=today, plan=plan)
+            return TimedReport(today=today, plan=planned(write=False), busy=True)
+        plan = planned(write=not dry_run)
+        result = TimedReport(today=today, plan=plan, credits=odds.read_credits(paths))
         before = planner.standings(paths, plan, rules, now)
-        due = _in_order([pull for pull in plan.pulls if pull.timed and before[pull.key].due(now)])
-        result.due = tuple(due)
+
+        short = (
+            odds_rules is not None
+            and result.credits is not None
+            and result.credits.remaining < odds_rules.reserve_credits
+        )
+        due: list[PlannedPull] = []
+        unpaid: list[PlannedPull] = []
+        held: list[PlannedPull] = []
+        for pull in plan.pulls:
+            if not pull.timed:
+                continue
+            if pull.source == odds.SOURCE and odds_rules is None:
+                # Never counted as due, so that a run without leave to spend doesn't wake for it.
+                if before[pull.key].due(now):
+                    unpaid.append(pull)
+            elif before[pull.key].due(now):
+                (held if pull.source == odds.SOURCE and short and not pull.labeled else due).append(pull)
+        due = _in_order(due)
+        result.due, result.unpaid, result.held = tuple(due), tuple(unpaid), tuple(held)
+
+        owner: dict[int, PlannedPull] = {}
+
+        def ended(outcome: Outcome) -> None:
+            pull_id = outcome.job.pull.pull_id
+            assert pull_id is not None
+            pull = owner[pull_id]
+            planner.record(paths, today, pull_id, outcome, clock.now())
+            result.charged += odds.charged(outcome.headers) or 0
+            result.ended.append((pull, outcome))
+            if report is not None:
+                report(pull, outcome)
 
         jobs: list[Job] = []
-        owner: dict[int, PlannedPull] = {}
         left: list[PlannedPull] = []
         for pull in due:
+            if _is_props(pull):
+                continue
             job = planner.job_for(paths, pull)
             ready_at = fetcher.ready_at(job.request.host)
             if ready_at is not None and ready_at > now + timedelta(seconds=MOST_WAIT_SECONDS):
@@ -167,26 +228,49 @@ def run(
             jobs.append(job)
             owner[pull.pull_id] = pull
         result.left = tuple(left)
-
         if jobs and not dry_run:
-
-            def ended(outcome: Outcome) -> None:
-                pull_id = outcome.job.pull.pull_id
-                assert pull_id is not None
-                pull = owner[pull_id]
-                attempt = planner.attempt_of(outcome, pull_id, clock.now())
-                if attempt is not None:
-                    plans.record_attempt(paths, today, attempt)
-                result.ended.append((pull, outcome))
-                if report is not None:
-                    report(pull, outcome)
-
             fetcher.run(jobs, ended)
+
+        # Props go after the game lines: the response just saved may be the first to list a game.
+        props = [pull for pull in due if _is_props(pull)]
+        waiting: set[str] = set()
+        if props and not dry_run:
+            season = schedule.season_of(today, schedules)
+            playing = [game for each in schedules for game in each.games if game.day == today]
+            listed = odds.listings(paths, season, today, playing)
+            answered = odds.last_listed_at(paths, season, today) is not None
+            jobs, unlisted = [], []
+            for pull in props:
+                game = listed.get(pull.game_id or "")
+                if game is not None:
+                    jobs.append(planner.job_for(paths, pull, game.event_id))
+                    owner[pull.pull_id] = pull
+                elif answered:
+                    # The Odds API answered today and has no such game, so there is nothing to ask for.
+                    unlisted.append(pull)
+                    absent = Attempt(
+                        pull_id=pull.pull_id,
+                        at=clock.now(),
+                        result=Result.FAILED.value,
+                        detail="The Odds API's game lines don't list this game",
+                        absent=True,
+                    )
+                    plans.record_attempt(paths, today, absent)
+                else:
+                    # No game-line response is saved yet today. A later run looks again.
+                    waiting.add(pull.key)
+            result.unlisted = tuple(unlisted)
+            if jobs:
+                fetcher.run(jobs, ended)
 
         now = clock.now()
         standings = planner.standings(paths, plan, rules, now)
         result.after = {pull.key: standings[pull.key] for pull in result.timed}
-        result.next_at = _next_run_at(paths, result, fetcher, now)
+        result.credits = odds.read_credits(paths)
+        not_fetched = {pull.key for pull in (*unpaid, *held)}
+        if odds_rules is None:
+            not_fetched |= {pull.key for pull in result.timed if pull.source == odds.SOURCE}
+        result.next_at = _next_run_at(result, fetcher, now, not_fetched, waiting)
         return result
 
 
@@ -197,6 +281,7 @@ def watch(
     fetcher: Fetcher,
     clock: Clock,
     *,
+    odds_rules: OddsSettings | None = None,
     report: Callable[[PlannedPull, Outcome], None] | None = None,
     on_start: Callable[[TimedReport, datetime], None] | None = None,
     on_run: Callable[[TimedReport], None] | None = None,
@@ -209,7 +294,7 @@ def watch(
     runs: list[TimedReport] = []
     day: date | None = None
     while True:
-        result = run(paths, rules, timed, fetcher, clock, report=report)
+        result = run(paths, rules, timed, fetcher, clock, odds_rules=odds_rules, report=report)
         day = day or result.today
         if result.today != day:
             break

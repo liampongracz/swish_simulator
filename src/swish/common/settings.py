@@ -137,12 +137,58 @@ class TimedSettings(SettingsModel):
         return self
 
 
+_GROUPS = list[Annotated[str, Field(pattern=r"^props_[a-z0-9_]+$")]]
+
+
+class PropsSettings(SettingsModel):
+    """Which groups of player prop markets are asked for at each of a game's three prop snapshots.
+
+    A group is the ``collect_group`` of a row in the markets seed file. An empty list means no call.
+    """
+
+    afternoon: _GROUPS
+    pre_tip: _GROUPS
+    closing: _GROUPS
+
+
+class OddsSettings(SettingsModel):
+    """The Odds API: when game lines and player props are pulled, and what is kept back."""
+
+    # Game lines are pulled this often from this Eastern time to the last tip of the day,
+    grid_from: Annotated[str, Field(pattern=_CLOCK_TIME)]
+    grid_every_minutes: Annotated[int, Field(ge=5, le=60)]
+    # this many minutes before each game's listed tip time, for the final run,
+    pre_tip_minutes: Annotated[int, Field(ge=2, le=180)]
+    # and this many minutes before the start time the books give the game. The closing snapshot is
+    # the last of them.
+    also_before_start_minutes: list[Annotated[int, Field(ge=2, le=180)]]
+    closing_minutes: Annotated[int, Field(ge=1, le=30)]
+    # The Eastern times of the morning and afternoon snapshots, which the backtest cutoffs use.
+    morning_at: Annotated[str, Field(pattern=_CLOCK_TIME)]
+    afternoon_at: Annotated[str, Field(pattern=_CLOCK_TIME)]
+    # While fewer credits than this remain, only the labeled snapshots and the props are pulled.
+    reserve_credits: Annotated[int, Field(ge=0)]
+    # A labeled game-line snapshot that was missed is bought from the historical endpoint if its day is
+    # at most this many days back. 0 buys nothing back.
+    buy_back_days: Annotated[int, Field(ge=0, le=30)]
+    props: PropsSettings
+
+    @model_validator(mode="after")
+    def _in_order(self) -> "OddsSettings":
+        if 60 % self.grid_every_minutes:
+            raise ValueError("grid_every_minutes must divide an hour evenly, such as 15")
+        if self.closing_minutes >= self.pre_tip_minutes:
+            raise ValueError("closing_minutes must be less than pre_tip_minutes")
+        return self
+
+
 class CollectorsSettings(SettingsModel):
     """``config/collectors.toml``."""
 
     hosts: dict[str, HostSettings]
     daily: DailySettings
     timed: TimedSettings
+    odds: OddsSettings
 
 
 class Settings(SettingsModel):

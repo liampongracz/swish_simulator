@@ -18,10 +18,11 @@ from swish.archive import Archive, load_pending
 from swish.collectors.errors import CollectorError
 from swish.collectors.fetcher import Fetcher, Outcome, Result, Retry, Transport, WebTransport
 from swish.collectors.plans import PlannedPull
-from swish.common import Clock, Paths, Runtime, SwishError, SystemClock
+from swish.common import Clock, Environment, OddsSettings, Paths, Runtime, SwishError, SystemClock
 
 if TYPE_CHECKING:
     from swish.collectors.planner import Standing
+    from swish.collectors.sources.odds import Credits
     from swish.collectors.timed import TimedReport
 
 # The modules in ``sources`` bring in nba_api, which takes a moment to load. The commands below import
@@ -323,6 +324,83 @@ _KINDS = {
     "lineups": "lineups file",
     "referees": "referee page",
 }
+# The odds collector makes three kinds of call, told apart by their endpoint.
+_ODDS_KINDS = {"odds": "game odds", "event_odds": "player props", "historical_odds": "odds buy-backs"}
+_SPEND_HELP = (
+    "Let this run spend Odds API credits. Without it, the dev copy plans and fetches no odds. "
+    "The live copy always may."
+)
+
+
+def _kind(pull: PlannedPull) -> str:
+    if pull.collector == "odds":
+        return _ODDS_KINDS.get(pull.endpoint, pull.endpoint)
+    return _KINDS.get(pull.collector, pull.collector)
+
+
+def _odds_rules(runtime: Runtime, spend: bool) -> OddsSettings | None:
+    """The odds rules, if this run may spend credits: the live copy always, the dev copy with --spend.
+
+    Refuses to start a run that would spend without a key to spend with.
+    """
+    if not spend and runtime.environment is not Environment.LIVE:
+        return None
+    if runtime.settings.local.odds_api.key is None:
+        raise CollectorError(
+            f"{runtime.paths.settings_file} has no key for The Odds API. Add it there under [odds_api], "
+            'as key = "...", and run this again.'
+        )
+    return runtime.settings.collectors.odds
+
+
+def _credits_line(charged: int, left: "Credits | None", reserve: int) -> str:
+    line = f"Credits: {charged:,} charged in this run"
+    if left is None:
+        return line + "."
+    line += f". The Odds API says {left.remaining:,} remain, as of {_local(left.at)}"
+    if left.remaining < reserve:
+        line += f", which is under the reserve of {reserve:,}"
+    return line + "."
+
+
+def _odds_ahead(runtime: Runtime, day: date, now: datetime, rules: OddsSettings) -> list[PlannedPull]:
+    """The odds pulls a day still has ahead of it, with every game taken to be listed by the books, so
+    that the whole day can be priced before any of it is fetched. Empty on a day without games."""
+    from swish.collectors import planner
+    from swish.collectors.sources import schedule
+
+    ahead = datetime.max.replace(tzinfo=now.tzinfo)
+    pulls = planner.odds_pulls(runtime.paths, day, schedule.load_all(runtime.paths), rules, ahead)
+    return [pull for pull in pulls if pull.expires_at is None or pull.expires_at > now]
+
+
+def _odds_cost(pulls: list[PlannedPull]) -> str:
+    """What a list of odds pulls costs, in a few words."""
+    from swish.collectors import credits
+
+    counts = credits.cost_of(pulls)
+    lines, props = counts.get("game odds"), counts.get("player props")
+    parts = []
+    if lines is not None:
+        parts.append(f"{_many(lines.calls, 'game-line call')} for {lines.planned:,} credits")
+    if props is not None:
+        parts.append(f"{_many(props.calls, 'prop call')} for up to {props.planned:,} credits")
+    return " and ".join(parts)
+
+
+def _left_out_note(runtime: Runtime, day: date, now: datetime) -> str | None:
+    """What a run that may not spend says of the odds it leaves out. None on a day without games."""
+    try:
+        ahead = _odds_ahead(runtime, day, now, runtime.settings.collectors.odds)
+    except SwishError:
+        # A run that asks for no odds is not stopped by a fault in how they are set up.
+        return None
+    if not ahead:
+        return None
+    return (
+        "Odds are left out, because this is the dev copy and --spend wasn't given. With it, the rest of "
+        f"today's would be {_odds_cost(ahead)}."
+    )
 
 
 def _status_counts(statuses: Counter[str]) -> str:
@@ -337,6 +415,12 @@ def _clock_time(when: datetime) -> str:
 def _what(pull: PlannedPull) -> str:
     """A planned pull in a few words, such as ``OKC at POR 2026-11-10 boxscorematchupsv3 (second pull)``
     or ``injury report 5:15 PM``."""
+    if pull.collector == "odds" and pull.slot_at is not None:
+        if pull.endpoint == "historical_odds":
+            return f"game odds of {_local(pull.slot_at)}, bought back"
+        if pull.game_id is not None and pull.label is not None:
+            return f"{pull.label.split('_')[0].replace('-at-', ' at ')} props {_clock_time(pull.slot_at)}"
+        return f"game odds {_clock_time(pull.slot_at)}"
     if pull.game_id is not None and pull.label is not None:
         teams = pull.label.split("_")[0].replace("-at-", " at ")
         second = " (second pull)" if pull.reason == "repull" else ""
@@ -358,9 +442,9 @@ def _kind_lines(
     """One line for each kind of pull: how many there are and where they stand."""
     counts: dict[str, Counter[str]] = {}
     for pull in pulls:
-        kind = _KINDS.get(pull.collector, pull.collector)
-        counts.setdefault(kind, Counter())[_standing_word(pull, standings[pull.key], now)] += 1
-    order = [*_KINDS.values(), *sorted(set(counts) - set(_KINDS.values()))]
+        counts.setdefault(_kind(pull), Counter())[_standing_word(pull, standings[pull.key], now)] += 1
+    known = [*_KINDS.values(), *_ODDS_KINDS.values()]
+    order = [*known, *sorted(set(counts) - set(known))]
     return [
         f"  {kind:<15} {sum(counts[kind].values()):>4}: {_status_counts(counts[kind])}"
         for kind in order
@@ -371,7 +455,8 @@ def _kind_lines(
 def _outcome_words(outcome: Outcome) -> str:
     """How one pull ended, for a person: saved, unchanged, not there, turned down, failed or not tried."""
     if outcome.result is Result.SAVED:
-        return "saved"
+        cost = outcome.headers.get("x-requests-last")
+        return f"saved, {cost} credits" if outcome.job.pull.source == "odds_api" and cost else "saved"
     if outcome.result is Result.UNCHANGED:
         return "unchanged"
     if outcome.result is Result.REJECTED:
@@ -407,20 +492,25 @@ def daily_command(
     dry_run: Annotated[
         bool, typer.Option("--dry-run", help="Print the plan. Fetch and write nothing.")
     ] = False,
+    spend: Annotated[bool, typer.Option("--spend", help=_SPEND_HELP)] = False,
 ) -> None:
     """The daily run: the schedule, last night's games, second pulls, and whatever an earlier day owes.
 
     It plans each day from the first one that isn't complete up to today and fetches what is due and
     not done. After a gap it catches up in date order. Running it twice costs one schedule request.
+
+    When it may spend credits, it also puts today's odds snapshots into the plan for the timed run, and
+    buys back each labeled game-line snapshot that yesterday missed, at 30 credits each.
     """
-    from swish.collectors import daily, planner, plans
+    from swish.collectors import credits, daily, planner, plans
     from swish.collectors.daily import DayWork, RunReport
-    from swish.collectors.sources import games
+    from swish.collectors.sources import games, odds
 
     runtime: Runtime = context.obj
     paths = runtime.paths
     rules = runtime.settings.collectors.daily
     timed_rules = runtime.settings.collectors.timed
+    odds_rules = _odds_rules(runtime, spend)
     clock = new_clock()
     fetcher = _fetcher(runtime, clock)
     start = _day(first, "--from") if first is not None else None
@@ -460,17 +550,14 @@ def daily_command(
                 f"  {work.day}  {_many(len(own), 'pull'):>10}: {_status_counts(standing)}. "
                 f"{len(work.to_fetch):,} to fetch."
             )
+            files = [pull for pull in work.plan.pulls if pull.collector == games.COLLECTOR]
             for label, reason in (("last night's games", "scheduled"), ("second pulls", "repull")):
                 played: dict[date, set[str]] = {}
-                for pull in work.plan.pulls:
+                for pull in files:
                     if pull.game_id is not None and pull.game_date is not None and pull.reason == reason:
                         played.setdefault(pull.game_date, set()).add(pull.game_id)
                 for game_day, game_ids in sorted(played.items()):
-                    these = [
-                        pull
-                        for pull in work.plan.pulls
-                        if (pull.game_date, pull.reason) == (game_day, reason)
-                    ]
+                    these = [pull for pull in files if (pull.game_date, pull.reason) == (game_day, reason)]
                     fetching = {pull.pull_id for pull in work.to_fetch}
                     open_pulls = [pull for pull in these if not work.before[pull.key].status.final]
                     skipped = [pull for pull in open_pulls if pull.pull_id not in fetching]
@@ -484,17 +571,27 @@ def daily_command(
                     if len(skipped) > served:
                         line += f", {len(skipped) - served:,} waiting to be tried again"
                     typer.echo(line)
-            late = Counter(_KINDS.get(pull.collector, "") for pull in work.to_fetch if pull.timed)
+            late = Counter(_kind(pull) for pull in work.to_fetch if pull.timed)
             for kind, count in sorted(late.items()):
                 typer.echo(f"      {kind} that were not fetched on the day: {count:,} to fetch")
+            bought = credits.cost_of([pull for pull in work.to_fetch if pull.reason == "buy_back"])
+            for each in bought.values():
+                typer.echo(
+                    f"      labeled odds snapshots that were missed, to buy back: {each.calls:,}, for "
+                    f"{each.planned:,} credits"
+                )
             if len(own) < len(work.plan.pulls):
                 typer.echo(
                     f"      {len(work.plan.pulls) - len(own):,} timed pulls through the day are left to "
                     "`swish collect timed`"
                 )
-            hosts.update(_host_of(pull) for pull in work.to_fetch)
+            hosts.update(planner.host_of(pull) for pull in work.to_fetch)
         if hosts:
             typer.echo(f"{_many(sum(hosts.values()), 'pull')} to fetch: {_estimate(runtime, hosts)}")
+        if odds_rules is None:
+            note = _left_out_note(runtime, report.today, report_time)
+            if note is not None:
+                typer.echo(note)
 
     # A game's line is printed once all of its pulls in this run have ended, as `collect games` does.
     waiting: Counter[tuple[date, str, str]] = Counter()
@@ -514,7 +611,9 @@ def daily_command(
     def show(day: date, pull: PlannedPull, outcome: Outcome) -> None:
         nonlocal shown
         if pull.game_id is None:
-            if outcome.result in (Result.REJECTED, Result.FAILED) and not outcome.absent:
+            if pull.reason == "buy_back":
+                typer.echo(f"  {_what(pull)}: {_outcome_words(outcome)}")
+            elif outcome.result in (Result.REJECTED, Result.FAILED) and not outcome.absent:
                 typer.echo(f"  {_what(pull)}: {outcome.detail}")
             return
         key = (day, pull.game_id, pull.reason)
@@ -537,7 +636,7 @@ def daily_command(
 
     report = daily.run(
         paths, rules, fetcher, clock, start=start, dry_run=dry_run, report=show, on_retry=_retry_note,
-        on_plan=count_games, timed=timed_rules,
+        on_plan=count_games, timed=timed_rules, odds_rules=odds_rules,
     )  # fmt: skip
     if dry_run:
         typer.echo("Dry run: nothing was fetched and no plan was written.")
@@ -555,6 +654,12 @@ def daily_command(
         )
     else:
         typer.echo("Nothing to fetch.")
+    if report.charged:
+        typer.echo(
+            _credits_line(
+                report.charged, odds.read_credits(paths), runtime.settings.collectors.odds.reserve_credits
+            )
+        )
     for work in report.days:
         own = its_own(work, report)
         standings = [report.after[work.day][pull.key] for pull in own]
@@ -577,15 +682,9 @@ def daily_command(
 
 
 def _host_of(pull: PlannedPull) -> str:
-    from swish.collectors.sources import nba
+    from swish.collectors import planner
 
-    hosts = {
-        nba.LIVE_SOURCE: nba.LIVE_HOST,
-        nba.INJURY_SOURCE: nba.INJURY_HOST,
-        nba.OFFICIALS_SOURCE: nba.OFFICIALS_HOST,
-    }
-    # The game files and the lineups file both come from stats.nba.com.
-    return hosts.get(pull.source, nba.STATS_HOST)
+    return planner.host_of(pull)
 
 
 @app.command("plan")
@@ -666,20 +765,26 @@ def _timed_lines(report: "TimedReport", now: datetime, told: set[str] | None = N
             else:
                 line += ". A later run tries it again"
         lines.append(line)
-    for pull in report.left:
+    notes = [
+        (pull, f"left for a later run: {_host_of(pull)} can't be asked again yet") for pull in report.left
+    ]
+    notes += [
+        (pull, "not asked for: The Odds API's game lines don't list this game") for pull in report.unlisted
+    ]
+    if report.credits is not None:
+        short = f"held back: {report.credits.remaining:,} credits remain, which is under the reserve"
+        notes += [(pull, short) for pull in report.held]
+    for pull, note in notes:
         if told is not None:
             if pull.key in told:
                 continue
             told.add(pull.key)
-        lines.append(
-            f"  {_clock_time(now)}  {_what(pull):<26}  left for a later run: {_host_of(pull)} can't be asked "
-            "again yet"
-        )
+        lines.append(f"  {_clock_time(now)}  {_what(pull):<26}  {note}")
     return lines
 
 
 def _timed_plan_line(report: "TimedReport") -> str:
-    kinds = Counter(_KINDS.get(pull.collector, pull.collector) for pull in report.timed)
+    kinds = Counter(_kind(pull) for pull in report.timed)
     listed = ", ".join(f"{count:,} of the {kind}" for kind, count in kinds.items()) or "none"
     return f"Collecting day {report.today}. Timed pulls: {listed}."
 
@@ -692,16 +797,23 @@ def timed_command(
         typer.Option("--watch", help="Keep going, fetching each pull as it comes due, until the last tip."),
     ] = False,
     dry_run: Annotated[
-        bool, typer.Option("--dry-run", help="Print what is due now. Fetch and write nothing.")
+        bool,
+        typer.Option("--dry-run", help="Print what is due now and what it costs. Fetch and write nothing."),
     ] = False,
+    spend: Annotated[bool, typer.Option("--spend", help=_SPEND_HELP)] = False,
 ) -> None:
-    """Fetch the pulls that are due at this minute: injury reports, the lineups file and the referee page.
+    """Fetch the pulls that are due at this minute: injury reports, the lineups file, the referee page,
+    and the odds and prop snapshots.
 
     One run fetches whatever of today's timed pulls is due and ends, which is what cron will start
     every minute. With --watch it stays open and does the same whenever a pull comes due, until the
     day's last poll has run out. Leave that running in a Terminal window on a game day.
+
+    Odds cost credits. The dev copy leaves them out unless --spend is given, and --dry-run says what
+    they would cost.
     """
-    from swish.collectors import timed
+    from swish.collectors import credits, timed
+    from swish.collectors.sources import odds
     from swish.collectors.timed import TimedReport
 
     if watch and dry_run:
@@ -710,15 +822,18 @@ def timed_command(
     paths = runtime.paths
     rules = runtime.settings.collectors.daily
     timed_rules = runtime.settings.collectors.timed
+    odds_rules = _odds_rules(runtime, spend)
     clock = new_clock()
     fetcher = _fetcher(runtime, clock)
     problems = 0
+    charged = 0
     told: set[str] | None = set() if watch else None
 
     def show(report: TimedReport) -> None:
-        nonlocal problems
+        nonlocal problems, charged
         for line in _timed_lines(report, clock.now(), told):
             typer.echo(line)
+        charged += report.charged
         problems += sum(
             1
             for _, outcome in report.ended
@@ -728,22 +843,45 @@ def timed_command(
     def sum_up(report: TimedReport) -> None:
         for line in _kind_lines(report.timed, report.after, clock.now()):
             typer.echo(line)
+        if odds_rules is not None and (charged or report.credits is not None):
+            typer.echo(_credits_line(charged, report.credits, odds_rules.reserve_credits))
+
+    def odds_note(today: date) -> None:
+        """Say whether odds are on, and what the rest of the day's cost."""
+        if odds_rules is None:
+            note = _left_out_note(runtime, today, clock.now())
+            if note is not None:
+                typer.echo(note)
+            return
+        ahead = _odds_ahead(runtime, today, clock.now(), odds_rules)
+        if ahead:
+            typer.echo(f"Odds are on. The rest of today's are {_odds_cost(ahead)}.")
 
     if not watch:
-        report = timed.run(paths, rules, timed_rules, fetcher, clock, dry_run=dry_run)
+        report = timed.run(paths, rules, timed_rules, fetcher, clock, odds_rules=odds_rules, dry_run=dry_run)
         typer.echo(_timed_plan_line(report))
         if report.busy:
             typer.echo("Another timed run is still working, so this one did nothing.")
             return
+        typer.echo(f"{_many(len(report.due), 'pull')} due now.")
         if dry_run:
-            typer.echo(f"{_many(len(report.due), 'pull')} due now.")
             for pull in report.due:
-                typer.echo(f"  {_what(pull)}")
+                cost = f", up to {odds.cost(pull):,} credits" if pull.collector == "odds" else ""
+                typer.echo(f"  {_what(pull)}{cost}")
+            now_cost = sum(each.planned for each in credits.cost_of(report.due).values())
+            if now_cost:
+                typer.echo(f"The odds pulls due now cost up to {now_cost:,} credits.")
+            odds_note(report.today)
             typer.echo("Dry run: nothing was fetched and no plan was written.")
             return
-        typer.echo(f"{_many(len(report.due), 'pull')} due now.")
         show(report)
         sum_up(report)
+        if report.unpaid:
+            are = "is" if len(report.unpaid) == 1 else "are"
+            typer.echo(
+                f"{_many(len(report.unpaid), 'odds pull')} in the plan {are} due and left out, because "
+                "this is the dev copy and --spend wasn't given."
+            )
         if report.next_at is None:
             typer.echo("No more timed pulls are due today.")
         else:
@@ -757,7 +895,14 @@ def timed_command(
 
     def started(report: TimedReport, until: datetime) -> None:
         typer.echo(_timed_plan_line(report))
-        if report.polls_end_at is not None:
+        if report.polls_end_at is not None and odds_rules is not None:
+            # The closing snapshots are planned once the books have listed the games, usually for ten
+            # minutes after the NBA's listed time.
+            typer.echo(
+                f"Watching until the last game's closing odds are in, shortly after {_clock_time(until)}. "
+                "Ctrl-C stops it sooner."
+            )
+        elif report.polls_end_at is not None:
             typer.echo(
                 f"Watching until {_clock_time(until)}, just after the last game tips off. "
                 "Ctrl-C stops it sooner."
@@ -767,6 +912,7 @@ def timed_command(
                 f"No game today has a tip time, so only injury reports are due. Watching until "
                 f"{_local(until)}, when the collecting day ends. Ctrl-C stops it sooner."
             )
+        odds_note(report.today)
         if awake is not None:
             typer.echo("The Mac is kept awake while this runs, as long as its lid stays open.")
 
@@ -778,7 +924,9 @@ def timed_command(
         show(report)
 
     try:
-        timed.watch(paths, rules, timed_rules, fetcher, clock, on_start=started, on_run=each)
+        timed.watch(
+            paths, rules, timed_rules, fetcher, clock, odds_rules=odds_rules, on_start=started, on_run=each
+        )
         typer.echo("The watch is over.")
     except KeyboardInterrupt:
         typer.echo("\nStopped.")
@@ -787,12 +935,13 @@ def timed_command(
             awake.terminate()
     if runs:
         # Where the day stands now, worked out afresh, since the last run may be a while ago.
-        final = timed.run(paths, rules, timed_rules, fetcher, clock, dry_run=True)
+        final = timed.run(paths, rules, timed_rules, fetcher, clock, odds_rules=odds_rules, dry_run=True)
         sum_up(final)
         to_come = [
             pull
             for pull in final.timed
             if _standing_word(pull, final.after[pull.key], clock.now()) == "to come"
+            and (odds_rules is not None or pull.collector != "odds")
         ]
         if any(pull.expires_at is not None for pull in to_come):
             # Stopped before the last tip: polls are still ahead, and each is lost once its time passes.
@@ -805,6 +954,83 @@ def timed_command(
         _load_logs(runtime, clock, [runs[0].today])
     for note in _stop_notes(fetcher.stopped()):
         typer.echo(note, err=True)
+
+
+def _before(earlier: datetime | None, start: datetime) -> str:
+    """How long before a game's start a snapshot was saved, such as 0:58 before."""
+    if earlier is None:
+        return "none"
+    seconds = int((start - earlier).total_seconds())
+    return f"{seconds // 60}:{seconds % 60:02d} before"
+
+
+@app.command("credits")
+def credits_command(
+    context: typer.Context,
+    day: Annotated[
+        str | None, typer.Option("--date", help="The collecting day, such as 2026-11-18. Today without it.")
+    ] = None,
+) -> None:
+    """Show a day's Odds API credits: what its calls were planned to cost and what they were charged,
+    and how close each game's closing snapshot came to its start. Nothing is fetched or changed."""
+    from swish.collectors import credits, planner
+    from swish.collectors.sources import odds
+
+    runtime: Runtime = context.obj
+    paths = runtime.paths
+    rules = runtime.settings.collectors.daily
+    reserve = runtime.settings.collectors.odds.reserve_credits
+    now = new_clock().now()
+    wanted = _day(day, "--date") if day is not None else planner.collecting_day(now, rules)
+    left = odds.read_credits(paths)
+    if left is not None:
+        under = ", which is under" if left.remaining < reserve else ". That is above"
+        typer.echo(
+            f"The Odds API says {left.remaining:,} credits remain and {left.used:,} are used, as of "
+            f"{_local(left.at)}{under} the reserve of {reserve:,}."
+        )
+    else:
+        typer.echo("No odds call has been made from this copy yet, so the credits remaining aren't known.")
+    found = credits.day_credits(paths, wanted, rules, now)
+    if found is None or not found.kinds:
+        typer.echo(f"{wanted} has no odds pulls in its plan.")
+        return
+    typer.echo(f"Odds calls of {wanted}:")
+    for each in found.kinds:
+        most = "up to " if each.kind == "player props" else ""
+        statuses = Counter({status.value: count for status, count in each.statuses.items()})
+        typer.echo(
+            f"  {each.kind:<15} {_many(each.calls, 'call'):>9}, {most}{each.planned:,} credits planned, "
+            f"{each.charged:,} charged: {_status_counts(statuses)}"
+        )
+    lines = next((each for each in found.kinds if each.kind == "game odds"), None)
+    if lines is not None and lines.planned_so_far:
+        plan = lines.planned_so_far
+        off = (lines.charged - plan) / plan
+        gap = "which is the plan" if off == 0 else f"{abs(off):.0%} {'over' if off > 0 else 'under'} the plan"
+        whose = "" if plan == lines.planned else " for the calls whose time has come"
+        typer.echo(f"Game odds were charged {lines.charged:,} of the {plan:,} credits planned{whose}, {gap}.")
+    over = [each for each in found.closings if each.starts_at <= now]
+    if not over:
+        return
+    typer.echo("The last snapshots before each game's start:")
+    late = 0
+    for closing in over:
+        game, start = closing.game, closing.starts_at
+        whose = "the books' time" if closing.from_books else "the NBA's time, as the books never listed it"
+        close = closing.lines_at is not None and (start - closing.lines_at).total_seconds() <= 300
+        late += not close
+        typer.echo(
+            f"  {game.away:>3} at {game.home:<3}  starts {_clock_time(start)} ({whose})  "
+            f"game odds {_before(closing.lines_at, start)}, props {_before(closing.props_at, start)}"
+        )
+    if late:
+        typer.echo(
+            f"{_many(late, 'game')} of {len(over)} had no game-odds snapshot in the five minutes before "
+            "the start."
+        )
+    else:
+        typer.echo("Every game has a game-odds snapshot from the five minutes before its start.")
 
 
 @app.command("load-logs")

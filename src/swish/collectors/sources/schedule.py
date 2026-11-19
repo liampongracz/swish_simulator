@@ -53,6 +53,10 @@ class Game:
     home: str
     status: int
     tip_at: datetime | None = None
+    # The teams' names without their cities, such as Knicks and 76ers. Other sources name a team in
+    # full, and its name ends with this.
+    away_name: str = ""
+    home_name: str = ""
 
     @property
     def finished(self) -> bool:
@@ -105,6 +109,8 @@ def read(content: bytes) -> Schedule:
                 home=str(entry["homeTeam"]["teamTricode"] or ""),
                 status=int(entry["gameStatus"]),
                 tip_at=_time(entry.get("gameDateTimeUTC")),
+                away_name=str(entry["awayTeam"].get("teamName") or ""),
+                home_name=str(entry["homeTeam"].get("teamName") or ""),
             )
             for entry in entries
             if _GAME_ID.fullmatch(str(entry["gameId"])) and str(entry["gameId"])[2] in KINDS

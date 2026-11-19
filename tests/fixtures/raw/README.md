@@ -9,6 +9,8 @@ collector tests answer requests with these in place of the network.
 | `nba_live/playbyplay_0022500100.json.gz` | The live play-by-play of one finished game from the 2025-26 season. |
 | `nba_live/scheduleleaguev2_2026-27_ten_days.json.gz` | The 2026-27 schedule file, cut down to eleven of its dates: one preseason day, the week of 9 to 15 November, two days with games still to play, and the NBA Cup final. Each game is whole. |
 | `nba_lineups/daily_lineups_20261117.json.gz` | The lineups file of 17 November 2026, read that evening: three finished games, one being played and one still to tip, every lineup confirmed. |
+| `odds_api/odds_20261117.json.gz` | The Odds API's game lines, read at 11:20 PM Eastern on 17 November 2026: two games being played, whose start times are the real ones, and ten of the next day's twelve, from ten books. |
+| `odds_api/historical_odds_20231213.json.gz` | A past game-line snapshot from The Odds API's historical endpoint, for 13 December 2023: nineteen games from eight books. |
 
 The game files are for one game. `tests/collectors/helpers.py` writes the game ID a test asks for into
 the answer, so one set of files stands in for any game.

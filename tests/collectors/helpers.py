@@ -1,11 +1,14 @@
 """What the collector tests share: the saved responses, and a transport that answers with them."""
 
 import gzip
+import hashlib
 import json
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import cache
 from typing import Any
+
+from pydantic import SecretStr
 
 from swish.collectors.fetcher import Answer, NoAnswerError, Request
 from swish.common import (
@@ -13,10 +16,14 @@ from swish.common import (
     CollectorsSettings,
     DailySettings,
     HostSettings,
+    LocalSettings,
+    OddsApiSettings,
+    OddsSettings,
+    PropsSettings,
     Settings,
     TimedSettings,
 )
-from tests.helpers import REPO_ROOT, FakeClock
+from tests.helpers import FAKE_KEY, REPO_ROOT, FakeClock
 
 RAW = REPO_ROOT / "tests" / "fixtures" / "raw"
 
@@ -52,7 +59,11 @@ HOSTS = {
     "official.nba.com": HostSettings(
         min_gap_seconds=600, max_gap_seconds=600, timeout_seconds=30, retry_after_seconds=[]
     ),
+    "api.the-odds-api.com": HostSettings(
+        min_gap_seconds=1.0, max_gap_seconds=1.0, timeout_seconds=20, retry_after_seconds=[5, 15, 30]
+    ),
 }
+ODDS_HOST = "api.the-odds-api.com"
 DAILY = DailySettings(
     starts_at="06:00",
     repull_after_days=2,
@@ -71,7 +82,22 @@ TIMED = TimedSettings(
     referees_every_minutes=60,
     referees_retry_seconds=600,
 )
-SETTINGS = Settings(collectors=CollectorsSettings(hosts=HOSTS, daily=DAILY, timed=TIMED))
+ODDS = OddsSettings(
+    grid_from="09:00",
+    grid_every_minutes=15,
+    pre_tip_minutes=30,
+    also_before_start_minutes=[5],
+    closing_minutes=1,
+    morning_at="10:00",
+    afternoon_at="17:00",
+    reserve_credits=2000,
+    buy_back_days=1,
+    props=PropsSettings(afternoon=["props_standard"], pre_tip=["props_standard"], closing=["props_standard"]),
+)
+SETTINGS = Settings(
+    local=LocalSettings(odds_api=OddsApiSettings(key=SecretStr(FAKE_KEY))),
+    collectors=CollectorsSettings(hosts=HOSTS, daily=DAILY, timed=TIMED, odds=ODDS),
+)
 
 
 def clock() -> FakeClock:
@@ -127,6 +153,10 @@ def referee_page(day: str = "November 13, 2026") -> bytes:
 def endpoint_of(request: Request) -> str:
     """The endpoint a request asks for, as the archive names it. The live feed's is ``playbyplay``."""
     last = request.url.rstrip("/").rsplit("/", 1)[-1]
+    if request.host == ODDS_HOST:
+        if "/historical/" in request.url:
+            return "historical_odds"
+        return "event_odds" if "/events/" in request.url else "odds"
     if last.startswith("playbyplay_"):
         return "playbyplay"
     if last.startswith("Injury-Report_"):
@@ -142,6 +172,120 @@ def game_of(request: Request) -> str | None:
     if endpoint_of(request) == "playbyplay":
         return request.url.rsplit("_", 1)[-1].removesuffix(".json")
     return request.params.get("GameID")
+
+
+def odds_event_id(game_id: str) -> str:
+    """The ID the stand-in for The Odds API gives an NBA game."""
+    return hashlib.md5(game_id.encode()).hexdigest()
+
+
+class OddsApi:
+    """A stand-in for The Odds API, which charges credits and says what is left in every answer.
+
+    It lists the games of a schedule file that are on within a day of ``clock``, each starting ten
+    minutes after the NBA's listed time, as the books have it. A game that is under way shows the time
+    it really started, a little later still. Every game line and prop comes from one real game of the
+    saved response, with the teams written over.
+    """
+
+    def __init__(self) -> None:
+        self.clock: FakeClock | None = None
+        self.remaining = 20_000
+        self.used = 0
+        # Prop markets that no book has posted, which come back with nothing and are not charged.
+        self.not_posted: set[str] = set()
+        # NBA game IDs the books don't list.
+        self.unlisted: set[str] = set()
+        self.key = FAKE_KEY
+        self.calls: list[tuple[str, int]] = []
+
+    def _events(self, schedule: bytes, at: datetime | None) -> list[dict[str, Any]]:
+        template = json.loads(saved("odds_api/odds_20261117"))[2]
+        events = []
+        for day in json.loads(schedule)["leagueSchedule"]["gameDates"]:
+            for game in day["games"]:
+                tip = datetime.fromisoformat(game["gameDateTimeUTC"].replace("Z", "+00:00"))
+                if game["gameId"] in self.unlisted or not game["homeTeam"]["teamName"]:
+                    continue
+                if at is not None and not (at - timedelta(hours=3) <= tip <= at + timedelta(hours=30)):
+                    continue
+                start = tip + timedelta(minutes=10)
+                if at is not None and at >= start:
+                    start += timedelta(minutes=2)
+                names = [
+                    f"{'Los Angeles' if team['teamCity'] == 'LA' else team['teamCity']} {team['teamName']}"
+                    for team in (game["homeTeam"], game["awayTeam"])
+                ]
+                text = json.dumps(template)
+                text = text.replace(template["home_team"], names[0]).replace(template["away_team"], names[1])
+                event = json.loads(text)
+                event["id"] = odds_event_id(game["gameId"])
+                event["commence_time"] = f"{start:%Y-%m-%dT%H:%M:%SZ}"
+                events.append(event)
+        return sorted(events, key=lambda event: event["commence_time"])
+
+    def _answer(self, endpoint: str, body: Any, cost: int) -> Answer:
+        self.remaining -= cost
+        self.used += cost
+        self.calls.append((endpoint, cost))
+        headers = {
+            "Content-Type": "application/json; charset=utf-8",
+            "X-Requests-Remaining": str(self.remaining),
+            "X-Requests-Used": str(self.used),
+            "X-Requests-Last": str(cost),
+            "Set-Cookie": "a=b",
+        }
+        return Answer(200, json.dumps(body).encode(), headers)
+
+    def get(self, request: Request, schedule: bytes) -> Answer:
+        sent = request.secret_params.get("apiKey")
+        if sent is None or sent.get_secret_value() != self.key or "apiKey" in request.params:
+            body = {"message": "API key is not valid.", "error_code": "INVALID_KEY"}
+            return Answer(401, json.dumps(body).encode())
+        endpoint = endpoint_of(request)
+        markets = request.params["markets"].split(",")
+        regions = -(-len(request.params["bookmakers"].split(",")) // 10)
+        if self.remaining <= 0:
+            body = {"message": "Usage quota has been reached.", "error_code": "OUT_OF_USAGE_CREDITS"}
+            return Answer(401, json.dumps(body).encode())
+        now = self.clock.now() if self.clock is not None else None
+        if endpoint == "odds":
+            return self._answer(endpoint, self._events(schedule, now), len(markets) * regions)
+        if endpoint == "historical_odds":
+            at = datetime.fromisoformat(request.params["date"].replace("Z", "+00:00"))
+            snapshot: dict[str, Any] = {
+                "timestamp": f"{at - timedelta(minutes=at.minute % 5):%Y-%m-%dT%H:%M:%SZ}",
+                "previous_timestamp": None,
+                "next_timestamp": None,
+                "data": self._events(schedule, at),
+            }
+            return self._answer(endpoint, snapshot, 10 * len(markets) * regions)
+        event_id = request.url.rsplit("/", 2)[-2]
+        listed = {event["id"]: event for event in self._events(schedule, None)}
+        if event_id not in listed:
+            body = {"message": "Event not found.", "error_code": "EVENT_NOT_FOUND"}
+            return Answer(404, json.dumps(body).encode())
+        posted = [market for market in markets if market not in self.not_posted]
+        event = listed[event_id] | {
+            "bookmakers": [
+                {
+                    "key": "draftkings",
+                    "title": "DraftKings",
+                    "markets": [
+                        {
+                            "key": market,
+                            "last_update": "2026-11-13T23:00:00Z",
+                            "outcomes": [
+                                {"name": "Over", "description": "A Player", "price": -112, "point": 20.5},
+                                {"name": "Under", "description": "A Player", "price": -108, "point": 20.5},
+                            ],
+                        }
+                        for market in posted
+                    ],
+                }
+            ]
+        }
+        return self._answer(endpoint, event, len(posted) * regions)
 
 
 class SavedResponses:
@@ -166,6 +310,8 @@ class SavedResponses:
             "daily_lineups": lineups_file(),
             "referee_assignments": referee_page(),
         }
+        # The stand-in for The Odds API. Give it a clock to have it list only the games that are near.
+        self.odds = OddsApi()
 
     def asked(self, host: str | None = None) -> list[str]:
         """The endpoints asked for, in order."""
@@ -181,6 +327,8 @@ class SavedResponses:
             return scripted
         if endpoint in self.always:
             return Answer(200, self.always[endpoint])
+        if request.host == ODDS_HOST:
+            return self.odds.get(request, self.schedule)
         if endpoint == "scheduleleaguev2":
             return Answer(200, self.schedule, {"Content-Type": "application/json", "Set-Cookie": "a=b"})
         if endpoint in self.pages:

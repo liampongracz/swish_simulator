@@ -3,16 +3,17 @@
 _UPSERT_PULLS = """
     INSERT INTO ops.pulls (
         pull_id, source, endpoint, params, game_id, slot_at, reason, due_at, expires_at, status,
-        attempts, last_error, finished_at
+        attempts, last_error, finished_at, credits_used
     )
     VALUES {rows}
     ON CONFLICT (pull_id) DO UPDATE SET
         status = EXCLUDED.status,
         attempts = EXCLUDED.attempts,
         last_error = EXCLUDED.last_error,
-        finished_at = EXCLUDED.finished_at
+        finished_at = EXCLUDED.finished_at,
+        credits_used = EXCLUDED.credits_used
 """
-_ONE_PULL = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+_ONE_PULL = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 
 
 def upsert_pulls(rows: int) -> str:
@@ -27,7 +28,7 @@ COUNT_PULLS_BY_STATUS = "SELECT status, count(*) FROM ops.pulls GROUP BY status 
 # The whole pull log, for comparing a rebuilt one with the one before it.
 PULLS = """
     SELECT pull_id, source, endpoint, game_id, slot_at, reason, due_at, expires_at, status, attempts,
-           last_error, finished_at
+           last_error, finished_at, credits_used
     FROM ops.pulls
     ORDER BY pull_id
 """

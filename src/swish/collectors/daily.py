@@ -12,6 +12,10 @@ A pull that is done is never fetched again, so running it twice costs one schedu
 
 The pulls made at a set minute are in the same plans. Today's are left to the timed run. Those of an
 earlier day that can still be fetched, which is its injury reports, are caught up here.
+
+Odds cost credits, so they are planned and fetched only when the caller hands over the odds rules. Then
+today's snapshots go into today's plan for the timed run, and each labeled game-line snapshot that
+yesterday missed is bought back here from the historical endpoint.
 """
 
 from collections import Counter
@@ -24,8 +28,8 @@ from swish.collectors.errors import CollectorError
 from swish.collectors.fetcher import Fetcher, Job, Outcome, Retry
 from swish.collectors.planner import Standing, Status
 from swish.collectors.plans import DayPlan, PlannedPull
-from swish.collectors.sources import schedule
-from swish.common import Clock, DailySettings, Paths, TimedSettings
+from swish.collectors.sources import odds, schedule
+from swish.common import Clock, DailySettings, OddsSettings, Paths, TimedSettings
 
 
 @dataclass(frozen=True)
@@ -54,6 +58,8 @@ class RunReport:
     # Where each pull stands after the run, by day and then by the pull's key.
     after: dict[date, dict[str, Standing]] = field(default_factory=dict)
     complete: list[date] = field(default_factory=list)
+    # The credits the run's odds calls were charged.
+    charged: int = 0
 
     def statuses(self, day: date) -> Counter[Status]:
         return Counter(standing.status for standing in self.after[day].values())
@@ -67,6 +73,7 @@ def _work(
     taken: set[tuple[str, str, str]],
     already_tried: set[int],
     today: date,
+    spend: bool,
 ) -> DayWork:
     """A day's work. ``taken`` holds the game files an earlier day of this run is already fetching.
 
@@ -80,6 +87,8 @@ def _work(
             continue
         if pull.timed and plan.day == today:
             # The timed run fetches today's at their minute.
+            continue
+        if pull.source == odds.SOURCE and not spend:
             continue
         if pull.game_id is not None:
             file = (pull.source, pull.endpoint, pull.game_id)
@@ -102,25 +111,27 @@ def run(
     on_retry: Callable[[Retry], None] | None = None,
     on_plan: Callable[[RunReport], None] | None = None,
     timed: TimedSettings | None = None,
+    odds_rules: OddsSettings | None = None,
 ) -> RunReport:
     """Carry out a daily run and return what it did.
 
     ``start`` plans from that day instead of the first day that isn't complete. With ``dry_run`` nothing
     is fetched and nothing is written: the report says what a run would do. ``on_plan`` hears the plan
     before anything in it is fetched, and ``report`` hears of each pull as it ends. ``timed`` gives the
-    rules for the pulls made at a set minute. Without it none are planned.
+    rules for the pulls made at a set minute. Without it none are planned. ``odds_rules`` is the leave
+    to spend credits. Without it no odds pull is planned, and none already in a plan is fetched.
     """
     now = clock.now()
     today = planner.collecting_day(now, rules)
     if start is not None and start > today:
         raise CollectorError(f"{start} hasn't started yet. The collecting day is {today}.")
 
-    def record(day: date, pull: PlannedPull, outcome: Outcome) -> None:
-        attempt = planner.attempt_of(outcome, pull.pull_id, clock.now())
-        if attempt is not None:
-            plans.record_attempt(paths, day, attempt)
-
     result = RunReport(today=today, first_day=today)
+
+    def record(day: date, pull: PlannedPull, outcome: Outcome) -> None:
+        planner.record(paths, day, pull.pull_id, outcome, clock.now())
+        result.charged += odds.charged(outcome.headers) or 0
+
     already_tried: set[int] = set()
     if not dry_run:
         # Schedule first. Today's plan needs a schedule pull to record this against.
@@ -146,10 +157,19 @@ def run(
             if 0 < (today - earlier).days <= rules.recheck_days and earlier < result.first_day:
                 plans.mark_complete(paths, earlier)
     day = result.first_day
+    if start is None and odds_rules is not None:
+        # A day that is finished with in every other way may still have a missed snapshot to buy back,
+        # so the last days are planned again whether or not they are complete.
+        recent = [each for each in plans.days(paths) if 0 < (today - each).days <= odds_rules.buy_back_days]
+        day = min([day, *recent])
     taken: set[tuple[str, str, str]] = set()
     while day <= today:
-        plan = planner.plan_day(paths, day, schedules, rules, now, write=not dry_run, timed=timed)
-        result.days.append(_work(paths, plan, rules, now, taken, already_tried, today))
+        plan = planner.plan_day(
+            paths, day, schedules, rules, now, write=not dry_run, timed=timed, odds_rules=odds_rules
+        )
+        result.days.append(
+            _work(paths, plan, rules, now, taken, already_tried, today, odds_rules is not None)
+        )
         day += timedelta(days=1)
     if on_plan is not None:
         on_plan(result)

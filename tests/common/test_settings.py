@@ -183,6 +183,13 @@ def test_the_repositorys_own_settings_files_load(home: Path) -> None:
 
 # The collectors' own file.
 
+ODDS_TABLE = (
+    '[odds]\ngrid_from = "09:00"\ngrid_every_minutes = 15\npre_tip_minutes = 30\n'
+    'also_before_start_minutes = [5]\nclosing_minutes = 1\nmorning_at = "10:00"\nafternoon_at = "17:00"\n'
+    "reserve_credits = 2000\nbuy_back_days = 1\n"
+    '[odds.props]\nafternoon = ["props_standard"]\npre_tip = ["props_standard"]\nclosing = []\n'
+)
+
 
 def test_a_host_whose_gap_is_not_a_range_stops_the_program(home: Path) -> None:
     write_config(
@@ -195,7 +202,7 @@ def test_a_host_whose_gap_is_not_a_range_stops_the_program(home: Path) -> None:
         "[timed]\ninjury_every_minutes = 15\ninjury_try_after_seconds = [60, 120, 300, 600]\n"
         'lineups_from = "09:00"\nlineups_every_minutes = 5\nlineups_every_minute_from = 45\n'
         'lineups_every_minute_to = 15\nreferees_from = "08:45"\nreferees_every_minutes = 60\n'
-        "referees_retry_seconds = 600\n",
+        "referees_retry_seconds = 600\n" + ODDS_TABLE,
     )
     [problem] = problems(home)
     assert "collectors.toml" in problem
@@ -230,6 +237,36 @@ def test_timed_rules_that_make_no_sense_stop_the_program(
     file.write_text(text.replace(line, becomes))
     [found] = problems(home)
     assert "collectors.toml" in found and problem in found
+
+
+@pytest.mark.parametrize(
+    ("line", "becomes", "problem"),
+    [
+        ("grid_every_minutes = 15", "grid_every_minutes = 25", "must divide an hour evenly"),
+        ("closing_minutes = 1", "closing_minutes = 30", "closing_minutes must be less than pre_tip_minutes"),
+        ('morning_at = "10:00"', 'morning_at = "10 AM"', "morning_at"),
+        ("reserve_credits = 2000", "reserve_credits = -1", "reserve_credits"),
+        ('closing = ["props_standard"]', 'closing = ["Props Standard"]', "closing"),
+    ],
+)
+def test_odds_rules_that_make_no_sense_stop_the_program(
+    home: Path, line: str, becomes: str, problem: str
+) -> None:
+    file = make_paths(home, Environment.DEV).config_dir / "collectors.toml"
+    text = file.read_text()
+    assert text.count(line) == 1
+    file.write_text(text.replace(line, becomes))
+    [found] = problems(home)
+    assert "collectors.toml" in found and problem in found
+
+
+def test_the_odds_rules_are_read(home: Path) -> None:
+    odds = load_settings(make_paths(home, Environment.DEV)).collectors.odds
+    assert (odds.grid_from, odds.grid_every_minutes, odds.pre_tip_minutes) == ("09:00", 15, 30)
+    assert (odds.also_before_start_minutes, odds.closing_minutes) == ([5], 1)
+    assert (odds.morning_at, odds.afternoon_at) == ("10:00", "17:00")
+    assert (odds.reserve_credits, odds.buy_back_days) == (2000, 1)
+    assert odds.props.afternoon == odds.props.pre_tip == odds.props.closing == ["props_standard"]
 
 
 def test_a_missing_file_is_reported_once(home: Path) -> None:

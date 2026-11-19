@@ -37,6 +37,7 @@ def row_of(pull: PlannedPull, standing: Standing) -> tuple[Any, ...]:
         standing.attempts,
         standing.last_error,
         standing.finished_at,
+        standing.credits,
     )
 
 

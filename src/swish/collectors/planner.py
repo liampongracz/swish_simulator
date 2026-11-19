@@ -7,7 +7,8 @@ hours. Its plan lists the pulls due from then on:
 - the eight files of each game played the day before;
 - a second pull of the files of each game played two days before, once the NBA has corrected them;
 - the pulls made at a set minute: every injury report, and on a game day the polls of the lineups file
-  and of the referee page. The timed run fetches those.
+  and of the referee page, and the odds and prop snapshots. The timed run fetches those;
+- for a game day that is over, a pull that buys back each labeled odds snapshot it missed.
 
 The daily run, catch-up after a gap and a run that was stopped are the same thing: plan each day from
 the first one that isn't complete up to today, and fetch whatever is planned and not done.
@@ -34,9 +35,9 @@ from swish.collectors import plans
 from swish.collectors.errors import CollectorError
 from swish.collectors.fetcher import Job, Outcome, Result
 from swish.collectors.plans import Attempt, DayPlan, PlannedPull
-from swish.collectors.sources import games, injuries, lineups, referees, schedule
+from swish.collectors.sources import games, injuries, lineups, nba, odds, referees, schedule
 from swish.collectors.sources.schedule import Schedule
-from swish.common import EASTERN, DailySettings, Paths, TimedSettings
+from swish.common import EASTERN, DailySettings, OddsSettings, Paths, TimedSettings
 
 
 class Status(StrEnum):
@@ -63,6 +64,8 @@ class Standing:
     finished_at: datetime | None = None
     # For a pull that isn't finished: the earliest time to try it.
     next_try_at: datetime | None = None
+    # What its tries were charged, for a source that charges. None when no try said.
+    credits: int | None = None
 
     def due(self, now: datetime) -> bool:
         """Whether a run at ``now`` should try the pull."""
@@ -113,6 +116,47 @@ def wanted(
     return pulls, fresh and not waiting
 
 
+def odds_pulls(
+    paths: Paths,
+    day: date,
+    schedules: Sequence[Schedule],
+    rules: OddsSettings,
+    assume_from: datetime | None = None,
+) -> list[PlannedPull]:
+    """The odds and prop snapshots of a day, planned around what the saved game lines say of each game.
+
+    Empty on a day without games. ``assume_from`` is for a day that is over or is only being priced:
+    see ``odds.planned``.
+    """
+    playing = [game for each in schedules for game in each.games if game.day == day]
+    if not any(game.tip_at is not None for game in playing):
+        return []
+    books = odds.catalog(paths)
+    odds.check_groups(rules, books)
+    season = schedule.season_of(day, schedules)
+    listed = odds.listings(paths, season, day, playing)
+    return odds.planned(day, playing, rules, books, season, listed, assume_from)
+
+
+def buy_backs(paths: Paths, plan: DayPlan, rules: DailySettings, now: datetime) -> list[PlannedPull]:
+    """A pull for each labeled game-line snapshot of a day that was missed, to buy it back the next
+    morning.
+
+    Prop snapshots are not bought back. Nor is a snapshot The Odds API answered with something that
+    failed its check: that answer is kept under _rejected, and a second one would be charged again.
+    """
+    due_at = day_start(plan.day + timedelta(days=1), rules)
+    where = standings(paths, plan, rules, now)
+    return [
+        odds.buy_back(pull, due_at)
+        for pull in plan.pulls
+        if pull.source == odds.SOURCE
+        and pull.endpoint == odds.GAME_LINES
+        and pull.labeled
+        and where[pull.key].status is Status.MISSED
+    ]
+
+
 def plan_day(
     paths: Paths,
     day: date,
@@ -121,21 +165,52 @@ def plan_day(
     now: datetime,
     write: bool = True,
     timed: TimedSettings | None = None,
+    odds_rules: OddsSettings | None = None,
 ) -> DayPlan:
     """Plan one day: add what it should hold to its plan file, and return the plan.
 
-    With ``write`` off nothing is written, and the pulls that would be new have no ID.
+    With ``write`` off nothing is written, and the pulls that would be new have no ID. Odds pulls are
+    planned only when ``odds_rules`` is given, which is the caller's leave to spend credits:
+
+    - a day that is still going gets its snapshots;
+    - a day that is over, and whose plan already holds odds pulls, gets the ones it should have had
+      and, while it is recent enough, a pull that buys back each labeled one it missed. A day that had
+      no odds pulls gets none afterwards, so a day nobody meant to pay for is never bought.
     """
     pulls, settled = wanted(day, schedules, rules, timed)
-    if write:
-        return plans.write_plan(paths, day, pulls, settled, now)
-    return plans.merged(plans.read_plan(paths, day), day, pulls, settled, now)
+    existing = plans.read_plan(paths, day)
+    over = now >= day_start(day + timedelta(days=1), rules)
+    had_odds = existing is not None and any(pull.source == odds.SOURCE for pull in existing.pulls)
+    if odds_rules is not None and (not over or had_odds):
+        pulls.extend(odds_pulls(paths, day, schedules, odds_rules, assume_from=now if over else None))
+
+    def planned() -> DayPlan:
+        if write:
+            return plans.write_plan(paths, day, pulls, settled, now)
+        return plans.merged(plans.read_plan(paths, day), day, pulls, settled, now)
+
+    plan = planned()
+    age = (collecting_day(now, rules) - day).days
+    if odds_rules is not None and over and had_odds and age <= odds_rules.buy_back_days:
+        bought = buy_backs(paths, plan, rules, now)
+        if bought:
+            pulls.extend(bought)
+            plan = planned()
+    return plan
 
 
 def judge(
     paths: Paths, pull: PlannedPull, attempts: Sequence[Attempt], rules: DailySettings, now: datetime
 ) -> Standing:
     """Work out where a pull stands, from its tries and from what the archive holds."""
+    charges = [attempt.credits for attempt in attempts if attempt.credits is not None]
+    standing = _judge(paths, pull, attempts, rules, now)
+    return replace(standing, credits=sum(charges)) if charges else standing
+
+
+def _judge(
+    paths: Paths, pull: PlannedPull, attempts: Sequence[Attempt], rules: DailySettings, now: datetime
+) -> Standing:
     tried = sum(attempt.tries for attempt in attempts)
     held = [attempt for attempt in attempts if attempt.path and (paths.archive / attempt.path).is_file()]
 
@@ -219,9 +294,29 @@ def first_open_day(paths: Paths, today: date, rules: DailySettings, now: datetim
     return today
 
 
-def job_for(paths: Paths, pull: PlannedPull) -> Job:
-    """The job that carries out a planned pull."""
-    if pull.collector == schedule.COLLECTOR:
+def host_of(pull: PlannedPull) -> str:
+    """The host a planned pull is fetched from, as config/collectors.toml names it."""
+    hosts = {
+        nba.LIVE_SOURCE: nba.LIVE_HOST,
+        nba.INJURY_SOURCE: nba.INJURY_HOST,
+        nba.OFFICIALS_SOURCE: nba.OFFICIALS_HOST,
+        odds.SOURCE: odds.HOST,
+    }
+    # The game files and the lineups file both come from stats.nba.com.
+    return hosts.get(pull.source, nba.STATS_HOST)
+
+
+def job_for(paths: Paths, pull: PlannedPull, event_id: str | None = None) -> Job:
+    """The job that carries out a planned pull.
+
+    A props pull needs The Odds API's ID for its game. Given none, it is looked up in the day's saved
+    game-line responses.
+    """
+    if pull.collector == odds.COLLECTOR:
+        if pull.endpoint == odds.PROPS and event_id is None:
+            event_id = _event_id(paths, pull)
+        job = odds.job_for_pull(pull, event_id)
+    elif pull.collector == schedule.COLLECTOR:
         job = schedule.job(paths)
     elif pull.collector == games.COLLECTOR:
         job = games.job_for_pull(pull)
@@ -239,6 +334,19 @@ def job_for(paths: Paths, pull: PlannedPull) -> Job:
     return replace(job, pull=filed)
 
 
+def _event_id(paths: Paths, pull: PlannedPull) -> str | None:
+    if pull.season is None or pull.game_date is None or pull.game_id is None:
+        return None
+    playing = [
+        game
+        for each in schedule.load_all(paths)
+        for game in each.games
+        if game.game_id == pull.game_id and game.day == pull.game_date
+    ]
+    listed = odds.listings(paths, pull.season, pull.game_date, playing).get(pull.game_id)
+    return listed.event_id if listed is not None else None
+
+
 def attempt_of(outcome: Outcome, pull_id: int, at: datetime) -> Attempt | None:
     """The line an outcome adds to the attempts file. A job that was never tried adds none."""
     if outcome.result is Result.STOPPED or outcome.tries < 1:
@@ -253,4 +361,15 @@ def attempt_of(outcome: Outcome, pull_id: int, at: datetime) -> Attempt | None:
         file_id=companion.file_id if companion is not None else None,
         tries=outcome.tries,
         absent=outcome.absent,
+        credits=odds.charged(outcome.headers) if outcome.job.pull.source == odds.SOURCE else None,
     )
+
+
+def record(paths: Paths, day: date, pull_id: int, outcome: Outcome, at: datetime) -> None:
+    """Write down how a try at one of a day's pulls ended: a line in the day's attempts file, and for
+    an odds call the credit counts it came back with."""
+    attempt = attempt_of(outcome, pull_id, at)
+    if attempt is not None:
+        plans.record_attempt(paths, day, attempt)
+    if outcome.job.pull.source == odds.SOURCE:
+        odds.note_credits(paths, outcome.headers, at)

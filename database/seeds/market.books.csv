@@ -1,0 +1,11 @@
+book_key,name,region,is_sharp,is_active,is_bettable
+draftkings,DraftKings,us,false,true,true
+fanduel,FanDuel,us,false,true,true
+betmgm,BetMGM,us,false,true,true
+williamhill_us,Caesars,us,false,true,true
+fanatics,Fanatics,us,false,true,true
+betrivers,BetRivers,us,false,true,true
+espnbet,ESPN BET,us2,false,true,true
+hardrockbet,Hard Rock Bet,us2,false,true,true
+ballybet,Bally Bet,us2,false,true,true
+pinnacle,Pinnacle,eu,true,true,false

@@ -5,10 +5,10 @@ The eight collectors, the day's plan files, pacing and the pull log.
 - Design: [Data collectors](https://docs.google.com/document/d/1dSMqilE7oqz1ozIgC_x8L93159iwZ1p5DiAaTuVWcJY/edit?tab=t.sm4ktqebgomi)
 - May import from: common, db and archive.
 
-**Status:** step C5. The daily run plans each day, fetches the schedule and the games into the raw
+**Status:** step C6. The daily run plans each day, fetches the schedule and the games into the raw
 archive, records every pull and catches up after a gap. The timed run fetches injury reports, the
-lineups file and the referee page at their minutes. Both are typed by hand for now. Cron and the
-other collectors arrive with steps C6 and C7.
+lineups file, the referee page and the odds and prop snapshots at their minutes. Both are typed by
+hand for now. The backfill and cron arrive with step C7 and the scheduler.
 
 ## What is here
 
@@ -22,6 +22,8 @@ other collectors arrive with steps C6 and C7.
 | `sources/injuries.py` | The injury report collector: one PDF for every quarter of an hour. |
 | `sources/lineups.py` | The lineups collector: polls of the NBA's daily lineups file. |
 | `sources/referees.py` | The referees collector: polls of the referee assignments page. |
+| `sources/odds.py` | The odds collector: game lines and player props from The Odds API, what each call costs, and the credit counts. |
+| `credits.py` | Adds up a day's odds calls: planned, charged, and how close each closing snapshot came. |
 | `plans.py` | The plan files: each day's list of pulls, and the record of every try at them. Hands out pull IDs. |
 | `planner.py` | Which pulls a day should hold, where each one stands, and the first day that isn't complete. |
 | `daily.py` | The daily run: schedule first, then every day from the first open one to today, in order. |
@@ -141,6 +143,55 @@ The times are in `config/collectors.toml` under `[timed]`. A day without games h
 - **The referee page's check is a loose one.** Nobody had saved the page when this was written, so a
   copy is kept when it shows the day's date in any usual form. A copy that doesn't is kept under the
   archive's `_rejected` folder, which is where to look if a game day ends with no referee page saved.
+
+## Odds and credits
+
+```
+uv run swish collect timed --dry-run           # what the rest of today's odds would cost
+uv run swish collect timed --watch --spend     # a game day, with odds
+uv run swish collect daily --spend             # also buys back yesterday's missed labeled snapshots
+uv run swish collect credits                   # planned against charged, and each closing snapshot
+uv run swish collect credits --date 2026-11-18
+```
+
+The Odds API charges credits, so its pulls need leave. **The dev copy plans and fetches no odds unless
+`--spend` is given**, and says what they would cost. The live copy always may. The key is in
+`settings/config.toml` under `[odds_api]`, outside the repository.
+
+| Call | When | Cost |
+| --- | --- | --- |
+| Game lines, every listed game in one call | Every 15 minutes from 9:00 AM Eastern to the last tip. 30 minutes before each tip time on the NBA's schedule. 5 minutes and 1 minute before the start time the books give each game. | 3 credits |
+| Player props, one call for each game | 5:00 PM for a game that hasn't tipped, 30 minutes before its tip, and 1 minute before the books' start. | 1 credit for each market that comes back, at most 17 |
+| A past game-line snapshot | The morning after one was missed. | 30 credits |
+
+The times are in `config/collectors.toml` under `[odds]`. The books are the rows marked active in
+`database/seeds/market.books.csv`, and the markets are the rows of `database/seeds/market.markets.csv`,
+by their group. A planned pull holds its books and markets, so a plan file says what each call costs.
+
+- **The books' start time.** The NBA lists a game on the hour or the half hour. The books usually have
+  it start 10 minutes later, and take bets until then. The last two game-line snapshots and the closing
+  props are planned around the books' time, which is read from the day's first saved response that
+  lists the game. They join the plan after that first response, so the morning's plan is two
+  snapshots short for each tip time. A game the books never list gets none.
+- **Labeled snapshots** are the ones the backtests and the scoring use: 10:00 AM, 5:00 PM, 30 minutes
+  before each tip, and the closing one. A game-line snapshot must be fetched within five minutes of
+  its time, and the closing one before the books' start. After that it is `missed`.
+- **Buying back.** The next morning's `swish collect daily` buys each labeled game-line snapshot that
+  was `missed` from the historical endpoint, as it stood at its time. Prop snapshots and the snapshots
+  in between are not bought back. Only yesterday's are, and only for a day whose plan already held
+  odds pulls, so a day nobody meant to pay for is never bought.
+- **The reserve.** Every response says how many credits remain, and the last count is kept in
+  `state/odds_credits.json`. While fewer remain than `reserve_credits`, the snapshots that aren't
+  labeled are held back. Labeled snapshots and props still go out.
+- **Props need the game's ID** at The Odds API, which comes from a saved game-line response. The
+  game-line call of a minute goes first and each game's prop call follows, a second apart.
+- **A failed call** is tried again after 5, 15 and 30 seconds. A refused key or an empty balance fails
+  at once, with The Odds API's own code, such as `OUT_OF_USAGE_CREDITS`.
+- **An answer that fails its check** was charged all the same. It is kept under `_rejected`, never
+  asked for again and never bought back.
+- **The key never reaches a file.** A request names the settings table that holds the key, and the
+  fetcher adds it as the request is sent. It is not in a plan, an archive file, a companion file, an
+  attempts file or anything a command prints. An answer that repeats the key is not kept.
 
 ## Collecting by hand
 

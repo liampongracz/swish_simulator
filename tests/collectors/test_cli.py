@@ -4,6 +4,8 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
 
 import pytest
 from typer.testing import CliRunner
@@ -12,9 +14,11 @@ from swish.archive import companion_files, queries
 from swish.cli import app
 from swish.collectors import cli
 from swish.collectors.fetcher import Answer, NoAnswerError
-from swish.common import SwishError
+from swish.common import Environment, Runtime, SwishError
+from swish.common.settings import load_settings
 from swish.db import visit
 from tests.collectors.helpers import (
+    ODDS_HOST,
     WEEK_GAMES,
     SavedResponses,
     clock,
@@ -22,7 +26,7 @@ from tests.collectors.helpers import (
     referee_page,
     two_games_a_day,
 )
-from tests.helpers import FakeClock, repo_paths
+from tests.helpers import FAKE_KEY, FakeClock, repo_paths
 
 
 @pytest.fixture
@@ -655,3 +659,199 @@ def test_a_watch_stopped_with_ctrl_c_says_what_is_still_to_come(
     assert "pulls are still to come. Run this again to carry on." in output
     # What it fetched before it was stopped is in the pull log.
     assert " pulls in the pull log: " in run("load-logs")
+
+
+# Odds, which cost credits.
+
+LEFT_OUT = (
+    "Odds are left out, because this is the dev copy and --spend wasn't given. With it, the rest of today's "
+    "would be 43 game-line calls for 129 credits and 6 prop calls for up to 102 credits.\n"
+)
+
+
+def odds_asked(transport: SavedResponses) -> list[str]:
+    return transport.asked(ODDS_HOST)
+
+
+@pytest.fixture
+def with_key(home: Path, friday: tuple[SavedResponses, FakeClock]) -> tuple[SavedResponses, FakeClock]:
+    """Friday morning, with a key for The Odds API in the settings file outside the repository."""
+    transport, time = friday
+    transport.odds.clock = time
+    file = repo_paths(home).settings_file
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(f'[odds_api]\nkey = "{FAKE_KEY}"\n')
+    return friday
+
+
+def test_without_spend_the_dev_copy_leaves_odds_out_and_says_what_they_would_cost(
+    home: Path, with_key: tuple[SavedResponses, FakeClock]
+) -> None:
+    transport, time = with_key
+    assert LEFT_OUT in run("daily")
+    time.time = eastern(13, 9)
+    output = run("timed", "--dry-run")
+    assert LEFT_OUT in output and "game odds" not in output
+    output = run("timed")
+    assert "game odds" not in output and "Credits:" not in output
+    assert odds_asked(transport) == []
+    assert "No odds call has been made from this copy yet" in run("credits")
+    assert "2026-11-13 has no odds pulls in its plan." in run("credits")
+
+
+def test_spending_needs_a_key_and_says_where_it_goes(
+    home: Path, friday: tuple[SavedResponses, FakeClock]
+) -> None:
+    transport, _ = friday
+    for command in ("daily", "timed"):
+        output = run(command, "--spend", code=1)
+        assert "settings/config.toml has no key for The Odds API. Add it there under [odds_api]" in output
+    assert transport.requests == []
+
+
+def test_only_the_live_copy_spends_without_being_told_to(
+    home: Path, with_key: tuple[SavedResponses, FakeClock]
+) -> None:
+    def runtime(environment: Environment) -> Runtime:
+        # Only what the choice reads: the environment, the settings and where the settings file is.
+        paths = repo_paths(home)
+        stand_in = SimpleNamespace(environment=environment, settings=load_settings(paths), paths=paths)
+        return cast(Runtime, stand_in)
+
+    assert cli._odds_rules(runtime(Environment.DEV), spend=False) is None
+    assert cli._odds_rules(runtime(Environment.TEST), spend=False) is None
+    assert cli._odds_rules(runtime(Environment.DEV), spend=True) is not None
+    assert cli._odds_rules(runtime(Environment.LIVE), spend=False) is not None
+
+
+def test_the_timed_command_fetches_odds_with_spend_and_counts_the_credits(
+    home: Path, with_key: tuple[SavedResponses, FakeClock]
+) -> None:
+    transport, time = with_key
+    output = run("daily", "--spend")
+    assert "      297 timed pulls through the day are left to `swish collect timed`" in output
+    assert "Odds are left out" not in output and odds_asked(transport) == []
+    time.time = eastern(13, 9)
+
+    output = run("timed", "--dry-run", "--spend")
+    assert "41 of the game odds, 4 of the player props.\n" in output
+    assert "  game odds 2:00 PM, up to 3 credits\n" in output
+    assert "The odds pulls due now cost up to 3 credits.\n" in output
+    assert (
+        "Odds are on. The rest of today's are 43 game-line calls for 129 credits and 6 prop calls for up to "
+        "102 credits.\n" in output
+    )
+    assert odds_asked(transport) == []
+
+    output = run("timed", "--spend")
+    assert "  2:00 PM  game odds 2:00 PM           saved, 3 credits\n" in output
+    assert "  game odds         41: 1 done, 40 to come\n" in output
+    assert "  player props       4: 4 to come\n" in output
+    assert (
+        "Credits: 3 charged in this run. The Odds API says 19,997 remain, as of Nov 13, 2:00 PM.\n" in output
+    )
+    assert odds_asked(transport) == ["odds"]
+    assert FAKE_KEY not in output
+
+    # A later run without --spend fetches none of the odds in the plan, and says so.
+    time.time = eastern(13, 9, 15)
+    transport.requests.clear()
+    output = run("timed")
+    assert "1 odds pull in the plan is due and left out, because this is the dev copy and --spend" in output
+    assert odds_asked(transport) == []
+
+    output = run("credits")
+    assert (
+        "The Odds API says 19,997 credits remain and 3 are used, as of Nov 13, 2:00 PM. That is above the "
+        "reserve of 2,000.\n" in output
+    )
+    assert "  game odds        41 calls, 123 credits planned, 3 charged: 1 done, 40 pending\n" in output
+    assert "  player props      4 calls, up to 68 credits planned, 0 charged: 4 pending\n" in output
+    assert (
+        "Game odds were charged 3 of the 3 credits planned for the calls whose time has come, which is the "
+        "plan.\n" in output
+    )
+    output = run("plan")
+    assert "    game odds         41: 1 done, 1 pending, 39 to come\n" in output
+    assert "  pending      game odds 2:15 PM\n" in output
+
+
+def test_snapshots_in_between_are_held_back_while_credits_are_short(
+    home: Path, with_key: tuple[SavedResponses, FakeClock]
+) -> None:
+    transport, time = with_key
+    run("daily", "--spend")
+    transport.odds.remaining = 1_900
+    time.time = eastern(13, 9)
+    output = run("timed", "--spend")
+    assert (
+        "The Odds API says 1,897 remain, as of Nov 13, 2:00 PM, which is under the reserve of 2,000.\n"
+        in output
+    )
+
+    time.time = eastern(13, 9, 15)
+    transport.requests.clear()
+    output = run("timed", "--spend")
+    assert (
+        "  game odds 2:15 PM           held back: 1,897 credits remain, which is under the reserve\n"
+        in output
+    )
+    assert odds_asked(transport) == []
+    assert "as of Nov 13, 2:00 PM, which is under the reserve of 2,000." in run("credits")
+
+
+def test_a_watched_evening_with_odds_and_the_buy_back_the_next_morning(
+    home: Path, with_key: tuple[SavedResponses, FakeClock]
+) -> None:
+    transport, time = with_key
+    run("daily", "--spend")
+    time.time = eastern(13, 16, 58)
+    output = run("timed", "--watch", "--spend")
+    # The watch runs on to the closing snapshots, a minute before the books have the games start.
+    assert "Watching until the last game's closing odds are in, shortly after 12:05 AM. Ctrl-C" in output
+    assert (
+        "Odds are on. The rest of today's are 11 game-line calls for 33 credits and 6 prop calls for up to "
+        "102 credits.\n" in output
+    )
+    assert "  10:00 PM  game odds 10:00 PM          saved, 3 credits\n" in output
+    assert "  10:00 PM  NYK at IND props 10:00 PM   saved, 17 credits\n" in output
+    assert "  12:09 AM  game odds 12:09 AM          saved, 3 credits\n" in output
+    assert "  12:09 AM  MIL at ORL props 12:09 AM   saved, 17 credits\n" in output
+    assert "  game odds         43: 11 done, 32 missed\n" in output
+    assert "  player props       6: 6 done\n" in output
+    assert (
+        "Credits: 135 charged in this run. The Odds API says 19,865 remain, as of Nov 14, 12:09 AM.\n"
+        in output
+    )
+    assert time.now() >= eastern(13, 19, 10)
+
+    output = run("credits")
+    assert "  game odds        43 calls, 129 credits planned, 33 charged: 11 done, 32 missed\n" in output
+    assert "  player props      6 calls, up to 102 credits planned, 102 charged: 6 done\n" in output
+    assert "Game odds were charged 33 of the 129 credits planned, 74% under the plan.\n" in output
+    assert (
+        "  NYK at IND  starts 12:10 AM (the books' time)  game odds 1:00 before, props 0:59 before\n"
+        in output
+    )
+    assert "Every game has a game-odds snapshot from the five minutes before its start.\n" in output
+
+    # The next morning the labeled snapshots that were missed are bought back. Only the morning one
+    # was: the watch was there for the others.
+    time.time = eastern(14, 6, 5)
+    output = run("daily", "--spend", "--dry-run")
+    assert "      labeled odds snapshots that were missed, to buy back: 1, for 30 credits\n" in output
+    assert odds_asked(transport)[-1] == "event_odds"
+    output = run("daily", "--spend")
+    assert "  game odds of Nov 13, 3:00 PM, bought back: saved, 30 credits\n" in output
+    assert (
+        "Credits: 30 charged in this run. The Odds API says 19,835 remain, as of Nov 14, 11:05 AM.\n"
+        in output
+    )
+    assert "      last night's games, played 2026-11-13: 2 games, 16 files to fetch\n" in output
+    assert odds_asked(transport)[-1] == "historical_odds"
+    output = run("credits", "--date", "2026-11-13")
+    assert "  odds buy-backs     1 call, 30 credits planned, 30 charged: 1 done\n" in output
+    assert FAKE_KEY not in output
+    # Nothing swish wrote holds the key. The settings file, which is the person's own, does.
+    holding = [file for file in home.rglob("*") if file.is_file() and FAKE_KEY.encode() in file.read_bytes()]
+    assert holding == [repo_paths(home).settings_file]

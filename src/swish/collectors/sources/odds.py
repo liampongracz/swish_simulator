@@ -1,0 +1,543 @@
+"""The odds collector: game lines and player props from The Odds API, which charges credits.
+
+Three kinds of call, each filed under its own endpoint name:
+
+- ``odds``             game lines. One call returns the moneyline, spread and total of every listed
+                       game, and costs one credit for each market.
+- ``event_odds``       player props. One call returns one game, and costs one credit for each market
+                       that comes back with prices.
+- ``historical_odds``  a past game-line snapshot, for buying back one that was missed. It costs ten
+                       times a live call.
+
+Every ten books asked for are charged as one region, so a call's cost is its markets times its regions.
+The books are the rows marked active in database/seeds/market.books.csv, and the markets are the rows
+of database/seeds/market.markets.csv, by their group. A planned pull holds the books and the markets it
+asks for, so a plan file says what each of its calls costs.
+
+When the snapshots are taken:
+
+- on a grid, every 15 minutes from the morning to the last tip of the day. A snapshot that can't be
+  fetched within five minutes of its time is missed;
+- 30 minutes before each tip time on the NBA's schedule, which is when the final run is priced;
+- 5 minutes and 1 minute before the start time the books give each game. The NBA lists a game on the
+  hour or the half hour, and the books usually have it start 10 minutes later and take bets until
+  then, so the last snapshot before that is the closing line. The books' start time is read from the
+  day's first saved game-line response that lists the game, so these two are planned once that
+  response is in. A game the books never list has no line to close.
+
+The morning, afternoon, pre-tip and closing snapshots are the labeled ones, which the backtests and the
+scoring use. They are never held back to save credits, and one that is missed is bought back.
+
+Props are pulled for each game at its afternoon, pre-tip and closing snapshots. A props call needs The
+Odds API's own ID for the game, which also comes from the saved game-line responses.
+
+The key is never here. A request names the settings table that holds it, and the fetcher adds it.
+"""
+
+import json
+import math
+import re
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import UTC, date, datetime, time, timedelta
+from typing import Any
+
+from swish.archive import game_label, read_content, saved_on
+from swish.collectors.errors import CollectorError
+from swish.collectors.fetcher import Check, Job, Request
+from swish.collectors.plans import PlannedPull
+from swish.collectors.sources.schedule import Game
+from swish.common import EASTERN, OddsSettings, Paths
+from swish.db import read_seed
+
+HOST = "api.the-odds-api.com"
+SOURCE = "odds_api"
+# The name a plan file gives this collector.
+COLLECTOR = "odds"
+SPORT = "basketball_nba"
+
+GAME_LINES = "odds"
+PROPS = "event_odds"
+BOUGHT_BACK = "historical_odds"
+
+# The group of the three game-line markets in the markets seed file.
+LINES_GROUP = "game_lines"
+# A past snapshot costs this many times a live one.
+PAST_TIMES = 10
+BOOKS_IN_A_REGION = 10
+
+# The settings table that holds the key, and the query parameter the key is sent as.
+KEY_TABLE = "odds_api"
+_KEY_PARAM = "apiKey"
+
+# The credit counts every response carries: what is left this month, what is used, and what this call
+# cost.
+REMAINING, USED, LAST = "x-requests-remaining", "x-requests-used", "x-requests-last"
+CREDIT_HEADERS = frozenset({REMAINING, USED, LAST})
+
+# A game-line snapshot counts only if it is fetched within this long of its time. Later than that it
+# is missed, and the next one is never far off. A labeled one that is missed is bought back.
+SNAPSHOT_WITHIN = timedelta(minutes=5)
+# A bought-back snapshot that still isn't fetched after this long is left to the backfill.
+BUY_BACK_WITHIN = timedelta(days=7)
+# The books' start time is taken as a game's only when it is this close to the NBA's listed time.
+_SAME_GAME_WITHIN = timedelta(hours=3)
+# A response that fails its check was charged all the same, so it is not asked for a second time: this
+# wait is longer than any odds pull stays open. The response is kept under _rejected for a look.
+_ASK_AGAIN_SECONDS = (BUY_BACK_WITHIN + timedelta(days=1)).total_seconds()
+
+_BASE = f"https://{HOST}/v4"
+# Statuses that asking again won't change: the key is refused or out of credits, or the request is wrong.
+_REFUSED = frozenset({401, 403, 422})
+_KEY = re.compile(r"[a-z0-9_]+")
+_EVENT_ID = re.compile(r"[0-9a-f]{32}")
+
+
+@dataclass(frozen=True)
+class Catalog:
+    """Which books and markets are asked for, read from the two seed files."""
+
+    books: tuple[str, ...]
+    # The market keys of each group, such as game_lines and props_standard, in the file's order.
+    groups: Mapping[str, tuple[str, ...]]
+
+    def markets(self, groups: Iterable[str]) -> tuple[str, ...]:
+        """The markets of the named groups together."""
+        return tuple(market for group in groups for market in self.groups.get(group, ()))
+
+
+def catalog(paths: Paths) -> Catalog:
+    """Read the books and the markets from database/seeds."""
+    books_file = paths.seeds_dir / "market.books.csv"
+    markets_file = paths.seeds_dir / "market.markets.csv"
+    books_seed, markets_seed = read_seed(books_file), read_seed(markets_file)
+    try:
+        key, active = books_seed.columns.index("book_key"), books_seed.columns.index("is_active")
+        market, group = markets_seed.columns.index("market_key"), markets_seed.columns.index("collect_group")
+    except ValueError:
+        raise CollectorError(
+            f"{books_file} needs the columns book_key and is_active, and {markets_file} needs market_key "
+            "and collect_group."
+        ) from None
+    books = tuple(str(row[key]) for row in books_seed.rows if str(row[active]).lower() == "true")
+    groups: dict[str, tuple[str, ...]] = {}
+    for row in markets_seed.rows:
+        if row[group]:
+            groups[str(row[group])] = (*groups.get(str(row[group]), ()), str(row[market]))
+    named = [*books, *(each for markets in groups.values() for each in markets)]
+    odd = [name for name in named if not _KEY.fullmatch(name)]
+    if odd:
+        raise CollectorError(
+            f'"{odd[0]}" in database/seeds is not a key The Odds API could have. Its keys are lowercase '
+            "letters, digits and underscores."
+        )
+    if not books:
+        raise CollectorError(f"{books_file} marks no book active, so there are no odds to ask for.")
+    if not groups.get(LINES_GROUP):
+        raise CollectorError(f"{markets_file} has no market in the {LINES_GROUP} group.")
+    return Catalog(books=books, groups=groups)
+
+
+def check_groups(rules: OddsSettings, known: Catalog) -> None:
+    """Refuse a prop group in the settings that the markets seed file doesn't have."""
+    for name in (*rules.props.afternoon, *rules.props.pre_tip, *rules.props.closing):
+        if not known.groups.get(name):
+            raise CollectorError(
+                f'config/collectors.toml asks for the prop group "{name}", and no market in '
+                "database/seeds/market.markets.csv belongs to it."
+            )
+
+
+# Credits.
+
+
+@dataclass(frozen=True)
+class Credits:
+    """What The Odds API last said of the month's credits."""
+
+    remaining: int
+    used: int
+    at: datetime
+
+
+def _count(value: str | None) -> int | None:
+    try:
+        count = int(float(value)) if value is not None else None
+    except ValueError:
+        return None
+    return count if count is not None and count >= 0 else None
+
+
+def charged(headers: Mapping[str, str]) -> int | None:
+    """The credits a call cost, from its response headers. None when the response didn't say."""
+    return _count(headers.get(LAST))
+
+
+def credits_in(headers: Mapping[str, str], at: datetime) -> Credits | None:
+    """The credit counts in a response's headers, or None if it carries none."""
+    remaining, used = _count(headers.get(REMAINING)), _count(headers.get(USED))
+    if remaining is None or used is None:
+        return None
+    return Credits(remaining=remaining, used=used, at=at.astimezone(UTC))
+
+
+def read_credits(paths: Paths) -> Credits | None:
+    """The last credit counts a response gave, or None if none has been recorded here."""
+    try:
+        raw = json.loads(paths.odds_credits_file.read_text())
+        return Credits(int(raw["remaining"]), int(raw["used"]), datetime.fromisoformat(raw["at"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def note_credits(paths: Paths, headers: Mapping[str, str], at: datetime) -> Credits | None:
+    """Record the credit counts of a response, if it carries them, and return them."""
+    counts = credits_in(headers, at)
+    if counts is None:
+        return None
+    file = paths.writable(paths.odds_credits_file)
+    staged = file.with_name(file.name + ".new")
+    staged.write_text(
+        json.dumps({"remaining": counts.remaining, "used": counts.used, "at": counts.at.isoformat()}) + "\n"
+    )
+    staged.replace(file)
+    return counts
+
+
+def cost(pull: PlannedPull) -> int:
+    """The most a planned odds pull can cost: its markets times its regions, and ten times that for a
+    past snapshot. A props call is charged only for the markets that come back."""
+    markets = len(str(pull.params.get("markets", "")).split(","))
+    regions = math.ceil(len(str(pull.params.get("bookmakers", "")).split(",")) / BOOKS_IN_A_REGION)
+    return markets * regions * (PAST_TIMES if pull.endpoint == BOUGHT_BACK else 1)
+
+
+# What a saved game-line response says of a game.
+
+
+@dataclass(frozen=True)
+class Listed:
+    """A game as The Odds API lists it: its ID there, and when the books have it start."""
+
+    event_id: str
+    starts_at: datetime
+
+
+def _time(text: Any) -> datetime | None:
+    try:
+        return datetime.fromisoformat(str(text).replace("Z", "+00:00")).astimezone(UTC)
+    except ValueError:
+        return None
+
+
+def _is_team(full: Any, name: str) -> bool:
+    """Whether a full team name, such as Philadelphia 76ers, is the team the schedule calls 76ers."""
+    full, name = str(full).casefold(), name.casefold()
+    return bool(name) and (full == name or full.endswith(" " + name))
+
+
+def match(games: Sequence[Game], events: Any, fetched_at: datetime) -> dict[str, Listed]:
+    """Find the schedule's games in a game-line response, by their teams and their time.
+
+    A game that had started when the response was fetched is left out: by then its start time is the
+    real one and no longer the one the books planned for.
+    """
+    found: dict[str, Listed] = {}
+    if not isinstance(events, list):
+        return found
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        starts_at, event_id = _time(event.get("commence_time")), str(event.get("id"))
+        if starts_at is None or starts_at <= fetched_at or not _EVENT_ID.fullmatch(event_id):
+            continue
+        for game in games:
+            if (
+                game.game_id not in found
+                and game.tip_at is not None
+                and abs(starts_at - game.tip_at) <= _SAME_GAME_WITHIN
+                and _is_team(event.get("home_team"), game.home_name)
+                and _is_team(event.get("away_team"), game.away_name)
+            ):
+                found[game.game_id] = Listed(event_id=event_id, starts_at=starts_at)
+                break
+    return found
+
+
+def listings(paths: Paths, season: str, day: date, games: Sequence[Game]) -> dict[str, Listed]:
+    """What the day's saved game-line responses say of each game, by its NBA game ID.
+
+    The first response that lists a game decides, so a game's start time doesn't move once it is known
+    and the snapshots planned around it stay where they are.
+    """
+    found: dict[str, Listed] = {}
+    wanted = [game for game in games if game.tip_at is not None]
+    for companion in saved_on(paths, SOURCE, GAME_LINES, season, day):
+        left = [game for game in wanted if game.game_id not in found]
+        if not left:
+            break
+        try:
+            events = json.loads(read_content(paths, companion))
+        except ValueError:
+            continue
+        found.update(match(left, events, companion.fetched_at))
+    return found
+
+
+def last_listed_at(paths: Paths, season: str, day: date) -> datetime | None:
+    """When the day's newest game-line response was fetched, or None if none is saved."""
+    saved = saved_on(paths, SOURCE, GAME_LINES, season, day)
+    return saved[-1].fetched_at if saved else None
+
+
+# Planning.
+
+
+def _clock(day: date, text: str) -> datetime:
+    return datetime.combine(day, time.fromisoformat(text), EASTERN).astimezone(UTC)
+
+
+def _start(game: Game, listed: Mapping[str, Listed], assume_from: datetime | None) -> datetime | None:
+    """The start time a game's last snapshots are planned around: the books', once it is known.
+
+    A game the books haven't listed gets none while its day is still going. Once ``assume_from`` has
+    passed the NBA's listed time, that time stands in. That is how a day that is over gets the
+    snapshots it should have had, and how a day that is only being priced gets its whole plan.
+    """
+    assert game.tip_at is not None
+    if game.game_id in listed:
+        return listed[game.game_id].starts_at
+    return game.tip_at if assume_from is not None and assume_from >= game.tip_at else None
+
+
+def _planned(
+    endpoint: str, day: date, season: str, at: datetime, end: datetime, markets: Iterable[str], books: Catalog
+) -> PlannedPull:
+    return PlannedPull(
+        collector=COLLECTOR,
+        source=SOURCE,
+        endpoint=endpoint,
+        params={"bookmakers": ",".join(books.books), "markets": ",".join(markets)},
+        season=season,
+        game_date=day,
+        slot_at=at,
+        reason="scheduled",
+        due_at=at,
+        expires_at=end,
+        not_before=at,
+        timed=True,
+        retry_turned_down_seconds=_ASK_AGAIN_SECONDS,
+    )
+
+
+def planned(
+    day: date,
+    games: Sequence[Game],
+    rules: OddsSettings,
+    books: Catalog,
+    season: str,
+    listed: Mapping[str, Listed],
+    assume_from: datetime | None = None,
+) -> list[PlannedPull]:
+    """The day's odds pulls: every game-line snapshot, and each game's prop snapshots.
+
+    ``games`` are the games played on ``day``, and ``listed`` is what the saved game-line responses say
+    of them. Empty on a day without games.
+    """
+    playing = [game for game in games if game.tip_at is not None]
+    if not playing:
+        return []
+    tips = sorted({game.tip_at for game in playing if game.tip_at is not None})
+    step = timedelta(minutes=rules.grid_every_minutes)
+    pre_tip, closing = timedelta(minutes=rules.pre_tip_minutes), timedelta(minutes=rules.closing_minutes)
+
+    # Game lines. Each time maps to whether it is labeled, and to a time it must be fetched by.
+    labeled: dict[datetime, bool] = {}
+    by: dict[datetime, datetime] = {}
+
+    def add(at: datetime, is_labeled: bool, end: datetime | None = None) -> None:
+        labeled[at] = labeled.get(at, False) or is_labeled
+        if end is not None:
+            by[at] = min(by.get(at, end), end)
+
+    first = _clock(day, rules.grid_from)
+    at = first
+    while at <= tips[-1]:
+        add(at, False)
+        at += step
+    for clock in (rules.morning_at, rules.afternoon_at):
+        if first <= _clock(day, clock) <= tips[-1]:
+            add(_clock(day, clock), True)
+    for tip in tips:
+        add(tip - pre_tip, True)
+    starts = {game.game_id: _start(game, listed, assume_from) for game in playing}
+    for start in sorted({start for start in starts.values() if start is not None}):
+        for minutes in rules.also_before_start_minutes:
+            add(start - timedelta(minutes=minutes), False, start)
+        add(start - closing, True, start)
+
+    lines = books.markets([LINES_GROUP])
+    times = sorted(labeled)
+    pulls: list[PlannedPull] = []
+    for at, following in zip(times, [*times[1:], times[-1] + step], strict=True):
+        # A snapshot must be close to its time, and gives way to the next one if that comes sooner.
+        end = min(following, by.get(at, following), at + SNAPSHOT_WITHIN)
+        pull = _planned(GAME_LINES, day, season, at, end, lines, books)
+        pulls.append(pull.model_copy(update={"labeled": labeled[at]}))
+
+    # Props, one call for each game at each of its three snapshots.
+    afternoon = _clock(day, rules.afternoon_at)
+    for game in sorted(playing, key=lambda game: (game.tip_at, game.game_id)):
+        assert game.tip_at is not None
+        if not (game.away and game.home):
+            # A game whose teams aren't known yet, such as a final before its semifinals are played.
+            continue
+        asks: list[tuple[datetime, list[str], datetime]] = []
+        if game.tip_at > afternoon:
+            asks.append((afternoon, rules.props.afternoon, afternoon + step))
+        asks.append((game.tip_at - pre_tip, rules.props.pre_tip, game.tip_at - pre_tip + step))
+        game_start = starts[game.game_id]
+        if game_start is not None:
+            asks.append((game_start - closing, rules.props.closing, game_start))
+        # Two snapshots at the same minute, as for a game that tips at half past five, are one call.
+        groups: dict[datetime, list[str]] = {}
+        ends: dict[datetime, datetime] = {}
+        for at, names, end in asks:
+            groups[at] = [*groups.get(at, []), *(name for name in names if name not in groups.get(at, []))]
+            ends[at] = min(ends.get(at, end), end)
+        for at in sorted(groups):
+            if not groups[at]:
+                continue
+            pull = _planned(PROPS, day, season, at, ends[at], books.markets(groups[at]), books)
+            label = game_label(game.away, game.home, game.game_id)
+            pulls.append(pull.model_copy(update={"game_id": game.game_id, "label": label, "labeled": True}))
+    return pulls
+
+
+def buy_back(missed: PlannedPull, due_at: datetime) -> PlannedPull:
+    """The pull that buys a missed game-line snapshot from the historical endpoint.
+
+    It asks for the snapshot as it stood at the missed pull's time, and is due the next morning.
+    """
+    if missed.endpoint != GAME_LINES or missed.slot_at is None:
+        raise CollectorError(
+            f"The pull {missed.key} is not a game-line snapshot, so it can't be bought back."
+        )
+    return PlannedPull(
+        collector=COLLECTOR,
+        source=SOURCE,
+        endpoint=BOUGHT_BACK,
+        params={**missed.params, "date": f"{missed.slot_at.astimezone(UTC):%Y-%m-%dT%H:%M:%SZ}"},
+        season=missed.season,
+        game_date=missed.game_date,
+        slot_at=missed.slot_at,
+        reason="buy_back",
+        due_at=due_at,
+        expires_at=due_at + BUY_BACK_WITHIN,
+        retry_turned_down_seconds=_ASK_AGAIN_SECONDS,
+        labeled=True,
+    )
+
+
+# Checks.
+
+
+def _is_event(event: Any) -> bool:
+    return (
+        isinstance(event, dict)
+        and isinstance(event.get("id"), str)
+        and _time(event.get("commence_time")) is not None
+        and isinstance(event.get("home_team"), str)
+        and isinstance(event.get("away_team"), str)
+        and isinstance(event.get("bookmakers"), list)
+    )
+
+
+def check_lines(content: bytes) -> str | None:
+    """Valid JSON, and a list of games. An empty list is an answer: no game is listed."""
+    try:
+        events = json.loads(content)
+    except ValueError:
+        return "it is not valid JSON"
+    if not isinstance(events, list):
+        return "it is not a list of games"
+    if not all(_is_event(event) for event in events):
+        return "one of its games lacks an ID, a start time, its teams or its list of books"
+    return None
+
+
+def check_props(event_id: str) -> Check:
+    """The check for one game's props: valid JSON, and the one game that was asked for."""
+
+    def check(content: bytes) -> str | None:
+        try:
+            event = json.loads(content)
+        except ValueError:
+            return "it is not valid JSON"
+        if not _is_event(event):
+            return "it is not one game with its ID, its start time, its teams and its list of books"
+        if event["id"] != event_id:
+            return "it is a different game from the one asked for"
+        return None
+
+    return check
+
+
+def check_bought_back(content: bytes) -> str | None:
+    """Valid JSON: a past snapshot, with its time and its list of games."""
+    try:
+        whole = json.loads(content)
+    except ValueError:
+        return "it is not valid JSON"
+    if not isinstance(whole, dict) or _time(whole.get("timestamp")) is None:
+        return "it doesn't say which snapshot it is"
+    return check_lines(json.dumps(whole.get("data")).encode())
+
+
+# Jobs.
+
+
+def _job(pull: PlannedPull, path: str, check: Check, extra: Mapping[str, str] | None = None) -> Job:
+    books, markets = str(pull.params.get("bookmakers", "")), str(pull.params.get("markets", ""))
+    if not all(_KEY.fullmatch(name) for name in (*books.split(","), *markets.split(","))):
+        raise CollectorError(f"The planned pull {pull.key} doesn't name its books and its markets.")
+    params = {"bookmakers": books, "markets": markets, "oddsFormat": "american", "dateFormat": "iso"}
+    request = Request(
+        host=HOST,
+        url=f"{_BASE}/{path}",
+        params=params | dict(extra or {}),
+        key_from=KEY_TABLE,
+        key_param=_KEY_PARAM,
+    )
+    return Job(
+        pull=replace(
+            pull.archive_pull(),
+            params=dict(request.params),
+            url=request.url,
+            # A bought-back snapshot's fetch time says nothing about when its prices were known.
+            is_backfill=pull.endpoint == BOUGHT_BACK,
+        ),
+        request=request,
+        check=check,
+        final_statuses=_REFUSED,
+        needs_headers=CREDIT_HEADERS,
+    )
+
+
+def job_for_pull(pull: PlannedPull, event_id: str | None = None) -> Job:
+    """The job that carries out one planned odds pull. A props pull needs the game's Odds API ID."""
+    if pull.endpoint == GAME_LINES:
+        return _job(pull, f"sports/{SPORT}/odds", check_lines)
+    if pull.endpoint == BOUGHT_BACK:
+        asked = str(pull.params.get("date", ""))
+        if _time(asked) is None:
+            raise CollectorError(f"The planned pull {pull.key} doesn't say which snapshot to buy back.")
+        return _job(pull, f"historical/sports/{SPORT}/odds", check_bought_back, {"date": asked})
+    if pull.endpoint == PROPS:
+        if event_id is None or not _EVENT_ID.fullmatch(event_id):
+            raise CollectorError(
+                f"The props pull {pull.key} needs The Odds API's ID for its game, which comes from a saved "
+                "game-line response that lists the game."
+            )
+        return _job(pull, f"sports/{SPORT}/events/{event_id}/odds", check_props(event_id))
+    raise CollectorError(f'The odds collector has no endpoint called "{pull.endpoint}".')

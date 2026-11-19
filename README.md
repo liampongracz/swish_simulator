@@ -7,12 +7,13 @@ the data sits in a local DuckDB database, and a Streamlit app shows the results.
 The design lives in the design doc, one tab per component. The folder layout is explained in its
 [Repository layout](https://docs.google.com/document/d/1dSMqilE7oqz1ozIgC_x8L93159iwZ1p5DiAaTuVWcJY/edit?tab=t.qmn354hhu5b0) tab.
 
-**Status:** setup steps G1 to G3 and collector steps C1 to C5. The project installs with one command,
+**Status:** setup steps G1 to G3 and collector steps C1 to C6. The project installs with one command,
 `swish` knows its paths, its environments and its settings, and it can build its database. The raw archive
 can save a response, list what it holds and rebuild its manifest. `swish collect daily` fetches the
 schedule, last night's games and the second pulls, records every pull in the pull log, and catches up after
-a gap. `swish collect timed` fetches injury reports, the lineups file and the referee page at their
-minutes. Both are typed by hand for now. Cron and the other collectors arrive with steps C6 and C7.
+a gap. `swish collect timed` fetches injury reports, the lineups file, the referee page and the odds and
+prop snapshots at their minutes, and counts the credits the odds cost. Both are typed by hand for now.
+The backfill arrives with step C7, and cron with the scheduler.
 
 ## Where things are
 
@@ -202,8 +203,9 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish db migrate` | Applies the migrations the database hasn't had |
 | `uv run swish db seed` | Reloads the lookup tables from `database/seeds` |
 | `uv run swish db view` | Opens a copy of the database in the browser, to look at and query |
-| `uv run swish collect daily` | The daily run: the schedule, last night's games, second pulls, and whatever an earlier day still owes. `--dry-run` prints the plan |
-| `uv run swish collect timed` | The timed run: the injury reports, lineups polls and referee page polls due at this minute. `--watch` keeps going until just after the day's last tip, `--dry-run` prints what is due |
+| `uv run swish collect daily` | The daily run: the schedule, last night's games, second pulls, and whatever an earlier day still owes. `--dry-run` prints the plan. With `--spend` it also buys back yesterday's missed labeled odds snapshots |
+| `uv run swish collect timed` | The timed run: the injury reports, lineups polls and referee page polls due at this minute. `--watch` keeps going until just after the day's last tip, `--dry-run` prints what is due. With `--spend` it also fetches the odds and prop snapshots, which cost credits |
+| `uv run swish collect credits` | Shows a day's Odds API credits, planned against charged, and how close each closing snapshot came to its game's start. `--date 2026-11-18` picks the day |
 | `uv run swish collect plan` | Shows a day's plan and where each pull stands. `--date 2026-11-18` picks the day, `--all` lists every pull |
 | `uv run swish collect load-logs` | Brings the database's list of archive files and its pull log up to date |
 | `uv run swish collect schedule` | Fetches the season's schedule. `--season 2025-26` fetches a past one |

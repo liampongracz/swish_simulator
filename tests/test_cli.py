@@ -102,7 +102,7 @@ def test_the_db_commands_build_and_report_on_a_database(home: Path) -> None:
 
     status = runner.invoke(app, ["db", "status"])
     assert status.exit_code == 0, status.output
-    assert "none applied, 3 to apply" in status.output
+    assert "none applied, 4 to apply" in status.output
     assert not (home / "data" / "test" / "db" / "swish.duckdb").exists()
 
     migrated = runner.invoke(app, ["db", "migrate"])
@@ -120,6 +120,8 @@ def test_the_db_commands_build_and_report_on_a_database(home: Path) -> None:
 
     seeded = runner.invoke(app, ["db", "seed"])
     assert seeded.exit_code == 0, seeded.output
+    # The books and the markets the odds collector asks for.
+    assert "market.books" in seeded.output and "market.markets" in seeded.output
 
 
 def test_db_view_shows_a_copy_and_removes_it_when_closed(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:

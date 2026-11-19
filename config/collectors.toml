@@ -93,3 +93,32 @@ min_gap_seconds = 1.0
 max_gap_seconds = 1.0
 timeout_seconds = 20
 retry_after_seconds = [5, 15, 30]
+
+# The Odds API: game lines for every listed game in one call, and player props one game at a time.
+# The books asked for are the rows marked active in database/seeds/market.books.csv, and the markets
+# are the rows of database/seeds/market.markets.csv, by their group.
+[odds]
+# Game lines: every 15 minutes from 9:00 AM Eastern to the last tip, and 30 minutes before each tip
+# time on the NBA's schedule, which is when the final run is priced.
+grid_from = "09:00"
+grid_every_minutes = 15
+pre_tip_minutes = 30
+# The books give each game a start time, usually 10 minutes after the NBA's listed time, and take bets
+# until then. Game lines are also pulled 5 minutes and 1 minute before it. The last is the closing line.
+also_before_start_minutes = [5]
+closing_minutes = 1
+# The snapshots the backtest cutoffs use. With each game's pre-tip and closing snapshots, these are
+# the labeled ones: they are never held back, and one that is missed is bought back the next morning.
+morning_at = "10:00"
+afternoon_at = "17:00"
+# While fewer credits than this remain, the snapshots in between are not pulled.
+reserve_credits = 2000
+# Only yesterday's missed labeled snapshots are bought back. An older day is left to the backfill.
+buy_back_days = 1
+
+# Player props, for each game: at the afternoon snapshot if it hasn't tipped, and at its pre-tip and
+# closing snapshots. Each call costs one credit for each market that comes back.
+[odds.props]
+afternoon = ["props_standard"]
+pre_tip = ["props_standard"]
+closing = ["props_standard"]
