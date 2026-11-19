@@ -12,13 +12,17 @@ from swish.collectors.errors import CollectorError
 from swish.collectors.sources import odds, schedule
 from swish.collectors.sources.odds import Listed
 from swish.collectors.sources.schedule import Game
+from swish.common import Environment, Paths
 from tests.collectors.helpers import ODDS, eastern, odds_event_id, saved, schedule_file, two_games_a_day
-from tests.helpers import FAKE_KEY, repo_paths, scratch_paths
+from tests.helpers import FAKE_KEY, REPO_ROOT, repo_paths, scratch_paths
 
 FRIDAY = date(2026, 11, 13)
 # Both of Friday's games tip off at 7 PM Eastern, and the books have them start ten minutes later.
 TIP = eastern(13, 19)
 START = TIP + timedelta(minutes=10)
+# The repository's own seed files. Reading them touches no data folder, so the home folder is one that
+# doesn't exist and is never made.
+SEEDS = Paths(environment=Environment.TEST, home=Path("/nowhere"), checkout=REPO_ROOT)
 
 
 def fridays_games() -> list[Game]:
@@ -30,7 +34,7 @@ def listed(games: list[Game]) -> dict[str, Listed]:
 
 
 def planned(games: list[Game], known: dict[str, Listed], **how: datetime) -> list:  # type: ignore[type-arg]
-    books = odds.catalog(repo_paths(Path("/nowhere")))
+    books = odds.catalog(SEEDS)
     return odds.planned(FRIDAY, games, ODDS, books, "2026-27", known, **how)
 
 
@@ -160,7 +164,7 @@ def test_an_early_game_has_no_afternoon_props_and_no_group_means_no_call() -> No
     props = [pull for pull in planned(early, {}) if pull.endpoint == "event_odds"]
     assert [pull.slot_at for pull in props] == [eastern(13, 14, 30)]
 
-    books = odds.catalog(repo_paths(Path("/nowhere")))
+    books = odds.catalog(SEEDS)
     quiet = ODDS.model_copy(update={"props": ODDS.props.model_copy(update={"afternoon": [], "pre_tip": []})})
     pulls = odds.planned(FRIDAY, fridays_games(), quiet, books, "2026-27", {})
     assert [pull for pull in pulls if pull.endpoint == "event_odds"] == []
@@ -169,7 +173,7 @@ def test_an_early_game_has_no_afternoon_props_and_no_group_means_no_call() -> No
 def test_a_game_whose_teams_are_not_known_yet_gets_game_lines_and_no_props() -> None:
     final = [game for game in schedule.read(schedule_file()).games if game.day == date(2026, 12, 11)]
     assert [(game.away, game.home, game.kind) for game in final] == [("", "", "NBA Cup final")]
-    books = odds.catalog(repo_paths(Path("/nowhere")))
+    books = odds.catalog(SEEDS)
     pulls = odds.planned(date(2026, 12, 11), final, ODDS, books, "2026-27", {})
     assert pulls and {pull.endpoint for pull in pulls} == {"odds"}
 
