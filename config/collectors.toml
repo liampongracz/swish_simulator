@@ -10,10 +10,11 @@
 #   stop_after_failures                failed pulls in a row before the host is left alone (optional)
 #   stop_for_seconds                   how long it is then left alone
 
-# Game files, reference data, season dashboards and the lineups file.
+# Game files, reference data, season dashboards and the lineups file. The gap started at 2 to 3 seconds
+# and was shortened to see how the host takes it. Lengthen it again if requests start to be refused.
 [hosts."stats.nba.com"]
-min_gap_seconds = 2.0
-max_gap_seconds = 3.0
+min_gap_seconds = 1.0
+max_gap_seconds = 2.0
 timeout_seconds = 30
 retry_after_seconds = [30, 120, 600]
 stop_after_failures = 3

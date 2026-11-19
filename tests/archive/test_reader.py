@@ -1,0 +1,60 @@
+"""Asking the archive what it already holds."""
+
+from dataclasses import replace
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from swish.archive import Archive, ArchiveError, Pull, Saved, newest, saved_copy, seasons
+from tests.archive.helpers import game_pull, json_reply
+from tests.helpers import FakeClock, repo_paths
+
+
+def test_a_game_file_is_held_once_a_good_copy_is_saved(home: Path) -> None:
+    paths, clock = repo_paths(home), FakeClock()
+    archive = Archive(paths, clock)
+    pull = game_pull()
+    assert saved_copy(paths, pull) is None
+
+    # A copy that was turned down doesn't count, and nor does another game's file or another request.
+    archive.save(pull, json_reply(), rejected="the home team has no players listed")
+    archive.save(replace(pull, game_id="0022500124", label="LAL-at-DEN_0022500124"), json_reply())
+    archive.save(replace(pull, params={"GameID": "0022500123", "RangeType": "1"}), json_reply())
+    archive.save(game_pull("boxscorehustlev2"), json_reply())
+    assert saved_copy(paths, pull) is None
+
+    first = archive.save(pull, json_reply())
+    clock.advance(3600)
+    second = archive.save(pull, json_reply({"corrected": True}))
+    assert isinstance(first, Saved) and isinstance(second, Saved)
+    assert saved_copy(paths, pull) == second.companion
+
+
+def test_only_a_pull_about_a_date_can_be_looked_up_by_its_folder(home: Path) -> None:
+    with pytest.raises(ArchiveError, match="has no date"):
+        saved_copy(repo_paths(home), Pull("nba_live", "scheduleleaguev2", season="2026-27"))
+
+
+def test_the_newest_file_of_an_endpoint_is_found_across_its_date_folders(home: Path) -> None:
+    paths, clock = repo_paths(home), FakeClock()
+    archive = Archive(paths, clock)
+    schedule = Pull("nba_live", "scheduleleaguev2", season="2025-26")
+    assert newest(paths, "nba_live", "scheduleleaguev2", "2025-26") is None
+    assert seasons(paths, "nba_live", "scheduleleaguev2") == []
+
+    archive.save(schedule, json_reply({"games": 1}))
+    clock.advance(60)
+    same_day = archive.save(schedule, json_reply({"games": 2}))
+    assert isinstance(same_day, Saved)
+    assert newest(paths, "nba_live", "scheduleleaguev2", "2025-26") == same_day.companion
+
+    clock.advance(2 * 86400)
+    later = archive.save(schedule, json_reply({"games": 3}))
+    archive.save(schedule, json_reply({"games": 0}), rejected="it lists no games")
+    archive.save(replace(schedule, season="2024-25"), json_reply({"games": 4}))
+    assert isinstance(later, Saved)
+    assert newest(paths, "nba_live", "scheduleleaguev2", "2025-26") == later.companion
+    assert later.companion.path.startswith(f"nba_live/scheduleleaguev2/2025-26/{date(2025, 11, 21)}/")
+    assert seasons(paths, "nba_live", "scheduleleaguev2") == ["2024-25", "2025-26"]
+    assert newest(paths, "nba_stats", "scheduleleaguev2", "2025-26") is None

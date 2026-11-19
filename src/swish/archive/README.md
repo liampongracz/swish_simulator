@@ -57,7 +57,7 @@ data/<environment>/archive/
 | `layout.py` | Where a file goes and what it is called. |
 | `writer.py` | `Archive.save`: one response in, one whole file and its companion out. Hands out file IDs. |
 | `companion.py` | The companion file's fields, and reading one. |
-| `reader.py` | A file's content as it arrived, and whether a file still matches its companion. |
+| `reader.py` | What the archive already holds (`saved_copy`, `newest`), a file's content as it arrived, and whether a file still matches its companion. |
 | `manifest.py` | Loads `ops.source_files` from the companion files: `load_pending` and `sync`. |
 | `check.py` | Every file has its companion, and files match their hashes. |
 | `queries.py` | Every SQL statement this folder runs. |

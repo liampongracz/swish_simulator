@@ -9,7 +9,7 @@ from swish.archive.companion import Companion, read_companion
 from swish.archive.errors import ArchiveError
 from swish.archive.layout import game_label
 from swish.archive.manifest import SyncReport, load_pending, sync
-from swish.archive.reader import file_of, problem_with, read_content
+from swish.archive.reader import file_of, newest, problem_with, read_content, saved_copy, seasons
 from swish.archive.writer import Archive, Pull, Reply, Saved, Unchanged, companion_files, content_hash
 
 __all__ = [
@@ -28,8 +28,11 @@ __all__ = [
     "file_of",
     "game_label",
     "load_pending",
+    "newest",
     "problem_with",
     "read_companion",
     "read_content",
+    "saved_copy",
+    "seasons",
     "sync",
 ]
