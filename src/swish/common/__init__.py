@@ -8,13 +8,19 @@ from swish.common.clock import EASTERN, Clock, SystemClock
 from swish.common.environment import Environment
 from swish.common.errors import SettingsError, StartupError, SwishError, WrongEnvironmentError
 from swish.common.files import clone_file
+from swish.common.jobs import JobReport, collecting_report, report_run
 from swish.common.paths import Paths
-from swish.common.programs import DEPLOY_VARIABLE, Program, running
+from swish.common.programs import DEPLOY_VARIABLE, Program, held, running
 from swish.common.runtime import Runtime, start
 from swish.common.settings import (
+    LANES,
     CollectorsSettings,
+    DailyJobsSettings,
     DailySettings,
     HostSettings,
+    JobSettings,
+    JobsSettings,
+    Lane,
     LocalSettings,
     OddsApiSettings,
     OddsSettings,
@@ -27,12 +33,18 @@ from swish.common.settings import (
 __all__ = [
     "DEPLOY_VARIABLE",
     "EASTERN",
+    "LANES",
     "Checkout",
     "Clock",
     "CollectorsSettings",
+    "DailyJobsSettings",
     "DailySettings",
     "Environment",
     "HostSettings",
+    "JobReport",
+    "JobSettings",
+    "JobsSettings",
+    "Lane",
     "LocalSettings",
     "OddsApiSettings",
     "OddsSettings",
@@ -49,6 +61,9 @@ __all__ = [
     "TimedSettings",
     "WrongEnvironmentError",
     "clone_file",
+    "collecting_report",
+    "held",
+    "report_run",
     "running",
     "start",
 ]

@@ -1,0 +1,45 @@
+# The scheduler's list of jobs, and the four lanes that run them.
+#
+# Cron starts each lane every minute. A lane works out which of its jobs are due and not done, runs them
+# in the order they are listed here, and ends. No job time lives in the crontab. The design is in the
+# Scheduler tab, sections "The four lanes" and "The jobs".
+
+# A lane that works longer than its limit ends itself. The job it was running is logged as timed out
+# and is due again at the lane's next start.
+[lanes.fetch]
+time_limit_seconds = 300
+
+[lanes.react]
+time_limit_seconds = 300
+
+[lanes.run]
+time_limit_seconds = 1200
+
+[lanes.bulk]
+time_limit_seconds = 10800
+
+# The rules every daily job shares.
+#
+#   retry_after_seconds   a job that failed is tried again after each of these waits. After the last
+#                         it is left for the next morning
+#   catch_up_days         after days asleep, a daily job is run for each day it missed, oldest first,
+#                         this many days back at most
+[daily]
+retry_after_seconds = [300, 900, 3600]
+catch_up_days = 7
+
+# One table for each job.
+#
+#   lane        fetch, react, run or bulk
+#   due         "every_minute": each time cron starts the lane
+#               "daily": once for each day, from the Eastern time in `at`
+#   command     the swish command that does the work: ["collect", "daily"] is `swish collect daily`.
+#               It must be safe to run twice. The word {date} is replaced by the day the run is for
+#   waits_for   daily jobs that must have succeeded for the same day first. A job that fails holds
+#               back only the jobs that wait for it
+
+# Brings the database's copy of the run log up to date from the files the lanes write.
+[jobs.load_run_log]
+lane = "react"
+due = "every_minute"
+command = ["load-run-log"]

@@ -5,14 +5,40 @@ Lanes, jobs, the run queue, alerts, the health summary and deploy.
 - Design: [Scheduler](https://docs.google.com/document/d/1dSMqilE7oqz1ozIgC_x8L93159iwZ1p5DiAaTuVWcJY/edit?tab=t.6kw4h0apl3z0)
 - May import from: every folder above it, because it starts their commands.
 
-**Status:** the deploy command, built ahead of the lanes. Cron and the lanes arrive with steps J1 to J4.
+**Status:** step J2 and the deploy command. The lanes run the jobs in `config/jobs.toml` and keep the run
+log. The crontab lines that start them arrive with step J4, and the alerts with step J6.
 
 ## What is here
 
 | Module | What it does |
 | --- | --- |
+| `lanes.py` | One start of a lane: the lock, the heartbeat, the pause mark, the time limit, and the loop that runs what is due. Also a job started by hand. |
+| `due.py` | Which job a lane should start next, worked out from the jobs file, the run log and the time. Nothing is stored. |
+| `run_log.py` | The run log as the lanes write it: a line when a job starts and one when it ends, in files under `state/job_runs`. |
+| `job_runs.py`, `queries.py` | Loads those files into `ops.job_runs`, the database's copy. |
+| `status.py` | What `swish status` shows. It reads only the files. |
 | `deploy.py` | `swish deploy`: tests a commit in a test copy, rehearses its migrations, then holds, moves and migrates the live copy. |
 | `cli.py` | The scheduler's commands. |
+
+## Lanes and jobs
+
+The design is the Scheduler tab, and `docs/decisions/2026-11-20-how-the-lanes-run-jobs.md` records the
+choices made while building. For someone changing the code:
+
+- **Adding a job** is a table in `config/jobs.toml` and a command that is safe to run twice. Nothing here
+  changes. A job due every minute is logged only when it fails or calls `report_run`, so a command
+  that should leave a row says what it did.
+- **A lane decides from files alone.** `due.py` takes the jobs, the runs and the time, and returns
+  where every daily job stands. `lanes.py` runs the first one that is due and asks again. Neither opens
+  the database, which is why the fetch lane never waits for it.
+- **The clock is handed in.** Nothing here reads the system time except the time limit's timer, so a
+  test replays a day by setting the clock and starting the four lanes for each minute.
+- **A job's command runs inside the lane's program**, through `swish.cli`, with the lane's `Runtime` as
+  `context.obj`. A test passes its own runner in its place.
+- **A run with no end belongs to a lane that died.** Only the holder of the lane's lock may close such
+  runs, which is why `close_unfinished` is called after the lock is taken and nowhere else.
+- **The time limit ends the whole program** with `os._exit`, after writing the job's end as timed out.
+  The lock is held by the program, so it is freed with it.
 
 ## Deploy
 

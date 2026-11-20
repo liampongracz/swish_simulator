@@ -5,7 +5,7 @@ threshold is a commit that can be reviewed and traced, and every run records the
 settings) it used.
 
 - One TOML file per component, such as `collectors.toml`, `parsers.toml` and `pricer.toml`.
-- `jobs.toml`: the scheduler's list of jobs (lane, due rule, what it waits for, time limit and alert level).
+- `jobs.toml`: the four lanes with their time limits, and the scheduler's list of jobs (lane, due rule, command and what it waits for). The alert level arrives with scheduler step J6.
 - `config.example.toml`: the shape of the outside settings file, with no real values.
 
 API keys and this Mac's own paths never go here. They live in `~/projects/NBA_SIM/settings/config.toml`,

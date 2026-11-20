@@ -59,6 +59,26 @@ last_error = "Error from the last failed try"
 finished_at = "When it reached its final status"
 credits_used = "Odds credits charged; null for other sources"
 
+[ops.job_runs]
+about = "The run log: one row per run of a scheduled job or chain step. It is loaded from the files the lanes write, and can be rebuilt from them."
+key = ["run_id"]
+
+[ops.job_runs.columns]
+run_id = "Sequential ID. The lane hands it out as it starts the job"
+job_name = "Such as timed_pulls or morning_chain.parse"
+lane = "fetch, react, run or bulk"
+target = "Date or game the run covered; null for a job due every minute"
+due_at = "When the job was due; null for one started by hand"
+attempt = "1 for the first try, higher for each retry"
+trigger = "schedule, catch_up, retry or manual"
+started_at = "Start time"
+finished_at = "End time; null while it is running"
+status = "running, success, partial, failed, skipped or timed_out"
+rows_written = "Rows loaded or files fetched"
+message = "Summary or error text"
+code_commit = "Git commit of the copy of the code that ran"
+log_path = "Log file of this run, below the data folder"
+
 [market.books]
 about = "One row per sportsbook, loaded from a seed file. The odds collector asks for the books marked active."
 key = ["book_key"]

@@ -13,3 +13,4 @@ short notes on decisions made while building.
 
 - [Paid pulls land in the live archive](decisions/2026-11-17-paid-pulls-land-in-live.md): why the raw archive, and never the database, moves from dev to live.
 - [How a deploy runs](decisions/2026-11-19-how-a-deploy-runs.md): why the commit being deployed runs its own deploy, and why the database is migrated after the live copy moves.
+- [How the lanes run jobs](decisions/2026-11-20-how-the-lanes-run-jobs.md): why the run log is files first, why a job runs inside its lane's program, and what "left for the next morning" means.

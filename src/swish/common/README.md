@@ -14,6 +14,7 @@ Paths, settings, the clock, logging and the environment guard. Only this folder 
 | `checkout.py` | Which copy of the repository is running, its commit, whether it has changes and whether the commit is on `origin/main`. |
 | `guard.py` | Stops a live program unless it runs from a clean live copy at a commit on `origin/main`, and while a deploy holds the live copy. |
 | `programs.py` | Which live programs are running, and the hold that keeps new ones from starting. The deploy command uses both. |
+| `jobs.py` | `report_run`: how a command tells the lane running it how many rows it wrote, or that part of its work was held back. |
 | `files.py` | `clone_file`: copies a large file in moments on the Mac's file system. |
 | `settings.py` | The settings models and the one loader, which stops on an unknown key or a bad value. |
 | `runtime.py` | `start()`, which does all of the above once and returns a `Runtime`. |

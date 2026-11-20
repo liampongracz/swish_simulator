@@ -136,6 +136,17 @@ def running(paths: Paths) -> list[Program]:
     return sorted(programs, key=lambda program: program.started_at)
 
 
+def held(paths: Paths, environ: Mapping[str, str] | None = None) -> bool:
+    """True if this is a live program and the live copy is being held.
+
+    A program that works for a long time asks between its pieces of work, and stops when it is.
+    """
+    environ = os.environ if environ is None else environ
+    if paths.environment is not Environment.LIVE or environ.get(DEPLOY_VARIABLE) == "1":
+        return False
+    return paths.live_hold_file.exists()
+
+
 def check_hold(paths: Paths, environ: Mapping[str, str] | None = None) -> None:
     """Raise StartupError if this is a live program and the live copy is being held."""
     environ = os.environ if environ is None else environ

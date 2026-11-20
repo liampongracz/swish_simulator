@@ -53,6 +53,9 @@ def _start(
     """
     if context.invoked_subcommand in _STARTS_ITSELF or "--help" in sys.argv[1:]:
         return
+    if context.obj is not None:
+        # A lane running a job hands the job's command the runtime it started with.
+        return
     try:
         context.obj = start()
     except StartupError as error:
@@ -70,6 +73,12 @@ def create_app() -> typer.Typer:
     )
     new_app.callback()(_start)
     new_app.command()(common_cli.doctor)
+    new_app.command()(scheduler_cli.lane)
+    new_app.command()(scheduler_cli.run)
+    new_app.command()(scheduler_cli.pause)
+    new_app.command()(scheduler_cli.resume)
+    new_app.command("status")(scheduler_cli.show_status)
+    new_app.command("load-run-log", hidden=True)(scheduler_cli.load_run_log)
     new_app.command()(scheduler_cli.deploy)
     new_app.command("deploy-staged", hidden=True)(scheduler_cli.deploy_staged)
     new_app.add_typer(db_cli.app, name="db")

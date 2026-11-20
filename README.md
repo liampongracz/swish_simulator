@@ -13,8 +13,9 @@ can save a response, list what it holds and rebuild its manifest. `swish collect
 schedule, last night's games and the second pulls, records every pull in the pull log, and catches up after
 a gap. `swish collect timed` fetches injury reports, the lineups file, the referee page and the odds and
 prop snapshots at their minutes, and counts the credits the odds cost. Both are typed by hand for now.
-`swish deploy` moves the live copy to a tested commit. The backfill arrives with step C7, and cron with
-the rest of the scheduler.
+`swish deploy` moves the live copy to a tested commit. Scheduler step J2 is built too: `swish lane` is one
+start of a lane, which runs the jobs in `config/jobs.toml` that are due and not done, and every run goes
+in the run log. The backfill arrives with step C7, and the crontab lines that start the lanes with step J4.
 
 ## Where things are
 
@@ -228,6 +229,10 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish` | The one command that starts everything; lists what it can do |
 | `uv run swish doctor` | Checks the setup and creates missing folders |
 | `uv run swish deploy` | Tests the newest commit on main, then moves the live copy to it. `--check` tests and changes nothing, `--commit` picks an earlier commit |
+| `uv run swish status` | When each lane last started, what ran today and which daily jobs are not done |
+| `uv run swish run JOB` | Starts one job from `config/jobs.toml` now, under its lane's lock. `--date 2026-11-18` picks the day a daily job is run for |
+| `uv run swish pause` | Pauses the react, run and bulk lanes for maintenance. Name lanes to pause only those, or `--all` to pause fetch too. `uv run swish resume` undoes it |
+| `uv run swish lane NAME` | One start of the fetch, react, run or bulk lane: runs its jobs that are due and not done. Cron runs this every minute |
 | `uv run swish db status` | Where this environment's database is, and which migrations it has had |
 | `uv run swish db migrate` | Applies the migrations the database hasn't had |
 | `uv run swish db seed` | Reloads the lookup tables from `database/seeds` |

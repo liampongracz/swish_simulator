@@ -1,0 +1,196 @@
+"""The commands for the lanes: `swish lane`, `run`, `pause`, `resume` and `status`."""
+
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from swish.cli import app
+from swish.common import start
+from swish.db import visit
+from swish.scheduler import cli as scheduler_cli
+from swish.scheduler import lanes, queries, run_log, status
+from tests.helpers import FakeClock
+from tests.scheduler.helpers import CHAIN, DAY, Commands, eastern, runtime_with
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> FakeClock:
+    clock = FakeClock(eastern(9, 0))
+    monkeypatch.setattr(scheduler_cli, "new_clock", lambda: clock)
+    return clock
+
+
+@pytest.fixture
+def swish(home: Path, clock: FakeClock) -> CliRunner:
+    """The swish command in a home that `doctor` has set up, with its database built."""
+    runner = CliRunner()
+    assert runner.invoke(app, ["doctor"]).exit_code == 0
+    assert runner.invoke(app, ["db", "migrate"]).exit_code == 0
+    return runner
+
+
+def job_run_rows() -> list[tuple[object, ...]]:
+    with visit(start().paths) as db:
+        return [(row[1], row[2], row[6], row[9]) for row in db.execute(queries.JOB_RUNS).fetchall()]
+
+
+def test_a_lane_with_nothing_to_report_prints_nothing(swish: CliRunner) -> None:
+    for lane in ("fetch", "react", "run", "bulk"):
+        result = swish.invoke(app, ["lane", lane])
+        assert (result.exit_code, result.output) == (0, ""), result.output
+
+    paths = start().paths
+    assert all(lanes.heartbeat(paths, lane) is not None for lane in ("fetch", "react", "run", "bulk"))
+    assert run_log.read(paths) == []
+
+
+def test_a_lane_that_does_not_exist_is_turned_down(swish: CliRunner) -> None:
+    result = swish.invoke(app, ["lane", "night"])
+    assert result.exit_code == 2
+    assert "There is no lane called night. The lanes are fetch, react, run, bulk." in result.output
+
+
+def test_run_starts_a_job_by_hand_and_the_react_lane_loads_its_row(
+    swish: CliRunner, clock: FakeClock
+) -> None:
+    result = swish.invoke(app, ["run", "load_run_log"])
+
+    assert result.exit_code == 0, result.output
+    assert "load_run_log: success" in result.output
+    paths = start().paths
+    assert f"Its log is {paths.logs / DAY.isoformat() / 'load_run_log-1.log'}" in result.output.replace(
+        "\n", ""
+    )
+    (run,) = run_log.read(paths)
+    assert (run.trigger, run.status, run.lane) == ("manual", "success", "react")
+    # The load ran while its own run was still going, so its row says so until the next load.
+    assert job_run_rows() == [("load_run_log", "react", "manual", "running")]
+
+    clock.advance(60)
+    assert swish.invoke(app, ["lane", "react"]).output == ""
+    assert job_run_rows() == [("load_run_log", "react", "manual", "success")]
+
+
+def test_run_says_when_a_job_does_not_exist_or_fails(swish: CliRunner, home: Path) -> None:
+    unknown = swish.invoke(app, ["run", "morning_chain"])
+    assert unknown.exit_code == 1
+    assert "There is no job called morning_chain. The jobs are: load_run_log." in str(unknown.exception)
+
+    # With no database to load into, the job fails, and the command says where its log is.
+    start().paths.database_file.unlink()
+    failed = swish.invoke(app, ["run", "load_run_log"])
+    assert failed.exit_code == 1
+    assert "load_run_log: failed" in failed.output
+    assert "Its log is" in failed.output
+
+
+def test_pause_leaves_the_fetch_lane_running_unless_it_is_named(swish: CliRunner) -> None:
+    paused = swish.invoke(app, ["pause"])
+    assert paused.output.splitlines() == [
+        "react: paused",
+        "run: paused",
+        "bulk: paused",
+        "fetch: left running, so no timed pull is missed",
+    ]
+    paths = start().paths
+    assert [lanes.paused(paths, lane) for lane in ("fetch", "react", "run", "bulk")] == [
+        False,
+        True,
+        True,
+        True,
+    ]
+    assert "Paused at 2026-11-19 09:00 Eastern." in paths.lane_pause_file("bulk").read_text()
+
+    assert swish.invoke(app, ["pause", "fetch", "react"]).output.splitlines() == [
+        "fetch: paused",
+        "react: was paused already",
+    ]
+    assert swish.invoke(app, ["lane", "fetch"]).output == ""
+    beat = lanes.heartbeat(paths, "fetch")
+    assert beat is not None
+    assert beat.state == "paused"
+
+    assert swish.invoke(app, ["resume", "bulk"]).output.splitlines() == ["bulk: resumed"]
+    assert swish.invoke(app, ["resume"]).output.splitlines() == [
+        "fetch: resumed",
+        "react: resumed",
+        "run: resumed",
+        "bulk: wasn't paused",
+    ]
+    assert not any(lanes.paused(paths, lane) for lane in ("fetch", "react", "run", "bulk"))
+
+    everything = swish.invoke(app, ["pause", "--all"])
+    assert everything.output.splitlines() == ["fetch: paused", "react: paused", "run: paused", "bulk: paused"]
+    assert swish.invoke(app, ["pause", "night"]).exit_code == 2
+
+
+def test_status_shows_the_lanes_and_todays_runs(swish: CliRunner, clock: FakeClock) -> None:
+    before = swish.invoke(app, ["status"])
+    assert before.exit_code == 0, before.output
+    assert before.output.splitlines()[:8] == [
+        "Thursday November 19, 09:00 Eastern, in test",
+        "",
+        "Lanes",
+        "  fetch  never started here",
+        "  react  never started here",
+        "  run    never started here",
+        "  bulk   never started here",
+        "",
+    ]
+
+    swish.invoke(app, ["lane", "fetch"])
+    swish.invoke(app, ["run", "load_run_log"])
+    swish.invoke(app, ["pause", "bulk"])
+    clock.advance(40)
+    after = swish.invoke(app, ["status"]).output
+    assert "  fetch  last started 40 seconds ago" in after
+    assert "  bulk   never started here, paused" in after
+    assert "  09:00  load_run_log" in after
+    assert "success" in after
+    assert after.rstrip().endswith("Daily jobs not done\n  none")
+
+
+def test_status_says_where_each_daily_job_stands(home: Path) -> None:
+    runtime = runtime_with(home, CHAIN)
+    clock = FakeClock(eastern(6, 0))
+    commands = Commands(clock)
+    commands.takes = {"collect": 130.0}
+    commands.ends["parse"] = 1
+    for lane in ("fetch", "react", "run"):
+        lanes.run_lane(runtime, clock, lane, runner=commands)
+    lanes.run_lane(runtime, clock, "bulk", runner=commands)
+    started = run_log.start(
+        runtime.paths,
+        job_name="morning_run",
+        lane="run",
+        target=DAY - timedelta(days=1),
+        due_at=None,
+        attempt=1,
+        trigger="manual",
+        started_at=clock.now(),
+        code_commit=None,
+    )
+    clock.time = eastern(6, 6)
+
+    lines = status.lines(runtime, clock.now())
+
+    assert lines[2:7] == [
+        "Lanes",
+        "  fetch  last started 6 minutes ago, NOT BEING STARTED",
+        "  react  last started 6 minutes ago, NOT BEING STARTED",
+        "  run    last started 6 minutes ago, NOT BEING STARTED, running morning_run for 4 min",
+        "  bulk   last started 6 minutes ago, NOT BEING STARTED",
+    ]
+    assert lines[8] == "Runs today"
+    assert lines[9].split() == ["06:00", "morning_chain.collect", "for", "2026-11-19", "success", "2", "min"]
+    assert lines[11].split(maxsplit=7) == [
+        *["06:02", "morning_chain.parse", "for", "2026-11-19", "failed", "0", "s"],
+        "Its command ended with code 1 and printed nothing.",
+    ]
+    assert "  morning_chain.parse for 2026-11-19: failed, to be tried again at 06:07" in lines
+    assert "  morning_chain.score for 2026-11-19: waits for morning_chain.parse" in lines
+    assert "  morning_chain.audit for 2026-11-19: waits for morning_chain.score" in lines
+    assert not any("morning_run for 2026-11-19" in line for line in lines)
+    assert started.status == "running"
