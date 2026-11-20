@@ -44,6 +44,8 @@ awake_after_last_pull_minutes = 10
 #   unreachable_minutes       no source answering for this long on a game day is a problem, sent as
 #                             one alert
 #   min_free_gb               less free disk than this is a problem
+#   backup_old_hours          the health summary warns when the newest copy of the archive in the
+#                             backup is older than this
 #   pulse_from                on a game day the fetch lane signals healthchecks.io from this Eastern
 #   pulse_every_minutes       time to the last tip, this often
 [alerts]
@@ -56,8 +58,19 @@ job_failing_minutes = 15
 host_stopped_hours = 3.0
 unreachable_minutes = 60
 min_free_gb = 20
+backup_old_hours = 36
 pulse_from = "09:00"
 pulse_every_minutes = 5
+
+# The weekly tidy step.
+#
+#   keep_logs_days   a day's folder of job logs is deleted once it is this old
+#   keep_exports     this many weekly exports are kept, here and in the backup
+#   check_files      this many archive files are compared with their hashes each week
+[tidy]
+keep_logs_days = 30
+keep_exports = 8
+check_files = 200
 
 # The rules every daily job shares.
 #
@@ -74,6 +87,8 @@ catch_up_days = 7
 #   lane        fetch, react, run or bulk
 #   due         "every_minute": each time cron starts the lane
 #               "daily": once for each day, from the Eastern time in `at`
+#   on          for a daily job that runs once a week, its day: "monday". After a week asleep it
+#               runs once, on the next morning the laptop is awake
 #   command     the swish command that does the work: ["collect", "daily"] is `swish collect daily`.
 #               It must be safe to run twice. The word {date} is replaced by the day the run is for
 #   waits_for   daily jobs that must have succeeded for the same day first. A job that fails holds
@@ -144,13 +159,23 @@ due = "daily"
 at = "06:00"
 command = ["collect", "daily"]
 
-# Step 7. The health summary: yesterday's pulls and credits, the lanes, this chain and the disk. More
-# items arrive with the parsers, the projections and the backups.
+# Step 7. The health summary: yesterday's pulls and credits, the lanes, this chain, the backup's age
+# and the disk. More items arrive with the parsers and the projections.
 [jobs."morning_chain.check"]
 lane = "bulk"
 due = "daily"
 at = "06:00"
 command = ["health", "{date}"]
+waits_for = ["morning_chain.collect"]
+
+# Step 8. Copies the archive files the backup doesn't have yet to the backup target, which is named in
+# the settings file outside the repository. With no target, or with its drive unplugged, the step says
+# so and the health summary reports the backup's age.
+[jobs."morning_chain.back_up"]
+lane = "bulk"
+due = "daily"
+at = "06:00"
+command = ["backup", "daily"]
 waits_for = ["morning_chain.collect"]
 
 # The last step tells healthchecks.io that the chain finished. With no signal by noon, it emails.
@@ -170,3 +195,26 @@ lane = "bulk"
 due = "daily"
 at = "06:00"
 command = ["db", "copy"]
+
+# The Monday chain: the weekly jobs. Each is due on Mondays after the morning chain, or on the next
+# morning the laptop is awake. The reference, refit and report steps arrive with their components.
+
+# Step 4. Exports the schemas that can't be rebuilt from the archive (ops, model and output) to
+# Parquet, and copies them to the backup with the seed files and a bundle of the repository.
+[jobs."monday_chain.export"]
+lane = "bulk"
+due = "daily"
+on = "monday"
+at = "06:00"
+command = ["backup", "weekly"]
+waits_for = ["morning_chain.back_up"]
+
+# Step 5. Deletes job logs and exports that have had their time, and compares a sample of archive
+# files with their hashes. What it keeps is under [tidy].
+[jobs."monday_chain.tidy"]
+lane = "bulk"
+due = "daily"
+on = "monday"
+at = "06:00"
+command = ["tidy"]
+waits_for = ["monday_chain.export"]

@@ -238,7 +238,10 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish deploy` | Tests the newest commit on main, then moves the live copy to it. `--check` tests and changes nothing, `--commit` picks an earlier commit |
 | `uv run swish status` | When each lane last started, what ran today, which daily jobs are not done and which problems are open |
 | `uv run swish alerts` | The problems that are open. `--test` sends a test message to the phone and a signal to each healthchecks.io check |
-| `uv run swish health` | Works out and prints the day's health summary: pulls, credits, lanes, the morning chain and disk. The morning chain runs it each day |
+| `uv run swish health` | Works out and prints the day's health summary: pulls, credits, lanes, the morning chain, backups and disk. The morning chain runs it each day |
+| `uv run swish backup status` | Where the backup goes, and when the archive and the weekly export were last copied there |
+| `uv run swish backup daily` and `weekly` | The morning chain's back up step, which copies new archive files, and the Monday chain's export step, which exports the tables that can't be rebuilt and copies them with the seed files and a bundle of the repository |
+| `uv run swish backup restore --to FOLDER` | The restore drill: builds a home folder from the backup and compares its database with the original. See `docs/restoring.md` |
 | `uv run swish run JOB` | Starts one job from `config/jobs.toml` now, under its lane's lock. `--date 2026-11-18` picks the day a daily job is run for |
 | `uv run swish pause` | Pauses the react, run and bulk lanes for maintenance. Name lanes to pause only those, or `--all` to pause fetch too. `uv run swish resume` undoes it |
 | `uv run swish lane NAME` | One start of the fetch, react, run or bulk lane: runs its jobs that are due and not done. Cron runs this every minute |
@@ -248,6 +251,7 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish db migrate` | Applies the migrations the database hasn't had |
 | `uv run swish db seed` | Reloads the lookup tables from `database/seeds` |
 | `uv run swish db copy` | Makes a fresh working copy of the database, which backtests, notebooks and other long readers open |
+| `uv run swish db export` | Writes the ops, model and output schemas to Parquet under the data folder's `exports`, with a manifest of every table's row count |
 | `uv run swish db view` | Opens a copy of the database in the browser, to look at and query |
 | `uv run swish collect daily` | The daily run: the schedule, last night's games, second pulls, and whatever an earlier day still owes. `--dry-run` prints the plan. With `--spend` it also buys back yesterday's missed labeled odds snapshots |
 | `uv run swish collect timed` | The timed run: the injury reports, lineups polls and referee page polls due at this minute. `--watch` keeps going until just after the day's last tip, `--dry-run` prints what is due. With `--spend` it also fetches the odds and prop snapshots, which cost credits |

@@ -5,15 +5,16 @@ from datetime import UTC, datetime
 
 import typer
 
-from swish.common import Runtime, report_run
+from swish.common import EASTERN, Runtime, report_run
 from swish.db.connection import connect
 from swish.db.copies import refresh_working_copy
+from swish.db.exports import export_schemas
 from swish.db.migrations import applied_migrations, migrate, pending_migrations, read_migrations
 from swish.db.seeds import load_seeds
 from swish.db.viewer import VIEWER_URL, open_viewer
 
 app = typer.Typer(
-    help="The database: apply migrations, load seed files, show its state, copy it and browse it.",
+    help="The database: apply migrations, load seed files, show its state, copy it, export it and browse it.",
     no_args_is_help=True,
 )
 
@@ -94,6 +95,22 @@ def copy_command(context: typer.Context) -> None:
     took = time.monotonic() - began
     typer.echo(f"The working copy is at {file}: {megabytes:.1f} MB, copied in {took:.2f} seconds.")
     report_run(message=f"{megabytes:.1f} MB copied in {took:.2f} s")
+
+
+@app.command("export")
+def export_command(context: typer.Context) -> None:
+    """Write the tables that can't be rebuilt from the archive to Parquet files under `exports`.
+
+    These are the ops, model and output schemas. The Monday chain does this each week and copies the
+    files to the backup, which is `swish backup weekly`.
+    """
+    runtime: Runtime = context.obj
+    now = datetime.now(UTC)
+    folder = runtime.paths.exports / now.astimezone(EASTERN).date().isoformat()
+    made = export_schemas(runtime.paths, folder, now, runtime.checkout.commit)
+    for table in made.exported:
+        typer.echo(f"{table.name:<28}{table.rows:>10,} rows")
+    typer.echo(f"Exported {len(made.exported)} tables to {made.folder}.")
 
 
 @app.command("view")

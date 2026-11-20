@@ -5,13 +5,13 @@ Lanes, jobs, the run queue, alerts, the health summary and deploy.
 - Design: [Scheduler](https://docs.google.com/document/d/1dSMqilE7oqz1ozIgC_x8L93159iwZ1p5DiAaTuVWcJY/edit?tab=t.6kw4h0apl3z0)
 - May import from: every folder above it, because it starts their commands.
 
-**Status:** steps J2 to J6 and the deploy command. J3, the working copy of the database and the record
+**Status:** steps J2 to J6, J8 and the deploy command. J3, the working copy of the database and the record
 of long waits, lives in `swish.db`. The lanes run the jobs in `config/jobs.toml` and keep the run
 log. Cron starts them from the live copy once `swish cron install` has run. The fetch lane makes the
 collectors' timed pulls, and the bulk lane runs the morning chain, which so far is its collect step,
-the health summary, the signal to healthchecks.io and the working copy. The react lane watches for
-problems and sends alerts and the morning message to the phone. The run queue arrives with the
-projections, step J7, and the backups with step J8.
+the health summary, the back up step, the signal to healthchecks.io and the working copy, and on
+Mondays the export and tidy steps. The react lane watches for problems and sends alerts and the
+morning message to the phone. The run queue arrives with the projections, step J7.
 
 ## What is here
 
@@ -27,8 +27,10 @@ projections, step J7, and the backups with step J8.
 | `alerts.py` | The alert rules: one alert for one problem, three messages an hour at most, quiet hours. The alerts file, and its copy in `ops.alerts`. |
 | `phone.py`, `web.py` | Sends a message through Pushover and writes down every message made. `web.py` is the one place a request to Pushover or healthchecks.io is made. |
 | `morning.py` | Builds the morning message from the open alerts and the health summary. |
-| `health.py` | The daily health summary: one item each for pulls, credits, lanes, the morning chain and disk. Kept in a file and in `ops.health_checks`. |
+| `health.py` | The daily health summary: one item each for pulls, credits, lanes, the morning chain, backups and disk. Kept in a file and in `ops.health_checks`. |
 | `pulse.py` | The two signals to healthchecks.io: the morning chain's, and the game-day pulse with its pause after the last tip. |
+| `backup.py` | The daily copy of new archive files to the backup target, the weekly export with the seed files and a bundle of the repository, and the restore that builds a home folder from the backup and compares it with the original. |
+| `tidy.py` | The weekly tidy step: deletes old job logs and exports, and compares a sample of archive files with their hashes. |
 | `deploy.py` | `swish deploy`: tests a commit in a test copy, rehearses its migrations, then holds, moves and migrates the live copy. |
 | `cli.py` | The scheduler's commands. |
 
@@ -69,6 +71,32 @@ after days asleep and skipping are the rules every daily job has.
   fetches only what is still owed.
 - `tests/integration/test_morning_chain.py` runs the real collect step through the real bulk lane:
   two days asleep, and a morning without a network.
+
+## Backups and the Monday chain
+
+`docs/restoring.md` is the guide for a person, and
+`docs/decisions/2026-11-20-how-backups-and-restores-work.md` gives the reasons. For someone changing
+the code:
+
+- **A weekly job is a daily job with `on = "monday"`.** It is due for the last Monday that has come,
+  so after a Monday asleep it runs once on the next morning awake, after the jobs it waits for have
+  run for that Monday. It gets fresh tries each morning until it is done. A job that runs every day
+  can't wait for one, and the jobs file is refused if it tries.
+- **The Monday chain** is the jobs named `monday_chain.<step>`. The export step waits for the morning
+  chain's back up step, and the tidy step for the export.
+- **The target is never created.** `backup.missing` says why it can't be used. A step with no target
+  reports itself as partial with `report_run`, so it is not retried and holds nothing back, and the
+  health summary's `backups` item carries the warning.
+- **Only the archive, the exports, the seed files and a bundle of the repository are copied.** A new
+  folder under the data folder that can't be rebuilt needs a line in `backup.py` and in
+  `docs/restoring.md`.
+- **A new table in ops, model or output is exported without any change here.** `swish.db.exports`
+  lists the tables from the database. A new schema that can't be rebuilt is added to
+  `EXPORTED_SCHEMAS`.
+- **The tidy step deletes only dated folders under `logs` and `exports`.** Anything else it should
+  delete is added to `tidy.tidy` with a setting under `[tidy]` for how long it is kept.
+- `tests/scheduler/test_backup.py` restores a home folder from a backup and compares every table,
+  and `tests/scheduler/test_weekly_jobs.py` holds the rules for a weekly job.
 
 ## Alerts, the morning message and the outside watcher
 

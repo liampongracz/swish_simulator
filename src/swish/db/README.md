@@ -17,9 +17,10 @@ The one door to the database, the migration runner and the seed loader.
 | `schema.py` | `schema_snapshot`: everything a database defines, for comparing two databases. |
 | `copies.py` | `copy_database`: a copy made while no program is part way through a write. It can read another environment's database. Also the working copy: `refresh_working_copy` makes it and `read_copy` opens it read-only. |
 | `visit_log.py` | The record of long waits for the database and slow visits to it, under `logs/<day>/database.jsonl`. |
+| `exports.py` | The weekly export: the ops, model and output schemas as Parquet with a manifest of every table's row count and fingerprint. Also loading one into a new database and comparing the two. |
 | `viewer.py` | Copies the database between two visits and opens DuckDB's browser UI on the copy. |
 | `queries.py` | Every SQL statement this folder runs. |
-| `cli.py` | The `swish db` commands: `migrate`, `seed`, `status`, `copy` and `view`. |
+| `cli.py` | The `swish db` commands: `migrate`, `seed`, `status`, `copy`, `export` and `view`. |
 
 ## How other components use it
 

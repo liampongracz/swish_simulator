@@ -79,7 +79,8 @@ def test_a_lane_prints_a_line_for_each_run_it_wrote_down_and_nothing_otherwise(
     # It is past 6:00 AM, so the bulk lane runs the morning's collect step and makes the working copy.
     bulk = swish.invoke(app, ["lane", "bulk"])
     assert bulk.exit_code == 0, bulk.output
-    collect, check, signal, working_copy = bulk.output.splitlines()
+    collect, check, back_up, signal, working_copy = bulk.output.splitlines()
+    assert back_up == "morning_chain.back_up for 2026-11-19: partial: not backed up: no backup target is set"
     assert check.startswith("morning_chain.check for 2026-11-19: success: ")
     assert signal == "morning_chain.signal for 2026-11-19: partial: not sent: healthchecks.io is not set up"
     assert re.fullmatch(r"morning_chain.collect for 2026-11-19: success: \d+ saved, for 2026-11-19", collect)
@@ -93,6 +94,7 @@ def test_a_lane_prints_a_line_for_each_run_it_wrote_down_and_nothing_otherwise(
         "morning_message",
         "morning_chain.collect",
         "morning_chain.check",
+        "morning_chain.back_up",
         "morning_chain.signal",
         "working_copy",
     ]
@@ -132,7 +134,7 @@ def test_run_says_when_a_job_does_not_exist_or_fails(swish: CliRunner, home: Pat
     assert (
         "There is no job called morning_chain. The jobs are: keep_awake, timed_pulls, pulse, load_logs, "
         "load_run_log, watch, morning_message, morning_chain.collect, morning_chain.check, "
-        "morning_chain.signal, working_copy."
+        "morning_chain.back_up, morning_chain.signal, working_copy, monday_chain.export, monday_chain.tidy."
     ) in str(unknown.exception)
 
     # With no database to load into, the job fails, and the command says where its log is.
@@ -213,6 +215,7 @@ def test_status_shows_the_lanes_and_todays_runs(swish: CliRunner, clock: FakeClo
         "  morning_message for 2026-11-19: due now, try 1\n"
         "  morning_chain.collect for 2026-11-19: due now, try 1\n"
         "  morning_chain.check for 2026-11-19: waits for morning_chain.collect\n"
+        "  morning_chain.back_up for 2026-11-19: waits for morning_chain.collect\n"
         "  morning_chain.signal for 2026-11-19: waits for morning_chain.check\n"
         "  working_copy for 2026-11-19: due now, try 1\n"
         "\n"

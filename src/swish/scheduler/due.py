@@ -8,6 +8,8 @@ daily run, catch-up after days asleep and a retry are all the same rule:
 - **A job that failed** is tried again after each wait in the jobs file, counted from when it failed.
   After the last one it is given up until its time comes round the next day, when it gets a fresh set
   of tries.
+- **A weekly job** is a daily job with a day of the week. It is due for the last time that day came,
+  so after a Monday asleep it runs on the next morning the laptop is awake, once.
 - **A job that waits for another** starts once the other is done for the same day. If the other is
   given up, the job is skipped, and one line in the run log says so.
 - **A job due every minute** is simply started each time cron starts its lane.
@@ -22,6 +24,7 @@ from datetime import date, datetime, time, timedelta
 from typing import Literal
 
 from swish.common import EASTERN, JobSettings, JobsSettings, Lane
+from swish.common.settings import WEEKDAYS
 from swish.scheduler.run_log import Run, Trigger
 
 Standing = Literal["not_due", "done", "running", "due", "waiting", "given_up", "skipped", "to_skip"]
@@ -58,10 +61,23 @@ def due_time(job: JobSettings, target: date) -> datetime:
     return datetime.combine(target, clock_time(job.at), tzinfo=EASTERN)
 
 
-def latest_target(job: JobSettings, now: datetime) -> date:
-    """The newest day a daily job is due for: today once its time has come, or else yesterday."""
+def latest_round(job: JobSettings, now: datetime) -> date:
+    """The day a daily job's time last came round: today once it has, or else yesterday."""
     today = now.astimezone(EASTERN).date()
     return today if now >= due_time(job, today) else today - timedelta(days=1)
+
+
+def runs_on(job: JobSettings, day: date) -> bool:
+    """Whether a daily job is due for this day. A weekly job is due for one day of the week."""
+    return job.on is None or WEEKDAYS[day.weekday()] == job.on
+
+
+def latest_target(job: JobSettings, now: datetime) -> date:
+    """The newest day a daily job is due for. For a weekly job that is the last time its day came."""
+    day = latest_round(job, now)
+    while not runs_on(job, day):
+        day -= timedelta(days=1)
+    return day
 
 
 class _Rules:
@@ -77,6 +93,9 @@ class _Rules:
     def targets(self, job: JobSettings) -> list[date]:
         """The days a daily job is due for, oldest first."""
         latest = latest_target(job, self.now)
+        if job.on is not None:
+            # A weekly job that was missed runs once, for its latest day, however long the gap was.
+            return [latest] if latest >= self.first_day else []
         earliest = max(self.first_day, latest - timedelta(days=self.jobs.daily.catch_up_days))
         return [earliest + timedelta(days=n) for n in range((latest - earliest).days + 1)]
 
@@ -111,8 +130,9 @@ class _Rules:
         if any(run.status == "running" for run in runs):
             return standing("running")
 
-        # This round of tries began when the job's time last came round.
-        round_began = due_time(job, latest_target(job, self.now))
+        # This round of tries began when the job's time last came round. That is every day for a
+        # weekly job too, so one that failed on Monday gets fresh tries on Tuesday morning.
+        round_began = due_time(job, latest_round(job, self.now))
         this_round = [run for run in runs if run.started_at >= round_began]
 
         waiting_for: str | None = None
@@ -133,7 +153,7 @@ class _Rules:
             trigger: Trigger = "schedule"
             if any(run.failed and run.trigger != "manual" for run in runs):
                 trigger = "retry"
-            elif target < latest_target(job, self.now):
+            elif target < latest_round(job, self.now):
                 trigger = "catch_up"
             return standing("due", attempt=attempt, trigger=trigger)
         waits = self.jobs.daily.retry_after_seconds

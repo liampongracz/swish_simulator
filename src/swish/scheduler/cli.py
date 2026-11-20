@@ -3,13 +3,27 @@
 import subprocess
 from collections import Counter
 from datetime import date, datetime
+from pathlib import Path
 from typing import Annotated, cast
 
 import typer
 
 from swish.common import EASTERN, LANES, Clock, Lane, Runtime, SystemClock, cron, report_run
 from swish.common.doctor import Status, check_cron, check_wake
-from swish.scheduler import alerts, awake, health, job_runs, lanes, morning, phone, pulse, status, watch
+from swish.scheduler import (
+    alerts,
+    awake,
+    backup,
+    health,
+    job_runs,
+    lanes,
+    morning,
+    phone,
+    pulse,
+    status,
+    tidy,
+    watch,
+)
 from swish.scheduler import deploy as deploying
 from swish.scheduler.run_log import Run
 from swish.scheduler.web import Web, new_web
@@ -391,6 +405,166 @@ def show_alerts(
         return
     for line in status.alert_lines(runtime, now)[1:]:
         typer.echo(line.removeprefix("  "))
+
+
+backup_app = typer.Typer(
+    help="Backups of the archive and of the tables that can't be rebuilt, and restoring from one.",
+    no_args_is_help=True,
+)
+
+
+def _no_target(runtime: Runtime) -> str | None:
+    """Why nothing can be copied to the backup now, in words for a person. None if it can."""
+    place = backup.target(runtime)
+    if place is None:
+        return (
+            f"{backup.NOT_SET}. Add a [backup] table with `target` to {runtime.paths.settings_file}, "
+            "naming a folder that exists"
+        )
+    return backup.missing(place)
+
+
+@backup_app.command("daily")
+def backup_daily(context: typer.Context) -> None:
+    """Copy the archive files the backup doesn't have yet. The morning chain's back up step."""
+    runtime: Runtime = context.obj
+    why = _no_target(runtime)
+    if why is not None:
+        typer.echo(f"Nothing was backed up: {why}.")
+        report_run(message=f"not backed up: {why.split('.')[0]}", partial=True)
+        return
+    result = backup.copy_archive(runtime, new_clock().now())
+    place = backup.target(runtime)
+    assert place is not None
+    typer.echo(
+        f"{result.copied:,} archive files copied to {place.archive} ({result.megabytes:.1f} MB). "
+        f"The backup already had {result.already:,}."
+    )
+    report_run(rows=result.copied, message=f"{result.copied:,} files copied, {result.megabytes:.1f} MB")
+
+
+@backup_app.command("weekly")
+def backup_weekly(context: typer.Context) -> None:
+    """Export the tables that can't be rebuilt, and copy them to the backup with the seed files and
+    a bundle of the repository. The Monday chain's export step."""
+    runtime: Runtime = context.obj
+    now = new_clock().now()
+    made = backup.export(runtime, now)
+    rows = sum(table.rows for table in made.exported)
+    typer.echo(f"Exported {len(made.exported)} tables, {rows:,} rows, to {made.folder}.")
+    why = _no_target(runtime)
+    if why is not None:
+        typer.echo(f"The export was not copied to the backup: {why}.")
+        report_run(
+            rows=len(made.exported), message=f"exported, not copied: {why.split('.')[0]}", partial=True
+        )
+        return
+    copied = backup.copy_weekly(runtime, made, now)
+    place = backup.target(runtime)
+    assert place is not None
+    typer.echo(f"Copied the export and {copied.seed_files} seed files to {place.folder}.")
+    if copied.bundle_problem is not None:
+        typer.echo(f"The repository was not bundled: {copied.bundle_problem}.")
+        report_run(rows=len(made.exported), message="copied, without the repository", partial=True)
+        return
+    typer.echo(f"Bundled the repository to {place.repository / backup.BUNDLE}.")
+    report_run(rows=len(made.exported), message=f"{len(made.exported)} tables, {rows:,} rows")
+
+
+def _age(now: datetime, then: datetime | None) -> str:
+    if then is None:
+        return "never"
+    hours = (now - then).total_seconds() / 3600
+    when = f"{then.astimezone(EASTERN):%b %-d at %-I:%M %p} Eastern"
+    return f"{when}, {hours:.0f} hours ago" if hours < 48 else f"{when}, {hours / 24:.0f} days ago"
+
+
+@backup_app.command("status")
+def backup_status(context: typer.Context) -> None:
+    """Show where the backup goes, and when the archive and the export were last copied there."""
+    runtime: Runtime = context.obj
+    now = new_clock().now()
+    place = backup.target(runtime)
+    state = backup.read_state(runtime.paths)
+    if place is None:
+        typer.echo(f"Target: not set. Add a [backup] table with `target` to {runtime.paths.settings_file}.")
+    else:
+        why = backup.missing(place)
+        typer.echo(f"Target: {place.folder}" + (f" (not there now: {why})" if why else ""))
+    typer.echo(f"Archive last copied: {_age(now, state.archive_at)}")
+    if state.archive_at is not None:
+        typer.echo(f"  The backup then held {state.archive_files:,} archive files.")
+    typer.echo(f"Export last copied: {_age(now, state.export_at)}")
+
+
+@backup_app.command("restore")
+def backup_restore(
+    context: typer.Context,
+    to: Annotated[Path, typer.Option("--to", help="A new or empty folder to build the home folder in.")],
+) -> None:
+    """Build a home folder from the backup, and compare its database with the original.
+
+    The archive is copied back, and the database is built from the migrations, the seed files and the
+    newest export. Nothing in the real home folder is read or changed. This is the restore drill.
+    """
+    runtime: Runtime = context.obj
+    restored = backup.restore(runtime, to)
+    made = restored.export
+    typer.echo(f"Restored to {restored.home}")
+    typer.echo(
+        f"  Archive: {restored.archive.copied:,} files, {restored.archive.megabytes:.1f} MB. "
+        f"{restored.archive_hashed:,} of them were compared with their hashes."
+    )
+    typer.echo(
+        f"  Database: built from the migrations, {restored.seeds} seed files and the export of "
+        f"{made.exported_at.astimezone(EASTERN):%b %-d at %-I:%M %p} Eastern."
+    )
+    for table in restored.compared:
+        typer.echo(f"    {table.name:<28}{table.rows:>10,} rows")
+    if restored.to_build:
+        rows = sum(table.rows for table in restored.to_build)
+        typer.echo(
+            f"  {len(restored.to_build)} tables are built from the archive and are empty here until it is "
+            f"parsed again. They held {rows:,} rows in the original."
+        )
+    if restored.newer_files:
+        typer.echo(
+            f"  {restored.newer_files:,} archive files saved since the export were then added to the "
+            "list of files."
+        )
+    for problem in restored.archive_problems:
+        typer.echo(f"  Archive: {problem}", err=True)
+    for difference in restored.differences:
+        typer.echo(f"  Database: {difference}", err=True)
+    if restored.differences or restored.archive_problems:
+        typer.echo("The restored copy does not match the original.", err=True)
+        raise typer.Exit(1)
+    typer.echo(
+        f"Every one of the {len(restored.compared)} tables matches the original as it was at the export."
+    )
+    typer.echo(f"Delete {restored.home} when you have looked at it.")
+
+
+def tidy_command(context: typer.Context) -> None:
+    """Delete old job logs and old exports, and compare a sample of archive files with their hashes.
+    The Monday chain's tidy step."""
+    runtime: Runtime = context.obj
+    done = tidy.tidy(runtime, new_clock().now())
+    typer.echo(
+        f"Deleted {done.log_days_deleted} days of old job logs and {done.exports_deleted} old exports. "
+        f"Compared {done.files_checked:,} archive files with their hashes."
+    )
+    words = f"{done.log_days_deleted} log days and {done.exports_deleted} exports deleted"
+    if done.problems:
+        for problem in done.problems:
+            typer.echo(problem, err=True)
+        typer.echo(
+            f"{len(done.problems)} problems in the archive. `uv run swish live archive check` lists them.",
+            err=True,
+        )
+        report_run(message=f"{len(done.problems)} problems in the archive")
+        raise typer.Exit(1)
+    report_run(rows=done.log_days_deleted + done.exports_deleted, message=words)
 
 
 def load_run_log(
