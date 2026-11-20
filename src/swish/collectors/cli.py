@@ -9,7 +9,7 @@ import shutil
 import subprocess
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Annotated
 
 import typer
@@ -203,40 +203,39 @@ def _day(value: str, option: str) -> date:
         raise CollectorError(f'{option} "{value}" is not a date. Write it like 2026-11-09.') from None
 
 
-# A run that waits out blocks slows down after each one, to at most this gap between two requests.
-_SLOWEST_GAP_SECONDS = 30.0
-# Each block makes the gap this much longer.
-_SLOWER_BY = 1.5
-# The gap is picked at random from the pace to this many seconds more.
+# A run that keeps going asks a host again this long after it blocked the run. While the host is still
+# blocked, each try waits the next time in the list, and the last one is kept. A try that gets files
+# through starts the list again. The NBA lets about 600 requests through before a block, at any pace, so
+# how soon a run asks again is what sets the backfill's speed.
+_BLOCK_WAITS_SECONDS = (600, 1200, 2400, 3600)
+# A run asks again this long after the wait, so that the host's own stop is surely over.
+_AFTER_BLOCK_SECONDS = 30
+# The gap of a run paced with --gap is picked at random from the gap to this many seconds more.
 _GAP_SPREAD_SECONDS = 2.0
-# A run waits this long past the end of a block before asking again.
-_AFTER_BLOCK_SECONDS = 60
 
 
-def _paced(settings: Settings, hosts: Iterable[str], gap: float | None) -> Settings:
-    """The settings with at least ``gap`` seconds between two requests to each of ``hosts``.
+def _paced(
+    settings: Settings, hosts: Iterable[str], gap: float | None, stop_for: int | None = None
+) -> Settings:
+    """The settings for one run: at least ``gap`` seconds between two requests to each of ``hosts``, and
+    a host left alone for ``stop_for`` seconds after failures in a row.
 
     A host whose own gap is longer keeps it. Only this run is paced so, not the other programs.
     """
-    if gap is None:
+    if gap is None and stop_for is None:
         return settings
     rules = dict(settings.collectors.hosts)
     for name in hosts:
         rule = rules[name]
-        rules[name] = rule.model_copy(
-            update={
-                "min_gap_seconds": max(rule.min_gap_seconds, gap),
-                "max_gap_seconds": max(rule.max_gap_seconds, gap + _GAP_SPREAD_SECONDS),
-            }
-        )
+        update: dict[str, float | int] = {}
+        if gap is not None:
+            update["min_gap_seconds"] = max(rule.min_gap_seconds, gap)
+            update["max_gap_seconds"] = max(rule.max_gap_seconds, gap + _GAP_SPREAD_SECONDS)
+        if stop_for is not None:
+            update["stop_for_seconds"] = stop_for
+        rules[name] = rule.model_copy(update=update)
     collectors = settings.collectors.model_copy(update={"hosts": rules})
     return settings.model_copy(update={"collectors": collectors})
-
-
-def _slower(settings: Settings, hosts: Iterable[str], gap: float | None) -> float:
-    """The pace after a block: half as slow again as the pace that was blocked."""
-    widest = max((settings.collectors.hosts[name].max_gap_seconds for name in hosts), default=1.0)
-    return min(_SLOWEST_GAP_SECONDS, max(gap or 0.0, widest) * _SLOWER_BY)
 
 
 @app.command("games")
@@ -284,6 +283,8 @@ def games_command(
     awake = None
 
     rounds = 0
+    # How many tries in a row have found a host still blocked.
+    still_blocked = 0
     while True:
         rounds += 1
         plan = games.plan(paths, start, end)
@@ -302,7 +303,7 @@ def games_command(
 
         jobs = plan.jobs
         hosts = sorted({job.request.host for job in jobs})
-        settings = _paced(runtime.settings, hosts, gap)
+        settings = _paced(runtime.settings, hosts, gap, _BLOCK_WAITS_SECONDS[0] if keep_going else None)
         typer.echo(
             f"{span}: {_many(len(plan.games), 'finished game')}, {_many(len(jobs) + plan.held, 'file')}. "
             f"{plan.held:,} already saved, {len(jobs):,} to fetch."
@@ -337,6 +338,7 @@ def games_command(
             if awake is not None:
                 typer.echo("The Mac is kept awake while this runs, as long as its lid stays open.")
 
+        began = clock.now()
         outcomes, stopped = _fetch_games(runtime, settings, clock, plan.games, jobs)
         counts = Counter(outcome.result for outcome in outcomes)
         typer.echo(
@@ -350,19 +352,22 @@ def games_command(
                 "fetched again by the next run."
             )
         if keep_going and stopped:
-            until = max(stopped.values())
-            gap = _slower(runtime.settings, hosts, gap)
-            for name, when in sorted(stopped.items()):
-                typer.echo(
-                    f"{name} failed several requests in a row, so swish is leaving it alone until "
-                    f"{_local(when)}."
-                )
+            now = clock.now()
+            saved = counts[Result.SAVED]
+            still_blocked = 0 if saved else min(still_blocked + 1, len(_BLOCK_WAITS_SECONDS) - 1)
+            again = max(max(stopped.values()), now + timedelta(seconds=_BLOCK_WAITS_SECONDS[still_blocked]))
+            again += timedelta(seconds=_AFTER_BLOCK_SECONDS)
+            minutes = round((now - began).total_seconds() / 60)
             typer.echo(
-                f"Waiting until then, and carrying on with {gap:g} to {gap + _GAP_SPREAD_SECONDS:g} seconds "
-                "between requests. Ctrl-C stops the run, and the same command carries on from there."
+                f"{' and '.join(sorted(stopped))} stopped answering at {_local(now)}, after "
+                f"{_many(saved, 'file')} saved in {_many(minutes, 'minute')}. "
+                f"Asking again at {_local(again)}."
             )
+            if still_blocked:
+                typer.echo("  The last try found it still blocked, so this wait is longer.")
+            typer.echo("  Ctrl-C stops the run, and the same command carries on from there.")
             try:
-                clock.sleep((until - clock.now()).total_seconds() + _AFTER_BLOCK_SECONDS)
+                clock.sleep((again - clock.now()).total_seconds())
             except KeyboardInterrupt:
                 typer.echo("Stopped while waiting. Run the same command again to carry on.")
                 raise typer.Exit(130) from None
