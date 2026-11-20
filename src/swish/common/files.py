@@ -1,4 +1,4 @@
-"""Copying a large file quickly."""
+"""Copying a large file quickly, and how much room the disk has."""
 
 import shutil
 import subprocess
@@ -20,3 +20,8 @@ def clone_file(source: Path, target: Path) -> None:
         done = None
     if done is None or done.returncode != 0:
         shutil.copyfile(source, target)
+
+
+def free_gb(folder: Path) -> float:
+    """How many gigabytes are free on the disk that holds ``folder``."""
+    return shutil.disk_usage(folder).free / 1e9

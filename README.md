@@ -12,10 +12,14 @@ The design lives in the design doc, one tab per component. The folder layout is 
 can save a response, list what it holds and rebuild its manifest. `swish collect daily` fetches the
 schedule, last night's games and the second pulls, records every pull in the pull log, and catches up after
 a gap. `swish collect timed` fetches injury reports, the lineups file, the referee page and the odds and
-prop snapshots at their minutes, and counts the credits the odds cost. Both are typed by hand for now.
-`swish deploy` moves the live copy to a tested commit. Scheduler step J2 is built too: `swish lane` is one
-start of a lane, which runs the jobs in `config/jobs.toml` that are due and not done, and every run goes
-in the run log. The backfill arrives with step C7, and the crontab lines that start the lanes with step J4.
+prop snapshots at their minutes, and counts the credits the odds cost. `swish deploy` moves the live copy
+to a tested commit. Scheduler steps J2 to J5 are built too: `swish lane` is one start of a lane, which runs
+the jobs in `config/jobs.toml` that are due and not done, every run goes in the run log, and long readers
+have a working copy of the database of their own. `swish cron install` has cron start the four lanes from
+the live copy every minute. The fetch lane then makes the timed pulls by itself, and the bulk lane starts
+the morning chain at 6:00 AM Eastern, or when the laptop next wakes. The chain's first step is the daily
+run, and its other steps are added as the parsers and the rest are built. The backfill arrives with step
+C7.
 
 ## Where things are
 
@@ -181,8 +185,11 @@ for its own environment, and never changes a file or folder that exists. It repo
 - the free disk space.
 
 It exits with an error if a check fails. Run from the working clone it creates `data/dev`; the folders
-under `data/live` are created when it runs from the live copy with `SWISH_ENV=live`. The checks for the
-crontab lines and the Mac's wake time arrive with the scheduler.
+under `data/live` are created when it runs from the live copy with `SWISH_ENV=live`.
+
+On the Mac it also says whether the crontab starts the four lanes and whether the laptop is set to wake
+each morning. Both are warnings, with the command that puts each right, because a Mac that is only used
+for development needs neither. `deploy/README.md` has the steps.
 
 ## Setup
 
@@ -229,19 +236,24 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish` | The one command that starts everything; lists what it can do |
 | `uv run swish doctor` | Checks the setup and creates missing folders |
 | `uv run swish deploy` | Tests the newest commit on main, then moves the live copy to it. `--check` tests and changes nothing, `--commit` picks an earlier commit |
-| `uv run swish status` | When each lane last started, what ran today and which daily jobs are not done |
+| `uv run swish status` | When each lane last started, what ran today, which daily jobs are not done and which problems are open |
+| `uv run swish alerts` | The problems that are open. `--test` sends a test message to the phone and a signal to each healthchecks.io check |
+| `uv run swish health` | Works out and prints the day's health summary: pulls, credits, lanes, the morning chain and disk. The morning chain runs it each day |
 | `uv run swish run JOB` | Starts one job from `config/jobs.toml` now, under its lane's lock. `--date 2026-11-18` picks the day a daily job is run for |
 | `uv run swish pause` | Pauses the react, run and bulk lanes for maintenance. Name lanes to pause only those, or `--all` to pause fetch too. `uv run swish resume` undoes it |
 | `uv run swish lane NAME` | One start of the fetch, react, run or bulk lane: runs its jobs that are due and not done. Cron runs this every minute |
+| `uv run swish cron install` | Puts the four lines that start the lanes into the crontab, after asking. `cron show` prints them and says what is set, `cron remove` takes them out |
+| `uv run swish live COMMAND` | Runs a swish command in the live copy, as cron does: `uv run swish live status`, `uv run swish live pause --all` |
 | `uv run swish db status` | Where this environment's database is, and which migrations it has had |
 | `uv run swish db migrate` | Applies the migrations the database hasn't had |
 | `uv run swish db seed` | Reloads the lookup tables from `database/seeds` |
+| `uv run swish db copy` | Makes a fresh working copy of the database, which backtests, notebooks and other long readers open |
 | `uv run swish db view` | Opens a copy of the database in the browser, to look at and query |
 | `uv run swish collect daily` | The daily run: the schedule, last night's games, second pulls, and whatever an earlier day still owes. `--dry-run` prints the plan. With `--spend` it also buys back yesterday's missed labeled odds snapshots |
 | `uv run swish collect timed` | The timed run: the injury reports, lineups polls and referee page polls due at this minute. `--watch` keeps going until just after the day's last tip, `--dry-run` prints what is due. With `--spend` it also fetches the odds and prop snapshots, which cost credits |
 | `uv run swish collect credits` | Shows a day's Odds API credits, planned against charged, and how close each closing snapshot came to its game's start. `--date 2026-11-18` picks the day |
 | `uv run swish collect plan` | Shows a day's plan and where each pull stands. `--date 2026-11-18` picks the day, `--all` lists every pull |
-| `uv run swish collect load-logs` | Brings the database's list of archive files and its pull log up to date |
+| `uv run swish collect load-logs` | Brings the database's list of archive files and its pull log up to date. The react lane runs it every minute with `--changed` |
 | `uv run swish collect schedule` | Fetches the season's schedule. `--season 2025-26` fetches a past one |
 | `uv run swish collect games --from 2026-11-09 --to 2026-11-15` | Fetches the eight files of each finished game in those dates. `--dry-run` prints the plan |
 | `uv run swish archive status` | Where the raw archive is, and the files for each source and endpoint |

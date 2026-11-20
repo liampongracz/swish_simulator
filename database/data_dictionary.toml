@@ -79,6 +79,35 @@ message = "Summary or error text"
 code_commit = "Git commit of the copy of the code that ran"
 log_path = "Log file of this run, below the data folder"
 
+[ops.alerts]
+about = "One row per problem the scheduler found, from when it opened to when it cleared. It is loaded from the alerts file the watch job keeps."
+key = ["alert_id"]
+
+[ops.alerts.columns]
+alert_id = "Sequential ID"
+alert_key = "Names the problem, such as lane_stopped/bulk or job_gave_up/morning_chain.collect/2026-11-19. Only one alert per key is open at a time"
+level = "now, morning or log"
+job_name = "Job it concerns; null if none"
+target = "Date or game it concerns; null if none"
+message = "Text of the alert, with what to do next"
+opened_at = "When the problem was first seen"
+last_seen_at = "When it was last seen"
+closed_at = "When it cleared; null while open"
+sent_at = "When it last went to the phone; null if never sent"
+send_count = "Times sent"
+
+[ops.health_checks]
+about = "The daily health summary: one row per item per day, written by the morning chain's check step."
+key = ["check_date", "item"]
+
+[ops.health_checks.columns]
+check_date = "Day the row covers"
+item = "pulls, credits, lanes, morning_chain or disk. games, names, runs, backups and model arrive with the components that own them"
+status = "ok, warn or fail"
+value = "Counts and figures behind the status"
+message = "One line for the morning message; null when ok"
+computed_at = "When the row was written"
+
 [market.books]
 about = "One row per sportsbook, loaded from a seed file. The odds collector asks for the books marked active."
 key = ["book_key"]

@@ -3,6 +3,7 @@
 Only this folder knows where anything sits on disk. Other components may call what is listed here.
 """
 
+from swish.common import cron
 from swish.common.checkout import Checkout
 from swish.common.clock import EASTERN, Clock, SystemClock
 from swish.common.environment import Environment
@@ -14,6 +15,7 @@ from swish.common.programs import DEPLOY_VARIABLE, Program, held, running
 from swish.common.runtime import Runtime, start
 from swish.common.settings import (
     LANES,
+    AlertSettings,
     CollectorsSettings,
     DailyJobsSettings,
     DailySettings,
@@ -21,6 +23,7 @@ from swish.common.settings import (
     JobSettings,
     JobsSettings,
     Lane,
+    LaptopSettings,
     LocalSettings,
     OddsApiSettings,
     OddsSettings,
@@ -34,6 +37,7 @@ __all__ = [
     "DEPLOY_VARIABLE",
     "EASTERN",
     "LANES",
+    "AlertSettings",
     "Checkout",
     "Clock",
     "CollectorsSettings",
@@ -45,6 +49,7 @@ __all__ = [
     "JobSettings",
     "JobsSettings",
     "Lane",
+    "LaptopSettings",
     "LocalSettings",
     "OddsApiSettings",
     "OddsSettings",
@@ -62,6 +67,7 @@ __all__ = [
     "WrongEnvironmentError",
     "clone_file",
     "collecting_report",
+    "cron",
     "held",
     "report_run",
     "running",

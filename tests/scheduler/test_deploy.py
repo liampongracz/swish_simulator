@@ -181,6 +181,7 @@ def test_a_deploy_moves_the_live_copy_and_lets_it_go(
         "live swish doctor",
         "live swish db migrate",
         "live swish db seed",
+        "live swish db copy",
     ]
     assert not (home / "swish_sim_live.hold").exists()
     # The tag gives the date and the time, in Eastern, and GitHub has it too.
@@ -216,7 +217,7 @@ def test_each_program_is_started_for_its_own_copy(
     assert "VIRTUAL_ENV" not in sync.env
 
     # Changes under data/live are made by the live copy's own program.
-    for name in ("live swish doctor", "live swish db migrate", "live swish db seed"):
+    for name in ("live swish doctor", "live swish db migrate", "live swish db seed", "live swish db copy"):
         call = by_name[name]
         assert call.arguments[0] == str(live_copy / ".venv" / "bin" / "swish")
         assert call.cwd == live_copy

@@ -1,20 +1,27 @@
 """What the scheduler's tests share: a runtime with a jobs file of the test's own, and a runner that
 stands in for the jobs' commands."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date, datetime
 from pathlib import Path
 from typing import IO, Any
 
+from pydantic import SecretStr
+
 from swish.common import EASTERN, Environment, JobsSettings, Runtime
 from swish.common.checkout import Checkout
-from swish.common.settings import load_settings
+from swish.common.settings import HealthchecksSettings, PushoverSettings, load_settings
 from swish.scheduler import run_log
 from swish.scheduler.run_log import Run
-from tests.helpers import REPO_ROOT, FakeClock, repo_paths
+from swish.scheduler.web import WebError
+from tests.helpers import FAKE_KEY, REPO_ROOT, FakeClock, repo_paths
 
 DAY = date(2026, 11, 19)
 COMMIT = "0123abc"
+# Stand-ins for the keys and addresses in the outside settings file. None of them is a real one.
+APP_TOKEN, USER_KEY, API_KEY = f"app-{FAKE_KEY}", f"user-{FAKE_KEY}", f"api-{FAKE_KEY}"
+MORNING_URL = "https://hc-ping.com/11111111-fake-fake-fake-111111111111"
+PULSE_URL = "https://hc-ping.com/22222222-fake-fake-fake-222222222222"
 
 
 def eastern(hour: int, minute: int = 0, second: int = 0, day: date = DAY) -> datetime:
@@ -101,3 +108,59 @@ def told(run: Run) -> tuple[str, str | None, str, int, str]:
         run.attempt,
         run.trigger,
     )
+
+
+class FakeWeb:
+    """Stands in for Pushover and healthchecks.io. It notes every request and answers 200, or what a
+    test says for an address that holds a given piece of text."""
+
+    def __init__(self) -> None:
+        self.gets: list[str] = []
+        self.posts: list[tuple[str, dict[str, str], dict[str, str]]] = []
+        self.answers: dict[str, int] = {}
+        # With no network, nothing gets an answer.
+        self.down = False
+
+    def _answer(self, url: str) -> int:
+        if self.down:
+            raise WebError("no answer (ConnectionError)")
+        return next((status for part, status in self.answers.items() if part in url), 200)
+
+    def get(self, url: str, timeout: float = 10.0) -> int:
+        self.gets.append(url)
+        return self._answer(url)
+
+    def post(
+        self,
+        url: str,
+        data: Mapping[str, str] | None = None,
+        headers: Mapping[str, str] | None = None,
+        timeout: float = 10.0,
+    ) -> int:
+        self.posts.append((url, dict(data or {}), dict(headers or {})))
+        return self._answer(url)
+
+    @property
+    def messages(self) -> list[tuple[str, str]]:
+        """The title and text of each message that went to the phone."""
+        return [(form["title"], form["message"]) for url, form, _ in self.posts if "pushover" in url]
+
+
+def with_keys(runtime: Runtime, pushover: bool = True, checks: bool = True, api_key: bool = True) -> Runtime:
+    """The same runtime with stand-in keys for Pushover and addresses for healthchecks.io."""
+    local = runtime.settings.local.model_copy(
+        update={
+            "pushover": PushoverSettings(app_token=SecretStr(APP_TOKEN), user_key=SecretStr(USER_KEY))
+            if pushover
+            else PushoverSettings(),
+            "healthchecks": HealthchecksSettings(
+                morning_chain_url=SecretStr(MORNING_URL),
+                game_day_pulse_url=SecretStr(PULSE_URL),
+                api_key=SecretStr(API_KEY) if api_key else None,
+            )
+            if checks
+            else HealthchecksSettings(),
+        }
+    )
+    settings = runtime.settings.model_copy(update={"local": local})
+    return Runtime(paths=runtime.paths, checkout=runtime.checkout, settings=settings)

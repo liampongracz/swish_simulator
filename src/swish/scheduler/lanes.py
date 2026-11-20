@@ -47,7 +47,7 @@ from swish.common import (
     collecting_report,
     held,
 )
-from swish.scheduler import due, run_log
+from swish.scheduler import awake, due, run_log
 from swish.scheduler.run_log import Run, Status, Trigger
 
 # What a lane's program ends with when it reaches its time limit.
@@ -358,6 +358,10 @@ class LaneWork:
             log=io.StringIO(),
         )
         self.arm()
+        if always_logged:
+            # A daily job can take hours, and the laptop must not sleep under it. A job due every
+            # minute is over in a moment.
+            awake.hold_while_running()
         with self.ending:
             self.current = job
             if always_logged:

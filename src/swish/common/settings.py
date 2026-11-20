@@ -43,6 +43,9 @@ class PushoverSettings(SettingsModel):
 class HealthchecksSettings(SettingsModel):
     morning_chain_url: Secret | None = None
     game_day_pulse_url: Secret | None = None
+    # Lets the fetch lane pause the game-day check after the last tip. Without it the check is never
+    # paused, and healthchecks.io emails every evening once the pulse stops.
+    api_key: Secret | None = None
 
 
 class BackupSettings(SettingsModel):
@@ -240,10 +243,51 @@ def _design_lanes() -> dict[Lane, LaneSettings]:
     return {lane: LaneSettings(time_limit_seconds=limit) for lane, limit in limits.items()}
 
 
+class LaptopSettings(SettingsModel):
+    """When the laptop wakes, and how long it is then held awake."""
+
+    # The one repeating wake macOS allows, in the laptop's own time zone. `swish doctor` checks that
+    # it is set, and `swish cron install` prints the command that sets it.
+    wake_at: Annotated[str, Field(pattern=_CLOCK_TIME)] = "05:55"
+    # The fetch lane holds the laptop awake for this long after the wake, which carries it to the
+    # morning chain and to the day's plan. On a game day the plan then holds it to the last tip.
+    awake_after_wake_minutes: Annotated[int, Field(ge=0, le=240)] = 20
+    # On a game day it is held this long past the last timed pull, for the closing snapshots to land.
+    awake_after_last_pull_minutes: Annotated[int, Field(ge=0, le=240)] = 10
+
+
+class AlertSettings(SettingsModel):
+    """When a problem goes to the phone, and the limits the scheduler's own checks use."""
+
+    # Nothing goes to the phone between these Eastern times. What is still open goes out with the
+    # morning message.
+    quiet_from: Annotated[str, Field(pattern=_CLOCK_TIME)] = "23:00"
+    quiet_until: Annotated[str, Field(pattern=_CLOCK_TIME)] = "07:30"
+    # At most this many messages reach the phone in an hour. When more problems are waiting, the last
+    # of them gives the count.
+    max_per_hour: Annotated[int, Field(ge=1, le=60)] = 3
+    # A problem that is still open is sent again after this long.
+    repeat_after_hours: Annotated[int, Field(ge=1, le=168)] = 24
+    # A lane that cron hasn't started for this long has stopped.
+    lane_stopped_minutes: Annotated[int, Field(ge=2, le=120)] = 5
+    # A job due every minute that has only failed for this long is a problem.
+    job_failing_minutes: Annotated[int, Field(ge=1, le=1440)] = 15
+    # A host the collectors have left alone for this long is a problem.
+    host_stopped_hours: Annotated[float, Field(gt=0, le=48)] = 3
+    # No source answering for this long, on a game day, is a problem. It is sent as one alert.
+    unreachable_minutes: Annotated[int, Field(ge=1, le=1440)] = 60
+    min_free_gb: Annotated[int, Field(ge=1, le=1000)] = 20
+    # The game-day pulse to healthchecks.io: from this Eastern time to the last tip, this often.
+    pulse_from: Annotated[str, Field(pattern=_CLOCK_TIME)] = "09:00"
+    pulse_every_minutes: Annotated[int, Field(ge=1, le=60)] = 5
+
+
 class JobsSettings(SettingsModel):
     """``config/jobs.toml``: the four lanes and the scheduler's list of jobs."""
 
     lanes: dict[Lane, LaneSettings] = Field(default_factory=_design_lanes)
+    laptop: LaptopSettings = LaptopSettings()
+    alerts: AlertSettings = AlertSettings()
     daily: DailyJobsSettings = DailyJobsSettings()
     # In the order the file lists them, which is the order a lane starts them in.
     jobs: dict[Annotated[str, Field(pattern=_JOB_NAME)], JobSettings] = {}

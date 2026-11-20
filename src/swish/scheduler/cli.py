@@ -1,19 +1,29 @@
 """The scheduler's commands: the lanes cron starts, the commands for a person, and ``swish deploy``."""
 
-from datetime import datetime
+import subprocess
+from collections import Counter
+from datetime import date, datetime
 from typing import Annotated, cast
 
 import typer
 
-from swish.common import LANES, Clock, Lane, Runtime, SystemClock
+from swish.common import EASTERN, LANES, Clock, Lane, Runtime, SystemClock, cron, report_run
+from swish.common.doctor import Status, check_cron, check_wake
+from swish.scheduler import alerts, awake, health, job_runs, lanes, morning, phone, pulse, status, watch
 from swish.scheduler import deploy as deploying
-from swish.scheduler import job_runs, lanes, status
 from swish.scheduler.run_log import Run
+from swish.scheduler.web import Web, new_web
 
 
 def new_clock() -> Clock:
     """The clock the lanes read. A test puts its own in its place."""
     return SystemClock()
+
+
+def web() -> Web:
+    """The web the alert commands reach Pushover and healthchecks.io through. A test puts its own in
+    its place."""
+    return new_web()
 
 
 def _lane_names(runtime: Runtime, names: list[str] | None, default: tuple[Lane, ...]) -> list[Lane]:
@@ -114,6 +124,273 @@ def show_status(context: typer.Context) -> None:
     runtime: Runtime = context.obj
     for line in status.lines(runtime, new_clock().now()):
         typer.echo(line)
+
+
+def keep_awake(context: typer.Context) -> None:
+    """Hold the laptop awake for the next two minutes if there is a reason to: it has just woken for
+    the morning, or today has games still to tip. The fetch lane runs this every minute."""
+    runtime: Runtime = context.obj
+    reason = awake.reason_to_hold(runtime, new_clock().now())
+    if reason is None:
+        typer.echo("The laptop is free to sleep: there is nothing to stay awake for.")
+    elif awake.hold():
+        typer.echo(f"Holding the laptop awake, because {reason}.")
+    else:
+        typer.echo(f"The laptop should stay awake, because {reason}. This computer has no caffeinate.")
+
+
+def live(context: typer.Context) -> None:
+    """Run a swish command in the live copy: `swish live status`, `swish live pause`, and so on.
+
+    It starts the live copy's own swish with SWISH_ENV=live, as cron does, so nothing in the working
+    clone's code runs against the live data.
+    """
+    runtime: Runtime = context.obj
+    program = runtime.paths.live_copy / ".venv" / "bin" / "swish"
+    if not program.is_file():
+        typer.echo(f"There is no live copy with an environment at {runtime.paths.live_copy}.", err=True)
+        raise typer.Exit(1)
+    if not context.args:
+        typer.echo("Say which command to run there, such as `swish live status`.", err=True)
+        raise typer.Exit(2)
+    env = deploying.clean_environment(runtime.paths, SWISH_ENV="live")
+    done = subprocess.run([str(program), *context.args], env=env, cwd=runtime.paths.live_copy, check=False)
+    raise typer.Exit(done.returncode)
+
+
+cron_app = typer.Typer(
+    help="The crontab lines that start the four lanes from the live copy every minute.",
+    no_args_is_help=True,
+)
+
+
+def _live_ready(runtime: Runtime) -> None:
+    program = runtime.paths.live_copy / ".venv" / "bin" / "swish"
+    if not program.is_file():
+        typer.echo(
+            f"There is no live copy with an environment at {runtime.paths.live_copy}, so cron would "
+            "have nothing to start. Run `uv run swish deploy` first.",
+            err=True,
+        )
+        raise typer.Exit(1)
+
+
+def _crontab() -> str:
+    crontab = cron.read_crontab()
+    if crontab is None:
+        typer.echo("This computer has no crontab tool, so there is nothing to install into.", err=True)
+        raise typer.Exit(1)
+    return crontab
+
+
+@cron_app.command("show")
+def cron_show(context: typer.Context) -> None:
+    """Print the lines, and say whether the crontab has them and whether the wake time is set."""
+    runtime: Runtime = context.obj
+    typer.echo(cron.block(runtime.paths))
+    typer.echo("")
+    crontab = cron.read_crontab()
+    wake_at = runtime.settings.jobs.laptop.wake_at
+    for check in (check_cron(runtime.paths, crontab), check_wake(wake_at, cron.read_wake_schedule())):
+        if check is not None:
+            typer.echo(f"{check.name}: {check.detail}.")
+    if crontab is None:
+        typer.echo("This computer has no crontab tool, so the lines can't be installed here.")
+
+
+@cron_app.command("install")
+def cron_install(
+    context: typer.Context,
+    yes: Annotated[bool, typer.Option("--yes", help="Don't ask before changing the crontab.")] = False,
+) -> None:
+    """Put the four lines in this user's crontab, or bring them up to date. Other lines are kept.
+
+    From the next minute, cron starts the lanes from the live copy and they run whatever is due.
+    """
+    runtime: Runtime = context.obj
+    _live_ready(runtime)
+    crontab = _crontab()
+    if not cron.missing_lanes(crontab, runtime.paths):
+        typer.echo("The crontab already has the four lines. Nothing to do.")
+        return
+    typer.echo("These lines go into your crontab:\n")
+    typer.echo(cron.block(runtime.paths))
+    typer.echo("\nFrom the next minute cron starts the four lanes from the live copy.")
+    if not yes and not typer.confirm("Change the crontab?"):
+        typer.echo("Nothing was changed.")
+        raise typer.Exit(1)
+    cron.write_crontab(cron.with_block(crontab, runtime.paths))
+    typer.echo("Done. `uv run swish live status` shows the lanes starting.")
+    typer.echo("To stop them: `uv run swish live pause --all`, or `uv run swish cron remove`.")
+    wake = check_wake(runtime.settings.jobs.laptop.wake_at, cron.read_wake_schedule())
+    if wake is not None and wake.status is not Status.OK:
+        typer.echo(f"One thing is left, which needs your password: {wake.detail}.")
+
+
+@cron_app.command("remove")
+def cron_remove(context: typer.Context) -> None:
+    """Take the four lines out of the crontab. Other lines are kept. Nothing then runs by itself."""
+    crontab = _crontab()
+    rest = cron.without_block(crontab)
+    if rest == crontab.strip("\n"):
+        typer.echo("The crontab has no swish lines. Nothing to do.")
+        return
+    cron.write_crontab(f"{rest}\n" if rest else "")
+    typer.echo("The lines are out of the crontab. A lane that is working now finishes its job.")
+
+
+def watch_command(context: typer.Context) -> None:
+    """Look for problems, open and close alerts, and send to the phone what is due to go. The react
+    lane runs this every minute."""
+    runtime: Runtime = context.obj
+    now = new_clock().now()
+    rules = runtime.settings.jobs.alerts
+    went = failed = 0
+    why: str | None = None
+    with alerts.changing(runtime.paths) as book:
+        before = {alert.alert_id for alert in book.open_alerts()}
+        found, checked, broke = watch.look(runtime, now, book)
+        alerts.record(book, found, checked, now)
+        after = {alert.alert_id for alert in book.open_alerts()}
+        # Without Pushover nothing can go. The alerts stay unsent, and go once it is set up.
+        if phone.set_up(runtime):
+            for message in alerts.to_send(book, now, rules):
+                delivery = phone.send(runtime, message, now, web())
+                went += delivery.delivered
+                failed += not delivery.delivered
+                typer.echo(f"{'Sent' if delivery.delivered else 'Not sent'}: {message.title}")
+                if delivery.why:
+                    typer.echo(f"  {delivery.why}")
+                if delivery.delivered:
+                    alerts.sent(book, message, now)
+                else:
+                    # The rest would fail the same way, so they wait with this one.
+                    alerts.not_sent(book, now, delivery.try_again)
+                    why = delivery.why
+                    break
+    opened, closed = len(after - before), len(before - after)
+    for line in broke:
+        typer.echo(line, err=True)
+    typer.echo(f"{opened} opened, {closed} closed, {went} sent to the phone, {len(after)} open.")
+    alerts.load(runtime.paths)
+    if opened or closed or went or failed or broke:
+        words = [f"{opened} opened", f"{closed} closed", f"{went} sent"]
+        if failed:
+            words.append(f"{failed} not sent: {why}")
+        report_run(rows=opened + closed, message=", ".join(words))
+    if broke:
+        raise typer.Exit(1)
+
+
+def morning_message(
+    context: typer.Context,
+    day: Annotated[
+        str | None, typer.Argument(help="The day the message is for. A day that has passed is not sent.")
+    ] = None,
+) -> None:
+    """Send the morning message to the phone: every problem that is open and each item of the health
+    summary that isn't ok, or one line saying that all is well."""
+    runtime: Runtime = context.obj
+    now = new_clock().now()
+    today = now.astimezone(EASTERN).date()
+    if day is not None and date.fromisoformat(day) != today:
+        typer.echo(f"The morning message for {day} is not sent late.")
+        report_run(message="not sent: its day has passed")
+        return
+    with alerts.changing(runtime.paths) as book:
+        message = morning.build(runtime, book, now)
+        typer.echo(message.text)
+        delivery = phone.send(runtime, message, now, web())
+        if delivery.delivered:
+            alerts.sent(book, message, now, counts=False)
+        if delivery.delivered or not delivery.try_again:
+            book.morning_message_for = today
+    if delivery.delivered:
+        report_run(rows=1, message="sent")
+    elif not delivery.try_again:
+        typer.echo(f"Not sent: {delivery.why}.")
+        report_run(message=f"not sent: {delivery.why}", partial=True)
+    else:
+        typer.echo(f"Not sent: {delivery.why}.", err=True)
+        raise typer.Exit(1)
+
+
+def health_command(
+    context: typer.Context,
+    day: Annotated[str | None, typer.Argument(help="The day to sum up. Left out: today.")] = None,
+) -> None:
+    """Work out the day's health summary, keep it and print it. The morning chain's check step."""
+    runtime: Runtime = context.obj
+    now = new_clock().now()
+    target = date.fromisoformat(day) if day is not None else now.astimezone(EASTERN).date()
+    items = health.summarize(runtime, target, now)
+    health.write(runtime.paths, target, items, now)
+    typer.echo(f"Health summary for {target}")
+    for item in items:
+        typer.echo(health.line(item))
+    counts = Counter(item.status for item in items)
+    report_run(
+        rows=len(items),
+        message=", ".join(f"{counts[each]} {each}" for each in ("ok", "warn", "fail") if counts[each]),
+    )
+    health.load(runtime.paths, target, items, now)
+
+
+def pulse_command(context: typer.Context) -> None:
+    """Send the game-day signal to healthchecks.io if one is due, and pause its check after the last
+    tip. The fetch lane runs this every minute."""
+    runtime: Runtime = context.obj
+    did = pulse.game_day_pulse(runtime, new_clock().now(), web())
+    typer.echo(did or "No signal is due.")
+
+
+def signal(
+    context: typer.Context,
+    which: Annotated[str, typer.Argument(help="morning-chain, the only signal sent by a job.")],
+) -> None:
+    """Tell healthchecks.io that the morning chain finished. The chain's last step."""
+    runtime: Runtime = context.obj
+    if which != "morning-chain":
+        typer.echo(f"There is no signal called {which}. The one there is: morning-chain.", err=True)
+        raise typer.Exit(2)
+    failed = pulse.morning_chain_signal(runtime, new_clock().now(), web())
+    if failed is None:
+        typer.echo("Sent the morning chain's signal.")
+        report_run(message="sent")
+    elif failed == pulse.NOT_SET_UP:
+        typer.echo(f"Not sent: {failed}.")
+        report_run(message=f"not sent: {failed}", partial=True)
+    else:
+        typer.echo(f"Not sent: {failed}.", err=True)
+        raise typer.Exit(1)
+
+
+def show_alerts(
+    context: typer.Context,
+    test: Annotated[
+        bool,
+        typer.Option("--test", help="Send a test message to the phone and a signal to each check."),
+    ] = False,
+) -> None:
+    """List the problems that are open. With --test, try Pushover and healthchecks.io."""
+    runtime: Runtime = context.obj
+    now = new_clock().now()
+    if test:
+        message = alerts.Message(
+            "swish: test", "This is a test message from swish. Alerts will look like this."
+        )
+        delivery = phone.send(runtime, message, now, web())
+        typer.echo("Pushover: sent." if delivery.delivered else f"Pushover: not sent. {delivery.why}.")
+        signals = pulse.test_signals(runtime, web())
+        for name, failed in signals.items():
+            typer.echo(f"healthchecks.io, {name}: {'sent' if failed is None else f'not sent. {failed}'}.")
+        # A signal starts the game-day check, which then waits for the next one.
+        paused = pulse.pause_after_test(runtime, now, web()) if signals["game day"] is None else None
+        if paused is not None:
+            typer.echo(paused)
+        return
+    for line in status.alert_lines(runtime, now)[1:]:
+        typer.echo(line.removeprefix("  "))
 
 
 def load_run_log(

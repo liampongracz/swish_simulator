@@ -1,0 +1,316 @@
+"""The commands behind the alerts: `swish watch`, `morning-message`, `health`, `pulse`, `signal` and
+`alerts`."""
+
+import json
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner, Result
+
+from swish.cli import app
+from swish.common import Runtime
+from swish.common.checkout import Checkout
+from swish.common.settings import load_settings
+from swish.db import migrate, visit
+from swish.scheduler import alerts, health, pulse, queries
+from swish.scheduler import cli as scheduler_cli
+from tests.helpers import REPO_ROOT, FakeClock, repo_paths
+from tests.scheduler.helpers import DAY, MORNING_URL, PULSE_URL, FakeWeb, eastern, with_keys
+
+NOON = eastern(12, 0, 2)
+LOW = "The Odds API says 1,200 credits remain, under the reserve of 2,000."
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> FakeClock:
+    clock = FakeClock(NOON)
+    monkeypatch.setattr(scheduler_cli, "new_clock", lambda: clock)
+    return clock
+
+
+@pytest.fixture
+def web(monkeypatch: pytest.MonkeyPatch) -> FakeWeb:
+    web = FakeWeb()
+    monkeypatch.setattr(scheduler_cli, "web", lambda: web)
+    return web
+
+
+@pytest.fixture
+def plain(home: Path, clock: FakeClock, web: FakeWeb) -> Runtime:
+    """The real jobs file, a database, and no keys for Pushover or healthchecks.io."""
+    paths = repo_paths(home)
+    migrate(paths)
+    checkout = Checkout(root=REPO_ROOT, kind="other checkout", commit="0123abc", changes=())
+    return Runtime(paths=paths, checkout=checkout, settings=load_settings(paths))
+
+
+@pytest.fixture
+def runtime(plain: Runtime) -> Runtime:
+    return with_keys(plain)
+
+
+def swish(runtime: Runtime, *command: str) -> Result:
+    return CliRunner().invoke(app, list(command), obj=runtime)
+
+
+def credits(runtime: Runtime, remaining: int) -> None:
+    counts = {"remaining": remaining, "used": 20_000 - remaining, "at": NOON.isoformat()}
+    runtime.paths.odds_credits_file.write_text(json.dumps(counts))
+
+
+def alert_rows(runtime: Runtime) -> list[tuple[object, ...]]:
+    with visit(runtime.paths) as db:
+        # alert_key, level, closed or not, send_count
+        return [
+            (row[1], row[2], row[8] is not None, row[10]) for row in db.execute(queries.ALERTS).fetchall()
+        ]
+
+
+def test_watch_opens_an_alert_sends_it_once_and_closes_it(
+    runtime: Runtime, clock: FakeClock, web: FakeWeb
+) -> None:
+    assert swish(runtime, "watch").output == "0 opened, 0 closed, 0 sent to the phone, 0 open.\n"
+    credits(runtime, 1200)
+    clock.advance(60)
+
+    found = swish(runtime, "watch")
+
+    assert (found.exit_code, found.output) == (
+        0,
+        "Sent: swish: credits low\n1 opened, 0 closed, 1 sent to the phone, 1 open.\n",
+    )
+    ((title, text),) = web.messages
+    assert title == "swish: credits low" and text.startswith(LOW)
+    assert alert_rows(runtime) == [("credits_low", "now", False, 1)]
+
+    # It is still low a minute later, and an hour later. Nothing more goes to the phone.
+    for seconds in (60, 3600):
+        clock.advance(seconds)
+        assert swish(runtime, "watch").output == "0 opened, 0 closed, 0 sent to the phone, 1 open.\n"
+    assert len(web.messages) == 1
+
+    credits(runtime, 9000)
+    clock.advance(60)
+    assert swish(runtime, "watch").output == "0 opened, 1 closed, 0 sent to the phone, 0 open.\n"
+    assert alert_rows(runtime) == [("credits_low", "now", True, 1)]
+
+
+def test_an_alert_in_the_night_waits_and_goes_with_the_morning_message(
+    runtime: Runtime, clock: FakeClock, web: FakeWeb
+) -> None:
+    clock.time = eastern(23, 30, 2) - timedelta(days=1)
+    credits(runtime, 1200)
+    assert swish(runtime, "watch").output == "1 opened, 0 closed, 0 sent to the phone, 1 open.\n"
+    clock.time = eastern(7, 30, 2)
+    assert swish(runtime, "watch").output == "0 opened, 0 closed, 0 sent to the phone, 1 open.\n"
+    assert web.messages == []
+
+    sent = swish(runtime, "morning-message", str(DAY))
+
+    assert sent.exit_code == 0, sent.output
+    ((title, text),) = web.messages
+    assert title == "swish: Thu Nov 19"
+    assert text.splitlines() == [
+        "2 things to look at.",
+        f"- {LOW} Until there are more, only the labeled snapshots and the props are bought.",
+        "- The morning chain's check step hasn't run today, so there is no health summary.",
+    ]
+    assert sent.output == text + "\n"
+    book = alerts.read(runtime.paths)
+    assert (book.morning_message_for, book.alerts[0].send_count, book.sent) == (DAY, 1, [])
+    # The alert went with the message, so it doesn't follow it on its own.
+    clock.advance(60)
+    assert swish(runtime, "watch").output == "0 opened, 0 closed, 0 sent to the phone, 1 open.\n"
+    assert len(web.messages) == 1
+
+
+def test_the_morning_message_on_a_good_day_and_for_a_day_that_has_passed(
+    runtime: Runtime, clock: FakeClock, web: FakeWeb
+) -> None:
+    clock.time = eastern(7, 30, 2)
+    assert swish(runtime, "health", str(DAY)).exit_code == 0
+    items = [health.Item(item.item, "ok", item.value) for item in health.read(runtime.paths, DAY) or []]
+    health.write(runtime.paths, DAY, items, clock.now())
+
+    assert swish(runtime, "morning-message", str(DAY)).output == "All good.\n"
+    assert web.messages == [("swish: Thu Nov 19", "All good.")]
+
+    # A laptop that was asleep for two days doesn't send the mornings it missed.
+    late = swish(runtime, "morning-message", str(DAY - timedelta(days=1)))
+    assert (late.exit_code, late.output) == (0, "The morning message for 2026-11-18 is not sent late.\n")
+    assert len(web.messages) == 1
+
+
+def test_a_morning_message_that_could_not_go_is_tried_again(
+    runtime: Runtime, clock: FakeClock, web: FakeWeb
+) -> None:
+    clock.time = eastern(7, 30, 2)
+    web.down = True
+
+    failed = swish(runtime, "morning-message", str(DAY))
+
+    assert failed.exit_code == 1
+    assert "Not sent: Pushover gave no answer (ConnectionError)." in failed.output
+    assert alerts.read(runtime.paths).morning_message_for is None
+
+    web.down = False
+    assert swish(runtime, "morning-message", str(DAY)).exit_code == 0
+    assert alerts.read(runtime.paths).morning_message_for == DAY
+
+
+def test_without_pushover_alerts_stay_unsent_and_status_says_so(
+    plain: Runtime, clock: FakeClock, web: FakeWeb
+) -> None:
+    credits(plain, 1200)
+    assert swish(plain, "watch").output == "1 opened, 0 closed, 0 sent to the phone, 1 open.\n"
+    clock.advance(60)
+    assert swish(plain, "watch").output == "0 opened, 0 closed, 0 sent to the phone, 1 open.\n"
+    assert web.posts == []
+
+    listed = swish(plain, "alerts")
+    assert listed.output.splitlines() == [
+        f"since Nov 19 12:00, not sent: {LOW} Until there are more, only the labeled snapshots and the "
+        "props are bought.",
+        "Pushover is not set up, so nothing reaches the phone.",
+    ]
+
+    morning = swish(plain, "morning-message")
+    assert morning.exit_code == 0 and morning.output.endswith("Not sent: Pushover is not set up.\n")
+    # The message is written down all the same, so there is a record of what it would have said.
+    lines = plain.paths.messages_file(DAY).read_text().splitlines()
+    assert [json.loads(line)["title"] for line in lines] == ["swish: Thu Nov 19"]
+
+    # With the keys in place, the alert that was waiting goes.
+    clock.advance(60)
+    assert swish(with_keys(plain), "watch").output.startswith("Sent: swish: credits low\n")
+
+
+def test_when_pushover_gives_no_answer_the_alert_waits_five_minutes_and_goes_then(
+    runtime: Runtime, clock: FakeClock, web: FakeWeb
+) -> None:
+    credits(runtime, 1200)
+    web.down = True
+
+    failed = swish(runtime, "watch")
+
+    assert failed.output == (
+        "Not sent: swish: credits low\n"
+        "  Pushover gave no answer (ConnectionError)\n"
+        "1 opened, 0 closed, 0 sent to the phone, 1 open.\n"
+    )
+    for _ in range(4):
+        clock.advance(60)
+        assert swish(runtime, "watch").output == "0 opened, 0 closed, 0 sent to the phone, 1 open.\n"
+    assert len(web.posts) == 1
+
+    web.down = False
+    clock.advance(60)
+    assert swish(runtime, "watch").output.startswith("Sent: swish: credits low\n")
+    assert alerts.read(runtime.paths).alerts[0].send_count == 1
+
+
+def test_when_pushover_refuses_the_keys_the_alert_is_tried_once_an_hour(
+    runtime: Runtime, clock: FakeClock, web: FakeWeb
+) -> None:
+    credits(runtime, 1200)
+    web.answers["pushover"] = 400
+    assert "Pushover answered 400" in swish(runtime, "watch").output
+    for _ in range(59):
+        clock.advance(60)
+        swish(runtime, "watch")
+    assert len(web.posts) == 1
+    clock.advance(60)
+    assert "Not sent: swish: credits low" in swish(runtime, "watch").output
+    assert len(web.posts) == 2 and alerts.read(runtime.paths).alerts[0].sent_at is None
+
+
+def test_health_prints_the_summary_and_keeps_it(runtime: Runtime) -> None:
+    result = swish(runtime, "health")
+
+    assert result.exit_code == 0, result.output
+    assert result.output.splitlines() == [
+        "Health summary for 2026-11-19",
+        "  warn pulls          2026-11-18 has no plan.",
+        "  ok   credits",
+        "  fail lanes          Cron is not starting: fetch, react, run, bulk.",
+        "  ok   morning_chain",
+        "  ok   disk",
+    ]
+    assert [item.item for item in health.read(runtime.paths, DAY) or []] == [
+        "pulls",
+        "credits",
+        "lanes",
+        "morning_chain",
+        "disk",
+    ]
+    with visit(runtime.paths) as db:
+        rows = db.execute(queries.HEALTH_CHECKS).fetchall()
+    assert [(row[0], row[1], row[2]) for row in rows] == [
+        (DAY, "credits", "ok"),
+        (DAY, "disk", "ok"),
+        (DAY, "lanes", "fail"),
+        (DAY, "morning_chain", "ok"),
+        (DAY, "pulls", "warn"),
+    ]
+
+
+def test_the_signal_commands(runtime: Runtime, plain: Runtime, web: FakeWeb) -> None:
+    # A day with no plan has no games, so the pulse has nothing to send.
+    assert swish(runtime, "pulse").output == "No signal is due.\n"
+
+    sent = swish(runtime, "signal", "morning-chain")
+    assert (sent.exit_code, sent.output) == (0, "Sent the morning chain's signal.\n")
+    assert web.gets == [MORNING_URL]
+    assert pulse.read(runtime.paths).morning_chain_at == NOON
+
+    not_set_up = swish(plain, "signal", "morning-chain")
+    assert (not_set_up.exit_code, not_set_up.output) == (0, "Not sent: healthchecks.io is not set up.\n")
+
+    web.answers["hc-ping"] = 500
+    failed = swish(runtime, "signal", "morning-chain")
+    assert failed.exit_code == 1 and "Not sent: healthchecks.io answered 500." in failed.output
+    assert MORNING_URL not in failed.output
+
+    unknown = swish(runtime, "signal", "evening")
+    assert unknown.exit_code == 2
+    assert "There is no signal called evening. The one there is: morning-chain." in unknown.output
+
+
+def test_alerts_test_tries_pushover_and_both_checks(runtime: Runtime, plain: Runtime, web: FakeWeb) -> None:
+    assert swish(runtime, "alerts").output == "none\n"
+
+    tried = swish(runtime, "alerts", "--test")
+
+    assert tried.output.splitlines() == [
+        "Pushover: sent.",
+        "healthchecks.io, morning chain: sent.",
+        "healthchecks.io, game day: sent.",
+        "No signal is due now, so the game-day check is paused again until the next game day.",
+    ]
+    assert [url for url, _, _ in web.posts if "healthchecks" in url] == [
+        "https://healthchecks.io/api/v3/checks/22222222-fake-fake-fake-222222222222/pause"
+    ]
+    assert web.messages == [("swish: test", "This is a test message from swish. Alerts will look like this.")]
+    assert web.gets == [MORNING_URL, PULSE_URL]
+
+    web.answers["pushover"] = 400
+    web.answers["22222222"] = 404
+    refused = swish(runtime, "alerts", "--test")
+    assert refused.output.splitlines() == [
+        "Pushover: not sent. Pushover answered 400.",
+        "healthchecks.io, morning chain: sent.",
+        "healthchecks.io, game day: not sent. healthchecks.io answered 404.",
+    ]
+    web.answers.clear()
+    no_key = swish(with_keys(plain, api_key=False), "alerts", "--test").output.splitlines()
+    assert no_key[-1] == (
+        "No signal is due now, and without an API key swish can't pause the game-day check, so it will "
+        "email in about 20 minutes. Pause it on its page at healthchecks.io."
+    )
+
+    assert swish(plain, "alerts", "--test").output.splitlines() == [
+        "Pushover: not sent. Pushover is not set up.",
+        "healthchecks.io, morning chain: not sent. healthchecks.io is not set up.",
+        "healthchecks.io, game day: not sent. healthchecks.io is not set up.",
+    ]

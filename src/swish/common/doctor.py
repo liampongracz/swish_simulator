@@ -1,7 +1,7 @@
 """The doctor: checks this Mac's setup, and creates the folders that are missing.
 
 It creates folders for its own environment only, never changes a file that exists, and can be run as
-often as you like. The scheduler adds its own checks (the crontab lines and the wake time) later.
+often as you like. On the Mac it also checks the crontab lines that start the lanes and the wake time.
 """
 
 import os
@@ -14,11 +14,12 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
+from swish.common import cron
 from swish.common.checkout import Checkout, read_checkout
 from swish.common.errors import SettingsError, StartupError, SwishError
 from swish.common.guard import check_start
 from swish.common.paths import DATA_FOLDERS, Paths, resolve_paths
-from swish.common.settings import EXAMPLE_FILE, load_settings
+from swish.common.settings import EXAMPLE_FILE, LANES, load_settings
 
 # Below this much free disk, the scheduler will send an alert.
 MIN_FREE_GB = 20
@@ -184,6 +185,51 @@ def _disk(paths: Paths) -> Check:
     return Check(Status.OK, "disk", f"{free_gb:.0f} GB free")
 
 
+def check_cron(paths: Paths, crontab: str | None) -> Check | None:
+    """Whether the crontab has the four lines that start the lanes from the live copy."""
+    if crontab is None:
+        return None  # This computer has no crontab tool, so it isn't the Mac the lanes run on.
+    missing = cron.missing_lanes(crontab, paths)
+    if not missing:
+        return Check(Status.OK, "cron", "the crontab starts all four lanes from the live copy")
+    if len(missing) == len(LANES):
+        return Check(
+            Status.WARN,
+            "cron",
+            "the crontab doesn't start the lanes, so nothing runs by itself. "
+            "When the live copy is ready, run `uv run swish cron install`",
+        )
+    return Check(
+        Status.WARN,
+        "cron",
+        f"the crontab lacks the line for: {', '.join(missing)}, or has an older form of it. "
+        "Run `uv run swish cron install`",
+    )
+
+
+def check_wake(wake_at: str, schedule: str | None) -> Check | None:
+    """Whether the laptop is set to wake each morning before the morning chain."""
+    if schedule is None:
+        return None  # No pmset, so not a Mac.
+    if cron.wakes_at(schedule, wake_at):
+        return Check(Status.OK, "wake", f"the laptop wakes at {wake_at} every day")
+    return Check(
+        Status.WARN,
+        "wake",
+        f"no daily wake at {wake_at} is set, so a sleeping laptop misses the morning. "
+        f"Run `{cron.wake_command(wake_at)}`",
+    )
+
+
+def _laptop(paths: Paths) -> list[Check]:
+    try:
+        wake_at = load_settings(paths).jobs.laptop.wake_at
+    except SwishError:
+        return []  # The settings check above has already said what is wrong.
+    checks = [check_cron(paths, cron.read_crontab()), check_wake(wake_at, cron.read_wake_schedule())]
+    return [check for check in checks if check is not None]
+
+
 def run_doctor(environ: Mapping[str, str] | None = None) -> list[Check]:
     """Run every check, creating this environment's missing folders on the way."""
     environ = os.environ if environ is None else environ
@@ -211,4 +257,5 @@ def run_doctor(environ: Mapping[str, str] | None = None) -> list[Check]:
         checks.append(Check(Status.WARN, "folders", "not checked or created, because of the failure above"))
     checks.extend(_settings(paths))
     checks.append(_disk(paths))
+    checks.extend(_laptop(paths))
     return checks

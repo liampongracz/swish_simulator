@@ -103,8 +103,20 @@ class Paths:
 
     @property
     def database_lock_file(self) -> Path:
-        """The file a program locks before it opens the database, so programs take turns."""
+        """The file a program locks before it opens the database, so programs take turns.
+
+        The program that holds it writes its name inside, for a program that waits long to report.
+        """
         return self.db / f"{DATABASE_FILE}.lock"
+
+    @property
+    def database_working_file(self) -> Path:
+        """The working copy of the database, which long readers open read-only. It is replaced whole."""
+        return self.db / "swish.working.duckdb"
+
+    def database_visits_file(self, day: date) -> Path:
+        """The day's long waits for the database and slow visits to it, a line for each."""
+        return self.logs / day.isoformat() / "database.jsonl"
 
     @property
     def database_view_file(self) -> Path:
@@ -169,6 +181,11 @@ class Paths:
     def plans_pull_id_file(self) -> Path:
         """The next pull ID to hand out."""
         return self.plans / "_next_pull_id"
+
+    @property
+    def plans_loaded_file(self) -> Path:
+        """How each day's plan and record of tries stood when the pull log was last loaded from them."""
+        return self.plans / "_loaded"
 
     @property
     def plans_lock_file(self) -> Path:
@@ -253,6 +270,29 @@ class Paths:
     def job_runs_lock_file(self) -> Path:
         """The file a lane locks while it takes a run ID, so two lanes never take the same one."""
         return self.job_runs / "_lock"
+
+    @property
+    def alerts_file(self) -> Path:
+        """Every problem the watch job has found that is open or closed lately, and what was sent."""
+        return self.state / "alerts" / "alerts.json"
+
+    @property
+    def alerts_lock_file(self) -> Path:
+        """The file a program locks while it changes the alerts file."""
+        return self.state / "alerts" / "_lock"
+
+    def messages_file(self, day: date) -> Path:
+        """Every message made for the phone on one Eastern day, and whether it went out."""
+        return self.logs / day.isoformat() / "messages.jsonl"
+
+    def health_file(self, day: date) -> Path:
+        """One day's health summary, which the database's copy is loaded from."""
+        return self.state / "health" / f"{day.isoformat()}.json"
+
+    @property
+    def pulse_file(self) -> Path:
+        """When the outside watcher last got each signal, and whether the game-day check is paused."""
+        return self.state / "pulse.json"
 
     def job_log_file(self, day: date, job_name: str, run_id: int) -> Path:
         """Everything one run of a job printed, with the full error if it failed."""

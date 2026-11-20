@@ -256,6 +256,8 @@ def test_the_summary_before_anything_has_run() -> None:
 
 def test_a_tick_from_cron_is_kept_and_reported(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(mac, "run", lambda arguments, **_: (1, ""))
+    # A tick is timed from when its program began, which for a test is when the tests were gathered.
+    monkeypatch.setattr("scripts.probe_j1.__main__._BEGAN", datetime.now(UTC))
     runner = CliRunner()
     for lane in ticks.LANES:
         assert runner.invoke(app, ["tick", lane]).exit_code == 0

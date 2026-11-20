@@ -1,15 +1,19 @@
 """The ``swish db`` commands."""
 
+import time
+from datetime import UTC, datetime
+
 import typer
 
-from swish.common import Runtime
+from swish.common import Runtime, report_run
 from swish.db.connection import connect
+from swish.db.copies import refresh_working_copy
 from swish.db.migrations import applied_migrations, migrate, pending_migrations, read_migrations
 from swish.db.seeds import load_seeds
 from swish.db.viewer import VIEWER_URL, open_viewer
 
 app = typer.Typer(
-    help="The database: apply migrations, load seed files, show its state and browse it.",
+    help="The database: apply migrations, load seed files, show its state, copy it and browse it.",
     no_args_is_help=True,
 )
 
@@ -54,6 +58,12 @@ def status_command(context: typer.Context) -> None:
     paths = runtime.paths
     typer.echo(f"environment  {runtime.environment.value}")
     typer.echo(f"database     {paths.database_file}")
+    copy = paths.database_working_file
+    if copy.is_file():
+        made = datetime.fromtimestamp(copy.stat().st_mtime, UTC)
+        typer.echo(f"working copy {copy}  made {made:%Y-%m-%d %H:%M} UTC")
+    else:
+        typer.echo("working copy none yet. Run `swish db copy`.")
     migrations = read_migrations(paths.migrations_dir)
     if not paths.database_file.is_file():
         typer.echo(f"migrations   none applied, {len(migrations)} to apply. Run `swish db migrate`.")
@@ -67,6 +77,23 @@ def status_command(context: typer.Context) -> None:
         typer.echo(f"to apply     {migration.name}")
     if pending:
         typer.echo("Run `swish db migrate`.")
+
+
+@app.command("copy")
+def copy_command(context: typer.Context) -> None:
+    """Replace the working copy with a copy of this environment's database as it is now.
+
+    Backtests, model fits, the UI's history pages and notebooks read the working copy, so that none of
+    them holds the database while a job needs it. The morning chain makes a fresh one each day, and a
+    deploy makes one after it migrates.
+    """
+    runtime: Runtime = context.obj
+    began = time.monotonic()
+    file = refresh_working_copy(runtime.paths)
+    megabytes = file.stat().st_size / 1_000_000
+    took = time.monotonic() - began
+    typer.echo(f"The working copy is at {file}: {megabytes:.1f} MB, copied in {took:.2f} seconds.")
+    report_run(message=f"{megabytes:.1f} MB copied in {took:.2f} s")
 
 
 @app.command("view")

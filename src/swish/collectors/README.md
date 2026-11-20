@@ -7,8 +7,9 @@ The eight collectors, the day's plan files, pacing and the pull log.
 
 **Status:** step C6. The daily run plans each day, fetches the schedule and the games into the raw
 archive, records every pull and catches up after a gap. The timed run fetches injury reports, the
-lineups file, the referee page and the odds and prop snapshots at their minutes. Both are typed by
-hand for now. The backfill and cron arrive with step C7 and the scheduler.
+lineups file, the referee page and the odds and prop snapshots at their minutes. In the live copy the
+scheduler starts both: the bulk lane runs the daily run as the first step of the morning chain, and the
+fetch lane starts the timed run every minute. The backfill arrives with step C7.
 
 ## What is here
 
@@ -111,7 +112,7 @@ can be rebuilt from the plan files, so a missing or old database never loses a p
 
 ```
 uv run swish collect timed --dry-run     # what is due at this minute
-uv run swish collect timed               # fetch it and end. Cron will start this every minute
+uv run swish collect timed               # fetch it and end. The fetch lane starts this every minute
 uv run swish collect timed --watch       # keep going until just after the day's last tip
 uv run swish collect plan                # how many of each kind are done, to come or missed
 ```
@@ -136,7 +137,12 @@ The times are in `config/collectors.toml` under `[timed]`. A day without games h
   pulls alone.
 - **A report that isn't there** is answered with status 403. Still not there 10 minutes after its time,
   it is `unavailable`: no report was issued at that time.
-- **`--watch` is for a game day before cron exists.** Start it in a Terminal window in the morning and
+- **In a lane it leaves the database alone.** The fetch lane runs `collect timed --no-load`, which saves
+  the files and the record of tries and never opens the database, so a pull can't wait behind a long
+  load. The react lane runs `collect load-logs --changed` each minute, which lists the new files and
+  loads the pull log for the days whose plan or record of tries changed. The run also tells its lane
+  how many files it saved, so a minute with something in it leaves a line in the run log.
+- **`--watch` is for a game day without cron**, such as one in the dev copy. Start it in a Terminal window in the morning and
   leave it. It sleeps until the next pull is due, prints a line for each pull, keeps the Mac awake
   while the lid is open, and ends five minutes after the last tip. Ctrl-C stops it, and starting it
   again carries on.

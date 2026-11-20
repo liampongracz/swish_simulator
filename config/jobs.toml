@@ -18,6 +18,47 @@ time_limit_seconds = 1200
 [lanes.bulk]
 time_limit_seconds = 10800
 
+# The laptop. macOS allows one repeating wake time, which `swish doctor` checks is set.
+#
+#   wake_at                         the daily wake, in the laptop's own time zone
+#   awake_after_wake_minutes        how long the fetch lane then holds it awake, which carries it to
+#                                   the morning chain and the day's plan
+#   awake_after_last_pull_minutes   on a game day it is held awake until this long after the last
+#                                   timed pull, which is around the last tip
+[laptop]
+wake_at = "05:55"
+awake_after_wake_minutes = 20
+awake_after_last_pull_minutes = 10
+
+# Alerts. The scheduler's watch job looks for problems every minute, and these say when one goes to the
+# phone. The Pushover and healthchecks.io keys are in the settings file outside the repository.
+#
+#   quiet_from, quiet_until   nothing is sent between these Eastern times. What is still open goes
+#                             out with the morning message
+#   max_per_hour              at most this many messages reach the phone in an hour. When more
+#                             problems are waiting, the last message gives their count
+#   repeat_after_hours        a problem that is still open is sent again after this long
+#   lane_stopped_minutes      a lane cron hasn't started for this long has stopped
+#   job_failing_minutes       a job due every minute that has only failed for this long is a problem
+#   host_stopped_hours        a host the collectors have left alone for this long is a problem
+#   unreachable_minutes       no source answering for this long on a game day is a problem, sent as
+#                             one alert
+#   min_free_gb               less free disk than this is a problem
+#   pulse_from                on a game day the fetch lane signals healthchecks.io from this Eastern
+#   pulse_every_minutes       time to the last tip, this often
+[alerts]
+quiet_from = "23:00"
+quiet_until = "07:30"
+max_per_hour = 3
+repeat_after_hours = 24
+lane_stopped_minutes = 5
+job_failing_minutes = 15
+host_stopped_hours = 3.0
+unreachable_minutes = 60
+min_free_gb = 20
+pulse_from = "09:00"
+pulse_every_minutes = 5
+
 # The rules every daily job shares.
 #
 #   retry_after_seconds   a job that failed is tried again after each of these waits. After the last
@@ -38,8 +79,94 @@ catch_up_days = 7
 #   waits_for   daily jobs that must have succeeded for the same day first. A job that fails holds
 #               back only the jobs that wait for it
 
+# The fetch lane. It never opens the database, so a timed pull never waits for it.
+
+# Holds the laptop awake after the morning wake, and on a game day until the last tip.
+[jobs.keep_awake]
+lane = "fetch"
+due = "every_minute"
+command = ["keep-awake"]
+
+# The collectors' timed pulls that are due at this minute: injury reports, the lineups file, the
+# referee page, and the odds and prop snapshots. It reads the day's plan file and saves files.
+[jobs.timed_pulls]
+lane = "fetch"
+due = "every_minute"
+command = ["collect", "timed", "--no-load"]
+
+# The game-day signal to healthchecks.io, the outside watcher: every five minutes from 9:00 AM Eastern
+# to the last tip. After the last tip it pauses the check until the next day's first signal.
+[jobs.pulse]
+lane = "fetch"
+due = "every_minute"
+command = ["pulse"]
+
+# The react lane.
+
+# Adds the files the fetch lane saved to the database's list of files, and brings the pull log up to
+# date for the days whose plan changed.
+[jobs.load_logs]
+lane = "react"
+due = "every_minute"
+command = ["collect", "load-logs", "--changed"]
+
 # Brings the database's copy of the run log up to date from the files the lanes write.
 [jobs.load_run_log]
 lane = "react"
 due = "every_minute"
 command = ["load-run-log"]
+
+# Looks for problems, opens and closes alerts, and sends to the phone what is due to go.
+[jobs.watch]
+lane = "react"
+due = "every_minute"
+command = ["watch"]
+
+# The morning message: always sent, at the end of the quiet hours. It lists what is open and what the
+# health summary found, or says that all is well.
+[jobs.morning_message]
+lane = "react"
+due = "daily"
+at = "07:30"
+command = ["morning-message", "{date}"]
+
+# The bulk lane.
+
+# The morning chain. Its steps are added as the components that do them are built. A step that fails
+# is tried again after the waits above, and holds back only the steps that wait for it.
+
+# Step 1. The collectors' daily run: the schedule, last night's games, the second pulls and whatever an
+# earlier day still owes, and yesterday's missed labeled odds snapshots bought back. It plans from the
+# first day that isn't complete, so after days asleep the first run covers them all, oldest first.
+[jobs."morning_chain.collect"]
+lane = "bulk"
+due = "daily"
+at = "06:00"
+command = ["collect", "daily"]
+
+# Step 7. The health summary: yesterday's pulls and credits, the lanes, this chain and the disk. More
+# items arrive with the parsers, the projections and the backups.
+[jobs."morning_chain.check"]
+lane = "bulk"
+due = "daily"
+at = "06:00"
+command = ["health", "{date}"]
+waits_for = ["morning_chain.collect"]
+
+# The last step tells healthchecks.io that the chain finished. With no signal by noon, it emails.
+[jobs."morning_chain.signal"]
+lane = "bulk"
+due = "daily"
+at = "06:00"
+command = ["signal", "morning-chain"]
+waits_for = ["morning_chain.check"]
+
+# A fresh working copy of the database each morning, for the programs that read for a long time:
+# backtests, model fits, the UI's history pages and notebooks. It becomes part of the morning chain's
+# update step once the feature builder exists. It waits for nothing, so a morning whose collect step
+# failed still gets its copy.
+[jobs.working_copy]
+lane = "bulk"
+due = "daily"
+at = "06:00"
+command = ["db", "copy"]

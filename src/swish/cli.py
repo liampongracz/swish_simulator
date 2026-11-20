@@ -79,6 +79,17 @@ def create_app() -> typer.Typer:
     new_app.command()(scheduler_cli.resume)
     new_app.command("status")(scheduler_cli.show_status)
     new_app.command("load-run-log", hidden=True)(scheduler_cli.load_run_log)
+    new_app.command("keep-awake", hidden=True)(scheduler_cli.keep_awake)
+    new_app.command("watch", hidden=True)(scheduler_cli.watch_command)
+    new_app.command("pulse", hidden=True)(scheduler_cli.pulse_command)
+    new_app.command("signal", hidden=True)(scheduler_cli.signal)
+    new_app.command("morning-message", hidden=True)(scheduler_cli.morning_message)
+    new_app.command("health")(scheduler_cli.health_command)
+    new_app.command("alerts")(scheduler_cli.show_alerts)
+    new_app.command(context_settings={"allow_extra_args": True, "ignore_unknown_options": True})(
+        scheduler_cli.live
+    )
+    new_app.add_typer(scheduler_cli.cron_app, name="cron")
     new_app.command()(scheduler_cli.deploy)
     new_app.command("deploy-staged", hidden=True)(scheduler_cli.deploy_staged)
     new_app.add_typer(db_cli.app, name="db")
