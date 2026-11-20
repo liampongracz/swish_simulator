@@ -11,18 +11,26 @@ how to check it. For each job the fetcher:
    in the meantime. Once a host has failed several requests in a row it is left alone, and the jobs
    still waiting for it are reported as stopped without being tried.
 
+A host that wants a key gets it here and nowhere else. The collector's request only names the key. The
+fetcher takes it from the settings as the request is sent, so the key is never part of what is planned,
+saved, logged or printed.
+
 Nothing here decides which pulls are due. A collector in ``sources`` does that.
 """
 
 import heapq
+import json
+import logging
+import re
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import StrEnum
 from typing import Protocol
 
 import requests
+from pydantic import SecretStr
 
 from swish.archive import Archive, Companion, Pull, Reply, Saved
 from swish.collectors.errors import CollectorError, HostStoppedError
@@ -34,6 +42,8 @@ Check = Callable[[bytes], str | None]
 
 # The response headers worth keeping beside a file. The rest say nothing about the content.
 _KEPT_HEADERS = frozenset({"content-type", "date", "last-modified", "etag", "age"})
+# The short code some hosts put in the body of a refusal, such as OUT_OF_USAGE_CREDITS.
+_ERROR_CODE = re.compile(r"[A-Z][A-Z_]{2,39}")
 
 
 class NoAnswerError(CollectorError):
@@ -50,6 +60,13 @@ class Request:
     headers: Mapping[str, str] = field(default_factory=dict)
     # Off for a plain file whose host answers a missing one with a redirect, which is then the answer.
     follow_redirects: bool = True
+    # For a host that wants a key: the table in settings/config.toml that holds it, such as odds_api,
+    # and the query parameter it is sent as. The collector fills in these two and never sees the key.
+    key_from: str | None = None
+    key_param: str | None = None
+    # The key itself, which only the fetcher fills in, on the copy of the request it hands to the
+    # transport. It is left out when a request is printed, and it is sent as a query parameter.
+    secret_params: Mapping[str, SecretStr] = field(default_factory=dict, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -74,12 +91,15 @@ class WebTransport:
 
     def __init__(self) -> None:
         self._session = requests.Session()
+        # urllib3 can log the whole address of a request, and a key is sent as part of one.
+        logging.getLogger("urllib3").setLevel(logging.ERROR)
 
     def get(self, request: Request, timeout: float) -> Answer:
         try:
+            secrets = {name: value.get_secret_value() for name, value in request.secret_params.items()}
             response = self._session.get(
                 request.url,
-                params=dict(request.params),
+                params=dict(request.params) | secrets,
                 headers=dict(request.headers),
                 timeout=timeout,
                 allow_redirects=request.follow_redirects,
@@ -111,6 +131,11 @@ class Job:
     absent_statuses: frozenset[int] = frozenset({404})
     # Off for a pull made at a set minute: a failure ends the job, and a later run tries it again.
     retry: bool = True
+    # The statuses that asking again won't change, such as a key the host refuses. The job fails at once.
+    final_statuses: frozenset[int] = frozenset()
+    # More response headers to keep beside the file, in lowercase, such as a host's credit counts. A
+    # response without every one of them is turned down.
+    needs_headers: frozenset[str] = frozenset()
 
 
 class Result(StrEnum):
@@ -136,6 +161,8 @@ class Outcome:
     tries: int = 0
     # The job failed because the host said it has no such file.
     absent: bool = False
+    # The headers kept from the host's last answer, by their lowercase names. Empty if it never answered.
+    headers: Mapping[str, str] = field(default_factory=dict)
 
     @property
     def done(self) -> bool:
@@ -158,6 +185,21 @@ class _Later:
     order: int
     job: Job = field(compare=False)
     tries: int = field(compare=False)
+
+
+def _error_code(content: bytes) -> str | None:
+    """The short code in the body of a refusal, if it has one. Nothing else of the body is passed on."""
+    try:
+        code = json.loads(content).get("error_code")
+    except (ValueError, AttributeError):
+        return None
+    return code if isinstance(code, str) and _ERROR_CODE.fullmatch(code) else None
+
+
+def _repeats(secret: SecretStr, answer: Answer, headers: Mapping[str, str]) -> bool:
+    """Whether an answer holds the key that was sent, in its body or in a header that would be kept."""
+    key = secret.get_secret_value()
+    return key.encode() in answer.content or any(key in value for value in headers.values())
 
 
 class Fetcher:
@@ -240,13 +282,21 @@ class Fetcher:
         name = job.request.host
         if name in self._stopped:
             return self._stopped_outcome(job, tries - 1)
+        request = job.request
+        secret: SecretStr | None = None
+        if request.key_from is not None:
+            secret = self._key(request.key_from)
+            if secret is None or request.key_param is None:
+                detail = f"settings/config.toml has no key under [{request.key_from}], and {name} wants one"
+                return Outcome(job, Result.FAILED, detail, tries=tries)
+            request = replace(request, secret_params={request.key_param: secret})
         called = self._host(name)
         answer: Answer | None = None
         problem: str | None = None
         try:
             with called.turn():
                 try:
-                    answer = self._transport.get(job.request, called.rule.timeout_seconds)
+                    answer = self._transport.get(request, called.rule.timeout_seconds)
                 except NoAnswerError as error:
                     problem = str(error)
                 fetched_at = self._clock.now()
@@ -254,22 +304,35 @@ class Fetcher:
             self._stopped[name] = error.until
             return self._stopped_outcome(job, tries - 1)
 
+        kept_names = _KEPT_HEADERS | job.needs_headers
+        headers: dict[str, str] = {}
+        if answer is not None:
+            headers = {
+                key.lower(): value for key, value in answer.headers.items() if key.lower() in kept_names
+            }
+            if secret is not None and _repeats(secret, answer, headers):
+                # Nothing of such an answer is written down, so the key can't reach a file.
+                called.failed()
+                detail = f"{name}'s answer repeats the key, so nothing of it was kept"
+                return Outcome(job, Result.FAILED, detail, tries=tries)
         if answer is not None and answer.status in job.absent_statuses:
             # The host is working and has no such file. Asking again straight away won't change that.
             called.succeeded()
             detail = f"{name} has no such file ({answer.status})"
-            return Outcome(job, Result.FAILED, detail, tries=tries, absent=True)
+            return Outcome(job, Result.FAILED, detail, tries=tries, absent=True, headers=headers)
         if answer is not None and answer.status != 200:
-            problem = f"{name} answered {answer.status}"
+            code = _error_code(answer.content)
+            problem = f"{name} answered {answer.status}" + (f" ({code})" if code else "")
         if answer is None or problem is not None:
             problem = problem or f"{name} gave no answer"
             stopped_until = called.failed()
             if stopped_until is not None:
                 self._stopped[name] = stopped_until
-                return Outcome(job, Result.FAILED, problem, tries=tries)
-            retry_at = called.retry_at(tries, fetched_at) if job.retry else None
+                return Outcome(job, Result.FAILED, problem, tries=tries, headers=headers)
+            refused = answer is not None and answer.status in job.final_statuses
+            retry_at = called.retry_at(tries, fetched_at) if job.retry and not refused else None
             if retry_at is None:
-                return Outcome(job, Result.FAILED, problem, tries=tries)
+                return Outcome(job, Result.FAILED, problem, tries=tries, headers=headers)
             return Retry(job, problem, retry_at)
 
         called.succeeded()
@@ -278,18 +341,26 @@ class Fetcher:
             content=answer.content,
             extension=job.extension,
             http_status=answer.status,
-            headers={key: value for key, value in answer.headers.items() if key.lower() in _KEPT_HEADERS},
+            headers=headers,
             fetched_at=fetched_at,
         )
         reason = job.check(answer.content)
+        missing = sorted(job.needs_headers - set(headers))
+        if reason is None and missing:
+            reason = f"the response came without the {missing[0]} header"
         if reason is not None:
             kept = self._archive.save(pull, reply, rejected=reason)
             assert isinstance(kept, Saved)
-            return Outcome(job, Result.REJECTED, reason, kept.companion, tries)
+            return Outcome(job, Result.REJECTED, reason, kept.companion, tries, headers=headers)
         saved = self._archive.save(pull, reply, only_if_changed=job.only_if_changed)
         if isinstance(saved, Saved):
-            return Outcome(job, Result.SAVED, companion=saved.companion, tries=tries)
-        return Outcome(job, Result.UNCHANGED, companion=saved.same_as, tries=tries)
+            return Outcome(job, Result.SAVED, companion=saved.companion, tries=tries, headers=headers)
+        return Outcome(job, Result.UNCHANGED, companion=saved.same_as, tries=tries, headers=headers)
+
+    def _key(self, table: str) -> SecretStr | None:
+        """The key in the ``table`` of settings/config.toml, or None if it isn't set."""
+        key = getattr(getattr(self._settings.local, table, None), "key", None)
+        return key if isinstance(key, SecretStr) else None
 
     def _stopped_outcome(self, job: Job, tries: int) -> Outcome:
         return Outcome(job, Result.STOPPED, f"{job.request.host} is being left alone", tries=tries)

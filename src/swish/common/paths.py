@@ -197,6 +197,11 @@ class Paths:
         """The file a timed run locks while it works, so two never fetch the same pulls together."""
         return self.state / "timed_run.lock"
 
+    @property
+    def odds_credits_file(self) -> Path:
+        """The Odds API's last word on how many credits are used and how many remain."""
+        return self.state / "odds_credits.json"
+
     def host_lock_file(self, host: str) -> Path:
         """The file a program locks while it calls ``host``, so two programs never call it together."""
         return self.host_state / f"{host}.lock"

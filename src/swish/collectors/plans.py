@@ -76,6 +76,9 @@ class PlannedPull(BaseModel):
     retry_at: tuple[UtcTime, ...] = ()
     # The wait before a response that failed its check is asked for again. Unset, the daily rule holds.
     retry_turned_down_seconds: float | None = None
+    # An odds snapshot the backtests and the scoring use: the morning, afternoon, pre-tip and closing
+    # ones. It is never held back to save credits, and a game-line one that was missed is bought back.
+    labeled: bool = False
 
     @property
     def key(self) -> str:
@@ -137,6 +140,8 @@ class Attempt(BaseModel):
     tries: Annotated[int, Field(ge=1)] = 1
     # The source said it has no such file.
     absent: bool = False
+    # What the source charged for the try, for a source that charges. Empty when it didn't say.
+    credits: Annotated[int, Field(ge=0)] | None = None
 
 
 @contextmanager

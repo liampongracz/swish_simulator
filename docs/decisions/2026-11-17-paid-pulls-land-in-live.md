@@ -30,4 +30,7 @@ The raw archive is what moves from dev to live, never the database.
 ## Still to decide with the collectors
 
 - Whether dev may send phone alerts at all. The plan is that it doesn't.
-- Whether odds pulls in dev need an explicit flag, so a dev run can't spend credits by accident.
+- ~~Whether odds pulls in dev need an explicit flag, so a dev run can't spend credits by accident.~~
+  Decided 2026-11-19, with step C6: they do. In dev, `swish collect timed` and `swish collect daily` plan
+  and fetch no odds unless `--spend` is given, and say what the odds would cost. The live copy needs no
+  flag.

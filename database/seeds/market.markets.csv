@@ -1,0 +1,38 @@
+market_key,scope,period,stat_name,settle_rule,description,collect_group
+h2h,game,full_game,margin,moneyline,Moneyline,game_lines
+spreads,game,full_game,margin,spread,Point spread,game_lines
+totals,game,full_game,total_points,total,Total points,game_lines
+player_points,player,full_game,points,player_over_under,"Points, over or under",props_standard
+player_rebounds,player,full_game,rebounds,player_over_under,"Rebounds, over or under",props_standard
+player_assists,player,full_game,assists,player_over_under,"Assists, over or under",props_standard
+player_threes,player,full_game,threes_made,player_over_under,"Threes made, over or under",props_standard
+player_blocks,player,full_game,blocks,player_over_under,"Blocks, over or under",props_standard
+player_steals,player,full_game,steals,player_over_under,"Steals, over or under",props_standard
+player_turnovers,player,full_game,turnovers,player_over_under,"Turnovers, over or under",props_standard
+player_field_goals,player,full_game,field_goals_made,player_over_under,"Field goals made, over or under",props_standard
+player_frees_made,player,full_game,free_throws_made,player_over_under,"Free throws made, over or under",props_standard
+player_frees_attempts,player,full_game,free_throws_attempted,player_over_under,"Free throws attempted, over or under",props_standard
+player_points_rebounds_assists,player,full_game,points_rebounds_assists,player_over_under,"Points plus rebounds plus assists, over or under",props_standard
+player_points_rebounds,player,full_game,points_rebounds,player_over_under,"Points plus rebounds, over or under",props_standard
+player_points_assists,player,full_game,points_assists,player_over_under,"Points plus assists, over or under",props_standard
+player_rebounds_assists,player,full_game,rebounds_assists,player_over_under,"Rebounds plus assists, over or under",props_standard
+player_blocks_steals,player,full_game,blocks_steals,player_over_under,"Blocks plus steals, over or under",props_standard
+player_double_double,player,full_game,double_double,player_yes_no,"Double-double, yes or no",props_standard
+player_triple_double,player,full_game,triple_double,player_yes_no,"Triple-double, yes or no",props_standard
+player_points_alternate,player,full_game,points,player_over_under,"Points, extra lines",props_alternate
+player_rebounds_alternate,player,full_game,rebounds,player_over_under,"Rebounds, extra lines",props_alternate
+player_assists_alternate,player,full_game,assists,player_over_under,"Assists, extra lines",props_alternate
+player_threes_alternate,player,full_game,threes_made,player_over_under,"Threes made, extra lines",props_alternate
+player_blocks_alternate,player,full_game,blocks,player_over_under,"Blocks, extra lines",props_alternate
+player_steals_alternate,player,full_game,steals,player_over_under,"Steals, extra lines",props_alternate
+player_turnovers_alternate,player,full_game,turnovers,player_over_under,"Turnovers, extra lines",props_alternate
+player_points_assists_alternate,player,full_game,points_assists,player_over_under,"Points plus assists, extra lines",props_alternate
+player_points_rebounds_alternate,player,full_game,points_rebounds,player_over_under,"Points plus rebounds, extra lines",props_alternate
+player_rebounds_assists_alternate,player,full_game,rebounds_assists,player_over_under,"Rebounds plus assists, extra lines",props_alternate
+player_points_rebounds_assists_alternate,player,full_game,points_rebounds_assists,player_over_under,"Points plus rebounds plus assists, extra lines",props_alternate
+player_points_q1,player,first_quarter,points,player_over_under,"First-quarter points, over or under",props_first
+player_rebounds_q1,player,first_quarter,rebounds,player_over_under,"First-quarter rebounds, over or under",props_first
+player_assists_q1,player,first_quarter,assists,player_over_under,"First-quarter assists, over or under",props_first
+player_first_basket,player,full_game,first_basket,first_basket,First basket of the game,props_first
+player_first_team_basket,player,full_game,first_team_basket,first_basket,First basket of each team,props_first
+player_method_of_first_basket,game,full_game,first_basket_method,first_basket_method,How the first basket is scored,props_first
