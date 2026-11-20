@@ -207,6 +207,91 @@ def test_a_host_that_keeps_refusing_is_left_alone_and_the_command_ends_with_an_e
     assert "1 saved, 7 not tried" in output
 
 
+@pytest.fixture
+def slow_clock(monkeypatch: pytest.MonkeyPatch, transport: SavedResponses) -> FakeClock:
+    """The clock the commands use, to see the pauses they asked for."""
+    time = clock()
+    monkeypatch.setattr(cli, "new_clock", lambda: time)
+    monkeypatch.setattr(cli, "keep_awake", lambda: None)
+    return time
+
+
+def test_a_run_that_keeps_going_asks_again_ten_minutes_after_a_block(
+    home: Path, transport: SavedResponses, slow_clock: FakeClock
+) -> None:
+    run("schedule")
+    for endpoint in ("playbyplayv3", "gamerotation", "boxscoretraditionalv3"):
+        transport.instead[endpoint] = [Answer(403, b"Access Denied")]
+    transport.requests.clear()
+    output = run("games", "--from", "2026-11-12", "--keep-going")
+
+    # The run doesn't end at the block. It waits ten minutes and half a minute, then fetches the rest.
+    assert "stats.nba.com stopped answering at " in output and ", after 4 files saved in " in output
+    assert "Asking again at " in output and "still blocked" not in output
+    assert "Run the same command again after that." not in output
+    assert max(slow_clock.slept) == pytest.approx(600 + 30, abs=5)
+    assert "32 files. 4 already saved, 28 to fetch." in output
+    assert "28 files: 28 saved, 0 turned down, 0 failed, 0 not tried." in output
+    assert files(home) == 1 + 32
+    # The pace after the block is the host's own.
+    after = slow_clock.slept[slow_clock.slept.index(max(slow_clock.slept)) + 1 :]
+    assert after and max(after) <= 2
+
+
+def test_a_host_still_blocked_when_asked_again_gets_a_longer_wait(
+    home: Path, transport: SavedResponses, slow_clock: FakeClock
+) -> None:
+    run("schedule")
+    for endpoint in ("playbyplayv3", "gamerotation", "boxscoretraditionalv3"):
+        transport.instead[endpoint] = [Answer(403, b"Access Denied")] * 2
+    output = run("games", "--from", "2026-11-12", "--keep-going")
+
+    # The first try after ten minutes finds it blocked, so the next one waits twenty.
+    long_waits = [pause for pause in slow_clock.slept if pause > 60]
+    assert long_waits == [pytest.approx(630, abs=5), pytest.approx(1230, abs=5)]
+    assert ", after 0 files saved in " in output
+    assert output.count("The last try found it still blocked, so this wait is longer.") == 1
+    assert "0 failed, 0 not tried." in output and files(home) == 1 + 32
+
+
+def test_a_run_that_does_not_keep_going_ends_at_a_block_without_waiting(
+    home: Path, transport: SavedResponses, slow_clock: FakeClock
+) -> None:
+    run("schedule")
+    for endpoint in ("playbyplayv3", "gamerotation", "boxscoretraditionalv3"):
+        transport.instead[endpoint] = [Answer(403, b"Access Denied")]
+    output = run("games", "--from", "2026-11-12", code=1)
+
+    assert "stats.nba.com failed several requests in a row, so swish is leaving it alone until " in output
+    assert "Run the same command again after that." in output
+    assert max(slow_clock.slept) < 60 and "Asking again" not in output
+
+
+def test_a_gap_paces_this_run_only(home: Path, transport: SavedResponses, slow_clock: FakeClock) -> None:
+    run("schedule")
+    output = run("games", "--from", "2026-11-12", "--gap", "10")
+
+    assert "32 files: 32 saved" in output
+    # Each request to stats.nba.com after the first waits at least 10 seconds. The live feed's requests
+    # fall in between, so they wait less.
+    assert (
+        len([pause for pause in slow_clock.slept if pause >= 10]) >= len(transport.asked("stats.nba.com")) - 1
+    )
+    assert max(slow_clock.slept) <= 12
+    # The settings file is unchanged, so every other program keeps its own pace.
+    assert "min_gap_seconds = 1.0" in (repo_paths(home).config_dir / "collectors.toml").read_text()
+
+
+def test_a_game_none_of_whose_files_were_tried_gets_no_line(home: Path, transport: SavedResponses) -> None:
+    run("schedule")
+    for endpoint in ("playbyplayv3", "gamerotation", "boxscoretraditionalv3", "liveplaybyplay"):
+        transport.instead[endpoint] = [Answer(403, b"Access Denied")] * 3
+    output = run("games", "--from", "2026-11-09", "--to", "2026-11-15", code=1)
+
+    assert "not tried." in output
+    assert " 8 not tried\n" not in output
+
+
 def test_the_clock_and_transport_a_command_really_uses() -> None:
     assert not isinstance(cli.new_clock(), FakeClock)
     assert type(cli.new_transport()).__name__ == "WebTransport"

@@ -211,6 +211,7 @@ uv run swish collect schedule --season 2025-26   # a past season's, from stats.n
 
 uv run swish collect games --from 2026-11-09 --to 2026-11-15 --dry-run   # the plan
 uv run swish collect games --from 2026-11-09 --to 2026-11-15             # fetch it
+uv run swish collect games --from 2021-10-01 --to 2026-06-30 --keep-going   # a backfill
 ```
 
 - **Schedule first.** `collect games` takes its games from the newest saved schedule, so run
@@ -228,6 +229,18 @@ uv run swish collect games --from 2026-11-09 --to 2026-11-15             # fetch
 - **A request that fails** is tried again after the host's waits, while the other files carry on.
   After three failures in a row the host is left alone for an hour: the command ends, says until
   when, and the next run carries on from there.
+- **A long run that keeps going.** With `--keep-going` the command doesn't end when a host is left
+  alone. It asks again 10 minutes later, then after 20, 40 and 60 minutes while the host is still
+  blocked, and starts the waits again once files come through. Each try costs about three refused
+  requests. It ends when every file has been tried, or at Ctrl-C, and keeps the Mac awake while its
+  lid is open. Each block is printed with its time and how many files the run saved before it.
+- **What the NBA allows.** On Nov 19 and 20 the NBA blocked the Mac's address at stats.nba.com and
+  cdn.nba.com together after 595 to 606 files a run, both at 1 to 2 seconds a request and at 5 to 7.
+  It counts requests, so a slower pace only makes each run longer. The lineups file comes from
+  stats.nba.com, so on a game day run a backfill overnight and stop it before 9:00 AM.
+- **A slower pace for one run.** `--gap 5` leaves at least 5 seconds, and up to 7, between two
+  requests to the same host. Only this run is slowed: the settings file and every other program keep
+  their own pace. A host's own longer gap still holds.
 - **Where it lands:** `data/dev/archive` from the working clone. Look at it with
   `uv run swish archive status` and `uv run swish archive ls --date 2026-11-09`.
 

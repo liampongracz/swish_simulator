@@ -8,15 +8,15 @@ import os
 import shutil
 import subprocess
 from collections import Counter
-from collections.abc import Iterable, Mapping
-from datetime import date, datetime
+from collections.abc import Iterable, Mapping, Sequence
+from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Annotated
 
 import typer
 
 from swish.archive import Archive, load_pending
 from swish.collectors.errors import CollectorError
-from swish.collectors.fetcher import Fetcher, Outcome, Result, Retry, Transport, WebTransport
+from swish.collectors.fetcher import Fetcher, Job, Outcome, Result, Retry, Transport, WebTransport
 from swish.collectors.plans import PlannedPull
 from swish.common import (
     Clock,
@@ -24,6 +24,7 @@ from swish.common import (
     OddsSettings,
     Paths,
     Runtime,
+    Settings,
     SwishError,
     SystemClock,
     report_run,
@@ -31,6 +32,7 @@ from swish.common import (
 
 if TYPE_CHECKING:
     from swish.collectors.planner import Standing
+    from swish.collectors.sources.games import GamePlan
     from swish.collectors.sources.odds import Credits
     from swish.collectors.timed import TimedReport
 
@@ -73,10 +75,10 @@ def keep_awake() -> "subprocess.Popen[bytes] | None":
     return subprocess.Popen([tool, "-i", "-s", "-w", str(os.getpid())])
 
 
-def _fetcher(runtime: Runtime, clock: Clock | None = None) -> Fetcher:
+def _fetcher(runtime: Runtime, clock: Clock | None = None, settings: Settings | None = None) -> Fetcher:
     clock = clock or new_clock()
     archive = Archive(runtime.paths, clock, written_by=runtime.checkout.commit)
-    return Fetcher(runtime.paths, runtime.settings, archive, new_transport(), clock)
+    return Fetcher(runtime.paths, settings or runtime.settings, archive, new_transport(), clock)
 
 
 def _load_manifest(paths: Paths) -> None:
@@ -90,11 +92,11 @@ def _load_manifest(paths: Paths) -> None:
         )
 
 
-def _estimate(runtime: Runtime, hosts: Counter[str]) -> str:
+def _estimate(runtime: Runtime, hosts: Counter[str], settings: Settings | None = None) -> str:
     """How many requests go to each host, and how long they take at each host's pace."""
     seconds = 0.0
     for name, count in hosts.items():
-        rule = runtime.settings.collectors.hosts[name]
+        rule = (settings or runtime.settings).collectors.hosts[name]
         seconds += count * ((rule.min_gap_seconds + rule.max_gap_seconds) / 2 + _ANSWER_SECONDS)
     listed = ", ".join(f"{count:,} from {name}" for name, count in sorted(hosts.items()))
     return f"{listed}. That takes {_minutes(seconds)}."
@@ -201,6 +203,41 @@ def _day(value: str, option: str) -> date:
         raise CollectorError(f'{option} "{value}" is not a date. Write it like 2026-11-09.') from None
 
 
+# A run that keeps going asks a host again this long after it blocked the run. While the host is still
+# blocked, each try waits the next time in the list, and the last one is kept. A try that gets files
+# through starts the list again. The NBA lets about 600 requests through before a block, at any pace, so
+# how soon a run asks again is what sets the backfill's speed.
+_BLOCK_WAITS_SECONDS = (600, 1200, 2400, 3600)
+# A run asks again this long after the wait, so that the host's own stop is surely over.
+_AFTER_BLOCK_SECONDS = 30
+# The gap of a run paced with --gap is picked at random from the gap to this many seconds more.
+_GAP_SPREAD_SECONDS = 2.0
+
+
+def _paced(
+    settings: Settings, hosts: Iterable[str], gap: float | None, stop_for: int | None = None
+) -> Settings:
+    """The settings for one run: at least ``gap`` seconds between two requests to each of ``hosts``, and
+    a host left alone for ``stop_for`` seconds after failures in a row.
+
+    A host whose own gap is longer keeps it. Only this run is paced so, not the other programs.
+    """
+    if gap is None and stop_for is None:
+        return settings
+    rules = dict(settings.collectors.hosts)
+    for name in hosts:
+        rule = rules[name]
+        update: dict[str, float | int] = {}
+        if gap is not None:
+            update["min_gap_seconds"] = max(rule.min_gap_seconds, gap)
+            update["max_gap_seconds"] = max(rule.max_gap_seconds, gap + _GAP_SPREAD_SECONDS)
+        if stop_for is not None:
+            update["stop_for_seconds"] = stop_for
+        rules[name] = rule.model_copy(update=update)
+    collectors = settings.collectors.model_copy(update={"hosts": rules})
+    return settings.model_copy(update={"collectors": collectors})
+
+
 @app.command("games")
 def games_command(
     context: typer.Context,
@@ -209,6 +246,23 @@ def games_command(
         str | None, typer.Option("--to", help="The last game date. Without it, only the first date.")
     ] = None,
     dry_run: Annotated[bool, typer.Option("--dry-run", help="Print the plan. Fetch nothing.")] = False,
+    keep_going: Annotated[
+        bool,
+        typer.Option(
+            "--keep-going",
+            help="When a host blocks the run, wait until it may be asked again and carry on, slower "
+            "each time, until every file has been tried. Ctrl-C stops it.",
+        ),
+    ] = False,
+    gap: Annotated[
+        float | None,
+        typer.Option(
+            "--gap",
+            min=0,
+            max=600,
+            help="Wait at least this many seconds between two requests to a host, for this run only.",
+        ),
+    ] = None,
 ) -> None:
     """Fetch the eight files of every finished game in a range of dates.
 
@@ -224,56 +278,123 @@ def games_command(
     end = _day(last, "--to") if last is not None else start
     if end < start:
         raise CollectorError(f"--to {end} is before --from {start}.")
-
-    plan = games.plan(paths, start, end)
-    if not plan.schedules:
-        raise CollectorError("No schedule is saved yet. Run `swish collect schedule` first.")
-    for each in plan.schedules:
-        if each.fetched_at is not None:
-            typer.echo(f"Schedule: {each.season}, fetched {_local(each.fetched_at)}.")
     span = f"{start}" if start == end else f"{start} to {end}"
-    if not plan.games and not plan.not_finished:
-        typer.echo(
-            f"The saved schedules list no games for {span}. For a past season, run "
-            "`swish collect schedule --season 2025-26` with that season first."
-        )
-        return
+    clock = new_clock()
+    awake = None
 
-    jobs = plan.jobs
-    typer.echo(
-        f"{span}: {_many(len(plan.games), 'finished game')}, {_many(len(jobs) + plan.held, 'file')}. "
-        f"{plan.held:,} already saved, {len(jobs):,} to fetch."
-    )
-    if jobs:
-        typer.echo(f"  {_estimate(runtime, Counter(job.request.host for job in jobs))}")
-    if plan.not_finished:
-        typer.echo(
-            f"  {_many(len(plan.not_finished), 'game')} in these dates "
-            f"{'is' if len(plan.not_finished) == 1 else 'are'}n't finished in the saved schedule and "
-            f"{'is' if len(plan.not_finished) == 1 else 'are'} left out. "
-            "Run `swish collect schedule` for a newer one."
-        )
-
-    if dry_run:
-        to_fetch: Counter[date] = Counter()
-        on_day: Counter[date] = Counter()
-        for game in plan.games:
-            on_day[game.game.day] += 1
-            to_fetch[game.game.day] += len(game.jobs)
-        for day in sorted(on_day):
+    rounds = 0
+    # How many tries in a row have found a host still blocked.
+    still_blocked = 0
+    while True:
+        rounds += 1
+        plan = games.plan(paths, start, end)
+        if not plan.schedules:
+            raise CollectorError("No schedule is saved yet. Run `swish collect schedule` first.")
+        if rounds == 1:
+            for each in plan.schedules:
+                if each.fetched_at is not None:
+                    typer.echo(f"Schedule: {each.season}, fetched {_local(each.fetched_at)}.")
+        if not plan.games and not plan.not_finished:
             typer.echo(
-                f"  {day}  {_many(on_day[day], 'game'):>8}  {_many(to_fetch[day], 'file'):>9} to fetch"
+                f"The saved schedules list no games for {span}. For a past season, run "
+                "`swish collect schedule --season 2025-26` with that season first."
             )
-        typer.echo("Dry run: nothing was fetched.")
+            return
+
+        jobs = plan.jobs
+        hosts = sorted({job.request.host for job in jobs})
+        settings = _paced(runtime.settings, hosts, gap, _BLOCK_WAITS_SECONDS[0] if keep_going else None)
+        typer.echo(
+            f"{span}: {_many(len(plan.games), 'finished game')}, {_many(len(jobs) + plan.held, 'file')}. "
+            f"{plan.held:,} already saved, {len(jobs):,} to fetch."
+        )
+        if jobs:
+            typer.echo(f"  {_estimate(runtime, Counter(job.request.host for job in jobs), settings)}")
+        if plan.not_finished and rounds == 1:
+            typer.echo(
+                f"  {_many(len(plan.not_finished), 'game')} in these dates "
+                f"{'is' if len(plan.not_finished) == 1 else 'are'}n't finished in the saved schedule and "
+                f"{'is' if len(plan.not_finished) == 1 else 'are'} left out. "
+                "Run `swish collect schedule` for a newer one."
+            )
+
+        if dry_run:
+            to_fetch: Counter[date] = Counter()
+            on_day: Counter[date] = Counter()
+            for game in plan.games:
+                on_day[game.game.day] += 1
+                to_fetch[game.game.day] += len(game.jobs)
+            for day in sorted(on_day):
+                typer.echo(
+                    f"  {day}  {_many(on_day[day], 'game'):>8}  {_many(to_fetch[day], 'file'):>9} to fetch"
+                )
+            typer.echo("Dry run: nothing was fetched.")
+            return
+        if not jobs:
+            typer.echo("Nothing to fetch.")
+            return
+        if keep_going and awake is None:
+            awake = keep_awake()
+            if awake is not None:
+                typer.echo("The Mac is kept awake while this runs, as long as its lid stays open.")
+
+        began = clock.now()
+        outcomes, stopped = _fetch_games(runtime, settings, clock, plan.games, jobs)
+        counts = Counter(outcome.result for outcome in outcomes)
+        typer.echo(
+            f"{_many(len(outcomes), 'file')}: "
+            + ", ".join(f"{counts[result]:,} {word}" for result, word in _WORDS.items())
+            + "."
+        )
+        if counts[Result.REJECTED]:
+            typer.echo(
+                f"A file that was turned down is kept under {paths.archive_rejected} for a look, and is "
+                "fetched again by the next run."
+            )
+        if keep_going and stopped:
+            now = clock.now()
+            saved = counts[Result.SAVED]
+            still_blocked = 0 if saved else min(still_blocked + 1, len(_BLOCK_WAITS_SECONDS) - 1)
+            again = max(max(stopped.values()), now + timedelta(seconds=_BLOCK_WAITS_SECONDS[still_blocked]))
+            again += timedelta(seconds=_AFTER_BLOCK_SECONDS)
+            minutes = round((now - began).total_seconds() / 60)
+            typer.echo(
+                f"{' and '.join(sorted(stopped))} stopped answering at {_local(now)}, after "
+                f"{_many(saved, 'file')} saved in {_many(minutes, 'minute')}. "
+                f"Asking again at {_local(again)}."
+            )
+            if still_blocked:
+                typer.echo("  The last try found it still blocked, so this wait is longer.")
+            typer.echo("  Ctrl-C stops the run, and the same command carries on from there.")
+            try:
+                clock.sleep((again - clock.now()).total_seconds())
+            except KeyboardInterrupt:
+                typer.echo("Stopped while waiting. Run the same command again to carry on.")
+                raise typer.Exit(130) from None
+            continue
+        for note in _stop_notes(stopped):
+            typer.echo(note, err=True)
+        if len(outcomes) > counts[Result.SAVED]:
+            if not stopped:
+                typer.echo("Run the same command again to fetch what is missing.")
+            raise typer.Exit(1 if counts[Result.FAILED] or counts[Result.STOPPED] else 0)
         return
-    if not jobs:
-        typer.echo("Nothing to fetch.")
-        return
+
+
+def _fetch_games(
+    runtime: Runtime, settings: Settings, clock: Clock, planned: Sequence["GamePlan"], jobs: Sequence[Job]
+) -> tuple[list[Outcome], dict[str, datetime]]:
+    """Fetch one round of game files, with a line for each game as its last file ends.
+
+    A game none of whose files were tried, because its hosts are being left alone, gets no line: the
+    summary counts them.
+    """
+    from swish.collectors.sources import games
 
     names = {(file.source, file.endpoint): file.name for file in games.FILES}
-    waiting = {game.game.game_id: len(game.jobs) for game in plan.games if game.jobs}
+    waiting = {game.game.game_id: len(game.jobs) for game in planned if game.jobs}
     ended: dict[str, list[Outcome]] = {game_id: [] for game_id in waiting}
-    by_id = {game.game.game_id: game.game for game in plan.games}
+    by_id = {game.game.game_id: game.game for game in planned}
     total = len(waiting)
     shown = 0
 
@@ -285,8 +406,10 @@ def games_command(
         if len(ended[game_id]) < waiting[game_id]:
             return
         shown += 1
-        game = by_id[game_id]
         counts = Counter(outcome.result for outcome in ended[game_id])
+        if counts[Result.STOPPED] == len(ended[game_id]):
+            return
+        game = by_id[game_id]
         parts = [f"{counts[result]} {word}" for result, word in _WORDS.items() if counts[result]]
         typer.echo(
             f"[{shown:>{len(str(total))}}/{total}] {game.day} {game.away:>3} at {game.home:<3}  "
@@ -297,30 +420,13 @@ def games_command(
                 pull = each.job.pull
                 typer.echo(f"      {names[pull.source, pull.endpoint]}: {each.detail}")
 
-    fetcher = _fetcher(runtime)
+    fetcher = _fetcher(runtime, clock, settings)
     try:
         outcomes = fetcher.run(jobs, report, on_retry=_retry_note)
     finally:
         # Also after Ctrl-C, so that what a stopped run saved is listed.
-        _load_manifest(paths)
-
-    counts = Counter(outcome.result for outcome in outcomes)
-    typer.echo(
-        f"{_many(len(outcomes), 'file')}: "
-        + ", ".join(f"{counts[result]:,} {word}" for result, word in _WORDS.items())
-        + "."
-    )
-    if counts[Result.REJECTED]:
-        typer.echo(
-            f"A file that was turned down is kept under {paths.archive_rejected} for a look, and is "
-            "fetched again by the next run."
-        )
-    for note in _stop_notes(fetcher.stopped()):
-        typer.echo(note, err=True)
-    if len(outcomes) > counts[Result.SAVED]:
-        if not fetcher.stopped():
-            typer.echo("Run the same command again to fetch what is missing.")
-        raise typer.Exit(1 if counts[Result.FAILED] or counts[Result.STOPPED] else 0)
+        _load_manifest(runtime.paths)
+    return outcomes, fetcher.stopped()
 
 
 _STATUS_ORDER = ("done", "unchanged", "pending", "to come", "failed", "unavailable", "missed")

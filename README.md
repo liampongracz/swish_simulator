@@ -259,7 +259,7 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish collect plan` | Shows a day's plan and where each pull stands. `--date 2026-11-18` picks the day, `--all` lists every pull |
 | `uv run swish collect load-logs` | Brings the database's list of archive files and its pull log up to date. The react lane runs it every minute with `--changed` |
 | `uv run swish collect schedule` | Fetches the season's schedule. `--season 2025-26` fetches a past one |
-| `uv run swish collect games --from 2026-11-09 --to 2026-11-15` | Fetches the eight files of each finished game in those dates. `--dry-run` prints the plan |
+| `uv run swish collect games --from 2026-11-09 --to 2026-11-15` | Fetches the eight files of each finished game in those dates. `--dry-run` prints the plan, `--keep-going` waits out a block instead of ending, and `--gap 5` slows this run down |
 | `uv run swish archive status` | Where the raw archive is, and the files for each source and endpoint |
 | `uv run swish archive ls` and `show` | Lists archive files, and prints one unzipped |
 | `uv run swish archive sync` | Adds a manifest row for every archive file that lacks one. `--dry-run` changes nothing |
