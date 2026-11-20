@@ -27,6 +27,18 @@ second program.
 - The cost is that a job can't be stopped alone. At the lane's time limit the whole program ends itself,
   which is what the design asks for. The job is logged as timed out first.
 
+## The morning chain is jobs in the jobs file
+
+Added with step J5. The chain has no code of its own. Each step is a daily job in the bulk lane named
+`morning_chain.<step>`, due at 6:00 AM, that names the steps it waits for. The rules above then give
+the design's behaviour: a step that fails holds back only the steps that wait for it, and after days
+asleep each missed day gets its steps, oldest first.
+
+The collect step is `swish collect daily`, which already catches up by itself: it plans from the first
+day that isn't complete. The lane still starts it once for each missed day. The first start does all
+the fetching, and each later one costs one schedule request. That is kept, because the steps that come
+later, such as parsing a day's games, wait for the collect step of their own day and need its row.
+
 ## "Left for the next morning"
 
 The design says a failed step is tried again after 5, 15 and 60 minutes, and then left for the next

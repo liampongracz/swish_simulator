@@ -8,8 +8,8 @@ The eight collectors, the day's plan files, pacing and the pull log.
 **Status:** step C6. The daily run plans each day, fetches the schedule and the games into the raw
 archive, records every pull and catches up after a gap. The timed run fetches injury reports, the
 lineups file, the referee page and the odds and prop snapshots at their minutes. In the live copy the
-scheduler's fetch lane starts the timed run every minute. The daily run is typed by hand until the
-scheduler's morning chain exists. The backfill arrives with step C7.
+scheduler starts both: the bulk lane runs the daily run as the first step of the morning chain, and the
+fetch lane starts the timed run every minute. The backfill arrives with step C7.
 
 ## What is here
 

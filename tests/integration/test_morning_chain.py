@@ -1,0 +1,190 @@
+"""Scheduler step J5: the morning chain through the real bulk lane, with the collectors' daily run as
+its first step.
+
+The lane, the jobs file's rules and `swish collect daily` are the real ones. Saved responses stand in
+for the network, and the test sets the clock.
+"""
+
+import re
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from swish.cli import app
+from swish.collectors import cli as collectors_cli
+from swish.collectors import plans
+from swish.collectors.fetcher import NoAnswerError
+from swish.common import Runtime, start
+from swish.common.settings import JobsSettings
+from swish.scheduler import cli as scheduler_cli
+from swish.scheduler import lanes, run_log
+from swish.scheduler.run_log import Run
+from tests.collectors.helpers import SavedResponses, eastern, two_games_a_day
+from tests.helpers import FakeClock
+from tests.scheduler.helpers import daily, minute, told
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> FakeClock:
+    """Friday 13 November at 6:00 AM Eastern."""
+    clock = FakeClock(eastern(13, 6, 0))
+    monkeypatch.setattr(scheduler_cli, "new_clock", lambda: clock)
+    monkeypatch.setattr(collectors_cli, "new_clock", lambda: clock)
+    return clock
+
+
+@pytest.fixture
+def transport(monkeypatch: pytest.MonkeyPatch) -> SavedResponses:
+    """Saved responses, with two games on each date."""
+    responses = SavedResponses()
+    responses.schedule = two_games_a_day()
+    monkeypatch.setattr(collectors_cli, "new_transport", lambda: responses)
+    return responses
+
+
+@pytest.fixture
+def runtime(home: Path, clock: FakeClock, transport: SavedResponses) -> Runtime:
+    """A home that `doctor` has set up, with its database built and the repository's own jobs file."""
+    for command in (["doctor"], ["db", "migrate"]):
+        assert CliRunner().invoke(app, command).exit_code == 0
+    return start()
+
+
+def bulk(runtime: Runtime, clock: FakeClock, at: datetime) -> list[Run]:
+    """One start of the bulk lane at this time. Returns the runs it wrote down."""
+    clock.time = at
+    report = lanes.run_lane(runtime, clock, "bulk")
+    assert report.state == "worked"
+    return list(report.runs)
+
+
+def complete(runtime: Runtime, day: int) -> bool:
+    plan = plans.read_plan(runtime.paths, date(2026, 11, day))
+    return plan is not None and plan.complete
+
+
+def test_the_real_jobs_file_starts_the_chain_with_the_collectors_daily_run(runtime: Runtime) -> None:
+    jobs = runtime.settings.jobs.jobs
+    assert list(jobs)[-2:] == ["morning_chain.collect", "working_copy"]
+    collect = jobs["morning_chain.collect"]
+    assert (collect.lane, collect.due, collect.at, collect.command) == (
+        "bulk",
+        "daily",
+        "06:00",
+        ["collect", "daily"],
+    )
+
+
+def test_after_two_days_asleep_the_chain_covers_both_days_in_order(
+    runtime: Runtime, clock: FakeClock, transport: SavedResponses
+) -> None:
+    # Friday morning: the chain's collect step, then the working copy.
+    friday = bulk(runtime, clock, eastern(13, 6, 0))
+    assert [told(run) for run in friday] == [
+        ("morning_chain.collect", "2026-11-13", "success", 1, "schedule"),
+        ("working_copy", "2026-11-13", "success", 1, "schedule"),
+    ]
+    assert (friday[0].rows_written, friday[0].message) == (32, "32 saved, for 2026-11-13")
+    assert bulk(runtime, clock, eastern(13, 6, 5)) == []
+
+    # The laptop sleeps through Saturday and Sunday and wakes on Monday at 9:30 AM.
+    transport.requests.clear()
+    monday = bulk(runtime, clock, eastern(16, 9, 30))
+
+    # Each missed day gets its steps, oldest first, and then today does.
+    assert [told(run) for run in monday] == [
+        ("morning_chain.collect", "2026-11-14", "success", 1, "catch_up"),
+        ("working_copy", "2026-11-14", "success", 1, "catch_up"),
+        ("morning_chain.collect", "2026-11-15", "success", 1, "catch_up"),
+        ("working_copy", "2026-11-15", "success", 1, "catch_up"),
+        ("morning_chain.collect", "2026-11-16", "success", 1, "schedule"),
+        ("working_copy", "2026-11-16", "success", 1, "schedule"),
+    ]
+    # The collectors plan from the first day that isn't complete, so the first run fetched the games of
+    # all three nights in date order, and the two after it found nothing left but the schedule to ask.
+    first, second, third = (run for run in monday if run.job_name == "morning_chain.collect")
+    assert first.message is not None and first.message.endswith("for 2026-11-13 to 2026-11-16")
+    assert first.rows_written is not None and first.rows_written > 3 * 16
+    assert (second.rows_written, third.rows_written) == (0, 0)
+    assert all(complete(runtime, day) for day in (13, 14, 15))
+    # Its log lists each night's games as they were fetched, the oldest night first.
+    log = lanes.log_file(runtime.paths, first)
+    assert log is not None
+    nights = re.findall(r"^\[\d/\d\] (2026-11-\d\d) \S+ +at \S+ +8 saved$", log.read_text(), re.MULTILINE)
+    assert nights == ["2026-11-13"] * 2 + ["2026-11-14"] * 2 + ["2026-11-15"] * 2
+    assert bulk(runtime, clock, eastern(16, 9, 31)) == []
+
+
+def test_a_step_made_to_fail_holds_back_only_the_steps_that_wait_for_it(
+    runtime: Runtime, clock: FakeClock, transport: SavedResponses
+) -> None:
+    # The real collect step, a step that waits for it, a step that waits for that, and one that waits
+    # for nothing.
+    jobs = JobsSettings.model_validate(
+        {
+            "jobs": {
+                "morning_chain.collect": daily("bulk", "06:00", "collect", "daily"),
+                "morning_chain.update": daily(
+                    "bulk", "06:00", "db", "copy", waits_for=["morning_chain.collect"]
+                ),
+                "morning_chain.check": daily(
+                    "bulk", "06:00", "db", "status", waits_for=["morning_chain.update"]
+                ),
+                "tidy": daily("bulk", "06:00", "db", "seed"),
+                "load_run_log": minute("react", "load-run-log"),
+            }
+        }
+    )
+    runtime = Runtime(
+        paths=runtime.paths,
+        checkout=runtime.checkout,
+        settings=runtime.settings.model_copy(update={"jobs": jobs}),
+    )
+    # The network is down all Friday: no request gets an answer.
+    transport.instead["scheduleleaguev2"] = [NoAnswerError("no network")] * 100
+
+    first = bulk(runtime, clock, eastern(13, 6, 0))
+    # The collect step fails. The step that waits for nothing runs all the same.
+    assert [told(run) for run in first] == [
+        ("morning_chain.collect", "2026-11-13", "failed", 1, "schedule"),
+        ("tidy", "2026-11-13", "success", 1, "schedule"),
+    ]
+    assert first[0].message is not None
+    assert first[0].message.startswith("No schedule is saved and none could be fetched")
+
+    # It is tried again after 5, 15 and 60 minutes, and nothing that waits for it has started.
+    tries: list[Run] = []
+    at = first[0].finished_at
+    for wait in (5, 15, 60):
+        assert at is not None
+        assert bulk(runtime, clock, at + timedelta(minutes=wait) - timedelta(seconds=1)) == []
+        tries.extend(bulk(runtime, clock, at + timedelta(minutes=wait)))
+        at = tries[-1].finished_at if wait < 60 else None
+    # After the last try it is given up for the day, and the same start of the lane writes each step
+    # behind it down as skipped.
+    assert [told(run) for run in tries] == [
+        ("morning_chain.collect", "2026-11-13", "failed", 2, "retry"),
+        ("morning_chain.collect", "2026-11-13", "failed", 3, "retry"),
+        ("morning_chain.collect", "2026-11-13", "failed", 4, "retry"),
+        ("morning_chain.update", "2026-11-13", "skipped", 1, "schedule"),
+        ("morning_chain.check", "2026-11-13", "skipped", 1, "schedule"),
+    ]
+    assert tries[3].message == "It waits for morning_chain.collect, which did not succeed."
+    assert tries[4].message == "It waits for morning_chain.update, which did not succeed."
+    assert bulk(runtime, clock, eastern(13, 20, 0)) == []
+
+    # On Saturday the network is back. Friday's steps get a fresh set of tries and run before Saturday's.
+    transport.instead.clear()
+    saturday = bulk(runtime, clock, eastern(14, 6, 0))
+    assert [told(run) for run in saturday] == [
+        ("morning_chain.collect", "2026-11-13", "success", 5, "retry"),
+        ("morning_chain.update", "2026-11-13", "success", 1, "catch_up"),
+        ("morning_chain.check", "2026-11-13", "success", 1, "catch_up"),
+        ("morning_chain.collect", "2026-11-14", "success", 1, "schedule"),
+        ("morning_chain.update", "2026-11-14", "success", 1, "schedule"),
+        ("morning_chain.check", "2026-11-14", "success", 1, "schedule"),
+        ("tidy", "2026-11-14", "success", 1, "schedule"),
+    ]
+    assert len(run_log.read(runtime.paths)) == 14

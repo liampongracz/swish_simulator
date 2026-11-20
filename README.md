@@ -13,11 +13,13 @@ can save a response, list what it holds and rebuild its manifest. `swish collect
 schedule, last night's games and the second pulls, records every pull in the pull log, and catches up after
 a gap. `swish collect timed` fetches injury reports, the lineups file, the referee page and the odds and
 prop snapshots at their minutes, and counts the credits the odds cost. `swish deploy` moves the live copy
-to a tested commit. Scheduler steps J2 to J4 are built too: `swish lane` is one start of a lane, which runs
+to a tested commit. Scheduler steps J2 to J5 are built too: `swish lane` is one start of a lane, which runs
 the jobs in `config/jobs.toml` that are due and not done, every run goes in the run log, and long readers
 have a working copy of the database of their own. `swish cron install` has cron start the four lanes from
-the live copy every minute, and the fetch lane then makes the timed pulls by itself. The daily run is
-still typed by hand, until the morning chain arrives with step J5. The backfill arrives with step C7.
+the live copy every minute. The fetch lane then makes the timed pulls by itself, and the bulk lane starts
+the morning chain at 6:00 AM Eastern, or when the laptop next wakes. The chain's first step is the daily
+run, and its other steps are added as the parsers and the rest are built. The backfill arrives with step
+C7.
 
 ## Where things are
 

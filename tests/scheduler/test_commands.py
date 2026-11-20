@@ -65,19 +65,27 @@ def test_a_lane_prints_a_line_for_each_run_it_wrote_down_and_nothing_otherwise(
         result = swish.invoke(app, ["lane", lane])
         assert (result.exit_code, result.output) == (0, ""), result.output
     assert len(transport.requests) == 13
-    # It is past 6:00 AM, so the bulk lane makes the day's working copy of the database.
-    bulk = swish.invoke(app, ["lane", "bulk"])
-    assert bulk.exit_code == 0, bulk.output
-    assert bulk.output.startswith("working_copy for 2026-11-19: success: ")
-    assert swish.invoke(app, ["lane", "bulk"]).output == ""
-
     paths = start().paths
-    assert all(lanes.heartbeat(paths, lane) is not None for lane in ("fetch", "react", "run", "bulk"))
-    assert [run.job_name for run in run_log.read(paths)] == ["timed_pulls", "timed_pulls", "working_copy"]
-    assert paths.database_working_file.is_file()
     # The react lane listed the fetch lane's files in the database, which the fetch lane never opens.
     with visit(paths) as db:
         assert len(db.execute(archive_queries.KNOWN_FILES).fetchall()) == 13
+
+    # It is past 6:00 AM, so the bulk lane runs the morning's collect step and makes the working copy.
+    bulk = swish.invoke(app, ["lane", "bulk"])
+    assert bulk.exit_code == 0, bulk.output
+    collect, working_copy = bulk.output.splitlines()
+    assert re.fullmatch(r"morning_chain.collect for 2026-11-19: success: \d+ saved, for 2026-11-19", collect)
+    assert working_copy.startswith("working_copy for 2026-11-19: success: ")
+    assert swish.invoke(app, ["lane", "bulk"]).output == ""
+
+    assert all(lanes.heartbeat(paths, lane) is not None for lane in ("fetch", "react", "run", "bulk"))
+    assert [run.job_name for run in run_log.read(paths)] == [
+        "timed_pulls",
+        "timed_pulls",
+        "morning_chain.collect",
+        "working_copy",
+    ]
+    assert paths.database_working_file.is_file()
 
 
 def test_a_lane_that_does_not_exist_is_turned_down(swish: CliRunner) -> None:
@@ -112,7 +120,7 @@ def test_run_says_when_a_job_does_not_exist_or_fails(swish: CliRunner, home: Pat
     assert unknown.exit_code == 1
     assert (
         "There is no job called morning_chain. The jobs are: keep_awake, timed_pulls, load_logs, "
-        "load_run_log, working_copy."
+        "load_run_log, morning_chain.collect, working_copy."
     ) in str(unknown.exception)
 
     # With no database to load into, the job fails, and the command says where its log is.
@@ -188,7 +196,11 @@ def test_status_shows_the_lanes_and_todays_runs(swish: CliRunner, clock: FakeClo
     assert "  bulk   never started here, paused" in after
     assert "  09:00  load_run_log" in after
     assert "success" in after
-    assert after.rstrip().endswith("Daily jobs not done\n  working_copy for 2026-11-19: due now, try 1")
+    assert after.rstrip().endswith(
+        "Daily jobs not done\n"
+        "  morning_chain.collect for 2026-11-19: due now, try 1\n"
+        "  working_copy for 2026-11-19: due now, try 1"
+    )
 
     swish.invoke(app, ["lane", "bulk"])
     assert "working_copy for 2026-11-19: due now" in swish.invoke(app, ["status"]).output

@@ -686,6 +686,16 @@ def daily_command(
     for note in _stop_notes(fetcher.stopped()):
         typer.echo(note, err=True)
     schedule_failed = report.schedule is not None and not report.schedule.done
+    # For the run log, when a lane started this: what was fetched, and for which days.
+    words = [f"{counts[result]:,} {word}" for result, word in _WORDS.items() if counts[result]]
+    if schedule_failed:
+        words.insert(0, "the schedule could not be fetched")
+    if report.charged:
+        words.append(f"{report.charged:,} credits")
+    if report.days:
+        from_day, to_day = report.days[0].day, report.days[-1].day
+        words.append(f"for {from_day}" if from_day == to_day else f"for {from_day} to {to_day}")
+    report_run(rows=counts[Result.SAVED], message=", ".join(words) or "nothing to fetch")
     if schedule_failed or counts[Result.FAILED] or counts[Result.STOPPED]:
         raise typer.Exit(1)
 

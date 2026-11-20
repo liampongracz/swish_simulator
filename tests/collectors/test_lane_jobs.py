@@ -121,3 +121,22 @@ def test_a_timed_run_tells_its_lane_what_it_saved_and_stays_quiet_when_nothing_w
         run("timed", "--no-load", code=1)
     assert failed.rows == 12 and failed.message is not None
     assert "12 saved" in failed.message and "1 failed" in failed.message
+
+
+def test_the_daily_run_tells_its_lane_what_it_fetched_and_for_which_days(
+    home: Path, friday: tuple[SavedResponses, FakeClock]
+) -> None:
+    transport, time = friday
+    # Friday's run is done, so a second one has only the schedule to ask.
+    with collecting_report() as again:
+        run("daily")
+    assert (again.rows, again.message) == (0, "for 2026-11-13")
+
+    # On Saturday one file can't be fetched, and its host is then left alone for the rest of the run.
+    # The run says so, and ends with an error for the lane.
+    time.time = eastern(14, 6, 5)
+    transport.instead["boxscorehustlev2"] = [NoAnswerError("timed out")] * 10
+    with collecting_report() as saturday:
+        run("daily", code=1)
+    assert saturday.message == "124 saved, 1 failed, 3 not tried, for 2026-11-13 to 2026-11-14"
+    assert saturday.rows == 124

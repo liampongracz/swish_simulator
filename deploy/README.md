@@ -37,11 +37,16 @@ uv run swish live status                              # a minute later: each lan
   `swish_sim_live/.venv/bin/swish lane NAME` every minute with `SWISH_ENV=live`. No job time is in the
   crontab: the lanes read `config/jobs.toml` and decide what is due. Lines of your own are left alone.
 - **macOS may ask** whether Terminal may change the crontab, the first time. Allow it.
-- **What starts happening.** The fetch lane makes the timed pulls due at each minute and saves them
-  under `data/live/archive`, and the react lane lists them in the live database. Until the live copy
-  has fetched a schedule, those are the injury reports only, which cost nothing. Once it knows the
-  day's games it also polls the lineups file and the referee page and buys the odds snapshots, which
-  spend Odds API credits.
+- **What starts happening.** At 6:00 AM Eastern, or at once if that has passed, the bulk lane runs the
+  morning chain's collect step, `swish collect daily`, and makes the working copy of the database.
+  The fetch lane makes the timed pulls due at each minute and saves them under `data/live/archive`,
+  and the react lane lists them in the live database.
+- **It spends Odds API credits.** The live copy always may. Once the collect step has saved a
+  schedule, the timed pulls include the day's odds and prop snapshots, about 230 credits for a day
+  with two games, and each morning's collect step buys back yesterday's missed labeled snapshots at 30
+  credits each. To start the lanes without that, run `uv run swish live pause bulk` before
+  `uv run swish cron install`. With no schedule saved, the fetch lane collects the injury reports
+  only, which cost nothing. `uv run swish live resume bulk` then starts the rest.
 - **What the lanes print** goes to `data/live/logs/cron.log`: one line for each run they wrote down.
   Each job's own output is in `data/live/logs/<day>/`.
 - **The wake time** is the one in `config/jobs.toml` under `[laptop]`. macOS allows one repeating wake.

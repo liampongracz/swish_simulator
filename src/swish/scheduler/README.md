@@ -5,10 +5,11 @@ Lanes, jobs, the run queue, alerts, the health summary and deploy.
 - Design: [Scheduler](https://docs.google.com/document/d/1dSMqilE7oqz1ozIgC_x8L93159iwZ1p5DiAaTuVWcJY/edit?tab=t.6kw4h0apl3z0)
 - May import from: every folder above it, because it starts their commands.
 
-**Status:** steps J2 to J4 and the deploy command. J3, the working copy of the database and the record
+**Status:** steps J2 to J5 and the deploy command. J3, the working copy of the database and the record
 of long waits, lives in `swish.db`. The lanes run the jobs in `config/jobs.toml` and keep the run
-log. Cron starts them from the live copy once `swish cron install` has run, and the fetch lane makes
-the collectors' timed pulls. The morning chain arrives with step J5 and the alerts with step J6.
+log. Cron starts them from the live copy once `swish cron install` has run. The fetch lane makes the
+collectors' timed pulls, and the bulk lane runs the morning chain, which so far is its collect step
+and the working copy. The alerts arrive with step J6.
 
 ## What is here
 
@@ -42,6 +43,24 @@ choices made while building. For someone changing the code:
   runs, which is why `close_unfinished` is called after the lock is taken and nowhere else.
 - **The time limit ends the whole program** with `os._exit`, after writing the job's end as timed out.
   The lock is held by the program, so it is freed with it.
+
+## The morning chain
+
+The chain is not code here. It is the jobs in `config/jobs.toml` named `morning_chain.<step>`, each a
+daily job in the bulk lane, due at 6:00 AM Eastern, that names the steps it waits for. Retries, catch-up
+after days asleep and skipping are the rules every daily job has.
+
+- **Adding a step** is a table in the jobs file whose `waits_for` names the steps before it, and a
+  command that is safe to run twice. A step that works on one day takes `{date}` in its command.
+- **The collect step is `swish collect daily`**, which takes no date. It plans from the first day that
+  isn't complete, so after days asleep the first run fetches every missed day in date order. The lane
+  still starts it once for each missed day, and each later start finds only the schedule to ask. That
+  gives every day its own row for the steps behind it to wait for.
+- **A step tells its lane what it did** with `report_run`, and ends with an error when part of its
+  work failed. The lane then tries it again after 5, 15 and 60 minutes, which for the collect step
+  fetches only what is still owed.
+- `tests/integration/test_morning_chain.py` runs the real collect step through the real bulk lane:
+  two days asleep, and a morning without a network.
 
 ## Cron and the laptop
 

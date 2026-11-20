@@ -82,9 +82,22 @@ command = ["load-run-log"]
 
 # The bulk lane.
 
+# The morning chain. Its steps are added as the components that do them are built. A step that fails
+# is tried again after the waits above, and holds back only the steps that wait for it.
+
+# Step 1. The collectors' daily run: the schedule, last night's games, the second pulls and whatever an
+# earlier day still owes, and yesterday's missed labeled odds snapshots bought back. It plans from the
+# first day that isn't complete, so after days asleep the first run covers them all, oldest first.
+[jobs."morning_chain.collect"]
+lane = "bulk"
+due = "daily"
+at = "06:00"
+command = ["collect", "daily"]
+
 # A fresh working copy of the database each morning, for the programs that read for a long time:
 # backtests, model fits, the UI's history pages and notebooks. It becomes part of the morning chain's
-# update step once the feature builder exists.
+# update step once the feature builder exists. It waits for nothing, so a morning whose collect step
+# failed still gets its copy.
 [jobs.working_copy]
 lane = "bulk"
 due = "daily"
