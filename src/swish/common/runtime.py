@@ -4,9 +4,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from swish.common.checkout import Checkout, read_checkout
+from swish.common.clock import SystemClock
 from swish.common.environment import Environment
 from swish.common.guard import check_start
 from swish.common.paths import Paths, resolve_paths
+from swish.common.programs import announce, check_hold
 from swish.common.settings import Settings, load_settings
 
 
@@ -30,5 +32,9 @@ def start(environ: Mapping[str, str] | None = None) -> Runtime:
     """
     paths = resolve_paths(environ)
     checkout = read_checkout(paths)
-    check_start(paths, checkout)
+    check_start(paths, checkout, environ)
+    # A live program says it is running, so a deploy waits for it. A deploy may have begun between the
+    # guard's look at the hold and this, so the hold is looked at once more.
+    announce(paths, SystemClock().now())
+    check_hold(paths, environ)
     return Runtime(paths=paths, checkout=checkout, settings=load_settings(paths))

@@ -4,6 +4,7 @@ Other components may call what is listed here. They open the database only throu
 """
 
 from swish.db.connection import transaction
+from swish.db.copies import copy_database
 from swish.db.dictionary import TableEntry, check_dictionary, read_dictionary
 from swish.db.door import visit
 from swish.db.errors import DatabaseError, DictionaryError, MigrationError, SeedError
@@ -21,6 +22,7 @@ __all__ = [
     "SeedError",
     "TableEntry",
     "check_dictionary",
+    "copy_database",
     "load_seeds",
     "migrate",
     "open_viewer",

@@ -15,6 +15,7 @@ The one door to the database, the migration runner and the seed loader.
 | `seeds.py` | Loads the CSV files in `database/seeds` into their tables. |
 | `dictionary.py` | Reads `database/data_dictionary.toml` and compares it with a database. |
 | `schema.py` | `schema_snapshot`: everything a database defines, for comparing two databases. |
+| `copies.py` | `copy_database`: a copy made while no program is part way through a write. It can read another environment's database. |
 | `viewer.py` | Copies the database between two visits and opens DuckDB's browser UI on the copy. |
 | `queries.py` | Every SQL statement this folder runs. |
 | `cli.py` | The `swish db` commands: `migrate`, `seed`, `status` and `view`. |

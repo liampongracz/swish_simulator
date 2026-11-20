@@ -5,6 +5,11 @@ The design stays in the design doc: [DESIGN - NBA Simulator](https://docs.google
 This folder holds what belongs next to the code: how to deploy, how to restore a backup, the runbook, and
 short notes on decisions made while building.
 
+## How to
+
+- [Deploying](deploying.md): what `swish deploy` does, what each of its messages means, and rolling back.
+
 ## Decisions
 
 - [Paid pulls land in the live archive](decisions/2026-11-17-paid-pulls-land-in-live.md): why the raw archive, and never the database, moves from dev to live.
+- [How a deploy runs](decisions/2026-11-19-how-a-deploy-runs.md): why the commit being deployed runs its own deploy, and why the database is migrated after the live copy moves.

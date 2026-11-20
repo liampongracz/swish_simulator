@@ -196,7 +196,7 @@ def run_doctor(environ: Mapping[str, str] | None = None) -> list[Check]:
 
     may_create = True
     try:
-        check_start(paths, checkout)
+        check_start(paths, checkout, environ)
     except StartupError as error:
         checks.append(Check(Status.FAIL, "guard", str(error)))
         may_create = False

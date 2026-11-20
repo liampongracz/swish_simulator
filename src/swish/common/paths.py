@@ -2,7 +2,7 @@
 
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
 
@@ -36,11 +36,13 @@ class Paths:
     """Every path swish uses, for one environment.
 
     ``home`` is the NBA_SIM folder and ``checkout`` is the copy of the repository this code runs from.
+    ``read_only`` marks the paths of another environment, which a program may read and never write.
     """
 
     environment: Environment
     home: Path
     checkout: Path
+    read_only: bool = False
 
     # The home folder.
 
@@ -51,6 +53,20 @@ class Paths:
     @property
     def live_copy(self) -> Path:
         return self.home / LIVE_COPY
+
+    @property
+    def live_hold_file(self) -> Path:
+        """While this file exists, nothing starts from the live copy.
+
+        The deploy command makes it before it moves the live copy to a new commit and removes it once the
+        live copy is ready. It sits beside the live copy, where a person wondering why nothing runs sees it.
+        """
+        return self.home / f"{LIVE_COPY}.hold"
+
+    @property
+    def deploy_lock_file(self) -> Path:
+        """The file a deploy locks while it works, so two never move the live copy together."""
+        return self.live_copy / ".git" / "swish_deploy.lock"
 
     @property
     def settings_dir(self) -> Path:
@@ -188,6 +204,11 @@ class Paths:
         return self.data / "state"
 
     @property
+    def running(self) -> Path:
+        """One file for each live program that is running, which it keeps locked until it ends."""
+        return self.state / "running"
+
+    @property
     def host_state(self) -> Path:
         """One lock file and one state file for each host the collectors call."""
         return self.state / "hosts"
@@ -239,6 +260,11 @@ class Paths:
         are followed first, so a link from data/dev into data/live doesn't get around the rule.
         Everything that writes a file calls this.
         """
+        if self.read_only:
+            raise WrongEnvironmentError(
+                f"These are the {self.environment.value} environment's paths as another environment "
+                f"reads them, so nothing may be written through them: {target}."
+            )
         resolved = target.expanduser().resolve()
         others = [self.data_root / env.value for env in Environment if env is not self.environment]
         for other in others:
@@ -255,6 +281,14 @@ class Paths:
                 f"It writes data only below {self.data}."
             )
         return target
+
+    def for_reading(self, environment: Environment) -> "Paths":
+        """Another environment's paths, to read its data. Nothing can be written through them.
+
+        Development reads the live archive this way, and the deploy command reads the live database
+        to rehearse a migration on a copy.
+        """
+        return replace(self, environment=environment, read_only=environment is not self.environment)
 
 
 def find_checkout() -> Path:
