@@ -1,0 +1,107 @@
+"""What `swish status` shows: the lanes, today's runs and the daily jobs that are not done.
+
+It only reads the files the lanes write, so it works while every lane is busy and never waits for the
+database.
+"""
+
+from datetime import datetime, timedelta
+
+from swish.common import EASTERN, LANES, Runtime, held
+from swish.scheduler import due, lanes, run_log
+from swish.scheduler.run_log import Run
+
+# A lane that hasn't started for this long, on a laptop that is awake, has stopped being started.
+LANE_SILENT_AFTER = timedelta(minutes=5)
+
+
+def _ago(span: timedelta) -> str:
+    seconds = int(span.total_seconds())
+    if seconds < 90:
+        return f"{seconds} seconds ago"
+    if seconds < 5400:
+        return f"{round(seconds / 60)} minutes ago"
+    if seconds < 172800:
+        return f"{round(seconds / 3600)} hours ago"
+    return f"{round(seconds / 86400)} days ago"
+
+
+def _took(run: Run, now: datetime) -> str:
+    seconds = int(((run.finished_at or now) - run.started_at).total_seconds())
+    return f"{seconds} s" if seconds < 120 else f"{round(seconds / 60)} min"
+
+
+def _lane_lines(runtime: Runtime, runs: list[Run], now: datetime) -> list[str]:
+    lines = ["Lanes"]
+    for lane in LANES:
+        notes: list[str] = []
+        beat = lanes.heartbeat(runtime.paths, lane)
+        if beat is None:
+            notes.append("never started here")
+        else:
+            notes.append(f"last started {_ago(now - beat.at)}")
+            if now - beat.at > LANE_SILENT_AFTER:
+                notes.append("NOT BEING STARTED")
+        if lanes.paused(runtime.paths, lane):
+            notes.append("paused")
+        working = [run for run in runs if run.lane == lane and run.status == "running"]
+        for run in working:
+            notes.append(f"running {run.job_name} for {_took(run, now)}")
+        lines.append(f"  {lane:<6} {', '.join(notes)}")
+    return lines
+
+
+def _run_line(run: Run, now: datetime) -> str:
+    started = run.started_at.astimezone(EASTERN)
+    name = run.job_name if run.target is None else f"{run.job_name} for {run.target.isoformat()}"
+    parts = [f"  {started:%H:%M}  {name:<44} {run.status:<9} {_took(run, now):>7}"]
+    if run.attempt > 1:
+        parts.append(f"try {run.attempt}")
+    if run.rows_written is not None:
+        parts.append(f"{run.rows_written} rows")
+    if run.message:
+        parts.append(run.message)
+    return "  ".join(parts)
+
+
+def _step_line(step: due.Step) -> str | None:
+    name = f"{step.job_name} for {step.target.isoformat() if step.target else ''}"
+    match step.standing:
+        case "due":
+            return f"  {name}: due now, try {step.attempt}"
+        case "running":
+            return f"  {name}: running"
+        case "waiting" if step.retry_at is not None:
+            return f"  {name}: failed, to be tried again at {step.retry_at.astimezone(EASTERN):%H:%M}"
+        case "waiting":
+            return f"  {name}: waits for {step.held_by}"
+        case "given_up":
+            return f"  {name}: failed and given up until its time comes round again"
+        case "skipped" | "to_skip":
+            return f"  {name}: skipped, because {step.held_by} did not succeed"
+    return None
+
+
+def lines(runtime: Runtime, now: datetime) -> list[str]:
+    """The status report, a line at a time."""
+    paths = runtime.paths
+    jobs = runtime.settings.jobs
+    today = now.astimezone(EASTERN).date()
+    unreadable: list[str] = []
+    runs = run_log.read(paths, due.earliest_day(jobs, now), unreadable)
+    report = [f"{now.astimezone(EASTERN):%A %B %-d, %H:%M} Eastern, in {runtime.environment.value}", ""]
+    if held(paths):
+        report += [f"A deploy is holding the live copy: {paths.live_hold_file} exists.", ""]
+    report += _lane_lines(runtime, runs, now)
+
+    report += ["", "Runs today"]
+    todays = [run for run in runs if run.started_at.astimezone(EASTERN).date() == today]
+    report += [_run_line(run, now) for run in todays] or ["  none yet"]
+
+    first_day = run_log.first_day(paths, today, record=False)
+    open_steps = [_step_line(step) for step in due.daily_steps(jobs, runs, now, first_day)]
+    report += ["", "Daily jobs not done"]
+    report += [line for line in open_steps if line is not None] or ["  none"]
+    if unreadable:
+        report += ["", "Lines of the run log that can't be read, and are passed over"]
+        report += [f"  {where}" for where in unreadable]
+    return report

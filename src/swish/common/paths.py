@@ -209,6 +209,56 @@ class Paths:
         return self.state / "running"
 
     @property
+    def lanes(self) -> Path:
+        """Each lane's lock, its heartbeat and its pause mark."""
+        return self.state / "lanes"
+
+    def lane_lock_file(self, lane: str) -> Path:
+        """The file a lane locks while it works, so a second start of that lane ends at once."""
+        return self.lanes / f"{lane}.lock"
+
+    def lane_heartbeat_file(self, lane: str) -> Path:
+        """When cron last started a lane, which is how the other lanes know it is alive."""
+        return self.lanes / f"{lane}.heartbeat.json"
+
+    def lane_pause_file(self, lane: str) -> Path:
+        """While this file exists, the lane starts each minute and does no work."""
+        return self.lanes / f"{lane}.paused"
+
+    @property
+    def job_runs(self) -> Path:
+        """The run log as the lanes write it: plain files, which the database's copy is loaded from."""
+        return self.state / "job_runs"
+
+    def job_runs_file(self, day: date, lane: str) -> Path:
+        """The runs one lane started on one Eastern day, a line for each start and each finish."""
+        return self.job_runs / f"{day.isoformat()}.{lane}.jsonl"
+
+    @property
+    def job_runs_id_file(self) -> Path:
+        """The next run ID to hand out."""
+        return self.job_runs / "_next_run_id"
+
+    @property
+    def job_runs_first_day_file(self) -> Path:
+        """The day the lanes first started here. No daily job is caught up for a day before it."""
+        return self.job_runs / "_first_day"
+
+    @property
+    def job_runs_loaded_file(self) -> Path:
+        """How much of each run log file the database's copy already holds."""
+        return self.job_runs / "_loaded.json"
+
+    @property
+    def job_runs_lock_file(self) -> Path:
+        """The file a lane locks while it takes a run ID, so two lanes never take the same one."""
+        return self.job_runs / "_lock"
+
+    def job_log_file(self, day: date, job_name: str, run_id: int) -> Path:
+        """Everything one run of a job printed, with the full error if it failed."""
+        return self.logs / day.isoformat() / f"{job_name}-{run_id}.log"
+
+    @property
     def host_state(self) -> Path:
         """One lock file and one state file for each host the collectors call."""
         return self.state / "hosts"

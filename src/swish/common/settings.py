@@ -11,7 +11,7 @@ model stops the program when it starts, so a typing mistake fails at once and no
 
 import tomllib
 from pathlib import Path
-from typing import Annotated, Any, overload
+from typing import Annotated, Any, Literal, overload
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, model_validator
 
@@ -191,6 +191,81 @@ class CollectorsSettings(SettingsModel):
     odds: OddsSettings
 
 
+Lane = Literal["fetch", "react", "run", "bulk"]
+LANES: tuple[Lane, ...] = ("fetch", "react", "run", "bulk")
+_JOB_NAME = r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)?$"
+
+
+class LaneSettings(SettingsModel):
+    """One of the four lanes. A lane that works longer than its limit ends itself."""
+
+    time_limit_seconds: Annotated[int, Field(ge=1, le=86400)]
+
+
+class DailyJobsSettings(SettingsModel):
+    """The rules every daily job shares."""
+
+    # A job that failed is tried again after each of these waits, counted from when it failed. After
+    # the last it is left for the next morning.
+    retry_after_seconds: list[Annotated[float, Field(ge=0, le=86400)]] = [300.0, 900.0, 3600.0]
+    # After days asleep, a daily job is run for each day it missed, oldest first, this far back.
+    catch_up_days: Annotated[int, Field(ge=0, le=60)] = 7
+
+
+class JobSettings(SettingsModel):
+    """One job: the lane that runs it, when it is due, what it waits for, and its command."""
+
+    lane: Lane
+    # every_minute: each time cron starts the lane. daily: once for each day, from the time in `at`.
+    due: Literal["every_minute", "daily"]
+    # For a daily job, the Eastern time it is due, as HH:MM.
+    at: Annotated[str, Field(pattern=_CLOCK_TIME)] | None = None
+    # The swish command that does the work, as its words: ["collect", "daily"] is `swish collect daily`.
+    command: Annotated[list[Annotated[str, Field(min_length=1)]], Field(min_length=1)]
+    # Daily jobs that must have succeeded for the same day before this one starts.
+    waits_for: list[str] = []
+
+    @model_validator(mode="after")
+    def _fits_its_rule(self) -> "JobSettings":
+        if self.due == "daily" and self.at is None:
+            raise ValueError("a daily job needs `at`, the Eastern time it is due")
+        if self.due == "every_minute" and (self.at is not None or self.waits_for):
+            raise ValueError("a job due every minute has no `at` and waits for nothing")
+        return self
+
+
+def _design_lanes() -> dict[Lane, LaneSettings]:
+    # The limits in the Scheduler tab, section "The four lanes".
+    limits: dict[Lane, int] = {"fetch": 300, "react": 300, "run": 1200, "bulk": 10800}
+    return {lane: LaneSettings(time_limit_seconds=limit) for lane, limit in limits.items()}
+
+
+class JobsSettings(SettingsModel):
+    """``config/jobs.toml``: the four lanes and the scheduler's list of jobs."""
+
+    lanes: dict[Lane, LaneSettings] = Field(default_factory=_design_lanes)
+    daily: DailyJobsSettings = DailyJobsSettings()
+    # In the order the file lists them, which is the order a lane starts them in.
+    jobs: dict[Annotated[str, Field(pattern=_JOB_NAME)], JobSettings] = {}
+
+    @model_validator(mode="after")
+    def _fit_together(self) -> "JobsSettings":
+        missing = [lane for lane in LANES if lane not in self.lanes]
+        if missing:
+            raise ValueError(f"every lane needs a table under [lanes]; missing: {', '.join(missing)}")
+        seen: set[str] = set()
+        for name, job in self.jobs.items():
+            for other in job.waits_for:
+                if other not in self.jobs:
+                    raise ValueError(f"{name} waits for {other}, which isn't a job")
+                if other not in seen:
+                    raise ValueError(f"{name} waits for {other}, which must be listed before it")
+                if self.jobs[other].due != "daily":
+                    raise ValueError(f"{name} waits for {other}, which isn't a daily job")
+            seen.add(name)
+        return self
+
+
 class Settings(SettingsModel):
     """Every setting. ``local`` is the outside file; each other field is ``config/<field>.toml``.
 
@@ -199,6 +274,8 @@ class Settings(SettingsModel):
 
     local: LocalSettings = LocalSettings()
     collectors: CollectorsSettings
+    # Its file must exist like any other. The default only spares a test that builds Settings by hand.
+    jobs: JobsSettings = JobsSettings()
 
 
 @overload

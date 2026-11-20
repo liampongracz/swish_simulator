@@ -44,5 +44,6 @@ until it ends. The deploy reads that folder, without writing, and waits until no
 
 - Each crontab line will test for the hold file before it starts Python, so a held live copy isn't even
   asked to start.
-- A lane that works for a long time will look for the hold between jobs and end early.
+- A lane that works for a long time looks for the hold between jobs and ends early. This arrived with
+  step J2.
 - The deploy will check the day's plan and warn when a labeled snapshot is due within a few minutes.
