@@ -107,3 +107,15 @@ def test_paths_outside_the_data_folder_are_not_the_guards_business(home: Path, t
     dev = make_paths(home, Environment.DEV)
     dev.writable(tmp_path / "report.html")
     dev.writable(dev.settings_dir)
+
+
+def test_another_environments_paths_are_for_reading_only(home: Path) -> None:
+    dev = make_paths(home, Environment.DEV)
+    live = dev.for_reading(Environment.LIVE)
+    assert live.database_file == home / "data" / "live" / "db" / "swish.duckdb"
+    assert live.checkout == dev.checkout
+    for target in [live.database_file, live.state / "running", home / "elsewhere.txt"]:
+        with pytest.raises(WrongEnvironmentError, match="nothing may be written through them"):
+            live.writable(target)
+    # Its own environment's paths are the same paths, and still its own to write.
+    assert dev.for_reading(Environment.DEV).writable(dev.database_file) == dev.database_file

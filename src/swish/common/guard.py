@@ -3,17 +3,22 @@ with nothing uncommitted.
 
 The commit recorded with every run is then always the code that ran, and GitHub always holds it. The
 other half of the guard, which keeps one environment from writing another's data, is ``Paths.writable``.
+
+A live program also waits out a deploy: while the hold file exists beside the live copy, it doesn't start.
 """
+
+from collections.abc import Mapping
 
 from swish.common.checkout import Checkout
 from swish.common.environment import ENV_VARIABLE, Environment
 from swish.common.errors import StartupError
 from swish.common.paths import Paths
+from swish.common.programs import check_hold
 
 _SHOWN_CHANGES = 5
 
 
-def check_start(paths: Paths, checkout: Checkout) -> None:
+def check_start(paths: Paths, checkout: Checkout, environ: Mapping[str, str] | None = None) -> None:
     """Raise StartupError if this program must not start in this environment."""
     if paths.environment is not Environment.LIVE:
         return
@@ -22,6 +27,8 @@ def check_start(paths: Paths, checkout: Checkout) -> None:
             f"{ENV_VARIABLE}=live runs only from the live copy, {paths.live_copy}. "
             f"This is {checkout.root}. Unset {ENV_VARIABLE} to work in dev."
         )
+    # While a deploy moves the live copy its files are part old and part new, so the hold comes first.
+    check_hold(paths, environ)
     if checkout.commit is None or checkout.changes is None:
         raise StartupError(f"git can't read the live copy at {checkout.root}, so its commit is unknown.")
     if checkout.changes:

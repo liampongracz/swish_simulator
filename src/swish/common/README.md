@@ -12,7 +12,9 @@ Paths, settings, the clock, logging and the environment guard. Only this folder 
 | `environment.py` | The three environments (live, dev and test) and `SWISH_ENV`, which chooses one. Unset means dev. |
 | `paths.py` | `Paths`: every folder and file swish uses, worked out from `SWISH_HOME` and the environment. |
 | `checkout.py` | Which copy of the repository is running, its commit, whether it has changes and whether the commit is on `origin/main`. |
-| `guard.py` | Stops a live program unless it runs from a clean live copy at a commit on `origin/main`. |
+| `guard.py` | Stops a live program unless it runs from a clean live copy at a commit on `origin/main`, and while a deploy holds the live copy. |
+| `programs.py` | Which live programs are running, and the hold that keeps new ones from starting. The deploy command uses both. |
+| `files.py` | `clone_file`: copies a large file in moments on the Mac's file system. |
 | `settings.py` | The settings models and the one loader, which stops on an unknown key or a bad value. |
 | `runtime.py` | `start()`, which does all of the above once and returns a `Runtime`. |
 | `doctor.py`, `cli.py` | The `swish doctor` command. |
@@ -36,6 +38,8 @@ Logging arrives with the first component that needs it.
   and range, and adds it to `Settings` as a field named after its file: the field `collectors` is read from
   `config/collectors.toml`. A key without a place in a model stops the program, and so does a `.toml` file
   in `config/` without a field.
+- **Another environment's data is read through `paths.for_reading(environment)`.** It gives that
+  environment's paths, and refuses every write made through them.
 - **Code that needs the time takes a `Clock`.** It never calls `datetime.now` or `time.sleep` itself, so a
   test can plan any day and never waits.
 - **A key is a `Secret`.** Its value is never shown when settings are printed, logged or reported in an

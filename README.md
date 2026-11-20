@@ -13,7 +13,8 @@ can save a response, list what it holds and rebuild its manifest. `swish collect
 schedule, last night's games and the second pulls, records every pull in the pull log, and catches up after
 a gap. `swish collect timed` fetches injury reports, the lineups file, the referee page and the odds and
 prop snapshots at their minutes, and counts the credits the odds cost. Both are typed by hand for now.
-The backfill arrives with step C7, and cron with the scheduler.
+`swish deploy` moves the live copy to a tested commit. The backfill arrives with step C7, and cron with
+the rest of the scheduler.
 
 ## Where things are
 
@@ -58,6 +59,33 @@ Three rules keep the environments apart, and `swish` enforces them:
   the live copy's last fetch, which the deploy command does first.
 - **A program stops on a setting it doesn't know.** A mistyped key in any settings file is reported when
   the program starts, with the file and the key.
+
+## Deploying
+
+A change reaches the live copy in two steps: it is merged to `main` on GitHub, and then deployed from the
+working clone.
+
+```
+cd ~/projects/NBA_SIM/swish_sim
+uv run swish deploy            # the newest commit on main
+uv run swish deploy --check    # test it and rehearse its migrations, and change nothing
+```
+
+The working clone can be on any branch, with work in progress. The deploy doesn't use its files: it tests
+a fresh copy of the commit from GitHub. It does these things in order, and stops at the first that fails:
+
+1. fetches `main` into the live copy and picks its newest commit;
+2. builds a test copy of exactly that commit in a temporary folder and runs the fast and the slow tests;
+3. applies the commit's migrations and seed files to a copy of the live database, as a rehearsal;
+4. holds the live copy, so that nothing new starts from it, and waits for running live programs to end;
+5. moves the live copy to the commit and rebuilds its environment from the lock file;
+6. has the live copy check its setup, migrate the live database and load the seed files;
+7. tags the commit, such as `deploy-2026-11-19-2032`, pushes the tag and lets the live copy go.
+
+**If a test or the rehearsal fails, nothing has changed.** A failure after that puts the live copy back
+where it was, and the message says so. `docs/deploying.md` covers each message and what to do about it,
+and rolling back to an earlier commit.
+
 
 ## The database
 
@@ -184,7 +212,7 @@ the Mac's own Python, Homebrew's Python or any other project, so this project ca
   `~/projects/NBA_SIM/swish_sim_live/.venv/bin/swish`.
 - **The live copy has no development tools.** Its environment is built with `uv sync --locked --no-dev`,
   which installs exactly what `uv.lock` names and fails if the lock file is out of date. The deploy command
-  will run this; until it exists, it is the one command to run by hand in `swish_sim_live`.
+  runs this each time it moves the live copy.
 - **It is checked.** `uv run swish --version` prints the code folder and the environment, and a test fails
   if the suite runs from anything but its own checkout's `.venv`.
 - **Easy to rebuild.** Delete `.venv` and run `uv sync`. Nothing else lives there.
@@ -199,6 +227,7 @@ folder, and running `pip install` by hand. With another project's environment ac
 | --- | --- |
 | `uv run swish` | The one command that starts everything; lists what it can do |
 | `uv run swish doctor` | Checks the setup and creates missing folders |
+| `uv run swish deploy` | Tests the newest commit on main, then moves the live copy to it. `--check` tests and changes nothing, `--commit` picks an earlier commit |
 | `uv run swish db status` | Where this environment's database is, and which migrations it has had |
 | `uv run swish db migrate` | Applies the migrations the database hasn't had |
 | `uv run swish db seed` | Reloads the lookup tables from `database/seeds` |

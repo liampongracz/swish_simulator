@@ -17,6 +17,7 @@ from swish.collectors import cli as collectors_cli
 from swish.common import StartupError, SwishError, start
 from swish.common import cli as common_cli
 from swish.db import cli as db_cli
+from swish.scheduler import cli as scheduler_cli
 
 # Commands that must run when the setup is broken, because they are how it gets fixed.
 _STARTS_ITSELF = frozenset({"doctor"})
@@ -69,6 +70,8 @@ def create_app() -> typer.Typer:
     )
     new_app.callback()(_start)
     new_app.command()(common_cli.doctor)
+    new_app.command()(scheduler_cli.deploy)
+    new_app.command("deploy-staged", hidden=True)(scheduler_cli.deploy_staged)
     new_app.add_typer(db_cli.app, name="db")
     new_app.add_typer(archive_cli.app, name="archive")
     new_app.add_typer(collectors_cli.app, name="collect")
