@@ -125,6 +125,49 @@ uv run swish live health           # today's health summary
 - The times and limits are in `config/jobs.toml` under `[alerts]`. Every message made for the phone,
   sent or not, is in `data/live/logs/<day>/messages.jsonl`.
 
+## Setting up the backup
+
+Until this is done the archive has only the copy on this laptop, and the morning message says so every
+day. Pre-game files can't be fetched again, so this is worth doing before the first game day.
+
+1. **Choose a folder outside the laptop's own data** and create it once by hand. swish never creates
+   it, so that an unplugged drive can't turn into a folder on the laptop's disk. A cloud-synced folder
+   is copied to every morning without anyone present. An external drive is copied to only on the
+   mornings it is plugged in.
+
+   ```bash
+   mkdir -p "$HOME/Library/Mobile Documents/com~apple~CloudDocs/NBA_SIM_backup"   # iCloud Drive
+   ```
+
+2. **Name it in `~/projects/NBA_SIM/settings/config.toml`:**
+
+   ```toml
+   [backup]
+   target = "~/Library/Mobile Documents/com~apple~CloudDocs/NBA_SIM_backup"
+   ```
+
+3. **Make the first copy and run the restore drill:**
+
+   ```bash
+   uv run swish live backup daily
+   uv run swish live backup weekly
+   uv run swish live backup status
+   uv run swish live backup restore --to ~/projects/NBA_SIM_restore_drill
+   rm -rf ~/projects/NBA_SIM_restore_drill
+   ```
+
+   The restore should end with `Every one of the N tables matches the original as it was at the export.`
+   `docs/restoring.md` explains each step and what to do when it doesn't.
+
+4. **Check the next morning that cron could write there too.** `uv run swish live status` should list
+   `morning_chain.back_up` with a count of files copied. macOS guards iCloud Drive and external
+   drives, and a program started by cron may be refused where the same command typed in Terminal is
+   allowed. If the step failed with `Operation not permitted`, or says the folder isn't there although
+   it is, give `/usr/sbin/cron` Full Disk Access in System Settings, under Privacy & Security.
+
+The whole backup is the size of `data/live/archive` plus eight weekly exports, so check that the target
+has room for it as the archive grows. `uv run swish live archive status` gives the archive's size.
+
 ## Rules for the live copy
 
 - **Never edit it.** A file changed there stops every live program at its next start, and stops the next

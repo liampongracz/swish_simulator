@@ -4,9 +4,9 @@ Each item is ok, warn or fail, with the counts behind it and, when it isn't ok, 
 morning message. The summary is written to a file under ``state/health`` first and then to
 ``ops.health_checks``, so the morning message has it even when the database doesn't.
 
-The items so far are the ones whose components exist: pulls, credits, lanes, morning_chain and disk.
-Games, names, runs, backups and model arrive with the parsers, the projections, the backup step and
-the backtest harness.
+The items so far are the ones whose components exist: pulls, credits, lanes, morning_chain, backups
+and disk. Games, names, runs and model arrive with the parsers, the projections and the backtest
+harness.
 """
 
 import json
@@ -20,7 +20,7 @@ from swish.collectors import credits, planner, plans
 from swish.collectors.sources import odds
 from swish.common import EASTERN, LANES, Paths, Runtime, files
 from swish.db import LONG_WAIT_SECONDS, transaction, visit, visit_log
-from swish.scheduler import lanes, queries, run_log
+from swish.scheduler import backup, lanes, queries, run_log
 
 Status = Literal["ok", "warn", "fail"]
 CHAIN = "morning_chain."
@@ -198,7 +198,40 @@ def disk(runtime: Runtime, day: date, now: datetime) -> Item:
     return Item("disk", "ok", value)
 
 
-ITEMS = (pulls, odds_credits, lane_health, morning_chain, disk)
+def backups(runtime: Runtime, day: date, now: datetime) -> Item:
+    """The age of the newest copy of the archive in the backup, and of the weekly export."""
+    state = backup.read_state(runtime.paths)
+    place = backup.target(runtime)
+    value: dict[str, Any] = {
+        "target_set": place is not None,
+        "archive_at": state.archive_at.isoformat() if state.archive_at else None,
+        "archive_files": state.archive_files,
+        "export_at": state.export_at.isoformat() if state.export_at else None,
+    }
+    if place is None:
+        return Item(
+            "backups",
+            "warn",
+            value,
+            "No backup target is set, so the archive has only the copy on this laptop.",
+        )
+    if state.archive_at is None:
+        return Item("backups", "warn", value, "The archive has not been backed up yet.")
+    age = now - state.archive_at
+    value["archive_age_hours"] = round(age.total_seconds() / 3600, 1)
+    if age > timedelta(hours=runtime.settings.jobs.alerts.backup_old_hours):
+        days = age.total_seconds() / 86400
+        old = f"{days:.0f} days" if days >= 2 else f"{age.total_seconds() / 3600:.0f} hours"
+        # A week without a copy is more than a drive left unplugged over a weekend.
+        status: Status = "fail" if age > timedelta(days=7) else "warn"
+        return Item("backups", status, value, f"The newest backup of the archive is {old} old.")
+    if state.export_at is not None and now - state.export_at > timedelta(days=9):
+        weeks = (now - state.export_at).days
+        return Item("backups", "warn", value, f"The last weekly export in the backup is {weeks} days old.")
+    return Item("backups", "ok", value)
+
+
+ITEMS = (pulls, odds_credits, lane_health, morning_chain, backups, disk)
 
 
 def summarize(runtime: Runtime, day: date, now: datetime) -> list[Item]:

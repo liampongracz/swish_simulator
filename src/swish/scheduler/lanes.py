@@ -509,7 +509,10 @@ def run_by_hand(
     paths = runtime.paths
     paths.writable(paths.lanes).mkdir(parents=True, exist_ok=True)
     if job.due == "daily" and target is None:
-        target = clock.now().astimezone(EASTERN).date()
+        # A weekly job is run for the last time its day came, so that the run counts for the week.
+        target = (
+            clock.now().astimezone(EASTERN).date() if job.on is None else due.latest_target(job, clock.now())
+        )
     if job.due != "daily" and target is not None:
         raise SchedulerError(f"{job_name} is due every minute, so it takes no date.")
     with paths.lane_lock_file(lane).open("a") as lock:

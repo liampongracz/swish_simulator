@@ -46,6 +46,7 @@ def test_a_home_where_nothing_has_run_yet(runtime: Runtime) -> None:
         ("credits", "ok", None),
         ("lanes", "fail", "Cron is not starting: fetch, react, run, bulk."),
         ("morning_chain", "ok", None),
+        ("backups", "warn", "No backup target is set, so the archive has only the copy on this laptop."),
         ("disk", "ok", None),
     ]
     assert [health.line(item) for item in items[:3]] == [

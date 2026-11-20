@@ -104,3 +104,27 @@ def insert_row(schema: str, table: str, columns: list[str]) -> str:
     names = ", ".join(_quoted(column) for column in columns)
     marks = ", ".join("?" for _ in columns)
     return f"INSERT INTO {_quoted(schema)}.{_quoted(table)} ({names}) VALUES ({marks})"
+
+
+# The weekly export, and bringing one back. A file name can't be passed to COPY as a parameter, so it
+# is written into the statement with its quotes doubled.
+
+
+def _file(path: str) -> str:
+    return "'" + path.replace("'", "''") + "'"
+
+
+def fingerprint(schema: str, table: str) -> str:
+    """How many rows a table has, and a number worked out from every value in it. Two tables with the
+    same rows give the same pair, whatever order the rows are in."""
+    name = f"{_quoted(schema)}.{_quoted(table)}"
+    return f"SELECT count(*), CAST(bit_xor(hash(each_row)) AS VARCHAR) FROM {name} AS each_row"
+
+
+def export_table(schema: str, table: str, file: str) -> str:
+    return f"COPY {_quoted(schema)}.{_quoted(table)} TO {_file(file)} (FORMAT PARQUET)"
+
+
+def import_table(schema: str, table: str) -> str:
+    """Fill a table from an exported file, whose name is the one parameter."""
+    return f"INSERT INTO {_quoted(schema)}.{_quoted(table)} BY NAME SELECT * FROM read_parquet(?)"

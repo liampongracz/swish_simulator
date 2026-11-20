@@ -235,6 +235,7 @@ def test_health_prints_the_summary_and_keeps_it(runtime: Runtime) -> None:
         "  ok   credits",
         "  fail lanes          Cron is not starting: fetch, react, run, bulk.",
         "  ok   morning_chain",
+        "  warn backups        No backup target is set, so the archive has only the copy on this laptop.",
         "  ok   disk",
     ]
     assert [item.item for item in health.read(runtime.paths, DAY) or []] == [
@@ -242,11 +243,13 @@ def test_health_prints_the_summary_and_keeps_it(runtime: Runtime) -> None:
         "credits",
         "lanes",
         "morning_chain",
+        "backups",
         "disk",
     ]
     with visit(runtime.paths) as db:
         rows = db.execute(queries.HEALTH_CHECKS).fetchall()
     assert [(row[0], row[1], row[2]) for row in rows] == [
+        (DAY, "backups", "warn"),
         (DAY, "credits", "ok"),
         (DAY, "disk", "ok"),
         (DAY, "lanes", "fail"),

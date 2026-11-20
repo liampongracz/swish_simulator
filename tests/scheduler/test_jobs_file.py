@@ -32,7 +32,7 @@ def test_jobs_keep_the_order_of_the_file() -> None:
     ("jobs", "problem"),
     [
         ({"a": {"lane": "bulk", "due": "daily", "command": ["a"]}}, "a daily job needs `at`"),
-        ({"a": {**minute("react", "a"), "at": "06:00"}}, "has no `at` and waits for nothing"),
+        ({"a": {**minute("react", "a"), "at": "06:00"}}, "has no `at` and no `on`, and waits for nothing"),
         ({"a": daily("bulk", "6am", "a")}, "String should match pattern"),
         ({"a": daily("night", "06:00", "a")}, "Input should be 'fetch', 'react', 'run' or 'bulk'"),
         ({"a": {**daily("bulk", "06:00", "a"), "command": []}}, "at least 1 item"),

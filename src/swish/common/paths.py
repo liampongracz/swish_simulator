@@ -294,6 +294,11 @@ class Paths:
         """When the outside watcher last got each signal, and whether the game-day check is paused."""
         return self.state / "pulse.json"
 
+    @property
+    def backup_state_file(self) -> Path:
+        """When the archive was last copied to the backup, and when the last weekly export went."""
+        return self.state / "backup.json"
+
     def job_log_file(self, day: date, job_name: str, run_id: int) -> Path:
         """Everything one run of a job printed, with the full error if it failed."""
         return self.logs / day.isoformat() / f"{job_name}-{run_id}.log"

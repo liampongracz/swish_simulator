@@ -9,6 +9,17 @@ from swish.db.copies import copy_database, read_copy, refresh_working_copy
 from swish.db.dictionary import TableEntry, check_dictionary, read_dictionary
 from swish.db.door import visit
 from swish.db.errors import DatabaseError, DictionaryError, MigrationError, SeedError
+from swish.db.exports import (
+    Export,
+    ExportError,
+    TableState,
+    built_from_the_archive,
+    differences,
+    export_schemas,
+    import_schemas,
+    newest_export,
+    read_export,
+)
 from swish.db.migrations import Migration, migrate
 from swish.db.schema import schema_snapshot
 from swish.db.seeds import Seed, load_seeds, read_seed
@@ -20,18 +31,27 @@ __all__ = [
     "SLOW_VISIT_SECONDS",
     "DatabaseError",
     "DictionaryError",
+    "Export",
+    "ExportError",
     "Migration",
     "MigrationError",
     "Seed",
     "SeedError",
     "TableEntry",
+    "TableState",
+    "built_from_the_archive",
     "check_dictionary",
     "copy_database",
+    "differences",
+    "export_schemas",
+    "import_schemas",
     "load_seeds",
     "migrate",
+    "newest_export",
     "open_viewer",
     "read_copy",
     "read_dictionary",
+    "read_export",
     "read_seed",
     "refresh_working_copy",
     "schema_snapshot",

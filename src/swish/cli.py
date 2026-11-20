@@ -90,6 +90,8 @@ def create_app() -> typer.Typer:
         scheduler_cli.live
     )
     new_app.add_typer(scheduler_cli.cron_app, name="cron")
+    new_app.add_typer(scheduler_cli.backup_app, name="backup")
+    new_app.command("tidy", hidden=True)(scheduler_cli.tidy_command)
     new_app.command()(scheduler_cli.deploy)
     new_app.command("deploy-staged", hidden=True)(scheduler_cli.deploy_staged)
     new_app.add_typer(db_cli.app, name="db")

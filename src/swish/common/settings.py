@@ -11,7 +11,7 @@ model stops the program when it starts, so a typing mistake fails at once and no
 
 import tomllib
 from pathlib import Path
-from typing import Annotated, Any, Literal, overload
+from typing import Annotated, Any, Literal, get_args, overload
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, model_validator
 
@@ -215,6 +215,10 @@ class DailyJobsSettings(SettingsModel):
     catch_up_days: Annotated[int, Field(ge=0, le=60)] = 7
 
 
+Weekday = Literal["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+WEEKDAYS: tuple[Weekday, ...] = get_args(Weekday)
+
+
 class JobSettings(SettingsModel):
     """One job: the lane that runs it, when it is due, what it waits for, and its command."""
 
@@ -225,6 +229,8 @@ class JobSettings(SettingsModel):
     at: Annotated[str, Field(pattern=_CLOCK_TIME)] | None = None
     # The swish command that does the work, as its words: ["collect", "daily"] is `swish collect daily`.
     command: Annotated[list[Annotated[str, Field(min_length=1)]], Field(min_length=1)]
+    # For a daily job that runs once a week, the day it is due. Left out: every day.
+    on: Weekday | None = None
     # Daily jobs that must have succeeded for the same day before this one starts.
     waits_for: list[str] = []
 
@@ -232,8 +238,8 @@ class JobSettings(SettingsModel):
     def _fits_its_rule(self) -> "JobSettings":
         if self.due == "daily" and self.at is None:
             raise ValueError("a daily job needs `at`, the Eastern time it is due")
-        if self.due == "every_minute" and (self.at is not None or self.waits_for):
-            raise ValueError("a job due every minute has no `at` and waits for nothing")
+        if self.due == "every_minute" and (self.at is not None or self.waits_for or self.on is not None):
+            raise ValueError("a job due every minute has no `at` and no `on`, and waits for nothing")
         return self
 
 
@@ -277,9 +283,22 @@ class AlertSettings(SettingsModel):
     # No source answering for this long, on a game day, is a problem. It is sent as one alert.
     unreachable_minutes: Annotated[int, Field(ge=1, le=1440)] = 60
     min_free_gb: Annotated[int, Field(ge=1, le=1000)] = 20
+    # The health summary warns when the newest copy of the archive in the backup is older than this.
+    backup_old_hours: Annotated[int, Field(ge=1)] = 36
     # The game-day pulse to healthchecks.io: from this Eastern time to the last tip, this often.
     pulse_from: Annotated[str, Field(pattern=_CLOCK_TIME)] = "09:00"
     pulse_every_minutes: Annotated[int, Field(ge=1, le=60)] = 5
+
+
+class TidySettings(SettingsModel):
+    """What the weekly tidy step keeps, and how much of the archive it checks."""
+
+    # A day's folder of job logs is deleted once it is this old.
+    keep_logs_days: Annotated[int, Field(ge=1)] = 30
+    # This many weekly exports are kept, here and in the backup.
+    keep_exports: Annotated[int, Field(ge=1)] = 8
+    # This many archive files are compared with their hashes each week.
+    check_files: Annotated[int, Field(ge=0)] = 200
 
 
 class JobsSettings(SettingsModel):
@@ -288,6 +307,7 @@ class JobsSettings(SettingsModel):
     lanes: dict[Lane, LaneSettings] = Field(default_factory=_design_lanes)
     laptop: LaptopSettings = LaptopSettings()
     alerts: AlertSettings = AlertSettings()
+    tidy: TidySettings = TidySettings()
     daily: DailyJobsSettings = DailyJobsSettings()
     # In the order the file lists them, which is the order a lane starts them in.
     jobs: dict[Annotated[str, Field(pattern=_JOB_NAME)], JobSettings] = {}
@@ -306,6 +326,8 @@ class JobsSettings(SettingsModel):
                     raise ValueError(f"{name} waits for {other}, which must be listed before it")
                 if self.jobs[other].due != "daily":
                     raise ValueError(f"{name} waits for {other}, which isn't a daily job")
+                if self.jobs[other].on not in (None, job.on):
+                    raise ValueError(f"{name} waits for {other}, which runs only on {self.jobs[other].on}s")
             seen.add(name)
         return self
 

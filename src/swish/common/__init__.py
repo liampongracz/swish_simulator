@@ -30,6 +30,7 @@ from swish.common.settings import (
     PropsSettings,
     Settings,
     SettingsModel,
+    TidySettings,
     TimedSettings,
 )
 
@@ -63,6 +64,7 @@ __all__ = [
     "StartupError",
     "SwishError",
     "SystemClock",
+    "TidySettings",
     "TimedSettings",
     "WrongEnvironmentError",
     "clone_file",
