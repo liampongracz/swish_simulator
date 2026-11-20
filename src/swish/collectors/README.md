@@ -211,6 +211,7 @@ uv run swish collect schedule --season 2025-26   # a past season's, from stats.n
 
 uv run swish collect games --from 2026-11-09 --to 2026-11-15 --dry-run   # the plan
 uv run swish collect games --from 2026-11-09 --to 2026-11-15             # fetch it
+uv run swish collect games --from 2021-10-01 --to 2026-06-30 --keep-going --gap 5   # a backfill
 ```
 
 - **Schedule first.** `collect games` takes its games from the newest saved schedule, so run
@@ -228,6 +229,15 @@ uv run swish collect games --from 2026-11-09 --to 2026-11-15             # fetch
 - **A request that fails** is tried again after the host's waits, while the other files carry on.
   After three failures in a row the host is left alone for an hour: the command ends, says until
   when, and the next run carries on from there.
+- **A long run that keeps going.** With `--keep-going` the command doesn't end when a host is left
+  alone. It waits until a minute after the hour is up, then carries on half as slow again, up to 30
+  seconds between two requests. It ends when every file has been tried, or at Ctrl-C, and keeps the Mac
+  awake while its lid is open. The NBA blocks the Mac's address at stats.nba.com and cdn.nba.com
+  together after about 600 requests at 1 to 2 seconds apart. The lineups file comes from
+  stats.nba.com, so stop a backfill before 9:00 AM on a game day.
+- **A slower pace for one run.** `--gap 5` leaves at least 5 seconds, and up to 7, between two
+  requests to the same host. Only this run is slowed: the settings file and every other program keep
+  their own pace. A host's own longer gap still holds.
 - **Where it lands:** `data/dev/archive` from the working clone. Look at it with
   `uv run swish archive status` and `uv run swish archive ls --date 2026-11-09`.
 
