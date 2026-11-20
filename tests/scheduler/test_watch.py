@@ -1,0 +1,341 @@
+"""The watch job's checks: what each one finds, and what it leaves for the morning message."""
+
+import json
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from swish.collectors.hosts import HostState
+from swish.common import LANES, Runtime, files
+from swish.scheduler import alerts, awake, lanes, watch
+from swish.scheduler.alerts import Book, Problem
+from tests.helpers import FakeClock
+from tests.scheduler.helpers import CHAIN, DAY, Commands, eastern, jobs_of, minute, runtime_with, with_keys
+
+NOON = eastern(12, 0)
+MINUTE = timedelta(minutes=1)
+LAST_TIP = eastern(22, 0)
+STATS, CDN, REPORTS, ODDS = "stats.nba.com", "cdn.nba.com", "ak-static.cms.nba.com", "api.the-odds-api.com"
+
+
+@pytest.fixture
+def runtime(home: Path) -> Runtime:
+    return with_keys(runtime_with(home, CHAIN))
+
+
+def beat(runtime: Runtime, at: datetime, *names: str) -> None:
+    runtime.paths.lanes.mkdir(parents=True, exist_ok=True)
+    for lane in names or LANES:
+        lanes._beat(runtime, lane, at, "worked")  # type: ignore[arg-type]
+
+
+def host(
+    runtime: Runtime, name: str, asked: datetime, failures: int = 0, stopped_until: datetime | None = None
+) -> None:
+    file = runtime.paths.host_state_file(name)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(HostState(asked, failures, stopped_until).to_json())
+
+
+def watched(runtime: Runtime, book: Book, now: datetime) -> list[tuple[str, str]]:
+    """One minute of the watch job. Returns each problem it found, as its key and level."""
+    found, checked, broke = watch.look(runtime, now, book)
+    assert not broke
+    alerts.record(book, found, checked, now)
+    return [(problem.key, problem.level) for problem in found]
+
+
+def game_day(monkeypatch: pytest.MonkeyPatch, last_tip: datetime | None = LAST_TIP) -> None:
+    monkeypatch.setattr(awake, "last_timed_pull", lambda runtime, now: last_tip)
+
+
+def test_a_lane_that_cron_has_stopped_starting_is_found_after_five_minutes(runtime: Runtime) -> None:
+    book = Book(watched_at=NOON - MINUTE)
+    beat(runtime, NOON)
+    beat(runtime, NOON - 5 * MINUTE, "bulk")
+    assert watch.lane_stopped(runtime, NOON, book) == []
+
+    (problem,) = watch.lane_stopped(runtime, NOON + MINUTE, book)
+    assert (problem.key, problem.level) == ("lane_stopped/bulk", "now")
+    assert problem.message.startswith("Cron hasn't started the bulk lane for 6 minutes")
+    # A lane that has never started here has no crontab line yet, which is the doctor's to say.
+    runtime.paths.lane_heartbeat_file("run").unlink()
+    assert [each.key for each in watch.lane_stopped(runtime, NOON + MINUTE, book)] == ["lane_stopped/bulk"]
+
+
+def test_the_lanes_are_not_called_stopped_just_after_the_laptop_woke(runtime: Runtime) -> None:
+    # Every lane last started at 1:00 AM, when the lid was closed. At 6:00 AM the react lane is the
+    # first to start again.
+    beat(runtime, eastern(1, 0))
+    book = Book(watched_at=eastern(1, 0))
+    alerts.record(book, [Problem("disk_low", "now", "The disk is low.")], {"disk_low"}, eastern(1, 0))
+
+    found, checked, _ = watch.look(runtime, eastern(6, 0), book)
+    assert "lane_stopped" not in checked and not [each for each in found if each.family == "lane_stopped"]
+    alerts.record(book, found, checked, eastern(6, 0))
+
+    # A minute later the other lanes have started too, and the check is back.
+    beat(runtime, eastern(6, 0), "fetch", "react", "run")
+    found, checked, _ = watch.look(runtime, eastern(6, 1), book)
+    assert "lane_stopped" in checked
+    assert [each.key for each in found if each.family == "lane_stopped"] == ["lane_stopped/bulk"]
+
+    # The first time the watch ever runs, it says nothing about the lanes either.
+    assert "lane_stopped" not in watch.look(runtime, eastern(6, 1), Book())[1]
+
+
+def test_a_daily_job_that_gave_up_is_found_with_what_it_said_and_what_to_do(runtime: Runtime) -> None:
+    clock = FakeClock(eastern(6, 0, 2))
+    commands = Commands(clock)
+
+    def collect(log: object) -> int:
+        print("stats.nba.com gave no answer", file=log)  # type: ignore[call-overload]
+        return 1
+
+    commands.ends["collect"] = collect
+    book = Book()
+    found: list[tuple[str, str]] = []
+    # The collect step fails at 6:00 AM and at each retry, 5, 15 and 60 minutes later.
+    for minutes in range(82):
+        clock.time = eastern(6, 0, 2) + minutes * MINUTE
+        lanes.run_lane(runtime, clock, "bulk", runner=commands)
+        found = watched(runtime, book, clock.now())
+        if minutes < 80:
+            assert found == [], minutes
+
+    assert found == [(f"job_gave_up/morning_chain.collect/{DAY}", "now")]
+    (alert,) = book.open_alerts()
+    assert alert.message == (
+        f"morning_chain.collect failed for {DAY} and is left until tomorrow morning. It said: "
+        "stats.nba.com gave no answer To try it now: `uv run swish live run morning_chain.collect "
+        f"--date {DAY}`."
+    )
+    assert (alert.job_name, alert.target) == ("morning_chain.collect", str(DAY))
+
+    # Run by hand, it works, and the alert closes.
+    commands.ends["collect"] = 0
+    lanes.run_by_hand(runtime, clock, "morning_chain.collect", target=DAY, runner=commands)
+    assert watched(runtime, book, clock.now() + MINUTE) == []
+    assert book.open_alerts() == []
+
+
+def test_a_job_due_every_minute_that_keeps_failing_is_found_after_fifteen_minutes(home: Path) -> None:
+    runtime = runtime_with(
+        home, jobs_of({"timed_pulls": minute("fetch", "pulls"), "load": minute("fetch", "load")})
+    )
+    clock = FakeClock(NOON)
+    commands = Commands(clock)
+    commands.ends["load"] = 1
+    book = Book()
+    for minutes in range(20):
+        clock.time = NOON + minutes * MINUTE + timedelta(seconds=2)
+        lanes.run_lane(runtime, clock, "fetch", runner=commands)
+        found = watched(runtime, book, clock.now())
+        assert found == ([("job_failing/load", "now")] if minutes >= 15 else []), minutes
+    assert book.open_alerts()[0].message == (
+        "load has failed every time since 12:00 PM. It said: Its command ended with code 1 and printed "
+        "nothing. `uv run swish live status` shows its runs."
+    )
+
+    # A minute that works leaves no line in the run log, so it shows as a gap. Three minutes of it
+    # close the alert.
+    commands.ends["load"] = 0
+    for minutes, still in ((20, True), (22, True), (23, False)):
+        clock.time = NOON + minutes * MINUTE + timedelta(seconds=2)
+        lanes.run_lane(runtime, clock, "fetch", runner=commands)
+        assert bool(watched(runtime, book, clock.now())) is still, minutes
+
+
+def test_a_job_that_fails_now_and_then_is_not_called_failing(home: Path) -> None:
+    runtime = runtime_with(home, jobs_of({"load": minute("fetch", "load")}))
+    clock = FakeClock(NOON)
+    commands = Commands(clock)
+    book = Book()
+    for minutes in range(60):
+        # It fails for four minutes in every ten, which is never fifteen minutes on end.
+        commands.ends["load"] = 1 if minutes % 10 < 4 else 0
+        clock.time = NOON + minutes * MINUTE + timedelta(seconds=2)
+        lanes.run_lane(runtime, clock, "fetch", runner=commands)
+        assert watched(runtime, book, clock.now()) == [], minutes
+
+
+def test_two_hosts_that_failed_since_anything_answered_mean_no_network(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    game_day(monkeypatch)
+    book = Book()
+    # The morning's work reached every host. Nothing has asked stats.nba.com since.
+    host(runtime, STATS, eastern(6, 10))
+    host(runtime, REPORTS, eastern(15, 45))
+    host(runtime, ODDS, eastern(15, 45))
+    assert watched(runtime, book, eastern(15, 46)) == []
+
+    # One host that fails says nothing about the network.
+    host(runtime, REPORTS, eastern(16, 0), failures=1)
+    assert watched(runtime, book, eastern(16, 1)) == []
+
+    # A second one does. Nothing has answered since 3:45 PM.
+    host(runtime, ODDS, eastern(16, 0), failures=4)
+    assert watched(runtime, book, eastern(16, 1)) == [("sources_unreachable", "morning")]
+    (alert,) = book.open_alerts()
+    assert alert.message.startswith("No source has answered since 3:45 PM, so nothing is being collected.")
+
+    # On a game day it goes to the phone once an hour has passed since the last answer.
+    assert watched(runtime, book, eastern(16, 44)) == [("sources_unreachable", "morning")]
+    assert watched(runtime, book, eastern(16, 45)) == [("sources_unreachable", "now")]
+    assert book.open_alerts()[0].alert_id == 1
+
+
+def test_no_network_on_a_day_without_games_waits_for_the_morning_message(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    game_day(monkeypatch, last_tip=None)
+    book = Book()
+    host(runtime, REPORTS, NOON, failures=2)
+    host(runtime, CDN, NOON, stopped_until=NOON + timedelta(hours=1))
+    for hours in (0, 2, 9):
+        found = watched(runtime, book, NOON + timedelta(hours=hours, minutes=1))
+        assert found == [("sources_unreachable", "morning"), ("host_stopped/cdn.nba.com", "morning")]
+
+
+def test_an_hour_without_a_network_is_told_once_when_it_is_over(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    game_day(monkeypatch)
+    rules = runtime.settings.jobs.alerts
+    book = Book()
+    host(runtime, CDN, eastern(15, 58))
+    host(runtime, REPORTS, eastern(16, 0), failures=1)
+    host(runtime, ODDS, eastern(16, 0), failures=4)
+    watched(runtime, book, eastern(16, 1))
+    assert watched(runtime, book, eastern(16, 58)) == [("sources_unreachable", "now")]
+    # Nothing can be sent while it lasts, so the alert has not gone.
+    (alert,) = book.open_alerts()
+    assert alert.sent_at is None
+
+    # At 5:05 PM the reports answer again. The alert stays open until the phone has been told.
+    host(runtime, REPORTS, eastern(17, 5))
+    assert watched(runtime, book, eastern(17, 6)) == [("sources_unreachable", "now")]
+    said = (
+        "No source answered from 3:58 PM to 5:06 PM, so the pulls due then were not made. The morning "
+        "message lists what was missed, and tomorrow morning's collect step buys the game lines back "
+        "where it can."
+    )
+    (message,) = alerts.to_send(book, eastern(17, 6), rules)
+    assert (message.title, message.text) == ("swish: sources unreachable", said)
+    # A minute in which it couldn't be sent changes nothing in what it says.
+    assert watched(runtime, book, eastern(17, 7)) == [("sources_unreachable", "now")]
+    assert book.open_alerts()[0].message == said
+
+    alerts.sent(book, message, eastern(17, 7))
+    assert watched(runtime, book, eastern(17, 8)) == []
+    assert book.open_alerts() == [] and book.alerts[0].send_count == 1
+
+
+def test_a_short_time_without_a_network_is_not_told(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    game_day(monkeypatch)
+    book = Book()
+    host(runtime, CDN, eastern(15, 58))
+    host(runtime, REPORTS, eastern(16, 0), failures=1)
+    host(runtime, ODDS, eastern(16, 0), failures=4)
+    assert watched(runtime, book, eastern(16, 1)) == [("sources_unreachable", "morning")]
+    host(runtime, ODDS, eastern(16, 30))
+    assert watched(runtime, book, eastern(16, 31)) == []
+    assert [alert.open for alert in book.alerts] == [False]
+
+
+def test_without_pushover_nothing_is_owed_once_the_network_is_back(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime = runtime_with(home, CHAIN)
+    game_day(monkeypatch)
+    book = Book()
+    host(runtime, REPORTS, eastern(16, 0), failures=1)
+    host(runtime, ODDS, eastern(16, 0), failures=4)
+    watched(runtime, book, eastern(16, 1))
+    assert watched(runtime, book, eastern(17, 1)) == [("sources_unreachable", "now")]
+    host(runtime, REPORTS, eastern(17, 5))
+    assert watched(runtime, book, eastern(17, 6)) == []
+
+
+def test_a_host_stopped_for_three_hours_is_found_and_the_time_without_a_network_is_not_counted(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    game_day(monkeypatch, last_tip=None)
+    book = Book()
+    host(runtime, REPORTS, eastern(9, 0))
+    host(runtime, STATS, eastern(9, 0), stopped_until=eastern(10, 0))
+    assert watched(runtime, book, eastern(9, 1)) == [("host_stopped/stats.nba.com", "log")]
+    # The stop has ended, and nothing has asked the host since, so it has not been seen to work.
+    assert watched(runtime, book, eastern(12, 0)) == [("host_stopped/stats.nba.com", "log")]
+    assert watched(runtime, book, eastern(12, 1)) == [("host_stopped/stats.nba.com", "now")]
+    assert book.open_alerts()[0].message.startswith("stats.nba.com has failed every request since 9:01 AM")
+
+    # Asked again, it fails once more, which is still the same problem. Then it works.
+    host(runtime, STATS, eastern(12, 30), failures=1, stopped_until=eastern(10, 0))
+    assert watched(runtime, book, eastern(12, 31)) == [("host_stopped/stats.nba.com", "now")]
+    host(runtime, STATS, eastern(12, 40), stopped_until=eastern(10, 0))
+    assert watched(runtime, book, eastern(12, 41)) == []
+
+    # A host that stops while nothing can be reached gets its three hours from when the network is back.
+    book = Book()
+    host(runtime, STATS, eastern(13, 0), stopped_until=eastern(14, 0))
+    host(runtime, REPORTS, eastern(13, 0), failures=1)
+    assert watched(runtime, book, eastern(13, 1)) == [
+        ("sources_unreachable", "morning"),
+        ("host_stopped/stats.nba.com", "morning"),
+    ]
+    host(runtime, REPORTS, eastern(15, 0))
+    assert watched(runtime, book, eastern(15, 1)) == [("host_stopped/stats.nba.com", "log")]
+    assert watched(runtime, book, eastern(18, 0)) == [("host_stopped/stats.nba.com", "log")]
+    assert watched(runtime, book, eastern(18, 1)) == [("host_stopped/stats.nba.com", "now")]
+
+
+def test_credits_under_the_reserve_and_a_full_disk_are_found(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    book = Book()
+    assert watch.credits_low(runtime, NOON, book) == [] and watch.disk_low(runtime, NOON, book) == []
+
+    reserve = runtime.settings.collectors.odds.reserve_credits
+    counts = {"remaining": reserve - 1, "used": 17_000, "at": NOON.isoformat()}
+    runtime.paths.odds_credits_file.write_text(json.dumps(counts))
+    (low,) = watch.credits_low(runtime, NOON, book)
+    assert (low.key, low.level) == ("credits_low", "now")
+    assert low.message.startswith(f"The Odds API says {reserve - 1:,} credits remain, under the reserve of")
+    runtime.paths.odds_credits_file.write_text(json.dumps(counts | {"remaining": reserve}))
+    assert watch.credits_low(runtime, NOON, book) == []
+
+    monkeypatch.setattr(files, "free_gb", lambda folder: 19.3)
+    (full,) = watch.disk_low(runtime, NOON, book)
+    assert (full.key, full.level, full.message) == (
+        "disk_low",
+        "now",
+        "19 GB of disk is free, under the 20 GB the collectors and the database need.",
+    )
+
+
+def test_a_check_that_breaks_leaves_its_alerts_open_and_the_others_working(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    book = Book()
+    alerts.record(
+        book,
+        [Problem("disk_low", "now", "The disk is low."), Problem("credits_low", "now", "Credits are low.")],
+        {"disk_low", "credits_low"},
+        NOON,
+    )
+
+    def broken(runtime: Runtime, now: datetime, book: Book) -> list[Problem]:
+        raise OSError("the disk went away")
+
+    monkeypatch.setitem(watch.CHECKS, "disk_low", broken)
+    found, checked, broke = watch.look(runtime, NOON + MINUTE, book)
+    alerts.record(book, found, checked, NOON + MINUTE)
+
+    assert broke == ["The disk_low check broke: OSError: the disk went away"]
+    assert "disk_low" not in checked and "credits_low" in checked
+    assert [(alert.key, alert.open) for alert in book.alerts] == [("disk_low", True), ("credits_low", False)]

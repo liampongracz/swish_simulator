@@ -28,21 +28,25 @@ def _clock_times_in_utc(monkeypatch: pytest.MonkeyPatch) -> None:
 def _never_the_real_network(monkeypatch: pytest.MonkeyPatch) -> None:
     """A collector in a test that hasn't put saved responses in place fails at its first request."""
 
-    def no_network(self: requests.Session, url: str, **how: object) -> None:
+    def no_network(self: requests.Session, *what: object, **how: object) -> None:
         raise AssertionError("This test would use the network. Give it saved responses.")
 
     monkeypatch.setattr(requests.Session, "get", no_network)
+    monkeypatch.setattr(requests.Session, "request", no_network)
 
 
 @pytest.fixture(autouse=True)
 def _never_the_real_laptop(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No test reads or writes this computer's crontab, asks about its wake time or holds it awake."""
-    from swish.common import cron
+    """No test reads or writes this computer's crontab, asks about its wake time or its disk, or holds
+    it awake."""
+    from swish.common import cron, files
     from swish.scheduler import awake
 
     def no_writing(text: str) -> None:
         raise AssertionError("This test would change the real crontab. Give it a stand-in.")
 
+    # The alerts and the health summary see a disk with room, whatever this computer's disk has.
+    monkeypatch.setattr(files, "free_gb", lambda folder: 250.0)
     monkeypatch.setattr(cron, "read_crontab", lambda: None)
     monkeypatch.setattr(cron, "read_wake_schedule", lambda: None)
     monkeypatch.setattr(cron, "write_crontab", no_writing)

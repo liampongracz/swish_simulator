@@ -236,7 +236,9 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish` | The one command that starts everything; lists what it can do |
 | `uv run swish doctor` | Checks the setup and creates missing folders |
 | `uv run swish deploy` | Tests the newest commit on main, then moves the live copy to it. `--check` tests and changes nothing, `--commit` picks an earlier commit |
-| `uv run swish status` | When each lane last started, what ran today and which daily jobs are not done |
+| `uv run swish status` | When each lane last started, what ran today, which daily jobs are not done and which problems are open |
+| `uv run swish alerts` | The problems that are open. `--test` sends a test message to the phone and a signal to each healthchecks.io check |
+| `uv run swish health` | Works out and prints the day's health summary: pulls, credits, lanes, the morning chain and disk. The morning chain runs it each day |
 | `uv run swish run JOB` | Starts one job from `config/jobs.toml` now, under its lane's lock. `--date 2026-11-18` picks the day a daily job is run for |
 | `uv run swish pause` | Pauses the react, run and bulk lanes for maintenance. Name lanes to pause only those, or `--all` to pause fetch too. `uv run swish resume` undoes it |
 | `uv run swish lane NAME` | One start of the fetch, react, run or bulk lane: runs its jobs that are due and not done. Cron runs this every minute |

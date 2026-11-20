@@ -1,21 +1,29 @@
 """The scheduler's commands: the lanes cron starts, the commands for a person, and ``swish deploy``."""
 
 import subprocess
-from datetime import datetime
+from collections import Counter
+from datetime import date, datetime
 from typing import Annotated, cast
 
 import typer
 
-from swish.common import LANES, Clock, Lane, Runtime, SystemClock, cron
+from swish.common import EASTERN, LANES, Clock, Lane, Runtime, SystemClock, cron, report_run
 from swish.common.doctor import Status, check_cron, check_wake
-from swish.scheduler import awake, job_runs, lanes, status
+from swish.scheduler import alerts, awake, health, job_runs, lanes, morning, phone, pulse, status, watch
 from swish.scheduler import deploy as deploying
 from swish.scheduler.run_log import Run
+from swish.scheduler.web import Web, new_web
 
 
 def new_clock() -> Clock:
     """The clock the lanes read. A test puts its own in its place."""
     return SystemClock()
+
+
+def web() -> Web:
+    """The web the alert commands reach Pushover and healthchecks.io through. A test puts its own in
+    its place."""
+    return new_web()
 
 
 def _lane_names(runtime: Runtime, names: list[str] | None, default: tuple[Lane, ...]) -> list[Lane]:
@@ -229,6 +237,160 @@ def cron_remove(context: typer.Context) -> None:
         return
     cron.write_crontab(f"{rest}\n" if rest else "")
     typer.echo("The lines are out of the crontab. A lane that is working now finishes its job.")
+
+
+def watch_command(context: typer.Context) -> None:
+    """Look for problems, open and close alerts, and send to the phone what is due to go. The react
+    lane runs this every minute."""
+    runtime: Runtime = context.obj
+    now = new_clock().now()
+    rules = runtime.settings.jobs.alerts
+    went = failed = 0
+    why: str | None = None
+    with alerts.changing(runtime.paths) as book:
+        before = {alert.alert_id for alert in book.open_alerts()}
+        found, checked, broke = watch.look(runtime, now, book)
+        alerts.record(book, found, checked, now)
+        after = {alert.alert_id for alert in book.open_alerts()}
+        # Without Pushover nothing can go. The alerts stay unsent, and go once it is set up.
+        if phone.set_up(runtime):
+            for message in alerts.to_send(book, now, rules):
+                delivery = phone.send(runtime, message, now, web())
+                went += delivery.delivered
+                failed += not delivery.delivered
+                typer.echo(f"{'Sent' if delivery.delivered else 'Not sent'}: {message.title}")
+                if delivery.why:
+                    typer.echo(f"  {delivery.why}")
+                if delivery.delivered:
+                    alerts.sent(book, message, now)
+                else:
+                    # The rest would fail the same way, so they wait with this one.
+                    alerts.not_sent(book, now, delivery.try_again)
+                    why = delivery.why
+                    break
+    opened, closed = len(after - before), len(before - after)
+    for line in broke:
+        typer.echo(line, err=True)
+    typer.echo(f"{opened} opened, {closed} closed, {went} sent to the phone, {len(after)} open.")
+    alerts.load(runtime.paths)
+    if opened or closed or went or failed or broke:
+        words = [f"{opened} opened", f"{closed} closed", f"{went} sent"]
+        if failed:
+            words.append(f"{failed} not sent: {why}")
+        report_run(rows=opened + closed, message=", ".join(words))
+    if broke:
+        raise typer.Exit(1)
+
+
+def morning_message(
+    context: typer.Context,
+    day: Annotated[
+        str | None, typer.Argument(help="The day the message is for. A day that has passed is not sent.")
+    ] = None,
+) -> None:
+    """Send the morning message to the phone: every problem that is open and each item of the health
+    summary that isn't ok, or one line saying that all is well."""
+    runtime: Runtime = context.obj
+    now = new_clock().now()
+    today = now.astimezone(EASTERN).date()
+    if day is not None and date.fromisoformat(day) != today:
+        typer.echo(f"The morning message for {day} is not sent late.")
+        report_run(message="not sent: its day has passed")
+        return
+    with alerts.changing(runtime.paths) as book:
+        message = morning.build(runtime, book, now)
+        typer.echo(message.text)
+        delivery = phone.send(runtime, message, now, web())
+        if delivery.delivered:
+            alerts.sent(book, message, now, counts=False)
+        if delivery.delivered or not delivery.try_again:
+            book.morning_message_for = today
+    if delivery.delivered:
+        report_run(rows=1, message="sent")
+    elif not delivery.try_again:
+        typer.echo(f"Not sent: {delivery.why}.")
+        report_run(message=f"not sent: {delivery.why}", partial=True)
+    else:
+        typer.echo(f"Not sent: {delivery.why}.", err=True)
+        raise typer.Exit(1)
+
+
+def health_command(
+    context: typer.Context,
+    day: Annotated[str | None, typer.Argument(help="The day to sum up. Left out: today.")] = None,
+) -> None:
+    """Work out the day's health summary, keep it and print it. The morning chain's check step."""
+    runtime: Runtime = context.obj
+    now = new_clock().now()
+    target = date.fromisoformat(day) if day is not None else now.astimezone(EASTERN).date()
+    items = health.summarize(runtime, target, now)
+    health.write(runtime.paths, target, items, now)
+    typer.echo(f"Health summary for {target}")
+    for item in items:
+        typer.echo(health.line(item))
+    counts = Counter(item.status for item in items)
+    report_run(
+        rows=len(items),
+        message=", ".join(f"{counts[each]} {each}" for each in ("ok", "warn", "fail") if counts[each]),
+    )
+    health.load(runtime.paths, target, items, now)
+
+
+def pulse_command(context: typer.Context) -> None:
+    """Send the game-day signal to healthchecks.io if one is due, and pause its check after the last
+    tip. The fetch lane runs this every minute."""
+    runtime: Runtime = context.obj
+    did = pulse.game_day_pulse(runtime, new_clock().now(), web())
+    typer.echo(did or "No signal is due.")
+
+
+def signal(
+    context: typer.Context,
+    which: Annotated[str, typer.Argument(help="morning-chain, the only signal sent by a job.")],
+) -> None:
+    """Tell healthchecks.io that the morning chain finished. The chain's last step."""
+    runtime: Runtime = context.obj
+    if which != "morning-chain":
+        typer.echo(f"There is no signal called {which}. The one there is: morning-chain.", err=True)
+        raise typer.Exit(2)
+    failed = pulse.morning_chain_signal(runtime, new_clock().now(), web())
+    if failed is None:
+        typer.echo("Sent the morning chain's signal.")
+        report_run(message="sent")
+    elif failed == pulse.NOT_SET_UP:
+        typer.echo(f"Not sent: {failed}.")
+        report_run(message=f"not sent: {failed}", partial=True)
+    else:
+        typer.echo(f"Not sent: {failed}.", err=True)
+        raise typer.Exit(1)
+
+
+def show_alerts(
+    context: typer.Context,
+    test: Annotated[
+        bool,
+        typer.Option("--test", help="Send a test message to the phone and a signal to each check."),
+    ] = False,
+) -> None:
+    """List the problems that are open. With --test, try Pushover and healthchecks.io."""
+    runtime: Runtime = context.obj
+    now = new_clock().now()
+    if test:
+        message = alerts.Message(
+            "swish: test", "This is a test message from swish. Alerts will look like this."
+        )
+        delivery = phone.send(runtime, message, now, web())
+        typer.echo("Pushover: sent." if delivery.delivered else f"Pushover: not sent. {delivery.why}.")
+        signals = pulse.test_signals(runtime, web())
+        for name, failed in signals.items():
+            typer.echo(f"healthchecks.io, {name}: {'sent' if failed is None else f'not sent. {failed}'}.")
+        # A signal starts the game-day check, which then waits for the next one.
+        paused = pulse.pause_after_test(runtime, now, web()) if signals["game day"] is None else None
+        if paused is not None:
+            typer.echo(paused)
+        return
+    for line in status.alert_lines(runtime, now)[1:]:
+        typer.echo(line.removeprefix("  "))
 
 
 def load_run_log(

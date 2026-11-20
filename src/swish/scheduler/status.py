@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 
 from swish.common import EASTERN, LANES, Runtime, held
 from swish.db import RECORD_WAIT_SECONDS, SLOW_VISIT_SECONDS, visit_log
-from swish.scheduler import due, lanes, run_log
+from swish.scheduler import alerts, due, lanes, phone, run_log
 from swish.scheduler.run_log import Run
 
 # A lane that hasn't started for this long, on a laptop that is awake, has stopped being started.
@@ -110,6 +110,23 @@ def _database_lines(runtime: Runtime, now: datetime) -> list[str]:
     return lines
 
 
+def alert_lines(runtime: Runtime, now: datetime) -> list[str]:
+    """The problems that are open, the oldest first, and whether they can reach the phone."""
+    book = alerts.read(runtime.paths)
+    found = ["Open problems"]
+    for alert in sorted(book.open_alerts(), key=lambda alert: alert.opened_at):
+        if alert.level == "log":
+            continue
+        sent = f"sent {_ago(now - alert.sent_at)}" if alert.sent_at else "not sent"
+        where = "for the morning message" if alert.level == "morning" else sent
+        found.append(f"  since {alert.opened_at.astimezone(EASTERN):%b %-d %H:%M}, {where}: {alert.message}")
+    if len(found) == 1:
+        found.append("  none")
+    if not phone.set_up(runtime):
+        found.append("  Pushover is not set up, so nothing reaches the phone.")
+    return found
+
+
 def lines(runtime: Runtime, now: datetime) -> list[str]:
     """The status report, a line at a time."""
     paths = runtime.paths
@@ -130,6 +147,7 @@ def lines(runtime: Runtime, now: datetime) -> list[str]:
     open_steps = [_step_line(step) for step in due.daily_steps(jobs, runs, now, first_day)]
     report += ["", "Daily jobs not done"]
     report += [line for line in open_steps if line is not None] or ["  none"]
+    report += ["", *alert_lines(runtime, now)]
     report += _database_lines(runtime, now)
     if unreadable:
         report += ["", "Lines of the run log that can't be read, and are passed over"]

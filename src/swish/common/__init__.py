@@ -15,6 +15,7 @@ from swish.common.programs import DEPLOY_VARIABLE, Program, held, running
 from swish.common.runtime import Runtime, start
 from swish.common.settings import (
     LANES,
+    AlertSettings,
     CollectorsSettings,
     DailyJobsSettings,
     DailySettings,
@@ -36,6 +37,7 @@ __all__ = [
     "DEPLOY_VARIABLE",
     "EASTERN",
     "LANES",
+    "AlertSettings",
     "Checkout",
     "Clock",
     "CollectorsSettings",

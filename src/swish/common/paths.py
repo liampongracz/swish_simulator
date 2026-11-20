@@ -271,6 +271,29 @@ class Paths:
         """The file a lane locks while it takes a run ID, so two lanes never take the same one."""
         return self.job_runs / "_lock"
 
+    @property
+    def alerts_file(self) -> Path:
+        """Every problem the watch job has found that is open or closed lately, and what was sent."""
+        return self.state / "alerts" / "alerts.json"
+
+    @property
+    def alerts_lock_file(self) -> Path:
+        """The file a program locks while it changes the alerts file."""
+        return self.state / "alerts" / "_lock"
+
+    def messages_file(self, day: date) -> Path:
+        """Every message made for the phone on one Eastern day, and whether it went out."""
+        return self.logs / day.isoformat() / "messages.jsonl"
+
+    def health_file(self, day: date) -> Path:
+        """One day's health summary, which the database's copy is loaded from."""
+        return self.state / "health" / f"{day.isoformat()}.json"
+
+    @property
+    def pulse_file(self) -> Path:
+        """When the outside watcher last got each signal, and whether the game-day check is paused."""
+        return self.state / "pulse.json"
+
     def job_log_file(self, day: date, job_name: str, run_id: int) -> Path:
         """Everything one run of a job printed, with the full error if it failed."""
         return self.logs / day.isoformat() / f"{job_name}-{run_id}.log"

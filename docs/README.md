@@ -15,3 +15,4 @@ short notes on decisions made while building.
 - [How a deploy runs](decisions/2026-11-19-how-a-deploy-runs.md): why the commit being deployed runs its own deploy, and why the database is migrated after the live copy moves.
 - [How the lanes run jobs](decisions/2026-11-20-how-the-lanes-run-jobs.md): why the run log is files first, why a job runs inside its lane's program, and what "left for the next morning" means.
 - [How cron starts the lanes](decisions/2026-11-20-how-cron-starts-the-lanes.md): why the crontab lines are written by a command, why the fetch lane's pulls never open the database, and how the laptop is kept awake.
+- [How alerts reach the phone](decisions/2026-11-20-how-alerts-reach-the-phone.md): why the alerts are a file first, what an hour without a network sends, how fifty failures become three messages, and how the game-day check is paused.

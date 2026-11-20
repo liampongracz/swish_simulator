@@ -17,10 +17,12 @@
 # app_token = "your-application-token"
 # user_key = "your-user-key"
 
-# healthchecks.io, the outside watcher. Each check has its own ping address.
+# healthchecks.io, the outside watcher. Each check has its own ping address. The API key lets swish
+# pause the game-day check after the last tip, so it doesn't email every evening.
 # [healthchecks]
 # morning_chain_url = "https://hc-ping.com/your-check-id"
 # game_day_pulse_url = "https://hc-ping.com/your-check-id"
+# api_key = "your-project-api-key"
 
 # Where the backup step copies the archive, the weekly exports and the seed files.
 # [backup]

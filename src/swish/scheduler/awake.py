@@ -29,6 +29,19 @@ HOLD_SECONDS = 150
 _held_while_running = False
 
 
+def last_timed_pull(runtime: Runtime, now: datetime) -> datetime | None:
+    """When the last timed pull of the collecting day runs out, which is just after the last tip.
+
+    None on a day without games, or before the day has a plan. The injury reports go on all night
+    and are not counted.
+    """
+    day = planner.collecting_day(now, runtime.settings.collectors.daily)
+    plan = plans.read_plan(runtime.paths, day)
+    if plan is None:
+        return None
+    return max((pull.expires_at for pull in plan.pulls if pull.timed and pull.expires_at), default=None)
+
+
 def reason_to_hold(runtime: Runtime, now: datetime) -> str | None:
     """Why the laptop should be awake now, in words for a person. None if it may sleep."""
     laptop = runtime.settings.jobs.laptop
@@ -38,11 +51,7 @@ def reason_to_hold(runtime: Runtime, now: datetime) -> str | None:
     if woke <= local < woke + timedelta(minutes=laptop.awake_after_wake_minutes):
         return f"it woke at {laptop.wake_at} for the morning's work"
 
-    day = planner.collecting_day(now, runtime.settings.collectors.daily)
-    plan = plans.read_plan(runtime.paths, day)
-    if plan is None:
-        return None
-    last = max((pull.expires_at for pull in plan.pulls if pull.timed and pull.expires_at), default=None)
+    last = last_timed_pull(runtime, now)
     if last is None:
         return None  # A day without games.
     until = last + timedelta(minutes=laptop.awake_after_last_pull_minutes)

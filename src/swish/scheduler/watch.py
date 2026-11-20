@@ -1,0 +1,393 @@
+"""The watch job's checks: what is wrong at this minute.
+
+The react lane runs these every minute. Each check reads files only, so the watch works when the
+database doesn't, and each returns the problems it found. ``alerts.record`` opens an alert for a new
+problem and closes the alert of one that is no longer found.
+
+- **A lane stopped:** cron hasn't started it for five minutes, while this lane is being started.
+- **A daily job gave up:** it failed its last retry and is left until the next morning.
+- **A job due every minute keeps failing.**
+- **No source can be reached:** at least two hosts have failed since any host last answered. On a
+  game day this goes to the phone once it has lasted an hour, as one alert. Nothing can be sent while
+  it lasts, so the alert stays open until the phone has been told, and then says when it was over.
+  The problems that follow from it, such as a missed snapshot, are kept for the morning message, so
+  an hour without a network sends one alert.
+- **A host has been stopped for three hours,** not counting the time that nothing could be reached.
+- **A labeled odds snapshot was missed.**
+- **Odds credits are under the reserve.**
+- **The disk is nearly full.**
+
+The checks that need a component that isn't built yet, such as a scored run that was missed, arrive
+with that component.
+"""
+
+from collections.abc import Callable
+from datetime import datetime, timedelta
+
+from swish.collectors import planner, plans
+from swish.collectors.hosts import HostState
+from swish.collectors.sources import odds
+from swish.common import EASTERN, LANES, Runtime, files
+from swish.scheduler import awake, due, lanes, phone, run_log
+from swish.scheduler.alerts import Alert, Book, Level, Problem
+from swish.scheduler.run_log import Run
+
+# The watch job runs every minute. A longer gap than this since its last run means the laptop slept
+# or a deploy held the lanes, and the other lanes' heartbeats are old for that reason alone.
+WATCH_GAP = timedelta(minutes=2)
+# A job due every minute that has left no failure for this long has worked in between.
+_GAP = timedelta(minutes=3)
+UNREACHABLE = "sources_unreachable"
+# How an alert begins that tells of a time without a network after it is over.
+OVER = "No source answered from"
+
+Check = Callable[[Runtime, datetime, Book], list[Problem]]
+
+
+def _open(book: Book, key: str) -> Alert | None:
+    """The open alert for a problem. None if this is the first minute it is seen."""
+    return next((alert for alert in book.open_alerts() if alert.key == key), None)
+
+
+def _clock(at: datetime) -> str:
+    return f"{at.astimezone(EASTERN):%-I:%M %p}"
+
+
+def lane_stopped(runtime: Runtime, now: datetime, book: Book) -> list[Problem]:
+    limit = timedelta(minutes=runtime.settings.jobs.alerts.lane_stopped_minutes)
+    found = []
+    for lane in LANES:
+        beat = lanes.heartbeat(runtime.paths, lane)
+        # A lane that has never started here is the doctor's to report: the crontab has no line for it.
+        if beat is None or now - beat.at <= limit:
+            continue
+        minutes = int((now - beat.at).total_seconds() // 60)
+        found.append(
+            Problem(
+                f"lane_stopped/{lane}",
+                "now",
+                f"Cron hasn't started the {lane} lane for {minutes} minutes, while the other lanes are "
+                "starting. `uv run swish doctor` checks the crontab lines and `uv run swish cron "
+                "install` puts them back.",
+            )
+        )
+    return found
+
+
+def _last_error(runs: list[Run]) -> str:
+    said = next((run.message for run in reversed(runs) if run.failed and run.message), None)
+    return f" It said: {said}" if said else ""
+
+
+def job_gave_up(runtime: Runtime, now: datetime, book: Book) -> list[Problem]:
+    jobs = runtime.settings.jobs
+    runs = run_log.read(runtime.paths, due.earliest_day(jobs, now))
+    first_day = run_log.first_day(runtime.paths, now.astimezone(EASTERN).date(), record=False)
+    found = []
+    for step in due.daily_steps(jobs, runs, now, first_day):
+        if step.standing != "given_up":
+            continue
+        its_runs = [run for run in runs if (run.job_name, run.target) == (step.job_name, step.target)]
+        found.append(
+            Problem(
+                f"job_gave_up/{step.job_name}/{step.target}",
+                "now",
+                f"{step.job_name} failed for {step.target} and is left until tomorrow morning."
+                f"{_last_error(its_runs)} To try it now: `uv run swish live run {step.job_name} "
+                f"--date {step.target}`.",
+                job_name=step.job_name,
+                target=str(step.target),
+            )
+        )
+    return found
+
+
+def _failing_since(runs: list[Run], now: datetime) -> datetime | None:
+    """When a job's unbroken run of failures began. None if its last run worked.
+
+    A minute that works leaves no line in the run log, so a gap of more than a few minutes between
+    two failures, or since the last one, means the job worked in between.
+    """
+    since = None
+    later = now
+    for run in sorted(runs, key=lambda run: run.started_at, reverse=True):
+        if not run.failed or later - (run.finished_at or run.started_at) > _GAP:
+            break
+        since = later = run.started_at
+    return since
+
+
+def job_failing(runtime: Runtime, now: datetime, book: Book) -> list[Problem]:
+    jobs = runtime.settings.jobs
+    span = timedelta(minutes=jobs.alerts.job_failing_minutes)
+    # Far enough back to see a failure that began a while before the alert is due.
+    earliest = now - span - timedelta(hours=1)
+    runs = [
+        run
+        for run in run_log.read(runtime.paths, earliest.astimezone(EASTERN).date())
+        if run.target is None and run.started_at >= earliest
+    ]
+    no_network = _unreachable(runtime, now, book)
+    found = []
+    for name, job in jobs.jobs.items():
+        if job.due != "every_minute":
+            continue
+        its_runs = [run for run in runs if run.job_name == name]
+        since = _failing_since(its_runs, now)
+        if since is None or now - since < span:
+            continue
+        # The timed pulls fail every minute that the network is down, which is one problem, not two.
+        level: Level = "morning" if no_network and name == "timed_pulls" else "now"
+        found.append(
+            Problem(
+                f"job_failing/{name}",
+                level,
+                f"{name} has failed every time since {_clock(since)}.{_last_error(its_runs)} "
+                "`uv run swish live status` shows its runs.",
+                job_name=name,
+            )
+        )
+    return found
+
+
+def _host_states(runtime: Runtime) -> dict[str, HostState]:
+    states = {}
+    for host in runtime.settings.collectors.hosts:
+        try:
+            states[host] = HostState.from_json(runtime.paths.host_state_file(host).read_text())
+        except OSError:
+            continue
+    return states
+
+
+def _failing(state: HostState, now: datetime) -> bool:
+    """Whether a host is failing: it has failed since it last worked, or it was stopped and hasn't
+    been asked since the stop ended."""
+    if state.failures_in_a_row > 0:
+        return True
+    if state.stopped_until is None:
+        return False
+    return state.stopped_until > now or (
+        state.last_request_at is not None and state.last_request_at <= state.stopped_until
+    )
+
+
+def _stopped(state: HostState, now: datetime) -> bool:
+    """Whether a host is stopped, or has kept failing since a stop ended."""
+    return state.stopped_until is not None and _failing(state, now)
+
+
+def note_answers(runtime: Runtime, now: datetime, book: Book) -> None:
+    """Keep in the book when a host last answered. A host's file holds only its last request, so once
+    it fails, the time it last worked is known only because the watch saw it the minute before."""
+    working = [
+        state.last_request_at
+        for state in _host_states(runtime).values()
+        if state.last_request_at is not None and not _failing(state, now)
+    ]
+    book.answered_at = max([*working, *([book.answered_at] if book.answered_at else [])], default=None)
+
+
+def _unreachable(runtime: Runtime, now: datetime, book: Book) -> bool:
+    """Whether no source can be reached: at least two hosts have failed since any host last answered.
+
+    One host that fails says nothing about the network, and a host that worked this morning and
+    hasn't been asked since says nothing about it either.
+    """
+    failed_since = [
+        state
+        for state in _host_states(runtime).values()
+        if state.last_request_at is not None
+        and _failing(state, now)
+        and (book.answered_at is None or state.last_request_at > book.answered_at)
+    ]
+    return len(failed_since) >= 2
+
+
+def _span(alert: Alert, now: datetime) -> tuple[datetime, datetime]:
+    """The time without a network that an alert is for: from the last answer to the first one after.
+
+    The alert keeps both in its target, as two times with a slash between them. One that is still
+    going on has only the first.
+    """
+    began, _, ended = (alert.target or "").partition("/")
+    try:
+        start = datetime.fromisoformat(began)
+    except ValueError:
+        start = alert.opened_at
+    try:
+        end = datetime.fromisoformat(ended)
+    except ValueError:
+        end = alert.closed_at or now
+    return start, end
+
+
+def _outages(book: Book, now: datetime, told_only: bool = False) -> list[tuple[datetime, datetime]]:
+    """The times without a network that the book knows of. With ``told_only``, only those that went,
+    or are going, to the phone as an alert of their own."""
+    return [
+        _span(alert, now)
+        for alert in book.alerts
+        if alert.key == UNREACHABLE and (alert.level == "now" or not told_only)
+    ]
+
+
+def sources_unreachable(runtime: Runtime, now: datetime, book: Book) -> list[Problem]:
+    alert = _open(book, UNREACHABLE)
+    if not _unreachable(runtime, now, book):
+        # It is over. Nothing could be sent while it lasted, so an alert that was due to go to the
+        # phone and never went is kept open until it has, saying when it was over.
+        if alert is None or alert.level != "now" or alert.sent_at is not None or not phone.set_up(runtime):
+            return []
+        if alert.message.startswith(OVER):
+            return [Problem(UNREACHABLE, "now", alert.message, target=alert.target)]
+        began, _ = _span(alert, now)
+        return [
+            Problem(
+                UNREACHABLE,
+                "now",
+                f"{OVER} {_clock(began)} to {_clock(now)}, so the pulls due then were not made. The "
+                "morning message lists what was missed, and tomorrow morning's collect step buys the "
+                "game lines back where it can.",
+                target=f"{began.isoformat()}/{now.isoformat()}",
+            )
+        ]
+    began = _span(alert, now)[0] if alert is not None else book.answered_at or now
+    span = timedelta(minutes=runtime.settings.jobs.alerts.unreachable_minutes)
+    game_day = awake.last_timed_pull(runtime, now) is not None
+    level: Level = "now" if game_day and now - began >= span else "morning"
+    return [
+        Problem(
+            UNREACHABLE,
+            level,
+            f"No source has answered since {_clock(began)}, so nothing is being collected. Check the "
+            "laptop's network. The pulls that can still be made are made when it is back.",
+            target=began.isoformat(),
+        )
+    ]
+
+
+def host_stopped(runtime: Runtime, now: datetime, book: Book) -> list[Problem]:
+    span = timedelta(hours=runtime.settings.jobs.alerts.host_stopped_hours)
+    no_network = _unreachable(runtime, now, book)
+    # A host that stopped while nothing could be reached gets its three hours from when that ended.
+    back_at = max((ended for _, ended in _outages(book, now)), default=None)
+    found = []
+    for host, state in _host_states(runtime).items():
+        if not _stopped(state, now):
+            continue
+        key = f"host_stopped/{host}"
+        alert = _open(book, key)
+        since = alert.opened_at if alert is not None else now
+        counted_from = max(since, back_at) if back_at is not None else since
+        if no_network:
+            level: Level = "morning"
+        else:
+            level = "now" if now - counted_from >= span else "log"
+        found.append(
+            Problem(
+                key,
+                level,
+                f"{host} has failed every request since {_clock(since)}, and swish is leaving it alone "
+                "between tries. `uv run swish live collect plan` shows what is waiting for it.",
+                target=host,
+            )
+        )
+    return found
+
+
+def snapshot_missed(runtime: Runtime, now: datetime, book: Book) -> list[Problem]:
+    rules = runtime.settings.collectors.daily
+    day = planner.collecting_day(now, rules)
+    plan = plans.read_plan(runtime.paths, day)
+    if plan is None:
+        return []
+    labeled = [pull for pull in plan.pulls if pull.labeled and pull.timed and pull.source == odds.SOURCE]
+    if not labeled:
+        return []
+    standings = planner.standings(runtime.paths, plan, rules, now)
+    no_network = _unreachable(runtime, now, book)
+    told = _outages(book, now, told_only=True)
+    found = []
+    for pull in labeled:
+        if standings[pull.key].status is not planner.Status.MISSED:
+            continue
+        # A snapshot lost to a time without a network is that problem's to tell, not one more alert.
+        covered = any(began <= pull.due_at <= ended for began, ended in told)
+        level: Level = "morning" if no_network or covered else "now"
+        game = f" for {pull.label.split('_')[0]}" if pull.label else ""
+        found.append(
+            Problem(
+                f"snapshot_missed/{day}/{pull.pull_id}",
+                level,
+                f"The labeled odds snapshot due at {_clock(pull.due_at)}{game} was missed. Tomorrow "
+                "morning's collect step buys the game lines back where it can.",
+                job_name="timed_pulls",
+                target=str(day),
+            )
+        )
+    return found
+
+
+def credits_low(runtime: Runtime, now: datetime, book: Book) -> list[Problem]:
+    left = odds.read_credits(runtime.paths)
+    reserve = runtime.settings.collectors.odds.reserve_credits
+    if left is None or left.remaining >= reserve:
+        return []
+    return [
+        Problem(
+            "credits_low",
+            "now",
+            f"The Odds API says {left.remaining:,} credits remain, under the reserve of {reserve:,}. "
+            "Until there are more, only the labeled snapshots and the props are bought.",
+        )
+    ]
+
+
+def disk_low(runtime: Runtime, now: datetime, book: Book) -> list[Problem]:
+    least = runtime.settings.jobs.alerts.min_free_gb
+    free = files.free_gb(runtime.paths.data)
+    if free >= least:
+        return []
+    return [
+        Problem(
+            "disk_low",
+            "now",
+            f"{free:.0f} GB of disk is free, under the {least} GB the collectors and the database need.",
+        )
+    ]
+
+
+CHECKS: dict[str, Check] = {
+    "lane_stopped": lane_stopped,
+    "job_gave_up": job_gave_up,
+    "job_failing": job_failing,
+    UNREACHABLE: sources_unreachable,
+    "host_stopped": host_stopped,
+    "snapshot_missed": snapshot_missed,
+    "credits_low": credits_low,
+    "disk_low": disk_low,
+}
+
+
+def look(runtime: Runtime, now: datetime, book: Book) -> tuple[list[Problem], set[str], list[str]]:
+    """Run every check. Returns the problems found, the families that were checked, and a line for
+    each check that broke. A check that breaks leaves its alerts as they are.
+    """
+    found: list[Problem] = []
+    checked: set[str] = set()
+    broke: list[str] = []
+    asleep = book.watched_at is not None and now - book.watched_at > WATCH_GAP
+    note_answers(runtime, now, book)
+    for family, check in CHECKS.items():
+        if family == "lane_stopped" and (asleep or book.watched_at is None):
+            # The lanes have only just started again, so their heartbeats say nothing yet.
+            continue
+        try:
+            found.extend(check(runtime, now, book))
+        except Exception as error:
+            # One broken check must not stop the others, or keep an alert from going out.
+            broke.append(f"The {family} check broke: {type(error).__name__}: {error}")
+            continue
+        checked.add(family)
+    return found, checked, broke

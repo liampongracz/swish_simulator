@@ -64,6 +64,67 @@ uv run swish cron remove           # the four lines come out, and yours stay
 
 A deploy needs neither: while it holds the live copy the cron lines start nothing.
 
+## Setting up the alerts
+
+Until this is done the lanes still watch for problems, and `uv run swish live status` lists them, but
+nothing reaches the phone and nothing outside the laptop notices when it goes quiet.
+
+**Pushover**, which sends the alerts and the morning message to the phone:
+
+1. Install the Pushover app on the phone and make an account. The account page at pushover.net shows
+   "Your User Key".
+2. On pushover.net choose "Create an Application/API Token", name it `swish`, and copy its token.
+3. Put both in `~/projects/NBA_SIM/settings/config.toml`:
+
+```
+[pushover]
+app_token = "the application's token"
+user_key = "your user key"
+```
+
+**healthchecks.io**, which emails when the laptop goes quiet:
+
+1. Make an account at healthchecks.io and add two checks to its project.
+2. "swish morning chain": a simple schedule with a period of 1 day and a grace time of 6 hours. The
+   chain signals at about 6:10 AM Eastern, so a morning without one brings an email around noon.
+3. "swish game day": a period of 5 minutes and a grace time of 15 minutes. On a game day the fetch
+   lane signals every 5 minutes from 9:00 AM Eastern to the last tip, so 20 minutes of quiet brings
+   an email. After the last tip swish pauses this check, and the next game day's first signal starts
+   it again.
+4. Under the project's Settings, create an API key (the read-write one). swish uses it only to pause
+   the game-day check. Without it the check is never paused and emails every evening.
+5. Add each check's ping address and the key to the same settings file:
+
+```
+[healthchecks]
+morning_chain_url = "https://hc-ping.com/the-first-check's-id"
+game_day_pulse_url = "https://hc-ping.com/the-second-check's-id"
+api_key = "the project's API key"
+```
+
+Then try all of it. The settings file is read at each start, so there is nothing to deploy or restart.
+
+```
+uv run swish live alerts --test    # a test message on the phone, and a signal to each check
+uv run swish live alerts           # the problems that are open now
+uv run swish live health           # today's health summary
+```
+
+- **What goes to the phone at once:** a lane cron has stopped starting, a daily job that failed its
+  last retry, a job due every minute that has failed for 15 minutes, a labeled odds snapshot that was
+  missed, a host stopped for three hours, Odds API credits under the reserve, and less than 20 GB of
+  free disk. Each is sent once, and once more each day while it lasts.
+- **At most three messages an hour.** When more problems are waiting, the third gives their count.
+- **Nothing between 11:00 PM and 7:30 AM Eastern.** What is still open then is in the morning message.
+- **The morning message goes every day at 7:30 AM Eastern,** one line on a good day. A morning
+  without it means the laptop was asleep or the react lane isn't running.
+- **An hour without a network is one message,** sent when the network is back, since nothing can be
+  sent before. healthchecks.io's email is what arrives while it lasts.
+- **A test signal starts the game-day check,** so outside game hours `alerts --test` pauses it again
+  and says so. Use each check's address with the long ID in it, not the one with a name.
+- The times and limits are in `config/jobs.toml` under `[alerts]`. Every message made for the phone,
+  sent or not, is in `data/live/logs/<day>/messages.jsonl`.
+
 ## Rules for the live copy
 
 - **Never edit it.** A file changed there stops every live program at its next start, and stops the next

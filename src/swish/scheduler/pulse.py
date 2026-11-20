@@ -1,0 +1,173 @@
+"""The outside watcher: the two signals healthchecks.io waits for.
+
+Every alert is sent by the laptop, so a laptop that is asleep, off or logged out can send none. Two
+checks at healthchecks.io cover that, and it emails when a signal is late:
+
+- **Morning chain:** a signal when the chain finishes. The check is set there to expect one by noon.
+- **Game-day pulse:** a signal from the fetch lane every 5 minutes, from 9:00 AM Eastern to the last
+  tip on a game day. The check is set there to a period of 5 minutes and a grace of 15, so 20 minutes
+  without a signal brings its email.
+
+After the last tip the fetch lane pauses the pulse check, and the next day's first signal resumes it.
+A laptop that dies in the afternoon can't pause it, so the email goes out. Pausing needs an API key;
+without one the check is left running and emails every evening.
+
+Only the fact that a signal arrived leaves the laptop. The addresses are secrets and are never
+printed or logged.
+"""
+
+import json
+from datetime import date, datetime, timedelta
+
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+from swish.collectors import planner
+from swish.common import EASTERN, Paths, Runtime
+from swish.scheduler import awake
+from swish.scheduler.due import clock_time
+from swish.scheduler.web import Web, WebError
+
+# A signal is a small request, and the fetch lane must not be kept from its pulls by a slow one.
+PING_TIMEOUT_SECONDS = 5.0
+PAUSE_API = "https://healthchecks.io/api/v3/checks/{check}/pause"
+NOT_SET_UP = "healthchecks.io is not set up"
+# Cron starts the lane a second or two after the minute, never at the same moment twice.
+_SLACK = timedelta(seconds=20)
+
+
+class PulseState(BaseModel):
+    """What the laptop remembers about its signals."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    pulse_at: datetime | None = None
+    # The collecting day whose pulse check has been paused after its last tip.
+    paused_for: date | None = None
+    morning_chain_at: datetime | None = None
+
+
+def read(paths: Paths) -> PulseState:
+    try:
+        return PulseState.model_validate_json(paths.pulse_file.read_text(encoding="utf-8"))
+    except (OSError, ValidationError):
+        return PulseState()
+
+
+def _write(paths: Paths, state: PulseState) -> None:
+    file = paths.writable(paths.pulse_file)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    staged = file.with_suffix(".json.new")
+    staged.write_text(json.dumps(state.model_dump(mode="json")) + "\n", encoding="utf-8")
+    staged.replace(file)
+
+
+def _ping(url: str, web: Web) -> str | None:
+    """Send one signal. Returns why it didn't arrive, or None if it did."""
+    try:
+        status = web.get(url, timeout=PING_TIMEOUT_SECONDS)
+    except WebError as error:
+        return f"healthchecks.io gave {error}"
+    return None if status == 200 else f"healthchecks.io answered {status}"
+
+
+def window(runtime: Runtime, now: datetime) -> tuple[datetime, datetime] | None:
+    """When the game-day pulse runs on this collecting day. None on a day without games."""
+    last = awake.last_timed_pull(runtime, now)
+    if last is None:
+        return None
+    day = planner.collecting_day(now, runtime.settings.collectors.daily)
+    start = datetime.combine(day, clock_time(runtime.settings.jobs.alerts.pulse_from), tzinfo=EASTERN)
+    return start, last
+
+
+def game_day_pulse(runtime: Runtime, now: datetime, web: Web) -> str | None:
+    """What the fetch lane does for the pulse check at this minute. Returns what it did, in words, or
+    None when there was nothing to do. Raises nothing: a signal that didn't arrive is said in words.
+    """
+    checks = runtime.settings.local.healthchecks
+    if checks.game_day_pulse_url is None:
+        return None
+    url = checks.game_day_pulse_url.get_secret_value()
+    times = window(runtime, now)
+    if times is None:
+        return None
+    start, end = times
+    state = read(runtime.paths)
+    day = planner.collecting_day(now, runtime.settings.collectors.daily)
+    if start <= now <= end:
+        every = timedelta(minutes=runtime.settings.jobs.alerts.pulse_every_minutes)
+        if state.pulse_at is not None and now - state.pulse_at < every - _SLACK:
+            return None
+        failed = _ping(url, web)
+        if failed is not None:
+            return f"The game-day signal didn't arrive: {failed}."
+        _write(runtime.paths, state.model_copy(update={"pulse_at": now}))
+        return "Sent the game-day signal."
+    if now > end and state.paused_for != day and state.pulse_at is not None and state.pulse_at >= start:
+        if checks.api_key is None:
+            return None
+        failed = _pause(runtime, web)
+        if failed is not None:
+            return f"The game-day check wasn't paused: {failed}."
+        _write(runtime.paths, state.model_copy(update={"paused_for": day}))
+        return "The last tip has passed, so the game-day check is paused until tomorrow's first signal."
+    return None
+
+
+def _pause(runtime: Runtime, web: Web) -> str | None:
+    """Pause the game-day check through the API. Returns why it wasn't paused, or None if it was."""
+    checks = runtime.settings.local.healthchecks
+    if checks.game_day_pulse_url is None or checks.api_key is None:
+        return NOT_SET_UP
+    # The check's ID is the last part of its ping address.
+    check = checks.game_day_pulse_url.get_secret_value().rstrip("/").rsplit("/", 1)[-1]
+    try:
+        status = web.post(
+            PAUSE_API.format(check=check),
+            headers={"X-Api-Key": checks.api_key.get_secret_value()},
+            timeout=PING_TIMEOUT_SECONDS,
+        )
+    except WebError as error:
+        return f"healthchecks.io gave {error}"
+    return None if status == 200 else f"healthchecks.io answered {status}"
+
+
+def pause_after_test(runtime: Runtime, now: datetime, web: Web) -> str | None:
+    """After a test signal outside game hours, pause the game-day check again, so that it doesn't
+    email twenty minutes later. Returns a line for the person, or None when the pulse is running and
+    the check should be left as it is."""
+    checks = runtime.settings.local.healthchecks
+    times = window(runtime, now)
+    if checks.game_day_pulse_url is None or (times is not None and times[0] <= now <= times[1]):
+        return None
+    if checks.api_key is None:
+        return (
+            "No signal is due now, and without an API key swish can't pause the game-day check, so it "
+            "will email in about 20 minutes. Pause it on its page at healthchecks.io."
+        )
+    failed = _pause(runtime, web)
+    if failed is not None:
+        return f"The game-day check wasn't paused again: {failed}. Pause it on its page at healthchecks.io."
+    return "No signal is due now, so the game-day check is paused again until the next game day."
+
+
+def test_signals(runtime: Runtime, web: Web) -> dict[str, str | None]:
+    """Send one signal to each check, for `swish alerts --test`. Gives, for each, why it didn't arrive
+    or None if it did."""
+    checks = runtime.settings.local.healthchecks
+    found: dict[str, str | None] = {}
+    for name, url in (("morning chain", checks.morning_chain_url), ("game day", checks.game_day_pulse_url)):
+        found[name] = NOT_SET_UP if url is None else _ping(url.get_secret_value(), web)
+    return found
+
+
+def morning_chain_signal(runtime: Runtime, now: datetime, web: Web) -> str | None:
+    """Tell healthchecks.io that the morning chain finished. Returns why the signal didn't arrive, or
+    None if it did."""
+    url = runtime.settings.local.healthchecks.morning_chain_url
+    if url is None:
+        return NOT_SET_UP
+    failed = _ping(url.get_secret_value(), web)
+    if failed is None:
+        _write(runtime.paths, read(runtime.paths).model_copy(update={"morning_chain_at": now}))
+    return failed

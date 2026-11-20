@@ -4,7 +4,7 @@ Other components may call what is listed here. They open the database only throu
 """
 
 from swish.db import visit_log
-from swish.db.connection import RECORD_WAIT_SECONDS, SLOW_VISIT_SECONDS, transaction
+from swish.db.connection import LONG_WAIT_SECONDS, RECORD_WAIT_SECONDS, SLOW_VISIT_SECONDS, transaction
 from swish.db.copies import copy_database, read_copy, refresh_working_copy
 from swish.db.dictionary import TableEntry, check_dictionary, read_dictionary
 from swish.db.door import visit
@@ -15,6 +15,7 @@ from swish.db.seeds import Seed, load_seeds, read_seed
 from swish.db.viewer import open_viewer, viewing_copy
 
 __all__ = [
+    "LONG_WAIT_SECONDS",
     "RECORD_WAIT_SECONDS",
     "SLOW_VISIT_SECONDS",
     "DatabaseError",
