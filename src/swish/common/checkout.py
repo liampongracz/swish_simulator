@@ -1,5 +1,6 @@
 """Which copy of the repository is running, at which commit, and whether it has changes."""
 
+import os
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,6 +36,9 @@ MAIN = "refs/remotes/origin/main"
 
 
 def _run_git(root: Path, *arguments: str) -> subprocess.CompletedProcess[str] | None:
+    # These calls only ask questions. Without this, `git status` briefly locks the index to tidy it,
+    # and four lanes starting each minute would now and then make someone's own git command fail.
+    environ = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
     try:
         return subprocess.run(
             ["git", "-C", str(root), *arguments],
@@ -42,6 +46,7 @@ def _run_git(root: Path, *arguments: str) -> subprocess.CompletedProcess[str] | 
             text=True,
             timeout=30,
             check=False,
+            env=environ,
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
