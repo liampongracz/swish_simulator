@@ -18,6 +18,7 @@ Paths, settings, the clock, logging and the environment guard. Only this folder 
 | `files.py` | `clone_file`: copies a large file in moments on the Mac's file system. |
 | `settings.py` | The settings models and the one loader, which stops on an unknown key or a bad value. |
 | `runtime.py` | `start()`, which does all of the above once and returns a `Runtime`. |
+| `cron.py` | The crontab lines that start the four lanes from the live copy, and how to read the Mac's wake schedule. The scheduler's `swish cron` commands write the lines, and the doctor checks them. |
 | `doctor.py`, `cli.py` | The `swish doctor` command. |
 | `clock.py` | `Clock`: the time and a pause, which a test can set. `EASTERN` is the NBA's time zone. |
 | `errors.py` | The errors swish raises on purpose, each with a message for a person. |

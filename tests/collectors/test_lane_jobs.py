@@ -1,0 +1,123 @@
+"""The collectors' commands as the lanes run them: `collect timed --no-load` in the fetch lane, and
+`collect load-logs --changed` in the react lane."""
+
+import json
+from datetime import date
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from swish.archive import queries
+from swish.cli import app
+from swish.collectors import cli, plans, pull_log
+from swish.collectors.fetcher import NoAnswerError
+from swish.common import collecting_report
+from swish.common.settings import load_settings
+from swish.db import visit
+from tests.collectors.helpers import SavedResponses, eastern, two_games_a_day
+from tests.helpers import FakeClock, repo_paths
+
+
+@pytest.fixture
+def friday(home: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[SavedResponses, FakeClock]:
+    """Friday 13 November at 6:05 AM Eastern, with two games at 7 PM and the morning's daily run done."""
+    responses, time = SavedResponses(), FakeClock(eastern(13, 6, 5))
+    responses.schedule = two_games_a_day()
+    monkeypatch.setattr(cli, "new_transport", lambda: responses)
+    monkeypatch.setattr(cli, "new_clock", lambda: time)
+    for command in (["doctor"], ["db", "migrate"], ["collect", "daily"]):
+        result = CliRunner().invoke(app, command)
+        assert result.exit_code == 0, result.output
+    responses.requests.clear()
+    return responses, time
+
+
+def run(*arguments: str, code: int = 0) -> str:
+    result = CliRunner().invoke(app, ["collect", *arguments])
+    assert result.exit_code == code, result.output
+    return result.output
+
+
+def manifest_rows(home: Path) -> int:
+    with visit(repo_paths(home)) as db:
+        return len(db.execute(queries.KNOWN_FILES).fetchall())
+
+
+def test_a_timed_run_that_does_not_load_never_opens_the_database(
+    home: Path, friday: tuple[SavedResponses, FakeClock]
+) -> None:
+    transport, _ = friday
+    paths = repo_paths(home)
+    before = manifest_rows(home)
+    # Without its database file a visit would fail, so a run that passes never made one.
+    database = paths.database_file.rename(paths.database_file.with_suffix(".away"))
+
+    output = run("timed", "--no-load")
+
+    assert "  injury report 11:00 AM      saved\n" in output
+    assert transport.asked() == ["injury_report"]
+    assert not paths.database_file.exists()
+    database.rename(paths.database_file)
+    assert manifest_rows(home) == before
+
+    # The react lane's load then lists the file and brings the day's pulls up to date.
+    output = run("load-logs", "--changed")
+    assert output == (
+        "1 new file added to the list of archive files.\n285 pulls brought up to date in the pull log.\n"
+    )
+    assert manifest_rows(home) == before + 1
+
+
+def test_the_changed_load_touches_only_the_days_whose_files_changed(
+    home: Path, friday: tuple[SavedResponses, FakeClock]
+) -> None:
+    _, time = friday
+    paths = repo_paths(home)
+    rules = load_settings(paths).collectors.daily
+    # This is the first changed load, so it loads the one day there is.
+    assert pull_log.load_changed(paths, rules, time.now()) == 285
+    assert list(json.loads(paths.plans_loaded_file.read_text())) == ["2026-11-13"]
+
+    # Nothing has changed since, so the next one writes nothing, and doesn't need the database.
+    database = paths.database_file.rename(paths.database_file.with_suffix(".away"))
+    assert pull_log.load_changed(paths, rules, time.now()) == 0
+    database.rename(paths.database_file)
+    assert run("load-logs", "--changed") == (
+        "0 new files added to the list of archive files.\n0 pulls brought up to date in the pull log.\n"
+    )
+
+    # Saturday's daily run plans its own day and finishes Friday's, so both are loaded.
+    time.time = eastern(14, 6, 5)
+    run("daily")
+    saturday = plans.read_plan(paths, date(2026, 11, 14))
+    assert saturday is not None
+    assert pull_log.load_changed(paths, rules, time.now()) == 285 + len(saturday.pulls)
+
+    # A timed pull adds a line to Saturday's record of tries, and only Saturday is loaded again.
+    run("timed", "--no-load")
+    assert pull_log.load_changed(paths, rules, time.now()) == len(saturday.pulls)
+    assert pull_log.load_changed(paths, rules, time.now()) == 0
+
+
+def test_a_timed_run_tells_its_lane_what_it_saved_and_stays_quiet_when_nothing_was_due(
+    home: Path, friday: tuple[SavedResponses, FakeClock]
+) -> None:
+    transport, time = friday
+    with collecting_report() as report:
+        run("timed", "--no-load")
+    assert (report.rows, report.message, report.partial) == (1, "1 saved", False)
+
+    # A minute later nothing is due, and the run says nothing, so the lane writes no line for it.
+    time.advance(60)
+    with collecting_report() as quiet:
+        assert "0 pulls due now.\n" in run("timed", "--no-load")
+    assert (quiet.rows, quiet.message) == (None, None)
+
+    # A request that fails is told, and the command ends with an error for the lane to log.
+    time.time = eastern(13, 9, 0)
+    transport.instead["daily_lineups"] = [NoAnswerError("timed out")]
+    with collecting_report() as failed:
+        run("timed", "--no-load", code=1)
+    assert failed.rows == 12 and failed.message is not None
+    assert "12 saved" in failed.message and "1 failed" in failed.message

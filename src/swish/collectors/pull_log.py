@@ -58,3 +58,38 @@ def load(paths: Paths, rules: DailySettings, now: datetime, days: Iterable[date]
         with visit(paths) as db, transaction(db):
             db.execute(queries.upsert_pulls(len(batch)), values)
     return len(rows)
+
+
+def _mark(paths: Paths, day: date) -> list[int]:
+    """How a day's two files stand: the size and the time of the last change of each."""
+    mark: list[int] = []
+    for file in (paths.plan_file(day), paths.attempts_file(day)):
+        try:
+            found = file.stat()
+            mark += [found.st_size, found.st_mtime_ns]
+        except FileNotFoundError:
+            mark += [0, 0]
+    return mark
+
+
+def load_changed(paths: Paths, rules: DailySettings, now: datetime) -> int:
+    """Bring the pull log up to date for the days whose plan or attempts file has changed since the
+    last time this ran. Returns the number of pulls written.
+
+    This is the load to run every minute: on most minutes nothing has changed and the database is not
+    opened. A pull whose status changes only because time passed, such as one that was missed, is
+    picked up by the next full ``load``, which the daily run makes each morning.
+    """
+    try:
+        seen = json.loads(paths.plans_loaded_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        seen = {}
+    # The files are looked at before they are read, so a line added meanwhile is loaded next time.
+    marks = {day.isoformat(): _mark(paths, day) for day in plans.days(paths)}
+    changed = [date.fromisoformat(day) for day, mark in marks.items() if seen.get(day) != mark]
+    if not changed:
+        return 0
+    written = load(paths, rules, now, changed)
+    file = paths.writable(paths.plans_loaded_file)
+    file.write_text(json.dumps(marks), encoding="utf-8")
+    return written

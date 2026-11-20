@@ -4,6 +4,7 @@ import time
 from pathlib import Path
 
 import pytest
+import requests
 
 from swish.common.paths import LIVE_COPY
 from tests.helpers import git
@@ -21,6 +22,31 @@ def _clock_times_in_utc(monkeypatch: pytest.MonkeyPatch) -> None:
     """Print local times in UTC, so a test of a command's output passes in any time zone."""
     monkeypatch.setenv("TZ", "UTC")
     time.tzset()
+
+
+@pytest.fixture(autouse=True)
+def _never_the_real_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A collector in a test that hasn't put saved responses in place fails at its first request."""
+
+    def no_network(self: requests.Session, url: str, **how: object) -> None:
+        raise AssertionError("This test would use the network. Give it saved responses.")
+
+    monkeypatch.setattr(requests.Session, "get", no_network)
+
+
+@pytest.fixture(autouse=True)
+def _never_the_real_laptop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test reads or writes this computer's crontab, asks about its wake time or holds it awake."""
+    from swish.common import cron
+    from swish.scheduler import awake
+
+    def no_writing(text: str) -> None:
+        raise AssertionError("This test would change the real crontab. Give it a stand-in.")
+
+    monkeypatch.setattr(cron, "read_crontab", lambda: None)
+    monkeypatch.setattr(cron, "read_wake_schedule", lambda: None)
+    monkeypatch.setattr(cron, "write_crontab", no_writing)
+    monkeypatch.setattr(awake, "tool", lambda: None)
 
 
 @pytest.fixture

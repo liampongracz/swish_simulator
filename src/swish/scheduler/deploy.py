@@ -63,6 +63,14 @@ _NOT_PASSED_ON = (
 _LIVE_STEPS = (("doctor",), ("db", "migrate"), ("db", "seed"), ("db", "copy"))
 
 
+def clean_environment(paths: Paths, **extra: str) -> dict[str, str]:
+    """The environment for a program started in another copy: this one's, without what names a copy."""
+    env = {name: value for name, value in os.environ.items() if name not in _NOT_PASSED_ON}
+    env["SWISH_HOME"] = str(paths.home)
+    env.update(extra)
+    return env
+
+
 class DeployError(SwishError):
     """A deploy stopped. The message says what state the live copy is in."""
 
@@ -138,10 +146,7 @@ class _Deploy:
 
     def env(self, **extra: str) -> dict[str, str]:
         """The environment for a program the deploy starts: this one's, without what names a copy."""
-        env = {name: value for name, value in os.environ.items() if name not in _NOT_PASSED_ON}
-        env["SWISH_HOME"] = str(self.paths.home)
-        env.update(extra)
-        return env
+        return clean_environment(self.paths, **extra)
 
     def git(self, *arguments: str, env: Mapping[str, str] | None = None, timeout: float = 120) -> Done:
         """Run git in the live copy."""

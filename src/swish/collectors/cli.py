@@ -18,7 +18,16 @@ from swish.archive import Archive, load_pending
 from swish.collectors.errors import CollectorError
 from swish.collectors.fetcher import Fetcher, Outcome, Result, Retry, Transport, WebTransport
 from swish.collectors.plans import PlannedPull
-from swish.common import Clock, Environment, OddsSettings, Paths, Runtime, SwishError, SystemClock
+from swish.common import (
+    Clock,
+    Environment,
+    OddsSettings,
+    Paths,
+    Runtime,
+    SwishError,
+    SystemClock,
+    report_run,
+)
 
 if TYPE_CHECKING:
     from swish.collectors.planner import Standing
@@ -801,6 +810,14 @@ def timed_command(
         typer.Option("--dry-run", help="Print what is due now and what it costs. Fetch and write nothing."),
     ] = False,
     spend: Annotated[bool, typer.Option("--spend", help=_SPEND_HELP)] = False,
+    no_load: Annotated[
+        bool,
+        typer.Option(
+            "--no-load",
+            help="Leave the database alone: save the files and don't load its logs. The fetch lane "
+            "runs it this way, so a timed pull never waits for the database.",
+        ),
+    ] = False,
 ) -> None:
     """Fetch the pulls that are due at this minute: injury reports, the lineups file, the referee page,
     and the odds and prop snapshots.
@@ -886,9 +903,11 @@ def timed_command(
             typer.echo("No more timed pulls are due today.")
         else:
             typer.echo(f"The next pull is due at {_clock_time(max(report.next_at, clock.now()))}.")
-        _load_logs(runtime, clock, [report.today])
+        if not no_load:
+            _load_logs(runtime, clock, [report.today])
         for note in _stop_notes(fetcher.stopped()):
             typer.echo(note, err=True)
+        _tell_the_lane(report, problems)
         if problems:
             raise typer.Exit(1)
         return
@@ -951,9 +970,23 @@ def timed_command(
                 f"The {_many(len(to_come), 'injury report')} still to come can be fetched by running this "
                 "again, or are caught up by tomorrow's `swish collect daily`."
             )
-        _load_logs(runtime, clock, [runs[0].today])
+        if not no_load:
+            _load_logs(runtime, clock, [runs[0].today])
     for note in _stop_notes(fetcher.stopped()):
         typer.echo(note, err=True)
+
+
+def _tell_the_lane(report: "TimedReport", problems: int) -> None:
+    """Tell the lane that started this run what it did, for the run log. A run that saved nothing and
+    had no trouble says nothing, so a quiet minute leaves no line there."""
+    results = Counter(outcome.result for _, outcome in report.ended)
+    saved = results[Result.SAVED]
+    if not saved and not problems:
+        return
+    words = [f"{count} {_WORDS.get(result, result.value)}" for result, count in results.items()]
+    if report.charged:
+        words.append(f"{report.charged:,} credits")
+    report_run(rows=saved, message=", ".join(words))
 
 
 def _before(earlier: datetime | None, start: datetime) -> str:
@@ -1034,7 +1067,17 @@ def credits_command(
 
 
 @app.command("load-logs")
-def load_logs_command(context: typer.Context) -> None:
+def load_logs_command(
+    context: typer.Context,
+    changed: Annotated[
+        bool,
+        typer.Option(
+            "--changed",
+            help="Load the pull log only for the days whose plan or record of tries has changed since "
+            "the last load. The react lane runs it this way every minute.",
+        ),
+    ] = False,
+) -> None:
     """Bring the database's two logs up to date: the list of archive files and the pull log.
 
     The collectors write files, never the database, so this is what makes their work show up there.
@@ -1045,6 +1088,11 @@ def load_logs_command(context: typer.Context) -> None:
 
     runtime: Runtime = context.obj
     files = load_pending(runtime.paths)
+    if changed:
+        pulls = pull_log.load_changed(runtime.paths, runtime.settings.collectors.daily, new_clock().now())
+        typer.echo(f"{_many(files, 'new file')} added to the list of archive files.")
+        typer.echo(f"{_many(pulls, 'pull')} brought up to date in the pull log.")
+        return
     pulls = pull_log.load(runtime.paths, runtime.settings.collectors.daily, new_clock().now())
     typer.echo(f"{_many(files, 'new file')} added to the list of archive files.")
     with visit(runtime.paths) as db:

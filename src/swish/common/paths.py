@@ -183,6 +183,11 @@ class Paths:
         return self.plans / "_next_pull_id"
 
     @property
+    def plans_loaded_file(self) -> Path:
+        """How each day's plan and record of tries stood when the pull log was last loaded from them."""
+        return self.plans / "_loaded"
+
+    @property
     def plans_lock_file(self) -> Path:
         """The file a program locks while it writes a plan, so two programs never take the same pull ID."""
         return self.plans / "_lock"

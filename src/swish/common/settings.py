@@ -240,10 +240,24 @@ def _design_lanes() -> dict[Lane, LaneSettings]:
     return {lane: LaneSettings(time_limit_seconds=limit) for lane, limit in limits.items()}
 
 
+class LaptopSettings(SettingsModel):
+    """When the laptop wakes, and how long it is then held awake."""
+
+    # The one repeating wake macOS allows, in the laptop's own time zone. `swish doctor` checks that
+    # it is set, and `swish cron install` prints the command that sets it.
+    wake_at: Annotated[str, Field(pattern=_CLOCK_TIME)] = "05:55"
+    # The fetch lane holds the laptop awake for this long after the wake, which carries it to the
+    # morning chain and to the day's plan. On a game day the plan then holds it to the last tip.
+    awake_after_wake_minutes: Annotated[int, Field(ge=0, le=240)] = 20
+    # On a game day it is held this long past the last timed pull, for the closing snapshots to land.
+    awake_after_last_pull_minutes: Annotated[int, Field(ge=0, le=240)] = 10
+
+
 class JobsSettings(SettingsModel):
     """``config/jobs.toml``: the four lanes and the scheduler's list of jobs."""
 
     lanes: dict[Lane, LaneSettings] = Field(default_factory=_design_lanes)
+    laptop: LaptopSettings = LaptopSettings()
     daily: DailyJobsSettings = DailyJobsSettings()
     # In the order the file lists them, which is the order a lane starts them in.
     jobs: dict[Annotated[str, Field(pattern=_JOB_NAME)], JobSettings] = {}

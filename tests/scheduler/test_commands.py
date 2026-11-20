@@ -1,16 +1,20 @@
 """The commands for the lanes: `swish lane`, `run`, `pause`, `resume` and `status`."""
 
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
+from swish.archive import queries as archive_queries
 from swish.cli import app
+from swish.collectors import cli as collectors_cli
 from swish.common import start
 from swish.db import visit, visit_log
 from swish.scheduler import cli as scheduler_cli
 from swish.scheduler import lanes, queries, run_log, status
+from tests.collectors.helpers import SavedResponses
 from tests.helpers import FakeClock
 from tests.scheduler.helpers import CHAIN, DAY, Commands, eastern, runtime_with
 
@@ -19,11 +23,20 @@ from tests.scheduler.helpers import CHAIN, DAY, Commands, eastern, runtime_with
 def clock(monkeypatch: pytest.MonkeyPatch) -> FakeClock:
     clock = FakeClock(eastern(9, 0))
     monkeypatch.setattr(scheduler_cli, "new_clock", lambda: clock)
+    monkeypatch.setattr(collectors_cli, "new_clock", lambda: clock)
     return clock
 
 
 @pytest.fixture
-def swish(home: Path, clock: FakeClock) -> CliRunner:
+def transport(monkeypatch: pytest.MonkeyPatch) -> SavedResponses:
+    """Saved responses in place of the network, for the fetch lane's timed pulls."""
+    responses = SavedResponses()
+    monkeypatch.setattr(collectors_cli, "new_transport", lambda: responses)
+    return responses
+
+
+@pytest.fixture
+def swish(home: Path, clock: FakeClock, transport: SavedResponses) -> CliRunner:
     """The swish command in a home that `doctor` has set up, with its database built."""
     runner = CliRunner()
     assert runner.invoke(app, ["doctor"]).exit_code == 0
@@ -36,20 +49,35 @@ def job_run_rows() -> list[tuple[object, ...]]:
         return [(row[1], row[2], row[6], row[9]) for row in db.execute(queries.JOB_RUNS).fetchall()]
 
 
-def test_a_lane_prints_a_line_for_each_run_it_wrote_down_and_nothing_otherwise(swish: CliRunner) -> None:
+def test_a_lane_prints_a_line_for_each_run_it_wrote_down_and_nothing_otherwise(
+    swish: CliRunner, clock: FakeClock, transport: SavedResponses
+) -> None:
+    # The fetch lane's first start of the day fetches the injury reports issued since 6:00 AM.
+    fetch = swish.invoke(app, ["lane", "fetch"])
+    assert (fetch.exit_code, fetch.output) == (0, "timed_pulls: success: 12 saved\n")
+    assert transport.asked() == ["injury_report"] * 12
+    # The 9:00 report is asked for once it has had a moment to be posted.
+    clock.advance(60)
+    assert swish.invoke(app, ["lane", "fetch"]).output == "timed_pulls: success: 1 saved\n"
+    # After that nothing is due, and a start that has nothing to do prints nothing.
+    clock.advance(60)
     for lane in ("fetch", "react", "run"):
         result = swish.invoke(app, ["lane", lane])
         assert (result.exit_code, result.output) == (0, ""), result.output
+    assert len(transport.requests) == 13
     # It is past 6:00 AM, so the bulk lane makes the day's working copy of the database.
     bulk = swish.invoke(app, ["lane", "bulk"])
     assert bulk.exit_code == 0, bulk.output
-    assert bulk.output.startswith("working_copy for 2026-11-19: success: 0.")
+    assert bulk.output.startswith("working_copy for 2026-11-19: success: ")
     assert swish.invoke(app, ["lane", "bulk"]).output == ""
 
     paths = start().paths
     assert all(lanes.heartbeat(paths, lane) is not None for lane in ("fetch", "react", "run", "bulk"))
-    assert [run.job_name for run in run_log.read(paths)] == ["working_copy"]
+    assert [run.job_name for run in run_log.read(paths)] == ["timed_pulls", "timed_pulls", "working_copy"]
     assert paths.database_working_file.is_file()
+    # The react lane listed the fetch lane's files in the database, which the fetch lane never opens.
+    with visit(paths) as db:
+        assert len(db.execute(archive_queries.KNOWN_FILES).fetchall()) == 13
 
 
 def test_a_lane_that_does_not_exist_is_turned_down(swish: CliRunner) -> None:
@@ -82,9 +110,10 @@ def test_run_starts_a_job_by_hand_and_the_react_lane_loads_its_row(
 def test_run_says_when_a_job_does_not_exist_or_fails(swish: CliRunner, home: Path) -> None:
     unknown = swish.invoke(app, ["run", "morning_chain"])
     assert unknown.exit_code == 1
-    assert "There is no job called morning_chain. The jobs are: load_run_log, working_copy." in str(
-        unknown.exception
-    )
+    assert (
+        "There is no job called morning_chain. The jobs are: keep_awake, timed_pulls, load_logs, "
+        "load_run_log, working_copy."
+    ) in str(unknown.exception)
 
     # With no database to load into, the job fails, and the command says where its log is.
     start().paths.database_file.unlink()
@@ -153,7 +182,9 @@ def test_status_shows_the_lanes_and_todays_runs(swish: CliRunner, clock: FakeClo
     swish.invoke(app, ["pause", "bulk"])
     clock.advance(40)
     after = swish.invoke(app, ["status"]).output
-    assert "  fetch  last started 40 seconds ago" in after
+    # The fetch lane's pulls took a few seconds on this clock, one for each wait between requests.
+    assert re.search(r"  fetch  last started \d\d seconds ago\n", after)
+    assert re.search(r"  09:00  timed_pulls +success +\d+ s  12 rows  12 saved\n", after), after
     assert "  bulk   never started here, paused" in after
     assert "  09:00  load_run_log" in after
     assert "success" in after

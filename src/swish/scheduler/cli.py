@@ -1,13 +1,15 @@
 """The scheduler's commands: the lanes cron starts, the commands for a person, and ``swish deploy``."""
 
+import subprocess
 from datetime import datetime
 from typing import Annotated, cast
 
 import typer
 
-from swish.common import LANES, Clock, Lane, Runtime, SystemClock
+from swish.common import LANES, Clock, Lane, Runtime, SystemClock, cron
+from swish.common.doctor import Status, check_cron, check_wake
+from swish.scheduler import awake, job_runs, lanes, status
 from swish.scheduler import deploy as deploying
-from swish.scheduler import job_runs, lanes, status
 from swish.scheduler.run_log import Run
 
 
@@ -114,6 +116,119 @@ def show_status(context: typer.Context) -> None:
     runtime: Runtime = context.obj
     for line in status.lines(runtime, new_clock().now()):
         typer.echo(line)
+
+
+def keep_awake(context: typer.Context) -> None:
+    """Hold the laptop awake for the next two minutes if there is a reason to: it has just woken for
+    the morning, or today has games still to tip. The fetch lane runs this every minute."""
+    runtime: Runtime = context.obj
+    reason = awake.reason_to_hold(runtime, new_clock().now())
+    if reason is None:
+        typer.echo("The laptop is free to sleep: there is nothing to stay awake for.")
+    elif awake.hold():
+        typer.echo(f"Holding the laptop awake, because {reason}.")
+    else:
+        typer.echo(f"The laptop should stay awake, because {reason}. This computer has no caffeinate.")
+
+
+def live(context: typer.Context) -> None:
+    """Run a swish command in the live copy: `swish live status`, `swish live pause`, and so on.
+
+    It starts the live copy's own swish with SWISH_ENV=live, as cron does, so nothing in the working
+    clone's code runs against the live data.
+    """
+    runtime: Runtime = context.obj
+    program = runtime.paths.live_copy / ".venv" / "bin" / "swish"
+    if not program.is_file():
+        typer.echo(f"There is no live copy with an environment at {runtime.paths.live_copy}.", err=True)
+        raise typer.Exit(1)
+    if not context.args:
+        typer.echo("Say which command to run there, such as `swish live status`.", err=True)
+        raise typer.Exit(2)
+    env = deploying.clean_environment(runtime.paths, SWISH_ENV="live")
+    done = subprocess.run([str(program), *context.args], env=env, cwd=runtime.paths.live_copy, check=False)
+    raise typer.Exit(done.returncode)
+
+
+cron_app = typer.Typer(
+    help="The crontab lines that start the four lanes from the live copy every minute.",
+    no_args_is_help=True,
+)
+
+
+def _live_ready(runtime: Runtime) -> None:
+    program = runtime.paths.live_copy / ".venv" / "bin" / "swish"
+    if not program.is_file():
+        typer.echo(
+            f"There is no live copy with an environment at {runtime.paths.live_copy}, so cron would "
+            "have nothing to start. Run `uv run swish deploy` first.",
+            err=True,
+        )
+        raise typer.Exit(1)
+
+
+def _crontab() -> str:
+    crontab = cron.read_crontab()
+    if crontab is None:
+        typer.echo("This computer has no crontab tool, so there is nothing to install into.", err=True)
+        raise typer.Exit(1)
+    return crontab
+
+
+@cron_app.command("show")
+def cron_show(context: typer.Context) -> None:
+    """Print the lines, and say whether the crontab has them and whether the wake time is set."""
+    runtime: Runtime = context.obj
+    typer.echo(cron.block(runtime.paths))
+    typer.echo("")
+    crontab = cron.read_crontab()
+    wake_at = runtime.settings.jobs.laptop.wake_at
+    for check in (check_cron(runtime.paths, crontab), check_wake(wake_at, cron.read_wake_schedule())):
+        if check is not None:
+            typer.echo(f"{check.name}: {check.detail}.")
+    if crontab is None:
+        typer.echo("This computer has no crontab tool, so the lines can't be installed here.")
+
+
+@cron_app.command("install")
+def cron_install(
+    context: typer.Context,
+    yes: Annotated[bool, typer.Option("--yes", help="Don't ask before changing the crontab.")] = False,
+) -> None:
+    """Put the four lines in this user's crontab, or bring them up to date. Other lines are kept.
+
+    From the next minute, cron starts the lanes from the live copy and they run whatever is due.
+    """
+    runtime: Runtime = context.obj
+    _live_ready(runtime)
+    crontab = _crontab()
+    if not cron.missing_lanes(crontab, runtime.paths):
+        typer.echo("The crontab already has the four lines. Nothing to do.")
+        return
+    typer.echo("These lines go into your crontab:\n")
+    typer.echo(cron.block(runtime.paths))
+    typer.echo("\nFrom the next minute cron starts the four lanes from the live copy.")
+    if not yes and not typer.confirm("Change the crontab?"):
+        typer.echo("Nothing was changed.")
+        raise typer.Exit(1)
+    cron.write_crontab(cron.with_block(crontab, runtime.paths))
+    typer.echo("Done. `uv run swish live status` shows the lanes starting.")
+    typer.echo("To stop them: `uv run swish live pause --all`, or `uv run swish cron remove`.")
+    wake = check_wake(runtime.settings.jobs.laptop.wake_at, cron.read_wake_schedule())
+    if wake is not None and wake.status is not Status.OK:
+        typer.echo(f"One thing is left, which needs your password: {wake.detail}.")
+
+
+@cron_app.command("remove")
+def cron_remove(context: typer.Context) -> None:
+    """Take the four lines out of the crontab. Other lines are kept. Nothing then runs by itself."""
+    crontab = _crontab()
+    rest = cron.without_block(crontab)
+    if rest == crontab.strip("\n"):
+        typer.echo("The crontab has no swish lines. Nothing to do.")
+        return
+    cron.write_crontab(f"{rest}\n" if rest else "")
+    typer.echo("The lines are out of the crontab. A lane that is working now finishes its job.")
 
 
 def load_run_log(
