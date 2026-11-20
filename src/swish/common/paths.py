@@ -103,8 +103,20 @@ class Paths:
 
     @property
     def database_lock_file(self) -> Path:
-        """The file a program locks before it opens the database, so programs take turns."""
+        """The file a program locks before it opens the database, so programs take turns.
+
+        The program that holds it writes its name inside, for a program that waits long to report.
+        """
         return self.db / f"{DATABASE_FILE}.lock"
+
+    @property
+    def database_working_file(self) -> Path:
+        """The working copy of the database, which long readers open read-only. It is replaced whole."""
+        return self.db / "swish.working.duckdb"
+
+    def database_visits_file(self, day: date) -> Path:
+        """The day's long waits for the database and slow visits to it, a line for each."""
+        return self.logs / day.isoformat() / "database.jsonl"
 
     @property
     def database_view_file(self) -> Path:

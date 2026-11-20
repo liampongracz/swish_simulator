@@ -13,9 +13,10 @@ can save a response, list what it holds and rebuild its manifest. `swish collect
 schedule, last night's games and the second pulls, records every pull in the pull log, and catches up after
 a gap. `swish collect timed` fetches injury reports, the lineups file, the referee page and the odds and
 prop snapshots at their minutes, and counts the credits the odds cost. Both are typed by hand for now.
-`swish deploy` moves the live copy to a tested commit. Scheduler step J2 is built too: `swish lane` is one
-start of a lane, which runs the jobs in `config/jobs.toml` that are due and not done, and every run goes
-in the run log. The backfill arrives with step C7, and the crontab lines that start the lanes with step J4.
+`swish deploy` moves the live copy to a tested commit. Scheduler steps J2 and J3 are built too: `swish lane`
+is one start of a lane, which runs the jobs in `config/jobs.toml` that are due and not done, every run
+goes in the run log, and long readers have a working copy of the database of their own. The backfill
+arrives with step C7, and the crontab lines that start the lanes with step J4.
 
 ## Where things are
 
@@ -236,6 +237,7 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish db status` | Where this environment's database is, and which migrations it has had |
 | `uv run swish db migrate` | Applies the migrations the database hasn't had |
 | `uv run swish db seed` | Reloads the lookup tables from `database/seeds` |
+| `uv run swish db copy` | Makes a fresh working copy of the database, which backtests, notebooks and other long readers open |
 | `uv run swish db view` | Opens a copy of the database in the browser, to look at and query |
 | `uv run swish collect daily` | The daily run: the schedule, last night's games, second pulls, and whatever an earlier day still owes. `--dry-run` prints the plan. With `--spend` it also buys back yesterday's missed labeled odds snapshots |
 | `uv run swish collect timed` | The timed run: the injury reports, lineups polls and referee page polls due at this minute. `--watch` keeps going until just after the day's last tip, `--dry-run` prints what is due. With `--spend` it also fetches the odds and prop snapshots, which cost credits |

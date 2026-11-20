@@ -5,7 +5,8 @@ Lanes, jobs, the run queue, alerts, the health summary and deploy.
 - Design: [Scheduler](https://docs.google.com/document/d/1dSMqilE7oqz1ozIgC_x8L93159iwZ1p5DiAaTuVWcJY/edit?tab=t.6kw4h0apl3z0)
 - May import from: every folder above it, because it starts their commands.
 
-**Status:** step J2 and the deploy command. The lanes run the jobs in `config/jobs.toml` and keep the run
+**Status:** steps J2 and J3 and the deploy command. J3, the working copy of the database and the record
+of long waits, lives in `swish.db`. The lanes run the jobs in `config/jobs.toml` and keep the run
 log. The crontab lines that start them arrive with step J4, and the alerts with step J6.
 
 ## What is here

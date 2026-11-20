@@ -1,6 +1,6 @@
 """The commands for the lanes: `swish lane`, `run`, `pause`, `resume` and `status`."""
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -8,7 +8,7 @@ from typer.testing import CliRunner
 
 from swish.cli import app
 from swish.common import start
-from swish.db import visit
+from swish.db import visit, visit_log
 from swish.scheduler import cli as scheduler_cli
 from swish.scheduler import lanes, queries, run_log, status
 from tests.helpers import FakeClock
@@ -36,14 +36,20 @@ def job_run_rows() -> list[tuple[object, ...]]:
         return [(row[1], row[2], row[6], row[9]) for row in db.execute(queries.JOB_RUNS).fetchall()]
 
 
-def test_a_lane_with_nothing_to_report_prints_nothing(swish: CliRunner) -> None:
-    for lane in ("fetch", "react", "run", "bulk"):
+def test_a_lane_prints_a_line_for_each_run_it_wrote_down_and_nothing_otherwise(swish: CliRunner) -> None:
+    for lane in ("fetch", "react", "run"):
         result = swish.invoke(app, ["lane", lane])
         assert (result.exit_code, result.output) == (0, ""), result.output
+    # It is past 6:00 AM, so the bulk lane makes the day's working copy of the database.
+    bulk = swish.invoke(app, ["lane", "bulk"])
+    assert bulk.exit_code == 0, bulk.output
+    assert bulk.output.startswith("working_copy for 2026-11-19: success: 0.")
+    assert swish.invoke(app, ["lane", "bulk"]).output == ""
 
     paths = start().paths
     assert all(lanes.heartbeat(paths, lane) is not None for lane in ("fetch", "react", "run", "bulk"))
-    assert run_log.read(paths) == []
+    assert [run.job_name for run in run_log.read(paths)] == ["working_copy"]
+    assert paths.database_working_file.is_file()
 
 
 def test_a_lane_that_does_not_exist_is_turned_down(swish: CliRunner) -> None:
@@ -76,7 +82,9 @@ def test_run_starts_a_job_by_hand_and_the_react_lane_loads_its_row(
 def test_run_says_when_a_job_does_not_exist_or_fails(swish: CliRunner, home: Path) -> None:
     unknown = swish.invoke(app, ["run", "morning_chain"])
     assert unknown.exit_code == 1
-    assert "There is no job called morning_chain. The jobs are: load_run_log." in str(unknown.exception)
+    assert "There is no job called morning_chain. The jobs are: load_run_log, working_copy." in str(
+        unknown.exception
+    )
 
     # With no database to load into, the job fails, and the command says where its log is.
     start().paths.database_file.unlink()
@@ -149,7 +157,13 @@ def test_status_shows_the_lanes_and_todays_runs(swish: CliRunner, clock: FakeClo
     assert "  bulk   never started here, paused" in after
     assert "  09:00  load_run_log" in after
     assert "success" in after
-    assert after.rstrip().endswith("Daily jobs not done\n  none")
+    assert after.rstrip().endswith("Daily jobs not done\n  working_copy for 2026-11-19: due now, try 1")
+
+    swish.invoke(app, ["lane", "bulk"])
+    assert "working_copy for 2026-11-19: due now" in swish.invoke(app, ["status"]).output
+    swish.invoke(app, ["resume", "bulk"])
+    swish.invoke(app, ["lane", "bulk"])
+    assert swish.invoke(app, ["status"]).output.rstrip().endswith("Daily jobs not done\n  none")
 
 
 def test_status_says_where_each_daily_job_stands(home: Path) -> None:
@@ -194,3 +208,19 @@ def test_status_says_where_each_daily_job_stands(home: Path) -> None:
     assert "  morning_chain.audit for 2026-11-19: waits for morning_chain.score" in lines
     assert not any("morning_run for 2026-11-19" in line for line in lines)
     assert started.status == "running"
+
+
+def test_status_reports_the_days_long_waits_for_the_database(home: Path) -> None:
+    runtime = runtime_with(home, CHAIN)
+    now = datetime.now(UTC)
+    assert not any(line == "Database" for line in status.lines(runtime, now))
+
+    visit_log.record(runtime.paths, waited=1.25, held=0.1, waited_for="swish lane bulk (process 71)")
+    visit_log.record(runtime.paths, waited=7.5, held=0.2, waited_for="swish collect daily (process 80)")
+    visit_log.record(runtime.paths, waited=0.0, held=9.0, waited_for=None)
+
+    lines = status.lines(runtime, now)
+    database = lines[lines.index("Database") :]
+    assert database[1].startswith("  2 waits of a second or more today. The longest was 7.5 s, by swish ")
+    assert database[1].endswith(", waiting for swish collect daily (process 80).")
+    assert database[2].startswith("  1 visit over 5 seconds today. The slowest was 9.0 s, by swish ")

@@ -26,7 +26,7 @@ fresh copy. A deploy takes a few minutes, nearly all of it the tests.
 | 5. Hold | The file `~/projects/NBA_SIM/swish_sim_live.hold` is made. While it exists, no live program starts. The deploy then waits for the live programs that are running to end, for two minutes unless `--wait` says otherwise. | The hold is removed. Nothing has changed. |
 | 6. Move | `git checkout` of the commit in the live copy, then `uv sync --locked --no-dev` there. | The live copy is put back at its old commit and let go. |
 | 7. Doctor | The live copy runs `swish doctor`, which also makes any missing folder under `data/live`. | The live copy is put back at its old commit and let go. |
-| 8. Migrate and seed | The live copy runs `swish db migrate` and `swish db seed` on the live database. | The live copy stays held at the new commit. See below. |
+| 8. Migrate, seed and copy | The live copy runs `swish db migrate` and `swish db seed` on the live database, then `swish db copy`, which makes a fresh working copy for the long readers. | The live copy stays held at the new commit. See below. |
 | 9. Tag | The commit is tagged with the Eastern date and time, such as `deploy-2026-11-19-2032`, and the tag is pushed. | The deploy still counts. The message gives the command that pushes the tag. |
 | 10. Let go | The hold file is removed. | |
 

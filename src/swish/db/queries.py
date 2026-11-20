@@ -15,11 +15,6 @@ START_UI = "CALL start_ui()"
 
 # The migration log.
 
-HAS_MIGRATION_LOG = """
-    SELECT count(*) FROM duckdb_tables()
-    WHERE database_name = current_database() AND schema_name = 'ops' AND table_name = 'schema_migrations'
-"""
-
 APPLIED_MIGRATIONS = """
     SELECT version, name, checksum, applied_at FROM ops.schema_migrations ORDER BY version
 """

@@ -15,10 +15,11 @@ The one door to the database, the migration runner and the seed loader.
 | `seeds.py` | Loads the CSV files in `database/seeds` into their tables. |
 | `dictionary.py` | Reads `database/data_dictionary.toml` and compares it with a database. |
 | `schema.py` | `schema_snapshot`: everything a database defines, for comparing two databases. |
-| `copies.py` | `copy_database`: a copy made while no program is part way through a write. It can read another environment's database. |
+| `copies.py` | `copy_database`: a copy made while no program is part way through a write. It can read another environment's database. Also the working copy: `refresh_working_copy` makes it and `read_copy` opens it read-only. |
+| `visit_log.py` | The record of long waits for the database and slow visits to it, under `logs/<day>/database.jsonl`. |
 | `viewer.py` | Copies the database between two visits and opens DuckDB's browser UI on the copy. |
 | `queries.py` | Every SQL statement this folder runs. |
-| `cli.py` | The `swish db` commands: `migrate`, `seed`, `status` and `view`. |
+| `cli.py` | The `swish db` commands: `migrate`, `seed`, `status`, `copy` and `view`. |
 
 ## How other components use it
 
@@ -33,7 +34,8 @@ with visit(runtime.paths) as db:
 
 - **Keep a visit short.** One visit is one small piece of work, such as one game's load or one run's rows.
   DuckDB lets one program hold the file, so every other program waits at the lock file until the visit
-  ends. A visit over 5 seconds or a wait over 30 is logged.
+  ends. A visit over 5 seconds or a wait of a second or more is written down in `logs/<day>/database.jsonl`,
+  with the program that was waited for, and `swish status` shows the day's worst.
 - **One visit at a time in a program.** A visit opened inside another is refused. A second thread waits.
 - **A visit is refused on the wrong schema.** The database must have had exactly this checkout's migrations
   applied. If it is behind, the error says to run `swish db migrate`.
@@ -42,6 +44,32 @@ with visit(runtime.paths) as db:
 - **Timestamps come back in UTC**, as `datetime` values that carry their time zone.
 - **SQL goes in a `queries.py`** in the component that needs it, never inline.
 
-Arriving with the scheduler (step J3): the working copy that long readers use, and the load test of the
-door under the four lanes. `swish db view` makes its own copy until then. It copies the whole file while it
-holds the lock, which takes moments now and will be worth changing to a clone once the database is large.
+## The working copy
+
+DuckDB lets a program that only reads shut out every writer. So a program that reads for a long time
+never opens the database itself. It opens the working copy:
+
+```python
+from swish.db import read_copy
+
+with read_copy(runtime.paths) as db:
+    rows = db.execute(queries.SEASON_OF_GAMES, [season]).fetchall()
+```
+
+- **Who uses it.** Backtests, model fits, the UI's history pages and notebooks. As many may have it open
+  at once as like, for as long as they like. They never wait and never keep a job waiting.
+- **What it lacks.** Anything loaded since it was made. The bulk lane makes a fresh one each morning,
+  a deploy makes one after it migrates, and `swish db copy` makes one on demand.
+- **It is replaced whole.** A reader that has the old copy open keeps reading it. A program picks up the
+  new copy once it has closed every reader it had, because DuckDB keeps one open file for each path.
+- **Reading the live system from dev.** `read_copy(paths.for_reading(Environment.LIVE))` opens the live
+  working copy and writes nothing on that side. This is how a backtest in the working clone reads live
+  history.
+- **A copy behind the code is refused**, with a message that says to run `swish db copy`.
+
+The test for scheduler step J3 is `tests/integration/test_database_beside_lanes.py`: 1,000 game loads
+beside three lanes that visit the database at every start, with no failed open, no wait over 5 seconds
+and a reader on the working copy throughout.
+
+`swish db view` still makes its own copy. It copies the whole file while it holds the lock, which takes
+moments now and will be worth changing to a clone once the database is large.

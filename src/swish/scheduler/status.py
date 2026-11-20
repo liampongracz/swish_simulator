@@ -7,6 +7,7 @@ database.
 from datetime import datetime, timedelta
 
 from swish.common import EASTERN, LANES, Runtime, held
+from swish.db import RECORD_WAIT_SECONDS, SLOW_VISIT_SECONDS, visit_log
 from swish.scheduler import due, lanes, run_log
 from swish.scheduler.run_log import Run
 
@@ -23,6 +24,10 @@ def _ago(span: timedelta) -> str:
     if seconds < 172800:
         return f"{round(seconds / 3600)} hours ago"
     return f"{round(seconds / 86400)} days ago"
+
+
+def _count(number: int, thing: str) -> str:
+    return f"{number} {thing}" if number == 1 else f"{number} {thing}s"
 
 
 def _took(run: Run, now: datetime) -> str:
@@ -81,6 +86,30 @@ def _step_line(step: due.Step) -> str | None:
     return None
 
 
+def _database_lines(runtime: Runtime, now: datetime) -> list[str]:
+    """Today's long waits for the database and slow visits to it. Nothing on a day without any."""
+    notes = visit_log.read(runtime.paths, now.astimezone(EASTERN).date())
+    if not notes:
+        return []
+    lines = ["", "Database"]
+    waits = [note for note in notes if note.waited_seconds >= RECORD_WAIT_SECONDS]
+    slow = [note for note in notes if note.held_seconds > SLOW_VISIT_SECONDS]
+    if waits:
+        longest = max(waits, key=lambda note: note.waited_seconds)
+        lines.append(
+            f"  {_count(len(waits), 'wait')} of a second or more today. The longest was "
+            f"{longest.waited_seconds:.1f} s, by {longest.command}, "
+            f"waiting for {longest.waited_for or 'a program that did not say'}."
+        )
+    if slow:
+        slowest = max(slow, key=lambda note: note.held_seconds)
+        lines.append(
+            f"  {_count(len(slow), 'visit')} over {SLOW_VISIT_SECONDS:g} seconds today. The slowest was "
+            f"{slowest.held_seconds:.1f} s, by {slowest.command}."
+        )
+    return lines
+
+
 def lines(runtime: Runtime, now: datetime) -> list[str]:
     """The status report, a line at a time."""
     paths = runtime.paths
@@ -101,6 +130,7 @@ def lines(runtime: Runtime, now: datetime) -> list[str]:
     open_steps = [_step_line(step) for step in due.daily_steps(jobs, runs, now, first_day)]
     report += ["", "Daily jobs not done"]
     report += [line for line in open_steps if line is not None] or ["  none"]
+    report += _database_lines(runtime, now)
     if unreadable:
         report += ["", "Lines of the run log that can't be read, and are passed over"]
         report += [f"  {where}" for where in unreadable]

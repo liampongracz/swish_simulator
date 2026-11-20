@@ -59,7 +59,8 @@ _NOT_PASSED_ON = (
 )
 
 # The live copy's own commands, in the order a deploy runs them once the copy has moved.
-_LIVE_STEPS = (("doctor",), ("db", "migrate"), ("db", "seed"))
+# The last makes a fresh working copy, so the long readers never open one that lacks a new table.
+_LIVE_STEPS = (("doctor",), ("db", "migrate"), ("db", "seed"), ("db", "copy"))
 
 
 class DeployError(SwishError):

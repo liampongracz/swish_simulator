@@ -6,26 +6,31 @@ turn. This module only opens the file. ``door.visit`` is what the rest of swish 
 
 import fcntl
 import logging
+import os
 import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 import duckdb
 
 from swish.common import Paths
-from swish.db import queries
+from swish.db import queries, visit_log
 from swish.db.errors import DatabaseError
 
 _log = logging.getLogger(__name__)
 
-# A visit is one small piece of work. Longer visits and longer waits are logged.
+# A visit is one small piece of work. A longer one is written down, because others waited behind it.
 SLOW_VISIT_SECONDS = 5.0
+# A wait this long is written down. Shorter ones are the ordinary taking of turns.
+RECORD_WAIT_SECONDS = 1.0
+# A wait this long is also sent to the program's log, with the name of the program that was waited for.
 LONG_WAIT_SECONDS = 30.0
 
 # Every extension swish uses is built into DuckDB. It must never fetch one from the network mid-job.
-_CONFIG: dict[str, str | bool | int | float | list[str]] = {"autoinstall_known_extensions": False}
+CONFIG: dict[str, str | bool | int | float | list[str]] = {"autoinstall_known_extensions": False}
 
 # Threads of one program take turns here; programs take turns on the lock file.
 _registry = threading.Lock()
@@ -33,9 +38,30 @@ _thread_locks: dict[Path, threading.Lock] = {}
 _owners: dict[Path, int] = {}
 
 
+@dataclass
+class Turn:
+    """One turn at a lock file: how long it waited, and for whom."""
+
+    waited: float = 0.0
+    # What the program that held the lock said about itself, if this turn had to wait for one.
+    waited_for: str | None = None
+
+
+def _holder_note(lock_file: Path) -> str | None:
+    """What the program holding the lock wrote about itself as it took it."""
+    try:
+        return lock_file.read_text(encoding="utf-8").strip() or None
+    except OSError:
+        return None
+
+
 @contextmanager
-def take_turn(lock_file: Path) -> Iterator[None]:
-    """Hold the lock file until the block ends. A second program or thread waits here."""
+def take_turn(lock_file: Path) -> Iterator[Turn]:
+    """Hold the lock file until the block ends. A second program or thread waits here.
+
+    The program that gets the lock writes in the file who it is. A program that has to wait reads
+    that first, so a long wait can name the program that caused it.
+    """
     key = lock_file.resolve()
     me = threading.get_ident()
     if _owners.get(key) == me:
@@ -44,18 +70,30 @@ def take_turn(lock_file: Path) -> Iterator[None]:
         )
     with _registry:
         thread_lock = _thread_locks.setdefault(key, threading.Lock())
+    turn = Turn()
     started = time.monotonic()
-    with thread_lock, lock_file.open("a") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        waited = time.monotonic() - started
-        if waited > LONG_WAIT_SECONDS:
-            _log.warning("Waited %.1f seconds for the database at %s.", waited, lock_file.parent)
-        _owners[key] = me
-        try:
-            yield
-        finally:
-            del _owners[key]
-            fcntl.flock(handle, fcntl.LOCK_UN)
+    if not thread_lock.acquire(blocking=False):
+        turn.waited_for = "another thread of this program"
+        thread_lock.acquire()
+    try:
+        with lock_file.open("a") as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                turn.waited_for = _holder_note(lock_file)
+                fcntl.flock(handle, fcntl.LOCK_EX)
+            turn.waited = time.monotonic() - started
+            handle.truncate(0)
+            handle.write(f"{visit_log.this_program()} (process {os.getpid()})\n")
+            handle.flush()
+            _owners[key] = me
+            try:
+                yield turn
+            finally:
+                del _owners[key]
+                fcntl.flock(handle, fcntl.LOCK_UN)
+    finally:
+        thread_lock.release()
 
 
 @contextmanager
@@ -65,10 +103,17 @@ def connect(paths: Paths) -> Iterator[duckdb.DuckDBPyConnection]:
     file = paths.writable(paths.database_file)
     if not file.parent.is_dir():
         raise DatabaseError(f"The folder {file.parent} doesn't exist. Run `swish doctor` to create it.")
-    with take_turn(paths.database_lock_file):
+    with take_turn(paths.database_lock_file) as turn:
+        if turn.waited > LONG_WAIT_SECONDS:
+            _log.warning(
+                "Waited %.1f seconds for the database at %s, held by %s.",
+                turn.waited,
+                file,
+                turn.waited_for or "a program that didn't say",
+            )
         opened = time.monotonic()
         try:
-            connection = duckdb.connect(str(file), config=_CONFIG)
+            connection = duckdb.connect(str(file), config=CONFIG)
         except duckdb.IOException as error:
             raise DatabaseError(
                 f"The database at {file} can't be opened. Another program may have it open without going "
@@ -83,6 +128,8 @@ def connect(paths: Paths) -> Iterator[duckdb.DuckDBPyConnection]:
             held = time.monotonic() - opened
             if held > SLOW_VISIT_SECONDS:
                 _log.warning("A visit to the database at %s took %.1f seconds.", file, held)
+            if held > SLOW_VISIT_SECONDS or turn.waited >= RECORD_WAIT_SECONDS:
+                visit_log.record(paths, turn.waited, held, turn.waited_for)
 
 
 @contextmanager

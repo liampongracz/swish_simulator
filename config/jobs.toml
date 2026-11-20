@@ -43,3 +43,12 @@ catch_up_days = 7
 lane = "react"
 due = "every_minute"
 command = ["load-run-log"]
+
+# A fresh working copy of the database each morning, for the programs that read for a long time:
+# backtests, model fits, the UI's history pages and notebooks. It becomes part of the morning chain's
+# update step once the feature builder exists.
+[jobs.working_copy]
+lane = "bulk"
+due = "daily"
+at = "06:00"
+command = ["db", "copy"]

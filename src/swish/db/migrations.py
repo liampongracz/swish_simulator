@@ -80,10 +80,13 @@ def read_migrations(folder: Path) -> list[Migration]:
 
 def applied_migrations(connection: duckdb.DuckDBPyConnection) -> list[AppliedMigration]:
     """The migrations this database has had applied. Empty for a new database."""
-    [(has_log,)] = connection.execute(queries.HAS_MIGRATION_LOG).fetchall()
-    if not has_log:
+    try:
+        rows = connection.execute(queries.APPLIED_MIGRATIONS).fetchall()
+    except duckdb.CatalogException:
+        # A new database has no log yet. Asking for the rows and being told there is no table is far
+        # quicker than asking DuckDB to list its tables first, and every visit asks.
         return []
-    return [AppliedMigration(*row) for row in connection.execute(queries.APPLIED_MIGRATIONS).fetchall()]
+    return [AppliedMigration(*row) for row in rows]
 
 
 def pending_migrations(migrations: list[Migration], applied: list[AppliedMigration]) -> list[Migration]:
