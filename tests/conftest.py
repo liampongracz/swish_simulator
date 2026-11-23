@@ -52,6 +52,16 @@ def _never_the_real_laptop(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cron, "write_crontab", no_writing)
     monkeypatch.setattr(awake, "tool", lambda: None)
 
+    # The J1 probe calls crontab, pmset and sudo itself. A test that wants them gives its own stand-in.
+    from scripts.probe_j1 import mac
+
+    def no_tools(*what: object, **how: object) -> None:
+        raise AssertionError("This test would run one of this Mac's own tools. Give it a stand-in.")
+
+    monkeypatch.setattr(mac, "run", no_tools)
+    monkeypatch.setattr(mac, "run_as_root", no_tools)
+    monkeypatch.setattr(mac, "keep_awake", no_tools)
+
 
 @pytest.fixture
 def home(tmp_path: Path) -> Path:

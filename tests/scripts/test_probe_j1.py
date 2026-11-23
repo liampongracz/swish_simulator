@@ -1,5 +1,6 @@
 """The J1 probe, with the Mac's tools stood in for. No test here sleeps a computer or edits a crontab."""
 
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -58,7 +59,9 @@ def test_the_probes_lines_join_a_crontab_and_leave_it_as_it_was() -> None:
     assert mac.without_block("\n".join(lines)) == ""
 
 
-def test_install_and_remove_only_run_on_a_mac(home: Path) -> None:
+def test_install_and_remove_only_run_on_a_mac(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The same answer on every computer the tests run on, so that on the Mac no command reaches its tools.
+    monkeypatch.setattr(sys, "platform", "linux")
     runner = CliRunner()
     for command in (["install", "--yes"], ["remove"], ["sleep-test"], ["lid-test"], ["set-wake"]):
         result = runner.invoke(app, command)
@@ -307,7 +310,9 @@ def test_the_first_start_after_a_wake_holds_the_mac_awake(
     assert held == [300]
 
 
-def test_status_says_which_lanes_are_quiet(home: Path) -> None:
+def test_status_says_which_lanes_are_quiet(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # On the Mac, status also asks pmset and ioreg about the power, the lid and the wakes.
+    monkeypatch.setattr(mac, "run", lambda arguments, **_: (1, ""))
     result = CliRunner().invoke(app, ["status"])
     assert result.exit_code == 0
     assert "fetch  has never started" in result.output
