@@ -304,9 +304,11 @@ def games_command(
         jobs = plan.jobs
         hosts = sorted({job.request.host for job in jobs})
         settings = _paced(runtime.settings, hosts, gap, _BLOCK_WAITS_SECONDS[0] if keep_going else None)
+        gone = f", {plan.unavailable:,} unavailable at the NBA" if plan.unavailable else ""
         typer.echo(
-            f"{span}: {_many(len(plan.games), 'finished game')}, {_many(len(jobs) + plan.held, 'file')}. "
-            f"{plan.held:,} already saved, {len(jobs):,} to fetch."
+            f"{span}: {_many(len(plan.games), 'finished game')}, "
+            f"{_many(len(jobs) + plan.held + plan.unavailable, 'file')}. "
+            f"{plan.held:,} already saved{gone}, {len(jobs):,} to fetch."
         )
         if jobs:
             typer.echo(f"  {_estimate(runtime, Counter(job.request.host for job in jobs), settings)}")
@@ -391,7 +393,7 @@ def _fetch_games(
     """
     from swish.collectors.sources import games
 
-    names = {(file.source, file.endpoint): file.name for file in games.FILES}
+    names = games.NAMES
     waiting = {game.game.game_id: len(game.jobs) for game in planned if game.jobs}
     ended: dict[str, list[Outcome]] = {game_id: [] for game_id in waiting}
     by_id = {game.game.game_id: game.game for game in planned}
@@ -427,6 +429,71 @@ def _fetch_games(
         # Also after Ctrl-C, so that what a stopped run saved is listed.
         _load_manifest(runtime.paths)
     return outcomes, fetcher.stopped()
+
+
+@app.command("audit")
+def audit_command(
+    context: typer.Context,
+    first: Annotated[str, typer.Option("--from", help="The first game date, such as 2026-11-09.")],
+    last: Annotated[
+        str | None, typer.Option("--to", help="The last game date. Without it, only the first date.")
+    ] = None,
+    show_known: Annotated[
+        bool, typer.Option("--all", help="Also list the findings the list of known gaps already has.")
+    ] = False,
+) -> None:
+    """Read the saved game files in a range of dates and report what a check on one file can't see.
+
+    It compares each play-by-play's final score with the box score's, looks for tracking box scores
+    with zeros where statistics should be, and holds the list of known gaps against the archive.
+    Nothing is fetched and nothing is changed. It ends with exit code 1 when it finds something new.
+    """
+    from swish.collectors import audit, gaps
+    from swish.collectors.sources import games, schedule
+
+    runtime: Runtime = context.obj
+    paths = runtime.paths
+    start = _day(first, "--from")
+    end = _day(last, "--to") if last is not None else start
+    if end < start:
+        raise CollectorError(f"--to {end} is before --from {start}.")
+    if not schedule.load_all(paths):
+        raise CollectorError("No schedule is saved yet. Run `swish collect schedule` first.")
+    span = f"{start}" if start == end else f"{start} to {end}"
+    report = audit.audit(paths, start, end)
+    typer.echo(f"{span}: {_many(report.games, 'finished game')}, {_many(report.files_read, 'file')} read.")
+
+    def lines(findings: Sequence[audit.Finding]) -> None:
+        for finding in findings:
+            game = finding.game
+            name = games.NAMES[finding.file.source, finding.file.endpoint]
+            typer.echo(
+                f"  {game.day} {game.away:>3} at {game.home:<3} {game.game_id}  {name}: {finding.problem}"
+            )
+
+    listed = paths.seeds_dir / gaps.SEED_FILE
+    if report.new:
+        typer.echo(f"New, {len(report.new):,}:")
+        lines(report.new)
+        typer.echo(
+            f"  Look into each one. If it is the NBA's doing, add a row for it to {listed} and run "
+            "`swish db seed`."
+        )
+    if report.known:
+        typer.echo(f"Known, {len(report.known):,}: each has a row in {listed}.")
+        if show_known:
+            lines(report.known)
+    if report.stale:
+        typer.echo(f"Rows of the list that no longer hold, {len(report.stale):,}:")
+        for each in report.stale:
+            gap = each.gap
+            name = games.NAMES.get((gap.source, gap.endpoint), f"{gap.source}/{gap.endpoint}")
+            typer.echo(f"  {gap.game_date} {gap.game} {gap.game_id}  {name}: {each.why}")
+        typer.echo(f"  Take each row out of {listed}, or correct it, and run `swish db seed`.")
+    if report.clean:
+        typer.echo("Nothing new.")
+        return
+    raise typer.Exit(1)
 
 
 _STATUS_ORDER = ("done", "unchanged", "pending", "to come", "failed", "unavailable", "missed")
@@ -631,7 +698,7 @@ def daily_command(
     start = _day(first, "--from") if first is not None else None
 
     earlier = [day for day in plans.days(paths) if day < planner.collecting_day(clock.now(), rules)]
-    names = {(file.source, file.endpoint): file.name for file in games.FILES}
+    names = games.NAMES
 
     def its_own(work: DayWork, report: RunReport) -> list[PlannedPull]:
         """The pulls of a day that this run looks after. Today's timed pulls belong to the timed run."""

@@ -13,16 +13,11 @@ from swish.archive.writer import Pull, content_hash, newest_in_folder
 from swish.common import Paths
 
 
-def saved_copy(paths: Paths, pull: Pull) -> Companion | None:
-    """The newest good copy of a pull that is about a date, such as a game's file, or None.
-
-    This is how a collector knows a pull is done. A rejected copy doesn't count, so the pull is tried
-    again, and nor does a copy whose file has been deleted.
-    """
+def _date_folder(paths: Paths, pull: Pull, rejected: bool, how: str) -> Path:
     if pull.game_date is None:
         raise ArchiveError(
             "Only a pull about a date has one folder to look in. "
-            f"The {pull.source}/{pull.endpoint} pull has no date, so use `newest` instead."
+            f"The {pull.source}/{pull.endpoint} pull has no date, so {how}."
         )
     spot = layout.place(
         source=pull.source,
@@ -33,8 +28,28 @@ def saved_copy(paths: Paths, pull: Pull) -> Companion | None:
         # The folder depends on neither of these.
         extension="json",
         fetched_at=datetime.now(UTC),
+        rejected=rejected,
     )
-    return newest_in_folder(pull, paths.archive / spot.folder, only_whole=True)
+    return paths.archive / spot.folder
+
+
+def saved_copy(paths: Paths, pull: Pull) -> Companion | None:
+    """The newest good copy of a pull that is about a date, such as a game's file, or None.
+
+    This is how a collector knows a pull is done. A rejected copy doesn't count, so the pull is tried
+    again, and nor does a copy whose file has been deleted.
+    """
+    folder = _date_folder(paths, pull, rejected=False, how="use `newest` instead")
+    return newest_in_folder(pull, folder, only_whole=True)
+
+
+def rejected_copy(paths: Paths, pull: Pull) -> Companion | None:
+    """The newest copy of a pull about a date that a collector's check turned down, or None.
+
+    A collector asks this to learn that the source has answered a pull with something it can't use.
+    """
+    folder = _date_folder(paths, pull, rejected=True, how="it has no rejected copies to find")
+    return newest_in_folder(pull, folder, only_whole=True)
 
 
 def seasons(paths: Paths, source: str, endpoint: str) -> list[str]:

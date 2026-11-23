@@ -17,6 +17,7 @@ from tests.collectors.helpers import (
     SETTINGS,
     STATS_GAME,
     SavedResponses,
+    blank_summary,
     changed,
     eastern,
     game_of,
@@ -223,6 +224,64 @@ def test_a_box_score_that_is_not_out_is_tried_again_after_an_hour_and_given_up_a
     assert [outcome.result for outcome in report.outcomes] == [Result.SAVED]
     assert planner.standings(paths, friday, DAILY, time.now())[first.key].status is Status.DONE
     assert report.statuses(SATURDAY) == {Status.DONE: A_DAY} and report.complete == [SATURDAY]
+
+
+def test_a_summary_that_comes_back_blank_gets_the_live_box_score_on_the_next_run(
+    home: Path, transport: SavedResponses
+) -> None:
+    paths = repo_paths(home)
+    run(home, transport, FakeClock(eastern(12, 6, 5)))
+    time = FakeClock(eastern(13, 6, 5))
+    draft = run(home, transport, time, dry_run=True)
+    game = next(pull.game_id for pull in draft.days[0].plan.pulls if pull.game_date == THURSDAY)
+    assert game is not None
+    # The NBA answers with a blank form for the summary box score of one of Thursday's games.
+    transport.for_game["boxscoresummaryv3", game] = blank_summary(game)
+
+    report = run(home, transport, time)
+    assert Counter(outcome.result for outcome in report.outcomes) == {
+        Result.SAVED: A_DAY - 2,
+        Result.REJECTED: 1,
+    }
+    assert "boxscore" not in transport.asked() and len(report.days[0].plan.pulls) == A_DAY
+
+    # The next run plans the live box score in its place and fetches it at once. The summary itself
+    # is asked for again only after the hour.
+    time.advance(600)
+    report = run(home, transport, time)
+    assert transport.asked() == ["scheduleleaguev2", "boxscore"]
+    friday = plans.read_plan(paths, FRIDAY)
+    assert friday is not None and len(friday.pulls) == A_DAY + 1
+    stand_in = friday.pulls[-1]
+    assert (stand_in.source, stand_in.endpoint, stand_in.game_id) == ("nba_live", "boxscore", game)
+    assert (stand_in.collector, stand_in.reason, stand_in.game_date) == ("games", "scheduled", THURSDAY)
+    assert report.after[FRIDAY][stand_in.key].status is Status.DONE
+    assert game_files(home)[game, "boxscore"] == 1
+    assert report.statuses(FRIDAY) == {Status.DONE: A_DAY, Status.FAILED: 1}
+
+    # It is fetched once, and the plan holds one pull for it however often the day is planned again.
+    time.advance(3600)
+    report = run(home, transport, time)
+    assert transport.asked() == ["scheduleleaguev2", "boxscoresummaryv3"]
+    friday = plans.read_plan(paths, FRIDAY)
+    assert friday is not None and len(friday.pulls) == A_DAY + 1
+
+    # A day after the first try the summary is given up on. The day is complete, with the facts the
+    # summary would have held in the live box score. Saturday's second pull asks for the summary once
+    # more, and its plan holds a stand-in that the saved live box score already answers.
+    time.advance(23 * 3600)
+    report = run(home, transport, time)
+    assert FRIDAY in report.complete
+    summary = next(
+        pull for pull in friday.pulls if (pull.game_id, pull.endpoint) == (game, "boxscoresummaryv3")
+    )
+    assert report.after[FRIDAY][summary.key].status is Status.UNAVAILABLE
+    assert "boxscore" not in transport.asked()
+    saturday = plans.read_plan(paths, SATURDAY)
+    assert saturday is not None
+    again = [pull for pull in saturday.pulls if pull.endpoint == "boxscore"]
+    assert len(again) == 1 and report.after[SATURDAY][again[0].key].status is Status.DONE
+    assert game_files(home)[game, "boxscore"] == 1
 
 
 def test_pulls_left_untried_by_a_stopped_host_are_fetched_by_the_next_run(

@@ -19,7 +19,9 @@ fetch lane starts the timed run every minute. The backfill arrives with step C7.
 | `fetcher.py` | `Fetcher`: carries out a list of pulls. Sends each request in the host's turn, checks the answer, saves it, and tries a failure again. |
 | `sources/nba.py` | Builds requests to the NBA's hosts from nba_api's addresses, parameters and headers. |
 | `sources/schedule.py` | The schedule collector, and reading a saved schedule to the games to pull. |
-| `sources/games.py` | The games collector: the eight files of a finished game, and their checks. |
+| `sources/games.py` | The games collector: the eight files of a finished game, their checks, and the live box score that stands in for a summary box score the NBA doesn't have. |
+| `gaps.py` | The list of known gaps: game files the NBA doesn't have, or has with something wrong in them. |
+| `audit.py` | The audit: reads a game's saved files side by side and finds what a check on one file can't see. |
 | `sources/injuries.py` | The injury report collector: one PDF for every quarter of an hour. |
 | `sources/lineups.py` | The lineups collector: polls of the NBA's daily lineups file. |
 | `sources/referees.py` | The referees collector: polls of the referee assignments page. |
@@ -226,6 +228,8 @@ uv run swish collect games --from 2021-10-01 --to 2026-06-30 --keep-going   # a 
 - **A response that fails its check** is kept under the archive's `_rejected` folder, named in the
   output, and fetched again by the next run. That is how a tracking or hustle box score that isn't
   out yet arrives later.
+- **A file the NBA will never have** is not asked for once it is on the list of known gaps. The plan
+  counts it apart, as "unavailable at the NBA". See "Files the NBA doesn't have" below.
 - **A request that fails** is tried again after the host's waits, while the other files carry on.
   After three failures in a row the host is left alone for an hour: the command ends, says until
   when, and the next run carries on from there.
@@ -251,13 +255,57 @@ request every 1 to 2 seconds.
 
 | File | Kept when |
 | --- | --- |
-| Live play-by-play | It is valid JSON for the right game, and its last action is the end of the game. |
-| PlayByPlayV3 | It is valid JSON for the right game, and its last action ends the fourth period or a later one with the score not tied. PlayByPlayV3 has no action for the end of a game. |
+| Live play-by-play | It is valid JSON for the right game, it has the action that ends the game, and nothing after that action is in a later period or changes the score. The NBA sometimes lists a blank memo, a replay review or a foul at 0:00 after the end. |
+| PlayByPlayV3 | It is valid JSON for the right game, its last period is the fourth or a later one, that period has its end entry, and the final score isn't a tie. PlayByPlayV3 has no action for the end of a game, and it sometimes lists a replay review or a last-second miss after the entry that ends the last period. The final score is the highest score in the file, because the end entry now and then carries an old one. |
 | Box scores and GameRotation | They are for the right game, and both teams are there with players listed. |
+| Live box score | It is valid JSON for the right game, the game is over, and both teams are there with players listed. |
 | Schedule | It reads as a schedule for the season asked for, and lists at least as many games as the last saved copy. |
 | Injury report | It is a PDF of more than 4 kilobytes. A real report is 60 to 100. |
 | Lineups file | It is valid JSON with a list of games. |
 | Referee page | It shows the day's date. |
+
+## Files the NBA doesn't have
+
+A few game files never arrive, however often they are asked for, and a few arrive with something wrong
+in them. Three things deal with that.
+
+**The list of known gaps** is `database/seeds/ops.source_gaps.csv`. Each row names one file of one game,
+says what kind of gap it is and why, and carries the day it was last confirmed:
+
+| Kind | What it means | What swish does |
+| --- | --- | --- |
+| `unavailable` | The NBA has nothing usable for the file, and asking again won't change that. | `collect games` doesn't ask for it, and counts it apart. |
+| `hollow` | The archive holds the file, and every statistic in it is zero. | It is to be read as missing, not as zeros. The parsers are to leave it out. |
+| `flawed` | The archive holds the file and it can be used, with the error the reason describes. | Nothing yet. It is on record for the parsers and for a person. |
+
+The file is a seed file, so `swish db seed` loads the same rows into `ops.source_gaps`. A new row is a
+one-line change to the file and a commit, made once a person has looked into the file and found the gap
+to be the NBA's doing. The first 29 rows were found on Nov 22, 2026, when the whole backfill was read.
+
+**The live box score stands in for a summary box score.** When the NBA answers a summary box score with
+a blank form, the game's live box score, `nba_live/boxscore`, is fetched in its place. It holds the tip
+time, the length, the attendance, the arena, the officials, the score by period and the inactive
+players. It lacks the broadcasters, the last five meetings and the season averages. It is fetched once
+the archive holds a turned-down copy of the summary and no good one, or the list has the summary as
+unavailable: by the next `collect games` over the date, or by the next daily run, which adds the pull to
+the day's plan. It is not fetched for any other game.
+
+**The audit** reads the saved files of a range of dates and fetches nothing:
+
+```
+uv run swish collect audit --from 2021-10-01 --to 2026-06-30         # what is new
+uv run swish collect audit --from 2021-10-01 --to 2026-06-30 --all   # and what the list already has
+```
+
+- It holds each play-by-play's final score against the traditional box score's. A file that was cut
+  short in a way its check missed, or that the NBA got wrong, ends on another score.
+- It looks for a tracking box score with zeros where distance, touches or passes should be.
+- It holds the list against the archive: a file listed as unavailable that the archive now has, and a
+  file listed as hollow or flawed that it finds nothing wrong with.
+
+A finding the list has a row for is known. One it has no row for is new, and the command ends with exit
+code 1 until the file is fetched again or a row is added. It is not part of the morning chain yet, so
+run it after a backfill and now and then during the season.
 
 ## Adding a collector
 

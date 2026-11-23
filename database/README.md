@@ -3,7 +3,8 @@
 Data definitions for the DuckDB database. The code reads these files and never writes them.
 
 - `migrations/`: numbered SQL files. A migration on `main` is never edited; a fix is a new numbered file.
-- `seeds/`: one CSV file for each lookup table.
+- `seeds/`: one CSV file for each lookup table. `ops.source_gaps.csv` is also read by the games collector,
+  which doesn't ask for a file the list has as unavailable.
 - `data_dictionary.toml`: what every table and column means. A test fails when the database has a column
   the dictionary lacks, or the dictionary has one the database lacks.
 - The corrections file will sit beside them when the parsers are built.

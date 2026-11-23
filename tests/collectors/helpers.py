@@ -4,13 +4,14 @@ import gzip
 import hashlib
 import json
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from functools import cache
 from typing import Any
 
 from pydantic import SecretStr
 
 from swish.collectors.fetcher import Answer, NoAnswerError, Request
+from swish.collectors.gaps import Gap, Kind
 from swish.common import (
     EASTERN,
     CollectorsSettings,
@@ -150,6 +151,140 @@ def referee_page(day: str = "November 13, 2026") -> bytes:
     return f"<html><body><h1>Referee Assignments</h1><p>{day}</p><table></table></body></html>".encode()
 
 
+def live_box_score(game_id: str) -> bytes:
+    """A stand-in for a game's live box score, with the parts the NBA's file has and a player a side.
+
+    Nobody has saved a real one yet. Its facts are those of Washington at Minnesota on 19 November
+    2025, read from the NBA's file on 22 November 2026.
+    """
+
+    def team(team_id: int, city: str, name: str, tricode: str, periods: list[int]) -> dict[str, Any]:
+        return {
+            "teamId": team_id,
+            "teamName": name,
+            "teamCity": city,
+            "teamTricode": tricode,
+            "score": sum(periods),
+            "inBonus": "1",
+            "timeoutsRemaining": 1,
+            "periods": [
+                {"period": number, "periodType": "REGULAR", "score": score}
+                for number, score in enumerate(periods, start=1)
+            ],
+            "players": [
+                {"status": "ACTIVE", "personId": team_id + 1, "name": "A Starter", "played": "1"},
+                {
+                    "status": "INACTIVE",
+                    "notPlayingReason": "INACTIVE_INJURY",
+                    "personId": team_id + 2,
+                    "name": "An Injured Player",
+                    "played": "0",
+                },
+            ],
+            "statistics": {"points": sum(periods)},
+        }
+
+    game = {
+        "gameId": game_id,
+        "gameTimeLocal": "2025-11-19T19:00:00-06:00",
+        "gameTimeUTC": "2025-11-20T01:00:00Z",
+        "gameTimeHome": "2025-11-19T19:00:00-06:00",
+        "gameTimeAway": "2025-11-19T20:00:00-05:00",
+        "gameEt": "2025-11-19T20:00:00-05:00",
+        "duration": 140,
+        "gameCode": "20251119/WASMIN",
+        "gameStatusText": "Final",
+        "gameStatus": 3,
+        "regulationPeriods": 4,
+        "period": 4,
+        "gameClock": "PT00M00.00S",
+        "attendance": 16578,
+        "sellout": "0",
+        "arena": {
+            "arenaId": 61,
+            "arenaName": "Target Center",
+            "arenaCity": "Minneapolis",
+            "arenaState": "MN",
+            "arenaCountry": "US",
+            "arenaTimezone": "America/Chicago",
+        },
+        "officials": [
+            {"personId": 2004, "name": "Courtney Kirkland", "jerseyNum": "61", "assignment": "OFFICIAL1"},
+            {"personId": 202026, "name": "Karl Lane", "jerseyNum": "77", "assignment": "OFFICIAL2"},
+            {"personId": 1628954, "name": "Jenna Schroeder", "jerseyNum": "20", "assignment": "OFFICIAL3"},
+        ],
+        "homeTeam": team(1610612750, "Minnesota", "Timberwolves", "MIN", [34, 37, 23, 26]),
+        "awayTeam": team(1610612764, "Washington", "Wizards", "WAS", [29, 17, 36, 27]),
+    }
+    meta = {"version": 1, "code": 200, "request": f"http://nba.cloud/games/{game_id}/boxscore?Format=json"}
+    return json.dumps({"meta": meta, "game": game}).encode()
+
+
+def blank_summary(game_id: str) -> bytes:
+    """The blank form the NBA answers with for three summary box scores of 19 November 2025: every
+    field empty, the game's own ID among them."""
+    summary: dict[str, Any] = {
+        "gameId": None,
+        "gameCode": None,
+        "gameStatus": 0,
+        "gameStatusText": None,
+        "period": 0,
+        "gameClock": None,
+        "gameTimeUTC": None,
+        "gameEt": None,
+        "awayTeamId": 0,
+        "homeTeamId": 0,
+        "duration": None,
+        "attendance": 0,
+        "sellout": 0,
+        "arena": None,
+        "officials": [],
+        "broadcasters": None,
+        "homeTeam": None,
+        "awayTeam": None,
+    }
+    meta = {
+        "version": 1,
+        "request": f"http://nba.cloud/games/{game_id}/boxscoresummary?Format=json",
+        "time": "2026-03-12T10:38:17.3817Z",
+    }
+    return json.dumps({"meta": meta, "boxScoreSummary": summary}).encode()
+
+
+def short_live_feed(game_id: str, away: int, home: int) -> bytes:
+    """A live play-by-play of three actions that ends on the score given: a basket, the end of the
+    fourth period and the end of the game. The saved live feed is of another game than the saved box
+    scores, so a test that holds one against the other needs this."""
+
+    def action(number: int, kind: str, sub: str) -> dict[str, Any]:
+        return {
+            "actionNumber": number,
+            "clock": "PT00M00.00S",
+            "period": 4,
+            "actionType": kind,
+            "subType": sub,
+            "scoreAway": str(away),
+            "scoreHome": str(home),
+        }
+
+    actions = [action(1, "2pt", "Layup"), action(2, "period", "end"), action(3, "game", "end")]
+    return json.dumps({"meta": {"version": 1}, "game": {"gameId": game_id, "actions": actions}}).encode()
+
+
+def a_gap(game_id: str, endpoint: str, kind: str = "unavailable", source: str = "nba_stats") -> Gap:
+    """A row of the list of known gaps for one file of one game."""
+    return Gap(
+        source=source,
+        endpoint=endpoint,
+        game_id=game_id,
+        game_date=date(2026, 11, 9),
+        game="AWY at HOM",
+        kind=Kind(kind),
+        reason="The NBA has nothing for it.",
+        checked_on=date(2026, 11, 22),
+    )
+
+
 def endpoint_of(request: Request) -> str:
     """The endpoint a request asks for, as the archive names it. The live feed's is ``playbyplay``."""
     last = request.url.rstrip("/").rsplit("/", 1)[-1]
@@ -159,6 +294,8 @@ def endpoint_of(request: Request) -> str:
         return "event_odds" if "/events/" in request.url else "odds"
     if last.startswith("playbyplay_"):
         return "playbyplay"
+    if last.startswith("boxscore_"):
+        return "boxscore"
     if last.startswith("Injury-Report_"):
         return "injury_report"
     if last.startswith("00_daily_lineups_"):
@@ -169,7 +306,7 @@ def endpoint_of(request: Request) -> str:
 
 
 def game_of(request: Request) -> str | None:
-    if endpoint_of(request) == "playbyplay":
+    if endpoint_of(request) in ("playbyplay", "boxscore"):
         return request.url.rsplit("_", 1)[-1].removesuffix(".json")
     return request.params.get("GameID")
 
@@ -291,7 +428,8 @@ class OddsApi:
 class SavedResponses:
     """A transport that answers every request with the saved response for its endpoint.
 
-    The saved game files are for one game, so the game ID asked for is written into the answer. Put an
+    The saved game files are for one game, so the game ID asked for is written into the answer. The
+    live box score is a stand-in built for the game asked for. Put an
     answer or an error in ``instead`` to have it given once, for the next request to that endpoint, put
     content in ``always`` to have an endpoint answer with it every time, and put content in ``for_game``
     to have one file of one game answer with it every time. ``pages`` holds what the injury report, the
@@ -337,7 +475,9 @@ class SavedResponses:
         assert game is not None
         if (endpoint, game) in self.for_game:
             return Answer(200, self.for_game[endpoint, game], {"Content-Type": "application/json"})
-        if endpoint == "playbyplay":
+        if endpoint == "boxscore":
+            content = live_box_score(game)
+        elif endpoint == "playbyplay":
             content = saved(f"nba_live/playbyplay_{LIVE_GAME}").replace(LIVE_GAME.encode(), game.encode())
         else:
             content = saved(f"nba_stats/{endpoint}_{STATS_GAME}").replace(STATS_GAME.encode(), game.encode())

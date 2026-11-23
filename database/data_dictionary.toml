@@ -39,6 +39,20 @@ parse_error = "Error message when parsing failed, or the reason a collector turn
 pull_id = "The pull that produced the file, in ops.pulls"
 is_backfill = "Fetched long after the fact, so fetched_at must not be used as a known_at"
 
+[ops.source_gaps]
+about = "The list of known gaps: one row per game file that a source doesn't have, or has with something wrong in it. It is loaded from a seed file, which the games collector also reads so that it doesn't ask for a file the source will never have."
+key = ["source", "endpoint", "game_id"]
+
+[ops.source_gaps.columns]
+source = "Provider, as in ops.source_files"
+endpoint = "Endpoint or feed name"
+game_id = "Game the file is for"
+game_date = "Date of the game, in Eastern time"
+game = "The two teams as a person reads them, such as CHA at SAC"
+kind = "unavailable: the source has nothing usable and the file is not asked for. hollow: the file is saved and every statistic in it is zero, so it is read as missing. flawed: the file is saved and usable, with the error the reason describes"
+reason = "What was found, in words"
+checked_on = "The day the gap was last confirmed against the source"
+
 [ops.pulls]
 about = "The pull log: one row per planned pull. It is loaded from the collectors' plan files and their records of each try, and can be rebuilt from them."
 key = ["pull_id"]

@@ -9,6 +9,7 @@ saved are the ones that arrived, not a copy nba_api has already read and rearran
 from datetime import date
 from typing import Any
 
+from nba_api.live.nba.endpoints.boxscore import BoxScore as LiveBoxScore
 from nba_api.live.nba.endpoints.playbyplay import PlayByPlay as LivePlayByPlay
 from nba_api.live.nba.library.http import STATS_HEADERS as LIVE_HEADERS
 from nba_api.live.nba.library.http import NBALiveHTTP
@@ -69,6 +70,15 @@ def live_play_by_play_request(game_id: str) -> Request:
     return Request(
         host=LIVE_HOST,
         url=NBALiveHTTP.base_url.format(endpoint=LivePlayByPlay.endpoint_url.format(game_id=game_id)),
+        headers=LIVE_HEADERS | {"Accept-Encoding": _ENCODINGS},
+    )
+
+
+def live_box_score_request(game_id: str) -> Request:
+    """A request for one game's file in the live box score feed."""
+    return Request(
+        host=LIVE_HOST,
+        url=NBALiveHTTP.base_url.format(endpoint=LiveBoxScore.endpoint_url.format(game_id=game_id)),
         headers=LIVE_HEADERS | {"Accept-Encoding": _ENCODINGS},
     )
 
