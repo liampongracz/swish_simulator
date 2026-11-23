@@ -235,6 +235,7 @@ def test_health_prints_the_summary_and_keeps_it(runtime: Runtime) -> None:
         "  ok   credits",
         "  fail lanes          Cron is not starting: fetch, react, run, bulk.",
         "  ok   morning_chain",
+        "  ok   game_files",
         "  warn backups        No backup target is set, so the archive has only the copy on this laptop.",
         "  ok   disk",
     ]
@@ -243,6 +244,7 @@ def test_health_prints_the_summary_and_keeps_it(runtime: Runtime) -> None:
         "credits",
         "lanes",
         "morning_chain",
+        "game_files",
         "backups",
         "disk",
     ]
@@ -252,6 +254,7 @@ def test_health_prints_the_summary_and_keeps_it(runtime: Runtime) -> None:
         (DAY, "backups", "warn"),
         (DAY, "credits", "ok"),
         (DAY, "disk", "ok"),
+        (DAY, "game_files", "ok"),
         (DAY, "lanes", "fail"),
         (DAY, "morning_chain", "ok"),
         (DAY, "pulls", "warn"),

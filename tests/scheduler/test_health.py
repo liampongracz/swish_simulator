@@ -3,6 +3,7 @@
 import json
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -10,6 +11,9 @@ from swish.common import LANES, Runtime, files
 from swish.db import migrate, visit, visit_log
 from swish.scheduler import health, lanes, queries, run_log
 from swish.scheduler.health import Item
+from tests.collectors.helpers import SavedResponses, a_gap
+from tests.collectors.test_audit import MONDAY, listing, monday_games, stats_file
+from tests.collectors.test_audit import _ids as monday_ids
 from tests.helpers import FakeClock
 from tests.scheduler.helpers import CHAIN, DAY, Commands, eastern, runtime_with
 
@@ -46,6 +50,7 @@ def test_a_home_where_nothing_has_run_yet(runtime: Runtime) -> None:
         ("credits", "ok", None),
         ("lanes", "fail", "Cron is not starting: fetch, react, run, bulk."),
         ("morning_chain", "ok", None),
+        ("game_files", "ok", None),
         ("backups", "warn", "No backup target is set, so the archive has only the copy on this laptop."),
         ("disk", "ok", None),
     ]
@@ -200,3 +205,82 @@ def test_the_summary_is_kept_in_a_file_and_in_the_database(runtime: Runtime) -> 
         ("pulls", "ok", None, SEVEN + MINUTE),
     ]
     assert health.read(runtime.paths, DAY) == again
+
+
+def _all_zero(whole: Any) -> None:
+    for side in ("awayTeam", "homeTeam"):
+        for name in ("distance", "touches", "passes"):
+            whole["boxScorePlayerTrack"][side]["statistics"][name] = 0
+
+
+def test_the_game_files_item_audits_the_last_week_of_games(
+    runtime: Runtime, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listing(monkeypatch)
+    monday_games(home, SavedResponses())
+    a_week_on = MONDAY + timedelta(days=health.AUDIT_DAYS)
+
+    item = health.game_files(runtime, a_week_on, SEVEN)
+    assert (item.status, item.message) == ("ok", None)
+    assert (item.value["from"], item.value["to"]) == (str(MONDAY), str(a_week_on - timedelta(days=1)))
+    # Only Monday's eight games have files, four of which the audit reads for each.
+    assert (item.value["files_read"], item.value["new"]) == (8 * 4, [])
+    # A day later Monday is out of the week, and its files are not read.
+    assert health.game_files(runtime, a_week_on + timedelta(days=1), SEVEN).value["files_read"] == 0
+
+
+def test_the_game_files_item_warns_of_a_new_finding_until_the_list_has_a_row_for_it(
+    runtime: Runtime, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listing(monkeypatch)
+    transport = SavedResponses()
+    first, second, *_ = monday_ids(transport)
+    for game_id in (first, second):
+        transport.for_game["boxscoreplayertrackv3", game_id] = stats_file(
+            "boxscoreplayertrackv3", game_id, _all_zero
+        )
+    monday_games(home, transport)
+    tuesday = MONDAY + timedelta(days=1)
+
+    item = health.game_files(runtime, tuesday, SEVEN)
+    week = f"from {tuesday - timedelta(days=health.AUDIT_DAYS)} to {MONDAY}"
+    assert item.status == "warn"
+    assert item.message is not None and item.message.startswith(
+        f"The audit of the game files {week} found 2 new problems (such as {MONDAY} "
+    )
+    assert item.message.endswith(
+        ", tracking box score: every tracking statistic is zero). "
+        f"`uv run swish live collect audit --{week.replace(' to ', ' --to ')}` lists them."
+    )
+    assert {each["game_id"] for each in item.value["new"]} == {first, second}
+    # The morning message carries the line.
+    assert health.line(item).startswith("  warn game_files     The audit of the game files")
+
+    # Once the list has a row for each, they are known and the item is ok.
+    listing(
+        monkeypatch,
+        a_gap(first, "boxscoreplayertrackv3", "hollow"),
+        a_gap(second, "boxscoreplayertrackv3", "hollow"),
+    )
+    item = health.game_files(runtime, tuesday, SEVEN)
+    assert (item.status, item.value["known"], item.value["new"]) == ("ok", 2, [])
+
+
+def test_the_game_files_item_warns_of_a_row_of_the_list_that_no_longer_holds(
+    runtime: Runtime, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listing(monkeypatch)
+    (first, *_) = monday_games(home, SavedResponses())
+    listing(monkeypatch, a_gap(first, "boxscoreplayertrackv3", "hollow"))
+
+    item = health.game_files(runtime, MONDAY + timedelta(days=1), SEVEN)
+    assert item.status == "warn" and item.message is not None
+    assert "found 1 row of the list of known gaps that no longer holds" in item.message
+    assert item.value["stale"] == [
+        {
+            "game_id": first,
+            "game": item.value["stale"][0]["game"],
+            "file": "tracking box score",
+            "why": "it is listed as hollow, and the audit finds nothing wrong with it",
+        }
+    ]

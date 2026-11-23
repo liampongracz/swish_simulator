@@ -4,9 +4,15 @@ Each item is ok, warn or fail, with the counts behind it and, when it isn't ok, 
 morning message. The summary is written to a file under ``state/health`` first and then to
 ``ops.health_checks``, so the morning message has it even when the database doesn't.
 
-The items so far are the ones whose components exist: pulls, credits, lanes, morning_chain, backups
-and disk. Games, names, runs and model arrive with the parsers, the projections and the backtest
-harness.
+The items so far are the ones whose components exist: pulls, credits, lanes, morning_chain,
+game_files, backups and disk. Games, names, runs and model arrive with the parsers, the projections and
+the backtest harness.
+
+The game_files item is the collectors' audit of the last week of game files. A check on one file can't
+see a play-by-play that ends on another score than the box score, or a tracking box score with nothing
+measured, so a file like that is saved. The audit finds it, and the item warns each morning until a
+person has added a row for it to the list of known gaps, the record that the file's numbers are
+missing and not zero.
 """
 
 import json
@@ -16,14 +22,17 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
-from swish.collectors import credits, planner, plans
-from swish.collectors.sources import odds
+from swish.collectors import audit, credits, planner, plans
+from swish.collectors.sources import games, odds
 from swish.common import EASTERN, LANES, Paths, Runtime, files
 from swish.db import LONG_WAIT_SECONDS, transaction, visit, visit_log
 from swish.scheduler import backup, lanes, queries, run_log
 
 Status = Literal["ok", "warn", "fail"]
 CHAIN = "morning_chain."
+# The game_files item audits the games of this many days before the summary's day. A week covers the
+# files a game gets a day or more late, such as a second pull or the stand-in for a blank summary.
+AUDIT_DAYS = 7
 
 
 @dataclass(frozen=True)
@@ -171,6 +180,60 @@ def morning_chain(runtime: Runtime, day: date, now: datetime) -> Item:
     return Item("morning_chain", "ok", value)
 
 
+def _finding(finding: audit.Finding) -> dict[str, str]:
+    game = finding.game
+    return {
+        "game_id": game.game_id,
+        "game": f"{game.away} at {game.home}",
+        "day": str(game.day),
+        "file": games.NAMES[finding.file.source, finding.file.endpoint],
+        "problem": finding.problem,
+    }
+
+
+def game_files(runtime: Runtime, day: date, now: datetime) -> Item:
+    """The audit of the last week's game files: what is new, what the list of known gaps already has,
+    and the rows of that list that no longer hold."""
+    first, last = day - timedelta(days=AUDIT_DAYS), day - timedelta(days=1)
+    report = audit.audit(runtime.paths, first, last)
+    new = [_finding(finding) for finding in report.new]
+    stale = [
+        {
+            "game_id": each.gap.game_id,
+            "game": each.gap.game,
+            "file": games.NAMES.get((each.gap.source, each.gap.endpoint), each.gap.file),
+            "why": each.why,
+        }
+        for each in report.stale
+    ]
+    value = {
+        "from": str(first),
+        "to": str(last),
+        "games": report.games,
+        "files_read": report.files_read,
+        "new": new,
+        "known": len(report.known),
+        "stale": stale,
+    }
+    if report.clean:
+        return Item("game_files", "ok", value)
+    found = []
+    if new:
+        first_one = new[0]
+        such_as = f"{first_one['day']} {first_one['game']}, {first_one['file']}: {first_one['problem']}"
+        found.append(f"{_many(len(new), 'new problem')} ({'such as ' if len(new) > 1 else ''}{such_as})")
+    if stale:
+        holds = "holds" if len(stale) == 1 else "hold"
+        found.append(f"{_many(len(stale), 'row')} of the list of known gaps that no longer {holds}")
+    return Item(
+        "game_files",
+        "warn",
+        value,
+        f"The audit of the game files from {first} to {last} found {' and '.join(found)}. "
+        f"`uv run swish live collect audit --from {first} --to {last}` lists them.",
+    )
+
+
 def _size(folder: Path) -> int:
     total = 0
     for file in folder.rglob("*"):
@@ -231,7 +294,7 @@ def backups(runtime: Runtime, day: date, now: datetime) -> Item:
     return Item("backups", "ok", value)
 
 
-ITEMS = (pulls, odds_credits, lane_health, morning_chain, backups, disk)
+ITEMS = (pulls, odds_credits, lane_health, morning_chain, game_files, backups, disk)
 
 
 def summarize(runtime: Runtime, day: date, now: datetime) -> list[Item]:

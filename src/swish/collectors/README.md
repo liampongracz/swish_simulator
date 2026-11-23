@@ -304,8 +304,12 @@ uv run swish collect audit --from 2021-10-01 --to 2026-06-30 --all   # and what 
   file listed as hollow or flawed that it finds nothing wrong with.
 
 A finding the list has a row for is known. One it has no row for is new, and the command ends with exit
-code 1 until the file is fetched again or a row is added. It is not part of the morning chain yet, so
-run it after a backfill and now and then during the season.
+code 1 until the file is fetched again or a row is added. Run it after a backfill.
+
+Each morning the chain's check step runs the audit over the last week of games, as the `game_files` item
+of the health summary. A new finding, or a row of the list that no longer holds, makes the item a
+warning, and the morning message carries its line each day until a row is added or corrected. A week
+covers the files a game gets a day or more after it ends.
 
 ## Adding a collector
 
