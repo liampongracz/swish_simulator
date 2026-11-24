@@ -10,6 +10,8 @@ daily run, catch-up after days asleep and a retry are all the same rule:
   of tries.
 - **A weekly job** is a daily job with a day of the week. It is due for the last time that day came,
   so after a Monday asleep it runs on the next morning the laptop is awake, once.
+- **A job that doesn't catch up** is due for today only, from its time on. A day the laptop slept
+  through is not made up.
 - **A job that waits for another** starts once the other is done for the same day. If the other is
   given up, the job is skipped, and one line in the run log says so.
 - **A job due every minute** is simply started each time cron starts its lane.
@@ -93,6 +95,9 @@ class _Rules:
     def targets(self, job: JobSettings) -> list[date]:
         """The days a daily job is due for, oldest first."""
         latest = latest_target(job, self.now)
+        if not job.catch_up:
+            today = self.now.astimezone(EASTERN).date()
+            return [latest] if latest == today and latest >= self.first_day else []
         if job.on is not None:
             # A weekly job that was missed runs once, for its latest day, however long the gap was.
             return [latest] if latest >= self.first_day else []

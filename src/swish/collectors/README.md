@@ -96,9 +96,11 @@ The status is worked out from the files each time, never stored and trusted:
 | `unavailable` | The source has nothing for it. Its response still failed its check a day after it first did, or the source still said it has no such file at the last time set for asking, or its time passed with the source answering and never having it. |
 | `missed` | Its time passed without the source being reached. A poll of a page that is overwritten can't be made up. |
 
-- **A file that fails its check**, such as a box score that isn't out yet, is tried again after an hour
-  and given up on once it is turned down again a day after the first time. The times are in
-  `config/collectors.toml` under `[daily]`.
+- **A file that fails its check**, such as a box score that isn't out yet, is tried again by the first
+  run an hour or more later, and given up on once it is turned down again a day after the first time.
+  The times are in `config/collectors.toml` under `[daily]`. In live, the daily run is started at
+  6:00 AM and again at 1:00 PM, so a file the NBA hadn't filled in by the morning gets a second try
+  the same day.
 - **A file fetched another way counts.** A first pull is done if `swish collect games` already saved
   the file. A second pull needs a copy fetched once it was due.
 - **After a gap, one fetch can serve two pulls.** If a game's first and second pulls are both due, it

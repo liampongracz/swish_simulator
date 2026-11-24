@@ -288,6 +288,9 @@ class JobSettings(SettingsModel):
     on: Weekday | None = None
     # Daily jobs that must have succeeded for the same day before this one starts.
     waits_for: list[str] = []
+    # For a daily job: whether it is also run for the days it missed while the laptop was asleep. Off,
+    # it is due for today only.
+    catch_up: bool = True
 
     @model_validator(mode="after")
     def _fits_its_rule(self) -> "JobSettings":
@@ -295,6 +298,8 @@ class JobSettings(SettingsModel):
             raise ValueError("a daily job needs `at`, the Eastern time it is due")
         if self.due == "every_minute" and (self.at is not None or self.waits_for or self.on is not None):
             raise ValueError("a job due every minute has no `at` and no `on`, and waits for nothing")
+        if self.due == "every_minute" and not self.catch_up:
+            raise ValueError("only a daily job can be kept from catching up")
         return self
 
 

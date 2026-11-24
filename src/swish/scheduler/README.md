@@ -69,6 +69,9 @@ after days asleep and skipping are the rules every daily job has.
 - **A step tells its lane what it did** with `report_run`, and ends with an error when part of its
   work failed. The lane then tries it again after 5, 15 and 60 minutes, which for the collect step
   fetches only what is still owed.
+- **The collect step runs again at 1:00 PM**, as the `afternoon_collect` job, so a game file the NBA
+  hadn't filled in by the morning is tried again the same day. It has `catch_up = false`: it runs for
+  today only, because after days asleep the morning run has already covered the missed days.
 - `tests/integration/test_morning_chain.py` runs the real collect step through the real bulk lane:
   two days asleep, and a morning without a network.
 
