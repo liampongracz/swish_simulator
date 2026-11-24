@@ -134,7 +134,8 @@ def test_run_says_when_a_job_does_not_exist_or_fails(swish: CliRunner, home: Pat
     assert (
         "There is no job called morning_chain. The jobs are: keep_awake, timed_pulls, pulse, load_logs, "
         "load_run_log, watch, morning_message, morning_chain.collect, morning_chain.check, "
-        "morning_chain.back_up, morning_chain.signal, working_copy, monday_chain.export, monday_chain.tidy."
+        "morning_chain.back_up, morning_chain.signal, working_copy, afternoon_collect, monday_chain.export, "
+        "monday_chain.tidy."
     ) in str(unknown.exception)
 
     # With no database to load into, the job fails, and the command says where its log is.

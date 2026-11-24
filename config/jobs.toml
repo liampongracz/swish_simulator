@@ -93,6 +93,7 @@ catch_up_days = 7
 #               It must be safe to run twice. The word {date} is replaced by the day the run is for
 #   waits_for   daily jobs that must have succeeded for the same day first. A job that fails holds
 #               back only the jobs that wait for it
+#   catch_up    for a daily job, false to run it for today only, and not for the days it missed
 
 # The fetch lane. It never opens the database, so a timed pull never waits for it.
 
@@ -196,6 +197,17 @@ lane = "bulk"
 due = "daily"
 at = "06:00"
 command = ["db", "copy"]
+
+# The collectors' daily run again, in the early afternoon. A game file the NBA hadn't filled in by the
+# morning, such as a tracking box score with no players yet, is tried again the same day, before the
+# next morning's try can give up on it. It is the same command, so it fetches only what is still owed.
+# It runs for today only: after days asleep, the morning run has already covered them.
+[jobs.afternoon_collect]
+lane = "bulk"
+due = "daily"
+at = "13:00"
+command = ["collect", "daily"]
+catch_up = false
 
 # The Monday chain: the weekly jobs. Each is due on Mondays after the morning chain, or on the next
 # morning the laptop is awake. The reference, refit and report steps arrive with their components.

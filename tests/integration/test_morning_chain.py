@@ -73,6 +73,7 @@ def test_the_real_jobs_file_starts_the_chain_with_the_collectors_daily_run(runti
         "morning_chain.back_up",
         "morning_chain.signal",
         "working_copy",
+        "afternoon_collect",
         "monday_chain.export",
         "monday_chain.tidy",
     ]
@@ -89,6 +90,16 @@ def test_the_real_jobs_file_starts_the_chain_with_the_collectors_daily_run(runti
         "daily",
         "06:00",
         ["collect", "daily"],
+    )
+    # The same run again in the early afternoon, for today only, so a game file the NBA hadn't filled
+    # in by the morning is tried again before the next morning can give up on it.
+    again = jobs["afternoon_collect"]
+    assert (again.lane, again.due, again.at, again.command, again.catch_up) == (
+        "bulk",
+        "daily",
+        "13:00",
+        ["collect", "daily"],
+        False,
     )
 
 
