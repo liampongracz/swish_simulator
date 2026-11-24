@@ -275,20 +275,22 @@ says what kind of gap it is and why, and carries the day it was last confirmed:
 | Kind | What it means | What swish does |
 | --- | --- | --- |
 | `unavailable` | The NBA has nothing usable for the file, and asking again won't change that. | `collect games` doesn't ask for it, and counts it apart. |
-| `hollow` | The archive holds the file, and every statistic in it is zero. | It is to be read as missing, not as zeros. The parsers are to leave it out. |
-| `flawed` | The archive holds the file and it can be used, with the error the reason describes. | Nothing yet. It is on record for the parsers and for a person. |
+| `hollow` | The archive holds the file, and nothing, or next to nothing, in it was measured. | It is to be read as missing, not as zeros. The parsers are to leave it out. |
+| `partial` | The archive holds the file, and it was measured for part of the game. | Its totals are to be read as missing, not as a whole game's. The parsers are to leave them out. |
+| `flawed` | The archive holds the file, and the part its reason names is wrong. | That part is to be read as missing, and the rest can be used. A summary listed as flawed gets the live box score beside it. |
 
 The file is a seed file, so `swish db seed` loads the same rows into `ops.source_gaps`. A new row is a
 one-line change to the file and a commit, made once a person has looked into the file and found the gap
-to be the NBA's doing. The first 29 rows were found on Nov 22, 2026, when the whole backfill was read.
+to be the NBA's doing. The first 29 rows were found on Nov 22, 2026, when the whole backfill was read,
+and 61 more on Nov 23, when the audit was widened to all eight files.
 
 **The live box score stands in for a summary box score.** When the NBA answers a summary box score with
 a blank form, the game's live box score, `nba_live/boxscore`, is fetched in its place. It holds the tip
 time, the length, the attendance, the arena, the officials, the score by period and the inactive
 players. It lacks the broadcasters, the last five meetings and the season averages. It is fetched once
-the archive holds a turned-down copy of the summary and no good one, or the list has the summary as
-unavailable: by the next `collect games` over the date, or by the next daily run, which adds the pull to
-the day's plan. It is not fetched for any other game.
+the archive holds a turned-down copy of the summary and no good one, or the list has a row for the
+summary, such as one whose duration is 0:00: by the next `collect games` over the date, or by the next
+daily run, which adds the pull to the day's plan. It is not fetched for any other game.
 
 **The audit** reads the saved files of a range of dates and fetches nothing:
 
@@ -297,11 +299,24 @@ uv run swish collect audit --from 2021-10-01 --to 2026-06-30         # what is n
 uv run swish collect audit --from 2021-10-01 --to 2026-06-30 --all   # and what the list already has
 ```
 
-- It holds each play-by-play's final score against the traditional box score's. A file that was cut
-  short in a way its check missed, or that the NBA got wrong, ends on another score.
-- It looks for a tracking box score with zeros where distance, touches or passes should be.
-- It holds the list against the archive: a file listed as unavailable that the archive now has, and a
-  file listed as hollow or flawed that it finds nothing wrong with.
+It reads all eight of a game's files and holds each against the traditional box score, or against the
+least a whole game has:
+
+| File | What the audit finds |
+| --- | --- |
+| Traditional box score | A team total that isn't the sum of its players', or team minutes that aren't its players' minutes. |
+| Both play-by-plays | A final score other than the box score's, from a file cut short in a way its check missed or one the NBA got wrong. |
+| Rotation | Stints whose on-court time isn't five players for the length of the game, or that credit a team with other points than the box score's. |
+| Summary box score | A score other than the box score's, scores by period that don't add up to it, no duration, or no officials. |
+| Tracking box score | A team under 12 miles, 250 touches or 150 passes. |
+| Hustle box score | A team under 15 contested shots, or every hustle statistic zero. |
+| Matchup box score | A team whose matchups cover under 60 minutes. |
+
+The least a whole game has is set well under the lowest of the 6,675 games of 2021-22 to 2025-26 that
+were measured in full: about 15.3 miles, 294 touches, 209 passes, 23 contested shots and 75 minutes of
+matchups. A total under one of them was measured for part of the game at most. The audit also holds the
+list against the archive: a file listed as unavailable that the archive now has, and a file listed with
+something wrong that it finds nothing wrong with.
 
 A finding the list has a row for is known. One it has no row for is new, and the command ends with exit
 code 1 until the file is fetched again or a row is added. Run it after a backfill.

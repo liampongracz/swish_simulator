@@ -1,5 +1,6 @@
 """The list of known gaps: the repository's own list reads cleanly, and a bad row is named."""
 
+import collections
 from pathlib import Path
 
 import pytest
@@ -27,9 +28,11 @@ def test_the_repositorys_list_reads_cleanly_and_names_only_game_files(home: Path
         assert gap.game_id.isdigit() and len(gap.game_id) == 10
         assert gap.reason.endswith(".") and " at " in gap.game
     # The files found on 22 November 2026: three matchup and three summary box scores the NBA doesn't
-    # have, twenty tracking box scores of zeros, and three files with an error in them.
-    kinds = [gap.kind for gap in known.rows]
-    assert (kinds.count(Kind.UNAVAILABLE), kinds.count(Kind.HOLLOW), kinds.count(Kind.FLAWED)) == (6, 20, 3)
+    # have, twenty tracking box scores of zeros, and three files with an error in them. And those found
+    # on 23 November, once the audit read all eight files: a tracking box score with next to nothing in
+    # it, four files measured for part of the game, and 58 with an error in them, most of them rotations.
+    kinds = collections.Counter(gap.kind for gap in known.rows)
+    assert kinds == {Kind.UNAVAILABLE: 6, Kind.HOLLOW: 21, Kind.PARTIAL: 4, Kind.FLAWED: 59}
     assert known.unavailable("nba_stats", "boxscorematchupsv3", "0022100132")
     assert not known.unavailable("nba_stats", "boxscoreplayertrackv3", "0022100132")
     assert not known.unavailable("nba_stats", "boxscorematchupsv3", "0022100133")

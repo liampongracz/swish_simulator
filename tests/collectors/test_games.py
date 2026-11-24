@@ -447,6 +447,31 @@ def test_a_summary_listed_as_unavailable_gets_the_live_box_score_in_its_place(
     assert (after.jobs, after.held, after.unavailable) == ([], 8 * 8, 1)
 
 
+def test_a_summary_listed_as_flawed_gets_the_live_box_score_beside_it(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    transport, time = SavedResponses(), clock()
+    runner = with_a_schedule(home, transport, time)
+    paths = repo_paths(home)
+    listing(monkeypatch)
+    assert all(
+        outcome.result is Result.SAVED for outcome in runner.run(games.plan(paths, MONDAY, MONDAY).jobs)
+    )
+    game = games.plan(paths, MONDAY, MONDAY).games[0].game
+    # Its duration is 0:00, which the live box score has.
+    listing(monkeypatch, a_gap(game.game_id, "boxscoresummaryv3", "flawed"))
+
+    plan = games.plan(paths, MONDAY, MONDAY)
+    assert [(job.pull.endpoint, job.pull.game_id) for job in plan.jobs] == [("boxscore", game.game_id)]
+    assert (plan.held, plan.unavailable) == (8 * 8, 0)
+    assert all(outcome.result is Result.SAVED for outcome in runner.run(plan.jobs))
+    after = games.plan(paths, MONDAY, MONDAY)
+    assert (after.jobs, after.held) == ([], 8 * 8 + 1)
+    # The daily run's plan gains the same pull, which the saved live box score answers.
+    (stand_in,) = games.stand_ins(paths, games.planned(game, time.now()))
+    assert (stand_in.source, stand_in.endpoint, stand_in.game_id) == ("nba_live", "boxscore", game.game_id)
+
+
 def test_a_summary_that_comes_back_blank_gets_the_live_box_score_on_the_next_run(home: Path) -> None:
     transport, time = SavedResponses(), clock()
     runner = with_a_schedule(home, transport, time)
