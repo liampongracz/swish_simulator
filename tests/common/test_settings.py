@@ -188,6 +188,8 @@ ODDS_TABLE = (
     'also_before_start_minutes = [5]\nclosing_minutes = 1\nmorning_at = "10:00"\nafternoon_at = "17:00"\n'
     "reserve_credits = 2000\nbuy_back_days = 1\n"
     '[odds.props]\nafternoon = ["props_standard"]\npre_tip = ["props_standard"]\nclosing = []\n'
+    '[odds.backfill]\nseasons = ["2025-26"]\ngap_seconds = 0.2\nkeep_credits = 25000\n'
+    '[[odds.backfill.steps]]\nname = "game lines"\nlines = true\n'
 )
 
 
@@ -246,7 +248,23 @@ def test_timed_rules_that_make_no_sense_stop_the_program(
         ("closing_minutes = 1", "closing_minutes = 30", "closing_minutes must be less than pre_tip_minutes"),
         ('morning_at = "10:00"', 'morning_at = "10 AM"', "morning_at"),
         ("reserve_credits = 2000", "reserve_credits = -1", "reserve_credits"),
-        ('closing = ["props_standard"]', 'closing = ["Props Standard"]', "closing"),
+        (
+            'pre_tip = ["props_standard"]\nclosing = ["props_standard"]',
+            'pre_tip = ["props_standard"]\nclosing = ["Props Standard"]',
+            "closing",
+        ),
+        ('seasons = ["2025-26", "2024-25", "2023-24"]', 'seasons = ["2025"]', "seasons"),
+        ("gap_seconds = 0.1", "gap_seconds = -1", "gap_seconds"),
+        (
+            'name = "game lines"\nlines = true',
+            'name = "game lines"\nlines = true\nclosing = ["props_standard"]',
+            "a step buys either the game lines or prop groups, and not both or neither",
+        ),
+        (
+            'name = "alternate props at closing"',
+            'name = "game lines"',
+            "two steps of the odds backfill have the same name",
+        ),
     ],
 )
 def test_odds_rules_that_make_no_sense_stop_the_program(

@@ -18,8 +18,9 @@ the jobs in `config/jobs.toml` that are due and not done, every run goes in the 
 have a working copy of the database of their own. `swish cron install` has cron start the four lanes from
 the live copy every minute. The fetch lane then makes the timed pulls by itself, and the bulk lane starts
 the morning chain at 6:00 AM Eastern, or when the laptop next wakes. The chain's first step is the daily
-run, and its other steps are added as the parsers and the rest are built. The backfill arrives with step
-C7.
+run, and its other steps are added as the parsers and the rest are built. Of the backfill (step C7),
+`swish collect games` fetches past seasons' games and `swish collect backfill odds` buys their odds and
+props. Past injury reports are still to come.
 
 ## Where things are
 
@@ -260,6 +261,7 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish collect load-logs` | Brings the database's list of archive files and its pull log up to date. The react lane runs it every minute with `--changed` |
 | `uv run swish collect schedule` | Fetches the season's schedule. `--season 2025-26` fetches a past one |
 | `uv run swish collect games --from 2026-11-09 --to 2026-11-15` | Fetches the eight files of each finished game in those dates. `--dry-run` prints the plan, `--keep-going` waits out a block instead of ending, and `--gap 5` slows this run down |
+| `uv run swish live collect backfill odds` | Buys past seasons' game lines and player props from The Odds API, step by step, into the live archive. `--dry-run` prints every step's calls and credits and buys nothing. `--season`, `--from`, `--to` and `--step` narrow it. Stopped and run again, it buys nothing twice |
 | `uv run swish collect audit --from 2026-11-09 --to 2026-11-15` | Reads the saved game files of those dates and reports a play-by-play whose final score differs from the box score's, a tracking box score of zeros, and a row of the list of known gaps that no longer holds. Fetches nothing. `--all` also lists what the list already has |
 | `uv run swish archive status` | Where the raw archive is, and the files for each source and endpoint |
 | `uv run swish archive ls` and `show` | Lists archive files, and prints one unzipped |

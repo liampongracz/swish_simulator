@@ -8,12 +8,21 @@ from pathlib import Path
 
 import pytest
 
+from swish.archive import Archive, Pull, Reply
 from swish.collectors.errors import CollectorError
 from swish.collectors.sources import odds, schedule
 from swish.collectors.sources.odds import Listed
 from swish.collectors.sources.schedule import Game
 from swish.common import Environment, Paths
-from tests.collectors.helpers import ODDS, eastern, odds_event_id, saved, schedule_file, two_games_a_day
+from tests.collectors.helpers import (
+    ODDS,
+    changed,
+    eastern,
+    odds_event_id,
+    saved,
+    schedule_file,
+    two_games_a_day,
+)
 from tests.helpers import FAKE_KEY, REPO_ROOT, repo_paths, scratch_paths
 
 FRIDAY = date(2026, 11, 13)
@@ -304,6 +313,99 @@ def test_a_missed_snapshot_is_bought_back_as_it_stood_at_its_time() -> None:
     props = next(pull for pull in planned(fridays_games(), {}) if pull.endpoint == "event_odds")
     with pytest.raises(CollectorError, match="can't be bought back"):
         odds.buy_back(props, due)
+
+
+def test_a_past_snapshot_of_a_games_props_is_asked_for_as_it_stood_at_its_time() -> None:
+    games = fridays_games()
+    live = next(pull for pull in planned(games, listed(games)) if pull.endpoint == "event_odds")
+    bought = odds.past(live)
+    assert (bought.endpoint, bought.reason, bought.slot_at) == (
+        "historical_event_odds",
+        "backfill",
+        live.slot_at,
+    )
+    assert (bought.game_id, bought.label, bought.game_date) == (live.game_id, live.label, FRIDAY)
+    assert bought.params == live.params | {"date": "2026-11-13T22:00:00Z"} and not bought.timed
+    # Seventeen markets at ten credits each.
+    assert (odds.cost(live), odds.cost(bought)) == (17, 170)
+
+    event_id = odds_event_id(games[0].game_id)
+    job = odds.job_for_pull(bought, event_id)
+    assert job.request.url == (
+        f"https://api.the-odds-api.com/v4/historical/sports/basketball_nba/events/{event_id}/odds"
+    )
+    assert job.request.params["date"] == "2026-11-13T22:00:00Z" and job.pull.is_backfill
+    assert job.request.key_from == "odds_api" and "apiKey" not in job.request.params
+    with pytest.raises(CollectorError, match="needs The Odds API's ID for its game"):
+        odds.job_for_pull(bought)
+    with pytest.raises(CollectorError, match="doesn't say which past snapshot to buy"):
+        odds.job_for_pull(bought.model_copy(update={"params": live.params}), event_id)
+    with pytest.raises(CollectorError, match="is not an odds snapshot"):
+        odds.past(bought)
+
+    event = json.loads(saved("odds_api/odds_20261117"))[2]
+    check = odds.check_past_props(event["id"])
+    assert check(json.dumps({"timestamp": "2026-11-13T21:55:00Z", "data": event}).encode()) is None
+    assert check(json.dumps(event).encode()) == "it doesn't say which snapshot it is"
+    assert "not one game" in str(check(b'{"timestamp": "2026-11-13T21:55:00Z", "data": null}'))
+    other = odds.check_past_props("0" * 32)
+    assert (
+        other(json.dumps({"timestamp": "2026-11-13T21:55:00Z", "data": event}).encode())
+        == "it is a different game from the one asked for"
+    )
+
+
+def test_morning_props_are_planned_only_when_a_group_is_set_for_them() -> None:
+    games = fridays_games()
+    live = [pull for pull in planned(games, listed(games)) if pull.endpoint == "event_odds"]
+    assert eastern(13, 10) not in {pull.slot_at for pull in live}
+
+    props = ODDS.props.model_copy(update={"morning": ["props_standard"]})
+    rules = ODDS.model_copy(update={"props": props})
+    pulls = odds.planned(FRIDAY, games, rules, odds.catalog(SEEDS), "2026-27", listed(games))
+    morning = [pull for pull in pulls if pull.endpoint == "event_odds" and pull.slot_at == eastern(13, 10)]
+    assert (
+        len(morning) == 2 and len([pull for pull in pulls if pull.endpoint == "event_odds"]) == len(live) + 2
+    )
+
+
+def test_a_past_days_games_are_found_in_its_saved_snapshots_by_each_snapshots_own_time(home: Path) -> None:
+    paths = repo_paths(home)
+    day = date(2023, 12, 13)
+    tip = datetime(2023, 12, 14, 0, 0, tzinfo=UTC)
+    games = [
+        Game("0022300321", "2023-24", day, "PHI", "DET", 3, tip, "76ers", "Pistons"),
+        Game("0022300322", "2023-24", day, "NOP", "WAS", 3, tip, "Pelicans", "Wizards"),
+    ]
+
+    def save(content: bytes, slot_at: datetime) -> None:
+        pull = Pull(
+            source="odds_api", endpoint="historical_odds", season="2023-24", game_date=day, slot_at=slot_at
+        )
+        # Fetched years after the fact, which must not count as the time the snapshot was taken.
+        Archive(paths).save(pull, Reply(content, "json", fetched_at=datetime(2026, 11, 24, tzinfo=UTC)))
+
+    assert odds.past_listings(paths, "2023-24", day, games) == {}
+    real = saved("odds_api/historical_odds_20231213")
+
+    def taken_after_the_start(whole: dict) -> None:  # type: ignore[type-arg]
+        whole["timestamp"] = "2023-12-14T00:15:39Z"
+        for event in whole["data"]:
+            if event["home_team"] == "Washington Wizards":
+                event["commence_time"] = "2023-12-14T00:25:00Z"
+
+    # The later snapshot is saved first. The earlier one still decides, and a game that had started
+    # by a snapshot's own time is not read from it.
+    save(changed(real, taken_after_the_start), datetime(2023, 12, 14, 0, 15, tzinfo=UTC))
+    late = odds.past_listings(paths, "2023-24", day, games)
+    assert set(late) == {"0022300322"}
+    assert late["0022300322"].starts_at == datetime(2023, 12, 14, 0, 25, tzinfo=UTC)
+
+    save(real, datetime(2023, 12, 13, 23, 0, tzinfo=UTC))
+    found = odds.past_listings(paths, "2023-24", day, games)
+    assert set(found) == {"0022300321", "0022300322"}
+    assert found["0022300321"].starts_at == found["0022300322"].starts_at == tip + timedelta(minutes=10)
+    assert found["0022300321"].event_id.startswith("ce6c9aa5")
 
 
 def test_credit_counts_are_read_from_a_responses_headers_and_remembered(home: Path) -> None:

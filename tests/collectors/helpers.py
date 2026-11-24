@@ -14,11 +14,13 @@ from swish.collectors.fetcher import Answer, NoAnswerError, Request
 from swish.collectors.gaps import Gap, Kind
 from swish.common import (
     EASTERN,
+    BackfillStepSettings,
     CollectorsSettings,
     DailySettings,
     HostSettings,
     LocalSettings,
     OddsApiSettings,
+    OddsBackfillSettings,
     OddsSettings,
     PropsSettings,
     Settings,
@@ -94,6 +96,24 @@ ODDS = OddsSettings(
     reserve_credits=2000,
     buy_back_days=1,
     props=PropsSettings(afternoon=["props_standard"], pre_tip=["props_standard"], closing=["props_standard"]),
+    backfill=OddsBackfillSettings(
+        seasons=["2026-27"],
+        gap_seconds=0.2,
+        keep_credits=1000,
+        steps=[
+            BackfillStepSettings(name="game lines", lines=True),
+            BackfillStepSettings(name="standard props at closing", closing=["props_standard"]),
+            BackfillStepSettings(
+                name="standard props before the tip and in the afternoon",
+                pre_tip=["props_standard"],
+                afternoon=["props_standard"],
+            ),
+            BackfillStepSettings(name="alternate props at closing", closing=["props_alternate"]),
+            BackfillStepSettings(
+                name="standard props in the morning", morning=["props_standard"], needs_credits=15000
+            ),
+        ],
+    ),
 )
 SETTINGS = Settings(
     local=LocalSettings(odds_api=OddsApiSettings(key=SecretStr(FAKE_KEY))),
@@ -290,7 +310,7 @@ def endpoint_of(request: Request) -> str:
     last = request.url.rstrip("/").rsplit("/", 1)[-1]
     if request.host == ODDS_HOST:
         if "/historical/" in request.url:
-            return "historical_odds"
+            return "historical_event_odds" if "/events/" in request.url else "historical_odds"
         return "event_odds" if "/events/" in request.url else "odds"
     if last.startswith("playbyplay_"):
         return "playbyplay"
@@ -398,6 +418,7 @@ class OddsApi:
             }
             return self._answer(endpoint, snapshot, 10 * len(markets) * regions)
         event_id = request.url.rsplit("/", 2)[-2]
+        past = endpoint == "historical_event_odds"
         listed = {event["id"]: event for event in self._events(schedule, None)}
         if event_id not in listed:
             body = {"message": "Event not found.", "error_code": "EVENT_NOT_FOUND"}
@@ -422,6 +443,11 @@ class OddsApi:
                 }
             ]
         }
+        if past:
+            at = datetime.fromisoformat(request.params["date"].replace("Z", "+00:00"))
+            taken = f"{at - timedelta(minutes=at.minute % 5):%Y-%m-%dT%H:%M:%SZ}"
+            wrapped = {"timestamp": taken, "previous_timestamp": None, "next_timestamp": None, "data": event}
+            return self._answer(endpoint, wrapped, 10 * len(posted) * regions)
         return self._answer(endpoint, event, len(posted) * regions)
 
 
