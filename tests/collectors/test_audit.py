@@ -78,8 +78,8 @@ def test_whole_games_have_nothing_to_report(home: Path, no_gaps: None) -> None:
     monday_games(home, SavedResponses())
     report = audit.audit(repo_paths(home), MONDAY, MONDAY)
 
-    # Four files are read for each game: the box score, the two play-by-plays and the tracking box score.
-    assert (report.games, report.files_read) == (8, 8 * 4)
+    # Every one of a game's eight files is read.
+    assert (report.games, report.files_read) == (8, 8 * 8)
     assert (report.findings, report.stale) == ((), ()) and report.clean
     # Another day's games are not looked at.
     assert audit.audit(repo_paths(home), date(2026, 11, 10), date(2026, 11, 10)).files_read == 0
@@ -141,7 +141,11 @@ def test_a_tracking_box_score_of_zeros_is_found(home: Path, monkeypatch: pytest.
     report = audit.audit(repo_paths(home), MONDAY, MONDAY)
     assert {(finding.game.game_id, finding.problem) for finding in report.findings} == {
         (first, "every tracking statistic is zero"),
-        (second, "touches is zero"),
+        (
+            second,
+            "touches is short: the away team has 0 touches; the home team has 0 touches, where a whole "
+            "game has at least 250 touches",
+        ),
     }
     assert all(finding.file.name == "tracking box score" for finding in report.findings)
 
@@ -156,7 +160,6 @@ def test_a_row_of_the_list_that_no_longer_holds_is_found(home: Path, monkeypatch
         # These two have nothing wrong with them.
         a_gap(second, "boxscoreplayertrackv3", "hollow"),
         a_gap(third, "playbyplay", "flawed", source="nba_live"),
-        # A file the audit doesn't read is left to the person who listed it.
         a_gap(third, "boxscorehustlev2", "flawed"),
         # A game outside the dates is not looked at.
         a_gap("0022600999", "boxscorematchupsv3"),
@@ -170,6 +173,7 @@ def test_a_row_of_the_list_that_no_longer_holds_is_found(home: Path, monkeypatch
             "boxscoreplayertrackv3",
         ): "it is listed as hollow, and the audit finds nothing wrong with it",
         (third, "playbyplay"): "it is listed as flawed, and the audit finds nothing wrong with it",
+        (third, "boxscorehustlev2"): "it is listed as flawed, and the audit finds nothing wrong with it",
     }
     assert report.findings == () and not report.clean
 
@@ -193,8 +197,8 @@ def test_without_a_box_score_a_play_by_play_is_not_held_against_anything(home: P
     monday_games(home, transport, skip=("boxscoretraditionalv3",))
 
     report = audit.audit(repo_paths(home), MONDAY, MONDAY)
-    # Only the tracking box score of each game is read.
-    assert (report.files_read, report.findings) == (8, ())
+    # Only the three files that aren't held against the box score are read: tracking, hustle and matchups.
+    assert (report.files_read, report.findings) == (8 * 3, ())
 
 
 def test_a_file_that_is_not_what_it_should_be_is_a_finding(home: Path, no_gaps: None) -> None:
@@ -211,3 +215,111 @@ def test_a_file_that_is_not_what_it_should_be_is_a_finding(home: Path, no_gaps: 
     (finding,) = audit.audit(repo_paths(home), MONDAY, MONDAY).findings
     assert (finding.game.game_id, finding.file.endpoint) == (first, "boxscoreplayertrackv3")
     assert finding.problem == "it can't be read as the file it should be (KeyError: 'statistics')"
+
+
+def _findings(home: Path, transport: SavedResponses, changes: dict[str, Any]) -> dict[str, str]:
+    """Fetch Monday's games with ``changes`` made to the first game's files, by endpoint, and return what
+    the audit finds in that game, by endpoint."""
+    (first, *_) = _ids(transport)
+    for endpoint, change in changes.items():
+        transport.for_game[endpoint, first] = stats_file(endpoint, first, change)
+    monday_games(home, transport)
+    report = audit.audit(repo_paths(home), MONDAY, MONDAY)
+    assert all(finding.game.game_id == first for finding in report.findings)
+    return {finding.file.endpoint: finding.problem for finding in report.findings}
+
+
+def test_a_tracking_box_score_measured_for_part_of_the_game_is_found(home: Path, no_gaps: None) -> None:
+    def half_a_game(whole: Any) -> None:
+        for side, (miles, touches, passes) in (
+            ("awayTeam", (8.98, 178, 123)),
+            ("homeTeam", (8.54, 180, 121)),
+        ):
+            whole["boxScorePlayerTrack"][side]["statistics"] |= {
+                "distance": miles,
+                "touches": touches,
+                "passes": passes,
+            }
+
+    found = _findings(home, SavedResponses(), {"boxscoreplayertrackv3": half_a_game})
+    assert found == {
+        "boxscoreplayertrackv3": "it was measured for part of the game at most: the away team has 8.98 "
+        "miles, 178 touches, 123 passes; the home team has 8.54 miles, 180 touches, 121 passes, where a "
+        "whole game has at least 12 miles, 250 touches, 150 passes"
+    }
+
+
+def test_a_box_score_that_does_not_add_up_is_found(home: Path, no_gaps: None) -> None:
+    def wrong_totals(whole: Any) -> None:
+        away = whole["boxScoreTraditional"]["awayTeam"]["statistics"]
+        away["assists"] += 3
+        whole["boxScoreTraditional"]["homeTeam"]["statistics"]["minutes"] = "0:00"
+
+    found = _findings(home, SavedResponses(), {"boxscoretraditionalv3": wrong_totals})
+    assert found["boxscoretraditionalv3"].startswith("the away team's assists is ")
+    assert found["boxscoretraditionalv3"].endswith(
+        "; the home team's minutes are 0:00, and its players' add up to 240"
+    )
+    # The rest of the game is still held against the box score's score, which is right.
+    assert set(found) == {"boxscoretraditionalv3"}
+
+
+def test_a_rotation_that_does_not_fit_the_game_is_found(home: Path, no_gaps: None) -> None:
+    def broken_stints(whole: Any) -> None:
+        away, home_team = whole["resultSets"]
+        stint = away["rowSet"][0]
+        stint[away["headers"].index("OUT_TIME_REAL")] = 0.0
+        scorer = home_team["rowSet"][0]
+        scorer[home_team["headers"].index("PLAYER_PTS")] += 2
+
+    found = _findings(home, SavedResponses(), {"gamerotation": broken_stints})
+    assert found == {
+        "gamerotation": "the away team's stints add up to 233 player-minutes, not the 240 of five players "
+        "for the whole game; the home team's stints credit 113 points, and the box score has 111"
+    }
+
+
+def test_a_summary_with_no_duration_or_another_score_is_found(home: Path, no_gaps: None) -> None:
+    def no_duration(whole: Any) -> None:
+        whole["boxScoreSummary"]["duration"] = "0:00"
+        whole["boxScoreSummary"]["homeTeam"]["score"] = 113
+
+    found = _findings(home, SavedResponses(), {"boxscoresummaryv3": no_duration})
+    assert found == {
+        "boxscoresummaryv3": "its score is 106 to 113, and the box score has 106 to 111; its scores by "
+        "period add up to 106 to 111, not its final score; its duration is 0:00"
+    }
+
+
+def test_hustle_and_matchups_charted_for_part_of_the_game_are_found(home: Path, no_gaps: None) -> None:
+    def few_contests(whole: Any) -> None:
+        whole["boxScoreHustle"]["homeTeam"]["statistics"]["contestedShots"] = 3
+
+    def few_matchups(whole: Any) -> None:
+        for player in whole["boxScoreMatchups"]["awayTeam"]["players"]:
+            for matchup in player["matchups"]:
+                matchup["statistics"]["matchupMinutesSort"] /= 10
+
+    found = _findings(
+        home, SavedResponses(), {"boxscorehustlev2": few_contests, "boxscorematchupsv3": few_matchups}
+    )
+    assert found["boxscorehustlev2"] == (
+        "it was charted for part of the game at most: the away team has 37 contested shots; the home team "
+        "has 3 contested shots, where a whole game has at least 15"
+    )
+    assert found["boxscorematchupsv3"].startswith(
+        "it was measured for part of the game at most: the away team's matchups cover "
+    )
+    assert found["boxscorematchupsv3"].endswith(" minutes, where a whole game has at least 60")
+
+
+def test_a_hustle_box_score_of_zeros_is_found(home: Path, no_gaps: None) -> None:
+    def all_zero(whole: Any) -> None:
+        for side in ("awayTeam", "homeTeam"):
+            statistics = whole["boxScoreHustle"][side]["statistics"]
+            for name in statistics:
+                if name not in ("minutes", "points"):
+                    statistics[name] = 0
+
+    found = _findings(home, SavedResponses(), {"boxscorehustlev2": all_zero})
+    assert found == {"boxscorehustlev2": "every hustle statistic is zero"}

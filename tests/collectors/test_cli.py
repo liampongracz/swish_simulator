@@ -262,7 +262,7 @@ def test_the_audit_command_reports_what_is_new_and_ends_with_an_error_until_it_i
     transport.requests.clear()
 
     output = run("audit", "--from", "2026-11-12", code=1)
-    assert "2026-11-12: 4 finished games, 16 files read." in output
+    assert "2026-11-12: 4 finished games, 32 files read." in output
     assert "New, 1:" in output
     assert f"{first}  live play-by-play: it ends at 105 to 111, and the box score has 106 to 111" in output
     assert "database/seeds/ops.source_gaps.csv and run `swish db seed`." in output

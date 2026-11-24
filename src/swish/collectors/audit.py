@@ -1,14 +1,21 @@
 """The audit: reads the game files the archive holds and looks for what a check on one file can't see.
 
-A collector's check sees one response. The audit reads a game's files side by side, after they are
-saved, and finds:
+A collector's check sees one response, and asks only that it is the right game and has the parts a
+whole file has. The audit reads all eight of a game's files side by side, after they are saved, and
+holds each against the box score and against what a whole game has. It finds:
 
+- **a box score that doesn't add up**: a team's total that isn't the sum of its players, or team minutes
+  that aren't the players' minutes;
 - **a play-by-play whose final score differs from the box score's.** A file that was cut short, or
   one the NBA got wrong, ends on another score than the traditional box score has;
-- **a tracking box score with zeros where its statistics should be.** The NBA answers with every
-  player listed and nothing measured when camera tracking has nothing for the game;
+- **a rotation whose stints don't fit the game**: on-court time that doesn't come to five players for
+  the length of the game, or stints that credit a team with other points than the box score's;
+- **a summary that differs from the box score, or has no duration**;
+- **a tracking, hustle or matchup box score that measured only part of the game**: a team total under
+  the least that any whole game of 2021-22 to 2025-26 has, with room to spare. The NBA answers with
+  every player listed and little or nothing measured when its cameras or charting stopped;
 - **a row of the list of known gaps that no longer holds**: a file listed as unavailable that the
-  archive now has, or one listed as hollow or flawed that the audit finds nothing wrong with.
+  archive now has, or one listed with something wrong that the audit finds nothing wrong with.
 
 A finding the list of known gaps already has a row for is known. One it has no row for is new: a person
 looks into it and, if it is the source's doing, adds a row to ``database/seeds/ops.source_gaps.csv``.
@@ -32,11 +39,38 @@ from swish.common import Paths
 
 _BY_ENDPOINT = {file.endpoint: file for file in games.FILES}
 _BOX_SCORE = _BY_ENDPOINT["boxscoretraditionalv3"]
-_TRACKING = _BY_ENDPOINT["boxscoreplayertrackv3"]
 _PLAY_BY_PLAYS = (_BY_ENDPOINT["playbyplay"], _BY_ENDPOINT["playbyplayv3"])
-# The tracking statistics a team can't finish a game without.
-_TRACKED = ("distance", "touches", "passes")
+_ROTATION = _BY_ENDPOINT["gamerotation"]
+_SUMMARY = _BY_ENDPOINT["boxscoresummaryv3"]
+_TRACKING = _BY_ENDPOINT["boxscoreplayertrackv3"]
+_HUSTLE = _BY_ENDPOINT["boxscorehustlev2"]
+_MATCHUPS = _BY_ENDPOINT["boxscorematchupsv3"]
 _SIDES = ("awayTeam", "homeTeam")
+_SIDE_NAMES = ("away", "home")
+
+# The least a team has in a whole game, set well under the lowest of the 6,675 games of 2021-22 to
+# 2025-26 that were measured in full: about 15.3 miles, 294 touches, 209 passes, 75 minutes of matchups
+# and 23 contested shots. A total under one of these was measured for part of the game at most.
+LEAST_TRACKED = {"distance": 12.0, "touches": 250, "passes": 150}
+_UNITS = {"distance": "miles", "touches": "touches", "passes": "passes"}
+LEAST_MATCHUP_MINUTES = 60
+LEAST_CONTESTED_SHOTS = 15
+# The box score's totals that must be the sum of its players'.
+_ADDED_UP = (
+    "points",
+    "fieldGoalsMade",
+    "fieldGoalsAttempted",
+    "threePointersMade",
+    "freeThrowsMade",
+    "reboundsTotal",
+    "assists",
+    "steals",
+    "blocks",
+    "turnovers",
+    "foulsPersonal",
+)
+# How far a sum of minutes may be from what it should be, for the rounding of each player's seconds.
+_MINUTES_SLACK = 1.0
 
 
 @dataclass(frozen=True)
@@ -88,29 +122,162 @@ def _part(content: bytes, key: str) -> dict[str, Any]:
     return part
 
 
-def _points(content: bytes) -> tuple[int, int]:
-    """The final score in a traditional box score, away team first."""
+def _minutes(value: Any) -> float:
+    """Minutes as the NBA writes them, "39:21" or "PT39M21.00S", as a number."""
+    text = str(value or "")
+    if text.startswith("PT"):
+        whole, _, rest = text[2:].partition("M")
+        return float(whole or 0) + float(rest.rstrip("S") or 0) / 60
+    whole, _, seconds = text.partition(":")
+    return float(whole or 0) + float(seconds or 0) / 60
+
+
+def _number(value: float) -> str:
+    return f"{value:,.0f}" if float(value).is_integer() else f"{value:,.2f}"
+
+
+@dataclass(frozen=True)
+class _Official:
+    """What the traditional box score says of the game, which the other files are held against."""
+
+    # The final score, away team first.
+    points: tuple[int, int]
+    # The length of the game in minutes: 48, and 5 more for each overtime.
+    minutes: float
+
+
+def _official(content: bytes) -> _Official:
     box = _part(content, "boxScoreTraditional")
     away, home = (int(box[side]["statistics"]["points"]) for side in _SIDES)
-    return away, home
+    played = sum(_minutes(player["statistics"].get("minutes")) for player in box["awayTeam"]["players"])
+    return _Official((away, home), round(played / 5))
 
 
-def _score_problem(content: bytes, official: tuple[int, int]) -> str | None:
+def _box_score_problem(content: bytes) -> str | None:
+    box = _part(content, "boxScoreTraditional")
+    found = []
+    for side, name in zip(_SIDES, _SIDE_NAMES, strict=True):
+        team, players = box[side]["statistics"], box[side]["players"]
+        for stat in _ADDED_UP:
+            added = sum(player["statistics"].get(stat) or 0 for player in players)
+            if (team.get(stat) or 0) != added:
+                found.append(
+                    f"the {name} team's {stat} is {team.get(stat)}, and its players' add up to {added}"
+                )
+        played = sum(_minutes(player["statistics"].get("minutes")) for player in players)
+        if abs(_minutes(team.get("minutes")) - played) > _MINUTES_SLACK:
+            found.append(
+                f"the {name} team's minutes are {team.get('minutes')}, and its players' add up to "
+                f"{_number(round(played))}"
+            )
+    return "; ".join(found) or None
+
+
+def _score_problem(official: _Official, content: bytes) -> str | None:
     away, home = games.final_score(_part(content, "game"))
-    if (away, home) == official:
+    if (away, home) == official.points:
         return None
-    return f"it ends at {away} to {home}, and the box score has {official[0]} to {official[1]}"
+    return f"it ends at {away} to {home}, and the box score has {official.points[0]} to {official.points[1]}"
+
+
+def _rotation_problem(official: _Official, content: bytes) -> str | None:
+    found = []
+    sets = {each["name"]: each for each in json.loads(content)["resultSets"]}
+    for name, side, points in zip(_SIDE_NAMES, ("AwayTeam", "HomeTeam"), official.points, strict=True):
+        headers, rows = sets[side]["headers"], sets[side]["rowSet"]
+        start, end, scored = (headers.index(key) for key in ("IN_TIME_REAL", "OUT_TIME_REAL", "PLAYER_PTS"))
+        # The NBA counts a stint's times in tenths of a second.
+        on_court = sum((row[end] or 0) - (row[start] or 0) for row in rows) / 600
+        if abs(on_court - 5 * official.minutes) > _MINUTES_SLACK:
+            found.append(
+                f"the {name} team's stints add up to {_number(round(on_court))} player-minutes, not the "
+                f"{_number(5 * official.minutes)} of five players for the whole game"
+            )
+        credited = sum(row[scored] or 0 for row in rows)
+        if credited != points:
+            found.append(f"the {name} team's stints credit {credited} points, and the box score has {points}")
+    return "; ".join(found) or None
+
+
+def _summary_problem(official: _Official, content: bytes) -> str | None:
+    summary = _part(content, "boxScoreSummary")
+    found = []
+    score = tuple(int(summary[side]["score"]) for side in _SIDES)
+    if score != official.points:
+        found.append(
+            f"its score is {score[0]} to {score[1]}, and the box score has {official.points[0]} to "
+            f"{official.points[1]}"
+        )
+    by_period = tuple(
+        sum(int(period["score"] or 0) for period in summary[side]["periods"]) for side in _SIDES
+    )
+    if by_period != score:
+        found.append(f"its scores by period add up to {by_period[0]} to {by_period[1]}, not its final score")
+    if not _minutes(summary.get("duration")):
+        found.append(f"its duration is {summary.get('duration') or 'missing'}")
+    if not summary.get("officials"):
+        found.append("it lists no officials")
+    return "; ".join(found) or None
 
 
 def _tracking_problem(content: bytes) -> str | None:
     box = _part(content, "boxScorePlayerTrack")
     totals = [box[side]["statistics"] for side in _SIDES]
-    zero = [name for name in _TRACKED if any(not team.get(name) for team in totals)]
-    if not zero:
-        return None
-    if len(zero) == len(_TRACKED) and all(not team.get(name) for team in totals for name in _TRACKED):
+    if all(not team.get(stat) for team in totals for stat in LEAST_TRACKED):
         return "every tracking statistic is zero"
-    return f"{' and '.join(zero)} {'is' if len(zero) == 1 else 'are'} zero"
+    low = [
+        stat for stat, least in LEAST_TRACKED.items() if any((team.get(stat) or 0) < least for team in totals)
+    ]
+    if not low:
+        return None
+    teams = "; ".join(
+        f"the {name} team has " + ", ".join(f"{_number(team.get(stat) or 0)} {_UNITS[stat]}" for stat in low)
+        for name, team in zip(_SIDE_NAMES, totals, strict=True)
+    )
+    least = ", ".join(f"{_number(LEAST_TRACKED[stat])} {_UNITS[stat]}" for stat in low)
+    whole = f"{teams}, where a whole game has at least {least}"
+    if len(low) == len(LEAST_TRACKED):
+        return f"it was measured for part of the game at most: {whole}"
+    return f"{' and '.join(_UNITS[stat] for stat in low)} {'is' if len(low) == 1 else 'are'} short: {whole}"
+
+
+def _hustle_problem(content: bytes) -> str | None:
+    box = _part(content, "boxScoreHustle")
+    totals = [box[side]["statistics"] for side in _SIDES]
+    if all(not value for team in totals for stat, value in team.items() if stat not in ("minutes", "points")):
+        return "every hustle statistic is zero"
+    shots = [int(team.get("contestedShots") or 0) for team in totals]
+    if min(shots) >= LEAST_CONTESTED_SHOTS:
+        return None
+    teams = "; ".join(
+        f"the {name} team has {count} contested shots" for name, count in zip(_SIDE_NAMES, shots, strict=True)
+    )
+    return (
+        f"it was charted for part of the game at most: {teams}, where a whole game has at least "
+        f"{LEAST_CONTESTED_SHOTS}"
+    )
+
+
+def _matchups_problem(content: bytes) -> str | None:
+    box = _part(content, "boxScoreMatchups")
+    covered = [
+        sum(
+            float(matchup["statistics"].get("matchupMinutesSort") or 0) / 60
+            for player in box[side]["players"]
+            for matchup in player.get("matchups") or []
+        )
+        for side in _SIDES
+    ]
+    if min(covered) >= LEAST_MATCHUP_MINUTES:
+        return None
+    teams = "; ".join(
+        f"the {name} team's matchups cover {_number(round(minutes))} minutes"
+        for name, minutes in zip(_SIDE_NAMES, covered, strict=True)
+    )
+    return (
+        f"it was measured for part of the game at most: {teams}, where a whole game has at least "
+        f"{LEAST_MATCHUP_MINUTES}"
+    )
 
 
 @dataclass
@@ -146,23 +313,35 @@ class _Look:
 
 def _audit_game(paths: Paths, game: Game) -> _Look:
     look = _Look(paths, game, [], {})
-    official: tuple[int, int] | None = None
+    official: _Official | None = None
     box = look.content(_BOX_SCORE)
     if box is not None:
+        look.examine(_BOX_SCORE, box, _box_score_problem)
         try:
-            official = _points(box)
+            official = _official(box)
         except (KeyError, TypeError, ValueError) as error:
-            look.problems[_BOX_SCORE.endpoint] = f"its final score can't be read ({type(error).__name__})"
+            look.problems.setdefault(
+                _BOX_SCORE.endpoint, f"its final score can't be read ({type(error).__name__})"
+            )
+    # Without the box score there is nothing to hold these against.
+    held_against: list[tuple[GameFile, Callable[[_Official, bytes], str | None]]] = [
+        *((file, _score_problem) for file in _PLAY_BY_PLAYS),
+        (_ROTATION, _rotation_problem),
+        (_SUMMARY, _summary_problem),
+    ]
     if official is not None:
-        # Without the box score there is nothing to hold a play-by-play against.
-        against = partial(_score_problem, official=official)
-        for file in _PLAY_BY_PLAYS:
+        for file, problem in held_against:
             content = look.content(file)
             if content is not None:
-                look.examine(file, content, against)
-    tracking = look.content(_TRACKING)
-    if tracking is not None:
-        look.examine(_TRACKING, tracking, _tracking_problem)
+                look.examine(file, content, partial(problem, official))
+    for file, alone in (
+        (_TRACKING, _tracking_problem),
+        (_HUSTLE, _hustle_problem),
+        (_MATCHUPS, _matchups_problem),
+    ):
+        content = look.content(file)
+        if content is not None:
+            look.examine(file, content, alone)
     return look
 
 

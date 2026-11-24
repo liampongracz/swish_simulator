@@ -15,7 +15,8 @@ Two things keep a file the NBA will never have from being asked for on every run
 - **A stand-in.** When the NBA has nothing usable for a summary box score, the game's live box score
   is fetched in its place. It holds the same facts: the tip time, the length, the attendance, the
   arena, the officials, the score by period and the inactive players. It is fetched once the summary
-  has been turned down, or is listed as unavailable.
+  has been turned down, or has a row in the list of known gaps, such as a summary whose duration is
+  0:00.
 """
 
 import json
@@ -330,17 +331,21 @@ def planned(game: Game, due_at: datetime, repull: bool = False) -> list[PlannedP
 def stand_ins(paths: Paths, pulls: Iterable[PlannedPull]) -> list[PlannedPull]:
     """A pull of the stand-in for each planned file the NBA has answered with nothing usable.
 
-    A file needs its stand-in once the archive holds a turned-down copy of it and no good one. Until
-    then nothing is planned, so a day's plan gains the pull on the first run after the file was turned
-    down. A stand-in the archive already holds is planned all the same, and counts as done.
+    A file needs its stand-in once the archive holds a turned-down copy of it and no good one, or once
+    the list of known gaps has a row for it, such as a summary with no duration. Until then nothing is
+    planned, so a day's plan gains the pull on the first run after the file was turned down. A stand-in
+    the archive already holds is planned all the same, and counts as done.
     """
+    known = gaps.load(paths)
     found: list[PlannedPull] = []
     for pull in pulls:
         file = STAND_INS.get((pull.source, pull.endpoint))
         if pull.collector != COLLECTOR or file is None or pull.game_id is None:
             continue
         asked = pull.archive_pull()
-        if saved_copy(paths, asked) is not None or rejected_copy(paths, asked) is None:
+        listed = known.of(pull.source, pull.endpoint, pull.game_id) is not None
+        turned_down = saved_copy(paths, asked) is None and rejected_copy(paths, asked) is not None
+        if not listed and not turned_down:
             continue
         found.append(
             pull.model_copy(
@@ -413,18 +418,19 @@ def _plan_game(paths: Paths, game: Game, known: gaps.Gaps, reason: str) -> GameP
     held = unavailable = 0
     for file in FILES:
         job = job_for(game, file, reason)
-        if saved_copy(paths, job.pull) is not None:
-            held += 1
-            continue
-        gone = known.unavailable(file.source, file.endpoint, game.game_id)
         stand_in = STAND_INS.get((file.source, file.endpoint))
-        if stand_in is not None and (gone or rejected_copy(paths, job.pull) is not None):
+        if stand_in is not None and (
+            known.of(file.source, file.endpoint, game.game_id) is not None
+            or (saved_copy(paths, job.pull) is None and rejected_copy(paths, job.pull) is not None)
+        ):
             instead = job_for(game, stand_in, reason)
             if saved_copy(paths, instead.pull) is None:
                 jobs.append(instead)
             else:
                 held += 1
-        if gone:
+        if saved_copy(paths, job.pull) is not None:
+            held += 1
+        elif known.unavailable(file.source, file.endpoint, game.game_id):
             unavailable += 1
         else:
             jobs.append(job)

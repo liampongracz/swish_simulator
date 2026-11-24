@@ -223,8 +223,8 @@ def test_the_game_files_item_audits_the_last_week_of_games(
     item = health.game_files(runtime, a_week_on, SEVEN)
     assert (item.status, item.message) == ("ok", None)
     assert (item.value["from"], item.value["to"]) == (str(MONDAY), str(a_week_on - timedelta(days=1)))
-    # Only Monday's eight games have files, four of which the audit reads for each.
-    assert (item.value["files_read"], item.value["new"]) == (8 * 4, [])
+    # Only Monday's eight games have files, and the audit reads all eight of each.
+    assert (item.value["files_read"], item.value["new"]) == (8 * 8, [])
     # A day later Monday is out of the week, and its files are not read.
     assert health.game_files(runtime, a_week_on + timedelta(days=1), SEVEN).value["files_read"] == 0
 

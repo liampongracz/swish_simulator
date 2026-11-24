@@ -9,10 +9,10 @@ game_files, backups and disk. Games, names, runs and model arrive with the parse
 the backtest harness.
 
 The game_files item is the collectors' audit of the last week of game files. A check on one file can't
-see a play-by-play that ends on another score than the box score, or a tracking box score with nothing
-measured, so a file like that is saved. The audit finds it, and the item warns each morning until a
-person has added a row for it to the list of known gaps, the record that the file's numbers are
-missing and not zero.
+see a play-by-play that ends on another score than the box score, a rotation whose stints don't fit the
+game, or a tracking box score measured for part of the game, so a file like that is saved. The audit
+finds it, and the item warns each morning until a person has added a row for it to the list of known
+gaps, the record of which numbers are missing.
 """
 
 import json

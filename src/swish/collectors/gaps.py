@@ -7,9 +7,12 @@ kind of gap it is:
 
 - **unavailable**: the source has nothing usable for the file, and asking again won't change that. The
   games collector doesn't ask for it.
-- **hollow**: the archive holds the file, and every statistic in it is zero. It is to be read as
-  missing, not as zeros.
-- **flawed**: the archive holds the file and it can be used, with the error its reason describes.
+- **hollow**: the archive holds the file, and nothing, or next to nothing, in it was measured. It is to
+  be read as missing, not as zeros.
+- **partial**: the archive holds the file, and it was measured for part of the game. Its totals are to
+  be read as missing, not as a whole game's.
+- **flawed**: the archive holds the file, and the part its reason names is wrong. That part is to be
+  read as missing, and the rest can be used.
 
 ``swish collect audit`` finds the files that belong on the list and the rows that no longer do.
 """
@@ -30,6 +33,7 @@ _COLUMNS = ("source", "endpoint", "game_id", "game_date", "game", "kind", "reaso
 class Kind(StrEnum):
     UNAVAILABLE = "unavailable"
     HOLLOW = "hollow"
+    PARTIAL = "partial"
     FLAWED = "flawed"
 
 

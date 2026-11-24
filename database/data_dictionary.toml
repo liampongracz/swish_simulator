@@ -49,7 +49,7 @@ endpoint = "Endpoint or feed name"
 game_id = "Game the file is for"
 game_date = "Date of the game, in Eastern time"
 game = "The two teams as a person reads them, such as CHA at SAC"
-kind = "unavailable: the source has nothing usable and the file is not asked for. hollow: the file is saved and every statistic in it is zero, so it is read as missing. flawed: the file is saved and usable, with the error the reason describes"
+kind = "unavailable: the source has nothing usable and the file is not asked for. hollow: the file is saved and nothing, or next to nothing, in it was measured, so it is read as missing. partial: the file is saved and was measured for part of the game, so its totals are read as missing. flawed: the file is saved and the part the reason names is wrong, so that part is read as missing and the rest can be used"
 reason = "What was found, in words"
 checked_on = "The day the gap was last confirmed against the source"
 
