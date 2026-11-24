@@ -4,7 +4,8 @@ A collecting day starts at the time set in config/collectors.toml, 6:00 AM Easte
 hours. Its plan lists the pulls due from then on:
 
 - the schedule;
-- the eight files of each game played the day before;
+- the eight files of each game played the day before, and the live box score of a game whose summary
+  box score the NBA answered with nothing usable;
 - a second pull of the files of each game played two days before, once the NBA has corrected them;
 - the pulls made at a set minute: every injury report, and on a game day the polls of the lineups file
   and of the referee page, and the odds and prop snapshots. The timed run fetches those;
@@ -178,6 +179,8 @@ def plan_day(
       no odds pulls gets none afterwards, so a day nobody meant to pay for is never bought.
     """
     pulls, settled = wanted(day, schedules, rules, timed)
+    # A game file the NBA answered with nothing usable gets its stand-in, on the first run after.
+    pulls.extend(games.stand_ins(paths, pulls))
     existing = plans.read_plan(paths, day)
     over = now >= day_start(day + timedelta(days=1), rules)
     had_odds = existing is not None and any(pull.source == odds.SOURCE for pull in existing.pulls)

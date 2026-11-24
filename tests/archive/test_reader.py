@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from swish.archive import Archive, ArchiveError, Pull, Saved, newest, saved_copy, seasons
+from swish.archive import Archive, ArchiveError, Pull, Saved, newest, rejected_copy, saved_copy, seasons
 from tests.archive.helpers import game_pull, json_reply
 from tests.helpers import FakeClock, repo_paths
 
@@ -35,6 +35,32 @@ def test_a_game_file_is_held_once_a_good_copy_is_saved(home: Path) -> None:
     assert saved_copy(paths, pull) == first.companion
     first.file.unlink()
     assert saved_copy(paths, pull) is None
+
+
+def test_a_copy_that_was_turned_down_can_be_found_too(home: Path) -> None:
+    paths, clock = repo_paths(home), FakeClock()
+    archive = Archive(paths, clock)
+    pull = game_pull()
+    assert rejected_copy(paths, pull) is None
+
+    # A good copy is not a rejected one, and nor is another game's rejected file.
+    archive.save(pull, json_reply())
+    other = replace(pull, game_id="0022500124", label="LAL-at-DEN_0022500124")
+    archive.save(other, json_reply(), rejected="it is for game None, not 0022500124")
+    assert rejected_copy(paths, pull) is None
+
+    first = archive.save(pull, json_reply(), rejected="the home team has no players listed")
+    clock.advance(3600)
+    second = archive.save(pull, json_reply({"again": True}), rejected="the away team has no players listed")
+    assert isinstance(first, Saved) and isinstance(second, Saved)
+    found = rejected_copy(paths, pull)
+    assert found == second.companion and found.rejected == "the away team has no players listed"
+    assert found.path.startswith("_rejected/")
+
+    second.file.unlink()
+    assert rejected_copy(paths, pull) == first.companion
+    with pytest.raises(ArchiveError, match="has no date"):
+        rejected_copy(paths, Pull("nba_live", "scheduleleaguev2", season="2026-27"))
 
 
 def test_only_a_pull_about_a_date_can_be_looked_up_by_its_folder(home: Path) -> None:

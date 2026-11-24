@@ -159,8 +159,9 @@ due = "daily"
 at = "06:00"
 command = ["collect", "daily"]
 
-# Step 7. The health summary: yesterday's pulls and credits, the lanes, this chain, the backup's age
-# and the disk. More items arrive with the parsers and the projections.
+# Step 7. The health summary: yesterday's pulls and credits, the lanes, this chain, the audit of the
+# last week's game files, the backup's age and the disk. More items arrive with the parsers and the
+# projections.
 [jobs."morning_chain.check"]
 lane = "bulk"
 due = "daily"

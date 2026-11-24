@@ -173,11 +173,11 @@ def test_the_weekly_step_exports_and_copies_the_export_the_seeds_and_the_reposit
     lines = weekly.output.splitlines()
     assert lines[0].startswith("Exported ") and lines[0].endswith(f"to {runtime.paths.exports / str(DAY)}.")
     assert lines[1:] == [
-        f"Copied the export and 2 seed files to {there}.",
+        f"Copied the export and 3 seed files to {there}.",
         f"Bundled the repository to {there / 'repository' / 'swish.bundle'}.",
     ]
     assert files_in(there / "exports" / str(DAY)) == files_in(runtime.paths.exports / str(DAY))
-    assert files_in(there / "seeds") == ["market.books.csv", "market.markets.csv"]
+    assert files_in(there / "seeds") == ["market.books.csv", "market.markets.csv", "ops.source_gaps.csv"]
     # The bundle is a whole repository: it can be cloned.
     clone = target.parent / "clone"
     git(target.parent, "clone", "--quiet", str(there / "repository" / "swish.bundle"), str(clone))
@@ -229,10 +229,10 @@ def test_a_restore_builds_a_home_that_matches_the_original(
     assert lines[0] == f"Restored to {second_home}"
     assert lines[1] == "  Archive: 10 files, 0.0 MB. 4 of them were compared with their hashes."
     assert lines[2] == (
-        "  Database: built from the migrations, 2 seed files and the export of Nov 19 at 7:00 AM Eastern."
+        "  Database: built from the migrations, 3 seed files and the export of Nov 19 at 7:00 AM Eastern."
     )
     assert "    ops.source_files                     3 rows" in lines
-    assert "    ops.health_checks                    6 rows" in lines
+    assert "    ops.health_checks                    7 rows" in lines
     assert lines[-3:] == [
         "  1 archive files saved since the export were then added to the list of files.",
         f"Every one of the {len(lines) - 6} tables matches the original as it was at the export.",
@@ -243,9 +243,9 @@ def test_a_restore_builds_a_home_that_matches_the_original(
     there = repo_paths(second_home)
     assert backed_up(there.archive) == backed_up(runtime.paths.archive)
     with visit(there) as db:
-        assert len(db.execute(queries.HEALTH_CHECKS).fetchall()) == 6
+        assert len(db.execute(queries.HEALTH_CHECKS).fetchall()) == 7
     with visit(runtime.paths) as db:
-        assert len(db.execute(queries.HEALTH_CHECKS).fetchall()) == 12
+        assert len(db.execute(queries.HEALTH_CHECKS).fetchall()) == 14
 
 
 def test_a_restore_that_does_not_match_says_which_table_and_fails(
@@ -264,7 +264,7 @@ def test_a_restore_that_does_not_match_says_which_table_and_fails(
     restored = swish(runtime, "backup", "restore", "--to", str(tmp_path / "restored"))
 
     assert restored.exit_code == 1
-    assert "  Database: ops.health_checks has 12 rows here and had 6 in the original." in restored.output
+    assert "  Database: ops.health_checks has 14 rows here and had 7 in the original." in restored.output
     assert "The restored copy does not match the original." in restored.output
 
 

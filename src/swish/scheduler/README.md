@@ -27,7 +27,7 @@ morning message to the phone. The run queue arrives with the projections, step J
 | `alerts.py` | The alert rules: one alert for one problem, three messages an hour at most, quiet hours. The alerts file, and its copy in `ops.alerts`. |
 | `phone.py`, `web.py` | Sends a message through Pushover and writes down every message made. `web.py` is the one place a request to Pushover or healthchecks.io is made. |
 | `morning.py` | Builds the morning message from the open alerts and the health summary. |
-| `health.py` | The daily health summary: one item each for pulls, credits, lanes, the morning chain, backups and disk. Kept in a file and in `ops.health_checks`. |
+| `health.py` | The daily health summary: one item each for pulls, credits, lanes, the morning chain, the audit of the last week's game files, backups and disk. Kept in a file and in `ops.health_checks`. |
 | `pulse.py` | The two signals to healthchecks.io: the morning chain's, and the game-day pulse with its pause after the last tip. |
 | `backup.py` | The daily copy of new archive files to the backup target, the weekly export with the seed files and a bundle of the repository, and the restore that builds a home folder from the backup and compares it with the original. |
 | `tidy.py` | The weekly tidy step: deletes old job logs and exports, and compares a sample of archive files with their hashes. |

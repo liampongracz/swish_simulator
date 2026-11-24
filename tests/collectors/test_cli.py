@@ -12,8 +12,9 @@ from typer.testing import CliRunner
 
 from swish.archive import companion_files, queries
 from swish.cli import app
-from swish.collectors import cli
+from swish.collectors import cli, gaps
 from swish.collectors.fetcher import Answer, NoAnswerError
+from swish.collectors.gaps import Gaps
 from swish.common import Environment, Runtime, SwishError
 from swish.common.settings import load_settings
 from swish.db import visit
@@ -21,9 +22,12 @@ from tests.collectors.helpers import (
     ODDS_HOST,
     WEEK_GAMES,
     SavedResponses,
+    a_gap,
+    blank_summary,
     clock,
     eastern,
     referee_page,
+    short_live_feed,
     two_games_a_day,
 )
 from tests.helpers import FAKE_KEY, FakeClock, repo_paths
@@ -185,6 +189,105 @@ def test_a_file_that_is_turned_down_is_named_and_the_command_says_to_run_again(
     again = run("games", "--from", "2026-11-12")
     assert "31 already saved, 1 to fetch." in again
     assert "1 file: 1 saved, 0 turned down, 0 failed, 0 not tried." in again
+
+
+# The four games of 12 November 2026 in the saved schedule.
+THURSDAY_GAMES = ("0022600227", "0022600228", "0022600229", "0022600230")
+
+
+def test_a_file_the_nba_does_not_have_is_counted_apart_and_never_asked_for(
+    home: Path, transport: SavedResponses, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = THURSDAY_GAMES[:2]
+    known = Gaps((a_gap(first, "boxscorematchupsv3"), a_gap(second, "boxscoresummaryv3")))
+    monkeypatch.setattr(gaps, "load", lambda paths: known)
+    run("schedule")
+    transport.requests.clear()
+
+    # The summary's place is taken by the live box score. Nothing takes the matchup box score's.
+    output = run("games", "--from", "2026-11-12")
+    assert (
+        "2026-11-12: 4 finished games, 33 files. 0 already saved, 2 unavailable at the NBA, 31 to fetch."
+        in (output)
+    )
+    assert "31 files: 31 saved, 0 turned down, 0 failed, 0 not tried." in output
+    assert transport.asked().count("boxscore") == 1
+    assert transport.asked().count("boxscorematchupsv3") == 3
+    assert transport.asked().count("boxscoresummaryv3") == 3
+
+    transport.requests.clear()
+    again = run("games", "--from", "2026-11-12")
+    assert "33 files. 31 already saved, 2 unavailable at the NBA, 0 to fetch." in again
+    assert "Nothing to fetch." in again and transport.requests == []
+
+
+def test_a_blank_summary_is_turned_down_and_the_next_run_fetches_the_live_box_score(
+    home: Path, transport: SavedResponses
+) -> None:
+    game = THURSDAY_GAMES[0]
+    transport.for_game["boxscoresummaryv3", game] = blank_summary(game)
+    run("schedule")
+    output = run("games", "--from", "2026-11-12")
+    assert f"summary box score: it is for game None, not {game}" in output
+    assert "32 files: 31 saved, 1 turned down, 0 failed, 0 not tried." in output
+
+    # A stand-in that is turned down is named like any other file, and is fetched by the next run.
+    transport.for_game["boxscore", game] = b'{"game": null}'
+    again = run("games", "--from", "2026-11-12")
+    assert "2026-11-12: 4 finished games, 33 files. 31 already saved, 2 to fetch." in again
+    assert "2 turned down" in again and 'live box score: it has no "game" part' in again
+
+    del transport.for_game["boxscore", game]
+    again = run("games", "--from", "2026-11-12")
+    assert "1 saved, 1 turned down" in again
+    assert "2 files: 1 saved, 1 turned down, 0 failed, 0 not tried." in again
+    assert len(list((repo_paths(home).archive / "nba_live" / "boxscore").rglob("*.json.gz"))) == 1
+    assert "33 files. 32 already saved, 1 to fetch." in run("games", "--from", "2026-11-12")
+
+
+def test_the_audit_command_reports_what_is_new_and_ends_with_an_error_until_it_is_listed(
+    home: Path, transport: SavedResponses, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert "No schedule is saved yet. Run `swish collect schedule` first." in run(
+        "audit", "--from", "2026-11-12", code=1
+    )
+    monkeypatch.setattr(gaps, "load", lambda paths: Gaps())
+    first, second, third, fourth = THURSDAY_GAMES
+    # The saved box score ends 106 to 111. One live feed ends a point short of it.
+    for game in (second, third, fourth):
+        transport.for_game["playbyplay", game] = short_live_feed(game, 106, 111)
+    transport.for_game["playbyplay", first] = short_live_feed(first, 105, 111)
+    run("schedule")
+    run("games", "--from", "2026-11-12")
+    transport.requests.clear()
+
+    output = run("audit", "--from", "2026-11-12", code=1)
+    assert "2026-11-12: 4 finished games, 16 files read." in output
+    assert "New, 1:" in output
+    assert f"{first}  live play-by-play: it ends at 105 to 111, and the box score has 106 to 111" in output
+    assert "database/seeds/ops.source_gaps.csv and run `swish db seed`." in output
+    assert "--to 2026-11-11 is before --from 2026-11-12." in run(
+        "audit", "--from", "2026-11-12", "--to", "2026-11-11", code=1
+    )
+
+    # Listed, it is known, and the audit ends without an error. --all shows it.
+    known = Gaps((a_gap(first, "playbyplay", "flawed", source="nba_live"),))
+    monkeypatch.setattr(gaps, "load", lambda paths: known)
+    output = run("audit", "--from", "2026-11-12")
+    assert "Known, 1: each has a row in " in output and "Nothing new." in output
+    assert "live play-by-play" not in output
+    assert "live play-by-play: it ends at 105 to 111" in run("audit", "--from", "2026-11-12", "--all")
+
+    # A row that no longer holds is named, and that is an error too.
+    stale = Gaps((*known.rows, a_gap(second, "boxscorematchupsv3")))
+    monkeypatch.setattr(gaps, "load", lambda paths: stale)
+    output = run("audit", "--from", "2026-11-12", "--to", "2026-11-13", code=1)
+    assert "Rows of the list that no longer hold, 1:" in output
+    assert (
+        f"2026-11-09 AWY at HOM {second}  matchup box score: it is listed as unavailable, and the archive "
+        "now holds a good copy" in output
+    )
+    assert transport.requests == []
 
 
 def test_a_host_that_keeps_refusing_is_left_alone_and_the_command_ends_with_an_error(
