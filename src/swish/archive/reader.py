@@ -110,9 +110,14 @@ def problem_with(paths: Paths, companion: Companion) -> str | None:
     return None
 
 
-def saved_on(paths: Paths, source: str, endpoint: str, season: str | None, day: date) -> list[Companion]:
+def saved_on(
+    paths: Paths, source: str, endpoint: str, season: str | None, day: date, rejected: bool = False
+) -> list[Companion]:
     """Every good file of an endpoint in one date folder, oldest first. A companion whose file has been
-    deleted doesn't count."""
+    deleted doesn't count.
+
+    With ``rejected``, the files a collector's check turned down are listed instead of the good ones.
+    """
     spot = layout.place(
         source=source,
         endpoint=endpoint,
@@ -122,6 +127,7 @@ def saved_on(paths: Paths, source: str, endpoint: str, season: str | None, day: 
         # The folder depends on neither of these.
         extension="json",
         fetched_at=datetime.now(UTC),
+        rejected=rejected,
     )
     folder = paths.archive / spot.folder
     if not folder.is_dir():

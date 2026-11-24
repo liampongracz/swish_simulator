@@ -122,3 +122,48 @@ buy_back_days = 1
 afternoon = ["props_standard"]
 pre_tip = ["props_standard"]
 closing = ["props_standard"]
+
+# The odds backfill, `swish collect backfill odds`: past seasons bought from The Odds API's historical
+# endpoints, where a call costs ten times a live one. From the Data collectors tab, sections "Odds
+# calls and credits" and "Prop calls and credits".
+#
+#   seasons        the seasons bought when the command names none, in the order they are bought
+#   gap_seconds    the wait between two calls. A call that is refused for coming too fast is tried
+#                  again after the waits in [hosts."api.the-odds-api.com"]
+#   keep_credits   the backfill stops before a day that would leave fewer credits than this, so the
+#                  live snapshots of the rest of the month are never short
+[odds.backfill]
+seasons = ["2025-26", "2024-25", "2023-24"]
+gap_seconds = 0.1
+keep_credits = 25000
+
+# The steps, in the order they are bought. Each is bought for every season before the next begins, so
+# the most useful data comes first and the purchase can stop after any step. A step buys either the
+# game lines, on the same times as a live day, or groups of prop markets at some of a game's four
+# snapshots: morning (10:00 AM), afternoon (5:00 PM), pre_tip and closing.
+[[odds.backfill.steps]]
+name = "game lines"
+lines = true
+
+[[odds.backfill.steps]]
+name = "standard props at closing"
+closing = ["props_standard"]
+
+[[odds.backfill.steps]]
+name = "standard props before the tip and in the afternoon"
+pre_tip = ["props_standard"]
+afternoon = ["props_standard"]
+
+[[odds.backfill.steps]]
+name = "alternate props at closing"
+closing = ["props_alternate"]
+
+[[odds.backfill.steps]]
+name = "first-quarter and first-basket props at closing"
+closing = ["props_first"]
+
+# The least useful snapshot for props, so it is bought only out of what the rest leaves over.
+[[odds.backfill.steps]]
+name = "standard props in the morning"
+morning = ["props_standard"]
+needs_credits = 800000

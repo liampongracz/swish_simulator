@@ -318,6 +318,12 @@ class Paths:
         """The Odds API's last word on how many credits are used and how many remain."""
         return self.state / "odds_credits.json"
 
+    @property
+    def odds_backfill_log(self) -> Path:
+        """The asks of the odds backfill that The Odds API answered without anything to save, one to a
+        line, so that a later run doesn't ask them again."""
+        return self.state / "odds_backfill.jsonl"
+
     def host_lock_file(self, host: str) -> Path:
         """The file a program locks while it calls ``host``, so two programs never call it together."""
         return self.host_state / f"{host}.lock"

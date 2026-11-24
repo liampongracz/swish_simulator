@@ -1,13 +1,18 @@
 """The odds collector: game lines and player props from The Odds API, which charges credits.
 
-Three kinds of call, each filed under its own endpoint name:
+Four kinds of call, each filed under its own endpoint name:
 
-- ``odds``             game lines. One call returns the moneyline, spread and total of every listed
-                       game, and costs one credit for each market.
-- ``event_odds``       player props. One call returns one game, and costs one credit for each market
-                       that comes back with prices.
-- ``historical_odds``  a past game-line snapshot, for buying back one that was missed. It costs ten
-                       times a live call.
+- ``odds``                   game lines. One call returns the moneyline, spread and total of every
+                             listed game, and costs one credit for each market.
+- ``event_odds``             player props. One call returns one game, and costs one credit for each
+                             market that comes back with prices.
+- ``historical_odds``        a past game-line snapshot: one that was missed and is bought back, or one
+                             of a past season. It costs ten times a live call.
+- ``historical_event_odds``  a past snapshot of one game's player props, which only the backfill buys.
+                             It costs ten times a live call too.
+
+A past snapshot is the one The Odds API took at or before the time asked for. It keeps one every five
+minutes, and the answer says which it is.
 
 Every ten books asked for are charged as one region, so a call's cost is its markets times its regions.
 The books are the rows marked active in database/seeds/market.books.csv, and the markets are the rows
@@ -59,6 +64,9 @@ SPORT = "basketball_nba"
 GAME_LINES = "odds"
 PROPS = "event_odds"
 BOUGHT_BACK = "historical_odds"
+PAST_PROPS = "historical_event_odds"
+# The two endpoints that sell past snapshots.
+PAST = frozenset({BOUGHT_BACK, PAST_PROPS})
 
 # The group of the three game-line markets in the markets seed file.
 LINES_GROUP = "game_lines"
@@ -209,7 +217,7 @@ def cost(pull: PlannedPull) -> int:
     past snapshot. A props call is charged only for the markets that come back."""
     markets = len(str(pull.params.get("markets", "")).split(","))
     regions = math.ceil(len(str(pull.params.get("bookmakers", "")).split(",")) / BOOKS_IN_A_REGION)
-    return markets * regions * (PAST_TIMES if pull.endpoint == BOUGHT_BACK else 1)
+    return markets * regions * (PAST_TIMES if pull.endpoint in PAST else 1)
 
 
 # What a saved game-line response says of a game.
@@ -385,14 +393,16 @@ def planned(
         pull = _planned(GAME_LINES, day, season, at, end, lines, books)
         pulls.append(pull.model_copy(update={"labeled": labeled[at]}))
 
-    # Props, one call for each game at each of its three snapshots.
-    afternoon = _clock(day, rules.afternoon_at)
+    # Props, one call for each game at each of its snapshots. Live, the morning has no prop groups.
+    morning, afternoon = _clock(day, rules.morning_at), _clock(day, rules.afternoon_at)
     for game in sorted(playing, key=lambda game: (game.tip_at, game.game_id)):
         assert game.tip_at is not None
         if not (game.away and game.home):
             # A game whose teams aren't known yet, such as a final before its semifinals are played.
             continue
         asks: list[tuple[datetime, list[str], datetime]] = []
+        if game.tip_at > morning:
+            asks.append((morning, rules.props.morning, morning + step))
         if game.tip_at > afternoon:
             asks.append((afternoon, rules.props.afternoon, afternoon + step))
         asks.append((game.tip_at - pre_tip, rules.props.pre_tip, game.tip_at - pre_tip + step))
@@ -437,6 +447,50 @@ def buy_back(missed: PlannedPull, due_at: datetime) -> PlannedPull:
         retry_turned_down_seconds=_ASK_AGAIN_SECONDS,
         labeled=True,
     )
+
+
+def past(pull: PlannedPull, reason: str = "backfill") -> PlannedPull:
+    """A game-line or props snapshot as the historical endpoints sell it: as it stood at its time."""
+    if pull.endpoint not in (GAME_LINES, PROPS) or pull.slot_at is None:
+        raise CollectorError(f"The pull {pull.key} is not an odds snapshot, so it can't be bought later.")
+    return PlannedPull(
+        collector=COLLECTOR,
+        source=SOURCE,
+        endpoint=BOUGHT_BACK if pull.endpoint == GAME_LINES else PAST_PROPS,
+        params={**pull.params, "date": f"{pull.slot_at.astimezone(UTC):%Y-%m-%dT%H:%M:%SZ}"},
+        season=pull.season,
+        game_date=pull.game_date,
+        game_id=pull.game_id,
+        label=pull.label,
+        slot_at=pull.slot_at,
+        reason=reason,
+        due_at=pull.slot_at,
+        retry_turned_down_seconds=_ASK_AGAIN_SECONDS,
+        labeled=pull.labeled,
+    )
+
+
+def past_listings(paths: Paths, season: str, day: date, games: Sequence[Game]) -> dict[str, Listed]:
+    """What a past day's saved game-line snapshots say of each game, by its NBA game ID.
+
+    As for a live day, the first snapshot that lists a game decides. A snapshot's own time stands in
+    for the fetch time, so a game that had started by then is left out.
+    """
+    found: dict[str, Listed] = {}
+    wanted = [game for game in games if game.tip_at is not None]
+    saved = saved_on(paths, SOURCE, BOUGHT_BACK, season, day)
+    for companion in sorted(saved, key=lambda each: (each.slot_at or each.fetched_at, each.file_id)):
+        left = [game for game in wanted if game.game_id not in found]
+        if not left:
+            break
+        try:
+            whole = json.loads(read_content(paths, companion))
+        except ValueError:
+            continue
+        taken_at = _time(whole.get("timestamp")) if isinstance(whole, dict) else None
+        if taken_at is not None:
+            found.update(match(left, whole.get("data"), taken_at))
+    return found
 
 
 # Checks.
@@ -494,6 +548,23 @@ def check_bought_back(content: bytes) -> str | None:
     return check_lines(json.dumps(whole.get("data")).encode())
 
 
+def check_past_props(event_id: str) -> Check:
+    """The check for a past snapshot of one game's props: it says which snapshot it is, and holds the
+    one game that was asked for."""
+    check_event = check_props(event_id)
+
+    def check(content: bytes) -> str | None:
+        try:
+            whole = json.loads(content)
+        except ValueError:
+            return "it is not valid JSON"
+        if not isinstance(whole, dict) or _time(whole.get("timestamp")) is None:
+            return "it doesn't say which snapshot it is"
+        return check_event(json.dumps(whole.get("data")).encode())
+
+    return check
+
+
 # Jobs.
 
 
@@ -514,8 +585,8 @@ def _job(pull: PlannedPull, path: str, check: Check, extra: Mapping[str, str] | 
             pull.archive_pull(),
             params=dict(request.params),
             url=request.url,
-            # A bought-back snapshot's fetch time says nothing about when its prices were known.
-            is_backfill=pull.endpoint == BOUGHT_BACK,
+            # A past snapshot's fetch time says nothing about when its prices were known.
+            is_backfill=pull.endpoint in PAST,
         ),
         request=request,
         check=check,
@@ -528,16 +599,19 @@ def job_for_pull(pull: PlannedPull, event_id: str | None = None) -> Job:
     """The job that carries out one planned odds pull. A props pull needs the game's Odds API ID."""
     if pull.endpoint == GAME_LINES:
         return _job(pull, f"sports/{SPORT}/odds", check_lines)
+    asked = str(pull.params.get("date", ""))
+    if pull.endpoint in PAST and _time(asked) is None:
+        raise CollectorError(f"The planned pull {pull.key} doesn't say which past snapshot to buy.")
     if pull.endpoint == BOUGHT_BACK:
-        asked = str(pull.params.get("date", ""))
-        if _time(asked) is None:
-            raise CollectorError(f"The planned pull {pull.key} doesn't say which snapshot to buy back.")
         return _job(pull, f"historical/sports/{SPORT}/odds", check_bought_back, {"date": asked})
-    if pull.endpoint == PROPS:
+    if pull.endpoint in (PROPS, PAST_PROPS):
         if event_id is None or not _EVENT_ID.fullmatch(event_id):
             raise CollectorError(
                 f"The props pull {pull.key} needs The Odds API's ID for its game, which comes from a saved "
                 "game-line response that lists the game."
             )
-        return _job(pull, f"sports/{SPORT}/events/{event_id}/odds", check_props(event_id))
+        if pull.endpoint == PROPS:
+            return _job(pull, f"sports/{SPORT}/events/{event_id}/odds", check_props(event_id))
+        path = f"historical/sports/{SPORT}/events/{event_id}/odds"
+        return _job(pull, path, check_past_props(event_id), {"date": asked})
     raise CollectorError(f'The odds collector has no endpoint called "{pull.endpoint}".')

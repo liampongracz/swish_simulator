@@ -5,11 +5,12 @@ The eight collectors, the day's plan files, pacing and the pull log.
 - Design: [Data collectors](https://docs.google.com/document/d/1dSMqilE7oqz1ozIgC_x8L93159iwZ1p5DiAaTuVWcJY/edit?tab=t.sm4ktqebgomi)
 - May import from: common, db and archive.
 
-**Status:** step C6. The daily run plans each day, fetches the schedule and the games into the raw
-archive, records every pull and catches up after a gap. The timed run fetches injury reports, the
+**Status:** step C7, in part. The daily run plans each day, fetches the schedule and the games into the
+raw archive, records every pull and catches up after a gap. The timed run fetches injury reports, the
 lineups file, the referee page and the odds and prop snapshots at their minutes. In the live copy the
 scheduler starts both: the bulk lane runs the daily run as the first step of the morning chain, and the
-fetch lane starts the timed run every minute. The backfill arrives with step C7.
+fetch lane starts the timed run every minute. Of the backfill, the games (`swish collect games`) and
+the odds and props (`swish collect backfill odds`) are built. Past injury reports are still to come.
 
 ## What is here
 
@@ -27,6 +28,7 @@ fetch lane starts the timed run every minute. The backfill arrives with step C7.
 | `sources/referees.py` | The referees collector: polls of the referee assignments page. |
 | `sources/odds.py` | The odds collector: game lines and player props from The Odds API, what each call costs, and the credit counts. |
 | `credits.py` | Adds up a day's odds calls: planned, charged, and how close each closing snapshot came. |
+| `odds_backfill.py` | The odds backfill: past seasons' game lines and props, bought step by step from the historical endpoints. |
 | `plans.py` | The plan files: each day's list of pulls, and the record of every try at them. Hands out pull IDs. |
 | `planner.py` | Which pulls a day should hold, where each one stands, and the first day that isn't complete. |
 | `daily.py` | The daily run: schedule first, then every day from the first open one to today, in order. |
@@ -200,6 +202,66 @@ by their group. A planned pull holds its books and markets, so a plan file says 
 - **The key never reaches a file.** A request names the settings table that holds the key, and the
   fetcher adds it as the request is sent. It is not in a plan, an archive file, a companion file, an
   attempts file or anything a command prints. An answer that repeats the key is not kept.
+
+## The odds backfill
+
+```
+uv run swish live collect schedule --season 2025-26         # once for each past season, if it isn't saved
+uv run swish live collect backfill odds --dry-run            # every step's calls and credits. Buys nothing
+uv run swish live collect backfill odds --from 2026-03-14 --to 2026-03-14   # one day in full, to measure
+uv run swish live collect backfill odds                      # the whole purchase, step by step
+uv run swish live collect backfill odds --step 1 --season 2025-26           # one step of one season
+uv run swish live collect backfill odds --from 2026-10-20 --to 2026-11-22   # this season before live began
+```
+
+`swish collect backfill odds` buys past seasons' game lines and player props from The Odds API's
+historical endpoints, where a call costs ten times a live one. It runs from the live copy, so the files
+land in `data/live/archive` and are bought once. Typed in the working clone without `live`, it refuses
+unless `--spend` is given, which is for a day or two while testing.
+
+- **A past day gets a live day's snapshots.** The same code plans both: game lines every 15 minutes
+  from 9:00 AM Eastern to the last tip, 30 minutes before each tip, and one minute before the start
+  the books gave each game. Only the extra live snapshot five minutes before the start is left out.
+  The Odds API keeps a snapshot every five minutes and answers with the latest one at or before the
+  time asked for. The answer says which it is, and that time is when its prices were known.
+- **Steps**, in `config/collectors.toml` under `[[odds.backfill.steps]]`, are bought in order, each for
+  every season before the next begins: the game lines, standard props at closing, standard props
+  before the tip and in the afternoon, alternate props at closing, first-quarter and first-basket
+  props at closing, and standard props in the morning. The last is bought only while at least
+  800,000 credits remain. `--step 2` buys one step, and can be given more than once.
+- **Which days.** Without options, the seasons listed under `[odds.backfill]`. `--season` names
+  others, and `--from` and `--to` narrow it to dates, in whichever saved seasons they fall. A day the
+  live collectors had, which is one whose own plan holds odds pulls, is left alone, and so is a day
+  that isn't over.
+- **The schedule comes first.** A season's game days and tip times come from its saved schedule, so
+  the command names any season whose schedule isn't saved in this copy and stops.
+- **The books' start times and the games' IDs** come from the day's own game-line snapshots, as on a
+  live day. So a day's game lines are bought in two rounds, the grid and then the closing snapshots,
+  and its props only once its game lines are in. A props step run too early says so and buys nothing
+  for that day. A game the books never listed has no closing line and no props.
+- **Nothing is bought twice.** A call is done when the archive holds its answer, so the command can
+  be stopped with Ctrl-C at any moment and run again. It keeps no plan files and writes nothing to the
+  pull log: the archive's list of files, with each file's snapshot time, cost and `backfill` reason,
+  is the record. Game lines are filed under `odds_api/historical_odds` and props under
+  `odds_api/historical_event_odds`, in the game date's folder.
+- **Charged once.** An answer that fails its check is kept under `_rejected`. If it was charged, it is
+  not asked for again. One that cost nothing, such as an error page, is asked for again. An ask The
+  Odds API says it has nothing for is written to `state/odds_backfill.jsonl` and not asked for again.
+- **The dry run is the check.** `--dry-run` lists each step, and each season within it, with how many
+  calls are saved, turned down, not there and still to buy, and what those cost. Game lines cost
+  exactly 30 credits a call. A props call costs 10 for each market that comes back, so its figure is
+  the most it can cost. Once some are bought, the dry run also says what share of that they were
+  really charged. When a season shows nothing to buy, its files match its schedule.
+- **Credits.** Every answer says how many credits remain. The command stops before a step the
+  remainder doesn't cover, and before a day that would leave fewer than `keep_credits`, which is kept
+  for the live snapshots of the rest of the month.
+- **Pace.** `gap_seconds` is the wait between two calls, 0.1 seconds, and `--gap` changes it for one
+  run. The backfill shares the host's lock with the live snapshots, so a live call waits for one
+  backfill call at most. A call that gets no usable answer, such as one refused for coming too fast,
+  is tried again after 5, 15 and 30 seconds, and the next call waits 5 seconds. The run ends at the
+  first call that fails every try, and after three answers in a row that fail their check.
+- **While it runs**, the Mac is kept awake as long as its lid is open. A deploy waits for live
+  programs to end, so stop the backfill with Ctrl-C before deploying and start it again after.
 
 ## Collecting by hand
 

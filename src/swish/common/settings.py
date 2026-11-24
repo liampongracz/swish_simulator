@@ -144,14 +144,68 @@ _GROUPS = list[Annotated[str, Field(pattern=r"^props_[a-z0-9_]+$")]]
 
 
 class PropsSettings(SettingsModel):
-    """Which groups of player prop markets are asked for at each of a game's three prop snapshots.
+    """Which groups of player prop markets are asked for at each of a game's prop snapshots.
 
     A group is the ``collect_group`` of a row in the markets seed file. An empty list means no call.
     """
 
+    # The morning snapshot is bought for past seasons only, so the live table leaves it out.
+    morning: _GROUPS = []
     afternoon: _GROUPS
     pre_tip: _GROUPS
     closing: _GROUPS
+
+
+_SEASON = r"^\d{4}-\d{2}$"
+
+
+class BackfillStepSettings(SettingsModel):
+    """One step of the odds backfill: the game lines, or some prop groups at some of a game's snapshots."""
+
+    name: Annotated[str, Field(min_length=1, max_length=60)]
+    # The game lines on the whole grid, with each game's pre-tip and closing snapshots.
+    lines: bool = False
+    # The prop groups asked for at each snapshot. An empty list means no call.
+    morning: _GROUPS = []
+    afternoon: _GROUPS = []
+    pre_tip: _GROUPS = []
+    closing: _GROUPS = []
+    # The step is bought only while The Odds API says at least this many credits remain.
+    needs_credits: Annotated[int, Field(ge=0)] = 0
+
+    @property
+    def props(self) -> PropsSettings:
+        return PropsSettings(
+            morning=self.morning, afternoon=self.afternoon, pre_tip=self.pre_tip, closing=self.closing
+        )
+
+    @model_validator(mode="after")
+    def _buys_one_thing(self) -> "BackfillStepSettings":
+        groups = [*self.morning, *self.afternoon, *self.pre_tip, *self.closing]
+        if self.lines == bool(groups):
+            raise ValueError("a step buys either the game lines or prop groups, and not both or neither")
+        return self
+
+
+class OddsBackfillSettings(SettingsModel):
+    """The odds backfill: which past seasons are bought, how fast, and in which order."""
+
+    # The seasons bought when the command names none, in the order they are bought.
+    seasons: list[Annotated[str, Field(pattern=_SEASON)]]
+    # The wait between two calls. The Odds API allows far more than the NBA's hosts do.
+    gap_seconds: Annotated[float, Field(ge=0, le=60)]
+    # The backfill stops before a day that would leave fewer credits than this, so that the live
+    # snapshots of the rest of the month are never short.
+    keep_credits: Annotated[int, Field(ge=0)]
+    # What is bought, in order. The most useful comes first, and the purchase can stop after any step.
+    steps: Annotated[list[BackfillStepSettings], Field(min_length=1)]
+
+    @model_validator(mode="after")
+    def _names_differ(self) -> "OddsBackfillSettings":
+        names = [step.name for step in self.steps]
+        if len(set(names)) != len(names):
+            raise ValueError("two steps of the odds backfill have the same name")
+        return self
 
 
 class OddsSettings(SettingsModel):
@@ -175,6 +229,7 @@ class OddsSettings(SettingsModel):
     # at most this many days back. 0 buys nothing back.
     buy_back_days: Annotated[int, Field(ge=0, le=30)]
     props: PropsSettings
+    backfill: OddsBackfillSettings
 
     @model_validator(mode="after")
     def _in_order(self) -> "OddsSettings":

@@ -1281,3 +1281,282 @@ def load_logs_command(
     with visit(runtime.paths) as db:
         counts = Counter(dict(db.execute(queries.COUNT_PULLS_BY_STATUS).fetchall()))
     typer.echo(f"{_many(pulls, 'pull')} in the pull log: {_status_counts(counts) or 'none yet'}.")
+
+
+backfill_app = typer.Typer(help="Fetch what past seasons hold, long after the fact.", no_args_is_help=True)
+app.add_typer(backfill_app, name="backfill")
+
+
+def _hours(seconds: float) -> str:
+    return _minutes(seconds) if seconds < 2 * 3600 else f"about {round(seconds / 3600):,} hours"
+
+
+def _listed_days(days: Sequence[date]) -> str:
+    """A few days in words, such as ``2026-11-23`` or ``2026-11-20 to 2026-11-23 (4 days)``."""
+    if len(days) == 1:
+        return f"{days[0]}"
+    return f"{min(days)} to {max(days)} ({len(days):,} days)"
+
+
+@backfill_app.command("odds")
+def backfill_odds_command(
+    context: typer.Context,
+    seasons: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--season",
+            help="A season to buy, such as 2025-26. Give it more than once for more seasons. Without it, "
+            "the seasons in config/collectors.toml, or with dates, whichever saved seasons they fall in.",
+        ),
+    ] = None,
+    first: Annotated[
+        str | None, typer.Option("--from", help="The first game date to buy, such as 2026-03-14.")
+    ] = None,
+    last: Annotated[str | None, typer.Option("--to", help="The last game date to buy.")] = None,
+    numbers: Annotated[
+        list[int] | None,
+        typer.Option(
+            "--step", min=1, help="A step to buy, by its number. Give it more than once for more steps."
+        ),
+    ] = None,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Print what there is to buy and what it costs. Buy nothing.")
+    ] = False,
+    spend: Annotated[bool, typer.Option("--spend", help=_SPEND_HELP)] = False,
+    gap: Annotated[
+        float | None,
+        typer.Option(
+            "--gap", min=0, max=60, help="The seconds between two calls, in place of the one in the settings."
+        ),
+    ] = None,
+) -> None:
+    """Buy past seasons' game lines and player props from The Odds API's historical endpoints.
+
+    A past game day gets the same snapshots as a live one, and each costs ten times a live call. The
+    purchase goes step by step, in the order in config/collectors.toml. What the archive already holds
+    is never bought again, so the command can be stopped with Ctrl-C and run again. Run it with
+    --dry-run first: that prints every step's cost and buys nothing.
+    """
+    from swish.collectors import odds_backfill
+    from swish.collectors.odds_backfill import DayBought, DayWork, Ended, Report, Step, Where
+    from swish.collectors.sources import odds, schedule
+
+    runtime: Runtime = context.obj
+    paths = runtime.paths
+    rules = runtime.settings.collectors.odds
+    start = _day(first, "--from") if first is not None else None
+    end = _day(last, "--to") if last is not None else None
+    if start is not None and end is not None and end < start:
+        raise CollectorError(f"--to {end} is before --from {start}.")
+
+    every = odds_backfill.steps_of(rules)
+    odd = [number for number in numbers or [] if number > len(every)]
+    if odd:
+        raise CollectorError(
+            f"There is no step {odd[0]}. The steps are: "
+            + ", ".join(f"{step.number} {step.name}" for step in every)
+            + "."
+        )
+    steps = [step for step in every if numbers is None or step.number in numbers]
+
+    if seasons is None and (start is not None or end is not None):
+        schedules = [each for each in schedule.load_all(paths) if odds_backfill.game_days(each, start, end)]
+        if not schedules:
+            raise CollectorError(
+                "No saved schedule has a game in those dates. For a past season, run "
+                "`swish collect schedule --season 2025-26` with that season first."
+            )
+    else:
+        wanted = seasons if seasons is not None else rules.backfill.seasons
+        loaded = {name: schedule.load(paths, name) for name in dict.fromkeys(wanted)}
+        missing = [name for name, found in loaded.items() if found is None]
+        if missing:
+            raise CollectorError(
+                f"No schedule is saved here for {', '.join(missing)}, so its game days aren't known. Run "
+                + " and ".join(f"`swish collect schedule --season {name}`" for name in missing)
+                + " in this copy first. Each is one request to the NBA."
+            )
+        schedules = [found for found in loaded.values() if found is not None]
+
+    if not dry_run and _odds_rules(runtime, spend) is None:
+        raise CollectorError(
+            "This is the dev copy, and past odds belong in the live archive: run it as "
+            "`uv run swish live collect backfill odds`. To buy a day or two into the dev archive all the "
+            "same, add --spend. --dry-run prints the cost and buys nothing."
+        )
+    pace = gap if gap is not None else rules.backfill.gap_seconds
+    host_rule = runtime.settings.collectors.hosts[odds.HOST]
+    hosts = dict(runtime.settings.collectors.hosts)
+    hosts[odds.HOST] = host_rule.model_copy(update={"min_gap_seconds": pace, "max_gap_seconds": pace})
+    collectors = runtime.settings.collectors.model_copy(update={"hosts": hosts})
+    settings = runtime.settings.model_copy(update={"collectors": collectors})
+    clock = new_clock()
+    fetcher = _fetcher(runtime, clock, settings)
+    keep = rules.backfill.keep_credits
+
+    def step_line(step: Step, works: Sequence[DayWork], indent: str, name: str) -> str:
+        where, to_buy, _, _ = odds_backfill.totals(works)
+        calls = sum(where.values())
+        most = "" if step.rule.lines else "up to "
+        parts = [
+            f"{where[each]:,} {each.value}" for each in Where if where[each] and each is not Where.TO_BUY
+        ]
+        line = f"{indent}{name:<{58 - len(indent)}} {_many(calls, 'call'):>12}"
+        if where[Where.TO_BUY]:
+            parts.append(f"{where[Where.TO_BUY]:,} to buy for {most}{to_buy:,} credits")
+        return f"{line}: {', '.join(parts) or 'nothing to ask for'}"
+
+    def show_survey(report: Report) -> None:
+        works = report.survey
+        names = [each.season for each in schedules]
+        days = sorted({work.day for work in works})
+        span = f", {start or days[0]} to {end or days[-1]}" if days and (start or end) else ""
+        typer.echo(f"Odds backfill: {', '.join(names)}{span}. {_many(len(days), 'game day')}.")
+        if report.left_to_live:
+            typer.echo(f"  {_listed_days(report.left_to_live)} left out: collected live, or not over yet.")
+        for step in steps:
+            mine = [work for work in works if work.step.number == step.number]
+            typer.echo(step_line(step, mine, "  ", f"{step.number}. {step.name}"))
+            if len(names) > 1:
+                for name in names:
+                    typer.echo(
+                        step_line(step, [work for work in mine if work.season == name], "       ", name)
+                    )
+        where, to_buy, planned, charged = odds_backfill.totals(works)
+        unlisted = sum(work.unlisted for work in works if work.step.rule.lines)
+        if unlisted:
+            have = "it has" if unlisted == 1 else "they have"
+            typer.echo(
+                f"  The books never listed {_many(unlisted, 'game')}, so {have} no closing line and no props."
+            )
+        if planned:
+            typer.echo(
+                f"Bought so far: {charged:,} credits charged, of the {planned:,} those calls could have "
+                f"cost ({charged / planned:.0%})."
+            )
+        left = report.credits
+        if where[Where.TO_BUY]:
+            seconds = where[Where.TO_BUY] * (pace + _ANSWER_SECONDS)
+            typer.echo(
+                f"To buy: {_many(where[Where.TO_BUY], 'call')} for up to {to_buy:,} credits. With {pace:g} "
+                f"seconds between calls that takes {_hours(seconds)}."
+            )
+        else:
+            typer.echo("Nothing is left to buy.")
+        if left is not None:
+            typer.echo(
+                f"The Odds API says {left.remaining:,} credits remain, as of {_local(left.at)}. "
+                f"{keep:,} of them are kept for the live snapshots."
+            )
+        else:
+            typer.echo(
+                "No odds call has been made from this copy yet, so the credits remaining aren't known."
+            )
+
+    progress = {"day": 0, "days": 0}
+
+    def show_step(step: Step, days: Sequence[DayWork]) -> None:
+        _, to_buy, _, _ = odds_backfill.totals(days)
+        progress["day"], progress["days"] = 0, len(days)
+        most = "" if step.rule.lines else "up to "
+        typer.echo(f"Step {step.number}, {step.name}: {_many(len(days), 'day')}, {most}{to_buy:,} credits.")
+
+    def show_day(bought: DayBought) -> None:
+        progress["day"] += 1
+        work = bought.work
+        count = f"[{progress['day']:>{len(str(progress['days']))}}/{progress['days']}]"
+        if work.needs_lines:
+            typer.echo(f"{count} {work.day}  left for later: its game lines aren't all bought yet")
+            return
+        parts = [f"{bought.results[each]:,} {each.value}" for each in Where if bought.results[each]]
+        line = (
+            f"{count} {work.day}  {_many(sum(bought.results.values()), 'call')}: {', '.join(parts) or 'none'}"
+        )
+        line += f". {bought.charged:,} credits"
+        if work.unlisted:
+            line += f". {_many(work.unlisted, 'game')} the books never listed"
+        left = odds.read_credits(paths)
+        typer.echo(line + (f". {left.remaining:,} remain." if left is not None else "."))
+
+    awake = None if dry_run else keep_awake()
+    if awake is not None:
+        typer.echo("The Mac is kept awake while this runs, as long as its lid stays open.")
+    try:
+        report = odds_backfill.run(
+            paths, rules, runtime.settings.collectors.daily, fetcher, clock, schedules,
+            steps=steps, first=start, last=end, dry_run=dry_run,
+            on_survey=show_survey,
+            on_step=show_step,
+            on_day=show_day,
+            on_retry=_retry_note,
+        )  # fmt: skip
+    except KeyboardInterrupt:
+        _load_manifest(paths)
+        typer.echo("Stopped. What was bought is saved. Run the same command again to carry on.")
+        raise typer.Exit(130) from None
+    finally:
+        if awake is not None:
+            awake.terminate()
+    if dry_run:
+        typer.echo("Dry run: nothing was bought.")
+        return
+    _load_manifest(paths)
+
+    results: Counter[str] = Counter()
+    for bought in report.bought:
+        results.update(bought.results)
+    calls = sum(results.values())
+    if calls:
+        typer.echo(
+            f"{_many(calls, 'call')}: "
+            + ", ".join(f"{results[each]:,} {each.value}" for each in Where if results[each])
+            + "."
+        )
+        line = f"Credits: {report.charged:,} charged in this run"
+        if report.credits is not None:
+            line += f". The Odds API says {report.credits.remaining:,} remain"
+        typer.echo(line + ".")
+    elif report.ended is None and not report.held_back:
+        typer.echo("Nothing to buy.")
+    if results[Where.TURNED_DOWN]:
+        typer.echo(
+            f"An answer that was turned down is kept under {paths.archive_rejected} for a look. One "
+            "that was charged is not asked for again."
+        )
+    for step in report.held_back:
+        typer.echo(
+            f"Step {step.number}, {step.name}, was left out: it is bought only while at least "
+            f"{step.rule.needs_credits:,} credits remain."
+        )
+    at = report.ended_at
+    left = report.credits
+    remain = f"{left.remaining:,} remain" if left is not None else "the credits remaining aren't known"
+    if report.ended is Ended.FAILED and at is not None:
+        typer.echo(
+            f"Stopped at {at.day}: {report.problem}. What was bought is saved. Run the same command "
+            "again to carry on.",
+            err=True,
+        )
+    elif report.ended is Ended.TURNED_DOWN and at is not None:
+        typer.echo(
+            f"Stopped at {at.day}: three answers in a row failed their check ({report.problem}). Look at "
+            "them before running this again.",
+            err=True,
+        )
+    elif report.ended is Ended.STEP_NOT_COVERED and at is not None:
+        typer.echo(
+            f"Stopped before step {at.step.number}, {at.step.name}: {remain}, and the step would leave "
+            f"fewer than the {keep:,} kept for the live snapshots. To buy part of it, name a season or "
+            "dates."
+        )
+    elif report.ended is Ended.DAY_NOT_COVERED and at is not None:
+        typer.echo(
+            f"Stopped before {at.day}: {remain}, and the day would leave fewer than the {keep:,} kept "
+            "for the live snapshots."
+        )
+    words = [f"{results[each]:,} {each.value}" for each in Where if results[each]]
+    if report.charged:
+        words.append(f"{report.charged:,} credits")
+    report_run(rows=results[Where.SAVED], message=", ".join(words) or "nothing to buy")
+    if report.ended in (Ended.FAILED, Ended.TURNED_DOWN):
+        raise typer.Exit(1)
