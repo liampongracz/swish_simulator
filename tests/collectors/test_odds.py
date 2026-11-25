@@ -369,7 +369,7 @@ def test_morning_props_are_planned_only_when_a_group_is_set_for_them() -> None:
     )
 
 
-def test_a_past_days_games_are_found_in_its_saved_snapshots_by_each_snapshots_own_time(home: Path) -> None:
+def test_a_past_days_games_are_found_in_its_last_snapshots_before_each_start(home: Path) -> None:
     paths = repo_paths(home)
     day = date(2023, 12, 13)
     tip = datetime(2023, 12, 14, 0, 0, tzinfo=UTC)
@@ -394,18 +394,32 @@ def test_a_past_days_games_are_found_in_its_saved_snapshots_by_each_snapshots_ow
             if event["home_team"] == "Washington Wizards":
                 event["commence_time"] = "2023-12-14T00:25:00Z"
 
-    # The later snapshot is saved first. The earlier one still decides, and a game that had started
-    # by a snapshot's own time is not read from it.
+    # A game that had started by a snapshot's own time is not read from it.
     save(changed(real, taken_after_the_start), datetime(2023, 12, 14, 0, 15, tzinfo=UTC))
     late = odds.past_listings(paths, "2023-24", day, games)
     assert set(late) == {"0022300322"}
     assert late["0022300322"].starts_at == datetime(2023, 12, 14, 0, 25, tzinfo=UTC)
 
+    # The earlier snapshot is saved after it. The last snapshot taken before a game started decides:
+    # the later one for the game the books moved to 7:25 PM, and the earlier one for the game that had
+    # started by the later one's time.
     save(real, datetime(2023, 12, 13, 23, 0, tzinfo=UTC))
     found = odds.past_listings(paths, "2023-24", day, games)
     assert set(found) == {"0022300321", "0022300322"}
-    assert found["0022300321"].starts_at == found["0022300322"].starts_at == tip + timedelta(minutes=10)
+    assert found["0022300321"].starts_at == tip + timedelta(minutes=10)
+    assert found["0022300322"].starts_at == datetime(2023, 12, 14, 0, 25, tzinfo=UTC)
     assert found["0022300321"].event_id.startswith("ce6c9aa5")
+
+    def taken_as_the_game_starts(whole: dict) -> None:  # type: ignore[type-arg]
+        whole["timestamp"] = "2023-12-14T00:08:30Z"
+        for event in whole["data"]:
+            if event["home_team"] == "Philadelphia 76ers":
+                event["commence_time"] = "2023-12-14T00:11:00Z"
+
+    # In the last minutes before a start the books set the minute the game really starts. A snapshot
+    # taken then says nothing of that game, so its closing snapshot doesn't move by a minute.
+    save(changed(real, taken_as_the_game_starts), datetime(2023, 12, 14, 0, 9, tzinfo=UTC))
+    assert odds.past_listings(paths, "2023-24", day, games) == found
 
 
 def test_credit_counts_are_read_from_a_responses_headers_and_remembered(home: Path) -> None:

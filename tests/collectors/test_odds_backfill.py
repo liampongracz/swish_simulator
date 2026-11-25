@@ -164,6 +164,29 @@ def test_a_past_day_gets_the_snapshots_a_live_day_gets(
     assert_no_key_on_disk(home)
 
 
+def test_a_start_the_books_moved_during_the_day_is_the_one_the_closing_snapshot_is_planned_around(
+    home: Path, transport: SavedResponses, time: FakeClock
+) -> None:
+    buy(home, transport, time, dry_run=True)
+    first, _ = friday_games(home)
+    # As on 2026-03-14 for DEN at LAL: until 1:40 PM the books had the game two hours early, at
+    # 5:10 PM, and from then on at 7:10 PM, ten minutes after the NBA's tip like the other game.
+    transport.odds.listed_wrong = {first: (eastern(13, 13, 40), -timedelta(hours=2))}
+
+    report = buy(home, transport, time, LINES, CLOSING)
+    lines, props = report.bought
+    assert lines.results == {Where.SAVED: FRIDAY_LINES} and props.results == {Where.SAVED: 2}
+    # One closing snapshot for both games, a minute before 7:10 PM, and none before 5:10 PM.
+    closing = stamp(START - timedelta(minutes=1))
+    dates = [request.params["date"] for request in asked(transport, "historical_odds")]
+    assert dates[-1] == closing and stamp(START - timedelta(hours=2, minutes=1)) not in dates
+    assert {request.params["date"] for request in asked(transport, "historical_event_odds")} == {closing}
+
+    # The listings come from the whole day, so a run started part way through it agrees.
+    after = buy(home, transport, time, LINES, CLOSING, dry_run=True)
+    assert odds_backfill.totals(after.survey)[0] == {Where.SAVED: FRIDAY_LINES + 2}
+
+
 def test_what_the_archive_holds_is_never_bought_again(
     home: Path, transport: SavedResponses, time: FakeClock
 ) -> None:

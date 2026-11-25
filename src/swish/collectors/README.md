@@ -237,8 +237,11 @@ unless `--spend` is given, which is for a day or two while testing.
   that isn't over.
 - **The schedule comes first.** A season's game days and tip times come from its saved schedule, so
   the command names any season whose schedule isn't saved in this copy and stops.
-- **The books' start times and the games' IDs** come from the day's own game-line snapshots, as on a
-  live day. So a day's game lines are bought in two rounds, the grid and then the closing snapshots,
+- **The books' start times and the games' IDs** come from the day's own game-line snapshots. The last
+  snapshot taken before a game started decides, so when the books moved a start during the day, as
+  they did for DEN at LAL on 2026-03-14 (6:40 PM until 1:40 PM, then 8:40 PM), the closing snapshot
+  is a minute before the start they settled on. So a day's game lines are bought in two rounds, the
+  grid and then the closing snapshots,
   and its props only once its game lines are in. A props step run too early says so and buys nothing
   for that day. A game the books never listed has no closing line and no props.
 - **Nothing is bought twice.** A call is done when the archive holds its answer, so the command can

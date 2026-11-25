@@ -353,6 +353,8 @@ class OddsApi:
         self.not_posted: set[str] = set()
         # NBA game IDs the books don't list.
         self.unlisted: set[str] = set()
+        # NBA game IDs the books list at another start until a time, and by how much it is off.
+        self.listed_wrong: dict[str, tuple[datetime, timedelta]] = {}
         self.key = FAKE_KEY
         self.calls: list[tuple[str, int]] = []
 
@@ -367,6 +369,9 @@ class OddsApi:
                 if at is not None and not (at - timedelta(hours=3) <= tip <= at + timedelta(hours=30)):
                     continue
                 start = tip + timedelta(minutes=10)
+                wrong = self.listed_wrong.get(game["gameId"])
+                if wrong is not None and (at is None or at < wrong[0]):
+                    start += wrong[1]
                 if at is not None and at >= start:
                     start += timedelta(minutes=2)
                 names = [
