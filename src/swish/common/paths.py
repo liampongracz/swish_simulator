@@ -324,6 +324,12 @@ class Paths:
         line, so that a later run doesn't ask them again."""
         return self.state / "odds_backfill.jsonl"
 
+    @property
+    def injury_backfill_log(self) -> Path:
+        """The past injury reports the NBA said it doesn't have, one to a line, so that a later run of
+        the backfill doesn't ask for them again."""
+        return self.state / "injury_backfill.jsonl"
+
     def host_lock_file(self, host: str) -> Path:
         """The file a program locks while it calls ``host``, so two programs never call it together."""
         return self.host_state / f"{host}.lock"

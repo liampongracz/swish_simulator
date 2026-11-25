@@ -18,6 +18,10 @@ from swish.db import visit
 from tests.collectors.helpers import SavedResponses, eastern, two_games_a_day
 from tests.helpers import FakeClock, repo_paths
 
+# These tests were written when every report of the day was collected, and most start before the
+# first one the settings now name.
+pytestmark = pytest.mark.usefixtures("reports_all_day")
+
 
 @pytest.fixture
 def friday(home: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[SavedResponses, FakeClock]:

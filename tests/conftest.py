@@ -64,6 +64,15 @@ def _never_the_real_laptop(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def reports_all_day(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Collect every injury report of the day, whatever times of day the settings give. For the tests
+    of the daily and timed commands, which start at 6:05 AM Eastern and need a report to be due then."""
+    from swish.collectors.sources import injuries
+
+    monkeypatch.setattr(injuries, "collected", lambda slot, rules: True)
+
+
+@pytest.fixture
 def home(tmp_path: Path) -> Path:
     """A temporary home folder, in place of ~/projects/NBA_SIM. It doesn't exist until a test makes it."""
     return tmp_path / "NBA_SIM"

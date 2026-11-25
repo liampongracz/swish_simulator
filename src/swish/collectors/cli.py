@@ -19,6 +19,7 @@ from swish.collectors.errors import CollectorError
 from swish.collectors.fetcher import Fetcher, Job, Outcome, Result, Retry, Transport, WebTransport
 from swish.collectors.plans import PlannedPull
 from swish.common import (
+    EASTERN,
     Clock,
     Environment,
     OddsSettings,
@@ -1559,4 +1560,189 @@ def backfill_odds_command(
         words.append(f"{report.charged:,} credits")
     report_run(rows=results[Where.SAVED], message=", ".join(words) or "nothing to buy")
     if report.ended in (Ended.FAILED, Ended.TURNED_DOWN):
+        raise typer.Exit(1)
+
+
+def _seasons_from(first: str, today: date) -> list[str]:
+    """Every season from ``first`` to the one ``today`` falls in, such as 2021-22 to 2026-27."""
+    from swish.collectors.sources import schedule
+
+    last = int(schedule.season_of(today, [])[:4])
+    return [f"{year}-{(year + 1) % 100:02d}" for year in range(int(first[:4]), last + 1)]
+
+
+@backfill_app.command("injuries")
+def backfill_injuries_command(
+    context: typer.Context,
+    seasons: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--season",
+            help="A season to fetch, such as 2023-24. Give it more than once for more seasons. Without "
+            "it, every season from the one in config/collectors.toml on, or with dates, whichever "
+            "saved seasons they fall in.",
+        ),
+    ] = None,
+    first: Annotated[
+        str | None, typer.Option("--from", help="The first day to fetch, such as 2024-03-14.")
+    ] = None,
+    last: Annotated[str | None, typer.Option("--to", help="The last day to fetch.")] = None,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Print what there is to fetch. Fetch nothing.")
+    ] = False,
+    gap: Annotated[
+        float | None,
+        typer.Option(
+            "--gap", min=0, max=600, help="The seconds between two requests, in place of the host's own."
+        ),
+    ] = None,
+) -> None:
+    """Fetch past seasons' injury reports, which the NBA still serves.
+
+    A past day gets the reports a live day gets: the ones between the two times of day in
+    config/collectors.toml, one an hour until December 22, 2025 and one every 15 minutes since. What
+    the archive already holds is never fetched again, so the command can be stopped with Ctrl-C and
+    run again. Run it with --dry-run first.
+    """
+    from swish.collectors import injury_backfill
+    from swish.collectors.injury_backfill import DayFetched, Ended, Report, Where
+    from swish.collectors.sources import nba, schedule
+
+    runtime: Runtime = context.obj
+    paths = runtime.paths
+    rules = runtime.settings.collectors.timed
+    start = _day(first, "--from") if first is not None else None
+    end = _day(last, "--to") if last is not None else None
+    if start is not None and end is not None and end < start:
+        raise CollectorError(f"--to {end} is before --from {start}.")
+    clock = new_clock()
+
+    if seasons is None and (start is not None or end is not None):
+        schedules = [
+            each for each in schedule.load_all(paths) if injury_backfill.season_days(each, start, end)
+        ]
+        if not schedules:
+            raise CollectorError(
+                "No saved schedule covers those dates. For a past season, run "
+                "`swish collect schedule --season 2023-24` with that season first."
+            )
+    else:
+        today = clock.now().astimezone(EASTERN).date()
+        wanted = seasons if seasons is not None else _seasons_from(rules.injury_history_from, today)
+        loaded = {name: schedule.load(paths, name) for name in dict.fromkeys(wanted)}
+        missing = [name for name, found in loaded.items() if found is None]
+        if missing:
+            raise CollectorError(
+                f"No schedule is saved here for {', '.join(missing)}, so its days aren't known. Run "
+                + " and ".join(f"`swish collect schedule --season {name}`" for name in missing)
+                + " in this copy first. Each is one request to the NBA."
+            )
+        schedules = [found for found in loaded.values() if found is not None]
+
+    settings = runtime.settings
+    host_rule = settings.collectors.hosts[nba.INJURY_HOST]
+    if gap is not None:
+        hosts = dict(settings.collectors.hosts)
+        hosts[nba.INJURY_HOST] = host_rule.model_copy(update={"min_gap_seconds": gap, "max_gap_seconds": gap})
+        host_rule = hosts[nba.INJURY_HOST]
+        settings = settings.model_copy(
+            update={"collectors": settings.collectors.model_copy(update={"hosts": hosts})}
+        )
+    pace = (host_rule.min_gap_seconds + host_rule.max_gap_seconds) / 2
+    fetcher = _fetcher(runtime, clock, settings)
+
+    def where_words(where: Counter[str]) -> str:
+        return ", ".join(f"{where[each]:,} {each.value}" for each in Where if where[each]) or "none"
+
+    progress = {"day": 0, "days": 0}
+
+    def show_survey(report: Report) -> None:
+        works = report.survey
+        names = [each.season for each in schedules]
+        span = names[0] if len(names) == 1 else f"{names[0]} to {names[-1]}"
+        typer.echo(
+            f"Injury report backfill: {span}, the reports from {rules.injury_from} to {rules.injury_to} "
+            f"Eastern. {_many(len(works), 'day')}."
+        )
+        for name in names:
+            mine = [work for work in works if work.season == name]
+            where = injury_backfill.totals(mine)
+            typer.echo(
+                f"  {name}  {_many(len(mine), 'day'):>9}  {_many(sum(where.values()), 'report'):>14}: "
+                f"{where_words(where)}"
+            )
+        if report.left_to_live:
+            typer.echo(f"  {_listed_days(report.left_to_live)} left out: collected live, or not over yet.")
+        to_fetch = injury_backfill.totals(works)[Where.TO_FETCH]
+        progress["days"] = sum(1 for work in works if work.to_fetch)
+        if to_fetch:
+            size = to_fetch * injury_backfill.REPORT_BYTES
+            weight = f"{size / 1e9:.1f} GB" if size >= 1e9 else f"{max(round(size / 1e6), 1):,} MB"
+            typer.echo(
+                f"To fetch: {_many(to_fetch, 'report')}, about {weight} if each is there. With {pace:g} "
+                f"seconds between requests that takes {_hours(to_fetch * (pace + _ANSWER_SECONDS))}."
+            )
+        else:
+            typer.echo("Nothing is left to fetch.")
+
+    def show_day(fetched: DayFetched) -> None:
+        progress["day"] += 1
+        count = f"[{progress['day']:>{len(str(progress['days']))}}/{progress['days']}]"
+        parts = [f"{number:,} {word}" for word, number in fetched.results.items() if number]
+        line = f"{count} {fetched.work.day}  {_many(sum(fetched.results.values()), 'report')}: "
+        line += ", ".join(parts) or "none"
+        if fetched.unchecked:
+            line += ". With no saved report to check the host by, these are asked for again next time"
+        typer.echo(line + ".")
+
+    awake = None if dry_run else keep_awake()
+    if awake is not None:
+        typer.echo("The Mac is kept awake while this runs, as long as its lid stays open.")
+    try:
+        report = injury_backfill.run(
+            paths, rules, runtime.settings.collectors.daily, fetcher, clock, schedules,
+            first=start, last=end, dry_run=dry_run, on_survey=show_survey, on_day=show_day,
+        )  # fmt: skip
+    except KeyboardInterrupt:
+        _load_manifest(paths)
+        typer.echo("Stopped. What was fetched is saved. Run the same command again to carry on.")
+        raise typer.Exit(130) from None
+    finally:
+        if awake is not None:
+            awake.terminate()
+    if dry_run:
+        typer.echo("Dry run: nothing was fetched.")
+        return
+    _load_manifest(paths)
+
+    results: Counter[str] = Counter()
+    for fetched in report.fetched:
+        results.update(fetched.results)
+    words = [f"{number:,} {word}" for word, number in results.items() if number]
+    if results:
+        typer.echo(f"{_many(sum(results.values()), 'report')}: {', '.join(words)}.")
+    elif report.ended is None:
+        typer.echo("Nothing to fetch.")
+    if results["turned down"]:
+        typer.echo(f"An answer that was turned down is kept under {paths.archive_rejected} for a look.")
+    if report.ended is Ended.FAILED:
+        typer.echo(
+            f"Stopped at {report.ended_at}: five requests in a row got no usable answer "
+            f"({report.problem}). What was fetched is saved. Run the same command again to carry on.",
+            err=True,
+        )
+    elif report.ended is Ended.TURNED_DOWN:
+        typer.echo(
+            f"Stopped at {report.ended_at}: three answers in a row weren't reports ({report.problem}). "
+            "Look at them before running this again.",
+            err=True,
+        )
+    elif report.ended is Ended.REFUSED:
+        typer.echo(
+            f"Stopped at {report.ended_at}: {report.problem}. Nothing of that day was written down as "
+            "not there. Wait a while, then run the same command again, with a longer --gap.",
+            err=True,
+        )
+    report_run(rows=results[Where.SAVED], message=", ".join(words) or "nothing to fetch")
+    if report.ended is not None:
         raise typer.Exit(1)

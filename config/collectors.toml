@@ -32,6 +32,12 @@ recheck_days = 14
 # The timed pulls, from the Data collectors tab, section "A game day". Times are Eastern.
 #
 #   injury_every_minutes        the NBA issues an injury report this often, around the clock
+#   injury_from, injury_to      only the reports between these times of day are collected, both
+#                               included. Teams file through the day, and what little is filed
+#                               overnight is in the morning's first report. The files stay on the
+#                               NBA's server, so a wider window can be fetched later
+#   injury_history_from         `swish collect backfill injuries` fetches the reports of every season
+#                               from this one on
 #   injury_try_after_seconds    a report is asked for this long after its time, and again at each later
 #                               wait while it isn't there. Still not there at the last, it is marked
 #                               unavailable. Reports are posted within half a minute of their time
@@ -45,6 +51,9 @@ recheck_days = 14
 [timed]
 injury_every_minutes = 15
 injury_try_after_seconds = [60, 120, 300, 600]
+injury_from = "09:00"
+injury_to = "23:00"
+injury_history_from = "2021-22"
 lineups_from = "09:00"
 lineups_every_minutes = 5
 lineups_every_minute_from = 45
