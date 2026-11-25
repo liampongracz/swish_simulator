@@ -150,7 +150,7 @@ def test_a_past_day_gets_the_snapshots_a_live_day_gets(
     grid = [stamp(eastern(13, 9) + timedelta(minutes=15 * step)) for step in range(GRID)]
     # The closing snapshot is a minute before the start the books gave, which the grid's snapshots say.
     assert dates == [*grid, stamp(START - timedelta(minutes=1))]
-    assert stamp(TIP - timedelta(minutes=30)) in grid
+    assert stamp(TIP - timedelta(minutes=15)) in grid
     assert all(request.params["markets"] == "h2h,spreads,totals" for request in requests)
 
     files = saved(home, "historical_odds")
@@ -265,7 +265,7 @@ def test_props_are_bought_one_game_at_a_time_once_the_days_game_lines_are_in(
     assert at == {
         (stamp(START - timedelta(minutes=1)), False),
         (stamp(eastern(13, 17)), False),
-        (stamp(TIP - timedelta(minutes=30)), False),
+        (stamp(TIP - timedelta(minutes=15)), False),
         (stamp(START - timedelta(minutes=1)), True),
     }
 

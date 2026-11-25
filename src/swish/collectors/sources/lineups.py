@@ -4,9 +4,9 @@ The file lists each team's expected starters, and later its confirmed starters a
 It is overwritten as the day goes on, so every poll that finds it changed is saved, and a copy that was
 missed can't be fetched afterwards. Expected lineups are lost for good once they are confirmed.
 
-It is polled every five minutes from the morning to the last tip, and every minute in the half hour
-in which starters are confirmed before each tip. A poll belongs to its minute: once the next poll is
-due, an earlier one that didn't happen is not made up.
+It is polled every five minutes from the morning to the last tip, and every minute in the stretch
+before each tip in which starters are confirmed, which the settings give. A poll belongs to its minute:
+once the next poll is due, an earlier one that didn't happen is not made up.
 """
 
 import json

@@ -131,7 +131,7 @@ plan beside the morning's, each with the minute it is due:
 | Source | Asked | Kept |
 | --- | --- | --- |
 | Injury reports | One PDF for every quarter of an hour from 9:00 AM to 11:00 PM Eastern. Asked a minute after its time, then again at 2, 5 and 10 minutes while it isn't there. | Every report asked for. |
-| Lineups file | Every 5 minutes from 9:00 AM Eastern to the last tip, and every minute from 45 to 15 minutes before each tip. | Only a copy that differs from the last one saved. |
+| Lineups file | Every 5 minutes from 9:00 AM Eastern to the last tip, and every minute from 45 to 10 minutes before each tip. | Only a copy that differs from the last one saved. |
 | Referee page | Hourly from 8:45 AM Eastern to the first tip. Until it shows the day's date it is asked again every 10 minutes. | Only a copy that differs from the last one saved. |
 
 The times are in `config/collectors.toml` under `[timed]`. A day without games has injury reports only.
@@ -176,8 +176,8 @@ The Odds API charges credits, so its pulls need leave. **The dev copy plans and 
 
 | Call | When | Cost |
 | --- | --- | --- |
-| Game lines, every listed game in one call | Every 15 minutes from 9:00 AM Eastern to the last tip. 30 minutes before each tip time on the NBA's schedule. 5 minutes and 1 minute before the start time the books give each game. | 3 credits |
-| Player props, one call for each game | 5:00 PM for a game that hasn't tipped, 30 minutes before its tip, and 1 minute before the books' start. | 1 credit for each market that comes back, at most 17 |
+| Game lines, every listed game in one call | Every 15 minutes from 9:00 AM Eastern to the last tip. 15 minutes before each tip time on the NBA's schedule. 5 minutes and 1 minute before the start time the books give each game. | 3 credits |
+| Player props, one call for each game | 5:00 PM for a game that hasn't tipped, 15 minutes before its tip, and 1 minute before the books' start. | 1 credit for each market that comes back, at most 17 |
 | A past game-line snapshot | The morning after one was missed. | 30 credits |
 
 The times are in `config/collectors.toml` under `[odds]`. The books are the rows marked active in
@@ -189,7 +189,7 @@ by their group. A planned pull holds its books and markets, so a plan file says 
   props are planned around the books' time, which is read from the day's first saved response that
   lists the game. They join the plan after that first response, so the morning's plan is two
   snapshots short for each tip time. A game the books never list gets none.
-- **Labeled snapshots** are the ones the backtests and the scoring use: 10:00 AM, 5:00 PM, 30 minutes
+- **Labeled snapshots** are the ones the backtests and the scoring use: 10:00 AM, 5:00 PM, 15 minutes
   before each tip, and the closing one. A game-line snapshot must be fetched within five minutes of
   its time, and the closing one before the books' start. After that it is `missed`.
 - **Buying back.** The next morning's `swish collect daily` buys each labeled game-line snapshot that
@@ -226,10 +226,14 @@ land in `data/live/archive` and are bought once. Typed in the working clone with
 unless `--spend` is given, which is for a day or two while testing.
 
 - **A past day gets a live day's snapshots.** The same code plans both: game lines every 15 minutes
-  from 9:00 AM Eastern to the last tip, 30 minutes before each tip, and one minute before the start
+  from 9:00 AM Eastern to the last tip, 15 minutes before each tip, and one minute before the start
   the books gave each game. Only the extra live snapshot five minutes before the start is left out.
   The Odds API keeps a snapshot every five minutes and answers with the latest one at or before the
   time asked for. The answer says which it is, and that time is when its prices were known.
+- **The pre-tip snapshot is 15 minutes before the tip.** It was 30 until the first nights of live
+  lineups files showed confirmed starters are rarely posted by then. For a game that tips on the hour
+  or the half hour both times are on the grid. A game-line snapshot bought at 30 minutes for another
+  tip time stays in the archive as one more point on the day's curve.
 - **Steps**, in `config/collectors.toml` under `[[odds.backfill.steps]]`, are bought in order, each for
   every season before the next begins: the game lines, standard props at closing, standard props
   before the tip and in the afternoon, alternate props at closing, first-quarter and first-basket

@@ -44,7 +44,9 @@ recheck_days = 14
 #   lineups_from                the lineups file is polled from this time to the last tip of the day,
 #   lineups_every_minutes       this often,
 #   lineups_every_minute_from   and every minute from this many minutes before each tip
-#   lineups_every_minute_to     to this many, which is when starters and inactive players are confirmed
+#   lineups_every_minute_to     to this many. Confirmed starters and inactive players are posted in
+#                               between, most often 20 to 25 minutes before the tip, and the pre-tip
+#                               run is priced 15 minutes before it
 #   referees_from               the referee page is polled from this time to the first tip of the day,
 #   referees_every_minutes      this often once it shows the day's assignments,
 #   referees_retry_seconds      and after this wait until it does
@@ -57,7 +59,7 @@ injury_history_from = "2021-22"
 lineups_from = "09:00"
 lineups_every_minutes = 5
 lineups_every_minute_from = 45
-lineups_every_minute_to = 15
+lineups_every_minute_to = 10
 referees_from = "08:45"
 referees_every_minutes = 60
 referees_retry_seconds = 600
@@ -107,11 +109,12 @@ retry_after_seconds = [5, 15, 30]
 # The books asked for are the rows marked active in database/seeds/market.books.csv, and the markets
 # are the rows of database/seeds/market.markets.csv, by their group.
 [odds]
-# Game lines: every 15 minutes from 9:00 AM Eastern to the last tip, and 30 minutes before each tip
-# time on the NBA's schedule, which is when the final run is priced.
+# Game lines: every 15 minutes from 9:00 AM Eastern to the last tip, and 15 minutes before each tip
+# time on the NBA's schedule, which is when the pre-tip run is priced. Confirmed starters are
+# rarely posted by 30 minutes before a tip and nearly always by 15.
 grid_from = "09:00"
 grid_every_minutes = 15
-pre_tip_minutes = 30
+pre_tip_minutes = 15
 # The books give each game a start time, usually 10 minutes after the NBA's listed time, and take bets
 # until then. Game lines are also pulled 5 minutes and 1 minute before it. The last is the closing line.
 also_before_start_minutes = [5]

@@ -94,7 +94,7 @@ def test_a_book_that_is_not_active_is_not_asked_for_and_a_bad_key_is_refused(hom
 # The day's snapshots.
 
 
-def test_a_game_day_gets_the_grid_and_a_snapshot_half_an_hour_before_each_tip() -> None:
+def test_a_game_day_gets_the_grid_and_a_snapshot_a_quarter_of_an_hour_before_each_tip() -> None:
     pulls = planned(fridays_games(), {})
     lines = [pull for pull in pulls if pull.endpoint == "odds"]
     # Every 15 minutes from 9:00 AM to the 7:00 PM tip. The pre-tip snapshot falls on the grid.
@@ -107,7 +107,7 @@ def test_a_game_day_gets_the_grid_and_a_snapshot_half_an_hour_before_each_tip() 
     assert [pull.slot_at for pull in lines if pull.labeled] == [
         eastern(13, 10),
         eastern(13, 17),
-        eastern(13, 18, 30),
+        eastern(13, 18, 45),
     ]
     # A snapshot must be fetched within five minutes of its time.
     assert {pull.expires_at - pull.due_at for pull in lines if pull.expires_at} == {timedelta(minutes=5)}
@@ -160,7 +160,7 @@ def test_each_game_gets_three_prop_calls_of_seventeen_markets() -> None:
         # The afternoon, pre-tip and closing snapshots.
         assert [pull.slot_at for pull in mine] == [
             eastern(13, 17),
-            TIP - timedelta(minutes=30),
+            TIP - timedelta(minutes=15),
             START - timedelta(minutes=1),
         ]
         assert all(pull.label == f"{game.away}-at-{game.home}_{game.game_id}" for pull in mine)
@@ -171,7 +171,7 @@ def test_each_game_gets_three_prop_calls_of_seventeen_markets() -> None:
 def test_an_early_game_has_no_afternoon_props_and_no_group_means_no_call() -> None:
     early = [replace(fridays_games()[0], tip_at=eastern(13, 15))]
     props = [pull for pull in planned(early, {}) if pull.endpoint == "event_odds"]
-    assert [pull.slot_at for pull in props] == [eastern(13, 14, 30)]
+    assert [pull.slot_at for pull in props] == [eastern(13, 14, 45)]
 
     books = odds.catalog(SEEDS)
     quiet = ODDS.model_copy(update={"props": ODDS.props.model_copy(update={"afternoon": [], "pre_tip": []})})

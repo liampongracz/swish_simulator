@@ -433,7 +433,7 @@ def test_missed_labeled_snapshots_are_bought_back_the_next_morning(
     assert bought == [
         "2026-11-13T15:00:00Z",
         "2026-11-13T22:00:00Z",
-        "2026-11-13T23:30:00Z",
+        "2026-11-13T23:45:00Z",
         "2026-11-14T00:09:00Z",
     ]
     assert odds_asked(transport) == ["historical_odds"] * 4

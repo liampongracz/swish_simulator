@@ -68,7 +68,7 @@ def test_a_timed_run_that_does_not_load_never_opens_the_database(
     # The react lane's load then lists the file and brings the day's pulls up to date.
     output = run("load-logs", "--changed")
     assert output == (
-        "1 new file added to the list of archive files.\n285 pulls brought up to date in the pull log.\n"
+        "1 new file added to the list of archive files.\n289 pulls brought up to date in the pull log.\n"
     )
     assert manifest_rows(home) == before + 1
 
@@ -80,7 +80,7 @@ def test_the_changed_load_touches_only_the_days_whose_files_changed(
     paths = repo_paths(home)
     rules = load_settings(paths).collectors.daily
     # This is the first changed load, so it loads the one day there is.
-    assert pull_log.load_changed(paths, rules, time.now()) == 285
+    assert pull_log.load_changed(paths, rules, time.now()) == 289
     assert list(json.loads(paths.plans_loaded_file.read_text())) == ["2026-11-13"]
 
     # Nothing has changed since, so the next one writes nothing, and doesn't need the database.
@@ -96,7 +96,7 @@ def test_the_changed_load_touches_only_the_days_whose_files_changed(
     run("daily")
     saturday = plans.read_plan(paths, date(2026, 11, 14))
     assert saturday is not None
-    assert pull_log.load_changed(paths, rules, time.now()) == 285 + len(saturday.pulls)
+    assert pull_log.load_changed(paths, rules, time.now()) == 289 + len(saturday.pulls)
 
     # A timed pull adds a line to Saturday's record of tries, and only Saturday is loaded again.
     run("timed", "--no-load")

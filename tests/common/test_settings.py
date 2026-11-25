@@ -173,7 +173,7 @@ def test_the_repositorys_own_settings_files_load(home: Path) -> None:
     assert (timed.injury_every_minutes, timed.injury_try_after_seconds) == (15, [60, 120, 300, 600])
     assert (timed.injury_from, timed.injury_to, timed.injury_history_from) == ("09:00", "23:00", "2021-22")
     assert (timed.lineups_from, timed.lineups_every_minutes) == ("09:00", 5)
-    assert (timed.lineups_every_minute_from, timed.lineups_every_minute_to) == (45, 15)
+    assert (timed.lineups_every_minute_from, timed.lineups_every_minute_to) == (45, 10)
     assert (timed.referees_from, timed.referees_every_minutes, timed.referees_retry_seconds) == (
         "08:45",
         60,
@@ -224,7 +224,7 @@ def test_a_host_whose_gap_is_not_a_range_stops_the_program(home: Path) -> None:
         ),
         ("injury_try_after_seconds = [60, 120, 300, 600]", "injury_try_after_seconds = []", "at least 1"),
         (
-            "lineups_every_minute_to = 15",
+            "lineups_every_minute_to = 10",
             "lineups_every_minute_to = 50",
             "lineups_every_minute_to must not be more than lineups_every_minute_from",
         ),
@@ -285,7 +285,7 @@ def test_odds_rules_that_make_no_sense_stop_the_program(
 
 def test_the_odds_rules_are_read(home: Path) -> None:
     odds = load_settings(make_paths(home, Environment.DEV)).collectors.odds
-    assert (odds.grid_from, odds.grid_every_minutes, odds.pre_tip_minutes) == ("09:00", 15, 30)
+    assert (odds.grid_from, odds.grid_every_minutes, odds.pre_tip_minutes) == ("09:00", 15, 15)
     assert (odds.also_before_start_minutes, odds.closing_minutes) == ([5], 1)
     assert (odds.morning_at, odds.afternoon_at) == ("10:00", "17:00")
     assert (odds.reserve_credits, odds.buy_back_days) == (2000, 1)
