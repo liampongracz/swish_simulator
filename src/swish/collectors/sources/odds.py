@@ -90,6 +90,9 @@ SNAPSHOT_WITHIN = timedelta(minutes=5)
 BUY_BACK_WITHIN = timedelta(days=7)
 # The books' start time is taken as a game's only when it is this close to the NBA's listed time.
 _SAME_GAME_WITHIN = timedelta(hours=3)
+# A past snapshot taken this close to a game's start says nothing of it: the books are by then setting
+# the minute the game really starts.
+_SETTLING = timedelta(minutes=5)
 # A response that fails its check was charged all the same, so it is not asked for a second time: this
 # wait is longer than any odds pull stays open. The response is kept under _rejected for a look.
 _ASK_AGAIN_SECONDS = (BUY_BACK_WITHIN + timedelta(days=1)).total_seconds()
@@ -244,11 +247,14 @@ def _is_team(full: Any, name: str) -> bool:
     return bool(name) and (full == name or full.endswith(" " + name))
 
 
-def match(games: Sequence[Game], events: Any, fetched_at: datetime) -> dict[str, Listed]:
+def match(
+    games: Sequence[Game], events: Any, fetched_at: datetime, lead: timedelta = timedelta(0)
+) -> dict[str, Listed]:
     """Find the schedule's games in a game-line response, by their teams and their time.
 
     A game that had started when the response was fetched is left out: by then its start time is the
-    real one and no longer the one the books planned for.
+    real one and no longer the one the books planned for. With ``lead``, so is a game due to start
+    within that long of the fetch.
     """
     found: dict[str, Listed] = {}
     if not isinstance(events, list):
@@ -257,7 +263,7 @@ def match(games: Sequence[Game], events: Any, fetched_at: datetime) -> dict[str,
         if not isinstance(event, dict):
             continue
         starts_at, event_id = _time(event.get("commence_time")), str(event.get("id"))
-        if starts_at is None or starts_at <= fetched_at or not _EVENT_ID.fullmatch(event_id):
+        if starts_at is None or starts_at <= fetched_at + lead or not _EVENT_ID.fullmatch(event_id):
             continue
         for game in games:
             if (
@@ -473,13 +479,20 @@ def past(pull: PlannedPull, reason: str = "backfill") -> PlannedPull:
 def past_listings(paths: Paths, season: str, day: date, games: Sequence[Game]) -> dict[str, Listed]:
     """What a past day's saved game-line snapshots say of each game, by its NBA game ID.
 
-    As for a live day, the first snapshot that lists a game decides. A snapshot's own time stands in
-    for the fetch time, so a game that had started by then is left out.
+    The whole day is known, so the last snapshot taken before a game started decides. When the books
+    moved a game's start during the day, as they do when they had it at the wrong time, the closing
+    snapshot is then planned around the start they settled on. A snapshot's own time stands in for the
+    fetch time. A snapshot taken in the last five minutes before a game's start doesn't count for it:
+    by then the books are setting the minute the game really starts, which would move the closing
+    snapshot by a minute and buy the same snapshot twice.
     """
     found: dict[str, Listed] = {}
     wanted = [game for game in games if game.tip_at is not None]
     saved = saved_on(paths, SOURCE, BOUGHT_BACK, season, day)
-    for companion in sorted(saved, key=lambda each: (each.slot_at or each.fetched_at, each.file_id)):
+    newest_first = sorted(
+        saved, key=lambda each: (each.slot_at or each.fetched_at, each.file_id), reverse=True
+    )
+    for companion in newest_first:
         left = [game for game in wanted if game.game_id not in found]
         if not left:
             break
@@ -489,7 +502,7 @@ def past_listings(paths: Paths, season: str, day: date, games: Sequence[Game]) -
             continue
         taken_at = _time(whole.get("timestamp")) if isinstance(whole, dict) else None
         if taken_at is not None:
-            found.update(match(left, whole.get("data"), taken_at))
+            found.update(match(left, whole.get("data"), taken_at, _SETTLING))
     return found
 
 

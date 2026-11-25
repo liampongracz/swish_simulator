@@ -15,9 +15,11 @@ Props are bought one game at a time, at the snapshots a step names.
   is not asked for again. An ask The Odds API says it has nothing for is written to a small log beside
   the host state files, and is not asked for again either.
 - **The books' start times.** A day's closing snapshots and its prop calls need what the day's game-line
-  snapshots say of each game: when the books had it start, and its ID at The Odds API. So a day's game
-  lines are bought in two rounds, and its props only once its game lines are in. A game the books
-  never listed has no line to close and no props to ask for.
+  snapshots say of each game: when the books had it start, and its ID at The Odds API. The last
+  snapshot before the game started decides, so a start the books moved during the day is the one the
+  closing snapshot is planned around. So a day's game lines are bought in two rounds, and its props
+  only once its game lines are in. A game the books never listed has no line to close and no props to
+  ask for.
 - **Days the live collectors had.** A day whose own plan holds odds pulls was collected live, and a day
   that isn't over yet still will be. The backfill leaves both alone.
 - **Credits.** Every answer says how many credits remain. The backfill stops before a step the
@@ -217,11 +219,13 @@ class Shelf:
             )
         return self._settled[season, day]
 
-    def forget(self, season: str, day: date) -> None:
-        """Read the day afresh next time, because something was just saved for it."""
+    def forget(self, season: str, day: date, lines: bool = True) -> None:
+        """Read the day afresh next time, because something was just saved for it. What the day's
+        snapshots list, and whether they are all in, change only when game lines were saved."""
         self._held.pop((season, day), None)
-        self._listed.pop((season, day), None)
-        self._settled.pop((season, day), None)
+        if lines:
+            self._listed.pop((season, day), None)
+            self._settled.pop((season, day), None)
 
     def note_not_there(self, pull: PlannedPull, at: datetime, detail: str) -> None:
         """Write down that The Odds API has nothing for an ask, so no later run asks again."""
@@ -332,6 +336,10 @@ def plan_day(
 
     settled = shelf.settled(season, day, grid)
     listed = shelf.listed(season, day, playing)
+    if step.rule.lines and not settled and not price:
+        # Until the grid is in, the last snapshot before each start isn't known, so a start read from
+        # part of the day could be one the books later moved. Only the grid is bought.
+        listed = {}
     assumed = price and not settled
     if not step.rule.lines and not settled and not price:
         return DayWork(step, season, day, needs_lines=True)
@@ -417,7 +425,7 @@ def _buy_day(
             stop.bought = bought
             raise
         finally:
-            shelf.forget(work.season, work.day)
+            shelf.forget(work.season, work.day, lines=work.step.rule.lines)
         work = plan_day(shelf, work.step, work.season, work.day, games, rules, books)
     bought.work = work
     return bought
