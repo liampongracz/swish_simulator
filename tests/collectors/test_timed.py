@@ -111,7 +111,7 @@ def test_a_run_with_no_plan_yet_plans_the_day_from_the_saved_schedule(
     assert Counter(pull.collector for pull in report.timed) == {
         "injuries": 96,
         "referees": 11,
-        "lineups": 145,
+        "lineups": 149,
     }
     # The polls come first, since a late poll is lost, and then the reports from 6:00 to 8:45.
     assert transport.asked() == ["referee_assignments", "daily_lineups", *["injury_report"] * 12]
@@ -120,7 +120,7 @@ def test_a_run_with_no_plan_yet_plans_the_day_from_the_saved_schedule(
     # The daily run then adds its own pulls to the same plan, and leaves the timed ones alone.
     morning(home, transport, time)
     plan = plans.read_plan(repo_paths(home), FRIDAY)
-    assert plan is not None and plan.settled and len(plan.pulls) == 33 + 252
+    assert plan is not None and plan.settled and len(plan.pulls) == 33 + 256
 
 
 def test_a_dry_run_fetches_and_writes_nothing(home: Path, transport: SavedResponses) -> None:
@@ -306,8 +306,8 @@ def test_a_full_game_day_is_captured_with_no_missed_pull_and_unchanged_pages_are
     assert all(Status.MISSED not in counts for counts in found.values())
     assert sum(len(each.left) for each in runs) == 0
 
-    # The lineups file was asked for 145 times and saved twice: once at 9:00, once when it changed.
-    assert found["lineups"] == {Status.DONE: 2, Status.UNCHANGED: 143}
+    # The lineups file was asked for 149 times and saved twice: once at 9:00, once when it changed.
+    assert found["lineups"] == {Status.DONE: 2, Status.UNCHANGED: 147}
     assert saved_files(home, "daily_lineups") == [eastern(13, 9, 0), eastern(13, 18, 32)]
     # The referee page was saved once it showed Friday, and was the same at each hourly poll after.
     assert found["referees"] == {Status.DONE: 1, Status.UNCHANGED: 10}
@@ -323,8 +323,8 @@ def test_a_full_game_day_is_captured_with_no_missed_pull_and_unchanged_pages_are
 
     # Nothing was fetched that wasn't kept or found unchanged, and no request was repeated in a hurry.
     outcomes = Counter(outcome.result for each in runs for _, outcome in each.ended)
-    assert outcomes[Result.SAVED] == 2 + 1 + 53 and outcomes[Result.UNCHANGED] == 143 + 10
-    assert outcomes[Result.REJECTED] == sum(outcomes.values()) - 56 - 153 <= 4
+    assert outcomes[Result.SAVED] == 2 + 1 + 53 and outcomes[Result.UNCHANGED] == 147 + 10
+    assert outcomes[Result.REJECTED] == sum(outcomes.values()) - 56 - 157 <= 4
 
 
 def test_the_next_mornings_daily_run_fetches_the_reports_of_the_night_and_completes_the_day(
@@ -347,7 +347,7 @@ def test_the_next_mornings_daily_run_fetches_the_reports_of_the_night_and_comple
     standings = planner.standings(paths, friday, DAILY, time.now())
     assert Counter(each.status for each in standings.values()) == {
         Status.DONE: 33 + 96 + 2 + 1,
-        Status.UNCHANGED: 143 + 10,
+        Status.UNCHANGED: 147 + 10,
     }
 
 
@@ -369,7 +369,7 @@ def test_a_day_nothing_ran_on_has_its_polls_missed_and_its_reports_caught_up(
         by_kind.setdefault(pull.collector, Counter())[standings[pull.key].status] += 1
     assert by_kind["injuries"] == {Status.DONE: 96}
     # A page that is overwritten can't be fetched afterwards. The plan says so, pull by pull.
-    assert by_kind["lineups"] == {Status.MISSED: 145}
+    assert by_kind["lineups"] == {Status.MISSED: 149}
     assert by_kind["referees"] == {Status.MISSED: 11}
     assert saved_files(home, "daily_lineups") == []
 

@@ -107,6 +107,7 @@ class DailySettings(SettingsModel):
 
 
 _CLOCK_TIME = r"^([01]\d|2[0-3]):[0-5]\d$"
+_SEASON = r"^\d{4}-\d{2}$"
 
 
 class TimedSettings(SettingsModel):
@@ -117,6 +118,12 @@ class TimedSettings(SettingsModel):
     # A report is asked for this long after its time, and again at each later wait while it isn't
     # there. Still not there at the last one, it is marked unavailable.
     injury_try_after_seconds: Annotated[list[Annotated[float, Field(ge=0, le=86400)]], Field(min_length=1)]
+    # Only the reports between these Eastern times of day are collected, both times included. Teams
+    # file through the day, and what little is filed overnight is in the morning's first report.
+    injury_from: Annotated[str, Field(pattern=_CLOCK_TIME)]
+    injury_to: Annotated[str, Field(pattern=_CLOCK_TIME)]
+    # The backfill fetches the reports of every season from this one on.
+    injury_history_from: Annotated[str, Field(pattern=_SEASON)]
     # The lineups file is polled this often from this Eastern time to the last tip of the day,
     lineups_from: Annotated[str, Field(pattern=_CLOCK_TIME)]
     lineups_every_minutes: Annotated[int, Field(ge=1, le=60)]
@@ -135,6 +142,8 @@ class TimedSettings(SettingsModel):
             raise ValueError("injury_every_minutes must divide an hour evenly, such as 15")
         if sorted(self.injury_try_after_seconds) != self.injury_try_after_seconds:
             raise ValueError("injury_try_after_seconds must run from the shortest wait to the longest")
+        if self.injury_to < self.injury_from:
+            raise ValueError("injury_to must not be before injury_from")
         if self.lineups_every_minute_to > self.lineups_every_minute_from:
             raise ValueError("lineups_every_minute_to must not be more than lineups_every_minute_from")
         return self
@@ -154,9 +163,6 @@ class PropsSettings(SettingsModel):
     afternoon: _GROUPS
     pre_tip: _GROUPS
     closing: _GROUPS
-
-
-_SEASON = r"^\d{4}-\d{2}$"
 
 
 class BackfillStepSettings(SettingsModel):

@@ -10,7 +10,8 @@ raw archive, records every pull and catches up after a gap. The timed run fetche
 lineups file, the referee page and the odds and prop snapshots at their minutes. In the live copy the
 scheduler starts both: the bulk lane runs the daily run as the first step of the morning chain, and the
 fetch lane starts the timed run every minute. Of the backfill, the games (`swish collect games`) and
-the odds and props (`swish collect backfill odds`) are built. Past injury reports are still to come.
+the odds and props (`swish collect backfill odds`) and the injury reports
+(`swish collect backfill injuries`) are built.
 
 ## What is here
 
@@ -23,12 +24,13 @@ the odds and props (`swish collect backfill odds`) are built. Past injury report
 | `sources/games.py` | The games collector: the eight files of a finished game, their checks, and the live box score that stands in for a summary box score the NBA doesn't have. |
 | `gaps.py` | The list of known gaps: game files the NBA doesn't have, or has with something wrong in them. |
 | `audit.py` | The audit: reads a game's saved files side by side and finds what a check on one file can't see. |
-| `sources/injuries.py` | The injury report collector: one PDF for every quarter of an hour. |
+| `sources/injuries.py` | The injury report collector: one PDF for every quarter of an hour of the daytime. |
 | `sources/lineups.py` | The lineups collector: polls of the NBA's daily lineups file. |
 | `sources/referees.py` | The referees collector: polls of the referee assignments page. |
 | `sources/odds.py` | The odds collector: game lines and player props from The Odds API, what each call costs, and the credit counts. |
 | `credits.py` | Adds up a day's odds calls: planned, charged, and how close each closing snapshot came. |
 | `odds_backfill.py` | The odds backfill: past seasons' game lines and props, bought step by step from the historical endpoints. |
+| `injury_backfill.py` | The injury report backfill: past seasons' reports, fetched from the NBA's server day by day. |
 | `plans.py` | The plan files: each day's list of pulls, and the record of every try at them. Hands out pull IDs. |
 | `planner.py` | Which pulls a day should hold, where each one stands, and the first day that isn't complete. |
 | `daily.py` | The daily run: schedule first, then every day from the first open one to today, in order. |
@@ -128,11 +130,13 @@ plan beside the morning's, each with the minute it is due:
 
 | Source | Asked | Kept |
 | --- | --- | --- |
-| Injury reports | One PDF for every quarter of an hour, all day. Asked a minute after its time, then again at 2, 5 and 10 minutes while it isn't there. | Every report. |
-| Lineups file | Every 5 minutes from 9:00 AM Eastern to the last tip, and every minute from 45 to 15 minutes before each tip. | Only a copy that differs from the last one saved. |
+| Injury reports | One PDF for every quarter of an hour from 9:00 AM to 11:00 PM Eastern. Asked a minute after its time, then again at 2, 5 and 10 minutes while it isn't there. | Every report asked for. |
+| Lineups file | Every 5 minutes from 9:00 AM Eastern to the last tip, and every minute from 45 to 10 minutes before each tip. | Only a copy that differs from the last one saved. |
 | Referee page | Hourly from 8:45 AM Eastern to the first tip. Until it shows the day's date it is asked again every 10 minutes. | Only a copy that differs from the last one saved. |
 
 The times are in `config/collectors.toml` under `[timed]`. A day without games has injury reports only.
+The NBA reissues the report through the night too. Those are left out: teams file through the day,
+and what little is filed overnight is in the 9:00 AM report.
 
 - **A run never waits.** It reads the plan file, fetches what is due and ends. A failed request is left
   for the next run, and so is a pull whose host can't be asked yet. One timed run works at a time.
@@ -172,8 +176,8 @@ The Odds API charges credits, so its pulls need leave. **The dev copy plans and 
 
 | Call | When | Cost |
 | --- | --- | --- |
-| Game lines, every listed game in one call | Every 15 minutes from 9:00 AM Eastern to the last tip. 30 minutes before each tip time on the NBA's schedule. 5 minutes and 1 minute before the start time the books give each game. | 3 credits |
-| Player props, one call for each game | 5:00 PM for a game that hasn't tipped, 30 minutes before its tip, and 1 minute before the books' start. | 1 credit for each market that comes back, at most 17 |
+| Game lines, every listed game in one call | Every 15 minutes from 9:00 AM Eastern to the last tip. 15 minutes before each tip time on the NBA's schedule. 5 minutes and 1 minute before the start time the books give each game. | 3 credits |
+| Player props, one call for each game | 5:00 PM for a game that hasn't tipped, 15 minutes before its tip, and 1 minute before the books' start. | 1 credit for each market that comes back, at most 17 |
 | A past game-line snapshot | The morning after one was missed. | 30 credits |
 
 The times are in `config/collectors.toml` under `[odds]`. The books are the rows marked active in
@@ -185,7 +189,7 @@ by their group. A planned pull holds its books and markets, so a plan file says 
   props are planned around the books' time, which is read from the day's first saved response that
   lists the game. They join the plan after that first response, so the morning's plan is two
   snapshots short for each tip time. A game the books never list gets none.
-- **Labeled snapshots** are the ones the backtests and the scoring use: 10:00 AM, 5:00 PM, 30 minutes
+- **Labeled snapshots** are the ones the backtests and the scoring use: 10:00 AM, 5:00 PM, 15 minutes
   before each tip, and the closing one. A game-line snapshot must be fetched within five minutes of
   its time, and the closing one before the books' start. After that it is `missed`.
 - **Buying back.** The next morning's `swish collect daily` buys each labeled game-line snapshot that
@@ -222,10 +226,14 @@ land in `data/live/archive` and are bought once. Typed in the working clone with
 unless `--spend` is given, which is for a day or two while testing.
 
 - **A past day gets a live day's snapshots.** The same code plans both: game lines every 15 minutes
-  from 9:00 AM Eastern to the last tip, 30 minutes before each tip, and one minute before the start
+  from 9:00 AM Eastern to the last tip, 15 minutes before each tip, and one minute before the start
   the books gave each game. Only the extra live snapshot five minutes before the start is left out.
   The Odds API keeps a snapshot every five minutes and answers with the latest one at or before the
   time asked for. The answer says which it is, and that time is when its prices were known.
+- **The pre-tip snapshot is 15 minutes before the tip.** It was 30 until the first nights of live
+  lineups files showed confirmed starters are rarely posted by then. For a game that tips on the hour
+  or the half hour both times are on the grid. A game-line snapshot bought at 30 minutes for another
+  tip time stays in the archive as one more point on the day's curve.
 - **Steps**, in `config/collectors.toml` under `[[odds.backfill.steps]]`, are bought in order, each for
   every season before the next begins: the game lines, standard props at closing, standard props
   before the tip and in the afternoon, alternate props at closing, first-quarter and first-basket
@@ -265,6 +273,51 @@ unless `--spend` is given, which is for a day or two while testing.
   backfill call at most. A call that gets no usable answer, such as one refused for coming too fast,
   is tried again after 5, 15 and 30 seconds, and the next call waits 5 seconds. The run ends at the
   first call that fails every try, and after three answers in a row that fail their check.
+- **While it runs**, the Mac is kept awake as long as its lid is open. A deploy waits for live
+  programs to end, so stop the backfill with Ctrl-C before deploying and start it again after.
+
+## The injury report backfill
+
+```
+uv run swish live collect schedule --season 2021-22         # once for each past season, if it isn't saved
+uv run swish live collect backfill injuries --dry-run        # every season's days and reports. Fetches nothing
+uv run swish live collect backfill injuries --from 2021-10-19 --to 2021-10-19   # one day, to see it work
+uv run swish live collect backfill injuries                  # every season from 2021-22 on, oldest first
+uv run swish live collect backfill injuries --season 2024-25                    # one season
+```
+
+`swish collect backfill injuries` fetches past seasons' injury reports, which the NBA still serves. It
+costs nothing, and it runs from the live copy so the files land in `data/live/archive`. The reports are
+what the model of who plays is fitted on, and what a backtest reads as of its cutoff.
+
+- **A past day gets a live day's reports**: the ones from `injury_from` to `injury_to`, 9:00 AM to
+  11:00 PM Eastern. Until December 22, 2025 the NBA issued one report an hour, named by the hour
+  (`05PM`), so such a day has 15. Since then there is one every 15 minutes (`05_15PM`), and a day has 57.
+- **Which days.** Each season from the day before its first game, since teams file the day before they
+  play, to the day of its last. Without options, every season from `injury_history_from` to this one.
+  `--season` names seasons, and `--from` and `--to` narrow it to dates. A day whose own plan holds
+  injury pulls was collected live and is left to the daily run's catch-up, and so is a day that isn't
+  over.
+- **The schedule comes first.** A season's days come from its saved schedule, so the command names any
+  season whose schedule isn't saved in this copy and stops.
+- **Nothing is fetched twice.** A report is done when the archive holds it, whether the backfill or a
+  live run saved it, so the command can be stopped with Ctrl-C at any moment and run again. It keeps no
+  plan files and writes nothing to the pull log. Each file is saved in its date's folder with the
+  report's own time as its `slot_at` and the reason `backfill`, so nothing reads its fetch time as the
+  time it was known.
+- **A report the NBA doesn't have**, as on the days of the All-Star break, is written to
+  `state/injury_backfill.jsonl` and not asked for again.
+- **Refused is not the same as not there.** The host answers 403 for a report it doesn't have, which is
+  also how it would turn a computer away. So when a whole day comes back as not there, the newest saved
+  report is asked for once more. If the host says it doesn't have that one either, the run ends and
+  nothing of that day is written down. With no saved report to check by, the day is asked for again by
+  the next run.
+- **Pace.** One request a second, the host's own rule in `config/collectors.toml`, and `--gap` changes it
+  for one run. A request that gets no usable answer is left for the next run and the next request waits
+  5 seconds. The run ends after five of them in a row, and after three answers in a row that aren't
+  PDFs.
+- **Size.** A report is about 96 kilobytes and a PDF doesn't compress. Five seasons come to about
+  27,000 files and 2.6 GB, and the dry run gives the figure for what is left.
 - **While it runs**, the Mac is kept awake as long as its lid is open. A deploy waits for live
   programs to end, so stop the backfill with Ctrl-C before deploying and start it again after.
 

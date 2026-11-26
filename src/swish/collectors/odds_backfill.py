@@ -2,7 +2,7 @@
 endpoints, where a call costs ten times a live one.
 
 A past game day is planned by the same code as a live one, so a backtest sees the market history a
-live run would have seen: game lines every 15 minutes from the morning to the last tip, 30 minutes
+live run would have seen: game lines every 15 minutes from the morning to the last tip, 15 minutes
 before each tip, and one minute before the start the books gave each game, which is the closing line.
 Props are bought one game at a time, at the snapshots a step names.
 

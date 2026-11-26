@@ -77,10 +77,14 @@ DAILY = DailySettings(
 TIMED = TimedSettings(
     injury_every_minutes=15,
     injury_try_after_seconds=[60, 120, 300, 600],
+    # Around the clock, as the NBA issues them. The repository's own settings collect the daytime ones.
+    injury_from="00:00",
+    injury_to="23:59",
+    injury_history_from="2026-27",
     lineups_from="09:00",
     lineups_every_minutes=5,
     lineups_every_minute_from=45,
-    lineups_every_minute_to=15,
+    lineups_every_minute_to=10,
     referees_from="08:45",
     referees_every_minutes=60,
     referees_retry_seconds=600,
@@ -88,7 +92,7 @@ TIMED = TimedSettings(
 ODDS = OddsSettings(
     grid_from="09:00",
     grid_every_minutes=15,
-    pre_tip_minutes=30,
+    pre_tip_minutes=15,
     also_before_start_minutes=[5],
     closing_minutes=1,
     morning_at="10:00",
@@ -479,6 +483,10 @@ class SavedResponses:
             "daily_lineups": lineups_file(),
             "referee_assignments": referee_page(),
         }
+        # Injury reports the NBA doesn't have: a request whose address holds one of these is answered
+        # with 403. With ``reports_refused`` every report is, as when the host turns a computer away.
+        self.no_report: set[str] = set()
+        self.reports_refused = False
         # The stand-in for The Odds API. Give it a clock to have it list only the games that are near.
         self.odds = OddsApi()
 
@@ -500,6 +508,10 @@ class SavedResponses:
             return self.odds.get(request, self.schedule)
         if endpoint == "scheduleleaguev2":
             return Answer(200, self.schedule, {"Content-Type": "application/json", "Set-Cookie": "a=b"})
+        if endpoint == "injury_report" and (
+            self.reports_refused or any(part in request.url for part in self.no_report)
+        ):
+            return Answer(403, b"<html>Access Denied</html>")
         if endpoint in self.pages:
             return Answer(200, self.pages[endpoint])
         game = game_of(request)

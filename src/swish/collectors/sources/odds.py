@@ -23,7 +23,7 @@ When the snapshots are taken:
 
 - on a grid, every 15 minutes from the morning to the last tip of the day. A snapshot that can't be
   fetched within five minutes of its time is missed;
-- 30 minutes before each tip time on the NBA's schedule, which is when the final run is priced;
+- 15 minutes before each tip time on the NBA's schedule, which is when the pre-tip run is priced;
 - 5 minutes and 1 minute before the start time the books give each game. The NBA lists a game on the
   hour or the half hour, and the books usually have it start 10 minutes later and take bets until
   then, so the last snapshot before that is the closing line. The books' start time is read from the
@@ -415,7 +415,7 @@ def planned(
         game_start = starts[game.game_id]
         if game_start is not None:
             asks.append((game_start - closing, rules.props.closing, game_start))
-        # Two snapshots at the same minute, as for a game that tips at half past five, are one call.
+        # Two snapshots at the same minute, as for a game that tips at a quarter past five, are one call.
         groups: dict[datetime, list[str]] = {}
         ends: dict[datetime, datetime] = {}
         for at, names, end in asks:

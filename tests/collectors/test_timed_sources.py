@@ -102,13 +102,13 @@ def test_the_lineups_file_is_polled_every_five_minutes_and_every_minute_before_a
     assert {game.tip_at for game in games} == {SEVEN}
     times = lineups.poll_times(FRIDAY, games, TIMED)
 
-    # Every five minutes from 9 AM to the 7 PM tip is 121 polls. Every minute from 6:15 to 6:45 adds 24.
-    assert (times[0], times[-1], len(times)) == (eastern(13, 9), SEVEN, 121 + 24)
-    assert eastern(13, 6 + 12, 14) not in times and eastern(13, 6 + 12, 46) not in times
-    assert all(eastern(13, 18, minute) in times for minute in range(15, 46))
+    # Every five minutes from 9 AM to the 7 PM tip is 121 polls. Every minute from 6:15 to 6:50 adds 28.
+    assert (times[0], times[-1], len(times)) == (eastern(13, 9), SEVEN, 121 + 28)
+    assert eastern(13, 6 + 12, 14) not in times and eastern(13, 6 + 12, 51) not in times
+    assert all(eastern(13, 18, minute) in times for minute in range(15, 51))
 
     pulls = lineups.planned(FRIDAY, games, TIMED, "2026-27")
-    assert len(pulls) == 145 and all(pull.timed and pull.due_at == pull.slot_at for pull in pulls)
+    assert len(pulls) == 149 and all(pull.timed and pull.due_at == pull.slot_at for pull in pulls)
     # A poll gives way to the next one, and the last has five minutes.
     assert [pull.expires_at for pull in pulls[:-1]] == [pull.due_at for pull in pulls[1:]]
     assert pulls[-1].expires_at == SEVEN + timedelta(minutes=5)
@@ -199,7 +199,7 @@ def test_a_game_days_plan_holds_all_three_and_a_day_without_games_only_injury_re
     assert not any(pull.timed for pull in plain)
     timed = [pull for pull in pulls if pull.timed]
     assert [pull for pull in pulls if not pull.timed] == plain
-    assert by_kind(timed) == {"injuries": 96, "referees": 11, "lineups": 145}
+    assert by_kind(timed) == {"injuries": 96, "referees": 11, "lineups": 149}
     assert len({pull.key for pull in pulls}) == len(pulls)
 
     quiet, _ = planner.wanted(MONDAY, schedules, DAILY, TIMED)

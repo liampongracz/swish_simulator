@@ -171,8 +171,9 @@ def test_the_repositorys_own_settings_files_load(home: Path) -> None:
     assert (daily.retry_turned_down_seconds, daily.give_up_after_seconds) == (3600, 86400)
     timed = settings.collectors.timed
     assert (timed.injury_every_minutes, timed.injury_try_after_seconds) == (15, [60, 120, 300, 600])
+    assert (timed.injury_from, timed.injury_to, timed.injury_history_from) == ("09:00", "23:00", "2021-22")
     assert (timed.lineups_from, timed.lineups_every_minutes) == ("09:00", 5)
-    assert (timed.lineups_every_minute_from, timed.lineups_every_minute_to) == (45, 15)
+    assert (timed.lineups_every_minute_from, timed.lineups_every_minute_to) == (45, 10)
     assert (timed.referees_from, timed.referees_every_minutes, timed.referees_retry_seconds) == (
         "08:45",
         60,
@@ -202,6 +203,7 @@ def test_a_host_whose_gap_is_not_a_range_stops_the_program(home: Path) -> None:
         '[daily]\nstarts_at = "06:00"\nrepull_after_days = 2\nretry_turned_down_seconds = 3600\n'
         "give_up_after_seconds = 86400\nrecheck_days = 14\n"
         "[timed]\ninjury_every_minutes = 15\ninjury_try_after_seconds = [60, 120, 300, 600]\n"
+        'injury_from = "09:00"\ninjury_to = "23:00"\ninjury_history_from = "2021-22"\n'
         'lineups_from = "09:00"\nlineups_every_minutes = 5\nlineups_every_minute_from = 45\n'
         'lineups_every_minute_to = 15\nreferees_from = "08:45"\nreferees_every_minutes = 60\n'
         "referees_retry_seconds = 600\n" + ODDS_TABLE,
@@ -222,10 +224,13 @@ def test_a_host_whose_gap_is_not_a_range_stops_the_program(home: Path) -> None:
         ),
         ("injury_try_after_seconds = [60, 120, 300, 600]", "injury_try_after_seconds = []", "at least 1"),
         (
-            "lineups_every_minute_to = 15",
+            "lineups_every_minute_to = 10",
             "lineups_every_minute_to = 50",
             "lineups_every_minute_to must not be more than lineups_every_minute_from",
         ),
+        ('injury_to = "23:00"', 'injury_to = "08:00"', "injury_to must not be before injury_from"),
+        ('injury_from = "09:00"', 'injury_from = "9 AM"', "injury_from"),
+        ('injury_history_from = "2021-22"', 'injury_history_from = "2021"', "injury_history_from"),
         ('lineups_from = "09:00"', 'lineups_from = "9 AM"', "lineups_from"),
         ("referees_retry_seconds = 600", "referees_retry_seconds = 5", "referees_retry_seconds"),
     ],
@@ -280,7 +285,7 @@ def test_odds_rules_that_make_no_sense_stop_the_program(
 
 def test_the_odds_rules_are_read(home: Path) -> None:
     odds = load_settings(make_paths(home, Environment.DEV)).collectors.odds
-    assert (odds.grid_from, odds.grid_every_minutes, odds.pre_tip_minutes) == ("09:00", 15, 30)
+    assert (odds.grid_from, odds.grid_every_minutes, odds.pre_tip_minutes) == ("09:00", 15, 15)
     assert (odds.also_before_start_minutes, odds.closing_minutes) == ([5], 1)
     assert (odds.morning_at, odds.afternoon_at) == ("10:00", "17:00")
     assert (odds.reserve_credits, odds.buy_back_days) == (2000, 1)
