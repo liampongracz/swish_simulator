@@ -26,6 +26,27 @@ uv run python -m scripts.probe_c1 report          print the summary again
 - **The lineups watch:** start it before the day's lineups are posted, early in the morning, with the Mac
   on power and its lid open. It asks macOS not to sleep while it runs.
 
+## probe_r1
+
+A probe for the Reference collector, run once from the laptop before the collector is built: what
+stats.nba.com's roster, coach, draft and player calls really serve.
+
+```
+uv run python -m scripts.probe_r1 plan      what it asks for; fetches nothing
+uv run python -m scripts.probe_r1 run       the checks, 50 requests, about 3 minutes
+uv run python -m scripts.probe_r1 report    print the summary again
+```
+
+- **What it answers:** whether a finished season's team roster is the roster at the season's end or
+  everyone who was on it, with five players traded during 2024-25 and three teams that changed head
+  coach as the test. How far back the roster's fields and coaches go. How many picks the draft history
+  holds, and which seasons of the combine have wingspan and reach. What the calls that list many
+  players at once hold, as a fallback for players a roster misses.
+- **Where the results go:** `data/dev/probes/r1`. `summary.md` is the page to read, `results/` holds
+  what each check measured, and `raw/` holds every response as it arrived.
+- **Nothing is fetched twice:** it uses the C1 probe's fetcher, so a rerun reads the kept copies, and
+  `run --fresh` asks again for everything.
+
 ## probe_j1
 
 Step J1 of the [Scheduler](https://docs.google.com/document/d/1dSMqilE7oqz1ozIgC_x8L93159iwZ1p5DiAaTuVWcJY/edit?tab=t.6kw4h0apl3z0)
