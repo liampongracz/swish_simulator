@@ -34,7 +34,7 @@ from tests.helpers import FAKE_KEY, FakeClock, repo_paths
 
 # These tests were written when every report of the day was collected, and most start before the
 # first one the settings now name.
-pytestmark = pytest.mark.usefixtures("reports_all_day")
+pytestmark = pytest.mark.usefixtures("reports_all_day", "no_reference_files")
 
 
 @pytest.fixture

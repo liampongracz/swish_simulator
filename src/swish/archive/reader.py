@@ -76,6 +76,27 @@ def newest(paths: Paths, source: str, endpoint: str, season: str | None) -> Comp
     return None
 
 
+def saved_in_season(paths: Paths, source: str, endpoint: str, season: str | None) -> list[Companion]:
+    """Every good file of an endpoint for a season, whichever dates they are filed under, oldest first.
+    A companion whose file has been deleted doesn't count.
+
+    For files that are about no date, such as a team's roster, which are filed under the day they were
+    fetched on.
+    """
+    folder = paths.archive / layout.check_folder_name("source", source)
+    folder = folder / layout.check_folder_name("endpoint", endpoint) / layout.check_season(season)
+    if not folder.is_dir():
+        return []
+    found = [
+        read_companion(file)
+        for day in folder.iterdir()
+        if day.is_dir()
+        for file in day.glob(f"*{layout.COMPANION_SUFFIX}")
+        if file.with_name(file.name.removesuffix(layout.COMPANION_SUFFIX)).is_file()
+    ]
+    return sorted(found, key=lambda companion: (companion.fetched_at, companion.file_id))
+
+
 def file_of(paths: Paths, companion: Companion) -> Path:
     """Where the companion's file is on disk."""
     return paths.archive / companion.path

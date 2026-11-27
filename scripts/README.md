@@ -42,6 +42,9 @@ uv run python -m scripts.probe_r1 report    print the summary again
   coach as the test. How far back the roster's fields and coaches go. How many picks the draft history
   holds, and which seasons of the combine have wingspan and reach. What the calls that list many
   players at once hold, as a fallback for players a roster misses.
+- **What it found,** on 27 November 2026: a past roster is the roster at the season's end, its coaches
+  are a later staff still, and every other call serves what the collector needs. The findings are in
+  `src/swish/collectors/README.md`, section "Reference data".
 - **Where the results go:** `data/dev/probes/r1`. `summary.md` is the page to read, `results/` holds
   what each check measured, and `raw/` holds every response as it arrived.
 - **Nothing is fetched twice:** it uses the C1 probe's fetcher, so a rerun reads the kept copies, and

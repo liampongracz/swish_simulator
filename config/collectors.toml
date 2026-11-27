@@ -64,7 +64,20 @@ referees_from = "08:45"
 referees_every_minutes = 60
 referees_retry_seconds = 600
 
-# Game files, reference data, season dashboards and the lineups file. The gap started at 2 to 3 seconds
+# Reference data, from the Data collectors tab, section "Reference data". The 30 team rosters are polled
+# by every morning's daily run, so a signing, a trade or a new coach is dated by the day it showed up.
+#
+#   weekly_on      the day of the week whose plan also holds the files that change slowly: the list of
+#                  every player, the draft history, and the season's draft combine and season totals
+#   history_from   `swish collect backfill reference` fetches the rosters and the season totals of
+#                  every finished season from this one on,
+#   combine_from   and the draft combine from this one on
+[reference]
+weekly_on = "monday"
+history_from = "2010-11"
+combine_from = "2000-01"
+
+# Game files, reference data and the lineups file. The gap started at 2 to 3 seconds
 # and was shortened to see how the host takes it. Lengthen it again if requests start to be refused.
 [hosts."stats.nba.com"]
 min_gap_seconds = 1.0

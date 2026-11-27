@@ -8,7 +8,7 @@ flows: a folder may import only from folders above it, and a test enforces that.
 | `common/` | Paths, settings, the clock, logging and the environment guard. Only this folder knows where anything sits on disk. | Nothing else in swish |
 | `db/` | The one door to the database, the migration runner and the seed loader. | common |
 | `archive/` | Writes and reads raw files, their companion files and the manifest. The raw files themselves live under the data folder. | common and db |
-| `collectors/` | The eight collectors, the day's plan files, pacing and the pull log. | common, db and archive |
+| `collectors/` | The seven collectors, the day's plan files, pacing and the pull log. | common, db and archive |
 | `parsers/` | The nine source parsers, the five builders, name matching and the checks. | common, db and archive |
 | `features/` | The feature builder, with one module for each feature group of the catalog. | common and db |
 | `models/` | The baseline, minutes and possession models: fitting and loading. | common, db and features |

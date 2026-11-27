@@ -73,6 +73,16 @@ def reports_all_day(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def no_reference_files(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Leave the team rosters and the weekly reference files out of every plan. For the tests of the
+    daily and timed commands that count a day's pulls and are about something else. The reference
+    collector's own tests run the same commands with them in."""
+    from swish.collectors.sources import reference
+
+    monkeypatch.setattr(reference, "planned", lambda *what, **how: [])
+
+
+@pytest.fixture
 def home(tmp_path: Path) -> Path:
     """A temporary home folder, in place of ~/projects/NBA_SIM. It doesn't exist until a test makes it."""
     return tmp_path / "NBA_SIM"

@@ -23,6 +23,7 @@ from swish.common import (
     OddsBackfillSettings,
     OddsSettings,
     PropsSettings,
+    ReferenceSettings,
     Settings,
     TimedSettings,
 )
@@ -89,6 +90,8 @@ TIMED = TimedSettings(
     referees_every_minutes=60,
     referees_retry_seconds=600,
 )
+# A short history, so a test of the backfill fetches two seasons of rosters and not sixteen.
+REFERENCE = ReferenceSettings(weekly_on="monday", history_from="2024-25", combine_from="2023-24")
 ODDS = OddsSettings(
     grid_from="09:00",
     grid_every_minutes=15,
@@ -121,7 +124,7 @@ ODDS = OddsSettings(
 )
 SETTINGS = Settings(
     local=LocalSettings(odds_api=OddsApiSettings(key=SecretStr(FAKE_KEY))),
-    collectors=CollectorsSettings(hosts=HOSTS, daily=DAILY, timed=TIMED, odds=ODDS),
+    collectors=CollectorsSettings(hosts=HOSTS, daily=DAILY, timed=TIMED, reference=REFERENCE, odds=ODDS),
 )
 
 
@@ -460,11 +463,109 @@ class OddsApi:
         return self._answer(endpoint, event, len(posted) * regions)
 
 
+# The Lakers, whose 2024-25 roster is the saved one, and the player whose details are saved.
+SAVED_TEAM = "1610612747"
+SAVED_PLAYER = "1629029"
+REFERENCE_ENDPOINTS = (
+    "commonteamroster",
+    "leaguedashplayerstats",
+    "draftcombinestats",
+    "drafthistory",
+    "playerindex",
+    "commonplayerinfo",
+)
+
+
+def stats_answer(name: str, headers: list[str], rows: list[list[Any]]) -> bytes:
+    """An answer in the shape stats.nba.com gives: one table of rows under its column names."""
+    return json.dumps({"resultSets": [{"name": name, "headers": headers, "rowSet": rows}]}).encode()
+
+
+class ReferenceData:
+    """A stand-in for the stats.nba.com endpoints the reference collector asks.
+
+    Every team's roster is the Lakers' saved one of 2024-25 with the team and the season asked for
+    written in, and its players given IDs of the team's own, so no player is on two teams. The Lakers
+    keep their real players. The combine and a player's details are the saved answers with the season
+    or the player written in. The season totals, the draft history and the player index are too big
+    to save, so they are built here: the totals list every player on a roster and those in
+    ``waived``, who played and are on none.
+    """
+
+    def __init__(self) -> None:
+        # Players who played in every season and are on no roster.
+        self.waived: list[int] = [9001, 9002, 9003]
+        # Seasons whose totals come back with no players, as before a season's first game.
+        self.not_begun: set[str] = set()
+
+    def _players(self, team_id: str) -> list[int]:
+        real = [
+            row[14]
+            for row in json.loads(saved(f"nba_stats/commonteamroster_{SAVED_TEAM}_2024-25"))["resultSets"][0][
+                "rowSet"
+            ]
+        ]
+        if team_id == SAVED_TEAM:
+            return real
+        base = (int(team_id) - 1610612700) * 100
+        return [base + number for number in range(len(real))]
+
+    def everyone(self) -> list[int]:
+        """Every player on one of the 30 rosters."""
+        from swish.collectors.sources import reference
+
+        return [player for team_id in reference.TEAMS for player in self._players(team_id)]
+
+    def roster(self, team_id: str, season: str) -> bytes:
+        def write(whole: Any) -> None:
+            players, coaches = whole["resultSets"]
+            for row, player in zip(players["rowSet"], self._players(team_id), strict=True):
+                row[0], row[1], row[14] = int(team_id), season[:4], player
+            for row in coaches["rowSet"]:
+                row[0], row[1] = int(team_id), season[:4]
+
+        return changed(saved(f"nba_stats/commonteamroster_{SAVED_TEAM}_2024-25"), write)
+
+    def get(self, request: Request) -> Answer:
+        endpoint, asked = endpoint_of(request), request.params
+        if endpoint == "commonteamroster":
+            content = self.roster(asked["TeamID"], asked["Season"])
+        elif endpoint == "leaguedashplayerstats":
+            played = [] if asked["Season"] in self.not_begun else [*self.everyone(), *self.waived]
+            content = stats_answer(
+                "LeagueDashPlayerStats",
+                ["PLAYER_ID", "PLAYER_NAME", "AGE", "GP", "MIN"],
+                [[player, f"Player {player}", 25.0, 60, 1500.0] for player in played],
+            )
+        elif endpoint == "draftcombinestats":
+
+            def season(whole: Any) -> None:
+                for row in whole["resultSets"][0]["rowSet"]:
+                    row[0] = asked["SeasonYear"][:4]
+
+            content = changed(saved("nba_stats/draftcombinestats_2024-25"), season)
+        elif endpoint == "drafthistory":
+            rows = [[number, f"Pick {number}", str(1947 + number // 70)] for number in range(1, 5601)]
+            content = stats_answer("DraftHistory", ["PERSON_ID", "PLAYER_NAME", "SEASON"], rows)
+        elif endpoint == "playerindex":
+            count = 5201 if asked.get("Historical") == "1" else 130
+            rows = [[number, f"Player {number}", "G"] for number in range(1, count + 1)]
+            content = stats_answer("PlayerIndex", ["PERSON_ID", "PLAYER_LAST_NAME", "POSITION"], rows)
+        else:
+
+            def player(whole: Any) -> None:
+                whole["resultSets"][0]["rowSet"][0][0] = int(asked["PlayerID"])
+
+            content = changed(saved(f"nba_stats/commonplayerinfo_{SAVED_PLAYER}"), player)
+        return Answer(200, content, {"Content-Type": "application/json"})
+
+
 class SavedResponses:
     """A transport that answers every request with the saved response for its endpoint.
 
     The saved game files are for one game, so the game ID asked for is written into the answer. The
-    live box score is a stand-in built for the game asked for. Put an
+    live box score is a stand-in built for the game asked for, and ``reference`` answers for the
+    reference collector's endpoints. Put an
     answer or an error in ``instead`` to have it given once, for the next request to that endpoint, put
     content in ``always`` to have an endpoint answer with it every time, and put content in ``for_game``
     to have one file of one game answer with it every time. ``pages`` holds what the injury report, the
@@ -489,6 +590,8 @@ class SavedResponses:
         self.reports_refused = False
         # The stand-in for The Odds API. Give it a clock to have it list only the games that are near.
         self.odds = OddsApi()
+        # The stand-in for the reference collector's endpoints.
+        self.reference = ReferenceData()
 
     def asked(self, host: str | None = None) -> list[str]:
         """The endpoints asked for, in order."""
@@ -514,6 +617,8 @@ class SavedResponses:
             return Answer(403, b"<html>Access Denied</html>")
         if endpoint in self.pages:
             return Answer(200, self.pages[endpoint])
+        if endpoint in REFERENCE_ENDPOINTS:
+            return self.reference.get(request)
         game = game_of(request)
         assert game is not None
         if (endpoint, game) in self.for_game:

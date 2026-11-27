@@ -16,6 +16,7 @@ from swish.archive.reader import (
     read_content,
     rejected_copy,
     saved_copy,
+    saved_in_season,
     saved_on,
     seasons,
 )
@@ -43,6 +44,7 @@ __all__ = [
     "read_content",
     "rejected_copy",
     "saved_copy",
+    "saved_in_season",
     "saved_on",
     "seasons",
     "sync",

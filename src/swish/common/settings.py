@@ -246,12 +246,31 @@ class OddsSettings(SettingsModel):
         return self
 
 
+Weekday = Literal["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+WEEKDAYS: tuple[Weekday, ...] = get_args(Weekday)
+
+
+class ReferenceSettings(SettingsModel):
+    """Reference data: the team rosters polled each morning, the files that change slowly, and how far
+    back the backfill goes."""
+
+    # The day of the week whose plan holds the files that change slowly: the list of every player, the
+    # draft history, and the season's draft combine and season totals.
+    weekly_on: Weekday
+    # `swish collect backfill reference` fetches the team rosters and the season totals of every
+    # finished season from this one on,
+    history_from: Annotated[str, Field(pattern=_SEASON)]
+    # and the draft combine from this one on.
+    combine_from: Annotated[str, Field(pattern=_SEASON)]
+
+
 class CollectorsSettings(SettingsModel):
     """``config/collectors.toml``."""
 
     hosts: dict[str, HostSettings]
     daily: DailySettings
     timed: TimedSettings
+    reference: ReferenceSettings
     odds: OddsSettings
 
 
@@ -274,10 +293,6 @@ class DailyJobsSettings(SettingsModel):
     retry_after_seconds: list[Annotated[float, Field(ge=0, le=86400)]] = [300.0, 900.0, 3600.0]
     # After days asleep, a daily job is run for each day it missed, oldest first, this far back.
     catch_up_days: Annotated[int, Field(ge=0, le=60)] = 7
-
-
-Weekday = Literal["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
-WEEKDAYS: tuple[Weekday, ...] = get_args(Weekday)
 
 
 class JobSettings(SettingsModel):

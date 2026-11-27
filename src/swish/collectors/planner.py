@@ -7,6 +7,7 @@ hours. Its plan lists the pulls due from then on:
 - the eight files of each game played the day before, and the live box score of a game whose summary
   box score the NBA answered with nothing usable;
 - a second pull of the files of each game played two days before, once the NBA has corrected them;
+- the 30 team rosters, and once a week the reference files that change slowly;
 - the pulls made at a set minute: every injury report, and on a game day the polls of the lineups file
   and of the referee page, and the odds and prop snapshots. The timed run fetches those;
 - for a game day that is over, a pull that buys back each labeled odds snapshot it missed.
@@ -36,9 +37,9 @@ from swish.collectors import plans
 from swish.collectors.errors import CollectorError
 from swish.collectors.fetcher import Job, Outcome, Result
 from swish.collectors.plans import Attempt, DayPlan, PlannedPull
-from swish.collectors.sources import games, injuries, lineups, nba, odds, referees, schedule
+from swish.collectors.sources import games, injuries, lineups, nba, odds, referees, reference, schedule
 from swish.collectors.sources.schedule import Schedule
-from swish.common import EASTERN, DailySettings, OddsSettings, Paths, TimedSettings
+from swish.common import EASTERN, DailySettings, OddsSettings, Paths, ReferenceSettings, TimedSettings
 
 
 class Status(StrEnum):
@@ -167,11 +168,14 @@ def plan_day(
     write: bool = True,
     timed: TimedSettings | None = None,
     odds_rules: OddsSettings | None = None,
+    reference_rules: ReferenceSettings | None = None,
 ) -> DayPlan:
     """Plan one day: add what it should hold to its plan file, and return the plan.
 
-    With ``write`` off nothing is written, and the pulls that would be new have no ID. Odds pulls are
-    planned only when ``odds_rules`` is given, which is the caller's leave to spend credits:
+    With ``write`` off nothing is written, and the pulls that would be new have no ID. The team rosters
+    and the weekly reference files are planned only when ``reference_rules`` is given, and the rosters
+    only for a day that isn't over. Odds pulls are planned only when ``odds_rules`` is given, which is
+    the caller's leave to spend credits:
 
     - a day that is still going gets its snapshots;
     - a day that is over, and whose plan already holds odds pulls, gets the ones it should have had
@@ -182,7 +186,10 @@ def plan_day(
     # A game file the NBA answered with nothing usable gets its stand-in, on the first run after.
     pulls.extend(games.stand_ins(paths, pulls))
     existing = plans.read_plan(paths, day)
-    over = now >= day_start(day + timedelta(days=1), rules)
+    start, end = day_start(day, rules), day_start(day + timedelta(days=1), rules)
+    over = now >= end
+    if reference_rules is not None:
+        pulls.extend(reference.planned(day, start, end, reference_rules, schedules, rosters=not over))
     had_odds = existing is not None and any(pull.source == odds.SOURCE for pull in existing.pulls)
     if odds_rules is not None and (not over or had_odds):
         pulls.extend(odds_pulls(paths, day, schedules, odds_rules, assume_from=now if over else None))
@@ -329,6 +336,8 @@ def job_for(paths: Paths, pull: PlannedPull, event_id: str | None = None) -> Job
         job = lineups.job_for_pull(pull)
     elif pull.collector == referees.COLLECTOR:
         job = referees.job_for_pull(pull)
+    elif pull.collector == reference.COLLECTOR:
+        job = reference.job_for_pull(pull)
     else:
         raise CollectorError(
             f'The plan names a collector called "{pull.collector}", which swish doesn\'t have.'

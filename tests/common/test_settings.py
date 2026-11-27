@@ -180,6 +180,12 @@ def test_the_repositorys_own_settings_files_load(home: Path) -> None:
         600,
     )
     assert settings.collectors.hosts["ak-static.cms.nba.com"].retry_after_seconds == []
+    reference = settings.collectors.reference
+    assert (reference.weekly_on, reference.history_from, reference.combine_from) == (
+        "monday",
+        "2010-11",
+        "2000-01",
+    )
 
 
 # The collectors' own file.
@@ -206,7 +212,9 @@ def test_a_host_whose_gap_is_not_a_range_stops_the_program(home: Path) -> None:
         'injury_from = "09:00"\ninjury_to = "23:00"\ninjury_history_from = "2021-22"\n'
         'lineups_from = "09:00"\nlineups_every_minutes = 5\nlineups_every_minute_from = 45\n'
         'lineups_every_minute_to = 15\nreferees_from = "08:45"\nreferees_every_minutes = 60\n'
-        "referees_retry_seconds = 600\n" + ODDS_TABLE,
+        "referees_retry_seconds = 600\n"
+        '[reference]\nweekly_on = "monday"\nhistory_from = "2010-11"\ncombine_from = "2000-01"\n'
+        + ODDS_TABLE,
     )
     [problem] = problems(home)
     assert "collectors.toml" in problem
@@ -232,6 +240,9 @@ def test_a_host_whose_gap_is_not_a_range_stops_the_program(home: Path) -> None:
         ('injury_from = "09:00"', 'injury_from = "9 AM"', "injury_from"),
         ('injury_history_from = "2021-22"', 'injury_history_from = "2021"', "injury_history_from"),
         ('lineups_from = "09:00"', 'lineups_from = "9 AM"', "lineups_from"),
+        ('weekly_on = "monday"', 'weekly_on = "Mondays"', "weekly_on"),
+        ('history_from = "2010-11"', "history_from = 2010", "history_from"),
+        ('combine_from = "2000-01"', "", "combine_from"),
         ("referees_retry_seconds = 600", "referees_retry_seconds = 5", "referees_retry_seconds"),
     ],
 )

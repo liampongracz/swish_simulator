@@ -10,7 +10,7 @@ The design lives in the design doc, one tab per component. The folder layout is 
 **Status:** setup steps G1 to G3 and collector steps C1 to C6. The project installs with one command,
 `swish` knows its paths, its environments and its settings, and it can build its database. The raw archive
 can save a response, list what it holds and rebuild its manifest. `swish collect daily` fetches the
-schedule, last night's games and the second pulls, records every pull in the pull log, and catches up after
+schedule, last night's games, the second pulls and the 30 team rosters, records every pull in the pull log, and catches up after
 a gap. `swish collect timed` fetches injury reports, the lineups file, the referee page and the odds and
 prop snapshots at their minutes, and counts the credits the odds cost. `swish deploy` moves the live copy
 to a tested commit. Scheduler steps J2 to J5 are built too: `swish lane` is one start of a lane, which runs
@@ -20,7 +20,8 @@ the live copy every minute. The fetch lane then makes the timed pulls by itself,
 the morning chain at 6:00 AM Eastern, or when the laptop next wakes. The chain's first step is the daily
 run, and its other steps are added as the parsers and the rest are built. Of the backfill (step C7),
 `swish collect games` fetches past seasons' games, `swish collect backfill odds` buys their odds and
-props, and `swish collect backfill injuries` fetches their injury reports.
+props, `swish collect backfill injuries` fetches their injury reports, and
+`swish collect backfill reference` fetches their rosters, season totals and draft data.
 
 ## Where things are
 
@@ -254,7 +255,7 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish db copy` | Makes a fresh working copy of the database, which backtests, notebooks and other long readers open |
 | `uv run swish db export` | Writes the ops, model and output schemas to Parquet under the data folder's `exports`, with a manifest of every table's row count |
 | `uv run swish db view` | Opens a copy of the database in the browser, to look at and query |
-| `uv run swish collect daily` | The daily run: the schedule, last night's games, second pulls, and whatever an earlier day still owes. `--dry-run` prints the plan. With `--spend` it also buys back yesterday's missed labeled odds snapshots |
+| `uv run swish collect daily` | The daily run: the schedule, last night's games, second pulls, the 30 team rosters, and whatever an earlier day still owes. On Mondays also the reference files that change slowly. `--dry-run` prints the plan. With `--spend` it also buys back yesterday's missed labeled odds snapshots |
 | `uv run swish collect timed` | The timed run: the injury reports, lineups polls and referee page polls due at this minute. `--watch` keeps going until just after the day's last tip, `--dry-run` prints what is due. With `--spend` it also fetches the odds and prop snapshots, which cost credits |
 | `uv run swish collect credits` | Shows a day's Odds API credits, planned against charged, and how close each closing snapshot came to its game's start. `--date 2026-11-18` picks the day |
 | `uv run swish collect plan` | Shows a day's plan and where each pull stands. `--date 2026-11-18` picks the day, `--all` lists every pull |
@@ -263,6 +264,7 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish collect games --from 2026-11-09 --to 2026-11-15` | Fetches the eight files of each finished game in those dates. `--dry-run` prints the plan, `--keep-going` waits out a block instead of ending, and `--gap 5` slows this run down |
 | `uv run swish live collect backfill odds` | Buys past seasons' game lines and player props from The Odds API, step by step, into the live archive. `--dry-run` prints every step's calls and credits and buys nothing. `--season`, `--from`, `--to` and `--step` narrow it. Stopped and run again, it buys nothing twice |
 | `uv run swish live collect backfill injuries` | Fetches past seasons' injury reports from the NBA into the live archive: the daytime reports of every day from 2021-22 on. `--dry-run` prints each season's days and reports and fetches nothing. `--season`, `--from` and `--to` narrow it. Stopped and run again, it fetches nothing twice |
+| `uv run swish live collect backfill reference` | Fetches past seasons' reference data from the NBA into the live archive: team rosters and season totals from 2010-11, the draft combine from 2000-01, the draft history and the list of every player, then the details of each player no roster lists. `--dry-run` prints the files and fetches nothing. `--season` narrows it. Stopped and run again, it fetches nothing twice |
 | `uv run swish collect audit --from 2026-11-09 --to 2026-11-15` | Reads the saved game files of those dates and reports a play-by-play whose final score differs from the box score's, a tracking box score of zeros, and a row of the list of known gaps that no longer holds. Fetches nothing. `--all` also lists what the list already has |
 | `uv run swish archive status` | Where the raw archive is, and the files for each source and endpoint |
 | `uv run swish archive ls` and `show` | Lists archive files, and prints one unzipped |

@@ -10,6 +10,9 @@ first run after a week with the laptop shut:
 
 A pull that is done is never fetched again, so running it twice costs one schedule request.
 
+The team rosters are in today's plan, and once a week so are the reference files that change slowly.
+They are fetched here with the rest.
+
 The pulls made at a set minute are in the same plans. Today's are left to the timed run. Those of an
 earlier day that can still be fetched, which is its injury reports, are caught up here.
 
@@ -29,7 +32,7 @@ from swish.collectors.fetcher import Fetcher, Job, Outcome, Retry
 from swish.collectors.planner import Standing, Status
 from swish.collectors.plans import DayPlan, PlannedPull
 from swish.collectors.sources import odds, schedule
-from swish.common import Clock, DailySettings, OddsSettings, Paths, TimedSettings
+from swish.common import Clock, DailySettings, OddsSettings, Paths, ReferenceSettings, TimedSettings
 
 
 @dataclass(frozen=True)
@@ -112,6 +115,7 @@ def run(
     on_plan: Callable[[RunReport], None] | None = None,
     timed: TimedSettings | None = None,
     odds_rules: OddsSettings | None = None,
+    reference_rules: ReferenceSettings | None = None,
 ) -> RunReport:
     """Carry out a daily run and return what it did.
 
@@ -120,6 +124,8 @@ def run(
     before anything in it is fetched, and ``report`` hears of each pull as it ends. ``timed`` gives the
     rules for the pulls made at a set minute. Without it none are planned. ``odds_rules`` is the leave
     to spend credits. Without it no odds pull is planned, and none already in a plan is fetched.
+    ``reference_rules`` gives the rules for the team rosters and the weekly reference files. Without
+    it none are planned.
     """
     now = clock.now()
     today = planner.collecting_day(now, rules)
@@ -135,6 +141,8 @@ def run(
     already_tried: set[int] = set()
     if not dry_run:
         # Schedule first. Today's plan needs a schedule pull to record this against.
+        # The reference files are left to the plan made below, once the schedule is in, so that they
+        # come after last night's games and are fetched after them.
         opening = planner.plan_day(paths, today, schedule.load_all(paths), rules, now, timed=timed)
         pull = next(each for each in opening.pulls if each.collector == schedule.COLLECTOR)
         (result.schedule,) = fetcher.run([planner.job_for(paths, pull)], on_retry=on_retry)
@@ -165,7 +173,15 @@ def run(
     taken: set[tuple[str, str, str]] = set()
     while day <= today:
         plan = planner.plan_day(
-            paths, day, schedules, rules, now, write=not dry_run, timed=timed, odds_rules=odds_rules
+            paths,
+            day,
+            schedules,
+            rules,
+            now,
+            write=not dry_run,
+            timed=timed,
+            odds_rules=odds_rules,
+            reference_rules=reference_rules,
         )
         result.days.append(
             _work(paths, plan, rules, now, taken, already_tried, today, odds_rules is not None)

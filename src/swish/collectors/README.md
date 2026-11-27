@@ -1,17 +1,18 @@
 # swish.collectors
 
-The eight collectors, the day's plan files, pacing and the pull log.
+The seven collectors, the day's plan files, pacing and the pull log.
 
 - Design: [Data collectors](https://docs.google.com/document/d/1dSMqilE7oqz1ozIgC_x8L93159iwZ1p5DiAaTuVWcJY/edit?tab=t.sm4ktqebgomi)
 - May import from: common, db and archive.
 
-**Status:** step C7, in part. The daily run plans each day, fetches the schedule and the games into the
-raw archive, records every pull and catches up after a gap. The timed run fetches injury reports, the
+**Status:** step C7, in part. The daily run plans each day, fetches the schedule, the games and the
+team rosters into the raw archive, records every pull and catches up after a gap. The timed run fetches injury reports, the
 lineups file, the referee page and the odds and prop snapshots at their minutes. In the live copy the
 scheduler starts both: the bulk lane runs the daily run as the first step of the morning chain, and the
-fetch lane starts the timed run every minute. Of the backfill, the games (`swish collect games`) and
-the odds and props (`swish collect backfill odds`) and the injury reports
-(`swish collect backfill injuries`) are built.
+fetch lane starts the timed run every minute. Of the backfill, the games (`swish collect games`), the
+odds and props (`swish collect backfill odds`), the injury reports
+(`swish collect backfill injuries`) and the reference data (`swish collect backfill reference`) are
+built.
 
 ## What is here
 
@@ -24,6 +25,8 @@ the odds and props (`swish collect backfill odds`) and the injury reports
 | `sources/games.py` | The games collector: the eight files of a finished game, their checks, and the live box score that stands in for a summary box score the NBA doesn't have. |
 | `gaps.py` | The list of known gaps: game files the NBA doesn't have, or has with something wrong in them. |
 | `audit.py` | The audit: reads a game's saved files side by side and finds what a check on one file can't see. |
+| `sources/reference.py` | The reference collector: team rosters with their coaches, season totals, the draft combine, the draft history, the list of every player and a player's details. |
+| `reference_backfill.py` | The reference backfill: past seasons' rosters, totals and combines, then the players no roster lists. |
 | `sources/injuries.py` | The injury report collector: one PDF for every quarter of an hour of the daytime. |
 | `sources/lineups.py` | The lineups collector: polls of the NBA's daily lineups file. |
 | `sources/referees.py` | The referees collector: polls of the referee assignments page. |
@@ -56,6 +59,7 @@ then on:
 - the schedule;
 - the eight files of each game played the day before;
 - a second pull of the files of each game played two days before, once the NBA has corrected them;
+- the 30 team rosters, and on Mondays the [reference files](#reference-data) that change slowly;
 - the pulls made at a set minute, which [the timed run](#the-timed-run) fetches.
 
 Every run does the same four things, so the morning run, a second run and the first run after a week
@@ -321,6 +325,61 @@ what the model of who plays is fitted on, and what a backtest reads as of its cu
 - **While it runs**, the Mac is kept awake as long as its lid is open. A deploy waits for live
   programs to end, so stop the backfill with Ctrl-C before deploying and start it again after.
 
+## Reference data
+
+```
+uv run swish collect plan                                    # today's rosters are among its pulls
+uv run swish live collect backfill reference --dry-run       # what the past holds. Fetches nothing
+uv run swish live collect backfill reference --season 2025-26   # one season, to see it work
+uv run swish live collect backfill reference                 # everything, about 18 minutes
+```
+
+The reference collector fetches who is on each team, who coaches it, and what is known of every
+player. All of it comes from stats.nba.com and costs nothing.
+
+| File | Call | What it holds |
+| --- | --- | --- |
+| Team roster | CommonTeamRoster, one for a team and a season | The players, with height, weight, birth date, position and experience, and the coaching staff |
+| Season totals | LeagueDashPlayerStats, one for a season | One row for each player who played, with age, games, minutes and totals |
+| Draft combine | DraftCombineStats, one for a season | Wingspan, standing reach and the other measurements |
+| Draft history | DraftHistory, one call | Every pick since 1947 |
+| Player index | PlayerIndex with its history, one call | Every player there has been: position, height, weight, draft slot, first and last year. No birth dates |
+| Player details | CommonPlayerInfo, one for a player | One player's details, birth date among them |
+
+- **What a roster is worth depends on when it is asked for.** The probe in `scripts/probe_r1` found
+  that a past season's roster is the roster at the season's end. A player traded in February is only on
+  the team he finished with, and one who was waived is on none: 41 of the 569 who played in 2024-25.
+  The coaches are a later staff still. The Lakers' 2021-22 roster names a coach hired after that
+  season, and a coach fired in a season is gone from it. So a past roster gives player details, and
+  nothing about who was on a team or coached it on a given night.
+- **Live, every morning.** The 30 rosters of the current season are in every day's plan and the daily
+  run fetches them, after last night's games. Every answer is saved, changed or not, so the archive
+  shows what each roster was on each morning, and a signing, a trade or a new coach is dated by the
+  first morning it shows up. A roster can't be fetched as it stood on a past day, so the pull expires
+  with its day, and a day that is already over when it is first planned gets none.
+- **Once a week.** On the day `[reference] weekly_on` names, Monday, the plan also holds the player
+  index, the draft history, the season's combine and, once the season has a finished game, its
+  totals. These stay due until they are fetched, so a Monday slept through is made up the next morning.
+- **The past, once.** `swish collect backfill reference` fetches the player index and the draft history,
+  the season totals and 30 rosters of every finished season from `history_from`, 2010-11, and the
+  combine of every season from `combine_from`, 2000-01: 525 files. `--season` keeps it to the seasons
+  named. The current season's rosters are left to the daily run.
+- **Then the players no roster lists.** A roster is the only one of these files with a birth date
+  besides a player's own details. Once every roster and every season's totals are saved, the same run
+  counts the players who played and are on no saved roster and asks for each one's details, one call
+  each. A run with `--season` doesn't: with rosters missing, nearly everyone would look to be on none.
+- **Nothing is fetched twice.** A file is done when the archive holds a good copy, so the command can be
+  stopped with Ctrl-C and run again. It keeps no plan files. Each file is saved with the reason
+  `backfill`, so nothing reads its fetch time as the time it was known.
+- **Where the files go.** `nba_stats/<endpoint>/<season>/<day fetched>/`, with a roster named for its
+  team (`LAL_...`) and a player's details for the player's ID. The draft history and the player
+  details are about no season and go under `no-season`.
+- **Pace and blocks.** The host's own pace, a request every 1 to 2 seconds, and `--gap` slows one run
+  down. When the NBA stops answering, the run ends and the same command carries on an hour later.
+- **Between two seasons** the NBA hasn't been seen yet. From July the files are asked for the season
+  about to start. A roster that comes back with no players is turned down, kept under `_rejected`, and
+  asked for again by the next run.
+
 ## Collecting by hand
 
 These fetch outside the plan: a past season's schedule, or a range of game dates. NBA hosts refuse
@@ -380,6 +439,8 @@ request every 1 to 2 seconds.
 | Box scores and GameRotation | They are for the right game, and both teams are there with players listed. |
 | Live box score | It is valid JSON for the right game, the game is over, and both teams are there with players listed. |
 | Schedule | It reads as a schedule for the season asked for, and lists at least as many games as the last saved copy. |
+| Team roster | It reads as a stats.nba.com answer with a roster table and a coaches table, it lists at least one player, and every row is for the team and the season asked for. |
+| Season totals, draft combine, draft history, player index, player details | It lists at least one player, each with an ID. The combine is for the season asked for and the details are for the player asked for. A finished season's totals list 300 players or more, the draft history 5,000 picks or more, and the player index 3,000 players or more: asked without its history it lists about 130. |
 | Injury report | It is a PDF of more than 4 kilobytes. A real report is 60 to 100. |
 | Lineups file | It is valid JSON with a list of games. |
 | Referee page | It shows the day's date. |

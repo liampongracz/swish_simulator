@@ -57,6 +57,9 @@ class PlannedPull(BaseModel):
     season: str | None = None
     game_date: date | None = None
     game_id: str | None = None
+    # What tells this pull from the others of its endpoint and time when it is about no game: the team
+    # of a roster. Empty for every other pull.
+    item: str | None = None
     label: str | None = None
     # The time the pull is for, such as a report time. Empty when it has no set time.
     slot_at: UtcTime | None = None
@@ -84,7 +87,7 @@ class PlannedPull(BaseModel):
     def key(self) -> str:
         """What makes this pull itself. Planning a day again finds the pull it already has by this."""
         slot = self.slot_at.isoformat() if self.slot_at is not None else "-"
-        return f"{self.source}/{self.endpoint}/{self.game_id or '-'}/{slot}/{self.reason}"
+        return f"{self.source}/{self.endpoint}/{self.game_id or self.item or '-'}/{slot}/{self.reason}"
 
     def archive_pull(self) -> Pull:
         """The pull as the archive files it."""
