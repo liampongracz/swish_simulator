@@ -130,19 +130,22 @@ def test_a_table_built_from_the_archive_is_set_apart_and_not_called_a_difference
     second = repo_paths(tmp_path / "second")
     migrate(second)
     import_schemas(second, made)
-    # No seed file was loaded here, so the two market tables stand in for tables the parsers build.
+    # No seed file was loaded here, so the seeded tables stand in for tables the parsers build.
     books, markets = (table.rows for table in made.tables if table.schema == "market")
+    (spells,) = (table.rows for table in made.tables if table.schema == "ref")
+    names = ["market.books", "market.markets", "ref.coach_spells"]
 
     assert differences(second, made) == [
         f"market.books has 0 rows here and had {books} in the original.",
         f"market.markets has 0 rows here and had {markets} in the original.",
+        f"ref.coach_spells has 0 rows here and had {spells} in the original.",
     ]
     assert differences(second, made, seeded={"market.books"}) == [
         f"market.books has 0 rows here and had {books} in the original."
     ]
     assert differences(second, made, seeded=set()) == []
-    assert [table.name for table in built_from_the_archive(made, set())] == ["market.books", "market.markets"]
-    assert built_from_the_archive(made, {"market.books", "market.markets"}) == []
+    assert [table.name for table in built_from_the_archive(made, set())] == names
+    assert built_from_the_archive(made, set(names)) == []
 
     # A table that is missing altogether is a difference whichever kind it is.
     with visit(second) as db, transaction(db):

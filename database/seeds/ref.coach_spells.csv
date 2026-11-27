@@ -1,0 +1,70 @@
+team_id,team,coach,from_date,to_date,is_interim,note,checked_on
+1610612737,ATL,Nate McMillan,2021-03-01,2023-02-20,false,"Took over as interim when Lloyd Pierce was fired, and was given the job in July 2021. Fired on 21 February 2023, in the All-Star break.",2026-11-27
+1610612737,ATL,Joe Prunty,2023-02-21,2023-02-26,true,"Coached two games, on 24 and 26 February.",2026-11-27
+1610612737,ATL,Quin Snyder,2023-02-27,,false,Hired on 26 February 2023. His first game was on 28 February.,2026-11-27
+1610612738,BOS,Ime Udoka,2021-06-28,2022-09-21,false,Suspended by the team on 22 September 2022 and never returned.,2026-11-27
+1610612738,BOS,Joe Mazzulla,2022-09-22,,false,"Interim until 16 February 2023, when he was given the job.",2026-11-27
+1610612751,BKN,Steve Nash,2020-09-03,2022-10-31,false,"Left on 1 November 2022, a game day. His last game was on 31 October.",2026-11-27
+1610612751,BKN,Jacque Vaughn,2022-11-01,2024-02-19,false,"Interim until 9 November 2022, when he was given the job. Fired on 19 February 2024, in the All-Star break.",2026-11-27
+1610612751,BKN,Kevin Ollie,2024-02-20,2024-04-14,true,Interim to the end of 2023-24.,2026-11-27
+1610612751,BKN,Jordi Fernández,2024-04-22,,false,,2026-11-27
+1610612766,CHA,James Borrego,2018-05-10,2022-04-22,false,Fired after the 2021-22 season.,2026-11-27
+1610612766,CHA,Steve Clifford,2022-06-24,2024-04-14,false,Stepped down at the end of 2023-24.,2026-11-27
+1610612766,CHA,Charles Lee,2024-05-09,,false,,2026-11-27
+1610612741,CHI,Billy Donovan,2020-09-22,2026-04-21,false,Stepped down after the 2025-26 season.,2026-11-27
+1610612741,CHI,Tiago Splitter,2026-06-16,,false,,2026-11-27
+1610612739,CLE,J.B. Bickerstaff,2020-02-19,2024-05-23,false,Fired after the 2024 playoffs.,2026-11-27
+1610612739,CLE,Kenny Atkinson,2024-06-28,,false,,2026-11-27
+1610612742,DAL,Jason Kidd,2021-06-28,2026-05-19,false,Left after the 2025-26 season.,2026-11-27
+1610612742,DAL,Dusty May,2026-06-23,,false,,2026-11-27
+1610612743,DEN,Michael Malone,2015-06-15,2025-04-07,false,"Fired on 8 April 2025, with three games left. His last game was on 6 April.",2026-11-27
+1610612743,DEN,David Adelman,2025-04-08,,false,"Interim through the 2025 playoffs, and given the job in May 2025.",2026-11-27
+1610612765,DET,Dwane Casey,2018-06-11,2023-04-09,false,Stepped down after the last game of 2022-23.,2026-11-27
+1610612765,DET,Monty Williams,2023-06-02,2024-06-19,false,Fired after one season.,2026-11-27
+1610612765,DET,J.B. Bickerstaff,2024-07-03,,false,,2026-11-27
+1610612744,GSW,Steve Kerr,2014-05-19,,false,,2026-11-27
+1610612745,HOU,Stephen Silas,2020-10-30,2023-04-10,false,Let go after the 2022-23 season.,2026-11-27
+1610612745,HOU,Ime Udoka,2023-04-25,,false,,2026-11-27
+1610612754,IND,Rick Carlisle,2021-06-24,,false,,2026-11-27
+1610612746,LAC,Tyronn Lue,2020-10-20,,false,,2026-11-27
+1610612747,LAL,Frank Vogel,2019-05-13,2022-04-11,false,Fired the day after the last game of 2021-22.,2026-11-27
+1610612747,LAL,Darvin Ham,2022-06-03,2024-05-03,false,Fired after the 2024 playoffs.,2026-11-27
+1610612747,LAL,JJ Redick,2024-06-24,,false,,2026-11-27
+1610612763,MEM,Taylor Jenkins,2019-06-11,2025-03-27,false,"Fired on 28 March 2025, with nine games left. His last game was on 27 March.",2026-11-27
+1610612763,MEM,Tuomas Iisalo,2025-03-28,,false,"Interim through the 2025 playoffs, and given the job in May 2025.",2026-11-27
+1610612748,MIA,Erik Spoelstra,2008-04-28,,false,,2026-11-27
+1610612749,MIL,Mike Budenholzer,2018-05-17,2023-05-04,false,Fired after the 2023 playoffs.,2026-11-27
+1610612749,MIL,Adrian Griffin,2023-06-05,2024-01-22,false,Fired on 23 January 2024. His last game was on 22 January.,2026-11-27
+1610612749,MIL,Joe Prunty,2024-01-23,2024-01-28,true,"Coached three games, on 24, 26 and 27 January.",2026-11-27
+1610612749,MIL,Doc Rivers,2024-01-29,2026-04-13,false,Hired on 26 January 2024. His first game was on 29 January. Stepped down after the 2025-26 season.,2026-11-27
+1610612749,MIL,Taylor Jenkins,2026-04-30,,false,,2026-11-27
+1610612750,MIN,Chris Finch,2021-02-22,,false,,2026-11-27
+1610612740,NOP,Willie Green,2021-07-22,2025-11-14,false,Fired on 15 November 2025.,2026-11-27
+1610612740,NOP,James Borrego,2025-11-15,2026-05-17,true,Interim to the end of 2025-26.,2026-11-27
+1610612740,NOP,Jamahl Mosley,2026-05-18,,false,,2026-11-27
+1610612752,NYK,Tom Thibodeau,2020-07-30,2025-06-03,false,Fired after the 2025 playoffs.,2026-11-27
+1610612752,NYK,Mike Brown,2025-07-07,,false,,2026-11-27
+1610612760,OKC,Mark Daigneault,2020-11-11,,false,,2026-11-27
+1610612753,ORL,Jamahl Mosley,2021-07-11,2026-05-04,false,Fired after the 2026 playoffs.,2026-11-27
+1610612753,ORL,Sean Sweeney,2026-06-01,,false,,2026-11-27
+1610612755,PHI,Doc Rivers,2020-10-03,2023-05-16,false,Fired after the 2023 playoffs.,2026-11-27
+1610612755,PHI,Nick Nurse,2023-06-01,,false,,2026-11-27
+1610612756,PHX,Monty Williams,2019-05-03,2023-05-13,false,Fired after the 2023 playoffs.,2026-11-27
+1610612756,PHX,Frank Vogel,2023-06-06,2024-05-09,false,Fired after one season.,2026-11-27
+1610612756,PHX,Mike Budenholzer,2024-05-11,2025-04-14,false,Fired after one season.,2026-11-27
+1610612756,PHX,Jordan Ott,2025-06-04,,false,,2026-11-27
+1610612757,POR,Chauncey Billups,2021-06-27,2025-10-22,false,Arrested on 23 October 2025 and placed on leave. His last game was the opener on 22 October.,2026-11-27
+1610612757,POR,Tiago Splitter,2025-10-23,2026-06-15,true,Interim for the rest of 2025-26. Left for Chicago on 16 June 2026.,2026-11-27
+1610612757,POR,Micah Nori,2026-06-23,,false,,2026-11-27
+1610612758,SAC,Luke Walton,2019-04-14,2021-11-20,false,Fired on 21 November 2021. His last game was on 20 November.,2026-11-27
+1610612758,SAC,Alvin Gentry,2021-11-21,2022-04-11,true,Interim to the end of 2021-22.,2026-11-27
+1610612758,SAC,Mike Brown,2022-05-09,2024-12-26,false,Fired on 27 December 2024. His last game was on 26 December.,2026-11-27
+1610612758,SAC,Doug Christie,2024-12-27,,false,"Interim to the end of 2024-25, and given the job in May 2025.",2026-11-27
+1610612759,SAS,Gregg Popovich,1996-12-10,2024-11-01,false,Had a stroke on 2 November 2024 and did not coach again. He stepped down on 2 May 2025. His last game was on 31 October 2024.,2026-11-27
+1610612759,SAS,Mitch Johnson,2024-11-02,,false,"Acting coach for the rest of 2024-25, and given the job on 2 May 2025.",2026-11-27
+1610612761,TOR,Nick Nurse,2018-06-14,2023-04-21,false,Fired after the 2022-23 season.,2026-11-27
+1610612761,TOR,Darko Rajaković,2023-06-13,,false,,2026-11-27
+1610612762,UTA,Quin Snyder,2014-06-06,2022-06-05,false,Resigned after the 2022 playoffs.,2026-11-27
+1610612762,UTA,Will Hardy,2022-06-29,,false,,2026-11-27
+1610612764,WAS,Wes Unseld Jr.,2021-07-17,2024-01-24,false,"Moved to the front office on 25 January 2024, a game day. His last game was on 24 January.",2026-11-27
+1610612764,WAS,Brian Keefe,2024-01-25,,false,"Interim to the end of 2023-24, and given the job on 29 May 2024.",2026-11-27

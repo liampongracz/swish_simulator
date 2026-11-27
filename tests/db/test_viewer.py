@@ -56,7 +56,7 @@ def test_the_database_can_be_visited_while_the_copy_is_open(home: Path) -> None:
             db.execute("CREATE TABLE ref.things (thing_id INTEGER)")
             tables = db.execute("SELECT table_name FROM duckdb_tables() WHERE schema_name = 'ref'").fetchall()
     # What was done to the copy never reached the database.
-    assert tables == [("things",)]
+    assert ("things",) in tables and ("scribble",) not in tables
 
 
 def test_the_copy_is_made_between_visits_and_never_during_one(home: Path) -> None:

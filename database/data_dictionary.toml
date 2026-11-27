@@ -122,6 +122,20 @@ value = "Counts and figures behind the status"
 message = "One line for the morning message; null when ok"
 computed_at = "When the row was written"
 
+[ref.coach_spells]
+about = "Who coached each team when: one row per stretch that one head coach was in charge of a team's games. It is loaded from a seed file kept by hand, because the NBA serves today's coaches only. A game belongs to the spell of its home or away team whose dates hold the game's date in Eastern time. A team has no spell in the weeks between one coach leaving and the next being hired, and it plays no games then. An assistant who stands in for a few games while the head coach is ill or suspended is not recorded."
+key = ["team_id", "from_date"]
+
+[ref.coach_spells.columns]
+team_id = "The NBA's ID for the team"
+team = "The team as a person reads it, such as SAC"
+coach = "The coach's name"
+from_date = "The first day the coach was in charge of the team's games. For a coach hired on a day the team played under someone else, the day after"
+to_date = "The last day the coach was in charge. Null while the coach still is"
+is_interim = "True for a coach who filled in and was never given the job. A coach who began as interim and was then given the job has false, and the note says so"
+note = "How the spell began or ended, in words, with the first or last game when a change came mid-season"
+checked_on = "The day the row was last checked against public sources"
+
 [market.books]
 about = "One row per sportsbook, loaded from a seed file. The odds collector asks for the books marked active."
 key = ["book_key"]
