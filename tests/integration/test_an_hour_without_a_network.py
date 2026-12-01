@@ -153,8 +153,10 @@ def test_an_hour_without_a_network_sends_one_alert_once_it_is_over(
         rows = db.execute(queries.ALERTS).fetchall()
     assert len(rows) == len(book.alerts)
 
-    # The next morning's health summary counts what the hour cost, by source.
+    # The next morning's health summary counts what the day cost, by source. The loop stops at 6:30 PM,
+    # so the pulls due from then to the 7:00 PM tips are missed too: the lineups file's polls each minute
+    # to 10 minutes before the tips, and the pre-tip and closing odds.
     lost = health.pulls(runtime, FRIDAY + timedelta(days=1), eastern(14, 6, 30))
     assert lost.status == "warn" and lost.message is not None
-    assert lost.message.startswith("Of yesterday's 334 pulls, 54 were missed and 0 failed (nba_lineups 42, ")
-    assert lost.value["by_source"]["odds_api"] == {"done": 38, "missed": 11}
+    assert lost.message.startswith("Of yesterday's 329 pulls, 60 were missed and 0 failed (nba_lineups 46, ")
+    assert lost.value["by_source"]["odds_api"] == {"done": 36, "missed": 13}
