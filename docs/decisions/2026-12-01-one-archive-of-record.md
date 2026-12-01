@@ -20,8 +20,8 @@ archives' file IDs overlap: on 2026-12-01 live's ran to 11,510 and dev's to 56,4
 3. **The games in neither archive are fetched from the live copy.** On 2026-12-01 that was 150 of this
    season's 296 finished games: October 20 to November 8, and November 19.
 4. **Dev reads the live archive, read-only,** and keeps its own archive only as a scratch space for trying
-   a collector. The database, the models and the runs are what tell the two environments apart. This
-   step comes after the import.
+   a collector. The database, the models and the runs are what tell the two environments apart. Dev's
+   manifest is filled from the live archive with live's file IDs, and a scratch file never enters it.
 
 ## How the import keeps every file
 

@@ -25,6 +25,9 @@ COUNT_FILES = "SELECT count(*) FROM ops.source_files"
 
 FILE_BY_ID = "SELECT path FROM ops.source_files WHERE file_id = ?"
 
+# Only for dev's database, whose list may still hold the files of dev's own archive.
+FORGET_FILES = "DELETE FROM ops.source_files"
+
 # The facts a companion file holds, for comparing a rebuilt manifest with the one before it.
 ARCHIVE_FACTS = """
     SELECT file_id, source, endpoint, params, game_id, game_date, fetched_at, path, http_status,

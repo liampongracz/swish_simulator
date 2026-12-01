@@ -448,12 +448,14 @@ def audit_command(
     It compares each play-by-play's final score with the box score's, looks for tracking box scores
     with zeros where statistics should be, and holds the list of known gaps against the archive.
     Nothing is fetched and nothing is changed. It ends with exit code 1 when it finds something new.
+    In dev it reads the live archive, which is the archive of record.
     """
     from swish.collectors import audit, gaps
     from swish.collectors.sources import games, schedule
 
     runtime: Runtime = context.obj
-    paths = runtime.paths
+    # The audit reads the archive of record: in dev, the live archive.
+    paths = runtime.paths.of_record()
     start = _day(first, "--from")
     end = _day(last, "--to") if last is not None else start
     if end < start:

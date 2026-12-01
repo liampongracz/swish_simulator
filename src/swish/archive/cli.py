@@ -16,7 +16,7 @@ from swish.archive import importer, layout, queries
 from swish.archive.check import check_files
 from swish.archive.companion import Companion, read_companion
 from swish.archive.errors import ArchiveError
-from swish.archive.manifest import load_pending, sync
+from swish.archive.manifest import SyncReport, forget_all, load_pending, sync
 from swish.archive.reader import read_content
 from swish.archive.writer import Archive
 from swish.common import Clock, Environment, Paths, Runtime, SystemClock
@@ -67,27 +67,58 @@ def _data_files(root: Path) -> list[Path]:
     return found
 
 
+Scratch = Annotated[
+    bool,
+    typer.Option(
+        "--scratch",
+        help="In dev, look at dev's own archive, where collectors being tried save, instead of the live one.",
+    ),
+]
+
+
+def _archive(runtime: Runtime, scratch: bool) -> Paths:
+    """The paths of the archive a command looks at: the archive of record, or with ``--scratch`` this
+    environment's own. They are the same everywhere but dev."""
+    return runtime.paths if scratch else runtime.paths.of_record()
+
+
+def _which(runtime: Runtime, paths: Paths) -> str:
+    if paths is not runtime.paths:
+        return f"the archive of record, read from {runtime.environment.value}"
+    if not runtime.paths.keeps_the_record:
+        return f"{runtime.environment.value}'s scratch archive, which is never parsed"
+    return "the archive of record"
+
+
 @app.command("status")
-def status_command(context: typer.Context) -> None:
-    """Show where the archive is and how many files each source and endpoint has."""
+def status_command(context: typer.Context, scratch: Scratch = False) -> None:
+    """Show where the archive is and how many files each source and endpoint has.
+
+    In dev this is the live archive, which dev reads. `--scratch` shows dev's own.
+    """
     runtime: Runtime = context.obj
-    paths = runtime.paths
+    paths = _archive(runtime, scratch)
     tallies: dict[tuple[str, str], _Tally] = defaultdict(_Tally)
     for file in _data_files(paths.archive):
         source, endpoint, _season, day = file.relative_to(paths.archive).parts[:4]
         tallies[source, endpoint].add(file.stat().st_size, day)
     rejected = len(_data_files(paths.archive_rejected))
     waiting = len(list(paths.archive_pending.glob("*"))) if paths.archive_pending.is_dir() else 0
-    with visit(paths) as db:
+    with visit(runtime.paths) as db:
         [(in_manifest,)] = db.execute(queries.COUNT_FILES).fetchall()
 
     total = sum(tally.files for tally in tallies.values())
     typer.echo(f"environment  {runtime.environment.value}")
-    typer.echo(f"archive      {paths.archive}")
+    typer.echo(f"archive      {paths.archive} ({_which(runtime, paths)})")
     typer.echo(
         f"files        {total:,} kept, {rejected:,} rejected, {_size(sum(t.size for t in tallies.values()))}"
     )
-    typer.echo(f"manifest     {in_manifest:,} rows, {waiting:,} files waiting to be loaded")
+    if paths.keeps_the_record:
+        typer.echo(f"manifest     {in_manifest:,} rows, {waiting:,} files waiting to be loaded")
+    elif paths is runtime.paths:
+        typer.echo("manifest     none: a scratch archive's files are never listed in the database")
+    else:
+        typer.echo(f"manifest     {in_manifest:,} rows in this database. `swish archive sync` catches it up")
     if not tallies:
         typer.echo("Nothing has been saved yet.")
         return
@@ -114,10 +145,14 @@ def ls_command(
     ] = None,
     rejected: Annotated[bool, typer.Option("--rejected", help="List the rejected files instead.")] = False,
     limit: Annotated[int, typer.Option(help="The most files to list. 0 lists them all.")] = 200,
+    scratch: Scratch = False,
 ) -> None:
-    """List archive files, with every pull of a game side by side. Paths are below the archive folder."""
+    """List archive files, with every pull of a game side by side. Paths are below the archive folder.
+
+    In dev these are the live archive's files, which dev reads. `--scratch` lists dev's own.
+    """
     runtime: Runtime = context.obj
-    paths = runtime.paths
+    paths = _archive(runtime, scratch)
     wanted = (source, endpoint, season, date)
     listed = 0
     matched = 0
@@ -138,10 +173,13 @@ def ls_command(
         typer.echo(f"{matched - listed:,} more. Narrow the search, or pass --limit 0.")
 
 
-def _find(paths: Paths, target: str) -> Companion:
-    """The companion for a file ID, or for a path to a file or its companion."""
+def _find(runtime: Runtime, paths: Paths, target: str) -> Companion:
+    """The companion for a file ID, or for a path to a file or its companion, in the archive of
+    ``paths``. An ID is looked up in this environment's manifest."""
     if target.isdigit():
-        with visit(paths) as db:
+        if not paths.keeps_the_record:
+            raise ArchiveError("A scratch archive's files aren't in the manifest. Give the file's path.")
+        with visit(runtime.paths) as db:
             rows = db.execute(queries.FILE_BY_ID, [int(target)]).fetchall()
         if not rows:
             raise ArchiveError(
@@ -166,11 +204,15 @@ def show_command(
     target: Annotated[str, typer.Argument(help="A file ID, or the path of an archive file.")],
     lines: Annotated[int, typer.Option(help="The most lines of content to print. 0 prints it all.")] = 40,
     meta: Annotated[bool, typer.Option("--meta", help="Print only the companion file.")] = False,
+    scratch: Scratch = False,
 ) -> None:
-    """Print one archive file: what its companion says, then its content, unzipped and laid out."""
+    """Print one archive file: what its companion says, then its content, unzipped and laid out.
+
+    In dev the file is found in the live archive, which dev reads. `--scratch` finds it in dev's own.
+    """
     runtime: Runtime = context.obj
-    paths = runtime.paths
-    companion = _find(paths, target)
+    paths = _archive(runtime, scratch)
+    companion = _find(runtime, paths, target)
     typer.echo(f"{'file':<14}{paths.archive / companion.path}")
     for name, value in companion.model_dump(mode="json", exclude={"path", "version"}).items():
         if value not in (None, {}, ""):
@@ -200,18 +242,34 @@ def sync_command(
     dry_run: Annotated[
         bool, typer.Option("--dry-run", help="Say what would be added, and change nothing.")
     ] = False,
+    rebuild: Annotated[
+        bool,
+        typer.Option(
+            "--rebuild",
+            help="Only in dev: empty the database's list of files and load it again from the live archive.",
+        ),
+    ] = False,
 ) -> None:
     """Add a manifest row for every archive file that lacks one. On an empty table, this rebuilds it.
 
     Safe to run at any time and as often as you like. It reads every companion file, never fetches
-    anything and never changes or removes an archive file.
+    anything and never changes or removes an archive file. In dev it reads the live archive, which is
+    the archive of record, and fills dev's database.
     """
     runtime: Runtime = context.obj
     paths = runtime.paths
+    if rebuild and dry_run:
+        typer.echo("Choose --rebuild or --dry-run, not both.", err=True)
+        raise typer.Exit(2)
     if not dry_run:
         cleared = Archive(paths).clear_stale_staging()
         if cleared:
             typer.echo(f"Cleared {cleared} unfinished file(s) left by a program that was stopped.")
+    if rebuild:
+        forgotten = forget_all(paths)
+        typer.echo(
+            f"Emptied this database's list of files, which had {forgotten:,} rows. No file was touched."
+        )
     report = sync(paths, dry_run=dry_run)
     typer.echo(f"{report.on_disk:,} files in the archive, {report.in_manifest:,} already in the manifest.")
     if dry_run:
@@ -235,12 +293,18 @@ def check_command(
     every: Annotated[
         bool, typer.Option("--all", help="Compare every file with its hash. This reads the whole archive.")
     ] = False,
+    scratch: Scratch = False,
 ) -> None:
-    """Check that every file has its companion and its manifest row, and that files match their hashes."""
+    """Check that every file has its companion and its manifest row, and that files match their hashes.
+
+    In dev this checks the live archive, which dev reads, against dev's database. `--scratch` checks
+    dev's own archive, whose files have no manifest rows.
+    """
     runtime: Runtime = context.obj
-    paths = runtime.paths
+    paths = _archive(runtime, scratch)
     files = check_files(paths, sample=None if every else sample)
-    manifest = sync(paths, dry_run=True)
+    manifest = sync(runtime.paths, dry_run=True) if paths.keeps_the_record or not scratch else SyncReport()
+    typer.echo(f"{paths.archive} ({_which(runtime, paths)})")
     typer.echo(f"{files.files:,} files with companions, {files.hashed:,} compared with their hashes.")
     for note in files.notes:
         typer.echo(f"note  {note}")

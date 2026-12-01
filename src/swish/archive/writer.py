@@ -251,8 +251,11 @@ class Archive:
                     f"{companion_file} is already there, though its file was only now saved. "
                     "Run `swish archive check`."
                 ) from None
-            with suppress(FileExistsError):
-                os.link(staged_companion, self._paths.archive_pending / pending_name(file_id))
+            # A scratch archive's files never go into a manifest: the database is built from the
+            # archive of record.
+            if self._paths.keeps_the_record:
+                with suppress(FileExistsError):
+                    os.link(staged_companion, self._paths.archive_pending / pending_name(file_id))
         finally:
             for staged in (staged_file, staged_companion):
                 staged.unlink(missing_ok=True)
