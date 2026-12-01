@@ -19,6 +19,8 @@ The raw archive is what moves from dev to live, never the database.
 3. **A one-time import for what is worth keeping.** A command run from the live copy, with
    `SWISH_ENV=live`, copies chosen raw files from `data/dev/archive` into `data/live/archive` with their
    companion files, and checks each hash. The live parsers then load them.
+   Built 2026-12-01 as `swish live archive import --from dev`. See
+   `2026-12-01-one-archive-of-record.md`.
 
 ## Why not copy the dev database to live
 

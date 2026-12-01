@@ -34,7 +34,7 @@ def check_files(paths: Paths, sample: int | None = 200, seed: int | None = None)
     problems: list[str] = []
     notes: list[str] = []
     companions: list[Companion] = []
-    own = {paths.archive_staging.name, paths.archive_pending.name}
+    own = {paths.archive_staging.name, paths.archive_pending.name, paths.archive_imports.name}
     if paths.archive.is_dir():
         for folder, folders, files in os.walk(paths.archive):
             at_top = Path(folder) == paths.archive

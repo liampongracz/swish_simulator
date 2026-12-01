@@ -12,14 +12,14 @@ from typing import Annotated
 
 import typer
 
-from swish.archive import layout, queries
+from swish.archive import importer, layout, queries
 from swish.archive.check import check_files
 from swish.archive.companion import Companion, read_companion
 from swish.archive.errors import ArchiveError
-from swish.archive.manifest import sync
+from swish.archive.manifest import load_pending, sync
 from swish.archive.reader import read_content
 from swish.archive.writer import Archive
-from swish.common import Paths, Runtime
+from swish.common import Clock, Environment, Paths, Runtime, SystemClock
 from swish.db import visit
 
 app = typer.Typer(
@@ -256,3 +256,130 @@ def check_command(
     if problems:
         raise typer.Exit(1)
     typer.echo("Nothing is wrong.")
+
+
+def new_clock() -> Clock:
+    return SystemClock()
+
+
+def _show_survey(found: importer.Survey, source: Paths, target: Paths) -> None:
+    typer.echo(
+        f"From the {source.environment.value} archive ({source.archive}) into the "
+        f"{target.environment.value} archive ({target.archive}). The {source.environment.value} archive "
+        "is only read."
+    )
+    typer.echo("")
+    if found.groups:
+        width = max(len(group.name) for group in found.groups)
+        typer.echo(f"{'to copy':<{width}}  {'files':>7}  {'size':>9}  seasons")
+        for group, tally in sorted(found.groups.items(), key=lambda pair: (pair[0].rejected, pair[0].name)):
+            seasons = sorted(tally.seasons)
+            span = seasons[0] if len(seasons) == 1 else f"{seasons[0]} to {seasons[-1]}"
+            typer.echo(f"{group.name:<{width}}  {tally.files:>7,}  {_size(tally.stored_bytes):>9}  {span}")
+        typer.echo("")
+    typer.echo(
+        f"To copy: {len(found.to_copy):,} files, {_size(found.stored_bytes)}. Each gets a new file ID here, "
+        "and its companion is written again with it."
+    )
+    if found.unfinished:
+        typer.echo(
+            f"To finish: {len(found.unfinished):,} files an earlier run began, with the IDs it gave them."
+        )
+    if found.same:
+        typer.echo(
+            f"Already here with the same content: {len(found.same):,} files. They aren't copied again, and "
+            "the record pairs their IDs."
+        )
+    if found.imported:
+        typer.echo(f"Imported by an earlier run: {found.imported:,} files.")
+    if found.no_companion:
+        typer.echo(
+            f"Left out: {found.no_companion:,} files with no companion in the {source.environment.value} "
+            "archive. They were never in its manifest."
+        )
+    for problem in found.problems:
+        typer.echo(problem)
+
+
+@app.command("import")
+def import_command(
+    context: typer.Context,
+    from_: Annotated[
+        Environment, typer.Option("--from", help="The environment whose archive is copied in, such as dev.")
+    ],
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Say what would be copied, with sizes, and write nothing.")
+    ] = False,
+    source: Annotated[str | None, typer.Option(help="Only this source, such as nba_stats.")] = None,
+    endpoint: Annotated[str | None, typer.Option(help="Only this endpoint.")] = None,
+    season: Annotated[str | None, typer.Option(help="Only this season, such as 2025-26.")] = None,
+) -> None:
+    """Copy another environment's archive files into this one, each with a new file ID.
+
+    Run from the live copy, as `swish live archive import --from dev`. The other archive is only read,
+    and nothing in it is changed or removed. Each file is checked against its hash before it is copied
+    and after. The record in _imports pairs each file's old ID with its new one. Stopped part way, it can
+    be run again: it carries on, and never makes a second copy.
+    """
+    runtime: Runtime = context.obj
+    target = runtime.paths
+    if target.environment is Environment.DEV:
+        typer.echo(
+            "The archive of record is the live one, and only the live copy writes it. Run this as "
+            "`uv run swish live archive import --from dev`.",
+            err=True,
+        )
+        raise typer.Exit(2)
+    if from_ is target.environment:
+        typer.echo(
+            f"This is the {from_.value} archive already. Say which other archive to copy from.", err=True
+        )
+        raise typer.Exit(2)
+    origin = target.for_reading(from_)
+
+    def progress(done: int, total: int) -> None:
+        typer.echo(f"  {done:,} of {total:,} files copied and checked")
+
+    try:
+        report = importer.run(
+            origin,
+            target,
+            new_clock(),
+            commit=runtime.checkout.commit,
+            only_source=source,
+            only_endpoint=endpoint,
+            only_season=season,
+            dry_run=dry_run,
+            on_survey=lambda found: _show_survey(found, origin, target),
+            on_progress=progress,
+        )
+    except KeyboardInterrupt:
+        typer.echo("Stopped. What was copied is kept, and running the import again carries on.")
+        raise typer.Exit(130) from None
+    found = report.survey
+    if dry_run:
+        typer.echo("This was a dry run. Nothing was written.")
+        raise typer.Exit(1 if found.problems else 0)
+
+    typer.echo("")
+    handled = report.copied + report.finished
+    if handled:
+        typer.echo(
+            f"Copied {handled:,} files, each checked against its hash after the copy. Their new IDs run "
+            f"from {report.first_id:,} to {report.last_id:,}."
+        )
+    elif not report.recorded_same:
+        typer.echo("Nothing to copy.")
+    if report.recorded_same:
+        typer.echo(f"Recorded {report.recorded_same:,} files that were already here with the same content.")
+    record = target.archive_import_record(from_)
+    if record.is_file():
+        typer.echo(f"The record of old and new IDs is {record}.")
+    for problem in report.damaged:
+        typer.echo(f"Not copied, because it no longer matches its hash: {problem}")
+    if handled:
+        loaded = load_pending(target)
+        typer.echo(f"Added {loaded:,} files to the manifest.")
+    typer.echo(f"Nothing in the {from_.value} archive was changed.")
+    if report.damaged or found.problems:
+        raise typer.Exit(1)

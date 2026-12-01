@@ -149,6 +149,9 @@ archive/
   and a hash of the content.
 - **JSON is gzipped and a PDF is kept as it is**, so an injury report opens with a click.
 - **Nothing is overwritten, changed or deleted.** A repeat pull is a new file, and files are read-only.
+- **The live archive is the archive of record.** Only the live copy writes it. The game backfill that was
+  fetched in dev is copied into it once, with new file IDs, by `uv run swish live archive import --from dev`.
+  Dev's own archive is left as it is.
 
 | To | Run |
 | --- | --- |
@@ -158,6 +161,7 @@ archive/
 | Read one without swish | `gunzip -c <file> \| less` |
 | Rebuild or catch up the manifest in the database | `uv run swish archive sync`, or `--dry-run` to see first |
 | Check files against their hashes | `uv run swish archive check` |
+| Copy dev's archive into live, once | `uv run swish live archive import --from dev --dry-run`, then without `--dry-run` |
 
 Please don't unzip a file in place by double-clicking it in Finder, which leaves a second copy in the
 archive. `src/swish/archive/README.md` has the full layout and how the collectors use it.
@@ -270,6 +274,7 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish archive ls` and `show` | Lists archive files, and prints one unzipped |
 | `uv run swish archive sync` | Adds a manifest row for every archive file that lacks one. `--dry-run` changes nothing |
 | `uv run swish archive check` | Checks that files have their companions and match their hashes |
+| `uv run swish live archive import --from dev` | Copies the dev archive's files into the live archive, each with a new file ID, and checks each copy against its hash. Dev's archive is only read. `--dry-run` prints the files and sizes and writes nothing. `--source`, `--endpoint` and `--season` narrow it. Stopped and run again, it carries on and copies nothing twice |
 | `uv run pytest` | The fast tests, which include the import rules. `uv run pytest -m slow` runs the slow ones |
 | `uv run ruff check` and `uv run ruff format` | Lint and format |
 | `uv run mypy` | Types |

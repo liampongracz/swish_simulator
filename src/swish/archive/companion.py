@@ -25,6 +25,23 @@ def _in_utc(value: datetime) -> datetime:
 UtcTime = Annotated[datetime, AfterValidator(_in_utc)]
 
 
+class ImportedFrom(BaseModel):
+    """Where a file copied in from another environment's archive came from.
+
+    The file and its content are the ones that arrived there. Only its file ID is new, and its pull ID,
+    which pointed at that environment's plans, is kept here instead.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    environment: str
+    file_id: Annotated[int, Field(ge=1)]
+    pull_id: int | None = None
+    imported_at: UtcTime
+    # The commit of the code that copied it.
+    imported_by: str | None = None
+
+
 class Companion(BaseModel):
     """Everything known about one archive file, apart from its content."""
 
@@ -63,9 +80,13 @@ class Companion(BaseModel):
     rejected: str | None = None
     # The commit of the code that wrote the file.
     written_by: str | None = None
+    # Set on a file copied in from another environment's archive, such as dev's game backfill.
+    imported_from: ImportedFrom | None = None
 
     def to_json(self) -> str:
-        return json.dumps(self.model_dump(mode="json"), indent=2, ensure_ascii=False) + "\n"
+        # A file saved here has no import to describe, and its companion reads as it always has.
+        left_out = {"imported_from"} if self.imported_from is None else set()
+        return json.dumps(self.model_dump(mode="json", exclude=left_out), indent=2, ensure_ascii=False) + "\n"
 
 
 def read_companion(file: Path) -> Companion:

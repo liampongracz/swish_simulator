@@ -161,6 +161,21 @@ class Paths:
         return self.archive / "_lock"
 
     @property
+    def archive_imports(self) -> Path:
+        """The record of each import from another environment's archive: one line for each file, which
+        pairs its ID there with its ID here."""
+        return self.archive / "_imports"
+
+    def archive_import_record(self, source: Environment) -> Path:
+        """The record of the files imported from ``source``'s archive."""
+        return self.archive_imports / f"from_{source.value}.jsonl"
+
+    @property
+    def archive_import_lock_file(self) -> Path:
+        """The file an import locks while it works, so two imports never run together."""
+        return self.state / "archive_import.lock"
+
+    @property
     def archive_readme(self) -> Path:
         """A short note for a person browsing the archive by hand."""
         return self.archive / "README.txt"
