@@ -121,6 +121,27 @@ Each environment's archive has its own counter, so a file copied from the dev ar
 needs a new ID. The import below gives it one. If the counter is ever lost or behind the files,
 `swish archive sync` moves it past the highest ID on disk.
 
+## The archive of record
+
+The live archive is the archive of record: only the live copy writes it, and the live database and dev's
+are both built from it. Dev's own archive, `data/dev/archive`, is a scratch space where a collector being
+built saves its files.
+
+- **`Paths.of_record()`** gives the paths whose `archive` is the archive of record: the paths themselves in
+  live and in tests, and in dev the live environment's paths for reading, which refuse every write.
+  Anything that reads the archive for what it holds, rather than to decide what to fetch, goes through it:
+  the manifest's `sync`, the `swish archive` commands, the audit and, when they are built, the parsers.
+- **A collector in dev reads and writes dev's own archive,** so trying one never touches live, and its
+  plans judge what is done from what dev has fetched.
+- **A scratch file never enters a manifest.** A save in dev leaves no link in `_pending`, and
+  `load_pending` does nothing there. Dev's manifest is filled from the live archive by
+  `swish archive sync`, with live's file IDs, so a file has one ID wherever it is read.
+- **Dev's manifest from before** may still list dev's own files under their dev IDs. `sync` names the
+  mismatch, and `swish archive sync --rebuild`, which only works in dev, empties dev's list of files and
+  loads it again from the live archive. No file is touched.
+- **The commands** look at the archive of record. In dev, `--scratch` on `status`, `ls`, `show` and
+  `check` looks at dev's own instead.
+
 ## Importing dev's archive into live
 
 The live archive is the archive of record: only the live copy writes it, and the live database is built
@@ -161,10 +182,10 @@ archive it runs in.
 
 | Command | What it does |
 | --- | --- |
-| `uv run swish archive status` | Where the archive is, and the files, size and dates for each source and endpoint |
+| `uv run swish archive status` | Where the archive is, and the files, size and dates for each source and endpoint. In dev, the live archive; `--scratch` shows dev's own |
 | `uv run swish archive ls` | Lists files. Narrow with `--source`, `--endpoint`, `--season`, `--date` and `--game` |
 | `uv run swish archive show <id or path>` | Prints what the companion says and then the content, unzipped and laid out. `--lines 0` prints it all |
-| `uv run swish archive sync` | Adds a manifest row for every file that lacks one. `--dry-run` says what it would add |
+| `uv run swish archive sync` | Adds a manifest row for every file that lacks one. `--dry-run` says what it would add. In dev it reads the live archive, and `--rebuild` first empties dev's list of files |
 | `uv run swish archive check` | Every file has its companion and its row, and a sample matches its hash. `--all` compares every file |
 | `uv run swish live archive import --from dev` | Copies the dev archive's files into the live archive, with new file IDs. `--dry-run` writes nothing |
 

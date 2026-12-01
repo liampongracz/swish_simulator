@@ -130,7 +130,20 @@ class Paths:
 
     @property
     def archive(self) -> Path:
+        """This environment's own archive, where its collectors save. In dev it is only a scratch space."""
         return self.data / "archive"
+
+    @property
+    def keeps_the_record(self) -> bool:
+        """Whether this environment's own archive is the archive of record, which databases are built
+        from. Live's is. Dev's is a scratch space for trying collectors, and dev reads live's. A test
+        keeps its own."""
+        return self.environment is not Environment.DEV
+
+    def of_record(self) -> "Paths":
+        """The paths whose ``archive`` is the archive of record: these paths themselves, or in dev the
+        live environment's, for reading only."""
+        return self if self.keeps_the_record else self.for_reading(Environment.LIVE)
 
     # The raw archive. Its folders for sources, endpoints, seasons and dates are laid out by
     # swish.archive.layout; the folders and files below are the archive's own bookkeeping.

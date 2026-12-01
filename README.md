@@ -60,6 +60,10 @@ Three rules keep the environments apart, and `swish` enforces them:
 
 - **A program writes data only below its own environment's folder.** A command in dev that tries to write
   under `data/live` is stopped, even through a symbolic link.
+- **Dev reads the live archive.** The live archive is the archive of record, and both databases are built
+  from it. Dev's own archive is a scratch space where a collector being tried saves its files, which are
+  never parsed. The `swish archive` commands look at the live archive from dev, and at dev's own with
+  `--scratch`.
 - **A live program starts only from the live copy, at a commit pushed to main, with nothing uncommitted.**
   `SWISH_ENV=live` in the working clone stops before it does anything, and so does a live copy with a file
   edited by hand or a commit made there that isn't on `origin/main`. The check uses `origin/main` as of
@@ -149,9 +153,9 @@ archive/
   and a hash of the content.
 - **JSON is gzipped and a PDF is kept as it is**, so an injury report opens with a click.
 - **Nothing is overwritten, changed or deleted.** A repeat pull is a new file, and files are read-only.
-- **The live archive is the archive of record.** Only the live copy writes it. The game backfill that was
-  fetched in dev is copied into it once, with new file IDs, by `uv run swish live archive import --from dev`.
-  Dev's own archive is left as it is.
+- **The live archive is the archive of record.** Only the live copy writes it, and dev reads it. The game
+  backfill that was fetched in dev is copied into it once, with new file IDs, by
+  `uv run swish live archive import --from dev`. Dev's own archive is left as it is, as a scratch space.
 
 | To | Run |
 | --- | --- |
@@ -270,9 +274,9 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish live collect backfill injuries` | Fetches past seasons' injury reports from the NBA into the live archive: the daytime reports of every day from 2021-22 on. `--dry-run` prints each season's days and reports and fetches nothing. `--season`, `--from` and `--to` narrow it. Stopped and run again, it fetches nothing twice |
 | `uv run swish live collect backfill reference` | Fetches past seasons' reference data from the NBA into the live archive: team rosters and season totals from 2010-11, the draft combine from 2000-01, the draft history and the list of every player, then the details of each player no roster lists. `--dry-run` prints the files and fetches nothing. `--season` narrows it. Stopped and run again, it fetches nothing twice |
 | `uv run swish collect audit --from 2026-11-09 --to 2026-11-15` | Reads the saved game files of those dates and reports a play-by-play whose final score differs from the box score's, a tracking box score of zeros, and a row of the list of known gaps that no longer holds. Fetches nothing. `--all` also lists what the list already has |
-| `uv run swish archive status` | Where the raw archive is, and the files for each source and endpoint |
-| `uv run swish archive ls` and `show` | Lists archive files, and prints one unzipped |
-| `uv run swish archive sync` | Adds a manifest row for every archive file that lacks one. `--dry-run` changes nothing |
+| `uv run swish archive status` | Where the raw archive is, and the files for each source and endpoint. In dev it is the live archive, and `--scratch` shows dev's own |
+| `uv run swish archive ls` and `show` | Lists archive files, and prints one unzipped. `--scratch` in dev looks in dev's own archive |
+| `uv run swish archive sync` | Adds a manifest row for every archive file that lacks one. `--dry-run` changes nothing. In dev it fills dev's database from the live archive, and `--rebuild` first empties dev's list of files, which may still hold dev's own from before |
 | `uv run swish archive check` | Checks that files have their companions and match their hashes |
 | `uv run swish live archive import --from dev` | Copies the dev archive's files into the live archive, each with a new file ID, and checks each copy against its hash. Dev's archive is only read. `--dry-run` prints the files and sizes and writes nothing. `--source`, `--endpoint` and `--season` narrow it. Stopped and run again, it carries on and copies nothing twice |
 | `uv run pytest` | The fast tests, which include the import rules. `uv run pytest -m slow` runs the slow ones |

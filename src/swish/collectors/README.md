@@ -424,8 +424,10 @@ uv run swish collect games --from 2021-10-01 --to 2026-06-30 --keep-going   # a 
 - **A slower pace for one run.** `--gap 5` leaves at least 5 seconds, and up to 7, between two
   requests to the same host. Only this run is slowed: the settings file and every other program keep
   their own pace. A host's own longer gap still holds.
-- **Where it lands:** `data/dev/archive` from the working clone. Look at it with
-  `uv run swish archive status` and `uv run swish archive ls --date 2026-11-09`.
+- **Where it lands:** the live archive when it is run as `uv run swish live collect games`, which is how
+  games are fetched for keeps. From the working clone it lands in `data/dev/archive`, dev's scratch
+  archive, which is never parsed: look at it with `uv run swish archive status --scratch` and
+  `uv run swish archive ls --scratch --date 2026-11-09`.
 
 A week of games is about 50 games and 400 requests, which takes about a quarter of an hour at one
 request every 1 to 2 seconds.
@@ -473,7 +475,8 @@ the archive holds a turned-down copy of the summary and no good one, or the list
 summary, such as one whose duration is 0:00: by the next `collect games` over the date, or by the next
 daily run, which adds the pull to the day's plan. It is not fetched for any other game.
 
-**The audit** reads the saved files of a range of dates and fetches nothing:
+**The audit** reads the saved files of a range of dates and fetches nothing. In dev it reads the live
+archive, which is the archive of record:
 
 ```
 uv run swish collect audit --from 2021-10-01 --to 2026-06-30         # what is new
@@ -567,6 +570,7 @@ These rules hold for each one as it is built:
 - **Stops and resumes.** A run that is stopped picks up where it left off, so the backfill can be started
   by hand on as many nights as it takes.
 - **A dry run first.** `--dry-run` prints the plan and its Odds API credit cost, and fetches nothing.
-- **Dev by default.** A command typed in the working clone writes to `data/dev`. The backfill and anything
-  that spends credits is run from the live copy, as `docs/decisions/2026-11-17-paid-pulls-land-in-live.md`
-  explains.
+- **Dev by default.** A command typed in the working clone writes to `data/dev`, whose archive is a
+  scratch space that is never parsed. A backfill, and anything that spends credits, is run from the live
+  copy so its files land in the archive of record, as `docs/decisions/2026-11-17-paid-pulls-land-in-live.md`
+  and `docs/decisions/2026-12-01-one-archive-of-record.md` explain.
