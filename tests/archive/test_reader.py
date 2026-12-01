@@ -6,7 +6,18 @@ from pathlib import Path
 
 import pytest
 
-from swish.archive import Archive, ArchiveError, Pull, Saved, newest, rejected_copy, saved_copy, seasons
+from swish.archive import (
+    Archive,
+    ArchiveError,
+    Pull,
+    Saved,
+    file_of,
+    newest,
+    rejected_copy,
+    saved_copy,
+    saved_in_season,
+    seasons,
+)
 from tests.archive.helpers import game_pull, json_reply
 from tests.helpers import FakeClock, repo_paths
 
@@ -90,3 +101,33 @@ def test_the_newest_file_of_an_endpoint_is_found_across_its_date_folders(home: P
     assert later.companion.path.startswith(f"nba_live/scheduleleaguev2/2025-26/{date(2025, 11, 21)}/")
     assert seasons(paths, "nba_live", "scheduleleaguev2") == ["2024-25", "2025-26"]
     assert newest(paths, "nba_stats", "scheduleleaguev2", "2025-26") is None
+
+
+def test_every_good_file_of_a_season_is_listed_whichever_day_it_was_fetched_on(home: Path) -> None:
+    paths, clock = repo_paths(home), FakeClock()
+    archive = Archive(paths, clock)
+
+    def roster(team: str, season: str = "2025-26") -> Pull:
+        return Pull("nba_stats", "commonteamroster", params={"TeamID": team}, season=season, label=team)
+
+    assert saved_in_season(paths, "nba_stats", "commonteamroster", "2025-26") == []
+    first = archive.save(roster("BOS"), json_reply({"players": 15}))
+    clock.advance(86400)
+    second = archive.save(roster("LAL"), json_reply({"players": 16}))
+    again = archive.save(roster("BOS"), json_reply({"players": 14}))
+    archive.save(roster("NYK"), json_reply({"players": 0}), rejected="it lists no players")
+    archive.save(roster("BOS", "2024-25"), json_reply({"players": 13}))
+    assert isinstance(first, Saved) and isinstance(second, Saved) and isinstance(again, Saved)
+
+    # Oldest first, from both date folders, without the rejected file or the other season's.
+    found = saved_in_season(paths, "nba_stats", "commonteamroster", "2025-26")
+    assert found == [first.companion, second.companion, again.companion]
+    assert len(saved_in_season(paths, "nba_stats", "commonteamroster", "2024-25")) == 1
+    assert saved_in_season(paths, "nba_stats", "commonteamroster", None) == []
+
+    # A companion whose file is gone doesn't count.
+    file_of(paths, second.companion).unlink()
+    assert saved_in_season(paths, "nba_stats", "commonteamroster", "2025-26") == [
+        first.companion,
+        again.companion,
+    ]

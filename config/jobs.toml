@@ -151,8 +151,9 @@ command = ["morning-message", "{date}"]
 # The morning chain. Its steps are added as the components that do them are built. A step that fails
 # is tried again after the waits above, and holds back only the steps that wait for it.
 
-# Step 1. The collectors' daily run: the schedule, last night's games, the second pulls and whatever an
-# earlier day still owes, and yesterday's missed labeled odds snapshots bought back. It plans from the
+# Step 1. The collectors' daily run: the schedule, last night's games, the second pulls, the team
+# rosters and whatever an earlier day still owes, and yesterday's missed labeled odds snapshots bought
+# back. On Mondays it also fetches the reference files that change slowly. It plans from the
 # first day that isn't complete, so after days asleep the first run covers them all, oldest first.
 [jobs."morning_chain.collect"]
 lane = "bulk"
@@ -210,7 +211,8 @@ command = ["collect", "daily"]
 catch_up = false
 
 # The Monday chain: the weekly jobs. Each is due on Mondays after the morning chain, or on the next
-# morning the laptop is awake. The reference, refit and report steps arrive with their components.
+# morning the laptop is awake. The refit and report steps arrive with their components. The reference
+# files need no step here: they are in Monday's plan, and the morning chain's collect step fetches them.
 
 # Step 4. Exports the schemas that can't be rebuilt from the archive (ops, model and output) to
 # Parquet, and copies them to the backup with the seed files and a bundle of the repository.

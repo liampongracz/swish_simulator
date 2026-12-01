@@ -52,11 +52,19 @@ _BROWSER_HEADERS = {
 }
 
 
-def stats_request(endpoint: Any, **arguments: str) -> Request:
-    """A request to a stats.nba.com endpoint, given its nba_api class and that class's arguments."""
+def stats_request(endpoint: Any, *, blanks: bool = False, **arguments: str) -> Request:
+    """A request to a stats.nba.com endpoint, given its nba_api class and that class's arguments.
+
+    A parameter nba_api leaves without a value is left out. With ``blanks`` it is sent empty, which is
+    what nba_api itself sends.
+    """
     # nba_api fills in the endpoint's parameters and their defaults. Nothing is sent here.
     built = endpoint(**arguments, get_request=False)
-    params = {name: str(value) for name, value in sorted(built.parameters.items()) if value is not None}
+    params = {
+        name: "" if value is None else str(value)
+        for name, value in sorted(built.parameters.items())
+        if blanks or value is not None
+    }
     return Request(
         host=STATS_HOST,
         url=NBAStatsHTTP.base_url.format(endpoint=endpoint.endpoint),

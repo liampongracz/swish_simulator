@@ -116,7 +116,8 @@ def test_after_two_days_asleep_the_chain_covers_both_days_in_order(
         ("morning_chain.signal", "2026-11-13", "partial", 1, "schedule"),
         ("working_copy", "2026-11-13", "success", 1, "schedule"),
     ]
-    assert (friday[0].rows_written, friday[0].message) == (32, "32 saved, for 2026-11-13")
+    # The files of four games, and the 30 team rosters.
+    assert (friday[0].rows_written, friday[0].message) == (62, "62 saved, for 2026-11-13")
     assert bulk(runtime, clock, eastern(13, 6, 5)) == []
 
     # The laptop sleeps through Saturday and Sunday and wakes on Monday at 9:30 AM.
@@ -155,6 +156,12 @@ def test_after_two_days_asleep_the_chain_covers_both_days_in_order(
     assert first.rows_written is not None and first.rows_written > 3 * 16
     assert (second.rows_written, third.rows_written) == (0, 0)
     assert all(complete(runtime, day) for day in (13, 14, 15))
+    # The rosters were asked for once, for today: one can't be fetched as it stood on a day slept
+    # through. Today is a Monday, so the reference files that change slowly were fetched with them.
+    asked = transport.asked("stats.nba.com")
+    assert asked.count("commonteamroster") == 30
+    weekly = ("playerindex", "drafthistory", "draftcombinestats", "leaguedashplayerstats")
+    assert [asked.count(endpoint) for endpoint in weekly] == [1, 1, 1, 1]
     # Its log lists each night's games as they were fetched, the oldest night first.
     log = lanes.log_file(runtime.paths, first)
     assert log is not None

@@ -1,4 +1,4 @@
-"""The eight collectors, the day's plan files, pacing and the pull log.
+"""The seven collectors, the day's plan files, pacing and the pull log.
 
 Other components may call what is listed here.
 """

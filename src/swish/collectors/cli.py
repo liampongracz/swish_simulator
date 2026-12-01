@@ -506,7 +506,10 @@ _KINDS = {
     "injuries": "injury reports",
     "lineups": "lineups file",
     "referees": "referee page",
+    "reference": "reference files",
 }
+# The reference collector's rosters are polled every day, so a plan counts them on a line of their own.
+_ROSTERS = "team rosters"
 # The odds collector makes three kinds of call, told apart by their endpoint.
 _ODDS_KINDS = {"odds": "game odds", "event_odds": "player props", "historical_odds": "odds buy-backs"}
 _SPEND_HELP = (
@@ -518,6 +521,8 @@ _SPEND_HELP = (
 def _kind(pull: PlannedPull) -> str:
     if pull.collector == "odds":
         return _ODDS_KINDS.get(pull.endpoint, pull.endpoint)
+    if pull.collector == "reference" and pull.endpoint == "commonteamroster":
+        return _ROSTERS
     return _KINDS.get(pull.collector, pull.collector)
 
 
@@ -596,8 +601,8 @@ def _clock_time(when: datetime) -> str:
 
 
 def _what(pull: PlannedPull) -> str:
-    """A planned pull in a few words, such as ``OKC at POR 2026-11-10 boxscorematchupsv3 (second pull)``
-    or ``injury report 5:15 PM``."""
+    """A planned pull in a few words, such as ``OKC at POR 2026-11-10 boxscorematchupsv3 (second pull)``,
+    ``injury report 5:15 PM`` or ``LAL roster 2026-27``."""
     if pull.collector == "odds" and pull.slot_at is not None:
         if pull.endpoint == "historical_odds":
             return f"game odds of {_local(pull.slot_at)}, bought back"
@@ -608,6 +613,10 @@ def _what(pull: PlannedPull) -> str:
         teams = pull.label.split("_")[0].replace("-at-", " at ")
         second = " (second pull)" if pull.reason == "repull" else ""
         return f"{teams} {pull.game_date} {pull.endpoint}{second}"
+    if pull.collector == "reference":
+        from swish.collectors.sources import reference
+
+        return reference.what(pull)
     kind = _KINDS.get(pull.collector, f"{pull.source}/{pull.endpoint}").removesuffix("s")
     return f"{kind} {_clock_time(pull.slot_at)}" if pull.timed and pull.slot_at is not None else kind
 
@@ -626,7 +635,7 @@ def _kind_lines(
     counts: dict[str, Counter[str]] = {}
     for pull in pulls:
         counts.setdefault(_kind(pull), Counter())[_standing_word(pull, standings[pull.key], now)] += 1
-    known = [*_KINDS.values(), *_ODDS_KINDS.values()]
+    known = [*_KINDS.values(), _ROSTERS, *_ODDS_KINDS.values()]
     order = [*known, *sorted(set(counts) - set(known))]
     return [
         f"  {kind:<15} {sum(counts[kind].values()):>4}: {_status_counts(counts[kind])}"
@@ -677,10 +686,12 @@ def daily_command(
     ] = False,
     spend: Annotated[bool, typer.Option("--spend", help=_SPEND_HELP)] = False,
 ) -> None:
-    """The daily run: the schedule, last night's games, second pulls, and whatever an earlier day owes.
+    """The daily run: the schedule, last night's games, second pulls, the team rosters, and whatever an
+    earlier day owes.
 
     It plans each day from the first one that isn't complete up to today and fetches what is due and
     not done. After a gap it catches up in date order. Running it twice costs one schedule request.
+    On the weekly day in config/collectors.toml it also fetches the reference files that change slowly.
 
     When it may spend credits, it also puts today's odds snapshots into the plan for the timed run, and
     buys back each labeled game-line snapshot that yesterday missed, at 30 credits each.
@@ -754,6 +765,11 @@ def daily_command(
                     if len(skipped) > served:
                         line += f", {len(skipped) - served:,} waiting to be tried again"
                     typer.echo(line)
+            for kind, count in sorted(
+                Counter(_kind(pull) for pull in work.to_fetch if pull.collector == "reference").items(),
+                reverse=True,
+            ):
+                typer.echo(f"      {kind}: {count:,} to fetch")
             late = Counter(_kind(pull) for pull in work.to_fetch if pull.timed)
             for kind, count in sorted(late.items()):
                 typer.echo(f"      {kind} that were not fetched on the day: {count:,} to fetch")
@@ -820,6 +836,7 @@ def daily_command(
     report = daily.run(
         paths, rules, fetcher, clock, start=start, dry_run=dry_run, report=show, on_retry=_retry_note,
         on_plan=count_games, timed=timed_rules, odds_rules=odds_rules,
+        reference_rules=runtime.settings.collectors.reference,
     )  # fmt: skip
     if dry_run:
         typer.echo("Dry run: nothing was fetched and no plan was written.")
@@ -1745,4 +1762,180 @@ def backfill_injuries_command(
         )
     report_run(rows=results[Where.SAVED], message=", ".join(words) or "nothing to fetch")
     if report.ended is not None:
+        raise typer.Exit(1)
+
+
+@backfill_app.command("reference")
+def backfill_reference_command(
+    context: typer.Context,
+    seasons: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--season",
+            help="A season to fetch, such as 2023-24. Give it more than once for more seasons. Without "
+            "it, every season from the ones in config/collectors.toml on.",
+        ),
+    ] = None,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Print what there is to fetch. Fetch nothing.")
+    ] = False,
+    gap: Annotated[
+        float | None,
+        typer.Option(
+            "--gap",
+            min=0,
+            max=600,
+            help="Wait at least this many seconds between two requests, for this run only.",
+        ),
+    ] = None,
+) -> None:
+    """Fetch past seasons' reference data: team rosters, season totals, the draft combine, the draft
+    history and the list of every player.
+
+    The rosters and the season totals are fetched for every finished season from the first one in
+    config/collectors.toml, and the combine from its own first season. Once all of those are saved,
+    the same run asks for the details of each player who played and is on no saved roster, one call
+    each. What the archive already holds is never fetched again, so the command can be stopped with
+    Ctrl-C and run again. Run it with --dry-run first.
+
+    The current season's rosters are not fetched here: `swish collect daily` polls them every morning.
+    """
+    from swish.collectors import reference_backfill
+    from swish.collectors.reference_backfill import Report, Where
+    from swish.collectors.sources import nba, reference, schedule
+
+    runtime: Runtime = context.obj
+    paths = runtime.paths
+    rules = runtime.settings.collectors.reference
+    clock = new_clock()
+    today = clock.now().astimezone(EASTERN).date()
+    current = schedule.season_of(today, schedule.load_all(paths))
+    covered = reference.seasons_between(min(rules.history_from, rules.combine_from), current)
+    for name in seasons or []:
+        if name not in covered:
+            raise CollectorError(
+                f'"{name}" is not a season the backfill covers. It fetches {covered[0]} to {covered[-1]}.'
+            )
+    settings = _paced(runtime.settings, [nba.STATS_HOST], gap)
+    fetcher = _fetcher(runtime, clock, settings)
+
+    def where_words(where: Counter[Where]) -> str:
+        return ", ".join(f"{where[each]:,} {each.value}" for each in Where if where[each])
+
+    def kind_lines(asks: Sequence[reference_backfill.Ask]) -> None:
+        counts = reference_backfill.totals(asks)
+        for endpoint, name in reference.NAMES.items():
+            if endpoint in counts:
+                typer.echo(
+                    f"  {name:<15} {sum(counts[endpoint].values()):>5,}: {where_words(counts[endpoint])}"
+                )
+
+    def to_fetch_line(asks: Sequence[reference_backfill.Ask]) -> None:
+        count = sum(1 for ask in asks if ask.where is Where.TO_FETCH)
+        if count:
+            rule = settings.collectors.hosts[nba.STATS_HOST]
+            seconds = count * ((rule.min_gap_seconds + rule.max_gap_seconds) / 2 + _ANSWER_SECONDS)
+            typer.echo(
+                f"To fetch: {_many(count, 'file')} from {nba.STATS_HOST}. That takes {_minutes(seconds)}."
+            )
+
+    # A line is printed for each group of files once the last of them has ended: a season's rosters,
+    # or every file of another kind.
+    waiting: Counter[str] = Counter()
+    ended: dict[str, list[tuple[PlannedPull, Outcome]]] = {}
+    shown = 0
+
+    def group(pull: PlannedPull) -> str:
+        name = reference.NAMES[pull.endpoint]
+        return f"{pull.season} {name}" if pull.endpoint == reference.ROSTER else name
+
+    def count_groups(asks: Sequence[reference_backfill.Ask]) -> None:
+        waiting.update(group(ask.pull) for ask in asks if ask.where is Where.TO_FETCH)
+
+    def show_survey(report: Report) -> None:
+        finished = reference.seasons_between(rules.history_from, reference.before(report.current))
+        whole = f"{finished[0]} to {finished[-1]}" if finished else "no finished season"
+        which = f"{', '.join(seasons)} only" if seasons else whole
+        typer.echo(
+            f"Reference backfill: {which}. Rosters and season totals go back to {rules.history_from}, "
+            f"the draft combine to {rules.combine_from}."
+        )
+        kind_lines(report.files)
+        if report.details is not None:
+            kind_lines(report.details)
+            if not report.details:
+                typer.echo("  Every player who played is on a saved roster, so no player details are needed.")
+        elif seasons:
+            typer.echo("  Player details are left to a run of every season.")
+        else:
+            typer.echo(
+                "  Player details, for those who played and are on no roster, are counted once every "
+                "roster and season's totals are saved, and fetched by the same run."
+            )
+        to_fetch_line(report.to_fetch)
+        if not report.to_fetch:
+            typer.echo("Nothing is left to fetch.")
+        count_groups(report.to_fetch)
+
+    def show_details(report: Report) -> None:
+        asks = report.details or []
+        typer.echo("Every roster and season's totals is saved. Players who played and are on no roster:")
+        kind_lines(asks)
+        if not asks:
+            typer.echo("  none, so no player details are needed.")
+        to_fetch_line(asks)
+        count_groups(asks)
+
+    def show(pull: PlannedPull, outcome: Outcome) -> None:
+        nonlocal shown
+        name = group(pull)
+        ended.setdefault(name, []).append((pull, outcome))
+        if len(ended[name]) < waiting[name]:
+            return
+        shown += 1
+        counts = Counter(each.result for _, each in ended[name])
+        if counts[Result.STOPPED] == len(ended[name]):
+            return
+        parts = [f"{counts[result]:,} {word}" for result, word in _WORDS.items() if counts[result]]
+        typer.echo(f"[{shown:>{len(str(len(waiting)))}}/{len(waiting)}] {name}: {', '.join(parts)}")
+        for each_pull, each in ended[name]:
+            if each.result in (Result.REJECTED, Result.FAILED):
+                typer.echo(f"      {reference.what(each_pull)}: {each.detail}")
+
+    awake = None if dry_run else keep_awake()
+    if awake is not None:
+        typer.echo("The Mac is kept awake while this runs, as long as its lid stays open.")
+    try:
+        report = reference_backfill.run(
+            paths, rules, fetcher, clock, current, only=seasons, dry_run=dry_run,
+            on_survey=show_survey, on_details=show_details, on_end=show, on_retry=_retry_note,
+        )  # fmt: skip
+    except KeyboardInterrupt:
+        _load_manifest(paths)
+        typer.echo("Stopped. What was fetched is saved. Run the same command again to carry on.")
+        raise typer.Exit(130) from None
+    finally:
+        if awake is not None:
+            awake.terminate()
+    if dry_run:
+        typer.echo("Dry run: nothing was fetched.")
+        return
+    _load_manifest(paths)
+
+    counts = Counter(outcome.result for _, outcome in report.ended)
+    words = [f"{counts[result]:,} {word}" for result, word in _WORDS.items() if counts[result]]
+    if report.ended:
+        typer.echo(f"{_many(len(report.ended), 'file')}: {', '.join(words)}.")
+    if counts[Result.REJECTED]:
+        typer.echo(
+            f"A file that was turned down is kept under {paths.archive_rejected} for a look, and is "
+            "asked for again by the next run."
+        )
+    for note in _stop_notes(fetcher.stopped()):
+        typer.echo(note, err=True)
+    left = len(report.ended) - counts[Result.SAVED]
+    if left and not fetcher.stopped():
+        typer.echo("Run the same command again to fetch what is missing.")
+    report_run(rows=counts[Result.SAVED], message=", ".join(words) or "nothing to fetch")
+    if counts[Result.FAILED] or counts[Result.STOPPED]:
         raise typer.Exit(1)

@@ -87,6 +87,8 @@ the code:
   can't wait for one, and the jobs file is refused if it tries.
 - **The Monday chain** is the jobs named `monday_chain.<step>`. The export step waits for the morning
   chain's back up step, and the tidy step for the export.
+- **The weekly reference files are not a step here.** They are in Monday's plan, so the morning
+  chain's collect step fetches them, and a Monday slept through is made up the next morning.
 - **The target is never created.** `backup.missing` says why it can't be used. A step with no target
   reports itself as partial with `report_run`, so it is not retried and holds nothing back, and the
   health summary's `backups` item carries the warning.
