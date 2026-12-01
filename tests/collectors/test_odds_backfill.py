@@ -264,7 +264,8 @@ def test_props_are_bought_one_game_at_a_time_once_the_days_game_lines_are_in(
     }
     assert at == {
         (stamp(START - timedelta(minutes=1)), False),
-        (stamp(eastern(13, 17)), False),
+        # The afternoon props, bought when the afternoon run is priced, as live.
+        (stamp(eastern(13, 17, 15)), False),
         (stamp(TIP - timedelta(minutes=15)), False),
         (stamp(START - timedelta(minutes=1)), True),
     }
@@ -404,7 +405,8 @@ def test_a_step_that_needs_credits_left_over_is_held_back_when_fewer_remain(
     buy(home, transport, time, DAYTIME)
     report = buy(home, transport, time, MORNING)
     assert report.held_back == [] and report.bought[0].results == {Where.SAVED: 2}
-    assert {request.params["date"] for request in transport.requests} == {stamp(eastern(13, 10))}
+    # When the morning run is priced, 15 minutes after its cutoff.
+    assert {request.params["date"] for request in transport.requests} == {stamp(eastern(13, 10, 15))}
 
 
 # Which days.

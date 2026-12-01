@@ -30,11 +30,15 @@ When the snapshots are taken:
   day's first saved game-line response that lists the game, so these two are planned once that
   response is in. A game the books never list has no line to close.
 
-The morning, afternoon, pre-tip and closing snapshots are the labeled ones, which the backtests and the
-scoring use. They are never held back to save credits, and one that is missed is bought back.
+The labeled snapshots are the ones the backtests and the scoring use: the morning and afternoon
+cutoffs, the snapshots 15 minutes after them that the morning and afternoon runs are priced against, and
+each game's pre-tip and closing snapshots. A game that tips before 6:00 PM has its afternoon cutoff 60
+minutes before its tip. Labeled snapshots are never held back to save credits, and one that is missed is
+bought back.
 
-Props are pulled for each game at its afternoon, pre-tip and closing snapshots. A props call needs The
-Odds API's own ID for the game, which also comes from the saved game-line responses.
+Props are pulled for each game when its afternoon run is priced, if it tips after the 5:00 PM cutoff,
+and at its pre-tip and closing snapshots. A props call needs The Odds API's own ID for the game, which
+also comes from the saved game-line responses.
 
 The key is never here. A request names the settings table that holds it, and the fetcher adds it.
 """
@@ -311,6 +315,13 @@ def _clock(day: date, text: str) -> datetime:
     return datetime.combine(day, time.fromisoformat(text), EASTERN).astimezone(UTC)
 
 
+def cutoffs(day: date, tip: datetime, rules: OddsSettings) -> tuple[datetime, datetime]:
+    """A game's morning and afternoon cutoffs. The afternoon one is earlier for a game that tips soon after
+    it: ``afternoon_before_tip_minutes`` before the tip. Each run is priced ``priced_after_minutes`` later."""
+    early = tip - timedelta(minutes=rules.afternoon_before_tip_minutes)
+    return _clock(day, rules.morning_at), min(_clock(day, rules.afternoon_at), early)
+
+
 def _start(game: Game, listed: Mapping[str, Listed], assume_from: datetime | None) -> datetime | None:
     """The start time a game's last snapshots are planned around: the books', once it is known.
 
@@ -364,6 +375,7 @@ def planned(
     tips = sorted({game.tip_at for game in playing if game.tip_at is not None})
     step = timedelta(minutes=rules.grid_every_minutes)
     pre_tip, closing = timedelta(minutes=rules.pre_tip_minutes), timedelta(minutes=rules.closing_minutes)
+    priced = timedelta(minutes=rules.priced_after_minutes)
 
     # Game lines. Each time maps to whether it is labeled, and to a time it must be fetched by.
     labeled: dict[datetime, bool] = {}
@@ -379,10 +391,12 @@ def planned(
     while at <= tips[-1]:
         add(at, False)
         at += step
-    for clock in (rules.morning_at, rules.afternoon_at):
-        if first <= _clock(day, clock) <= tips[-1]:
-            add(_clock(day, clock), True)
     for tip in tips:
+        # Each run's cutoff and the snapshot it is priced against, for a game that hasn't tipped by then.
+        for cutoff in cutoffs(day, tip, rules):
+            for at in (cutoff, cutoff + priced):
+                if first <= at < tip:
+                    add(at, True)
         add(tip - pre_tip, True)
     starts = {game.game_id: _start(game, listed, assume_from) for game in playing}
     for start in sorted({start for start in starts.values() if start is not None}):
@@ -399,18 +413,22 @@ def planned(
         pull = _planned(GAME_LINES, day, season, at, end, lines, books)
         pulls.append(pull.model_copy(update={"labeled": labeled[at]}))
 
-    # Props, one call for each game at each of its snapshots. Live, the morning has no prop groups.
-    morning, afternoon = _clock(day, rules.morning_at), _clock(day, rules.afternoon_at)
+    # Props, one call for each game at each of its snapshots: when its morning and afternoon runs are
+    # priced, and at its pre-tip and closing snapshots. Live, the morning has no prop groups. A game that
+    # tips by afternoon_at gets no afternoon props, as before the runs were priced later, so moving them
+    # adds no calls.
+    afternoon_at = _clock(day, rules.afternoon_at)
     for game in sorted(playing, key=lambda game: (game.tip_at, game.game_id)):
         assert game.tip_at is not None
         if not (game.away and game.home):
             # A game whose teams aren't known yet, such as a final before its semifinals are played.
             continue
+        morning, afternoon = cutoffs(day, game.tip_at, rules)
         asks: list[tuple[datetime, list[str], datetime]] = []
-        if game.tip_at > morning:
-            asks.append((morning, rules.props.morning, morning + step))
-        if game.tip_at > afternoon:
-            asks.append((afternoon, rules.props.afternoon, afternoon + step))
+        if game.tip_at > morning + priced:
+            asks.append((morning + priced, rules.props.morning, morning + priced + step))
+        if game.tip_at > afternoon_at:
+            asks.append((afternoon + priced, rules.props.afternoon, afternoon + priced + step))
         asks.append((game.tip_at - pre_tip, rules.props.pre_tip, game.tip_at - pre_tip + step))
         game_start = starts[game.game_id]
         if game_start is not None:

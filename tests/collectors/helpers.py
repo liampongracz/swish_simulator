@@ -100,6 +100,8 @@ ODDS = OddsSettings(
     closing_minutes=1,
     morning_at="10:00",
     afternoon_at="17:00",
+    afternoon_before_tip_minutes=60,
+    priced_after_minutes=15,
     reserve_credits=2000,
     buy_back_days=1,
     props=PropsSettings(afternoon=["props_standard"], pre_tip=["props_standard"], closing=["props_standard"]),
