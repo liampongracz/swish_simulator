@@ -186,6 +186,7 @@ def test_the_repositorys_own_settings_files_load(home: Path) -> None:
         "2010-11",
         "2000-01",
     )
+    assert reference.transactions_again_at == "16:30"
 
 
 # The collectors' own file.
@@ -215,7 +216,7 @@ def test_a_host_whose_gap_is_not_a_range_stops_the_program(home: Path) -> None:
         'lineups_every_minute_to = 15\nreferees_from = "08:45"\nreferees_every_minutes = 60\n'
         "referees_retry_seconds = 600\n"
         '[reference]\nweekly_on = "monday"\nhistory_from = "2010-11"\ncombine_from = "2000-01"\n'
-        + ODDS_TABLE,
+        'transactions_again_at = "16:30"\n' + ODDS_TABLE,
     )
     [problem] = problems(home)
     assert "collectors.toml" in problem
@@ -244,6 +245,7 @@ def test_a_host_whose_gap_is_not_a_range_stops_the_program(home: Path) -> None:
         ('weekly_on = "monday"', 'weekly_on = "Mondays"', "weekly_on"),
         ('history_from = "2010-11"', "history_from = 2010", "history_from"),
         ('combine_from = "2000-01"', "", "combine_from"),
+        ('transactions_again_at = "16:30"', 'transactions_again_at = "4:30 PM"', "transactions_again_at"),
         ("referees_retry_seconds = 600", "referees_retry_seconds = 5", "referees_retry_seconds"),
     ],
 )

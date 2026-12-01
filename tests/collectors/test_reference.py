@@ -292,7 +292,8 @@ def test_the_daily_run_saves_every_roster_once_a_day(home: Path, transport: Save
     report = run_daily(home, transport, time)
 
     assert transport.asked().count(reference.ROSTER) == 30
-    assert report.statuses(FRIDAY)[Status.DONE] == 1 + 32 + 30 and report.complete == [FRIDAY]
+    # The schedule, last night's games, the rosters and the transaction log.
+    assert report.statuses(FRIDAY)[Status.DONE] == 1 + 32 + 30 + 1 and report.complete == [FRIDAY]
     lakers = [
         companion
         for file in companion_files(repo_paths(home))
@@ -345,8 +346,9 @@ def test_rosters_the_host_never_gave_are_missed_once_their_day_is_over(
     # The host stops answering at the rosters: after three requests in a row it is left alone.
     transport.instead[reference.ROSTER] = [NoAnswerError("timed out")] * 3
     report = run_daily(home, transport, time)
-    # The rosters come last, so last night's games were in before the host stopped.
-    assert report.statuses(FRIDAY) == {Status.DONE: 33, Status.FAILED: 1, Status.PENDING: 29}
+    # The rosters come after last night's games, so those were in before the host stopped. The
+    # transaction log, from the same host, is left too.
+    assert report.statuses(FRIDAY) == {Status.DONE: 33, Status.FAILED: 1, Status.PENDING: 30}
 
     time.time = eastern(14, 6, 5)
     report = run_daily(home, transport, time)
@@ -358,7 +360,7 @@ def test_rosters_the_host_never_gave_are_missed_once_their_day_is_over(
     plan = plans.read_plan(paths, FRIDAY)
     assert plan is not None
     standings = planner.standings(paths, plan, DAILY, time.now())
-    assert Counter(standing.status for standing in standings.values()) == {Status.DONE: 33, Status.MISSED: 30}
+    assert Counter(standing.status for standing in standings.values()) == {Status.DONE: 33, Status.MISSED: 31}
 
 
 def test_a_monday_slept_through_gets_its_weekly_files_the_next_morning(
@@ -581,16 +583,19 @@ def test_the_daily_command_counts_the_rosters_and_fetches_them(
 ) -> None:
     output = run("daily")
 
-    assert "  2026-11-13    63 pulls: 1 done, 62 pending. 62 to fetch." in output
+    assert "  2026-11-13    64 pulls: 1 done, 63 pending. 63 to fetch." in output
     assert "      team rosters: 30 to fetch\n" in output
-    assert "62 pulls to fetch: 4 from cdn.nba.com, 58 from stats.nba.com. That takes about " in output
-    assert "62 pulls: 62 saved, 0 turned down, 0 failed, 0 not tried." in output
+    assert "      transaction log: 1 to fetch\n" in output
+    assert "63 pulls to fetch: 4 from cdn.nba.com, 59 from stats.nba.com. That takes about " in output
+    assert "63 pulls: 63 saved, 0 turned down, 0 failed, 0 not tried." in output
     plan = run("plan")
     assert "    team rosters      30: 30 done\n" in plan
+    # The morning's transaction log is in, and the afternoon's is still to come.
+    assert "    transaction log    2: 1 done, 1 to come\n" in plan
     assert "LAL roster 2026-27  1 try" in run("plan", "--all")
 
     again = run("daily")
-    assert "63 done" in again and "team rosters" not in again and "Nothing to fetch." in again
+    assert "64 done" in again and "team rosters" not in again and "Nothing to fetch." in again
 
 
 def test_the_daily_command_names_a_roster_that_failed_and_a_mondays_slow_files(

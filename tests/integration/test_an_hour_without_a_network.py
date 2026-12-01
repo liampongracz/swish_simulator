@@ -155,8 +155,12 @@ def test_an_hour_without_a_network_sends_one_alert_once_it_is_over(
 
     # The next morning's health summary counts what the day cost, by source. The loop stops at 6:30 PM,
     # so the pulls due from then to the 7:00 PM tips are missed too: the lineups file's polls each minute
-    # to 10 minutes before the tips, and the pre-tip and closing odds.
+    # to 10 minutes before the tips, and the pre-tip and closing odds. The 4:30 PM transaction log fell
+    # in the hour without a network.
     lost = health.pulls(runtime, FRIDAY + timedelta(days=1), eastern(14, 6, 30))
     assert lost.status == "warn" and lost.message is not None
-    assert lost.message.startswith("Of yesterday's 329 pulls, 60 were missed and 0 failed (nba_lineups 46, ")
+    assert lost.message.startswith(
+        "Of yesterday's 331 pulls, 61 were missed and 0 failed (nba_lineups 46, nba_officials 1, "
+        "nba_transactions 1, "
+    )
     assert lost.value["by_source"]["odds_api"] == {"done": 36, "missed": 13}

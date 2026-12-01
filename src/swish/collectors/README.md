@@ -5,9 +5,10 @@ The seven collectors, the day's plan files, pacing and the pull log.
 - Design: [Data collectors](https://docs.google.com/document/d/1dSMqilE7oqz1ozIgC_x8L93159iwZ1p5DiAaTuVWcJY/edit?tab=t.sm4ktqebgomi)
 - May import from: common, db and archive.
 
-**Status:** step C7, in part. The daily run plans each day, fetches the schedule, the games and the
-team rosters into the raw archive, records every pull and catches up after a gap. The timed run fetches injury reports, the
-lineups file, the referee page and the odds and prop snapshots at their minutes. In the live copy the
+**Status:** step C7, in part. The daily run plans each day, fetches the schedule, the games, the
+team rosters and the transaction log into the raw archive, records every pull and catches up after a gap. The timed run
+fetches injury reports, the lineups file, the referee page, the afternoon transaction log and the odds and prop snapshots
+at their minutes. In the live copy the
 scheduler starts both: the bulk lane runs the daily run as the first step of the morning chain, and the
 fetch lane starts the timed run every minute. Of the backfill, the games (`swish collect games`), the
 odds and props (`swish collect backfill odds`), the injury reports
@@ -27,6 +28,7 @@ built.
 | `audit.py` | The audit: reads a game's saved files side by side and finds what a check on one file can't see. |
 | `sources/reference.py` | The reference collector: team rosters with their coaches, season totals, the draft combine, the draft history, the list of every player and a player's details. |
 | `reference_backfill.py` | The reference backfill: past seasons' rosters, totals and combines, then the players no roster lists. |
+| `sources/transactions.py` | The transactions collector: the NBA's log of every signing, waiver and trade since July 2015, each morning and on a game day's afternoon. |
 | `sources/injuries.py` | The injury report collector: one PDF for every quarter of an hour of the daytime. |
 | `sources/lineups.py` | The lineups collector: polls of the NBA's daily lineups file. |
 | `sources/referees.py` | The referees collector: polls of the referee assignments page. |
@@ -60,6 +62,7 @@ then on:
 - the eight files of each game played the day before;
 - a second pull of the files of each game played two days before, once the NBA has corrected them;
 - the 30 team rosters, and on Mondays the [reference files](#reference-data) that change slowly;
+- the NBA's [transaction log](#the-transaction-log);
 - the pulls made at a set minute, which [the timed run](#the-timed-run) fetches.
 
 Every run does the same four things, so the morning run, a second run and the first run after a week
@@ -129,7 +132,7 @@ uv run swish collect timed --watch       # keep going until just after the day's
 uv run swish collect plan                # how many of each kind are done, to come or missed
 ```
 
-Three sources change through the day, so they are asked at set minutes. Their pulls are in the day's
+Four sources change through the day, so they are asked at set minutes. Their pulls are in the day's
 plan beside the morning's, each with the minute it is due:
 
 | Source | Asked | Kept |
@@ -137,8 +140,9 @@ plan beside the morning's, each with the minute it is due:
 | Injury reports | One PDF for every quarter of an hour from 9:00 AM to 11:00 PM Eastern. Asked a minute after its time, then again at 2, 5 and 10 minutes while it isn't there. | Every report asked for. |
 | Lineups file | Every 5 minutes from 9:00 AM Eastern to the last tip, and every minute from 45 to 10 minutes before each tip. | Only a copy that differs from the last one saved. |
 | Referee page | Hourly from 8:45 AM Eastern to the first tip. Until it shows the day's date it is asked again every 10 minutes. | Only a copy that differs from the last one saved. |
+| Transaction log | Once at 4:30 PM Eastern on a game day, beside the morning's pull, so that a move made during the day reaches the 5:00 PM run. Missed if it can't be made by 5:00 PM. | Only a copy that differs from the morning's. |
 
-The times are in `config/collectors.toml` under `[timed]`. A day without games has injury reports only.
+The times are in `config/collectors.toml` under `[timed]`, and the transaction log's under `[reference]`. A day without games has injury reports only.
 The NBA reissues the report through the night too. Those are left out: teams file through the day,
 and what little is filed overnight is in the 9:00 AM report.
 
@@ -392,6 +396,32 @@ player. All of it comes from stats.nba.com and costs nothing.
   about to start. A roster that comes back with no players is turned down, kept under `_rejected`, and
   asked for again by the next run.
 
+## The transaction log
+
+The rosters say who is on a team, and not when a player joined or left it. A past season's roster is
+the one at its end, and a box score lists only who dressed. The NBA's transaction log, the file behind
+nba.com's transactions page (`stats.nba.com/js/data/playermovement/NBA_Player_Movement.json`), says
+when. One file lists every signing, waiver and trade since July 1, 2015: 10,156 rows when it was first
+fetched on November 30, 2026. How the parsers date a roster change by it is in
+`docs/decisions/2026-12-01-past-rosters.md`.
+
+- **A row** is one move: its kind (`Signing`, `Waive`, `Trade`, `ContractConverted` or
+  `AwardOnWaivers`), its day with no time of day, the team's and the player's NBA IDs, and a sentence
+  such as "Utah Jazz signed guard Cam Thomas to a Rest-of-Season Contract." The IDs come as decimals,
+  such as `1610612762.0`.
+- **A trade** has a row for each player or pick a team received, under the receiving team, with the
+  sending team's ID in `Additional_Sort`. `GroupSort` names the deal, such as `Trade 2026016`, so its
+  rows can be put together. A pick, cash or draft consideration has no player.
+- **When it is pulled.** With the rosters at the start of each collecting day, and on a game day again
+  at 4:30 PM Eastern (`[reference] transactions_again_at`), so that a move made during the day reaches
+  the 5:00 PM run. The afternoon pull is missed if it can't be made by 5:00 PM. A day without games has
+  no afternoon run, so it gets no afternoon pull, and doesn't keep the laptop awake for one.
+- **What is kept.** The morning's copy every day, and the afternoon's only when it differs from the
+  morning's. Each is filed as `nba_transactions/player_movement/<season>/<day>/`, and its
+  `last-modified` header says when the NBA last changed the file.
+- **The past needs no backfill.** One copy covers every season from 2015-16. A copy can't be fetched as
+  it stood on an earlier day, so a day that is over gets no pull.
+
 ## Collecting by hand
 
 These fetch outside the plan: a past season's schedule, or a range of game dates. NBA hosts refuse
@@ -457,6 +487,7 @@ request every 1 to 2 seconds.
 | Season totals, draft combine, draft history, player index, player details | It lists at least one player, each with an ID. The combine is for the season asked for and the details are for the player asked for. A finished season's totals list 300 players or more, the draft history 5,000 picks or more, and the player index 3,000 players or more: asked without its history it lists about 130. |
 | Injury report | It is a PDF of more than 4 kilobytes. A real report is 60 to 100. |
 | Lineups file | It is valid JSON with a list of games. |
+| Transaction log | It is valid JSON with a list of 5,000 transactions or more, each with its kind, its day, its team, its player and its description. The log held 10,156 in November 2026. |
 | Referee page | It shows the day's date. |
 
 ## Files the NBA doesn't have

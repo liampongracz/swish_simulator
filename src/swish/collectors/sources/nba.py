@@ -28,16 +28,20 @@ STATS_SOURCE = "nba_stats"
 LIVE_SOURCE = "nba_live"
 INJURY_SOURCE = "nba_injury"
 LINEUPS_SOURCE = "nba_lineups"
+TRANSACTIONS_SOURCE = "nba_transactions"
 OFFICIALS_SOURCE = "nba_officials"
 
 # The current season's schedule, a plain file beside the live feed. nba_api has no entry for it.
 SCHEDULE_FILE_URL = "https://cdn.nba.com/static/json/staticData/scheduleLeagueV2.json"
 
-# Three plain files and pages that nba_api has no entry for. The injury report's name carries its date
+# Four plain files and pages that nba_api has no entry for. The injury report's name carries its date
 # and its time, such as 2026-11-18 and 05_15PM. The lineups file's carries its date, as 20261118.
 INJURY_REPORT_URL = "https://ak-static.cms.nba.com/referee/injury/Injury-Report_{day}_{stamp}.pdf"
 LINEUPS_FILE_URL = "https://stats.nba.com/js/data/leaders/00_daily_lineups_{day:%Y%m%d}.json"
 REFEREE_PAGE_URL = "https://official.nba.com/referee-assignments/"
+# The NBA's transaction log, the file nba.com's transactions page reads. One file for every move since
+# July 2015.
+TRANSACTION_LOG_URL = "https://stats.nba.com/js/data/playermovement/NBA_Player_Movement.json"
 
 # nba_api also offers brotli, which the requests library can't unpack without an extra package.
 _ENCODINGS = "gzip, deflate"
@@ -116,6 +120,16 @@ def lineups_file_request(day: date) -> Request:
     return Request(
         host=STATS_HOST,
         url=LINEUPS_FILE_URL.format(day=day),
+        headers=STATS_HEADERS | {"Accept-Encoding": _ENCODINGS},
+        follow_redirects=False,
+    )
+
+
+def transaction_log_request() -> Request:
+    """A request for the transaction log, asked for as the lineups file is, from the same host."""
+    return Request(
+        host=STATS_HOST,
+        url=TRANSACTION_LOG_URL,
         headers=STATS_HEADERS | {"Accept-Encoding": _ENCODINGS},
         follow_redirects=False,
     )

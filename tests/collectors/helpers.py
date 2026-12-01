@@ -91,7 +91,9 @@ TIMED = TimedSettings(
     referees_retry_seconds=600,
 )
 # A short history, so a test of the backfill fetches two seasons of rosters and not sixteen.
-REFERENCE = ReferenceSettings(weekly_on="monday", history_from="2024-25", combine_from="2023-24")
+REFERENCE = ReferenceSettings(
+    weekly_on="monday", history_from="2024-25", combine_from="2023-24", transactions_again_at="16:30"
+)
 ODDS = OddsSettings(
     grid_from="09:00",
     grid_every_minutes=15,
@@ -173,6 +175,28 @@ def injury_report(words: str = "a report") -> bytes:
 
 def lineups_file() -> bytes:
     return saved("nba_lineups/daily_lineups_20261117")
+
+
+def transaction_log(rows: int = 5200, newest: str = "2026-11-12") -> bytes:
+    """A stand-in for the NBA's transaction log, in the shape of the copy fetched on 30 November 2026:
+    ``rows`` transactions, the newest on ``newest``. The real one is 4 MB, so none is saved here."""
+    kinds = ("Signing", "Waive", "Trade")
+    listed = [
+        {
+            "Transaction_Type": kinds[number % 3],
+            "TRANSACTION_DATE": f"{newest}T00:00:00",
+            "TRANSACTION_DESCRIPTION": f"Team {number % 30} moved player {number}.",
+            "TEAM_ID": float(1610612737 + number % 30),
+            "TEAM_SLUG": f"team-{number % 30}",
+            "PLAYER_ID": float(1630000 + number),
+            "PLAYER_SLUG": f"player-{number}",
+            "Additional_Sort": 0.0,
+            "GroupSort": f"{kinds[number % 3]} {number}",
+        }
+        for number in range(rows)
+    ]
+    columns = [{"Name": name, "DataType": "String"} for name in listed[0]] if listed else []
+    return json.dumps({"NBA_Player_Movement": {"rows": listed, "columns": columns}}).encode()
 
 
 def referee_page(day: str = "November 13, 2026") -> bytes:
@@ -331,6 +355,8 @@ def endpoint_of(request: Request) -> str:
         return "daily_lineups"
     if last == "referee-assignments":
         return "referee_assignments"
+    if last == "NBA_Player_Movement.json":
+        return "player_movement"
     return "scheduleleaguev2" if last == "scheduleLeagueV2.json" else last
 
 
@@ -571,7 +597,7 @@ class SavedResponses:
     answer or an error in ``instead`` to have it given once, for the next request to that endpoint, put
     content in ``always`` to have an endpoint answer with it every time, and put content in ``for_game``
     to have one file of one game answer with it every time. ``pages`` holds what the injury report, the
-    lineups file and the referee page answer with.
+    lineups file, the referee page and the transaction log answer with.
     """
 
     def __init__(self) -> None:
@@ -585,6 +611,7 @@ class SavedResponses:
             "injury_report": injury_report(),
             "daily_lineups": lineups_file(),
             "referee_assignments": referee_page(),
+            "player_movement": transaction_log(),
         }
         # Injury reports the NBA doesn't have: a request whose address holds one of these is answered
         # with 403. With ``reports_refused`` every report is, as when the host turns a computer away.

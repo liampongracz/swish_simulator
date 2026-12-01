@@ -37,7 +37,17 @@ from swish.collectors import plans
 from swish.collectors.errors import CollectorError
 from swish.collectors.fetcher import Job, Outcome, Result
 from swish.collectors.plans import Attempt, DayPlan, PlannedPull
-from swish.collectors.sources import games, injuries, lineups, nba, odds, referees, reference, schedule
+from swish.collectors.sources import (
+    games,
+    injuries,
+    lineups,
+    nba,
+    odds,
+    referees,
+    reference,
+    schedule,
+    transactions,
+)
 from swish.collectors.sources.schedule import Schedule
 from swish.common import EASTERN, DailySettings, OddsSettings, Paths, ReferenceSettings, TimedSettings
 
@@ -190,6 +200,12 @@ def plan_day(
     over = now >= end
     if reference_rules is not None:
         pulls.extend(reference.planned(day, start, end, reference_rules, schedules, rosters=not over))
+        if not over:
+            season = schedule.season_of(day, schedules)
+            # The afternoon pull is made at a set minute, so it is planned only with the timed rules.
+            game_day = any(game.day == day for each in schedules for game in each.games)
+            again = game_day and timed is not None
+            pulls.extend(transactions.planned(day, start, end, reference_rules, season, again))
     had_odds = existing is not None and any(pull.source == odds.SOURCE for pull in existing.pulls)
     if odds_rules is not None and (not over or had_odds):
         pulls.extend(odds_pulls(paths, day, schedules, odds_rules, assume_from=now if over else None))
@@ -338,6 +354,8 @@ def job_for(paths: Paths, pull: PlannedPull, event_id: str | None = None) -> Job
         job = referees.job_for_pull(pull)
     elif pull.collector == reference.COLLECTOR:
         job = reference.job_for_pull(pull)
+    elif pull.collector == transactions.COLLECTOR:
+        job = transactions.job_for_pull(pull)
     else:
         raise CollectorError(
             f'The plan names a collector called "{pull.collector}", which swish doesn\'t have.'

@@ -10,9 +10,9 @@ The design lives in the design doc, one tab per component. The folder layout is 
 **Status:** setup steps G1 to G3 and collector steps C1 to C6. The project installs with one command,
 `swish` knows its paths, its environments and its settings, and it can build its database. The raw archive
 can save a response, list what it holds and rebuild its manifest. `swish collect daily` fetches the
-schedule, last night's games, the second pulls and the 30 team rosters, records every pull in the pull log, and catches up after
-a gap. `swish collect timed` fetches injury reports, the lineups file, the referee page and the odds and
-prop snapshots at their minutes, and counts the credits the odds cost. `swish deploy` moves the live copy
+schedule, last night's games, the second pulls, the 30 team rosters and the NBA's transaction log, records every pull in the
+pull log, and catches up after a gap. `swish collect timed` fetches injury reports, the lineups file, the referee page, the
+afternoon transaction log and the odds and prop snapshots at their minutes, and counts the credits the odds cost. `swish deploy` moves the live copy
 to a tested commit. Scheduler steps J2 to J5 are built too: `swish lane` is one start of a lane, which runs
 the jobs in `config/jobs.toml` that are due and not done, every run goes in the run log, and long readers
 have a working copy of the database of their own. `swish cron install` has cron start the four lanes from
@@ -263,8 +263,8 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish db copy` | Makes a fresh working copy of the database, which backtests, notebooks and other long readers open |
 | `uv run swish db export` | Writes the ops, model and output schemas to Parquet under the data folder's `exports`, with a manifest of every table's row count |
 | `uv run swish db view` | Opens a copy of the database in the browser, to look at and query |
-| `uv run swish collect daily` | The daily run: the schedule, last night's games, second pulls, the 30 team rosters, and whatever an earlier day still owes. On Mondays also the reference files that change slowly. `--dry-run` prints the plan. With `--spend` it also buys back yesterday's missed labeled odds snapshots |
-| `uv run swish collect timed` | The timed run: the injury reports, lineups polls and referee page polls due at this minute. `--watch` keeps going until just after the day's last tip, `--dry-run` prints what is due. With `--spend` it also fetches the odds and prop snapshots, which cost credits |
+| `uv run swish collect daily` | The daily run: the schedule, last night's games, second pulls, the 30 team rosters, the transaction log, and whatever an earlier day still owes. On Mondays also the reference files that change slowly. `--dry-run` prints the plan. With `--spend` it also buys back yesterday's missed labeled odds snapshots |
+| `uv run swish collect timed` | The timed run: the injury reports, lineups polls, referee page polls and the afternoon transaction log due at this minute. `--watch` keeps going until just after the day's last tip, `--dry-run` prints what is due. With `--spend` it also fetches the odds and prop snapshots, which cost credits |
 | `uv run swish collect credits` | Shows a day's Odds API credits, planned against charged, and how close each closing snapshot came to its game's start. `--date 2026-11-18` picks the day |
 | `uv run swish collect plan` | Shows a day's plan and where each pull stands. `--date 2026-11-18` picks the day, `--all` lists every pull |
 | `uv run swish collect load-logs` | Brings the database's list of archive files and its pull log up to date. The react lane runs it every minute with `--changed` |

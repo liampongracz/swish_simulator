@@ -272,6 +272,9 @@ class ReferenceSettings(SettingsModel):
     history_from: Annotated[str, Field(pattern=_SEASON)]
     # and the draft combine from this one on.
     combine_from: Annotated[str, Field(pattern=_SEASON)]
+    # The NBA's transaction log is pulled with the rosters each morning, and again at this Eastern time,
+    # so that a move made during the day reaches the afternoon run.
+    transactions_again_at: Annotated[str, Field(pattern=_CLOCK_TIME)]
 
 
 class CollectorsSettings(SettingsModel):
