@@ -18,4 +18,8 @@ short notes on decisions made while building.
 - [How cron starts the lanes](decisions/2026-11-20-how-cron-starts-the-lanes.md): why the crontab lines are written by a command, why the fetch lane's pulls never open the database, and how the laptop is kept awake.
 - [How alerts reach the phone](decisions/2026-11-20-how-alerts-reach-the-phone.md): why the alerts are a file first, what an hour without a network sends, how fifty failures become three messages, and how the game-day check is paused.
 - [How backups and restores work](decisions/2026-11-20-how-backups-and-restores-work.md): why the backup target is never created, what the weekly export's manifest is for, how a restore proves itself, and how a weekly job is due.
+- [The closing line](decisions/2026-11-25-the-closing-line.md): why the books' start and the real tip decide which odds are pre-game, never the NBA's listed time, and what a late close is.
+- [Who coached when](decisions/2026-11-27-who-coached-when.md): why past head coaches are a seed file kept by hand, and what a spell's dates mean.
+- [Heaves](decisions/2026-11-30-heaves.md): the action the feed logs from 2025-26, the one rule that finds the same shot in every season, and what the box score does with it.
+- [The cutoff and the price](decisions/2026-11-30-the-cutoff-and-the-price.md): what a run may see at its cutoff, which time counts as known for a report and an odds snapshot, and why the morning and afternoon runs are priced 15 minutes later.
 - [One archive of record](decisions/2026-12-01-one-archive-of-record.md): why the live archive is the only one parsed, how dev's game backfill is copied into it with new file IDs, and what stays in dev.
