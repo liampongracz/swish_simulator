@@ -18,3 +18,4 @@ short notes on decisions made while building.
 - [How cron starts the lanes](decisions/2026-11-20-how-cron-starts-the-lanes.md): why the crontab lines are written by a command, why the fetch lane's pulls never open the database, and how the laptop is kept awake.
 - [How alerts reach the phone](decisions/2026-11-20-how-alerts-reach-the-phone.md): why the alerts are a file first, what an hour without a network sends, how fifty failures become three messages, and how the game-day check is paused.
 - [How backups and restores work](decisions/2026-11-20-how-backups-and-restores-work.md): why the backup target is never created, what the weekly export's manifest is for, how a restore proves itself, and how a weekly job is due.
+- [One archive of record](decisions/2026-12-01-one-archive-of-record.md): why the live archive is the only one parsed, how dev's game backfill is copied into it with new file IDs, and what stays in dev.

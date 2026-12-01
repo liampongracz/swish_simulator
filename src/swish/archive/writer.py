@@ -28,7 +28,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from swish.archive import layout
@@ -259,6 +259,71 @@ class Archive:
         _flush_folder(folder)
         _flush_folder(self._paths.archive_pending)
         return Saved(companion=companion, file=file, companion_file=companion_file)
+
+    def copy_in(self, companion: Companion, stored: bytes) -> Saved:
+        """Put a file from another environment's archive into this one, at the place its companion gives.
+
+        ``companion`` is the file's companion as it is to be here, with its new file ID. ``stored`` is the
+        file exactly as the other archive keeps it, compressed or not. It is written whole to the staging
+        folder and given its name with a hard link, as ``save`` does, so it is never seen half written.
+        Run again for the same file, it finishes what an earlier run left undone. A name already taken
+        by a different file, or a companion that says something else, is an error, and nothing is
+        overwritten.
+        """
+        file = self._inside(companion.path)
+        companion_file = file.with_name(layout.companion_name(file.name))
+        for needed in (file.parent, self._paths.archive_staging, self._paths.archive_pending):
+            needed.mkdir(parents=True, exist_ok=True)
+        self._write_readme()
+        token = uuid.uuid4().hex
+        staged_file = self._paths.archive_staging / f"{token}.data"
+        staged_companion = self._paths.archive_staging / f"{token}.meta"
+        try:
+            if not file.is_file():
+                _write_whole(staged_file, stored)
+                if not self._give_name(staged_file, file):
+                    raise ArchiveError(f"{file} appeared while it was being copied in. Run it again.")
+            elif file.read_bytes() != stored:
+                raise ArchiveError(
+                    f"{companion.path} is already in this archive and is a different file, so it is left "
+                    "as it is and nothing was copied."
+                )
+            if companion_file.is_file():
+                there = read_companion(companion_file)
+                if there != companion:
+                    raise ArchiveError(
+                        f"{companion.path} already has a companion here, with file ID {there.file_id}, "
+                        "which doesn't match. It is left as it is."
+                    )
+            else:
+                _write_whole(staged_companion, companion.to_json().encode("utf-8"))
+                try:
+                    os.link(staged_companion, companion_file)
+                except FileExistsError:
+                    raise ArchiveError(f"{companion_file} appeared while it was being copied in.") from None
+                with suppress(FileExistsError):
+                    os.link(staged_companion, self._paths.archive_pending / pending_name(companion.file_id))
+        finally:
+            for staged in (staged_file, staged_companion):
+                staged.unlink(missing_ok=True)
+        _flush_folder(file.parent)
+        _flush_folder(self._paths.archive_pending)
+        return Saved(companion=companion, file=file, companion_file=companion_file)
+
+    def take_file_id(self) -> int:
+        """Hand out the next file ID, under the archive's lock."""
+        return self._take_file_id()
+
+    def _inside(self, path: str) -> Path:
+        """Where a path below the archive folder points, refusing one that would lead out of it or into
+        the archive's own folders."""
+        relative = PurePosixPath(path)
+        if relative.is_absolute() or ".." in relative.parts or len(relative.parts) < 5:
+            raise ArchiveError(f'"{path}" is not a place in the archive.')
+        top = relative.parts[0]
+        if top.startswith("_") and top != layout.REJECTED:
+            raise ArchiveError(f'"{path}" is in one of the archive\'s own folders.')
+        return self._paths.writable(self._root / relative)
 
     def last_saved(self, pull: Pull, folder: Path) -> Companion | None:
         """The newest copy of the same request in ``folder``, or None if there is none."""

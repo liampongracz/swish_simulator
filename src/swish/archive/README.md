@@ -27,6 +27,7 @@ data/<environment>/archive/
 ├── nba_injury/injury_report/2025-26/2025-11-18/report-0515PM_20251118T221602Z.pdf
 ├── odds_api/odds/2025-26/2025-11-18/odds_20251118T221501Z.json.gz
 ├── _rejected/                              responses a collector's check turned down, in the same layout
+├── _imports/from_dev.jsonl                 the record of files copied in from dev: old ID and new ID
 ├── _pending/  _staging/                    the archive's own bookkeeping
 └── _next_file_id  _lock
 ```
@@ -58,6 +59,7 @@ data/<environment>/archive/
 | `layout.py` | Where a file goes and what it is called. |
 | `writer.py` | `Archive.save`: one response in, one whole file and its companion out. Hands out file IDs. |
 | `companion.py` | The companion file's fields, and reading one. |
+| `importer.py` | Copies another environment's archive files into this one, each with a new file ID. |
 | `reader.py` | What the archive already holds (`saved_copy`, `newest`), the newest copy a check turned down (`rejected_copy`), a file's content as it arrived, and whether a file still matches its companion. A companion whose file has been deleted doesn't count as a saved copy. |
 | `manifest.py` | Loads `ops.source_files` from the companion files: `load_pending` and `sync`. |
 | `check.py` | Every file has its companion, and files match their hashes. |
@@ -115,14 +117,47 @@ file. Everything in a manifest row except the parse status comes from the compan
 `swish archive sync` on an empty table rebuilds the manifest exactly, IDs included. A rebuilt row starts
 again as `pending`, which is right for a database that is being rebuilt.
 
-Each environment's archive has its own counter. A file copied from the dev archive into the live one
-therefore needs a new ID, which the import command of
-`docs/decisions/2026-11-17-paid-pulls-land-in-live.md` will give it. If the counter is ever lost or behind
-the files, `swish archive sync` moves it past the highest ID on disk.
+Each environment's archive has its own counter, so a file copied from the dev archive into the live one
+needs a new ID. The import below gives it one. If the counter is ever lost or behind the files,
+`swish archive sync` moves it past the highest ID on disk.
+
+## Importing dev's archive into live
+
+The live archive is the archive of record: only the live copy writes it, and the live database is built
+from it. The game backfill of 2021-22 to 2025-26 and this season's first games were fetched in dev, so
+they are copied in once, before anything is parsed, because a parsed row points at its file by ID.
+`docs/decisions/2026-12-01-one-archive-of-record.md` has the decision.
+
+```
+uv run swish live archive import --from dev --dry-run     # what it would copy, with sizes
+uv run swish live archive import --from dev               # copy, check and record
+```
+
+- **Copy, never move.** The dev archive is read through paths that refuse every write, and nothing there
+  is changed or removed.
+- **Same file, new ID.** The file is copied byte for byte, to the same place below the archive folder.
+  Its companion is written again with a new live file ID, and the IDs keep the order the files were first
+  saved in. The pull ID, which pointed at dev's plans, moves into `imported_from` with the dev file ID,
+  when it was copied and by which commit. Everything else in the companion is as it was.
+- **Checked twice.** Each file is compared with its hash before it is copied, and its copy after. A dev
+  file that no longer matches is left out and named.
+- **A record of every file.** `_imports/from_dev.jsonl` gets a line for each file, pairing its dev ID with
+  its live ID. The line is written before the file is copied, so a run that is stopped is finished by the
+  next one with the same ID.
+- **No duplicates.** A file live already holds for the same request, with the same content, isn't copied
+  again, and its line points at live's copy. A different file already at the same place is left alone
+  and named.
+- **Rejected files come too**, under `_rejected`, so the games collector in live sees what dev saw: a box
+  score the NBA turned down is fetched from its stand-in, not asked for again.
+- **What stays in dev:** its plan files and its pull log. Dev's pulls aren't live's, and a live plan for a
+  past day would set the daily run working on it. The record and `imported_from` keep the dev pull IDs,
+  so a file can still be matched with its dev plan.
+- **The manifest** gets a row for each copy at the end of the run.
 
 ## Commands
 
-None of these fetch anything, and none changes or removes an archive file.
+None of these fetch anything, and none changes or removes an archive file. The import adds files to the
+archive it runs in.
 
 | Command | What it does |
 | --- | --- |
@@ -131,6 +166,7 @@ None of these fetch anything, and none changes or removes an archive file.
 | `uv run swish archive show <id or path>` | Prints what the companion says and then the content, unzipped and laid out. `--lines 0` prints it all |
 | `uv run swish archive sync` | Adds a manifest row for every file that lacks one. `--dry-run` says what it would add |
 | `uv run swish archive check` | Every file has its companion and its row, and a sample matches its hash. `--all` compares every file |
+| `uv run swish live archive import --from dev` | Copies the dev archive's files into the live archive, with new file IDs. `--dry-run` writes nothing |
 
 To read a file without swish: `gunzip -c <file> | less`, or `gunzip -c <file> | python -m json.tool | less`
 for laid-out JSON. Don't unzip a file in place by double-clicking it in Finder, which leaves a second copy
