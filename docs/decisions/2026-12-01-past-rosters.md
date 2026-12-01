@@ -31,8 +31,10 @@ query could not ask when a player's leaving became known.
    - a box score list that shows it, his new team's or his old one's, 20 minutes before that game's tip.
      That is when inactive players are posted, and it is the time the design already gives a past game's
      starters;
-   - the NBA's transaction log, where it gives the move a date, at 6:00 AM ET the next day, the hour of
-     the morning roster pull. See "Not settled".
+   - the NBA's transaction log, which gives the move a date and no time of day, at 6:00 AM ET the next
+     day, the hour of the morning roster pull. Live, it is the first pull of the log that shows the move.
+   A 10-day contract ends when its ten days are up, which is known from the signing, unless the log or
+   a list shows otherwise.
 4. **So a pre-tip run reads the game's own list and the earlier runs don't.** The pre-tip cutoff is 15
    minutes before the tip, after the inactive list is out, as it is live.
 5. **What a run does with a change it couldn't see.** A player who joined after the cutoff has no
@@ -88,23 +90,39 @@ That rule would also have kept every traded player on his old team for one game 
 cutoff. The rule above keeps him only until the first record that he left, and the pre-tip run always
 has the night's list.
 
-## Not settled: the transaction log
+## The transaction log
 
-Without a dated record of a move, the morning and afternoon runs of a team's first game after a change
-use the roster from before it. That is knowing too little, which a backtest can afford, but live the
-morning roster pull would often have known. The NBA publishes a log of signings, waivers and trades with
-a date for each, on the page nba.com/players/transactions. It could not be reached from where this note
-was written, so whether it can be fetched and how far back it goes is not known.
+The NBA publishes a log of signings, waivers and trades, the file behind nba.com/players/transactions.
+The collectors thread probed it on 2026-12-01: one file of 10,156 moves from July 2015 on, each with a
+type, a date with no time of day, a team and a player. A trade has a row for each player received, with
+the sending team beside it.
 
-If it can be fetched, a move is known from 6:00 AM ET on the day after its date, and only a move made on
-a game day stays unseen until the pre-tip run. The log gives no time of day, so the day itself can't be
-used.
+Set against the box score lists of the same five seasons:
+
+- **Arrivals.** 923 of the 927 have an entry. The other 4 played no minutes that night.
+- **Departures.** 641 of the 865 have a waiver or a trade. Of the other 224, 204 were 10-day contracts
+  that ran out, which the signing dates: 187 of them had run their ten days before the team's next game.
+- **The day.** 351 arrivals, 38 percent, are dated on the day of the player's first game with the team,
+  and 378 the day before. 165 departures are dated on the day of the first game without the player.
+- **What is left.** The log has no time of day, so a move counts as known from 6:00 AM ET the next day.
+  The roster at the morning and afternoon cutoffs is then wrong about a player of 10 minutes or more in
+  0.3 to 1.1 percent of team-games by season, against 1.7 to 3.2 percent from the lists alone.
+
+So the log is the main record for past seasons, the 10-day rule fills most of what it lacks, and the box
+score lists catch the rest and give the pre-tip run the night's roster.
+
+## Not settled: moves made on a game day
+
+Whether a move dated on a game day was public by 5:00 PM can't be read from the log. Counting it from
+the next morning is knowing too little, which a backtest can afford. Once the collectors pull the log
+live, the times at which it changes will show how soon a move appears, and whether the afternoon run of
+a past game can be given that day's moves.
 
 ## What it replaces in the design
 
 - Parsers tab, rosters over time: past rosters come from the box score lists, and each change is dated
   by its earliest record.
-- Parsers tab, known gaps: the count of changes, and the transaction log as the open point.
+- Parsers tab, known gaps: the count of changes, what the transaction log dates, and what it leaves.
 - Parsers tab, matching names: the fallback for a player a report names before a roster shows him.
 - Schema, `ref.rosters`: `known_at` is for the start of a spell, and a new column `end_known_at` is for
   its end. The rule for the roster at a cutoff is written there.
@@ -115,6 +133,8 @@ used.
 
 ## Left for the collectors
 
-- Whether the NBA's transaction log can be fetched, for which seasons, and what one move looks like.
+- The transaction log as a collected file: once for the past, and live with its headers kept, since
+  its last-modified time is the only record of when a move appeared.
 - Live, rosters are pulled at 6:00 AM only, so a trade made at 2:00 PM is unknown to the 5:00 PM run. A
-  second pull of the 30 rosters before the afternoon run would close that. It is Liam's call.
+  pull of the log, or of the 30 rosters, before the afternoon run would close that. It is Liam's call,
+  and the collectors thread has put it to him.
