@@ -22,4 +22,5 @@ short notes on decisions made while building.
 - [Who coached when](decisions/2026-11-27-who-coached-when.md): why past head coaches are a seed file kept by hand, and what a spell's dates mean.
 - [Heaves](decisions/2026-11-30-heaves.md): the action the feed logs from 2025-26, the one rule that finds the same shot in every season, and what the box score does with it.
 - [The cutoff and the price](decisions/2026-11-30-the-cutoff-and-the-price.md): what a run may see at its cutoff, which time counts as known for a report and an odds snapshot, and why the morning and afternoon runs are priced 15 minutes later.
+- [Past rosters](decisions/2026-12-01-past-rosters.md): why a past roster is never read from the game being projected, how each signing, trade and release gets the time it could first have been known, and what the box scores show of how often a roster changes.
 - [One archive of record](decisions/2026-12-01-one-archive-of-record.md): why the live archive is the only one parsed, how dev's game backfill is copied into it with new file IDs, and what stays in dev.
