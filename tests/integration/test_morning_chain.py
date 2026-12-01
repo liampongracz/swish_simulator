@@ -116,8 +116,8 @@ def test_after_two_days_asleep_the_chain_covers_both_days_in_order(
         ("morning_chain.signal", "2026-11-13", "partial", 1, "schedule"),
         ("working_copy", "2026-11-13", "success", 1, "schedule"),
     ]
-    # The files of four games, and the 30 team rosters.
-    assert (friday[0].rows_written, friday[0].message) == (62, "62 saved, for 2026-11-13")
+    # The files of four games, the 30 team rosters and the transaction log.
+    assert (friday[0].rows_written, friday[0].message) == (63, "63 saved, for 2026-11-13")
     assert bulk(runtime, clock, eastern(13, 6, 5)) == []
 
     # The laptop sleeps through Saturday and Sunday and wakes on Monday at 9:30 AM.

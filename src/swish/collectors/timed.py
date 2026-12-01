@@ -1,9 +1,10 @@
 """The timed run: the pulls that happen at a set minute.
 
-Injury reports, the lineups file, the referee page and the odds snapshots are in the day's plan beside
-the morning's pulls, each with the minute it is due. A timed run fetches whichever of today's are due
-now and ends. It is started every minute, by cron or by ``watch``, and each start works out afresh what
-is due, so a minute that was skipped costs only the polls that belonged to it.
+Injury reports, the lineups file, the referee page, the afternoon transaction log and the odds snapshots
+are in the day's plan beside the morning's pulls, each with the minute it is due. A timed run fetches
+whichever of today's are due now and ends. It is started every minute, by cron or by ``watch``, and each
+start works out afresh what is due, so a minute that was skipped costs only the polls that belonged to
+it.
 
 - **It never waits.** It reads the day's plan file and never the database. A pull whose host can't be
   asked yet without a long wait is left for a later run, and a failed request to the NBA is not tried

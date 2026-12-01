@@ -74,12 +74,13 @@ def reports_all_day(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def no_reference_files(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Leave the team rosters and the weekly reference files out of every plan. For the tests of the
-    daily and timed commands that count a day's pulls and are about something else. The reference
-    collector's own tests run the same commands with them in."""
-    from swish.collectors.sources import reference
+    """Leave the team rosters, the weekly reference files and the transaction log out of every plan. For
+    the tests of the daily and timed commands that count a day's pulls and are about something else.
+    The reference and transactions collectors' own tests run the same commands with them in."""
+    from swish.collectors.sources import reference, transactions
 
     monkeypatch.setattr(reference, "planned", lambda *what, **how: [])
+    monkeypatch.setattr(transactions, "planned", lambda *what, **how: [])
 
 
 @pytest.fixture

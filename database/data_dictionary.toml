@@ -25,7 +25,7 @@ key = ["file_id"]
 
 [ops.source_files.columns]
 file_id = "Sequential ID that every parsed row points back to. The archive writer hands it out and writes it in the companion file"
-source = "Provider: nba_live, nba_stats, nba_lineups, espn, nba_injury, nba_officials or odds_api"
+source = "Provider: nba_live, nba_stats, nba_lineups, nba_transactions, espn, nba_injury, nba_officials or odds_api"
 endpoint = "Endpoint or feed name"
 params = "Request parameters"
 game_id = "Game the file covers, if any"

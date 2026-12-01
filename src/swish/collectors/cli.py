@@ -509,6 +509,7 @@ _KINDS = {
     "lineups": "lineups file",
     "referees": "referee page",
     "reference": "reference files",
+    "transactions": "transaction log",
 }
 # The reference collector's rosters are polled every day, so a plan counts them on a line of their own.
 _ROSTERS = "team rosters"
@@ -768,7 +769,11 @@ def daily_command(
                         line += f", {len(skipped) - served:,} waiting to be tried again"
                     typer.echo(line)
             for kind, count in sorted(
-                Counter(_kind(pull) for pull in work.to_fetch if pull.collector == "reference").items(),
+                Counter(
+                    _kind(pull)
+                    for pull in work.to_fetch
+                    if pull.collector in ("reference", "transactions") and not pull.timed
+                ).items(),
                 reverse=True,
             ):
                 typer.echo(f"      {kind}: {count:,} to fetch")
