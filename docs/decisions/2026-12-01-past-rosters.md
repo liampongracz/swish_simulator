@@ -135,6 +135,6 @@ a past game can be given that day's moves.
 
 - The transaction log as a collected file: once for the past, and live with its headers kept, since
   its last-modified time is the only record of when a move appeared.
-- Live, rosters are pulled at 6:00 AM only, so a trade made at 2:00 PM is unknown to the 5:00 PM run. A
-  pull of the log, or of the 30 rosters, before the afternoon run would close that. It is Liam's call,
-  and the collectors thread has put it to him.
+- Live, rosters are pulled at 6:00 AM only, so a trade made at 2:00 PM would be unknown to the 5:00 PM
+  run. Liam chose on 2026-12-01 to pull the log at 6:00 AM every day and again at 4:30 PM ET on game
+  days, which the collectors thread built.
