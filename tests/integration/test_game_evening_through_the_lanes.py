@@ -84,9 +84,10 @@ def test_every_labeled_snapshot_is_fetched_within_a_minute_while_the_database_is
     standings = planner.standings(paths, plan, runtime.settings.collectors.daily, clock.now())
     attempts = plans.read_attempts(paths, FRIDAY)
     labeled = [pull for pull in plan.pulls if pull.timed and pull.labeled]
-    # The morning, afternoon, pre-tip and closing game lines, which one call fetches for both games,
-    # and each game's three sets of props.
-    assert Counter(pull.endpoint for pull in labeled) == {"odds": 4, "event_odds": 6}
+    # The game lines at the morning and afternoon cutoffs and 15 minutes after each, when those runs are
+    # priced, and the pre-tip and closing ones. One call fetches them for both games. And each game's
+    # three sets of props.
+    assert Counter(pull.endpoint for pull in labeled) == {"odds": 6, "event_odds": 6}
     for pull in labeled:
         assert standings[pull.key].status is planner.Status.DONE, pull.key
         (attempt,) = attempts[pull.pull_id]

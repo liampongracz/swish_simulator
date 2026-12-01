@@ -103,10 +103,13 @@ def test_a_game_day_gets_the_grid_and_a_snapshot_a_quarter_of_an_hour_before_eac
     gaps = {later.due_at - earlier.due_at for earlier, later in pairwise(lines)}
     assert gaps == {timedelta(minutes=15)}
     assert all(pull.timed and pull.game_id is None and pull.due_at == pull.slot_at for pull in lines)
-    # The morning, afternoon and pre-tip snapshots are the labeled ones.
+    # The labeled ones: the morning and afternoon cutoffs, the snapshots 15 minutes later that the
+    # morning and afternoon runs are priced against, and the pre-tip snapshot.
     assert [pull.slot_at for pull in lines if pull.labeled] == [
         eastern(13, 10),
+        eastern(13, 10, 15),
         eastern(13, 17),
+        eastern(13, 17, 15),
         eastern(13, 18, 45),
     ]
     # A snapshot must be fetched within five minutes of its time.
@@ -157,9 +160,10 @@ def test_each_game_gets_three_prop_calls_of_seventeen_markets() -> None:
     assert len(props) == 6
     for game in games:
         mine = [pull for pull in props if pull.game_id == game.game_id]
-        # The afternoon, pre-tip and closing snapshots.
+        # When the afternoon run is priced, 15 minutes after its cutoff, and the pre-tip and closing
+        # snapshots.
         assert [pull.slot_at for pull in mine] == [
-            eastern(13, 17),
+            eastern(13, 17, 15),
             TIP - timedelta(minutes=15),
             START - timedelta(minutes=1),
         ]
@@ -168,10 +172,45 @@ def test_each_game_gets_three_prop_calls_of_seventeen_markets() -> None:
         assert "player_points" in mine[0].params["markets"] and "h2h" not in mine[0].params["markets"]
 
 
-def test_an_early_game_has_no_afternoon_props_and_no_group_means_no_call() -> None:
+def test_a_game_that_tips_before_six_has_its_afternoon_cutoff_an_hour_before_its_tip() -> None:
+    first, second = fridays_games()
+    games = [replace(first, tip_at=eastern(13, 17, 30)), second]
+    pulls = planned(games, {})
+    lines = [pull for pull in pulls if pull.endpoint == "odds"]
+    assert [pull.slot_at for pull in lines if pull.labeled] == [
+        eastern(13, 10),
+        eastern(13, 10, 15),
+        # The early game's afternoon cutoff, and the snapshot its afternoon run is priced against.
+        eastern(13, 16, 30),
+        eastern(13, 16, 45),
+        # The later game's, and the early game's pre-tip snapshot at the same minute.
+        eastern(13, 17),
+        eastern(13, 17, 15),
+        eastern(13, 18, 45),
+    ]
+    # Each game's afternoon props move to when its afternoon run is priced.
+    props = [(pull.game_id, pull.slot_at) for pull in pulls if pull.endpoint == "event_odds"]
+    assert props == [
+        (first.game_id, eastern(13, 16, 45)),
+        (first.game_id, eastern(13, 17, 15)),
+        (second.game_id, eastern(13, 17, 15)),
+        (second.game_id, eastern(13, 18, 45)),
+    ]
+
+
+def test_a_game_that_tips_by_five_has_no_afternoon_props_and_no_group_means_no_call() -> None:
     early = [replace(fridays_games()[0], tip_at=eastern(13, 15))]
-    props = [pull for pull in planned(early, {}) if pull.endpoint == "event_odds"]
+    pulls = planned(early, {})
+    props = [pull for pull in pulls if pull.endpoint == "event_odds"]
     assert [pull.slot_at for pull in props] == [eastern(13, 14, 45)]
+    # Its afternoon run is still priced 15 minutes after its cutoff, an hour before the tip.
+    assert [pull.slot_at for pull in pulls if pull.endpoint == "odds" and pull.labeled] == [
+        eastern(13, 10),
+        eastern(13, 10, 15),
+        eastern(13, 14),
+        eastern(13, 14, 15),
+        eastern(13, 14, 45),
+    ]
 
     books = odds.catalog(SEEDS)
     quiet = ODDS.model_copy(update={"props": ODDS.props.model_copy(update={"afternoon": [], "pre_tip": []})})
@@ -325,7 +364,7 @@ def test_a_past_snapshot_of_a_games_props_is_asked_for_as_it_stood_at_its_time()
         live.slot_at,
     )
     assert (bought.game_id, bought.label, bought.game_date) == (live.game_id, live.label, FRIDAY)
-    assert bought.params == live.params | {"date": "2026-11-13T22:00:00Z"} and not bought.timed
+    assert bought.params == live.params | {"date": "2026-11-13T22:15:00Z"} and not bought.timed
     # Seventeen markets at ten credits each.
     assert (odds.cost(live), odds.cost(bought)) == (17, 170)
 
@@ -334,7 +373,7 @@ def test_a_past_snapshot_of_a_games_props_is_asked_for_as_it_stood_at_its_time()
     assert job.request.url == (
         f"https://api.the-odds-api.com/v4/historical/sports/basketball_nba/events/{event_id}/odds"
     )
-    assert job.request.params["date"] == "2026-11-13T22:00:00Z" and job.pull.is_backfill
+    assert job.request.params["date"] == "2026-11-13T22:15:00Z" and job.pull.is_backfill
     assert job.request.key_from == "odds_api" and "apiKey" not in job.request.params
     with pytest.raises(CollectorError, match="needs The Odds API's ID for its game"):
         odds.job_for_pull(bought)
@@ -358,12 +397,14 @@ def test_a_past_snapshot_of_a_games_props_is_asked_for_as_it_stood_at_its_time()
 def test_morning_props_are_planned_only_when_a_group_is_set_for_them() -> None:
     games = fridays_games()
     live = [pull for pull in planned(games, listed(games)) if pull.endpoint == "event_odds"]
-    assert eastern(13, 10) not in {pull.slot_at for pull in live}
+    assert eastern(13, 10, 15) not in {pull.slot_at for pull in live}
 
     props = ODDS.props.model_copy(update={"morning": ["props_standard"]})
     rules = ODDS.model_copy(update={"props": props})
     pulls = odds.planned(FRIDAY, games, rules, odds.catalog(SEEDS), "2026-27", listed(games))
-    morning = [pull for pull in pulls if pull.endpoint == "event_odds" and pull.slot_at == eastern(13, 10)]
+    # When the morning run is priced, 15 minutes after its cutoff.
+    priced = eastern(13, 10, 15)
+    morning = [pull for pull in pulls if pull.endpoint == "event_odds" and pull.slot_at == priced]
     assert (
         len(morning) == 2 and len([pull for pull in pulls if pull.endpoint == "event_odds"]) == len(live) + 2
     )

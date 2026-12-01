@@ -1006,7 +1006,7 @@ def test_a_watched_evening_with_odds_and_the_buy_back_the_next_morning(
         "102 credits.\n" in output
     )
     assert "  10:00 PM  game odds 10:00 PM          saved, 3 credits\n" in output
-    assert "  10:00 PM  NYK at IND props 10:00 PM   saved, 17 credits\n" in output
+    assert "  10:15 PM  NYK at IND props 10:15 PM   saved, 17 credits\n" in output
     assert "  12:09 AM  game odds 12:09 AM          saved, 3 credits\n" in output
     assert "  12:09 AM  MIL at ORL props 12:09 AM   saved, 17 credits\n" in output
     assert "  game odds         43: 11 done, 32 missed\n" in output
@@ -1027,22 +1027,23 @@ def test_a_watched_evening_with_odds_and_the_buy_back_the_next_morning(
     )
     assert "Every game has a game-odds snapshot from the five minutes before its start.\n" in output
 
-    # The next morning the labeled snapshots that were missed are bought back. Only the morning one
-    # was: the watch was there for the others.
+    # The next morning the labeled snapshots that were missed are bought back. Only the morning ones
+    # were, at the cutoff and 15 minutes later: the watch was there for the others.
     time.time = eastern(14, 6, 5)
     output = run("daily", "--spend", "--dry-run")
-    assert "      labeled odds snapshots that were missed, to buy back: 1, for 30 credits\n" in output
+    assert "      labeled odds snapshots that were missed, to buy back: 2, for 60 credits\n" in output
     assert odds_asked(transport)[-1] == "event_odds"
     output = run("daily", "--spend")
     assert "  game odds of Nov 13, 3:00 PM, bought back: saved, 30 credits\n" in output
+    assert "  game odds of Nov 13, 3:15 PM, bought back: saved, 30 credits\n" in output
     assert (
-        "Credits: 30 charged in this run. The Odds API says 19,835 remain, as of Nov 14, 11:05 AM.\n"
+        "Credits: 60 charged in this run. The Odds API says 19,805 remain, as of Nov 14, 11:05 AM.\n"
         in output
     )
     assert "      last night's games, played 2026-11-13: 2 games, 16 files to fetch\n" in output
     assert odds_asked(transport)[-1] == "historical_odds"
     output = run("credits", "--date", "2026-11-13")
-    assert "  odds buy-backs     1 call, 30 credits planned, 30 charged: 1 done\n" in output
+    assert "  odds buy-backs    2 calls, 60 credits planned, 60 charged: 2 done\n" in output
     assert FAKE_KEY not in output
     # Nothing swish wrote holds the key. The settings file, which is the person's own, does.
     holding = [file for file in home.rglob("*") if file.is_file() and FAKE_KEY.encode() in file.read_bytes()]

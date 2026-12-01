@@ -226,9 +226,14 @@ class OddsSettings(SettingsModel):
     # the last of them.
     also_before_start_minutes: list[Annotated[int, Field(ge=2, le=180)]]
     closing_minutes: Annotated[int, Field(ge=1, le=30)]
-    # The Eastern times of the morning and afternoon snapshots, which the backtest cutoffs use.
+    # The Eastern times of the morning and afternoon cutoffs. A game that tips sooner than this many
+    # minutes after the afternoon cutoff has its own, this many minutes before its tip.
     morning_at: Annotated[str, Field(pattern=_CLOCK_TIME)]
     afternoon_at: Annotated[str, Field(pattern=_CLOCK_TIME)]
+    afternoon_before_tip_minutes: Annotated[int, Field(ge=30, le=240)]
+    # A morning or afternoon run is priced against the snapshot this many minutes after its cutoff, once
+    # the market has had time to see the news the run has read.
+    priced_after_minutes: Annotated[int, Field(ge=0, le=60)]
     # While fewer credits than this remain, only the labeled snapshots and the props are pulled.
     reserve_credits: Annotated[int, Field(ge=0)]
     # A labeled game-line snapshot that was missed is bought from the historical endpoint if its day is
@@ -243,6 +248,11 @@ class OddsSettings(SettingsModel):
             raise ValueError("grid_every_minutes must divide an hour evenly, such as 15")
         if self.closing_minutes >= self.pre_tip_minutes:
             raise ValueError("closing_minutes must be less than pre_tip_minutes")
+        if self.priced_after_minutes + self.pre_tip_minutes >= self.afternoon_before_tip_minutes:
+            raise ValueError(
+                "priced_after_minutes and pre_tip_minutes together must be less than "
+                "afternoon_before_tip_minutes, so that an early game is priced before its pre-tip snapshot"
+            )
         return self
 
 

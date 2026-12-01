@@ -181,7 +181,7 @@ The Odds API charges credits, so its pulls need leave. **The dev copy plans and 
 | Call | When | Cost |
 | --- | --- | --- |
 | Game lines, every listed game in one call | Every 15 minutes from 9:00 AM Eastern to the last tip. 15 minutes before each tip time on the NBA's schedule. 5 minutes and 1 minute before the start time the books give each game. | 3 credits |
-| Player props, one call for each game | 5:00 PM for a game that hasn't tipped, 15 minutes before its tip, and 1 minute before the books' start. | 1 credit for each market that comes back, at most 17 |
+| Player props, one call for each game | When its afternoon run is priced, for a game that tips after 5:00 PM: 5:15 PM, or 45 minutes before a tip before 6:00 PM. 15 minutes before its tip, and 1 minute before the books' start. | 1 credit for each market that comes back, at most 17 |
 | A past game-line snapshot | The morning after one was missed. | 30 credits |
 
 The times are in `config/collectors.toml` under `[odds]`. The books are the rows marked active in
@@ -193,9 +193,17 @@ by their group. A planned pull holds its books and markets, so a plan file says 
   props are planned around the books' time, which is read from the day's first saved response that
   lists the game. They join the plan after that first response, so the morning's plan is two
   snapshots short for each tip time. A game the books never list gets none.
-- **Labeled snapshots** are the ones the backtests and the scoring use: 10:00 AM, 5:00 PM, 15 minutes
-  before each tip, and the closing one. A game-line snapshot must be fetched within five minutes of
-  its time, and the closing one before the books' start. After that it is `missed`.
+- **Runs are priced 15 minutes after their cutoffs**, once the market has had time to see the news a
+  run has read (`docs/decisions/2026-11-30-the-cutoff-and-the-price.md`). The morning cutoff is 10:00
+  AM. A game's afternoon cutoff is 5:00 PM, or 60 minutes before its tip if that is earlier, so most
+  games are priced at 5:15 PM and a game that tips before 6:00 PM at 45 minutes before its tip. The
+  afternoon props are pulled then. Before this change they were pulled at 5:00 PM, from November 22,
+  2026, and those files stay as they are.
+- **Labeled snapshots** are the ones the backtests and the scoring use: each game's morning and
+  afternoon cutoffs, the snapshots 15 minutes after them that those runs are priced against, 15
+  minutes before each tip, and the closing one. All but the closing one are on the 15-minute grid for
+  a game that tips on the hour or the half hour. A game-line snapshot must be fetched within five
+  minutes of its time, and the closing one before the books' start. After that it is `missed`.
 - **Buying back.** The next morning's `swish collect daily` buys each labeled game-line snapshot that
   was `missed` from the historical endpoint, as it stood at its time. Prop snapshots and the snapshots
   in between are not bought back. Only yesterday's are, and only for a day whose plan already held
@@ -243,6 +251,10 @@ unless `--spend` is given, which is for a day or two while testing.
   before the tip and in the afternoon, alternate props at closing, first-quarter and first-basket
   props at closing, and standard props in the morning. The last is bought only while at least
   800,000 credits remain. `--step 2` buys one step, and can be given more than once.
+- **Morning and afternoon props are bought when those runs are priced**, as live: 10:15 AM, and 5:15
+  PM or 45 minutes before an earlier tip. Before this change they were planned at 10:00 AM and 5:00
+  PM. The one day bought that way, March 14, 2026, keeps those files as extra points, and its props
+  at the new times are bought the next time its step runs.
 - **Which days.** Without options, the seasons listed under `[odds.backfill]`. `--season` names
   others, and `--from` and `--to` narrow it to dates, in whichever saved seasons they fall. A day the
   live collectors had, which is one whose own plan holds odds pulls, is left alone, and so is a day

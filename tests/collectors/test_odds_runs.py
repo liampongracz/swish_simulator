@@ -279,7 +279,7 @@ def test_a_game_day_costs_what_its_plan_says_and_every_closing_snapshot_is_in_it
     files = Counter(each.endpoint for each in saved if each.source == odds.SOURCE)
     assert files == {"odds": 43, "event_odds": 6}
     props = sorted(each.path for each in saved if each.endpoint == "event_odds")
-    assert props[0].startswith("odds_api/event_odds/2026-27/2026-11-13/MIL-at-ORL_0022600035_20261113T2200")
+    assert props[0].startswith("odds_api/event_odds/2026-27/2026-11-13/MIL-at-ORL_0022600035_20261113T2215")
     assert_no_key_on_disk(home)
 
 
@@ -296,7 +296,7 @@ def _requests(transport: SavedResponses) -> list[Request]:
 
 
 def test_markets_no_book_has_posted_are_not_charged(home: Path, transport: SavedResponses) -> None:
-    time = FakeClock(eastern(13, 17))
+    time = FakeClock(eastern(13, 17, 15))
     morning(home, transport, time)
     transport.odds.not_posted = {"player_double_double", "player_triple_double"}
     report = run(home, transport, time)
@@ -354,9 +354,12 @@ def test_while_credits_are_short_only_the_labeled_snapshots_and_the_props_are_pu
     # A held pull is not waited on.
     assert report.next_at is not None and report.next_at > time.now()
 
-    time.time = eastern(13, 10)
-    assert run(home, transport, time).held == () and odds_asked(transport) == ["odds"]
-    time.time = eastern(13, 17)
+    # The morning and afternoon cutoffs, and the snapshots 15 minutes later that the runs are priced
+    # against, still go out. So do the afternoon props, with the second.
+    for at in (eastern(13, 10), eastern(13, 10, 15), eastern(13, 17)):
+        time.time = at
+        assert run(home, transport, time).held == () and odds_asked(transport) == ["odds"]
+    time.time = eastern(13, 17, 15)
     report = run(home, transport, time)
     assert odds_asked(transport) == ["odds", "event_odds", "event_odds"]
     held = planner.standings(repo_paths(home), report.plan, DAILY, time.now())
@@ -368,7 +371,7 @@ def test_while_credits_are_short_only_the_labeled_snapshots_and_the_props_are_pu
 
 
 def test_props_are_asked_only_for_a_game_the_books_list(home: Path, transport: SavedResponses) -> None:
-    time = FakeClock(eastern(13, 17))
+    time = FakeClock(eastern(13, 17, 15))
     morning(home, transport, time)
     unlisted, other = "0022600034", "0022600035"
     transport.odds.unlisted = {unlisted}
@@ -377,7 +380,7 @@ def test_props_are_asked_only_for_a_game_the_books_list(home: Path, transport: S
     assert odds_asked(transport) == ["odds", "event_odds"]
     assert [pull.game_id for pull in report.unlisted] == [unlisted]
     assert odds_event_id(other) in transport.requests[-1].url
-    time.time = eastern(13, 17, 16)
+    time.time = eastern(13, 17, 31)
     after = planner.standings(repo_paths(home), report.plan, DAILY, time.now())
     afternoon = {pull.game_id: after[pull.key] for pull in report.unlisted + report.due if pull.game_id}
     assert afternoon[unlisted].status is Status.UNAVAILABLE
@@ -388,7 +391,7 @@ def test_props_are_asked_only_for_a_game_the_books_list(home: Path, transport: S
 def test_props_wait_for_a_game_line_response_when_none_is_saved_yet(
     home: Path, transport: SavedResponses
 ) -> None:
-    time = FakeClock(eastern(13, 17))
+    time = FakeClock(eastern(13, 17, 15))
     morning(home, transport, time)
     transport.instead["odds"] = [Answer(503, b"")] * 4
     report = run(home, transport, time)
@@ -397,7 +400,7 @@ def test_props_wait_for_a_game_line_response_when_none_is_saved_yet(
     assert report.ended[-1][1].detail == "api.the-odds-api.com answered 503"
     assert report.next_at is not None and report.next_at <= time.now() + timedelta(seconds=30)
 
-    time.time = eastern(13, 17, 2)
+    time.time = eastern(13, 17, 17)
     report = run(home, transport, time)
     assert odds_asked(transport) == ["odds", "event_odds", "event_odds"]
     assert all(outcome.result is Result.SAVED for _, outcome in report.ended if _.source == odds.SOURCE)
@@ -425,23 +428,26 @@ def test_missed_labeled_snapshots_are_bought_back_the_next_morning(
     assert spent == 6
     dry = morning(home, transport, time, dry_run=True)
     to_buy = [pull for pull in dry.days[0].to_fetch if pull.reason == "buy_back"]
-    assert len(to_buy) == 4 and odds_asked(transport) == []
+    assert len(to_buy) == 6 and odds_asked(transport) == []
 
     report = morning(home, transport, time)
     bought = [request.params["date"] for request in transport.requests if request.host == ODDS_HOST]
-    # The morning, afternoon and pre-tip snapshots, and the closing one a minute before the books' start.
+    # The morning and afternoon cutoffs, the snapshots 15 minutes later that those runs are priced
+    # against, the pre-tip snapshot, and the closing one a minute before the books' start.
     assert bought == [
         "2026-11-13T15:00:00Z",
+        "2026-11-13T15:15:00Z",
         "2026-11-13T22:00:00Z",
+        "2026-11-13T22:15:00Z",
         "2026-11-13T23:45:00Z",
         "2026-11-14T00:09:00Z",
     ]
-    assert odds_asked(transport) == ["historical_odds"] * 4
-    assert report.charged == 120 and transport.odds.used == spent + 120
+    assert odds_asked(transport) == ["historical_odds"] * 6
+    assert report.charged == 180 and transport.odds.used == spent + 180
     paths = repo_paths(home)
     saved = [read_companion(file) for file in companion_files(paths)]
     back = [each for each in saved if each.endpoint == "historical_odds"]
-    assert len(back) == 4
+    assert len(back) == 6
     assert all(each.is_backfill and each.reason == "buy_back" and each.game_date == FRIDAY for each in back)
     assert back[0].path.startswith("odds_api/historical_odds/2026-27/2026-11-13/historical_odds_20261114T")
     assert back[0].slot_at == eastern(13, 10) and back[0].headers["x-requests-last"] == "30"
@@ -452,7 +458,7 @@ def test_missed_labeled_snapshots_are_bought_back_the_next_morning(
     assert [(each.kind, each.calls, each.charged) for each in found.kinds] == [
         ("game odds", 43, 6),
         ("player props", 6, 0),
-        ("odds buy-backs", 4, 120),
+        ("odds buy-backs", 6, 180),
     ]
     assert found.kinds[0].statuses == {Status.DONE: 2, Status.MISSED: 41}
     assert found.kinds[1].statuses == {Status.MISSED: 6}
@@ -486,7 +492,7 @@ def test_a_buy_back_that_fails_is_tried_again_by_the_next_run(home: Path, transp
     left, transport.odds.remaining = transport.odds.remaining, 0
     report = morning(home, transport, time)
     failed = [outcome for outcome in report.outcomes if outcome.job.pull.reason == "buy_back"]
-    assert len(failed) == 4 and report.charged == 0
+    assert len(failed) == 6 and report.charged == 0
     assert {outcome.detail for outcome in failed} == {
         "api.the-odds-api.com answered 401 (OUT_OF_USAGE_CREDITS)"
     }
@@ -494,13 +500,13 @@ def test_a_buy_back_that_fails_is_tried_again_by_the_next_run(home: Path, transp
 
     transport.odds.remaining = left
     time.advance(3600)
-    assert morning(home, transport, time).charged == 120
+    assert morning(home, transport, time).charged == 180
 
 
 def test_the_pull_log_holds_what_each_odds_pull_was_charged(home: Path, transport: SavedResponses) -> None:
     paths = repo_paths(home)
     migrate(paths)
-    time = FakeClock(eastern(13, 17))
+    time = FakeClock(eastern(13, 17, 15))
     morning(home, transport, time)
     run(home, transport, time)
     pull_log.load(paths, DAILY, time.now())
@@ -526,7 +532,7 @@ def test_a_day_that_is_otherwise_complete_still_has_its_missed_snapshots_bought_
     # A run that may spend looks at yesterday again all the same.
     report = morning(home, transport, time)
     assert [work.day for work in report.days] == [FRIDAY, SATURDAY]
-    assert odds_asked(transport) == ["historical_odds"] * 4 and report.charged == 120
+    assert odds_asked(transport) == ["historical_odds"] * 6 and report.charged == 180
     assert FRIDAY in report.complete
 
 
@@ -552,7 +558,7 @@ def test_an_answer_that_was_turned_down_is_charged_once_and_never_bought_back(
     time.time = eastern(14, 6, 5)
     next_day = morning(home, transport, time)
     bought = [request.params["date"] for request in transport.requests if request.host == ODDS_HOST]
-    assert "2026-11-13T15:00:00Z" not in bought and len(bought) == 3
+    assert "2026-11-13T15:00:00Z" not in bought and len(bought) == 5
     where = planner.standings(repo_paths(home), next_day.days[0].plan, DAILY, time.now())
     turned_down = next(pull for pull in odds_pulls(home) if pull.slot_at == eastern(13, 10) and pull.timed)
     assert where[turned_down.key].status is Status.UNAVAILABLE

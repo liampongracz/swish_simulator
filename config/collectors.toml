@@ -132,17 +132,24 @@ pre_tip_minutes = 15
 # until then. Game lines are also pulled 5 minutes and 1 minute before it. The last is the closing line.
 also_before_start_minutes = [5]
 closing_minutes = 1
-# The snapshots the backtest cutoffs use. With each game's pre-tip and closing snapshots, these are
-# the labeled ones: they are never held back, and one that is missed is bought back the next morning.
+# The morning and afternoon cutoffs. A game that tips before 6:00 PM has its afternoon cutoff 60
+# minutes before its tip. Each run is priced 15 minutes after its cutoff, once the market has had time
+# to see the news the run has read (docs/decisions/2026-11-30-the-cutoff-and-the-price.md). The
+# snapshots at the cutoffs and at the pricing times, with each game's pre-tip and closing snapshots,
+# are the labeled ones: they are never held back, and one that is missed is bought back the next
+# morning. For a game that tips on the hour or the half hour, the grid takes them all anyway.
 morning_at = "10:00"
 afternoon_at = "17:00"
+afternoon_before_tip_minutes = 60
+priced_after_minutes = 15
 # While fewer credits than this remain, the snapshots in between are not pulled.
 reserve_credits = 2000
 # Only yesterday's missed labeled snapshots are bought back. An older day is left to the backfill.
 buy_back_days = 1
 
-# Player props, for each game: at the afternoon snapshot if it hasn't tipped, and at its pre-tip and
-# closing snapshots. Each call costs one credit for each market that comes back.
+# Player props, for each game: when its afternoon run is priced, at 5:15 PM or 45 minutes before an
+# earlier tip, for a game that tips after 5:00 PM. And at its pre-tip and closing snapshots. Each call
+# costs one credit for each market that comes back.
 [odds.props]
 afternoon = ["props_standard"]
 pre_tip = ["props_standard"]
@@ -165,7 +172,8 @@ keep_credits = 25000
 # The steps, in the order they are bought. Each is bought for every season before the next begins, so
 # the most useful data comes first and the purchase can stop after any step. A step buys either the
 # game lines, on the same times as a live day, or groups of prop markets at some of a game's four
-# snapshots: morning (10:00 AM), afternoon (5:00 PM), pre_tip and closing.
+# snapshots: morning (10:15 AM, when the morning run is priced), afternoon (when the afternoon run is
+# priced, as live), pre_tip and closing.
 [[odds.backfill.steps]]
 name = "game lines"
 lines = true
