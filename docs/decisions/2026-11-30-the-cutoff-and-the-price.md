@@ -46,19 +46,23 @@ From the live archive, 22 to 30 November 2026, and the 2025-26 odds bought so fa
   within a 15-minute window during the day. Those are the games a model that has read the report would
   flag.
 
-## Not settled: when the hourly reports came out
+## Settled: the hourly reports came out at half past
 
 Until December 22, 2025 the NBA issued one report an hour and named it by the hour, such as `05PM`. The
-backfill gives such a file the top of the hour as its `slot_at`. Those reports probably came out at half
-past:
+backfill gives such a file the top of the hour as its `slot_at`. The reports came out 30 minutes later.
 
-- In those weeks, 1.30% of game-windows starting at half past moved 2 points of win probability or
-  more, against 0.35 to 0.71% for the other three quarter hours. Once reports come every 15 minutes
-  the four are level, at 0.64 to 1.00%.
+- **What suggested it.** In those weeks, 1.30% of game-windows starting at half past moved 2 points of
+  win probability or more, against 0.35 to 0.71% for the other three quarter hours. Once reports come
+  every 15 minutes the four are level, at 0.64 to 1.00%.
+- **What settled it, on 2026-12-01.** The backfill saved two days, October 19, 2021 and November 12,
+  2025, 15 reports each. Every one of the 30 files is printed 30 minutes after the hour in its name: the
+  file named `05PM` reads "Injury Report: 10/19/21 05:30 PM". Its `last-modified` header is 1 to 2
+  seconds after the printed time on the first day and 4 to 7 seconds on the second.
 
-If so, reading the time from the file name would leak 30 minutes into every backtest before that date.
-The NBA's host could not be reached from where this was written. The printed time and the
-`last-modified` header of the first hourly report the backfill saves will settle it.
+So the rule above is the one that matters: the known-at time is the time printed on the report. Reading
+it from the file name or from `slot_at` would leak 30 minutes into every backtest before that date.
+Before December 22, 2025 the 5:00 PM run's newest report is the 4:30 PM one, and the 10:00 AM run's is
+the 9:30 AM one, so the prices at 10:15 AM and 5:15 PM come 45 minutes after the report and not 15.
 
 ## What it changes in the design
 
