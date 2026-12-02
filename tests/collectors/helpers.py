@@ -17,6 +17,7 @@ from swish.common import (
     BackfillStepSettings,
     CollectorsSettings,
     DailySettings,
+    GapSettings,
     HostSettings,
     LocalSettings,
     OddsApiSettings,
@@ -97,6 +98,7 @@ TIMED = TimedSettings(
 REFERENCE = ReferenceSettings(
     weekly_on="monday", history_from="2024-25", combine_from="2023-24", transactions_again_at="16:30"
 )
+GAPS = GapSettings(list_after_days=7, recheck_at_most=40, reask_after_days=90, reask_at_most=5)
 ODDS = OddsSettings(
     grid_from="09:00",
     grid_every_minutes=15,
@@ -131,7 +133,9 @@ ODDS = OddsSettings(
 )
 SETTINGS = Settings(
     local=LocalSettings(odds_api=OddsApiSettings(key=SecretStr(FAKE_KEY))),
-    collectors=CollectorsSettings(hosts=HOSTS, daily=DAILY, timed=TIMED, reference=REFERENCE, odds=ODDS),
+    collectors=CollectorsSettings(
+        hosts=HOSTS, daily=DAILY, timed=TIMED, reference=REFERENCE, gaps=GAPS, odds=ODDS
+    ),
 )
 
 
@@ -305,6 +309,30 @@ def blank_summary(game_id: str) -> bytes:
         "time": "2026-03-12T10:38:17.3817Z",
     }
     return json.dumps({"meta": meta, "boxScoreSummary": summary}).encode()
+
+
+# The final score in the saved box scores, away team first.
+SAVED_SCORE = (106, 111)
+
+
+@cache
+def _live_feed() -> bytes:
+    """The saved live play-by-play, ending on the score the saved box scores have.
+
+    The saved live feed is of another game than the saved box scores. Left as it is, every game a test
+    collects would have a live play-by-play that disagrees with its box score, and the daily run would
+    ask for each of them again.
+    """
+
+    def end_on_the_saved_score(whole: Any) -> None:
+        actions = whole["game"]["actions"]
+        for action in actions:
+            for side, most in zip(("scoreAway", "scoreHome"), SAVED_SCORE, strict=True):
+                if action.get(side) not in (None, ""):
+                    action[side] = str(min(int(action[side]), most))
+        actions[-1]["scoreAway"], actions[-1]["scoreHome"] = (str(points) for points in SAVED_SCORE)
+
+    return changed(saved(f"nba_live/playbyplay_{LIVE_GAME}"), end_on_the_saved_score)
 
 
 def short_live_feed(game_id: str, away: int, home: int) -> bytes:
@@ -658,7 +686,7 @@ class SavedResponses:
         if endpoint == "boxscore":
             content = live_box_score(game)
         elif endpoint == "playbyplay":
-            content = saved(f"nba_live/playbyplay_{LIVE_GAME}").replace(LIVE_GAME.encode(), game.encode())
+            content = _live_feed().replace(LIVE_GAME.encode(), game.encode())
         else:
             content = saved(f"nba_stats/{endpoint}_{STATS_GAME}").replace(STATS_GAME.encode(), game.encode())
         return Answer(200, content, {"Content-Type": "application/json"})

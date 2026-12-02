@@ -216,7 +216,9 @@ def test_a_host_whose_gap_is_not_a_range_stops_the_program(home: Path) -> None:
         'lineups_every_minute_to = 15\nreferees_from = "08:45"\nreferees_every_minutes = 60\n'
         "referees_retry_seconds = 600\n"
         '[reference]\nweekly_on = "monday"\nhistory_from = "2010-11"\ncombine_from = "2000-01"\n'
-        'transactions_again_at = "16:30"\n' + ODDS_TABLE,
+        'transactions_again_at = "16:30"\n'
+        "[gaps]\nlist_after_days = 7\nrecheck_at_most = 40\nreask_after_days = 90\nreask_at_most = 5\n"
+        + ODDS_TABLE,
     )
     [problem] = problems(home)
     assert "collectors.toml" in problem

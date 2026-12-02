@@ -20,7 +20,17 @@ from swish.collectors.fetcher import (
     WebTransport,
 )
 from swish.common import CollectorsSettings, Settings
-from tests.collectors.helpers import DAILY, HOSTS, ODDS, REFERENCE, SETTINGS, TIMED, SavedResponses, clock
+from tests.collectors.helpers import (
+    DAILY,
+    GAPS,
+    HOSTS,
+    ODDS,
+    REFERENCE,
+    SETTINGS,
+    TIMED,
+    SavedResponses,
+    clock,
+)
 from tests.helpers import FakeClock, repo_paths
 
 GAME = "0022600140"
@@ -120,7 +130,9 @@ def test_a_refusal_is_tried_again_after_each_of_the_hosts_waits_and_then_fails(h
     never_stopped = HOSTS["stats.nba.com"].model_copy(update={"stop_after_failures": None})
     hosts = HOSTS | {"stats.nba.com": never_stopped}
     settings = Settings(
-        collectors=CollectorsSettings(hosts=hosts, daily=DAILY, timed=TIMED, reference=REFERENCE, odds=ODDS)
+        collectors=CollectorsSettings(
+            hosts=hosts, daily=DAILY, timed=TIMED, reference=REFERENCE, gaps=GAPS, odds=ODDS
+        )
     )
     paths = repo_paths(home)
     runner = Fetcher(paths, settings, Archive(paths, time), transport, time)

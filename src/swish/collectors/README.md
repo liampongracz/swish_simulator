@@ -26,6 +26,7 @@ built.
 | `sources/games.py` | The games collector: the eight files of a finished game, their checks, and the live box score that stands in for a summary box score the NBA doesn't have. |
 | `gaps.py` | The list of known gaps: game files the NBA doesn't have, or has with something wrong in them. |
 | `audit.py` | The audit: reads a game's saved files side by side and finds what a check on one file can't see. |
+| `watch.py` | The watch on game files: asks again each day for one that is missing or incomplete, lists it as a gap when a week of asking doesn't help, and asks once more every few months. |
 | `sources/reference.py` | The reference collector: team rosters with their coaches, season totals, the draft combine, the draft history, the list of every player and a player's details. |
 | `reference_backfill.py` | The reference backfill: past seasons' rosters, totals and combines, then the players no roster lists. |
 | `sources/transactions.py` | The transactions collector: the NBA's log of every signing, waiver and trade since July 2015, each morning and on a game day's afternoon. |
@@ -63,6 +64,8 @@ then on:
 - a second pull of the files of each game played two days before, once the NBA has corrected them;
 - the 30 team rosters, and on Mondays the [reference files](#reference-data) that change slowly;
 - the NBA's [transaction log](#the-transaction-log);
+- a pull for each game file that is missing or incomplete, and now and then one for a file listed as
+  unavailable, which [the watch](#files-the-nba-doesnt-have) adds;
 - the pulls made at a set minute, which [the timed run](#the-timed-run) fetches.
 
 Every run does the same four things, so the morning run, a second run and the first run after a week
@@ -113,7 +116,8 @@ The status is worked out from the files each time, never stored and trusted:
 - **A file fetched another way counts.** A first pull is done if `swish collect games` already saved
   the file. A second pull needs a copy fetched once it was due.
 - **After a gap, one fetch can serve two pulls.** If a game's first and second pulls are both due, it
-  is fetched once.
+  is fetched once. A pull that asks again for a file is settled by the first answer its day has,
+  whichever pull fetched it: `done` when the answer was saved, `unavailable` when it was turned down.
 - **Deleted files come back.** Every run checks the last 14 days of plans against the archive. To have
   an older day checked, run `swish collect daily --from <day>`.
 
@@ -493,23 +497,63 @@ request every 1 to 2 seconds.
 ## Files the NBA doesn't have
 
 A few game files never arrive, however often they are asked for, and a few arrive with something wrong
-in them. Three things deal with that.
+in them. Four things deal with that: the list of known gaps, the stand-in for a summary, the audit that
+finds such files, and the watch that asks again and adds to the list by itself.
 
-**The list of known gaps** is `database/seeds/ops.source_gaps.csv`. Each row names one file of one game,
-says what kind of gap it is and why, and carries the day it was last confirmed:
+**The list of known gaps** names one file of one game in each row, says what kind of gap it is and why,
+and carries the day it was last confirmed:
 
 | Kind | What it means | What swish does |
 | --- | --- | --- |
-| `unavailable` | The NBA has nothing usable for the file, and asking again won't change that. | `collect games` doesn't ask for it, and counts it apart. |
+| `unavailable` | The NBA has nothing usable for the file, and asking again won't change that. | `collect games` doesn't ask for it, and counts it apart. The watch asks once more every 90 days. |
 | `hollow` | The archive holds the file, and nothing, or next to nothing, in it was measured. | It is to be read as missing, not as zeros. The parsers are to leave it out. |
 | `partial` | The archive holds the file, and it was measured for part of the game. | Its totals are to be read as missing, not as a whole game's. The parsers are to leave them out. |
 | `flawed` | The archive holds the file, and the part its reason names is wrong. | That part is to be read as missing, and the rest can be used. A summary listed as flawed gets the live box score beside it. |
 
-The file is a seed file, so `swish db seed` loads the same rows into `ops.source_gaps`. A new row is a
-one-line change to the file and a commit, made once a person has looked into the file and found the gap
-to be the NBA's doing. The first 29 rows were found on Nov 22, 2026, when the whole backfill was read,
-61 more on Nov 23, when the audit was widened to all eight files, and 18 on Dec 1, when the 2026-27
-games fetched so far were read.
+The list has two parts, and a file in either is treated the same:
+
+- **The rows a person listed** are in `database/seeds/ops.source_gaps.csv`. A new row is a one-line
+  change to the file and a commit. The first 29 rows were found on Nov 22, 2026, when the whole backfill
+  was read, 61 more on Nov 23, when the audit was widened to all eight files, and 18 on Dec 1, when the
+  2026-27 games fetched so far were read.
+- **The rows swish listed by itself** are in `_listed_gaps.jsonl` at the top of the live archive. The
+  watch adds a line when a week of asking hasn't helped, and a later line when the NBA has repaired the
+  file and it comes off the list. Nothing is ever taken out of the file, so it is also the record of
+  what was listed when, with the days the file was asked for. Where both parts name a file, the seed
+  file's row holds. Dev reads live's file, as it reads live's archive.
+
+`ops.source_gaps` in the database holds both parts. `swish db seed` loads the seed file's rows, and
+every daily run, and `swish collect gaps`, makes the table the whole list again. So after a deploy,
+which seeds, the rows swish listed are back in the table with the next daily run.
+
+**The watch** is part of the daily run in live, and does nothing in dev. It reads every finished game
+of the season with the audit, and a file is open when the archive holds no good copy of it, or holds one
+the audit finds something wrong with, and the list has no row for it:
+
+- **It asks again once a day.** Each day's plan gets one pull for every open file the day doesn't already
+  ask for, oldest game first, up to 40 a day. Most of what is wrong on the first morning is right within
+  a day or two: a hustle box score the NBA hadn't charted yet, a tracking file that wasn't out.
+- **It lists a file after seven days of asking.** The days are counted from the archive: a day counts
+  when the NBA answered on it, with a copy that was saved or turned down. A request that got no answer
+  doesn't count. The row says what the newest copy has wrong, or why the answers were turned down, and
+  on which days it was asked for. From then on the file is a known gap and is no longer asked for.
+- **It asks once more every 90 days** for a file listed as unavailable, up to 5 a day. If the NBA has it
+  now, a row swish listed is taken off the list, and a row a person listed is named in the morning
+  message, to be taken out of the seed file.
+- **It never lists many files at once.** When more than 40 files are open, none is listed, and the
+  morning message says so. That many at once is a change at the NBA or a mistake in a check, and a
+  person should look before the list grows by that much.
+- **It never stops the daily run.** If the watch can't read the season's files, the run says so, plans
+  and fetches the day's own pulls without it, and the morning check reports the same failure.
+- **It mends what was collected and doesn't backfill.** A game the archive holds nothing of is left to
+  `swish collect games`, and the morning message names such games once they are a day overdue.
+
+The numbers are in `config/collectors.toml` under `[gaps]`. `swish collect gaps` shows the files being
+asked for again, with the days each has been asked for, and the files swish has listed:
+
+```
+uv run swish live collect gaps
+```
 
 **The live box score stands in for a summary box score.** When the NBA answers a summary box score with
 a blank form, the game's live box score, `nba_live/boxscore`, is fetched in its place. It holds the tip
@@ -546,13 +590,22 @@ matchups. A total under one of them was measured for part of the game at most. T
 list against the archive: a file listed as unavailable that the archive now has, and a file listed with
 something wrong that it finds nothing wrong with.
 
-A finding the list has a row for is known. One it has no row for is new, and the command ends with exit
-code 1 until the file is fetched again or a row is added. Run it after a backfill.
+A finding the list has a row for is known. One it has no row for is new. The audit also names the files
+the archive holds no good copy of: one by one for a game it holds other files of, and as a count with
+the command that fetches them for games it holds nothing of. The command ends with exit code 1 while
+something is new or missing. In live the watch deals with both, so nothing needs doing unless a file
+should be listed sooner than a week of asking allows: then add a row to the seed file. Run the audit
+after a backfill.
 
-Each morning the chain's check step runs the audit over the last week of games, as the `game_files` item
-of the health summary. A new finding, or a row of the list that no longer holds, makes the item a
-warning, and the morning message carries its line each day until a row is added or corrected. A week
-covers the files a game gets a day or more after it ends.
+Each morning the chain's check step runs the audit over the season's games so far, as the `game_files`
+item of the health summary. The item is quiet while the watch is asking for a file again. It is a
+warning, and the morning message carries its line, when:
+
+- a file was added to the list since the last morning's check, which is said once and needs nothing;
+- a row a person listed no longer holds, until the row is taken out of the seed file;
+- finished games older than last night's have no files at all, with the command that fetches them;
+- more files are open than the watch takes on, or files have had their days of asking and weren't
+  listed, with the audit command that lists them.
 
 ## Adding a collector
 

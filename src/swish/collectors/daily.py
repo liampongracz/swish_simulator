@@ -16,6 +16,9 @@ They are fetched here with the rest.
 The pulls made at a set minute are in the same plans. Today's are left to the timed run. Those of an
 earlier day that can still be fetched, which is its injury reports, are caught up here.
 
+A game file that is missing or incomplete is asked for again here, once a day, and listed as a gap when
+asking doesn't help. ``watch`` has the rules.
+
 Odds cost credits, so they are planned and fetched only when the caller hands over the odds rules. Then
 today's snapshots go into today's plan for the timed run, and each labeled game-line snapshot that
 yesterday missed is bought back here from the historical endpoint.
@@ -26,13 +29,22 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
-from swish.collectors import planner, plans
+from swish.collectors import planner, plans, watch
 from swish.collectors.errors import CollectorError
 from swish.collectors.fetcher import Fetcher, Job, Outcome, Retry
 from swish.collectors.planner import Standing, Status
 from swish.collectors.plans import DayPlan, PlannedPull
 from swish.collectors.sources import odds, schedule
-from swish.common import Clock, DailySettings, OddsSettings, Paths, ReferenceSettings, TimedSettings
+from swish.collectors.watch import Settled
+from swish.common import (
+    Clock,
+    DailySettings,
+    GapSettings,
+    OddsSettings,
+    Paths,
+    ReferenceSettings,
+    TimedSettings,
+)
 
 
 @dataclass(frozen=True)
@@ -63,6 +75,11 @@ class RunReport:
     complete: list[date] = field(default_factory=list)
     # The credits the run's odds calls were charged.
     charged: int = 0
+    # The game files the run listed as gaps by itself, and the ones it took off that list again.
+    settled: Settled = field(default_factory=Settled)
+    # Why the watch on game files couldn't do part of its work, if it couldn't. The rest of the run
+    # goes ahead without it.
+    gap_problems: list[str] = field(default_factory=list)
 
     def statuses(self, day: date) -> Counter[Status]:
         return Counter(standing.status for standing in self.after[day].values())
@@ -116,6 +133,7 @@ def run(
     timed: TimedSettings | None = None,
     odds_rules: OddsSettings | None = None,
     reference_rules: ReferenceSettings | None = None,
+    gap_rules: GapSettings | None = None,
 ) -> RunReport:
     """Carry out a daily run and return what it did.
 
@@ -125,7 +143,8 @@ def run(
     rules for the pulls made at a set minute. Without it none are planned. ``odds_rules`` is the leave
     to spend credits. Without it no odds pull is planned, and none already in a plan is fetched.
     ``reference_rules`` gives the rules for the team rosters and the weekly reference files. Without
-    it none are planned.
+    it none are planned. ``gap_rules`` gives the rules for the game files that are missing or
+    incomplete. Without it none is asked for again, and none is listed as a gap.
     """
     now = clock.now()
     today = planner.collecting_day(now, rules)
@@ -182,6 +201,8 @@ def run(
             timed=timed,
             odds_rules=odds_rules,
             reference_rules=reference_rules,
+            gap_rules=gap_rules,
+            gap_problem=result.gap_problems.append,
         )
         result.days.append(
             _work(paths, plan, rules, now, taken, already_tried, today, odds_rules is not None)
@@ -207,6 +228,12 @@ def run(
                 report(day, pull, outcome)
 
         result.outcomes = fetcher.run(jobs, ended, on_retry=on_retry)
+        if gap_rules is not None:
+            try:
+                result.settled = watch.settle(paths, schedules, today, gap_rules, clock.now())
+            except Exception as error:
+                # The files are fetched and saved. The list of known gaps waits for the next run.
+                result.gap_problems.append(f"{type(error).__name__}: {error}")
 
     now = clock.now()
     for work in result.days:

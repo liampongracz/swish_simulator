@@ -10,7 +10,9 @@ hours. Its plan lists the pulls due from then on:
 - the 30 team rosters, and once a week the reference files that change slowly;
 - the pulls made at a set minute: every injury report, and on a game day the polls of the lineups file
   and of the referee page, and the odds and prop snapshots. The timed run fetches those;
-- for a game day that is over, a pull that buys back each labeled odds snapshot it missed.
+- for a game day that is over, a pull that buys back each labeled odds snapshot it missed;
+- a pull that asks again for each game file that is missing or incomplete, and now and then for one
+  listed as unavailable. ``watch`` says which.
 
 The daily run, catch-up after a gap and a run that was stopped are the same thing: plan each day from
 the first one that isn't complete up to today, and fetch whatever is planned and not done.
@@ -27,13 +29,13 @@ Where a pull stands is worked out from files, never from memory:
 - **pending**: none of those yet.
 """
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from enum import StrEnum
 
 from swish.archive import saved_copy
-from swish.collectors import plans
+from swish.collectors import plans, watch
 from swish.collectors.errors import CollectorError
 from swish.collectors.fetcher import Job, Outcome, Result
 from swish.collectors.plans import Attempt, DayPlan, PlannedPull
@@ -49,7 +51,15 @@ from swish.collectors.sources import (
     transactions,
 )
 from swish.collectors.sources.schedule import Schedule
-from swish.common import EASTERN, DailySettings, OddsSettings, Paths, ReferenceSettings, TimedSettings
+from swish.common import (
+    EASTERN,
+    DailySettings,
+    GapSettings,
+    OddsSettings,
+    Paths,
+    ReferenceSettings,
+    TimedSettings,
+)
 
 
 class Status(StrEnum):
@@ -179,13 +189,17 @@ def plan_day(
     timed: TimedSettings | None = None,
     odds_rules: OddsSettings | None = None,
     reference_rules: ReferenceSettings | None = None,
+    gap_rules: GapSettings | None = None,
+    gap_problem: Callable[[str], None] | None = None,
 ) -> DayPlan:
     """Plan one day: add what it should hold to its plan file, and return the plan.
 
     With ``write`` off nothing is written, and the pulls that would be new have no ID. The team rosters
     and the weekly reference files are planned only when ``reference_rules`` is given, and the rosters
-    only for a day that isn't over. Odds pulls are planned only when ``odds_rules`` is given, which is
-    the caller's leave to spend credits:
+    only for a day that isn't over. The pulls that ask again for a game file that is missing or
+    incomplete are planned only when ``gap_rules`` is given, and only for a day that isn't over. If
+    working those out fails, ``gap_problem`` is told why and the day is planned without them. Odds
+    pulls are planned only when ``odds_rules`` is given, which is the caller's leave to spend credits:
 
     - a day that is still going gets its snapshots;
     - a day that is over, and whose plan already holds odds pulls, gets the ones it should have had
@@ -206,6 +220,16 @@ def plan_day(
             game_day = any(game.day == day for each in schedules for game in each.games)
             again = game_day and timed is not None
             pulls.extend(transactions.planned(day, start, end, reference_rules, season, again))
+    if gap_rules is not None and not over:
+        held = existing.pulls if existing is not None else ()
+        try:
+            pulls.extend(watch.planned(paths, day, schedules, gap_rules, start, end, pulls, held))
+        except Exception as error:
+            # The watch reads the whole season's files. Whatever it trips over there, the day's own
+            # pulls are still planned and fetched, and the caller is told.
+            if gap_problem is None:
+                raise
+            gap_problem(f"{type(error).__name__}: {error}")
     had_odds = existing is not None and any(pull.source == odds.SOURCE for pull in existing.pulls)
     if odds_rules is not None and (not over or had_odds):
         pulls.extend(odds_pulls(paths, day, schedules, odds_rules, assume_from=now if over else None))
@@ -243,6 +267,12 @@ def _judge(
     saved = [attempt for attempt in held if attempt.result == Result.SAVED]
     if saved:
         return Standing(Status.DONE, tried, finished_at=saved[-1].at)
+    if pull.reason in watch.ASKS_AGAIN:
+        # A pull that asks again is settled by the first answer its day has, whichever pull fetched it.
+        answer = watch.answered(paths, pull)
+        if answer is not None:
+            status = Status.UNAVAILABLE if answer.rejected else Status.DONE
+            return Standing(status, tried, answer.rejected or None, finished_at=answer.fetched_at)
     if pull.game_date is not None and pull.expires_at is None:
         # A file that stays available counts however it was fetched, such as by `swish collect games`.
         copy = saved_copy(paths, pull.archive_pull())

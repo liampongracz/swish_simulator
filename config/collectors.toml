@@ -84,6 +84,24 @@ history_from = "2010-11"
 combine_from = "2000-01"
 transactions_again_at = "16:30"
 
+# Game files that are missing or incomplete. The daily run finds them with the audit, asks for them
+# again, and lists them as gaps by itself when asking doesn't help. A file listed that way is to be
+# read as missing. docs/decisions/2026-12-01-game-files-that-stay-wrong.md has the reasoning.
+#
+#   list_after_days   a file that is missing or incomplete is asked for once a day until it has been
+#                     asked for on this many different days. Still the same then, it is added to the
+#                     list of known gaps, in the archive's _listed_gaps.jsonl
+#   recheck_at_most   at most this many files are asked for again in one day, the oldest games first.
+#                     The NBA refuses a computer after about 600 requests in a short time
+#   reask_after_days  a file listed as unavailable is asked for again once this many days have passed
+#                     since it was last asked for, in case the NBA has repaired it,
+#   reask_at_most     and at most this many such files in one day
+[gaps]
+list_after_days = 7
+recheck_at_most = 40
+reask_after_days = 90
+reask_at_most = 5
+
 # Game files, reference data and the lineups file. The gap started at 2 to 3 seconds
 # and was shortened to see how the host takes it. Lengthen it again if requests start to be refused.
 [hosts."stats.nba.com"]
