@@ -17,6 +17,7 @@ from tests.collectors.helpers import (
     LIVE_GAME,
     SETTINGS,
     STATS_GAME,
+    WEEK_FILES,
     WEEK_GAMES,
     SavedResponses,
     a_gap,
@@ -273,7 +274,7 @@ def test_the_plan_is_eight_files_for_each_finished_game_in_the_dates(home: Path)
     plan = games.plan(repo_paths(home), MONDAY, SUNDAY)
 
     assert len(plan.games) == WEEK_GAMES and plan.not_finished == ()
-    assert len(plan.jobs) == WEEK_GAMES * 8 and plan.held == 0
+    assert len(plan.jobs) == WEEK_FILES and plan.held == 0 and plan.unavailable == 1
     assert {game.game.day for game in plan.games} == {date(2026, 11, day) for day in range(9, 16)}
     assert transport.requests == []
 
@@ -319,13 +320,17 @@ def test_a_past_week_gets_all_eight_files_for_each_game_and_a_second_run_fetches
 
     outcomes = runner.run(games.plan(paths, MONDAY, SUNDAY).jobs)
 
-    assert len(outcomes) == WEEK_GAMES * 8
+    assert len(outcomes) == WEEK_FILES
     assert all(outcome.result is Result.SAVED for outcome in outcomes)
     held = kept(home)
-    assert len(held) == WEEK_GAMES * 8 and set(held.values()) == {1}
-    assert Counter(endpoint for _, endpoint in held) == dict.fromkeys(FILES, WEEK_GAMES)
+    assert len(held) == WEEK_FILES and set(held.values()) == {1}
+    # The matchup box score the NBA doesn't have for one game is never asked for.
+    assert Counter(endpoint for _, endpoint in held) == {
+        **dict.fromkeys(FILES, WEEK_GAMES),
+        "boxscorematchupsv3": WEEK_GAMES - 1,
+    }
     assert len(transport.asked("cdn.nba.com")) == WEEK_GAMES
-    assert len(transport.asked("stats.nba.com")) == WEEK_GAMES * 7
+    assert len(transport.asked("stats.nba.com")) == WEEK_GAMES * 7 - 1
     # A game's files sit in its date folder, named for the two teams.
     game = schedule.read(transport.schedule).games[0]
     folder = paths.archive / "nba_stats" / "boxscoresummaryv3" / "2026-27" / "2026-11-09"
@@ -333,7 +338,7 @@ def test_a_past_week_gets_all_eight_files_for_each_game_and_a_second_run_fetches
 
     transport.requests.clear()
     second = games.plan(paths, MONDAY, SUNDAY)
-    assert second.jobs == [] and second.held == WEEK_GAMES * 8
+    assert second.jobs == [] and second.held == WEEK_FILES and second.unavailable == 1
     assert runner.run(second.jobs) == [] and transport.requests == []
 
 
