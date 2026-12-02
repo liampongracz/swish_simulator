@@ -15,10 +15,12 @@ holds each against the box score and against what a whole game has. It finds:
   the least that any whole game of 2021-22 to 2025-26 has, with room to spare. The NBA answers with
   every player listed and little or nothing measured when its cameras or charting stopped;
 - **a row of the list of known gaps that no longer holds**: a file listed as unavailable that the
-  archive now has, or one listed with something wrong that the audit finds nothing wrong with.
+  archive now has, or one listed with something wrong that the audit finds nothing wrong with;
+- **a file the archive doesn't hold at all**, which the list doesn't say the NBA lacks.
 
-A finding the list of known gaps already has a row for is known. One it has no row for is new: a person
-looks into it and, if it is the source's doing, adds a row to ``database/seeds/ops.source_gaps.csv``.
+A finding the list of known gaps already has a row for is known. One it has no row for is new. The
+daily run asks for a new or a missing file again, and adds it to the list by itself when asking doesn't
+help: see ``watch``. A person can add a row to ``database/seeds/ops.source_gaps.csv`` sooner.
 Nothing is fetched and nothing is written.
 """
 
@@ -83,6 +85,23 @@ class Finding:
     # The list of known gaps already has a row for this file.
     known: bool
 
+    @property
+    def kind(self) -> Kind:
+        """The kind of gap this is, for a row of the list."""
+        return kind_of(self.problem)
+
+
+@dataclass(frozen=True)
+class Missing:
+    """A file of a finished game that the archive holds no good copy of, and that the list of known
+    gaps doesn't say the NBA lacks."""
+
+    game: Game
+    file: GameFile
+    # The archive holds a good copy of another of the game's files, so the game has been collected.
+    # False for a game that never was, which is `swish collect games`'s to fetch.
+    collected: bool
+
 
 @dataclass(frozen=True)
 class Stale:
@@ -100,6 +119,7 @@ class Report:
     files_read: int
     findings: tuple[Finding, ...]
     stale: tuple[Stale, ...]
+    missing: tuple[Missing, ...] = ()
 
     @property
     def new(self) -> tuple[Finding, ...]:
@@ -113,6 +133,22 @@ class Report:
     def clean(self) -> bool:
         """Whether there is nothing for a person to look at."""
         return not self.new and not self.stale
+
+
+# How a problem's words begin when nothing in the file was measured, and what they hold when part of
+# the game was. The checks below write them, and ``kind_of`` reads them.
+_NOTHING = "every "
+_PART_OF_THE_GAME = "for part of the game"
+
+
+def kind_of(problem: str) -> Kind:
+    """The kind of gap a problem makes of its file: hollow when nothing in it was measured, partial
+    when part of the game was, and flawed when one part of it is wrong and the rest holds."""
+    if problem.startswith(_NOTHING):
+        return Kind.HOLLOW
+    if _PART_OF_THE_GAME in problem:
+        return Kind.PARTIAL
+    return Kind.FLAWED
 
 
 def _part(content: bytes, key: str) -> dict[str, Any]:
@@ -224,7 +260,7 @@ def _tracking_problem(content: bytes) -> str | None:
     box = _part(content, "boxScorePlayerTrack")
     totals = [box[side]["statistics"] for side in _SIDES]
     if all(not team.get(stat) for team in totals for stat in LEAST_TRACKED):
-        return "every tracking statistic is zero"
+        return f"{_NOTHING}tracking statistic is zero"
     low = [
         stat for stat, least in LEAST_TRACKED.items() if any((team.get(stat) or 0) < least for team in totals)
     ]
@@ -237,7 +273,7 @@ def _tracking_problem(content: bytes) -> str | None:
     least = ", ".join(f"{_number(LEAST_TRACKED[stat])} {_UNITS[stat]}" for stat in low)
     whole = f"{teams}, where a whole game has at least {least}"
     if len(low) == len(LEAST_TRACKED):
-        return f"it was measured for part of the game at most: {whole}"
+        return f"it was measured {_PART_OF_THE_GAME} at most: {whole}"
     return f"{' and '.join(_UNITS[stat] for stat in low)} {'is' if len(low) == 1 else 'are'} short: {whole}"
 
 
@@ -245,7 +281,7 @@ def _hustle_problem(content: bytes) -> str | None:
     box = _part(content, "boxScoreHustle")
     totals = [box[side]["statistics"] for side in _SIDES]
     if all(not value for team in totals for stat, value in team.items() if stat not in ("minutes", "points")):
-        return "every hustle statistic is zero"
+        return f"{_NOTHING}hustle statistic is zero"
     shots = [int(team.get("contestedShots") or 0) for team in totals]
     if min(shots) >= LEAST_CONTESTED_SHOTS:
         return None
@@ -253,7 +289,7 @@ def _hustle_problem(content: bytes) -> str | None:
         f"the {name} team has {count} contested shots" for name, count in zip(_SIDE_NAMES, shots, strict=True)
     )
     return (
-        f"it was charted for part of the game at most: {teams}, where a whole game has at least "
+        f"it was charted {_PART_OF_THE_GAME} at most: {teams}, where a whole game has at least "
         f"{LEAST_CONTESTED_SHOTS}"
     )
 
@@ -275,7 +311,7 @@ def _matchups_problem(content: bytes) -> str | None:
         for name, minutes in zip(_SIDE_NAMES, covered, strict=True)
     )
     return (
-        f"it was measured for part of the game at most: {teams}, where a whole game has at least "
+        f"it was measured {_PART_OF_THE_GAME} at most: {teams}, where a whole game has at least "
         f"{LEAST_MATCHUP_MINUTES}"
     )
 
@@ -353,21 +389,28 @@ def audit(paths: Paths, first: date, last: date) -> Report:
     known = gaps.load(paths)
     findings: list[Finding] = []
     stale: list[Stale] = []
+    missing: list[Missing] = []
     files_read = 0
     played = [game for game in games.games_between(schedule.load_all(paths), first, last) if game.finished]
     for game in played:
         look = _audit_game(paths, game)
         files_read += len(look.examined)
+        absent: list[GameFile] = []
+        collected = False
         for file in games.FILES:
             gap = known.of(file.source, file.endpoint, game.game_id)
             problem = look.problems.get(file.endpoint)
             if problem is not None:
                 listed = gap is not None and gap.kind is not Kind.UNAVAILABLE
                 findings.append(Finding(game, file, problem, known=listed))
+            held = file in look.examined or saved_copy(paths, games.job_for(game, file).pull) is not None
+            collected = collected or held
+            if not held and (gap is None or gap.kind is not Kind.UNAVAILABLE):
+                absent.append(file)
             if gap is None:
                 continue
             if gap.kind is Kind.UNAVAILABLE:
-                if saved_copy(paths, games.job_for(game, file).pull) is not None:
+                if held:
                     stale.append(
                         Stale(gap, "it is listed as unavailable, and the archive now holds a good copy")
                     )
@@ -375,4 +418,5 @@ def audit(paths: Paths, first: date, last: date) -> Report:
                 stale.append(
                     Stale(gap, f"it is listed as {gap.kind}, and the audit finds nothing wrong with it")
                 )
-    return Report(len(played), files_read, tuple(findings), tuple(stale))
+        missing.extend(Missing(game, file, collected) for file in absent)
+    return Report(len(played), files_read, tuple(findings), tuple(stale), tuple(missing))

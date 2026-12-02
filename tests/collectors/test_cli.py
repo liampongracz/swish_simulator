@@ -15,6 +15,7 @@ from swish.cli import app
 from swish.collectors import cli, gaps
 from swish.collectors.fetcher import Answer, NoAnswerError
 from swish.collectors.gaps import Gaps
+from swish.collectors.sources import schedule
 from swish.common import Environment, Runtime, SwishError
 from swish.common.settings import load_settings
 from swish.db import visit
@@ -31,6 +32,7 @@ from tests.collectors.helpers import (
     short_live_feed,
     two_games_a_day,
 )
+from tests.collectors.test_watch import all_zero, no_away_players, stats_file
 from tests.helpers import FAKE_KEY, FakeClock, repo_paths
 
 # These tests were written when every report of the day was collected, and most start before the
@@ -1055,3 +1057,87 @@ def test_a_watched_evening_with_odds_and_the_buy_back_the_next_morning(
     # Nothing swish wrote holds the key. The settings file, which is the person's own, does.
     holding = [file for file in home.rglob("*") if file.is_file() and FAKE_KEY.encode() in file.read_bytes()]
     assert holding == [repo_paths(home).settings_file]
+
+
+def test_the_daily_command_asks_again_for_an_incomplete_file_and_lists_it_after_a_week(
+    home: Path, mornings: tuple[SavedResponses, FakeClock]
+) -> None:
+    transport, time = mornings
+    game = next(each for each in schedule.read(transport.schedule).games if str(each.day) == "2026-11-11")
+    transport.for_game["boxscorehustlev2", game.game_id] = stats_file(
+        "boxscorehustlev2", game.game_id, all_zero
+    )
+    by_hand = len(gaps.load_seed(repo_paths(home)).rows)
+    teams = f"{game.away} at {game.home}"
+
+    # Thursday's first pull and Friday's second pull bring the same zeros. On Saturday the file is asked
+    # for again.
+    run("daily")
+    time.advance(86400)
+    run("daily")
+    time.advance(86400)
+    output = run("daily")
+    assert "      game files that are missing or incomplete, asked for again: 1 to fetch" in output
+    assert f"2026-11-11 {teams}  1 saved  asked for again" in output
+    assert "Listed as a gap" not in output
+    listed = run("gaps")
+    assert "1 game file missing or incomplete, asked for again once a day and listed after 7 days" in listed
+    assert f"{game.game_id}  hustle box score: every hustle statistic is zero  [asked on 3 days]" in listed
+    assert (
+        f"The list of known gaps: {by_hand} rows in the seed file, and 0 files swish listed by itself."
+        in (listed)
+    )
+
+    # Wednesday is the seventh day of asking, and the run lists the file.
+    for _ in range(4):
+        time.advance(86400)
+        output = run("daily")
+    assert (
+        f"Listed as a gap after 7 days of asking: 2026-11-11 {teams}, hustle box score (hollow). Every "
+        "hustle statistic is zero. The newest copy still reads so, after the 7 days it was asked for, "
+        "from 2026-11-12 to 2026-11-18. Listed by swish." in output
+    )
+    # The database's list has the row at once, for whatever reads the list there.
+    with visit(repo_paths(home)) as db:
+        rows = db.execute(
+            "SELECT kind, checked_on::VARCHAR FROM ops.source_gaps WHERE game_id = ?", [game.game_id]
+        ).fetchall()
+    assert rows == [("hollow", "2026-11-18")]
+
+    listed = run("gaps")
+    assert "no game file is missing or incomplete without a row in the list." in listed
+    assert f"{by_hand} rows in the seed file, and 1 file swish listed by itself." in listed
+    assert f"2026-11-11 {teams} {game.game_id}  hustle box score (hollow), listed 2026-11-18: " in listed
+    assert f"The database's list, ops.source_gaps, holds all {by_hand + 1} rows." in listed
+    # The next morning it isn't asked for.
+    time.advance(86400)
+    assert "asked for again" not in run("daily")
+
+
+def test_the_audit_command_names_a_file_the_archive_has_no_good_copy_of(
+    home: Path, transport: SavedResponses, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gaps, "load", lambda paths: Gaps())
+    first, *_ = THURSDAY_GAMES
+    transport.for_game["boxscorematchupsv3", first] = stats_file("boxscorematchupsv3", first, no_away_players)
+    run("schedule")
+    assert "31 saved, 1 turned down" in run("games", "--from", "2026-11-12")
+
+    output = run("audit", "--from", "2026-11-11", "--to", "2026-11-12", code=1)
+    assert "Missing, 1: the archive holds no good copy, and the list has no row." in output
+    assert f"{first}  matchup box score\n" in output
+    assert (
+        "The live daily run asks for each again once a day and, after 7 days of asking, lists it as a gap "
+        "by itself." in output
+    )
+    assert "Nothing new." not in output
+    # Wednesday's games were never fetched. That is not a finding, and the command to fetch them is given.
+    assert (
+        "Never collected: 10 finished games from 2026-11-11 to 2026-11-11 have no files at all. "
+        "`swish collect games --from 2026-11-11 --to 2026-11-11` fetches them." in output
+    )
+
+    # Listed as unavailable, it is no longer missing.
+    monkeypatch.setattr(gaps, "load", lambda paths: Gaps((a_gap(first, "boxscorematchupsv3"),)))
+    output = run("audit", "--from", "2026-11-12")
+    assert "Missing" not in output and "Nothing new." in output

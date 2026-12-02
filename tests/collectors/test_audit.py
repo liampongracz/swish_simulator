@@ -10,7 +10,7 @@ import pytest
 from swish.archive import Archive
 from swish.collectors import audit, gaps
 from swish.collectors.fetcher import Fetcher, Result
-from swish.collectors.gaps import Gap, Gaps
+from swish.collectors.gaps import Gap, Gaps, Kind
 from swish.collectors.sources import games, schedule
 from tests.collectors.helpers import (
     SETTINGS,
@@ -323,3 +323,73 @@ def test_a_hustle_box_score_of_zeros_is_found(home: Path, no_gaps: None) -> None
 
     found = _findings(home, SavedResponses(), {"boxscorehustlev2": all_zero})
     assert found == {"boxscorehustlev2": "every hustle statistic is zero"}
+
+
+@pytest.mark.parametrize(
+    ("problem", "kind"),
+    [
+        ("every tracking statistic is zero", Kind.HOLLOW),
+        ("every hustle statistic is zero", Kind.HOLLOW),
+        (
+            "it was charted for part of the game at most: the away team has 3 contested shots; the home "
+            "team has 20 contested shots, where a whole game has at least 15",
+            Kind.PARTIAL,
+        ),
+        (
+            "it was measured for part of the game at most: the away team's matchups cover 47 minutes; "
+            "the home team's matchups cover 50 minutes, where a whole game has at least 60",
+            Kind.PARTIAL,
+        ),
+        ("it ends at 105 to 111, and the box score has 106 to 111", Kind.FLAWED),
+        ("its duration is 0:00", Kind.FLAWED),
+    ],
+)
+def test_what_is_wrong_with_a_file_says_what_kind_of_gap_it_is(problem: str, kind: Kind) -> None:
+    assert audit.kind_of(problem) is kind
+
+
+def test_a_finding_carries_the_kind_of_gap_its_file_is(home: Path, no_gaps: None) -> None:
+    def few_contests(whole: Any) -> None:
+        whole["boxScoreHustle"]["homeTeam"]["statistics"]["contestedShots"] = 3
+
+    def all_zero(whole: Any) -> None:
+        for side in ("awayTeam", "homeTeam"):
+            for name in ("distance", "touches", "passes"):
+                whole["boxScorePlayerTrack"][side]["statistics"][name] = 0
+
+    transport = SavedResponses()
+    (first, *_) = _ids(transport)
+    transport.for_game["playbyplay", first] = short_live_feed(first, OFFICIAL[0] - 1, OFFICIAL[1])
+    _findings(home, transport, {"boxscorehustlev2": few_contests, "boxscoreplayertrackv3": all_zero})
+
+    report = audit.audit(repo_paths(home), MONDAY, MONDAY)
+    assert {finding.file.endpoint: finding.kind for finding in report.findings} == {
+        "boxscorehustlev2": Kind.PARTIAL,
+        "boxscoreplayertrackv3": Kind.HOLLOW,
+        "playbyplay": Kind.FLAWED,
+    }
+
+
+def test_a_file_without_a_good_copy_is_missing_unless_it_is_listed_as_unavailable(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listing(monkeypatch)
+    first, *_ = monday_games(home, SavedResponses(), skip=("gamerotation",))
+    paths = repo_paths(home)
+
+    # Every game lacks its rotation. Each was collected, since the archive holds its other files.
+    report = audit.audit(paths, MONDAY, MONDAY)
+    assert len(report.missing) == 8 and all(each.collected for each in report.missing)
+    assert {each.file.endpoint for each in report.missing} == {"gamerotation"}
+    # A missing file is not a finding in a file, and the report still has nothing new in one.
+    assert report.findings == () and report.clean
+
+    # A row that says the NBA doesn't have it takes the file off the missing ones.
+    listing(monkeypatch, a_gap(first, "gamerotation"))
+    report = audit.audit(paths, MONDAY, MONDAY)
+    assert first not in {each.game.game_id for each in report.missing} and len(report.missing) == 7
+    assert report.stale == ()
+
+    # Tuesday's games were never fetched: all eight files of each are missing, and none was collected.
+    tuesday = audit.audit(paths, date(2026, 11, 10), date(2026, 11, 10))
+    assert len(tuesday.missing) == 8 * tuesday.games and not any(each.collected for each in tuesday.missing)

@@ -446,9 +446,10 @@ def audit_command(
     """Read the saved game files in a range of dates and report what a check on one file can't see.
 
     It compares each play-by-play's final score with the box score's, looks for tracking box scores
-    with zeros where statistics should be, and holds the list of known gaps against the archive.
-    Nothing is fetched and nothing is changed. It ends with exit code 1 when it finds something new.
-    In dev it reads the live archive, which is the archive of record.
+    with zeros where statistics should be, names the files the archive has no good copy of, and holds
+    the list of known gaps against the archive. Nothing is fetched and nothing is changed. It ends with
+    exit code 1 when it finds something new. In dev it reads the live archive, which is the archive of
+    record.
     """
     from swish.collectors import audit, gaps
     from swish.collectors.sources import games, schedule
@@ -475,15 +476,37 @@ def audit_command(
             )
 
     listed = paths.seeds_dir / gaps.SEED_FILE
+    asked = runtime.settings.collectors.gaps.list_after_days
+    by_itself = (
+        f"The live daily run asks for each again once a day and, after {asked} days of asking, lists it "
+        "as a gap by itself."
+    )
     if report.new:
         typer.echo(f"New, {len(report.new):,}:")
         lines(report.new)
         typer.echo(
-            f"  Look into each one. If it is the NBA's doing, add a row for it to {listed} and run "
-            "`swish db seed`."
+            f"  {by_itself} To list one sooner, look into it and, if it is the NBA's doing, add a row "
+            f"for it to {listed} and run `swish db seed`."
+        )
+    absent = [lost for lost in report.missing if lost.collected]
+    if absent:
+        typer.echo(f"Missing, {len(absent):,}: the archive holds no good copy, and the list has no row.")
+        for lost in absent:
+            game = lost.game
+            name = games.NAMES[lost.file.source, lost.file.endpoint]
+            typer.echo(f"  {game.day} {game.away:>3} at {game.home:<3} {game.game_id}  {name}")
+        typer.echo(f"  {by_itself}")
+    never = sorted(
+        {lost.game.game_id: lost.game.day for lost in report.missing if not lost.collected}.values()
+    )
+    if never:
+        typer.echo(
+            f"Never collected: {_many(len(never), 'finished game')} from {never[0]} to {never[-1]} "
+            f"{'has' if len(never) == 1 else 'have'} no files at all. "
+            f"`swish collect games --from {never[0]} --to {never[-1]}` fetches them."
         )
     if report.known:
-        typer.echo(f"Known, {len(report.known):,}: each has a row in {listed}.")
+        typer.echo(f"Known, {len(report.known):,}: each has a row in the list of known gaps.")
         if show_known:
             lines(report.known)
     if report.stale:
@@ -492,11 +515,84 @@ def audit_command(
             gap = each.gap
             name = games.NAMES.get((gap.source, gap.endpoint), f"{gap.source}/{gap.endpoint}")
             typer.echo(f"  {gap.game_date} {gap.game} {gap.game_id}  {name}: {each.why}")
-        typer.echo(f"  Take each row out of {listed}, or correct it, and run `swish db seed`.")
-    if report.clean:
+        typer.echo(
+            f"  Take each row out of {listed}, or correct it, and run `swish db seed`. A row swish listed "
+            "by itself is taken off by the live daily run."
+        )
+    if report.clean and not absent:
         typer.echo("Nothing new.")
         return
     raise typer.Exit(1)
+
+
+@app.command("gaps")
+def gaps_command(context: typer.Context) -> None:
+    """Show the game files that are missing or incomplete, and what swish is doing about each.
+
+    It lists the files the live daily run is asking for again, with the days each has been asked for,
+    and the files swish has added to the list of known gaps by itself. Then it makes the database's
+    list of known gaps the whole list: the rows of the seed file and the ones swish listed. Nothing is
+    fetched. In dev it reads the live archive, which is the archive of record.
+    """
+    from swish.collectors import audit, gaps, watch
+    from swish.collectors.sources import games, schedule
+
+    runtime: Runtime = context.obj
+    paths = runtime.paths.of_record()
+    rules = runtime.settings.collectors.gaps
+    today = new_clock().now().astimezone(EASTERN).date()
+    span = watch.window(schedule.load_all(paths), today)
+    open_now = watch.open_files(paths, audit.audit(paths, *span)) if span is not None else []
+
+    def name(source: str, endpoint: str) -> str:
+        return games.NAMES.get((source, endpoint), f"{source}/{endpoint}")
+
+    if span is None:
+        typer.echo("No season is being played, so no game file is being asked for again.")
+    elif not open_now:
+        typer.echo(
+            f"{span[0]} to {span[1]}: no game file is missing or incomplete without a row in the list."
+        )
+    else:
+        typer.echo(
+            f"{span[0]} to {span[1]}: {_many(len(open_now), 'game file')} missing or incomplete, asked for "
+            f"again once a day and listed after {rules.list_after_days} days of asking:"
+        )
+        for each in open_now:
+            game = each.game
+            what = each.problem or (
+                f"no good copy. The last answer was turned down: {each.turned_down}"
+                if each.turned_down
+                else "no good copy"
+            )
+            typer.echo(
+                f"  {game.day} {game.away:>3} at {game.home:<3} {game.game_id}  "
+                f"{name(each.file.source, each.file.endpoint)}: {what}  "
+                f"[asked on {_many(len(each.asked_on), 'day')}]"
+            )
+        if watch.too_many(open_now, rules):
+            typer.echo(
+                f"  That is more than {rules.recheck_at_most}, the most the daily run asks for again in a "
+                "day, so none is listed until a person has looked: this many at once is usually a change "
+                "at the NBA or a mistake in a check."
+            )
+    by_itself = gaps.listed(paths)
+    by_hand = gaps.load_seed(runtime.paths)
+    typer.echo(
+        f"The list of known gaps: {_many(len(by_hand.rows), 'row')} in the seed file, and "
+        f"{_many(len(by_itself), 'file')} swish listed by itself."
+    )
+    for gap in by_itself:
+        typer.echo(
+            f"  {gap.game_date} {gap.game} {gap.game_id}  {name(gap.source, gap.endpoint)} ({gap.kind}), "
+            f"listed {gap.checked_on}: {gap.reason}"
+        )
+    try:
+        rows = gaps.sync_database(runtime.paths)
+    except SwishError as error:
+        typer.echo(f"The database's list of known gaps is still to load: {error}")
+        raise typer.Exit(1) from None
+    typer.echo(f"The database's list, ops.source_gaps, holds all {rows:,} rows.")
 
 
 _STATUS_ORDER = ("done", "unchanged", "pending", "to come", "failed", "unavailable", "missed")
@@ -615,7 +711,8 @@ def _what(pull: PlannedPull) -> str:
     if pull.game_id is not None and pull.label is not None:
         teams = pull.label.split("_")[0].replace("-at-", " at ")
         second = " (second pull)" if pull.reason == "repull" else ""
-        return f"{teams} {pull.game_date} {pull.endpoint}{second}"
+        again = " (asked for again)" if pull.reason in ("recheck", "reask") else ""
+        return f"{teams} {pull.game_date} {pull.endpoint}{second}{again}"
     if pull.collector == "reference":
         from swish.collectors.sources import reference
 
@@ -675,6 +772,17 @@ def _load_logs(runtime: Runtime, clock: Clock, days: list[date] | None = None) -
         )
 
 
+def _load_gaps(runtime: Runtime) -> None:
+    """Make the database's list of known gaps the whole list, with the rows swish listed by itself.
+    The list's files are safe whether or not this works."""
+    from swish.collectors import gaps
+
+    try:
+        gaps.sync_database(runtime.paths)
+    except SwishError as error:
+        typer.echo(f"The database's list of known gaps is still to load: {error}")
+
+
 @app.command("daily")
 def daily_command(
     context: typer.Context,
@@ -699,7 +807,7 @@ def daily_command(
     When it may spend credits, it also puts today's odds snapshots into the plan for the timed run, and
     buys back each labeled game-line snapshot that yesterday missed, at 30 credits each.
     """
-    from swish.collectors import credits, daily, planner, plans
+    from swish.collectors import credits, daily, planner, plans, watch
     from swish.collectors.daily import DayWork, RunReport
     from swish.collectors.sources import games, odds
 
@@ -768,6 +876,13 @@ def daily_command(
                     if len(skipped) > served:
                         line += f", {len(skipped) - served:,} waiting to be tried again"
                     typer.echo(line)
+            for reason, label in (
+                (watch.RECHECK, "game files that are missing or incomplete, asked for again"),
+                (watch.REASK, "game files listed as unavailable, asked for again after a long while"),
+            ):
+                asking = sum(1 for pull in work.to_fetch if pull.reason == reason)
+                if asking:
+                    typer.echo(f"      {label}: {asking:,} to fetch")
             for kind, count in sorted(
                 Counter(
                     _kind(pull)
@@ -832,6 +947,8 @@ def daily_command(
         teams = (pull.label or "").split("_")[0].split("-at-")
         away, home = (teams[0], teams[1]) if len(teams) == 2 else ("?", "?")
         second = "  second pull" if pull.reason == "repull" else ""
+        if pull.reason in (watch.RECHECK, watch.REASK):
+            second = "  asked for again"
         typer.echo(
             f"[{shown:>{len(str(total))}}/{total}] {pull.game_date} {away:>3} at {home:<3}  "
             f"{', '.join(parts)}{second}"
@@ -844,6 +961,7 @@ def daily_command(
         paths, rules, fetcher, clock, start=start, dry_run=dry_run, report=show, on_retry=_retry_note,
         on_plan=count_games, timed=timed_rules, odds_rules=odds_rules,
         reference_rules=runtime.settings.collectors.reference,
+        gap_rules=runtime.settings.collectors.gaps,
     )  # fmt: skip
     if dry_run:
         typer.echo("Dry run: nothing was fetched and no plan was written.")
@@ -880,7 +998,32 @@ def daily_command(
         else:
             state = "done but for the timed pulls"
         typer.echo(f"  {work.day}  {state}: {_status_counts(after)}")
+    asked = runtime.settings.collectors.gaps.list_after_days
+    for gap in report.settled.listed:
+        typer.echo(
+            f"Listed as a gap after {asked} days of asking: {gap.game_date} {gap.game}, "
+            f"{names.get((gap.source, gap.endpoint), gap.endpoint)} ({gap.kind}). {gap.reason}"
+        )
+    for gap in report.settled.withdrawn:
+        typer.echo(
+            f"Taken off the list of known gaps: {gap.game_date} {gap.game}, "
+            f"{names.get((gap.source, gap.endpoint), gap.endpoint)}. The NBA has repaired it."
+        )
+    for problem in dict.fromkeys(report.gap_problems):
+        typer.echo(
+            "The watch on game files couldn't do its work, so no file was asked for again or listed as a "
+            f"gap by this run. The rest of the run went ahead. {problem}",
+            err=True,
+        )
+    if report.settled.held_back:
+        typer.echo(
+            f"{_many(report.settled.held_back, 'game file')} had been asked for on {asked} days and "
+            f"{'was' if report.settled.held_back == 1 else 'were'} not listed as a gap, because more than "
+            f"{runtime.settings.collectors.gaps.recheck_at_most} files are missing or incomplete at once. "
+            "`swish collect gaps` shows them."
+        )
     _load_logs(runtime, clock, [work.day for work in report.days])
+    _load_gaps(runtime)
     for note in _stop_notes(fetcher.stopped()):
         typer.echo(note, err=True)
     schedule_failed = report.schedule is not None and not report.schedule.done

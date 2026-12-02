@@ -184,6 +184,12 @@ class Paths:
         return self.archive_imports / f"from_{source.value}.jsonl"
 
     @property
+    def archive_listed_gaps_file(self) -> Path:
+        """The game files swish has listed as gaps by itself, one line for each time one was listed or
+        taken off again. It sits in the archive because it says what the archive's files are worth."""
+        return self.archive / "_listed_gaps.jsonl"
+
+    @property
     def archive_import_lock_file(self) -> Path:
         """The file an import locks while it works, so two imports never run together."""
         return self.state / "archive_import.lock"

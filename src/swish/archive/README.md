@@ -28,6 +28,7 @@ data/<environment>/archive/
 ├── odds_api/odds/2025-26/2025-11-18/odds_20251118T221501Z.json.gz
 ├── _rejected/                              responses a collector's check turned down, in the same layout
 ├── _imports/from_dev.jsonl                 the record of files copied in from dev: old ID and new ID
+├── _listed_gaps.jsonl                      the game files swish listed as gaps by itself, and when
 ├── _pending/  _staging/                    the archive's own bookkeeping
 └── _next_file_id  _lock
 ```

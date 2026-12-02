@@ -4,7 +4,9 @@ Data definitions for the DuckDB database. The code reads these files and never w
 
 - `migrations/`: numbered SQL files. A migration on `main` is never edited; a fix is a new numbered file.
 - `seeds/`: one CSV file for each lookup table. `ops.source_gaps.csv` is also read by the games collector,
-  which doesn't ask for a file the list has as unavailable.
+  which doesn't ask for a file the list has as unavailable. It is the part of the list of known gaps a
+  person keeps. The daily run keeps a second part in the live archive and loads both into the table, so
+  between a `swish db seed` and the next daily run the table has only this file's rows.
   `ref.coach_spells.csv` is kept by hand: when a team changes its head coach, end the old row and add a new
   one.
 - `data_dictionary.toml`: what every table and column means. A test fails when the database has a column

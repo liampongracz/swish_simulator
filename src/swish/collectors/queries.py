@@ -32,3 +32,11 @@ PULLS = """
     FROM ops.pulls
     ORDER BY pull_id
 """
+
+# The list of known gaps, which `swish db seed` loads from its seed file. The collectors load it again
+# with the rows swish listed by itself.
+DELETE_SOURCE_GAPS = "DELETE FROM ops.source_gaps"
+INSERT_SOURCE_GAP = """
+    INSERT INTO ops.source_gaps (source, endpoint, game_id, game_date, game, kind, reason, checked_on)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+"""

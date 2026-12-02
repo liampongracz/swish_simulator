@@ -277,6 +277,23 @@ class ReferenceSettings(SettingsModel):
     transactions_again_at: Annotated[str, Field(pattern=_CLOCK_TIME)]
 
 
+class GapSettings(SettingsModel):
+    """Game files that are missing or incomplete: how long they are asked for again, and when they are
+    listed as gaps without a person."""
+
+    # A file that is missing or incomplete is asked for once a day until it has been asked for on this
+    # many different days. Still the same then, it is added to the list of known gaps.
+    list_after_days: Annotated[int, Field(ge=2, le=60)]
+    # At most this many files are asked for again in one day, the oldest games first, so that a long
+    # time without collecting never becomes a burst of requests.
+    recheck_at_most: Annotated[int, Field(ge=0, le=500)]
+    # A file listed as unavailable is asked for again once this many days have passed since it was last
+    # asked for, in case the NBA has repaired it,
+    reask_after_days: Annotated[int, Field(ge=7, le=3660)]
+    # and at most this many such files are asked for in one day.
+    reask_at_most: Annotated[int, Field(ge=0, le=100)]
+
+
 class CollectorsSettings(SettingsModel):
     """``config/collectors.toml``."""
 
@@ -284,6 +301,7 @@ class CollectorsSettings(SettingsModel):
     daily: DailySettings
     timed: TimedSettings
     reference: ReferenceSettings
+    gaps: GapSettings
     odds: OddsSettings
 
 
