@@ -133,8 +133,11 @@ a past game can be given that day's moves.
 
 ## Left for the collectors
 
-- The transaction log as a collected file: once for the past, and live with its headers kept, since
-  its last-modified time is the only record of when a move appeared.
+- The transaction log as a collected file: once for the past, and live every morning and afternoon.
+  Its last-modified time does not say when a move appeared. On the first live day, 2026-12-01, the 6:00
+  AM copy had a last-modified time nine hours later than the copy fetched the evening before, with the
+  same 10,156 rows and the same size, so the NBA rewrites the file without changing it. The record of a
+  move is the first pull whose content shows it.
 - Live, rosters are pulled at 6:00 AM only, so a trade made at 2:00 PM would be unknown to the 5:00 PM
   run. Liam chose on 2026-12-01 to pull the log at 6:00 AM every day and again at 4:30 PM ET on game
   days, which the collectors thread built.
