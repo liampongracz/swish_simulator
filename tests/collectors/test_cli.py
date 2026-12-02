@@ -20,6 +20,7 @@ from swish.common.settings import load_settings
 from swish.db import visit
 from tests.collectors.helpers import (
     ODDS_HOST,
+    WEEK_FILES,
     WEEK_GAMES,
     SavedResponses,
     a_gap,
@@ -139,9 +140,14 @@ def test_a_dry_run_of_the_games_prints_the_plan_and_fetches_nothing(
     output = run("games", "--from", "2026-11-09", "--to", "2026-11-15", "--dry-run")
 
     assert "Schedule: 2026-27, fetched Nov 18" in output
-    assert "2026-11-09 to 2026-11-15: 51 finished games, 408 files. 0 already saved, 408 to fetch." in output
-    assert "51 from cdn.nba.com, 357 from stats.nba.com. That takes about 13 minutes." in output
+    # The list of known gaps has one file of that week: the matchup box score of OKC at POR.
+    assert (
+        "2026-11-09 to 2026-11-15: 51 finished games, 408 files. 0 already saved, 1 unavailable at the NBA, "
+        "407 to fetch."
+    ) in output
+    assert "51 from cdn.nba.com, 356 from stats.nba.com. That takes about 13 minutes." in output
     assert "2026-11-09   8 games   64 files to fetch" in output
+    assert "2026-11-10   6 games   47 files to fetch" in output
     assert "2026-11-12   4 games   32 files to fetch" in output
     assert "Dry run: nothing was fetched." in output
     assert transport.requests == [] and files(home) == 1
@@ -154,15 +160,16 @@ def test_the_games_command_fetches_a_week_and_a_second_run_has_nothing_to_fetch(
     output = run("games", "--from", "2026-11-09", "--to", "2026-11-15")
 
     assert "[ 1/51] 2026-11-09 " in output and "  8 saved" in output
-    assert output.count(" 8 saved\n") == WEEK_GAMES
-    assert "408 files: 408 saved, 0 turned down, 0 failed, 0 not tried." in output
-    assert files(home) == 1 + WEEK_GAMES * 8
+    # One game has seven: the list of known gaps says the NBA doesn't have its matchup box score.
+    assert output.count(" 8 saved\n") == WEEK_GAMES - 1 and "2026-11-10 OKC at POR  7 saved\n" in output
+    assert "407 files: 407 saved, 0 turned down, 0 failed, 0 not tried." in output
+    assert files(home) == 1 + WEEK_FILES
     # Every file is in the database's list of files, ready for the parsers.
-    assert manifest_rows(home) == 1 + WEEK_GAMES * 8
+    assert manifest_rows(home) == 1 + WEEK_FILES
 
     transport.requests.clear()
     again = run("games", "--from", "2026-11-09", "--to", "2026-11-15")
-    assert "408 files. 408 already saved, 0 to fetch." in again
+    assert "408 files. 407 already saved, 1 unavailable at the NBA, 0 to fetch." in again
     assert "Nothing to fetch." in again
     assert transport.requests == []
 

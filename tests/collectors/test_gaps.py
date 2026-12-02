@@ -31,8 +31,10 @@ def test_the_repositorys_list_reads_cleanly_and_names_only_game_files(home: Path
     # have, twenty tracking box scores of zeros, and three files with an error in them. And those found
     # on 23 November, once the audit read all eight files: a tracking box score with next to nothing in
     # it, four files measured for part of the game, and 58 with an error in them, most of them rotations.
+    # And those found on 1 December in the 2026-27 games: ten files the NBA doesn't have, a hustle box
+    # score of zeros, five files measured for part of the game, and two summaries with no duration.
     kinds = collections.Counter(gap.kind for gap in known.rows)
-    assert kinds == {Kind.UNAVAILABLE: 6, Kind.HOLLOW: 21, Kind.PARTIAL: 4, Kind.FLAWED: 59}
+    assert kinds == {Kind.UNAVAILABLE: 16, Kind.HOLLOW: 22, Kind.PARTIAL: 9, Kind.FLAWED: 61}
     assert known.unavailable("nba_stats", "boxscorematchupsv3", "0022100132")
     assert not known.unavailable("nba_stats", "boxscoreplayertrackv3", "0022100132")
     assert not known.unavailable("nba_stats", "boxscorematchupsv3", "0022100133")

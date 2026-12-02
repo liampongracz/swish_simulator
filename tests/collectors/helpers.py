@@ -39,6 +39,9 @@ LIVE_GAME = "0022500100"
 # 9 to 15 November, two later days with games still to play, and the NBA Cup final.
 SCHEDULE_FETCHED = datetime(2026, 11, 18, 23, 30, tzinfo=UTC)
 WEEK_GAMES = 51
+# The files of that week: eight for each game, but for the one the list of known gaps says the NBA
+# doesn't have, the matchup box score of OKC at POR on 10 November.
+WEEK_FILES = WEEK_GAMES * 8 - 1
 
 HOSTS = {
     "stats.nba.com": HostSettings(

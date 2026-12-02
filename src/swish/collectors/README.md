@@ -508,7 +508,8 @@ says what kind of gap it is and why, and carries the day it was last confirmed:
 The file is a seed file, so `swish db seed` loads the same rows into `ops.source_gaps`. A new row is a
 one-line change to the file and a commit, made once a person has looked into the file and found the gap
 to be the NBA's doing. The first 29 rows were found on Nov 22, 2026, when the whole backfill was read,
-and 61 more on Nov 23, when the audit was widened to all eight files.
+61 more on Nov 23, when the audit was widened to all eight files, and 18 on Dec 1, when the 2026-27
+games fetched so far were read.
 
 **The live box score stands in for a summary box score.** When the NBA answers a summary box score with
 a blank form, the game's live box score, `nba_live/boxscore`, is fetched in its place. It holds the tip
