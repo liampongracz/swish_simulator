@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from swish.parsers import on_floor, possessions
+from swish.parsers import box_test, on_floor, possessions
 from swish.parsers.event_fixes import apply_fixes
 from swish.parsers.possessions import Built, Chance
 from swish.parsers.sources.box_scores import read_box_score
@@ -166,7 +166,14 @@ def test_a_team_that_plays_while_the_other_has_the_ball_breaks_the_alternation()
     built = play.built()
 
     assert built.breaks == [shot]
-    assert [one[0] for one in ends(built)] == ["away", "home", "away", "home"]
+    # The possessions still alternate: the one that lost the ball there ends with nothing to say how.
+    assert ends(built) == [
+        ("away", "period_start", "missed_fg", 0),
+        ("home", "defensive_rebound", "unlogged", 0),
+        ("away", "dead_ball", "made_fg", 2),
+        ("home", "made_shot", "period_end", 0),
+    ]
+    assert chances(built)[1] == [("defensive_rebound", "unlogged")]
 
 
 def test_a_rebound_that_follows_no_miss_and_one_of_the_wrong_kind_are_counted() -> None:
@@ -431,6 +438,26 @@ def test_a_technical_free_throw_the_feed_does_not_mark_is_known_by_its_foul() ->
 
     assert built.technical_points == {AWAY: 1, HOME: 0}
     assert ends(built)[0] == ("away", "period_start", "made_fg", 2)
+
+
+def test_free_throws_shot_after_an_unmarked_technical_one_are_not_taken_to_follow_a_score() -> None:
+    play = opening()
+    play.foul(HOME, "technical", at=700, kind="technical")
+    play.free_throw(AWAY, "1 of 1")
+    foul = play.foul(HOME, "shooting", tags=("2freethrow",), personId=105)
+    play.free_throw(AWAY, "1 of 2")
+    play.free_throw(AWAY, "2 of 2")
+    play.miss(HOME, at=690)
+    play.end()
+
+    built = play.built()
+
+    # The made technical free throw is no score of the play, so the two that follow it are a trip of
+    # their own, in a chance that ends at the foul.
+    assert built.technical_points == {AWAY: 1, HOME: 0}
+    assert ends(built)[0] == ("away", "period_start", "free_throws", 2)
+    assert (chance(built).end_place, chance(built).fta, chance(built).ftm) == (foul - 1, 2, 2)
+    assert box_test.chance_coverage(play.log(), built).ok
 
 
 @pytest.mark.parametrize(

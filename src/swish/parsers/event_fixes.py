@@ -118,8 +118,8 @@ class _Fixer:
         if not self.fixes:
             return Fixed(self.log, (), self.unsure_assists)
         in_order = sorted(self.kept, key=lambda event: (event.order_number, event.action_number))
-        rescored = tuple(_rescored(in_order, home_team_id, away_team_id))
-        return Fixed(replace(self.log, events=rescored), tuple(self.fixes), self.unsure_assists)
+        counted = tuple(rescored(in_order, home_team_id, away_team_id))
+        return Fixed(replace(self.log, events=counted), tuple(self.fixes), self.unsure_assists)
 
     def _keep(self, event: Event) -> None:
         self.kept.append(event)
@@ -315,7 +315,7 @@ def _added(theirs: StatsEvent, order_number: int, missed_by: int | None) -> Even
     )
 
 
-def _rescored(in_order: list[Event], home_team_id: int, away_team_id: int) -> list[Event]:
+def rescored(in_order: list[Event], home_team_id: int, away_team_id: int) -> list[Event]:
     """The actions with the score after each counted again, since a fix can move it."""
     scored = {home_team_id: 0, away_team_id: 0}
     found = []

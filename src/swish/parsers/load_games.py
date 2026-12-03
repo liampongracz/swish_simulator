@@ -1,7 +1,8 @@
 """The games loader: writes each finished game's box scores, spells and event tables.
 
-A game is due when one of its files is still to read, or when the list of known gaps says something
-of its files that its last load didn't know. A due game is loaded whole from the newest good copy of
+A game is due when one of its files is still to read, when the list of known gaps says something of
+its files that its last load didn't know, or when its lines in the corrections file aren't the ones
+its last load had. A due game is loaded whole from the newest good copy of
 each of its files, so the second pull of a game, two days after it, replaces what the first one gave,
 and a tracking box score that arrives late is added to a game that is already there.
 
@@ -34,8 +35,9 @@ import duckdb
 from swish.archive import ArchiveError
 from swish.common import Paths
 from swish.db import transaction, visit
-from swish.parsers import game_load, queries, worklist
+from swish.parsers import corrections, game_load, queries, worklist
 from swish.parsers.builders import officials
+from swish.parsers.corrections import Correction, Corrections
 from swish.parsers.errors import ParserError
 from swish.parsers.game_load import GameFiles, GameLoad, KnownGame, Read
 from swish.parsers.sources import box_scores, events, rotation, stats_events
@@ -66,6 +68,7 @@ _SAID_ELSEWHERE = frozenset(
     {
         "five_a_side",
         "running_score",
+        "corrections",
         "play_by_play_spells",
         "on_floor",
         "alternation",
@@ -130,6 +133,8 @@ class GamesReport:
     held: dict[str, dict[str, str]] = field(default_factory=dict)
     # Games whose spells were worked out from the play-by-play, having no usable rotation.
     spells_from_play_by_play: int = 0
+    # Loaded games that lines of the corrections file were used on, and how many lines.
+    corrected: dict[str, int] = field(default_factory=dict)
     # Games with files in the archive that core.games doesn't have.
     not_scheduled: list[str] = field(default_factory=list)
     # Due games left for the next run because of the limit.
@@ -160,9 +165,21 @@ class _Known:
     gaps: dict[str, dict[str, str]]
     last_gaps: dict[str, dict[str, str]]
     arenas: dict[int, int]
+    # The corrections file, and the lines of it each game's last load had.
+    lines: Corrections
+    last_lines: dict[str, list[dict[str, Any]]]
+
+    def lines_of(self, game_id: str) -> tuple[Correction, ...]:
+        return self.lines.of(game_id)
 
 
-def _known(db: duckdb.DuckDBPyConnection) -> _Known:
+def read_corrections(paths: Paths) -> Corrections:
+    """The corrections file of this checkout. A checkout without the file has no corrections."""
+    file = paths.corrections_file
+    return corrections.read_corrections(file.read_bytes()) if file.exists() else Corrections()
+
+
+def _known(db: duckdb.DuckDBPyConnection, lines: Corrections) -> _Known:
     files: dict[str, list[ListedFile]] = {}
     for file in worklist.listed(db, FILES):
         if file.game_id is not None:
@@ -177,13 +194,23 @@ def _known(db: duckdb.DuckDBPyConnection) -> _Known:
         gaps=gaps,
         last_gaps={game_id: json.loads(said) for game_id, said in db.execute(queries.LAST_GAPS).fetchall()},
         arenas=dict(db.execute(queries.ARENAS).fetchall()),
+        lines=lines,
+        last_lines={
+            game_id: [entry["line"] for entry in json.loads(said) if entry["from"] == corrections.FROM]
+            for game_id, said in db.execute(queries.LAST_CORRECTIONS).fetchall()
+            if said is not None
+        },
     )
 
 
 def _is_due(game_id: str, known: _Known, versions: Versions) -> bool:
     if any(file.is_due(*versions.of(file)) for file in known.files[game_id]):
         return True
-    return game_id in known.last_gaps and known.last_gaps[game_id] != known.gaps.get(game_id, {})
+    if game_id not in known.last_gaps:
+        return False
+    if known.last_gaps[game_id] != known.gaps.get(game_id, {}):
+        return True
+    return known.last_lines.get(game_id, []) != [line.as_json() for line in known.lines_of(game_id)]
 
 
 class _Attempt:
@@ -241,7 +268,12 @@ class _Attempt:
 
 
 def _attempt(
-    record: Record, game: KnownGame, attempt: _Attempt, arenas: dict[int, int], now: datetime
+    record: Record,
+    game: KnownGame,
+    attempt: _Attempt,
+    arenas: dict[int, int],
+    lines: tuple[Correction, ...],
+    now: datetime,
 ) -> GameLoad:
     box = attempt.read(record, _TRADITIONAL)
     if box is None:
@@ -250,7 +282,8 @@ def _attempt(
         why = game_load.box_score_problem(game, box.value) or ""
     if box is None or why:
         attempt.skip_the_rest(f"The game wasn't loaded. {why}")
-        return game_load.held(game.game_id, why, attempt.gaps, [] if box is None else [box.file.file_id])
+        file_ids = [] if box is None else [box.file.file_id]
+        return game_load.held(game.game_id, why, attempt.gaps, file_ids, lines)
     files = GameFiles(
         box=box,
         tracking=attempt.read(record, (box_scores.SOURCE, box_scores.TRACKING)),
@@ -264,7 +297,7 @@ def _attempt(
     )
     versions = attempt.versions
     return game_load.assemble(
-        game, files, attempt.gaps, arenas, versions.box_scores, versions.rotation, versions.events, now
+        game, files, attempt.gaps, arenas, versions.box_scores, versions.rotation, versions.events, now, lines
     )
 
 
@@ -319,7 +352,7 @@ def _write(
                 load.file_ids,
                 json.dumps([check.as_json() for check in load.checks]),
                 json.dumps(load.gaps, sort_keys=True),
-                json.dumps(load.fixes) if load.fixes else None,
+                json.dumps(load.fixes + load.corrections) if load.fixes or load.corrections else None,
                 load.message,
             ],
         )
@@ -348,6 +381,8 @@ def _count(report: GamesReport, load: GameLoad, attempt: _Attempt) -> None:
     report.fixes += len(load.fixes)
     report.full += load.status == game_load.FULL
     report.spells_from_play_by_play += load.spells_from_play_by_play
+    if load.lines_used:
+        report.corrected[load.game_id] = load.lines_used
     if load.held_at_step in _LATER_STEPS:
         report.held.setdefault(load.held_at_step, {})[load.game_id] = load.message or ""
     for name in load.failed_checks:
@@ -376,8 +411,9 @@ def load_games(paths: Paths, versions: Versions, now: datetime, limit: int | Non
     after that many games. ``now`` is written on the rows as the time they were loaded."""
     record = Record(paths)
     report = GamesReport()
+    lines = read_corrections(paths)
     with visit(paths) as db:
-        known = _known(db)
+        known = _known(db, lines)
     due = sorted(game_id for game_id in known.files if _is_due(game_id, known, versions))
     report.not_scheduled = [game_id for game_id in due if game_id not in known.games]
     ready = sorted(
@@ -390,7 +426,9 @@ def load_games(paths: Paths, versions: Versions, now: datetime, limit: int | Non
         attempts = []
         for game_id in some:
             attempt = _Attempt(game_id, known.files[game_id], known.gaps.get(game_id, {}), versions)
-            attempts.append((_attempt(record, known.games[game_id], attempt, known.arenas, now), attempt))
+            game = known.games[game_id]
+            load = _attempt(record, game, attempt, known.arenas, known.lines_of(game_id), now)
+            attempts.append((load, attempt))
         with visit(paths) as db:
             for load, attempt in attempts:
                 _write(db, load, attempt, versions, now)

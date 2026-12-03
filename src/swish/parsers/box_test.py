@@ -4,6 +4,10 @@ A game's event tables load only when every check here passes, along with the che
 ran: five players a side, each player's time on the floor, each player's counts, and possessions that
 alternate. Counts must be equal. The one tolerance is on the feed's own view of who has the ball.
 
+A line of the corrections file can accept one named difference: a team's rebounds or turnovers that
+differ by the numbers the line gives, or a break in alternation at the action it names. A check whose
+every difference is accepted passes, and says what was accepted.
+
 Each check gives its name, whether it passed and, where it didn't, the numbers that differ: the box
 score's first, then the parser's.
 
@@ -14,8 +18,9 @@ from dataclasses import dataclass
 from itertools import pairwise
 from typing import Any
 
-from swish.parsers import possessions
+from swish.parsers import corrections, possessions
 from swish.parsers.checks import Check
+from swish.parsers.corrections import NO_LINES, Hand, Numbers, Subject
 from swish.parsers.possessions import Built
 from swish.parsers.sources import events
 from swish.parsers.sources.events import EventLog
@@ -41,6 +46,15 @@ class TeamLine:
     team_turnovers: int | None
 
 
+def _by_team(name: str, differ: dict[str, list[int]], hand: Hand) -> Check:
+    """A check of one number a team, less the differences a line of the corrections file accepts."""
+    found: dict[Subject, Numbers] = {(int(team),): (box, actions) for team, (box, actions) in differ.items()}
+    waived = {str(team) for (team,) in hand.waive(name, found)}
+    left = {team: numbers for team, numbers in differ.items() if team not in waived}
+    accepted = {team: numbers for team, numbers in differ.items() if team in waived}
+    return Check(name, not left, left or ({"waived": accepted} if accepted else None))
+
+
 def team_points(log: EventLog, lines: list[TeamLine]) -> Check:
     """Each team's points from the actions, for the game and by period."""
     scored: dict[int, dict[int, int]] = {}
@@ -60,7 +74,7 @@ def team_points(log: EventLog, lines: list[TeamLine]) -> Check:
     return Check("team_points", not differ, differ or None)
 
 
-def team_rebounds(log: EventLog, lines: list[TeamLine]) -> Check:
+def team_rebounds(log: EventLog, lines: list[TeamLine], hand: Hand = NO_LINES) -> Check:
     """Rebounds charged to a team and to no player.
 
     The summary counts the dead-ball ones too, the rebound the feed logs after a missed first free
@@ -75,10 +89,10 @@ def team_rebounds(log: EventLog, lines: list[TeamLine]) -> Check:
         for line in lines
         if line.team_rebounds is not None and line.team_rebounds != counted.get(line.team_id, 0)
     }
-    return Check("team_rebounds", not differ, differ or None)
+    return _by_team(corrections.TEAM_REBOUNDS, differ, hand)
 
 
-def team_turnovers(log: EventLog, lines: list[TeamLine]) -> Check:
+def team_turnovers(log: EventLog, lines: list[TeamLine], hand: Hand = NO_LINES) -> Check:
     """Turnovers charged to a team and to no player."""
     counted = log.tally().team_turnovers
     differ = {
@@ -86,25 +100,28 @@ def team_turnovers(log: EventLog, lines: list[TeamLine]) -> Check:
         for line in lines
         if line.team_turnovers is not None and line.team_turnovers != counted.get(line.team_id, 0)
     }
-    return Check("team_turnovers", not differ, differ or None)
+    return _by_team(corrections.TEAM_TURNOVERS, differ, hand)
 
 
-def alternation(built: Built) -> Check:
-    """Possessions alternate between the two teams within a period."""
+def alternation(built: Built, hand: Hand = NO_LINES) -> Check:
+    """Possessions alternate between the two teams within a period.
+
+    A break is an action of a team the builder doesn't have with the ball. The builder ends the open
+    possession there, as unlogged, so the possessions still alternate, and the game is held unless a
+    line of the corrections file accepts the break at that action.
+    """
     twice = sum(
         one.period == next_.period and one.offense_team_id == next_.offense_team_id
         for one, next_ in pairwise(built.possessions)
     )
-    if not built.breaks and not twice:
-        return Check("alternation", True)
+    breaks = hand.waive_actions(corrections.ALTERNATION, built.breaks)
+    waived = [number for number in built.breaks if number not in breaks]
+    if not breaks and not twice:
+        return Check("alternation", True, {"waived": waived} if waived else None)
     return Check(
         "alternation",
         False,
-        {
-            "breaks_at_actions": built.breaks[:SPELLED_OUT],
-            "breaks": len(built.breaks),
-            "same_team_twice": twice,
-        },
+        {"breaks_at_actions": breaks[:SPELLED_OUT], "breaks": len(breaks), "same_team_twice": twice},
     )
 
 
@@ -193,12 +210,13 @@ def notes(built: Built) -> list[Check]:
     return found
 
 
-def run(log: EventLog, built: Built, lines: list[TeamLine]) -> list[Check]:
-    """The checks of the test that the earlier steps haven't run. A game passes when all are ok."""
+def run(log: EventLog, built: Built, lines: list[TeamLine], hand: Hand = NO_LINES) -> list[Check]:
+    """The checks of the test that the earlier steps haven't run. A game passes when all are ok.
+    ``hand`` is the game's lines of the corrections file."""
     return [
         team_points(log, lines),
-        team_rebounds(log, lines),
-        team_turnovers(log, lines),
+        team_rebounds(log, lines, hand),
+        team_turnovers(log, lines, hand),
         possession_points(built, lines),
         chance_coverage(log, built),
         feed_view(built),

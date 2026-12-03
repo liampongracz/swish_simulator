@@ -36,6 +36,7 @@ from tests.parsers.helpers import (
     WIZARDS,
     SavedGame,
     changed,
+    correction,
     fetched_at,
     game_file,
     game_players,
@@ -50,6 +51,7 @@ from tests.parsers.helpers import (
     save_game,
     save_game_file,
     schedule_game,
+    write_corrections,
 )
 
 FETCHED = datetime(2026, 12, 1, 11, tzinfo=UTC)
@@ -361,6 +363,7 @@ def test_the_games_command_ends_badly_when_a_game_cannot_be_loaded(paths: Paths)
         "  empty",
         "ref.id_map, the names matched to players:",
         "  empty",
+        "2 games are held. `swish parse held` lists each with its reason.",
         "1 game couldn't be loaded on the last try:",
         f"  0022500615, held at box_scores: {why}",
     ]
@@ -414,6 +417,96 @@ def test_the_games_command_counts_the_later_fixes_and_names_a_game_that_differs(
 
     assert "1 game didn't pass the check action_types, which is written in ops.game_loads:" in said
     assert "An action the parser doesn't know, kept as it arrived in 1 game: drone" in said
+
+
+def test_the_held_command_lists_each_held_game_and_the_games_command_counts_the_lines_used(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def dunk_too_early(whole: Any) -> None:
+        next(one for one in whole["game"]["actions"] if one["actionNumber"] == 12)["orderNumber"] = 95000
+
+    write_corrections(monkeypatch, paths.home)
+    assert run("held").splitlines() == [
+        "No game is held.",
+        "The corrections file has 0 lines for 0 games.",
+    ]
+
+    clock = FakeClock(FETCHED)
+    save_game(paths, clock, SPURS_ROCKETS)
+    feed = changed(game_file(SPURS_ROCKETS, PLAY_BY_PLAY, LIVE), dunk_too_early)
+    save_game_file(paths, clock, SPURS_ROCKETS, PLAY_BY_PLAY, feed, source=LIVE)
+    save_game_file(paths, clock, SPURS_ROCKETS, SECOND_PLAY_BY_PLAY)
+    save_game(paths, clock, CELTICS_BUCKS, ("boxscoretraditionalv3",))
+    save_game_file(paths, clock, CELTICS_BUCKS, PLAY_BY_PLAY, source=LIVE)
+    save_game_file(paths, clock, CELTICS_BUCKS, SECOND_PLAY_BY_PLAY)
+    # A final game with no file in the archive.
+    schedule_game(paths, CELTICS_KNICKS)
+    run("games")
+
+    not_tried = (
+        "1 final game has not been tried yet. `swish parse games` tries a game once its box score is in "
+        "the archive."
+    )
+    assert run("held").splitlines() == [
+        "1 game is held:",
+        "  0022500615  2026-01-20  SAS at HOU  held at events: The play-by-play's running score doesn't "
+        "follow its actions: after action 10 the feed has 0 to 0, home team first, and the actions add up "
+        "to 2 to 0; after action 14 the feed has 2 to 3, home team first, and the actions add up to 0 to 3.",
+        not_tried,
+        "The corrections file has 0 lines for 0 games.",
+    ]
+
+    # One line puts the first game right, and one for the second names a difference it doesn't have.
+    write_corrections(
+        monkeypatch,
+        paths.home,
+        correction(
+            SPURS_ROCKETS,
+            "reorder",
+            action=12,
+            says="A. Thompson cutting DUNK (2 PTS) (A. Sengun 1 AST)",
+            after=11,
+        ),
+        correction(CELTICS_BUCKS, "waive", check="alternation", action=5),
+    )
+    why = (
+        "1 of the game's 1 lines in the corrections file no longer fit it. Remove or rewrite: the waive "
+        "line for alternation, action 5: the test no longer finds that difference."
+    )
+    said = run("games").splitlines()
+
+    assert said[0] == "Loaded 2 games, 2 with every player's spells on the floor."
+    assert said[13:17] == [
+        "1 game passed the box score test and has its events, possessions, chances and stints loaded. In 1 "
+        "game with no usable rotation the spells were worked out from the play-by-play.",
+        "1 line of the corrections file was used, on 1 game.",
+        "1 game is held at the step corrections and keeps the events it had:",
+        f"  0022101198: {why}",
+    ]
+    assert run("held").splitlines() == [
+        "1 game is held:",
+        "  0022101198  2022-04-07  BOS at MIL  held at corrections, keeps the events of an earlier load: "
+        f"{why}",
+        not_tried,
+        "The corrections file has 2 lines for 2 games.",
+    ]
+    assert run("status").splitlines()[-1] == (
+        "1 game is held. `swish parse held` lists each with its reason."
+    )
+    # The held game keeps its events, so both count as loaded with them.
+    assert "  2021-22     1 of 2 with box scores, 1 with spells, 1 with events" in run("status").splitlines()
+
+
+def test_the_games_command_stops_at_a_corrections_file_that_is_not_written_right(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_corrections(monkeypatch, paths.home, correction(SPURS_ROCKETS, "swap", action=12))
+
+    problem = (
+        'Line 1 of the corrections file is of kind "swap". The kinds are: reorder, set, drop, add, waive.'
+    )
+    assert problem in run("games", code=1)
+    assert problem in run("held", code=1)
 
 
 # What a parser says of its names before `swish parse reference` has run.
@@ -804,8 +897,10 @@ def test_the_names_command_matches_every_name_and_lists_the_ones_that_wait(paths
         "To match a name, add a line with it and the player's ID to database/seeds/ref.player_names.csv, "
         "then run `swish db seed` and `swish parse names`.",
     ]
-    assert run("status").splitlines()[-3:] == [
+    # The game's files here have no play-by-play, so it is held at the events.
+    assert run("status").splitlines()[-4:] == [
         "ref.id_map, the names matched to players:",
         "  nba_injury 9 names matched, 2 waiting for review",
         "  odds_api   17 names matched, 0 waiting for review",
+        "1 game is held. `swish parse held` lists each with its reason.",
     ]

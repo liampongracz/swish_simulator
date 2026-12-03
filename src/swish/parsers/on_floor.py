@@ -15,6 +15,11 @@ player, the same direction, within two seconds. A change the feed has no substit
 after the last action at its clock time. For a game whose rotation can't be used, the spells are worked
 out from the feed alone, and must then add up to the box score's minutes.
 
+A player who shoots, rebounds, fouls or loses the ball while the spells have him off the floor is
+listed. One case is let through: a turnover logged right after a jump ball is timed at the jump ball.
+On a held ball the scorer charges the turnover once the jump ball is lost, to the player who was tied
+up, and he can have gone off at that stoppage.
+
 A stretch is a part of the game with the same ten players. A new one starts at every change and at the
 start of every period, so the stretches are the game's stints before anything is counted in them.
 
@@ -233,16 +238,28 @@ def place(log: EventLog, spells: Rotation, periods: int) -> Floor:
             sent_on[player_id] = [actions[place_].elapsed_seconds for place_ in places]
     off_floor = tuple(
         event.action_number
-        for event, at in zip(actions, stretch_of, strict=True)
-        if _is_off_floor(event, at, stretches, sent_on)
+        for place_, (event, at) in enumerate(zip(actions, stretch_of, strict=True))
+        if _is_off_floor(event, at, stretches, sent_on, actions[place_ - 1] if place_ else None)
     )
     return Floor(tuple(stretches), tuple(stretch_of), unmatched, off_floor)
 
 
-def _is_off_floor(event: Event, at: int, stretches: list[Stretch], sent_on: dict[int, list[float]]) -> bool:
+def _is_off_floor(
+    event: Event, at: int, stretches: list[Stretch], sent_on: dict[int, list[float]], before: Event | None
+) -> bool:
     player_id, now = event.player_id, event.elapsed_seconds
     if event.action_type not in _ON_FLOOR_ONLY or player_id is None:
         return False
+    if (
+        event.action_type == events.TURNOVER
+        and before is not None
+        and before.action_type == events.JUMP_BALL
+        and before.period == event.period
+    ):
+        # A held ball: the scorer charges the turnover once the jump ball is lost, a few seconds on,
+        # to the player who was tied up. He lost the ball before the stoppage, and can have gone off
+        # in it.
+        now = before.elapsed_seconds
     if event.action_type == events.FOUL and event.sub_type not in events.PERSONAL_FOULS:
         return False
 

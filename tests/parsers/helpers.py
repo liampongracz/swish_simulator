@@ -10,6 +10,8 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from swish.archive import Archive, Pull, Reply, Saved, load_pending
 from swish.common import Paths
 from swish.db import load_seeds, migrate, visit
@@ -395,3 +397,28 @@ def statuses(paths: Paths) -> dict[int, tuple[Any, ...]]:
         paths, "SELECT file_id, parse_status, parser, parser_version, parse_error FROM ops.source_files"
     )
     return {file_id: tuple(rest) for file_id, *rest in found}
+
+
+def _toml(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, dict):
+        return "{ " + ", ".join(f"{key} = {_toml(one)}" for key, one in value.items()) + " }"
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml(one) for one in value) + "]"
+    return json.dumps(value, ensure_ascii=False)
+
+
+def correction(game: SavedGame | str, kind: str, why: str = "A reason.", **said: Any) -> str:
+    """One line of a corrections file, as a person writes it."""
+    game_id = game.game_id if isinstance(game, SavedGame) else game
+    written = {"game": game_id, "kind": kind, **said, "why": why}
+    return "[[correction]]\n" + "".join(f"{key} = {_toml(value)}\n" for key, value in written.items())
+
+
+def write_corrections(monkeypatch: pytest.MonkeyPatch, home: Path, *lines: str) -> Path:
+    """Give every checkout a corrections file with these lines in place of the project's own."""
+    file = home / "corrections.toml"
+    file.write_text("\n".join(lines), encoding="utf-8")
+    monkeypatch.setattr(Paths, "corrections_file", property(lambda _: file))
+    return file

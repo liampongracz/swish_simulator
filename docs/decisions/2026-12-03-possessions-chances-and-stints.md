@@ -111,7 +111,9 @@ The design lists six: made shot, missed shot, turnover, free throws, jump ball a
 files have a seventh, `foul`: the offense's own foul gives the other team the ball or free throws and
 the scorer charges no turnover. It happens with a flagrant foul by the team with the ball and with a
 foul in a fight for a loose ball. Counting these as turnovers would break the box score test, and
-leaving them out would break alternation. `ref.codes` lists the seven.
+leaving them out would break alternation. `ref.codes` lists the seven, and an eighth that step R8
+added: `unlogged`, for the few possessions a line of the corrections file lets end with nothing to say
+how.
 
 ## The penalty
 
@@ -185,7 +187,8 @@ with no rebound (8).
 
 ## Left for later steps
 
-- **The corrections file**, step R8, for the 24 held games that have a usable play-by-play.
+- **The corrections file**, step R8, for the 24 held games that have a usable play-by-play. It is
+  built: see [the corrections file](2026-12-03-the-corrections-file.md). All but three games now load.
 - **The feature builders** read these tables. Nothing reads them yet.
 
 ## Speed

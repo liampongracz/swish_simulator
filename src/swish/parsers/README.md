@@ -5,11 +5,13 @@ The nine source parsers, the five builders, name matching and the checks.
 - Design: [Parsers](https://docs.google.com/document/d/1dSMqilE7oqz1ozIgC_x8L93159iwZ1p5DiAaTuVWcJY/edit?tab=t.33b8djgqasby)
 - May import from: common, db and archive.
 
-**Status:** parser step R7. The schedule and reference parsers are built, with team matching and the
+**Status:** parser step R8. The schedule and reference parsers are built, with team matching and the
 schedule context builder, and so are the box score and rotation parsers and the officials builder. The
 event parser reads each game's play-by-play, puts the NBA's later fixes on it, works out who is on the
 floor, builds possessions, chances and stints, and loads them with the game's actions when the game
-passes the box score test. Of the 6,916 games in the archive on 2026-12-03, 6,888 pass. The injury
+passes the box score test. The corrections file puts right, or accepts by name, what holds a game: of
+the 6,927 games in the archive on 2026-12-03, 6,924 load in full, 23 of them with a line of the file,
+and every game of the five finished seasons does. The injury
 report parser reads each report's PDF into `pregame.injury_reports`: all 27,117 reports in the archive
 on 2026-12-03 are read. Step R7's four parts are here. The referee parser reads each saved version of
 the referee assignments page into `pregame.referee_assignments`. The lineups parser reads the daily
@@ -32,7 +34,8 @@ in `ref.id_map`.
 | `swish parse lineups` | Loads what the daily lineups file said of each team into `pregame.lineups`: one row per player each time a team's entry changed, with whether he starts and whether he is active. Then writes the actual lineup of each loaded game, from its box score. |
 | `swish parse odds` | Loads the prices in each saved response from The Odds API: one row in `market.odds_snapshots` for each game a response has pre-game prices for, and one row in `market.odds` for each price. Then removes the snapshots taken after a game's real tip and labels the rest. Says what it left out: games that had started, games that aren't on the schedule, and books, markets and outcomes the seed files don't have. A long work list is read by several processes at once. `--limit` reads that many responses, oldest first. |
 | `swish parse names` | Matches every name on the injury reports and in the prop odds to a player again: writes the player on each row of `pregame.injury_reports` and `market.odds`, and one row per name in `ref.id_map`. Shows the names that wait for review, each with the nearest player. The injury report and odds parsers run it for their own rows after a load. |
-| `swish parse status` | Shows the files each parser has read or still has to read, what the tables hold, how many games and injury reports are loaded in each season, and the games that couldn't be loaded. Changes nothing. |
+| `swish parse held` | Shows the held list: every game whose last load stopped at a step, with the step and the reason, and how many final games no load has tried. Changes nothing. |
+| `swish parse status` | Shows the files each parser has read or still has to read, what the tables hold, how many games and injury reports are loaded in each season, how many games are held, and the games that couldn't be loaded. Changes nothing. |
 
 Run `swish db migrate` and `swish db seed` first: the teams, their names, the arenas and the codes come
 from the seed files in `database/seeds`. In dev, run `swish archive sync` as well, which lists the live
@@ -41,6 +44,11 @@ safe to run twice. In dev the files are read from the live archive and the rows 
 Run `swish parse schedule` before `swish parse games` and `swish parse injuries`: a game needs its row
 in `core.games`, and so does an injury report's row. A name is matched among the players a team has
 listed, so `swish parse reference` and `swish parse games` come before `swish parse names`.
+
+To let a held game through, add a line to `database/corrections.toml` and run `swish parse games`.
+`swish parse held` names each held game with its reason, and the newest row of the game in
+`ops.game_loads` has every check with what differed. The file's own first lines say how a line is
+written.
 
 To match a name that waits for review, add a line to `database/seeds/ref.player_names.csv` with the
 source or `all`, the name first name first, and the player's NBA ID. Then run `swish db seed` and
@@ -63,8 +71,9 @@ source or `all`, the name first name first, and the player's NBA ID. Then run `s
 
 The schedule and the players are loaded file by file. A game is loaded whole:
 
-- A game is due when one of its files is still to read, or when the list of known gaps,
-  `ops.source_gaps`, says something of its files that its last load didn't know.
+- A game is due when one of its files is still to read, when the list of known gaps,
+  `ops.source_gaps`, says something of its files that its last load didn't know, or when its lines in
+  the corrections file aren't the ones its last load logged.
 - The newest good copy of each file is read. Older copies are skipped, and a copy that can't be read is
   marked failed and the one before it is used.
 - `game_load.py` turns what the readers found into the game's rows and runs the checks. It opens no
@@ -82,12 +91,19 @@ The schedule and the players are loaded file by file. A game is loaded whole:
 - The live play-by-play is never changed after a game, and the box score is. `event_fixes.py` takes
   the changes from the NBA's second play-by-play, PlayByPlayV3, and lists each one. They are written in
   `ops.game_loads.corrections`.
+- Step 4 is the corrections kept by hand. `corrections.py` puts the game's lines of
+  `database/corrections.toml` on its actions: a reorder before the running score is checked, a set,
+  drop or add after the NBA's own fixes, and a waiver when a check finds the difference it names. Each
+  line is logged after the NBA's fixes, used or not. A line that no longer fits the game holds it at
+  the step `corrections`.
 
 See [the schedule and the players](../../../docs/decisions/2026-12-03-the-schedule-and-the-players.md)
 for the choices step R2 made, [box scores and spells](../../../docs/decisions/2026-12-03-box-scores-and-spells.md)
 for step R3's, [the events and the later fixes](../../../docs/decisions/2026-12-03-the-events-and-the-later-fixes.md)
 for step R4's, and [possessions, chances and stints](../../../docs/decisions/2026-12-03-possessions-chances-and-stints.md)
-for step R5's, with the measured pass rate and the games that are held, and
+for step R5's, with the measured pass rate and the games that are held,
+[the corrections file](../../../docs/decisions/2026-12-03-the-corrections-file.md) for step R8's, with
+what became of each held game, and
 [the injury reports](../../../docs/decisions/2026-12-03-the-injury-reports.md) for step R6's, with the
 two layouts and what was measured over every report in the archive, and
 [the referee page](../../../docs/decisions/2026-12-03-the-referee-page.md) and
@@ -120,6 +136,7 @@ design.
 | `game_state.py` | The score, each team's fouls toward the penalty and each player's personal fouls at any point of a game. |
 | `possessions.py` | Possessions and chances from a game's actions. |
 | `stints.py` | Stints: the stretches with the same ten players, and the possessions and points of each. |
+| `corrections.py` | The corrections kept by hand: reads `database/corrections.toml`, and puts one game's lines on its actions and before its checks. |
 | `box_test.py` | The box score test: what a game's actions, possessions and chances must add up to. |
 | `checks.py` | A check: its name, whether it passed, and what differed. |
 | `game_events.py` | Steps 5 to 9 for one game: the rows of the five event tables, or the step the game is held at. |

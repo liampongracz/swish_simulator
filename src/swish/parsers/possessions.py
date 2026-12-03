@@ -9,11 +9,13 @@ a made last free throw, a turnover, a defensive rebound and a jump ball the defe
 ball to the other team, and so does the offense's own foul where the scorer charges no turnover for it.
 Nothing else does. Where a team acts while the builder has the other team with the ball, and nothing
 explains it, the action is listed as a break in alternation: by the definition, possessions can only
-alternate within a period.
+alternate within a period. The possession that lost the ball there ends as ``unlogged``, and the game
+is loaded only where a line of the corrections file accepts the break.
 
 Free throws are tied to their foul first, because what a trip to the line means depends on it:
 
-- a technical foul's free throw is in no possession, and play goes on as it was;
+- a technical foul's free throw is in no possession, and play goes on as it was, whether the feed
+  marks it as one or only its foul says so;
 - free throws that follow the team's own made shot or made last free throw, with the ball not in play
   in between, belong to the chance that scored;
 - the free throws of a flagrant, clear-path or transition take foul, and the one free throw of a foul
@@ -64,7 +66,10 @@ PERIOD_END = "period_end"
 # The offense's own foul gives the other team free throws or the ball, and the scorer charges no
 # turnover: a flagrant foul by the team with the ball, or a foul in a fight for a loose ball.
 OWN_FOUL = "foul"
-END_TYPES = (MADE_FG, MISSED_FG, TURNOVER, FREE_THROWS, JUMP_BALL, PERIOD_END, OWN_FOUL)
+# The other team has the ball next and no action says how it got there. A game with such a break in
+# alternation is loaded only where a line of the corrections file accepts the break.
+UNLOGGED = "unlogged"
+END_TYPES = (MADE_FG, MISSED_FG, TURNOVER, FREE_THROWS, JUMP_BALL, PERIOD_END, OWN_FOUL, UNLOGGED)
 
 # The two kinds of turnover, and the four of rebound.
 LIVE = "live"
@@ -280,14 +285,21 @@ def find_trips(actions: tuple[Event, ...]) -> list[Trip]:
 
     linked: set[int] = set()
     claimed: set[int] = set()
+    technical: set[int] = set()
     for trip in trips:
         which, number = _of(actions[trip.shots[-1]].sub_type)
         trip.is_complete = which >= number
-        _link(actions, trip, linked, claimed)
+        _link(actions, trip, linked, claimed, technical)
+        if trip.is_technical:
+            technical.update(trip.shots)
     return trips
 
 
-def _link(actions: tuple[Event, ...], trip: Trip, linked: set[int], claimed: set[int]) -> None:
+def _link(
+    actions: tuple[Event, ...], trip: Trip, linked: set[int], claimed: set[int], technical_shots: set[int]
+) -> None:
+    """Tie a trip to its foul, and to the score it follows where it follows one. ``technical_shots``
+    is the places of the technical free throws of the trips before this one."""
     first = actions[trip.shots[0]]
     word = first.extra.get("descriptor")
     trip.is_technical = word == TECHNICAL
@@ -349,7 +361,10 @@ def _link(actions: tuple[Event, ...], trip: Trip, linked: set[int], claimed: set
         if kind == events.REBOUND and event.player_id is None:
             # The rebound the feed logs after a missed technical free throw.
             continue
-        if kind == events.FREE_THROW and event.extra.get("descriptor") == TECHNICAL:
+        if kind == events.FREE_THROW and (
+            event.extra.get("descriptor") == TECHNICAL or place in technical_shots
+        ):
+            # A technical free throw, marked as one or not, is no part of the play.
             continue
         if (
             kind == events.TURNOVER
@@ -528,7 +543,7 @@ class _Walk:
                 start_type = DEAD_BALL
                 if open_.chance is not None:
                     at = foul if by_offense and foul is not None else place
-                    end_type = OWN_FOUL if by_offense else JUMP_BALL
+                    end_type = OWN_FOUL if by_offense else UNLOGGED
                     self._close_chance(open_.chance, at, self.actions[at].elapsed_seconds, end_type)
             self._pass_ball(event, start_type)
             open_ = self.open

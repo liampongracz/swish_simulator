@@ -20,6 +20,7 @@ stat_group,hustle,Hustle,2,true
 load_step,box_scores,Box scores,1,true
 load_step,rotation,Rotation,2,true
 load_step,events,Events,3,true
+load_step,corrections,Corrections,4,true
 load_step,on_floor,On the floor,5,true
 load_step,possessions,Possessions and chances,6,true
 load_step,stints,Stints,7,true
@@ -83,6 +84,7 @@ possession_end,free_throws,Free throws,4,true
 possession_end,jump_ball,Jump ball lost with no turnover,5,true
 possession_end,period_end,End of the period,6,true
 possession_end,foul,Own foul with no turnover,7,true
+possession_end,unlogged,Ball lost with no action that says how,8,true
 turnover_type,live,Live: a steal,1,true
 turnover_type,dead,Dead ball,2,true
 rebound_type,offensive,Offensive,1,true

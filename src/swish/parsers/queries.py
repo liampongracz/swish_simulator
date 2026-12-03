@@ -203,6 +203,15 @@ GAMES_TO_LOAD = """
 # What the list of known gaps said of each game the last time it was loaded.
 LAST_GAPS = "SELECT game_id, arg_max(gaps, load_id) FROM ops.game_loads GROUP BY game_id"
 
+# What each game's last load logged as put on its actions: the NBA's later fixes and the lines of the
+# corrections file.
+# arg_max would pass over a newest load that logged nothing.
+LAST_CORRECTIONS = """
+    SELECT game_id, corrections
+    FROM ops.game_loads AS load
+    WHERE load_id = (SELECT max(load_id) FROM ops.game_loads AS other WHERE other.game_id = load.game_id)
+"""
+
 NEXT_LOAD_ID = "SELECT coalesce(max(load_id), 0) + 1 FROM ops.game_loads"
 
 _STANDARD = ("source VARCHAR", "source_file_id BIGINT", "parser_version INTEGER", "loaded_at TIMESTAMPTZ")
@@ -917,6 +926,29 @@ INJURY_REPORT_COUNTS = """
     JOIN core.games AS game USING (game_id)
     GROUP BY game.season
     ORDER BY game.season
+"""
+
+# The held list: every game whose newest load stopped at a step, with the step and the reason.
+HELD_GAMES = """
+    SELECT game.game_id, game.game_date,
+           coalesce(away.abbreviation, game.away_team_id::VARCHAR),
+           coalesce(home.abbreviation, game.home_team_id::VARCHAR),
+           game.load_status, load.held_at_step, load.message
+    FROM ops.game_loads AS load
+    JOIN core.games AS game USING (game_id)
+    LEFT JOIN ref.teams AS home ON home.team_id = game.home_team_id
+    LEFT JOIN ref.teams AS away ON away.team_id = game.away_team_id
+    WHERE load.held_at_step IS NOT NULL
+      AND load.load_id = (SELECT max(load_id) FROM ops.game_loads AS other WHERE other.game_id = load.game_id)
+    ORDER BY game.game_date, game.game_id
+"""
+
+# Final games that no load has tried, leaving the preseason out.
+NEVER_TRIED = """
+    SELECT count(*)
+    FROM core.games AS game
+    WHERE game.status = 'final' AND game.season_type <> 'preseason'
+      AND NOT EXISTS (SELECT 1 FROM ops.game_loads AS load WHERE load.game_id = game.game_id)
 """
 
 # The newest attempt at each game that didn't get its box score loaded.

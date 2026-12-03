@@ -5,11 +5,19 @@ from dataclasses import replace
 from swish.parsers import box_test
 from swish.parsers.box_test import TeamLine
 from swish.parsers.checks import Check
+from swish.parsers.corrections import Hand, read_corrections
 from swish.parsers.event_fixes import apply_fixes
 from swish.parsers.possessions import Built
 from swish.parsers.sources.events import EventLog, read_events
 from swish.parsers.sources.stats_events import StatsLog, read_stats_events
-from tests.parsers.helpers import CELTICS_BUCKS, LIVE, PLAY_BY_PLAY, SECOND_PLAY_BY_PLAY, game_file
+from tests.parsers.helpers import (
+    CELTICS_BUCKS,
+    LIVE,
+    PLAY_BY_PLAY,
+    SECOND_PLAY_BY_PLAY,
+    correction,
+    game_file,
+)
 from tests.parsers.plays import AWAY, HOME, Play
 
 LINES = [TeamLine(AWAY, 3, (3, 0), 0, 0), TeamLine(HOME, 4, (2, 2), 2, 1)]
@@ -84,6 +92,30 @@ def test_team_rebounds_count_the_dead_ball_ones_and_team_turnovers_those_with_no
     assert checked(play, bare)["team_rebounds"] == checked(play, bare)["team_turnovers"] == (True, None)
 
 
+def hand(*lines: str) -> Hand:
+    """A game's lines of the corrections file."""
+    return Hand(read_corrections("\n".join(lines).encode()).of("0029900001"))
+
+
+def test_a_line_of_the_corrections_file_accepts_one_teams_difference_in_a_count() -> None:
+    play = two_periods()
+    lines = [replace(LINES[0], team_rebounds=1), replace(LINES[1], team_rebounds=1, team_turnovers=0)]
+    accepted = hand(
+        correction("0029900001", "waive", check="team_rebounds", team=AWAY, box=1, actions=0),
+        correction("0029900001", "waive", check="team_turnovers", team=HOME, box=0, actions=1),
+    )
+
+    found = {
+        check.name: (check.ok, check.detail)
+        for check in box_test.run(play.log(), play.built(), lines, accepted)
+    }
+
+    # The home team's rebounds still differ, and no line names them.
+    assert found["team_rebounds"] == (False, {str(HOME): [1, 2]})
+    assert found["team_turnovers"] == (True, {"waived": {str(HOME): [0, 1]}})
+    assert accepted.unused() == []
+
+
 def test_possession_points_and_technical_free_throws_are_the_teams_score() -> None:
     play = two_periods()
 
@@ -107,6 +139,11 @@ def test_possessions_that_do_not_alternate_fail_with_the_actions_where_they_brea
     assert (found.name, found.ok) == ("alternation", False)
     assert found.detail == {"breaks_at_actions": [shot], "breaks": 1, "same_team_twice": 0}
     assert box_test.alternation(two_periods().built()) == Check("alternation", True)
+    # A line of the corrections file accepts the break at that action.
+    accepted = hand(correction("0029900001", "waive", check="alternation", action=shot))
+    assert box_test.alternation(play.built(), accepted) == Check("alternation", True, {"waived": [shot]})
+    elsewhere = hand(correction("0029900001", "waive", check="alternation", action=shot + 1))
+    assert not box_test.alternation(play.built(), elsewhere).ok
 
 
 def test_the_same_team_twice_in_a_row_within_a_period_fails_and_across_two_periods_does_not() -> None:

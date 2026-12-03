@@ -5,9 +5,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from swish.common import Paths
 from swish.parsers.builders import officials
-from swish.parsers.load_games import GamesReport, Versions, load_games
+from swish.parsers.errors import ParserError
+from swish.parsers.load_games import GamesReport, Versions, load_games, read_corrections
 from tests.helpers import FakeClock
 from tests.parsers.helpers import (
     CELTICS_BUCKS,
@@ -25,6 +28,7 @@ from tests.parsers.helpers import (
     WIZARDS_WOLVES,
     SavedGame,
     changed,
+    correction,
     database,
     game_file,
     list_gap,
@@ -33,6 +37,7 @@ from tests.parsers.helpers import (
     save_game_file,
     schedule_game,
     statuses,
+    write_corrections,
 )
 
 FETCHED = datetime(2026, 1, 21, 9, tzinfo=UTC)
@@ -981,3 +986,157 @@ def test_a_higher_event_parser_version_reads_the_play_by_play_again(home: Path) 
     assert rows(paths, "SELECT parser_versions FROM ops.game_loads ORDER BY load_id DESC LIMIT 1") == [
         ('{"box_scores": 1, "rotation": 1, "events": 2}',)
     ]
+
+
+# --- the corrections file
+
+DUNK = "A. Thompson cutting DUNK (2 PTS) (A. Sengun 1 AST)"
+
+
+def dunk_too_early(whole: Any) -> None:
+    """San Antonio at Houston with Thompson's dunk, action 12, listed before the miss that led to it."""
+    next(one for one in whole["game"]["actions"] if one["actionNumber"] == 12)["orderNumber"] = 95000
+
+
+def last_corrections(paths: Paths) -> Any:
+    """What the newest load logged in the corrections column."""
+    [(written,)] = rows(paths, "SELECT corrections FROM ops.game_loads ORDER BY load_id DESC LIMIT 1")
+    return json.loads(written) if written is not None else None
+
+
+def test_a_line_written_for_a_held_game_loads_it_again_and_is_logged(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths, clock = database(home), FakeClock(FETCHED)
+    write_corrections(monkeypatch, home)
+    save_game(paths, clock, SPURS_ROCKETS)
+    clock.advance(1)
+    feed = broken(PLAY_BY_PLAY, dunk_too_early, source=LIVE)
+    save_game_file(paths, clock, SPURS_ROCKETS, PLAY_BY_PLAY, feed, source=LIVE)
+    clock.advance(1)
+    save_game_file(paths, clock, SPURS_ROCKETS, SECOND_PLAY_BY_PLAY)
+
+    report = load(paths)
+
+    assert (report.loaded, report.full, report.corrected) == (1, 0, {})
+    assert [load[:2] for load in loads(paths, SPURS_ROCKETS)] == [("box_only", "events")]
+    assert last_corrections(paths) is None
+    assert load(paths).attempted == 0
+
+    # The line changes what the file says of the game, so the game is due.
+    line = correction(
+        SPURS_ROCKETS, "reorder", "The dunk came after the miss.", action=12, says=DUNK, after=11
+    )
+    write_corrections(monkeypatch, home, line)
+    report = load(paths, now=LATER)
+
+    assert (report.loaded, report.full, report.corrected) == (1, 1, {"0022500615": 1})
+    assert report.held == {} and report.checks == {}
+    assert loads(paths, SPURS_ROCKETS)[-1] == ("full", None, None)
+    assert event_counts(paths, SPURS_ROCKETS) == [576, 196, 227, 35, 350]
+    assert rows(paths, "SELECT order_number FROM core.events WHERE action_number = 12") == [(125000,)]
+    assert last_corrections(paths) == [
+        {
+            "from": "corrections",
+            "action": 12,
+            "fix": "reorder",
+            "used": True,
+            "was": 95000,
+            "now": 125000,
+            "line": {
+                "kind": "reorder",
+                "action": 12,
+                "says": DUNK,
+                "after": 11,
+                "why": "The dunk came after the miss.",
+            },
+        }
+    ]
+    # The file and the game's last load agree, so nothing is due.
+    assert load(paths, now=LATER).attempted == 0
+
+    # The line is taken out again: the game is loaded once more, is held as before, and then waits.
+    write_corrections(monkeypatch, home)
+    report = load(paths, now=LATER)
+
+    assert (report.loaded, report.full, report.corrected) == (1, 0, {})
+    assert loads(paths, SPURS_ROCKETS)[-1][:2] == ("box_only", "events")
+    assert last_corrections(paths) is None
+    assert load(paths, now=LATER).attempted == 0
+
+
+def test_a_line_that_no_longer_fits_holds_a_game_until_the_line_is_removed(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths, clock = database(home), FakeClock(FETCHED)
+    write_corrections(monkeypatch, home)
+    save_game(paths, clock, CELTICS_BUCKS, (TRADITIONAL,))
+    save_play_by_play(paths, clock, CELTICS_BUCKS)
+    assert load(paths).full == 1
+
+    # A line for another game leaves this one alone.
+    other = correction(SPURS_ROCKETS, "waive", check="alternation", action=5)
+    write_corrections(monkeypatch, home, other)
+    assert load(paths, now=LATER).attempted == 0
+
+    write_corrections(
+        monkeypatch, home, other, correction(CELTICS_BUCKS, "waive", check="alternation", action=5)
+    )
+    report = load(paths, now=LATER)
+
+    why = (
+        "1 of the game's 1 lines in the corrections file no longer fit it. Remove or rewrite: the waive "
+        "line for alternation, action 5: the test no longer finds that difference."
+    )
+    assert (report.loaded, report.full, report.corrected) == (1, 0, {})
+    assert report.held == {"corrections": {"0022101198": why}}
+    assert "corrections" not in report.checks
+    assert loads(paths, CELTICS_BUCKS)[-1] == ("box_only", "corrections", why)
+    # The fixture has no summary and no rotation, which hold nothing.
+    assert failed_checks(paths, CELTICS_BUCKS) == ["summary", "five_a_side", "corrections"]
+    # The NBA's own fixes are logged first, then the line and why it wasn't used.
+    logged = last_corrections(paths)
+    assert [entry["from"] for entry in logged] == ["playbyplayv3"] * 5 + ["corrections"]
+    assert logged[-1] == {
+        "from": "corrections",
+        "action": 5,
+        "fix": "waive",
+        "used": False,
+        "problem": "the test no longer finds that difference",
+        "line": {"kind": "waive", "check": "alternation", "action": 5, "why": "A reason."},
+    }
+    # The game keeps the events of the load before, and still counts as loaded in full.
+    assert event_counts(paths, CELTICS_BUCKS)[0] == 562 and load_status(paths, CELTICS_BUCKS) == "full"
+    assert rows(paths, "SELECT DISTINCT loaded_at FROM core.events") == [(NOW,)]
+    assert load(paths, now=LATER).attempted == 0
+
+    write_corrections(monkeypatch, home, other)
+    report = load(paths, now=LATER)
+
+    assert (report.loaded, report.full, report.held) == (1, 1, {})
+    assert [entry["from"] for entry in last_corrections(paths)] == ["playbyplayv3"] * 5
+
+
+def test_a_checkout_without_a_corrections_file_has_no_corrections(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = database(home)
+    assert len(read_corrections(paths)) > 0
+
+    write_corrections(monkeypatch, home).unlink()
+
+    assert len(read_corrections(paths)) == 0
+
+
+def test_a_corrections_file_that_is_not_written_right_stops_the_run_before_any_game(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths, clock = database(home), FakeClock(FETCHED)
+    save_game(paths, clock, SPURS_ROCKETS)
+    write_corrections(monkeypatch, home, correction(SPURS_ROCKETS, "waive", check="alternation"))
+
+    with pytest.raises(ParserError, match=r"^Line 1 of the corrections file: a waiver for alternation takes"):
+        load(paths)
+
+    assert rows(paths, "SELECT count(*) FROM ops.game_loads") == [(0,)]
+    assert rows(paths, "SELECT count(*) FROM core.player_games") == [(0,)]

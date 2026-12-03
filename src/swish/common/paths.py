@@ -394,6 +394,11 @@ class Paths:
     def data_dictionary_file(self) -> Path:
         return self.checkout / "database" / "data_dictionary.toml"
 
+    @property
+    def corrections_file(self) -> Path:
+        """The corrections kept by hand for single games, which the games loader reads."""
+        return self.checkout / "database" / "corrections.toml"
+
     def writable(self, target: Path) -> Path:
         """Return ``target`` if this environment may write there, and raise if it may not.
 

@@ -15,7 +15,7 @@ from swish.common import Runtime, SystemClock, report_run
 from swish.db import visit
 from swish.parsers import game_load, names, queries, worklist
 from swish.parsers.builders import player_names
-from swish.parsers.load_games import GamesReport, Versions, load_games
+from swish.parsers.load_games import GamesReport, Versions, load_games, read_corrections
 from swish.parsers.load_injuries import InjuriesReport, load_injury_reports
 from swish.parsers.load_lineups import load_lineups
 from swish.parsers.load_odds import OddsReport, load_odds
@@ -175,7 +175,7 @@ def _games(games: dict[str, str] | list[str], one: str, more: str | None = None)
     for game_id, why in list(reasons.items())[:NAMED]:
         typer.echo(f"  {game_id}{': ' + why if why else ''}")
     if len(games) > NAMED:
-        typer.echo(f"  and {len(games) - NAMED:,} more. `swish parse status` lists the games not loaded.")
+        typer.echo(f"  and {len(games) - NAMED:,} more. `swish parse held` lists every game that is held.")
 
 
 def _games_report(report: GamesReport) -> None:
@@ -217,6 +217,12 @@ def _games_report(report: GamesReport) -> None:
                 if from_feed
                 else ""
             )
+        )
+    if report.corrected:
+        lines = sum(report.corrected.values())
+        typer.echo(
+            f"{_many(lines, 'line')} of the corrections file {'was' if lines == 1 else 'were'} used, on "
+            f"{_many(len(report.corrected), 'game')}."
         )
     for step in game_load.STEPS:
         _games(
@@ -663,6 +669,37 @@ def names_command(context: typer.Context) -> None:
     )
 
 
+@app.command("held")
+def held_command(context: typer.Context) -> None:
+    """Show the held list: every game whose last load stopped at a step, with the step and the reason.
+    Nothing is changed.
+
+    A held game keeps its box scores, and the events of its last good load if it had one. A game held
+    after the events can be let through by a line in database/corrections.toml, which corrects an action
+    or accepts one named difference. `swish parse games` then loads the game again.
+    """
+    runtime: Runtime = context.obj
+    lines = read_corrections(runtime.paths)
+    with visit(runtime.paths) as db:
+        held = db.execute(queries.HELD_GAMES).fetchall()
+        [(never_tried,)] = db.execute(queries.NEVER_TRIED).fetchall()
+    if not held:
+        typer.echo("No game is held.")
+    else:
+        typer.echo(f"{_many(len(held), 'game is', 'games are')} held:")
+    for game_id, game_date, away, home, load_status, step, message in held:
+        kept = ", keeps the events of an earlier load" if load_status == game_load.FULL else ""
+        typer.echo(f"  {game_id}  {game_date}  {away} at {home}  held at {step}{kept}: {message}")
+    if never_tried:
+        typer.echo(
+            f"{_many(never_tried, 'final game has', 'final games have')} not been tried yet. `swish parse "
+            "games` tries a game once its box score is in the archive."
+        )
+    typer.echo(
+        f"The corrections file has {_many(len(lines), 'line')} for {_many(len(lines.by_game), 'game')}."
+    )
+
+
 @app.command("status")
 def status_command(context: typer.Context) -> None:
     """Show how far the parsers have got: the files each one has read or still has to read, and what
@@ -676,6 +713,7 @@ def status_command(context: typer.Context) -> None:
         [(seasons, season_rows)] = db.execute(queries.PLAYER_SEASON_COUNTS).fetchall()
         loads = db.execute(queries.LOAD_COUNTS).fetchall()
         failed = db.execute(queries.FAILED_LOADS).fetchall()
+        held = len(db.execute(queries.HELD_GAMES).fetchall())
         [(official_count,)] = db.execute(queries.OFFICIAL_COUNT).fetchall()
         injuries = db.execute(queries.INJURY_REPORT_COUNTS).fetchall()
         [(from_page, from_box, no_official)] = db.execute(queries.REFEREE_COUNTS).fetchall()
@@ -758,6 +796,10 @@ def status_command(context: typer.Context) -> None:
     for source, matched, shared, waiting in name_counts:
         typer.echo(
             f"  {source:<10} {_many(matched + shared, 'name')} matched, {waiting:,} waiting for review"
+        )
+    if held:
+        typer.echo(
+            f"{_many(held, 'game is', 'games are')} held. `swish parse held` lists each with its reason."
         )
     if failed:
         typer.echo(f"{_many(len(failed), 'game')} couldn't be loaded on the last try:")

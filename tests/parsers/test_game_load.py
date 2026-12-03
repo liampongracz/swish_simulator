@@ -2,12 +2,15 @@
 
 Nothing here opens a database. The files are the saved real ones, read by the real readers."""
 
+import copy
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
 from swish.parsers import game_load
 from swish.parsers.checks import Check
+from swish.parsers.corrections import read_corrections
 from swish.parsers.game_load import GameFiles, GameLoad, KnownGame, Read, assemble, box_score_problem
 from swish.parsers.sources import box_scores, events, rotation, stats_events
 from swish.parsers.sources.box_scores import Inactive
@@ -27,6 +30,7 @@ from tests.parsers.helpers import (
     WIZARDS_WOLVES,
     SavedGame,
     changed,
+    correction,
     game_file,
 )
 
@@ -109,8 +113,10 @@ def put_together(
     found: GameFiles | None = None,
     gaps: dict[str, str] | None = None,
     arenas: dict[int, int] | None = None,
+    lines: tuple[str, ...] = (),
     **change: Any,
 ) -> GameLoad:
+    """``lines`` is the game's lines of the corrections file, as they are written there."""
     return assemble(
         known(game, **change),
         found or files(game),
@@ -120,6 +126,7 @@ def put_together(
         rotation_version=4,
         events_version=5,
         now=NOW,
+        lines=read_corrections("\n".join(lines).encode()).of(game.game_id),
     )
 
 
@@ -699,3 +706,276 @@ def test_an_action_the_parser_does_not_know_is_reported() -> None:
     # player's rebounds are one short of his box score, and that holds the game.
     assert detail(load, "event_counts") == {"1630578": {"dreb": [13, 12]}}
     assert (load.held_at_step, load.message) == ("box_score_test", "The box score test fails: event_counts.")
+
+
+# --- the corrections kept by hand
+
+# The first minute of San Antonio at Houston in the live feed: Sengun's rebound is action 8, his bad
+# pass out of bounds action 9, a San Antonio miss action 10, its rebound action 11 and Thompson's dunk
+# action 12. Castle's offensive rebound is action 20.
+SENGUN, CASTLE = 1630578, 1642264
+BAD_PASS = "A. Sengun bad pass out-of-bounds TURNOVER (1 TO)"
+DUNK = "A. Thompson cutting DUNK (2 PTS) (A. Sengun 1 AST)"
+
+
+def action(actions: list[dict[str, Any]], number: int) -> dict[str, Any]:
+    return next(one for one in actions if one["actionNumber"] == number)
+
+
+def with_feed(change: Callable[[list[dict[str, Any]]], None], second: bool = False) -> GameFiles:
+    """San Antonio at Houston with something in its live feed altered. The second play-by-play is left
+    out unless asked for, since its fixes would put most alterations right."""
+
+    def on_actions(whole: Any) -> None:
+        change(whole["game"]["actions"])
+
+    found = files(SPURS_ROCKETS)
+    assert found.events is not None
+    altered = events.read_events(changed(game_file(SPURS_ROCKETS, "playbyplay", "nba_live"), on_actions))
+    found = replace(found, events=replace(found.events, value=altered))
+    return found if second else replace(found, stats_events=None)
+
+
+def dunk_too_early(actions: list[dict[str, Any]]) -> None:
+    """The dunk is listed before the miss that led to it."""
+    action(actions, 12)["orderNumber"] = 95000
+
+
+def bad_pass_twice(actions: list[dict[str, Any]]) -> None:
+    """The bad pass is in the feed a second time, as action 900."""
+    again = copy.deepcopy(action(actions, 9)) | {"actionNumber": 900, "orderNumber": 95000}
+    actions.insert(actions.index(action(actions, 9)) + 1, again)
+
+
+def no_bad_pass(actions: list[dict[str, Any]]) -> None:
+    actions.remove(action(actions, 9))
+
+
+def wrong_rebound_kind(actions: list[dict[str, Any]]) -> None:
+    action(actions, 20)["subType"] = "defensive"
+
+
+def rows_but_order(load: GameLoad) -> list[tuple[Any, ...]]:
+    """The game's events without their order numbers."""
+    return [(*row[:2], *row[3:]) for row in load.events]
+
+
+def test_a_game_with_no_lines_logs_no_corrections() -> None:
+    load = put_together(SPURS_ROCKETS)
+
+    assert (load.corrections, load.lines_used) == ([], 0)
+    assert "corrections" not in checks(load)
+
+
+def test_a_reorder_line_is_made_before_the_running_score_is_checked() -> None:
+    found = with_feed(dunk_too_early, second=True)
+    held = put_together(SPURS_ROCKETS, found)
+    assert (held.held_at_step, held.events_follow) == ("events", False)
+    assert held.message is not None and held.message.startswith(
+        "The play-by-play's running score doesn't follow its actions: after action 10 the feed has 0 to 0"
+    )
+
+    line = correction(
+        SPURS_ROCKETS, "reorder", "The dunk came after the miss.", action=12, says=DUNK, after=11
+    )
+    load = put_together(SPURS_ROCKETS, found, lines=(line,))
+
+    assert (load.status, load.held_at_step, load.message) == ("full", None, None)
+    assert load.failed_checks == [] and checks(load)["corrections"]
+    # The game is the one the feed gives as it came, but for the order number the dunk now has.
+    assert rows_but_order(load) == rows_but_order(put_together(SPURS_ROCKETS))
+    assert [row[1:3] for row in load.events[6:9]] == [(11, 110000), (12, 125000), (14, 140000)]
+    assert load.lines_used == 1
+    assert load.corrections == [
+        {
+            "from": "corrections",
+            "action": 12,
+            "fix": "reorder",
+            "used": True,
+            "was": 95000,
+            "now": 125000,
+            "line": {
+                "kind": "reorder",
+                "action": 12,
+                "says": DUNK,
+                "after": 11,
+                "why": "The dunk came after the miss.",
+            },
+        }
+    ]
+
+
+def test_a_drop_line_removes_an_action_the_feed_has_twice() -> None:
+    found = with_feed(bad_pass_twice)
+    held = put_together(SPURS_ROCKETS, found)
+    assert (held.status, held.held_at_step) == ("box_only", "possessions")
+    assert detail(held, "event_counts") == {str(SENGUN): {"tov": [4, 5]}}
+    assert detail(held, "alternation") == {"breaks_at_actions": [900], "breaks": 1, "same_team_twice": 0}
+
+    load = put_together(
+        SPURS_ROCKETS, found, lines=(correction(SPURS_ROCKETS, "drop", action=900, says=BAD_PASS),)
+    )
+
+    assert (load.status, load.held_at_step) == ("full", None)
+    assert load.failed_checks == ["second_play_by_play"]
+    assert [row[1] for row in load.events] == [row[1] for row in put_together(SPURS_ROCKETS).events]
+    [entry] = load.corrections
+    assert (entry["fix"], entry["used"], entry["was"], entry["now"]) == ("drop", True, BAD_PASS, None)
+
+
+def test_waivers_accept_the_differences_they_name_and_the_game_loads_with_them() -> None:
+    found = with_feed(bad_pass_twice)
+    lines = (
+        correction(
+            SPURS_ROCKETS, "waive", check="event_counts", player=SENGUN, count="tov", box=4, actions=5
+        ),
+        correction(SPURS_ROCKETS, "waive", check="alternation", action=900),
+    )
+
+    load = put_together(SPURS_ROCKETS, found, lines=lines)
+
+    assert (load.status, load.held_at_step, load.lines_used) == ("full", None, 2)
+    # A check whose every difference is accepted passes, and says what was accepted.
+    assert checks(load)["event_counts"] and checks(load)["alternation"] and checks(load)["corrections"]
+    assert detail(load, "event_counts") == {"waived": {str(SENGUN): {"tov": [4, 5]}}}
+    assert detail(load, "alternation") == {"waived": [900]}
+    assert [(entry["fix"], entry["used"]) for entry in load.corrections] == [("waive", True)] * 2
+    # The action stays. Houston loses the ball twice, so San Antonio has it in between for no time,
+    # and nothing says how it lost it.
+    assert len(load.events) == 577
+    assert [row[6:10] for row in load.possessions[1:4]] == [
+        (ROCKETS, SPURS, "defensive_rebound", "turnover"),
+        (SPURS, ROCKETS, "dead_ball", "unlogged"),
+        (ROCKETS, SPURS, "dead_ball", "turnover"),
+    ]
+    assert [row[4:6] for row in load.possessions[2:4]] == [(40.0, 40.0), (40.0, 40.0)]
+
+
+def test_a_waiver_for_one_of_two_differences_leaves_the_game_held_at_the_other() -> None:
+    found = with_feed(bad_pass_twice)
+
+    load = put_together(
+        SPURS_ROCKETS, found, lines=(correction(SPURS_ROCKETS, "waive", check="alternation", action=900),)
+    )
+
+    assert (load.status, load.held_at_step) == ("box_only", "box_score_test")
+    assert load.message == "The box score test fails: event_counts."
+    assert checks(load)["alternation"] and checks(load)["corrections"]
+    assert load.events == []
+
+
+def test_an_add_line_puts_in_an_action_the_feed_lacks() -> None:
+    found = with_feed(no_bad_pass)
+    held = put_together(SPURS_ROCKETS, found)
+    assert held.held_at_step == "possessions"
+    assert detail(held, "event_counts") == {str(SENGUN): {"tov": [4, 3]}}
+    new = {
+        "action_type": "turnover",
+        "sub_type": "out_of_bounds",
+        "team_id": ROCKETS,
+        "player_id": SENGUN,
+        "description": BAD_PASS,
+    }
+
+    load = put_together(
+        SPURS_ROCKETS, found, lines=(correction(SPURS_ROCKETS, "add", action=9, after=8, new=new),)
+    )
+
+    assert (load.status, load.held_at_step) == ("full", None)
+    rebound, added = load.events[3], load.events[4]
+    assert (added[1], added[7:10], added[11]) == (9, (ROCKETS, "turnover", "out_of_bounds"), SENGUN)
+    # It has the period and the clock of the action it is placed by, and says where it is from.
+    assert added[3:6] == rebound[3:6] == (1, 697.0, 23.0)
+    assert (added[-6], added[-5]) == (BAD_PASS, '{"added_from": "corrections"}')
+    assert len(load.events) == 576 and len(load.possessions) == len(put_together(SPURS_ROCKETS).possessions)
+    [entry] = load.corrections
+    assert (entry["action"], entry["fix"], entry["was"], entry["now"]) == (9, "add", None, BAD_PASS)
+
+
+def test_a_set_line_changes_a_field_the_feed_has_wrong() -> None:
+    found = with_feed(wrong_rebound_kind)
+    held = put_together(SPURS_ROCKETS, found)
+    assert held.held_at_step == "box_score_test"
+    assert detail(held, "event_counts") == {str(CASTLE): {"oreb": [4, 3], "dreb": [3, 4]}}
+    line = correction(
+        SPURS_ROCKETS,
+        "set",
+        action=20,
+        says="S. Castle REBOUND (Off:1 Def:0)",
+        field="sub_type",
+        to="offensive",
+    )
+
+    load = put_together(SPURS_ROCKETS, found, lines=(line,))
+
+    assert (load.status, load.held_at_step) == ("full", None)
+    assert rows_but_order(load) == rows_but_order(put_together(SPURS_ROCKETS, with_feed(lambda _: None)))
+    [entry] = load.corrections
+    assert (entry["fix"], entry["was"], entry["now"]) == ("set", "defensive", "offensive")
+
+
+def test_the_nbas_own_later_fixes_come_first_and_a_line_they_leave_nothing_for_holds_the_game() -> None:
+    # The second play-by-play doesn't have the action the feed has twice, so its fixes drop it.
+    found = with_feed(bad_pass_twice, second=True)
+    assert put_together(SPURS_ROCKETS, found).status == "full"
+
+    load = put_together(
+        SPURS_ROCKETS, found, lines=(correction(SPURS_ROCKETS, "drop", action=900, says=BAD_PASS),)
+    )
+
+    assert (load.status, load.held_at_step, load.lines_used) == ("box_only", "corrections", 0)
+    assert load.message == (
+        "1 of the game's 1 lines in the corrections file no longer fit it. Remove or rewrite: the drop "
+        "line for action 900: action 900 is not in the play-by-play."
+    )
+    assert load.failed_checks == ["corrections"]
+    assert load.events == [] and load.possessions == []
+    # The box scores load as they would have.
+    assert len(load.player_games) == 35
+
+
+def test_lines_that_no_longer_fit_a_game_hold_it_and_say_why() -> None:
+    lines = (
+        correction(SPURS_ROCKETS, "reorder", action=12, says="A. Thompson DUNK", after=11),
+        correction(SPURS_ROCKETS, "waive", check="alternation", action=9),
+        correction(SPURS_ROCKETS, "waive", check="team_turnovers", team=SPURS, box=0, actions=1),
+    )
+
+    load = put_together(SPURS_ROCKETS, lines=lines)
+
+    assert (load.status, load.held_at_step, load.lines_used) == ("box_only", "corrections", 0)
+    assert load.message == (
+        "3 of the game's 3 lines in the corrections file no longer fit it. Remove or rewrite: the reorder "
+        f'line for action 12: action 12 now reads "{DUNK}"; the waive line for alternation, action 9: the '
+        "test no longer finds that difference; the waive line for team_turnovers, team 1610612759: the test "
+        "no longer finds that difference."
+    )
+    assert detail(load, "corrections") == [
+        f'the reorder line for action 12: action 12 now reads "{DUNK}"',
+        "the waive line for alternation, action 9: the test no longer finds that difference",
+        "the waive line for team_turnovers, team 1610612759: the test no longer finds that difference",
+    ]
+    assert [(entry["used"], entry["problem"]) for entry in load.corrections] == [
+        (False, f'action 12 now reads "{DUNK}"'),
+        (False, "the test no longer finds that difference"),
+        (False, "the test no longer finds that difference"),
+    ]
+
+
+def test_a_game_held_before_its_events_logs_its_lines_as_unused() -> None:
+    found = replace(files(SPURS_ROCKETS), events=None)
+    line = correction(SPURS_ROCKETS, "waive", check="alternation", action=9)
+
+    load = put_together(SPURS_ROCKETS, found, lines=(line,))
+
+    # Nothing looked at the line, so nothing says it no longer fits.
+    assert load.held_at_step == "events" and "corrections" not in checks(load)
+    assert load.corrections == [
+        {
+            "from": "corrections",
+            "action": 9,
+            "fix": "waive",
+            "used": False,
+            "line": {"kind": "waive", "check": "alternation", "action": 9, "why": "A reason."},
+        }
+    ]

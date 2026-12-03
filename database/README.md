@@ -15,7 +15,12 @@ Data definitions for the DuckDB database. The code reads these files and never w
   When a source uses a team name the file lacks, add a line to `ref.team_names.csv`.
 - `data_dictionary.toml`: what every table and column means. A test fails when the database has a column
   the dictionary lacks, or the dictionary has one the database lacks.
-- The corrections file will sit beside them when the parsers are built.
+- `corrections.toml`: the corrections kept by hand for single games. Each line names a game, what to do
+  there and why: move, change, remove or add one action of its play-by-play, or accept one named
+  difference between the play-by-play and the box score. `swish parse games` reads it, and
+  `swish parse held` lists the games that wait for a line. A line that no longer fits its game holds the
+  game until it is removed. See
+  [the corrections file](../docs/decisions/2026-12-03-the-corrections-file.md).
 
 The database itself is not here. It lives at `~/projects/NBA_SIM/data/live/db/swish.duckdb` (and
 `data/dev/db/` for development). The code that opens it is `src/swish/db/`.

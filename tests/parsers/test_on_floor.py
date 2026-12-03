@@ -226,3 +226,34 @@ def test_a_player_sent_on_and_taken_off_at_one_stoppage_can_still_foul_in_it() -
     play.end()
 
     assert play.floor().off_floor == ()
+
+
+def test_a_turnover_charged_after_a_lost_jump_ball_is_timed_at_the_jump_ball() -> None:
+    play = opening()
+    play.miss(AWAY, at=700)
+    play.rebound(HOME, "defensive", at=698)
+    # A Rocket is tied up and goes off at the stoppage. The scorer charges him the turnover once the
+    # jump ball is lost, ten seconds on.
+    play.substitution(HOME, 105, 106, at=600)
+    play.jump(AWAY, at=600)
+    play.turnover(HOME, "lost ball", at=590, personId=105)
+    # Any other action of his that late is from off the floor.
+    play.miss(AWAY, at=580)
+    foul = play.foul(HOME, at=570, personId=105)
+    play.end()
+
+    floor = play.floor(((HOME, 105, 106, 120.0),))
+
+    assert floor.off_floor == (foul,)
+
+
+def test_a_turnover_after_a_jump_ball_by_a_player_long_off_the_floor_is_still_listed() -> None:
+    play = opening()
+    play.substitution(HOME, 105, 106, at=700)
+    play.miss(AWAY, at=650)
+    play.rebound(HOME, "defensive", at=648)
+    play.jump(AWAY, at=600)
+    lost = play.turnover(HOME, "lost ball", at=590, personId=105)
+    play.end()
+
+    assert play.floor(((HOME, 105, 106, 20.0),)).off_floor == (lost,)

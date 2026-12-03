@@ -15,22 +15,28 @@ A game gets through the design's nine steps here. The first three are in this mo
    the one its actions add up to. The NBA's later fixes are then put on the actions, from the second
    play-by-play, and each player's counts from the actions are compared with his box score line.
 
-Step 4, the corrections kept by hand, comes with a later step of the build. Steps 5 to 9 are in
-``game_events``: who is on the floor, possessions and chances, stints, the box score test, and the rows
-of the event tables. A game that passes them all is loaded in full. One that doesn't keeps its box
-scores and spells, and is held at the first step that failed.
+Step 4 is the corrections kept by hand, in ``corrections``: the game's lines of the corrections file
+are put on its actions, and a check that finds a difference asks them whether it is accepted. The
+reorder lines are made first of all, on the feed as it arrives, since the running score is checked on
+the actions in order. A game with a line that no longer fits it is held at this step.
+
+Steps 5 to 9 are in ``game_events``: who is on the floor, possessions and chances, stints, the box
+score test, and the rows of the event tables. A game that passes them all is loaded in full. One that
+doesn't keeps its box scores and spells, and is held at the first step that failed.
 
 Nothing here opens a file or the database, and nothing reads a clock.
 """
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any
 
-from swish.parsers import event_fixes, game_events
+from swish.parsers import corrections, event_fixes, game_events
 from swish.parsers.box_test import TeamLine
 from swish.parsers.checks import Check
+from swish.parsers.corrections import Correction, Hand
 from swish.parsers.game_events import BOX_SCORE_TEST_STEP, ON_FLOOR_STEP, POSSESSIONS_STEP, STINTS_STEP
 from swish.parsers.sources import box_scores, events, rotation, stats_events
 from swish.parsers.sources.box_scores import BoxScore, GameFacts, Matchup, PlayerStats
@@ -48,10 +54,12 @@ FAILED = "failed"
 BOX_SCORES_STEP = "box_scores"
 ROTATION_STEP = "rotation"
 EVENTS_STEP = "events"
+CORRECTIONS_STEP = "corrections"
 STEPS = (
     BOX_SCORES_STEP,
     ROTATION_STEP,
     EVENTS_STEP,
+    CORRECTIONS_STEP,
     ON_FLOOR_STEP,
     POSSESSIONS_STEP,
     STINTS_STEP,
@@ -154,6 +162,8 @@ class GameLoad:
     # that were put on them.
     events_follow: bool = False
     fixes: list[dict[str, Any]] = field(default_factory=list)
+    # The game's lines of the corrections file: whether each was used, and what it changed.
+    corrections: list[dict[str, Any]] = field(default_factory=list)
     # Action types and kinds of foul the event parser doesn't know, as they arrived.
     unknown_actions: tuple[str, ...] = ()
     # What the box score and the summary say of each team, for the box score test.
@@ -175,13 +185,20 @@ class GameLoad:
     def failed_checks(self) -> list[str]:
         return [check.name for check in self.checks if not check.ok]
 
+    @property
+    def lines_used(self) -> int:
+        return sum(entry["used"] for entry in self.corrections)
+
 
 def gap_key(source: str, endpoint: str) -> str:
     return f"{source}/{endpoint}"
 
 
-def held(game_id: str, why: str, gaps: dict[str, str], file_ids: list[int]) -> GameLoad:
-    """A game whose box score can't be loaded. Nothing of it is written but the attempt."""
+def held(
+    game_id: str, why: str, gaps: dict[str, str], file_ids: list[int], lines: Sequence[Correction] = ()
+) -> GameLoad:
+    """A game whose box score can't be loaded. Nothing of it is written but the attempt. ``lines`` is
+    the game's lines of the corrections file, none of which was used."""
     return GameLoad(
         game_id=game_id,
         status=FAILED,
@@ -190,6 +207,7 @@ def held(game_id: str, why: str, gaps: dict[str, str], file_ids: list[int]) -> G
         checks=[Check("box_score", False, why)],
         gaps=gaps,
         file_ids=file_ids,
+        corrections=Hand(lines).log(),
     )
 
 
@@ -238,11 +256,13 @@ def assemble(
     rotation_version: int,
     events_version: int,
     now: datetime,
+    lines: Sequence[Correction] = (),
 ) -> GameLoad:
     """The rows of one game whose traditional box score ``box_score_problem`` found nothing wrong with.
 
-    ``gaps`` is what the list of known gaps says of the game's files, and ``arenas`` gives the building
-    in ref.venues for each of the NBA's arena IDs.
+    ``gaps`` is what the list of known gaps says of the game's files, ``arenas`` gives the building
+    in ref.venues for each of the NBA's arena IDs, and ``lines`` is the game's lines of the corrections
+    file.
     """
     box = files.box.value
     load = GameLoad(
@@ -269,9 +289,11 @@ def assemble(
     if files.matchups is not None:
         _matchups(load, files.matchups, played, gaps, box_version, now)
     spells = _spells(load, files, gaps, rotation_version, now)
-    log = _events(load, files, gaps)
+    hand = Hand(lines)
+    log = _events(load, files, gaps, hand)
     if log is not None and files.events is not None:
-        _event_tables(load, files, log, spells, _stamp(files.events.file, events_version, now))
+        _event_tables(load, files, log, spells, _stamp(files.events.file, events_version, now), hand)
+    load.corrections = hand.log()
     return load
 
 
@@ -529,9 +551,10 @@ def _spells(
     return found
 
 
-def _events(load: GameLoad, files: GameFiles, gaps: dict[str, str]) -> EventLog | None:
-    """Step 3: the live play-by-play, with the NBA's later fixes on it, against the box score. None,
-    with the game held, when the play-by-play can't be used."""
+def _events(load: GameLoad, files: GameFiles, gaps: dict[str, str], hand: Hand) -> EventLog | None:
+    """Step 3: the live play-by-play, with the NBA's later fixes on it, against the box score, and the
+    lines of the corrections file that change an action. None, with the game held, when the
+    play-by-play can't be used."""
     box = files.box.value
     home, away = box.home.team_id, box.away.team_id
     if files.events is None:
@@ -542,7 +565,8 @@ def _events(load: GameLoad, files: GameFiles, gaps: dict[str, str]) -> EventLog 
         )
         _hold_at_events(load, why, why)
         return None
-    log = files.events.value
+    # A line that moves an action is made first: the running score is checked on the actions in order.
+    log = hand.reorder(files.events.value)
     load.unknown_actions = (*log.unknown, *(f"foul: {kind}" for kind in log.unknown_fouls))
     if load.unknown_actions:
         load.checks.append(Check("action_types", False, list(load.unknown_actions)))
@@ -565,24 +589,39 @@ def _events(load: GameLoad, files: GameFiles, gaps: dict[str, str]) -> EventLog 
     load.checks.append(Check("running_score", True))
     load.events_follow = True
 
-    fixed = _fixed(load, files, log)
+    # The other lines are made after the NBA's own fixes, which would undo them.
+    fixed = hand.change(_fixed(load, files, log), home, away)
     differ = count_differences(fixed, box)
-    spelled = dict(list(differ.items())[:SPELLED_OUT])
-    load.checks.append(Check("event_counts", not differ, spelled or None))
+    found = {
+        (int(player), name): (box_count, counted)
+        for player, counts in differ.items()
+        for name, (box_count, counted) in counts.items()
+    }
+    waived = hand.waive(corrections.EVENT_COUNTS, found)
+    left: dict[str, dict[str, list[int]]] = {}
+    accepted: dict[str, dict[str, list[int]]] = {}
+    for player, counts in differ.items():
+        for name, numbers in counts.items():
+            (accepted if (int(player), name) in waived else left).setdefault(player, {})[name] = numbers
+    spelled = dict(list(left.items())[:SPELLED_OUT])
+    load.checks.append(
+        Check(corrections.EVENT_COUNTS, not left, spelled or ({"waived": accepted} if accepted else None))
+    )
     return fixed
 
 
 def _event_tables(
-    load: GameLoad, files: GameFiles, log: EventLog, spells: Rotation | None, stamp: Row
+    load: GameLoad, files: GameFiles, log: EventLog, spells: Rotation | None, stamp: Row, hand: Hand
 ) -> None:
     """Steps 5 to 9: who is on the floor, possessions and chances, stints, the box score test, and the
-    rows of the event tables."""
+    rows of the event tables. Then step 4's own check, which waits for them: every line of the
+    corrections file was used."""
     passed = {check.name: check.ok for check in load.checks}
     # The checks of the box score test that the steps before this one ran.
     failed_before = [name for name in ("event_counts", "spell_seconds") if passed.get(name) is False]
     stats = files.stats_events.value if passed.get("second_play_by_play") and files.stats_events else None
     tables = game_events.build(
-        log, files.box.value, spells, load.lines, stats, failed_before, SPELL_SECONDS_SLACK
+        log, files.box.value, spells, load.lines, stats, failed_before, SPELL_SECONDS_SLACK, hand
     )
     load.checks += tables.checks
     if not tables.has_spells:
@@ -606,7 +645,18 @@ def _event_tables(
             for spell in tables.feed_spells.spells
         ]
     load.held_at_step, load.message = tables.held_at_step, tables.message
-    if tables.held_at_step is not None:
+    hand.finished = True
+    if hand:
+        unused = hand.unused()
+        load.checks.append(Check("corrections", not unused, unused or None))
+        if unused:
+            # An earlier step than any that game_events holds a game at.
+            load.held_at_step = CORRECTIONS_STEP
+            load.message = (
+                f"{len(unused)} of the game's {len(hand.lines)} lines in the corrections file no longer "
+                f"fit it. Remove or rewrite: {'; '.join(unused)}."
+            )
+    if load.held_at_step is not None:
         return
     load.status = FULL
     load.events = [(*row, *stamp) for row in tables.events]

@@ -1,8 +1,8 @@
 """One game's event tables: steps 5 to 9 of the design's nine.
 
-``build`` takes a game's actions, with the NBA's later fixes on them, and its spells, and gives back
-the rows of core.events, core.possessions, core.chances, core.stints and core.stint_players, with the
-checks it ran. The rows are there only when every step passed:
+``build`` takes a game's actions, with the NBA's later fixes and the corrections kept by hand on them,
+and its spells, and gives back the rows of core.events, core.possessions, core.chances, core.stints and
+core.stint_players, with the checks it ran. The rows are there only when every step passed:
 
 5. **On the floor.** The spells put ten players on every action. A game is held when a player
    shoots, rebounds, fouls or loses the ball while off the floor. For a game with no usable rotation
@@ -16,6 +16,10 @@ checks it ran. The rows are there only when every step passed:
 Every step is run even after one has failed, so that one load of a game says everything that is wrong
 with it. The game is held at the first step that failed.
 
+A line of the corrections file can accept one named difference: an action from off the floor, a break
+in alternation, or a team's count of rebounds or turnovers. The check then passes and says what was
+accepted.
+
 Nothing here opens a file or the database.
 """
 
@@ -23,9 +27,10 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
-from swish.parsers import box_test, on_floor, possessions, stints
+from swish.parsers import box_test, corrections, on_floor, possessions, stints
 from swish.parsers.box_test import TeamLine
 from swish.parsers.checks import Check
+from swish.parsers.corrections import NO_LINES, Hand
 from swish.parsers.on_floor import Floor
 from swish.parsers.possessions import Built
 from swish.parsers.sources.box_scores import BoxScore
@@ -105,13 +110,15 @@ def build(
     stats: StatsLog | None,
     failed_before: list[str],
     slack: float,
+    hand: Hand = NO_LINES,
 ) -> EventTables:
     """The event tables of one game whose play-by-play's running score follows its actions.
 
     ``rotation`` is the game's spells where they put five a side on the floor, ``stats`` the second
     play-by-play where its fixes were used, and ``failed_before`` the checks of the box score test
     that the earlier steps ran and that failed. ``slack`` is how far a player's time on the floor may
-    be from his box score minutes.
+    be from his box score minutes. ``hand`` is the game's lines of the corrections file, which can
+    accept a difference a check finds.
     """
     tables = EventTables()
     home, away = box.home.team_id, box.away.team_id
@@ -136,21 +143,30 @@ def build(
         tables.checks.append(
             Check("spells_agree", apart <= on_floor.SLACK, {k: v for k, v in said.items() if v} or None)
         )
-    tables.checks.append(Check("on_floor", not floor.off_floor, list(floor.off_floor[:SPELLED_OUT]) or None))
-    if floor.off_floor:
+    off_floor = hand.waive_actions(corrections.ON_FLOOR, floor.off_floor)
+    accepted = [number for number in floor.off_floor if number not in off_floor]
+    tables.checks.append(
+        Check(
+            corrections.ON_FLOOR,
+            not off_floor,
+            off_floor[:SPELLED_OUT] or ({"waived": accepted} if accepted else None),
+        )
+    )
+    if off_floor:
         tables.hold(
             ON_FLOOR_STEP,
             "A player shoots, rebounds, fouls or loses the ball while off the floor: "
-            + _actions(list(floor.off_floor))
+            + _actions(off_floor)
             + ".",
         )
 
     # Step 6: possessions and chances.
     built = possessions.build(log, floor, home, away)
-    alternate = box_test.alternation(built)
+    alternate = box_test.alternation(built, hand)
     tables.checks.append(alternate)
     if not alternate.ok:
-        where = f": {_actions(built.breaks)}" if built.breaks else ""
+        breaks = alternate.detail["breaks_at_actions"]
+        where = f": {_actions(breaks, alternate.detail['breaks'])}" if breaks else ""
         tables.hold(
             POSSESSIONS_STEP, f"Possessions don't alternate between the teams within a period{where}."
         )
@@ -164,7 +180,7 @@ def build(
         )
 
     # Step 8: the box score test.
-    test = box_test.run(log, built, lines)
+    test = box_test.run(log, built, lines, hand)
     tables.checks += test
     tables.checks += box_test.notes(built)
     if stats is not None:
@@ -179,8 +195,9 @@ def build(
     return tables
 
 
-def _actions(numbers: list[int]) -> str:
-    more = len(numbers) - SPELLED_OUT
+def _actions(numbers: list[int], count: int | None = None) -> str:
+    """The first few of some actions by number, and how many more there are."""
+    more = (len(numbers) if count is None else count) - SPELLED_OUT
     spelled = ", ".join(str(number) for number in numbers[:SPELLED_OUT])
     return f"actions {spelled}" + (f" and {more} more" if more > 0 else "")
 

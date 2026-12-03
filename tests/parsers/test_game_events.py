@@ -7,6 +7,7 @@ from typing import Any
 from swish.parsers import game_events
 from swish.parsers.box_test import TeamLine
 from swish.parsers.checks import Check
+from swish.parsers.corrections import Hand, read_corrections
 from swish.parsers.game_events import EventTables
 from swish.parsers.sources.box_scores import BoxScore, read_box_score
 from swish.parsers.sources.events import EventLog, read_events
@@ -20,6 +21,7 @@ from tests.parsers.helpers import (
     SPURS,
     SPURS_ROCKETS,
     changed,
+    correction,
     game_file,
 )
 
@@ -169,6 +171,22 @@ def test_a_player_who_plays_from_the_bench_holds_the_game_at_the_floor() -> None
     # The later steps are run all the same, so one load says everything that is wrong.
     assert failed(tables)["scoring_plays"] == [56, 115, 131, 144, 152]
     assert rows(tables) == [0, 0, 0, 0, 0]
+
+
+def test_lines_of_the_corrections_file_accept_actions_from_off_the_floor_one_by_one() -> None:
+    def one_from_the_bench(actions: list[dict[str, Any]]) -> None:
+        next(one for one in actions if one["actionNumber"] == 10)["personId"] = ON_THE_BENCH
+
+    feed = log(one_from_the_bench)
+    assert failed(game_events.build(feed, box(), rotation(), lines(), None, [], SLACK))["on_floor"] == [10]
+    line = correction(SPURS_ROCKETS, "waive", check="on_floor", action=10)
+    hand = Hand(read_corrections(line.encode()).of(SPURS_ROCKETS.game_id))
+
+    tables = game_events.build(feed, box(), rotation(), lines(), None, [], SLACK, hand)
+
+    assert Check("on_floor", True, {"waived": [10]}) in tables.checks
+    assert tables.held_at_step is None and rows(tables)[0] == 576
+    assert hand.unused() == []
 
 
 def test_possessions_that_do_not_alternate_hold_the_game_at_the_possessions() -> None:
