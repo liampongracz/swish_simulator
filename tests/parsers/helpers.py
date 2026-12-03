@@ -26,6 +26,25 @@ SCHEDULE_2026 = "nba_live/scheduleleaguev2_2026-27_ten_days"
 SCHEDULE_2023 = "nba_stats/scheduleleaguev2_2023-24_twelve_days"
 
 
+# The saved injury reports, one from each layout, by the name of the file. Each has its rows beside it,
+# checked by eye against the PDF.
+REPORT_2022 = "injury_report_2022-04-17_12PM"
+REPORT_2024 = "injury_report_2024-05-10_05PM"
+REPORT_2026 = "injury_report_2026-05-07_0600PM"
+
+
+def injury_report(name: str) -> bytes:
+    """One saved injury report, as the NBA served it."""
+    return (RAW / "nba_injury" / f"{name}.pdf").read_bytes()
+
+
+def injury_rows(name: str) -> list[tuple[str, ...]]:
+    """The rows of a saved injury report as a person reads them off the PDF: game date, game time,
+    matchup, team, player, status and reason."""
+    lines = (RAW / "nba_injury" / f"{name}.rows.txt").read_text().splitlines()
+    return [tuple(line.split("|")) for line in lines]
+
+
 def raw(name: str) -> bytes:
     """One saved real file, such as nba_stats/playerindex_some_players."""
     return gzip.decompress((RAW / f"{name}.json.gz").read_bytes())
@@ -69,6 +88,7 @@ def save(
     rejected: str | None = None,
     game_id: str | None = None,
     game_date: date | None = None,
+    extension: str = "json",
 ) -> int:
     """Save a file in the archive at the clock's time, with its row in the manifest. Returns its file ID."""
     pull = Pull(
@@ -80,7 +100,7 @@ def save(
         game_id=game_id,
         game_date=game_date,
     )
-    kept = Archive(paths, clock).save(pull, Reply(content=content, extension="json"), rejected=rejected)
+    kept = Archive(paths, clock).save(pull, Reply(content=content, extension=extension), rejected=rejected)
     assert isinstance(kept, Saved)
     load_pending(paths)
     return kept.companion.file_id

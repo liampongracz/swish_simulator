@@ -9,3 +9,9 @@ reference = 1
 box_scores = 1
 rotation = 1
 events = 2
+injury_reports = 1
+
+# The injury report parser. Reading one report's PDF takes about a fifth of a second, so a long work
+# list, such as the first load of five seasons, is read by several processes at once.
+[injury_reports]
+workers = 4

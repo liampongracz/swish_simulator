@@ -499,6 +499,36 @@ INSERT_OFFICIALS = """
 
 OFFICIAL_COUNT = "SELECT count(*) FROM ref.officials"
 
+# The injury reports.
+
+# Every game the schedule has, to find the game a report means by its date and its two teams.
+GAMES_BY_DAY = "SELECT game_date, away_team_id, home_team_id, game_id FROM core.games"
+
+REASON_KEYWORDS = "SELECT keyword, reason_category FROM ref.reason_keywords ORDER BY sort_order, keyword"
+
+# The file each loaded report's rows came from.
+INJURY_REPORT_FILES = "SELECT report_at, max(source_file_id) FROM pregame.injury_reports GROUP BY report_at"
+
+DELETE_INJURY_REPORTS = """
+    DELETE FROM pregame.injury_reports
+    WHERE report_at IN (SELECT unnest(CAST(? AS TIMESTAMPTZ[])))
+"""
+
+INSERT_INJURY_REPORTS = _insert_lists(
+    "pregame.injury_reports",
+    (
+        "report_at TIMESTAMPTZ",
+        "game_id VARCHAR",
+        "team_id INTEGER",
+        "player_id INTEGER",
+        "player_name_raw VARCHAR",
+        "status VARCHAR",
+        "reason VARCHAR",
+        "reason_category VARCHAR",
+        *_STANDARD,
+    ),
+)
+
 # What the tables hold, for `swish parse status`.
 
 GAME_COUNTS = """
@@ -522,6 +552,18 @@ LOAD_COUNTS = """
            count(*) FILTER (WHERE game.status = 'final' AND game.season_type <> 'preseason'),
            count(*) FILTER (WHERE game.load_status = 'full')
     FROM core.games AS game
+    GROUP BY game.season
+    ORDER BY game.season
+"""
+
+INJURY_REPORT_COUNTS = """
+    SELECT game.season, count(DISTINCT report.report_at), count(*),
+           count(*) FILTER (WHERE report.status = 'not_submitted'),
+           count(*) FILTER (
+               WHERE report.reason_category IS NULL AND regexp_matches(report.reason, '[A-Za-z]')
+           )
+    FROM pregame.injury_reports AS report
+    JOIN core.games AS game USING (game_id)
     GROUP BY game.season
     ORDER BY game.season
 """

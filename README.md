@@ -22,10 +22,11 @@ run, and its other steps are added as the parsers and the rest are built. Of the
 `swish collect games` fetches past seasons' games, `swish collect backfill odds` buys their odds and
 props, `swish collect backfill injuries` fetches their injury reports, and
 `swish collect backfill reference` fetches their rosters, season totals and draft data.
-The parsers are being built (step R5 of nine): `swish parse schedule` loads every season's games into the
-database with each team's rest and travel, `swish parse reference` loads the players, and `swish parse games`
+The parsers are being built (step R6 of nine): `swish parse schedule` loads every season's games into the
+database with each team's rest and travel, `swish parse reference` loads the players, `swish parse games`
 loads each finished game's box scores and who was on the floor when, and builds its play-by-play into
-possessions, chances and stints, which load when the game passes the box score test.
+possessions, chances and stints, which load when the game passes the box score test, and
+`swish parse injuries` loads every injury report's rows from its PDF.
 
 ## Where things are
 

@@ -5,12 +5,13 @@ The nine source parsers, the five builders, name matching and the checks.
 - Design: [Parsers](https://docs.google.com/document/d/1dSMqilE7oqz1ozIgC_x8L93159iwZ1p5DiAaTuVWcJY/edit?tab=t.33b8djgqasby)
 - May import from: common, db and archive.
 
-**Status:** parser step R5. The schedule and reference parsers are built, with team matching and the
+**Status:** parser step R6. The schedule and reference parsers are built, with team matching and the
 schedule context builder, and so are the box score and rotation parsers and the officials builder. The
 event parser reads each game's play-by-play, puts the NBA's later fixes on it, works out who is on the
 floor, builds possessions, chances and stints, and loads them with the game's actions when the game
-passes the box score test. Of the 6,916 games in the archive on 2026-12-03, 6,888 pass. The
-closing-line rules the odds parser will use are here too.
+passes the box score test. Of the 6,916 games in the archive on 2026-12-03, 6,888 pass. The injury
+report parser reads each report's PDF into `pregame.injury_reports`: all 27,117 reports in the archive
+on 2026-12-03 are read. The closing-line rules the odds parser will use are here too.
 
 ## The commands
 
@@ -19,13 +20,15 @@ closing-line rules the odds parser will use are here too.
 | `swish parse schedule` | Loads each season's newest schedule file into `core.games`, with a row in `core.team_games` for each team in each game, then works out rest days, travel and time zone change. |
 | `swish parse reference` | Loads `ref.players` from the player index, the draft history, the draft combines, the rosters and the player details, and each completed season's totals into `ref.player_seasons`. |
 | `swish parse games` | Loads each finished game's box scores and spells: `core.player_games`, each team's line in `core.team_games`, `core.player_game_stats`, `core.player_matchups`, `core.game_officials` and `core.player_spells`, then makes `ref.officials` again. Reads the game's two play-by-plays and, when the game passes the box score test, loads `core.events`, `core.possessions`, `core.chances`, `core.stints` and `core.stint_players`. Logs every attempt in `ops.game_loads`. `--limit` loads that many games, oldest first. |
-| `swish parse status` | Shows the files each parser has read or still has to read, what the tables hold, how many games are loaded in each season, and the games that couldn't be loaded. Changes nothing. |
+| `swish parse injuries` | Loads each injury report into `pregame.injury_reports`: one row per player per report with his status, the reason as printed and its category, and one row for each team that hadn't filed. Rows of a game that isn't on the schedule are left out and counted. Says how long reading took. `--limit` reads that many reports, oldest first. |
+| `swish parse status` | Shows the files each parser has read or still has to read, what the tables hold, how many games and injury reports are loaded in each season, and the games that couldn't be loaded. Changes nothing. |
 
 Run `swish db migrate` and `swish db seed` first: the teams, their names, the arenas and the codes come
 from the seed files in `database/seeds`. In dev, run `swish archive sync` as well, which lists the live
 archive's files in dev's database. Each command reads only the files still on its work list, so it is
 safe to run twice. In dev the files are read from the live archive and the rows go into dev's database.
-Run `swish parse schedule` before `swish parse games`: a game needs its row in `core.games`.
+Run `swish parse schedule` before `swish parse games` and `swish parse injuries`: a game needs its row
+in `core.games`, and so does an injury report's row.
 
 ## How a parser is put together
 
@@ -68,7 +71,9 @@ See [the schedule and the players](../../../docs/decisions/2026-12-03-the-schedu
 for the choices step R2 made, [box scores and spells](../../../docs/decisions/2026-12-03-box-scores-and-spells.md)
 for step R3's, [the events and the later fixes](../../../docs/decisions/2026-12-03-the-events-and-the-later-fixes.md)
 for step R4's, and [possessions, chances and stints](../../../docs/decisions/2026-12-03-possessions-chances-and-stints.md)
-for step R5's, with the measured pass rate and the games that are held.
+for step R5's, with the measured pass rate and the games that are held, and
+[the injury reports](../../../docs/decisions/2026-12-03-the-injury-reports.md) for step R6's, with the
+two layouts and what was measured over every report in the archive.
 
 ## What is here
 
@@ -97,6 +102,9 @@ for step R5's, with the measured pass rate and the games that are held.
 | `game_events.py` | Steps 5 to 9 for one game: the rows of the five event tables, or the step the game is held at. |
 | `game_load.py` | One game: from what its files say to its rows, its checks and how far it got, following the list of known gaps. |
 | `load_games.py` | Finds the games that are due, reads the newest copy of each file, and writes each game in one transaction. |
+| `sources/injury_reports.py` | The injury report reader: the rows of one report from its PDF. Columns from the header row, rows from the table's ruled lines, words from the gaps between letters. |
+| `reasons.py` | Sorts an injury report's printed reason into a category, by the keywords in `ref.reason_keywords`. |
+| `load_injuries.py` | Ties each report's rows to a game and a team and writes them, a batch of files in one transaction. A long work list is read by several processes at once. |
 | `builders/officials.py` | `ref.officials` from the officials of every loaded game. |
 | `queries.py` | Every SQL statement the parsers run. |
 | `closing.py` | Which odds prices were taken before a game started, and which snapshot is a game's closing line: the books' start, the real tip from the play-by-play, and the late mark. See [the closing line](../../../docs/decisions/2026-11-25-the-closing-line.md). |

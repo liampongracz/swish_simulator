@@ -15,12 +15,24 @@ from swish.common import Runtime, SystemClock, report_run
 from swish.db import visit
 from swish.parsers import game_load, queries, worklist
 from swish.parsers.load_games import GamesReport, Versions, load_games
+from swish.parsers.load_injuries import InjuriesReport, load_injury_reports
 from swish.parsers.load_reference import load_reference
 from swish.parsers.load_schedule import load_schedules
-from swish.parsers.sources import box_scores, events, reference, rotation, schedule, stats_events
+from swish.parsers.sources import (
+    box_scores,
+    events,
+    injury_reports,
+    reference,
+    rotation,
+    schedule,
+    stats_events,
+)
 
 app = typer.Typer(
-    help="The parsers: load the schedule, players and games from the raw archive into the database.",
+    help=(
+        "The parsers: load the schedule, players, games and injury reports from the raw archive into "
+        "the database."
+    ),
     no_args_is_help=True,
 )
 
@@ -32,6 +44,7 @@ PARSERS = {
     **dict.fromkeys(rotation.FILES, rotation.PARSER),
     **dict.fromkeys(events.FILES, events.PARSER),
     **dict.fromkeys(stats_events.FILES, events.PARSER),
+    **dict.fromkeys(injury_reports.FILES, injury_reports.PARSER),
 }
 # How many games a command names one by one before it only counts them.
 NAMED = 20
@@ -255,6 +268,81 @@ def games_command(
         raise typer.Exit(1)
 
 
+def _injuries_report(report: InjuriesReport) -> None:
+    typer.echo(
+        f"Loaded {_many(report.loaded, 'report')}: {_many(report.rows, 'row')}, {report.not_submitted:,} "
+        "of them for a team that hadn't filed."
+    )
+    if report.older_copies:
+        typer.echo(f"  Skipped {_many(report.older_copies, 'older copy', 'older copies')} of a report.")
+    if report.rows_joined:
+        typer.echo(f"  {_many(report.rows_joined, 'row')} cut in two by a page break, put back together.")
+    if report.left_out:
+        typer.echo(
+            f"  Left out {_many(sum(report.left_out.values()), 'row')} of "
+            f"{_many(len(report.left_out), 'game')} that aren't on the schedule, over every report that "
+            "lists them:"
+        )
+        for game, count in sorted(report.left_out.items())[:NAMED]:
+            typer.echo(f"    {game}: {_many(count, 'row')}")
+        if len(report.left_out) > NAMED:
+            typer.echo(f"    and {len(report.left_out) - NAMED:,} more")
+    if report.waiting:
+        typer.echo(
+            f"  {_many(len(report.waiting), 'report lists', 'reports list')} a game of today or later "
+            "that isn't on the schedule. Its other rows are loaded, and it is read again on the next "
+            "run. Run `swish parse schedule` first if the schedule is behind."
+        )
+    if report.uncategorized:
+        typer.echo(
+            f"  {_many(sum(report.uncategorized.values()), 'row has', 'rows have')} a reason that no "
+            "keyword fits, so no category. Add a line to database/seeds/ref.reason_keywords.csv:"
+        )
+        for reason, count in report.uncategorized.most_common(NAMED):
+            typer.echo(f"    {reason}: {_many(count, 'row')}")
+        if len(report.uncategorized) > NAMED:
+            typer.echo(f"    and {len(report.uncategorized) - NAMED:,} more")
+    if report.files:
+        typer.echo(
+            f"Reading took {report.read_seconds / report.files:.2f} seconds a report, "
+            f"{report.slowest_seconds:.2f} for the slowest. The run took {report.seconds:,.0f} seconds."
+        )
+    if report.left:
+        typer.echo(f"{_many(report.left, 'report')} still to read.")
+
+
+@app.command("injuries")
+def injuries_command(
+    context: typer.Context,
+    limit: Annotated[
+        int | None, typer.Option(min=1, help="Read at most this many reports, oldest first.")
+    ] = None,
+) -> None:
+    """Load each injury report into pregame.injury_reports: one row per player per report, with his
+    status and the reason as printed, and one row for each team that hadn't filed yet.
+
+    A report is loaded whole or not at all. Rows of a game that isn't on the schedule are left out
+    and counted. Run `swish parse schedule` first, since a row needs its game in core.games.
+    """
+    runtime: Runtime = context.obj
+    parsers = runtime.settings.parsers
+    report = load_injury_reports(
+        runtime.paths, parsers.versions.injury_reports, new_now(), limit, parsers.injury_reports.workers
+    )
+    if not report.files:
+        typer.echo("No injury report is waiting to be read.")
+        return
+    _injuries_report(report)
+    _failures(report.failures)
+    report_run(
+        rows=report.rows,
+        message=f"{_many(report.loaded, 'report')} loaded",
+        partial=bool(report.failures or report.waiting or report.uncategorized or report.left),
+    )
+    if report.failures:
+        raise typer.Exit(1)
+
+
 @app.command("status")
 def status_command(context: typer.Context) -> None:
     """Show how far the parsers have got: the files each one has read or still has to read, and what
@@ -269,6 +357,7 @@ def status_command(context: typer.Context) -> None:
         loads = db.execute(queries.LOAD_COUNTS).fetchall()
         failed = db.execute(queries.FAILED_LOADS).fetchall()
         [(official_count,)] = db.execute(queries.OFFICIAL_COUNT).fetchall()
+        injuries = db.execute(queries.INJURY_REPORT_COUNTS).fetchall()
 
     counts: dict[str, Counter[str]] = {name: Counter() for name in dict.fromkeys(PARSERS.values())}
     no_parser = 0
@@ -280,13 +369,14 @@ def status_command(context: typer.Context) -> None:
         behind = parser == name and (version or 0) < getattr(versions, name)
         counts[name]["to read" if status == worklist.PENDING or behind else status] += count
     typer.echo("Files:")
+    width = max(len(name) for name in counts) + 1
     for name, found in counts.items():
         listed = ", ".join(
             f"{found[word]:,} {word}"
             for word in ("to read", worklist.PARSED, worklist.SKIPPED, worklist.FAILED)
             if found[word]
         )
-        typer.echo(f"  {name:<11} {listed or 'none in the archive'}")
+        typer.echo(f"  {name:<{width}} {listed or 'none in the archive'}")
     typer.echo(f"  {_many(no_parser, 'waiting file')} of kinds no parser reads yet.")
 
     typer.echo("core.games:")
@@ -311,6 +401,15 @@ def status_command(context: typer.Context) -> None:
                 f"  {season}-{(season + 1) % 100:02d} {loaded:>5,} of {final:,} with box scores, "
                 f"{with_spells:,} with spells, {full:,} with events"
             )
+    typer.echo("pregame.injury_reports, by the season of the game:")
+    if not injuries:
+        typer.echo("  empty")
+    for season, reports, row_count, not_submitted, no_category in injuries:
+        without = f", {no_category:,} with a reason in no category" if no_category else ""
+        typer.echo(
+            f"  {season}-{(season + 1) % 100:02d} {_many(reports, 'report')}, {_many(row_count, 'row')}, "
+            f"{not_submitted:,} for a team that hadn't filed{without}"
+        )
     if failed:
         typer.echo(f"{_many(len(failed), 'game')} couldn't be loaded on the last try:")
         for game_id, step, message in failed:

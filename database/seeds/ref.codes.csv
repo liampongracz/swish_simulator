@@ -89,3 +89,16 @@ rebound_type,offensive,Offensive,1,true
 rebound_type,defensive,Defensive,2,true
 rebound_type,team_offensive,Team offensive,3,true
 rebound_type,team_defensive,Team defensive,4,true
+injury_status,out,Out,1,true
+injury_status,doubtful,Doubtful,2,true
+injury_status,questionable,Questionable,3,true
+injury_status,probable,Probable,4,true
+injury_status,available,Available,5,true
+injury_status,not_submitted,Team has not filed its report,6,true
+reason_category,injury,Injury,1,true
+reason_category,illness,Illness,2,true
+reason_category,rest,Rest or injury management,3,true
+reason_category,g_league,G League,4,true
+reason_category,personal,Personal reasons,5,true
+reason_category,suspension,Suspension,6,true
+reason_category,other,"Other: not with the team, a pending trade, ineligible or the coach's decision",7,true

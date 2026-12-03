@@ -1,0 +1,25 @@
+2022-04-17|01:00 (ET)|ATL@MIA|Atlanta Hawks|Capela, Clint|out|Injury/Illness - Right Knee; Hyperextension
+2022-04-17|01:00 (ET)|ATL@MIA|Atlanta Hawks|Collins, John|available|Injury/Illness - Right Ring Finger; Sprain, Right Foot Strain
+2022-04-17|01:00 (ET)|ATL@MIA|Atlanta Hawks|Williams, Lou|out|Injury/Illness - Low Back; Discomfort
+2022-04-17|01:00 (ET)|ATL@MIA|Miami Heat|Dedmon, Dewayne|available|Injury/Illness - Right Ankle; Sprain
+2022-04-17|01:00 (ET)|ATL@MIA|Miami Heat|Highsmith, Haywood|available|Injury/Illness - Left Hip Flexor; Strain
+2022-04-17|01:00 (ET)|ATL@MIA|Miami Heat|Morris, Markieff|available|Injury/Illness - Left Hip Flexor; Strain
+2022-04-17|01:00 (ET)|ATL@MIA|Miami Heat|Tucker, P.J.|available|Injury/Illness - Right Calf; Strain
+2022-04-17|01:00 (ET)|ATL@MIA|Miami Heat|Vincent, Gabe|available|Injury/Illness - Right Big Toe; Contusion
+2022-04-17|03:30 (ET)|BKN@BOS|Boston Celtics|Williams III, Robert|out|Injury/Illness - Left Knee; Meniscal Tear
+2022-04-17|03:30 (ET)|BKN@BOS|Brooklyn Nets|Harris, Joe|out|Injury/Illness - Left Ankle; Surgery
+2022-04-17|03:30 (ET)|BKN@BOS|Brooklyn Nets|Simmons, Ben|out|Injury/Illness - N/a; Return to Competition Reconditioning/Back Soreness
+2022-04-17|06:30 (ET)|CHI@MIL|Chicago Bulls|Ball, Lonzo|out|Injury/Illness - Left Meniscus; Tear
+2022-04-17|06:30 (ET)|CHI@MIL|Chicago Bulls|Thomas, Matt|questionable|Injury/Illness - Right Lower Leg; Contusion
+2022-04-17|06:30 (ET)|CHI@MIL|Milwaukee Bucks|Hill, George|questionable|Injury/Illness - Abdominal; Strain
+2022-04-17|06:30 (ET)|CHI@MIL|Milwaukee Bucks|Nwora, Jordan|probable|Injury/Illness - Back; Soreness
+2022-04-17|09:00 (ET)|NOP@PHX|New Orleans Pelicans|Lewis Jr., Kira|out|Injury/Illness - Right Knee ACL/MCL; Sprain
+2022-04-17|09:00 (ET)|NOP@PHX|New Orleans Pelicans|Williamson, Zion|out|Injury/Illness - Right Foot; Fracture
+2022-04-17|09:00 (ET)|NOP@PHX|Phoenix Suns|Saric, Dario|out|Injury/Illness - Right Acl; Tear
+2022-04-17|09:00 (ET)|NOP@PHX|Phoenix Suns|Shamet, Landry|questionable|Injury/Illness - Left Foot; Sprain
+2022-04-18|07:30 (ET)|TOR@PHI|Philadelphia 76ers||not_submitted|
+2022-04-18|07:30 (ET)|TOR@PHI|Toronto Raptors||not_submitted|
+2022-04-18|08:30 (ET)|UTA@DAL|Dallas Mavericks||not_submitted|
+2022-04-18|08:30 (ET)|UTA@DAL|Utah Jazz||not_submitted|
+2022-04-18|10:00 (ET)|DEN@GSW|Denver Nuggets||not_submitted|
+2022-04-18|10:00 (ET)|DEN@GSW|Golden State Warriors||not_submitted|

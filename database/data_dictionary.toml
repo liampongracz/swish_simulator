@@ -198,6 +198,15 @@ label = "Readable name"
 sort_order = "Display order"
 is_active = "False for retired codes, which stay for history"
 
+[ref.reason_keywords]
+about = "The keywords that sort an injury report's printed reason into a category, loaded from a seed file. A reason gets the category of the keyword it holds, and where it holds several, of the one with the lowest sort_order. A reason labeled Injury/Illness that holds none is an injury."
+key = ["keyword"]
+
+[ref.reason_keywords.columns]
+keyword = "Words to look for in the reason, whole words only, such as g league or illness. Case doesn't matter"
+reason_category = "The category the keyword gives: a reason_category in ref.codes"
+sort_order = "Which keyword wins where a reason holds several: the lowest"
+
 [ref.players]
 about = "One row per player, from the NBA's list of every player, the draft history, the draft combines, the team rosters and the player details. A player a roster names before the list does has a row from the roster."
 key = ["player_id"]
@@ -569,6 +578,24 @@ description = "The feed's words. For a fixed action, the second play-by-play's"
 extra = "The feed's fields that have no column, under their names in snake case"
 source = "Provider of the file the row came from, as in ops.source_files"
 source_file_id = "The archive file the row came from, in ops.source_files: the game's live play-by-play"
+parser_version = "Version of the parser that wrote the row"
+loaded_at = "When the row was written"
+
+[pregame.injury_reports]
+about = "One row per player per published injury report, and one row for each team that hadn't filed when the report came out. A report lists the games of its day and the next. Rows of a game that isn't on the schedule, such as one that was postponed, are left out."
+key = ["report_at", "game_id", "team_id", "player_name_raw"]
+
+[pregame.injury_reports.columns]
+report_at = "The time printed at the top of the report, which is when its rows became known. Not the time in the file's name, and not when the file was fetched"
+game_id = "Game, matched by the Eastern date and the two teams the report prints"
+team_id = "The player's team"
+player_id = "Player. Null until the name is matched, and on a not_submitted row"
+player_name_raw = "The name as printed, last name first, such as Irving, Kyrie. Empty on a not_submitted row"
+status = "out, doubtful, questionable, probable or available, or not_submitted for a team that hasn't filed: an injury_status in ref.codes"
+reason = "The reason as printed, with a wrapped reason joined into one line. Null on a not_submitted row"
+reason_category = "injury, illness, rest, g_league, personal, suspension or other, set from the keywords in ref.reason_keywords. Null where the report gives no reason or no keyword fits"
+source = "Provider of the file the row came from, as in ops.source_files"
+source_file_id = "The archive file the row came from, in ops.source_files: the newest copy of the report"
 parser_version = "Version of the parser that wrote the row"
 loaded_at = "When the row was written"
 

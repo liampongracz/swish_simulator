@@ -17,6 +17,8 @@ from tests.parsers.helpers import (
     LIVE,
     NOW,
     PLAY_BY_PLAY,
+    REPORT_2022,
+    REPORT_2026,
     SCHEDULE_2023,
     SCHEDULE_2026,
     SECOND_PLAY_BY_PLAY,
@@ -24,6 +26,7 @@ from tests.parsers.helpers import (
     WARRIORS_HORNETS,
     changed,
     game_file,
+    injury_report,
     raw,
     rows,
     save,
@@ -138,11 +141,12 @@ def test_the_reference_command_loads_the_players_and_says_what_is_missing(paths:
 def test_the_status_command_shows_the_files_and_the_tables(paths: Paths) -> None:
     assert run("status").splitlines() == [
         "Files:",
-        "  schedule    none in the archive",
-        "  reference   none in the archive",
-        "  box_scores  none in the archive",
-        "  rotation    none in the archive",
-        "  events      none in the archive",
+        "  schedule        none in the archive",
+        "  reference       none in the archive",
+        "  box_scores      none in the archive",
+        "  rotation        none in the archive",
+        "  events          none in the archive",
+        "  injury_reports  none in the archive",
         "  0 waiting files of kinds no parser reads yet.",
         "core.games:",
         "  empty",
@@ -151,6 +155,8 @@ def test_the_status_command_shows_the_files_and_the_tables(paths: Paths) -> None
         "ref.officials: 0 officials.",
         "Games loaded, of those that are final, leaving the preseason out:",
         "  none",
+        "pregame.injury_reports, by the season of the game:",
+        "  empty",
     ]
 
     clock = FakeClock(FETCHED)
@@ -166,11 +172,12 @@ def test_the_status_command_shows_the_files_and_the_tables(paths: Paths) -> None
 
     assert run("status").splitlines() == [
         "Files:",
-        "  schedule    1 to read, 1 parsed, 1 failed",
-        "  reference   1 to read",
-        "  box_scores  1 to read",
-        "  rotation    none in the archive",
-        "  events      1 to read",
+        "  schedule        1 to read, 1 parsed, 1 failed",
+        "  reference       1 to read",
+        "  box_scores      1 to read",
+        "  rotation        none in the archive",
+        "  events          1 to read",
+        "  injury_reports  none in the archive",
         "  1 waiting file of kinds no parser reads yet.",
         "core.games:",
         "  2023-24 preseason      8 games, 8 final, 2 with no arena matched",
@@ -183,6 +190,8 @@ def test_the_status_command_shows_the_files_and_the_tables(paths: Paths) -> None
         "ref.officials: 0 officials.",
         "Games loaded, of those that are final, leaving the preseason out:",
         "  2023-24     0 of 47 with box scores, 0 with spells, 0 with events",
+        "pregame.injury_reports, by the season of the game:",
+        "  empty",
     ]
 
 
@@ -282,11 +291,12 @@ def test_the_games_command_ends_badly_when_a_game_cannot_be_loaded(paths: Paths)
     ]
     assert run("status").splitlines() == [
         "Files:",
-        "  schedule    none in the archive",
-        "  reference   none in the archive",
-        "  box_scores  2 parsed, 1 failed",
-        "  rotation    none in the archive",
-        "  events      none in the archive",
+        "  schedule        none in the archive",
+        "  reference       none in the archive",
+        "  box_scores      2 parsed, 1 failed",
+        "  rotation        none in the archive",
+        "  events          none in the archive",
+        "  injury_reports  none in the archive",
         "  0 waiting files of kinds no parser reads yet.",
         "core.games:",
         "  2021-22 regular        1 game, 1 final",
@@ -297,6 +307,8 @@ def test_the_games_command_ends_badly_when_a_game_cannot_be_loaded(paths: Paths)
         "Games loaded, of those that are final, leaving the preseason out:",
         "  2021-22     1 of 1 with box scores, 0 with spells, 0 with events",
         "  2025-26     0 of 1 with box scores, 0 with spells, 0 with events",
+        "pregame.injury_reports, by the season of the game:",
+        "  empty",
         "1 game couldn't be loaded on the last try:",
         f"  0022500615, held at box_scores: {why}",
     ]
@@ -350,3 +362,94 @@ def test_the_games_command_counts_the_later_fixes_and_names_a_game_that_differs(
 
     assert "1 game didn't pass the check action_types, which is written in ops.game_loads:" in said
     assert "An action the parser doesn't know, kept as it arrived in 1 game: drone" in said
+
+
+def save_report(paths: Paths, clock: FakeClock, name: str, content: bytes | None = None) -> int:
+    return save(
+        paths,
+        clock,
+        "injury_report",
+        injury_report(name) if content is None else content,
+        source="nba_injury",
+        season="2025-26",
+        label=f"report-{name.split('_')[3]}",
+        extension="pdf",
+    )
+
+
+def test_the_injuries_command_loads_each_report_and_says_what_it_left_out(paths: Paths) -> None:
+    clock = FakeClock(FETCHED)
+    save_report(paths, clock, REPORT_2026)
+    assert "core.games is empty. Run `swish parse schedule` first." in run("injuries", code=1)
+
+    # Three of the report's four games, as the schedule parser would have put them.
+    games = (
+        ("0042500201", "2026-05-07", 1610612739, 1610612765),
+        ("0042500211", "2026-05-07", 1610612747, 1610612760),
+        ("0042500222", "2026-05-08", 1610612752, 1610612755),
+    )
+    for game_id, day, away, home in games:
+        rows(
+            paths,
+            "INSERT INTO core.games (game_id, season, season_type, is_cup, game_date, home_team_id, "
+            "away_team_id, is_neutral_site, status, schedule_known_at, source, source_file_id, "
+            "parser_version, loaded_at) VALUES (?, 2025, 'playoffs', false, ?, ?, ?, false, 'final', ?, "
+            "'nba_live', 0, 1, ?) RETURNING game_id",
+            game_id,
+            day,
+            home,
+            away,
+            NOW,
+            NOW,
+        )
+    clock.advance(60)
+    save_report(paths, clock, REPORT_2026)
+    clock.advance(60)
+    save_report(paths, clock, REPORT_2022)
+    clock.advance(60)
+    save_report(paths, clock, REPORT_2026, b"<html>Not found</html>")
+
+    said = run("injuries", code=1).splitlines()
+
+    assert said[:8] == [
+        "Loaded 2 reports: 12 rows, 0 of them for a team that hadn't filed.",
+        "  Skipped 1 older copy of a report.",
+        "  1 row cut in two by a page break, put back together.",
+        "  Left out 29 rows of 8 games that aren't on the schedule, over every report that lists them:",
+        "    2022-04-17 ATL@MIA: 8 rows",
+        "    2022-04-17 BKN@BOS: 3 rows",
+        "    2022-04-17 CHI@MIL: 4 rows",
+        "    2022-04-17 NOP@PHX: 4 rows",
+    ]
+    assert said[11] == "    2026-05-08 SAS@MIN: 4 rows"
+    assert said[12].startswith("Reading took 0.") and "The run took" in said[12]
+    assert said[13] == "1 file couldn't be read:"
+    assert "The report can't be opened as a PDF" in said[14]
+    assert run("injuries") == "No injury report is waiting to be read.\n"
+
+    status = run("status").splitlines()
+    assert "  injury_reports  2 parsed, 1 skipped, 1 failed" in status
+    at = status.index("pregame.injury_reports, by the season of the game:")
+    assert status[at + 1] == "  2025-26 1 report, 12 rows, 0 for a team that hadn't filed"
+
+
+def test_the_injuries_command_stops_at_its_limit(paths: Paths) -> None:
+    rows(
+        paths,
+        "INSERT INTO core.games (game_id, season, season_type, is_cup, game_date, home_team_id, "
+        "away_team_id, is_neutral_site, status, schedule_known_at, source, source_file_id, "
+        "parser_version, loaded_at) VALUES ('0042500232', 2025, 'playoffs', false, '2026-05-08', "
+        "1610612750, 1610612759, false, 'final', ?, 'nba_live', 0, 1, ?) RETURNING game_id",
+        NOW,
+        NOW,
+    )
+    clock = FakeClock(FETCHED)
+    save_report(paths, clock, REPORT_2022)
+    clock.advance(60)
+    save_report(paths, clock, REPORT_2026)
+
+    said = run("injuries", "--limit", "1").splitlines()
+    assert said[0] == "Loaded 1 report: 0 rows, 0 of them for a team that hadn't filed."
+    assert said[-1] == "1 report still to read."
+    said = run("injuries", "--limit", "1").splitlines()
+    assert said[0] == "Loaded 1 report: 4 rows, 1 of them for a team that hadn't filed."

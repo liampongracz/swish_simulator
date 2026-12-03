@@ -452,12 +452,21 @@ class ParserVersions(SettingsModel):
     box_scores: Annotated[int, Field(ge=1)] = 1
     rotation: Annotated[int, Field(ge=1)] = 1
     events: Annotated[int, Field(ge=1)] = 1
+    injury_reports: Annotated[int, Field(ge=1)] = 1
+
+
+class InjuryReportSettings(SettingsModel):
+    """How the injury report parser runs."""
+
+    # Processes that read a long work list of reports at once. One reads them in turn.
+    workers: Annotated[int, Field(ge=1, le=32)] = 4
 
 
 class ParsersSettings(SettingsModel):
-    """``config/parsers.toml``: the parser versions."""
+    """``config/parsers.toml``: the parser versions, and how the injury report parser runs."""
 
     versions: ParserVersions = ParserVersions()
+    injury_reports: InjuryReportSettings = InjuryReportSettings()
 
 
 class Settings(SettingsModel):

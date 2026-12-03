@@ -1,0 +1,16 @@
+2026-05-07|07:00 (ET)|CLE@DET|Cleveland Cavaliers|Merrill, Sam|questionable|Injury/Illness - Left Hamstring; Strain
+2026-05-07|07:00 (ET)|CLE@DET|Detroit Pistons|Huerter, Kevin|doubtful|Injury/Illness - Left Adductor; Strain
+2026-05-07|09:30 (ET)|LAL@OKC|Los Angeles Lakers|Doncic, Luka|out|Injury/Illness - Left Hamstring; Strain
+2026-05-07|09:30 (ET)|LAL@OKC|Los Angeles Lakers|Kennard, Luke|questionable|Injury/Illness - Neck; Soreness
+2026-05-07|09:30 (ET)|LAL@OKC|Los Angeles Lakers|Vanderbilt, Jarred|doubtful|Injury/Illness - Right Finger; Dislocation
+2026-05-07|09:30 (ET)|LAL@OKC|Oklahoma City Thunder|Sorber, Thomas|out|Injury/Illness - Right ACL; Surgical Recovery
+2026-05-07|09:30 (ET)|LAL@OKC|Oklahoma City Thunder|Williams, Jalen|out|Injury/Illness - Left Hamstring; Strain
+2026-05-08|07:00 (ET)|NYK@PHI|New York Knicks|Anunoby, OG|questionable|Injury/Illness - Right Hamstring; Strain
+2026-05-08|07:00 (ET)|NYK@PHI|New York Knicks|Hart, Josh|questionable|Injury/Illness - Left Thumb; Sprain
+2026-05-08|07:00 (ET)|NYK@PHI|New York Knicks|Robinson, Mitchell|probable|Injury/Illness - Illness; Illness
+2026-05-08|07:00 (ET)|NYK@PHI|Philadelphia 76ers|Embiid, Joel|questionable|Injury/Illness - Right Ankle; Sprain; Right Hip Soreness
+2026-05-08|07:00 (ET)|NYK@PHI|Philadelphia 76ers|Maxey, Tyrese|available|Injury/Illness - Right Finger; Tendon Strain - Splint
+2026-05-08|09:30 (ET)|SAS@MIN|San Antonio Spurs||not_submitted|
+2026-05-08|09:30 (ET)|SAS@MIN|Minnesota Timberwolves|DiVincenzo, Donte|out|Injury/Illness - Right Achilles Tendon; Repair
+2026-05-08|09:30 (ET)|SAS@MIN|Minnesota Timberwolves|Dosunmu, Ayo|questionable|Injury/Illness - Right Heel; Soreness
+2026-05-08|09:30 (ET)|SAS@MIN|Minnesota Timberwolves|Edwards, Anthony|questionable|Injury/Illness - Left Knee; Bone Bruise

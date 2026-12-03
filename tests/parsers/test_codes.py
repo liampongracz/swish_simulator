@@ -2,8 +2,8 @@
 
 import csv
 
-from swish.parsers import game_load, possessions
-from swish.parsers.sources import box_scores, events
+from swish.parsers import game_load, possessions, reasons
+from swish.parsers.sources import box_scores, events, injury_reports
 from tests.helpers import REPO_ROOT
 
 
@@ -37,3 +37,8 @@ def test_every_player_status_and_statistic_group_is_in_the_seed_file() -> None:
         box_scores.NOT_WITH_TEAM,
     }
     assert seeded("load_status") == ["none", game_load.BOX_ONLY, game_load.FULL]
+
+
+def test_every_injury_status_and_reason_category_is_in_the_seed_file() -> None:
+    assert seeded("injury_status") == [*injury_reports.STATUSES.values(), injury_reports.NOT_SUBMITTED]
+    assert seeded("reason_category") == list(reasons.CATEGORIES)
