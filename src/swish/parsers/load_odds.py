@@ -14,8 +14,8 @@ every game, and a props response is of one.
 - **A game that had started** has no snapshot: by the start time the response gives it, or by its
   real tip once the play-by-play is loaded.
 - **A game a response lists with no prices** has no snapshot.
-- **The player** is kept by the name The Odds API gives. Matching names to players comes later in
-  step R7, and ``player_id`` is empty until then.
+- **The player** is kept by the name The Odds API gives. The player names builder gives the price
+  its ``player_id`` afterwards.
 
 A snapshot's ID is its file's ID times 1,000 plus the game's place in the response, so it stays the
 same when the file is read again.

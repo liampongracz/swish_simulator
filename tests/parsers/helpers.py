@@ -33,6 +33,9 @@ SCHEDULE_2023 = "nba_stats/scheduleleaguev2_2023-24_twelve_days"
 REPORT_2022 = "injury_report_2022-04-17_12PM"
 REPORT_2024 = "injury_report_2024-05-10_05PM"
 REPORT_2026 = "injury_report_2026-05-07_0600PM"
+# The report of 5:30 PM Eastern on 20 January 2026, the day San Antonio played at Houston. It lists 14
+# games of that day and the next, and has no file of rows beside it.
+REPORT_SPURS = "injury_report_2026-01-20_0530PM"
 
 
 # The referee page of 2 December 2026: as it was before the crews were posted, and with its 11 crews.
@@ -326,6 +329,50 @@ def save_game(
         clock.advance(1)
         saved[endpoint] = save_game_file(paths, clock, game, endpoint)
     return saved
+
+
+def game_players(game: SavedGame) -> dict[int, str]:
+    """Everyone a game's saved box score and summary name, the inactive players too, by NBA ID."""
+    box = json.loads(game_file(game, "boxscoretraditionalv3"))["boxScoreTraditional"]
+    summary = json.loads(game_file(game, "boxscoresummaryv3"))["boxScoreSummary"]
+    found = {}
+    for side in ("awayTeam", "homeTeam"):
+        for player in [*box[side]["players"], *summary[side]["inactives"]]:
+            found[int(player["personId"])] = f"{player['firstName']} {player['familyName']}"
+    return found
+
+
+def list_players(paths: Paths, players: dict[int, str]) -> None:
+    """Put players into ref.players by name, as the reference parser would from the player index."""
+    with visit(paths) as db:
+        for player_id, name in players.items():
+            db.execute(
+                "INSERT INTO ref.players (player_id, full_name, source, source_file_id, parser_version, "
+                "loaded_at) VALUES (?, ?, 'nba_stats', 0, 1, ?)",
+                [player_id, name, NOW],
+            )
+
+
+def list_in_box_score(paths: Paths, game: SavedGame, team_id: int, player_id: int) -> None:
+    """Put a player into a team's box score for a game, as the games parser would."""
+    with visit(paths) as db:
+        db.execute(
+            "INSERT INTO core.player_games (game_id, player_id, team_id, is_starter, status, source, "
+            "source_file_id, parser_version, loaded_at) "
+            "VALUES (?, ?, ?, false, 'played', 'nba_stats', 0, 1, ?)",
+            [game.game_id, player_id, team_id, NOW],
+        )
+
+
+def list_in_lineup(paths: Paths, game: SavedGame, team_id: int, player_id: int) -> None:
+    """Put a player into a team's lineup for a game, as the lineups parser would from an active list."""
+    with visit(paths) as db:
+        db.execute(
+            "INSERT INTO pregame.lineups (game_id, team_id, player_id, lineup_type, is_active, known_at, "
+            "is_backfill, source, source_file_id, parser_version, loaded_at) "
+            "VALUES (?, ?, ?, 'expected', true, ?, false, 'nba_lineups', 0, 1, ?)",
+            [game.game_id, team_id, player_id, NOW, NOW],
+        )
 
 
 def list_gap(paths: Paths, game: SavedGame, endpoint: str, kind: str, source: str = "nba_stats") -> None:

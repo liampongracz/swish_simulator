@@ -13,7 +13,8 @@ import typer
 
 from swish.common import Runtime, SystemClock, report_run
 from swish.db import visit
-from swish.parsers import game_load, queries, worklist
+from swish.parsers import game_load, names, queries, worklist
+from swish.parsers.builders import player_names
 from swish.parsers.load_games import GamesReport, Versions, load_games
 from swish.parsers.load_injuries import InjuriesReport, load_injury_reports
 from swish.parsers.load_lineups import load_lineups
@@ -37,7 +38,7 @@ from swish.parsers.sources import (
 app = typer.Typer(
     help=(
         "The parsers: load the schedule, players, games, injury reports, referees, lineups and odds from "
-        "the raw archive into the database."
+        "the raw archive into the database, and match the names in them to players."
     ),
     no_args_is_help=True,
 )
@@ -311,13 +312,6 @@ def _injuries_report(report: InjuriesReport) -> None:
             typer.echo(f"    {reason}: {_many(count, 'row')}")
         if len(report.uncategorized) > NAMED:
             typer.echo(f"    and {len(report.uncategorized) - NAMED:,} more")
-    if report.files:
-        typer.echo(
-            f"Reading took {report.read_seconds / report.files:.2f} seconds a report, "
-            f"{report.slowest_seconds:.2f} for the slowest. The run took {report.seconds:,.0f} seconds."
-        )
-    if report.left:
-        typer.echo(f"{_many(report.left, 'report')} still to read.")
 
 
 @app.command("injuries")
@@ -331,7 +325,8 @@ def injuries_command(
     status and the reason as printed, and one row for each team that hadn't filed yet.
 
     A report is loaded whole or not at all. Rows of a game that isn't on the schedule are left out
-    and counted. Run `swish parse schedule` first, since a row needs its game in core.games.
+    and counted. Run `swish parse schedule` first, since a row needs its game in core.games. Then
+    each name is matched to a player, as `swish parse names` does.
     """
     runtime: Runtime = context.obj
     parsers = runtime.settings.parsers
@@ -342,6 +337,13 @@ def injuries_command(
         typer.echo("No injury report is waiting to be read.")
         return
     _injuries_report(report)
+    _players_line(player_names.build(runtime.paths, [player_names.INJURIES]), player_names.INJURIES)
+    typer.echo(
+        f"Reading took {report.read_seconds / report.files:.2f} seconds a report, "
+        f"{report.slowest_seconds:.2f} for the slowest. The run took {report.seconds:,.0f} seconds."
+    )
+    if report.left:
+        typer.echo(f"{_many(report.left, 'report')} still to read.")
     _failures(report.failures)
     report_run(
         rows=report.rows,
@@ -521,8 +523,9 @@ def odds_command(
 ) -> None:
     """Load the prices in each saved response from The Odds API into market.odds_snapshots and
     market.odds: one snapshot for each game a response has pre-game prices for, and one row for each
-    price. Then remove the snapshots taken after a game's real tip, and label the rest: morning,
-    afternoon, pre_tip, closing or interval.
+    price. Then remove the snapshots taken after a game's real tip, label the rest morning, afternoon,
+    pre_tip, closing or interval, and match each player's name to a player, as `swish parse names`
+    does.
 
     Run `swish parse schedule` first, since a snapshot needs its game in core.games. The real tips come
     from `swish parse games`.
@@ -547,6 +550,7 @@ def odds_command(
         typer.echo(f"Removed {_many(built.in_play, 'snapshot')} taken at or after the real tip of its game.")
     typer.echo(f"Labels set or changed on {_many(built.relabeled, 'snapshot')}.")
     if report.files:
+        _players_line(player_names.build(runtime.paths, [player_names.ODDS]), player_names.ODDS)
         typer.echo(f"The run took {report.seconds:,.0f} seconds.")
     if report.left:
         typer.echo(f"{_many(report.left, 'response')} still to read.")
@@ -559,6 +563,104 @@ def odds_command(
     )
     if report.failures:
         raise typer.Exit(1)
+
+
+# What each source's rows are called, for the lines about names.
+NAMED_IN = {player_names.INJURIES: "The injury reports", player_names.ODDS: "The prop odds"}
+MATCHED_BY = (
+    (names.EXACT, "by the name itself"),
+    (names.MANUAL, "by a line of the seed file"),
+    (names.SHORTENED, "by a first name cut short"),
+    (names.SHARED, "to more than one player, each on his team"),
+)
+
+
+def _season(season: int) -> str:
+    return f"{season}-{(season + 1) % 100:02d}"
+
+
+def _players_line(built: player_names.Built, source: str) -> None:
+    """One line on the players a parser's new rows were given."""
+    if built.no_players:
+        typer.echo(
+            "No name was matched to a player, since ref.players is empty. Run `swish parse reference`, "
+            "then `swish parse names`."
+        )
+        return
+    found = built.sources[source]
+    waiting = (
+        f" {_many(len(found.waiting), 'name waits', 'names wait')} for review: run `swish parse names` "
+        "to see them."
+        if found.waiting
+        else ""
+    )
+    typer.echo(
+        f"Players: {_many(found.rows_changed, 'row')} given a player, "
+        f"{found.names - len(found.waiting):,} of {_many(found.names, 'name')} matched.{waiting}"
+    )
+
+
+def _waiting_line(waiting: player_names.Waiting) -> str:
+    seasons = _season(waiting.first_season)
+    if waiting.last_season != waiting.first_season:
+        seasons += f" to {_season(waiting.last_season)}"
+    if waiting.fits:
+        why = f"{len(waiting.fits)} players fit: {' and '.join(waiting.fits)}."
+    elif waiting.suggested is not None:
+        why = f"Nearest: {waiting.suggested_name} ({waiting.suggested})."
+    else:
+        why = (
+            "Nobody near it is on the team."
+            if waiting.source == player_names.INJURIES
+            else ("Nobody near it is in the game.")
+        )
+    return f'  {waiting.source}: "{waiting.name}", {_many(waiting.rows, "row")}, {seasons}. {why}'
+
+
+@app.command("names")
+def names_command(context: typer.Context) -> None:
+    """Match every name on the injury reports and in the prop odds to a player again, and show the
+    names that wait for review.
+
+    A name is matched to the one player it fits on the team, or in the game, it is printed for. Each
+    row of pregame.injury_reports and market.odds gets its player, and ref.id_map gets a row for each
+    name. Run it after `swish parse reference` and `swish parse games`, and after a change to
+    database/seeds/ref.player_names.csv. The injury report and odds parsers run it for their own rows.
+    """
+    runtime: Runtime = context.obj
+    built = player_names.build(runtime.paths)
+    if built.no_players:
+        typer.echo("ref.players is empty, so no name can be matched. Run `swish parse reference` first.")
+        raise typer.Exit(1)
+    waiting = []
+    for source, found in built.sources.items():
+        if not found.names:
+            typer.echo(f"{NAMED_IN[source]}: no names.")
+            continue
+        matched = [f"{found.matched[method]:,} {how}" for method, how in MATCHED_BY if found.matched[method]]
+        typer.echo(
+            f"{NAMED_IN[source]}: {_many(found.names, 'name')} on {_many(found.rows, 'row')}. "
+            f"Matched: {', '.join(matched) or 'none'}. Waiting for review: {len(found.waiting):,}."
+        )
+        typer.echo(
+            f"  {_many(found.rows_changed, 'row')} given a player or another one. "
+            f"{_many(found.rows_without, 'row has', 'rows have')} a name and no player."
+        )
+        waiting += found.waiting
+    if waiting:
+        typer.echo("Waiting for review:")
+        for each in waiting[:NAMED]:
+            typer.echo(_waiting_line(each))
+        if len(waiting) > NAMED:
+            typer.echo(f"  and {len(waiting) - NAMED:,} more, in ref.id_map")
+        typer.echo(
+            "To match a name, add a line with it and the player's ID to database/seeds/ref.player_names.csv, "
+            "then run `swish db seed` and `swish parse names`."
+        )
+    report_run(
+        rows=sum(found.rows_changed for found in built.sources.values()),
+        message=f"{_many(sum(found.names for found in built.sources.values()), 'name')} looked at",
+    )
 
 
 @app.command("status")
@@ -579,6 +681,7 @@ def status_command(context: typer.Context) -> None:
         [(from_page, from_box, no_official)] = db.execute(queries.REFEREE_COUNTS).fetchall()
         [(expected, confirmed, actual, lineup_rows)] = db.execute(queries.LINEUP_COUNTS).fetchall()
         odds_counts = db.execute(queries.ODDS_COUNTS).fetchall()
+        name_counts = db.execute(queries.ID_MAP_COUNTS).fetchall()
 
     counts: dict[str, Counter[str]] = {name: Counter() for name in dict.fromkeys(PARSERS.values())}
     no_parser = 0
@@ -648,6 +751,13 @@ def status_command(context: typer.Context) -> None:
             f"  {season}-{(season + 1) % 100:02d} {market_set:<10} {_many(snapshots, 'snapshot')} of "
             f"{_many(with_odds, 'game')}, {_many(prices, 'price')}, {with_close:,} with a closing "
             f"snapshot{late_closes}"
+        )
+    typer.echo("ref.id_map, the names matched to players:")
+    if not name_counts:
+        typer.echo("  empty")
+    for source, matched, shared, waiting in name_counts:
+        typer.echo(
+            f"  {source:<10} {_many(matched + shared, 'name')} matched, {waiting:,} waiting for review"
         )
     if failed:
         typer.echo(f"{_many(len(failed), 'game')} couldn't be loaded on the last try:")

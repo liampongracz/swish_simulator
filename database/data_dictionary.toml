@@ -272,6 +272,28 @@ source_file_id = "The archive file his newest game's row came from, in ops.sourc
 parser_version = "Version of the parser that wrote that row"
 loaded_at = "When that row was written"
 
+[ref.player_names]
+about = "Another name a source uses for a player, loaded from a seed file kept by hand: a nickname, a given name, a misspelling, or the name of a player ref.players doesn't list. The player names builder reads it. A line never matches a name on its own: the player must also be on the team, or in the game, the name is printed for."
+key = ["source", "name"]
+
+[ref.player_names.columns]
+source = "The provider that uses the name, as in ops.source_files, or all for a name that means the same player in every source"
+name = "The name, first name first, such as Nicolas Claxton for Nic Claxton. It is matched with its case, accents, punctuation and suffix set aside"
+player_id = "The player, by the NBA's ID"
+
+[ref.id_map]
+about = "One row per name a source prints for a player: the player it was matched to and how, or no player while the name waits on the review list. The player names builder makes a source's rows again on each run, from every name in pregame.injury_reports and market.odds. The match that counts is the player_id on each row of those tables, since a name is matched within a team or a game."
+key = ["entity_type", "source", "source_id"]
+
+[ref.id_map.columns]
+entity_type = "player. The teams, games and officials of other sources are matched without this table"
+source = "The provider that prints the name, as in ops.source_files: nba_injury or odds_api"
+source_id = "The name exactly as the source prints it"
+nba_id = "The NBA's ID for the player the name was matched to. Null while the name waits for review, and for a shared name"
+suggested_nba_id = "For a name waiting for review, the nearest player: the one with the same last name wherever the name was printed. It is shown on the review list and never used"
+match_method = "exact, manual, shortened or shared: a match_method in ref.codes. Null while the name waits for review"
+is_verified = "Checked by hand: true for a manual match"
+
 [core.games]
 about = "One row per game on the schedule: preseason, regular season, NBA Cup final, play-in and playoffs. All-Star games, games against teams from outside the NBA and games whose teams aren't set yet are left out."
 key = ["game_id"]

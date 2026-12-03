@@ -747,6 +747,97 @@ SET_SNAPSHOT_LABELS = """
     WHERE snapshot.snapshot_id = new.snapshot_id
 """
 
+# What the player names builder reads: the players, the other names the seed file gives them, and who
+# each team has listed in a season, in its box scores and its lineups.
+PLAYER_FULL_NAMES = "SELECT player_id, full_name FROM ref.players"
+
+OTHER_PLAYER_NAMES = "SELECT source, name, player_id FROM ref.player_names"
+
+TEAM_LISTS = """
+    SELECT DISTINCT game.season, listed.team_id, listed.player_id
+    FROM (
+        SELECT game_id, team_id, player_id FROM core.player_games
+        UNION ALL
+        SELECT game_id, team_id, player_id FROM pregame.lineups
+    ) AS listed
+    JOIN core.games AS game USING (game_id)
+"""
+
+# Every name on the injury reports, by the season and the team it is printed under.
+INJURY_NAMES = """
+    SELECT game.season, report.team_id, report.player_name_raw, count(*)
+    FROM pregame.injury_reports AS report
+    JOIN core.games AS game USING (game_id)
+    WHERE report.player_name_raw <> ''
+    GROUP BY ALL
+    ORDER BY ALL
+"""
+
+# Every name in the prop odds, by the game it is priced in.
+PROP_NAMES = """
+    SELECT snapshot.game_id, game.season, game.home_team_id, game.away_team_id, odds.player_name, count(*)
+    FROM market.odds AS odds
+    JOIN market.odds_snapshots AS snapshot USING (snapshot_id)
+    JOIN core.games AS game USING (game_id)
+    WHERE odds.player_name IS NOT NULL
+    GROUP BY ALL
+    ORDER BY ALL
+"""
+
+# Write the player each name was matched to, on the rows that lack him or have another. A name that
+# was matched to nobody loses the player it had.
+SET_INJURY_PLAYERS = """
+    UPDATE pregame.injury_reports AS report
+    SET player_id = found.player_id
+    FROM (
+        SELECT unnest(CAST(? AS INTEGER[])) AS season, unnest(CAST(? AS INTEGER[])) AS team_id,
+               unnest(CAST(? AS VARCHAR[])) AS name, unnest(CAST(? AS INTEGER[])) AS player_id
+    ) AS found, core.games AS game
+    WHERE report.game_id = game.game_id
+      AND game.season = found.season
+      AND report.team_id = found.team_id
+      AND report.player_name_raw = found.name
+      AND report.player_id IS DISTINCT FROM found.player_id
+"""
+
+SET_ODDS_PLAYERS = """
+    UPDATE market.odds AS odds
+    SET player_id = found.player_id
+    FROM (
+        SELECT unnest(CAST(? AS VARCHAR[])) AS game_id, unnest(CAST(? AS VARCHAR[])) AS name,
+               unnest(CAST(? AS INTEGER[])) AS player_id
+    ) AS found, market.odds_snapshots AS snapshot
+    WHERE odds.snapshot_id = snapshot.snapshot_id
+      AND snapshot.game_id = found.game_id
+      AND odds.player_name = found.name
+      AND odds.player_id IS DISTINCT FROM found.player_id
+"""
+
+DELETE_ID_MAP = "DELETE FROM ref.id_map WHERE entity_type = ? AND source = ?"
+
+INSERT_ID_MAP = _insert_lists(
+    "ref.id_map",
+    (
+        "entity_type VARCHAR",
+        "source VARCHAR",
+        "source_id VARCHAR",
+        "nba_id VARCHAR",
+        "suggested_nba_id VARCHAR",
+        "match_method VARCHAR",
+        "is_verified BOOLEAN",
+    ),
+)
+
+# The names matched to a player, the shared names and the names waiting for review, by source.
+ID_MAP_COUNTS = """
+    SELECT source, count(nba_id), count(*) FILTER (WHERE match_method = 'shared'),
+           count(*) FILTER (WHERE match_method IS NULL)
+    FROM ref.id_map
+    WHERE entity_type = 'player'
+    GROUP BY source
+    ORDER BY source
+"""
+
 # Snapshots, prices and games by market set and season, and the games with a closing snapshot.
 ODDS_COUNTS = """
     SELECT game.season, snapshot.market_set, count(*), sum(snapshot.prices),

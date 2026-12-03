@@ -11,7 +11,8 @@ seven columns or has a status it doesn't know. Here every row is tied to a game 
   passed the file is marked like any other.
 - **The team** must be one of the game's two. A team the seed file doesn't know, or one that isn't in
   the game it is printed under, fails the file.
-- **The player** is kept by his printed name. Matching names to players is a later step.
+- **The player** is kept by his printed name. The player names builder gives the row its ``player_id``
+  afterwards.
 - **The reason** gets its category from the keywords in ref.reason_keywords.
 
 A report is known by the time printed on it. Where two files hold the same report, the one fetched

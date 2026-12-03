@@ -2,7 +2,7 @@
 
 import csv
 
-from swish.parsers import game_load, possessions, reasons
+from swish.parsers import game_load, names, possessions, reasons
 from swish.parsers.builders import snapshot_labels
 from swish.parsers.sources import box_scores, events, injury_reports, lineups, odds, referees
 from tests.helpers import REPO_ROOT
@@ -57,3 +57,7 @@ def test_every_market_set_snapshot_label_and_outcome_is_in_the_seed_file() -> No
     assert seeded("market_set") == list(odds.MARKET_SETS)
     assert seeded("snapshot_label") == list(snapshot_labels.LABELS)
     assert seeded("odds_outcome") == list(odds.OUTCOMES)
+
+
+def test_every_way_a_name_is_matched_to_a_player_is_in_the_seed_file() -> None:
+    assert seeded("match_method") == list(names.MATCH_METHODS)

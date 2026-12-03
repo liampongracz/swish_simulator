@@ -127,3 +127,7 @@ odds_outcome,dunk,The first basket is a dunk,8,true
 odds_outcome,three_pointer,The first basket is a three-pointer,9,true
 odds_outcome,free_throw,The first basket is a free throw,10,true
 odds_outcome,other_shot,The first basket is any other shot,11,true
+match_method,exact,The name is the player's name in ref.players,1,true
+match_method,manual,A line of the seed file ref.player_names gives the player that name,2,true
+match_method,shortened,"The first name is cut short, as in G Antetokounmpo, and one player in the game fits",3,true
+match_method,shared,"The name means one player on one team and another elsewhere, so the row names no player",4,true

@@ -1,6 +1,6 @@
 """The swish parse commands: what a person types to load the schedule and the players."""
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -27,16 +27,22 @@ from tests.parsers.helpers import (
     PROPS_PRE_TIP,
     REPORT_2022,
     REPORT_2026,
+    REPORT_SPURS,
     SCHEDULE_2023,
     SCHEDULE_2026,
     SECOND_PLAY_BY_PLAY,
     SPURS_ROCKETS,
     WARRIORS_HORNETS,
+    WIZARDS,
+    SavedGame,
     changed,
     fetched_at,
     game_file,
+    game_players,
     injury_report,
     lineups_copy,
+    list_in_box_score,
+    list_players,
     raw,
     referee_page,
     rows,
@@ -178,6 +184,8 @@ def test_the_status_command_shows_the_files_and_the_tables(paths: Paths) -> None
         "0 rows.",
         "market.odds_snapshots, by the season of the game:",
         "  empty",
+        "ref.id_map, the names matched to players:",
+        "  empty",
     ]
 
     clock = FakeClock(FETCHED)
@@ -222,6 +230,8 @@ def test_the_status_command_shows_the_files_and_the_tables(paths: Paths) -> None
         "pregame.lineups: 0 games with an expected lineup, 0 with a confirmed one and 0 with the actual one, "
         "0 rows.",
         "market.odds_snapshots, by the season of the game:",
+        "  empty",
+        "ref.id_map, the names matched to players:",
         "  empty",
     ]
 
@@ -349,6 +359,8 @@ def test_the_games_command_ends_badly_when_a_game_cannot_be_loaded(paths: Paths)
         "0 rows.",
         "market.odds_snapshots, by the season of the game:",
         "  empty",
+        "ref.id_map, the names matched to players:",
+        "  empty",
         "1 game couldn't be loaded on the last try:",
         f"  0022500615, held at box_scores: {why}",
     ]
@@ -402,6 +414,13 @@ def test_the_games_command_counts_the_later_fixes_and_names_a_game_that_differs(
 
     assert "1 game didn't pass the check action_types, which is written in ops.game_loads:" in said
     assert "An action the parser doesn't know, kept as it arrived in 1 game: drone" in said
+
+
+# What a parser says of its names before `swish parse reference` has run.
+NO_PLAYERS = (
+    "No name was matched to a player, since ref.players is empty. Run `swish parse reference`, then "
+    "`swish parse names`."
+)
 
 
 def save_report(paths: Paths, clock: FakeClock, name: str, content: bytes | None = None) -> int:
@@ -462,9 +481,10 @@ def test_the_injuries_command_loads_each_report_and_says_what_it_left_out(paths:
         "    2022-04-17 NOP@PHX: 4 rows",
     ]
     assert said[11] == "    2026-05-08 SAS@MIN: 4 rows"
-    assert said[12].startswith("Reading took 0.") and "The run took" in said[12]
-    assert said[13] == "1 file couldn't be read:"
-    assert "The report can't be opened as a PDF" in said[14]
+    assert said[12] == NO_PLAYERS
+    assert said[13].startswith("Reading took 0.") and "The run took" in said[13]
+    assert said[14] == "1 file couldn't be read:"
+    assert "The report can't be opened as a PDF" in said[15]
     assert run("injuries") == "No injury report is waiting to be read.\n"
 
     status = run("status").splitlines()
@@ -688,18 +708,104 @@ def test_the_odds_command_loads_the_snapshots_and_labels_them(paths: Paths) -> N
         "    2026-01-21 Indiana Pacers at Boston Celtics, in 3 responses",
         "    2026-01-21 Oklahoma City Thunder at Milwaukee Bucks, in 3 responses",
         "Labels set or changed on 2 snapshots.",
+        NO_PLAYERS,
         "1 file couldn't be read:",
     ]
     assert "The file isn't JSON" in said[-1]
 
     status = run("status").splitlines()
     assert "  odds            4 parsed, 1 failed" in status
-    assert status[-3:] == [
+    assert status[-5:] == [
         "market.odds_snapshots, by the season of the game:",
         "  2025-26 game_lines 2 snapshots of 1 game, 112 prices, 1 with a closing snapshot",
         "  2025-26 props      1 snapshot of 1 game, 1,938 prices, 1 with a closing snapshot, 1 of them late",
+        "ref.id_map, the names matched to players:",
+        "  empty",
     ]
     assert run("odds").splitlines() == [
         "No odds response is waiting to be read.",
         "Labels set or changed on 0 snapshots.",
+    ]
+
+
+def test_the_names_command_matches_every_name_and_lists_the_ones_that_wait(paths: Paths) -> None:
+    assert run("names", code=1) == (
+        "ref.players is empty, so no name can be matched. Run `swish parse reference` first.\n"
+    )
+
+    # San Antonio at Houston: its box scores, the injury report of that evening and its props.
+    clock = FakeClock(datetime(2026, 1, 21, 9, tzinfo=UTC))
+    save_game(paths, clock, SPURS_ROCKETS)
+    list_players(paths, game_players(SPURS_ROCKETS))
+    run("games")
+    save(
+        paths,
+        clock,
+        "injury_report",
+        injury_report(REPORT_SPURS),
+        source="nba_injury",
+        season="2025-26",
+        label="report-0530PM",
+        extension="pdf",
+    )
+    slot_at = datetime(2026, 1, 21, 0, 45, tzinfo=UTC)
+    save(
+        paths,
+        FakeClock(datetime(2026, 11, 25, 3, 34, 41, tzinfo=UTC)),
+        "historical_event_odds",
+        raw(PROPS_PRE_TIP),
+        source="odds_api",
+        params={"date": str(slot_at)},
+        slot_at=slot_at,
+    )
+
+    assert "Players: 9 rows given a player, 9 of 9 names matched." in run("injuries").splitlines()
+    assert "Players: 1,938 rows given a player, 17 of 17 names matched." in run("odds").splitlines()
+    assert run("names").splitlines() == [
+        "The injury reports: 9 names on 9 rows. Matched: 9 by the name itself. Waiting for review: 0.",
+        "  0 rows given a player or another one. 0 rows have a name and no player.",
+        "The prop odds: 17 names on 1,938 rows. Matched: 17 by the name itself. Waiting for review: 0.",
+        "  0 rows given a player or another one. 0 rows have a name and no player.",
+    ]
+
+    # The reports of 2024-25 printed Bub Carrington as Carlton, and a report of that season printed a
+    # two-way player of the 76ers who never got into a game.
+    game = SavedGame("0022400456", 2024, date(2025, 1, 1), 1610612741, WIZARDS, 0, 107, 125)
+    schedule_game(paths, game, venue_id=None)
+    list_players(paths, {1642267: "Bub Carrington"})
+    list_in_box_score(paths, game, WIZARDS, 1642267)
+    for name in ("Carrington, Carlton", "Tubelis, Azuolas"):
+        rows(
+            paths,
+            "INSERT INTO pregame.injury_reports (report_at, game_id, team_id, player_name_raw, status, "
+            "source, source_file_id, parser_version, loaded_at) VALUES (?, ?, ?, ?, 'out', 'nba_injury', 0, "
+            "1, ?) RETURNING game_id",
+            NOW,
+            game.game_id,
+            WIZARDS,
+            name,
+            NOW,
+        )
+
+    assert run("names").splitlines()[:2] == [
+        "The injury reports: 11 names on 11 rows. Matched: 9 by the name itself, 1 by a line of the seed "
+        "file. Waiting for review: 1.",
+        "  1 row given a player or another one. 1 row has a name and no player.",
+    ]
+    rows(paths, "DELETE FROM ref.player_names WHERE name = 'Carlton Carrington' RETURNING name")
+    assert run("names").splitlines() == [
+        "The injury reports: 11 names on 11 rows. Matched: 9 by the name itself. Waiting for review: 2.",
+        "  1 row given a player or another one. 2 rows have a name and no player.",
+        "The prop odds: 17 names on 1,938 rows. Matched: 17 by the name itself. Waiting for review: 0.",
+        "  0 rows given a player or another one. 0 rows have a name and no player.",
+        "Waiting for review:",
+        '  nba_injury: "Carrington, Carlton", 1 row, 2024-25. Nearest: Bub Carrington (1642267).',
+        '  nba_injury: "Tubelis, Azuolas", 1 row, 2024-25. Nobody near it is on the team.',
+        "To match a name, add a line with it and the player's ID to database/seeds/ref.player_names.csv, "
+        "then run `swish db seed` and `swish parse names`.",
+    ]
+    assert run("status").splitlines()[-3:] == [
+        "ref.id_map, the names matched to players:",
+        "  nba_injury 9 names matched, 2 waiting for review",
+        "  odds_api   17 names matched, 0 waiting for review",
     ]

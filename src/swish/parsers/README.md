@@ -5,18 +5,20 @@ The nine source parsers, the five builders, name matching and the checks.
 - Design: [Parsers](https://docs.google.com/document/d/1dSMqilE7oqz1ozIgC_x8L93159iwZ1p5DiAaTuVWcJY/edit?tab=t.33b8djgqasby)
 - May import from: common, db and archive.
 
-**Status:** parser step R7, in part. The schedule and reference parsers are built, with team matching and the
+**Status:** parser step R7. The schedule and reference parsers are built, with team matching and the
 schedule context builder, and so are the box score and rotation parsers and the officials builder. The
 event parser reads each game's play-by-play, puts the NBA's later fixes on it, works out who is on the
 floor, builds possessions, chances and stints, and loads them with the game's actions when the game
 passes the box score test. Of the 6,916 games in the archive on 2026-12-03, 6,888 pass. The injury
 report parser reads each report's PDF into `pregame.injury_reports`: all 27,117 reports in the archive
-on 2026-12-03 are read. Three of step R7's four parts are here. The referee parser reads each saved version of
+on 2026-12-03 are read. Step R7's four parts are here. The referee parser reads each saved version of
 the referee assignments page into `pregame.referee_assignments`. The lineups parser reads the daily
 lineups file into `pregame.lineups`: each team's expected five, active list and confirmed five, from the
 time each was first seen. The odds parser reads every saved response from The Odds API into
 `market.odds_snapshots` and `market.odds`, leaves out the games that had started, and labels each
-game's morning, afternoon, pre-tip and closing snapshots.
+game's morning, afternoon, pre-tip and closing snapshots. The player names builder gives each row of
+an injury report and each prop price its player, and keeps the names that fit nobody on a review list
+in `ref.id_map`.
 
 ## The commands
 
@@ -29,6 +31,7 @@ game's morning, afternoon, pre-tip and closing snapshots.
 | `swish parse referees` | Loads each saved version of the referee assignments page into `pregame.referee_assignments`: one row per official per game per version, with his role. Then matches the officials to `ref.officials` and gives every game no saved page lists its crew from the box score. |
 | `swish parse lineups` | Loads what the daily lineups file said of each team into `pregame.lineups`: one row per player each time a team's entry changed, with whether he starts and whether he is active. Then writes the actual lineup of each loaded game, from its box score. |
 | `swish parse odds` | Loads the prices in each saved response from The Odds API: one row in `market.odds_snapshots` for each game a response has pre-game prices for, and one row in `market.odds` for each price. Then removes the snapshots taken after a game's real tip and labels the rest. Says what it left out: games that had started, games that aren't on the schedule, and books, markets and outcomes the seed files don't have. A long work list is read by several processes at once. `--limit` reads that many responses, oldest first. |
+| `swish parse names` | Matches every name on the injury reports and in the prop odds to a player again: writes the player on each row of `pregame.injury_reports` and `market.odds`, and one row per name in `ref.id_map`. Shows the names that wait for review, each with the nearest player. The injury report and odds parsers run it for their own rows after a load. |
 | `swish parse status` | Shows the files each parser has read or still has to read, what the tables hold, how many games and injury reports are loaded in each season, and the games that couldn't be loaded. Changes nothing. |
 
 Run `swish db migrate` and `swish db seed` first: the teams, their names, the arenas and the codes come
@@ -36,7 +39,12 @@ from the seed files in `database/seeds`. In dev, run `swish archive sync` as wel
 archive's files in dev's database. Each command reads only the files still on its work list, so it is
 safe to run twice. In dev the files are read from the live archive and the rows go into dev's database.
 Run `swish parse schedule` before `swish parse games` and `swish parse injuries`: a game needs its row
-in `core.games`, and so does an injury report's row.
+in `core.games`, and so does an injury report's row. A name is matched among the players a team has
+listed, so `swish parse reference` and `swish parse games` come before `swish parse names`.
+
+To match a name that waits for review, add a line to `database/seeds/ref.player_names.csv` with the
+source or `all`, the name first name first, and the player's NBA ID. Then run `swish db seed` and
+`swish parse names`.
 
 ## How a parser is put together
 
@@ -84,8 +92,11 @@ for step R5's, with the measured pass rate and the games that are held, and
 two layouts and what was measured over every report in the archive, and
 [the referee page](../../../docs/decisions/2026-12-03-the-referee-page.md) and
 [the lineups file](../../../docs/decisions/2026-12-03-the-lineups-file.md) for the first two parts of
-step R7, and [the odds](../../../docs/decisions/2026-12-03-the-odds.md) for the third, with the label
-rules and how they fall on three seasons of snapshots.
+step R7, [the odds](../../../docs/decisions/2026-12-03-the-odds.md) for the third, with the label
+rules and how they fall on three seasons of snapshots, and
+[matching names to players](../../../docs/decisions/2026-12-03-matching-names-to-players.md) for the
+fourth, with the rules, what was measured over every stored name, and where the build departs from the
+design.
 
 ## What is here
 
@@ -93,7 +104,7 @@ rules and how they fall on three seasons of snapshots.
 | --- | --- |
 | `cli.py` | The `swish parse` commands. |
 | `worklist.py` | Which archive files a parser still has to read, how it marks them, and how it reads one from the archive of record. |
-| `names.py` | Cleaning a name, matching a team's name or code to its NBA ID through `ref.team_names`, and matching an official's name to his ID. |
+| `names.py` | Cleaning a name, matching a team's name or code to its NBA ID through `ref.team_names`, matching an official's name to his ID, and saying which player a printed name fits among those it could mean. |
 | `seeds.py` | The seed tables the parsers read: the teams with their names, and the arenas with theirs. |
 | `sources/schedule.py` | The schedule parser: which listed games become games, and what is read of each. |
 | `load_schedule.py` | Writes each season's newest schedule into `core.games` and `core.team_games`, matches arenas and marks neutral sites. |
@@ -123,6 +134,7 @@ rules and how they fall on three seasons of snapshots.
 | `sources/lineups.py` | The lineups file reader: each team's entry in one copy, as one line a player. |
 | `load_lineups.py` | Reads a day's copies in order and writes a team's entry each time it changes. |
 | `builders/actual_lineups.py` | Writes each loaded game's actual lineup, from its box score. |
+| `builders/player_names.py` | Gives each row of an injury report and each prop price its player, from the players the team or the game's two teams have listed, and makes `ref.id_map` again with the names that wait for review. |
 | `sources/odds.py` | The odds reader: the games in one response from The Odds API, each with its prices as columns, and what was left out. |
 | `load_odds.py` | Ties each game a response lists to its game, and writes a snapshot and its prices for each one that hadn't started. A long work list is read by several processes at once. |
 | `builders/snapshot_labels.py` | Removes the snapshots taken after a game's real tip, and labels each game's morning, afternoon, pre-tip and closing snapshots. |
