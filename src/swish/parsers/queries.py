@@ -36,6 +36,113 @@ def mark_files(rows: int) -> str:
     return _MARK_FILES.format(rows=", ".join([_ONE_MARK] * rows))
 
 
+_DUE_FILES = """
+    SELECT count(*)
+    FROM ops.source_files
+    WHERE (source, endpoint) IN ({kinds})
+      AND (parse_status = 'pending' OR (parser = ? AND coalesce(parser_version, 0) < ?))
+"""
+
+
+def due_files(kinds: int) -> str:
+    """How many files of ``kinds`` pairs of a source and an endpoint a parser still has to read. The
+    values are the pairs, then the parser and its version."""
+    return _DUE_FILES.format(kinds=", ".join(["(?, ?)"] * kinds))
+
+
+# The full rebuild.
+
+# Every table of the schemas that are built from the archive and the seed files.
+BUILT_TABLES = """
+    SELECT schema_name, table_name
+    FROM duckdb_tables()
+    WHERE database_name = current_database() AND NOT internal
+      AND schema_name IN ('ref', 'core', 'pregame', 'market')
+    ORDER BY schema_name, table_name
+"""
+
+TABLE_COLUMNS = """
+    SELECT column_name
+    FROM duckdb_columns()
+    WHERE database_name = current_database() AND schema_name = ? AND table_name = ?
+    ORDER BY column_index
+"""
+
+
+def _quoted(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def table_fingerprint(schema: str, table: str, columns: list[str]) -> str:
+    """How many rows a table has, and a number worked out from every value in the given columns. Two
+    tables with the same rows give the same pair, whatever order the rows are in."""
+    names = ", ".join(_quoted(column) for column in columns)
+    return (
+        "SELECT count(*), CAST(bit_xor(hash(each_row)) AS VARCHAR) "
+        f"FROM (SELECT {names} FROM {_quoted(schema)}.{_quoted(table)}) AS each_row"
+    )
+
+
+def delete_rows(schema: str, table: str) -> str:
+    return f"DELETE FROM {_quoted(schema)}.{_quoted(table)}"
+
+
+# Put every file a parser has read, skipped or failed on back on its work list. A file a collector's
+# check turned down has no parser, and stays skipped.
+RESET_MARKS = """
+    UPDATE ops.source_files
+    SET parse_status = 'pending', parse_error = NULL, parser = NULL, parser_version = NULL, parsed_at = NULL
+    WHERE parser IS NOT NULL
+"""
+
+# The same counts, with how many of each were fetched before a moment.
+FILE_STANDING = """
+    SELECT source, endpoint, parse_status, parser, parser_version, count(*),
+           count(*) FILTER (WHERE fetched_at < ?)
+    FROM ops.source_files
+    GROUP BY ALL
+    ORDER BY ALL
+"""
+
+# By parser: the files fetched since a moment that couldn't be read, with the newest and its error.
+FAILED_LATELY = """
+    SELECT parser, count(*), arg_max(path, fetched_at), arg_max(parse_error, fetched_at)
+    FROM ops.source_files
+    WHERE parse_status = 'failed' AND parser IS NOT NULL AND fetched_at >= ?
+    GROUP BY parser
+    ORDER BY parser
+"""
+
+# Every game whose newest load is held, and whether no load of it was held before a moment.
+HELD_SINCE = """
+    SELECT game.game_id, game.game_date, load.held_at_step, load.message,
+           (SELECT min(started_at) FROM ops.game_loads AS first
+            WHERE first.game_id = load.game_id AND first.held_at_step IS NOT NULL) >= ?
+    FROM ops.game_loads AS load
+    JOIN core.games AS game USING (game_id)
+    WHERE load.held_at_step IS NOT NULL
+      AND load.load_id = (SELECT max(load_id) FROM ops.game_loads AS other WHERE other.game_id = load.game_id)
+    ORDER BY game.game_date, game.game_id
+"""
+
+# Games whose newest load since a moment went through in full.
+LOADED_SINCE = """
+    SELECT count(*)
+    FROM ops.game_loads AS load
+    WHERE load.held_at_step IS NULL AND load.started_at >= ?
+      AND load.load_id = (SELECT max(load_id) FROM ops.game_loads AS other WHERE other.game_id = load.game_id)
+"""
+
+# Final games played before a day that no load has tried, leaving the preseason out.
+NOT_TRIED_BEFORE = """
+    SELECT count(*)
+    FROM core.games AS game
+    WHERE game.status = 'final' AND game.season_type <> 'preseason' AND game.game_date < ?
+      AND NOT EXISTS (SELECT 1 FROM ops.game_loads AS load WHERE load.game_id = game.game_id)
+"""
+
+ANY_GAME = "SELECT count(*) FROM (SELECT 1 FROM core.games LIMIT 1)"
+
 FILE_COUNTS = """
     SELECT source, endpoint, parse_status, parser, parser_version, count(*)
     FROM ops.source_files

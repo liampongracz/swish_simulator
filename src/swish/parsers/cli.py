@@ -5,7 +5,10 @@ where a stopped run left off. In dev the files are read from the live archive, w
 record, and the rows go into dev's database.
 """
 
+import time
 from collections import Counter
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated
 
@@ -13,8 +16,9 @@ import typer
 
 from swish.common import Runtime, SystemClock, report_run
 from swish.db import visit
-from swish.parsers import game_load, names, queries, worklist
+from swish.parsers import game_load, names, queries, rebuild, standing, worklist
 from swish.parsers.builders import player_names
+from swish.parsers.errors import ParserError
 from swish.parsers.load_games import GamesReport, Versions, load_games, read_corrections
 from swish.parsers.load_injuries import InjuriesReport, load_injury_reports
 from swish.parsers.load_lineups import load_lineups
@@ -23,17 +27,12 @@ from swish.parsers.load_referees import load_referees
 from swish.parsers.load_reference import load_reference
 from swish.parsers.load_schedule import load_schedules
 from swish.parsers.sources import (
-    box_scores,
-    events,
     injury_reports,
     lineups,
     odds,
     referees,
-    reference,
-    rotation,
-    schedule,
-    stats_events,
 )
+from swish.parsers.standing import PARSERS
 
 app = typer.Typer(
     help=(
@@ -43,19 +42,6 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 
-# Every kind of file a parser reads so far, with the parser's name.
-PARSERS = {
-    **dict.fromkeys(schedule.FILES, schedule.PARSER),
-    **dict.fromkeys(reference.FILES, reference.PARSER),
-    **dict.fromkeys(box_scores.FILES, box_scores.PARSER),
-    **dict.fromkeys(rotation.FILES, rotation.PARSER),
-    **dict.fromkeys(events.FILES, events.PARSER),
-    **dict.fromkeys(stats_events.FILES, events.PARSER),
-    **dict.fromkeys(injury_reports.FILES, injury_reports.PARSER),
-    **dict.fromkeys(referees.FILES, referees.PARSER),
-    **dict.fromkeys(lineups.FILES, lineups.PARSER),
-    **dict.fromkeys(odds.FILES, odds.PARSER),
-}
 # How many games a command names one by one before it only counts them.
 NAMED = 20
 
@@ -667,6 +653,216 @@ def names_command(context: typer.Context) -> None:
         rows=sum(found.rows_changed for found in built.sources.values()),
         message=f"{_many(sum(found.names for found in built.sources.values()), 'name')} looked at",
     )
+
+
+# The pre-game parsers, each with the kinds of file it reads.
+PREGAME = {
+    "injuries": (injury_reports.PARSER, injury_reports.FILES),
+    "referees": (referees.PARSER, referees.FILES),
+    "lineups": (lineups.PARSER, lineups.FILES),
+    "odds": (odds.PARSER, odds.FILES),
+}
+
+
+@dataclass(frozen=True)
+class _Step:
+    """One parser's command as a run of several left it."""
+
+    name: str
+    seconds: float
+    # False when it ended saying that a file or a game couldn't be read.
+    ok: bool
+
+
+def stopwatch() -> float:
+    """Seconds on a clock that only runs forward. The tests put a fixed one here."""
+    return time.perf_counter()
+
+
+def _steps(context: typer.Context, limit: int | None = None) -> dict[str, Callable[[], None]]:
+    """Every parser's command, in the order a full load runs them: the schedule and the players, then
+    the games, then the pre-game files, which need the games' teams and tips, then the names. ``limit``
+    caps the two parsers that read many small files."""
+    return {
+        "schedule": lambda: schedule_command(context),
+        "reference": lambda: reference_command(context),
+        "games": lambda: games_command(context, limit=None),
+        "injuries": lambda: injuries_command(context, limit=limit),
+        "referees": lambda: referees_command(context),
+        "lineups": lambda: lineups_command(context),
+        "odds": lambda: odds_command(context, limit=limit),
+        "names": lambda: names_command(context),
+    }
+
+
+def _run(steps: Iterable[tuple[str, Callable[[], None]]]) -> list[_Step]:
+    """Run each command in turn. One that ends saying it couldn't read a file, or couldn't start,
+    doesn't stop the rest."""
+    done = []
+    for name, command in steps:
+        typer.echo(f"swish parse {name}:")
+        started = stopwatch()
+        ok = True
+        try:
+            command()
+        except typer.Exit as stop:
+            ok = stop.exit_code == 0
+        except ParserError as error:
+            # A parser that can't start, say with no schedule loaded yet, says why and the rest go on.
+            typer.echo(str(error))
+            ok = False
+        done.append(_Step(name, stopwatch() - started, ok))
+    return done
+
+
+def _took(seconds: float) -> str:
+    """A length of time in words, to the second."""
+    minutes, left = divmod(round(seconds), 60)
+    if not minutes:
+        return _many(left, "second")
+    return f"{_many(minutes, 'minute')} {_many(left, 'second')}"
+
+
+def _timing(done: list[_Step]) -> str:
+    """Say how long the run took and how long each parser took of it. Returns the total in words."""
+    total = _took(sum(step.seconds for step in done))
+    each = ", ".join(f"{step.name} {_took(step.seconds)}" for step in done)
+    typer.echo(f"The run took {total}: {each}.")
+    return total
+
+
+def _note_failures(runtime: Runtime) -> None:
+    """Keep the files that couldn't be read lately where the scheduler's watch job looks for them."""
+    now = new_now()
+    with visit(runtime.paths) as db:
+        failed = standing.failed_lately(db, now)
+    standing.keep_failures(runtime.paths, failed, now)
+
+
+def _ended_badly(done: list[_Step]) -> str:
+    """The parsers that ended badly, by name. Empty when none did."""
+    return ", ".join(step.name for step in done if not step.ok)
+
+
+def _end(done: list[_Step]) -> None:
+    bad = _ended_badly(done)
+    if bad:
+        typer.echo(f"Ended badly: {bad}. Each says why above.")
+        raise typer.Exit(1)
+
+
+@app.command("daily")
+def daily_command(context: typer.Context) -> None:
+    """Run every parser over the files it still has to read, in order: the schedule, the players, the
+    games, the injury reports, the referee page, the lineups file, the odds, and then the names.
+
+    The morning chain runs it after the collectors' daily run. It is also how to catch up after days
+    away, and how a first load is done: every parser picks up where it left off.
+    """
+    done = _run(_steps(context).items())
+    _note_failures(context.obj)
+    total = _timing(done)
+    bad = _ended_badly(done)
+    report_run(message=f"ended badly: {bad}" if bad else f"every parser run, in {total}")
+    _end(done)
+
+
+@app.command("pregame")
+def pregame_command(
+    context: typer.Context,
+    limit: Annotated[
+        int | None,
+        typer.Option(min=1, help="Read at most this many injury reports and odds responses, oldest first."),
+    ] = None,
+) -> None:
+    """Read the pre-game files that are waiting: injury reports, the referee page, the lineups file and
+    the odds. A parser with nothing waiting isn't run.
+
+    The react lane runs it every minute, so a file is in the tables within a minute or two of its pull.
+    """
+    runtime: Runtime = context.obj
+    versions = runtime.settings.parsers.versions
+    with visit(runtime.paths) as db:
+        [(scheduled,)] = db.execute(queries.ANY_GAME).fetchall()
+        failed = standing.failed_lately(db, new_now())
+        waiting = {
+            name: worklist.due(db, files, parser, getattr(versions, parser))
+            for name, (parser, files) in PREGAME.items()
+        }
+    if not any(waiting.values()) or not scheduled:
+        # Written every minute, so a file that failed stops being told of a day after it was fetched.
+        standing.keep_failures(runtime.paths, failed, new_now())
+    if not any(waiting.values()):
+        typer.echo("No pre-game file is waiting to be read.")
+        return
+    if not scheduled:
+        # Before the first load every minute would otherwise end badly, and set off an alert.
+        typer.echo(
+            f"{_many(sum(waiting.values()), 'pre-game file waits', 'pre-game files wait')} to be read, and "
+            "the schedule isn't loaded yet. `swish parse daily` loads everything, in order."
+        )
+        return
+    steps = _steps(context, limit)
+    done = _run((name, steps[name]) for name, count in waiting.items() if count)
+    _note_failures(runtime)
+    _end(done)
+
+
+@app.command("rebuild")
+def rebuild_command(
+    context: typer.Context,
+    yes: Annotated[bool, typer.Option("--yes", help="Go ahead without asking.")] = False,
+) -> None:
+    """Empty every table the parsers fill and load it again from the archive, then say how long it
+    took and whether every table came back with the same rows.
+
+    The tables are those of the ref, core, pregame and market schemas, but for the seeded ones. Nothing
+    in the archive, the seed files or the other schemas is changed. Run `swish parse daily` first, so
+    that the tables being compared have every file in them. In live, pause the lanes first.
+    """
+    runtime: Runtime = context.obj
+    paths = runtime.paths
+    versions = runtime.settings.parsers.versions
+    with visit(paths) as db:
+        waiting = sum(
+            worklist.due(db, [kind], parser, getattr(versions, parser)) for kind, parser in PARSERS.items()
+        )
+    before = rebuild.states(paths)
+    rows = sum(state.rows for state in before.values())
+    if not yes:
+        typer.confirm(
+            f"This deletes {_many(rows, 'row')} from the {len(before)} tables the parsers fill in the "
+            f"{paths.environment.value} database, and loads them again from the archive. Go on?",
+            abort=True,
+        )
+    emptied = rebuild.empty(paths)
+    typer.echo(
+        f"Emptied {_many(emptied.tables, 'table')} of {_many(emptied.rows, 'row')}, and put "
+        f"{_many(emptied.files, 'file')} back on the work lists."
+    )
+    done = _run(_steps(context).items())
+    _note_failures(runtime)
+    after = rebuild.states(paths)
+    total = _timing(done)
+    typer.echo(f"The tables hold {_many(sum(state.rows for state in after.values()), 'row')}.")
+    differ = rebuild.differences(before, after) if rows else []
+    if not rows:
+        typer.echo("The tables were empty before, so there is nothing to compare the rebuild with.")
+    elif not differ:
+        typer.echo("Every table came back with the same rows as before.")
+    else:
+        typer.echo(f"{_many(len(differ), 'table')} didn't come back as before:")
+        for line in differ:
+            typer.echo(f"  {line}")
+        if waiting:
+            typer.echo(
+                f"{_many(waiting, 'file was', 'files were')} still waiting to be read before the rebuild, "
+                "so a table can differ for that reason alone."
+            )
+    report_run(message=f"rebuilt in {total}", partial=bool(differ))
+    if differ:
+        raise typer.Exit(1)
+    _end(done)
 
 
 @app.command("held")

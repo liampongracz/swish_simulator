@@ -126,6 +126,15 @@ lane = "react"
 due = "every_minute"
 command = ["collect", "load-logs", "--changed"]
 
+# Reads the pre-game files that load_logs has just listed: injury reports, the referee page, the
+# lineups file and the odds. A file is in the tables within a minute or two of its pull. A minute with
+# nothing new costs one look at the list. The limit keeps a minute's work short while a backlog is
+# read: the morning chain's parse step reads the same list with no limit.
+[jobs.parse_timed]
+lane = "react"
+due = "every_minute"
+command = ["parse", "pregame", "--limit", "50"]
+
 # Brings the database's copy of the run log up to date from the files the lanes write.
 [jobs.load_run_log]
 lane = "react"
@@ -161,15 +170,26 @@ due = "daily"
 at = "06:00"
 command = ["collect", "daily"]
 
-# Step 7. The health summary: yesterday's pulls and credits, the lanes, this chain, the audit of the
-# last week's game files, the backup's age and the disk. More items arrive with the parsers and the
-# projections.
+# Step 3. Every parser, in order, over the files it hasn't read: the schedule, the players, last
+# night's games with the box score test, and whatever pre-game file the react lane hasn't got to. A
+# held game holds only itself. After days asleep, or on a first load, the first run reads everything
+# that waits, and the runs for the other days find nothing to do.
+[jobs."morning_chain.parse"]
+lane = "bulk"
+due = "daily"
+at = "06:00"
+command = ["parse", "daily"]
+waits_for = ["morning_chain.collect"]
+
+# Step 7. The health summary: yesterday's pulls and credits, the games loaded and held, the names
+# waiting for a match, the lanes, this chain, the audit of the last week's game files, the backup's age
+# and the disk. More items arrive with the projections.
 [jobs."morning_chain.check"]
 lane = "bulk"
 due = "daily"
 at = "06:00"
 command = ["health", "{date}"]
-waits_for = ["morning_chain.collect"]
+waits_for = ["morning_chain.collect", "morning_chain.parse"]
 
 # Step 8. Copies the archive files the backup doesn't have yet to the backup target, which is named in
 # the settings file outside the repository. With no target, or with its drive unplugged, the step says
@@ -208,6 +228,15 @@ lane = "bulk"
 due = "daily"
 at = "13:00"
 command = ["collect", "daily"]
+catch_up = false
+
+# The parsers again, over what the afternoon's collect run brought in.
+[jobs.afternoon_parse]
+lane = "bulk"
+due = "daily"
+at = "13:00"
+command = ["parse", "daily"]
+waits_for = ["afternoon_collect"]
 catch_up = false
 
 # The Monday chain: the weekly jobs. Each is due on Mondays after the morning chain, or on the next

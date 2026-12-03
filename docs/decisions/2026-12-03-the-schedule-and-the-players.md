@@ -122,4 +122,5 @@ a collector's check turned down has no parser and is never due.
 - **ref.id_map** comes with the odds and injury report parsers, in step R7.
 - **Team names on the injury report and the referee page** are checked when those parsers are built.
   The seed file already holds every name the schedule, the lineups file and The Odds API use.
-- **The morning chain** doesn't run the parsers yet. Step R9 adds that.
+- **The morning chain** runs the parsers since step R9: see
+  [the daily parse and the rebuild](2026-12-03-the-daily-parse-and-the-rebuild.md).

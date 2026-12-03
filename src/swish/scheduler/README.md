@@ -9,9 +9,9 @@ Lanes, jobs, the run queue, alerts, the health summary and deploy.
 of long waits, lives in `swish.db`. The lanes run the jobs in `config/jobs.toml` and keep the run
 log. Cron starts them from the live copy once `swish cron install` has run. The fetch lane makes the
 collectors' timed pulls, and the bulk lane runs the morning chain, which so far is its collect step,
-the health summary, the back up step, the signal to healthchecks.io and the working copy, and on
-Mondays the export and tidy steps. The react lane watches for problems and sends alerts and the
-morning message to the phone. The run queue arrives with the projections, step J7.
+the parse step, the health summary, the back up step, the signal to healthchecks.io and the working
+copy, and on Mondays the export and tidy steps. The react lane reads the pre-game files as they
+arrive, watches for problems and sends alerts and the morning message to the phone. The run queue arrives with the projections, step J7.
 
 ## What is here
 
@@ -27,7 +27,7 @@ morning message to the phone. The run queue arrives with the projections, step J
 | `alerts.py` | The alert rules: one alert for one problem, three messages an hour at most, quiet hours. The alerts file, and its copy in `ops.alerts`. |
 | `phone.py`, `web.py` | Sends a message through Pushover and writes down every message made. `web.py` is the one place a request to Pushover or healthchecks.io is made. |
 | `morning.py` | Builds the morning message from the open alerts and the health summary. |
-| `health.py` | The daily health summary: one item each for pulls, credits, lanes, the morning chain, the audit of the last week's game files, backups and disk. Kept in a file and in `ops.health_checks`. |
+| `health.py` | The daily health summary: one item each for pulls, the games loaded and held, the names waiting for a match, credits, lanes, the morning chain, the audit of the last week's game files, backups and disk. Kept in a file and in `ops.health_checks`. |
 | `pulse.py` | The two signals to healthchecks.io: the morning chain's, and the game-day pulse with its pause after the last tip. |
 | `backup.py` | The daily copy of new archive files to the backup target, the weekly export with the seed files and a bundle of the repository, and the restore that builds a home folder from the backup and compares it with the original. |
 | `tidy.py` | The weekly tidy step: deletes old job logs and exports, and compares a sample of archive files with their hashes. |
@@ -69,9 +69,16 @@ after days asleep and skipping are the rules every daily job has.
 - **A step tells its lane what it did** with `report_run`, and ends with an error when part of its
   work failed. The lane then tries it again after 5, 15 and 60 minutes, which for the collect step
   fetches only what is still owed.
+- **The parse step is `swish parse daily`**, step 3, which waits for the collect step. It runs every
+  parser over the files it hasn't read. A held game holds only itself. A file a parser can't read
+  ends the step with an error once: the file is marked, so the second try has nothing left to read.
+  The check step waits for both the collect and the parse step.
+- **Pre-game files are read every minute** by `parse_timed` in the react lane, which is
+  `swish parse pregame --limit 50`: it comes after the job that lists new files and before the watch.
 - **The collect step runs again at 1:00 PM**, as the `afternoon_collect` job, so a game file the NBA
   hadn't filled in by the morning is tried again the same day. It has `catch_up = false`: it runs for
-  today only, because after days asleep the morning run has already covered the missed days.
+  today only, because after days asleep the morning run has already covered the missed days. The
+  `afternoon_parse` job follows it and loads what it brought in.
 - `tests/integration/test_morning_chain.py` runs the real collect step through the real bulk lane:
   two days asleep, and a morning without a network.
 
@@ -115,7 +122,8 @@ code:
 - **Adding a check** is a function that takes the runtime, the time and the alerts file and returns
   `Problem`s, added to `CHECKS` under its family name. The part of a problem's key before the first
   slash is its family, and `record` closes an open alert of a family that was checked and not found
-  again. A check reads files only, so the watch works when the database doesn't.
+  again. A check reads files only, so the watch works when the database doesn't. The `parse_failed`
+  check reads the list the parse commands keep in `state/parse_failures.json` for that reason.
 - **A problem has a level:** `now` goes to the phone, `morning` waits for the morning message, `log`
   is only shown. A check may raise or lower the level of a problem that is still open.
 - **The alerts file is the truth** and `ops.alerts` is a copy, loaded when an alert changes.

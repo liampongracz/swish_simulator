@@ -7,8 +7,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from typer.testing import CliRunner
 
 from swish.archive import Archive
+from swish.cli import app
 from swish.collectors import gaps
 from swish.collectors import watch as game_watch
 from swish.collectors.fetcher import Fetcher
@@ -16,12 +18,29 @@ from swish.collectors.gaps import Gaps
 from swish.collectors.sources import games, schedule
 from swish.common import LANES, GapSettings, Runtime, files
 from swish.db import migrate, visit, visit_log
+from swish.parsers import cli as parsers_cli
 from swish.scheduler import health, lanes, queries, run_log
 from swish.scheduler.health import Item
 from tests.collectors.helpers import SETTINGS, SavedResponses, a_gap
 from tests.collectors.test_audit import MONDAY, listing, monday_games, stats_file
 from tests.collectors.test_audit import _ids as monday_ids
 from tests.helpers import FakeClock
+from tests.parsers.helpers import (
+    CELTICS_KNICKS,
+    LIVE,
+    PLAY_BY_PLAY,
+    REPORT_SPURS,
+    SECOND_PLAY_BY_PLAY,
+    SPURS_ROCKETS,
+    WIZARDS_WOLVES,
+    database,
+    injury_report,
+    raw,
+    save,
+    save_game,
+    save_game_file,
+    schedule_game,
+)
 from tests.scheduler.helpers import CHAIN, DAY, Commands, eastern, runtime_with
 
 YESTERDAY = DAY - timedelta(days=1)
@@ -54,6 +73,8 @@ def test_a_home_where_nothing_has_run_yet(runtime: Runtime) -> None:
 
     assert [(item.item, item.status, item.message) for item in items] == [
         ("pulls", "warn", f"{YESTERDAY} has no plan."),
+        ("games", "warn", "The database hasn't been made yet, so no game is loaded."),
+        ("names", "ok", None),
         ("credits", "ok", None),
         ("lanes", "fail", "Cron is not starting: fetch, react, run, bulk."),
         ("morning_chain", "ok", None),
@@ -61,8 +82,10 @@ def test_a_home_where_nothing_has_run_yet(runtime: Runtime) -> None:
         ("backups", "warn", "No backup target is set, so the archive has only the copy on this laptop."),
         ("disk", "ok", None),
     ]
-    assert [health.line(item) for item in items[:3]] == [
+    assert [health.line(item) for item in items[:5]] == [
         f"  warn pulls          {YESTERDAY} has no plan.",
+        "  warn games          The database hasn't been made yet, so no game is loaded.",
+        "  ok   names",
         "  ok   credits",
         "  fail lanes          Cron is not starting: fetch, react, run, bulk.",
     ]
@@ -392,3 +415,105 @@ def test_the_game_files_item_warns_of_a_row_of_the_list_that_no_longer_holds(
     assert [each["why"] for each in item.value["stale"]] == [
         "it is listed as unavailable, and the archive now holds a good copy"
     ]
+
+
+def parsed(runtime: Runtime, monkeypatch: pytest.MonkeyPatch, at: datetime) -> None:
+    """Run every parser over what the archive has, at a time on the test's clock."""
+    monkeypatch.setattr(parsers_cli, "new_now", lambda: at)
+    CliRunner().invoke(app, ["parse", "daily"])
+
+
+def test_the_games_item_tells_of_a_newly_held_game_and_of_the_files_that_wait_or_failed(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = database(runtime.paths.home)
+    assert health.game_loads(runtime, DAY, SEVEN) == Item(
+        "games",
+        "ok",
+        {"loaded": 0, "held": 0, "newly_held": [], "not_tried": 0, "files_waiting": {}, "files_failed": {}},
+    )
+
+    # One game with every file, one with box scores and no play-by-play, and one with no file at all.
+    clock = FakeClock(SEVEN - timedelta(hours=3))
+    save_game(paths, clock, SPURS_ROCKETS)
+    save_game_file(paths, clock, SPURS_ROCKETS, PLAY_BY_PLAY, source=LIVE)
+    save_game_file(paths, clock, SPURS_ROCKETS, SECOND_PLAY_BY_PLAY)
+    save_game(paths, clock, CELTICS_KNICKS)
+    schedule_game(paths, WIZARDS_WOLVES)
+    parsed(runtime, monkeypatch, SEVEN - timedelta(hours=2))
+    # Then an injury report that isn't a PDF, read and failed, and one that nothing has read for two hours.
+    for content in (b"not a PDF", injury_report(REPORT_SPURS)):
+        clock.advance(60)
+        save(paths, clock, "injury_report", content, source="nba_injury", season="2025-26", extension="pdf")
+        if content == b"not a PDF":
+            parsed(runtime, monkeypatch, SEVEN - timedelta(hours=2))
+
+    item = health.game_loads(runtime, DAY, SEVEN)
+
+    assert (item.item, item.status) == ("games", "warn")
+    assert item.value == {
+        "loaded": 1,
+        "held": 1,
+        "newly_held": [
+            {
+                "game": CELTICS_KNICKS.game_id,
+                "day": "2021-10-20",
+                "step": "events",
+                "why": "The archive has no good copy of the live play-by-play.",
+            }
+        ],
+        "not_tried": 1,
+        "files_waiting": {"injury_reports": 1},
+        "files_failed": {"injury_reports": 1},
+    }
+    assert item.message == (
+        "1 game newly held: 0022100005 at events. `swish parse held` gives each reason. "
+        "1 final game from before yesterday has never been loaded. `swish parse daily` loads a game once "
+        "its box score is in the archive. "
+        "Files waiting over an hour to be read: injury_reports 1. `swish parse daily` reads them. "
+        "Files that couldn't be read: injury_reports 1. `swish parse status` counts them, and "
+        "ops.source_files.parse_error has each reason."
+    )
+
+    # The next morning the game is still on the held list, and the item no longer speaks of it.
+    tomorrow = health.game_loads(runtime, DAY + timedelta(days=1), SEVEN + timedelta(days=1))
+    assert (tomorrow.value["held"], tomorrow.value["newly_held"], tomorrow.value["loaded"]) == (1, [], 0)
+    assert tomorrow.message is not None and "newly held" not in tomorrow.message
+
+
+def test_the_names_item_speaks_when_more_names_wait_than_the_last_summary_had(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = database(runtime.paths.home)
+    assert health.waiting_names(runtime, DAY, SEVEN) == Item("names", "ok", {"waiting": 0, "by_source": {}})
+
+    # The injury report of a game, with none of its players in ref.players.
+    clock = FakeClock(SEVEN - timedelta(hours=3))
+    save_game(paths, clock, SPURS_ROCKETS)
+    save(paths, clock, "playerindex", raw("nba_stats/playerindex_some_players"), season="2026-27")
+    save(
+        paths,
+        clock,
+        "injury_report",
+        injury_report(REPORT_SPURS),
+        source="nba_injury",
+        season="2025-26",
+        extension="pdf",
+    )
+    parsed(runtime, monkeypatch, SEVEN - timedelta(hours=2))
+
+    item = health.waiting_names(runtime, DAY, SEVEN)
+    assert item == Item(
+        "names",
+        "warn",
+        {"waiting": 9, "by_source": {"nba_injury": 9}},
+        "9 names wait for a match to a player (nba_injury 9). `swish parse names` lists them, and a line "
+        "in database/seeds/ref.player_names.csv matches one.",
+    )
+
+    # The next morning the same nine wait, which the last summary has said.
+    health.write(paths, DAY, [item], SEVEN)
+    tomorrow = DAY + timedelta(days=1)
+    assert health.waiting_names(runtime, tomorrow, SEVEN + timedelta(days=1)) == Item(
+        "names", "ok", {"waiting": 9, "by_source": {"nba_injury": 9}}
+    )

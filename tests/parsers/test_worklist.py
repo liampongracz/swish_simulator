@@ -82,6 +82,12 @@ def test_the_list_holds_the_kinds_asked_for_oldest_first_and_marks_are_written_b
         again = worklist.listed(db, kinds)
     assert parsed_at == NOW
     assert [file.is_due("reference", 3) for file in again] == [False, True, False, False]
+    # The count of what is still to read says the same, and a higher version puts every file back.
+    reference = [("nba_stats", "playerindex"), ("nba_stats", "drafthistory")]
+    with visit(paths) as db:
+        assert worklist.due(db, kinds, "reference", 3) == 1
+        assert worklist.due(db, reference, "reference", 3) == 0
+        assert worklist.due(db, reference, "reference", 4) == 3
 
     # A file that has gone from the archive can't be read, and says so.
     (paths.data / files[0].path).unlink()

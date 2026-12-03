@@ -98,6 +98,13 @@ def listed(db: duckdb.DuckDBPyConnection, files: Sequence[tuple[str, str]]) -> l
     return sorted((ListedFile(*row) for row in rows), key=lambda file: file.order)
 
 
+def due(db: duckdb.DuckDBPyConnection, files: Sequence[tuple[str, str]], parser: str, version: int) -> int:
+    """How many files of the given ``(source, endpoint)`` kinds the parser still has to read."""
+    values = [value for kind in files for value in kind]
+    [(count,)] = db.execute(queries.due_files(len(files)), [*values, parser, version]).fetchall()
+    return int(count)
+
+
 def mark(
     db: duckdb.DuckDBPyConnection, marks: Iterable[Mark], parser: str, version: int, now: datetime
 ) -> None:

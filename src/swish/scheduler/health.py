@@ -4,9 +4,14 @@ Each item is ok, warn or fail, with the counts behind it and, when it isn't ok, 
 morning message. The summary is written to a file under ``state/health`` first and then to
 ``ops.health_checks``, so the morning message has it even when the database doesn't.
 
-The items so far are the ones whose components exist: pulls, credits, lanes, morning_chain,
-game_files, backups and disk. Games, names, runs and model arrive with the parsers, the projections and
-the backtest harness.
+The items so far are the ones whose components exist: pulls, games, names, credits, lanes,
+morning_chain, game_files, backups and disk. Runs and model arrive with the projections and the
+backtest harness.
+
+The games item is the parsers' side of the morning: the games loaded, the games held, and the files a
+parser hasn't read or couldn't read. A held game is spoken of on the morning it is first held, and
+stays on the held list after that. The names item counts the names that wait for a match, and speaks
+when there are more than the last summary had.
 
 The game_files item is the collectors' audit of the season's game files so far. A check on one file
 can't see a play-by-play that ends on another score than the box score, a rotation whose stints don't
@@ -30,6 +35,7 @@ from swish.collectors import watch as game_watch
 from swish.collectors.sources import games, odds, schedule
 from swish.common import EASTERN, LANES, Paths, Runtime, files
 from swish.db import LONG_WAIT_SECONDS, transaction, visit, visit_log
+from swish.parsers import standing as parsers
 from swish.scheduler import backup, lanes, queries, run_log
 
 Status = Literal["ok", "warn", "fail"]
@@ -89,6 +95,93 @@ def pulls(runtime: Runtime, day: date, now: datetime) -> Item:
         value,
         f"Of yesterday's {_many(len(plan.pulls), 'pull')}, {total['missed']:,} were missed and "
         f"{total['failed']:,} failed ({worst}).",
+    )
+
+
+# How many games or files a message names before it only counts them.
+_NAMED = 3
+
+
+def _by_parser(counts: dict[str, int]) -> str:
+    return ", ".join(f"{name} {count:,}" for name, count in sorted(counts.items()))
+
+
+def _parsers(runtime: Runtime, now: datetime) -> parsers.Standing | None:
+    """Where the parsers stand. None in a home whose database hasn't been made yet."""
+    if not runtime.paths.database_file.exists():
+        return None
+    return parsers.standing(runtime.paths, runtime.settings.parsers.versions, now)
+
+
+def game_loads(runtime: Runtime, day: date, now: datetime) -> Item:
+    """The parsers: games loaded and held, and the files not read or not readable."""
+    found = _parsers(runtime, now)
+    if found is None:
+        return Item("games", "warn", {}, "The database hasn't been made yet, so no game is loaded.")
+    new = [game for game in found.held if game.is_new]
+    value = {
+        "loaded": found.loaded,
+        "held": len(found.held),
+        "newly_held": [
+            {"game": game.game_id, "day": str(game.game_date), "step": game.step, "why": game.message}
+            for game in new
+        ],
+        "not_tried": found.not_tried,
+        "files_waiting": found.waiting,
+        "files_failed": found.failed,
+    }
+    said = []
+    if new:
+        named = ", ".join(f"{game.game_id} at {game.step}" for game in new[:_NAMED])
+        more = f" and {len(new) - _NAMED} more" if len(new) > _NAMED else ""
+        said.append(
+            f"{_many(len(new), 'game')} newly held: {named}{more}. `swish parse held` gives each reason."
+        )
+    if found.not_tried:
+        said.append(
+            f"{_many(found.not_tried, 'final game')} from before yesterday "
+            f"{'has' if found.not_tried == 1 else 'have'} never been loaded. `swish parse daily` loads a "
+            "game once its box score is in the archive."
+        )
+    if found.waiting:
+        said.append(
+            f"Files waiting over an hour to be read: {_by_parser(found.waiting)}. `swish parse daily` "
+            "reads them."
+        )
+    if found.failed:
+        said.append(
+            f"Files that couldn't be read: {_by_parser(found.failed)}. `swish parse status` counts them, "
+            "and ops.source_files.parse_error has each reason."
+        )
+    return Item("games", "warn" if said else "ok", value, " ".join(said) or None)
+
+
+def _last_value(paths: Paths, day: date, item: str) -> dict[str, Any] | None:
+    """What an item said in the summary before this day's. None if no summary of the last days has it."""
+    for back in range(1, _LOOK_BACK_DAYS + 1):
+        for found in read(paths, day - timedelta(days=back)) or []:
+            if found.item == item:
+                return found.value
+    return None
+
+
+def waiting_names(runtime: Runtime, day: date, now: datetime) -> Item:
+    """The names on injury reports and prop odds that wait for a match to a player."""
+    found = _parsers(runtime, now)
+    if found is None:
+        return Item("names", "ok", {})
+    waiting = sum(found.names_waiting.values())
+    value = {"waiting": waiting, "by_source": found.names_waiting}
+    before = _last_value(runtime.paths, day, "names")
+    if waiting <= (before or {}).get("waiting", 0):
+        return Item("names", "ok", value)
+    return Item(
+        "names",
+        "warn",
+        value,
+        f"{_many(waiting, 'name')} {'waits' if waiting == 1 else 'wait'} for a match to a player "
+        f"({_by_parser(found.names_waiting)}). `swish parse names` lists them, and a line in "
+        "database/seeds/ref.player_names.csv matches one.",
     )
 
 
@@ -392,7 +485,26 @@ def backups(runtime: Runtime, day: date, now: datetime) -> Item:
     return Item("backups", "ok", value)
 
 
-ITEMS = (pulls, odds_credits, lane_health, morning_chain, game_files, backups, disk)
+ITEMS = (
+    pulls,
+    game_loads,
+    waiting_names,
+    odds_credits,
+    lane_health,
+    morning_chain,
+    game_files,
+    backups,
+    disk,
+)
+
+
+# The items whose function has another name than the item.
+_ITEM_NAMES = {
+    "game_loads": "games",
+    "waiting_names": "names",
+    "odds_credits": "credits",
+    "lane_health": "lanes",
+}
 
 
 def summarize(runtime: Runtime, day: date, now: datetime) -> list[Item]:
@@ -402,7 +514,7 @@ def summarize(runtime: Runtime, day: date, now: datetime) -> list[Item]:
         try:
             found.append(work(runtime, day, now))
         except Exception as error:
-            name = {"odds_credits": "credits", "lane_health": "lanes"}.get(work.__name__, work.__name__)
+            name = _ITEM_NAMES.get(work.__name__, work.__name__)
             found.append(Item(name, "fail", {}, f"The {name} check broke: {type(error).__name__}: {error}"))
     return found
 

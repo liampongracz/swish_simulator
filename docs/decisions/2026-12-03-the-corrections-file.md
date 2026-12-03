@@ -164,4 +164,5 @@ to keep in step with the first, for three games, and it is worth doing only if s
   run over every game there, with nothing written. `swish parse games` and then `swish parse held`
   will say the same once the tables are loaded, or show what differs.
 - **Events from the second play-by-play**, for the three games still held.
-- **The morning message** that lists newly held games belongs to the scheduler and is not built.
+- **The morning message** lists newly held games since step R9, through the health summary's `games`
+  item: see [the daily parse and the rebuild](2026-12-03-the-daily-parse-and-the-rebuild.md).

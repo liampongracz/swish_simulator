@@ -150,6 +150,7 @@ A reason that no keyword fits has no category, and the command lists it with the
 
 - **Matching names to players**, step R7.
 - **What changed between two reports.** The design has the parser hand the games whose rows changed
-  to the scheduler. That comes with the timed parse of step R9, and so does the alert when a file
-  fails. The file is marked failed with its reason already.
+  to the scheduler. Step R9 built the timed parse and the alert when a file fails. The list of
+  changed games waits for the scheduler's step that asks for projection runs: see
+  [the daily parse and the rebuild](2026-12-03-the-daily-parse-and-the-rebuild.md).
 - **The first full load**, on the laptop, once this is merged: `swish parse injuries`.

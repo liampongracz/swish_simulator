@@ -353,6 +353,11 @@ class Paths:
         return self.state / "odds_credits.json"
 
     @property
+    def parse_failures_file(self) -> Path:
+        """The files fetched lately that a parser couldn't read, as the parsers last counted them."""
+        return self.state / "parse_failures.json"
+
+    @property
     def odds_backfill_log(self) -> Path:
         """The asks of the odds backfill that The Odds API answered without anything to save, one to a
         line, so that a later run doesn't ask them again."""
