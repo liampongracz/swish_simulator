@@ -5,13 +5,15 @@ The nine source parsers, the five builders, name matching and the checks.
 - Design: [Parsers](https://docs.google.com/document/d/1dSMqilE7oqz1ozIgC_x8L93159iwZ1p5DiAaTuVWcJY/edit?tab=t.33b8djgqasby)
 - May import from: common, db and archive.
 
-**Status:** parser step R6. The schedule and reference parsers are built, with team matching and the
+**Status:** parser step R7, in part. The schedule and reference parsers are built, with team matching and the
 schedule context builder, and so are the box score and rotation parsers and the officials builder. The
 event parser reads each game's play-by-play, puts the NBA's later fixes on it, works out who is on the
 floor, builds possessions, chances and stints, and loads them with the game's actions when the game
 passes the box score test. Of the 6,916 games in the archive on 2026-12-03, 6,888 pass. The injury
 report parser reads each report's PDF into `pregame.injury_reports`: all 27,117 reports in the archive
-on 2026-12-03 are read. The closing-line rules the odds parser will use are here too.
+on 2026-12-03 are read. The referee parser, the first part of step R7, reads each saved version of the
+referee assignments page into `pregame.referee_assignments`. The closing-line rules the odds parser will
+use are here too.
 
 ## The commands
 
@@ -21,6 +23,7 @@ on 2026-12-03 are read. The closing-line rules the odds parser will use are here
 | `swish parse reference` | Loads `ref.players` from the player index, the draft history, the draft combines, the rosters and the player details, and each completed season's totals into `ref.player_seasons`. |
 | `swish parse games` | Loads each finished game's box scores and spells: `core.player_games`, each team's line in `core.team_games`, `core.player_game_stats`, `core.player_matchups`, `core.game_officials` and `core.player_spells`, then makes `ref.officials` again. Reads the game's two play-by-plays and, when the game passes the box score test, loads `core.events`, `core.possessions`, `core.chances`, `core.stints` and `core.stint_players`. Logs every attempt in `ops.game_loads`. `--limit` loads that many games, oldest first. |
 | `swish parse injuries` | Loads each injury report into `pregame.injury_reports`: one row per player per report with his status, the reason as printed and its category, and one row for each team that hadn't filed. Rows of a game that isn't on the schedule are left out and counted. Says how long reading took. `--limit` reads that many reports, oldest first. |
+| `swish parse referees` | Loads each saved version of the referee assignments page into `pregame.referee_assignments`: one row per official per game per version, with his role. Then matches the officials to `ref.officials` and gives every game no saved page lists its crew from the box score. |
 | `swish parse status` | Shows the files each parser has read or still has to read, what the tables hold, how many games and injury reports are loaded in each season, and the games that couldn't be loaded. Changes nothing. |
 
 Run `swish db migrate` and `swish db seed` first: the teams, their names, the arenas and the codes come
@@ -73,7 +76,9 @@ for step R3's, [the events and the later fixes](../../../docs/decisions/2026-12-
 for step R4's, and [possessions, chances and stints](../../../docs/decisions/2026-12-03-possessions-chances-and-stints.md)
 for step R5's, with the measured pass rate and the games that are held, and
 [the injury reports](../../../docs/decisions/2026-12-03-the-injury-reports.md) for step R6's, with the
-two layouts and what was measured over every report in the archive.
+two layouts and what was measured over every report in the archive, and
+[the referee page](../../../docs/decisions/2026-12-03-the-referee-page.md) for the first part of step
+R7.
 
 ## What is here
 
@@ -81,7 +86,7 @@ two layouts and what was measured over every report in the archive.
 | --- | --- |
 | `cli.py` | The `swish parse` commands. |
 | `worklist.py` | Which archive files a parser still has to read, how it marks them, and how it reads one from the archive of record. |
-| `names.py` | Cleaning a name, and matching a team's name or code to its NBA ID through `ref.team_names`. |
+| `names.py` | Cleaning a name, matching a team's name or code to its NBA ID through `ref.team_names`, and matching an official's name to his ID. |
 | `seeds.py` | The seed tables the parsers read: the teams with their names, and the arenas with theirs. |
 | `sources/schedule.py` | The schedule parser: which listed games become games, and what is read of each. |
 | `load_schedule.py` | Writes each season's newest schedule into `core.games` and `core.team_games`, matches arenas and marks neutral sites. |
@@ -105,6 +110,9 @@ two layouts and what was measured over every report in the archive.
 | `sources/injury_reports.py` | The injury report reader: the rows of one report from its PDF. Columns from the header row, rows from the table's ruled lines, words from the gaps between letters. |
 | `reasons.py` | Sorts an injury report's printed reason into a category, by the keywords in `ref.reason_keywords`. |
 | `load_injuries.py` | Ties each report's rows to a game and a team and writes them, a batch of files in one transaction. A long work list is read by several processes at once. |
+| `sources/referees.py` | The referee page reader: the NBA crews of one day, each official with his role and number. |
+| `load_referees.py` | Ties each crew to its game and each official to his ID, and writes every saved version of the page. |
+| `builders/referee_assignments.py` | Gives an official named before his first game his ID once he has worked one, and copies from the box scores the crews of the games no saved page lists. |
 | `builders/officials.py` | `ref.officials` from the officials of every loaded game. |
 | `queries.py` | Every SQL statement the parsers run. |
 | `closing.py` | Which odds prices were taken before a game started, and which snapshot is a game's closing line: the books' start, the real tip from the play-by-play, and the late mark. See [the closing line](../../../docs/decisions/2026-11-25-the-closing-line.md). |

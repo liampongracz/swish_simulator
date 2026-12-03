@@ -599,6 +599,23 @@ source_file_id = "The archive file the row came from, in ops.source_files: the n
 parser_version = "Version of the parser that wrote the row"
 loaded_at = "When the row was written"
 
+[pregame.referee_assignments]
+about = "One row per official per game per saved version of the NBA's referee assignments page, which is saved each time it changes. A game that no saved page lists gets its officials from the box score, as rows marked is_backfill: every game before the page was collected, and any game day the collector missed."
+key = ["game_id", "official_name_raw", "known_at"]
+
+[pregame.referee_assignments.columns]
+game_id = "Game, matched by the day the page shows and the two teams it names"
+official_id = "The NBA's ID for the official, as in ref.officials, matched by name, and by number where two officials share a name. Null until an official with that name has worked a loaded game"
+official_name_raw = "The official's name as the page writes it, or as the box score has it on a backfill row"
+jersey_num = "The number beside the name"
+role = "crew_chief, referee, umpire or alternate: a referee_role in ref.codes. Null on a backfill row, because the box score lists officials with no role"
+known_at = "When this version of the page was fetched. On a backfill row, 9:00 AM Eastern on the day of the game, which is about when the page posts a day's crews"
+is_backfill = "True for a row copied from the box score because no saved page lists the game"
+source = "Provider of the file the row came from, as in ops.source_files"
+source_file_id = "The archive file the row came from, in ops.source_files: the page, or on a backfill row the box score file that named the official"
+parser_version = "Version of the parser that wrote the row"
+loaded_at = "When the row was written"
+
 [market.books]
 about = "One row per sportsbook, loaded from a seed file. The odds collector asks for the books marked active."
 key = ["book_key"]

@@ -499,6 +499,64 @@ INSERT_OFFICIALS = """
 
 OFFICIAL_COUNT = "SELECT count(*) FROM ref.officials"
 
+# The referee assignments.
+
+OFFICIALS = "SELECT official_id, full_name, jersey_num FROM ref.officials"
+
+# A page's rows are replaced whole when the page is read again.
+DELETE_REFEREE_PAGES = """
+    DELETE FROM pregame.referee_assignments
+    WHERE NOT is_backfill AND source_file_id IN (SELECT unnest(CAST(? AS BIGINT[])))
+"""
+
+INSERT_REFEREE_ASSIGNMENTS = _insert_lists(
+    "pregame.referee_assignments",
+    (
+        "game_id VARCHAR",
+        "official_id INTEGER",
+        "official_name_raw VARCHAR",
+        "jersey_num INTEGER",
+        "role VARCHAR",
+        "known_at TIMESTAMPTZ",
+        "is_backfill BOOLEAN",
+        *_STANDARD,
+    ),
+)
+
+# The officials a page named that no official in ref.officials was matched to.
+UNMATCHED_REFEREES = """
+    SELECT DISTINCT official_name_raw, jersey_num
+    FROM pregame.referee_assignments
+    WHERE official_id IS NULL
+"""
+
+SET_REFEREE = """
+    UPDATE pregame.referee_assignments
+    SET official_id = ?
+    WHERE official_id IS NULL AND official_name_raw = ? AND jersey_num IS NOT DISTINCT FROM ?
+"""
+
+DELETE_REFEREE_BACKFILL = "DELETE FROM pregame.referee_assignments WHERE is_backfill"
+
+# The officials of every game that no saved page lists, from its box score.
+GAMES_WITH_NO_REFEREE_PAGE = """
+    SELECT official.game_id, official.official_id, official.full_name, official.jersey_num,
+           game.game_date, official.source, official.source_file_id
+    FROM core.game_officials AS official
+    JOIN core.games AS game USING (game_id)
+    WHERE NOT EXISTS (
+        SELECT 1 FROM pregame.referee_assignments AS page
+        WHERE page.game_id = official.game_id AND NOT page.is_backfill
+    )
+"""
+
+REFEREE_COUNTS = """
+    SELECT count(DISTINCT game_id) FILTER (WHERE NOT is_backfill),
+           count(DISTINCT game_id) FILTER (WHERE is_backfill),
+           count(DISTINCT official_name_raw) FILTER (WHERE official_id IS NULL)
+    FROM pregame.referee_assignments
+"""
+
 # The injury reports.
 
 # Every game the schedule has, to find the game a report means by its date and its two teams.

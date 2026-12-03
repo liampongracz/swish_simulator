@@ -102,3 +102,7 @@ reason_category,g_league,G League,4,true
 reason_category,personal,Personal reasons,5,true
 reason_category,suspension,Suspension,6,true
 reason_category,other,"Other: not with the team, a pending trade, ineligible or the coach's decision",7,true
+referee_role,crew_chief,Crew chief,1,true
+referee_role,referee,Referee,2,true
+referee_role,umpire,Umpire,3,true
+referee_role,alternate,Alternate,4,true

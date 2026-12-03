@@ -16,12 +16,14 @@ from swish.db import visit
 from swish.parsers import game_load, queries, worklist
 from swish.parsers.load_games import GamesReport, Versions, load_games
 from swish.parsers.load_injuries import InjuriesReport, load_injury_reports
+from swish.parsers.load_referees import load_referees
 from swish.parsers.load_reference import load_reference
 from swish.parsers.load_schedule import load_schedules
 from swish.parsers.sources import (
     box_scores,
     events,
     injury_reports,
+    referees,
     reference,
     rotation,
     schedule,
@@ -45,6 +47,7 @@ PARSERS = {
     **dict.fromkeys(events.FILES, events.PARSER),
     **dict.fromkeys(stats_events.FILES, events.PARSER),
     **dict.fromkeys(injury_reports.FILES, injury_reports.PARSER),
+    **dict.fromkeys(referees.FILES, referees.PARSER),
 }
 # How many games a command names one by one before it only counts them.
 NAMED = 20
@@ -343,6 +346,60 @@ def injuries_command(
         raise typer.Exit(1)
 
 
+@app.command("referees")
+def referees_command(context: typer.Context) -> None:
+    """Load each saved version of the NBA's referee assignments page into
+    pregame.referee_assignments: one row per official per game per version, with his role. Then match
+    the officials to ref.officials, and give every game no saved page lists its crew from the box
+    score.
+
+    Run `swish parse schedule` first, and `swish parse games` for the crews of past games.
+    """
+    runtime: Runtime = context.obj
+    report = load_referees(runtime.paths, runtime.settings.parsers.versions.referees, new_now())
+    built = report.built
+    assert built is not None
+    if report.pages or report.failures:
+        typer.echo(
+            f"Read {_many(report.pages, 'version')} of the referee page, {report.with_crews:,} with "
+            f"crews: {_many(report.rows, 'row')}."
+        )
+    else:
+        typer.echo("No version of the referee page is waiting to be read.")
+    if report.left_out:
+        verb = "isn't" if len(report.left_out) == 1 else "aren't"
+        typer.echo(
+            f"  {_many(len(report.left_out), 'game')} a page lists {verb} on the schedule, so left out:"
+        )
+        for game, count in sorted(report.left_out.items())[:NAMED]:
+            typer.echo(f"    {game}, on {_many(count, 'version')}")
+    if report.waiting:
+        typer.echo(
+            f"  {_many(len(report.waiting), 'version lists', 'versions list')} a game of today that "
+            "isn't on the schedule. Its other rows are loaded, and it is read again on the next run. "
+            "Run `swish parse schedule` first if the schedule is behind."
+        )
+    if built.matched:
+        typer.echo(f"Matched {_many(built.matched, 'official')} a page had named before his first game.")
+    if built.unmatched:
+        typer.echo(
+            f"{_many(len(built.unmatched), 'official has', 'officials have')} no match in ref.officials "
+            f"yet, and are kept by name: {', '.join(built.unmatched[:NAMED])}."
+        )
+    typer.echo(
+        "Crews from the box score, for the games no saved page lists: "
+        f"{_many(built.backfilled_games, 'game')}, {_many(built.backfilled_rows, 'row')}."
+    )
+    _failures(report.failures)
+    report_run(
+        rows=report.rows,
+        message=f"{_many(report.pages, 'version')} of the referee page loaded",
+        partial=bool(report.failures or report.waiting or report.left_out),
+    )
+    if report.failures:
+        raise typer.Exit(1)
+
+
 @app.command("status")
 def status_command(context: typer.Context) -> None:
     """Show how far the parsers have got: the files each one has read or still has to read, and what
@@ -358,6 +415,7 @@ def status_command(context: typer.Context) -> None:
         failed = db.execute(queries.FAILED_LOADS).fetchall()
         [(official_count,)] = db.execute(queries.OFFICIAL_COUNT).fetchall()
         injuries = db.execute(queries.INJURY_REPORT_COUNTS).fetchall()
+        [(from_page, from_box, no_official)] = db.execute(queries.REFEREE_COUNTS).fetchall()
 
     counts: dict[str, Counter[str]] = {name: Counter() for name in dict.fromkeys(PARSERS.values())}
     no_parser = 0
@@ -410,6 +468,10 @@ def status_command(context: typer.Context) -> None:
             f"  {season}-{(season + 1) % 100:02d} {_many(reports, 'report')}, {_many(row_count, 'row')}, "
             f"{not_submitted:,} for a team that hadn't filed{without}"
         )
+    typer.echo(
+        f"pregame.referee_assignments: {_many(from_page, 'game')} from the referee page and {from_box:,} "
+        f"from the box score, {_many(no_official, 'official')} with no match."
+    )
     if failed:
         typer.echo(f"{_many(len(failed), 'game')} couldn't be loaded on the last try:")
         for game_id, step, message in failed:

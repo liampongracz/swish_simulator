@@ -28,6 +28,7 @@ from tests.parsers.helpers import (
     game_file,
     injury_report,
     raw,
+    referee_page,
     rows,
     save,
     save_game,
@@ -147,6 +148,7 @@ def test_the_status_command_shows_the_files_and_the_tables(paths: Paths) -> None
         "  rotation        none in the archive",
         "  events          none in the archive",
         "  injury_reports  none in the archive",
+        "  referees        none in the archive",
         "  0 waiting files of kinds no parser reads yet.",
         "core.games:",
         "  empty",
@@ -157,6 +159,8 @@ def test_the_status_command_shows_the_files_and_the_tables(paths: Paths) -> None
         "  none",
         "pregame.injury_reports, by the season of the game:",
         "  empty",
+        "pregame.referee_assignments: 0 games from the referee page and 0 from the box score, 0 officials "
+        "with no match.",
     ]
 
     clock = FakeClock(FETCHED)
@@ -178,6 +182,7 @@ def test_the_status_command_shows_the_files_and_the_tables(paths: Paths) -> None
         "  rotation        none in the archive",
         "  events          1 to read",
         "  injury_reports  none in the archive",
+        "  referees        none in the archive",
         "  1 waiting file of kinds no parser reads yet.",
         "core.games:",
         "  2023-24 preseason      8 games, 8 final, 2 with no arena matched",
@@ -192,6 +197,8 @@ def test_the_status_command_shows_the_files_and_the_tables(paths: Paths) -> None
         "  2023-24     0 of 47 with box scores, 0 with spells, 0 with events",
         "pregame.injury_reports, by the season of the game:",
         "  empty",
+        "pregame.referee_assignments: 0 games from the referee page and 0 from the box score, 0 officials "
+        "with no match.",
     ]
 
 
@@ -297,6 +304,7 @@ def test_the_games_command_ends_badly_when_a_game_cannot_be_loaded(paths: Paths)
         "  rotation        none in the archive",
         "  events          none in the archive",
         "  injury_reports  none in the archive",
+        "  referees        none in the archive",
         "  0 waiting files of kinds no parser reads yet.",
         "core.games:",
         "  2021-22 regular        1 game, 1 final",
@@ -309,6 +317,8 @@ def test_the_games_command_ends_badly_when_a_game_cannot_be_loaded(paths: Paths)
         "  2025-26     0 of 1 with box scores, 0 with spells, 0 with events",
         "pregame.injury_reports, by the season of the game:",
         "  empty",
+        "pregame.referee_assignments: 0 games from the referee page and 0 from the box score, 0 officials "
+        "with no match.",
         "1 game couldn't be loaded on the last try:",
         f"  0022500615, held at box_scores: {why}",
     ]
@@ -453,3 +463,84 @@ def test_the_injuries_command_stops_at_its_limit(paths: Paths) -> None:
     assert said[-1] == "1 report still to read."
     said = run("injuries", "--limit", "1").splitlines()
     assert said[0] == "Loaded 1 report: 4 rows, 1 of them for a team that hadn't filed."
+
+
+def test_the_referees_command_loads_the_page_and_the_crews_of_the_other_games(paths: Paths) -> None:
+    said = run("referees").splitlines()
+    assert said == [
+        "No version of the referee page is waiting to be read.",
+        "Crews from the box score, for the games no saved page lists: 0 games, 0 rows.",
+    ]
+
+    # Two of the page's eleven games, and a game from before the page was collected.
+    for game_id, day, away, home in (
+        ("0022600301", "2026-12-02", 1610612763, 1610612765),
+        ("0022600302", "2026-12-02", 1610612743, 1610612755),
+        ("0022100005", "2021-10-20", 1610612738, 1610612752),
+    ):
+        rows(
+            paths,
+            "INSERT INTO core.games (game_id, season, season_type, is_cup, game_date, home_team_id, "
+            "away_team_id, is_neutral_site, status, schedule_known_at, source, source_file_id, "
+            "parser_version, loaded_at) VALUES (?, 2026, 'regular', false, ?, ?, ?, false, 'final', ?, "
+            "'nba_live', 0, 1, ?) RETURNING game_id",
+            game_id,
+            day,
+            home,
+            away,
+            NOW,
+            NOW,
+        )
+    for official_id, name, number in ((1830, "Scott Foster", 48), (2530, "Ed Malloy", 14)):
+        rows(
+            paths,
+            "INSERT INTO core.game_officials (game_id, official_id, full_name, jersey_num, source, "
+            "source_file_id, parser_version, loaded_at) VALUES ('0022100005', ?, ?, ?, 'nba_stats', 0, 1, ?) "
+            "RETURNING game_id",
+            official_id,
+            name,
+            number,
+            NOW,
+        )
+    rows(
+        paths,
+        "INSERT INTO ref.officials VALUES (1830, 'Scott Foster', 48, 2021, 'x', 0, 1, ?) RETURNING 1",
+        NOW,
+    )
+    clock = FakeClock(FETCHED)
+    save(
+        paths,
+        clock,
+        "referee_assignments",
+        referee_page(),
+        source="nba_officials",
+        season="2026-27",
+        extension="html",
+    )
+    clock.advance(3600)
+    save(paths, clock, "referee_assignments", b"<html></html>", source="nba_officials", extension="html")
+
+    said = run("referees", code=1).splitlines()
+
+    assert said[:3] == [
+        "Read 1 version of the referee page, 1 with crews: 6 rows.",
+        "  9 games a page lists aren't on the schedule, so left out:",
+        "    2026-12-02 Brooklyn @ Oklahoma City, on 1 version",
+    ]
+    assert said[12:] == [
+        "5 officials have no match in ref.officials yet, and are kept by name: Aaron Smith (#51), Brandon "
+        "Schwab (#49), James Capers (#19), Nate Cearley (#84), Ray Acosta (#54).",
+        "Crews from the box score, for the games no saved page lists: 1 game, 2 rows.",
+        "1 file couldn't be read:",
+        said[-1],
+    ]
+    assert 'The page has no section headed "NBA Referee Assignments".' in said[-1]
+
+    status = run("status").splitlines()
+    # The test's clock is before the page's day, so the page waits for its other nine games.
+    assert said[11].startswith("  1 version lists a game of today that isn't on the schedule.")
+    assert "  referees        1 to read, 1 failed" in status
+    assert (
+        "pregame.referee_assignments: 2 games from the referee page and 1 from the box score, 5 officials "
+        "with no match."
+    ) in status

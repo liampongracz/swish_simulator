@@ -6,6 +6,10 @@ the seed file between them. Nothing is ever matched by being close: a name with 
 
 Teams are matched here, from ``ref.team_names``. A line is for one source or for ``all`` of them, and
 a source's own line wins.
+
+Officials are matched here too, by name. A number is printed beside the name, and an official's number
+changes from one season to the next, so the number is used only to tell two officials with one name
+apart.
 """
 
 import re
@@ -64,3 +68,27 @@ class TeamNames:
         key = clean(name)
         found = self._teams.get((source, key))
         return found if found is not None else self._teams.get((EVERY_SOURCE, key))
+
+
+@dataclass(frozen=True)
+class OfficialNames:
+    """Every official by his cleaned name, from ref.officials."""
+
+    _by_name: dict[str, tuple[tuple[int, int | None], ...]]
+
+    @classmethod
+    def of(cls, rows: Iterable[tuple[int, str, int | None]]) -> "OfficialNames":
+        """Build the matcher from the ``(official_id, full_name, jersey_num)`` rows of ref.officials."""
+        by_name: dict[str, list[tuple[int, int | None]]] = {}
+        for official_id, name, number in rows:
+            by_name.setdefault(clean(name), []).append((official_id, number))
+        return cls({name: tuple(found) for name, found in by_name.items()})
+
+    def official_id(self, name: str, number: int | None) -> int | None:
+        """The official a page means by a name and a number, or None when no official has the name
+        or the number doesn't settle which of several does."""
+        found = self._by_name.get(clean(name), ())
+        if len(found) == 1:
+            return found[0][0]
+        same = [official_id for official_id, theirs in found if number is not None and theirs == number]
+        return same[0] if len(same) == 1 else None

@@ -33,6 +33,16 @@ REPORT_2024 = "injury_report_2024-05-10_05PM"
 REPORT_2026 = "injury_report_2026-05-07_0600PM"
 
 
+# The referee page of 2 December 2026: as it was before the crews were posted, and with its 11 crews.
+REFEREE_PAGE_EMPTY = "nba_officials/referee_assignments_20261202_before_posting"
+REFEREE_PAGE = "nba_officials/referee_assignments_20261202"
+
+
+def referee_page(name: str = REFEREE_PAGE) -> bytes:
+    """One saved copy of the referee assignments page."""
+    return gzip.decompress((RAW / f"{name}.html.gz").read_bytes())
+
+
 def injury_report(name: str) -> bytes:
     """One saved injury report, as the NBA served it."""
     return (RAW / "nba_injury" / f"{name}.pdf").read_bytes()
