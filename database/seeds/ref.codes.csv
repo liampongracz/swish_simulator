@@ -20,3 +20,50 @@ stat_group,hustle,Hustle,2,true
 load_step,box_scores,Box scores,1,true
 load_step,rotation,Rotation,2,true
 load_step,events,Events,3,true
+load_step,on_floor,On the floor,5,true
+action_type,shot,Shot,1,true
+action_type,free_throw,Free throw,2,true
+action_type,heave,End-of-period heave,3,true
+action_type,rebound,Rebound,4,true
+action_type,turnover,Turnover,5,true
+action_type,foul,Foul,6,true
+action_type,steal,Steal,7,true
+action_type,block,Block,8,true
+action_type,substitution,Substitution,9,true
+action_type,timeout,Timeout,10,true
+action_type,jump_ball,Jump ball,11,true
+action_type,violation,Violation,12,true
+action_type,period,Start or end of a period,13,true
+action_type,game,End of the game,14,true
+action_type,ejection,Ejection,15,true
+action_type,stoppage,Stoppage,16,true
+action_type,instant_replay,Instant replay,17,true
+action_type,memo,Scorer's note,18,true
+foul_type,personal,Personal,1,true
+foul_type,shooting,Shooting,2,true
+foul_type,loose_ball,Loose ball,3,true
+foul_type,take,Take,4,true
+foul_type,transition_take,Transition take,5,true
+foul_type,away_from_play,Away from the play,6,true
+foul_type,clear_path,Clear path,7,true
+foul_type,flagrant_1,Flagrant 1,8,true
+foul_type,flagrant_2,Flagrant 2,9,true
+foul_type,double_personal,Double personal,10,true
+foul_type,offensive,Offensive,11,true
+foul_type,charge,Charge,12,true
+foul_type,offensive_off_the_ball,Offensive off the ball,13,true
+foul_type,technical,Technical,14,true
+foul_type,double_technical,Double technical,15,true
+foul_type,defensive_3_second,Defensive three seconds,16,true
+foul_type,delay_technical,Delay of game technical,17,true
+foul_type,flopping,Flopping,18,true
+foul_type,rim_hanging,Hanging on the rim,19,true
+foul_type,bench_technical,Bench technical,20,true
+foul_type,non_unsportsmanlike_technical,Non-unsportsmanlike technical,21,true
+foul_type,excess_timeout_technical,Excess timeout technical,22,true
+foul_type,too_many_players_technical,Too many players technical,23,true
+shot_zone,restricted_area,Restricted area,1,true
+shot_zone,paint,Rest of the paint,2,true
+shot_zone,midrange,Midrange,3,true
+shot_zone,corner_three,Corner three,4,true
+shot_zone,above_break_three,Above-the-break three,5,true

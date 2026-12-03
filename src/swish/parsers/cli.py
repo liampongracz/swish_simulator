@@ -17,7 +17,7 @@ from swish.parsers import queries, worklist
 from swish.parsers.load_games import GamesReport, Versions, load_games
 from swish.parsers.load_reference import load_reference
 from swish.parsers.load_schedule import load_schedules
-from swish.parsers.sources import box_scores, reference, rotation, schedule
+from swish.parsers.sources import box_scores, events, reference, rotation, schedule, stats_events
 
 app = typer.Typer(
     help="The parsers: load the schedule, players and games from the raw archive into the database.",
@@ -30,6 +30,8 @@ PARSERS = {
     **dict.fromkeys(reference.FILES, reference.PARSER),
     **dict.fromkeys(box_scores.FILES, box_scores.PARSER),
     **dict.fromkeys(rotation.FILES, rotation.PARSER),
+    **dict.fromkeys(events.FILES, events.PARSER),
+    **dict.fromkeys(stats_events.FILES, events.PARSER),
 }
 # How many games a command names one by one before it only counts them.
 NAMED = 20
@@ -169,8 +171,23 @@ def _games_report(report: GamesReport) -> None:
         "couldn't be loaded and keep what they had",
     )
     _games(report.without_spells, "was loaded without spells", "were loaded without spells")
+    if report.loaded:
+        typer.echo(
+            f"The play-by-play's running score follows its actions in {_many(report.with_events, 'game')}. "
+            f"{_many(report.fixes, 'later fix', 'later fixes')} from the NBA's second play-by-play "
+            f"{'was' if report.fixes == 1 else 'were'} put on the actions."
+        )
+    _games(
+        report.without_events,
+        "has no play-by-play that can be used",
+        "have no play-by-play that can be used",
+    )
     for name, games in sorted(report.checks.items()):
         _games(games, f"didn't pass the check {name}, which is written in ops.game_loads")
+    for action, count in sorted(report.unknown_actions.items()):
+        typer.echo(
+            f"An action the parser doesn't know, kept as it arrived in {_many(count, 'game')}: {action}"
+        )
     for status, count in sorted(report.unknown_statuses.items()):
         typer.echo(
             f"A player status the parser doesn't know, kept as it arrived in {_many(count, 'game')}: {status}"
@@ -194,14 +211,15 @@ def games_command(
     ] = None,
 ) -> None:
     """Load each finished game's box scores and spells on the floor: the player and team lines, the
-    tracking, hustle and matchup statistics, the officials, and who was on the floor when.
+    tracking, hustle and matchup statistics, the officials, and who was on the floor when. The
+    play-by-play is read and checked against the box score, and isn't written yet.
 
     A game is loaded whole from the newest copy of each of its files, and a game that was loaded
     before is replaced. Run `swish parse schedule` first, since a game needs its row in core.games.
     """
     runtime: Runtime = context.obj
     parsers = runtime.settings.parsers.versions
-    versions = Versions(box_scores=parsers.box_scores, rotation=parsers.rotation)
+    versions = Versions(box_scores=parsers.box_scores, rotation=parsers.rotation, events=parsers.events)
     report = load_games(runtime.paths, versions, new_now(), limit)
     if not report.attempted and not report.not_scheduled:
         typer.echo("No game is waiting to be loaded.")

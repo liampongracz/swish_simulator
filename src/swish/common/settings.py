@@ -451,6 +451,7 @@ class ParserVersions(SettingsModel):
     reference: Annotated[int, Field(ge=1)] = 1
     box_scores: Annotated[int, Field(ge=1)] = 1
     rotation: Annotated[int, Field(ge=1)] = 1
+    events: Annotated[int, Field(ge=1)] = 1
 
 
 class ParsersSettings(SettingsModel):

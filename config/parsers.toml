@@ -8,3 +8,4 @@ schedule = 1
 reference = 1
 box_scores = 1
 rotation = 1
+events = 1

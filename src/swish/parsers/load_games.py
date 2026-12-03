@@ -1,4 +1,4 @@
-"""The games loader: writes each finished game's box scores and spells.
+"""The games loader: writes each finished game's box scores and spells, and checks its play-by-play.
 
 A game is due when one of its files is still to read, or when the list of known gaps says something
 of its files that its last load didn't know. A due game is loaded whole from the newest good copy of
@@ -34,7 +34,7 @@ from swish.parsers import game_load, queries, worklist
 from swish.parsers.builders import officials
 from swish.parsers.errors import ParserError
 from swish.parsers.game_load import GameFiles, GameLoad, KnownGame, Read
-from swish.parsers.sources import box_scores, rotation
+from swish.parsers.sources import box_scores, events, rotation, stats_events
 from swish.parsers.worklist import ListedFile, Mark, Record
 
 # Games written between two openings of the database, so that another command gets a turn. A game
@@ -49,6 +49,8 @@ _READERS: dict[tuple[str, str], Callable[[bytes], Any]] = {
     (box_scores.SOURCE, box_scores.SUMMARY): box_scores.read_summary,
     (box_scores.LIVE_SOURCE, box_scores.LIVE_BOX_SCORE): box_scores.read_live_box_score,
     (rotation.SOURCE, rotation.ROTATION): rotation.read_rotation,
+    (events.SOURCE, events.PLAY_BY_PLAY): events.read_events,
+    (stats_events.SOURCE, stats_events.PLAY_BY_PLAY): stats_events.read_stats_events,
 }
 _TRADITIONAL = (box_scores.SOURCE, box_scores.TRADITIONAL)
 FILES = tuple(_READERS)
@@ -56,19 +58,30 @@ FILES = tuple(_READERS)
 
 @dataclass(frozen=True)
 class Versions:
-    """The versions of the two parsers that read a game's files."""
+    """The versions of the three parsers that read a game's files."""
 
     box_scores: int
     rotation: int
+    events: int
 
     def of(self, file: ListedFile) -> tuple[str, int]:
         """The parser that reads a file, and its version."""
-        if (file.source, file.endpoint) in rotation.FILES:
+        kind = (file.source, file.endpoint)
+        if kind in rotation.FILES:
             return rotation.PARSER, self.rotation
+        if kind in events.FILES or kind in stats_events.FILES:
+            return events.PARSER, self.events
         return box_scores.PARSER, self.box_scores
 
+    def by_parser(self) -> dict[str, int]:
+        return {
+            box_scores.PARSER: self.box_scores,
+            rotation.PARSER: self.rotation,
+            events.PARSER: self.events,
+        }
+
     def as_json(self) -> str:
-        return json.dumps({box_scores.PARSER: self.box_scores, rotation.PARSER: self.rotation})
+        return json.dumps(self.by_parser())
 
 
 @dataclass
@@ -81,6 +94,12 @@ class GamesReport:
     # Games whose box score couldn't be loaded, and loaded games without spells, each with the reason.
     failed: dict[str, str] = field(default_factory=dict)
     without_spells: dict[str, str] = field(default_factory=dict)
+    # Loaded games whose play-by-play's running score follows its actions, the games it doesn't in or
+    # that have no play-by-play, and the NBA's later fixes that were put on the actions.
+    with_events: int = 0
+    without_events: dict[str, str] = field(default_factory=dict)
+    fixes: int = 0
+    unknown_actions: Counter[str] = field(default_factory=Counter)
     # Games with files in the archive that core.games doesn't have.
     not_scheduled: list[str] = field(default_factory=list)
     # Due games left for the next run because of the limit.
@@ -210,6 +229,8 @@ def _attempt(
         summary=attempt.read(record, (box_scores.SOURCE, box_scores.SUMMARY)),
         live=attempt.read(record, (box_scores.LIVE_SOURCE, box_scores.LIVE_BOX_SCORE)),
         rotation=attempt.read(record, (rotation.SOURCE, rotation.ROTATION)),
+        events=attempt.read(record, (events.SOURCE, events.PLAY_BY_PLAY)),
+        stats_events=attempt.read(record, (stats_events.SOURCE, stats_events.PLAY_BY_PLAY)),
     )
     return game_load.assemble(
         game, files, attempt.gaps, arenas, attempt.versions.box_scores, attempt.versions.rotation, now
@@ -253,13 +274,11 @@ def _write(
                 load.file_ids,
                 json.dumps([check.as_json() for check in load.checks]),
                 json.dumps(load.gaps, sort_keys=True),
+                json.dumps(load.fixes) if load.fixes else None,
                 load.message,
             ],
         )
-        for parser, version in (
-            (box_scores.PARSER, versions.box_scores),
-            (rotation.PARSER, versions.rotation),
-        ):
+        for parser, version in versions.by_parser().items():
             marks = [mark for file, mark in attempt.marks if versions.of(file)[0] == parser]
             worklist.mark(db, marks, parser, version, now)
 
@@ -276,10 +295,17 @@ def _count(report: GamesReport, load: GameLoad, attempt: _Attempt) -> None:
         report.with_spells += 1
     else:
         report.without_spells[load.game_id] = load.message or ""
+    if load.events_follow:
+        report.with_events += 1
+    else:
+        why = next(check.detail for check in load.checks if check.name == "running_score")
+        report.without_events[load.game_id] = why if isinstance(why, str) else "; ".join(why)
+    report.fixes += len(load.fixes)
     for name in load.failed_checks:
-        if name != "five_a_side":
+        if name not in ("five_a_side", "running_score"):
             report.checks.setdefault(name, []).append(load.game_id)
     report.unknown_statuses.update(load.unknown_statuses)
+    report.unknown_actions.update(load.unknown_actions)
     report.rows.update(
         {
             "core.player_games": len(load.player_games),

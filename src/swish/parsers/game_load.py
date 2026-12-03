@@ -5,12 +5,16 @@ game, the checks it ran and how far the game got. It follows the list of known g
 calls hollow or partial is read and its statistics are left out, so they are missing and never zero,
 and in a file it calls flawed the part that is wrong is left out and the rest is used.
 
-A game gets through two steps here, the first two of the design's nine:
+A game gets through three steps here, the first three of the design's nine:
 
 1. **Box scores.** The traditional box score must be there, be of the teams the schedule has, and have
    player lines that add up to its team lines. Otherwise nothing of the game is loaded.
 2. **Rotation.** The spells must put five players a side on the floor at every moment of the game.
    Otherwise the game is loaded without spells.
+3. **Events.** The live play-by-play must be there, and the score it gives after each action must be
+   the one its actions add up to. The NBA's later fixes are then put on the actions, from the second
+   play-by-play, and each player's counts from the actions are compared with his box score line. No
+   event is written yet: the event tables load once the steps after this one are built.
 
 Nothing here opens a file or the database, and nothing reads a clock.
 """
@@ -20,9 +24,12 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any
 
-from swish.parsers.sources import box_scores, rotation
+from swish.parsers import event_fixes
+from swish.parsers.sources import box_scores, events, rotation, stats_events
 from swish.parsers.sources.box_scores import BoxScore, GameFacts, Matchup, PlayerStats
+from swish.parsers.sources.events import EventLog
 from swish.parsers.sources.rotation import Rotation
+from swish.parsers.sources.stats_events import StatsLog
 from swish.parsers.worklist import ListedFile
 
 # How much of a game is loaded, as in core.games.load_status and ops.game_loads.status.
@@ -33,6 +40,8 @@ FAILED = "failed"
 BOX_SCORES_STEP = "box_scores"
 ROTATION_STEP = "rotation"
 EVENTS_STEP = "events"
+# The step after the events, which isn't built yet: a game that gets through the events waits here.
+ON_FLOOR_STEP = "on_floor"
 
 # The kinds of gap, as in ops.source_gaps.
 UNAVAILABLE = "unavailable"
@@ -44,6 +53,8 @@ _NOT_MEASURED = (HOLLOW, PARTIAL)
 
 # How far a player's time on the floor may be from his box score minutes, in seconds.
 SPELL_SECONDS_SLACK = 2.0
+# How many breaks in the running score, and how many players whose counts differ, a check spells out.
+SPELLED_OUT = 5
 
 Row = tuple[Any, ...]
 
@@ -81,10 +92,22 @@ class GameFiles:
     summary: Read[GameFacts] | None = None
     live: Read[GameFacts] | None = None
     rotation: Read[Rotation] | None = None
+    events: Read[EventLog] | None = None
+    stats_events: Read[StatsLog] | None = None
 
     @property
     def file_ids(self) -> list[int]:
-        reads = (self.box, self.tracking, self.hustle, self.matchups, self.summary, self.live, self.rotation)
+        reads = (
+            self.box,
+            self.tracking,
+            self.hustle,
+            self.matchups,
+            self.summary,
+            self.live,
+            self.rotation,
+            self.events,
+            self.stats_events,
+        )
         return sorted(read.file.file_id for read in reads if read is not None)
 
 
@@ -127,6 +150,12 @@ class GameLoad:
     officials: list[Row] = field(default_factory=list)
     spells: list[Row] = field(default_factory=list)
     unknown_statuses: tuple[str, ...] = ()
+    # Whether the live play-by-play's running score follows its actions, and the NBA's later fixes
+    # that were put on them.
+    events_follow: bool = False
+    fixes: list[dict[str, Any]] = field(default_factory=list)
+    # Action types and kinds of foul the event parser doesn't know, as they arrived.
+    unknown_actions: tuple[str, ...] = ()
 
     @property
     def loaded(self) -> bool:
@@ -229,6 +258,7 @@ def assemble(
     if files.matchups is not None:
         _matchups(load, files.matchups, played, gaps, box_version, now)
     _spells(load, files, gaps, rotation_version, now)
+    _events(load, files, gaps)
     return load
 
 
@@ -472,3 +502,97 @@ def _spells(load: GameLoad, files: GameFiles, gaps: dict[str, str], version: int
         )
         for spell in found.spells
     ]
+
+
+def _events(load: GameLoad, files: GameFiles, gaps: dict[str, str]) -> None:
+    """Step 3: the live play-by-play, with the NBA's later fixes on it, against the box score."""
+    box = files.box.value
+    home, away = box.home.team_id, box.away.team_id
+    if files.events is None:
+        why = (
+            "The NBA has no usable live play-by-play for this game."
+            if gaps.get(gap_key(events.SOURCE, events.PLAY_BY_PLAY)) == UNAVAILABLE
+            else "The archive has no good copy of the live play-by-play."
+        )
+        _hold_at_events(load, why, why)
+        return
+    log = files.events.value
+    load.unknown_actions = (*log.unknown, *(f"foul: {kind}" for kind in log.unknown_fouls))
+    if load.unknown_actions:
+        load.checks.append(Check("action_types", False, list(load.unknown_actions)))
+    problems = (
+        ["the play-by-play has a team that isn't in the game"]
+        if set(log.team_ids) - {home, away}
+        else log.score_problems(home, away)
+    )
+    if problems:
+        more = len(problems) - SPELLED_OUT
+        _hold_at_events(
+            load,
+            "The play-by-play's running score doesn't follow its actions: "
+            + "; ".join(problems[:SPELLED_OUT])
+            + (f"; and {more} more" if more > 0 else "")
+            + ".",
+            problems[:SPELLED_OUT],
+        )
+        return
+    load.checks.append(Check("running_score", True))
+    load.events_follow = True
+    if load.held_at_step == EVENTS_STEP:
+        load.held_at_step = ON_FLOOR_STEP
+
+    fixed = _fixed(load, files, log)
+    differ = count_differences(fixed, box)
+    spelled = dict(list(differ.items())[:SPELLED_OUT])
+    load.checks.append(Check("event_counts", not differ, spelled or None))
+
+
+def _hold_at_events(load: GameLoad, why: str, detail: Any) -> None:
+    load.checks.append(Check("running_score", False, detail))
+    if load.held_at_step == EVENTS_STEP:
+        load.message = why
+
+
+def _fixed(load: GameLoad, files: GameFiles, log: EventLog) -> EventLog:
+    """The actions with the NBA's later fixes on them, where the second play-by-play can be used."""
+    box = files.box.value
+    if files.stats_events is None:
+        load.checks.append(
+            Check("second_play_by_play", False, "The archive has no good copy of the second play-by-play.")
+        )
+        return log
+    stats = files.stats_events.value
+    points = stats.points_by_team()
+    if stats.periods != box.periods or any(
+        points.get(team.team_id) != team.counts["points"] for team in box.teams
+    ):
+        load.checks.append(
+            Check(
+                "second_play_by_play",
+                False,
+                f"The second play-by-play has {stats.periods} periods and ends "
+                f"{points.get(box.away.team_id)} to {points.get(box.home.team_id)}, away team first, which "
+                "isn't the box score. Its fixes aren't used.",
+            )
+        )
+        return log
+    load.checks.append(Check("second_play_by_play", True))
+    fixed = event_fixes.apply_fixes(log, stats, box.home.team_id, box.away.team_id)
+    source = {"from": stats_events.PLAY_BY_PLAY}
+    load.fixes = [source | fix.as_json() for fix in fixed.fixes]
+    return fixed.log
+
+
+def count_differences(log: EventLog, box: BoxScore) -> dict[str, dict[str, list[int]]]:
+    """Where a player's counts from the actions aren't his box score line: for each such player, each
+    count that differs as the box score's number and the actions'. Empty when every line is equal."""
+    counted = log.tally().players
+    nothing = dict.fromkeys(events.COUNTS, 0)
+    differ: dict[str, dict[str, list[int]]] = {}
+    lines = {player.player_id: player.counts or nothing for player in box.players if player.played}
+    for player_id in sorted(set(lines) | set(counted)):
+        line, actions = lines.get(player_id, nothing), counted.get(player_id, nothing)
+        off = {name: [line[name], actions[name]] for name in events.COUNTS if line[name] != actions[name]}
+        if off:
+            differ[str(player_id)] = off
+    return differ

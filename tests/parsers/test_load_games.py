@@ -10,10 +10,14 @@ from swish.parsers.builders import officials
 from swish.parsers.load_games import GamesReport, Versions, load_games
 from tests.helpers import FakeClock
 from tests.parsers.helpers import (
+    CELTICS_BUCKS,
     CELTICS_KNICKS,
+    LIVE,
     MAVERICKS_HEAT,
     NOW,
+    PLAY_BY_PLAY,
     ROCKETS,
+    SECOND_PLAY_BY_PLAY,
     SPURS,
     SPURS_ROCKETS,
     SUNS_THUNDER,
@@ -33,7 +37,7 @@ from tests.parsers.helpers import (
 
 FETCHED = datetime(2026, 1, 21, 9, tzinfo=UTC)
 LATER = datetime(2026, 12, 3, 8, tzinfo=UTC)
-ONE = Versions(box_scores=1, rotation=1)
+ONE = Versions(box_scores=1, rotation=1, events=1)
 
 TRADITIONAL, TRACKING, HUSTLE, MATCHUPS, SUMMARY, ROTATION = (
     "boxscoretraditionalv3",
@@ -44,6 +48,8 @@ TRADITIONAL, TRACKING, HUSTLE, MATCHUPS, SUMMARY, ROTATION = (
     "gamerotation",
 )
 BOX_AND_ROTATION = (TRADITIONAL, ROTATION)
+# Why a game with no play-by-play in the archive is held at the events.
+NO_PLAY_BY_PLAY = "The archive has no good copy of the live play-by-play."
 
 
 def load(
@@ -205,13 +211,14 @@ def test_a_game_is_loaded_whole_from_its_files(home: Path) -> None:
             NOW,
             "box_only",
             "events",
-            '{"box_scores": 1, "rotation": 1}',
+            '{"box_scores": 1, "rotation": 1, "events": 1}',
             sorted(saved.values()),
             '[{"check": "box_score", "ok": true}, {"check": "five_a_side", "ok": true}, '
-            '{"check": "spell_seconds", "ok": true}]',
+            '{"check": "spell_seconds", "ok": true}, {"check": "running_score", "ok": false, '
+            f'"detail": "{NO_PLAY_BY_PLAY}"}}]',
             "{}",
             None,
-            None,
+            NO_PLAY_BY_PLAY,
         )
     ]
 
@@ -322,7 +329,7 @@ def test_a_rotation_with_good_times_and_wrong_points_gives_spells_without_points
     assert rows(paths, "SELECT count(*), count(points), count(point_diff) FROM core.player_spells") == [
         (68, 0, 0)
     ]
-    assert loads(paths, SUNS_THUNDER) == [("box_only", "events", None)]
+    assert loads(paths, SUNS_THUNDER) == [("box_only", "events", NO_PLAY_BY_PLAY)]
 
 
 def test_the_second_pull_of_a_game_replaces_the_first(home: Path) -> None:
@@ -371,7 +378,7 @@ def test_the_second_pull_of_a_game_replaces_the_first(home: Path) -> None:
     # A file with no newer copy is read again and stays as it was.
     assert found[first[HUSTLE]] == ("parsed", "box_scores", 1, None)
     assert found[first[ROTATION]] == ("parsed", "rotation", 1, None)
-    assert loads(paths, SPURS_ROCKETS) == [("box_only", "events", None)] * 2
+    assert loads(paths, SPURS_ROCKETS) == [("box_only", "events", NO_PLAY_BY_PLAY)] * 2
     assert rows(paths, "SELECT file_ids FROM ops.game_loads ORDER BY load_id DESC LIMIT 1") == [
         (
             sorted(
@@ -393,7 +400,7 @@ def test_a_file_that_arrives_late_is_added_to_a_game_already_loaded(home: Path) 
     save_game(paths, clock, SPURS_ROCKETS, BOX_AND_ROTATION)
     load(paths)
     assert counts(paths, SPURS_ROCKETS)["player_game_stats"] == 0
-    assert failed_checks(paths, SPURS_ROCKETS) == ["summary"]
+    assert failed_checks(paths, SPURS_ROCKETS) == ["summary", "running_score"]
 
     clock.advance(86400)
     save_game_file(paths, clock, SPURS_ROCKETS, TRACKING)
@@ -408,7 +415,7 @@ def test_a_file_that_arrives_late_is_added_to_a_game_already_loaded(home: Path) 
         "game_officials": 3,
         "player_spells": 79,
     }
-    assert failed_checks(paths, SPURS_ROCKETS) == []
+    assert failed_checks(paths, SPURS_ROCKETS) == ["running_score"]
 
 
 def test_a_change_in_the_list_of_known_gaps_loads_a_game_again(home: Path) -> None:
@@ -470,7 +477,7 @@ def test_a_higher_parser_version_loads_every_game_again(home: Path) -> None:
 
     # Only the rotation parser changed: the game is loaded again whole, and each file carries the
     # version of the parser that reads it.
-    report = load(paths, Versions(box_scores=1, rotation=2), now=LATER)
+    report = load(paths, Versions(box_scores=1, rotation=2, events=1), now=LATER)
 
     assert (report.loaded, report.files_parsed) == (1, 1)
     assert statuses(paths)[saved[ROTATION]] == ("parsed", "rotation", 2, None)
@@ -478,12 +485,12 @@ def test_a_higher_parser_version_loads_every_game_again(home: Path) -> None:
     assert rows(paths, "SELECT DISTINCT parser_version, loaded_at FROM core.player_spells") == [(2, LATER)]
     assert rows(paths, "SELECT DISTINCT parser_version, loaded_at FROM core.player_games") == [(1, LATER)]
     assert rows(paths, "SELECT parser_versions FROM ops.game_loads ORDER BY load_id") == [
-        ('{"box_scores": 1, "rotation": 1}',),
-        ('{"box_scores": 1, "rotation": 2}',),
+        ('{"box_scores": 1, "rotation": 1, "events": 1}',),
+        ('{"box_scores": 1, "rotation": 2, "events": 1}',),
     ]
-    assert load(paths, Versions(box_scores=1, rotation=2), now=LATER).attempted == 0
+    assert load(paths, Versions(box_scores=1, rotation=2, events=1), now=LATER).attempted == 0
 
-    report = load(paths, Versions(box_scores=2, rotation=2), now=LATER)
+    report = load(paths, Versions(box_scores=2, rotation=2, events=1), now=LATER)
     assert (report.loaded, report.files_parsed) == (1, 5)
     assert rows(paths, "SELECT DISTINCT parser_version FROM core.player_game_stats") == [(2,)]
 
@@ -509,7 +516,10 @@ def test_a_box_score_that_does_not_add_up_holds_the_game_and_keeps_what_it_had(h
     assert rows(paths, "SELECT * FROM core.player_games ORDER BY player_id") == before
     assert counts(paths, SPURS_ROCKETS)["player_spells"] == 79
     assert rows(paths, "SELECT load_status FROM core.games WHERE game_id = '0022500615'") == [("box_only",)]
-    assert loads(paths, SPURS_ROCKETS) == [("box_only", "events", None), ("failed", "box_scores", why)]
+    assert loads(paths, SPURS_ROCKETS) == [
+        ("box_only", "events", NO_PLAY_BY_PLAY),
+        ("failed", "box_scores", why),
+    ]
     assert rows(paths, "SELECT file_ids FROM ops.game_loads ORDER BY load_id DESC LIMIT 1") == [([bad],)]
     # No file is left waiting, so the next run doesn't try the game again.
     found = statuses(paths)
@@ -688,3 +698,129 @@ def test_the_officials_table_is_made_from_every_loaded_game(home: Path) -> None:
     # The builder makes the same table again from what is loaded.
     assert officials.build(paths) == 7
     assert {row[0]: row[1:] for row in rows(paths, "SELECT * FROM ref.officials")} == found
+
+
+def save_play_by_play(paths: Paths, clock: FakeClock, game: SavedGame) -> tuple[int, int]:
+    """Save a game's two play-by-plays. Returns the live one's file ID and the second one's."""
+    clock.advance(1)
+    live = save_game_file(paths, clock, game, PLAY_BY_PLAY, source=LIVE)
+    clock.advance(1)
+    return live, save_game_file(paths, clock, game, SECOND_PLAY_BY_PLAY)
+
+
+def test_a_game_with_its_play_by_play_gets_through_the_events(home: Path) -> None:
+    paths, clock = database(home), FakeClock(FETCHED)
+    saved = save_game(paths, clock, SPURS_ROCKETS)
+    live, second = save_play_by_play(paths, clock, SPURS_ROCKETS)
+
+    report = load(paths)
+
+    assert (report.loaded, report.with_events, report.fixes) == (1, 1, 0)
+    assert report.without_events == {} and report.checks == {} and report.unknown_actions == {}
+    assert report.files_parsed == 8
+    assert statuses(paths)[live] == ("parsed", "events", 1, None)
+    assert statuses(paths)[second] == ("parsed", "events", 1, None)
+    assert statuses(paths)[saved[ROTATION]] == ("parsed", "rotation", 1, None)
+    # It waits at the step after the events, and no event is written yet.
+    assert loads(paths, SPURS_ROCKETS) == [("box_only", "on_floor", None)]
+    assert failed_checks(paths, SPURS_ROCKETS) == []
+    assert rows(paths, "SELECT file_ids, corrections FROM ops.game_loads") == [
+        (sorted([*saved.values(), live, second]), None)
+    ]
+    assert rows(paths, "SELECT load_status FROM core.games WHERE game_id = '0022500615'") == [("box_only",)]
+    assert load(paths).attempted == 0
+
+
+def test_the_later_fixes_put_on_a_game_are_logged(home: Path) -> None:
+    paths, clock = database(home), FakeClock(FETCHED)
+    save_game(paths, clock, CELTICS_BUCKS, (TRADITIONAL,))
+    save_play_by_play(paths, clock, CELTICS_BUCKS)
+
+    report = load(paths)
+
+    assert (report.with_events, report.fixes) == (1, 5)
+    assert "event_counts" not in report.checks
+    [(written,)] = rows(paths, "SELECT corrections FROM ops.game_loads")
+    assert json.loads(written)[3] == {
+        "from": "playbyplayv3",
+        "action": 575,
+        "fix": "steal",
+        "was": 1628436,
+        "now": 1630202,
+    }
+    assert [fix["fix"] for fix in json.loads(written)] == ["player", "team", "rebound_kind", "steal", "added"]
+
+
+def test_without_the_second_play_by_play_a_changed_game_does_not_equal_its_box_score(home: Path) -> None:
+    paths, clock = database(home), FakeClock(FETCHED)
+    save_game(paths, clock, CELTICS_BUCKS, (TRADITIONAL,))
+    clock.advance(1)
+    save_game_file(paths, clock, CELTICS_BUCKS, PLAY_BY_PLAY, source=LIVE)
+
+    report = load(paths)
+
+    assert (report.with_events, report.fixes) == (1, 0)
+    assert report.checks["event_counts"] == ["0022101198"]
+    assert report.checks["second_play_by_play"] == ["0022101198"]
+    assert rows(paths, "SELECT corrections FROM ops.game_loads") == [(None,)]
+
+    # The second file arrives, and the game is loaded again with its fixes.
+    clock.advance(3600)
+    save_game_file(paths, clock, CELTICS_BUCKS, SECOND_PLAY_BY_PLAY)
+    report = load(paths, now=LATER)
+
+    assert (report.loaded, report.fixes) == (1, 5)
+    assert "event_counts" not in report.checks
+
+
+def test_a_live_play_by_play_the_nba_has_nothing_usable_for_is_not_read(home: Path) -> None:
+    paths, clock = database(home), FakeClock(FETCHED)
+    save_game(paths, clock, SPURS_ROCKETS)
+    live, second = save_play_by_play(paths, clock, SPURS_ROCKETS)
+    list_gap(paths, SPURS_ROCKETS, PLAY_BY_PLAY, "unavailable", LIVE)
+
+    report = load(paths)
+
+    why = "The NBA has no usable live play-by-play for this game."
+    assert (report.loaded, report.with_events) == (1, 0)
+    assert report.without_events == {"0022500615": why}
+    assert loads(paths, SPURS_ROCKETS) == [("box_only", "events", why)]
+    assert statuses(paths)[live] == (
+        "skipped",
+        "events",
+        1,
+        "The list of known gaps says the NBA has nothing usable here.",
+    )
+    assert statuses(paths)[second] == ("parsed", "events", 1, None)
+
+
+def test_a_play_by_play_that_cannot_be_read_holds_the_game_at_the_events(home: Path) -> None:
+    paths, clock = database(home), FakeClock(FETCHED)
+    save_game(paths, clock, SPURS_ROCKETS)
+    clock.advance(1)
+    live = save_game_file(paths, clock, SPURS_ROCKETS, PLAY_BY_PLAY, b"not JSON", source=LIVE)
+
+    report = load(paths)
+
+    assert (report.loaded, report.with_spells, report.with_events) == (1, 1, 0)
+    assert report.without_events == {"0022500615": NO_PLAY_BY_PLAY}
+    assert len(report.failures) == 1 and report.failures[0].endswith("The play-by-play is not valid JSON.")
+    assert statuses(paths)[live] == ("failed", "events", 1, "The play-by-play is not valid JSON.")
+    assert loads(paths, SPURS_ROCKETS) == [("box_only", "events", NO_PLAY_BY_PLAY)]
+
+
+def test_a_higher_event_parser_version_reads_the_play_by_play_again(home: Path) -> None:
+    paths, clock = database(home), FakeClock(FETCHED)
+    saved = save_game(paths, clock, SPURS_ROCKETS)
+    live, second = save_play_by_play(paths, clock, SPURS_ROCKETS)
+    load(paths)
+
+    report = load(paths, Versions(box_scores=1, rotation=1, events=2), now=LATER)
+
+    assert (report.loaded, report.files_parsed) == (1, 2)
+    assert statuses(paths)[live] == ("parsed", "events", 2, None)
+    assert statuses(paths)[second] == ("parsed", "events", 2, None)
+    assert statuses(paths)[saved[TRADITIONAL]] == ("parsed", "box_scores", 1, None)
+    assert rows(paths, "SELECT parser_versions FROM ops.game_loads ORDER BY load_id DESC LIMIT 1") == [
+        ('{"box_scores": 1, "rotation": 1, "events": 2}',)
+    ]

@@ -120,6 +120,7 @@ WARRIORS, HORNETS, SUNS, THUNDER, MAVERICKS, HEAT = (
     1610612742,
     1610612748,
 )
+BUCKS, NUGGETS = 1610612749, 1610612743
 # San Antonio at Houston: the fixtures have all seven of its stats.nba.com files.
 SPURS_ROCKETS = SavedGame("0022500615", 2025, date(2026, 1, 20), SPURS, ROCKETS, 215, 106, 111)
 # Boston at New York, in two overtimes: all six box score and rotation files.
@@ -132,6 +133,14 @@ WARRIORS_HORNETS = SavedGame("0022100194", 2021, date(2021, 11, 14), WARRIORS, H
 SUNS_THUNDER = SavedGame("0022100893", 2021, date(2022, 2, 24), SUNS, THUNDER, 1000052, 124, 104)
 # Dallas at Miami, whose box score lists the inactive players too: the traditional box score.
 MAVERICKS_HEAT = SavedGame("0022600122", 2026, date(2026, 10, 26), MAVERICKS, HEAT, 1000100, 113, 109)
+# Boston at Milwaukee and Denver at Minnesota, whose box scores the NBA changed after the game: the
+# traditional box score and the two play-by-plays.
+CELTICS_BUCKS = SavedGame("0022101198", 2021, date(2022, 4, 7), CELTICS, BUCKS, 642, 121, 127)
+NUGGETS_WOLVES = SavedGame("0022100087", 2021, date(2021, 10, 30), NUGGETS, WOLVES, 61, 93, 91)
+
+LIVE = "nba_live"
+PLAY_BY_PLAY = "playbyplay"
+SECOND_PLAY_BY_PLAY = "playbyplayv3"
 
 GAME_ENDPOINTS = (
     "boxscoretraditionalv3",

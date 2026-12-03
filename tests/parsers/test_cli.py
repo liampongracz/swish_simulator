@@ -12,10 +12,14 @@ from swish.common import Paths, SwishError
 from swish.parsers import cli
 from tests.helpers import FakeClock, repo_paths
 from tests.parsers.helpers import (
+    CELTICS_BUCKS,
     CELTICS_KNICKS,
+    LIVE,
     NOW,
+    PLAY_BY_PLAY,
     SCHEDULE_2023,
     SCHEDULE_2026,
+    SECOND_PLAY_BY_PLAY,
     SPURS_ROCKETS,
     WARRIORS_HORNETS,
     changed,
@@ -138,6 +142,7 @@ def test_the_status_command_shows_the_files_and_the_tables(paths: Paths) -> None
         "  reference   none in the archive",
         "  box_scores  none in the archive",
         "  rotation    none in the archive",
+        "  events      none in the archive",
         "  0 waiting files of kinds no parser reads yet.",
         "core.games:",
         "  empty",
@@ -154,6 +159,7 @@ def test_the_status_command_shows_the_files_and_the_tables(paths: Paths) -> None
     save(paths, clock, "playerindex", raw("nba_stats/playerindex_some_players"), season="2026-27")
     save(paths, clock, "boxscoretraditionalv3", b"{}", season="2026-27")
     save(paths, clock, "playbyplayv3", b"{}", season="2026-27")
+    save(paths, clock, "odds", b"{}", source="odds_api", season="2026-27")
     run("schedule", code=1)
     clock.advance(60)
     save(paths, clock, "scheduleleaguev2", raw(SCHEDULE_2023), season="2023-24")
@@ -164,6 +170,7 @@ def test_the_status_command_shows_the_files_and_the_tables(paths: Paths) -> None
         "  reference   1 to read",
         "  box_scores  1 to read",
         "  rotation    none in the archive",
+        "  events      1 to read",
         "  1 waiting file of kinds no parser reads yet.",
         "core.games:",
         "  2023-24 preseason      8 games, 8 final, 2 with no arena matched",
@@ -184,6 +191,8 @@ def test_the_games_command_loads_each_game_and_says_what_it_found(paths: Paths) 
 
     clock = FakeClock(FETCHED)
     save_game(paths, clock, SPURS_ROCKETS)
+    save_game_file(paths, clock, SPURS_ROCKETS, PLAY_BY_PLAY, source=LIVE)
+    save_game_file(paths, clock, SPURS_ROCKETS, SECOND_PLAY_BY_PLAY)
     save_game(paths, clock, WARRIORS_HORNETS, ("boxscoretraditionalv3", "gamerotation"))
     save_game_file(paths, clock, CELTICS_KNICKS, "boxscoretraditionalv3")
 
@@ -204,6 +213,10 @@ def test_the_games_command_loads_each_game_and_says_what_it_found(paths: Paths) 
         "floor for 2,168.6 seconds; the away team has a spell that ends before it starts; the home team "
         "doesn't have five players on the floor for 2,880.0 seconds; the home team has a spell that ends "
         "before it starts.",
+        "The play-by-play's running score follows its actions in 1 game. 0 later fixes from the NBA's "
+        "second play-by-play were put on the actions.",
+        "1 game has no play-by-play that can be used:",
+        "  0022100194: The archive has no good copy of the live play-by-play.",
         "1 game didn't pass the check summary, which is written in ops.game_loads:",
         "  0022100194",
         waiting,
@@ -245,6 +258,10 @@ def test_the_games_command_ends_badly_when_a_game_cannot_be_loaded(paths: Paths)
         f"  0022500615: {why}",
         "1 game was loaded without spells:",
         "  0022100005: The archive has no good copy of the rotation.",
+        "The play-by-play's running score follows its actions in 0 games. 0 later fixes from the NBA's "
+        "second play-by-play were put on the actions.",
+        "1 game has no play-by-play that can be used:",
+        "  0022100005: The archive has no good copy of the live play-by-play.",
         "1 game didn't pass the check summary, which is written in ops.game_loads:",
         "  0022100005",
         "1 file couldn't be read:",
@@ -257,6 +274,7 @@ def test_the_games_command_ends_badly_when_a_game_cannot_be_loaded(paths: Paths)
         "  reference   none in the archive",
         "  box_scores  2 parsed, 1 failed",
         "  rotation    none in the archive",
+        "  events      none in the archive",
         "  0 waiting files of kinds no parser reads yet.",
         "core.games:",
         "  2021-22 regular        1 game, 1 final",
@@ -282,3 +300,37 @@ def test_the_games_command_stops_at_its_limit(paths: Paths) -> None:
     assert output[0] == "Loaded 1 game, 1 with every player's spells on the floor."
     assert output[-1] == "1 game still to load. Run the command again for the rest."
     assert rows(paths, "SELECT game_id FROM ops.game_loads") == [("0022100005",)]
+
+
+def test_the_games_command_counts_the_later_fixes_and_names_a_game_that_differs(paths: Paths) -> None:
+    clock = FakeClock(FETCHED)
+    save_game(paths, clock, CELTICS_BUCKS, ("boxscoretraditionalv3",))
+    save_game_file(paths, clock, CELTICS_BUCKS, PLAY_BY_PLAY, source=LIVE)
+    save_game_file(paths, clock, CELTICS_BUCKS, SECOND_PLAY_BY_PLAY)
+
+    said = run("games").splitlines()
+
+    assert said[9:11] == [
+        "The play-by-play's running score follows its actions in 1 game. 5 later fixes from the NBA's "
+        "second play-by-play were put on the actions.",
+        "1 game didn't pass the check summary, which is written in ops.game_loads:",
+    ]
+    assert not any("event_counts" in line for line in said)
+
+    # A feed that names an unknown action is loaded, and the action is reported.
+    def rename(whole: Any) -> None:
+        whole["game"]["actions"][3]["actionType"] = "drone"
+
+    clock.advance(86400)
+    save_game_file(
+        paths,
+        clock,
+        CELTICS_BUCKS,
+        PLAY_BY_PLAY,
+        changed(game_file(CELTICS_BUCKS, PLAY_BY_PLAY, LIVE), rename),
+        source=LIVE,
+    )
+    said = run("games").splitlines()
+
+    assert "1 game didn't pass the check action_types, which is written in ops.game_loads:" in said
+    assert "An action the parser doesn't know, kept as it arrived in 1 game: drone" in said

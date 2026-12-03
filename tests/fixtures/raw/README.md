@@ -2,7 +2,7 @@
 
 Real responses from the sources, saved by the C1 probe on 17 and 18 November 2026 and by the R1 probe
 on 27 November, and gzipped. Four more were cut from the live archive's files on 3 December for the
-parser tests, and thirteen game files were copied whole from it the same day. The
+parser tests, and 24 game files were copied whole from it the same day. The
 collector tests answer requests with these in place of the network.
 
 | File | What it is |
@@ -21,6 +21,9 @@ collector tests answer requests with these in place of the network.
 | `nba_stats/drafthistory_some_picks.json.gz` | The draft history of 1 December 2026, cut down to the 22 picks of those players and of Bronny James. One player was drafted twice, and one pick is from before picks had overall numbers. |
 | `nba_stats/leaguedashplayerstats_2026-27_some_players.json.gz` | The 2026-27 season totals as of 1 December 2026, cut down to 10 of its 484 players. |
 | `nba_live/playbyplay_0022500100.json.gz` | The live play-by-play of one finished game from the 2025-26 season. |
+| `nba_live/playbyplay_<game>.json.gz`, `nba_stats/playbyplayv3_<game>.json.gz` for games 0022500615, 0022100005 and 0022600122 | The two play-by-plays of three games above: San Antonio at Houston, which has a heave, Boston at New York in two overtimes, and Dallas at Miami from 2026-27. The NBA changed nothing in them after the game. For the event parser tests, as are the next two rows. |
+| The two play-by-plays and `nba_stats/boxscoretraditionalv3_0022101198.json.gz` | Boston at Milwaukee on 7 April 2022. After the game the NBA moved a rebound to the other team, added a turnover and moved a steal, so the live play-by-play doesn't equal the box score and the second one does. |
+| The two play-by-plays and `nba_stats/boxscoretraditionalv3_0022100087.json.gz` | Denver at Minnesota on 30 October 2021. After the game the NBA took out a tip and its rebound, moved a rebound to the other team and moved a block to another shot. |
 | `nba_live/scheduleleaguev2_2026-27_ten_days.json.gz` | The 2026-27 schedule file, cut down to eleven of its dates: one preseason day, the week of 9 to 15 November, two days with games still to play, and the NBA Cup final. Each game is whole. |
 | `nba_lineups/daily_lineups_20261117.json.gz` | The lineups file of 17 November 2026, read that evening: three finished games, one being played and one still to tip, every lineup confirmed. |
 | `odds_api/odds_20261117.json.gz` | The Odds API's game lines, read at 11:20 PM Eastern on 17 November 2026: two games being played, whose start times are the real ones, and ten of the next day's twelve, from ten books. |

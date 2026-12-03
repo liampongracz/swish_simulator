@@ -139,8 +139,8 @@ parser_versions = "Each parser's version at the time, by parser name"
 file_ids = "The archive files the attempt used, in ops.source_files"
 checks = "Every check that ran, in order: its name, whether it passed and, where it didn't, what was found"
 gaps = "What the list of known gaps said of the game's files at the time, by source and endpoint. A game is loaded again when the list says something else"
-corrections = "Fixes applied from the corrections file. Null until the event parser applies them"
-message = "Why the game was held, in a sentence. Null for a game that got through every step there is so far"
+corrections = "The changes put on the live play-by-play's actions, in order: each with where it is from, the action's number, the kind of fix, and what was there and what is there now. So far they are the NBA's own later fixes, from its second play-by-play. Null when there are none"
+message = "Why the game was held, in a sentence. Null for a game that got through every step that is built so far"
 
 [ref.teams]
 about = "One row per franchise, loaded from a seed file."

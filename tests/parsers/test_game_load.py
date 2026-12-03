@@ -8,12 +8,15 @@ from typing import Any
 
 from swish.parsers import game_load
 from swish.parsers.game_load import GameFiles, GameLoad, KnownGame, Read, assemble, box_score_problem
-from swish.parsers.sources import box_scores, rotation
+from swish.parsers.sources import box_scores, events, rotation, stats_events
 from swish.parsers.sources.box_scores import Inactive
 from swish.parsers.worklist import ListedFile
 from tests.parsers.helpers import (
+    CELTICS_BUCKS,
     CELTICS_KNICKS,
+    MAVERICKS_HEAT,
     NOW,
+    NUGGETS_WOLVES,
     ROCKETS,
     SPURS,
     SPURS_ROCKETS,
@@ -35,7 +38,11 @@ IDS = {
     box_scores.SUMMARY: 5,
     rotation.ROTATION: 6,
     box_scores.LIVE_BOX_SCORE: 7,
+    events.PLAY_BY_PLAY: 8,
+    stats_events.PLAY_BY_PLAY: 9,
 }
+# The saved games that have their two play-by-plays among the fixtures.
+WITH_PLAY_BY_PLAY = (SPURS_ROCKETS, CELTICS_KNICKS, MAVERICKS_HEAT, CELTICS_BUCKS, NUGGETS_WOLVES)
 ARENAS = {215: 215, 30: 30, 61: 61}
 STAMP = ("nba_stats", 1, 3, NOW)
 
@@ -68,7 +75,8 @@ def known(game: SavedGame, **change: Any) -> KnownGame:
 
 
 def files(game: SavedGame, *endpoints: str) -> GameFiles:
-    """What the readers find in a game's saved files: all six, or the ones named."""
+    """What the readers find in a game's saved files: all six box score and rotation files, or the
+    ones named, and the two play-by-plays where the fixtures have them."""
 
     def read(endpoint: str, reader: Any) -> Any:
         if endpoints and endpoint not in endpoints:
@@ -76,7 +84,16 @@ def files(game: SavedGame, *endpoints: str) -> GameFiles:
         value = reader(game_file(game, endpoint))
         return Read(value[1] if isinstance(value, tuple) else value, listed(endpoint))
 
+    def play_by_play(endpoint: str, source: str, reader: Any) -> Any:
+        if game not in WITH_PLAY_BY_PLAY:
+            return None
+        return Read(reader(game_file(game, endpoint, source)), listed(endpoint, source))
+
     return GameFiles(
+        events=play_by_play(events.PLAY_BY_PLAY, events.SOURCE, events.read_events),
+        stats_events=play_by_play(
+            stats_events.PLAY_BY_PLAY, stats_events.SOURCE, stats_events.read_stats_events
+        ),
         box=read(box_scores.TRADITIONAL, box_scores.read_box_score),
         tracking=read(box_scores.TRACKING, box_scores.read_tracking),
         hustle=read(box_scores.HUSTLE, box_scores.read_hustle),
@@ -116,11 +133,20 @@ def detail(load: GameLoad, name: str) -> Any:
 def test_a_whole_game_becomes_its_rows_with_every_check_passing() -> None:
     load = put_together(SPURS_ROCKETS)
 
-    assert (load.status, load.held_at_step, load.message) == ("box_only", "events", None)
+    # It waits at the step after the events, which isn't built yet.
+    assert (load.status, load.held_at_step, load.message) == ("box_only", "on_floor", None)
     assert load.loaded and load.failed_checks == []
-    assert checks(load) == {"box_score": True, "five_a_side": True, "spell_seconds": True}
+    assert checks(load) == {
+        "box_score": True,
+        "five_a_side": True,
+        "spell_seconds": True,
+        "running_score": True,
+        "second_play_by_play": True,
+        "event_counts": True,
+    }
+    assert (load.events_follow, load.fixes, load.unknown_actions) == (True, [], ())
     assert (load.periods, load.attendance, load.duration_minutes) == (4, 18055, 141)
-    assert load.file_ids == [1, 2, 3, 4, 5, 6]
+    assert load.file_ids == [1, 2, 3, 4, 5, 6, 8, 9]
     assert (len(load.player_games), len(load.stats), len(load.matchups)) == (35, 540, 158)
     assert (len(load.officials), len(load.spells)) == (3, 79)
 
@@ -229,7 +255,7 @@ def test_a_live_box_score_stands_in_for_a_summary_the_nba_never_filled_in() -> N
     assert sum(row[4] == "inactive" for row in load.player_games) == 7
     # Without a rotation the game stops a step earlier.
     assert (load.held_at_step, load.message) == ("rotation", "The archive has no good copy of the rotation.")
-    assert checks(load) == {"box_score": True, "five_a_side": False}
+    assert checks(load) == {"box_score": True, "five_a_side": False, "running_score": False}
 
 
 def test_a_box_score_of_another_game_or_other_teams_cannot_be_loaded() -> None:
@@ -276,7 +302,7 @@ def test_a_file_the_gaps_list_calls_hollow_or_partial_gives_no_statistics() -> N
     assert load.stats == [] and load.matchups == []
     # The rest of the game is as it was, and the files still count as read.
     assert load.player_games == whole.player_games and load.spells == whole.spells
-    assert load.file_ids == [1, 2, 3, 4, 5, 6] and load.failed_checks == []
+    assert load.file_ids == [1, 2, 3, 4, 5, 6, 8, 9] and load.failed_checks == []
     assert load.gaps["nba_stats/boxscorehustlev2"] == "partial"
 
 
@@ -400,7 +426,14 @@ def test_a_game_the_nba_has_no_rotation_for_is_loaded_without_spells() -> None:
     assert (load.status, load.held_at_step) == ("box_only", "rotation")
     assert load.message == "The NBA has no usable rotation for this game."
     assert load.spells == [] and len(load.player_games) == 35
-    assert checks(load) == {"box_score": True, "five_a_side": False}
+    # The play-by-play is still read and checked, and the game stays held at the rotation.
+    assert checks(load) == {
+        "box_score": True,
+        "five_a_side": False,
+        "running_score": True,
+        "second_play_by_play": True,
+        "event_counts": True,
+    }
 
 
 def test_a_rotation_that_does_not_fit_the_game_gives_no_spells() -> None:
@@ -434,12 +467,14 @@ def test_a_rotation_whose_points_do_not_add_up_to_the_score_loses_its_points() -
     load = put_together(SUNS_THUNDER, files(SUNS_THUNDER, box_scores.TRADITIONAL, rotation.ROTATION))
 
     assert (load.held_at_step, len(load.spells)) == ("events", 68)
+    assert load.message == "The archive has no good copy of the live play-by-play."
     assert checks(load) == {
         "box_score": True,
         "summary": False,
         "five_a_side": True,
         "spell_seconds": True,
         "spell_points": False,
+        "running_score": False,
     }
     assert detail(load, "spell_points") == (
         "The away team's spells credit 127 points and the box score has 124."
@@ -499,3 +534,119 @@ def test_a_check_is_written_with_its_detail_only_when_it_has_one() -> None:
     }
     assert game_load.gap_key("nba_stats", "gamerotation") == "nba_stats/gamerotation"
     assert SUNS in put_together(SUNS_THUNDER, files(SUNS_THUNDER, "boxscoretraditionalv3")).team_lines
+
+
+def traditional_and_play_by_play(game: SavedGame) -> GameFiles:
+    return files(game, box_scores.TRADITIONAL)
+
+
+def test_a_game_the_nba_changed_afterward_gets_the_later_fixes_and_equals_its_box_score() -> None:
+    load = put_together(CELTICS_BUCKS, traditional_and_play_by_play(CELTICS_BUCKS), arenas={})
+
+    assert checks(load)["running_score"] and checks(load)["second_play_by_play"]
+    assert checks(load)["event_counts"]
+    assert load.fixes == [
+        {"from": "playbyplayv3", "action": 288, "fix": "player", "was": 1626192, "now": 1628401},
+        {"from": "playbyplayv3", "action": 288, "fix": "team", "was": 1610612749, "now": 1610612738},
+        {
+            "from": "playbyplayv3",
+            "action": 288,
+            "fix": "rebound_kind",
+            "was": "offensive",
+            "now": "defensive",
+        },
+        {"from": "playbyplayv3", "action": 575, "fix": "steal", "was": 1628436, "now": 1630202},
+        {
+            "from": "playbyplayv3",
+            "action": 672,
+            "fix": "added",
+            "was": None,
+            "now": "White Lost Ball Turnover (P3.T8)",
+        },
+    ]
+    assert load.file_ids == [1, 8, 9]
+
+
+def test_without_the_second_play_by_play_the_live_feed_is_compared_as_it_is() -> None:
+    found = replace(traditional_and_play_by_play(CELTICS_BUCKS), stats_events=None)
+
+    load = put_together(CELTICS_BUCKS, found, arenas={})
+
+    assert load.events_follow and load.fixes == []
+    assert detail(load, "second_play_by_play") == "The archive has no good copy of the second play-by-play."
+    # Each count that differs, as the box score's number and then the actions'.
+    assert detail(load, "event_counts") == {
+        "1626192": {"oreb": [1, 2], "stl": [2, 1]},
+        "1628401": {"dreb": [7, 6], "tov": [3, 2]},
+        "1628436": {"stl": [0, 1]},
+        "1630202": {"stl": [2, 1]},
+    }
+    assert load.held_at_step == "rotation"
+
+
+def test_a_second_play_by_play_that_does_not_end_on_the_final_score_is_not_used() -> None:
+    def lose_a_basket(whole: Any) -> None:
+        made = next(one for one in whole["game"]["actions"] if one["actionType"] == "Made Shot")
+        made["actionType"], made["shotResult"] = "Missed Shot", "Missed"
+
+    found = traditional_and_play_by_play(CELTICS_BUCKS)
+    short = stats_events.read_stats_events(changed(game_file(CELTICS_BUCKS, "playbyplayv3"), lose_a_basket))
+    assert found.stats_events is not None
+
+    load = put_together(
+        CELTICS_BUCKS, replace(found, stats_events=replace(found.stats_events, value=short)), arenas={}
+    )
+
+    assert load.fixes == [] and not checks(load)["event_counts"]
+    assert detail(load, "second_play_by_play") == (
+        "The second play-by-play has 4 periods and ends 121 to 125, away team first, which isn't the box "
+        "score. Its fixes aren't used."
+    )
+
+
+def test_a_running_score_that_does_not_follow_holds_the_game_at_the_events() -> None:
+    def lose_two_baskets(whole: Any) -> None:
+        made = [one for one in whole["game"]["actions"] if one.get("shotResult") == "Made"]
+        made[0]["shotResult"] = made[40]["shotResult"] = "Missed"
+
+    found = files(SPURS_ROCKETS)
+    broken = events.read_events(changed(game_file(SPURS_ROCKETS, "playbyplay", "nba_live"), lose_two_baskets))
+    assert found.events is not None
+
+    load = put_together(SPURS_ROCKETS, replace(found, events=replace(found.events, value=broken)))
+
+    assert (load.status, load.held_at_step, load.events_follow) == ("box_only", "events", False)
+    assert load.message == (
+        "The play-by-play's running score doesn't follow its actions: after action 12 the feed has 2 to "
+        "0, home team first, and the actions add up to 0 to 0; after action 214 the feed has 38 to 47, "
+        "home team first, and the actions add up to 35 to 47."
+    )
+    assert len(detail(load, "running_score")) == 2
+    assert "event_counts" not in checks(load) and "second_play_by_play" not in checks(load)
+    # The box scores and the spells load as they would have.
+    assert len(load.player_games) == 35 and len(load.spells) == 79
+
+
+def test_a_game_the_nba_has_no_live_play_by_play_for_is_held_at_the_events() -> None:
+    found = replace(files(SPURS_ROCKETS), events=None)
+
+    load = put_together(SPURS_ROCKETS, found, gaps={"nba_live/playbyplay": "unavailable"})
+
+    assert (load.held_at_step, load.events_follow) == ("events", False)
+    assert load.message == "The NBA has no usable live play-by-play for this game."
+    assert detail(load, "running_score") == load.message
+
+
+def test_an_action_the_parser_does_not_know_is_reported() -> None:
+    def rename(whole: Any) -> None:
+        whole["game"]["actions"][3]["actionType"] = "drone"
+
+    found = files(SPURS_ROCKETS)
+    odd = events.read_events(changed(game_file(SPURS_ROCKETS, "playbyplay", "nba_live"), rename))
+    assert found.events is not None
+
+    load = put_together(SPURS_ROCKETS, replace(found, events=replace(found.events, value=odd)))
+
+    assert load.unknown_actions == ("drone",)
+    assert detail(load, "action_types") == ["drone"]
+    assert load.held_at_step == "on_floor"

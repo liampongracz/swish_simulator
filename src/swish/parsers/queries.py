@@ -326,9 +326,10 @@ SET_GAME_FACTS = """
 
 INSERT_GAME_LOAD = """
     INSERT INTO ops.game_loads (
-        load_id, game_id, started_at, status, held_at_step, parser_versions, file_ids, checks, gaps, message
+        load_id, game_id, started_at, status, held_at_step, parser_versions, file_ids, checks, gaps,
+        corrections, message
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 
 # The officials: each one's name and number as of his newest game, and the first season he is seen in.
