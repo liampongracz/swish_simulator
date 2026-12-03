@@ -1,0 +1,690 @@
+"""The games loader: each finished game's box scores and spells, from the newest copy of its files."""
+
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from swish.common import Paths
+from swish.parsers.builders import officials
+from swish.parsers.load_games import GamesReport, Versions, load_games
+from tests.helpers import FakeClock
+from tests.parsers.helpers import (
+    CELTICS_KNICKS,
+    MAVERICKS_HEAT,
+    NOW,
+    ROCKETS,
+    SPURS,
+    SPURS_ROCKETS,
+    SUNS_THUNDER,
+    WARRIORS_HORNETS,
+    WIZARDS_WOLVES,
+    SavedGame,
+    changed,
+    database,
+    game_file,
+    list_gap,
+    rows,
+    save_game,
+    save_game_file,
+    schedule_game,
+    statuses,
+)
+
+FETCHED = datetime(2026, 1, 21, 9, tzinfo=UTC)
+LATER = datetime(2026, 12, 3, 8, tzinfo=UTC)
+ONE = Versions(box_scores=1, rotation=1)
+
+TRADITIONAL, TRACKING, HUSTLE, MATCHUPS, SUMMARY, ROTATION = (
+    "boxscoretraditionalv3",
+    "boxscoreplayertrackv3",
+    "boxscorehustlev2",
+    "boxscorematchupsv3",
+    "boxscoresummaryv3",
+    "gamerotation",
+)
+BOX_AND_ROTATION = (TRADITIONAL, ROTATION)
+
+
+def load(
+    paths: Paths, versions: Versions = ONE, now: datetime = NOW, limit: int | None = None
+) -> GamesReport:
+    return load_games(paths, versions, now, limit)
+
+
+def counts(paths: Paths, game: SavedGame) -> dict[str, int]:
+    """How many rows each game table holds of one game."""
+    tables = ("player_games", "player_game_stats", "player_matchups", "game_officials", "player_spells")
+    return {
+        table: rows(paths, f"SELECT count(*) FROM core.{table} WHERE game_id = ?", game.game_id)[0][0]
+        for table in tables
+    }
+
+
+def loads(paths: Paths, game: SavedGame) -> list[tuple[Any, ...]]:
+    """Every attempt to load a game, oldest first: its status, where it was held, and why."""
+    return rows(
+        paths,
+        "SELECT status, held_at_step, message FROM ops.game_loads WHERE game_id = ? ORDER BY load_id",
+        game.game_id,
+    )
+
+
+def failed_checks(paths: Paths, game: SavedGame) -> list[str]:
+    [(written,)] = rows(
+        paths,
+        "SELECT checks FROM ops.game_loads WHERE game_id = ? ORDER BY load_id DESC LIMIT 1",
+        game.game_id,
+    )
+    return [check["check"] for check in json.loads(written) if not check["ok"]]
+
+
+def broken(endpoint: str, change: Any, game: SavedGame = SPURS_ROCKETS) -> bytes:
+    return changed(game_file(game, endpoint), change)
+
+
+def one_assist_short(whole: Any) -> None:
+    whole["boxScoreTraditional"]["homeTeam"]["players"][0]["statistics"]["assists"] -= 1
+
+
+def test_a_game_is_loaded_whole_from_its_files(home: Path) -> None:
+    paths, clock = database(home), FakeClock(FETCHED)
+    saved = save_game(paths, clock, SPURS_ROCKETS)
+
+    report = load(paths)
+
+    assert (report.loaded, report.with_spells, report.attempted) == (1, 1, 1)
+    assert report.failed == {} and report.without_spells == {} and report.checks == {}
+    assert report.failures == [] and report.not_scheduled == [] and report.left == 0
+    assert (report.files_parsed, report.files_skipped, report.officials) == (6, 0, 3)
+    assert report.rows == {
+        "core.player_games": 35,
+        "core.player_game_stats": 540,
+        "core.player_matchups": 158,
+        "core.game_officials": 3,
+        "core.player_spells": 79,
+    }
+    assert counts(paths, SPURS_ROCKETS) == {
+        "player_games": 35,
+        "player_game_stats": 540,
+        "player_matchups": 158,
+        "game_officials": 3,
+        "player_spells": 79,
+    }
+    assert statuses(paths) == {
+        **{saved[name]: ("parsed", "box_scores", 1, None) for name in saved if name != ROTATION},
+        saved[ROTATION]: ("parsed", "rotation", 1, None),
+    }
+
+    # The game's own row, and each team's line.
+    assert rows(
+        paths,
+        "SELECT periods, attendance, duration_minutes, load_status FROM core.games WHERE game_id = ?",
+        SPURS_ROCKETS.game_id,
+    ) == [(4, 18055, 141, "box_only")]
+    line = (
+        "SELECT team_id, points, fgm, fga, fg3m, fg3a, ftm, fta, oreb, dreb, ast, stl, blk, tov, pf, "
+        "team_rebounds, team_turnovers, period_points, source, source_file_id, parser_version, loaded_at "
+        "FROM core.team_games WHERE game_id = ? ORDER BY is_home"
+    )
+    stamp = ("nba_stats", saved[TRADITIONAL], 1, NOW)
+    assert rows(paths, line, SPURS_ROCKETS.game_id) == [
+        (SPURS, 106, 41, 105, 14, 50, 10, 10, 14, 31, 24, 7, 5, 9, 16, 12, 0, [39, 31, 22, 14], *stamp),
+        (ROCKETS, 111, 43, 83, 10, 27, 15, 22, 6, 37, 29, 5, 9, 14, 11, 12, 0, [28, 32, 22, 29], *stamp),
+    ]
+
+    # A player who played, one who sat, and one who wasn't in uniform.
+    player = (
+        "SELECT is_starter, status, status_reason, seconds, points, fgm, fga, ast, plus_minus, "
+        "source_file_id FROM core.player_games WHERE game_id = ? AND player_id = ?"
+    )
+    assert rows(paths, player, SPURS_ROCKETS.game_id, 1630578) == [
+        (True, "played", None, 2014, 20, 7, 13, 9, -2, saved[TRADITIONAL])
+    ]
+    assert rows(paths, player, SPURS_ROCKETS.game_id, 1631120) == [
+        (False, "dnp_coach", "DNP - Coach's Decision", None, None, None, None, None, None, saved[TRADITIONAL])
+    ]
+    assert rows(paths, player, SPURS_ROCKETS.game_id, 1642357) == [
+        (False, "inactive", None, None, None, None, None, None, None, saved[SUMMARY])
+    ]
+
+    # The other tables, each stamped with the file its rows came from.
+    assert rows(
+        paths,
+        "SELECT stat_group, count(*), count(DISTINCT player_id), min(source_file_id), max(source_file_id) "
+        "FROM core.player_game_stats GROUP BY ALL ORDER BY 1",
+    ) == [
+        ("hustle", 270, 18, saved[HUSTLE], saved[HUSTLE]),
+        ("tracking", 270, 18, saved[TRACKING], saved[TRACKING]),
+    ]
+    assert rows(
+        paths,
+        "SELECT matchup_seconds, partial_possessions, points, fgm, fga, fg3m, fg3a, ast, tov, extra, "
+        "source_file_id FROM core.player_matchups WHERE off_player_id = 1628368 AND def_player_id = 1641708",
+    ) == [
+        (
+            434.0,
+            33.7,
+            2,
+            1,
+            5,
+            0,
+            2,
+            1,
+            0,
+            '{"matchup_blocks": 1, "percentage_defender_total_time": 0.4977064, '
+            '"percentage_offensive_total_time": 0.5969739, "percentage_total_time_both_on": 0.595, '
+            '"team_points": 20}',
+            saved[MATCHUPS],
+        )
+    ]
+    assert rows(
+        paths,
+        "SELECT official_id, role, full_name, jersey_num, source_file_id FROM core.game_officials ORDER BY 1",
+    ) == [
+        (1151, None, "Sean Corbin", 33, saved[SUMMARY]),
+        (202058, None, "James Williams", 60, saved[SUMMARY]),
+        (1628954, None, "Jenna Schroeder", 20, saved[SUMMARY]),
+    ]
+    assert rows(
+        paths,
+        "SELECT player_id, team_id, in_seconds, out_seconds, points, point_diff, source, source_file_id, "
+        "parser_version, loaded_at FROM core.player_spells "
+        "ORDER BY team_id DESC, in_seconds, player_id LIMIT 1",
+    ) == [(203084, SPURS, 0.0, 414.0, 3, 1, "nba_stats", saved[ROTATION], 1, NOW)]
+    assert rows(paths, "SELECT team_id, sum(points) FROM core.player_spells GROUP BY ALL ORDER BY 1") == [
+        (ROCKETS, 111),
+        (SPURS, 106),
+    ]
+
+    # The attempt itself.
+    assert rows(paths, "SELECT * FROM ops.game_loads") == [
+        (
+            1,
+            "0022500615",
+            NOW,
+            "box_only",
+            "events",
+            '{"box_scores": 1, "rotation": 1}',
+            sorted(saved.values()),
+            '[{"check": "box_score", "ok": true}, {"check": "five_a_side", "ok": true}, '
+            '{"check": "spell_seconds", "ok": true}]',
+            "{}",
+            None,
+            None,
+        )
+    ]
+
+
+def test_a_second_run_finds_nothing_to_do(home: Path) -> None:
+    paths, clock = database(home), FakeClock(FETCHED)
+    save_game(paths, clock, SPURS_ROCKETS)
+    load(paths)
+    before = statuses(paths)
+
+    report = load(paths, now=LATER)
+
+    assert (report.attempted, report.files_parsed, report.officials) == (0, 0, 0)
+    assert statuses(paths) == before
+    assert len(loads(paths, SPURS_ROCKETS)) == 1
+    assert rows(paths, "SELECT DISTINCT loaded_at FROM core.player_games") == [(NOW,)]
+
+
+def test_a_game_that_went_to_overtime_has_its_extra_periods(home: Path) -> None:
+    paths, clock = database(home), FakeClock(FETCHED)
+    save_game(paths, clock, CELTICS_KNICKS)
+
+    report = load(paths)
+
+    assert (report.loaded, report.with_spells, report.checks) == (1, 1, {})
+    assert rows(paths, "SELECT periods, duration_minutes FROM core.games WHERE periods IS NOT NULL") == [
+        (6, 174)
+    ]
+    assert rows(paths, "SELECT period_points FROM core.team_games WHERE is_home AND points = 138") == [
+        ([29, 25, 32, 30, 12, 10],)
+    ]
+    assert rows(paths, "SELECT max(out_seconds) FROM core.player_spells") == [(3480.0,)]
+    # The 2021-22 hustle box score has one player fewer than played.
+    assert rows(
+        paths,
+        "SELECT stat_group, count(DISTINCT player_id) FROM core.player_game_stats GROUP BY ALL ORDER BY 1",
+    ) == [("hustle", 19), ("tracking", 20)]
+
+
+def test_the_live_box_score_stands_in_for_a_summary_the_nba_never_filled_in(home: Path) -> None:
+    paths, clock = database(home), FakeClock(FETCHED)
+    schedule_game(paths, WIZARDS_WOLVES)
+    box = save_game_file(paths, clock, WIZARDS_WOLVES, TRADITIONAL)
+    # The list of known gaps, from the seed file, says this game's summary is unavailable. The copy the
+    # archive has of it is not read.
+    hollow = save_game_file(paths, clock, WIZARDS_WOLVES, SUMMARY, game_file(SPURS_ROCKETS, SUMMARY))
+    live = save_game_file(paths, clock, WIZARDS_WOLVES, "boxscore", source="nba_live")
+
+    report = load(paths)
+
+    assert (report.loaded, report.with_spells, report.files_parsed, report.files_skipped) == (1, 0, 2, 1)
+    assert report.without_spells == {"0022500259": "The archive has no good copy of the rotation."}
+    assert statuses(paths) == {
+        box: ("parsed", "box_scores", 1, None),
+        hollow: (
+            "skipped",
+            "box_scores",
+            1,
+            "The list of known gaps says the NBA has nothing usable here.",
+        ),
+        live: ("parsed", "box_scores", 1, None),
+    }
+    assert rows(
+        paths, "SELECT attendance, duration_minutes FROM core.games WHERE game_id = '0022500259'"
+    ) == [(16578, 140)]
+    assert rows(paths, "SELECT team_rebounds, period_points FROM core.team_games WHERE NOT is_home") == [
+        (6, [29, 17, 36, 27])
+    ]
+    assert rows(paths, "SELECT DISTINCT source, source_file_id FROM core.game_officials") == [
+        ("nba_live", live)
+    ]
+    # The live box score says why each inactive player was out.
+    assert rows(
+        paths, "SELECT status, status_reason, source FROM core.player_games WHERE player_id = 1642259"
+    ) == [("inactive", "INACTIVE_INJURY - Left Big toe; Soreness", "nba_live")]
+    assert rows(paths, "SELECT gaps, held_at_step FROM ops.game_loads") == [
+        ('{"nba_stats/boxscoresummaryv3": "unavailable"}', "rotation")
+    ]
+
+
+def test_a_rotation_that_does_not_fit_the_game_leaves_it_without_spells(home: Path) -> None:
+    paths, clock = database(home), FakeClock(FETCHED)
+    saved = save_game(paths, clock, WARRIORS_HORNETS, BOX_AND_ROTATION)
+
+    report = load(paths)
+
+    assert (report.loaded, report.with_spells) == (1, 0)
+    [why] = report.without_spells.values()
+    assert why.startswith("The rotation doesn't fit the game: the away team doesn't have five players")
+    assert counts(paths, WARRIORS_HORNETS)["player_games"] == 26
+    assert counts(paths, WARRIORS_HORNETS)["player_spells"] == 0
+    assert loads(paths, WARRIORS_HORNETS) == [("box_only", "rotation", why)]
+    # The file was read, and found wanting: it isn't a file that failed.
+    assert statuses(paths)[saved[ROTATION]] == ("parsed", "rotation", 1, None)
+    assert report.failures == []
+    # A game with no summary is reported as a check, and the missing spells only once, above.
+    assert report.checks == {"summary": ["0022100194"]}
+
+
+def test_a_rotation_with_good_times_and_wrong_points_gives_spells_without_points(home: Path) -> None:
+    paths, clock = database(home), FakeClock(FETCHED)
+    save_game(paths, clock, SUNS_THUNDER, BOX_AND_ROTATION)
+
+    report = load(paths)
+
+    assert (report.loaded, report.with_spells) == (1, 1)
+    assert report.checks == {"summary": ["0022100893"], "spell_points": ["0022100893"]}
+    assert rows(paths, "SELECT count(*), count(points), count(point_diff) FROM core.player_spells") == [
+        (68, 0, 0)
+    ]
+    assert loads(paths, SUNS_THUNDER) == [("box_only", "events", None)]
+
+
+def test_the_second_pull_of_a_game_replaces_the_first(home: Path) -> None:
+    paths, clock = database(home), FakeClock(FETCHED)
+    first = save_game(paths, clock, SPURS_ROCKETS)
+    load(paths)
+
+    def corrected(whole: Any) -> None:
+        # Two days on, the NBA has moved an assist from one Rocket to another.
+        players = whole["boxScoreTraditional"]["homeTeam"]["players"]
+        players[0]["statistics"]["assists"] -= 1
+        players[1]["statistics"]["assists"] += 1
+
+    clock.advance(2 * 86400)
+    again = {
+        TRADITIONAL: save_game_file(paths, clock, SPURS_ROCKETS, TRADITIONAL, broken(TRADITIONAL, corrected)),
+        TRACKING: save_game_file(paths, clock, SPURS_ROCKETS, TRACKING),
+    }
+    before = dict(rows(paths, "SELECT player_id, ast FROM core.player_games WHERE ast IS NOT NULL"))
+
+    report = load(paths, now=LATER)
+
+    assert (report.loaded, report.files_parsed, report.files_skipped) == (1, 2, 2)
+    after = dict(rows(paths, "SELECT player_id, ast FROM core.player_games WHERE ast IS NOT NULL"))
+    assert sorted(after[player] - before[player] for player in after if after[player] != before[player]) == [
+        -1,
+        1,
+    ]
+    # Every row of the game is written again, none twice.
+    assert counts(paths, SPURS_ROCKETS)["player_games"] == 35
+    assert counts(paths, SPURS_ROCKETS)["player_game_stats"] == 540
+    assert rows(paths, "SELECT DISTINCT loaded_at FROM core.player_games") == [(LATER,)]
+    assert rows(paths, "SELECT DISTINCT source_file_id FROM core.player_game_stats ORDER BY 1") == [
+        (first[HUSTLE],),
+        (again[TRACKING],),
+    ]
+    found = statuses(paths)
+    assert found[again[TRADITIONAL]] == ("parsed", "box_scores", 1, None)
+    assert found[first[TRADITIONAL]] == (
+        "skipped",
+        "box_scores",
+        1,
+        f"A newer copy was read: file {again[TRADITIONAL]}.",
+    )
+    assert found[first[TRACKING]][0] == "skipped"
+    # A file with no newer copy is read again and stays as it was.
+    assert found[first[HUSTLE]] == ("parsed", "box_scores", 1, None)
+    assert found[first[ROTATION]] == ("parsed", "rotation", 1, None)
+    assert loads(paths, SPURS_ROCKETS) == [("box_only", "events", None)] * 2
+    assert rows(paths, "SELECT file_ids FROM ops.game_loads ORDER BY load_id DESC LIMIT 1") == [
+        (
+            sorted(
+                [
+                    again[TRADITIONAL],
+                    again[TRACKING],
+                    first[HUSTLE],
+                    first[MATCHUPS],
+                    first[SUMMARY],
+                    first[ROTATION],
+                ]
+            ),
+        )
+    ]
+
+
+def test_a_file_that_arrives_late_is_added_to_a_game_already_loaded(home: Path) -> None:
+    paths, clock = database(home), FakeClock(FETCHED)
+    save_game(paths, clock, SPURS_ROCKETS, BOX_AND_ROTATION)
+    load(paths)
+    assert counts(paths, SPURS_ROCKETS)["player_game_stats"] == 0
+    assert failed_checks(paths, SPURS_ROCKETS) == ["summary"]
+
+    clock.advance(86400)
+    save_game_file(paths, clock, SPURS_ROCKETS, TRACKING)
+    save_game_file(paths, clock, SPURS_ROCKETS, SUMMARY)
+    report = load(paths, now=LATER)
+
+    assert (report.loaded, report.files_parsed, report.checks) == (1, 2, {})
+    assert counts(paths, SPURS_ROCKETS) == {
+        "player_games": 35,
+        "player_game_stats": 270,
+        "player_matchups": 0,
+        "game_officials": 3,
+        "player_spells": 79,
+    }
+    assert failed_checks(paths, SPURS_ROCKETS) == []
+
+
+def test_a_change_in_the_list_of_known_gaps_loads_a_game_again(home: Path) -> None:
+    paths, clock = database(home), FakeClock(FETCHED)
+    save_game(paths, clock, SPURS_ROCKETS)
+    load(paths)
+    before = statuses(paths)
+
+    list_gap(paths, SPURS_ROCKETS, TRACKING, "hollow")
+    list_gap(paths, SPURS_ROCKETS, HUSTLE, "flawed")
+    list_gap(paths, SPURS_ROCKETS, MATCHUPS, "partial")
+    report = load(paths, now=LATER)
+
+    assert (report.loaded, report.files_parsed, report.files_skipped) == (1, 0, 0)
+    # The camera statistics and the matchups are gone, and are missing, not zero. The hustle box score
+    # keeps all but the statistic nobody was credited with.
+    assert rows(
+        paths,
+        "SELECT stat_group, count(*), count(DISTINCT stat_name) FROM core.player_game_stats GROUP BY ALL",
+    ) == [("hustle", 252, 14)]
+    assert rows(paths, "SELECT count(*) FROM core.player_game_stats WHERE stat_name = 'charges_drawn'") == [
+        (0,)
+    ]
+    assert counts(paths, SPURS_ROCKETS)["player_matchups"] == 0
+    assert counts(paths, SPURS_ROCKETS)["player_spells"] == 79
+    # The files themselves were read, and stay read.
+    assert statuses(paths) == before
+    assert rows(paths, "SELECT gaps FROM ops.game_loads ORDER BY load_id DESC LIMIT 1") == [
+        (
+            '{"nba_stats/boxscorehustlev2": "flawed", "nba_stats/boxscorematchupsv3": "partial", '
+            '"nba_stats/boxscoreplayertrackv3": "hollow"}',
+        )
+    ]
+
+    assert load(paths, now=LATER).attempted == 0
+
+
+def test_a_rotation_the_nba_has_nothing_usable_for_is_not_read(home: Path) -> None:
+    paths, clock = database(home), FakeClock(FETCHED)
+    saved = save_game(paths, clock, SPURS_ROCKETS, BOX_AND_ROTATION)
+    list_gap(paths, SPURS_ROCKETS, ROTATION, "unavailable")
+
+    report = load(paths)
+
+    assert report.without_spells == {"0022500615": "The NBA has no usable rotation for this game."}
+    assert statuses(paths)[saved[ROTATION]] == (
+        "skipped",
+        "rotation",
+        1,
+        "The list of known gaps says the NBA has nothing usable here.",
+    )
+    assert counts(paths, SPURS_ROCKETS)["player_spells"] == 0
+
+
+def test_a_higher_parser_version_loads_every_game_again(home: Path) -> None:
+    paths, clock = database(home), FakeClock(FETCHED)
+    saved = save_game(paths, clock, SPURS_ROCKETS)
+    load(paths)
+
+    # Only the rotation parser changed: the game is loaded again whole, and each file carries the
+    # version of the parser that reads it.
+    report = load(paths, Versions(box_scores=1, rotation=2), now=LATER)
+
+    assert (report.loaded, report.files_parsed) == (1, 1)
+    assert statuses(paths)[saved[ROTATION]] == ("parsed", "rotation", 2, None)
+    assert statuses(paths)[saved[TRADITIONAL]] == ("parsed", "box_scores", 1, None)
+    assert rows(paths, "SELECT DISTINCT parser_version, loaded_at FROM core.player_spells") == [(2, LATER)]
+    assert rows(paths, "SELECT DISTINCT parser_version, loaded_at FROM core.player_games") == [(1, LATER)]
+    assert rows(paths, "SELECT parser_versions FROM ops.game_loads ORDER BY load_id") == [
+        ('{"box_scores": 1, "rotation": 1}',),
+        ('{"box_scores": 1, "rotation": 2}',),
+    ]
+    assert load(paths, Versions(box_scores=1, rotation=2), now=LATER).attempted == 0
+
+    report = load(paths, Versions(box_scores=2, rotation=2), now=LATER)
+    assert (report.loaded, report.files_parsed) == (1, 5)
+    assert rows(paths, "SELECT DISTINCT parser_version FROM core.player_game_stats") == [(2,)]
+
+
+def test_a_box_score_that_does_not_add_up_holds_the_game_and_keeps_what_it_had(home: Path) -> None:
+    paths, clock = database(home), FakeClock(FETCHED)
+    first = save_game(paths, clock, SPURS_ROCKETS)
+    load(paths)
+    before = rows(paths, "SELECT * FROM core.player_games ORDER BY player_id")
+
+    clock.advance(2 * 86400)
+    bad = save_game_file(paths, clock, SPURS_ROCKETS, TRADITIONAL, broken(TRADITIONAL, one_assist_short))
+    tracking = save_game_file(paths, clock, SPURS_ROCKETS, TRACKING)
+    report = load(paths, now=LATER)
+
+    why = (
+        "The traditional box score doesn't add up: the home team's ast is 29, and its players' add up to 28."
+    )
+    assert (report.loaded, report.attempted) == (0, 1)
+    assert report.failed == {"0022500615": why}
+    assert report.rows == {} and report.officials == 0
+    # Nothing of the game changed.
+    assert rows(paths, "SELECT * FROM core.player_games ORDER BY player_id") == before
+    assert counts(paths, SPURS_ROCKETS)["player_spells"] == 79
+    assert rows(paths, "SELECT load_status FROM core.games WHERE game_id = '0022500615'") == [("box_only",)]
+    assert loads(paths, SPURS_ROCKETS) == [("box_only", "events", None), ("failed", "box_scores", why)]
+    assert rows(paths, "SELECT file_ids FROM ops.game_loads ORDER BY load_id DESC LIMIT 1") == [([bad],)]
+    # No file is left waiting, so the next run doesn't try the game again.
+    found = statuses(paths)
+    assert found[bad] == ("parsed", "box_scores", 1, None)
+    assert found[tracking] == ("skipped", "box_scores", 1, f"The game wasn't loaded. {why}")
+    assert found[first[TRADITIONAL]][0] == "skipped"
+    assert load(paths, now=LATER).attempted == 0
+
+
+def test_a_game_that_never_had_a_good_box_score_has_no_rows(home: Path) -> None:
+    paths, clock = database(home), FakeClock(FETCHED)
+    schedule_game(paths, SPURS_ROCKETS)
+    save_game_file(paths, clock, SPURS_ROCKETS, TRADITIONAL, broken(TRADITIONAL, one_assist_short))
+    rotation = save_game_file(paths, clock, SPURS_ROCKETS, ROTATION)
+
+    report = load(paths)
+
+    assert list(report.failed) == ["0022500615"]
+    assert counts(paths, SPURS_ROCKETS) == dict.fromkeys(counts(paths, SPURS_ROCKETS), 0)
+    assert rows(paths, "SELECT load_status, periods FROM core.games WHERE game_id = '0022500615'") == [
+        ("none", None)
+    ]
+    assert statuses(paths)[rotation][:3] == ("skipped", "rotation", 1)
+    assert rows(paths, "SELECT count(*) FROM ref.officials") == [(0,)]
+
+
+def test_a_copy_that_cannot_be_read_is_marked_failed_and_the_one_before_it_is_used(home: Path) -> None:
+    paths, clock = database(home), FakeClock(FETCHED)
+    first = save_game(paths, clock, SPURS_ROCKETS)
+    clock.advance(86400)
+    garbled = save_game_file(paths, clock, SPURS_ROCKETS, TRADITIONAL, b"<html>Access Denied</html>")
+    misfiled = save_game_file(paths, clock, SPURS_ROCKETS, TRACKING, game_file(CELTICS_KNICKS, TRACKING))
+
+    report = load(paths)
+
+    assert (report.loaded, report.with_spells, report.files_parsed) == (1, 1, 6)
+    assert len(report.failures) == 2
+    assert report.failures[0].endswith(": The traditional box score is not valid JSON.")
+    assert report.failures[1].endswith(": The file is filed under game 0022500615 and is of game 0022100005.")
+    found = statuses(paths)
+    assert found[garbled] == ("failed", "box_scores", 1, "The traditional box score is not valid JSON.")
+    assert found[misfiled][0] == "failed"
+    assert found[first[TRADITIONAL]] == found[first[TRACKING]] == ("parsed", "box_scores", 1, None)
+    assert rows(paths, "SELECT DISTINCT source_file_id FROM core.player_games WHERE status = 'played'") == [
+        (first[TRADITIONAL],)
+    ]
+    assert rows(paths, "SELECT count(*) FROM core.player_game_stats WHERE stat_group = 'tracking'") == [
+        (270,)
+    ]
+    # A copy that failed isn't tried again until the parser's version is raised.
+    assert load(paths, now=LATER).attempted == 0
+
+
+def test_a_game_with_no_readable_box_score_is_held(home: Path) -> None:
+    paths, clock = database(home), FakeClock(FETCHED)
+    schedule_game(paths, SPURS_ROCKETS)
+    save_game_file(paths, clock, SPURS_ROCKETS, TRADITIONAL, b"{}")
+    # A copy a collector's check turned down is never read.
+    refused = save_game_file(
+        paths, clock, SPURS_ROCKETS, TRADITIONAL, rejected="The box score has no players."
+    )
+    summary = save_game_file(paths, clock, SPURS_ROCKETS, SUMMARY)
+
+    report = load(paths)
+
+    why = "The archive has no traditional box score that can be read."
+    assert report.failed == {"0022500615": why}
+    assert loads(paths, SPURS_ROCKETS) == [("failed", "box_scores", why)]
+    assert statuses(paths)[summary] == ("skipped", "box_scores", 1, f"The game wasn't loaded. {why}")
+    assert statuses(paths)[refused][0] == "skipped" and statuses(paths)[refused][1] is None
+    assert rows(paths, "SELECT file_ids FROM ops.game_loads") == [([],)]
+
+
+def test_a_game_the_schedule_does_not_have_waits_for_it(home: Path) -> None:
+    paths, clock = database(home), FakeClock(FETCHED)
+    box = save_game_file(paths, clock, SPURS_ROCKETS, TRADITIONAL)
+
+    report = load(paths)
+
+    assert (report.attempted, report.not_scheduled) == (0, ["0022500615"])
+    assert statuses(paths)[box] == ("pending", None, None, None)
+    assert rows(paths, "SELECT count(*) FROM ops.game_loads") == [(0,)]
+
+    schedule_game(paths, SPURS_ROCKETS)
+    report = load(paths)
+    assert (report.loaded, report.not_scheduled) == (1, [])
+
+
+def test_a_limit_loads_the_oldest_games_and_leaves_the_rest(home: Path) -> None:
+    paths, clock = database(home), FakeClock(FETCHED)
+    save_game(paths, clock, SPURS_ROCKETS, BOX_AND_ROTATION)
+    save_game(paths, clock, MAVERICKS_HEAT, (TRADITIONAL,))
+    save_game(paths, clock, CELTICS_KNICKS, BOX_AND_ROTATION)
+
+    report = load(paths, limit=2)
+
+    assert (report.loaded, report.left) == (2, 1)
+    assert rows(paths, "SELECT game_id FROM ops.game_loads ORDER BY load_id") == [
+        ("0022100005",),
+        ("0022500615",),
+    ]
+    report = load(paths, limit=2)
+    assert (report.loaded, report.left) == (1, 0)
+    assert rows(paths, "SELECT load_id, game_id FROM ops.game_loads ORDER BY load_id DESC LIMIT 1") == [
+        (3, "0022600122")
+    ]
+
+
+def test_a_box_score_that_lists_the_inactive_players_itself_gives_their_reasons(home: Path) -> None:
+    paths, clock = database(home), FakeClock(FETCHED)
+    save_game(paths, clock, MAVERICKS_HEAT, (TRADITIONAL,))
+
+    load(paths)
+
+    assert rows(
+        paths, "SELECT status, status_reason, count(*) FROM core.player_games GROUP BY ALL ORDER BY 3 DESC, 2"
+    ) == [
+        ("played", None, 19),
+        ("dnp_coach", "DNP - Coach's Decision", 8),
+        ("inactive", "Inactive - Injury/Illness", 5),
+        ("inactive", "Inactive - G League - Two-Way", 3),
+    ]
+
+
+def test_a_status_the_parser_does_not_know_is_kept_and_counted(home: Path) -> None:
+    paths, clock = database(home), FakeClock(FETCHED)
+    schedule_game(paths, SPURS_ROCKETS)
+
+    def suspend(whole: Any) -> None:
+        whole["boxScoreTraditional"]["awayTeam"]["players"][-1]["comment"] = "Suspended by the league"
+
+    save_game_file(paths, clock, SPURS_ROCKETS, TRADITIONAL, broken(TRADITIONAL, suspend))
+
+    report = load(paths)
+
+    assert report.unknown_statuses == {"Suspended by the league": 1}
+    assert report.checks["player_status"] == ["0022500615"]
+    assert rows(paths, "SELECT count(*) FROM core.player_games WHERE status = 'Suspended by the league'") == [
+        (1,)
+    ]
+
+
+def test_the_officials_table_is_made_from_every_loaded_game(home: Path) -> None:
+    paths, clock = database(home), FakeClock(FETCHED)
+    save_game(paths, clock, SPURS_ROCKETS, (TRADITIONAL, SUMMARY))
+    schedule_game(paths, WIZARDS_WOLVES)
+    save_game_file(paths, clock, WIZARDS_WOLVES, TRADITIONAL)
+    live = save_game_file(paths, clock, WIZARDS_WOLVES, "boxscore", source="nba_live")
+
+    def earlier(whole: Any) -> None:
+        # Jenna Schroeder worked this 2021 game too, under another number.
+        whole["boxScoreSummary"]["officials"][0].update(
+            personId=1628954, name="Jenna Schroeder", jerseyNum="84"
+        )
+
+    schedule_game(paths, CELTICS_KNICKS)
+    save_game_file(paths, clock, CELTICS_KNICKS, TRADITIONAL)
+    old = save_game_file(paths, clock, CELTICS_KNICKS, SUMMARY, broken(SUMMARY, earlier, CELTICS_KNICKS))
+
+    report = load(paths)
+
+    assert (report.loaded, report.officials) == (3, 7)
+    found = {row[0]: row[1:] for row in rows(paths, "SELECT * FROM ref.officials")}
+    assert len(found) == 7
+    # Her name and number are her newest game's, and her first season is the earliest one she is seen in.
+    newest = rows(
+        paths,
+        "SELECT o.source_file_id FROM core.game_officials o JOIN core.games g USING (game_id) "
+        "WHERE o.official_id = 1628954 ORDER BY g.game_date DESC LIMIT 1",
+    )[0][0]
+    assert found[1628954] == ("Jenna Schroeder", 20, 2021, "nba_stats", newest, 1, NOW)
+    assert found[2004] == ("Courtney Kirkland", 61, 2025, "nba_live", live, 1, NOW)
+    assert found[2530][:3] == ("Ed Malloy", 14, 2021)
+    assert old != newest
+
+    # The builder makes the same table again from what is loaded.
+    assert officials.build(paths) == 7
+    assert {row[0]: row[1:] for row in rows(paths, "SELECT * FROM ref.officials")} == found

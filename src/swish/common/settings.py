@@ -449,7 +449,8 @@ class ParserVersions(SettingsModel):
 
     schedule: Annotated[int, Field(ge=1)] = 1
     reference: Annotated[int, Field(ge=1)] = 1
-    schedule_context: Annotated[int, Field(ge=1)] = 1
+    box_scores: Annotated[int, Field(ge=1)] = 1
+    rotation: Annotated[int, Field(ge=1)] = 1
 
 
 class ParsersSettings(SettingsModel):

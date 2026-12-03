@@ -5,10 +5,10 @@ The nine source parsers, the five builders, name matching and the checks.
 - Design: [Parsers](https://docs.google.com/document/d/1dSMqilE7oqz1ozIgC_x8L93159iwZ1p5DiAaTuVWcJY/edit?tab=t.33b8djgqasby)
 - May import from: common, db and archive.
 
-**Status:** parser step R2. The schedule and reference parsers are built, with team matching and the
-schedule context builder. The game parsers come next: box scores and rotation (R3), then events (R4).
-The closing-line rules the odds parser will use are here too, and the heave rule the event parser and
-the chance builder will use.
+**Status:** parser step R3. The schedule and reference parsers are built, with team matching and the
+schedule context builder, and so are the box score and rotation parsers and the officials builder. The
+event parser comes next (R4). The closing-line rules the odds parser will use are here too, and the
+heave rule the event parser and the chance builder will use.
 
 ## The commands
 
@@ -16,12 +16,14 @@ the chance builder will use.
 | --- | --- |
 | `swish parse schedule` | Loads each season's newest schedule file into `core.games`, with a row in `core.team_games` for each team in each game, then works out rest days, travel and time zone change. |
 | `swish parse reference` | Loads `ref.players` from the player index, the draft history, the draft combines, the rosters and the player details, and each completed season's totals into `ref.player_seasons`. |
-| `swish parse status` | Shows the files each parser has read or still has to read, and what the tables hold. Changes nothing. |
+| `swish parse games` | Loads each finished game's box scores and spells: `core.player_games`, each team's line in `core.team_games`, `core.player_game_stats`, `core.player_matchups`, `core.game_officials` and `core.player_spells`, then makes `ref.officials` again. Logs every attempt in `ops.game_loads`. `--limit` loads that many games, oldest first. |
+| `swish parse status` | Shows the files each parser has read or still has to read, what the tables hold, how many games are loaded in each season, and the games that couldn't be loaded. Changes nothing. |
 
 Run `swish db migrate` and `swish db seed` first: the teams, their names, the arenas and the codes come
 from the seed files in `database/seeds`. In dev, run `swish archive sync` as well, which lists the live
 archive's files in dev's database. Each command reads only the files still on its work list, so it is
 safe to run twice. In dev the files are read from the live archive and the rows go into dev's database.
+Run `swish parse schedule` before `swish parse games`: a game needs its row in `core.games`.
 
 ## How a parser is put together
 
@@ -36,8 +38,24 @@ safe to run twice. In dev the files are read from the live archive and the rows 
 - **A version** is on every row. Raise a parser's number in `config/parsers.toml` when its rules change,
   and its files are read again on the next run.
 
+## How a game is loaded
+
+The schedule and the players are loaded file by file. A game is loaded whole:
+
+- A game is due when one of its files is still to read, or when the list of known gaps,
+  `ops.source_gaps`, says something of its files that its last load didn't know.
+- The newest good copy of each file is read. Older copies are skipped, and a copy that can't be read is
+  marked failed and the one before it is used.
+- `game_load.py` turns what the readers found into the game's rows and runs the checks. It opens no
+  file and no database.
+- The game is written in one transaction: its old rows go and the new ones come.
+- Two checks hold a game. A traditional box score that is missing or doesn't add up leaves the game as
+  it was. A rotation that doesn't put five players a side on the floor at every moment leaves the game
+  without spells. Every other check is written in `ops.game_loads.checks` and holds nothing.
+
 See [the schedule and the players](../../../docs/decisions/2026-12-03-the-schedule-and-the-players.md)
-for the choices step R2 made.
+for the choices step R2 made, and [box scores and spells](../../../docs/decisions/2026-12-03-box-scores-and-spells.md)
+for step R3's.
 
 ## What is here
 
@@ -52,6 +70,11 @@ for the choices step R2 made.
 | `builders/schedule_context.py` | Rest days, back-to-backs, travel and time zone change for each team in each game. |
 | `sources/reference.py` | The readers of the six reference files. |
 | `load_reference.py` | Assembles `ref.players` and `ref.player_seasons`. |
+| `sources/box_scores.py` | The readers of the traditional, tracking, hustle and matchup box scores, the summary and the live box score, and the rule that gives a player his status. |
+| `sources/rotation.py` | The rotation reader: each player's spells on the floor, and whether they put five a side on the floor for the whole game. |
+| `game_load.py` | One game: from what its files say to its rows, its checks and how far it got, following the list of known gaps. |
+| `load_games.py` | Finds the games that are due, reads the newest copy of each file, and writes each game in one transaction. |
+| `builders/officials.py` | `ref.officials` from the officials of every loaded game. |
 | `queries.py` | Every SQL statement the parsers run. |
 | `closing.py` | Which odds prices were taken before a game started, and which snapshot is a game's closing line: the books' start, the real tip from the play-by-play, and the late mark. See [the closing line](../../../docs/decisions/2026-11-25-the-closing-line.md). |
 | `heaves.py` | Which shots are end-of-period heaves: the action the feed logs from 2025-26, credited to the team with no player, and the same shot in the seasons before, by the league's rule of 36 feet or more with 3 seconds or less left. See [heaves](../../../docs/decisions/2026-11-30-heaves.md). |

@@ -1,0 +1,320 @@
+"""The games loader: writes each finished game's box scores and spells.
+
+A game is due when one of its files is still to read, or when the list of known gaps says something
+of its files that its last load didn't know. A due game is loaded whole from the newest good copy of
+each of its files, so the second pull of a game, two days after it, replaces what the first one gave,
+and a tracking box score that arrives late is added to a game that is already there.
+
+For each kind of file the newest copy is read and the older ones are skipped. A copy that can't be
+read is marked failed and the one before it is tried.
+
+A game is written in one transaction: its rows in the five game tables are deleted and written again,
+the two teams' lines in core.team_games and the game's own row are brought up to date, the attempt
+goes into ops.game_loads, and its files are marked. A game whose traditional box score is missing or
+doesn't add up keeps whatever it had, and only the attempt is written.
+
+A game that isn't in core.games is left for later: its files stay on the work list, and the next run
+after `swish parse schedule` loads it.
+"""
+
+import json
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime
+from itertools import batched
+from typing import Any
+
+import duckdb
+
+from swish.archive import ArchiveError
+from swish.common import Paths
+from swish.db import transaction, visit
+from swish.parsers import game_load, queries, worklist
+from swish.parsers.builders import officials
+from swish.parsers.errors import ParserError
+from swish.parsers.game_load import GameFiles, GameLoad, KnownGame, Read
+from swish.parsers.sources import box_scores, rotation
+from swish.parsers.worklist import ListedFile, Mark, Record
+
+# Games written between two openings of the database, so that another command gets a turn. A game
+# takes about a twentieth of a second to write, so a visit stays near one second.
+GAMES_PER_VISIT = 25
+
+_READERS: dict[tuple[str, str], Callable[[bytes], Any]] = {
+    (box_scores.SOURCE, box_scores.TRADITIONAL): box_scores.read_box_score,
+    (box_scores.SOURCE, box_scores.TRACKING): box_scores.read_tracking,
+    (box_scores.SOURCE, box_scores.HUSTLE): box_scores.read_hustle,
+    (box_scores.SOURCE, box_scores.MATCHUPS): box_scores.read_matchups,
+    (box_scores.SOURCE, box_scores.SUMMARY): box_scores.read_summary,
+    (box_scores.LIVE_SOURCE, box_scores.LIVE_BOX_SCORE): box_scores.read_live_box_score,
+    (rotation.SOURCE, rotation.ROTATION): rotation.read_rotation,
+}
+_TRADITIONAL = (box_scores.SOURCE, box_scores.TRADITIONAL)
+FILES = tuple(_READERS)
+
+
+@dataclass(frozen=True)
+class Versions:
+    """The versions of the two parsers that read a game's files."""
+
+    box_scores: int
+    rotation: int
+
+    def of(self, file: ListedFile) -> tuple[str, int]:
+        """The parser that reads a file, and its version."""
+        if (file.source, file.endpoint) in rotation.FILES:
+            return rotation.PARSER, self.rotation
+        return box_scores.PARSER, self.box_scores
+
+    def as_json(self) -> str:
+        return json.dumps({box_scores.PARSER: self.box_scores, rotation.PARSER: self.rotation})
+
+
+@dataclass
+class GamesReport:
+    """What a run of the games loader did."""
+
+    # Games loaded, and how many of them have spells.
+    loaded: int = 0
+    with_spells: int = 0
+    # Games whose box score couldn't be loaded, and loaded games without spells, each with the reason.
+    failed: dict[str, str] = field(default_factory=dict)
+    without_spells: dict[str, str] = field(default_factory=dict)
+    # Games with files in the archive that core.games doesn't have.
+    not_scheduled: list[str] = field(default_factory=list)
+    # Due games left for the next run because of the limit.
+    left: int = 0
+    # Checks that failed, by name, and the games of each. The two above are not repeated here.
+    checks: dict[str, list[str]] = field(default_factory=dict)
+    unknown_statuses: Counter[str] = field(default_factory=Counter)
+    # Rows written, by table.
+    rows: Counter[str] = field(default_factory=Counter)
+    files_parsed: int = 0
+    files_skipped: int = 0
+    # Files that couldn't be read, as "path: why".
+    failures: list[str] = field(default_factory=list)
+    officials: int = 0
+
+    @property
+    def attempted(self) -> int:
+        return self.loaded + len(self.failed)
+
+
+@dataclass
+class _Known:
+    """What a run reads from the database before it starts."""
+
+    files: dict[str, list[ListedFile]]
+    games: dict[str, KnownGame]
+    # What the list of known gaps says of each game's files, by "source/endpoint".
+    gaps: dict[str, dict[str, str]]
+    last_gaps: dict[str, dict[str, str]]
+    arenas: dict[int, int]
+
+
+def _known(db: duckdb.DuckDBPyConnection) -> _Known:
+    files: dict[str, list[ListedFile]] = {}
+    for file in worklist.listed(db, FILES):
+        if file.game_id is not None:
+            files.setdefault(file.game_id, []).append(file)
+    gaps: dict[str, dict[str, str]] = {}
+    for source, endpoint, game_id, kind in db.execute(queries.GAPS).fetchall():
+        if (source, endpoint) in _READERS:
+            gaps.setdefault(game_id, {})[game_load.gap_key(source, endpoint)] = kind
+    return _Known(
+        files=files,
+        games={row[0]: KnownGame(*row) for row in db.execute(queries.GAMES_TO_LOAD).fetchall()},
+        gaps=gaps,
+        last_gaps={game_id: json.loads(said) for game_id, said in db.execute(queries.LAST_GAPS).fetchall()},
+        arenas=dict(db.execute(queries.ARENAS).fetchall()),
+    )
+
+
+def _is_due(game_id: str, known: _Known, versions: Versions) -> bool:
+    if any(file.is_due(*versions.of(file)) for file in known.files[game_id]):
+        return True
+    return game_id in known.last_gaps and known.last_gaps[game_id] != known.gaps.get(game_id, {})
+
+
+class _Attempt:
+    """One game's files being read: what was found, and how each file is left."""
+
+    def __init__(self, game_id: str, files: list[ListedFile], gaps: dict[str, str], versions: Versions):
+        self.game_id = game_id
+        self.gaps = gaps
+        self.versions = versions
+        self.marks: list[tuple[ListedFile, Mark]] = []
+        self.failures: list[str] = []
+        # Each kind's good copies, newest first.
+        self._good: dict[tuple[str, str], list[ListedFile]] = {}
+        for file in sorted(files, key=lambda file: file.order, reverse=True):
+            if file.is_good(*versions.of(file)):
+                self._good.setdefault((file.source, file.endpoint), []).append(file)
+
+    def _mark(self, file: ListedFile, mark: Mark) -> None:
+        # A file that was read before and is left the same way again keeps the mark it has.
+        if file.is_due(*self.versions.of(file)) or mark.status != file.status:
+            self.marks.append((file, mark))
+
+    def read(self, record: Record, kind: tuple[str, str]) -> Read[Any] | None:
+        """What the newest readable copy of one kind of file says, or None when there is none."""
+        copies = self._good.pop(kind, [])
+        if self.gaps.get(game_load.gap_key(*kind)) == game_load.UNAVAILABLE:
+            for file in copies:
+                self._mark(
+                    file,
+                    worklist.skipped(file, "The list of known gaps says the NBA has nothing usable here."),
+                )
+            return None
+        for place, file in enumerate(copies):
+            try:
+                value = _READERS[kind](record.content(file))
+                inside = value[0] if isinstance(value, tuple) else value.game_id
+                if inside != self.game_id:
+                    raise ParserError(f"The file is filed under game {self.game_id} and is of game {inside}.")
+            except (ParserError, ArchiveError) as error:
+                self._mark(file, worklist.failed(file, error))
+                self.failures.append(f"{file.path}: {error}")
+                continue
+            self._mark(file, worklist.parsed(file))
+            for older in copies[place + 1 :]:
+                self._mark(older, worklist.skipped(older, f"A newer copy was read: file {file.file_id}."))
+            return Read(value[1] if isinstance(value, tuple) else value, file)
+        return None
+
+    def skip_the_rest(self, why: str) -> None:
+        """Leave every file not yet read as skipped, for a game that is held."""
+        for copies in self._good.values():
+            for file in copies:
+                self._mark(file, worklist.skipped(file, why))
+        self._good.clear()
+
+
+def _attempt(
+    record: Record, game: KnownGame, attempt: _Attempt, arenas: dict[int, int], now: datetime
+) -> GameLoad:
+    box = attempt.read(record, _TRADITIONAL)
+    if box is None:
+        why = "The archive has no traditional box score that can be read."
+    else:
+        why = game_load.box_score_problem(game, box.value) or ""
+    if box is None or why:
+        attempt.skip_the_rest(f"The game wasn't loaded. {why}")
+        return game_load.held(game.game_id, why, attempt.gaps, [] if box is None else [box.file.file_id])
+    files = GameFiles(
+        box=box,
+        tracking=attempt.read(record, (box_scores.SOURCE, box_scores.TRACKING)),
+        hustle=attempt.read(record, (box_scores.SOURCE, box_scores.HUSTLE)),
+        matchups=attempt.read(record, (box_scores.SOURCE, box_scores.MATCHUPS)),
+        summary=attempt.read(record, (box_scores.SOURCE, box_scores.SUMMARY)),
+        live=attempt.read(record, (box_scores.LIVE_SOURCE, box_scores.LIVE_BOX_SCORE)),
+        rotation=attempt.read(record, (rotation.SOURCE, rotation.ROTATION)),
+    )
+    return game_load.assemble(
+        game, files, attempt.gaps, arenas, attempt.versions.box_scores, attempt.versions.rotation, now
+    )
+
+
+def _insert(db: duckdb.DuckDBPyConnection, statement: str, rows: list[tuple[Any, ...]]) -> None:
+    if rows:
+        db.execute(statement, [list(column) for column in zip(*rows, strict=True)])
+
+
+def _write(
+    db: duckdb.DuckDBPyConnection, load: GameLoad, attempt: _Attempt, versions: Versions, now: datetime
+) -> None:
+    """Write one game, or only the attempt when its box score couldn't be loaded."""
+    with transaction(db):
+        if load.loaded:
+            for table in queries.GAME_TABLES:
+                db.execute(queries.delete_game_rows(table), [load.game_id])
+            _insert(db, queries.INSERT_PLAYER_GAMES, load.player_games)
+            _insert(db, queries.INSERT_PLAYER_GAME_STATS, load.stats)
+            _insert(db, queries.INSERT_PLAYER_MATCHUPS, load.matchups)
+            _insert(db, queries.INSERT_GAME_OFFICIALS, load.officials)
+            _insert(db, queries.INSERT_PLAYER_SPELLS, load.spells)
+            for team_id, line in load.team_lines.items():
+                db.execute(queries.SET_TEAM_LINE, [*line, load.game_id, team_id])
+            db.execute(
+                queries.SET_GAME_FACTS,
+                [load.periods, load.attendance, load.duration_minutes, load.status, load.game_id],
+            )
+        [(load_id,)] = db.execute(queries.NEXT_LOAD_ID).fetchall()
+        db.execute(
+            queries.INSERT_GAME_LOAD,
+            [
+                load_id,
+                load.game_id,
+                now,
+                load.status,
+                load.held_at_step,
+                versions.as_json(),
+                load.file_ids,
+                json.dumps([check.as_json() for check in load.checks]),
+                json.dumps(load.gaps, sort_keys=True),
+                load.message,
+            ],
+        )
+        for parser, version in (
+            (box_scores.PARSER, versions.box_scores),
+            (rotation.PARSER, versions.rotation),
+        ):
+            marks = [mark for file, mark in attempt.marks if versions.of(file)[0] == parser]
+            worklist.mark(db, marks, parser, version, now)
+
+
+def _count(report: GamesReport, load: GameLoad, attempt: _Attempt) -> None:
+    report.failures += attempt.failures
+    report.files_parsed += sum(mark.status == worklist.PARSED for _, mark in attempt.marks)
+    report.files_skipped += sum(mark.status == worklist.SKIPPED for _, mark in attempt.marks)
+    if not load.loaded:
+        report.failed[load.game_id] = load.message or ""
+        return
+    report.loaded += 1
+    if load.spells:
+        report.with_spells += 1
+    else:
+        report.without_spells[load.game_id] = load.message or ""
+    for name in load.failed_checks:
+        if name != "five_a_side":
+            report.checks.setdefault(name, []).append(load.game_id)
+    report.unknown_statuses.update(load.unknown_statuses)
+    report.rows.update(
+        {
+            "core.player_games": len(load.player_games),
+            "core.player_game_stats": len(load.stats),
+            "core.player_matchups": len(load.matchups),
+            "core.game_officials": len(load.officials),
+            "core.player_spells": len(load.spells),
+        }
+    )
+
+
+def load_games(paths: Paths, versions: Versions, now: datetime, limit: int | None = None) -> GamesReport:
+    """Load every game that is due, oldest first, and then make ref.officials again. ``limit`` stops
+    after that many games. ``now`` is written on the rows as the time they were loaded."""
+    record = Record(paths)
+    report = GamesReport()
+    with visit(paths) as db:
+        known = _known(db)
+    due = sorted(game_id for game_id in known.files if _is_due(game_id, known, versions))
+    report.not_scheduled = [game_id for game_id in due if game_id not in known.games]
+    ready = sorted(
+        (game_id for game_id in due if game_id in known.games),
+        key=lambda game_id: (known.games[game_id].game_date, game_id),
+    )
+    if limit is not None:
+        ready, report.left = ready[:limit], len(ready[limit:])
+    for some in batched(ready, GAMES_PER_VISIT):
+        attempts = []
+        for game_id in some:
+            attempt = _Attempt(game_id, known.files[game_id], known.gaps.get(game_id, {}), versions)
+            attempts.append((_attempt(record, known.games[game_id], attempt, known.arenas, now), attempt))
+        with visit(paths) as db:
+            for load, attempt in attempts:
+                _write(db, load, attempt, versions, now)
+                _count(report, load, attempt)
+    if report.loaded:
+        report.officials = officials.build(paths)
+    return report

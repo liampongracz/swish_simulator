@@ -75,7 +75,10 @@ def test_a_schedule_becomes_a_row_for_each_game_and_for_each_team_in_it(home: Pa
     assert report.failures == [] and report.superseded == 0
     assert statuses(paths) == {file_id: ("parsed", "schedule", 1, None)}
 
-    [game] = rows(paths, "SELECT * EXCLUDE (extra) FROM core.games WHERE game_id = '0022600253'")
+    [game] = rows(
+        paths,
+        "SELECT * EXCLUDE (extra, attendance, duration_minutes) FROM core.games WHERE game_id = '0022600253'",
+    )
     assert game == (
         "0022600253",
         2026,

@@ -4,7 +4,8 @@ way to put a file into the archive as a collector would."""
 import gzip
 import json
 from collections.abc import Callable
-from datetime import UTC, datetime
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -66,13 +67,164 @@ def save(
     label: str | None = None,
     params: dict[str, Any] | None = None,
     rejected: str | None = None,
+    game_id: str | None = None,
+    game_date: date | None = None,
 ) -> int:
     """Save a file in the archive at the clock's time, with its row in the manifest. Returns its file ID."""
-    pull = Pull(source=source, endpoint=endpoint, params=params or {}, season=season, label=label)
+    pull = Pull(
+        source=source,
+        endpoint=endpoint,
+        params=params or {},
+        season=season,
+        label=label,
+        game_id=game_id,
+        game_date=game_date,
+    )
     kept = Archive(paths, clock).save(pull, Reply(content=content, extension="json"), rejected=rejected)
     assert isinstance(kept, Saved)
     load_pending(paths)
     return kept.companion.file_id
+
+
+@dataclass(frozen=True)
+class SavedGame:
+    """A real game the fixtures have files of, as the schedule has it."""
+
+    game_id: str
+    season: int
+    day: date
+    away: int
+    home: int
+    venue_id: int
+    away_score: int
+    home_score: int
+
+    @property
+    def season_name(self) -> str:
+        return f"{self.season}-{(self.season + 1) % 100:02d}"
+
+
+CELTICS, KNICKS, SPURS, ROCKETS, WIZARDS, WOLVES = (
+    1610612738,
+    1610612752,
+    1610612759,
+    1610612745,
+    1610612764,
+    1610612750,
+)
+WARRIORS, HORNETS, SUNS, THUNDER, MAVERICKS, HEAT = (
+    1610612744,
+    1610612766,
+    1610612756,
+    1610612760,
+    1610612742,
+    1610612748,
+)
+# San Antonio at Houston: the fixtures have all seven of its stats.nba.com files.
+SPURS_ROCKETS = SavedGame("0022500615", 2025, date(2026, 1, 20), SPURS, ROCKETS, 215, 106, 111)
+# Boston at New York, in two overtimes: all six box score and rotation files.
+CELTICS_KNICKS = SavedGame("0022100005", 2021, date(2021, 10, 20), CELTICS, KNICKS, 30, 134, 138)
+# Washington at Minnesota, whose summary the NBA never filled in: the traditional and live box scores.
+WIZARDS_WOLVES = SavedGame("0022500259", 2025, date(2025, 11, 19), WIZARDS, WOLVES, 61, 109, 120)
+# Golden State at Charlotte, whose rotation doesn't fit the game: the traditional box score and it.
+WARRIORS_HORNETS = SavedGame("0022100194", 2021, date(2021, 11, 14), WARRIORS, HORNETS, 9, 102, 106)
+# Phoenix at Oklahoma City, whose rotation credits Phoenix three points too many: the same two files.
+SUNS_THUNDER = SavedGame("0022100893", 2021, date(2022, 2, 24), SUNS, THUNDER, 1000052, 124, 104)
+# Dallas at Miami, whose box score lists the inactive players too: the traditional box score.
+MAVERICKS_HEAT = SavedGame("0022600122", 2026, date(2026, 10, 26), MAVERICKS, HEAT, 1000100, 113, 109)
+
+GAME_ENDPOINTS = (
+    "boxscoretraditionalv3",
+    "boxscoreplayertrackv3",
+    "boxscorehustlev2",
+    "boxscorematchupsv3",
+    "boxscoresummaryv3",
+    "gamerotation",
+)
+
+
+def game_file(game: SavedGame, endpoint: str, source: str = "nba_stats") -> bytes:
+    """One saved file of a game."""
+    return raw(f"{source}/{endpoint}_{game.game_id}")
+
+
+def schedule_game(paths: Paths, game: SavedGame, **change: Any) -> None:
+    """Put a game into core.games and core.team_games, as the schedule parser would."""
+    row: dict[str, Any] = {
+        "game_id": game.game_id,
+        "season": game.season,
+        "season_type": "regular",
+        "is_cup": False,
+        "game_date": game.day,
+        "home_team_id": game.home,
+        "away_team_id": game.away,
+        "venue_id": game.venue_id,
+        "is_neutral_site": False,
+        "status": "final",
+        "home_score": game.home_score,
+        "away_score": game.away_score,
+        "schedule_known_at": NOW,
+        "source": "nba_live",
+        "source_file_id": 0,
+        "parser_version": 1,
+        "loaded_at": NOW,
+    } | change
+    marks = ", ".join("?" * len(row))
+    with visit(paths) as db:
+        db.execute(f"INSERT INTO core.games ({', '.join(row)}) VALUES ({marks})", list(row.values()))
+        for team, other, is_home in ((game.home, game.away, True), (game.away, game.home, False)):
+            db.execute(
+                "INSERT INTO core.team_games (game_id, team_id, opponent_team_id, is_home, source, "
+                "source_file_id, parser_version, loaded_at) VALUES (?, ?, ?, ?, 'nba_live', 0, 1, ?)",
+                [game.game_id, team, other, is_home, NOW],
+            )
+
+
+def save_game_file(
+    paths: Paths,
+    clock: FakeClock,
+    game: SavedGame,
+    endpoint: str,
+    content: bytes | None = None,
+    *,
+    source: str = "nba_stats",
+    rejected: str | None = None,
+) -> int:
+    """Save one file of a game as the games collector files it. Returns its file ID."""
+    return save(
+        paths,
+        clock,
+        endpoint,
+        game_file(game, endpoint, source) if content is None else content,
+        source=source,
+        season=game.season_name,
+        label=f"{game.game_id}",
+        params={"GameID": game.game_id},
+        rejected=rejected,
+        game_id=game.game_id,
+        game_date=game.day,
+    )
+
+
+def save_game(
+    paths: Paths, clock: FakeClock, game: SavedGame, endpoints: tuple[str, ...] = GAME_ENDPOINTS
+) -> dict[str, int]:
+    """Save a game's files, a second apart, and put the game on the schedule. Returns each file's ID."""
+    schedule_game(paths, game)
+    saved = {}
+    for endpoint in endpoints:
+        clock.advance(1)
+        saved[endpoint] = save_game_file(paths, clock, game, endpoint)
+    return saved
+
+
+def list_gap(paths: Paths, game: SavedGame, endpoint: str, kind: str, source: str = "nba_stats") -> None:
+    """Add a file to the list of known gaps, in the database's copy of it."""
+    with visit(paths) as db:
+        db.execute(
+            "INSERT INTO ops.source_gaps VALUES (?, ?, ?, ?, 'A at B', ?, 'A reason.', ?)",
+            [source, endpoint, game.game_id, game.day, kind, game.day],
+        )
 
 
 def rows(paths: Paths, sql: str, *values: Any) -> list[tuple[Any, ...]]:

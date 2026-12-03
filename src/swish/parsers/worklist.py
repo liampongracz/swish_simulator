@@ -43,6 +43,8 @@ class ListedFile:
     status: str
     parser: str | None
     parser_version: int | None
+    # The game the file is of, for a game's file.
+    game_id: str | None = None
 
     @property
     def order(self) -> tuple[datetime, int]:

@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
@@ -10,7 +11,21 @@ from swish.cli import app
 from swish.common import Paths, SwishError
 from swish.parsers import cli
 from tests.helpers import FakeClock, repo_paths
-from tests.parsers.helpers import NOW, SCHEDULE_2023, SCHEDULE_2026, raw, rows, save
+from tests.parsers.helpers import (
+    CELTICS_KNICKS,
+    NOW,
+    SCHEDULE_2023,
+    SCHEDULE_2026,
+    SPURS_ROCKETS,
+    WARRIORS_HORNETS,
+    changed,
+    game_file,
+    raw,
+    rows,
+    save,
+    save_game,
+    save_game_file,
+)
 
 FETCHED = datetime(2026, 12, 1, 11, tzinfo=UTC)
 
@@ -119,13 +134,18 @@ def test_the_reference_command_loads_the_players_and_says_what_is_missing(paths:
 def test_the_status_command_shows_the_files_and_the_tables(paths: Paths) -> None:
     assert run("status").splitlines() == [
         "Files:",
-        "  schedule   none in the archive",
-        "  reference  none in the archive",
+        "  schedule    none in the archive",
+        "  reference   none in the archive",
+        "  box_scores  none in the archive",
+        "  rotation    none in the archive",
         "  0 waiting files of kinds no parser reads yet.",
         "core.games:",
         "  empty",
         "ref.players: 0 players, 0 with a birth date and 0 with a wingspan.",
         "ref.player_seasons: 0 rows for 0 seasons.",
+        "ref.officials: 0 officials.",
+        "Games loaded, of those that are final, leaving the preseason out:",
+        "  none",
     ]
 
     clock = FakeClock(FETCHED)
@@ -133,14 +153,17 @@ def test_the_status_command_shows_the_files_and_the_tables(paths: Paths) -> None
     save(paths, clock, "scheduleleaguev2", b"{}", season="2022-23")
     save(paths, clock, "playerindex", raw("nba_stats/playerindex_some_players"), season="2026-27")
     save(paths, clock, "boxscoretraditionalv3", b"{}", season="2026-27")
+    save(paths, clock, "playbyplayv3", b"{}", season="2026-27")
     run("schedule", code=1)
     clock.advance(60)
     save(paths, clock, "scheduleleaguev2", raw(SCHEDULE_2023), season="2023-24")
 
     assert run("status").splitlines() == [
         "Files:",
-        "  schedule   1 to read, 1 parsed, 1 failed",
-        "  reference  1 to read",
+        "  schedule    1 to read, 1 parsed, 1 failed",
+        "  reference   1 to read",
+        "  box_scores  1 to read",
+        "  rotation    none in the archive",
         "  1 waiting file of kinds no parser reads yet.",
         "core.games:",
         "  2023-24 preseason      8 games, 8 final, 2 with no arena matched",
@@ -150,4 +173,112 @@ def test_the_status_command_shows_the_files_and_the_tables(paths: Paths) -> None
         "  2023-24 playoffs       4 games, 4 final",
         "ref.players: 0 players, 0 with a birth date and 0 with a wingspan.",
         "ref.player_seasons: 0 rows for 0 seasons.",
+        "ref.officials: 0 officials.",
+        "Games loaded, of those that are final, leaving the preseason out:",
+        "  2023-24     0 of 47 with box scores, 0 with spells",
     ]
+
+
+def test_the_games_command_loads_each_game_and_says_what_it_found(paths: Paths) -> None:
+    assert run("games") == "No game is waiting to be loaded.\n"
+
+    clock = FakeClock(FETCHED)
+    save_game(paths, clock, SPURS_ROCKETS)
+    save_game(paths, clock, WARRIORS_HORNETS, ("boxscoretraditionalv3", "gamerotation"))
+    save_game_file(paths, clock, CELTICS_KNICKS, "boxscoretraditionalv3")
+
+    waiting = (
+        "1 game with files in the archive isn't in core.games, and was left for the next run. Run "
+        "`swish parse schedule` first."
+    )
+    assert run("games").splitlines() == [
+        "Loaded 2 games, 1 with every player's spells on the floor.",
+        "  core.game_officials: 3 rows",
+        "  core.player_game_stats: 540 rows",
+        "  core.player_games: 61 rows",
+        "  core.player_matchups: 158 rows",
+        "  core.player_spells: 79 rows",
+        "  ref.officials: 3 officials",
+        "1 game was loaded without spells:",
+        "  0022100194: The rotation doesn't fit the game: the away team doesn't have five players on the "
+        "floor for 2,168.6 seconds; the away team has a spell that ends before it starts; the home team "
+        "doesn't have five players on the floor for 2,880.0 seconds; the home team has a spell that ends "
+        "before it starts.",
+        "1 game didn't pass the check summary, which is written in ops.game_loads:",
+        "  0022100194",
+        waiting,
+    ]
+    assert rows(paths, "SELECT DISTINCT loaded_at FROM core.player_games") == [(NOW,)]
+    # A second run has only the game the schedule doesn't have yet.
+    assert run("games").splitlines() == [waiting]
+
+
+def test_the_games_command_ends_badly_when_a_game_cannot_be_loaded(paths: Paths) -> None:
+    def short(whole: Any) -> None:
+        whole["boxScoreTraditional"]["homeTeam"]["players"][0]["statistics"]["assists"] -= 1
+
+    clock = FakeClock(FETCHED)
+    save_game(paths, clock, SPURS_ROCKETS, ())
+    save_game(paths, clock, CELTICS_KNICKS, ("boxscoretraditionalv3",))
+    save_game_file(
+        paths,
+        clock,
+        SPURS_ROCKETS,
+        "boxscoretraditionalv3",
+        changed(game_file(SPURS_ROCKETS, "boxscoretraditionalv3"), short),
+    )
+    clock.advance(60)
+    save_game_file(paths, clock, CELTICS_KNICKS, "boxscoresummaryv3", b"not JSON")
+
+    why = (
+        "The traditional box score doesn't add up: the home team's ast is 29, and its players' add up to 28."
+    )
+    assert run("games", "--limit", "5", code=1).splitlines() == [
+        "Loaded 1 game, 0 with every player's spells on the floor.",
+        "  core.game_officials: 0 rows",
+        "  core.player_game_stats: 0 rows",
+        "  core.player_games: 29 rows",
+        "  core.player_matchups: 0 rows",
+        "  core.player_spells: 0 rows",
+        "  ref.officials: 0 officials",
+        "1 game couldn't be loaded and keeps what it had:",
+        f"  0022500615: {why}",
+        "1 game was loaded without spells:",
+        "  0022100005: The archive has no good copy of the rotation.",
+        "1 game didn't pass the check summary, which is written in ops.game_loads:",
+        "  0022100005",
+        "1 file couldn't be read:",
+        "  archive/nba_stats/boxscoresummaryv3/2021-22/2021-10-20/0022100005_20261201T110101Z.json.gz: "
+        "The summary box score is not valid JSON.",
+    ]
+    assert run("status").splitlines() == [
+        "Files:",
+        "  schedule    none in the archive",
+        "  reference   none in the archive",
+        "  box_scores  2 parsed, 1 failed",
+        "  rotation    none in the archive",
+        "  0 waiting files of kinds no parser reads yet.",
+        "core.games:",
+        "  2021-22 regular        1 game, 1 final",
+        "  2025-26 regular        1 game, 1 final",
+        "ref.players: 0 players, 0 with a birth date and 0 with a wingspan.",
+        "ref.player_seasons: 0 rows for 0 seasons.",
+        "ref.officials: 0 officials.",
+        "Games loaded, of those that are final, leaving the preseason out:",
+        "  2021-22     1 of 1 with box scores, 0 with spells",
+        "  2025-26     0 of 1 with box scores, 0 with spells",
+        "1 game couldn't be loaded on the last try:",
+        f"  0022500615, held at box_scores: {why}",
+    ]
+
+
+def test_the_games_command_stops_at_its_limit(paths: Paths) -> None:
+    clock = FakeClock(FETCHED)
+    save_game(paths, clock, SPURS_ROCKETS, ("boxscoretraditionalv3", "gamerotation"))
+    save_game(paths, clock, CELTICS_KNICKS, ("boxscoretraditionalv3", "gamerotation"))
+
+    output = run("games", "--limit", "1").splitlines()
+
+    assert output[0] == "Loaded 1 game, 1 with every player's spells on the floor."
+    assert output[-1] == "1 game still to load. Run the command again for the rest."
+    assert rows(paths, "SELECT game_id FROM ops.game_loads") == [("0022100005",)]

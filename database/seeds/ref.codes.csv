@@ -11,3 +11,12 @@ game_status,postponed,Postponed,4,true
 load_status,none,Nothing loaded,1,true
 load_status,box_only,Box scores loaded,2,true
 load_status,full,Events loaded,3,true
+player_status,played,Played,1,true
+player_status,dnp_coach,Dressed and did not play,2,true
+player_status,inactive,Not in uniform,3,true
+player_status,not_with_team,Not with the team,4,true
+stat_group,tracking,Camera tracking,1,true
+stat_group,hustle,Hustle,2,true
+load_step,box_scores,Box scores,1,true
+load_step,rotation,Rotation,2,true
+load_step,events,Events,3,true

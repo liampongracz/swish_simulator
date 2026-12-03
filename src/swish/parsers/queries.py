@@ -3,7 +3,7 @@
 # The work list.
 
 _LISTED_FILES = """
-    SELECT file_id, source, endpoint, path, fetched_at, parse_status, parser, parser_version
+    SELECT file_id, source, endpoint, path, fetched_at, parse_status, parser, parser_version, game_id
     FROM ops.source_files
     WHERE (source, endpoint) IN ({kinds})
 """
@@ -188,6 +188,171 @@ def insert_player_seasons(rows: int) -> str:
     return _INSERT_PLAYER_SEASONS.format(rows=", ".join([_marks(10)] * rows))
 
 
+# The games: box scores and spells.
+
+GAPS = "SELECT source, endpoint, game_id, kind FROM ops.source_gaps"
+
+ARENAS = "SELECT nba_arena_id, venue_id FROM ref.venue_names WHERE nba_arena_id IS NOT NULL"
+
+GAMES_TO_LOAD = """
+    SELECT game_id, season, game_date, home_team_id, away_team_id, venue_id, home_score, away_score
+    FROM core.games
+"""
+
+# What the list of known gaps said of each game the last time it was loaded.
+LAST_GAPS = "SELECT game_id, arg_max(gaps, load_id) FROM ops.game_loads GROUP BY game_id"
+
+NEXT_LOAD_ID = "SELECT coalesce(max(load_id), 0) + 1 FROM ops.game_loads"
+
+_STANDARD = ("source VARCHAR", "source_file_id BIGINT", "parser_version INTEGER", "loaded_at TIMESTAMPTZ")
+_BOX_COUNTS = (
+    "points",
+    "fgm",
+    "fga",
+    "fg3m",
+    "fg3a",
+    "ftm",
+    "fta",
+    "oreb",
+    "dreb",
+    "ast",
+    "stl",
+    "blk",
+    "tov",
+    "pf",
+)
+_MATCHUP_COUNTS = ("points", "fgm", "fga", "fg3m", "fg3a", "ast", "tov")
+_COUNTS = tuple(f"{name} INTEGER" for name in _BOX_COUNTS)
+
+
+def _insert_lists(table: str, columns: tuple[str, ...]) -> str:
+    """One statement that inserts any number of rows: each value is a list with one entry a row."""
+    names = ", ".join(column.split()[0] for column in columns)
+    lists = ", ".join(f"unnest(CAST(? AS {column.split()[1]}[]))" for column in columns)
+    return f"INSERT INTO {table} ({names}) SELECT {lists}"
+
+
+# The tables that hold one game's box score rows, each replaced whole when the game is loaded.
+GAME_TABLES = (
+    "core.player_games",
+    "core.player_game_stats",
+    "core.player_matchups",
+    "core.game_officials",
+    "core.player_spells",
+)
+
+
+def delete_game_rows(table: str) -> str:
+    if table not in GAME_TABLES:
+        raise ValueError(f"{table} is not one of a game's tables.")
+    return f"DELETE FROM {table} WHERE game_id = ?"
+
+
+INSERT_PLAYER_GAMES = _insert_lists(
+    "core.player_games",
+    (
+        "game_id VARCHAR",
+        "player_id INTEGER",
+        "team_id INTEGER",
+        "is_starter BOOLEAN",
+        "status VARCHAR",
+        "status_reason VARCHAR",
+        "seconds INTEGER",
+        *_COUNTS,
+        "plus_minus INTEGER",
+        *_STANDARD,
+    ),
+)
+
+INSERT_PLAYER_GAME_STATS = _insert_lists(
+    "core.player_game_stats",
+    (
+        "game_id VARCHAR",
+        "player_id INTEGER",
+        "stat_group VARCHAR",
+        "stat_name VARCHAR",
+        "value DOUBLE",
+        *_STANDARD,
+    ),
+)
+
+INSERT_PLAYER_MATCHUPS = _insert_lists(
+    "core.player_matchups",
+    (
+        "game_id VARCHAR",
+        "off_player_id INTEGER",
+        "def_player_id INTEGER",
+        "matchup_seconds DOUBLE",
+        "partial_possessions DOUBLE",
+        *(f"{name} INTEGER" for name in _MATCHUP_COUNTS),
+        "extra JSON",
+        *_STANDARD,
+    ),
+)
+
+INSERT_GAME_OFFICIALS = _insert_lists(
+    "core.game_officials",
+    ("game_id VARCHAR", "official_id INTEGER", "full_name VARCHAR", "jersey_num INTEGER", *_STANDARD),
+)
+
+INSERT_PLAYER_SPELLS = _insert_lists(
+    "core.player_spells",
+    (
+        "game_id VARCHAR",
+        "player_id INTEGER",
+        "team_id INTEGER",
+        "in_seconds DOUBLE",
+        "out_seconds DOUBLE",
+        "points INTEGER",
+        "point_diff INTEGER",
+        *_STANDARD,
+    ),
+)
+
+# The team's own line. The row is the schedule parser's, and the schedule context stays as it is.
+SET_TEAM_LINE = """
+    UPDATE core.team_games
+    SET points = ?, fgm = ?, fga = ?, fg3m = ?, fg3a = ?, ftm = ?, fta = ?, oreb = ?, dreb = ?, ast = ?,
+        stl = ?, blk = ?, tov = ?, pf = ?, team_rebounds = ?, team_turnovers = ?, period_points = ?,
+        source = ?, source_file_id = ?, parser_version = ?, loaded_at = ?
+    WHERE game_id = ? AND team_id = ?
+"""
+
+SET_GAME_FACTS = """
+    UPDATE core.games
+    SET periods = ?, attendance = ?, duration_minutes = ?, load_status = ?
+    WHERE game_id = ?
+"""
+
+INSERT_GAME_LOAD = """
+    INSERT INTO ops.game_loads (
+        load_id, game_id, started_at, status, held_at_step, parser_versions, file_ids, checks, gaps, message
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+"""
+
+# The officials: each one's name and number as of his newest game, and the first season he is seen in.
+DELETE_OFFICIALS = "DELETE FROM ref.officials"
+
+INSERT_OFFICIALS = """
+    INSERT INTO ref.officials (
+        official_id, full_name, jersey_num, first_season, source, source_file_id, parser_version, loaded_at
+    )
+    SELECT official.official_id,
+           arg_max(official.full_name, (game.game_date, game.game_id)),
+           arg_max(official.jersey_num, (game.game_date, game.game_id)),
+           min(game.season),
+           arg_max(official.source, (game.game_date, game.game_id)),
+           arg_max(official.source_file_id, (game.game_date, game.game_id)),
+           arg_max(official.parser_version, (game.game_date, game.game_id)),
+           arg_max(official.loaded_at, (game.game_date, game.game_id))
+    FROM core.game_officials AS official
+    JOIN core.games AS game USING (game_id)
+    GROUP BY official.official_id
+"""
+
+OFFICIAL_COUNT = "SELECT count(*) FROM ref.officials"
+
 # What the tables hold, for `swish parse status`.
 
 GAME_COUNTS = """
@@ -201,3 +366,24 @@ GAME_COUNTS = """
 PLAYER_COUNTS = "SELECT count(*), count(birth_date), count(wingspan_in) FROM ref.players"
 
 PLAYER_SEASON_COUNTS = "SELECT count(DISTINCT season), count(*) FROM ref.player_seasons"
+
+LOAD_COUNTS = """
+    SELECT game.season,
+           count(*) FILTER (WHERE game.load_status <> 'none'),
+           count(*) FILTER (WHERE EXISTS (
+               SELECT 1 FROM core.player_spells AS spell WHERE spell.game_id = game.game_id
+           )),
+           count(*) FILTER (WHERE game.status = 'final' AND game.season_type <> 'preseason')
+    FROM core.games AS game
+    GROUP BY game.season
+    ORDER BY game.season
+"""
+
+# The newest attempt at each game that didn't get its box score loaded.
+FAILED_LOADS = """
+    SELECT game_id, held_at_step, message
+    FROM ops.game_loads AS load
+    WHERE status = 'failed'
+      AND load_id = (SELECT max(load_id) FROM ops.game_loads AS other WHERE other.game_id = load.game_id)
+    ORDER BY game_id
+"""

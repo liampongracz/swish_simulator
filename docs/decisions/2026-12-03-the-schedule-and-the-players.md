@@ -117,7 +117,8 @@ a collector's check turned down has no parser and is never due.
 ## Left for later steps
 
 - **ref.rosters and ref.officials** need the box scores, which list every player a team had on a night
-  and the officials. They come with step R3.
+  and the officials. `ref.officials` came with step R3. `ref.rosters` waits for the name matching of
+  step R7: see [box scores and spells](2026-12-03-box-scores-and-spells.md).
 - **ref.id_map** comes with the odds and injury report parsers, in step R7.
 - **Team names on the injury report and the referee page** are checked when those parsers are built.
   The seed file already holds every name the schedule, the lineups file and The Odds API use.

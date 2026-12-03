@@ -125,6 +125,23 @@ value = "Counts and figures behind the status"
 message = "One line for the morning message; null when ok"
 computed_at = "When the row was written"
 
+[ops.game_loads]
+about = "One row per attempt to load a game: what was read, the checks that ran, and how far the game got. Rows are added and never changed, so a game's history of loads stays."
+key = ["load_id"]
+
+[ops.game_loads.columns]
+load_id = "Numbered in the order the attempts were made"
+game_id = "Game"
+started_at = "When the run that made the attempt started"
+status = "failed where the box score couldn't be loaded and the game kept what it had, else what core.games.load_status was set to: box_only or full"
+held_at_step = "The first step the game didn't get through: box_scores, rotation or events. Null for a game loaded in full"
+parser_versions = "Each parser's version at the time, by parser name"
+file_ids = "The archive files the attempt used, in ops.source_files"
+checks = "Every check that ran, in order: its name, whether it passed and, where it didn't, what was found"
+gaps = "What the list of known gaps said of the game's files at the time, by source and endpoint. A game is loaded again when the list says something else"
+corrections = "Fixes applied from the corrections file. Null until the event parser applies them"
+message = "Why the game was held, in a sentence. Null for a game that got through every step there is so far"
+
 [ref.teams]
 about = "One row per franchise, loaded from a seed file."
 key = ["team_id"]
@@ -232,6 +249,20 @@ is_interim = "True for a coach who filled in and was never given the job. A coac
 note = "How the spell began or ended, in words, with the first or last game when a change came mid-season"
 checked_on = "The day the row was last checked against public sources"
 
+[ref.officials]
+about = "One row per official who has worked a loaded game. The officials builder makes the table again from core.game_officials each time games are loaded."
+key = ["official_id"]
+
+[ref.officials.columns]
+official_id = "The NBA's ID for the official"
+full_name = "Name, as his newest loaded game has it"
+jersey_num = "Number, as his newest loaded game has it"
+first_season = "Starting year of the first season he has a loaded game in. The archive starts with 2021-22, so 2021 at the earliest, whenever his career began"
+source = "Provider of the file his newest game's row came from, as in ops.source_files"
+source_file_id = "The archive file his newest game's row came from, in ops.source_files"
+parser_version = "Version of the parser that wrote that row"
+loaded_at = "When that row was written"
+
 [core.games]
 about = "One row per game on the schedule: preseason, regular season, NBA Cup final, play-in and playoffs. All-Star games, games against teams from outside the NBA and games whose teams aren't set yet are left out."
 key = ["game_id"]
@@ -250,7 +281,7 @@ is_neutral_site = "Neutral or international site: the schedule says so, or the a
 status = "scheduled, in_progress, final or postponed. A status the parser hasn't seen before is stored as it arrived"
 home_score = "Final score"
 away_score = "Final score"
-periods = "4, or more with overtime. Set when the box score is loaded"
+periods = "4, or more with overtime. Set when the box score is loaded, from the minutes its players add up to"
 schedule_known_at = "When this schedule version was fetched"
 load_status = "none, box_only or full: how much of the game the parsers have loaded. The event tables are filled only at full"
 extra = "Schedule fields with no column of their own: the arena as named, the game's label and subtype, its series text and game number, whether it is played only if necessary, and each team's record and seed going in"
@@ -258,6 +289,8 @@ source = "Provider of the file the row came from, as in ops.source_files"
 source_file_id = "The archive file the row came from, in ops.source_files"
 parser_version = "Version of the parser that wrote the row"
 loaded_at = "When the row was written"
+attendance = "Crowd, from the summary or the live box score. Null where none was counted or neither file is in the archive. Set when the box score is loaded"
+duration_minutes = "How long the game took in real time, tip to final horn, in minutes. Null where no file says. Set when the box score is loaded"
 
 [core.team_games]
 about = "One row per team per game: the team box score plus schedule context. The schedule parser makes the row, the box score parser fills the counts, and the schedule context builder fills the last four columns."
@@ -288,6 +321,111 @@ is_back_to_back = "Second night of a back-to-back"
 travel_miles = "Straight-line distance from the previous game's arena. Null when either arena isn't in ref.venues"
 tz_shift_hours = "Hours this arena's clock is ahead of the previous game's arena, at this game's tip; negative going west. Null when either arena isn't in ref.venues"
 source = "Provider of the file the row came from, as in ops.source_files: the schedule's until the box score is loaded"
+source_file_id = "The archive file the row came from, in ops.source_files"
+parser_version = "Version of the parser that wrote the row"
+loaded_at = "When the row was written"
+team_rebounds = "Rebounds credited to the team and to no player, as when a miss goes out of bounds. Not part of oreb or dreb. From the summary or the live box score; null where neither is in the archive"
+team_turnovers = "Turnovers charged to the team and to no player, such as a shot clock violation. Not part of tov. Null where no summary or live box score is in the archive"
+period_points = "Points in each period, in order, overtimes last. Null where no summary or live box score is in the archive"
+
+[core.player_games]
+about = "One row per player per game, for every player on either team's list that night: those who played, those who dressed and didn't, and those who weren't in uniform. The box score parser replaces a game's rows each time it loads the game."
+key = ["game_id", "player_id"]
+
+[core.player_games.columns]
+game_id = "Game"
+player_id = "Player"
+team_id = "The team he was with that night"
+is_starter = "Started the game"
+status = "played, dnp_coach, inactive or not_with_team, as in ref.codes under player_status. A comment the parser hasn't seen before is stored as it arrived"
+status_reason = "What the box score or the live box score says of a player who didn't play, such as DNP - Coach's Decision or INACTIVE_INJURY - Left Wrist; Sprain. Null where no file says"
+seconds = "Time on the floor, in seconds. Null, like every count below, for a player who didn't play: missing, never zero"
+points = "Points"
+fgm = "Field goals made"
+fga = "Field goals attempted"
+fg3m = "Three-pointers made"
+fg3a = "Three-pointers attempted"
+ftm = "Free throws made"
+fta = "Free throws attempted"
+oreb = "Offensive rebounds"
+dreb = "Defensive rebounds"
+ast = "Assists"
+stl = "Steals"
+blk = "Blocks"
+tov = "Turnovers"
+pf = "Personal fouls"
+plus_minus = "His team's margin while he was on the floor"
+source = "Provider of the file the row came from, as in ops.source_files. A player who wasn't in uniform comes from the summary or the live box score"
+source_file_id = "The archive file the row came from, in ops.source_files"
+parser_version = "Version of the parser that wrote the row"
+loaded_at = "When the row was written"
+
+[core.player_game_stats]
+about = "One row per player per game per statistic, from the tracking and hustle box scores, for players who played. A statistic that wasn't measured has no row, so missing is never mistaken for zero: a file the list of known gaps calls hollow or partial gives no rows, and one it calls flawed gives none for a statistic that is zero for every player."
+key = ["game_id", "player_id", "stat_group", "stat_name"]
+
+[core.player_game_stats.columns]
+game_id = "Game"
+player_id = "Player"
+stat_group = "tracking for the camera-tracking box score, hustle for the hustle box score"
+stat_name = "The statistic, named from the file's field: touches, passes, distance, deflections, contested_shots_3pt, screen_assists, box_outs and so on. Minutes, percentages and what the traditional box score already has are not stored"
+value = "The statistic's value for the game"
+source = "Provider of the file the row came from, as in ops.source_files"
+source_file_id = "The archive file the row came from, in ops.source_files"
+parser_version = "Version of the parser that wrote the row"
+loaded_at = "When the row was written"
+
+[core.player_matchups]
+about = "One row per pairing of an offensive player and the opponent who guarded him in a game, from the matchup box score. A file the list of known gaps calls hollow or partial gives no rows."
+key = ["game_id", "off_player_id", "def_player_id"]
+
+[core.player_matchups.columns]
+game_id = "Game"
+off_player_id = "The player on offense"
+def_player_id = "The opponent guarding him"
+matchup_seconds = "Time the two were matched up, in seconds"
+partial_possessions = "Possessions the two were matched up for, counted in fractions"
+points = "Points the offensive player scored against this defender"
+fgm = "Field goals he made against this defender"
+fga = "Field goals he attempted against this defender"
+fg3m = "Three-pointers he made against this defender"
+fg3a = "Three-pointers he attempted against this defender"
+ast = "Assists he had against this defender"
+tov = "Turnovers he had against this defender"
+extra = "The file's other fields that aren't zero, under statistic names: shares of time, team points, blocks, help defense and switches"
+source = "Provider of the file the row came from, as in ops.source_files"
+source_file_id = "The archive file the row came from, in ops.source_files"
+parser_version = "Version of the parser that wrote the row"
+loaded_at = "When the row was written"
+
+[core.game_officials]
+about = "One row per official per game, from the summary or, where the NBA never filled the summary in, the live box score."
+key = ["game_id", "official_id"]
+
+[core.game_officials.columns]
+game_id = "Game"
+official_id = "The NBA's ID for the official, as in ref.officials"
+role = "Crew chief, referee or umpire. Null for now: neither file says which official had which role"
+full_name = "The official's name as the file has it"
+jersey_num = "The number he wore that night"
+source = "Provider of the file the row came from, as in ops.source_files"
+source_file_id = "The archive file the row came from, in ops.source_files"
+parser_version = "Version of the parser that wrote the row"
+loaded_at = "When the row was written"
+
+[core.player_spells]
+about = "One row per stretch a player spent on the floor, from the rotation file. A game has rows only when its spells put five players a side on the floor at every moment, so who was on the floor is never a guess."
+key = ["game_id", "player_id", "in_seconds"]
+
+[core.player_spells.columns]
+game_id = "Game"
+player_id = "Player"
+team_id = "His team"
+in_seconds = "When he came on, in seconds of game time from the tip. The file counts tenths of a second"
+out_seconds = "When he went off, in seconds of game time from the tip"
+points = "His points in the spell. Null where the file's points don't add up to the final score or the list of known gaps calls the file flawed"
+point_diff = "His team's margin in the spell. Null wherever points is"
+source = "Provider of the file the row came from, as in ops.source_files"
 source_file_id = "The archive file the row came from, in ops.source_files"
 parser_version = "Version of the parser that wrote the row"
 loaded_at = "When the row was written"

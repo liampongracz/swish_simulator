@@ -6,4 +6,5 @@
 [versions]
 schedule = 1
 reference = 1
-schedule_context = 1
+box_scores = 1
+rotation = 1

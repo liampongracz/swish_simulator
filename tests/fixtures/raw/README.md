@@ -2,12 +2,17 @@
 
 Real responses from the sources, saved by the C1 probe on 17 and 18 November 2026 and by the R1 probe
 on 27 November, and gzipped. Four more were cut from the live archive's files on 3 December for the
-parser tests. The
+parser tests, and thirteen game files were copied whole from it the same day. The
 collector tests answer requests with these in place of the network.
 
 | File | What it is |
 | --- | --- |
 | `nba_stats/<endpoint>_0022500615.json.gz` | The seven stats.nba.com files of one finished game, San Antonio at Houston on 20 January 2026. |
+| `nba_stats/<endpoint>_0022100005.json.gz` | The four box scores, the summary and the rotation of Boston at New York on 20 October 2021, which went to two overtimes. For the game parser tests, as are the next four rows. |
+| `nba_stats/boxscoretraditionalv3_0022500259.json.gz`, `nba_live/boxscore_0022500259.json.gz` | Washington at Minnesota on 19 November 2025, one of three games whose summary the NBA never filled in: the traditional box score, and the live box score that stands in for the summary. |
+| `nba_stats/boxscoretraditionalv3_0022100194.json.gz`, `nba_stats/gamerotation_0022100194.json.gz` | Golden State at Charlotte on 14 November 2021, whose rotation has spells that end before they start. |
+| `nba_stats/boxscoretraditionalv3_0022100893.json.gz`, `nba_stats/gamerotation_0022100893.json.gz` | Phoenix at Oklahoma City on 24 February 2022, whose rotation has good times and credits Phoenix 127 points where it scored 124. |
+| `nba_stats/boxscoretraditionalv3_0022600122.json.gz` | Dallas at Miami on 26 October 2026, from the season the box score began listing the inactive players itself. |
 | `nba_stats/commonteamroster_1610612747_2024-25.json.gz` | The Lakers' roster for 2024-25 as stats.nba.com gave it on 27 November 2026: 17 players and 8 coaches. Saved by the R1 probe, as are the next two. |
 | `nba_stats/draftcombinestats_2024-25.json.gz` | The draft combine of the 2024-25 season: 83 players. |
 | `nba_stats/commonplayerinfo_1629029.json.gz` | One player's details. |
