@@ -17,6 +17,7 @@ from swish.parsers import game_load, queries, worklist
 from swish.parsers.load_games import GamesReport, Versions, load_games
 from swish.parsers.load_injuries import InjuriesReport, load_injury_reports
 from swish.parsers.load_lineups import load_lineups
+from swish.parsers.load_odds import OddsReport, load_odds
 from swish.parsers.load_referees import load_referees
 from swish.parsers.load_reference import load_reference
 from swish.parsers.load_schedule import load_schedules
@@ -25,6 +26,7 @@ from swish.parsers.sources import (
     events,
     injury_reports,
     lineups,
+    odds,
     referees,
     reference,
     rotation,
@@ -34,8 +36,8 @@ from swish.parsers.sources import (
 
 app = typer.Typer(
     help=(
-        "The parsers: load the schedule, players, games and injury reports from the raw archive into "
-        "the database."
+        "The parsers: load the schedule, players, games, injury reports, referees, lineups and odds from "
+        "the raw archive into the database."
     ),
     no_args_is_help=True,
 )
@@ -51,6 +53,7 @@ PARSERS = {
     **dict.fromkeys(injury_reports.FILES, injury_reports.PARSER),
     **dict.fromkeys(referees.FILES, referees.PARSER),
     **dict.fromkeys(lineups.FILES, lineups.PARSER),
+    **dict.fromkeys(odds.FILES, odds.PARSER),
 }
 # How many games a command names one by one before it only counts them.
 NAMED = 20
@@ -452,6 +455,112 @@ def lineups_command(context: typer.Context) -> None:
         raise typer.Exit(1)
 
 
+def _left_out_prices(what: str, counts: Counter[str], add: str) -> None:
+    if not counts:
+        return
+    typer.echo(f"  {_many(sum(counts.values()), 'price')} left out for {what}. {add}")
+    for name, count in counts.most_common(NAMED):
+        typer.echo(f"    {name}: {_many(count, 'price')}")
+    if len(counts) > NAMED:
+        typer.echo(f"    and {len(counts) - NAMED:,} more")
+
+
+def _odds_report(report: OddsReport) -> None:
+    typer.echo(
+        f"Read {_many(report.files, 'odds response')}: {_many(report.snapshots, 'snapshot')} of a game, "
+        f"{_many(report.prices, 'price')}."
+    )
+    if report.in_play:
+        typer.echo(
+            f"  {_many(report.in_play, 'listing')} of a game that had started, so with in-play prices, "
+            "not read."
+        )
+    if report.no_prices:
+        typer.echo(f"  {_many(report.no_prices, 'listing')} of a game with no prices.")
+    if report.listed_twice:
+        typer.echo(
+            f"  {_many(report.listed_twice, 'price')} a book listed twice. The better one for the bettor "
+            "is kept."
+        )
+    if report.left_out:
+        verb = "isn't" if len(report.left_out) == 1 else "aren't"
+        typer.echo(
+            f"  {_many(len(report.left_out), 'game')} the responses list {verb} on the schedule, so left out:"
+        )
+        for game, count in sorted(report.left_out.items())[:NAMED]:
+            typer.echo(f"    {game}, in {_many(count, 'response')}")
+        if len(report.left_out) > NAMED:
+            typer.echo(f"    and {len(report.left_out) - NAMED:,} more")
+    if report.waiting:
+        typer.echo(
+            f"  {_many(report.waiting, 'response lists', 'responses list')} a game of today or later "
+            "that isn't on the schedule. The other games are loaded, and the response is read again on "
+            "the next run. Run `swish parse schedule` first if the schedule is behind."
+        )
+    _left_out_prices(
+        "a book that isn't in the seed file",
+        report.unknown_books,
+        "Add it to database/seeds/market.books.csv:",
+    )
+    _left_out_prices(
+        "a market that isn't in the seed file",
+        report.unknown_markets,
+        "Add it to database/seeds/market.markets.csv:",
+    )
+    _left_out_prices(
+        "an outcome its market can't have", report.unknown_outcomes, "By market and the name given:"
+    )
+
+
+@app.command("odds")
+def odds_command(
+    context: typer.Context,
+    limit: Annotated[
+        int | None, typer.Option(min=1, help="Read at most this many responses, oldest first.")
+    ] = None,
+) -> None:
+    """Load the prices in each saved response from The Odds API into market.odds_snapshots and
+    market.odds: one snapshot for each game a response has pre-game prices for, and one row for each
+    price. Then remove the snapshots taken after a game's real tip, and label the rest: morning,
+    afternoon, pre_tip, closing or interval.
+
+    Run `swish parse schedule` first, since a snapshot needs its game in core.games. The real tips come
+    from `swish parse games`.
+    """
+    runtime: Runtime = context.obj
+    parsers = runtime.settings.parsers
+    report = load_odds(
+        runtime.paths,
+        parsers.versions.odds,
+        runtime.settings.collectors.odds,
+        new_now(),
+        limit,
+        parsers.odds.workers,
+    )
+    built = report.built
+    assert built is not None
+    if report.files or report.failures:
+        _odds_report(report)
+    else:
+        typer.echo("No odds response is waiting to be read.")
+    if built.in_play:
+        typer.echo(f"Removed {_many(built.in_play, 'snapshot')} taken at or after the real tip of its game.")
+    typer.echo(f"Labels set or changed on {_many(built.relabeled, 'snapshot')}.")
+    if report.files:
+        typer.echo(f"The run took {report.seconds:,.0f} seconds.")
+    if report.left:
+        typer.echo(f"{_many(report.left, 'response')} still to read.")
+    _failures(report.failures)
+    unknown = report.unknown_books or report.unknown_markets or report.unknown_outcomes
+    report_run(
+        rows=report.snapshots + report.prices,
+        message=f"{_many(report.files, 'odds response')} loaded",
+        partial=bool(report.failures or report.waiting or report.left_out or unknown or report.left),
+    )
+    if report.failures:
+        raise typer.Exit(1)
+
+
 @app.command("status")
 def status_command(context: typer.Context) -> None:
     """Show how far the parsers have got: the files each one has read or still has to read, and what
@@ -469,6 +578,7 @@ def status_command(context: typer.Context) -> None:
         injuries = db.execute(queries.INJURY_REPORT_COUNTS).fetchall()
         [(from_page, from_box, no_official)] = db.execute(queries.REFEREE_COUNTS).fetchall()
         [(expected, confirmed, actual, lineup_rows)] = db.execute(queries.LINEUP_COUNTS).fetchall()
+        odds_counts = db.execute(queries.ODDS_COUNTS).fetchall()
 
     counts: dict[str, Counter[str]] = {name: Counter() for name in dict.fromkeys(PARSERS.values())}
     no_parser = 0
@@ -529,6 +639,16 @@ def status_command(context: typer.Context) -> None:
         f"pregame.lineups: {_many(expected, 'game')} with an expected lineup, {confirmed:,} with a "
         f"confirmed one and {actual:,} with the actual one, {_many(lineup_rows, 'row')}."
     )
+    typer.echo("market.odds_snapshots, by the season of the game:")
+    if not odds_counts:
+        typer.echo("  empty")
+    for season, market_set, snapshots, prices, with_odds, with_close, late in odds_counts:
+        late_closes = f", {late:,} of them late" if late else ""
+        typer.echo(
+            f"  {season}-{(season + 1) % 100:02d} {market_set:<10} {_many(snapshots, 'snapshot')} of "
+            f"{_many(with_odds, 'game')}, {_many(prices, 'price')}, {with_close:,} with a closing "
+            f"snapshot{late_closes}"
+        )
     if failed:
         typer.echo(f"{_many(len(failed), 'game')} couldn't be loaded on the last try:")
         for game_id, step, message in failed:

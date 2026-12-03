@@ -27,8 +27,9 @@ database with each team's rest and travel, `swish parse reference` loads the pla
 loads each finished game's box scores and who was on the floor when, and builds its play-by-play into
 possessions, chances and stints, which load when the game passes the box score test, and
 `swish parse injuries` loads every injury report's rows from its PDF, `swish parse referees` loads
-each day's crews from the referee page, and `swish parse lineups` loads each team's expected and
-confirmed starters from the lineups file.
+each day's crews from the referee page, `swish parse lineups` loads each team's expected and
+confirmed starters from the lineups file, and `swish parse odds` loads every saved odds response:
+each game's snapshots with their prices, labeled morning, afternoon, pre-tip or closing.
 
 ## Where things are
 

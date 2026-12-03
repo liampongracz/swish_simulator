@@ -1,6 +1,7 @@
 """What the parser tests share: the saved real files, a database with the seed tables loaded, and a
 way to put a file into the archive as a collector would."""
 
+import csv
 import gzip
 import json
 from collections.abc import Callable
@@ -15,6 +16,7 @@ from swish.db import load_seeds, migrate, visit
 from swish.parsers import seeds
 from swish.parsers.names import TeamNames
 from swish.parsers.seeds import Venues
+from swish.parsers.sources.odds import KIND_OF_RULE, Catalog
 from tests.helpers import REPO_ROOT, FakeClock, repo_paths
 
 RAW = REPO_ROOT / "tests" / "fixtures" / "raw"
@@ -50,6 +52,45 @@ LINEUPS_LATE = "20261125T024303Z"
 LINEUPS_COPIES = (LINEUPS_MORNING, LINEUPS_ACTIVE_LIST, LINEUPS_CONFIRMED, LINEUPS_FIRST_TIP, LINEUPS_LATE)
 # The lineups file of 17 November 2026, read that evening: five games, every lineup confirmed.
 LINEUPS_EVENING = "20261117"
+
+
+# Saved responses from The Odds API. Game lines: the live response of 11:20 PM Eastern on 17 November
+# 2026, with two games being played and ten of the next day's, and a bought one of 13 December 2023.
+ODDS_API = "odds_api"
+LINES_EVENING = "odds_api/odds_20261117"
+LINES_EVENING_AT = datetime(2026, 11, 18, 4, 20, tzinfo=UTC)
+LINES_2023 = "odds_api/historical_odds_20231213"
+# Three bought game-line snapshots of 20 January 2026, made for 8:30, 8:34 and 8:37 PM Eastern. San
+# Antonio at Houston was listed for 8:00 PM and tipped at 8:35:08. The books had its start at 8:35,
+# then 8:38, then 8:35 again, so the third snapshot has it in play.
+LINES_0130 = "odds_api/historical_odds_20260121T0130"
+LINES_0134 = "odds_api/historical_odds_20260121T0134"
+LINES_0137 = "odds_api/historical_odds_20260121T0137"
+# The props of that game bought for 15 minutes before its listed tip, and its first-basket props
+# bought for its close, by when it had started. The first-basket props of Phoenix at Philadelphia,
+# the same evening, bought for a minute before its start.
+PROPS_PRE_TIP = "odds_api/historical_event_odds_SAS-at-HOU_pre_tip"
+PROPS_IN_PLAY = "odds_api/historical_event_odds_SAS-at-HOU_closing_first"
+PROPS_FIRST = "odds_api/historical_event_odds_PHX-at-PHI_closing_first"
+# The live props of Memphis at Detroit, pulled at 5:15 PM Eastern on 2 December 2026.
+PROPS_LIVE = "odds_api/event_odds_MEM-at-DET_afternoon"
+PROPS_LIVE_AT = datetime(2026, 12, 2, 22, 15, 4, tzinfo=UTC)
+
+
+def odds_catalog() -> Catalog:
+    """The books and markets of the seed files, as the odds loader reads them from the database."""
+    seeds_folder = REPO_ROOT / "database" / "seeds"
+    with (
+        (seeds_folder / "market.books.csv").open() as books,
+        (seeds_folder / "market.markets.csv").open() as markets,
+    ):
+        return Catalog(
+            frozenset(row["book_key"] for row in csv.DictReader(books)),
+            {
+                row["market_key"]: (KIND_OF_RULE[row["settle_rule"]], row["scope"] == "player")
+                for row in csv.DictReader(markets)
+            },
+        )
 
 
 def lineups_copy(stamp: str) -> bytes:
@@ -124,6 +165,8 @@ def save(
     game_date: date | None = None,
     extension: str = "json",
     is_backfill: bool = False,
+    slot_at: datetime | None = None,
+    headers: dict[str, str] | None = None,
 ) -> int:
     """Save a file in the archive at the clock's time, with its row in the manifest. Returns its file ID."""
     pull = Pull(
@@ -135,8 +178,10 @@ def save(
         game_id=game_id,
         game_date=game_date,
         is_backfill=is_backfill,
+        slot_at=slot_at,
     )
-    kept = Archive(paths, clock).save(pull, Reply(content=content, extension=extension), rejected=rejected)
+    reply = Reply(content=content, extension=extension, headers=headers or {})
+    kept = Archive(paths, clock).save(pull, reply, rejected=rejected)
     assert isinstance(kept, Saved)
     load_pending(paths)
     return kept.companion.file_id

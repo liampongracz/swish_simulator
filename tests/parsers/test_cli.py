@@ -14,6 +14,9 @@ from tests.helpers import FakeClock, repo_paths
 from tests.parsers.helpers import (
     CELTICS_BUCKS,
     CELTICS_KNICKS,
+    LINES_0130,
+    LINES_0134,
+    LINES_0137,
     LINEUPS_ACTIVE_LIST,
     LINEUPS_CONFIRMED,
     LINEUPS_DAY,
@@ -21,6 +24,7 @@ from tests.parsers.helpers import (
     LIVE,
     NOW,
     PLAY_BY_PLAY,
+    PROPS_PRE_TIP,
     REPORT_2022,
     REPORT_2026,
     SCHEDULE_2023,
@@ -39,6 +43,7 @@ from tests.parsers.helpers import (
     save,
     save_game,
     save_game_file,
+    schedule_game,
 )
 
 FETCHED = datetime(2026, 12, 1, 11, tzinfo=UTC)
@@ -156,6 +161,7 @@ def test_the_status_command_shows_the_files_and_the_tables(paths: Paths) -> None
         "  injury_reports  none in the archive",
         "  referees        none in the archive",
         "  lineups         none in the archive",
+        "  odds            none in the archive",
         "  0 waiting files of kinds no parser reads yet.",
         "core.games:",
         "  empty",
@@ -170,6 +176,8 @@ def test_the_status_command_shows_the_files_and_the_tables(paths: Paths) -> None
         "with no match.",
         "pregame.lineups: 0 games with an expected lineup, 0 with a confirmed one and 0 with the actual one, "
         "0 rows.",
+        "market.odds_snapshots, by the season of the game:",
+        "  empty",
     ]
 
     clock = FakeClock(FETCHED)
@@ -178,7 +186,8 @@ def test_the_status_command_shows_the_files_and_the_tables(paths: Paths) -> None
     save(paths, clock, "playerindex", raw("nba_stats/playerindex_some_players"), season="2026-27")
     save(paths, clock, "boxscoretraditionalv3", b"{}", season="2026-27")
     save(paths, clock, "playbyplayv3", b"{}", season="2026-27")
-    save(paths, clock, "odds", b"{}", source="odds_api", season="2026-27")
+    save(paths, clock, "odds", b"[]", source="odds_api", season="2026-27")
+    save(paths, clock, "transactions", b"{}", source="nba_transactions")
     run("schedule", code=1)
     clock.advance(60)
     save(paths, clock, "scheduleleaguev2", raw(SCHEDULE_2023), season="2023-24")
@@ -193,6 +202,7 @@ def test_the_status_command_shows_the_files_and_the_tables(paths: Paths) -> None
         "  injury_reports  none in the archive",
         "  referees        none in the archive",
         "  lineups         none in the archive",
+        "  odds            1 to read",
         "  1 waiting file of kinds no parser reads yet.",
         "core.games:",
         "  2023-24 preseason      8 games, 8 final, 2 with no arena matched",
@@ -211,6 +221,8 @@ def test_the_status_command_shows_the_files_and_the_tables(paths: Paths) -> None
         "with no match.",
         "pregame.lineups: 0 games with an expected lineup, 0 with a confirmed one and 0 with the actual one, "
         "0 rows.",
+        "market.odds_snapshots, by the season of the game:",
+        "  empty",
     ]
 
 
@@ -318,6 +330,7 @@ def test_the_games_command_ends_badly_when_a_game_cannot_be_loaded(paths: Paths)
         "  injury_reports  none in the archive",
         "  referees        none in the archive",
         "  lineups         none in the archive",
+        "  odds            none in the archive",
         "  0 waiting files of kinds no parser reads yet.",
         "core.games:",
         "  2021-22 regular        1 game, 1 final",
@@ -334,6 +347,8 @@ def test_the_games_command_ends_badly_when_a_game_cannot_be_loaded(paths: Paths)
         "with no match.",
         "pregame.lineups: 0 games with an expected lineup, 0 with a confirmed one and 0 with the actual one, "
         "0 rows.",
+        "market.odds_snapshots, by the season of the game:",
+        "  empty",
         "1 game couldn't be loaded on the last try:",
         f"  0022500615, held at box_scores: {why}",
     ]
@@ -625,3 +640,66 @@ def test_the_lineups_command_loads_each_teams_versions(paths: Paths) -> None:
         "pregame.lineups: 2 games with an expected lineup, 1 with a confirmed one and 0 with the actual one, "
         "90 rows."
     ) in status
+
+
+def test_the_odds_command_loads_the_snapshots_and_labels_them(paths: Paths) -> None:
+    assert run("odds").splitlines() == [
+        "No odds response is waiting to be read.",
+        "Labels set or changed on 0 snapshots.",
+    ]
+
+    schedule_game(paths, SPURS_ROCKETS, tip_at=datetime(2026, 1, 21, 1, 0, tzinfo=UTC))
+    bought = FakeClock(datetime(2026, 11, 25, 3, 34, 41, tzinfo=UTC))
+    for name, endpoint, minute in (
+        (LINES_0130, "historical_odds", 30),
+        (LINES_0134, "historical_odds", 34),
+        (LINES_0137, "historical_odds", 37),
+        (PROPS_PRE_TIP, "historical_event_odds", 0),
+    ):
+        bought.advance(1)
+        slot_at = datetime(2026, 1, 21, 1, minute, tzinfo=UTC) - timedelta(minutes=15 * (minute == 0))
+        save(
+            paths,
+            bought,
+            endpoint,
+            raw(name),
+            source="odds_api",
+            params={"date": str(slot_at)},
+            slot_at=slot_at,
+        )
+    bought.advance(1)
+    save(paths, bought, "event_odds", b"<html>", source="odds_api")
+
+    said = run("odds", code=1).splitlines()
+
+    assert [line for line in said[:-1] if not line.startswith("The run took")] == [
+        "Read 4 odds responses: 3 snapshots of a game, 2,050 prices.",
+        "  7 listings of a game that had started, so with in-play prices, not read.",
+        "  20 prices a book listed twice. The better one for the bettor is kept.",
+        "  10 games the responses list aren't on the schedule, so left out:",
+        "    2026-01-20 Los Angeles Lakers at Denver Nuggets, in 3 responses",
+        "    2026-01-20 Miami Heat at Sacramento Kings, in 3 responses",
+        "    2026-01-20 Minnesota Timberwolves at Utah Jazz, in 3 responses",
+        "    2026-01-20 Toronto Raptors at Golden State Warriors, in 3 responses",
+        "    2026-01-21 Atlanta Hawks at Memphis Grizzlies, in 3 responses",
+        "    2026-01-21 Brooklyn Nets at New York Knicks, in 3 responses",
+        "    2026-01-21 Cleveland Cavaliers at Charlotte Hornets, in 3 responses",
+        "    2026-01-21 Detroit Pistons at New Orleans Pelicans, in 3 responses",
+        "    2026-01-21 Indiana Pacers at Boston Celtics, in 3 responses",
+        "    2026-01-21 Oklahoma City Thunder at Milwaukee Bucks, in 3 responses",
+        "Labels set or changed on 2 snapshots.",
+        "1 file couldn't be read:",
+    ]
+    assert "The file isn't JSON" in said[-1]
+
+    status = run("status").splitlines()
+    assert "  odds            4 parsed, 1 failed" in status
+    assert status[-3:] == [
+        "market.odds_snapshots, by the season of the game:",
+        "  2025-26 game_lines 2 snapshots of 1 game, 112 prices, 1 with a closing snapshot",
+        "  2025-26 props      1 snapshot of 1 game, 1,938 prices, 1 with a closing snapshot, 1 of them late",
+    ]
+    assert run("odds").splitlines() == [
+        "No odds response is waiting to be read.",
+        "Labels set or changed on 0 snapshots.",
+    ]

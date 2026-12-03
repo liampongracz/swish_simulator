@@ -455,6 +455,7 @@ class ParserVersions(SettingsModel):
     injury_reports: Annotated[int, Field(ge=1)] = 1
     referees: Annotated[int, Field(ge=1)] = 1
     lineups: Annotated[int, Field(ge=1)] = 1
+    odds: Annotated[int, Field(ge=1)] = 1
 
 
 class InjuryReportSettings(SettingsModel):
@@ -464,11 +465,19 @@ class InjuryReportSettings(SettingsModel):
     workers: Annotated[int, Field(ge=1, le=32)] = 4
 
 
+class OddsParserSettings(SettingsModel):
+    """How the odds parser runs."""
+
+    # Processes that read a long work list of responses at once. One reads them in turn.
+    workers: Annotated[int, Field(ge=1, le=32)] = 4
+
+
 class ParsersSettings(SettingsModel):
-    """``config/parsers.toml``: the parser versions, and how the injury report parser runs."""
+    """``config/parsers.toml``: the parser versions, and how the injury report and odds parsers run."""
 
     versions: ParserVersions = ParserVersions()
     injury_reports: InjuryReportSettings = InjuryReportSettings()
+    odds: OddsParserSettings = OddsParserSettings()
 
 
 class Settings(SettingsModel):

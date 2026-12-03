@@ -622,6 +622,143 @@ LINEUP_COUNTS = """
     FROM pregame.lineups AS lineup
 """
 
+# The odds.
+
+BOOKS = "SELECT book_key FROM market.books"
+MARKETS = "SELECT market_key, settle_rule, scope FROM market.markets"
+
+# When each game really started: the time of the first period's start in the play-by-play, or of its
+# earliest action where the start has no time. A time more than half an hour before the game was
+# listed to tip is a mistake in the feed and is left out.
+REAL_TIPS = """
+    SELECT game_id, tipped_at
+    FROM (
+        SELECT game_id,
+               coalesce(
+                   min(wall_clock_at) FILTER (WHERE action_type = 'period' AND sub_type = 'start'),
+                   min(wall_clock_at)
+               ) AS tipped_at
+        FROM core.events
+        WHERE period = 1
+        GROUP BY game_id
+    ) AS tip
+    JOIN core.games AS game USING (game_id)
+    WHERE tip.tipped_at IS NOT NULL
+      AND (game.tip_at IS NULL OR tip.tipped_at >= game.tip_at - INTERVAL 30 MINUTE)
+"""
+
+# How many snapshots the given files have rows for.
+SNAPSHOTS_OF_FILES = """
+    SELECT count(*) FROM market.odds_snapshots WHERE source_file_id IN (SELECT unnest(CAST(? AS BIGINT[])))
+"""
+
+# A snapshot's ID is its file's ID times 1,000 plus the game's place, so one range holds every price
+# of a run of files, and the table's row groups outside it are never read.
+DELETE_ODDS_OF_FILES = """
+    DELETE FROM market.odds
+    WHERE snapshot_id BETWEEN ? AND ?
+      AND snapshot_id // 1000 IN (SELECT unnest(CAST(? AS BIGINT[])))
+"""
+
+DELETE_SNAPSHOTS_OF_FILES = """
+    DELETE FROM market.odds_snapshots WHERE source_file_id IN (SELECT unnest(CAST(? AS BIGINT[])))
+"""
+
+INSERT_ODDS_SNAPSHOTS = _insert_lists(
+    "market.odds_snapshots",
+    (
+        "snapshot_id BIGINT",
+        "game_id VARCHAR",
+        "market_set VARCHAR",
+        "event_id VARCHAR",
+        "requested_at TIMESTAMPTZ",
+        "snapshot_at TIMESTAMPTZ",
+        "slot_at TIMESTAMPTZ",
+        "starts_at TIMESTAMPTZ",
+        "snapshot_label VARCHAR",
+        "is_late_close BOOLEAN",
+        "is_historical BOOLEAN",
+        "credits_used INTEGER",
+        "prices INTEGER",
+        *_STANDARD,
+    ),
+)
+
+INSERT_ODDS = _insert_lists(
+    "market.odds",
+    (
+        "snapshot_id BIGINT",
+        "book_key VARCHAR",
+        "market_key VARCHAR",
+        "player_name VARCHAR",
+        "book_updated_at TIMESTAMPTZ",
+        "outcome VARCHAR",
+        "line DOUBLE",
+        "price_decimal DOUBLE",
+        "price_american INTEGER",
+    ),
+)
+
+# Snapshots taken at or after their game's real tip, which holds in-play prices.
+SNAPSHOTS_IN_PLAY = f"""
+    SELECT snapshot.snapshot_id, snapshot.game_id
+    FROM market.odds_snapshots AS snapshot
+    JOIN ({REAL_TIPS}) AS tip USING (game_id)
+    WHERE snapshot.snapshot_at >= tip.tipped_at
+"""
+
+DELETE_ODDS_OF_SNAPSHOTS = """
+    DELETE FROM market.odds WHERE snapshot_id IN (SELECT unnest(CAST(? AS BIGINT[])))
+"""
+
+DELETE_SNAPSHOTS = """
+    DELETE FROM market.odds_snapshots WHERE snapshot_id IN (SELECT unnest(CAST(? AS BIGINT[])))
+"""
+
+# Games with snapshots of a market set and no closing snapshot among them yet.
+GAMES_WITH_NO_CLOSE = """
+    SELECT DISTINCT game_id
+    FROM (
+        SELECT game_id
+        FROM market.odds_snapshots
+        GROUP BY game_id, market_set
+        HAVING count(*) FILTER (WHERE snapshot_label = 'closing') = 0
+    )
+"""
+
+# The snapshots of the given games, with what their labels are worked out from.
+SNAPSHOTS_TO_LABEL = """
+    SELECT snapshot.snapshot_id, snapshot.game_id, snapshot.market_set, snapshot.slot_at,
+           snapshot.snapshot_at, snapshot.starts_at, snapshot.is_historical, snapshot.snapshot_label,
+           snapshot.is_late_close, game.game_date, game.tip_at
+    FROM market.odds_snapshots AS snapshot
+    JOIN core.games AS game USING (game_id)
+    WHERE snapshot.game_id IN (SELECT unnest(CAST(? AS VARCHAR[])))
+    ORDER BY snapshot.snapshot_id
+"""
+
+SET_SNAPSHOT_LABELS = """
+    UPDATE market.odds_snapshots AS snapshot
+    SET snapshot_label = new.label, is_late_close = new.is_late
+    FROM (
+        SELECT unnest(CAST(? AS BIGINT[])) AS snapshot_id, unnest(CAST(? AS VARCHAR[])) AS label,
+               unnest(CAST(? AS BOOLEAN[])) AS is_late
+    ) AS new
+    WHERE snapshot.snapshot_id = new.snapshot_id
+"""
+
+# Snapshots, prices and games by market set and season, and the games with a closing snapshot.
+ODDS_COUNTS = """
+    SELECT game.season, snapshot.market_set, count(*), sum(snapshot.prices),
+           count(DISTINCT snapshot.game_id),
+           count(DISTINCT snapshot.game_id) FILTER (WHERE snapshot.snapshot_label = 'closing'),
+           count(DISTINCT snapshot.game_id) FILTER (WHERE snapshot.is_late_close)
+    FROM market.odds_snapshots AS snapshot
+    JOIN core.games AS game USING (game_id)
+    GROUP BY game.season, snapshot.market_set
+    ORDER BY game.season, snapshot.market_set
+"""
+
 # The injury reports.
 
 # Every game the schedule has, to find the game a report means by its date and its two teams.

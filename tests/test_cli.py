@@ -102,7 +102,7 @@ def test_the_db_commands_build_and_report_on_a_database(home: Path) -> None:
 
     status = runner.invoke(app, ["db", "status"])
     assert status.exit_code == 0, status.output
-    assert "none applied, 14 to apply" in status.output
+    assert "none applied, 15 to apply" in status.output
     assert not (home / "data" / "test" / "db" / "swish.duckdb").exists()
 
     migrated = runner.invoke(app, ["db", "migrate"])

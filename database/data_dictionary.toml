@@ -658,3 +658,43 @@ stat_name = "Box score statistic it settles on, such as margin, total_points, te
 settle_rule = "Name of the pricer function that settles it"
 description = "Readable name"
 collect_group = "game_lines, props_standard, props_alternate or props_first. The collectors' settings say when each group is pulled"
+
+
+[market.odds_snapshots]
+about = "One row per game per saved response from The Odds API that has pre-game prices for the game. A game-line response lists every game and makes a snapshot of each, and a props response is of one game, so a game-line call and a props call at the same time make two snapshots of a game. A game that had started when the prices were taken has no snapshot: by the start time the response gives it, or by its real tip once the play-by-play is loaded."
+key = ["snapshot_id"]
+
+[market.odds_snapshots.columns]
+snapshot_id = "The response's file ID times 1,000, plus the game's place in the response. A snapshot keeps its ID when its file is read again"
+game_id = "Game, matched by the two team names and the Eastern date of the start time the response gives"
+market_set = "game_lines or props: a market_set in ref.codes"
+event_id = "The Odds API's own ID for the game"
+requested_at = "When the collector called"
+snapshot_at = "The time the prices were known. For a live response it is the fetch time. For a bought one it is the time The Odds API gives, which is the latest snapshot it kept at or before the time asked for, usually 4 to 5 minutes before it"
+slot_at = "The time the pull was made for, such as a point on the 15-minute grid. A run's snapshot is the one made for its cutoff, found by this column"
+starts_at = "When the books have the game start, as this response gives it: usually 10 minutes after the time the NBA lists"
+snapshot_label = "morning, afternoon, pre_tip, closing or interval: a snapshot_label in ref.codes. Morning, afternoon and pre_tip are the snapshots made for those times of the game, by slot_at: for game lines the morning cutoff, the game's afternoon cutoff and 15 minutes before its listed tip, and for props 15 minutes after each cutoff, when its run is priced, and 15 minutes before the tip. A live snapshot counts only when fetched within 5 minutes after its slot. Closing is the game's last pre-game snapshot of its market set once the game has started, whatever it was made for, with every snapshot made for the same time: a props close bought in three calls is three closing snapshots. Closing replaces any other label, so find a run's snapshot by slot_at. Every other is interval"
+is_late_close = "True on a closing snapshot taken more than 10 minutes before its start, which means the closing calls were missed. Scoring can leave it out"
+is_historical = "Bought from the historical endpoint"
+credits_used = "Credits charged for the call. The games in a game-line call share them"
+prices = "How many rows of market.odds the snapshot has"
+source = "Provider of the file the row came from, as in ops.source_files"
+source_file_id = "The archive file the row came from, in ops.source_files"
+parser_version = "Version of the parser that wrote the row"
+loaded_at = "When the row was written"
+
+[market.odds]
+about = "One row per price: a book, a market, a player for a player market, an outcome and a line, within a snapshot. Where a book lists one such price twice, the better one for the bettor is kept. The table has no index, and its snapshot says where a row came from."
+key = ["snapshot_id", "book_key", "market_key", "player_name", "outcome", "line"]
+
+[market.odds.columns]
+snapshot_id = "Snapshot, in market.odds_snapshots"
+book_key = "Book, in market.books"
+market_key = "Market, in market.markets"
+player_id = "Player, for a player market. Null for a game market and for a name not yet matched"
+player_name = "The player's name as The Odds API gives it. Null for a game market"
+book_updated_at = "When the book last updated this market"
+outcome = "home, away, over, under, yes or no, or for the market on how the first basket is scored layup, dunk, three_pointer, free_throw or other_shot: an odds_outcome in ref.codes"
+line = "Spread, total or prop line. A spread is from the side of the outcome's team. Null for a moneyline and a yes-or-no prop"
+price_decimal = "Decimal odds: what a stake of 1 returns, the stake included"
+price_american = "American odds as received"

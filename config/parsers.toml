@@ -12,8 +12,14 @@ events = 2
 injury_reports = 1
 referees = 1
 lineups = 1
+odds = 1
 
 # The injury report parser. Reading one report's PDF takes about a fifth of a second, so a long work
 # list, such as the first load of five seasons, is read by several processes at once.
 [injury_reports]
+workers = 4
+
+# The odds parser. Three seasons of saved responses hold over 50 million prices, so a long work list
+# is read by several processes at once.
+[odds]
 workers = 4

@@ -109,3 +109,21 @@ referee_role,alternate,Alternate,4,true
 lineup_type,expected,Expected by the NBA in the morning,1,true
 lineup_type,confirmed,Confirmed before the tip,2,true
 lineup_type,actual,From the box score,3,true
+market_set,game_lines,"Moneyline, spread and total",1,true
+market_set,props,Player props,2,true
+snapshot_label,morning,"Game lines made for the morning cutoff, or props made for when the morning run is priced",1,true
+snapshot_label,afternoon,"Game lines made for the afternoon cutoff, or props made for when the afternoon run is priced",2,true
+snapshot_label,pre_tip,Made for 15 minutes before the listed tip,3,true
+snapshot_label,closing,The last snapshot before the game started. It replaces any other label,4,true
+snapshot_label,interval,Any other snapshot,5,true
+odds_outcome,home,The home team,1,true
+odds_outcome,away,The away team,2,true
+odds_outcome,over,Over the line,3,true
+odds_outcome,under,Under the line,4,true
+odds_outcome,yes,Yes,5,true
+odds_outcome,no,No,6,true
+odds_outcome,layup,The first basket is a layup,7,true
+odds_outcome,dunk,The first basket is a dunk,8,true
+odds_outcome,three_pointer,The first basket is a three-pointer,9,true
+odds_outcome,free_throw,The first basket is a free throw,10,true
+odds_outcome,other_shot,The first basket is any other shot,11,true

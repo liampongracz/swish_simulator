@@ -121,3 +121,8 @@ class Record:
     def content(self, file: ListedFile) -> bytes:
         """The file's content exactly as it arrived."""
         return read_content(self._paths, self.companion(file))
+
+    def read(self, file: ListedFile) -> tuple[Companion, bytes]:
+        """What the archive knows about the file, and its content exactly as it arrived."""
+        companion = self.companion(file)
+        return companion, read_content(self._paths, companion)
