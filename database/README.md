@@ -9,6 +9,10 @@ Data definitions for the DuckDB database. The code reads these files and never w
   between a `swish db seed` and the next daily run the table has only this file's rows.
   `ref.coach_spells.csv` is kept by hand: when a team changes its head coach, end the old row and add a new
   one.
+  `ref.teams.csv`, `ref.team_names.csv`, `ref.venues.csv`, `ref.venue_names.csv` and `ref.codes.csv` are what
+  the parsers match against. When `swish parse schedule` reports an arena with no match, add a line to
+  `ref.venue_names.csv` (a new name for a building already listed) or to both arena files (a new building).
+  When a source uses a team name the file lacks, add a line to `ref.team_names.csv`.
 - `data_dictionary.toml`: what every table and column means. A test fails when the database has a column
   the dictionary lacks, or the dictionary has one the database lacks.
 - The corrections file will sit beside them when the parsers are built.

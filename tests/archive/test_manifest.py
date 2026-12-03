@@ -82,6 +82,10 @@ def test_pending_files_become_manifest_rows(home: Path) -> None:
         None,
         None,
         False,
+        # No parser has read it yet.
+        None,
+        None,
+        None,
     )
     assert loaded[0][9].startswith("sha256:")
     # A file a collector turned down is in the manifest, and marked so that it is never parsed.

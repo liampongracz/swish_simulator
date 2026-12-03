@@ -1,0 +1,13 @@
+code_type,code,label,sort_order,is_active
+season_type,preseason,Preseason,1,true
+season_type,regular,Regular season,2,true
+season_type,cup_final,NBA Cup final,3,true
+season_type,play_in,Play-in,4,true
+season_type,playoffs,Playoffs,5,true
+game_status,scheduled,Scheduled,1,true
+game_status,in_progress,In progress,2,true
+game_status,final,Final,3,true
+game_status,postponed,Postponed,4,true
+load_status,none,Nothing loaded,1,true
+load_status,box_only,Box scores loaded,2,true
+load_status,full,Events loaded,3,true

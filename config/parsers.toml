@@ -1,0 +1,9 @@
+# The parsers' settings. The design is in the Parsers tab, section "Inputs".
+
+# The version of each parser and builder. Every row a parser writes carries the version that wrote it.
+# Raise a number by one when that parser's rules change: the files it has read are then read again the
+# next time it runs, so every row comes from the current rules.
+[versions]
+schedule = 1
+reference = 1
+schedule_context = 1

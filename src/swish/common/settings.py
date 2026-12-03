@@ -444,6 +444,20 @@ class JobsSettings(SettingsModel):
         return self
 
 
+class ParserVersions(SettingsModel):
+    """The version of each parser and builder. Raising one marks what it read for parsing again."""
+
+    schedule: Annotated[int, Field(ge=1)] = 1
+    reference: Annotated[int, Field(ge=1)] = 1
+    schedule_context: Annotated[int, Field(ge=1)] = 1
+
+
+class ParsersSettings(SettingsModel):
+    """``config/parsers.toml``: the parser versions."""
+
+    versions: ParserVersions = ParserVersions()
+
+
 class Settings(SettingsModel):
     """Every setting. ``local`` is the outside file; each other field is ``config/<field>.toml``.
 
@@ -454,6 +468,7 @@ class Settings(SettingsModel):
     collectors: CollectorsSettings
     # Its file must exist like any other. The default only spares a test that builds Settings by hand.
     jobs: JobsSettings = JobsSettings()
+    parsers: ParsersSettings = ParsersSettings()
 
 
 @overload

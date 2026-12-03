@@ -1,0 +1,40 @@
+venue_id,name,city,latitude,longitude,elevation_ft,timezone
+650,State Farm Arena,Atlanta,33.7573,-84.3963,1050,America/New_York
+17,TD Garden,Boston,42.3662,-71.0621,20,America/New_York
+461,Barclays Center,Brooklyn,40.6826,-73.9754,50,America/New_York
+9,Spectrum Center,Charlotte,35.2251,-80.8392,750,America/New_York
+66,United Center,Chicago,41.8807,-87.6742,595,America/Chicago
+1000144,Rocket Arena,Cleveland,41.4965,-81.6882,650,America/New_York
+193,American Airlines Center,Dallas,32.7905,-96.8103,430,America/Chicago
+1000046,Ball Arena,Denver,39.7487,-105.0077,5280,America/Denver
+624,Little Caesars Arena,Detroit,42.3411,-83.0553,600,America/Detroit
+1000011,Chase Center,San Francisco,37.768,-122.3877,10,America/Los_Angeles
+215,Toyota Center,Houston,29.7508,-95.3621,50,America/Chicago
+1000063,Gainbridge Fieldhouse,Indianapolis,39.764,-86.1555,715,America/Indiana/Indianapolis
+1000137,Intuit Dome,Inglewood,33.9451,-118.3431,130,America/Los_Angeles
+1000069,Crypto.com Arena,Los Angeles,34.043,-118.2673,270,America/Los_Angeles
+242,FedExForum,Memphis,35.1382,-90.0506,260,America/Chicago
+1000100,Kaseya Center,Miami,25.7814,-80.187,10,America/New_York
+642,Fiserv Forum,Milwaukee,43.0451,-87.9174,600,America/Chicago
+61,Target Center,Minneapolis,44.9795,-93.2761,830,America/Chicago
+160,Smoothie King Center,New Orleans,29.949,-90.0821,5,America/Chicago
+30,Madison Square Garden,New York,40.7505,-73.9934,35,America/New_York
+1000052,Paycom Center,Oklahoma City,35.4634,-97.5151,1200,America/Chicago
+1000125,Kia Center,Orlando,28.5392,-81.3839,100,America/New_York
+1000152,Xfinity Mobile Arena,Philadelphia,39.9012,-75.172,10,America/New_York
+1000159,Mortgage Matchup Center,Phoenix,33.4457,-112.0712,1085,America/Phoenix
+51,Moda Center,Portland,45.5316,-122.6668,50,America/Los_Angeles
+609,Golden 1 Center,Sacramento,38.5802,-121.4997,25,America/Los_Angeles
+1000118,Frost Bank Center,San Antonio,29.427,-98.4375,650,America/Chicago
+643,Scotiabank Arena,Toronto,43.6435,-79.3791,250,America/Toronto
+1000106,Delta Center,Salt Lake City,40.7683,-111.9011,4230,America/Denver
+77,Capital One Arena,Washington,38.8981,-77.0209,40,America/New_York
+606,T-Mobile Arena,Las Vegas,36.1029,-115.1784,2100,America/Los_Angeles
+1000080,Moody Center,Austin,30.282,-97.7325,540,America/Chicago
+1,Alamodome,San Antonio,29.417,-98.4788,650,America/Chicago
+1000081,Accor Arena,Paris,48.8386,2.3786,115,Europe/Paris
+1000121,Arena CDMX,Mexico City,19.4968,-99.1753,7350,America/Mexico_City
+315,The O2 Arena,London,51.503,0.0032,15,Europe/London
+1000153,Uber Arena,Berlin,52.5059,13.4433,115,Europe/Berlin
+9000001,Co-op Live,Manchester,53.4862,-2.1997,160,Europe/London
+9000002,Hinkle Fieldhouse,Indianapolis,39.8437,-86.1672,730,America/Indiana/Indianapolis

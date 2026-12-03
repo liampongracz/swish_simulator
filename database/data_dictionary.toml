@@ -38,6 +38,9 @@ parse_status = "pending, parsed, failed or skipped. A file a collector's check t
 parse_error = "Error message when parsing failed, or the reason a collector turned the file down"
 pull_id = "The pull that produced the file, in ops.pulls"
 is_backfill = "Fetched long after the fact, so fetched_at must not be used as a known_at"
+parser = "The parser that last read the file, such as schedule or reference. Null until one has"
+parser_version = "That parser's version when it read the file. A file is read again once the version in config/parsers.toml is higher"
+parsed_at = "When the file was last read by a parser"
 
 [ops.source_gaps]
 about = "The list of known gaps: one row per game file that a source doesn't have, or has with something wrong in it. It holds the rows of a seed file, which a person keeps, and the rows the daily run listed by itself after a week of asking, whose reason ends with 'Listed by swish.' The seed loader loads the first part, and every daily run loads both."
@@ -122,6 +125,99 @@ value = "Counts and figures behind the status"
 message = "One line for the morning message; null when ok"
 computed_at = "When the row was written"
 
+[ref.teams]
+about = "One row per franchise, loaded from a seed file."
+key = ["team_id"]
+
+[ref.teams.columns]
+team_id = "NBA team ID"
+abbreviation = "Such as BOS"
+city = "Team city, as the NBA writes it. The Clippers' is LA"
+name = "Team name, such as Celtics"
+conference = "East or West"
+division = "Division name"
+home_venue_id = "Current home arena, in ref.venues"
+
+[ref.team_names]
+about = "Every name a source uses for a team, loaded from a seed file. A name is matched with its case, accents and punctuation removed. A name no row holds fails the file it is in, since there are only 30 teams."
+key = ["source", "name"]
+
+[ref.team_names.columns]
+source = "The provider that uses the name, as in ops.source_files, or all for a name that means the same team in every source"
+name = "The name as the source writes it, such as LA Clippers, Sixers or BOS"
+team_id = "The team, in ref.teams"
+
+[ref.venues]
+about = "One row per arena building, loaded from a seed file. An arena that changes its name keeps its row, and ref.venue_names holds each name it has had. Arenas used only for preseason games are left out."
+key = ["venue_id"]
+
+[ref.venues.columns]
+venue_id = "The NBA's arena ID for the building under its newest name, or an assigned ID from 9000001 for a site no saved file has given an ID"
+name = "The arena's newest name"
+city = "City"
+latitude = "For travel distance"
+longitude = "For travel distance"
+elevation_ft = "For altitude effects"
+timezone = "Time zone name, such as America/Denver"
+
+[ref.venue_names]
+about = "Every name an arena has been listed under, loaded from a seed file. The schedule names an arena and its city and gives no ID, so a game's arena is found here."
+key = ["name", "city"]
+
+[ref.venue_names.columns]
+name = "The arena as the schedule names it, such as STAPLES Center"
+city = "The city as the schedule gives it"
+venue_id = "The building, in ref.venues"
+nba_arena_id = "The NBA's arena ID for this name, from the summary box score. The NBA gives a renamed arena a new ID. Null where no saved file has shown one"
+
+[ref.codes]
+about = "One row per allowed value of a coded field, loaded from a seed file."
+key = ["code_type", "code"]
+
+[ref.codes.columns]
+code_type = "Field the code belongs to, such as season_type or game_status"
+code = "Value as stored in other tables"
+label = "Readable name"
+sort_order = "Display order"
+is_active = "False for retired codes, which stay for history"
+
+[ref.players]
+about = "One row per player, from the NBA's list of every player, the draft history, the draft combines, the team rosters and the player details. A player a roster names before the list does has a row from the roster."
+key = ["player_id"]
+
+[ref.players.columns]
+player_id = "NBA person ID"
+full_name = "Display name"
+birth_date = "For age. It comes from a team roster or the player's own details, so it is null for a player none of the saved rosters lists"
+height_in = "Height in inches"
+weight_lb = "Weight in pounds"
+wingspan_in = "Wingspan in inches from the draft combine; null if not measured"
+position = "Listed position"
+draft_year = "Null if undrafted"
+draft_round = "Null if undrafted"
+draft_pick = "Overall pick; null if undrafted"
+first_season = "First NBA season, as its starting year"
+source = "Provider of the file the row came from, as in ops.source_files"
+source_file_id = "The archive file the row came from, in ops.source_files"
+parser_version = "Version of the parser that wrote the row"
+loaded_at = "When the row was written"
+
+[ref.player_seasons]
+about = "One row per player per completed regular season, from LeagueDashPlayerStats. It is used only to fit aging curves and rookie priors. A file fetched while its season was still being played is not loaded."
+key = ["player_id", "season"]
+
+[ref.player_seasons.columns]
+player_id = "Player"
+season = "Starting year, such as 2015 for 2015-16"
+age = "Age during the season"
+games = "Games played"
+minutes = "Minutes played"
+totals = "Season totals under their usual short names (fga, oreb, tov)"
+source = "Provider of the file the row came from, as in ops.source_files"
+source_file_id = "The archive file the row came from, in ops.source_files"
+parser_version = "Version of the parser that wrote the row"
+loaded_at = "When the row was written"
+
 [ref.coach_spells]
 about = "Who coached each team when: one row per stretch that one head coach was in charge of a team's games. It is loaded from a seed file kept by hand, because the NBA serves today's coaches only. A game belongs to the spell of its home or away team whose dates hold the game's date in Eastern time. A team has no spell in the weeks between one coach leaving and the next being hired, and it plays no games then. An assistant who stands in for a few games while the head coach is ill or suspended is not recorded."
 key = ["team_id", "from_date"]
@@ -135,6 +231,66 @@ to_date = "The last day the coach was in charge. Null while the coach still is"
 is_interim = "True for a coach who filled in and was never given the job. A coach who began as interim and was then given the job has false, and the note says so"
 note = "How the spell began or ended, in words, with the first or last game when a change came mid-season"
 checked_on = "The day the row was last checked against public sources"
+
+[core.games]
+about = "One row per game on the schedule: preseason, regular season, NBA Cup final, play-in and playoffs. All-Star games, games against teams from outside the NBA and games whose teams aren't set yet are left out."
+key = ["game_id"]
+
+[core.games.columns]
+game_id = "NBA game ID"
+season = "Starting year, such as 2025 for 2025-26"
+season_type = "preseason, regular, cup_final, play_in or playoffs. The NBA Cup's group and knockout games are regular season games; its final counts toward no one's record"
+is_cup = "NBA Cup game"
+game_date = "Eastern date"
+tip_at = "Scheduled tip"
+home_team_id = "Home team"
+away_team_id = "Away team"
+venue_id = "Arena, in ref.venues. Null where the arena isn't in the seed file, as for most preseason sites; the arena's name is then in extra"
+is_neutral_site = "Neutral or international site: the schedule says so, or the arena is not the one where the home team plays most of its home games that season"
+status = "scheduled, in_progress, final or postponed. A status the parser hasn't seen before is stored as it arrived"
+home_score = "Final score"
+away_score = "Final score"
+periods = "4, or more with overtime. Set when the box score is loaded"
+schedule_known_at = "When this schedule version was fetched"
+load_status = "none, box_only or full: how much of the game the parsers have loaded. The event tables are filled only at full"
+extra = "Schedule fields with no column of their own: the arena as named, the game's label and subtype, its series text and game number, whether it is played only if necessary, and each team's record and seed going in"
+source = "Provider of the file the row came from, as in ops.source_files"
+source_file_id = "The archive file the row came from, in ops.source_files"
+parser_version = "Version of the parser that wrote the row"
+loaded_at = "When the row was written"
+
+[core.team_games]
+about = "One row per team per game: the team box score plus schedule context. The schedule parser makes the row, the box score parser fills the counts, and the schedule context builder fills the last four columns."
+key = ["game_id", "team_id"]
+
+[core.team_games.columns]
+game_id = "Game"
+team_id = "Team"
+opponent_team_id = "Opponent"
+is_home = "Home team"
+points = "Points scored"
+possessions = "Counted from core.possessions"
+fgm = "Field goals made"
+fga = "Field goals attempted"
+fg3m = "Three-pointers made"
+fg3a = "Three-pointers attempted"
+ftm = "Free throws made"
+fta = "Free throws attempted"
+oreb = "Offensive rebounds"
+dreb = "Defensive rebounds"
+ast = "Assists"
+stl = "Steals"
+blk = "Blocks"
+tov = "Turnovers"
+pf = "Personal fouls"
+rest_days = "Days from the team's previous game of the season to this one, so 1 on the second night of a back-to-back. Null for its first game. Postponed games don't count"
+is_back_to_back = "Second night of a back-to-back"
+travel_miles = "Straight-line distance from the previous game's arena. Null when either arena isn't in ref.venues"
+tz_shift_hours = "Hours this arena's clock is ahead of the previous game's arena, at this game's tip; negative going west. Null when either arena isn't in ref.venues"
+source = "Provider of the file the row came from, as in ops.source_files: the schedule's until the box score is loaded"
+source_file_id = "The archive file the row came from, in ops.source_files"
+parser_version = "Version of the parser that wrote the row"
+loaded_at = "When the row was written"
 
 [market.books]
 about = "One row per sportsbook, loaded from a seed file. The odds collector asks for the books marked active."
