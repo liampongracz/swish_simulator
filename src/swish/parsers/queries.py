@@ -3,7 +3,8 @@
 # The work list.
 
 _LISTED_FILES = """
-    SELECT file_id, source, endpoint, path, fetched_at, parse_status, parser, parser_version, game_id
+    SELECT file_id, source, endpoint, path, fetched_at, parse_status, parser, parser_version, game_id,
+           game_date, is_backfill
     FROM ops.source_files
     WHERE (source, endpoint) IN ({kinds})
 """
@@ -555,6 +556,70 @@ REFEREE_COUNTS = """
            count(DISTINCT game_id) FILTER (WHERE is_backfill),
            count(DISTINCT official_name_raw) FILTER (WHERE official_id IS NULL)
     FROM pregame.referee_assignments
+"""
+
+# The lineups.
+
+# What a lineups file's games are checked against: each game's two teams and its tip.
+GAMES_BY_ID = "SELECT game_id, game_date, home_team_id, away_team_id, tip_at FROM core.games"
+
+# The file's rows written from the given copies. The box score's rows are the builder's.
+DELETE_LINEUPS_OF_FILES = """
+    DELETE FROM pregame.lineups
+    WHERE lineup_type <> 'actual' AND source_file_id IN (SELECT unnest(CAST(? AS BIGINT[])))
+"""
+
+INSERT_LINEUPS = _insert_lists(
+    "pregame.lineups",
+    (
+        "game_id VARCHAR",
+        "team_id INTEGER",
+        "player_id INTEGER",
+        "lineup_type VARCHAR",
+        "is_starter BOOLEAN",
+        "is_active BOOLEAN",
+        "known_at TIMESTAMPTZ",
+        "is_backfill BOOLEAN",
+        *_STANDARD,
+    ),
+)
+
+# The games whose box score is loaded and whose actual lineup is missing or older than the box score.
+ACTUAL_LINEUPS_DUE = """
+    SELECT box.game_id
+    FROM (SELECT game_id, max(loaded_at) AS loaded_at FROM core.player_games GROUP BY game_id) AS box
+    LEFT JOIN (
+        SELECT game_id, max(loaded_at) AS loaded_at
+        FROM pregame.lineups
+        WHERE lineup_type = 'actual'
+        GROUP BY game_id
+    ) AS actual USING (game_id)
+    WHERE actual.loaded_at IS NULL OR actual.loaded_at < box.loaded_at
+"""
+
+# Actual lineups of the given games, and of any game whose box score is no longer loaded.
+DELETE_ACTUAL_LINEUPS = """
+    DELETE FROM pregame.lineups
+    WHERE lineup_type = 'actual'
+      AND (game_id IN (SELECT unnest(CAST(? AS VARCHAR[])))
+           OR game_id NOT IN (SELECT game_id FROM core.player_games))
+"""
+
+BOX_SCORE_LINEUPS = """
+    SELECT player.game_id, player.team_id, player.player_id, player.is_starter, player.status,
+           game.tip_at, game.game_date, player.source, player.source_file_id
+    FROM core.player_games AS player
+    JOIN core.games AS game USING (game_id)
+    WHERE player.game_id IN (SELECT unnest(CAST(? AS VARCHAR[])))
+"""
+
+# Games with each kind of lineup, and the table's rows.
+LINEUP_COUNTS = """
+    SELECT count(DISTINCT lineup.game_id) FILTER (WHERE lineup.lineup_type = 'expected'),
+           count(DISTINCT lineup.game_id) FILTER (WHERE lineup.lineup_type = 'confirmed'),
+           count(DISTINCT lineup.game_id) FILTER (WHERE lineup.lineup_type = 'actual'),
+           count(*)
+    FROM pregame.lineups AS lineup
 """
 
 # The injury reports.

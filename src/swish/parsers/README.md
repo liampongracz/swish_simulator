@@ -11,8 +11,10 @@ event parser reads each game's play-by-play, puts the NBA's later fixes on it, w
 floor, builds possessions, chances and stints, and loads them with the game's actions when the game
 passes the box score test. Of the 6,916 games in the archive on 2026-12-03, 6,888 pass. The injury
 report parser reads each report's PDF into `pregame.injury_reports`: all 27,117 reports in the archive
-on 2026-12-03 are read. The referee parser, the first part of step R7, reads each saved version of the
-referee assignments page into `pregame.referee_assignments`. The closing-line rules the odds parser will
+on 2026-12-03 are read. Two of step R7's four parts are here. The referee parser reads each saved version of
+the referee assignments page into `pregame.referee_assignments`. The lineups parser reads the daily
+lineups file into `pregame.lineups`: each team's expected five, active list and confirmed five, from the
+time each was first seen. The closing-line rules the odds parser will
 use are here too.
 
 ## The commands
@@ -24,6 +26,7 @@ use are here too.
 | `swish parse games` | Loads each finished game's box scores and spells: `core.player_games`, each team's line in `core.team_games`, `core.player_game_stats`, `core.player_matchups`, `core.game_officials` and `core.player_spells`, then makes `ref.officials` again. Reads the game's two play-by-plays and, when the game passes the box score test, loads `core.events`, `core.possessions`, `core.chances`, `core.stints` and `core.stint_players`. Logs every attempt in `ops.game_loads`. `--limit` loads that many games, oldest first. |
 | `swish parse injuries` | Loads each injury report into `pregame.injury_reports`: one row per player per report with his status, the reason as printed and its category, and one row for each team that hadn't filed. Rows of a game that isn't on the schedule are left out and counted. Says how long reading took. `--limit` reads that many reports, oldest first. |
 | `swish parse referees` | Loads each saved version of the referee assignments page into `pregame.referee_assignments`: one row per official per game per version, with his role. Then matches the officials to `ref.officials` and gives every game no saved page lists its crew from the box score. |
+| `swish parse lineups` | Loads what the daily lineups file said of each team into `pregame.lineups`: one row per player each time a team's entry changed, with whether he starts and whether he is active. Then writes the actual lineup of each loaded game, from its box score. |
 | `swish parse status` | Shows the files each parser has read or still has to read, what the tables hold, how many games and injury reports are loaded in each season, and the games that couldn't be loaded. Changes nothing. |
 
 Run `swish db migrate` and `swish db seed` first: the teams, their names, the arenas and the codes come
@@ -77,8 +80,9 @@ for step R4's, and [possessions, chances and stints](../../../docs/decisions/202
 for step R5's, with the measured pass rate and the games that are held, and
 [the injury reports](../../../docs/decisions/2026-12-03-the-injury-reports.md) for step R6's, with the
 two layouts and what was measured over every report in the archive, and
-[the referee page](../../../docs/decisions/2026-12-03-the-referee-page.md) for the first part of step
-R7.
+[the referee page](../../../docs/decisions/2026-12-03-the-referee-page.md) and
+[the lineups file](../../../docs/decisions/2026-12-03-the-lineups-file.md) for the first two parts of
+step R7.
 
 ## What is here
 
@@ -113,6 +117,9 @@ R7.
 | `sources/referees.py` | The referee page reader: the NBA crews of one day, each official with his role and number. |
 | `load_referees.py` | Ties each crew to its game and each official to his ID, and writes every saved version of the page. |
 | `builders/referee_assignments.py` | Gives an official named before his first game his ID once he has worked one, and copies from the box scores the crews of the games no saved page lists. |
+| `sources/lineups.py` | The lineups file reader: each team's entry in one copy, as one line a player. |
+| `load_lineups.py` | Reads a day's copies in order and writes a team's entry each time it changes. |
+| `builders/actual_lineups.py` | Writes each loaded game's actual lineup, from its box score. |
 | `builders/officials.py` | `ref.officials` from the officials of every loaded game. |
 | `queries.py` | Every SQL statement the parsers run. |
 | `closing.py` | Which odds prices were taken before a game started, and which snapshot is a game's closing line: the books' start, the real tip from the play-by-play, and the late mark. See [the closing line](../../../docs/decisions/2026-11-25-the-closing-line.md). |

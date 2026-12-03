@@ -38,6 +38,30 @@ REFEREE_PAGE_EMPTY = "nba_officials/referee_assignments_20261202_before_posting"
 REFEREE_PAGE = "nba_officials/referee_assignments_20261202"
 
 
+# Five copies of the lineups file of 24 November 2026, a day of three games, by the time each was
+# fetched: the expected fives, the first game's active lists, its confirmed fives, a copy from after
+# its tip and one from late in the evening.
+LINEUPS_DAY = date(2026, 11, 24)
+LINEUPS_MORNING = "20261124T140003Z"
+LINEUPS_ACTIVE_LIST = "20261124T230501Z"
+LINEUPS_CONFIRMED = "20261124T233602Z"
+LINEUPS_FIRST_TIP = "20261125T003703Z"
+LINEUPS_LATE = "20261125T024303Z"
+LINEUPS_COPIES = (LINEUPS_MORNING, LINEUPS_ACTIVE_LIST, LINEUPS_CONFIRMED, LINEUPS_FIRST_TIP, LINEUPS_LATE)
+# The lineups file of 17 November 2026, read that evening: five games, every lineup confirmed.
+LINEUPS_EVENING = "20261117"
+
+
+def lineups_copy(stamp: str) -> bytes:
+    """One saved copy of the lineups file."""
+    return raw(f"nba_lineups/daily_lineups_{stamp}")
+
+
+def fetched_at(stamp: str) -> datetime:
+    """When a copy named by its fetch time was fetched."""
+    return datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+
+
 def referee_page(name: str = REFEREE_PAGE) -> bytes:
     """One saved copy of the referee assignments page."""
     return gzip.decompress((RAW / f"{name}.html.gz").read_bytes())
@@ -99,6 +123,7 @@ def save(
     game_id: str | None = None,
     game_date: date | None = None,
     extension: str = "json",
+    is_backfill: bool = False,
 ) -> int:
     """Save a file in the archive at the clock's time, with its row in the manifest. Returns its file ID."""
     pull = Pull(
@@ -109,6 +134,7 @@ def save(
         label=label,
         game_id=game_id,
         game_date=game_date,
+        is_backfill=is_backfill,
     )
     kept = Archive(paths, clock).save(pull, Reply(content=content, extension=extension), rejected=rejected)
     assert isinstance(kept, Saved)

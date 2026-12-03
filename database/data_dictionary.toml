@@ -616,6 +616,24 @@ source_file_id = "The archive file the row came from, in ops.source_files: the p
 parser_version = "Version of the parser that wrote the row"
 loaded_at = "When the row was written"
 
+[pregame.lineups]
+about = "One row per player per version of a team's entry in the NBA's daily lineups file, and one per player for the lineup the game was played with. The file is saved each time it changes, and a row is written only when a team's entry differs from the one before it, so a version is everything the file said of one team from known_at until the team's next version. The latest version at or before a cutoff is what was known then."
+key = ["game_id", "player_id", "lineup_type", "known_at"]
+
+[pregame.lineups.columns]
+game_id = "Game"
+team_id = "Team"
+player_id = "Player. The file and the box score both give the NBA's ID, so no name is matched"
+lineup_type = "expected, confirmed or actual: a lineup_type in ref.codes. Expected is the five the NBA posts in the morning, confirmed the five it posts about 20 minutes before the tip, and actual the box score. A version of the file is expected until its five is marked confirmed, even once it has the active list"
+is_starter = "In the five. Null in a version that names no five"
+is_active = "On the active list: true or false as the list says, in a version that has the list. Without the list, true for a confirmed starter and null for anyone else, because the file doesn't say. On an actual row, true for a player who dressed"
+known_at = "When the first copy of the file that shows this version was fetched. On a backfill row, 20 minutes before the tip, which is about when starters are confirmed. On an actual row, the tip"
+is_backfill = "True for a row from a copy of the file fetched long after the game, whose known_at is therefore assumed"
+source = "Provider of the file the row came from, as in ops.source_files"
+source_file_id = "The archive file the row came from, in ops.source_files: the first copy that shows the version, or on an actual row the box score file"
+parser_version = "Version of the parser that wrote the row"
+loaded_at = "When the row was written"
+
 [market.books]
 about = "One row per sportsbook, loaded from a seed file. The odds collector asks for the books marked active."
 key = ["book_key"]

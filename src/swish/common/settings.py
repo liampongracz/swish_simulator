@@ -454,6 +454,7 @@ class ParserVersions(SettingsModel):
     events: Annotated[int, Field(ge=1)] = 1
     injury_reports: Annotated[int, Field(ge=1)] = 1
     referees: Annotated[int, Field(ge=1)] = 1
+    lineups: Annotated[int, Field(ge=1)] = 1
 
 
 class InjuryReportSettings(SettingsModel):

@@ -106,3 +106,6 @@ referee_role,crew_chief,Crew chief,1,true
 referee_role,referee,Referee,2,true
 referee_role,umpire,Umpire,3,true
 referee_role,alternate,Alternate,4,true
+lineup_type,expected,Expected by the NBA in the morning,1,true
+lineup_type,confirmed,Confirmed before the tip,2,true
+lineup_type,actual,From the box score,3,true

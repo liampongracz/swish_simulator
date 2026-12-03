@@ -1,6 +1,6 @@
 """The swish parse commands: what a person types to load the schedule and the players."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +14,10 @@ from tests.helpers import FakeClock, repo_paths
 from tests.parsers.helpers import (
     CELTICS_BUCKS,
     CELTICS_KNICKS,
+    LINEUPS_ACTIVE_LIST,
+    LINEUPS_CONFIRMED,
+    LINEUPS_DAY,
+    LINEUPS_MORNING,
     LIVE,
     NOW,
     PLAY_BY_PLAY,
@@ -25,8 +29,10 @@ from tests.parsers.helpers import (
     SPURS_ROCKETS,
     WARRIORS_HORNETS,
     changed,
+    fetched_at,
     game_file,
     injury_report,
+    lineups_copy,
     raw,
     referee_page,
     rows,
@@ -149,6 +155,7 @@ def test_the_status_command_shows_the_files_and_the_tables(paths: Paths) -> None
         "  events          none in the archive",
         "  injury_reports  none in the archive",
         "  referees        none in the archive",
+        "  lineups         none in the archive",
         "  0 waiting files of kinds no parser reads yet.",
         "core.games:",
         "  empty",
@@ -161,6 +168,8 @@ def test_the_status_command_shows_the_files_and_the_tables(paths: Paths) -> None
         "  empty",
         "pregame.referee_assignments: 0 games from the referee page and 0 from the box score, 0 officials "
         "with no match.",
+        "pregame.lineups: 0 games with an expected lineup, 0 with a confirmed one and 0 with the actual one, "
+        "0 rows.",
     ]
 
     clock = FakeClock(FETCHED)
@@ -183,6 +192,7 @@ def test_the_status_command_shows_the_files_and_the_tables(paths: Paths) -> None
         "  events          1 to read",
         "  injury_reports  none in the archive",
         "  referees        none in the archive",
+        "  lineups         none in the archive",
         "  1 waiting file of kinds no parser reads yet.",
         "core.games:",
         "  2023-24 preseason      8 games, 8 final, 2 with no arena matched",
@@ -199,6 +209,8 @@ def test_the_status_command_shows_the_files_and_the_tables(paths: Paths) -> None
         "  empty",
         "pregame.referee_assignments: 0 games from the referee page and 0 from the box score, 0 officials "
         "with no match.",
+        "pregame.lineups: 0 games with an expected lineup, 0 with a confirmed one and 0 with the actual one, "
+        "0 rows.",
     ]
 
 
@@ -305,6 +317,7 @@ def test_the_games_command_ends_badly_when_a_game_cannot_be_loaded(paths: Paths)
         "  events          none in the archive",
         "  injury_reports  none in the archive",
         "  referees        none in the archive",
+        "  lineups         none in the archive",
         "  0 waiting files of kinds no parser reads yet.",
         "core.games:",
         "  2021-22 regular        1 game, 1 final",
@@ -319,6 +332,8 @@ def test_the_games_command_ends_badly_when_a_game_cannot_be_loaded(paths: Paths)
         "  empty",
         "pregame.referee_assignments: 0 games from the referee page and 0 from the box score, 0 officials "
         "with no match.",
+        "pregame.lineups: 0 games with an expected lineup, 0 with a confirmed one and 0 with the actual one, "
+        "0 rows.",
         "1 game couldn't be loaded on the last try:",
         f"  0022500615, held at box_scores: {why}",
     ]
@@ -543,4 +558,70 @@ def test_the_referees_command_loads_the_page_and_the_crews_of_the_other_games(pa
     assert (
         "pregame.referee_assignments: 2 games from the referee page and 1 from the box score, 5 officials "
         "with no match."
+    ) in status
+
+
+def test_the_lineups_command_loads_each_teams_versions(paths: Paths) -> None:
+    assert run("lineups").splitlines() == [
+        "No copy of the lineups file is waiting to be read.",
+        "Actual lineups from the box score: 0 games, 0 rows.",
+    ]
+
+    # Two of the day's three games.
+    for game_id, away, home in (
+        ("0022600052", 1610612765, 1610612753),
+        ("0022600053", 1610612738, 1610612764),
+    ):
+        rows(
+            paths,
+            "INSERT INTO core.games (game_id, season, season_type, is_cup, game_date, home_team_id, "
+            "away_team_id, is_neutral_site, status, schedule_known_at, source, source_file_id, "
+            "parser_version, loaded_at) VALUES (?, 2026, 'regular', false, ?, ?, ?, false, 'scheduled', ?, "
+            "'nba_live', 0, 1, ?) RETURNING game_id",
+            game_id,
+            LINEUPS_DAY,
+            home,
+            away,
+            NOW,
+            NOW,
+        )
+    for stamp in (LINEUPS_MORNING, LINEUPS_ACTIVE_LIST, LINEUPS_CONFIRMED):
+        save(
+            paths,
+            FakeClock(fetched_at(stamp)),
+            "daily_lineups",
+            lineups_copy(stamp),
+            source="nba_lineups",
+            season="2026-27",
+            game_date=LINEUPS_DAY,
+        )
+    save(
+        paths,
+        FakeClock(fetched_at(LINEUPS_CONFIRMED) + timedelta(minutes=1)),
+        "daily_lineups",
+        b"{}",
+        source="nba_lineups",
+        game_date=LINEUPS_DAY,
+    )
+
+    said = run("lineups", code=1).splitlines()
+
+    assert said[:-1] == [
+        "Read 3 copies of the lineups file, for 1 day: 8 versions of a team's entry (6 expected, 2 "
+        "confirmed), 90 rows.",
+        "  1 game the file lists isn't on the schedule, so left out:",
+        "    0022600054, in 3 copies",
+        # The test's clock is before the day, so its copies wait for the third game.
+        "  3 copies list a game of today that isn't on the schedule. The other games are loaded, and the day "
+        "is read again on the next run. Run `swish parse schedule` first if the schedule is behind.",
+        "Actual lineups from the box score: 0 games, 0 rows.",
+        "1 file couldn't be read:",
+    ]
+    assert "The file has no list of games." in said[-1]
+
+    status = run("status").splitlines()
+    assert "  lineups         3 to read, 1 failed" in status
+    assert (
+        "pregame.lineups: 2 games with an expected lineup, 1 with a confirmed one and 0 with the actual one, "
+        "90 rows."
     ) in status

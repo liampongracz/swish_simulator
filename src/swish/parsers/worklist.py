@@ -11,7 +11,7 @@ error. A file a collector's check turned down is skipped before any parser sees 
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from itertools import batched
 from typing import Any
 
@@ -45,6 +45,10 @@ class ListedFile:
     parser_version: int | None
     # The game the file is of, for a game's file.
     game_id: str | None = None
+    # The day the file is about, for a file that is about one.
+    game_date: date | None = None
+    # True for a file fetched long after the fact, whose fetch time says nothing of when it was known.
+    is_backfill: bool = False
 
     @property
     def order(self) -> tuple[datetime, int]:
