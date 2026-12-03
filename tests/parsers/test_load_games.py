@@ -48,6 +48,7 @@ TRADITIONAL, TRACKING, HUSTLE, MATCHUPS, SUMMARY, ROTATION = (
     "gamerotation",
 )
 BOX_AND_ROTATION = (TRADITIONAL, ROTATION)
+EVENT_TABLES = ("core.events", "core.possessions", "core.chances", "core.stints", "core.stint_players")
 # Why a game with no play-by-play in the archive is held at the events.
 NO_PLAY_BY_PLAY = "The archive has no good copy of the live play-by-play."
 
@@ -85,8 +86,8 @@ def failed_checks(paths: Paths, game: SavedGame) -> list[str]:
     return [check["check"] for check in json.loads(written) if not check["ok"]]
 
 
-def broken(endpoint: str, change: Any, game: SavedGame = SPURS_ROCKETS) -> bytes:
-    return changed(game_file(game, endpoint), change)
+def broken(endpoint: str, change: Any, game: SavedGame = SPURS_ROCKETS, source: str = "nba_stats") -> bytes:
+    return changed(game_file(game, endpoint, source), change)
 
 
 def one_assist_short(whole: Any) -> None:
@@ -109,6 +110,7 @@ def test_a_game_is_loaded_whole_from_its_files(home: Path) -> None:
         "core.player_matchups": 158,
         "core.game_officials": 3,
         "core.player_spells": 79,
+        **dict.fromkeys(EVENT_TABLES, 0),
     }
     assert counts(paths, SPURS_ROCKETS) == {
         "player_games": 35,
@@ -708,27 +710,182 @@ def save_play_by_play(paths: Paths, clock: FakeClock, game: SavedGame) -> tuple[
     return live, save_game_file(paths, clock, game, SECOND_PLAY_BY_PLAY)
 
 
-def test_a_game_with_its_play_by_play_gets_through_the_events(home: Path) -> None:
+def event_counts(paths: Paths, game: SavedGame) -> list[int]:
+    """How many rows each event table holds of one game, in the order of ``EVENT_TABLES``."""
+    return [
+        rows(paths, f"SELECT count(*) FROM {table} WHERE game_id = ?", game.game_id)[0][0]
+        for table in EVENT_TABLES
+    ]
+
+
+def load_status(paths: Paths, game: SavedGame) -> str:
+    [(status,)] = rows(paths, "SELECT load_status FROM core.games WHERE game_id = ?", game.game_id)
+    return str(status)
+
+
+def test_a_game_that_passes_the_box_score_test_has_its_events_loaded(home: Path) -> None:
     paths, clock = database(home), FakeClock(FETCHED)
     saved = save_game(paths, clock, SPURS_ROCKETS)
     live, second = save_play_by_play(paths, clock, SPURS_ROCKETS)
 
     report = load(paths)
 
-    assert (report.loaded, report.with_events, report.fixes) == (1, 1, 0)
+    assert (report.loaded, report.with_events, report.fixes, report.full) == (1, 1, 0, 1)
     assert report.without_events == {} and report.checks == {} and report.unknown_actions == {}
+    assert report.held == {} and report.spells_from_play_by_play == 0
     assert report.files_parsed == 8
     assert statuses(paths)[live] == ("parsed", "events", 1, None)
     assert statuses(paths)[second] == ("parsed", "events", 1, None)
     assert statuses(paths)[saved[ROTATION]] == ("parsed", "rotation", 1, None)
-    # It waits at the step after the events, and no event is written yet.
-    assert loads(paths, SPURS_ROCKETS) == [("box_only", "on_floor", None)]
+    assert loads(paths, SPURS_ROCKETS) == [("full", None, None)]
     assert failed_checks(paths, SPURS_ROCKETS) == []
     assert rows(paths, "SELECT file_ids, corrections FROM ops.game_loads") == [
         (sorted([*saved.values(), live, second]), None)
     ]
-    assert rows(paths, "SELECT load_status FROM core.games WHERE game_id = '0022500615'") == [("box_only",)]
+    assert load_status(paths, SPURS_ROCKETS) == "full"
+    assert {table: report.rows[table] for table in EVENT_TABLES} == {
+        "core.events": 576,
+        "core.possessions": 196,
+        "core.chances": 227,
+        "core.stints": 35,
+        "core.stint_players": 350,
+    }
+    assert event_counts(paths, SPURS_ROCKETS) == [576, 196, 227, 35, 350]
     assert load(paths).attempted == 0
+
+
+def test_the_event_tables_of_a_game_hold_together(home: Path) -> None:
+    paths, clock = database(home), FakeClock(FETCHED)
+    save_game(paths, clock, SPURS_ROCKETS)
+    live, _ = save_play_by_play(paths, clock, SPURS_ROCKETS)
+    load(paths)
+
+    # Every row carries the live play-by-play's file and the events parser's version.
+    for table in EVENT_TABLES:
+        assert rows(
+            paths, f"SELECT DISTINCT source, source_file_id, parser_version, loaded_at FROM {table}"
+        ) == [("nba_live", live, 1, NOW)]
+    # Every action, possession and chance is in a stint and a possession that exist.
+    assert rows(
+        paths,
+        """
+        SELECT (SELECT count(*) FROM core.events WHERE stint_id NOT IN (SELECT stint_id FROM core.stints)),
+               (SELECT count(*) FROM core.events
+                WHERE possession_id NOT IN (SELECT possession_id FROM core.possessions)),
+               (SELECT count(*) FROM core.chances
+                WHERE possession_id NOT IN (SELECT possession_id FROM core.possessions)),
+               (SELECT count(*) FROM core.chances WHERE stint_id NOT IN (SELECT stint_id FROM core.stints)),
+               (SELECT count(*) FROM core.possessions
+                WHERE stint_id NOT IN (SELECT stint_id FROM core.stints)),
+               (SELECT count(*) FROM core.stint_players
+                WHERE stint_id NOT IN (SELECT stint_id FROM core.stints))
+        """,
+    ) == [(0, 0, 0, 0, 0, 0)]
+    # The possessions' points and the stints' points are the final score, 111 to 106.
+    by_team = "SELECT offense_team_id, sum(points), count(*) FROM core.possessions GROUP BY ALL ORDER BY 1"
+    assert rows(paths, by_team) == [(ROCKETS, 111, 98), (SPURS, 106, 98)]
+    assert rows(
+        paths,
+        "SELECT sum(home_points), sum(away_points), sum(home_possessions), sum(away_possessions), "
+        "sum(end_seconds - start_seconds) FROM core.stints",
+    ) == [(111, 106, 98, 98, 2880.0)]
+    # Ten players in every stint, five a side, and each side's key is its five.
+    assert rows(
+        paths,
+        "SELECT DISTINCT count(*), count(*) FILTER (WHERE is_home) FROM core.stint_players GROUP BY stint_id",
+    ) == [(10, 5)]
+    assert rows(
+        paths,
+        "SELECT stint_id, home_player_ids, home_lineup_key, start_margin FROM core.stints "
+        "ORDER BY seq LIMIT 1",
+    ) == [
+        (
+            "0022500615-001",
+            [201142, 1629006, 1630578, 1631095, 1641708],
+            "201142-1629006-1630578-1631095-1641708",
+            0,
+        )
+    ]
+
+
+def test_a_game_held_after_its_events_loaded_keeps_them(home: Path) -> None:
+    def rename(whole: Any) -> None:
+        whole["game"]["actions"][3]["actionType"] = "drone"
+
+    paths, clock = database(home), FakeClock(FETCHED)
+    save_game(paths, clock, SPURS_ROCKETS)
+    live, _ = save_play_by_play(paths, clock, SPURS_ROCKETS)
+    load(paths)
+
+    # A newer copy of the play-by-play is a rebound short of the box score.
+    clock.advance(3600)
+    newer = save_game_file(
+        paths, clock, SPURS_ROCKETS, PLAY_BY_PLAY, broken(PLAY_BY_PLAY, rename, source=LIVE), source=LIVE
+    )
+    report = load(paths, now=LATER)
+
+    why = "The box score test fails: event_counts."
+    assert (report.loaded, report.full) == (1, 0)
+    assert report.held == {"box_score_test": {"0022500615": why}}
+    assert sorted(report.checks) == ["action_types", "event_counts", "rebound_rows"]
+    assert loads(paths, SPURS_ROCKETS) == [("full", None, None), ("box_only", "box_score_test", why)]
+    assert statuses(paths)[newer] == ("parsed", "events", 1, None)
+    # The events are the first load's, and the game still counts as loaded in full. Its box scores and
+    # spells are this load's.
+    assert event_counts(paths, SPURS_ROCKETS) == [576, 196, 227, 35, 350]
+    assert rows(paths, "SELECT DISTINCT source_file_id, loaded_at FROM core.events") == [(live, NOW)]
+    assert rows(paths, "SELECT DISTINCT loaded_at FROM core.player_spells") == [(LATER,)]
+    assert load_status(paths, SPURS_ROCKETS) == "full"
+
+
+def test_a_higher_event_parser_version_replaces_the_event_tables(home: Path) -> None:
+    paths, clock = database(home), FakeClock(FETCHED)
+    save_game(paths, clock, SPURS_ROCKETS)
+    save_play_by_play(paths, clock, SPURS_ROCKETS)
+    load(paths)
+
+    report = load(paths, Versions(box_scores=1, rotation=1, events=2), now=LATER)
+
+    assert report.full == 1
+    assert event_counts(paths, SPURS_ROCKETS) == [576, 196, 227, 35, 350]
+    for table in EVENT_TABLES:
+        assert rows(paths, f"SELECT DISTINCT parser_version, loaded_at FROM {table}") == [(2, LATER)]
+
+
+def test_a_game_with_no_rotation_gets_its_spells_from_the_play_by_play(home: Path) -> None:
+    def rename(whole: Any) -> None:
+        whole["game"]["actions"][3]["actionType"] = "drone"
+
+    paths, clock = database(home), FakeClock(FETCHED)
+    save_game(paths, clock, CELTICS_BUCKS, (TRADITIONAL,))
+    live, _ = save_play_by_play(paths, clock, CELTICS_BUCKS)
+
+    report = load(paths)
+
+    assert (report.loaded, report.with_spells, report.full) == (1, 1, 1)
+    assert report.spells_from_play_by_play == 1 and report.without_spells == {}
+    assert loads(paths, CELTICS_BUCKS) == [("full", None, None)]
+    spells = "SELECT DISTINCT source, source_file_id, parser_version, points FROM core.player_spells"
+    assert rows(paths, spells) == [("nba_live", live, 1, None)]
+    assert counts(paths, CELTICS_BUCKS)["player_spells"] == 62
+
+    # A newer play-by-play can't be used at all. The game keeps its events and the spells they were
+    # built on.
+    clock.advance(3600)
+    save_game_file(
+        paths,
+        clock,
+        CELTICS_BUCKS,
+        PLAY_BY_PLAY,
+        broken(PLAY_BY_PLAY, rename, CELTICS_BUCKS, LIVE),
+        source=LIVE,
+    )
+    report = load(paths, now=LATER)
+
+    assert (report.loaded, report.with_spells, report.full) == (1, 0, 0)
+    assert loads(paths, CELTICS_BUCKS)[-1][:2] == ("box_only", "rotation")
+    assert rows(paths, spells) == [("nba_live", live, 1, None)]
+    assert event_counts(paths, CELTICS_BUCKS)[0] == 562 and load_status(paths, CELTICS_BUCKS) == "full"
 
 
 def test_the_later_fixes_put_on_a_game_are_logged(home: Path) -> None:

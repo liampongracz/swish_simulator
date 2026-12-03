@@ -1,4 +1,4 @@
-"""The games loader: writes each finished game's box scores and spells, and checks its play-by-play.
+"""The games loader: writes each finished game's box scores, spells and event tables.
 
 A game is due when one of its files is still to read, or when the list of known gaps says something
 of its files that its last load didn't know. A due game is loaded whole from the newest good copy of
@@ -12,6 +12,10 @@ A game is written in one transaction: its rows in the five game tables are delet
 the two teams' lines in core.team_games and the game's own row are brought up to date, the attempt
 goes into ops.game_loads, and its files are marked. A game whose traditional box score is missing or
 doesn't add up keeps whatever it had, and only the attempt is written.
+
+The five event tables, with the game's actions, possessions, chances and stints, are replaced the same
+way when the game passes the box score test. A game that doesn't pass keeps the events it had, or
+none, and its box scores and spells are loaded all the same.
 
 A game that isn't in core.games is left for later: its files stay on the work list, and the next run
 after `swish parse schedule` loads it.
@@ -54,6 +58,26 @@ _READERS: dict[tuple[str, str], Callable[[bytes], Any]] = {
 }
 _TRADITIONAL = (box_scores.SOURCE, box_scores.TRADITIONAL)
 FILES = tuple(_READERS)
+
+# The steps after the events, where a game's box scores and spells are loaded and its events held.
+_LATER_STEPS = game_load.STEPS[game_load.STEPS.index(game_load.EVENTS_STEP) + 1 :]
+# The failed checks a report says in its own lines: the ones that hold a game.
+_SAID_ELSEWHERE = frozenset(
+    {
+        "five_a_side",
+        "running_score",
+        "play_by_play_spells",
+        "on_floor",
+        "alternation",
+        "stints",
+        "team_points",
+        "team_rebounds",
+        "team_turnovers",
+        "possession_points",
+        "chance_coverage",
+        "feed_view",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -100,6 +124,12 @@ class GamesReport:
     without_events: dict[str, str] = field(default_factory=dict)
     fixes: int = 0
     unknown_actions: Counter[str] = field(default_factory=Counter)
+    # Games whose event tables were loaded, and the games held at a step after the events, by step,
+    # each with the reason.
+    full: int = 0
+    held: dict[str, dict[str, str]] = field(default_factory=dict)
+    # Games whose spells were worked out from the play-by-play, having no usable rotation.
+    spells_from_play_by_play: int = 0
     # Games with files in the archive that core.games doesn't have.
     not_scheduled: list[str] = field(default_factory=list)
     # Due games left for the next run because of the limit.
@@ -232,8 +262,9 @@ def _attempt(
         events=attempt.read(record, (events.SOURCE, events.PLAY_BY_PLAY)),
         stats_events=attempt.read(record, (stats_events.SOURCE, stats_events.PLAY_BY_PLAY)),
     )
+    versions = attempt.versions
     return game_load.assemble(
-        game, files, attempt.gaps, arenas, attempt.versions.box_scores, attempt.versions.rotation, now
+        game, files, attempt.gaps, arenas, versions.box_scores, versions.rotation, versions.events, now
     )
 
 
@@ -248,8 +279,14 @@ def _write(
     """Write one game, or only the attempt when its box score couldn't be loaded."""
     with transaction(db):
         if load.loaded:
+            # Spells an earlier load worked out from the play-by-play go with the events it loaded. A
+            # load that has neither spells nor events to put in their place keeps both.
+            keeps_spells = not load.spells and load.status != game_load.FULL
             for table in queries.GAME_TABLES:
-                db.execute(queries.delete_game_rows(table), [load.game_id])
+                if table == "core.player_spells" and keeps_spells:
+                    db.execute(queries.DELETE_SPELLS_NOT_FROM, [load.game_id, events.SOURCE])
+                else:
+                    db.execute(queries.delete_game_rows(table), [load.game_id])
             _insert(db, queries.INSERT_PLAYER_GAMES, load.player_games)
             _insert(db, queries.INSERT_PLAYER_GAME_STATS, load.stats)
             _insert(db, queries.INSERT_PLAYER_MATCHUPS, load.matchups)
@@ -261,6 +298,14 @@ def _write(
                 queries.SET_GAME_FACTS,
                 [load.periods, load.attendance, load.duration_minutes, load.status, load.game_id],
             )
+        if load.status == game_load.FULL:
+            for table in queries.EVENT_TABLES:
+                db.execute(queries.delete_game_rows(table), [load.game_id])
+            _insert(db, queries.INSERT_STINTS, load.stints)
+            _insert(db, queries.INSERT_STINT_PLAYERS, load.stint_players)
+            _insert(db, queries.INSERT_POSSESSIONS, load.possessions)
+            _insert(db, queries.INSERT_CHANCES, load.chances)
+            _insert(db, queries.INSERT_EVENTS, load.events)
         [(load_id,)] = db.execute(queries.NEXT_LOAD_ID).fetchall()
         db.execute(
             queries.INSERT_GAME_LOAD,
@@ -301,8 +346,12 @@ def _count(report: GamesReport, load: GameLoad, attempt: _Attempt) -> None:
         why = next(check.detail for check in load.checks if check.name == "running_score")
         report.without_events[load.game_id] = why if isinstance(why, str) else "; ".join(why)
     report.fixes += len(load.fixes)
+    report.full += load.status == game_load.FULL
+    report.spells_from_play_by_play += load.spells_from_play_by_play
+    if load.held_at_step in _LATER_STEPS:
+        report.held.setdefault(load.held_at_step, {})[load.game_id] = load.message or ""
     for name in load.failed_checks:
-        if name not in ("five_a_side", "running_score"):
+        if name not in _SAID_ELSEWHERE:
             report.checks.setdefault(name, []).append(load.game_id)
     report.unknown_statuses.update(load.unknown_statuses)
     report.unknown_actions.update(load.unknown_actions)
@@ -313,6 +362,11 @@ def _count(report: GamesReport, load: GameLoad, attempt: _Attempt) -> None:
             "core.player_matchups": len(load.matchups),
             "core.game_officials": len(load.officials),
             "core.player_spells": len(load.spells),
+            "core.events": len(load.events),
+            "core.possessions": len(load.possessions),
+            "core.chances": len(load.chances),
+            "core.stints": len(load.stints),
+            "core.stint_players": len(load.stint_players),
         }
     )
 

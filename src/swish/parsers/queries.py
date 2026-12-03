@@ -242,10 +242,26 @@ GAME_TABLES = (
 )
 
 
+# The tables that hold one game's actions, possessions, chances and stints. They are replaced whole
+# when the game passes the box score test, and keep what they have when it doesn't.
+EVENT_TABLES = (
+    "core.events",
+    "core.possessions",
+    "core.chances",
+    "core.stints",
+    "core.stint_players",
+)
+
+
 def delete_game_rows(table: str) -> str:
-    if table not in GAME_TABLES:
+    if table not in GAME_TABLES + EVENT_TABLES:
         raise ValueError(f"{table} is not one of a game's tables.")
     return f"DELETE FROM {table} WHERE game_id = ?"
+
+
+# A game's spells but for those of one source: the ones worked out from the play-by-play are kept by a
+# load that has no spells to put in their place.
+DELETE_SPELLS_NOT_FROM = "DELETE FROM core.player_spells WHERE game_id = ? AND source <> ?"
 
 
 INSERT_PLAYER_GAMES = _insert_lists(
@@ -309,6 +325,133 @@ INSERT_PLAYER_SPELLS = _insert_lists(
     ),
 )
 
+INSERT_EVENTS = _insert_lists(
+    "core.events",
+    (
+        "game_id VARCHAR",
+        "action_number INTEGER",
+        "order_number INTEGER",
+        "period INTEGER",
+        "clock_seconds DOUBLE",
+        "elapsed_seconds DOUBLE",
+        "wall_clock_at TIMESTAMPTZ",
+        "team_id INTEGER",
+        "action_type VARCHAR",
+        "sub_type VARCHAR",
+        "qualifiers VARCHAR[]",
+        "player_id INTEGER",
+        "assist_player_id INTEGER",
+        "block_player_id INTEGER",
+        "steal_player_id INTEGER",
+        "foul_drawn_player_id INTEGER",
+        "official_id INTEGER",
+        "x_ft DOUBLE",
+        "y_ft DOUBLE",
+        "area VARCHAR",
+        "shot_distance_ft DOUBLE",
+        "shot_value INTEGER",
+        "is_made BOOLEAN",
+        "home_score INTEGER",
+        "away_score INTEGER",
+        "possession_id VARCHAR",
+        "stint_id VARCHAR",
+        "description VARCHAR",
+        "extra JSON",
+        *_STANDARD,
+    ),
+)
+
+INSERT_POSSESSIONS = _insert_lists(
+    "core.possessions",
+    (
+        "possession_id VARCHAR",
+        "game_id VARCHAR",
+        "stint_id VARCHAR",
+        "period INTEGER",
+        "start_seconds DOUBLE",
+        "end_seconds DOUBLE",
+        "offense_team_id INTEGER",
+        "defense_team_id INTEGER",
+        "start_type VARCHAR",
+        "end_type VARCHAR",
+        "points INTEGER",
+        "fga INTEGER",
+        "fg3a INTEGER",
+        "fta INTEGER",
+        "oreb INTEGER",
+        "tov INTEGER",
+        "start_margin INTEGER",
+        "is_defense_in_bonus BOOLEAN",
+        *_STANDARD,
+    ),
+)
+
+INSERT_CHANCES = _insert_lists(
+    "core.chances",
+    (
+        "chance_id VARCHAR",
+        "possession_id VARCHAR",
+        "game_id VARCHAR",
+        "stint_id VARCHAR",
+        "seq INTEGER",
+        "start_seconds DOUBLE",
+        "end_seconds DOUBLE",
+        "start_type VARCHAR",
+        "end_type VARCHAR",
+        "player_id INTEGER",
+        "zone VARCHAR",
+        "shot_value INTEGER",
+        "is_made BOOLEAN",
+        "is_shooting_foul BOOLEAN",
+        "turnover_type VARCHAR",
+        "assist_player_id INTEGER",
+        "block_player_id INTEGER",
+        "steal_player_id INTEGER",
+        "foul_player_id INTEGER",
+        "other_foul_actions INTEGER[]",
+        "fta INTEGER",
+        "ftm INTEGER",
+        "rebound_type VARCHAR",
+        "rebound_player_id INTEGER",
+        "is_sub_during_fts BOOLEAN",
+        "is_heave BOOLEAN",
+        *_STANDARD,
+    ),
+)
+
+INSERT_STINTS = _insert_lists(
+    "core.stints",
+    (
+        "stint_id VARCHAR",
+        "game_id VARCHAR",
+        "seq INTEGER",
+        "start_seconds DOUBLE",
+        "end_seconds DOUBLE",
+        "home_player_ids INTEGER[]",
+        "away_player_ids INTEGER[]",
+        "home_lineup_key VARCHAR",
+        "away_lineup_key VARCHAR",
+        "home_possessions INTEGER",
+        "away_possessions INTEGER",
+        "home_points INTEGER",
+        "away_points INTEGER",
+        "start_margin INTEGER",
+        *_STANDARD,
+    ),
+)
+
+INSERT_STINT_PLAYERS = _insert_lists(
+    "core.stint_players",
+    (
+        "stint_id VARCHAR",
+        "game_id VARCHAR",
+        "player_id INTEGER",
+        "team_id INTEGER",
+        "is_home BOOLEAN",
+        *_STANDARD,
+    ),
+)
+
 # The team's own line. The row is the schedule parser's, and the schedule context stays as it is.
 SET_TEAM_LINE = """
     UPDATE core.team_games
@@ -318,9 +461,11 @@ SET_TEAM_LINE = """
     WHERE game_id = ? AND team_id = ?
 """
 
+# A game whose events were loaded before keeps them when a later load is held, so it stays full.
 SET_GAME_FACTS = """
     UPDATE core.games
-    SET periods = ?, attendance = ?, duration_minutes = ?, load_status = ?
+    SET periods = ?, attendance = ?, duration_minutes = ?,
+        load_status = CASE WHEN load_status = 'full' THEN 'full' ELSE ? END
     WHERE game_id = ?
 """
 
@@ -374,7 +519,8 @@ LOAD_COUNTS = """
            count(*) FILTER (WHERE EXISTS (
                SELECT 1 FROM core.player_spells AS spell WHERE spell.game_id = game.game_id
            )),
-           count(*) FILTER (WHERE game.status = 'final' AND game.season_type <> 'preseason')
+           count(*) FILTER (WHERE game.status = 'final' AND game.season_type <> 'preseason'),
+           count(*) FILTER (WHERE game.load_status = 'full')
     FROM core.games AS game
     GROUP BY game.season
     ORDER BY game.season

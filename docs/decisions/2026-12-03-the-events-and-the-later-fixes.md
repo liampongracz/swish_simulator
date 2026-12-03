@@ -100,7 +100,8 @@ This is step 3 of the design's nine. A game is held at the events when:
 - the score the feed gives after an action isn't the one its actions add up to. Two games of 2026-27
   are so, 0022600009 and 0022600045. No game of the five finished seasons is.
 
-A game that gets through waits at the next step, `on_floor`, which isn't built yet. Its box scores and
+A game that gets through goes on to the steps built in R5, from who is on the floor to the box score
+test: see [possessions, chances and stints](2026-12-03-possessions-chances-and-stints.md). Its box scores and
 spells are loaded either way, as before.
 
 Three checks are written in `ops.game_loads.checks` and hold nothing:
@@ -108,14 +109,14 @@ Three checks are written in `ops.game_loads.checks` and hold nothing:
 - `second_play_by_play`: whether the second file was there and whole.
 - `event_counts`: whether every player's counts from the actions, after the fixes, equal his box score
   line. Where they don't, the check lists each player and count, as the box score's number and the
-  actions'. Step R5's box score test will hold a game on this. For now it is only reported.
+  actions'. Step R5's box score test holds a game on this.
 - `action_types`: an action type or a kind of foul the parser doesn't know. It is stored as it arrived,
   as the design asks. One action in six seasons is so, a foul with no kind in game 0022400322.
 
-**No event is written yet.** The design loads the event tables only when the box score test passes,
-and that test needs the possessions and chances of step R5. So `core.events` and its migration come
-with R5. Until then `swish parse games` reads both play-by-plays of every game, marks the files read
-under the parser `events`, and logs the checks and the fixes.
+**Step R4 wrote no event.** The design loads the event tables only when the box score test passes,
+and that test needs the possessions and chances of step R5. So `core.events` and its migration came
+with R5, and the `events` parser went to version 2 so that the play-by-plays R4 had marked read are
+read again.
 
 ## The six games that still differ
 
@@ -172,8 +173,8 @@ counts for nobody.
 - **Team rebounds.** The summary's count of a team's own rebounds is higher than the play-by-play's in
   nine team lines of ten, by one to six. The play-by-play leaves out the rebounds it tags as dead-ball, and
   the summary seems to count some of them. The box score test compares these, so R5 has to settle which
-  ones.
-- **Team turnovers** differ from the summary in 4 games of 6,916.
+  ones. It did: the summary counts every one, and with them every team line is equal.
+- **Team turnovers** differ from the summary in 4 games of 6,916. R5 holds those four.
 
 ## Speed
 

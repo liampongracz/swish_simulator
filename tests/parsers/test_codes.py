@@ -2,7 +2,7 @@
 
 import csv
 
-from swish.parsers import game_load
+from swish.parsers import game_load, possessions
 from swish.parsers.sources import box_scores, events
 from tests.helpers import REPO_ROOT
 
@@ -19,12 +19,14 @@ def test_every_action_type_foul_type_and_shot_zone_is_in_the_seed_file() -> None
 
 
 def test_every_step_a_game_can_be_held_at_is_in_the_seed_file() -> None:
-    assert seeded("load_step") == [
-        game_load.BOX_SCORES_STEP,
-        game_load.ROTATION_STEP,
-        game_load.EVENTS_STEP,
-        game_load.ON_FLOOR_STEP,
-    ]
+    assert seeded("load_step") == list(game_load.STEPS)
+
+
+def test_every_way_a_possession_starts_and_ends_is_in_the_seed_file() -> None:
+    assert seeded("possession_start") == list(possessions.START_TYPES)
+    assert seeded("possession_end") == list(possessions.END_TYPES)
+    assert seeded("turnover_type") == list(possessions.TURNOVER_TYPES)
+    assert seeded("rebound_type") == list(possessions.REBOUND_TYPES)
 
 
 def test_every_player_status_and_statistic_group_is_in_the_seed_file() -> None:
@@ -34,4 +36,4 @@ def test_every_player_status_and_statistic_group_is_in_the_seed_file() -> None:
         box_scores.INACTIVE,
         box_scores.NOT_WITH_TEAM,
     }
-    assert seeded("load_status")[:2] == ["none", game_load.BOX_ONLY]
+    assert seeded("load_status") == ["none", game_load.BOX_ONLY, game_load.FULL]

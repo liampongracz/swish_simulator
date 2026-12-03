@@ -355,3 +355,43 @@ def test_a_rebound_moved_to_the_team_is_the_teams() -> None:
     rebound = action(found.log, 8)
     assert (rebound.player_id, rebound.team_id, rebound.sub_type) == (None, ROCKETS, "defensive")
     assert found.log.tally().team_rebounds[ROCKETS] == log.tally().team_rebounds[ROCKETS] + 1
+
+
+def test_a_teams_own_rebound_moved_to_the_other_team_changes_kind_with_it() -> None:
+    # The Spurs' team rebound of a Rockets miss, which the second file gives to the Rockets.
+    def to_the_rockets(actions: list[dict[str, Any]]) -> None:
+        row(actions, 45).update({"personId": ROCKETS, "description": "ROCKETS Rebound"})
+
+    log, found = fixed(SPURS_ROCKETS, second=to_the_rockets)
+
+    assert found.fixes == (
+        Fix(45, "team", SPURS, ROCKETS),
+        Fix(45, "rebound_kind", "defensive", "offensive"),
+    )
+    rebound = action(found.log, 45)
+    assert (rebound.player_id, rebound.team_id, rebound.sub_type) == (None, ROCKETS, "offensive")
+    assert rebound.description == "ROCKETS Rebound"
+    assert found.log.tally().team_rebounds[SPURS] == log.tally().team_rebounds[SPURS] - 1
+
+
+@pytest.mark.parametrize(
+    ("second_file", "number", "word"),
+    [
+        ("Free Throw 1 of 1", "1_of_1", None),
+        ("Free Throw Flagrant 1 of 2", "1_of_2", "flagrant"),
+        ("Free Throw Clear Path 2 of 2", "2_of_2", "clear-path"),
+        ("Free Throw Technical", "1_of_1", "technical"),
+    ],
+)
+def test_a_free_throw_put_in_is_named_as_the_live_feed_names_it(
+    second_file: str, number: str, word: str | None
+) -> None:
+    def rename(actions: list[dict[str, Any]]) -> None:
+        row(actions, 28)["subType"] = second_file
+
+    _, found = fixed(SPURS_ROCKETS, live=without(28), second=rename)
+
+    shot = action(found.log, 28)
+    assert (shot.action_type, shot.sub_type, shot.is_made) == ("free_throw", number, False)
+    # The possession builder reads the kind of foul from this word.
+    assert shot.extra.get("descriptor") == word

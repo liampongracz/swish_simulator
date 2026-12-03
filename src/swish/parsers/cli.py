@@ -13,7 +13,7 @@ import typer
 
 from swish.common import Runtime, SystemClock, report_run
 from swish.db import visit
-from swish.parsers import queries, worklist
+from swish.parsers import game_load, queries, worklist
 from swish.parsers.load_games import GamesReport, Versions, load_games
 from swish.parsers.load_reference import load_reference
 from swish.parsers.load_schedule import load_schedules
@@ -182,6 +182,25 @@ def _games_report(report: GamesReport) -> None:
         "has no play-by-play that can be used",
         "have no play-by-play that can be used",
     )
+    if report.loaded:
+        from_feed = report.spells_from_play_by_play
+        typer.echo(
+            f"{_many(report.full, 'game')} passed the box score test and "
+            f"{'has its' if report.full == 1 else 'have their'} events, possessions, chances and stints "
+            "loaded."
+            + (
+                f" In {_many(from_feed, 'game')} with no usable rotation the spells were worked out from "
+                "the play-by-play."
+                if from_feed
+                else ""
+            )
+        )
+    for step in game_load.STEPS:
+        _games(
+            report.held.get(step, {}),
+            f"is held at the step {step} and keeps the events it had",
+            f"are held at the step {step} and keep the events they had",
+        )
     for name, games in sorted(report.checks.items()):
         _games(games, f"didn't pass the check {name}, which is written in ops.game_loads")
     for action, count in sorted(report.unknown_actions.items()):
@@ -210,9 +229,10 @@ def games_command(
         int | None, typer.Option(min=1, help="Load at most this many games, oldest first.")
     ] = None,
 ) -> None:
-    """Load each finished game's box scores and spells on the floor: the player and team lines, the
-    tracking, hustle and matchup statistics, the officials, and who was on the floor when. The
-    play-by-play is read and checked against the box score, and isn't written yet.
+    """Load each finished game's box scores, spells on the floor and events: the player and team
+    lines, the tracking, hustle and matchup statistics, the officials, and who was on the floor when.
+    The play-by-play is read and built into possessions, chances and stints, which are loaded with the
+    game's actions when the game passes the box score test.
 
     A game is loaded whole from the newest copy of each of its files, and a game that was loaded
     before is replaced. Run `swish parse schedule` first, since a game needs its row in core.games.
@@ -283,13 +303,13 @@ def status_command(context: typer.Context) -> None:
     typer.echo(f"ref.player_seasons: {_many(season_rows, 'row')} for {_many(seasons, 'season')}.")
     typer.echo(f"ref.officials: {_many(official_count, 'official')}.")
     typer.echo("Games loaded, of those that are final, leaving the preseason out:")
-    if not any(loaded or final for _, loaded, _, final in loads):
+    if not any(loaded or final for _, loaded, _, final, _ in loads):
         typer.echo("  none")
-    for season, loaded, with_spells, final in loads:
+    for season, loaded, with_spells, final, full in loads:
         if loaded or final:
             typer.echo(
                 f"  {season}-{(season + 1) % 100:02d} {loaded:>5,} of {final:,} with box scores, "
-                f"{with_spells:,} with spells"
+                f"{with_spells:,} with spells, {full:,} with events"
             )
     if failed:
         typer.echo(f"{_many(len(failed), 'game')} couldn't be loaded on the last try:")

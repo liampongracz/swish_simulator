@@ -21,6 +21,9 @@ load_step,box_scores,Box scores,1,true
 load_step,rotation,Rotation,2,true
 load_step,events,Events,3,true
 load_step,on_floor,On the floor,5,true
+load_step,possessions,Possessions and chances,6,true
+load_step,stints,Stints,7,true
+load_step,box_score_test,The box score test,8,true
 action_type,shot,Shot,1,true
 action_type,free_throw,Free throw,2,true
 action_type,heave,End-of-period heave,3,true
@@ -67,3 +70,22 @@ shot_zone,paint,Rest of the paint,2,true
 shot_zone,midrange,Midrange,3,true
 shot_zone,corner_three,Corner three,4,true
 shot_zone,above_break_three,Above-the-break three,5,true
+possession_start,made_shot,Made shot or made last free throw,1,true
+possession_start,defensive_rebound,Defensive rebound,2,true
+possession_start,live_turnover,Turnover with a steal,3,true
+possession_start,dead_ball,Dead ball,4,true
+possession_start,period_start,Start of a period,5,true
+possession_start,offensive_rebound,Offensive rebound,6,true
+possession_end,made_fg,Made shot,1,true
+possession_end,missed_fg,Missed shot,2,true
+possession_end,turnover,Turnover,3,true
+possession_end,free_throws,Free throws,4,true
+possession_end,jump_ball,Jump ball lost with no turnover,5,true
+possession_end,period_end,End of the period,6,true
+possession_end,foul,Own foul with no turnover,7,true
+turnover_type,live,Live: a steal,1,true
+turnover_type,dead,Dead ball,2,true
+rebound_type,offensive,Offensive,1,true
+rebound_type,defensive,Defensive,2,true
+rebound_type,team_offensive,Team offensive,3,true
+rebound_type,team_defensive,Team defensive,4,true

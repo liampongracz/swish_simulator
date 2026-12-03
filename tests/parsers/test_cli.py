@@ -182,7 +182,7 @@ def test_the_status_command_shows_the_files_and_the_tables(paths: Paths) -> None
         "ref.player_seasons: 0 rows for 0 seasons.",
         "ref.officials: 0 officials.",
         "Games loaded, of those that are final, leaving the preseason out:",
-        "  2023-24     0 of 47 with box scores, 0 with spells",
+        "  2023-24     0 of 47 with box scores, 0 with spells, 0 with events",
     ]
 
 
@@ -202,11 +202,16 @@ def test_the_games_command_loads_each_game_and_says_what_it_found(paths: Paths) 
     )
     assert run("games").splitlines() == [
         "Loaded 2 games, 1 with every player's spells on the floor.",
+        "  core.chances: 227 rows",
+        "  core.events: 576 rows",
         "  core.game_officials: 3 rows",
         "  core.player_game_stats: 540 rows",
         "  core.player_games: 61 rows",
         "  core.player_matchups: 158 rows",
         "  core.player_spells: 79 rows",
+        "  core.possessions: 196 rows",
+        "  core.stint_players: 350 rows",
+        "  core.stints: 35 rows",
         "  ref.officials: 3 officials",
         "1 game was loaded without spells:",
         "  0022100194: The rotation doesn't fit the game: the away team doesn't have five players on the "
@@ -217,6 +222,7 @@ def test_the_games_command_loads_each_game_and_says_what_it_found(paths: Paths) 
         "second play-by-play were put on the actions.",
         "1 game has no play-by-play that can be used:",
         "  0022100194: The archive has no good copy of the live play-by-play.",
+        "1 game passed the box score test and has its events, possessions, chances and stints loaded.",
         "1 game didn't pass the check summary, which is written in ops.game_loads:",
         "  0022100194",
         waiting,
@@ -248,11 +254,16 @@ def test_the_games_command_ends_badly_when_a_game_cannot_be_loaded(paths: Paths)
     )
     assert run("games", "--limit", "5", code=1).splitlines() == [
         "Loaded 1 game, 0 with every player's spells on the floor.",
+        "  core.chances: 0 rows",
+        "  core.events: 0 rows",
         "  core.game_officials: 0 rows",
         "  core.player_game_stats: 0 rows",
         "  core.player_games: 29 rows",
         "  core.player_matchups: 0 rows",
         "  core.player_spells: 0 rows",
+        "  core.possessions: 0 rows",
+        "  core.stint_players: 0 rows",
+        "  core.stints: 0 rows",
         "  ref.officials: 0 officials",
         "1 game couldn't be loaded and keeps what it had:",
         f"  0022500615: {why}",
@@ -262,6 +273,7 @@ def test_the_games_command_ends_badly_when_a_game_cannot_be_loaded(paths: Paths)
         "second play-by-play were put on the actions.",
         "1 game has no play-by-play that can be used:",
         "  0022100005: The archive has no good copy of the live play-by-play.",
+        "0 games passed the box score test and have their events, possessions, chances and stints loaded.",
         "1 game didn't pass the check summary, which is written in ops.game_loads:",
         "  0022100005",
         "1 file couldn't be read:",
@@ -283,8 +295,8 @@ def test_the_games_command_ends_badly_when_a_game_cannot_be_loaded(paths: Paths)
         "ref.player_seasons: 0 rows for 0 seasons.",
         "ref.officials: 0 officials.",
         "Games loaded, of those that are final, leaving the preseason out:",
-        "  2021-22     1 of 1 with box scores, 0 with spells",
-        "  2025-26     0 of 1 with box scores, 0 with spells",
+        "  2021-22     1 of 1 with box scores, 0 with spells, 0 with events",
+        "  2025-26     0 of 1 with box scores, 0 with spells, 0 with events",
         "1 game couldn't be loaded on the last try:",
         f"  0022500615, held at box_scores: {why}",
     ]
@@ -310,9 +322,13 @@ def test_the_games_command_counts_the_later_fixes_and_names_a_game_that_differs(
 
     said = run("games").splitlines()
 
-    assert said[9:11] == [
+    # The fixture has no rotation, so the game's spells come from its play-by-play.
+    assert said[0] == "Loaded 1 game, 1 with every player's spells on the floor."
+    assert said[12:15] == [
         "The play-by-play's running score follows its actions in 1 game. 5 later fixes from the NBA's "
         "second play-by-play were put on the actions.",
+        "1 game passed the box score test and has its events, possessions, chances and stints loaded. In 1 "
+        "game with no usable rotation the spells were worked out from the play-by-play.",
         "1 game didn't pass the check summary, which is written in ops.game_loads:",
     ]
     assert not any("event_counts" in line for line in said)

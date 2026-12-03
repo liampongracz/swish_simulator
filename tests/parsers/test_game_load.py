@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from swish.parsers import game_load
+from swish.parsers.checks import Check
 from swish.parsers.game_load import GameFiles, GameLoad, KnownGame, Read, assemble, box_score_problem
 from swish.parsers.sources import box_scores, events, rotation, stats_events
 from swish.parsers.sources.box_scores import Inactive
@@ -117,6 +118,7 @@ def put_together(
         ARENAS if arenas is None else arenas,
         box_version=3,
         rotation_version=4,
+        events_version=5,
         now=NOW,
     )
 
@@ -133,17 +135,33 @@ def detail(load: GameLoad, name: str) -> Any:
 def test_a_whole_game_becomes_its_rows_with_every_check_passing() -> None:
     load = put_together(SPURS_ROCKETS)
 
-    # It waits at the step after the events, which isn't built yet.
-    assert (load.status, load.held_at_step, load.message) == ("box_only", "on_floor", None)
+    # Every step passed, so the game has its events, possessions, chances and stints.
+    assert (load.status, load.held_at_step, load.message) == ("full", None, None)
     assert load.loaded and load.failed_checks == []
-    assert checks(load) == {
-        "box_score": True,
-        "five_a_side": True,
-        "spell_seconds": True,
-        "running_score": True,
-        "second_play_by_play": True,
-        "event_counts": True,
-    }
+    assert checks(load) == dict.fromkeys(
+        (
+            "box_score",
+            "five_a_side",
+            "spell_seconds",
+            "running_score",
+            "second_play_by_play",
+            "event_counts",
+            "spells_source",
+            "spells_agree",
+            "on_floor",
+            "alternation",
+            "stints",
+            "team_points",
+            "team_rebounds",
+            "team_turnovers",
+            "possession_points",
+            "chance_coverage",
+            "feed_view",
+            "scoring_plays",
+        ),
+        True,
+    )
+    assert detail(load, "spells_source") == "rotation" and not load.spells_from_play_by_play
     assert (load.events_follow, load.fixes, load.unknown_actions) == (True, [], ())
     assert (load.periods, load.attendance, load.duration_minutes) == (4, 18055, 141)
     assert load.file_ids == [1, 2, 3, 4, 5, 6, 8, 9]
@@ -181,6 +199,11 @@ def test_a_whole_game_becomes_its_rows_with_every_check_passing() -> None:
     # A spell carries the rotation parser's version, not the box score parser's.
     assert load.spells[0] == ("0022500615", 203084, SPURS, 0.0, 414.0, 3, 1, "nba_stats", 6, 4, NOW)
     assert ("0022500615", 1630577, "hustle", "contested_shots_3pt", 2.0, "nba_stats", 3, 3, NOW) in load.stats
+
+    # The event tables carry the live play-by-play's file and the events parser's version.
+    counted = (load.events, load.possessions, load.chances, load.stints, load.stint_players)
+    assert [len(rows) for rows in counted] == [576, 196, 227, 35, 350]
+    assert all(row[-4:] == ("nba_live", 8, 5, NOW) for rows in counted for row in rows)
 
 
 def test_a_double_overtime_game_has_six_periods() -> None:
@@ -350,15 +373,21 @@ def test_a_summary_that_disagrees_with_the_box_score_is_reported() -> None:
 
     load = put_together(SPURS_ROCKETS, replace(found, summary=Read(other, listed(box_scores.SUMMARY))))
 
-    assert load.failed_checks == ["summary_score", "periods"]
+    assert load.failed_checks == ["summary_score", "periods", "team_points"]
     assert detail(load, "summary_score") == (
         "The away team has 106 points in the box score and 107 in the summary, [39, 31, 22, 14, 1] by period."
     )
     assert detail(load, "periods") == (
         "The away team's minutes make 4 periods and its points are given for 5."
     )
-    # The game is still loaded: these are things to look at, not reasons to hold it.
+    # The box scores and the spells are still loaded. The events aren't: the box score test checks each
+    # team's points by period, with the summary's numbers first and then the actions'.
     assert load.loaded and len(load.spells) == 79
+    assert detail(load, "team_points") == {
+        str(SPURS): {"by_period": [[39, 31, 22, 14, 1], [39, 31, 22, 14, 0]]}
+    }
+    assert (load.status, load.held_at_step, load.events) == ("box_only", "box_score_test", [])
+    assert load.message == "The box score test fails: team_points."
 
 
 def test_a_final_score_the_schedule_has_differently_is_reported() -> None:
@@ -418,22 +447,30 @@ def test_a_summary_that_lists_no_officials_says_so() -> None:
     assert load.attendance == 18055
 
 
-def test_a_game_the_nba_has_no_rotation_for_is_loaded_without_spells() -> None:
+def test_a_game_the_nba_has_no_rotation_for_gets_its_spells_from_the_play_by_play() -> None:
     found = replace(files(SPURS_ROCKETS), rotation=None)
+
+    load = put_together(SPURS_ROCKETS, found, gaps={"nba_stats/gamerotation": "unavailable"})
+
+    # The box score's starters and the play-by-play's substitutions give the same spells, without the
+    # points, and they carry the play-by-play's file.
+    assert (load.status, load.held_at_step, load.message) == ("full", None, None)
+    assert load.failed_checks == ["five_a_side"]
+    assert detail(load, "five_a_side") == "The NBA has no usable rotation for this game."
+    assert detail(load, "spells_source") == "play_by_play" and load.spells_from_play_by_play
+    assert "spells_agree" not in checks(load) and "spell_seconds" not in checks(load)
+    assert len(load.spells) == 79 and len(load.stints) == 35
+    assert load.spells[0] == ("0022500615", 203084, SPURS, 0.0, 414.0, None, None, "nba_live", 8, 5, NOW)
+
+
+def test_a_game_with_no_rotation_and_no_play_by_play_is_held_at_the_rotation() -> None:
+    found = replace(files(SPURS_ROCKETS), rotation=None, events=None)
 
     load = put_together(SPURS_ROCKETS, found, gaps={"nba_stats/gamerotation": "unavailable"})
 
     assert (load.status, load.held_at_step) == ("box_only", "rotation")
     assert load.message == "The NBA has no usable rotation for this game."
     assert load.spells == [] and len(load.player_games) == 35
-    # The play-by-play is still read and checked, and the game stays held at the rotation.
-    assert checks(load) == {
-        "box_score": True,
-        "five_a_side": False,
-        "running_score": True,
-        "second_play_by_play": True,
-        "event_counts": True,
-    }
 
 
 def test_a_rotation_that_does_not_fit_the_game_gives_no_spells() -> None:
@@ -453,14 +490,20 @@ def test_a_rotation_that_does_not_fit_the_game_gives_no_spells() -> None:
     assert len(load.player_games) == 26
 
 
-def test_a_rotation_of_another_game_gives_no_spells() -> None:
+def test_a_rotation_of_another_game_is_not_used() -> None:
     found = files(SPURS_ROCKETS)
     other = Read(rotation.read_rotation(game_file(CELTICS_KNICKS, "gamerotation")), listed("gamerotation"))
 
     load = put_together(SPURS_ROCKETS, replace(found, rotation=other))
 
-    assert (load.held_at_step, load.spells) == ("rotation", [])
     assert detail(load, "five_a_side") == ["the rotation is of another game or of other teams"]
+    # The play-by-play's spells are used in its place.
+    assert (load.status, detail(load, "spells_source"), len(load.spells)) == ("full", "play_by_play", 79)
+
+    # With no play-by-play there are no spells at all.
+    load = put_together(SPURS_ROCKETS, replace(found, rotation=other, events=None))
+
+    assert (load.held_at_step, load.spells) == ("rotation", [])
 
 
 def test_a_rotation_whose_points_do_not_add_up_to_the_score_loses_its_points() -> None:
@@ -526,8 +569,8 @@ def test_a_status_the_parser_does_not_know_is_loaded_as_it_came_and_reported() -
 
 
 def test_a_check_is_written_with_its_detail_only_when_it_has_one() -> None:
-    assert game_load.Check("box_score", True).as_json() == {"check": "box_score", "ok": True}
-    assert game_load.Check("summary", False, "Nothing.").as_json() == {
+    assert Check("box_score", True).as_json() == {"check": "box_score", "ok": True}
+    assert Check("summary", False, "Nothing.").as_json() == {
         "check": "summary",
         "ok": False,
         "detail": "Nothing.",
@@ -581,7 +624,10 @@ def test_without_the_second_play_by_play_the_live_feed_is_compared_as_it_is() ->
         "1628436": {"stl": [0, 1]},
         "1630202": {"stl": [2, 1]},
     }
-    assert load.held_at_step == "rotation"
+    # The fixture has no rotation, and the play-by-play's spells are used. The counts hold the game.
+    assert (load.status, load.held_at_step) == ("box_only", "box_score_test")
+    assert load.message is not None and load.message.startswith("The box score test fails: event_counts")
+    assert load.events == []
 
 
 def test_a_second_play_by_play_that_does_not_end_on_the_final_score_is_not_used() -> None:
@@ -649,4 +695,7 @@ def test_an_action_the_parser_does_not_know_is_reported() -> None:
 
     assert load.unknown_actions == ("drone",)
     assert detail(load, "action_types") == ["drone"]
-    assert load.held_at_step == "on_floor"
+    # The action is kept as it came, and holds nothing by itself. This one was a rebound, so the
+    # player's rebounds are one short of his box score, and that holds the game.
+    assert detail(load, "event_counts") == {"1630578": {"dreb": [13, 12]}}
+    assert (load.held_at_step, load.message) == ("box_score_test", "The box score test fails: event_counts.")

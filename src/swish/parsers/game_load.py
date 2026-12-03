@@ -5,7 +5,7 @@ game, the checks it ran and how far the game got. It follows the list of known g
 calls hollow or partial is read and its statistics are left out, so they are missing and never zero,
 and in a file it calls flawed the part that is wrong is left out and the rest is used.
 
-A game gets through three steps here, the first three of the design's nine:
+A game gets through the design's nine steps here. The first three are in this module:
 
 1. **Box scores.** The traditional box score must be there, be of the teams the schedule has, and have
    player lines that add up to its team lines. Otherwise nothing of the game is loaded.
@@ -13,8 +13,12 @@ A game gets through three steps here, the first three of the design's nine:
    Otherwise the game is loaded without spells.
 3. **Events.** The live play-by-play must be there, and the score it gives after each action must be
    the one its actions add up to. The NBA's later fixes are then put on the actions, from the second
-   play-by-play, and each player's counts from the actions are compared with his box score line. No
-   event is written yet: the event tables load once the steps after this one are built.
+   play-by-play, and each player's counts from the actions are compared with his box score line.
+
+Step 4, the corrections kept by hand, comes with a later step of the build. Steps 5 to 9 are in
+``game_events``: who is on the floor, possessions and chances, stints, the box score test, and the rows
+of the event tables. A game that passes them all is loaded in full. One that doesn't keeps its box
+scores and spells, and is held at the first step that failed.
 
 Nothing here opens a file or the database, and nothing reads a clock.
 """
@@ -24,7 +28,10 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any
 
-from swish.parsers import event_fixes
+from swish.parsers import event_fixes, game_events
+from swish.parsers.box_test import TeamLine
+from swish.parsers.checks import Check
+from swish.parsers.game_events import BOX_SCORE_TEST_STEP, ON_FLOOR_STEP, POSSESSIONS_STEP, STINTS_STEP
 from swish.parsers.sources import box_scores, events, rotation, stats_events
 from swish.parsers.sources.box_scores import BoxScore, GameFacts, Matchup, PlayerStats
 from swish.parsers.sources.events import EventLog
@@ -34,14 +41,22 @@ from swish.parsers.worklist import ListedFile
 
 # How much of a game is loaded, as in core.games.load_status and ops.game_loads.status.
 BOX_ONLY = "box_only"
+FULL = "full"
 FAILED = "failed"
 
-# The steps a game can be held at.
+# The steps a game can be held at, in order.
 BOX_SCORES_STEP = "box_scores"
 ROTATION_STEP = "rotation"
 EVENTS_STEP = "events"
-# The step after the events, which isn't built yet: a game that gets through the events waits here.
-ON_FLOOR_STEP = "on_floor"
+STEPS = (
+    BOX_SCORES_STEP,
+    ROTATION_STEP,
+    EVENTS_STEP,
+    ON_FLOOR_STEP,
+    POSSESSIONS_STEP,
+    STINTS_STEP,
+    BOX_SCORE_TEST_STEP,
+)
 
 # The kinds of gap, as in ops.source_gaps.
 UNAVAILABLE = "unavailable"
@@ -111,21 +126,6 @@ class GameFiles:
         return sorted(read.file.file_id for read in reads if read is not None)
 
 
-@dataclass(frozen=True)
-class Check:
-    """One check on a game and how it came out."""
-
-    name: str
-    ok: bool
-    detail: Any = None
-
-    def as_json(self) -> dict[str, Any]:
-        found: dict[str, Any] = {"check": self.name, "ok": self.ok}
-        if self.detail is not None:
-            found["detail"] = self.detail
-        return found
-
-
 @dataclass
 class GameLoad:
     """Everything one attempt to load a game writes."""
@@ -156,6 +156,16 @@ class GameLoad:
     fixes: list[dict[str, Any]] = field(default_factory=list)
     # Action types and kinds of foul the event parser doesn't know, as they arrived.
     unknown_actions: tuple[str, ...] = ()
+    # What the box score and the summary say of each team, for the box score test.
+    lines: list[TeamLine] = field(default_factory=list)
+    # Whether the spells were worked out from the play-by-play, for a game with no usable rotation.
+    spells_from_play_by_play: bool = False
+    # The rows of the event tables. Empty unless the game is loaded in full.
+    events: list[Row] = field(default_factory=list)
+    possessions: list[Row] = field(default_factory=list)
+    chances: list[Row] = field(default_factory=list)
+    stints: list[Row] = field(default_factory=list)
+    stint_players: list[Row] = field(default_factory=list)
 
     @property
     def loaded(self) -> bool:
@@ -226,6 +236,7 @@ def assemble(
     arenas: dict[int, int],
     box_version: int,
     rotation_version: int,
+    events_version: int,
     now: datetime,
 ) -> GameLoad:
     """The rows of one game whose traditional box score ``box_score_problem`` found nothing wrong with.
@@ -257,8 +268,10 @@ def assemble(
             _stats(load, read, played, gaps, box_version, now)
     if files.matchups is not None:
         _matchups(load, files.matchups, played, gaps, box_version, now)
-    _spells(load, files, gaps, rotation_version, now)
-    _events(load, files, gaps)
+    spells = _spells(load, files, gaps, rotation_version, now)
+    log = _events(load, files, gaps)
+    if log is not None and files.events is not None:
+        _event_tables(load, files, log, spells, _stamp(files.events.file, events_version, now))
     return load
 
 
@@ -312,10 +325,18 @@ def _team_lines(load: GameLoad, game: KnownGame, files: GameFiles, stamp: Row) -
     for team in box.teams:
         said = [next(one for one in each.teams if one.team_id == team.team_id) for each in facts]
         period_points = _first([list(one.period_points) or None for one in said])
+        line = TeamLine(
+            team_id=team.team_id,
+            points=team.counts["points"],
+            period_points=None if period_points is None else tuple(period_points),
+            team_rebounds=_first([one.team_rebounds for one in said]),
+            team_turnovers=_first([one.team_turnovers for one in said]),
+        )
+        load.lines.append(line)
         load.team_lines[team.team_id] = (
             *(team.counts[name] for name in box_scores.COUNTS),
-            _first([one.team_rebounds for one in said]),
-            _first([one.team_turnovers for one in said]),
+            line.team_rebounds,
+            line.team_turnovers,
             period_points,
             *stamp,
         )
@@ -438,7 +459,10 @@ def _matchups(
         )
 
 
-def _spells(load: GameLoad, files: GameFiles, gaps: dict[str, str], version: int, now: datetime) -> None:
+def _spells(
+    load: GameLoad, files: GameFiles, gaps: dict[str, str], version: int, now: datetime
+) -> Rotation | None:
+    """Step 2: the spells of the rotation. None, with the game held, when they can't be used."""
     box = files.box.value
     kind = gaps.get(gap_key(rotation.SOURCE, rotation.ROTATION))
     if files.rotation is None:
@@ -449,7 +473,7 @@ def _spells(load: GameLoad, files: GameFiles, gaps: dict[str, str], version: int
             else "The archive has no good copy of the rotation."
         )
         load.checks.append(Check("five_a_side", False, load.message))
-        return
+        return None
     found = files.rotation.value
     game_seconds = box.game_seconds or 0
     problems = []
@@ -463,7 +487,7 @@ def _spells(load: GameLoad, files: GameFiles, gaps: dict[str, str], version: int
         load.held_at_step = ROTATION_STEP
         load.message = "The rotation doesn't fit the game: " + "; ".join(problems) + "."
         load.checks.append(Check("five_a_side", False, problems))
-        return
+        return None
     load.checks.append(Check("five_a_side", True))
 
     # Each player's time on the floor against his minutes in the box score.
@@ -502,10 +526,12 @@ def _spells(load: GameLoad, files: GameFiles, gaps: dict[str, str], version: int
         )
         for spell in found.spells
     ]
+    return found
 
 
-def _events(load: GameLoad, files: GameFiles, gaps: dict[str, str]) -> None:
-    """Step 3: the live play-by-play, with the NBA's later fixes on it, against the box score."""
+def _events(load: GameLoad, files: GameFiles, gaps: dict[str, str]) -> EventLog | None:
+    """Step 3: the live play-by-play, with the NBA's later fixes on it, against the box score. None,
+    with the game held, when the play-by-play can't be used."""
     box = files.box.value
     home, away = box.home.team_id, box.away.team_id
     if files.events is None:
@@ -515,7 +541,7 @@ def _events(load: GameLoad, files: GameFiles, gaps: dict[str, str]) -> None:
             else "The archive has no good copy of the live play-by-play."
         )
         _hold_at_events(load, why, why)
-        return
+        return None
     log = files.events.value
     load.unknown_actions = (*log.unknown, *(f"foul: {kind}" for kind in log.unknown_fouls))
     if load.unknown_actions:
@@ -535,16 +561,59 @@ def _events(load: GameLoad, files: GameFiles, gaps: dict[str, str]) -> None:
             + ".",
             problems[:SPELLED_OUT],
         )
-        return
+        return None
     load.checks.append(Check("running_score", True))
     load.events_follow = True
-    if load.held_at_step == EVENTS_STEP:
-        load.held_at_step = ON_FLOOR_STEP
 
     fixed = _fixed(load, files, log)
     differ = count_differences(fixed, box)
     spelled = dict(list(differ.items())[:SPELLED_OUT])
     load.checks.append(Check("event_counts", not differ, spelled or None))
+    return fixed
+
+
+def _event_tables(
+    load: GameLoad, files: GameFiles, log: EventLog, spells: Rotation | None, stamp: Row
+) -> None:
+    """Steps 5 to 9: who is on the floor, possessions and chances, stints, the box score test, and the
+    rows of the event tables."""
+    passed = {check.name: check.ok for check in load.checks}
+    # The checks of the box score test that the steps before this one ran.
+    failed_before = [name for name in ("event_counts", "spell_seconds") if passed.get(name) is False]
+    stats = files.stats_events.value if passed.get("second_play_by_play") and files.stats_events else None
+    tables = game_events.build(
+        log, files.box.value, spells, load.lines, stats, failed_before, SPELL_SECONDS_SLACK
+    )
+    load.checks += tables.checks
+    if not tables.has_spells:
+        # No usable rotation, and the play-by-play's substitutions don't give the spells either.
+        load.message = (load.message or "") + " The play-by-play's substitutions don't give them either."
+        return
+    if tables.feed_spells is not None:
+        load.spells_from_play_by_play = True
+        # The play-by-play gives the times and not the points of a spell.
+        load.spells = [
+            (
+                load.game_id,
+                spell.player_id,
+                spell.team_id,
+                spell.in_seconds,
+                spell.out_seconds,
+                None,
+                None,
+                *stamp,
+            )
+            for spell in tables.feed_spells.spells
+        ]
+    load.held_at_step, load.message = tables.held_at_step, tables.message
+    if tables.held_at_step is not None:
+        return
+    load.status = FULL
+    load.events = [(*row, *stamp) for row in tables.events]
+    load.possessions = [(*row, *stamp) for row in tables.possessions]
+    load.chances = [(*row, *stamp) for row in tables.chances]
+    load.stints = [(*row, *stamp) for row in tables.stints]
+    load.stint_players = [(*row, *stamp) for row in tables.stint_players]
 
 
 def _hold_at_events(load: GameLoad, why: str, detail: Any) -> None:

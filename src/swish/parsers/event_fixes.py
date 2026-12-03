@@ -162,6 +162,19 @@ class _Fixer:
                 self.fix(number, TEAM, event.team_id, theirs.team_id)
                 if event.action_type == events.REBOUND:
                     self._rebound_kind(event, theirs.team_id, changes)
+        elif (
+            to_team
+            and event.player_id is None
+            and theirs.team_id is not None
+            and theirs.team_id != event.team_id
+            and event.action_type in (events.REBOUND, events.TURNOVER)
+        ):
+            # A team's own rebound or turnover that moved to the other team.
+            changes["team_id"] = theirs.team_id
+            changes["description"] = theirs.description
+            self.fix(number, TEAM, event.team_id, theirs.team_id)
+            if event.action_type == events.REBOUND:
+                self._rebound_kind(event, theirs.team_id, changes)
         if event.action_type == events.TURNOVER and theirs.steal_player_id != event.steal_player_id:
             changes["steal_player_id"] = theirs.steal_player_id
             self.fix(number, STEAL, event.steal_player_id, theirs.steal_player_id)
@@ -240,14 +253,33 @@ class _Fixer:
                 missed_by = None if theirs.is_made else theirs.team_id
 
 
+# The second file's kinds of free throw, as the live feed's word for each.
+_FREE_THROW_WORDS = {"flagrant": "flagrant", "clear_path": "clear-path", "technical": "technical"}
+
+
 def _shot_kind(theirs: StatsEvent) -> str:
     """The live feed's kind of shot, from the second file's longer name for it."""
     return next((kind for kind in _SHOT_KINDS if kind in (theirs.sub_type or "")), JUMP_SHOT)
 
 
+def _free_throw_kind(sub_type: str | None) -> tuple[str, str | None]:
+    """The live feed's number and word for a free throw, from the second file's name for it:
+    flagrant_1_of_2 is 1_of_2 of a flagrant foul, and technical is 1_of_1 of a technical foul."""
+    words, _, number = (sub_type or "").rpartition("_of_")
+    if not words:
+        return "1_of_1", _FREE_THROW_WORDS.get(sub_type or "")
+    kind, _, which = words.rpartition("_")
+    return f"{which}_of_{number}", _FREE_THROW_WORDS.get(kind)
+
+
 def _added(theirs: StatsEvent, order_number: int, missed_by: int | None) -> Event:
     """An action of the second file as a row of the live feed's. It has no real time and no tags."""
     sub_type = theirs.sub_type
+    extra: dict[str, Any] = {ADDED_FROM: stats_events.PLAY_BY_PLAY}
+    if theirs.action_type == events.FREE_THROW:
+        sub_type, word = _free_throw_kind(sub_type)
+        if word is not None:
+            extra["descriptor"] = word
     if theirs.action_type == events.SHOT:
         sub_type = _shot_kind(theirs)
     elif theirs.action_type == events.REBOUND:
@@ -279,7 +311,7 @@ def _added(theirs: StatsEvent, order_number: int, missed_by: int | None) -> Even
         home_score=0,
         away_score=0,
         description=theirs.description,
-        extra={ADDED_FROM: stats_events.PLAY_BY_PLAY},
+        extra=extra,
     )
 
 
