@@ -1,0 +1,309 @@
+# The corrections kept by hand for single games. The games loader reads this file; nothing writes it.
+#
+# Each [[correction]] is one line of the list: a game, what to do there, and why. The kinds:
+#
+#   reorder  moves an action before or after another
+#            action, says, and before or after (the number of the other action)
+#   set      changes one field of an action
+#            action, says, field, to
+#   drop     removes an action
+#            action, says
+#   add      inserts an action at the moment of another
+#            action (a number the game doesn't use), before or after, new (a table of the fields)
+#   waive    accepts one named difference a check finds
+#            check, and what names the difference:
+#              on_floor, alternation           action
+#              event_counts                    player, count, box, actions
+#              team_rebounds, team_turnovers   team, box, actions
+#
+# "says" is the feed's own words for the action, copied from its description. A line is used only
+# while the action still reads so, and a waiver only while the test finds exactly that difference. A
+# line that no longer fits holds its game, so that it gets removed here and never patches the wrong
+# thing. `swish parse held` lists the held games.
+#
+# The reasons, and what was looked at for each game, are in
+# docs/decisions/2026-12-03-the-corrections-file.md.
+
+# --- The ball changes hands and no action says how. The possession that loses it ends as unlogged.
+
+[[correction]]
+game = "0022100107"  # 2021-11-02, HOU at LAL
+kind = "waive"
+check = "alternation"
+action = 635
+why = "The Lakers have the ball after a take foul with 2:31 left in the fourth, and the next action is a Houston shot 18 seconds later. Neither play-by-play has a Lakers action in between, and the box score's turnovers equal the feed's."
+
+[[correction]]
+game = "0022100142"  # 2021-11-07, MIL at WAS
+kind = "reorder"
+action = 289
+says = "TEAM foul technical"
+before = 292
+why = "The feed lists Milwaukee's technical foul for too many players after the free throw it gave."
+
+[[correction]]
+game = "0022100142"
+kind = "waive"
+check = "alternation"
+action = 296
+why = "Milwaukee has the ball when it is called for too many players. By rule it loses the ball, and no turnover is charged."
+
+[[correction]]
+game = "0022100450"  # 2021-12-19, POR at MEM
+kind = "waive"
+check = "alternation"
+action = 304
+why = "Memphis makes the second of two free throws for a foul away from the play and shoots again two seconds later. Neither play-by-play has a Portland action in between."
+
+[[correction]]
+game = "0022100900"  # 2022-02-25, MIA at NYK
+kind = "waive"
+check = "alternation"
+action = 206
+why = "Miami shoots one free throw for a foul away from the play, which gives it the ball, and the next action is a New York basket 16 seconds later. Neither play-by-play has a Miami action in between."
+
+[[correction]]
+game = "0022300019"  # 2023-11-14, IND at PHI
+kind = "waive"
+check = "alternation"
+action = 586
+why = "Philadelphia makes its last free throw and takes the next shot seven seconds later. Neither play-by-play has an Indiana action in between."
+
+[[correction]]
+game = "0022300322"  # 2023-12-14, BKN at DEN
+kind = "waive"
+check = "alternation"
+action = 158
+why = "Denver shoots one free throw for a foul away from the play, which gives it the ball, and the next action is a Brooklyn shot eight seconds later. Neither play-by-play has a Denver action in between."
+
+[[correction]]
+game = "0022301024"  # 2024-03-23, UTA at HOU
+kind = "waive"
+check = "alternation"
+action = 419
+why = "Utah has the ball after an offensive rebound when Houston wins a coach's challenge. The second play-by-play has the replay, and the call it overturned is in neither file. Houston has the ball next and no turnover is charged."
+
+[[correction]]
+game = "0022500587"  # 2026-01-16, CHI at BKN
+kind = "waive"
+check = "alternation"
+action = 297
+why = "Brooklyn has a team offensive rebound with 4.1 seconds left in the second period, and the next action is a Chicago heave at the horn. Neither play-by-play has a Brooklyn action in between."
+
+[[correction]]
+game = "0022600134"  # 2026-10-28, CHA at DET
+kind = "waive"
+check = "alternation"
+action = 464
+why = "Both play-by-plays charge Diabaté two turnovers a second apart, a jump ball violation and then a lost ball, with no Detroit action between them. The box score counts both."
+
+# --- An action the NBA left in after a replay took the call back.
+
+[[correction]]
+game = "0022400758"  # 2025-02-10, CHA at BKN
+kind = "drop"
+action = 185
+says = "T. Salaün offensive foul TURNOVER (1 TO)"
+why = "Charlotte's challenge overturned the offensive foul on Salaün: the foul is gone from both play-by-plays, a Brooklyn foul is in its place and Salaün shoots two free throws. The turnover that went with the foul was left in."
+
+[[correction]]
+game = "0022400758"
+kind = "waive"
+check = "event_counts"
+player = 1642275
+count = "tov"
+box = 2
+actions = 1
+why = "The box score still counts the turnover dropped above for Tidjane Salaün."
+
+[[correction]]
+game = "0022400862"  # 2025-03-01, SAC at HOU
+kind = "set"
+action = 302
+says = "TEAM defensive REBOUND"
+field = "team_id"
+to = 1610612745
+why = "Houston's missed layup went out of bounds and the feed gave the ball to Sacramento. Houston won its challenge and kept the ball: its next action is two free throws, with no Sacramento action in between. The rebound is Houston's."
+
+[[correction]]
+game = "0022400862"
+kind = "set"
+action = 302
+says = "TEAM defensive REBOUND"
+field = "sub_type"
+to = "offensive"
+why = "The same rebound: Houston's own miss, so an offensive rebound."
+
+[[correction]]
+game = "0022400862"
+kind = "waive"
+check = "team_rebounds"
+team = 1610612758
+box = 9
+actions = 8
+why = "The box score still gives Sacramento the team rebound moved above."
+
+[[correction]]
+game = "0022400862"
+kind = "waive"
+check = "team_rebounds"
+team = 1610612745
+box = 6
+actions = 7
+why = "The box score doesn't give Houston the team rebound moved above."
+
+# --- An action the feed wrote wrongly.
+
+[[correction]]
+game = "0022401150"  # 2025-04-08, NOP at BKN
+kind = "set"
+action = 588
+says = "K. Brooks Jr. Free Throw 1 of 3 (13 PTS)"
+field = "sub_type"
+to = "1_of_2"
+why = "The foul gives two free throws and the next one is 2 of 2. The feed numbers the first 1 of 3."
+
+[[correction]]
+game = "0022600045"  # 2026-11-20, IND at CLE
+kind = "reorder"
+action = 9
+says = "P. Siakam bad pass out-of-bounds TURNOVER (1 TO)"
+after = 8
+why = "The feed's order numbers for the first five actions of the game are 1, 1, 3, 5 and 6, and put this turnover, at 11:27, before the opening tip. Its place by the clock and the running score is after the basket at 11:40."
+
+[[correction]]
+game = "0022600045"
+kind = "reorder"
+action = 4
+says = "Jump Ball I. Zubac vs. J. Allen: Tip to I. Zubac"
+before = 7
+why = "The same five actions: the opening tip is listed after the first basket."
+
+# --- The box score and the play-by-play disagree, and nothing says which is right.
+# The play-by-play is kept as it is, with the NBA's own later fixes on it.
+
+[[correction]]
+game = "0022100493"  # 2021-12-26, ORL at MIA
+kind = "waive"
+check = "event_counts"
+player = 202710
+count = "ast"
+box = 5
+actions = 4
+why = "The box score gives Jimmy Butler 5 assists and Omer Yurtseven 1. The play-by-play gives them 4 and 2."
+
+[[correction]]
+game = "0022100493"
+kind = "waive"
+check = "event_counts"
+player = 1630209
+count = "ast"
+box = 1
+actions = 2
+why = "The other half of the assist above."
+
+[[correction]]
+game = "0042100213"  # 2022-05-07, BOS at MIL
+kind = "waive"
+check = "event_counts"
+player = 201572
+count = "pf"
+box = 4
+actions = 5
+why = "The box score gives Brook Lopez 4 fouls. The play-by-play has 5 for him."
+
+[[correction]]
+game = "0022200081"  # 2022-10-29, MIA at SAC
+kind = "waive"
+check = "event_counts"
+player = 1628368
+count = "pf"
+box = 4
+actions = 5
+why = "The box score gives De'Aaron Fox 4 fouls. The play-by-play has 5 for him."
+
+[[correction]]
+game = "0022300016"  # 2023-11-10, OKC at SAC
+kind = "waive"
+check = "event_counts"
+player = 1628983
+count = "ast"
+box = 5
+actions = 6
+why = "The box score gives Shai Gilgeous-Alexander 5 assists and Jalen Williams 2. The play-by-play gives them 6 and 1."
+
+[[correction]]
+game = "0022300016"
+kind = "waive"
+check = "event_counts"
+player = 1631114
+count = "ast"
+box = 2
+actions = 1
+why = "The other half of the assist above."
+
+[[correction]]
+game = "0022300253"  # 2023-11-27, WAS at DET
+kind = "waive"
+check = "event_counts"
+player = 1629655
+count = "pf"
+box = 3
+actions = 2
+why = "The box score gives Daniel Gafford 3 fouls. The play-by-play has 2 for him."
+
+[[correction]]
+game = "0022300324"  # 2023-12-14, OKC at SAC
+kind = "waive"
+check = "event_counts"
+player = 1629652
+count = "stl"
+box = 3
+actions = 2
+why = "The box score gives Luguentz Dort 3 steals and Josh Giddey 2. The play-by-play gives them 2 and 3."
+
+[[correction]]
+game = "0022300324"
+kind = "waive"
+check = "event_counts"
+player = 1630581
+count = "stl"
+box = 2
+actions = 3
+why = "The other half of the steal above."
+
+[[correction]]
+game = "0022101135"  # 2022-03-29, UTA at LAC
+kind = "waive"
+check = "team_turnovers"
+team = 1610612762
+box = 1
+actions = 2
+why = "The box score summary charges Utah 1 turnover as a team. The play-by-play has 2."
+
+[[correction]]
+game = "0042100171"  # 2022-04-16, UTA at DAL
+kind = "waive"
+check = "team_turnovers"
+team = 1610612762
+box = 0
+actions = 1
+why = "The box score summary charges Utah no turnover as a team. The play-by-play has 1."
+
+[[correction]]
+game = "0022200323"  # 2022-11-30, IND at SAC
+kind = "waive"
+check = "team_turnovers"
+team = 1610612754
+box = 0
+actions = 1
+why = "The box score summary charges Indiana no turnover as a team. The play-by-play has 1."
+
+[[correction]]
+game = "0042300303"  # 2024-05-25, BOS at IND
+kind = "waive"
+check = "team_turnovers"
+team = 1610612738
+box = 1
+actions = 2
+why = "The box score summary charges Boston 1 turnover as a team. The play-by-play has 2."

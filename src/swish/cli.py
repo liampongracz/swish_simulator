@@ -17,6 +17,7 @@ from swish.collectors import cli as collectors_cli
 from swish.common import StartupError, SwishError, start
 from swish.common import cli as common_cli
 from swish.db import cli as db_cli
+from swish.parsers import cli as parsers_cli
 from swish.scheduler import cli as scheduler_cli
 
 # Commands that must run when the setup is broken, because they are how it gets fixed.
@@ -97,6 +98,7 @@ def create_app() -> typer.Typer:
     new_app.add_typer(db_cli.app, name="db")
     new_app.add_typer(archive_cli.app, name="archive")
     new_app.add_typer(collectors_cli.app, name="collect")
+    new_app.add_typer(parsers_cli.app, name="parse")
     return new_app
 
 

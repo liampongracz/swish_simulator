@@ -1,0 +1,135 @@
+code_type,code,label,sort_order,is_active
+season_type,preseason,Preseason,1,true
+season_type,regular,Regular season,2,true
+season_type,cup_final,NBA Cup final,3,true
+season_type,play_in,Play-in,4,true
+season_type,playoffs,Playoffs,5,true
+game_status,scheduled,Scheduled,1,true
+game_status,in_progress,In progress,2,true
+game_status,final,Final,3,true
+game_status,postponed,Postponed,4,true
+load_status,none,Nothing loaded,1,true
+load_status,box_only,Box scores loaded,2,true
+load_status,full,Events loaded,3,true
+player_status,played,Played,1,true
+player_status,dnp_coach,Dressed and did not play,2,true
+player_status,inactive,Not in uniform,3,true
+player_status,not_with_team,Not with the team,4,true
+stat_group,tracking,Camera tracking,1,true
+stat_group,hustle,Hustle,2,true
+load_step,box_scores,Box scores,1,true
+load_step,rotation,Rotation,2,true
+load_step,events,Events,3,true
+load_step,corrections,Corrections,4,true
+load_step,on_floor,On the floor,5,true
+load_step,possessions,Possessions and chances,6,true
+load_step,stints,Stints,7,true
+load_step,box_score_test,The box score test,8,true
+action_type,shot,Shot,1,true
+action_type,free_throw,Free throw,2,true
+action_type,heave,End-of-period heave,3,true
+action_type,rebound,Rebound,4,true
+action_type,turnover,Turnover,5,true
+action_type,foul,Foul,6,true
+action_type,steal,Steal,7,true
+action_type,block,Block,8,true
+action_type,substitution,Substitution,9,true
+action_type,timeout,Timeout,10,true
+action_type,jump_ball,Jump ball,11,true
+action_type,violation,Violation,12,true
+action_type,period,Start or end of a period,13,true
+action_type,game,End of the game,14,true
+action_type,ejection,Ejection,15,true
+action_type,stoppage,Stoppage,16,true
+action_type,instant_replay,Instant replay,17,true
+action_type,memo,Scorer's note,18,true
+foul_type,personal,Personal,1,true
+foul_type,shooting,Shooting,2,true
+foul_type,loose_ball,Loose ball,3,true
+foul_type,take,Take,4,true
+foul_type,transition_take,Transition take,5,true
+foul_type,away_from_play,Away from the play,6,true
+foul_type,clear_path,Clear path,7,true
+foul_type,flagrant_1,Flagrant 1,8,true
+foul_type,flagrant_2,Flagrant 2,9,true
+foul_type,double_personal,Double personal,10,true
+foul_type,offensive,Offensive,11,true
+foul_type,charge,Charge,12,true
+foul_type,offensive_off_the_ball,Offensive off the ball,13,true
+foul_type,technical,Technical,14,true
+foul_type,double_technical,Double technical,15,true
+foul_type,defensive_3_second,Defensive three seconds,16,true
+foul_type,delay_technical,Delay of game technical,17,true
+foul_type,flopping,Flopping,18,true
+foul_type,rim_hanging,Hanging on the rim,19,true
+foul_type,bench_technical,Bench technical,20,true
+foul_type,non_unsportsmanlike_technical,Non-unsportsmanlike technical,21,true
+foul_type,excess_timeout_technical,Excess timeout technical,22,true
+foul_type,too_many_players_technical,Too many players technical,23,true
+shot_zone,restricted_area,Restricted area,1,true
+shot_zone,paint,Rest of the paint,2,true
+shot_zone,midrange,Midrange,3,true
+shot_zone,corner_three,Corner three,4,true
+shot_zone,above_break_three,Above-the-break three,5,true
+possession_start,made_shot,Made shot or made last free throw,1,true
+possession_start,defensive_rebound,Defensive rebound,2,true
+possession_start,live_turnover,Turnover with a steal,3,true
+possession_start,dead_ball,Dead ball,4,true
+possession_start,period_start,Start of a period,5,true
+possession_start,offensive_rebound,Offensive rebound,6,true
+possession_end,made_fg,Made shot,1,true
+possession_end,missed_fg,Missed shot,2,true
+possession_end,turnover,Turnover,3,true
+possession_end,free_throws,Free throws,4,true
+possession_end,jump_ball,Jump ball lost with no turnover,5,true
+possession_end,period_end,End of the period,6,true
+possession_end,foul,Own foul with no turnover,7,true
+possession_end,unlogged,Ball lost with no action that says how,8,true
+turnover_type,live,Live: a steal,1,true
+turnover_type,dead,Dead ball,2,true
+rebound_type,offensive,Offensive,1,true
+rebound_type,defensive,Defensive,2,true
+rebound_type,team_offensive,Team offensive,3,true
+rebound_type,team_defensive,Team defensive,4,true
+injury_status,out,Out,1,true
+injury_status,doubtful,Doubtful,2,true
+injury_status,questionable,Questionable,3,true
+injury_status,probable,Probable,4,true
+injury_status,available,Available,5,true
+injury_status,not_submitted,Team has not filed its report,6,true
+reason_category,injury,Injury,1,true
+reason_category,illness,Illness,2,true
+reason_category,rest,Rest or injury management,3,true
+reason_category,g_league,G League,4,true
+reason_category,personal,Personal reasons,5,true
+reason_category,suspension,Suspension,6,true
+reason_category,other,"Other: not with the team, a pending trade, ineligible or the coach's decision",7,true
+referee_role,crew_chief,Crew chief,1,true
+referee_role,referee,Referee,2,true
+referee_role,umpire,Umpire,3,true
+referee_role,alternate,Alternate,4,true
+lineup_type,expected,Expected by the NBA in the morning,1,true
+lineup_type,confirmed,Confirmed before the tip,2,true
+lineup_type,actual,From the box score,3,true
+market_set,game_lines,"Moneyline, spread and total",1,true
+market_set,props,Player props,2,true
+snapshot_label,morning,"Game lines made for the morning cutoff, or props made for when the morning run is priced",1,true
+snapshot_label,afternoon,"Game lines made for the afternoon cutoff, or props made for when the afternoon run is priced",2,true
+snapshot_label,pre_tip,Made for 15 minutes before the listed tip,3,true
+snapshot_label,closing,The last snapshot before the game started. It replaces any other label,4,true
+snapshot_label,interval,Any other snapshot,5,true
+odds_outcome,home,The home team,1,true
+odds_outcome,away,The away team,2,true
+odds_outcome,over,Over the line,3,true
+odds_outcome,under,Under the line,4,true
+odds_outcome,yes,Yes,5,true
+odds_outcome,no,No,6,true
+odds_outcome,layup,The first basket is a layup,7,true
+odds_outcome,dunk,The first basket is a dunk,8,true
+odds_outcome,three_pointer,The first basket is a three-pointer,9,true
+odds_outcome,free_throw,The first basket is a free throw,10,true
+odds_outcome,other_shot,The first basket is any other shot,11,true
+match_method,exact,The name is the player's name in ref.players,1,true
+match_method,manual,A line of the seed file ref.player_names gives the player that name,2,true
+match_method,shortened,"The first name is cut short, as in G Antetokounmpo, and one player in the game fits",3,true
+match_method,shared,"The name means one player on one team and another elsewhere, so the row names no player",4,true

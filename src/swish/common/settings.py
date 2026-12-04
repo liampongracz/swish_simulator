@@ -444,6 +444,42 @@ class JobsSettings(SettingsModel):
         return self
 
 
+class ParserVersions(SettingsModel):
+    """The version of each parser and builder. Raising one marks what it read for parsing again."""
+
+    schedule: Annotated[int, Field(ge=1)] = 1
+    reference: Annotated[int, Field(ge=1)] = 1
+    box_scores: Annotated[int, Field(ge=1)] = 1
+    rotation: Annotated[int, Field(ge=1)] = 1
+    events: Annotated[int, Field(ge=1)] = 1
+    injury_reports: Annotated[int, Field(ge=1)] = 1
+    referees: Annotated[int, Field(ge=1)] = 1
+    lineups: Annotated[int, Field(ge=1)] = 1
+    odds: Annotated[int, Field(ge=1)] = 1
+
+
+class InjuryReportSettings(SettingsModel):
+    """How the injury report parser runs."""
+
+    # Processes that read a long work list of reports at once. One reads them in turn.
+    workers: Annotated[int, Field(ge=1, le=32)] = 4
+
+
+class OddsParserSettings(SettingsModel):
+    """How the odds parser runs."""
+
+    # Processes that read a long work list of responses at once. One reads them in turn.
+    workers: Annotated[int, Field(ge=1, le=32)] = 4
+
+
+class ParsersSettings(SettingsModel):
+    """``config/parsers.toml``: the parser versions, and how the injury report and odds parsers run."""
+
+    versions: ParserVersions = ParserVersions()
+    injury_reports: InjuryReportSettings = InjuryReportSettings()
+    odds: OddsParserSettings = OddsParserSettings()
+
+
 class Settings(SettingsModel):
     """Every setting. ``local`` is the outside file; each other field is ``config/<field>.toml``.
 
@@ -454,6 +490,7 @@ class Settings(SettingsModel):
     collectors: CollectorsSettings
     # Its file must exist like any other. The default only spares a test that builds Settings by hand.
     jobs: JobsSettings = JobsSettings()
+    parsers: ParsersSettings = ParsersSettings()
 
 
 @overload

@@ -23,6 +23,21 @@ def test_the_repositorys_jobs_file_loads_with_the_designs_lanes(home: Path) -> N
     assert all(job.command != ["load-run-log"] for job in jobs.jobs.values() if job.lane == "fetch")
 
 
+def test_the_parsers_jobs_stand_where_the_design_puts_them(home: Path) -> None:
+    jobs = load_settings(repo_paths(home)).jobs.jobs
+
+    # The react lane lists the new files, reads the pre-game ones, and then looks for problems.
+    react = [name for name, job in jobs.items() if job.lane == "react"]
+    assert react.index("load_logs") < react.index("parse_timed") < react.index("watch")
+    assert jobs["parse_timed"].command == ["parse", "pregame", "--limit", "50"]
+    # Step 3 of the morning chain waits for the collectors, and the health summary for both.
+    assert jobs["morning_chain.parse"].command == ["parse", "daily"]
+    assert jobs["morning_chain.parse"].waits_for == ["morning_chain.collect"]
+    assert jobs["morning_chain.check"].waits_for == ["morning_chain.collect", "morning_chain.parse"]
+    assert jobs["afternoon_parse"].waits_for == ["afternoon_collect"]
+    assert jobs["afternoon_parse"].catch_up is False
+
+
 def test_jobs_keep_the_order_of_the_file() -> None:
     jobs = jobs_of({"b": minute("react", "b"), "a": minute("react", "a"), "c.d": minute("react", "c")})
     assert list(jobs.jobs) == ["b", "a", "c.d"]

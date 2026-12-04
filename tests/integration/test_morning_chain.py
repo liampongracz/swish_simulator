@@ -18,6 +18,7 @@ from swish.collectors import plans
 from swish.collectors.fetcher import NoAnswerError
 from swish.common import Runtime, start
 from swish.common.settings import JobsSettings
+from swish.parsers import cli as parsers_cli
 from swish.scheduler import cli as scheduler_cli
 from swish.scheduler import lanes, run_log
 from swish.scheduler.run_log import Run
@@ -45,8 +46,17 @@ def transport(monkeypatch: pytest.MonkeyPatch) -> SavedResponses:
 
 
 @pytest.fixture
-def runtime(home: Path, clock: FakeClock, transport: SavedResponses) -> Runtime:
-    """A home that `doctor` has set up, with its database built and the repository's own jobs file."""
+def runtime(
+    home: Path, clock: FakeClock, transport: SavedResponses, monkeypatch: pytest.MonkeyPatch
+) -> Runtime:
+    """A home that `doctor` has set up, with its database built and the repository's own jobs file.
+
+    The saved responses give every game the same box score, which no parser can load as that game. So
+    the chain's parse step runs here with no parser in it, and ends well. Its own tests are in
+    tests/parsers/test_parse_runs.py, and tests/scheduler/test_commands.py runs it through the lane.
+    """
+    monkeypatch.setattr(parsers_cli, "new_now", clock.now)
+    monkeypatch.setattr(parsers_cli, "_steps", lambda context, limit=None: {})
     for command in (["doctor"], ["db", "migrate"]):
         assert CliRunner().invoke(app, command).exit_code == 0
     return start()
@@ -69,15 +79,18 @@ def test_the_real_jobs_file_starts_the_chain_with_the_collectors_daily_run(runti
     jobs = runtime.settings.jobs.jobs
     assert [name for name, job in jobs.items() if job.lane == "bulk"] == [
         "morning_chain.collect",
+        "morning_chain.parse",
         "morning_chain.check",
         "morning_chain.back_up",
         "morning_chain.signal",
         "working_copy",
         "afternoon_collect",
+        "afternoon_parse",
         "monday_chain.export",
         "monday_chain.tidy",
     ]
-    assert jobs["morning_chain.check"].waits_for == ["morning_chain.collect"]
+    assert jobs["morning_chain.parse"].waits_for == ["morning_chain.collect"]
+    assert jobs["morning_chain.check"].waits_for == ["morning_chain.collect", "morning_chain.parse"]
     assert jobs["morning_chain.back_up"].waits_for == ["morning_chain.collect"]
     assert (jobs["monday_chain.export"].on, jobs["monday_chain.tidy"].waits_for) == (
         "monday",
@@ -111,6 +124,7 @@ def test_after_two_days_asleep_the_chain_covers_both_days_in_order(
     # healthchecks.io is set up in a test, so those two steps say they did nothing and count as done.
     assert [told(run) for run in friday] == [
         ("morning_chain.collect", "2026-11-13", "success", 1, "schedule"),
+        ("morning_chain.parse", "2026-11-13", "success", 1, "schedule"),
         ("morning_chain.check", "2026-11-13", "success", 1, "schedule"),
         ("morning_chain.back_up", "2026-11-13", "partial", 1, "schedule"),
         ("morning_chain.signal", "2026-11-13", "partial", 1, "schedule"),
@@ -128,6 +142,7 @@ def test_after_two_days_asleep_the_chain_covers_both_days_in_order(
     # weekly jobs follow: the export, which has no backup to copy to, and the tidy step.
     daily_jobs = (
         "morning_chain.collect",
+        "morning_chain.parse",
         "morning_chain.check",
         "morning_chain.back_up",
         "morning_chain.signal",

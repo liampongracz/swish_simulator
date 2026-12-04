@@ -38,6 +38,9 @@ parse_status = "pending, parsed, failed or skipped. A file a collector's check t
 parse_error = "Error message when parsing failed, or the reason a collector turned the file down"
 pull_id = "The pull that produced the file, in ops.pulls"
 is_backfill = "Fetched long after the fact, so fetched_at must not be used as a known_at"
+parser = "The parser that last read the file, such as schedule or reference. Null until one has"
+parser_version = "That parser's version when it read the file. A file is read again once the version in config/parsers.toml is higher"
+parsed_at = "When the file was last read by a parser"
 
 [ops.source_gaps]
 about = "The list of known gaps: one row per game file that a source doesn't have, or has with something wrong in it. It holds the rows of a seed file, which a person keeps, and the rows the daily run listed by itself after a week of asking, whose reason ends with 'Listed by swish.' The seed loader loads the first part, and every daily run loads both."
@@ -122,6 +125,125 @@ value = "Counts and figures behind the status"
 message = "One line for the morning message; null when ok"
 computed_at = "When the row was written"
 
+[ops.game_loads]
+about = "One row per attempt to load a game: what was read, the checks that ran, and how far the game got. Rows are added and never changed, so a game's history of loads stays."
+key = ["load_id"]
+
+[ops.game_loads.columns]
+load_id = "Numbered in the order the attempts were made"
+game_id = "Game"
+started_at = "When the run that made the attempt started"
+status = "failed where the box score couldn't be loaded and the game kept what it had, else what core.games.load_status was set to: box_only or full"
+held_at_step = "The first step the game didn't get through: box_scores, rotation, events, corrections, on_floor, possessions, stints or box_score_test, as in ref.codes under load_step. A game is held at corrections when one of its lines in the corrections file no longer fits it. Null for a game loaded in full"
+parser_versions = "Each parser's version at the time, by parser name"
+file_ids = "The archive files the attempt used, in ops.source_files"
+checks = "Every check that ran, in order: its name, whether it passed and, where it didn't, what was found"
+gaps = "What the list of known gaps said of the game's files at the time, by source and endpoint. A game is loaded again when the list says something else"
+corrections = "The changes put on the live play-by-play's actions, in order: each with where it is from, the action's number, the kind of fix, and what was there and what is there now. First the NBA's own later fixes, from its second play-by-play. Then the game's lines of the corrections file, each as it is written there, with whether it was used and, where it wasn't, why it no longer fits. A game is loaded again when its lines in the file are no longer these. Null when there are none"
+message = "Why the game was held, in a sentence. Null for a game loaded in full"
+
+[ref.teams]
+about = "One row per franchise, loaded from a seed file."
+key = ["team_id"]
+
+[ref.teams.columns]
+team_id = "NBA team ID"
+abbreviation = "Such as BOS"
+city = "Team city, as the NBA writes it. The Clippers' is LA"
+name = "Team name, such as Celtics"
+conference = "East or West"
+division = "Division name"
+home_venue_id = "Current home arena, in ref.venues"
+
+[ref.team_names]
+about = "Every name a source uses for a team, loaded from a seed file. A name is matched with its case, accents and punctuation removed. A name no row holds fails the file it is in, since there are only 30 teams."
+key = ["source", "name"]
+
+[ref.team_names.columns]
+source = "The provider that uses the name, as in ops.source_files, or all for a name that means the same team in every source"
+name = "The name as the source writes it, such as LA Clippers, Sixers or BOS"
+team_id = "The team, in ref.teams"
+
+[ref.venues]
+about = "One row per arena building, loaded from a seed file. An arena that changes its name keeps its row, and ref.venue_names holds each name it has had. Arenas used only for preseason games are left out."
+key = ["venue_id"]
+
+[ref.venues.columns]
+venue_id = "The NBA's arena ID for the building under its newest name, or an assigned ID from 9000001 for a site no saved file has given an ID"
+name = "The arena's newest name"
+city = "City"
+latitude = "For travel distance"
+longitude = "For travel distance"
+elevation_ft = "For altitude effects"
+timezone = "Time zone name, such as America/Denver"
+
+[ref.venue_names]
+about = "Every name an arena has been listed under, loaded from a seed file. The schedule names an arena and its city and gives no ID, so a game's arena is found here."
+key = ["name", "city"]
+
+[ref.venue_names.columns]
+name = "The arena as the schedule names it, such as STAPLES Center"
+city = "The city as the schedule gives it"
+venue_id = "The building, in ref.venues"
+nba_arena_id = "The NBA's arena ID for this name, from the summary box score. The NBA gives a renamed arena a new ID. Null where no saved file has shown one"
+
+[ref.codes]
+about = "One row per allowed value of a coded field, loaded from a seed file."
+key = ["code_type", "code"]
+
+[ref.codes.columns]
+code_type = "Field the code belongs to, such as season_type or game_status"
+code = "Value as stored in other tables"
+label = "Readable name"
+sort_order = "Display order"
+is_active = "False for retired codes, which stay for history"
+
+[ref.reason_keywords]
+about = "The keywords that sort an injury report's printed reason into a category, loaded from a seed file. A reason gets the category of the keyword it holds, and where it holds several, of the one with the lowest sort_order. A reason labeled Injury/Illness that holds none is an injury."
+key = ["keyword"]
+
+[ref.reason_keywords.columns]
+keyword = "Words to look for in the reason, whole words only, such as g league or illness. Case doesn't matter"
+reason_category = "The category the keyword gives: a reason_category in ref.codes"
+sort_order = "Which keyword wins where a reason holds several: the lowest"
+
+[ref.players]
+about = "One row per player, from the NBA's list of every player, the draft history, the draft combines, the team rosters and the player details. A player a roster names before the list does has a row from the roster."
+key = ["player_id"]
+
+[ref.players.columns]
+player_id = "NBA person ID"
+full_name = "Display name"
+birth_date = "For age. It comes from a team roster or the player's own details, so it is null for a player none of the saved rosters lists"
+height_in = "Height in inches"
+weight_lb = "Weight in pounds"
+wingspan_in = "Wingspan in inches from the draft combine; null if not measured"
+position = "Listed position"
+draft_year = "Null if undrafted"
+draft_round = "Null if undrafted"
+draft_pick = "Overall pick; null if undrafted"
+first_season = "First NBA season, as its starting year"
+source = "Provider of the file the row came from, as in ops.source_files"
+source_file_id = "The archive file the row came from, in ops.source_files"
+parser_version = "Version of the parser that wrote the row"
+loaded_at = "When the row was written"
+
+[ref.player_seasons]
+about = "One row per player per completed regular season, from LeagueDashPlayerStats. It is used only to fit aging curves and rookie priors. A file fetched while its season was still being played is not loaded."
+key = ["player_id", "season"]
+
+[ref.player_seasons.columns]
+player_id = "Player"
+season = "Starting year, such as 2015 for 2015-16"
+age = "Age during the season"
+games = "Games played"
+minutes = "Minutes played"
+totals = "Season totals under their usual short names (fga, oreb, tov)"
+source = "Provider of the file the row came from, as in ops.source_files"
+source_file_id = "The archive file the row came from, in ops.source_files"
+parser_version = "Version of the parser that wrote the row"
+loaded_at = "When the row was written"
+
 [ref.coach_spells]
 about = "Who coached each team when: one row per stretch that one head coach was in charge of a team's games. It is loaded from a seed file kept by hand, because the NBA serves today's coaches only. A game belongs to the spell of its home or away team whose dates hold the game's date in Eastern time. A team has no spell in the weeks between one coach leaving and the next being hired, and it plays no games then. An assistant who stands in for a few games while the head coach is ill or suspended is not recorded."
 key = ["team_id", "from_date"]
@@ -135,6 +257,404 @@ to_date = "The last day the coach was in charge. Null while the coach still is"
 is_interim = "True for a coach who filled in and was never given the job. A coach who began as interim and was then given the job has false, and the note says so"
 note = "How the spell began or ended, in words, with the first or last game when a change came mid-season"
 checked_on = "The day the row was last checked against public sources"
+
+[ref.officials]
+about = "One row per official who has worked a loaded game. The officials builder makes the table again from core.game_officials each time games are loaded."
+key = ["official_id"]
+
+[ref.officials.columns]
+official_id = "The NBA's ID for the official"
+full_name = "Name, as his newest loaded game has it"
+jersey_num = "Number, as his newest loaded game has it"
+first_season = "Starting year of the first season he has a loaded game in. The archive starts with 2021-22, so 2021 at the earliest, whenever his career began"
+source = "Provider of the file his newest game's row came from, as in ops.source_files"
+source_file_id = "The archive file his newest game's row came from, in ops.source_files"
+parser_version = "Version of the parser that wrote that row"
+loaded_at = "When that row was written"
+
+[ref.player_names]
+about = "Another name a source uses for a player, loaded from a seed file kept by hand: a nickname, a given name, a misspelling, or the name of a player ref.players doesn't list. The player names builder reads it. A line never matches a name on its own: the player must also be on the team, or in the game, the name is printed for."
+key = ["source", "name"]
+
+[ref.player_names.columns]
+source = "The provider that uses the name, as in ops.source_files, or all for a name that means the same player in every source"
+name = "The name, first name first, such as Nicolas Claxton for Nic Claxton. It is matched with its case, accents, punctuation and suffix set aside"
+player_id = "The player, by the NBA's ID"
+
+[ref.id_map]
+about = "One row per name a source prints for a player: the player it was matched to and how, or no player while the name waits on the review list. The player names builder makes a source's rows again on each run, from every name in pregame.injury_reports and market.odds. The match that counts is the player_id on each row of those tables, since a name is matched within a team or a game."
+key = ["entity_type", "source", "source_id"]
+
+[ref.id_map.columns]
+entity_type = "player. The teams, games and officials of other sources are matched without this table"
+source = "The provider that prints the name, as in ops.source_files: nba_injury or odds_api"
+source_id = "The name exactly as the source prints it"
+nba_id = "The NBA's ID for the player the name was matched to. Null while the name waits for review, and for a shared name"
+suggested_nba_id = "For a name waiting for review, the nearest player: the one with the same last name wherever the name was printed. It is shown on the review list and never used"
+match_method = "exact, manual, shortened or shared: a match_method in ref.codes. Null while the name waits for review"
+is_verified = "Checked by hand: true for a manual match"
+
+[core.games]
+about = "One row per game on the schedule: preseason, regular season, NBA Cup final, play-in and playoffs. All-Star games, games against teams from outside the NBA and games whose teams aren't set yet are left out."
+key = ["game_id"]
+
+[core.games.columns]
+game_id = "NBA game ID"
+season = "Starting year, such as 2025 for 2025-26"
+season_type = "preseason, regular, cup_final, play_in or playoffs. The NBA Cup's group and knockout games are regular season games; its final counts toward no one's record"
+is_cup = "NBA Cup game"
+game_date = "Eastern date"
+tip_at = "Scheduled tip"
+home_team_id = "Home team"
+away_team_id = "Away team"
+venue_id = "Arena, in ref.venues. Null where the arena isn't in the seed file, as for most preseason sites; the arena's name is then in extra"
+is_neutral_site = "Neutral or international site: the schedule says so, or the arena is not the one where the home team plays most of its home games that season"
+status = "scheduled, in_progress, final or postponed. A status the parser hasn't seen before is stored as it arrived"
+home_score = "Final score"
+away_score = "Final score"
+periods = "4, or more with overtime. Set when the box score is loaded, from the minutes its players add up to"
+schedule_known_at = "When this schedule version was fetched"
+load_status = "none, box_only or full: how much of the game the parsers have loaded. The event tables are filled only at full"
+extra = "Schedule fields with no column of their own: the arena as named, the game's label and subtype, its series text and game number, whether it is played only if necessary, and each team's record and seed going in"
+source = "Provider of the file the row came from, as in ops.source_files"
+source_file_id = "The archive file the row came from, in ops.source_files"
+parser_version = "Version of the parser that wrote the row"
+loaded_at = "When the row was written"
+attendance = "Crowd, from the summary or the live box score. Null where none was counted or neither file is in the archive. Set when the box score is loaded"
+duration_minutes = "How long the game took in real time, tip to final horn, in minutes. Null where no file says. Set when the box score is loaded"
+
+[core.team_games]
+about = "One row per team per game: the team box score plus schedule context. The schedule parser makes the row, the box score parser fills the counts, and the schedule context builder fills the last four columns."
+key = ["game_id", "team_id"]
+
+[core.team_games.columns]
+game_id = "Game"
+team_id = "Team"
+opponent_team_id = "Opponent"
+is_home = "Home team"
+points = "Points scored"
+possessions = "Counted from core.possessions"
+fgm = "Field goals made"
+fga = "Field goals attempted"
+fg3m = "Three-pointers made"
+fg3a = "Three-pointers attempted"
+ftm = "Free throws made"
+fta = "Free throws attempted"
+oreb = "Offensive rebounds"
+dreb = "Defensive rebounds"
+ast = "Assists"
+stl = "Steals"
+blk = "Blocks"
+tov = "Turnovers"
+pf = "Personal fouls"
+rest_days = "Days from the team's previous game of the season to this one, so 1 on the second night of a back-to-back. Null for its first game. Postponed games don't count"
+is_back_to_back = "Second night of a back-to-back"
+travel_miles = "Straight-line distance from the previous game's arena. Null when either arena isn't in ref.venues"
+tz_shift_hours = "Hours this arena's clock is ahead of the previous game's arena, at this game's tip; negative going west. Null when either arena isn't in ref.venues"
+source = "Provider of the file the row came from, as in ops.source_files: the schedule's until the box score is loaded"
+source_file_id = "The archive file the row came from, in ops.source_files"
+parser_version = "Version of the parser that wrote the row"
+loaded_at = "When the row was written"
+team_rebounds = "Rebounds credited to the team and to no player, as when a miss goes out of bounds. Not part of oreb or dreb. From the summary or the live box score; null where neither is in the archive"
+team_turnovers = "Turnovers charged to the team and to no player, such as a shot clock violation. Not part of tov. Null where no summary or live box score is in the archive"
+period_points = "Points in each period, in order, overtimes last. Null where no summary or live box score is in the archive"
+
+[core.player_games]
+about = "One row per player per game, for every player on either team's list that night: those who played, those who dressed and didn't, and those who weren't in uniform. The box score parser replaces a game's rows each time it loads the game."
+key = ["game_id", "player_id"]
+
+[core.player_games.columns]
+game_id = "Game"
+player_id = "Player"
+team_id = "The team he was with that night"
+is_starter = "Started the game"
+status = "played, dnp_coach, inactive or not_with_team, as in ref.codes under player_status. A comment the parser hasn't seen before is stored as it arrived"
+status_reason = "What the box score or the live box score says of a player who didn't play, such as DNP - Coach's Decision or INACTIVE_INJURY - Left Wrist; Sprain. Null where no file says"
+seconds = "Time on the floor, in seconds. Null, like every count below, for a player who didn't play: missing, never zero"
+points = "Points"
+fgm = "Field goals made"
+fga = "Field goals attempted"
+fg3m = "Three-pointers made"
+fg3a = "Three-pointers attempted"
+ftm = "Free throws made"
+fta = "Free throws attempted"
+oreb = "Offensive rebounds"
+dreb = "Defensive rebounds"
+ast = "Assists"
+stl = "Steals"
+blk = "Blocks"
+tov = "Turnovers"
+pf = "Personal fouls"
+plus_minus = "His team's margin while he was on the floor"
+source = "Provider of the file the row came from, as in ops.source_files. A player who wasn't in uniform comes from the summary or the live box score"
+source_file_id = "The archive file the row came from, in ops.source_files"
+parser_version = "Version of the parser that wrote the row"
+loaded_at = "When the row was written"
+
+[core.player_game_stats]
+about = "One row per player per game per statistic, from the tracking and hustle box scores, for players who played. A statistic that wasn't measured has no row, so missing is never mistaken for zero: a file the list of known gaps calls hollow or partial gives no rows, and one it calls flawed gives none for a statistic that is zero for every player."
+key = ["game_id", "player_id", "stat_group", "stat_name"]
+
+[core.player_game_stats.columns]
+game_id = "Game"
+player_id = "Player"
+stat_group = "tracking for the camera-tracking box score, hustle for the hustle box score"
+stat_name = "The statistic, named from the file's field: touches, passes, distance, deflections, contested_shots_3pt, screen_assists, box_outs and so on. Minutes, percentages and what the traditional box score already has are not stored"
+value = "The statistic's value for the game"
+source = "Provider of the file the row came from, as in ops.source_files"
+source_file_id = "The archive file the row came from, in ops.source_files"
+parser_version = "Version of the parser that wrote the row"
+loaded_at = "When the row was written"
+
+[core.player_matchups]
+about = "One row per pairing of an offensive player and the opponent who guarded him in a game, from the matchup box score. A file the list of known gaps calls hollow or partial gives no rows."
+key = ["game_id", "off_player_id", "def_player_id"]
+
+[core.player_matchups.columns]
+game_id = "Game"
+off_player_id = "The player on offense"
+def_player_id = "The opponent guarding him"
+matchup_seconds = "Time the two were matched up, in seconds"
+partial_possessions = "Possessions the two were matched up for, counted in fractions"
+points = "Points the offensive player scored against this defender"
+fgm = "Field goals he made against this defender"
+fga = "Field goals he attempted against this defender"
+fg3m = "Three-pointers he made against this defender"
+fg3a = "Three-pointers he attempted against this defender"
+ast = "Assists he had against this defender"
+tov = "Turnovers he had against this defender"
+extra = "The file's other fields that aren't zero, under statistic names: shares of time, team points, blocks, help defense and switches"
+source = "Provider of the file the row came from, as in ops.source_files"
+source_file_id = "The archive file the row came from, in ops.source_files"
+parser_version = "Version of the parser that wrote the row"
+loaded_at = "When the row was written"
+
+[core.game_officials]
+about = "One row per official per game, from the summary or, where the NBA never filled the summary in, the live box score."
+key = ["game_id", "official_id"]
+
+[core.game_officials.columns]
+game_id = "Game"
+official_id = "The NBA's ID for the official, as in ref.officials"
+role = "Crew chief, referee or umpire. Null for now: neither file says which official had which role"
+full_name = "The official's name as the file has it"
+jersey_num = "The number he wore that night"
+source = "Provider of the file the row came from, as in ops.source_files"
+source_file_id = "The archive file the row came from, in ops.source_files"
+parser_version = "Version of the parser that wrote the row"
+loaded_at = "When the row was written"
+
+[core.player_spells]
+about = "One row per stretch a player spent on the floor, from the rotation file. A game has rows only when its spells put five players a side on the floor at every moment, so who was on the floor is never a guess. For a game with no usable rotation the spells are worked out from the box score's starters and the play-by-play's substitutions, and are loaded only when they add up to every player's box score minutes. The spells_source check in ops.game_loads says which a game's came from."
+key = ["game_id", "player_id", "in_seconds"]
+
+[core.player_spells.columns]
+game_id = "Game"
+player_id = "Player"
+team_id = "His team"
+in_seconds = "When he came on, in seconds of game time from the tip. The file counts tenths of a second"
+out_seconds = "When he went off, in seconds of game time from the tip"
+points = "His points in the spell. Null where the file's points don't add up to the final score, where the list of known gaps calls the file flawed, and where the spells came from the play-by-play"
+point_diff = "His team's margin in the spell. Null wherever points is"
+source = "Provider of the file the row came from, as in ops.source_files"
+source_file_id = "The archive file the row came from, in ops.source_files"
+parser_version = "Version of the parser that wrote the row"
+loaded_at = "When the row was written"
+
+[core.stints]
+about = "One row per stretch of a game with the same ten players on the floor. A new one starts at every change of players and at the start of every period. Filled only for a game that passes the box score test."
+key = ["stint_id"]
+
+[core.stints.columns]
+stint_id = "The game and the stint's order in it, such as 0022500615-007"
+game_id = "Game"
+seq = "Order within the game, from 1"
+start_seconds = "When it starts, in seconds of game time from the tip. The files count tenths of a second"
+end_seconds = "When it ends, in seconds of game time from the tip"
+home_player_ids = "The home five, in order of player ID"
+away_player_ids = "The away five, in order of player ID"
+home_lineup_key = "The home IDs joined by dashes into one string, for grouping a lineup across games"
+away_lineup_key = "The away IDs joined by dashes into one string"
+home_possessions = "The home team's possessions that ended in the stint"
+away_possessions = "The away team's possessions that ended in the stint"
+home_points = "The points of those home possessions. Free throws count for the stint on the floor at the foul, and a technical foul's free throw counts for no stint"
+away_points = "The points of those away possessions"
+start_margin = "The home team's margin on the scoreboard as the stint starts"
+source = "Provider of the file the row came from, as in ops.source_files"
+source_file_id = "The archive file the row came from, in ops.source_files: the game's live play-by-play"
+parser_version = "Version of the parser that wrote the row"
+loaded_at = "When the row was written"
+
+[core.stint_players]
+about = "One row per player per stint, so a player's or a pair's stints are a simple join."
+key = ["stint_id", "player_id"]
+
+[core.stint_players.columns]
+stint_id = "Stint, in core.stints"
+game_id = "Game"
+player_id = "Player"
+team_id = "His team"
+is_home = "True for the home team"
+source = "Provider of the file the row came from, as in ops.source_files"
+source_file_id = "The archive file the row came from, in ops.source_files: the game's live play-by-play"
+parser_version = "Version of the parser that wrote the row"
+loaded_at = "When the row was written"
+
+[core.possessions]
+about = "One row per possession: the unit the simulator steps through. A possession runs until the defense gains the ball or the period ends. Filled only for a game that passes the box score test."
+key = ["possession_id"]
+
+[core.possessions.columns]
+possession_id = "The game and the possession's order in it, such as 0022500615-104"
+game_id = "Game"
+stint_id = "The stint it ended in, which is the stint of its last chance"
+period = "Period"
+start_seconds = "When it starts, in seconds of game time from the tip"
+end_seconds = "When it ends, in seconds of game time from the tip"
+offense_team_id = "Team with the ball"
+defense_team_id = "Defending team"
+start_type = "made_shot, defensive_rebound, live_turnover, dead_ball or period_start, as in ref.codes under possession_start. A made last free throw counts as a made shot"
+end_type = "How its last chance ended: made_fg, missed_fg, turnover, free_throws, jump_ball, period_end, foul or unlogged, as in ref.codes under possession_end. unlogged is in a few games only: the other team has the ball next, the NBA's files have no action that says how, and a line of the corrections file accepts it"
+points = "Points scored. A technical foul's free throw is in no possession"
+fga = "Field goal attempts, as a box score counts them: a heave credited to the team is in none"
+fg3a = "Three-point attempts"
+fta = "Free throws awarded"
+oreb = "Offensive rebounds, the team's own included"
+tov = "Turnovers. Nearly always 0 or 1: a lane violation on a free throw that isn't the last is a turnover that doesn't end the possession"
+start_margin = "The offense's margin at the start"
+is_defense_in_bonus = "True where the defense's next foul gives free throws, at the start. The state of a chance inside the possession is asked of the game state function and never copied from here"
+source = "Provider of the file the row came from, as in ops.source_files"
+source_file_id = "The archive file the row came from, in ops.source_files: the game's live play-by-play"
+parser_version = "Version of the parser that wrote the row"
+loaded_at = "When the row was written"
+
+[core.chances]
+about = "One row per chance: one attempt to score. A possession has one, and one more each time the offense keeps the ball after an offensive rebound or after the free throws of a flagrant, clear-path, take or away-from-play foul. These are the training rows of the possession model, and the ten players on the floor are those of the chance's own stint."
+key = ["chance_id"]
+
+[core.chances.columns]
+chance_id = "The possession and the chance's order in it, such as 0022500615-104-2"
+possession_id = "Possession it belongs to"
+game_id = "Game"
+stint_id = "The stint on the floor at the action that ended the chance. For free throws, the stint at the foul"
+seq = "Order within the possession, from 1"
+start_seconds = "When the offense gained the ball or secured the offensive rebound, in seconds of game time from the tip"
+end_seconds = "The time of the shot, the turnover or the foul"
+start_type = "The possession's start type for its first chance, then offensive_rebound, or dead_ball after free throws that leave the offense the ball"
+end_type = "made_fg, missed_fg, turnover, free_throws, jump_ball, period_end, foul or unlogged, as in ref.codes under possession_end"
+player_id = "Who ended the chance: the shooter, the player fouled or the player who lost the ball. Null for a team turnover and for a heave the feed keeps apart"
+zone = "Shot zone of the attempt, as in ref.codes under shot_zone. For a foul on a missed shot it is the feed's own label on the foul, where it has one. Null where there was no attempt, and for a heave the feed keeps apart"
+shot_value = "2 or 3. For a foul on a missed shot, the number of free throws"
+is_made = "True for a made shot, false for a miss, null where no shot was taken"
+is_shooting_foul = "True where the attempt drew a shooting foul"
+turnover_type = "live where a steal is credited, else dead. Null where the chance didn't end in a turnover"
+assist_player_id = "Who assisted a made shot"
+block_player_id = "Who blocked a missed shot"
+steal_player_id = "Who stole the ball"
+foul_player_id = "The defender charged with the shooting foul"
+other_foul_actions = "The action_number in core.events of each non-shooting foul by the defense during the chance, among them one that sent the offense to the line"
+fta = "Free throws awarded"
+ftm = "Free throws made"
+rebound_type = "offensive, defensive, team_offensive or team_defensive, as in ref.codes under rebound_type. Null where no rebound followed. A dead-ball rebound, after a missed first free throw, is left out"
+rebound_player_id = "The rebounder. Null for a team rebound"
+is_sub_during_fts = "True where players were substituted during the free throws, so the rebound of a missed last one is left out of the rebound fits"
+is_heave = "True where the chance ended in an end-of-period heave: an action the feed logs as one, or an attempt from 36 feet or more with 3 seconds or less left"
+source = "Provider of the file the row came from, as in ops.source_files"
+source_file_id = "The archive file the row came from, in ops.source_files: the game's live play-by-play"
+parser_version = "Version of the parser that wrote the row"
+loaded_at = "When the row was written"
+
+[core.events]
+about = "One row per action of a game's play-by-play, in the live feed's words, with the NBA's later fixes on it. Filled only for a game that passes the box score test."
+key = ["game_id", "action_number"]
+
+[core.events.columns]
+game_id = "Game"
+action_number = "The feed's ID for the action. IDs can have gaps. An action put in from the NBA's second play-by-play has that file's number"
+order_number = "The feed's order of play. Actions are sorted by it, then by action_number"
+period = "Period"
+clock_seconds = "Left in the period"
+elapsed_seconds = "Game time from the tip, with 720 seconds a quarter and 300 an overtime"
+wall_clock_at = "Real time of the action. Null for an action put in from the second play-by-play"
+team_id = "Team credited"
+action_type = "What happened, as in ref.codes under action_type"
+sub_type = "The detail, such as jump_shot, 1_of_2 or, for a foul, a code in ref.codes under foul_type"
+qualifiers = "The feed's tags, such as fastbreak or 2ndchance"
+player_id = "Main player. Null for an action credited to the team"
+assist_player_id = "Who assisted"
+block_player_id = "Who blocked the shot"
+steal_player_id = "Who stole the ball"
+foul_drawn_player_id = "Who drew the foul"
+official_id = "The official who made the call"
+x_ft = "Where a shot was taken, in feet from the basket attacked, across the court"
+y_ft = "Where a shot was taken, in feet from the basket attacked, out toward midcourt"
+area = "The feed's own zone label. Kept, and used only for a foul on a missed shot"
+shot_distance_ft = "Shot distance, as the feed gives it"
+shot_value = "2 or 3"
+is_made = "True for a made shot or free throw, false for a miss"
+home_score = "The home team's score after the action"
+away_score = "The away team's score after the action"
+possession_id = "The possession the action is in. Null for a technical foul's free throw"
+stint_id = "The stint on the floor at the action"
+description = "The feed's words. For a fixed action, the second play-by-play's"
+extra = "The feed's fields that have no column, under their names in snake case"
+source = "Provider of the file the row came from, as in ops.source_files"
+source_file_id = "The archive file the row came from, in ops.source_files: the game's live play-by-play"
+parser_version = "Version of the parser that wrote the row"
+loaded_at = "When the row was written"
+
+[pregame.injury_reports]
+about = "One row per player per published injury report, and one row for each team that hadn't filed when the report came out. A report lists the games of its day and the next. Rows of a game that isn't on the schedule, such as one that was postponed, are left out."
+key = ["report_at", "game_id", "team_id", "player_name_raw"]
+
+[pregame.injury_reports.columns]
+report_at = "The time printed at the top of the report, which is when its rows became known. Not the time in the file's name, and not when the file was fetched"
+game_id = "Game, matched by the Eastern date and the two teams the report prints"
+team_id = "The player's team"
+player_id = "Player. Null until the name is matched, and on a not_submitted row"
+player_name_raw = "The name as printed, last name first, such as Irving, Kyrie. Empty on a not_submitted row"
+status = "out, doubtful, questionable, probable or available, or not_submitted for a team that hasn't filed: an injury_status in ref.codes"
+reason = "The reason as printed, with a wrapped reason joined into one line. Null on a not_submitted row"
+reason_category = "injury, illness, rest, g_league, personal, suspension or other, set from the keywords in ref.reason_keywords. Null where the report gives no reason or no keyword fits"
+source = "Provider of the file the row came from, as in ops.source_files"
+source_file_id = "The archive file the row came from, in ops.source_files: the newest copy of the report"
+parser_version = "Version of the parser that wrote the row"
+loaded_at = "When the row was written"
+
+[pregame.referee_assignments]
+about = "One row per official per game per saved version of the NBA's referee assignments page, which is saved each time it changes. A game that no saved page lists gets its officials from the box score, as rows marked is_backfill: every game before the page was collected, and any game day the collector missed."
+key = ["game_id", "official_name_raw", "known_at"]
+
+[pregame.referee_assignments.columns]
+game_id = "Game, matched by the day the page shows and the two teams it names"
+official_id = "The NBA's ID for the official, as in ref.officials, matched by name, and by number where two officials share a name. Null until an official with that name has worked a loaded game"
+official_name_raw = "The official's name as the page writes it, or as the box score has it on a backfill row"
+jersey_num = "The number beside the name"
+role = "crew_chief, referee, umpire or alternate: a referee_role in ref.codes. Null on a backfill row, because the box score lists officials with no role"
+known_at = "When this version of the page was fetched. On a backfill row, 9:00 AM Eastern on the day of the game, which is about when the page posts a day's crews"
+is_backfill = "True for a row copied from the box score because no saved page lists the game"
+source = "Provider of the file the row came from, as in ops.source_files"
+source_file_id = "The archive file the row came from, in ops.source_files: the page, or on a backfill row the box score file that named the official"
+parser_version = "Version of the parser that wrote the row"
+loaded_at = "When the row was written"
+
+[pregame.lineups]
+about = "One row per player per version of a team's entry in the NBA's daily lineups file, and one per player for the lineup the game was played with. The file is saved each time it changes, and a row is written only when a team's entry differs from the one before it, so a version is everything the file said of one team from known_at until the team's next version. The latest version at or before a cutoff is what was known then."
+key = ["game_id", "player_id", "lineup_type", "known_at"]
+
+[pregame.lineups.columns]
+game_id = "Game"
+team_id = "Team"
+player_id = "Player. The file and the box score both give the NBA's ID, so no name is matched"
+lineup_type = "expected, confirmed or actual: a lineup_type in ref.codes. Expected is the five the NBA posts in the morning, confirmed the five it posts about 20 minutes before the tip, and actual the box score. A version of the file is expected until its five is marked confirmed, even once it has the active list"
+is_starter = "In the five. Null in a version that names no five"
+is_active = "On the active list: true or false as the list says, in a version that has the list. Without the list, true for a confirmed starter and null for anyone else, because the file doesn't say. On an actual row, true for a player who dressed"
+known_at = "When the first copy of the file that shows this version was fetched. On a backfill row, 20 minutes before the tip, which is about when starters are confirmed. On an actual row, the tip"
+is_backfill = "True for a row from a copy of the file fetched long after the game, whose known_at is therefore assumed"
+source = "Provider of the file the row came from, as in ops.source_files"
+source_file_id = "The archive file the row came from, in ops.source_files: the first copy that shows the version, or on an actual row the box score file"
+parser_version = "Version of the parser that wrote the row"
+loaded_at = "When the row was written"
 
 [market.books]
 about = "One row per sportsbook, loaded from a seed file. The odds collector asks for the books marked active."
@@ -160,3 +680,43 @@ stat_name = "Box score statistic it settles on, such as margin, total_points, te
 settle_rule = "Name of the pricer function that settles it"
 description = "Readable name"
 collect_group = "game_lines, props_standard, props_alternate or props_first. The collectors' settings say when each group is pulled"
+
+
+[market.odds_snapshots]
+about = "One row per game per saved response from The Odds API that has pre-game prices for the game. A game-line response lists every game and makes a snapshot of each, and a props response is of one game, so a game-line call and a props call at the same time make two snapshots of a game. A game that had started when the prices were taken has no snapshot: by the start time the response gives it, or by its real tip once the play-by-play is loaded."
+key = ["snapshot_id"]
+
+[market.odds_snapshots.columns]
+snapshot_id = "The response's file ID times 1,000, plus the game's place in the response. A snapshot keeps its ID when its file is read again"
+game_id = "Game, matched by the two team names and the Eastern date of the start time the response gives"
+market_set = "game_lines or props: a market_set in ref.codes"
+event_id = "The Odds API's own ID for the game"
+requested_at = "When the collector called"
+snapshot_at = "The time the prices were known. For a live response it is the fetch time. For a bought one it is the time The Odds API gives, which is the latest snapshot it kept at or before the time asked for, usually 4 to 5 minutes before it"
+slot_at = "The time the pull was made for, such as a point on the 15-minute grid. A run's snapshot is the one made for its cutoff, found by this column"
+starts_at = "When the books have the game start, as this response gives it: usually 10 minutes after the time the NBA lists"
+snapshot_label = "morning, afternoon, pre_tip, closing or interval: a snapshot_label in ref.codes. Morning, afternoon and pre_tip are the snapshots made for those times of the game, by slot_at: for game lines the morning cutoff, the game's afternoon cutoff and 15 minutes before its listed tip, and for props 15 minutes after each cutoff, when its run is priced, and 15 minutes before the tip. A live snapshot counts only when fetched within 5 minutes after its slot. Closing is the game's last pre-game snapshot of its market set once the game has started, whatever it was made for, with every snapshot made for the same time: a props close bought in three calls is three closing snapshots. Closing replaces any other label, so find a run's snapshot by slot_at. Every other is interval"
+is_late_close = "True on a closing snapshot taken more than 10 minutes before its start, which means the closing calls were missed. Scoring can leave it out"
+is_historical = "Bought from the historical endpoint"
+credits_used = "Credits charged for the call. The games in a game-line call share them"
+prices = "How many rows of market.odds the snapshot has"
+source = "Provider of the file the row came from, as in ops.source_files"
+source_file_id = "The archive file the row came from, in ops.source_files"
+parser_version = "Version of the parser that wrote the row"
+loaded_at = "When the row was written"
+
+[market.odds]
+about = "One row per price: a book, a market, a player for a player market, an outcome and a line, within a snapshot. Where a book lists one such price twice, the better one for the bettor is kept. The table has no index, and its snapshot says where a row came from."
+key = ["snapshot_id", "book_key", "market_key", "player_name", "outcome", "line"]
+
+[market.odds.columns]
+snapshot_id = "Snapshot, in market.odds_snapshots"
+book_key = "Book, in market.books"
+market_key = "Market, in market.markets"
+player_id = "Player, for a player market. Null for a game market and for a name not yet matched"
+player_name = "The player's name as The Odds API gives it. Null for a game market"
+book_updated_at = "When the book last updated this market"
+outcome = "home, away, over, under, yes or no, or for the market on how the first basket is scored layup, dunk, three_pointer, free_throw or other_shot: an odds_outcome in ref.codes"
+line = "Spread, total or prop line. A spread is from the side of the outcome's team. Null for a moneyline and a yes-or-no prop"
+price_decimal = "Decimal odds: what a stake of 1 returns, the stake included"
+price_american = "American odds as received"

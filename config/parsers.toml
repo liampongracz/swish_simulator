@@ -1,0 +1,25 @@
+# The parsers' settings. The design is in the Parsers tab, section "Inputs".
+
+# The version of each parser and builder. Every row a parser writes carries the version that wrote it.
+# Raise a number by one when that parser's rules change: the files it has read are then read again the
+# next time it runs, so every row comes from the current rules.
+[versions]
+schedule = 1
+reference = 1
+box_scores = 1
+rotation = 1
+events = 3
+injury_reports = 1
+referees = 1
+lineups = 1
+odds = 1
+
+# The injury report parser. Reading one report's PDF takes about a fifth of a second, so a long work
+# list, such as the first load of five seasons, is read by several processes at once.
+[injury_reports]
+workers = 4
+
+# The odds parser. Three seasons of saved responses hold over 50 million prices, so a long work list
+# is read by several processes at once.
+[odds]
+workers = 4

@@ -16,6 +16,7 @@ problem and closes the alert of one that is no longer found.
 - **A labeled odds snapshot was missed.**
 - **Odds credits are under the reserve.**
 - **The disk is nearly full.**
+- **A parser couldn't read a file** that was fetched in the last day.
 
 The checks that need a component that isn't built yet, such as a scored run that was missed, arrive
 with that component.
@@ -28,6 +29,7 @@ from swish.collectors import planner, plans
 from swish.collectors.hosts import HostState
 from swish.collectors.sources import odds
 from swish.common import EASTERN, LANES, Runtime, files
+from swish.parsers import standing as parsers
 from swish.scheduler import awake, due, lanes, phone, run_log
 from swish.scheduler.alerts import Alert, Book, Level, Problem
 from swish.scheduler.run_log import Run
@@ -358,6 +360,35 @@ def disk_low(runtime: Runtime, now: datetime, book: Book) -> list[Problem]:
     ]
 
 
+# What each parser calls its files, for a message.
+_FILES = {
+    "injury_reports": "injury report",
+    "referees": "copy of the referee page",
+    "lineups": "copy of the lineups file",
+    "odds": "odds response",
+}
+
+
+def parse_failed(runtime: Runtime, now: datetime, book: Book) -> list[Problem]:
+    """A file fetched in the last day that its parser couldn't read, from the list the parsers keep
+    in a file. A pre-game file is wanted today, so it speaks at once. The others wait for the morning."""
+    problems = []
+    for failed in parsers.read_failures(runtime.paths):
+        thing = _FILES.get(failed.parser, f"{failed.parser} file")
+        count = f"{failed.files:,} {thing}s" if failed.files != 1 else f"1 {thing}"
+        newest = "It is" if failed.files == 1 else "The newest is"
+        problems.append(
+            Problem(
+                f"parse_failed/{failed.parser}",
+                "now" if failed.parser in parsers.PREGAME else "morning",
+                f"{count} fetched in the last day couldn't be read, so nothing of "
+                f"{'it' if failed.files == 1 else 'them'} is in the tables. {newest} {failed.newest}: "
+                f"{failed.error or 'no reason was kept'}",
+            )
+        )
+    return problems
+
+
 CHECKS: dict[str, Check] = {
     "lane_stopped": lane_stopped,
     "job_gave_up": job_gave_up,
@@ -367,6 +398,7 @@ CHECKS: dict[str, Check] = {
     "snapshot_missed": snapshot_missed,
     "credits_low": credits_low,
     "disk_low": disk_low,
+    "parse_failed": parse_failed,
 }
 
 

@@ -1,0 +1,36 @@
+keyword,reason_category,sort_order
+g league,g_league,10
+suspension,suspension,20
+personal,personal,30
+family,personal,31
+rest,rest,40
+management,rest,41
+maintenance,rest,42
+traumatic,injury,50
+concussion,injury,51
+illness,illness,60
+ilness,illness,61
+covid,illness,62
+health and safety,illness,63
+health & safety,illness,64
+respiratory,illness,65
+flu,illness,66
+influenza,illness,67
+cold,illness,68
+virus,illness,69
+infection,illness,70
+migraine,illness,71
+headache,illness,72
+gastroenteritis,illness,73
+gastrointestinal,illness,74
+stomach,illness,75
+strep,illness,76
+pharyngitis,illness,77
+congestion,illness,78
+asthma,illness,79
+allergic,illness,80
+reconditioning,injury,90
+not with team,other,100
+trade,other,101
+ineligible,other,102
+decision,other,103

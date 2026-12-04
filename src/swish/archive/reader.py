@@ -97,6 +97,15 @@ def saved_in_season(paths: Paths, source: str, endpoint: str, season: str | None
     return sorted(found, key=lambda companion: (companion.fetched_at, companion.file_id))
 
 
+def companion_of(paths: Paths, manifest_path: str) -> Companion:
+    """The companion of a file the manifest lists, from the path the manifest has for it, which is
+    below the data folder. ``paths`` are those of the archive of record, ``Paths.of_record``: in dev
+    the manifest lists the live archive's files.
+    """
+    file = paths.data / manifest_path
+    return read_companion(file.with_name(layout.companion_name(file.name)))
+
+
 def file_of(paths: Paths, companion: Companion) -> Path:
     """Where the companion's file is on disk."""
     return paths.archive / companion.path

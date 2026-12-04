@@ -1,0 +1,51 @@
+name,city,venue_id,nba_arena_id
+State Farm Arena,Atlanta,650,650
+TD Garden,Boston,17,17
+Barclays Center,Brooklyn,461,461
+Spectrum Center,Charlotte,9,9
+United Center,Chicago,66,66
+Rocket Arena,Cleveland,1000144,1000144
+Rocket Mortgage FieldHouse,Cleveland,1000144,1000006
+American Airlines Center,Dallas,193,193
+Ball Arena,Denver,1000046,1000046
+Little Caesars Arena,Detroit,624,624
+Chase Center,San Francisco,1000011,1000011
+Toyota Center,Houston,215,215
+Gainbridge Fieldhouse,Indianapolis,1000063,1000063
+Intuit Dome,Inglewood,1000137,1000137
+Crypto.com Arena,Los Angeles,1000069,1000069
+STAPLES Center,Los Angeles,1000069,137
+FedExForum,Memphis,242,242
+Kaseya Center,Miami,1000100,1000100
+FTX Arena,Miami,1000100,1000050
+Miami-Dade Arena,Miami,1000100,1000094
+Fiserv Forum,Milwaukee,642,642
+Target Center,Minneapolis,61,61
+Smoothie King Center,New Orleans,160,160
+Madison Square Garden,New York,30,30
+Paycom Center,Oklahoma City,1000052,1000052
+Kia Center,Orlando,1000125,1000125
+Amway Center,Orlando,1000125,430
+Xfinity Mobile Arena,Philadelphia,1000152,1000152
+Wells Fargo Center,Philadelphia,1000152,419
+Mortgage Matchup Center,Phoenix,1000159,1000159
+Footprint Center,Phoenix,1000159,1000051
+PHX Arena,Phoenix,1000159,1000145
+Moda Center,Portland,51,51
+Golden 1 Center,Sacramento,609,609
+Frost Bank Center,San Antonio,1000118,1000118
+AT&T Center,San Antonio,1000118,199
+Scotiabank Arena,Toronto,643,643
+Delta Center,Salt Lake City,1000106,1000106
+Vivint Arena,Salt Lake City,1000106,1000048
+Capital One Arena,Washington,77,77
+T-Mobile Arena,Las Vegas,606,606
+Moody Center,Austin,1000080,1000080
+Alamodome,San Antonio,1,1
+Accor Arena,Paris,1000081,1000081
+Arena CDMX,Mexico City,1000121,1000121
+Mexico City Arena,"Mexico City, Mexico",1000121,465
+The O2 Arena,London,315,315
+Uber Arena,Berlin,1000153,1000153
+Co-op Live,Manchester,9000001,
+Hinkle Fieldhouse,Indianapolis,9000002,

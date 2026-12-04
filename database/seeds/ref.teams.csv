@@ -1,0 +1,31 @@
+team_id,abbreviation,city,name,conference,division,home_venue_id
+1610612737,ATL,Atlanta,Hawks,East,Southeast,650
+1610612738,BOS,Boston,Celtics,East,Atlantic,17
+1610612739,CLE,Cleveland,Cavaliers,East,Central,1000144
+1610612740,NOP,New Orleans,Pelicans,West,Southwest,160
+1610612741,CHI,Chicago,Bulls,East,Central,66
+1610612742,DAL,Dallas,Mavericks,West,Southwest,193
+1610612743,DEN,Denver,Nuggets,West,Northwest,1000046
+1610612744,GSW,Golden State,Warriors,West,Pacific,1000011
+1610612745,HOU,Houston,Rockets,West,Southwest,215
+1610612746,LAC,LA,Clippers,West,Pacific,1000137
+1610612747,LAL,Los Angeles,Lakers,West,Pacific,1000069
+1610612748,MIA,Miami,Heat,East,Southeast,1000100
+1610612749,MIL,Milwaukee,Bucks,East,Central,642
+1610612750,MIN,Minnesota,Timberwolves,West,Northwest,61
+1610612751,BKN,Brooklyn,Nets,East,Atlantic,461
+1610612752,NYK,New York,Knicks,East,Atlantic,30
+1610612753,ORL,Orlando,Magic,East,Southeast,1000125
+1610612754,IND,Indiana,Pacers,East,Central,1000063
+1610612755,PHI,Philadelphia,76ers,East,Atlantic,1000152
+1610612756,PHX,Phoenix,Suns,West,Pacific,1000159
+1610612757,POR,Portland,Trail Blazers,West,Northwest,51
+1610612758,SAC,Sacramento,Kings,West,Pacific,609
+1610612759,SAS,San Antonio,Spurs,West,Southwest,1000118
+1610612760,OKC,Oklahoma City,Thunder,West,Northwest,1000052
+1610612761,TOR,Toronto,Raptors,East,Atlantic,643
+1610612762,UTA,Utah,Jazz,West,Northwest,1000106
+1610612763,MEM,Memphis,Grizzlies,West,Southwest,242
+1610612764,WAS,Washington,Wizards,East,Southeast,77
+1610612765,DET,Detroit,Pistons,East,Central,624
+1610612766,CHA,Charlotte,Hornets,East,Southeast,9

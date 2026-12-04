@@ -10,6 +10,7 @@ from swish.archive.errors import ArchiveError
 from swish.archive.layout import game_label
 from swish.archive.manifest import SyncReport, load_pending, sync
 from swish.archive.reader import (
+    companion_of,
     file_of,
     newest,
     problem_with,
@@ -34,6 +35,7 @@ __all__ = [
     "Unchanged",
     "check_files",
     "companion_files",
+    "companion_of",
     "content_hash",
     "file_of",
     "game_label",

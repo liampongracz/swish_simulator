@@ -8,6 +8,8 @@ import pytest
 
 from swish.collectors.hosts import HostState
 from swish.common import LANES, Runtime, files
+from swish.parsers import standing
+from swish.parsers.standing import FailedFiles
 from swish.scheduler import alerts, awake, lanes, watch
 from swish.scheduler.alerts import Book, Problem
 from tests.helpers import FakeClock
@@ -339,3 +341,39 @@ def test_a_check_that_breaks_leaves_its_alerts_open_and_the_others_working(
     assert broke == ["The disk_low check broke: OSError: the disk went away"]
     assert "disk_low" not in checked and "credits_low" in checked
     assert [(alert.key, alert.open) for alert in book.alerts] == [("disk_low", True), ("credits_low", False)]
+
+
+def test_a_file_a_parser_could_not_read_is_told_of_at_once_when_it_is_a_pregame_file(
+    runtime: Runtime,
+) -> None:
+    book = Book(watched_at=NOON - MINUTE)
+    # The parsers haven't written their list yet.
+    assert watch.parse_failed(runtime, NOON, book) == []
+
+    report = "archive/nba_injury/injury_report/2026-27/2026-11-19/report-1130AM_20261119T163004Z.pdf"
+    standing.keep_failures(
+        runtime.paths,
+        [
+            FailedFiles("box_scores", 2, "archive/nba_stats/boxscoresummaryv3/x.json", None),
+            FailedFiles("injury_reports", 1, report, "The report's header isn't the seven columns."),
+        ],
+        NOON,
+    )
+
+    games, injuries = watch.parse_failed(runtime, NOON, book)
+    assert (games.key, games.level) == ("parse_failed/box_scores", "morning")
+    assert games.message == (
+        "2 box_scores files fetched in the last day couldn't be read, so nothing of them is in the tables. "
+        "The newest is archive/nba_stats/boxscoresummaryv3/x.json: no reason was kept"
+    )
+    assert (injuries.key, injuries.level) == ("parse_failed/injury_reports", "now")
+    assert injuries.message == (
+        "1 injury report fetched in the last day couldn't be read, so nothing of it is in the tables. "
+        f"It is {report}: The report's header isn't the seven columns."
+    )
+    assert ("parse_failed/injury_reports", "now") in watched(runtime, book, NOON)
+
+    # Once the parsers' list no longer has it, the alert closes.
+    standing.keep_failures(runtime.paths, [], NOON + MINUTE)
+    assert watched(runtime, book, NOON + MINUTE) == []
+    assert book.open_alerts() == []

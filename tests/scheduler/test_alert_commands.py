@@ -232,6 +232,8 @@ def test_health_prints_the_summary_and_keeps_it(runtime: Runtime) -> None:
     assert result.output.splitlines() == [
         "Health summary for 2026-11-19",
         "  warn pulls          2026-11-18 has no plan.",
+        "  ok   games",
+        "  ok   names",
         "  ok   credits",
         "  fail lanes          Cron is not starting: fetch, react, run, bulk.",
         "  ok   morning_chain",
@@ -241,6 +243,8 @@ def test_health_prints_the_summary_and_keeps_it(runtime: Runtime) -> None:
     ]
     assert [item.item for item in health.read(runtime.paths, DAY) or []] == [
         "pulls",
+        "games",
+        "names",
         "credits",
         "lanes",
         "morning_chain",
@@ -255,8 +259,10 @@ def test_health_prints_the_summary_and_keeps_it(runtime: Runtime) -> None:
         (DAY, "credits", "ok"),
         (DAY, "disk", "ok"),
         (DAY, "game_files", "ok"),
+        (DAY, "games", "ok"),
         (DAY, "lanes", "fail"),
         (DAY, "morning_chain", "ok"),
+        (DAY, "names", "ok"),
         (DAY, "pulls", "warn"),
     ]
 

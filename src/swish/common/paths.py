@@ -353,6 +353,11 @@ class Paths:
         return self.state / "odds_credits.json"
 
     @property
+    def parse_failures_file(self) -> Path:
+        """The files fetched lately that a parser couldn't read, as the parsers last counted them."""
+        return self.state / "parse_failures.json"
+
+    @property
     def odds_backfill_log(self) -> Path:
         """The asks of the odds backfill that The Odds API answered without anything to save, one to a
         line, so that a later run doesn't ask them again."""
@@ -393,6 +398,11 @@ class Paths:
     @property
     def data_dictionary_file(self) -> Path:
         return self.checkout / "database" / "data_dictionary.toml"
+
+    @property
+    def corrections_file(self) -> Path:
+        """The corrections kept by hand for single games, which the games loader reads."""
+        return self.checkout / "database" / "corrections.toml"
 
     def writable(self, target: Path) -> Path:
         """Return ``target`` if this environment may write there, and raise if it may not.

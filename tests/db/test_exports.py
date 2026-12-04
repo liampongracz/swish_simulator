@@ -82,7 +82,7 @@ def test_an_export_brought_into_a_new_database_matches_the_original(home: Path, 
     with visit(second) as db, transaction(db):
         db.execute("UPDATE ops.health_checks SET status = 'warn' WHERE check_date = DATE '2026-11-02'")
         db.execute("DELETE FROM market.books WHERE book_key = (SELECT min(book_key) FROM market.books)")
-    books = made.tables[0].rows
+    [books] = [table.rows for table in made.tables if table.name == "market.books"]
     assert differences(second, made) == [
         f"market.books has {books - 1} rows here and had {books} in the original.",
         "ops.health_checks has the same number of rows as the original, with different values.",
@@ -131,17 +131,15 @@ def test_a_table_built_from_the_archive_is_set_apart_and_not_called_a_difference
     migrate(second)
     import_schemas(second, made)
     # No seed file was loaded here, so the seeded tables stand in for tables the parsers build.
-    books, markets = (table.rows for table in made.tables if table.schema == "market")
-    (spells,) = (table.rows for table in made.tables if table.schema == "ref")
-    names = ["market.books", "market.markets", "ref.coach_spells"]
+    rows = {table.name: table.rows for table in made.tables if table.file is None and table.rows}
+    names = sorted(rows)
+    assert {"market.books", "market.markets", "ref.coach_spells"} <= set(names)
 
     assert differences(second, made) == [
-        f"market.books has 0 rows here and had {books} in the original.",
-        f"market.markets has 0 rows here and had {markets} in the original.",
-        f"ref.coach_spells has 0 rows here and had {spells} in the original.",
+        f"{name} has 0 rows here and had {rows[name]} in the original." for name in names
     ]
     assert differences(second, made, seeded={"market.books"}) == [
-        f"market.books has 0 rows here and had {books} in the original."
+        f"market.books has 0 rows here and had {rows['market.books']} in the original."
     ]
     assert differences(second, made, seeded=set()) == []
     assert [table.name for table in built_from_the_archive(made, set())] == names

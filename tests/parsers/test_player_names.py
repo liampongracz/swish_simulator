@@ -1,0 +1,492 @@
+"""The player names builder: every name on an injury report and in the prop odds gets the one player
+it fits on the team, or in the game, it is printed for, and the names that fit nobody wait for review."""
+
+from datetime import UTC, date, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from swish.common import OddsSettings, Paths
+from swish.common.settings import load_settings
+from swish.parsers.builders.player_names import INJURIES, ODDS, Waiting, build
+from swish.parsers.load_games import Versions, load_games
+from swish.parsers.load_injuries import load_injury_reports
+from swish.parsers.load_odds import load_odds
+from swish.parsers.names import EXACT, MANUAL, SHARED, SHORTENED
+from tests.helpers import FakeClock
+from tests.parsers.helpers import (
+    HORNETS,
+    MAVERICKS,
+    NOW,
+    ODDS_API,
+    PROPS_FIRST,
+    PROPS_PRE_TIP,
+    REPORT_SPURS,
+    ROCKETS,
+    SPURS_ROCKETS,
+    SUNS,
+    WIZARDS,
+    SavedGame,
+    changed,
+    database,
+    game_players,
+    injury_report,
+    list_in_box_score,
+    list_in_lineup,
+    list_players,
+    raw,
+    rows,
+    save,
+    save_game,
+    schedule_game,
+)
+
+SIXERS, PISTONS, BULLS = 1610612755, 1610612765, 1610612741
+# Phoenix at Philadelphia, the same evening as San Antonio at Houston and on the same injury report.
+SUNS_SIXERS = SavedGame("0022500613", 2025, date(2026, 1, 20), SUNS, SIXERS, 0, 116, 110)
+# Three games of the season before, each with a player its home or away team listed that night:
+# Charlotte had Mark Williams, Washington had Bub Carrington and Houston had Jalen Green.
+HORNETS_PISTONS = SavedGame("0022400469", 2024, date(2025, 1, 3), HORNETS, PISTONS, 0, 94, 98)
+BULLS_WIZARDS = SavedGame("0022400456", 2024, date(2025, 1, 1), BULLS, WIZARDS, 0, 107, 125)
+MAVERICKS_ROCKETS = SavedGame("0022400460", 2024, date(2025, 1, 1), MAVERICKS, ROCKETS, 0, 99, 110)
+MARK_WILLIAMS, BUB_CARRINGTON, JALEN_GREEN, JEFF_GREEN = 1631109, 1642267, 1630224, 201145
+KEVIN_DURANT, JABARI_SMITH, JOSH_OKOGIE = 201142, 1631095, 1629006
+
+# The nine players the saved report lists for San Antonio at Houston, as it prints them.
+REPORTED = {
+    "Ingram, Harrison": 1631127,
+    "Jones Garcia, David": 1642357,
+    "Umude, Stanley": 1630649,
+    "Vassell, Devin": 1630170,
+    "Adams, Steven": 203500,
+    "Crawford, Isaiah": 1642384,
+    "Eason, Tari": 1631106,
+    "Newton, Tristen": 1641803,
+    "VanVleet, Fred": 1627832,
+}
+
+FETCHED = datetime(2026, 12, 2, 5, 44, 41, tzinfo=UTC)
+BOUGHT = datetime(2026, 11, 25, 3, 34, 41, tzinfo=UTC)
+PRE_TIP = datetime(2026, 1, 21, 0, 45, tzinfo=UTC)
+LATER = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
+
+INJURY_PLAYERS = "SELECT player_name_raw, player_id FROM pregame.injury_reports ORDER BY player_name_raw"
+PROP_PLAYERS = (
+    "SELECT DISTINCT player_name, player_id FROM market.odds WHERE player_name IS NOT NULL ORDER BY ALL"
+)
+ID_MAP = (
+    "SELECT source_id, nba_id, suggested_nba_id, match_method, is_verified FROM ref.id_map "
+    "WHERE entity_type = 'player' AND source = ? ORDER BY source_id"
+)
+
+
+@pytest.fixture
+def paths(tmp_path: Path) -> Paths:
+    return database(tmp_path)
+
+
+@pytest.fixture
+def rules(paths: Paths) -> OddsSettings:
+    return load_settings(paths).collectors.odds
+
+
+def save_spurs_rockets(paths: Paths) -> None:
+    """Put San Antonio at Houston on the schedule with its files waiting, and its players in
+    ref.players."""
+    save_game(paths, FakeClock(datetime(2026, 1, 21, 9, tzinfo=UTC)), SPURS_ROCKETS)
+    list_players(paths, game_players(SPURS_ROCKETS))
+
+
+def load_the_game(paths: Paths) -> None:
+    report = load_games(paths, Versions(box_scores=1, rotation=1, events=1), LATER)
+    assert not report.failures
+
+
+def load_report(paths: Paths) -> None:
+    """Load the saved injury report: the rows of the games on the schedule."""
+    save(
+        paths,
+        FakeClock(FETCHED),
+        "injury_report",
+        injury_report(REPORT_SPURS),
+        source="nba_injury",
+        season="2025-26",
+        label="report-0530PM",
+        params={"report": "0530PM"},
+        game_date=SPURS_ROCKETS.day,
+        extension="pdf",
+    )
+    report = load_injury_reports(paths, 1, LATER)
+    assert report.loaded == 1 and not report.failures
+
+
+def load_props(
+    paths: Paths, rules: OddsSettings, name: str = PROPS_PRE_TIP, content: bytes | None = None
+) -> None:
+    """Load a saved props response, or an altered one."""
+    seconds = 1 if name == PROPS_FIRST else 0
+    save(
+        paths,
+        FakeClock(BOUGHT.replace(second=BOUGHT.second + seconds)),
+        "historical_event_odds",
+        raw(name) if content is None else content,
+        source=ODDS_API,
+        params={"date": str(PRE_TIP)},
+        game_date=SPURS_ROCKETS.day,
+        is_backfill=True,
+        slot_at=PRE_TIP,
+    )
+    report = load_odds(paths, 1, rules, LATER)
+    assert not report.failures
+
+
+def printed_as(name: str, was: str, now: str) -> bytes:
+    """A saved props response with one player's name printed another way."""
+
+    def rename(response: Any) -> None:
+        for book in response["data"]["bookmakers"]:
+            for market in book["markets"]:
+                for outcome in market["outcomes"]:
+                    if outcome.get("description") == was:
+                        outcome["description"] = now
+
+    return changed(raw(name), rename)
+
+
+def report_row(paths: Paths, game: SavedGame, team_id: int, name: str) -> None:
+    """Put one row of an injury report into pregame.injury_reports, as the injury report parser would."""
+    rows(
+        paths,
+        "INSERT INTO pregame.injury_reports (report_at, game_id, team_id, player_name_raw, status, source, "
+        "source_file_id, parser_version, loaded_at) VALUES (?, ?, ?, ?, 'out', 'nba_injury', 0, 1, ?) "
+        "RETURNING game_id",
+        datetime.combine(game.day, datetime.min.time(), UTC),
+        game.game_id,
+        team_id,
+        name,
+        NOW,
+    )
+
+
+def players_of(paths: Paths, sql: str) -> dict[str, int | None]:
+    return dict(rows(paths, sql))
+
+
+def waiting(found: list[Waiting], name: str) -> Waiting:
+    [one] = [each for each in found if each.name == name]
+    return one
+
+
+# The pass condition of step R7: a stored game loads with every name matched or on the review list.
+
+
+def test_every_name_of_a_stored_game_gets_its_player(paths: Paths, rules: OddsSettings) -> None:
+    save_spurs_rockets(paths)
+    load_the_game(paths)
+    load_report(paths)
+    load_props(paths, rules)
+    [(prices,)] = rows(paths, "SELECT count(*) FROM market.odds WHERE player_name IS NOT NULL")
+    assert players_of(paths, INJURY_PLAYERS) == dict.fromkeys(REPORTED)
+
+    built = build(paths)
+
+    assert not built.no_players
+    reports, props = built.sources[INJURIES], built.sources[ODDS]
+    assert (reports.names, dict(reports.matched), reports.waiting) == (9, {EXACT: 9}, [])
+    assert (reports.rows, reports.rows_without, reports.rows_changed) == (9, 0, 9)
+    assert (props.names, dict(props.matched), props.waiting) == (17, {EXACT: 17}, [])
+    assert (props.rows, props.rows_without, props.rows_changed) == (prices, 0, prices)
+
+    # Each row has the player the box score and its list of inactive players give that name.
+    assert players_of(paths, INJURY_PLAYERS) == REPORTED
+    by_name = {name: player_id for player_id, name in game_players(SPURS_ROCKETS).items()}
+    in_props = players_of(paths, PROP_PLAYERS)
+    assert len(in_props) == 17
+    # The books print Jabari Smith Jr. with no period, and the NBA with one.
+    assert in_props.pop("Jabari Smith Jr") == JABARI_SMITH == by_name["Jabari Smith Jr."]
+    assert in_props == {name: by_name[name] for name in in_props}
+    assert in_props["Kevin Durant"] == KEVIN_DURANT
+    # A price of a game market names no player and gets none.
+    assert rows(
+        paths, "SELECT count(*) FROM market.odds WHERE player_name IS NULL AND player_id IS NOT NULL"
+    ) == [(0,)]
+
+    assert rows(paths, ID_MAP, INJURIES) == [
+        (name, str(player_id), None, EXACT, False) for name, player_id in sorted(REPORTED.items())
+    ]
+    in_map = rows(paths, ID_MAP, ODDS)
+    assert len(in_map) == 17
+    assert ("Jabari Smith Jr", str(JABARI_SMITH), None, EXACT, False) in in_map
+
+
+def test_a_second_run_changes_no_row(paths: Paths, rules: OddsSettings) -> None:
+    save_spurs_rockets(paths)
+    load_the_game(paths)
+    load_report(paths)
+    load_props(paths, rules)
+    build(paths)
+    before = rows(paths, ID_MAP, INJURIES), rows(paths, ID_MAP, ODDS)
+
+    built = build(paths)
+
+    assert [found.rows_changed for found in built.sources.values()] == [0, 0]
+    assert (rows(paths, ID_MAP, INJURIES), rows(paths, ID_MAP, ODDS)) == before
+    assert players_of(paths, INJURY_PLAYERS) == REPORTED
+
+
+def test_one_source_can_be_matched_alone(paths: Paths, rules: OddsSettings) -> None:
+    save_spurs_rockets(paths)
+    load_the_game(paths)
+    load_report(paths)
+    load_props(paths, rules)
+
+    built = build(paths, [ODDS])
+
+    assert list(built.sources) == [ODDS]
+    assert players_of(paths, INJURY_PLAYERS) == dict.fromkeys(REPORTED)
+    assert rows(paths, ID_MAP, INJURIES) == []
+    assert len(rows(paths, ID_MAP, ODDS)) == 17
+
+
+# A name is looked for among the players a team has listed, so it waits until a game lists him.
+
+
+def test_a_name_waits_until_a_game_lists_the_player_and_then_reaches_the_rows_already_loaded(
+    paths: Paths, rules: OddsSettings
+) -> None:
+    # The report and the props are loaded before the game is: no box score lists anyone yet.
+    save_spurs_rockets(paths)
+    load_report(paths)
+    load_props(paths, rules)
+
+    early = build(paths)
+
+    reports, props = early.sources[INJURIES], early.sources[ODDS]
+    assert (dict(reports.matched), len(reports.waiting), reports.rows_without) == ({}, 9, 9)
+    assert (dict(props.matched), len(props.waiting), props.rows_without) == ({}, 17, props.rows)
+    assert waiting(reports.waiting, "VanVleet, Fred") == Waiting(INJURIES, "VanVleet, Fred", 1, 2025, 2025)
+    assert players_of(paths, INJURY_PLAYERS) == dict.fromkeys(REPORTED)
+    assert rows(paths, ID_MAP, INJURIES) == [(name, None, None, None, False) for name in sorted(REPORTED)]
+
+    load_the_game(paths)
+    later = build(paths)
+
+    assert later.sources[INJURIES].rows_changed == 9 and later.sources[INJURIES].waiting == []
+    assert later.sources[ODDS].rows_changed == props.rows and later.sources[ODDS].waiting == []
+    assert players_of(paths, INJURY_PLAYERS) == REPORTED
+
+
+def test_a_lineup_lists_a_player_as_a_box_score_does(paths: Paths) -> None:
+    save_spurs_rockets(paths)
+    load_report(paths)
+    list_in_lineup(paths, SPURS_ROCKETS, ROCKETS, REPORTED["VanVleet, Fred"])
+
+    built = build(paths, [INJURIES])
+
+    assert dict(built.sources[INJURIES].matched) == {EXACT: 1}
+    assert players_of(paths, INJURY_PLAYERS)["VanVleet, Fred"] == REPORTED["VanVleet, Fred"]
+
+
+def test_a_report_can_name_a_player_under_a_team_before_a_game_lists_him_there(paths: Paths) -> None:
+    # Phoenix has listed nobody yet. Mark Williams was a Hornet the season before, and nobody else in
+    # the two seasons has his name. The 76ers on the report are in no list at all.
+    save_spurs_rockets(paths)
+    schedule_game(paths, SUNS_SIXERS, venue_id=None)
+    schedule_game(paths, HORNETS_PISTONS, venue_id=None)
+    list_players(paths, {MARK_WILLIAMS: "Mark Williams"})
+    list_in_box_score(paths, HORNETS_PISTONS, HORNETS, MARK_WILLIAMS)
+    load_report(paths)
+
+    built = build(paths, [INJURIES])
+
+    found = players_of(paths, INJURY_PLAYERS)
+    assert found["Williams, Mark"] == MARK_WILLIAMS
+    assert found["Embiid, Joel"] is None
+    assert dict(built.sources[INJURIES].matched) == {EXACT: 1}
+    assert len(built.sources[INJURIES].waiting) == 9 + 6
+    assert ("Williams, Mark", str(MARK_WILLIAMS), None, EXACT, False) in rows(paths, ID_MAP, INJURIES)
+
+
+def test_a_player_of_two_seasons_before_is_not_looked_for(paths: Paths) -> None:
+    save_spurs_rockets(paths)
+    schedule_game(paths, SUNS_SIXERS, venue_id=None)
+    schedule_game(paths, HORNETS_PISTONS, venue_id=None, season=2023)
+    list_players(paths, {MARK_WILLIAMS: "Mark Williams"})
+    list_in_box_score(paths, HORNETS_PISTONS, HORNETS, MARK_WILLIAMS)
+    load_report(paths)
+
+    build(paths, [INJURIES])
+
+    assert players_of(paths, INJURY_PLAYERS)["Williams, Mark"] is None
+
+
+# The seed file gives a player the other names a source prints for him.
+
+
+def carrington_reported(paths: Paths) -> None:
+    """The reports of 2024-25 printed Bub Carrington as Carlton. Washington listed him on 1 January."""
+    schedule_game(paths, BULLS_WIZARDS, venue_id=None)
+    list_players(paths, {BUB_CARRINGTON: "Bub Carrington"})
+    list_in_box_score(paths, BULLS_WIZARDS, WIZARDS, BUB_CARRINGTON)
+    report_row(paths, BULLS_WIZARDS, WIZARDS, "Carrington, Carlton")
+
+
+def test_a_line_of_the_seed_file_matches_a_name_the_nba_doesnt_use(paths: Paths) -> None:
+    carrington_reported(paths)
+    assert rows(paths, "SELECT * FROM ref.player_names WHERE name = 'Carlton Carrington'") == [
+        ("all", "Carlton Carrington", BUB_CARRINGTON)
+    ]
+
+    built = build(paths, [INJURIES])
+
+    assert dict(built.sources[INJURIES].matched) == {MANUAL: 1}
+    assert players_of(paths, INJURY_PLAYERS) == {"Carrington, Carlton": BUB_CARRINGTON}
+    # A match made by hand counts as checked.
+    assert rows(paths, ID_MAP, INJURIES) == [("Carrington, Carlton", str(BUB_CARRINGTON), None, MANUAL, True)]
+
+
+def test_without_its_line_the_name_waits_with_the_nearest_player_and_is_never_matched_to_him(
+    paths: Paths,
+) -> None:
+    carrington_reported(paths)
+    rows(paths, "DELETE FROM ref.player_names WHERE name = 'Carlton Carrington' RETURNING name")
+
+    built = build(paths, [INJURIES])
+
+    assert built.sources[INJURIES].waiting == [
+        Waiting(INJURIES, "Carrington, Carlton", 1, 2024, 2024, BUB_CARRINGTON, "Bub Carrington")
+    ]
+    assert players_of(paths, INJURY_PLAYERS) == {"Carrington, Carlton": None}
+    assert rows(paths, ID_MAP, INJURIES) == [("Carrington, Carlton", None, str(BUB_CARRINGTON), None, False)]
+
+
+def test_a_name_loses_its_player_when_its_line_is_taken_out(paths: Paths) -> None:
+    carrington_reported(paths)
+    build(paths, [INJURIES])
+    rows(paths, "DELETE FROM ref.player_names WHERE name = 'Carlton Carrington' RETURNING name")
+
+    built = build(paths, [INJURIES])
+
+    assert built.sources[INJURIES].rows_changed == 1
+    assert players_of(paths, INJURY_PLAYERS) == {"Carrington, Carlton": None}
+
+
+def test_a_line_only_counts_where_its_player_is_on_the_team(paths: Paths) -> None:
+    # The same printed name under Chicago, where Bub Carrington isn't.
+    carrington_reported(paths)
+    rows(paths, "DELETE FROM pregame.injury_reports RETURNING game_id")
+    report_row(paths, BULLS_WIZARDS, BULLS, "Carrington, Carlton")
+    rows(paths, "DELETE FROM core.player_games RETURNING game_id")
+    list_in_box_score(paths, HORNETS_PISTONS, HORNETS, MARK_WILLIAMS)
+
+    built = build(paths, [INJURIES])
+
+    assert players_of(paths, INJURY_PLAYERS) == {"Carrington, Carlton": None}
+    assert len(built.sources[INJURIES].waiting) == 1
+
+
+# The books of 2023-24 printed some players with the first name cut short.
+
+
+def test_a_first_name_cut_short_is_matched_when_one_player_in_the_game_fits(
+    paths: Paths, rules: OddsSettings
+) -> None:
+    save_spurs_rockets(paths)
+    load_the_game(paths)
+    load_props(paths, rules, content=printed_as(PROPS_PRE_TIP, "Kevin Durant", "K. Durant"))
+
+    built = build(paths, [ODDS])
+
+    assert dict(built.sources[ODDS].matched) == {EXACT: 16, SHORTENED: 1}
+    assert players_of(paths, PROP_PLAYERS)["K. Durant"] == KEVIN_DURANT
+    assert ("K. Durant", str(KEVIN_DURANT), None, SHORTENED, False) in rows(paths, ID_MAP, ODDS)
+
+
+def test_a_name_that_fits_two_players_in_the_game_waits_and_names_them(
+    paths: Paths, rules: OddsSettings
+) -> None:
+    # Jeff Green was a Rocket that night. Were Jalen Green one too, as he was until 2025, J. Green
+    # would fit both.
+    save_spurs_rockets(paths)
+    load_the_game(paths)
+    list_players(paths, {JALEN_GREEN: "Jalen Green"})
+    list_in_lineup(paths, SPURS_ROCKETS, ROCKETS, JALEN_GREEN)
+    load_props(paths, rules, content=printed_as(PROPS_PRE_TIP, "Josh Okogie", "J. Green"))
+
+    built = build(paths, [ODDS])
+
+    [one] = built.sources[ODDS].waiting
+    assert (one.name, one.suggested, one.fits) == ("J. Green", None, ("Jalen Green", "Jeff Green"))
+    assert one.rows == built.sources[ODDS].rows_without > 0
+    assert players_of(paths, PROP_PLAYERS)["J. Green"] is None
+    assert ("J. Green", None, None, None, False) in rows(paths, ID_MAP, ODDS)
+
+
+def test_a_name_that_means_one_player_in_one_game_and_another_elsewhere_is_shared(
+    paths: Paths, rules: OddsSettings
+) -> None:
+    # J. Green is Jeff Green in Houston's game, and Jalen Green in Phoenix's the same evening.
+    save_spurs_rockets(paths)
+    load_the_game(paths)
+    schedule_game(paths, SUNS_SIXERS, venue_id=None)
+    list_players(paths, {JALEN_GREEN: "Jalen Green"})
+    list_in_lineup(paths, SUNS_SIXERS, SUNS, JALEN_GREEN)
+    load_props(paths, rules, content=printed_as(PROPS_PRE_TIP, "Josh Okogie", "J. Green"))
+    load_props(paths, rules, PROPS_FIRST, printed_as(PROPS_FIRST, "Jalen Green", "J. Green"))
+
+    built = build(paths, [ODDS])
+
+    assert built.sources[ODDS].matched[SHARED] == 1
+    assert rows(
+        paths,
+        "SELECT DISTINCT snapshot.game_id, odds.player_id FROM market.odds AS odds "
+        "JOIN market.odds_snapshots AS snapshot USING (snapshot_id) WHERE odds.player_name = 'J. Green' "
+        "ORDER BY ALL",
+    ) == [(SUNS_SIXERS.game_id, JALEN_GREEN), (SPURS_ROCKETS.game_id, JEFF_GREEN)]
+    assert ("J. Green", None, None, SHARED, False) in rows(paths, ID_MAP, ODDS)
+    assert "J. Green" not in [each.name for each in built.sources[ODDS].waiting]
+
+
+def test_a_player_a_book_lists_in_the_wrong_game_gets_no_player_there(
+    paths: Paths, rules: OddsSettings
+) -> None:
+    # Jalen Green is a Sun. A book that lists him under San Antonio at Houston has made a mistake, as
+    # books did four times in 2023-24.
+    save_spurs_rockets(paths)
+    load_the_game(paths)
+    schedule_game(paths, SUNS_SIXERS, venue_id=None)
+    list_players(paths, {JALEN_GREEN: "Jalen Green"})
+    list_in_lineup(paths, SUNS_SIXERS, SUNS, JALEN_GREEN)
+    load_props(paths, rules, content=printed_as(PROPS_PRE_TIP, "Josh Okogie", "Jalen Green"))
+    load_props(paths, rules, PROPS_FIRST)
+
+    built = build(paths, [ODDS])
+
+    assert rows(
+        paths,
+        "SELECT DISTINCT snapshot.game_id, odds.player_id FROM market.odds AS odds "
+        "JOIN market.odds_snapshots AS snapshot USING (snapshot_id) WHERE odds.player_name = 'Jalen Green' "
+        "ORDER BY ALL",
+    ) == [(SUNS_SIXERS.game_id, JALEN_GREEN), (SPURS_ROCKETS.game_id, None)]
+    # The name is matched, so it isn't on the review list. Its rows in the wrong game are counted.
+    assert ("Jalen Green", str(JALEN_GREEN), None, EXACT, False) in rows(paths, ID_MAP, ODDS)
+    assert "Jalen Green" not in [each.name for each in built.sources[ODDS].waiting]
+    [(wrong,)] = rows(
+        paths,
+        "SELECT count(*) FROM market.odds AS odds JOIN market.odds_snapshots AS snapshot USING (snapshot_id) "
+        "WHERE odds.player_name = 'Jalen Green' AND snapshot.game_id = ?",
+        SPURS_ROCKETS.game_id,
+    )
+    others = sum(each.rows for each in built.sources[ODDS].waiting)
+    assert wrong > 0 and built.sources[ODDS].rows_without == wrong + others
+
+
+def test_with_no_players_loaded_nothing_is_matched_or_changed(paths: Paths) -> None:
+    schedule_game(paths, BULLS_WIZARDS, venue_id=None)
+    report_row(paths, BULLS_WIZARDS, WIZARDS, "Carrington, Carlton")
+
+    built = build(paths)
+
+    assert built.no_players and built.sources == {}
+    assert rows(paths, "SELECT count(*) FROM ref.id_map") == [(0,)]
