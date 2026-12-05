@@ -17,7 +17,7 @@ import typer
 from swish.common import Runtime, SystemClock, report_run
 from swish.db import visit
 from swish.parsers import game_load, names, queries, rebuild, standing, worklist
-from swish.parsers.builders import player_names, snapshot_labels
+from swish.parsers.builders import player_names, rosters, snapshot_labels
 from swish.parsers.errors import ParserError
 from swish.parsers.load_games import GamesReport, Versions, load_games, read_corrections
 from swish.parsers.load_injuries import InjuriesReport, load_injury_reports
@@ -26,18 +26,21 @@ from swish.parsers.load_odds import OddsReport, load_odds
 from swish.parsers.load_referees import load_referees
 from swish.parsers.load_reference import load_reference
 from swish.parsers.load_schedule import load_schedules
+from swish.parsers.load_transactions import load_transactions
 from swish.parsers.sources import (
     injury_reports,
     lineups,
     odds,
     referees,
+    transactions,
 )
 from swish.parsers.standing import PARSERS
 
 app = typer.Typer(
     help=(
-        "The parsers: load the schedule, players, games, injury reports, referees, lineups and odds from "
-        "the raw archive into the database, and match the names in them to players."
+        "The parsers: load the schedule, players, transactions, games, injury reports, referees, lineups "
+        "and odds from the raw archive into the database, match the names in them to players, and work "
+        "out each team's roster over time."
     ),
     no_args_is_help=True,
 )
@@ -117,7 +120,8 @@ def schedule_command(context: typer.Context) -> None:
 @app.command("reference")
 def reference_command(context: typer.Context) -> None:
     """Load the players into ref.players, and each completed season's totals into ref.player_seasons,
-    from the player index, the draft history, the draft combines, the rosters and the player details."""
+    from the player index, the draft history, the draft combines, the rosters and the player details.
+    Each roster that was fetched live also goes into ref.roster_pulls, with its fetch time."""
     runtime: Runtime = context.obj
     report = load_reference(runtime.paths, runtime.settings.parsers.versions.reference, new_now())
     read = report.files_parsed + report.files_skipped
@@ -139,11 +143,16 @@ def reference_command(context: typer.Context) -> None:
             f"ref.player_seasons: {_many(report.season_rows, 'row')} for "
             f"{_many(len(report.seasons_loaded), 'season')} starting in {span}."
         )
+    if report.roster_pulls:
+        typer.echo(
+            f"ref.roster_pulls: {_many(report.roster_pull_rows, 'row')} from "
+            f"{_many(report.roster_pulls, 'roster')} fetched live."
+        )
     for what in report.missing:
         typer.echo(f"The archive has no good copy of {what}, so what it gives is empty.")
     _failures(report.failures)
     report_run(
-        rows=report.players_changed + report.season_rows,
+        rows=report.players_changed + report.season_rows + report.roster_pull_rows,
         message=f"{_many(report.files_parsed, 'file')} read",
         partial=bool(report.failures or report.missing),
     )
@@ -665,13 +674,20 @@ def names_command(context: typer.Context) -> None:
     )
 
 
-# The pre-game parsers, each with the kinds of file it reads.
+# The parsers the react lane runs, each with the kinds of file it reads: the pre-game files, and the
+# transaction log, whose afternoon copy must reach the afternoon run.
 PREGAME = {
+    "transactions": (transactions.PARSER, transactions.FILES),
     "injuries": (injury_reports.PARSER, injury_reports.FILES),
     "referees": (referees.PARSER, referees.FILES),
     "lineups": (lineups.PARSER, lineups.FILES),
     "odds": (odds.PARSER, odds.FILES),
 }
+
+
+# The react lane's parsers that bring a new record of who is on a team, after which the rosters are
+# worked out again.
+ROSTER_RECORDS_FROM = {"transactions", "injuries"}
 
 
 @dataclass(frozen=True)
@@ -684,6 +700,121 @@ class _Step:
     ok: bool
 
 
+def _counted(counts: Counter[str]) -> str:
+    return ", ".join(f"{name} ({count:,})" for name, count in counts.most_common(NAMED))
+
+
+@app.command("transactions")
+def transactions_command(context: typer.Context) -> None:
+    """Load the NBA's transaction log into ref.transactions: one row per player per signing, waiver,
+    trade, waiver claim and change of contract, with the time the move could first be known.
+
+    That time is when the first saved copy that shows the move was fetched, or 6:00 AM Eastern on the
+    day after the move if that is earlier. Then run `swish parse rosters`, which reads the table.
+    """
+    runtime: Runtime = context.obj
+    report = load_transactions(runtime.paths, runtime.settings.parsers.versions.transactions, new_now())
+    if not report.files and not report.failures:
+        typer.echo("No copy of the transaction log is waiting to be read.")
+        return
+    start = ", starting again from the first" if report.from_the_start else ""
+    typer.echo(f"Read {_many(report.files, 'copy', 'copies')} of the log{start}.")
+    typer.echo(
+        f"ref.transactions: {_many(report.moves, 'move')}, {report.added:,} added and {report.changed:,} "
+        f"changed. {report.added_live:,} of those added are known from the pull that showed them, and "
+        "the rest from the morning after their date."
+    )
+    if report.withdrawn:
+        typer.echo(
+            f"  {_many(report.withdrawn, 'move is', 'moves are')} no longer in the log, and marked withdrawn."
+        )
+    typer.echo(
+        f"  The newest copy has {_many(report.without_player, 'row')} for picks and cash, which name no "
+        "player and are left out."
+    )
+    if report.unknown_kinds:
+        typer.echo(
+            f"  {_many(sum(report.unknown_kinds.values()), 'move is', 'moves are')} of a kind the parser "
+            f"doesn't know, and the rosters builder passes over them: {_counted(report.unknown_kinds)}. "
+            "Add the kind to swish/parsers/sources/transactions.py."
+        )
+    if report.unknown_contracts:
+        typer.echo(
+            f"  {_many(sum(report.unknown_contracts.values()), 'signing names', 'signings name')} a "
+            f"contract the parser doesn't know, so they have none: {_counted(report.unknown_contracts)}. "
+            "Add the wording to swish/parsers/sources/transactions.py."
+        )
+    _failures(report.failures)
+    report_run(
+        rows=report.added + report.changed,
+        message=f"{_many(report.files, 'copy', 'copies')} of the log read",
+        partial=bool(report.failures or report.unknown_kinds or report.unknown_contracts),
+    )
+    if report.failures:
+        raise typer.Exit(1)
+
+
+# How the builder's report names each record that shows a spell's start or end.
+ROSTER_RECORDS = (
+    (rosters.LOG, "the transaction log"),
+    (rosters.BOX_SCORE, "a box score list"),
+    (rosters.ROSTER_PULL, "a roster pull"),
+    (rosters.INJURY_REPORT, "an injury report"),
+    (rosters.TEN_DAY_RULE, "a 10-day contract running out"),
+    (rosters.OFFSEASON_RULE, "the offseason rule"),
+)
+
+
+def _by_record(counts: Counter[str]) -> str:
+    return ", ".join(f"{counts[record]:,} by {name}" for record, name in ROSTER_RECORDS if counts[record])
+
+
+@app.command("rosters")
+def rosters_command(context: typer.Context) -> None:
+    """Work out ref.rosters again: each player's spells on each team, with the time each arrival and
+    each leaving could first be known.
+
+    It reads the transaction log, the box score lists, the live roster pulls and the injury reports
+    from the tables, so run it after the parsers that load them. Then it sets each team's list in each
+    regular season game against the roster known at 10:00 AM Eastern that morning, by season.
+    """
+    runtime: Runtime = context.obj
+    built = rosters.build(runtime.paths, new_now())
+    typer.echo(
+        f"Read {_many(built.moves, 'move')} of the transaction log, "
+        f"{_many(built.box_score_lists, 'box score list')}, {_many(built.roster_pulls, 'roster pull')} and "
+        f"{_many(built.report_names, 'name')} from the injury reports."
+    )
+    typer.echo(
+        f"ref.rosters: {_many(built.spells, 'spell')}, {built.current:,} of them current. "
+        f"{built.written:,} written and {built.removed:,} removed."
+    )
+    if built.spells:
+        typer.echo(f"  Started: {_by_record(built.started_by)}.")
+        if built.ended_by:
+            typer.echo(f"  Ended: {_by_record(built.ended_by)}.")
+        typer.echo(
+            f"  Contracts: {built.by_contract[transactions.STANDARD]:,} standard, "
+            f"{built.by_contract[transactions.TWO_WAY]:,} two-way, "
+            f"{built.by_contract[transactions.TEN_DAY]:,} 10-day and {built.by_contract[None]:,} that no "
+            "record names."
+        )
+    if built.check:
+        typer.echo(
+            f"Each team's list in each regular season game, against the roster known at "
+            f"{rosters.MORNING_RUN_HOUR}:00 AM Eastern that day:"
+        )
+    for check in built.check:
+        games = check.team_games
+        typer.echo(
+            f"  {_season(check.season)} {games:>5,} team-games. The roster lacked a listed player in "
+            f"{check.lacking:,} ({check.lacking / games:.1%}), one who played 10 minutes or more in "
+            f"{check.lacking_a_regular:,} ({check.lacking_a_regular / games:.1%}), and had a player the "
+            f"list lacked in {check.with_extra:,} ({check.with_extra / games:.1%})."
+        )
+    report_run(rows=built.written + built.removed, message=f"{_many(built.spells, 'spell')} worked out")
+
+
 def stopwatch() -> float:
     """Seconds on a clock that only runs forward. The tests put a fixed one here."""
     return time.perf_counter()
@@ -692,19 +823,21 @@ def stopwatch() -> float:
 def _steps(
     context: typer.Context, limit: int | None = None, labels_at: datetime | None = None
 ) -> dict[str, Callable[[], None]]:
-    """Every parser's command, in the order a full load runs them: the schedule and the players, then
-    the games, then the pre-game files, which need the games' teams and tips, then the names. ``limit``
-    caps the two parsers that read many small files. ``labels_at`` is the time the odds are labeled as
-    of, when it isn't now."""
+    """Every parser's command, in the order a full load runs them: the schedule, the players and the
+    transaction log, then the games, then the pre-game files, which need the games' teams and tips,
+    then the names, then the rosters, which need all of them. ``limit`` caps the two parsers that read
+    many small files. ``labels_at`` is the time the odds are labeled as of, when it isn't now."""
     return {
         "schedule": lambda: schedule_command(context),
         "reference": lambda: reference_command(context),
+        "transactions": lambda: transactions_command(context),
         "games": lambda: games_command(context, limit=None),
         "injuries": lambda: injuries_command(context, limit=limit),
         "referees": lambda: referees_command(context),
         "lineups": lambda: lineups_command(context),
         "odds": lambda: _load_the_odds(context, limit, labels_at),
         "names": lambda: names_command(context),
+        "rosters": lambda: rosters_command(context),
     }
 
 
@@ -767,7 +900,8 @@ def _end(done: list[_Step]) -> None:
 @app.command("daily")
 def daily_command(context: typer.Context) -> None:
     """Run every parser over the files it still has to read, in order: the schedule, the players, the
-    games, the injury reports, the referee page, the lineups file, the odds, and then the names.
+    transaction log, the games, the injury reports, the referee page, the lineups file, the odds, and
+    then the names and the rosters.
 
     The morning chain runs it after the collectors' daily run. It is also how to catch up after days
     away, and how a first load is done: every parser picks up where it left off.
@@ -788,8 +922,9 @@ def pregame_command(
         typer.Option(min=1, help="Read at most this many injury reports and odds responses, oldest first."),
     ] = None,
 ) -> None:
-    """Read the pre-game files that are waiting: injury reports, the referee page, the lineups file and
-    the odds. A parser with nothing waiting isn't run.
+    """Read the pre-game files that are waiting: the transaction log, injury reports, the referee page,
+    the lineups file and the odds. A parser with nothing waiting isn't run. After the log or an injury
+    report, the rosters are worked out again.
 
     The react lane runs it every minute, so a file is in the tables within a minute or two of its pull.
     """
@@ -816,7 +951,10 @@ def pregame_command(
         )
         return
     steps = _steps(context, limit)
-    done = _run((name, steps[name]) for name, count in waiting.items() if count)
+    ran = [name for name, count in waiting.items() if count]
+    if ROSTER_RECORDS_FROM & set(ran):
+        ran.append("rosters")
+    done = _run((name, steps[name]) for name in ran)
     _note_failures(runtime)
     _end(done)
 
@@ -943,6 +1081,8 @@ def status_command(context: typer.Context) -> None:
         failed = db.execute(queries.FAILED_LOADS).fetchall()
         held = len(db.execute(queries.HELD_GAMES).fetchall())
         [(official_count,)] = db.execute(queries.OFFICIAL_COUNT).fetchall()
+        [(moves, withdrawn)] = db.execute(queries.TRANSACTION_COUNTS).fetchall()
+        [(spells, current_spells)] = db.execute(queries.ROSTER_COUNTS).fetchall()
         injuries = db.execute(queries.INJURY_REPORT_COUNTS).fetchall()
         [(from_page, from_box, no_official)] = db.execute(queries.REFEREE_COUNTS).fetchall()
         [(expected, confirmed, actual, lineup_rows)] = db.execute(queries.LINEUP_COUNTS).fetchall()
@@ -982,6 +1122,8 @@ def status_command(context: typer.Context) -> None:
     )
     typer.echo(f"ref.player_seasons: {_many(season_rows, 'row')} for {_many(seasons, 'season')}.")
     typer.echo(f"ref.officials: {_many(official_count, 'official')}.")
+    typer.echo(f"ref.transactions: {_many(moves, 'move')}, {withdrawn:,} of them withdrawn.")
+    typer.echo(f"ref.rosters: {_many(spells, 'spell')}, {current_spells:,} of them current.")
     typer.echo("Games loaded, of those that are final, leaving the preseason out:")
     if not any(loaded or final for _, loaded, _, final, _ in loads):
         typer.echo("  none")

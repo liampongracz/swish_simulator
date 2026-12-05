@@ -37,7 +37,18 @@ from tests.parsers.helpers import (
 )
 
 FETCHED = datetime(2026, 12, 1, 11, tzinfo=UTC)
-STEPS = ["schedule", "reference", "games", "injuries", "referees", "lineups", "odds", "names"]
+STEPS = [
+    "schedule",
+    "reference",
+    "transactions",
+    "games",
+    "injuries",
+    "referees",
+    "lineups",
+    "odds",
+    "names",
+    "rosters",
+]
 
 
 @pytest.fixture
@@ -90,8 +101,9 @@ def save_archive(paths: Paths, clock: FakeClock) -> None:
 
 
 TIMES = (
-    "The run took 6 minutes 0 seconds: schedule 45 seconds, reference 45 seconds, games 45 seconds, "
-    "injuries 45 seconds, referees 45 seconds, lineups 45 seconds, odds 45 seconds, names 45 seconds."
+    "The run took 7 minutes 30 seconds: schedule 45 seconds, reference 45 seconds, transactions 45 seconds, "
+    "games 45 seconds, injuries 45 seconds, referees 45 seconds, lineups 45 seconds, odds 45 seconds, "
+    "names 45 seconds, rosters 45 seconds."
 )
 
 
@@ -149,7 +161,8 @@ def test_the_pregame_run_reads_only_what_waits_and_keeps_what_it_could_not_read(
     clock.advance(60)
     good = save_report(paths, clock)
     said = run("pregame", "--limit", "1", code=1)
-    assert steps_run(said) == ["injuries"]
+    # After an injury report the rosters are worked out again: a report can show a player's new team.
+    assert steps_run(said) == ["injuries", "rosters"]
     assert "1 report still to read." in said
     assert said.splitlines()[-1] == "Ended badly: injuries. Each says why above."
     assert (statuses(paths)[bad][0], statuses(paths)[good][0]) == ("failed", "pending")
@@ -160,7 +173,7 @@ def test_the_pregame_run_reads_only_what_waits_and_keeps_what_it_could_not_read(
 
     # The next minute reads the other report. The one that failed isn't read twice.
     said = run("pregame", "--limit", "1")
-    assert steps_run(said) == ["injuries"]
+    assert steps_run(said) == ["injuries", "rosters"]
     assert "Loaded 1 report" in said
     assert statuses(paths)[good][0] == "parsed"
     assert run("pregame", "--limit", "1") == "No pre-game file is waiting to be read.\n"
@@ -202,7 +215,8 @@ def scheduled_by_hand(paths: Paths, monkeypatch: pytest.MonkeyPatch) -> None:
 
 def loaded(paths: Paths, monkeypatch: pytest.MonkeyPatch) -> None:
     """Every kind of table filled: a game loaded in full, a game with box scores only, the injury report
-    and the props of the first, and the odds of an evening of this season."""
+    and the props of the first, the odds of an evening of this season, a copy of the transaction log
+    and a team's roster."""
     scheduled_by_hand(paths, monkeypatch)
     clock = FakeClock(datetime(2026, 1, 21, 9, tzinfo=UTC))
     save_archive(paths, clock)
@@ -213,6 +227,22 @@ def loaded(paths: Paths, monkeypatch: pytest.MonkeyPatch) -> None:
     save_game_file(paths, clock, SPURS_ROCKETS, PLAY_BY_PLAY, source=LIVE)
     save_game_file(paths, clock, SPURS_ROCKETS, SECOND_PLAY_BY_PLAY)
     save_report(paths, clock)
+    save(
+        paths,
+        clock,
+        "player_movement",
+        raw("nba_transactions/player_movement_some_moves"),
+        source="nba_transactions",
+        season="2026-27",
+    )
+    save(
+        paths,
+        clock,
+        "commonteamroster",
+        raw("nba_stats/commonteamroster_1610612747_2024-25"),
+        season="2024-25",
+        label="LAL",
+    )
     slot_at = datetime(2026, 1, 21, 0, 45, tzinfo=UTC)
     save(
         paths,
@@ -255,7 +285,7 @@ def test_a_rebuild_brings_every_table_back_with_the_same_rows(
     assert steps_run(said) == STEPS
     total = sum(state.rows for state in before.values())
     assert said.splitlines()[0] == (
-        f"Emptied 21 tables of {total:,} rows, and put 19 files back on the work lists."
+        f"Emptied 24 tables of {total:,} rows, and put 21 files back on the work lists."
     )
     assert said.splitlines()[-3:] == [
         TIMES,
@@ -308,7 +338,7 @@ def test_a_rebuild_labels_the_odds_as_of_the_time_it_began(
     clock = chain([that_night], repeat(NOW))
     monkeypatch.setattr(cli, "new_now", lambda: next(clock))
     said = run("rebuild", "--yes")
-    assert said.splitlines()[0].startswith("Emptied 21 tables")
+    assert said.splitlines()[0].startswith("Emptied 24 tables")
     assert said.splitlines()[-1] == "Every table came back with the same rows as before."
     assert rows(paths, labels) == [("interval", False, 10)]
     assert rows(paths, "SELECT DISTINCT loaded_at FROM market.odds_snapshots") == [(NOW,)]
@@ -334,7 +364,7 @@ def test_a_rebuild_asks_first_and_changes_nothing_when_told_no(
     said = run("rebuild", code=1, typed="n\n")
 
     assert said.startswith(
-        f"This deletes {total:,} rows from the 21 tables the parsers fill in the test database, and loads "
+        f"This deletes {total:,} rows from the 24 tables the parsers fill in the test database, and loads "
         "them again from the archive. Go on? [y/N]: "
     )
     assert "Emptied" not in said
@@ -347,7 +377,7 @@ def test_a_rebuild_of_empty_tables_has_nothing_to_compare(paths: Paths) -> None:
 
     said = run("rebuild", "--yes")
 
-    assert said.splitlines()[0] == "Emptied 21 tables of 0 rows, and put 0 files back on the work lists."
+    assert said.splitlines()[0] == "Emptied 24 tables of 0 rows, and put 0 files back on the work lists."
     assert said.splitlines()[-2:] == [
         "The tables hold 834 rows.",
         "The tables were empty before, so there is nothing to compare the rebuild with.",

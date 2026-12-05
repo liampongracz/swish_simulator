@@ -6,10 +6,13 @@ The feature builder, with one module for each feature group of the catalog.
 - May import from: common and db.
 - Reads nothing from the market schema, and no view or macro built on it. The models never see betting lines, and `tests/test_market_wall.py` holds that.
 
-**Status:** step FB1, the frame. The entry point, the reader that applies the cutoff, the registry, the
-feature sets and the cache are built, and one feature runs through them: G1, rest. No model reads a
-context yet. The choices made while building are in
-[the feature builder's frame](../../../docs/decisions/2026-12-05-the-feature-builders-frame.md).
+**Status:** steps FB1, the frame, and R10, the dated rosters. The entry point, the reader that applies
+the cutoff, the registry, the feature sets and the cache are built, and one feature runs through them:
+G1, rest. The reader also has each team's roster as it was known at the cutoff, `known_rosters`, from
+the table `swish parse rosters` builds in `swish.parsers`. No model reads a context yet. The choices
+made while building are in
+[the feature builder's frame](../../../docs/decisions/2026-12-05-the-feature-builders-frame.md) and
+[building the rosters](../../../docs/decisions/2026-12-05-building-the-rosters.md).
 
 ## How it works
 
@@ -93,7 +96,7 @@ next begins. A step's test on real data runs in dev as the step lands.
 | Step | What it builds | It passes when |
 | --- | --- | --- |
 | FB1 | The frame: the entry point, the reader, the registry, the feature sets and the cache | A game's context builds twice to the same hash, and a mistyped registry entry stops the program. Done |
-| R10 | The dated rosters table, `ref.rosters`, from the box score lists, the roster pulls and the transaction log | A player's arrival known a second after the cutoff isn't on the roster, and one whose leaving was known a second after still is |
+| R10 | The dated rosters table, `ref.rosters`, from the transaction log, the box score lists, the roster pulls and the injury reports, and the reader's view of it | A player's arrival known a second after the cutoff isn't on the roster, and one whose leaving was known a second after still is. Built. In dev, the morning roster should lack a 10-minute player in about 1 percent of team-games or fewer |
 | FB2 | The leak tests, run on every registered feature | A feature planted to read past the cutoff fails. Every feature is unchanged with later games removed and with every odds table emptied |
 | FB3 | The shared arithmetic: recency weights, shrinkage, effective sample size, layered priors and the garbage-time rule | Rates planted in made-up games are recovered, and worked examples match by hand |
 | FB4 | A thin slice of scoring: walking forward by game date, the naive references, error and log loss, resampling by date | A model scored against itself gives zero, and a week checked by hand matches |

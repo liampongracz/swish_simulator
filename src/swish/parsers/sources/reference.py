@@ -7,7 +7,7 @@ All six are stats.nba.com tables, a list of column names and a list of rows:
 - **The draft history** lists every pick. A pick from before the NBA numbered them overall has 0.
 - **The draft combine** of one year gives the wingspans measured there.
 - **A team's roster** and **a player's details** give a birth date, and are the only word on a player
-  who signed after the last player index.
+  who signed after the last player index. A roster also says who was on the team when it was fetched.
 - **A season's totals** have one row for each player who played in it.
 
 Nothing here opens a file or the database. Each reader takes a file's content and gives back plain
@@ -259,6 +259,21 @@ def read_roster(content: bytes) -> list[PlayerFacts]:
         )
         for row in rows
     ]
+
+
+def read_roster_list(content: bytes) -> tuple[int, list[int]]:
+    """The team one roster is of, and the players on it."""
+    _, rows = _table(content, "CommonTeamRoster", ("TeamID", "PLAYER_ID"))
+    teams: set[int | None] = set()
+    players: set[int] = set()
+    for row in rows:
+        teams.add(_whole(row["TeamID"]))
+        players.add(_player_id(row, "PLAYER_ID", "CommonTeamRoster"))
+    if len(teams) != 1 or None in teams:
+        raise ParserError(f"The roster names {len(teams)} teams, and should name one.")
+    [team_id] = teams
+    assert team_id is not None
+    return team_id, sorted(players)
 
 
 def read_player_details(content: bytes) -> PlayerFacts:

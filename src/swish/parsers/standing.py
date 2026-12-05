@@ -26,12 +26,14 @@ from swish.parsers.sources import (
     rotation,
     schedule,
     stats_events,
+    transactions,
 )
 
 # Every kind of file a parser reads, with the parser's name.
 PARSERS = {
     **dict.fromkeys(schedule.FILES, schedule.PARSER),
     **dict.fromkeys(reference.FILES, reference.PARSER),
+    **dict.fromkeys(transactions.FILES, transactions.PARSER),
     **dict.fromkeys(box_scores.FILES, box_scores.PARSER),
     **dict.fromkeys(rotation.FILES, rotation.PARSER),
     **dict.fromkeys(events.FILES, events.PARSER),

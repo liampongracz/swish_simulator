@@ -21,8 +21,8 @@ the player it means and how it was matched. A name that found a player nowhere w
 the nearest player as a suggestion. A person settles it with a line in the seed file
 ``ref.player_names``.
 
-The lists of a team's players come from its games so far. Step R7 leaves ``ref.rosters`` to a later
-step, and when it is built the lists will come from it.
+The lists of a team's players come from its games. They don't come from ``ref.rosters``: the rosters
+builder reads the players these names were matched to, so neither can wait for the other.
 """
 
 from collections import Counter, defaultdict

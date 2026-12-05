@@ -258,6 +258,57 @@ is_interim = "True for a coach who filled in and was never given the job. A coac
 note = "How the spell began or ended, in words, with the first or last game when a change came mid-season"
 checked_on = "The day the row was last checked against public sources"
 
+[ref.transactions]
+about = "One row per player per move in the NBA's transaction log, from July 2015 on: a signing, a waiver, a trade, a waiver claim or a change of contract. The log is one file that the NBA rewrites as moves are made, and every saved copy is read in the order it was fetched. A trade's rows for picks and cash name no player and are left out."
+key = ["log_group", "team_id", "player_id"]
+
+[ref.transactions.columns]
+log_group = "The log's own label for the move, such as Signing 1158839 or Trade 2026019. Every row of one trade has the same one. The number runs in the order the moves were made, which orders the moves of one day"
+team_id = "The team that made the move: it signed, waived, claimed or received the player, or changed his contract"
+player_id = "Player"
+move_date = "The day of the move. The log gives no time of day"
+kind = "signing, waiver, trade, claim or conversion: a transaction_kind in ref.codes. A kind the parser doesn't know is stored as the log writes it"
+from_team_id = "On a trade, the team that sent the player. Null on any other move"
+contract_type = "standard, two_way or ten_day, a contract_type in ref.codes, on a signing or a conversion. Null on any other move, and where the log's wording is one the parser doesn't know"
+description = "The log's sentence, such as Utah Jazz signed guard Cam Thomas to a Rest-of-Season Contract, as the newest copy has it"
+known_at = "When the move could first be known: the fetch time of the first saved copy that shows it, or 6:00 AM Eastern on the day after move_date if that is earlier"
+is_backfill = "True where known_at is the 6:00 AM rule and not a fetch time, as for every move made before the log was collected"
+withdrawn_at = "The fetch time of the first copy that no longer shows the move, while the newest one still doesn't. Null otherwise. The rosters builder leaves a withdrawn move out"
+source = "Provider of the file the row came from, as in ops.source_files"
+source_file_id = "The archive file the row came from, in ops.source_files: the first copy that shows the move"
+parser_version = "Version of the parser that wrote the row"
+loaded_at = "When the row was written"
+
+[ref.roster_pulls]
+about = "One row per player per live pull of a team's roster. A pull made long after the fact, such as a past season's roster, is left out: it shows the roster at the season's end and dates nothing."
+key = ["team_id", "known_at", "player_id"]
+
+[ref.roster_pulls.columns]
+team_id = "Team"
+known_at = "When the roster was fetched"
+player_id = "A player on it"
+source = "Provider of the file the row came from, as in ops.source_files"
+source_file_id = "The archive file the row came from, in ops.source_files"
+parser_version = "Version of the parser that wrote the row"
+loaded_at = "When the row was written"
+
+[ref.rosters]
+about = "One row per player per spell on a team under one kind of contract, so trades, signings and changes of contract keep their history. A player is on a team's roster at a cutoff when the spell's known_at is at or before it and its end_known_at is null or after it. The dates say when he was on the team, serve history and name matching, and never decide what a run knew. The rosters builder makes the table again each time, from the transaction log, the box score lists, the roster pulls and the injury reports, taking each change from its earliest record. Nothing on a row but its end is ever known later than its known_at."
+key = ["player_id", "team_id", "start_date"]
+
+[ref.rosters.columns]
+player_id = "Player"
+team_id = "Team"
+start_date = "First day of the spell: the day of the move or of the list that showed it. A spell that follows another with the same team starts the day after that one ends"
+end_date = "Last day of the spell, the day before the record that ended it. Null while it is current"
+joined_date = "First day of his unbroken time with the team. It is the start_date unless the spell follows another with the same team with no day between, as after a change of contract"
+contract_type = "standard, two_way or ten_day: a contract_type in ref.codes. Null where no record says, as for a player first seen on a list and one who signed before July 2015"
+known_at = "When the start of the spell could first be known: the earliest record of it"
+known_from = "The record that showed the start: transaction_log, box_score, roster_pull or injury_report, a roster_record in ref.codes"
+end_known_at = "When the end of the spell could first be known. Null while it is current. For a 10-day contract it is the midnight Eastern its ten days are up, which can be in the future"
+end_known_from = "The record that showed the end, or the rule that set it: a roster_record in ref.codes. Null while the spell is current"
+loaded_at = "When the row was written"
+
 [ref.officials]
 about = "One row per official who has worked a loaded game. The officials builder makes the table again from core.game_officials each time games are loaded."
 key = ["official_id"]

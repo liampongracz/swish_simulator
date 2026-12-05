@@ -22,7 +22,7 @@ run, and its other steps are added as the parsers and the rest are built. Of the
 `swish collect games` fetches past seasons' games, `swish collect backfill odds` buys their odds and
 props, `swish collect backfill injuries` fetches their injury reports, and
 `swish collect backfill reference` fetches their rosters, season totals and draft data.
-The parsers are built (steps R2 to R9): `swish parse schedule` loads every season's games into the
+The parsers are built (steps R2 to R10): `swish parse schedule` loads every season's games into the
 database with each team's rest and travel, `swish parse reference` loads the players, `swish parse games`
 loads each finished game's box scores and who was on the floor when, and builds its play-by-play into
 possessions, chances and stints, which load when the game passes the box score test,
@@ -33,7 +33,9 @@ each day's crews from the referee page, `swish parse lineups` loads each team's 
 confirmed starters from the lineups file, `swish parse odds` loads every saved odds response:
 each game's snapshots with their prices, labeled morning, afternoon, pre-tip or closing, and
 `swish parse names` matches the names on the injury reports and in the prop odds to players and
-lists the ones that wait for review. `swish parse daily` runs them all in order, and is step 3 of the
+lists the ones that wait for review, `swish parse transactions` loads the NBA's log of signings,
+waivers and trades, and `swish parse rosters` works out who was on each team and when each arrival and
+leaving could first be known. `swish parse daily` runs them all in order, and is step 3 of the
 morning chain. `swish parse pregame` reads the pre-game files that wait, every minute in the react
 lane. `swish parse rebuild` empties every table the parsers fill, loads it again from the archive, and
 says how long that took and whether each table came back the same.
@@ -41,7 +43,8 @@ says how long that took and whether each table came back the same.
 The feature builder has its frame (step FB1): one entry point that takes a game and a cutoff and gives
 the game's features from what was known by then, a registry that declares every feature in
 `config/features.toml`, and a cache. One feature runs through it so far, each team's rest, and no model
-reads it yet. `swish features registry` lists the features and `swish features build` builds one game's.
+reads it yet. The builder's reader has each team's roster as it was known at a cutoff (step R10).
+`swish features registry` lists the features and `swish features build` builds one game's.
 See `src/swish/features/README.md` for the steps still to come.
 
 ## Where things are

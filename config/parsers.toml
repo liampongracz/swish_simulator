@@ -5,7 +5,8 @@
 # next time it runs, so every row comes from the current rules.
 [versions]
 schedule = 1
-reference = 1
+reference = 2
+transactions = 1
 box_scores = 1
 rotation = 1
 events = 3

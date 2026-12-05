@@ -143,6 +143,19 @@ _LINEUPS = KnownView(
     """,
 )
 
+_ROSTERS = KnownView(
+    "known_rosters",
+    "Each team's roster as it was known at the cutoff: one row per player, with the contract he is on "
+    "and the day he joined. No row says when a spell ends.",
+    """
+    CREATE OR REPLACE TEMP VIEW known_rosters AS
+    SELECT player_id, team_id, start_date, joined_date, contract_type, known_at
+    FROM ref.rosters
+    WHERE known_at <= getvariable('known_cutoff')
+      AND (end_known_at IS NULL OR end_known_at > getvariable('known_cutoff'))
+    """,
+)
+
 # In the order they are made: a view that reads another comes after it.
 KNOWN_VIEWS: tuple[KnownView, ...] = (
     _SCHEDULE,
@@ -152,6 +165,7 @@ KNOWN_VIEWS: tuple[KnownView, ...] = (
     _PLAYER_GAMES,
     _INJURY_REPORTS,
     _LINEUPS,
+    _ROSTERS,
 )
 
 # The feature sets.

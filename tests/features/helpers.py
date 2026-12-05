@@ -117,6 +117,41 @@ def add_injury_row(
         )
 
 
+def add_roster_spell(
+    paths: Paths,
+    player_id: int,
+    team_id: int,
+    known_at: datetime,
+    end_known_at: datetime | None = None,
+    contract_type: str | None = "standard",
+) -> None:
+    """Put one spell of one player on one team in the database, as the rosters builder would. Its
+    dates are the Eastern days of the two times."""
+    start = known_at.astimezone(EASTERN).date()
+    end = end_known_at.astimezone(EASTERN).date() if end_known_at is not None else None
+    with visit(paths) as db:
+        db.execute(
+            """
+            INSERT INTO ref.rosters (
+                player_id, team_id, start_date, end_date, joined_date, contract_type, known_at, known_from,
+                end_known_at, end_known_from, loaded_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'transaction_log', ?, ?, ?)
+            """,
+            [
+                player_id,
+                team_id,
+                start,
+                end,
+                start,
+                contract_type,
+                known_at,
+                end_known_at,
+                "transaction_log" if end_known_at is not None else None,
+                LOADED,
+            ],
+        )
+
+
 def add_lineup_row(
     paths: Paths,
     known_at: datetime,
