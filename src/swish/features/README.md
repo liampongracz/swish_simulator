@@ -54,6 +54,11 @@ context.hash  # a name for exactly this context
 - **A context is cached** as a Parquet file under `data/<env>/features/<feature set>/<season>/<game>/`,
   named for its cutoff and stage. The next build of the same game, cutoff, set and stage reads it back.
 - **The same inputs give the same context**, to the last digit: the same values and the same hash.
+- **Through one reader, a feature of a game is worked out once for each tuning.** A backtest opens one
+  reader for a night's games and may build each game under several registries. A fit over the
+  league's games is kept for the whole night, and a feature's values for a game are kept for as long
+  as its version, half-life, k and tuned numbers are the same. Nothing is kept from one reader to the
+  next.
 - **No feature reads the market or past the cutoff, and a check holds it.** The leak check works a
   game's features out three times on a scratch copy of the database: as it came, with the odds tables
   emptied, and with everything learned after the cutoff taken out. A value that changes is a leak. It

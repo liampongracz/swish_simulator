@@ -15,7 +15,7 @@ from swish.backtest.scoring import (
     mean,
     signed_error,
 )
-from swish.backtest.walk import Projection, Projector, Walked, cutoff_of, walk
+from swish.backtest.walk import Projection, Projector, Walked, cutoff_of, walk, walk_each
 
 __all__ = [
     "BacktestError",
@@ -31,4 +31,5 @@ __all__ = [
     "mean",
     "signed_error",
     "walk",
+    "walk_each",
 ]

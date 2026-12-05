@@ -16,6 +16,7 @@ from swish.backtest import (
     references,
     signed_error,
     walk,
+    walk_each,
 )
 from swish.backtest.references import last_five, league_average, season_average
 from swish.backtest.walk import (
@@ -269,6 +270,35 @@ def test_a_projector_is_handed_the_reader_at_the_cutoff_and_each_dates_games(pat
         (eastern(WEDNESDAY, 10), [SECOND_GAME], 2),
     ]
     assert walked.rows == [] and walked.missing == {MARGIN: 3}
+
+
+def test_several_projectors_walk_together_and_share_each_dates_reader(paths: Paths) -> None:
+    worked: list[datetime] = []
+
+    def a_minute_more(known: Known, games: Sequence[Game]) -> Iterator[Projection]:
+        known.once("a fit of the league", lambda: worked.append(known.cutoff))
+        for projection in season_average(known, games):
+            yield Projection(
+                projection.game_id, projection.target, projection.projected + 1, projection.player_id
+            )
+
+    def remembering(known: Known, games: Sequence[Game]) -> Iterator[Projection]:
+        known.once("a fit of the league", lambda: worked.append(known.cutoff))
+        yield from season_average(known, games)
+
+    with visit(paths) as db:
+        alone = walk(db, MONDAY, SUNDAY, AFTERNOON, season_average, [MINUTES])
+        together = walk_each(db, MONDAY, SUNDAY, AFTERNOON, [remembering, a_minute_more], [MINUTES])
+    # Each is scored as it would be alone,
+    assert together[0] == alone and len(alone.rows) == 4
+    assert [row.projected for row in together[1].rows] == [row.projected + 1 for row in alone.rows]
+    assert (together[1].games, together[1].dates, together[1].missing) == (
+        alone.games,
+        alone.dates,
+        alone.missing,
+    )
+    # and the work a reader remembers was done once for each date, not once for each projector.
+    assert len(worked) == alone.dates == 5
 
 
 def test_a_projection_of_a_target_the_walk_was_not_asked_to_score_is_passed_over(paths: Paths) -> None:

@@ -38,6 +38,9 @@ compared.wins  # the share of 2,000 resamples of the dates in which it was
   didn't play is left out and counted. One who played with no projection is counted as missing.
 - **Two versions are compared on the rows both projected**, and whole game dates are resampled 2,000
   times from a fixed seed, since one night's rows rise and fall together.
+- **Several projectors can walk together.** `walk_each` hands each date's games to all of them
+  through one reader, so what the reader remembers is worked out once. Trying many settings of one
+  feature's numbers is one such walk.
 - **The baseline is a projector** too: `baseline(registry)` builds each game's context through the
   walk's reader and gives what `swish.models` makes of it.
 - **The closing line is read after the walk**, as the results are: for each game, the spread and the
@@ -50,15 +53,17 @@ compared.wins  # the share of 2,000 resamples of the dates in which it was
 | --- | --- |
 | `swish backtest references --from 2024-10-22 --to 2025-04-13` | Scores the naive references over a stretch of past dates: each rostered player's minutes and box score counts by his season average and by his last five games, and each game's margin and total by the league's average. Says the mean absolute error and the bias of each, and whether the last five beat the season average. `--run` picks the morning, afternoon or pre_tip cutoff. It reads the working copy, so run `swish db copy` first. Writes nothing. |
 | `swish backtest baseline --from 2024-10-22 --to 2025-04-13` | Scores the baseline over a stretch of past dates. So far that is each game's margin and total, from the team anchors. Says the mean absolute error and the bias beside the league average's and the closing line's, and whether the baseline beat each on the games both have. Takes `--run` as well, reads the working copy and writes nothing. |
+| `swish backtest tune I1 --from 2022-10-18 --to 2025-04-13 --k 8,15,30` | Scores the baseline under each setting of one feature's numbers: every combination of the half-lives (`--half-life 10,20,40`, where `none` is no decay), the values of k (`--k`) and the feature's other tuned numbers (`--set offseason_games=6,12,24`), with the registry's own setting among them. Lists the margin and total error of each from the best, by `--by margin` or `--by total`, and compares the best with the registry's. Changes nothing: a better setting goes into `config/features.toml` by hand. The season held back is always refused. |
 
 ## The modules
 
 | Module | What it holds |
 | --- | --- |
-| `walk.py` | `walk`, the runs' cutoffs, the targets, and reading what happened. |
+| `walk.py` | `walk`, and `walk_each` for several projectors through shared readers, the runs' cutoffs, the targets, and reading what happened. |
 | `scoring.py` | The losses, and `compare_by_date`. It reads nothing. |
 | `references.py` | The naive references: season average, last five, league average. |
 | `baseline.py` | The baseline as a projector. |
+| `tune.py` | A registry for each setting of a grid of one feature's numbers. |
 | `market.py` | The closing spread and total of each game, as a reference. |
 | `queries.py` | Every SQL statement: the harness's own, the closing lines', and the references', which name only the reader's views. |
 | `cli.py` | The commands. |

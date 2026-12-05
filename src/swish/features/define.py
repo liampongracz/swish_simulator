@@ -64,6 +64,12 @@ class Asked:
         return make_value(self.feature_id, name, team_id, player_id, number, text, sample)
 
 
+def tuning_of(settings: FeatureSettings) -> tuple[object, ...]:
+    """Everything in a feature's entry that can change a value it gives: its version, half-life, k and
+    tuned numbers. Two entries with the same tuning give the same values from the same rows."""
+    return (settings.version, settings.half_life_games, settings.k, tuple(sorted(settings.tuned.items())))
+
+
 Build = Callable[[Asked], Iterable[Value]]
 
 

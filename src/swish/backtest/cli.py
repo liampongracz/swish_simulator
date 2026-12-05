@@ -2,7 +2,7 @@
 
 ``references`` scores the naive references over a stretch of real dates, which gives the numbers each
 baseline step has to beat. ``baseline`` scores the baseline over the same kind of stretch and sets it
-against them.
+against them. ``tune`` scores the baseline under each setting of one feature's numbers.
 """
 
 from datetime import date
@@ -15,7 +15,18 @@ from swish.backtest.baseline import baseline
 from swish.backtest.errors import BacktestError
 from swish.backtest.market import closing_lines, scored_lines
 from swish.backtest.scoring import Compared, Scored, absolute_error, compare_by_date, mean, signed_error
-from swish.backtest.walk import AFTERNOON, GAME_TARGETS, PLAYER_TARGETS, RUNS, Walked, walk
+from swish.backtest.tune import HALF_LIFE, K, Setting, settings_to_try
+from swish.backtest.walk import (
+    AFTERNOON,
+    GAME_TARGETS,
+    MARGIN,
+    PLAYER_TARGETS,
+    RUNS,
+    TOTAL,
+    Walked,
+    walk,
+    walk_each,
+)
 from swish.common import Runtime
 from swish.db import read_copy
 from swish.features import read_registry
@@ -147,8 +158,8 @@ def baseline_command(
     start, end, run = _day(first, "--from"), _day(last, "--to"), _run(run)
     registry = read_registry(runtime.settings.features)
     with read_copy(runtime.paths) as db:
-        ours = walk(db, start, end, run, baseline(registry), GAME_TARGETS, holdout=holdout)
-        league = walk(db, start, end, run, references.league_average, GAME_TARGETS, holdout=holdout)
+        projectors = [baseline(registry), references.league_average]
+        ours, league = walk_each(db, start, end, run, projectors, GAME_TARGETS, holdout=holdout)
         lines = closing_lines(db, sorted({row.game_id for row in ours.rows + league.rows}))
     if not ours.games:
         raise BacktestError(f"No finished regular season game from {start} to {end} is in the database.")
@@ -169,3 +180,110 @@ def baseline_command(
         if market:
             compared = compare_by_date(mine, market, absolute_error)
             typer.echo(_compared("the baseline", "the closing line", compared))
+
+
+def _values(text: str, option: str, *, none: bool = False) -> list[float | None]:
+    """The numbers of a list such as 10,20,40. With ``none``, the word none is one of them."""
+    values: list[float | None] = []
+    for word in text.split(","):
+        word = word.strip().lower()
+        if none and word == "none":
+            values.append(None)
+            continue
+        try:
+            values.append(float(word))
+        except ValueError:
+            raise BacktestError(
+                f'"{word}" isn\'t a number. Write {option} as numbers with commas between, like 10,20,40.'
+            ) from None
+    return values
+
+
+def _shown(value: float | None) -> str:
+    return "none" if value is None else f"{value:g}"
+
+
+def _named(setting: Setting) -> str:
+    return ", ".join(f"{name} {_shown(value)}" for name, value in setting.numbers)
+
+
+@app.command("tune")
+def tune_command(
+    context: typer.Context,
+    feature_id: Annotated[str, typer.Argument(help="The feature whose numbers to try, such as I1.")],
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    half_life: Annotated[
+        str | None,
+        typer.Option("--half-life", help="Half-lives to try, in games, such as 10,20,40. none is no decay."),
+    ] = None,
+    k: Annotated[str | None, typer.Option("--k", help="Values of k to try, such as 8,15,30.")] = None,
+    tuned: Annotated[
+        list[str] | None,
+        typer.Option("--set", help="Values to try for one tuned number, such as offseason_games=6,12,24."),
+    ] = None,
+    by: Annotated[str, typer.Option(help="The target the settings are listed by: margin or total.")] = MARGIN,
+    run: Annotated[str, _RUN] = AFTERNOON,
+) -> None:
+    """Score the baseline under each setting of one feature's numbers, over a stretch of past dates.
+
+    Every combination of the values given is tried, with the registry's own setting among them. Each
+    regular season game from --from to --to is projected under each, from what was known at the
+    run's cutoff, and the baseline's margin and total are set against what happened. The settings are
+    listed from the best, and the best is compared with the registry's on the same games.
+
+    Nothing is changed: a better setting goes into config/features.toml by hand. It reads the working
+    copy of the database, so run `swish db copy` first. The season held back is always refused, since
+    it is never used to tune.
+    """
+    runtime: Runtime = context.obj
+    start, end, run = _day(first, "--from"), _day(last, "--to"), _run(run)
+    if by not in GAME_TARGETS:
+        raise BacktestError(f"The settings are listed by {MARGIN} or by {TOTAL}, not by {by}.")
+    grid: dict[str, list[float | None]] = {}
+    if half_life is not None:
+        grid[HALF_LIFE] = _values(half_life, "--half-life", none=True)
+    if k is not None:
+        grid[K] = _values(k, "--k")
+    for given in tuned or []:
+        name, equals, values = given.partition("=")
+        if not equals:
+            raise BacktestError(f'"{given}" names no values. Write --set like offseason_games=6,12,24.')
+        grid[name.strip()] = _values(values, "--set")
+    settings = settings_to_try(runtime.settings.features, feature_id, grid)
+    with read_copy(runtime.paths) as db:
+        projectors = [baseline(setting.registry) for setting in settings]
+        walked = walk_each(db, start, end, run, projectors, GAME_TARGETS)
+    if not walked[0].games:
+        raise BacktestError(f"No finished regular season game from {start} to {end} is in the database.")
+    typer.echo(
+        f"Tried {len(settings):,} settings of {feature_id} over {start} to {end} at the "
+        f"{run.replace('_', '-')} cutoff: {walked[0].games:,} games on {walked[0].dates:,} dates."
+    )
+    errors = [{target: mean(one.of(target), absolute_error) for target in GAME_TARGETS} for one in walked]
+    if any(error is None for scores in errors for error in scores.values()):
+        raise BacktestError(
+            "The baseline projected no game under one of the settings, so there is no error to list."
+        )
+    order = sorted(range(len(settings)), key=lambda place: (errors[place][by], place))
+    names = [name for name, _ in settings[0].numbers]
+    typer.echo(f"The baseline's mean absolute error under each, the best on the {by} first:")
+    typer.echo("  " + "".join(f"{name:>18}" for name in [*names, *GAME_TARGETS]))
+    for place in order:
+        numbers = "".join(f"{_shown(value):>18}" for _, value in settings[place].numbers)
+        scores = "".join(f"{errors[place][target]:>18.3f}" for target in GAME_TARGETS)
+        typer.echo("  " + numbers + scores + ("   the registry's" if settings[place].is_registered else ""))
+    [registered] = [place for place, setting in enumerate(settings) if setting.is_registered]
+    for target in GAME_TARGETS:
+        best = min(range(len(settings)), key=lambda place: (errors[place][target], place))
+        if best == registered:
+            typer.echo(f"{target.capitalize()}: the registry's setting is the best.")
+            continue
+        compared = compare_by_date(walked[best].of(target), walked[registered].of(target), absolute_error)
+        typer.echo(f"{target.capitalize()}: the best is {_named(settings[best])}.")
+        typer.echo(_compared("it", "the registry's", compared))
+    if len(settings) > 2:
+        typer.echo(
+            f"The best of {len(settings):,} settings looks better than it is. Change the registry only for "
+            "one that is better in nearly every resample and whose neighbours in the list agree with it."
+        )

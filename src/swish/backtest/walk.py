@@ -118,30 +118,33 @@ def results(
     return found
 
 
-def walk(
+def walk_each(
     db: duckdb.DuckDBPyConnection,
     first: date,
     last: date,
     run: str,
-    project: Projector,
+    projectors: Sequence[Projector],
     targets: Sequence[str],
     *,
     season_types: Sequence[str] = REGULAR_SEASON,
     holdout: bool = False,
-) -> Walked:
-    """Project every finished game from ``first`` to ``last``, date by date, and set each projection
-    against what happened.
+) -> list[Walked]:
+    """Project every finished game from ``first`` to ``last``, date by date, with each of several
+    projectors, and set each one's projections against what happened. It gives one ``Walked`` for
+    each projector, in their order.
+
+    The projectors of a date share one reader for each cutoff. What a reader remembers, such as a
+    fit over the league's games, is then worked out once for all of them, which is what makes trying
+    many settings of one feature affordable.
 
     ``db`` is a connection from ``swish.db.read_copy``, or from ``swish.db.visit`` for a short
-    stretch. ``targets`` are the targets the projector is scored on. A result of one of them with no
-    projection is counted as missing.
-
-    A projection of any other target is passed over.
+    stretch. ``targets`` are the targets the projectors are scored on. A result of one of them with
+    no projection is counted as missing. A projection of any other target is passed over.
 
     The holdout season is walked only with ``holdout``, which is for the one run that confirms a
     finished stage.
 
-    Raises BacktestError if the dates reach into the holdout season without ``holdout``, and if the
+    Raises BacktestError if the dates reach into the holdout season without ``holdout``, and if a
     projector gives a target there isn't, a game it wasn't handed or the same projection twice.
     """
     unknown = sorted(set(targets) - set(TARGETS))
@@ -159,27 +162,46 @@ def walk(
         if tip_at is not None:
             by_date[game_date][cutoff_of(run, game_date, tip_at)].append(game_id)
 
-    walked = Walked(run)
+    walked = [Walked(run) for _ in projectors]
     for game_date in sorted(by_date):
-        projected: dict[tuple[str, str, int | None], float] = {}
+        projected: list[dict[tuple[str, str, int | None], float]] = [{} for _ in projectors]
         for cutoff, game_ids in sorted(by_date[game_date].items()):
             with Known(db, cutoff) as known:
                 games = [known.game(game_id) for game_id in game_ids]
-                for projection in project(known, games):
-                    _keep(projection, projected, game_ids, targets)
+                for project, kept in zip(projectors, projected, strict=True):
+                    for projection in project(known, games):
+                        _keep(projection, kept, game_ids, targets)
         # Only now is the date's truth read.
         game_ids = [game_id for ids in by_date[game_date].values() for game_id in ids]
         happened = {key: result for key, result in results(db, game_ids).items() if key[1] in targets}
-        for (game_id, target, player_id), (team_id, actual) in happened.items():
-            if (game_id, target, player_id) in projected:
-                number = projected[game_id, target, player_id]
-                walked.rows.append(Scored(game_date, game_id, target, team_id, player_id, number, actual))
-            else:
-                walked.missing[target] += 1
-        for _, target, _ in projected.keys() - happened.keys():
-            walked.not_played[target] += 1
-        walked.games += len(game_ids)
-        walked.dates += 1
+        for one, kept in zip(walked, projected, strict=True):
+            for (game_id, target, player_id), (team_id, actual) in happened.items():
+                if (game_id, target, player_id) in kept:
+                    number = kept[game_id, target, player_id]
+                    one.rows.append(Scored(game_date, game_id, target, team_id, player_id, number, actual))
+                else:
+                    one.missing[target] += 1
+            for _, target, _ in kept.keys() - happened.keys():
+                one.not_played[target] += 1
+            one.games += len(game_ids)
+            one.dates += 1
+    return walked
+
+
+def walk(
+    db: duckdb.DuckDBPyConnection,
+    first: date,
+    last: date,
+    run: str,
+    project: Projector,
+    targets: Sequence[str],
+    *,
+    season_types: Sequence[str] = REGULAR_SEASON,
+    holdout: bool = False,
+) -> Walked:
+    """``walk_each`` with one projector: what it projected of every finished game from ``first`` to
+    ``last``, set against what happened."""
+    [walked] = walk_each(db, first, last, run, [project], targets, season_types=season_types, holdout=holdout)
     return walked
 
 

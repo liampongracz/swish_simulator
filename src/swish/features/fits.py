@@ -32,7 +32,7 @@ import numpy as np
 from swish.common import EASTERN
 from swish.features import queries
 from swish.features.arithmetic import games_ago, recency_weights
-from swish.features.define import Asked
+from swish.features.define import Asked, tuning_of
 from swish.features.errors import FeatureError
 from swish.features.known import Known
 
@@ -144,14 +144,7 @@ class Fitted:
 def fitted_once(asked: Asked, fit: Callable[[Asked], Fitted]) -> Fitted:
     """A feature's fit, worked out once for each reader. A fit is over the league's games, so it is
     the same for every game of one season read at one cutoff."""
-    settings = asked.settings
-    key = (
-        asked.feature_id,
-        asked.game.season,
-        settings.half_life_games,
-        settings.k,
-        tuple(sorted(settings.tuned.items())),
-    )
+    key = ("fit", asked.feature_id, asked.game.season, tuning_of(asked.settings))
     return asked.known.once(key, lambda: fit(asked))
 
 

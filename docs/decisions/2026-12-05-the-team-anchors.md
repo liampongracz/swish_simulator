@@ -8,7 +8,8 @@ features in the Features tab and gives each a line. These are the choices it lef
 
 **Nothing here is tuned on real data yet.** Every penalty and the offseason's length are starting
 values, reasoned below and tried on a made-up league. `swish backtest baseline` scores them on a real
-season, and the next piece of this step tunes them on the development seasons.
+season, and `swish backtest tune` tries others on the development seasons. What those runs show in
+dev, and any number changed for them, is to be added at the end of this note.
 
 ## What a fitted feature is
 
@@ -125,6 +126,33 @@ what happened, against the league's average on the same games, and against the c
   nothing knew it at the cutoff. The backtest is outside the wall that keeps the models from the
   market, and the features and the model here name no market table.
 
+## Tuning
+
+The design fits each feature's half-life and k together on a coarse grid, on the development
+seasons. `swish backtest tune I1 --from D --to D --half-life 10,20,40 --k 8,15,30 --set
+offseason_games=6,12,24` does that for one feature: it makes a registry for every combination, walks
+the baseline under each, and lists the margin and total error of each from the best.
+
+- **One walk for every setting.** `walk_each` hands a date's games to every setting's baseline
+  through one reader. The builder works a feature's values out once for a game, a reader and a
+  tuning, so the features the grid doesn't touch are built once and not once a setting. 27 settings
+  of I1 over a made-up season took 3 minutes, against 15 for 27 walks.
+- **The registry's own setting is always among them**, and the best on each target is compared with
+  it on the same games by resampling dates.
+- **By mean absolute error**, as the step is scored. The design's "held-out log loss on the next
+  game's outcomes" is for rates of events. A margin and a total have no log loss until the baseline
+  draws a spread around them.
+- **It changes nothing.** A better setting goes into `config/features.toml` by a commit, which makes
+  a new feature set.
+- **The best of many settings looks better than it is.** The comparison isn't corrected for having
+  picked the best of the grid. The command says so, and the rule is to change the registry only for
+  a setting that wins in nearly every resample and whose neighbours in the grid agree with it.
+- **The season held back can't be tuned on.** The command has no `--holdout`.
+
+On the made-up league no setting of the 27 beat the starting values on the margin by more than the
+noise (the best was 0.005 points better, and better in 72 percent of resamples), which says the
+command doesn't find gains that aren't there.
+
 ## What was checked
 
 - **Planted strengths, no noise.** Four teams play each other home and away, each game exactly as
@@ -149,8 +177,9 @@ what happened, against the league's average on the same games, and against the c
 
 ## Left for later
 
-- **Tuning on real seasons.** The half-lives, the penalties and the offseason's length, fitted on
-  the development seasons by the error of the next game's margin and total. Next in this step.
+- **Tuning on real seasons.** The command is built. Running it on dev's development seasons, for
+  I1, I2 and G4 in turn, and changing the registry for what it shows, is next in this step.
+- **Refitting daily.** One line, and the tune command's walk can score it against the weekly refit.
 - **Games with no possessions counted** are left out of the fits. If dev has many, an estimate from
   the box score could stand in.
 - **Saved fits.** Each Monday's fit as a `fitted_features` row of `model.model_versions`, with step

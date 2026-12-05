@@ -5,13 +5,14 @@ code whoever asks, from what was known at the cutoff and nothing later.
 """
 
 from datetime import UTC, datetime
+from functools import partial
 
 import duckdb
 
 from swish.common import Paths
 from swish.features import cache
 from swish.features.context import Context, Game, Value, checked
-from swish.features.define import Asked
+from swish.features.define import Asked, tuning_of
 from swish.features.errors import FeatureError
 from swish.features.known import Known
 from swish.features.registry import Declared, Registry
@@ -58,7 +59,12 @@ def _work_out(known: Known, registry: Registry, game: Game, stage: int) -> Conte
             settings=declared.settings,
             built={needed: built[needed] for needed in declared.definition.needs},
         )
-        built[declared.feature_id] = _build_one(declared, asked)
+        # Through one reader, the same feature of the same game under the same tuning gives the same
+        # values, so they are worked out once. A backtest that tries several registries on one night
+        # builds only what differs between them.
+        before = tuple(built[needed] for needed in declared.definition.needs)
+        key = ("values", declared.feature_id, game.game_id, tuning_of(declared.settings), before)
+        built[declared.feature_id] = known.once(key, partial(_build_one, declared, asked))
     values = checked(value for values in built.values() for value in values)
     return Context(game, known.cutoff, registry.feature_set_id, stage, values)
 

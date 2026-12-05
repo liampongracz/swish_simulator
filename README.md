@@ -51,7 +51,8 @@ effective sample size behind each estimate.
 The baseline has its first step (step 1.1), the team anchors: each team's offense, defense and pace and
 the home edge, fitted on every team's games as of each Monday, and a game's margin and total made from
 them in `swish.models`. `swish backtest baseline` scores them over real dates against the league's
-average and the closing line. The numbers they are tuned by are starting values.
+average and the closing line. The numbers they are tuned by are starting values, and
+`swish backtest tune` tries others.
 
 The backtest has its first slice (step FB4): it walks past dates one at a time, each projected from what
 was known at the cutoff, scores the naive references, and compares two versions by resampling game
@@ -317,6 +318,7 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish features leaks --at "2026-11-20 17:00"` | Checks on that day's games that no feature reads the market or past the cutoff, on a scratch copy of the database. Says what it took out and each value that changed |
 | `uv run swish backtest references --from 2024-10-22 --to 2025-04-13` | Scores the naive references over those dates: each player's season average and last five games, and the league's average margin and total. Reads the working copy, so run `uv run swish db copy` first |
 | `uv run swish backtest baseline --from 2024-10-22 --to 2025-04-13` | Scores the baseline over those dates: so far each game's margin and total, against what happened, the league's average and the closing line. Reads the working copy too |
+| `uv run swish backtest tune I1 --from 2022-10-18 --to 2025-04-13 --k 8,15,30` | Scores the baseline under each setting of one feature's numbers and lists them from the best. `--half-life` and `--set name=values` give the other numbers to try. Changes nothing |
 | `uv run swish archive status` | Where the raw archive is, and the files for each source and endpoint. In dev it is the live archive, and `--scratch` shows dev's own |
 | `uv run swish archive ls` and `show` | Lists archive files, and prints one unzipped. `--scratch` in dev looks in dev's own archive |
 | `uv run swish archive sync` | Adds a manifest row for every archive file that lacks one. `--dry-run` changes nothing. In dev it fills dev's database from the live archive, and `--rebuild` first empties dev's list of files, which may still hold dev's own from before |
