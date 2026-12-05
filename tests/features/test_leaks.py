@@ -1,0 +1,346 @@
+"""The leak check: no feature changes when the database forgets what came after the cutoff.
+
+``test_no_registered_feature_reads_the_market_or_past_the_cutoff`` is the test every feature of the
+registry must pass. The rest hold the check itself: that it forgets everything later and nothing
+earlier, and that a feature planted to read what it shouldn't is caught.
+"""
+
+from collections.abc import Iterable
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from swish.common import Environment, FeaturesSettings, Paths
+from swish.db import visit
+from swish.features import FeatureError, Value, leaks, queries, read_registry
+from swish.features.define import Asked, Build
+from swish.features.known import Known
+from swish.features.leaks import PAST_THE_CUTOFF, THE_MARKET, Checked, Forgotten, check, check_scratch
+from tests.features.helpers import (
+    CELTICS,
+    KNICKS,
+    LAKERS,
+    NUGGETS,
+    add_game,
+    add_injury_row,
+    add_lineup_row,
+    add_odds_snapshot,
+    add_player_game,
+    add_roster_spell,
+    database,
+    eastern,
+    entry,
+    plant,
+    plant_view,
+    registry_with,
+    repo_registry,
+)
+from tests.helpers import repo_paths
+
+GAME, OTHER_GAME, EARLY_GAME = "0022500615", "0022500616", "0022500614"
+GAME_DAY = date(2026, 1, 20)
+CUTOFF = eastern(GAME_DAY, 17)
+SECOND = timedelta(seconds=1)
+MUCH_LATER = eastern(date(2027, 1, 20), 17)
+STAYS, ARRIVES, LEAVES = 201, 202, 203
+
+
+def _box_scores(paths: Paths) -> None:
+    """Give every finished game's two teams a box score, with points by period."""
+    with visit(paths) as db:
+        db.execute(
+            """
+            UPDATE core.team_games SET fgm = 40, fga = 88, possessions = 99, period_points = [25, 25, 30, 30]
+            WHERE points IS NOT NULL
+            """
+        )
+        db.execute(
+            "UPDATE core.games SET periods = 4, attendance = 18000, extra = '{\"note\": 1}' "
+            "WHERE status = 'final'"
+        )
+
+
+@pytest.fixture
+def paths(home: Path) -> Paths:
+    """A database as it stands long after 20 January 2026, with rows from before and after 5:00 PM
+    that day in every table the reader reads. The games of that day and the days after are final,
+    with their box scores, as they are for a backtest.
+
+    When a table gets a rule in ``queries.FORGET``, put rows of it here on both sides of the cutoff.
+    """
+    paths = database(home)
+    add_game(paths, "0022500590", date(2026, 1, 16), CELTICS, NUGGETS)
+    add_game(paths, "0022500595", date(2026, 1, 18), KNICKS, NUGGETS, status="postponed")
+    add_game(paths, "0022500610", date(2026, 1, 19), LAKERS, CELTICS)
+    add_game(paths, EARLY_GAME, GAME_DAY, KNICKS, CELTICS, score=(90, 95), tip_hour=13)
+    add_game(paths, GAME, GAME_DAY, LAKERS, NUGGETS, score=(101, 117))
+    add_game(paths, OTHER_GAME, GAME_DAY, CELTICS, KNICKS, tip_hour=20)
+    add_game(paths, "0022500630", date(2026, 1, 22), KNICKS, LAKERS)
+    add_game(paths, "0022500640", date(2026, 1, 23), NUGGETS, CELTICS, status="postponed")
+    add_game(paths, "0022500650", date(2026, 1, 25), LAKERS, KNICKS, status="scheduled")
+    _box_scores(paths)
+    for game_id in ("0022500610", GAME, "0022500630"):
+        add_player_game(paths, game_id, STAYS, LAKERS)
+    add_player_game(paths, "0022500610", LEAVES, LAKERS)
+    add_player_game(paths, "0022500630", ARRIVES, LAKERS)
+
+    add_injury_row(paths, CUTOFF - timedelta(minutes=30), GAME, LAKERS, "James, LeBron", "questionable")
+    add_injury_row(paths, CUTOFF, GAME, LAKERS, "James, LeBron", "probable")
+    add_injury_row(paths, CUTOFF + SECOND, GAME, LAKERS, "James, LeBron", "out")
+    add_lineup_row(paths, CUTOFF - timedelta(hours=1), GAME, LAKERS, STAYS)
+    add_lineup_row(paths, CUTOFF + timedelta(hours=2), GAME, LAKERS, STAYS, "confirmed")
+
+    new_year = eastern(date(2026, 1, 1), 9)
+    add_roster_spell(paths, STAYS, LAKERS, new_year)
+    add_roster_spell(paths, ARRIVES, LAKERS, CUTOFF + SECOND)
+    add_roster_spell(paths, LEAVES, LAKERS, new_year, end_known_at=CUTOFF + SECOND)
+    add_roster_spell(paths, LEAVES, KNICKS, eastern(date(2025, 10, 1), 9), end_known_at=new_year)
+
+    add_odds_snapshot(paths, 1, GAME, CUTOFF - timedelta(hours=1))
+    add_odds_snapshot(paths, 2, GAME, CUTOFF + timedelta(hours=2))
+    return paths
+
+
+def checked(paths: Paths, settings: FeaturesSettings | None = None, *, stage: int = 1) -> Checked:
+    return check(paths, read_registry(settings or repo_registry()), CUTOFF, stage=stage)
+
+
+def every_view(paths: Paths, cutoff: datetime) -> dict[str, list[tuple[object, ...]]]:
+    """Every row of every view of the reader at one cutoff."""
+    with visit(paths) as db, Known(db, cutoff) as known:
+        return {
+            view.name: known.rows(f"SELECT * FROM {view.name} ORDER BY ALL") for view in queries.KNOWN_VIEWS
+        }
+
+
+def row_counts(paths: Paths) -> dict[str, int]:
+    with visit(paths) as db:
+        tables = db.execute(
+            "SELECT table_schema || '.' || table_name FROM information_schema.tables "
+            "WHERE table_type = 'BASE TABLE' ORDER BY ALL"
+        ).fetchall()
+        return {table: db.execute(f"SELECT count(*) FROM {table}").fetchall()[0][0] for (table,) in tables}
+
+
+# The test every feature must pass.
+
+
+@pytest.mark.parametrize("stage", [1, 2, 3])
+def test_no_registered_feature_reads_the_market_or_past_the_cutoff(paths: Paths, stage: int) -> None:
+    registry = read_registry(repo_registry())
+    found = checked(paths, stage=stage)
+    assert found.leaks == ()
+    # The check had something to find: both games still to tip, every feature of the stage, and later
+    # rows in every table with a rule.
+    assert found.games == (GAME, OTHER_GAME)
+    assert found.features == tuple(declared.feature_id for declared in registry.at_stage(stage))
+    assert found.values > 0
+    assert found.odds_rows > 0
+    for table in found.forgotten:
+        assert table.gone + table.emptied > 0, f"The made-up database has no later rows of {table.table}."
+
+
+# What the check forgets.
+
+
+def test_the_check_forgets_what_was_learned_after_the_cutoff_table_by_table(paths: Paths) -> None:
+    assert checked(paths).forgotten == (
+        # The three games of the 20th and the one of the 22nd were final, and the one of the 23rd was
+        # postponed. The game of the 25th was only ever scheduled, so it had nothing to forget.
+        Forgotten("core.games", gone=0, emptied=5),
+        Forgotten("core.team_games", gone=0, emptied=8),
+        Forgotten("core.player_games", gone=3, emptied=0),
+        Forgotten("pregame.injury_reports", gone=1, emptied=0),
+        Forgotten("pregame.lineups", gone=1, emptied=0),
+        Forgotten("ref.rosters", gone=1, emptied=1),
+    )
+    assert checked(paths).odds_rows > 2
+
+
+def test_forgetting_takes_nothing_that_was_known_and_everything_that_was_not(paths: Paths) -> None:
+    known_then = every_view(paths, CUTOFF)
+    seen_later = every_view(paths, MUCH_LATER)
+    for view in ("known_games", "known_player_games", "known_injury_reports", "known_lineups"):
+        assert len(seen_later[view]) > len(known_then[view]), view
+    assert seen_later["known_rosters"] != known_then["known_rosters"]
+
+    check_scratch(paths, read_registry(repo_registry()), CUTOFF)
+
+    # Nothing that was known is gone: the reader at the cutoff sees what it saw.
+    assert every_view(paths, CUTOFF) == known_then
+    # Nothing later is left: a reader a year on sees no more than was known at the cutoff.
+    assert every_view(paths, MUCH_LATER) == known_then
+
+
+def test_a_game_not_yet_played_is_left_on_the_schedule_with_its_rest_and_no_result(paths: Paths) -> None:
+    check_scratch(paths, read_registry(repo_registry()), CUTOFF)
+    with visit(paths) as db:
+        games = db.execute(
+            """
+            SELECT game_id, status, home_score, away_score, periods, attendance, extra, load_status, tip_at
+            FROM core.games WHERE game_date >= ? ORDER BY game_id
+            """,
+            [GAME_DAY],
+        ).fetchall()
+        teams = db.execute(
+            """
+            SELECT team_id, rest_days, is_back_to_back, points, fgm, period_points
+            FROM core.team_games WHERE game_id = ? ORDER BY is_home
+            """,
+            [GAME],
+        ).fetchall()
+        before = db.execute(
+            "SELECT status, home_score, periods FROM core.games WHERE game_date < ? ORDER BY game_id",
+            [GAME_DAY],
+        ).fetchall()
+    assert [row[:8] for row in games] == [
+        (game_id, "scheduled", None, None, None, None, None, "none")
+        for game_id in (EARLY_GAME, GAME, OTHER_GAME, "0022500630", "0022500640", "0022500650")
+    ]
+    assert all(row[8] is not None for row in games)
+    # The Lakers played the night before, and Denver last played on the 16th.
+    assert teams == [(LAKERS, 1, True, None, None, None), (NUGGETS, 4, False, None, None, None)]
+    assert before == [("final", 110, 4), ("postponed", None, None), ("final", 110, 4)]
+
+
+def test_the_check_changes_only_its_own_copy_and_saves_no_context(paths: Paths) -> None:
+    before = row_counts(paths)
+    assert checked(paths).leaks == ()
+    assert row_counts(paths) == before
+    assert before["market.odds"] == 2
+    assert not any(paths.features.rglob("*.parquet"))
+
+
+def test_the_check_runs_only_where_the_database_may_be_destroyed(home: Path) -> None:
+    dev = repo_paths(home, Environment.DEV)
+    with pytest.raises(FeatureError, match="runs only on a scratch copy and never on the dev database"):
+        check_scratch(dev, read_registry(repo_registry()), CUTOFF)
+
+
+def test_a_database_that_was_never_made_cannot_be_checked(home: Path) -> None:
+    with pytest.raises(FeatureError, match="There is no test database"):
+        check(repo_paths(home), read_registry(repo_registry()), CUTOFF)
+
+
+def test_with_no_games_named_the_check_takes_the_days_games_still_to_tip(paths: Paths) -> None:
+    registry = read_registry(repo_registry())
+    # At 5:00 PM the 1:30 PM game has tipped. At noon it hasn't.
+    assert check(paths, registry, CUTOFF).games == (GAME, OTHER_GAME)
+    assert check(paths, registry, eastern(GAME_DAY, 12)).games == (EARLY_GAME, GAME, OTHER_GAME)
+    assert check(paths, registry, CUTOFF, [OTHER_GAME]).games == (OTHER_GAME,)
+    with pytest.raises(FeatureError, match="at or after the tip"):
+        check(paths, registry, CUTOFF, [EARLY_GAME])
+
+
+def test_a_cutoff_after_everything_in_the_database_leaves_nothing_to_forget(paths: Paths) -> None:
+    found = check(paths, read_registry(repo_registry()), MUCH_LATER, [])
+    assert found.rows_forgotten == 0
+    assert checked(paths).rows_forgotten == 20
+
+
+# Every table the reader reads has a rule.
+
+
+def test_every_table_a_view_of_the_reader_reads_has_a_rule_or_a_reason(paths: Paths) -> None:
+    with visit(paths) as db:
+        behind = leaks.tables_behind(db)
+        assert leaks.not_covered(db) == []
+    assert behind["known_schedule"] == {"core.games", "core.team_games", "ref.venues"}
+    assert behind["known_player_games"] == {"core.player_games", "core.games"}
+    assert behind["known_rosters"] == {"ref.rosters"}
+    # And no rule is left over for a table the reader no longer reads.
+    ruled = {rule.table for rule in queries.FORGET} | set(queries.TIMELESS)
+    assert ruled == set().union(*behind.values())
+
+
+def test_a_view_of_a_table_with_no_rule_stops_the_check(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plant_view(monkeypatch, "known_possessions", "SELECT game_id FROM core.possessions")
+    with pytest.raises(
+        FeatureError,
+        match=r"known_possessions reads core\.possessions, and the leak check has no rule for that table",
+    ):
+        checked(paths)
+
+
+def test_a_view_of_the_market_stops_the_check(paths: Paths, monkeypatch: pytest.MonkeyPatch) -> None:
+    plant_view(monkeypatch, "known_prices", "SELECT snapshot_id FROM market.odds")
+    with pytest.raises(FeatureError, match=r"known_prices reads market\.odds\. No feature reads a betting"):
+        checked(paths)
+
+
+# Planted leaks.
+
+
+def reaching_round(sql: str) -> Build:
+    """The code of a feature that goes round the reader to the connection behind it."""
+
+    def build(asked: Asked) -> Iterable[Value]:
+        [(found,)] = asked.known._db.execute(sql, [asked.game.game_id]).fetchall()
+        return [asked.value("found", found)]
+
+    return build
+
+
+def test_a_feature_that_reaches_round_the_reader_for_the_games_own_score_is_caught(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plant(monkeypatch, "A9", reaching_round("SELECT home_score FROM core.games WHERE game_id = ?"))
+    found = check(paths, read_registry(registry_with({"A9": entry()})), CUTOFF, [GAME])
+    [leak] = found.leaks
+    assert (leak.game_id, leak.feature, leak.name, leak.reads) == (GAME, "A9", "found", PAST_THE_CUTOFF)
+    assert leak.before is not None and leak.before.number == 117.0
+    assert leak.after is not None and leak.after.number is None
+
+
+def test_a_feature_that_reaches_round_the_reader_for_a_price_is_caught(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    earliest_line = """
+        SELECT min(line) FROM market.odds JOIN market.odds_snapshots USING (snapshot_id) WHERE game_id = ?
+    """
+    plant(monkeypatch, "A9", reaching_round(earliest_line))
+    found = check(paths, read_registry(registry_with({"A9": entry()})), CUTOFF, [GAME])
+    [leak] = found.leaks
+    assert (leak.feature, leak.reads) == ("A9", THE_MARKET)
+    assert leak.before is not None and leak.before.number == -4.5
+    assert leak.after is not None and leak.after.number is None
+
+
+# For each table with a rule, a view of it written without the cutoff's rule. A feature that counts
+# the view's rows then counts rows that weren't there yet.
+LEAKY_VIEWS = [
+    ("core.games", "SELECT game_id FROM core.games WHERE status = 'final'"),
+    ("core.team_games", "SELECT game_id FROM core.team_games WHERE points IS NOT NULL"),
+    ("core.player_games", "SELECT game_id FROM core.player_games"),
+    ("pregame.injury_reports", "SELECT game_id FROM pregame.injury_reports"),
+    ("pregame.lineups", "SELECT game_id FROM pregame.lineups"),
+    # A player whose arrival wasn't known yet, and one whose leaving wasn't.
+    ("ref.rosters", "SELECT player_id FROM ref.rosters"),
+    ("ref.rosters", "SELECT player_id FROM ref.rosters WHERE end_date IS NOT NULL"),
+]
+
+
+def test_there_is_a_leaky_view_to_plant_for_every_table_with_a_rule() -> None:
+    assert {table for table, _ in LEAKY_VIEWS} == {rule.table for rule in queries.FORGET}
+
+
+@pytest.mark.parametrize(("table", "select"), LEAKY_VIEWS)
+def test_a_feature_that_reads_a_view_written_without_the_cutoff_is_caught(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch, table: str, select: str
+) -> None:
+    def counts(asked: Asked) -> Iterable[Value]:
+        [(rows,)] = asked.known.rows("SELECT count(*) FROM known_everything")
+        return [asked.value("rows", rows)]
+
+    plant_view(monkeypatch, "known_everything", select)
+    plant(monkeypatch, "A9", counts)
+    found = checked(paths, registry_with({"A9": entry(sources=["known_everything"])}))
+    assert {(leak.game_id, leak.feature, leak.reads) for leak in found.leaks} == {
+        (GAME, "A9", PAST_THE_CUTOFF),
+        (OTHER_GAME, "A9", PAST_THE_CUTOFF),
+    }
+    # The registry's own features are in the same run, and none of them is blamed.
+    assert "G1" in found.features

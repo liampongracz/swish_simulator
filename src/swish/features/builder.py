@@ -10,7 +10,7 @@ import duckdb
 
 from swish.common import Paths
 from swish.features import cache
-from swish.features.context import Context, Value, checked
+from swish.features.context import Context, Game, Value, checked
 from swish.features.define import Asked
 from swish.features.errors import FeatureError
 from swish.features.known import Known
@@ -35,6 +35,39 @@ def _build_one(declared: Declared, asked: Asked) -> tuple[Value, ...]:
     return values
 
 
+def _game_before_its_tip(known: Known, game_id: str) -> Game:
+    """The game as the schedule has it. Raises FeatureError if the cutoff is at or after its tip."""
+    game = known.game(game_id)
+    if game.tip_at is not None and known.cutoff >= game.tip_at:
+        raise FeatureError(
+            f"The cutoff {known.cutoff.isoformat()} is at or after the tip of game {game_id}, "
+            f"{game.tip_at.astimezone(UTC).isoformat()}. A game is projected before it starts."
+        )
+    return game
+
+
+def _work_out(known: Known, registry: Registry, game: Game, stage: int) -> Context:
+    """Every feature of one stage, each after the ones it needs."""
+    built: dict[str, tuple[Value, ...]] = {}
+    for declared in registry.at_stage(stage):
+        asked = Asked(
+            feature_id=declared.feature_id,
+            game=game,
+            cutoff=known.cutoff,
+            known=known,
+            settings=declared.settings,
+            built={needed: built[needed] for needed in declared.definition.needs},
+        )
+        built[declared.feature_id] = _build_one(declared, asked)
+    values = checked(value for values in built.values() for value in values)
+    return Context(game, known.cutoff, registry.feature_set_id, stage, values)
+
+
+def _checked_stage(stage: int) -> None:
+    if stage not in STAGES:
+        raise FeatureError(f"There is no stage {stage}. The stages are 1, 2 and 3.")
+
+
 def build_context(
     db: duckdb.DuckDBPyConnection,
     paths: Paths,
@@ -54,32 +87,26 @@ def build_context(
     Raises FeatureError for a game the schedule lacks, a cutoff with no time zone and a cutoff at or
     after the game's tip: a game is projected before it starts.
     """
-    if stage not in STAGES:
-        raise FeatureError(f"There is no stage {stage}. The stages are 1, 2 and 3.")
+    _checked_stage(stage)
     with Known(db, cutoff) as known:
-        cutoff = known.cutoff
-        game = known.game(game_id)
-        if game.tip_at is not None and cutoff >= game.tip_at:
-            raise FeatureError(
-                f"The cutoff {cutoff.isoformat()} is at or after the tip of game {game_id}, "
-                f"{game.tip_at.astimezone(UTC).isoformat()}. A game is projected before it starts."
-            )
+        game = _game_before_its_tip(known, game_id)
         if cached:
-            saved = cache.read(paths, registry.feature_set_id, game, cutoff, stage)
+            saved = cache.read(paths, registry.feature_set_id, game, known.cutoff, stage)
             if saved is not None:
                 return saved
-        built: dict[str, tuple[Value, ...]] = {}
-        for declared in registry.at_stage(stage):
-            asked = Asked(
-                feature_id=declared.feature_id,
-                game=game,
-                cutoff=cutoff,
-                known=known,
-                settings=declared.settings,
-                built={needed: built[needed] for needed in declared.definition.needs},
-            )
-            built[declared.feature_id] = _build_one(declared, asked)
-    values = checked(value for values in built.values() for value in values)
-    context = Context(game, cutoff, registry.feature_set_id, stage, values)
+        context = _work_out(known, registry, game, stage)
     cache.write(paths, context)
     return context
+
+
+def work_out_context(
+    db: duckdb.DuckDBPyConnection, registry: Registry, game_id: str, cutoff: datetime, *, stage: int = 1
+) -> Context:
+    """The context ``build_context`` gives, worked out afresh, with no file read and none written.
+
+    This is for the leak check, which builds on a scratch copy of the database with rows taken out.
+    What it builds there must never be saved as if it were the database's.
+    """
+    _checked_stage(stage)
+    with Known(db, cutoff) as known:
+        return _work_out(known, registry, _game_before_its_tip(known, game_id), stage)

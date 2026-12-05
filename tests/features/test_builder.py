@@ -12,6 +12,7 @@ import pytest
 from swish.common import Environment, FeaturesSettings, Paths, WrongEnvironmentError
 from swish.db import visit
 from swish.features import Context, FeatureError, Value, build_context, cache, queries, read_registry
+from swish.features.builder import work_out_context
 from swish.features.define import Asked
 from tests.features.helpers import (
     CELTICS,
@@ -280,6 +281,17 @@ def test_a_built_context_is_read_back_until_it_is_built_afresh(
     assert numbers(build(paths, settings, cached=False), "A9") == {"number": 2.0}
     assert numbers(build(paths, settings), "A9") == {"number": 2.0}
     assert numbers(build(paths, registry_with({"A9": entry(version=2)})), "A9") == {"number": 2.0}
+
+
+def test_a_context_can_be_worked_out_with_no_file_read_or_written(paths: Paths) -> None:
+    # The leak check builds on a scratch copy. What it builds must never be saved as the database's.
+    registry = read_registry(repo_registry())
+    with visit(paths) as db:
+        worked_out = work_out_context(db, registry, GAME, AFTERNOON)
+    assert not any(paths.features.rglob("*.parquet"))
+    assert worked_out == build(paths)
+    with visit(paths) as db, pytest.raises(FeatureError, match="at or after the tip"):
+        work_out_context(db, registry, GAME, eastern(GAME_DAY, 20))
 
 
 def test_each_game_cutoff_feature_set_and_stage_has_a_file_of_its_own(paths: Paths) -> None:

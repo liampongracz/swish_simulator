@@ -203,19 +203,31 @@ def test_every_statement_a_feature_runs_names_only_the_readers_views() -> None:
     # The statements of the frame itself: the reader's variables and views, the feature sets and the cache.
     frame = {"SET_UTC", "SET_CUTOFF", "SET_RESULTS_THROUGH", "CLEAR_CUTOFF", "CLEAR_RESULTS_THROUGH"}
     frame |= {"OPEN_CUTOFF", "RECORD_FEATURE_SET", "READ_VALUES"}
+    # The leak check's statements, which run on a scratch copy and say the cutoff's rule a second time.
+    leak_check = {"SET_FORGET_AFTER", "SET_FORGET_RESULTS_AFTER", "VIEWS_AND_THEIR_STATEMENTS"}
+    leak_check |= {"COLUMNS_OF", "ODDS_TABLES", "_LEARNED_LATER", "_RESULT_NOT_KNOWN", "_OF_A_LATER_GAME"}
     statements = {
         name: value
         for name, value in vars(queries).items()
-        if isinstance(value, str) and not name.startswith("__") and name not in frame
+        if isinstance(value, str) and not name.startswith("__") and name not in frame | leak_check
     }
     assert "REST" in statements and "GAME" in statements
     for name, sql in statements.items():
         assert views_named(sql), f"queries.{name} reads none of the reader's views."
 
 
+def test_only_the_leak_check_runs_the_statements_that_delete() -> None:
+    # They are for a scratch copy. No other module of the feature builder has a reason to name them.
+    theirs = re.compile(
+        r"queries\.(FORGET|forget_rows|empty_columns|empty_table|ODDS_TABLES|SET_FORGET\w*)\b"
+    )
+    folder = REPO_ROOT / "src" / "swish" / "features"
+    assert {file.name for file in folder.glob("*.py") if theirs.search(file.read_text())} == {"leaks.py"}
+
+
 def test_only_the_frame_opens_the_database() -> None:
     # A feature's module is handed a reader. It has no connection of its own to read past the cutoff with.
-    frame = {"builder.py", "cache.py", "cli.py", "known.py", "registry.py"}
+    frame = {"builder.py", "cache.py", "cli.py", "known.py", "leaks.py", "registry.py"}
     opens = re.compile(r"^\s*(import duckdb|from duckdb|from swish\.db|import swish\.db)", re.MULTILINE)
     folder = REPO_ROOT / "src" / "swish" / "features"
     assert {file.name for file in folder.glob("*.py") if opens.search(file.read_text())} <= frame
