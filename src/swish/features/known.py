@@ -15,7 +15,7 @@ Nothing here reads the market schema. ``tests/test_market_wall.py`` holds that.
 """
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Hashable, Sequence
 from datetime import UTC, date, datetime, time, timedelta
 from types import TracebackType
 from typing import Any, Self
@@ -75,6 +75,10 @@ class Known:
 
     One reader is open on a connection at a time, because the cutoff is the connection's. ``read``
     collects the views read through it, so the builder can check them against what a feature declares.
+
+    A reader is often asked for several games of one night, and a fit over the league's games is the
+    same for each of them. ``once`` remembers such work for as long as the reader is open. Nothing is
+    remembered from one reader to the next.
     """
 
     def __init__(self, db: duckdb.DuckDBPyConnection, cutoff: datetime) -> None:
@@ -87,6 +91,7 @@ class Known:
         self.read: set[str] = set()
         self._db = db
         self._open = False
+        self._worked_out: dict[Hashable, Any] = {}
 
     def __enter__(self) -> Self:
         if self._db.execute(queries.OPEN_CUTOFF).fetchall()[0][0] is not None:
@@ -105,6 +110,7 @@ class Known:
         self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None
     ) -> None:
         self._open = False
+        self._worked_out.clear()
         # With the cutoff gone, a view left behind on the connection gives no rows.
         self._db.execute(queries.CLEAR_CUTOFF)
         self._db.execute(queries.CLEAR_RESULTS_THROUGH)
@@ -119,6 +125,30 @@ class Known:
         named = views_named(sql)
         self.read |= named
         return self._db.execute(sql, list(parameters)).fetchall()
+
+    def once[Worked](self, key: Hashable, work: Callable[[], Worked]) -> Worked:
+        """What ``work`` gives, worked out the first time it is asked for under ``key`` and remembered
+        until the reader closes.
+
+        It is for work that is the same for every game read through one reader, such as a fit over the
+        league's games. The key names everything the work depends on besides the reader: the feature,
+        the season and the feature's settings. The database doesn't change under an open reader, so
+        what was worked out once through it is still right.
+        """
+        if not self._open:
+            raise FeatureError("This reader is closed. A feature reads only while its build is under way.")
+        if key not in self._worked_out:
+            # The views the work reads are kept with it, so a feature that is answered from memory
+            # is still held to the sources it declares.
+            before, self.read = self.read, set()
+            try:
+                self._worked_out[key] = (work(), frozenset(self.read))
+            finally:
+                self.read |= before
+        worked: Worked
+        worked, views = self._worked_out[key]
+        self.read |= views
+        return worked
 
     def game(self, game_id: str) -> Game:
         """One game as the schedule has it. Raises FeatureError if the schedule has no such game."""

@@ -24,7 +24,7 @@
 # only words does not. `swish features registry` shows the ID this file makes.
 
 # What changed from the registry before. It is written beside the feature set in model.feature_sets.
-description = "The first feature set: rest (G1), built with the frame in step FB1."
+description = "The team anchors of step 1.1 added: team offense and defense (I1), team pace (I2) and home court (G4)."
 
 [features.G1]
 name = "Rest"
@@ -39,3 +39,77 @@ and its regulars' minutes. The effects are fitted on margin, pace and accuracy."
 sources = ["known_team_schedule"]
 window = "Current"
 models = ["baseline", "context"]
+
+[features.G4]
+name = "Home court"
+stage = 1
+definition = """
+The points for each 100 possessions that playing at home adds to the home team's margin: the league's \
+edge, and tonight's arena's own, which is pulled heavily toward none. Both come from one regression \
+of each game's margin per 100 possessions on the two teams' strengths that season, whether the game \
+had a home team, and the arena. A game at a neutral site has no edge. It is refitted each Monday on \
+the games before it."""
+purpose = """
+Home teams shoot better, foul less and get more free throws. The edge adds to the home team's margin \
+and leaves the total alone. An arena's own effect should be small beside the league's, and largest at \
+altitude."""
+sources = ["known_games", "known_team_games"]
+window = "Three seasons"
+prior = "The league's home edge, for an arena. The league's average team, for a team's strength."
+# An arena's own effect counts half once it has this many home games behind it.
+k = 400
+models = ["baseline", "reconciliation"]
+
+[features.G4.tuned]
+# A team's strength in one season is pulled toward the league's average by this many games.
+team_k = 7
+
+[features.I1]
+name = "Team offense and defense"
+stage = 1
+definition = """
+The points each team scores and allows for each 100 possessions, against an average opponent on a \
+neutral floor, with the league's average beside them. They come from one ridge regression of each \
+team's points per 100 possessions in each game on that team's offense, the opponent's defense and \
+who was at home. A game's weight halves every half-life, counted in its two teams' own games. It is \
+refitted each Monday on the games before it."""
+purpose = """
+The baseline's margin and total, and the target the simulator's average is held close to. A better \
+offense and a worse opposing defense should each raise a team's points."""
+sources = ["known_games", "known_team_games"]
+window = "This season and the one before"
+half_life_games = 20
+prior = """
+The league's average. Last season's games stay in the regression, with the offseason counted as \
+extra games, so a team starts a season at last season's rating pulled toward the mean."""
+# A team's offense and its defense are each pulled toward the league's average by this many games.
+k = 15
+models = ["baseline", "reconciliation"]
+
+[features.I1.tuned]
+# An offseason ages last season's games by this many more.
+offseason_games = 12
+
+[features.I2]
+name = "Team pace"
+stage = 1
+definition = """
+Each team's possessions per 48 minutes against an opponent of average pace, with the league's \
+average beside it, from one ridge regression of each game's pace on its two teams. Play-in and \
+playoff games carry a league-wide shift of their own, and the values are for a game of tonight's \
+kind. The expected length of a game, overtime included, is given with them. It is refitted each \
+Monday on the games before it."""
+purpose = """
+The baseline's total, and the target the simulator's number of possessions is held close to. Two \
+faster teams should make a game with more possessions and so more points, and leave the margin per \
+possession alone."""
+sources = ["known_games", "known_team_games"]
+window = "This season and the one before"
+half_life_games = 20
+prior = "The league's average pace. Last season's games stay in, with the offseason counted as extra games."
+# A team's pace is pulled toward the league's average by this many games.
+k = 5
+models = ["baseline", "reconciliation"]
+
+[features.I2.tuned]
+offseason_games = 12

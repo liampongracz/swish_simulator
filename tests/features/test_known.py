@@ -251,6 +251,36 @@ def test_one_reader_is_open_on_a_connection_at_a_time(paths: Paths) -> None:
             assert again.rows("SELECT count(*) FROM known_games") == [(1,)]
 
 
+def test_a_reader_remembers_work_until_it_closes_and_what_the_work_read(paths: Paths) -> None:
+    add_game(paths, "0022500615", GAME_DAY, LAKERS, NUGGETS)
+    later = eastern(date(2026, 3, 1), 10)
+    worked: list[str] = []
+
+    def count_games(known: Known) -> int:
+        worked.append("once")
+        [(games,)] = known.rows("SELECT count(*) FROM known_games")
+        return int(games)
+
+    with visit(paths) as db:
+        with Known(db, later) as known:
+            known.rows("SELECT count(*) FROM known_lineups")
+            assert known.once("games", lambda: count_games(known)) == 1
+            assert known.read == {"known_lineups", "known_games"}
+            # The second time the work isn't done again, and the views it read are still counted
+            # as read: the builder clears them before each feature.
+            known.read.clear()
+            assert known.once("games", lambda: count_games(known)) == 1
+            assert worked == ["once"] and known.read == {"known_games"}
+            # Another key is other work.
+            assert known.once("more", lambda: count_games(known) + 1) == 2
+        with pytest.raises(FeatureError, match="This reader is closed"):
+            known.once("games", lambda: 0)
+        # Nothing is remembered from one reader to the next.
+        with Known(db, later) as again:
+            assert again.once("games", lambda: count_games(again)) == 1
+    assert worked == ["once", "once", "once"]
+
+
 def test_a_cutoff_with_no_time_zone_is_refused(paths: Paths) -> None:
     with visit(paths) as db, pytest.raises(FeatureError, match="has no time zone"):
         Known(db, datetime(2026, 1, 20, 17))

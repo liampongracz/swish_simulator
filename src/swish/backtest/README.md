@@ -6,10 +6,12 @@ The harness, scoring, reports and the residual audit.
 - May import from: common, db, features, models, overrides, simulator and pricer.
 
 **Status:** a thin slice, built as step FB4 of the feature builder so the baseline's steps can be
-tested as they land. It walks past dates one at a time, scores the naive references, and compares two
-versions by resampling game dates. It writes nothing: the tables, the saved scores, the experiment
-log and the scores against the market are still to come. The choices made are in
-[the scoring slice](../../../docs/decisions/2026-12-05-the-scoring-slice.md).
+tested as they land. It walks past dates one at a time, scores the naive references and the baseline,
+and compares two versions by resampling game dates. A game's margin and total are also set against
+the closing line. It writes nothing: the tables, the saved scores, the experiment log and the scores
+against the market's probabilities are still to come. The choices made are in
+[the scoring slice](../../../docs/decisions/2026-12-05-the-scoring-slice.md) and
+[the team anchors](../../../docs/decisions/2026-12-05-the-team-anchors.md).
 
 ## How it works
 
@@ -36,6 +38,10 @@ compared.wins  # the share of 2,000 resamples of the dates in which it was
   didn't play is left out and counted. One who played with no projection is counted as missing.
 - **Two versions are compared on the rows both projected**, and whole game dates are resampled 2,000
   times from a fixed seed, since one night's rows rise and fall together.
+- **The baseline is a projector** too: `baseline(registry)` builds each game's context through the
+  walk's reader and gives what `swish.models` makes of it.
+- **The closing line is read after the walk**, as the results are: for each game, the spread and the
+  total most books posted in its closing snapshot.
 - **The season held back, 2025-26, is refused** unless the walk is told a stage is finished.
 
 ## The commands
@@ -43,6 +49,7 @@ compared.wins  # the share of 2,000 resamples of the dates in which it was
 | Command | What it does |
 | --- | --- |
 | `swish backtest references --from 2024-10-22 --to 2025-04-13` | Scores the naive references over a stretch of past dates: each rostered player's minutes and box score counts by his season average and by his last five games, and each game's margin and total by the league's average. Says the mean absolute error and the bias of each, and whether the last five beat the season average. `--run` picks the morning, afternoon or pre_tip cutoff. It reads the working copy, so run `swish db copy` first. Writes nothing. |
+| `swish backtest baseline --from 2024-10-22 --to 2025-04-13` | Scores the baseline over a stretch of past dates. So far that is each game's margin and total, from the team anchors. Says the mean absolute error and the bias beside the league average's and the closing line's, and whether the baseline beat each on the games both have. Takes `--run` as well, reads the working copy and writes nothing. |
 
 ## The modules
 
@@ -51,5 +58,7 @@ compared.wins  # the share of 2,000 resamples of the dates in which it was
 | `walk.py` | `walk`, the runs' cutoffs, the targets, and reading what happened. |
 | `scoring.py` | The losses, and `compare_by_date`. It reads nothing. |
 | `references.py` | The naive references: season average, last five, league average. |
-| `queries.py` | Every SQL statement: the harness's own, and the references', which name only the reader's views. |
+| `baseline.py` | The baseline as a projector. |
+| `market.py` | The closing spread and total of each game, as a reference. |
+| `queries.py` | Every SQL statement: the harness's own, the closing lines', and the references', which name only the reader's views. |
 | `cli.py` | The commands. |

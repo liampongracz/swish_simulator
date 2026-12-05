@@ -99,6 +99,17 @@ def build_context(
     return context
 
 
+def context_from(known: Known, registry: Registry, game_id: str, *, stage: int = 1) -> Context:
+    """The context ``build_context`` gives, worked out afresh through a reader that is already open,
+    with no file read and none written.
+
+    This is for a backtest, which opens one reader for a date's games and builds each game's context
+    through it.
+    """
+    _checked_stage(stage)
+    return _work_out(known, registry, _game_before_its_tip(known, game_id), stage)
+
+
 def work_out_context(
     db: duckdb.DuckDBPyConnection, registry: Registry, game_id: str, cutoff: datetime, *, stage: int = 1
 ) -> Context:
@@ -107,6 +118,5 @@ def work_out_context(
     This is for the leak check, which builds on a scratch copy of the database with rows taken out.
     What it builds there must never be saved as if it were the database's.
     """
-    _checked_stage(stage)
     with Known(db, cutoff) as known:
-        return _work_out(known, registry, _game_before_its_tip(known, game_id), stage)
+        return context_from(known, registry, game_id, stage=stage)

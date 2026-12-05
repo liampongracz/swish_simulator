@@ -241,6 +241,29 @@ REST = """
     ORDER BY this.is_home DESC
 """
 
+# I1, I2 and G4. The finished games a fit reads, one row a game, oldest first: the game, its two teams
+# and arena, how long it ran, and each team's points and possessions. The parameters are the first and
+# last season and the refit day, which the games are before. A game whose possessions weren't counted
+# is left out, since a rating is points for each possession.
+GAMES_TO_FIT = """
+    SELECT
+        games.game_id, games.season, games.season_type, games.game_date, games.home_team_id,
+        games.away_team_id, games.is_neutral_site, games.venue_id, games.periods,
+        home.points, home.possessions, away.points, away.possessions
+    FROM known_games AS games
+    JOIN known_team_games AS home ON home.game_id = games.game_id AND home.is_home
+    JOIN known_team_games AS away ON away.game_id = games.game_id AND NOT away.is_home
+    WHERE games.season BETWEEN ? AND ?
+        AND games.season_type <> 'preseason'
+        AND games.game_date < ?
+        AND games.periods >= 4
+        AND home.points IS NOT NULL
+        AND away.points IS NOT NULL
+        AND home.possessions > 0
+        AND away.possessions > 0
+    ORDER BY games.game_date, games.game_id
+"""
+
 # The games of one Eastern day that hadn't tipped at the cutoff, in the order they tip.
 GAMES_STILL_TO_TIP = """
     SELECT game_id

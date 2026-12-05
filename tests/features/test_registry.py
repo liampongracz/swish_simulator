@@ -89,12 +89,16 @@ def test_a_tuned_number_only_one_side_has_stops_the_builder(monkeypatch: pytest.
 
 
 def test_a_feature_is_built_after_the_ones_it_needs(monkeypatch: pytest.MonkeyPatch) -> None:
-    plant(monkeypatch, "A9", one_value(), needs=("P1",))
-    plant(monkeypatch, "P1", one_value(), needs=("I2",))
-    plant(monkeypatch, "I2", one_value())
-    registry = read_registry(registry_with({name: entry() for name in ("A9", "I2", "P1")}))
-    # A9 waits for P1, which waits for I2. A feature that waits for nothing keeps the catalog's order.
-    assert [declared.feature_id for declared in registry.features] == ["G1", "I2", "P1", "A9"]
+    plant(monkeypatch, "A9", one_value(), needs=("P9",))
+    plant(monkeypatch, "P9", one_value(), needs=("H9",))
+    plant(monkeypatch, "H9", one_value())
+    registry = read_registry(registry_with({name: entry() for name in ("A9", "H9", "P9")}))
+    order = [declared.feature_id for declared in registry.features]
+    # A9 waits for P9, which waits for H9.
+    assert [name for name in order if name in ("A9", "H9", "P9")] == ["H9", "P9", "A9"]
+    # A feature that waits for nothing keeps the catalog's order.
+    others = [name for name in order if name != "A9"]
+    assert others == sorted(others, key=lambda name: (name[0], int(name[1:]))) and "G1" in others
 
 
 def test_a_feature_that_needs_one_it_cannot_have_stops_the_builder(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -116,7 +120,10 @@ def test_a_feature_that_needs_one_it_cannot_have_stops_the_builder(monkeypatch: 
 def test_a_dropped_feature_stays_declared_and_is_not_built() -> None:
     # Its code may be gone too: nothing is held against it.
     registry = read_registry(registry_with({"A9": entry(status="dropped")}))
-    assert [declared.feature_id for declared in registry.features] == ["G1"]
+    built = [declared.feature_id for declared in registry.features]
+    assert "A9" not in built and built == [
+        declared.feature_id for declared in read_registry(repo_registry()).features
+    ]
 
 
 def test_two_functions_cannot_be_the_code_of_one_feature() -> None:

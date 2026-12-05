@@ -37,6 +37,26 @@ GAME_RESULTS = """
     ORDER BY game_id
 """
 
+# The closing spread and total of each game named, as each book had it: for each line, the number of
+# books that posted it. A spread is read from the home team's side and a total from the over's. A close
+# taken more than 10 minutes before the start is left out, since the line moved after it.
+CLOSING_GAME_LINES = """
+    SELECT snapshots.game_id, odds.market_key, odds.line, count(DISTINCT odds.book_key) AS books
+    FROM market.odds_snapshots AS snapshots
+    JOIN market.odds AS odds ON odds.snapshot_id = snapshots.snapshot_id
+    WHERE snapshots.game_id IN (SELECT unnest(?))
+        AND snapshots.snapshot_label = 'closing'
+        AND snapshots.market_set = 'game_lines'
+        AND NOT snapshots.is_late_close
+        AND odds.line IS NOT NULL
+        AND (
+            (odds.market_key = 'spreads' AND odds.outcome = 'home')
+            OR (odds.market_key = 'totals' AND odds.outcome = 'over')
+        )
+    GROUP BY snapshots.game_id, odds.market_key, odds.line
+    ORDER BY snapshots.game_id, odds.market_key, odds.line
+"""
+
 # The naive references. These run through the reader.
 
 _TOTALS = """

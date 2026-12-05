@@ -58,33 +58,45 @@ def add_game(
     score: tuple[int, int] | None = (100, 110),
     season: int = 2025,
     tip_hour: int = 19,
+    possessions: tuple[int, int] | None = None,
+    periods: int = 4,
+    season_type: str = "regular",
+    neutral: bool = False,
 ) -> None:
     """Put a game on the schedule as the schedule parser would, with a row for each team. ``score`` is
-    the away team's points and the home team's. Each team's rest and travel are then worked out."""
+    the away team's points and the home team's, and ``possessions`` the same two teams' possessions,
+    which a game has once its events are loaded. Each team's rest and travel are then worked out."""
     tip = eastern(day, tip_hour, 30).astimezone(UTC)
-    away_score, home_score = score if score and status == "final" else (None, None)
-    load_status = "box_only" if away_score is not None else "none"
-    first = [game_id, season, day, tip, home, away, HOME_OF[home], status, home_score, away_score, LOADED]
+    is_final = score is not None and status == "final"
+    away_score, home_score = score if score and is_final else (None, None)
+    away_possessions, home_possessions = possessions if possessions and is_final else (None, None)
+    load_status = "none" if not is_final else "full" if possessions else "box_only"
     with visit(paths) as db, transaction(db):
         db.execute(
             """
             INSERT INTO core.games (
                 game_id, season, season_type, is_cup, game_date, tip_at, home_team_id, away_team_id,
-                venue_id, is_neutral_site, status, home_score, away_score, schedule_known_at, load_status,
-                source, source_file_id, parser_version, loaded_at
-            ) VALUES (?, ?, 'regular', FALSE, ?, ?, ?, ?, ?, FALSE, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                venue_id, is_neutral_site, status, home_score, away_score, periods, schedule_known_at,
+                load_status, source, source_file_id, parser_version, loaded_at
+            ) VALUES (?, ?, ?, FALSE, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            [*first, load_status, *_FROM],
-        )
-        for team, other, is_home, points in ((home, away, True, home_score), (away, home, False, away_score)):
+            [
+                game_id, season, season_type, day, tip, home, away, HOME_OF[home], neutral, status,
+                home_score, away_score, periods if is_final else None, LOADED, load_status, *_FROM,
+            ],
+        )  # fmt: skip
+        for team, other, is_home, points, counted in (
+            (home, away, True, home_score, home_possessions),
+            (away, home, False, away_score, away_possessions),
+        ):
             db.execute(
                 """
                 INSERT INTO core.team_games (
-                    game_id, team_id, opponent_team_id, is_home, points,
+                    game_id, team_id, opponent_team_id, is_home, points, possessions,
                     source, source_file_id, parser_version, loaded_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                [game_id, team, other, is_home, points, *_FROM],
+                [game_id, team, other, is_home, points, counted, *_FROM],
             )
     schedule_context.build(paths)
 

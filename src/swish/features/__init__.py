@@ -4,7 +4,7 @@ Other components may call what is listed here. ``build_context`` is the one entr
 cutoff in, the game's context out.
 """
 
-from swish.features.builder import STAGES, build_context
+from swish.features.builder import STAGES, build_context, context_from
 from swish.features.context import Context, Game, Value
 from swish.features.errors import FeatureError
 from swish.features.registry import Declared, Registry, feature_set_id, read_registry, record_feature_set
@@ -18,6 +18,7 @@ __all__ = [
     "Registry",
     "Value",
     "build_context",
+    "context_from",
     "feature_set_id",
     "read_registry",
     "record_feature_set",

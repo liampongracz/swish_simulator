@@ -1,0 +1,224 @@
+"""Fitted features: the ones that come from a regression and not from one subject's own counts.
+
+A team's rating is worked out against the opponents it faced, so it can't be a tally of its own games.
+It comes from a regression over every team's games at once. This module holds what those features
+share. The design is in the Features tab, under "Opponent adjustment" and "Fitted features". The
+choices it left open are in docs/decisions/2026-12-05-the-team-anchors.md.
+
+**The pieces:**
+
+1. ``refit_day`` gives the Monday a fit is as of. The design refits these features weekly, on all
+   games before a Monday, and a backtest refits at the same weekly steps. A fit is worked out afresh
+   inside each build, from the reader's rows of before that Monday, so a live run and a backtest of
+   the same game and cutoff get the same numbers without a saved fit to keep in step.
+2. ``games_before`` reads the finished games a fit uses, one row a game, in a stated order.
+3. ``weights_by_game`` gives each of those games a recency weight from the ages of its two teams.
+4. ``fitted_once`` works a feature's fit out once for a reader, since it is the same for every game
+   of a night.
+5. ``ridge`` fits a penalized regression: each column's effect is pulled toward zero by its penalty,
+   which counts as that many observations of weight 1 saying the effect is zero. It is the
+   regression's form of the design's shrinkage, (successes + k x prior) / (opportunities + k).
+
+Nothing here reads a clock or a file.
+"""
+
+from collections import defaultdict
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+
+import numpy as np
+
+from swish.common import EASTERN
+from swish.features import queries
+from swish.features.arithmetic import games_ago, recency_weights
+from swish.features.define import Asked
+from swish.features.errors import FeatureError
+from swish.features.known import Known
+
+# A fitted number is kept to this many decimal places. The digits past them depend on the order a
+# machine's arithmetic is done in, and a context's hash must not.
+DECIMALS = 6
+# The longest window any fit reads, in seasons: this one and the two before, for home court.
+SEASONS_READ = 3
+REGULATION_MINUTES = 48
+OVERTIME_MINUTES = 5
+# The season types whose games are played under playoff conditions.
+PLAYOFF_TYPES = frozenset({"play_in", "playoffs"})
+
+# A column of a regression: what kind of effect it is, and whose. ("offense", 1610612747) is one
+# team's offense, ("team", 1610612747, 2025) one team in one season, and ("league",) an effect of no
+# one team.
+Column = tuple[str, *tuple[int, ...]]
+
+
+def penalty_of(asked: Asked) -> float:
+    """A fitted feature's k: the penalty its own effects are pulled toward zero by.
+
+    Raises FeatureError if its entry in the registry has none.
+    """
+    if asked.settings.k is None:
+        raise FeatureError(
+            f"{asked.feature_id} comes from a regression, and its entry in the registry has no k. "
+            "Give it one: the number of games that weigh as much as the prior."
+        )
+    return asked.settings.k
+
+
+def refit_day(cutoff: datetime) -> date:
+    """The Monday a fitted feature is as of at a cutoff: the latest one on or before the cutoff's
+    Eastern date. The fit uses games before it."""
+    day = cutoff.astimezone(EASTERN).date()
+    return day - timedelta(days=day.weekday())
+
+
+@dataclass(frozen=True)
+class Played:
+    """One finished game, as a fit reads it."""
+
+    game_id: str
+    season: int
+    season_type: str
+    game_date: date
+    home_team_id: int
+    away_team_id: int
+    is_neutral_site: bool
+    venue_id: int | None
+    periods: int
+    home_points: int
+    home_possessions: int
+    away_points: int
+    away_possessions: int
+
+    @property
+    def possessions(self) -> float:
+        """The game's possessions for one team: the average of the two teams' counts."""
+        return (self.home_possessions + self.away_possessions) / 2
+
+    @property
+    def minutes(self) -> int:
+        """The game's length: 48 minutes and 5 for each overtime."""
+        return REGULATION_MINUTES + OVERTIME_MINUTES * (self.periods - 4)
+
+    @property
+    def is_playoff(self) -> bool:
+        return self.season_type in PLAYOFF_TYPES
+
+
+def games_before(known: Known, season: int, seasons: int) -> list[Played]:
+    """The finished games a fit for a game of ``season`` uses, oldest first: those of that season and
+    the ``seasons - 1`` before it, played before the refit day, with both teams' points and
+    possessions counted. Preseason games are left out.
+
+    The reader is asked once for the longest window any fit uses, and each fit takes its own seasons
+    from that.
+    """
+    if not 1 <= seasons <= SEASONS_READ:
+        raise FeatureError(f"A fit reads 1 to {SEASONS_READ} seasons of games, and was asked for {seasons}.")
+
+    def read() -> list[Played]:
+        first, before = season - SEASONS_READ + 1, refit_day(known.cutoff)
+        return [Played(*row) for row in known.rows(queries.GAMES_TO_FIT, [first, season, before])]
+
+    games = known.once(("the games a fit reads", season), read)
+    return [played for played in games if played.season > season - seasons]
+
+
+@dataclass(frozen=True)
+class Fitted:
+    """What one fit gives: each column's effect, for each team or arena with an effect of its own
+    the weights of the games behind it, and the number of games it read."""
+
+    effects: dict[Column, float]
+    behind: dict[int, list[float]]
+    games: int
+    # The average length of those games in minutes, where the feature gives it.
+    minutes: float | None = None
+
+    def sample(self, subject: int, k: float) -> float:
+        """The effective number of games behind one team's or arena's effect, the penalty's k among
+        them."""
+        return sample(self.behind.get(subject, []), k)
+
+
+def fitted_once(asked: Asked, fit: Callable[[Asked], Fitted]) -> Fitted:
+    """A feature's fit, worked out once for each reader. A fit is over the league's games, so it is
+    the same for every game of one season read at one cutoff."""
+    settings = asked.settings
+    key = (
+        asked.feature_id,
+        asked.game.season,
+        settings.half_life_games,
+        settings.k,
+        tuple(sorted(settings.tuned.items())),
+    )
+    return asked.known.once(key, lambda: fit(asked))
+
+
+def weights_by_game(
+    games: Sequence[Played], season: int, half_life: float | None, offseason_games: float
+) -> list[float]:
+    """A recency weight for each game, for a fit that projects a game of ``season``.
+
+    A half-life counts a team's own games, and a game has two teams. Its age is the average of the
+    two teams' ages, each counted back from that team's latest game, with every offseason since
+    counted as ``offseason_games`` extra. The weight is then the same as the two teams' own weights
+    multiplied together and the square root taken.
+    """
+    places: defaultdict[int, list[int]] = defaultdict(list)
+    for place, game in enumerate(games):
+        places[game.home_team_id].append(place)
+        places[game.away_team_id].append(place)
+    ages = [0.0] * len(games)
+    for team_places in places.values():
+        team_ages = games_ago([games[place].season for place in team_places], season, offseason_games)
+        for place, age in zip(team_places, team_ages, strict=True):
+            ages[place] += age / 2
+    return recency_weights(ages, half_life)
+
+
+def ridge(
+    rows: Sequence[Mapping[Column, float]],
+    outcomes: Sequence[float],
+    weights: Sequence[float],
+    penalties: Mapping[str, float],
+) -> dict[Column, float]:
+    """Fit outcome = the sum of each column's effect times the row's value in it, by weighted least
+    squares, with each effect pulled toward zero by the penalty of its kind.
+
+    ``rows`` holds, for each observation, its value in each column it has one in. ``penalties`` gives
+    a penalty for a kind of column, and a kind without one isn't pulled at all. An effect the rows
+    can't tell apart from another comes out as the smallest numbers that fit.
+
+    Raises FeatureError if the three sequences differ in length or a weight or a penalty is below 0.
+    """
+    if not len(rows) == len(outcomes) == len(weights):
+        raise FeatureError(
+            f"ridge was handed {len(rows)} rows, {len(outcomes)} outcomes and {len(weights)} weights. "
+            "It takes one of each for each observation."
+        )
+    if any(weight < 0 for weight in weights) or any(penalty < 0 for penalty in penalties.values()):
+        raise FeatureError("ridge was handed a weight or a penalty below 0.")
+    columns = sorted({column for row in rows for column in row})
+    if not columns:
+        return {}
+    place = {column: index for index, column in enumerate(columns)}
+    design = np.zeros((len(rows), len(columns)))
+    for index, row in enumerate(rows):
+        for column, value in row.items():
+            design[index, place[column]] = value
+    weighted = design * np.asarray(weights, dtype=float)[:, None]
+    normal = weighted.T @ design + np.diag([penalties.get(column[0], 0.0) for column in columns])
+    effects, *_ = np.linalg.lstsq(normal, weighted.T @ np.asarray(outcomes, dtype=float), rcond=None)
+    # Minus zero prints differently from zero and means the same.
+    return {
+        column: round(float(effect), DECIMALS) + 0.0 for column, effect in zip(columns, effects, strict=True)
+    }
+
+
+def sample(weights: Sequence[float], k: float) -> float:
+    """The effective number of observations behind one column's effect: those of its own rows, by
+    their weights, with the penalty counted as ``k`` more of weight 1. It is ``shrink``'s sample."""
+    total = float(np.sum(np.asarray(weights, dtype=float))) + k
+    squares = float(np.sum(np.square(np.asarray(weights, dtype=float)))) + k
+    return round(total * total / squares, DECIMALS) if squares > 0 else 0.0
