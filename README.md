@@ -46,6 +46,8 @@ the game's features from what was known by then, a registry that declares every 
 reads it yet. The builder's reader has each team's roster as it was known at a cutoff (step R10). Every
 feature is checked for leaks (step FB2): it must give the same values with the odds tables emptied and
 with everything learned after the cutoff taken out of a scratch copy of the database.
+The arithmetic every rate shares is built (step FB3): recency weights, shrinkage toward a prior and the
+effective sample size behind each estimate.
 `swish features registry` lists the features, `swish features build` builds one game's and
 `swish features leaks` runs the leak check on real games.
 See `src/swish/features/README.md` for the steps still to come.
