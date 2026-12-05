@@ -264,6 +264,152 @@ GAMES_TO_FIT = """
     ORDER BY games.game_date, games.game_id
 """
 
+# A1. What the latest injury report says of every player on the roster of a team that plays on one
+# date. The latest report is the last one printed at or before the cutoff that lists any game of that
+# date. A report lists a player, lists his team as not yet submitted, or leaves both out, and a team
+# with nobody to list isn't in it at all, so a player it leaves out is not listed and nothing more.
+# With no report yet, every player's status is no_report. A row whose name matched no player is passed
+# over. The parameter is the date.
+INJURY_STATUSES = """
+    WITH tonight AS (
+        SELECT game_id, home_team_id, away_team_id FROM known_schedule WHERE game_date = ?
+    ),
+    latest AS (
+        SELECT max(report.report_at) AS report_at
+        FROM known_injury_reports AS report
+        JOIN tonight ON tonight.game_id = report.game_id
+    ),
+    lines AS (
+        SELECT report.game_id, report.team_id, report.player_id, report.status, report.reason_category
+        FROM known_injury_reports AS report
+        JOIN latest ON latest.report_at = report.report_at
+        JOIN tonight ON tonight.game_id = report.game_id
+    ),
+    unfiled AS (
+        SELECT DISTINCT game_id, team_id FROM lines WHERE status = 'not_submitted'
+    ),
+    listed AS (
+        SELECT game_id, team_id, player_id, min(status) AS status, min(reason_category) AS reason_category
+        FROM lines
+        WHERE status <> 'not_submitted' AND player_id IS NOT NULL
+        GROUP BY game_id, team_id, player_id
+    )
+    SELECT
+        tonight.game_id,
+        roster.team_id,
+        roster.player_id,
+        CASE
+            WHEN latest.report_at IS NULL THEN 'no_report'
+            WHEN listed.status IS NOT NULL THEN listed.status
+            WHEN unfiled.team_id IS NOT NULL THEN 'not_submitted'
+            ELSE 'not_listed'
+        END AS status,
+        listed.reason_category,
+        latest.report_at
+    FROM tonight
+    JOIN known_rosters AS roster ON roster.team_id IN (tonight.home_team_id, tonight.away_team_id)
+    CROSS JOIN latest
+    LEFT JOIN listed
+        ON listed.game_id = tonight.game_id
+        AND listed.team_id = roster.team_id
+        AND listed.player_id = roster.player_id
+    LEFT JOIN unfiled ON unfiled.game_id = tonight.game_id AND unfiled.team_id = roster.team_id
+    ORDER BY tonight.game_id, roster.team_id, roster.player_id
+"""
+
+# A2. The finished games the chance of playing is learned from, oldest first, with each one's date and
+# tip. The parameters are the first and last season and the refit day, which the games are before.
+GAMES_TO_LEARN_WHO_PLAYED = """
+    SELECT game_id, game_date, tip_at
+    FROM known_games
+    WHERE season BETWEEN ? AND ?
+        AND season_type <> 'preseason'
+        AND game_date < ?
+        AND tip_at IS NOT NULL
+    ORDER BY game_date, game_id
+"""
+
+
+def was_available(line: str) -> str:
+    """Whether a box score line, under the name ``line``, is of a player who was available: he
+    played, or he dressed and sat by the coach's decision. One who dressed and sat for any other
+    reason the box score gives, such as an injury, was not. A line with no reason is of a player who
+    dressed and never came on, and counts as the coach's decision."""
+    return f"""(
+        {line}.status = 'played'
+        OR ({line}.status = 'dnp_coach' AND coalesce({line}.status_reason ILIKE 'DNP - Coach%', TRUE))
+    )"""
+
+
+# A2. How often a player with each injury status was available. The parameters are three lists of one
+# length: a past game, a run, and the moment that run projected the game from. For each of them, every
+# player on either team's list in the box score is given the status he had at that moment, worked out
+# as INJURY_STATUSES works it out, and counted as available or not. A game's box score lists the
+# players who were inactive, so a player on the team who was out is counted. The counts are by run and
+# status.
+WHO_PLAYED_BY_STATUS = f"""
+    WITH asked AS (
+        SELECT unnest(?) AS game_id, unnest(?) AS run, unnest(?) AS cutoff
+    ),
+    past AS (
+        SELECT asked.game_id, asked.run, asked.cutoff, games.game_date
+        FROM asked
+        JOIN known_games AS games ON games.game_id = asked.game_id
+    ),
+    printed AS (
+        SELECT DISTINCT listed.game_date, report.report_at
+        FROM known_injury_reports AS report
+        JOIN known_games AS listed ON listed.game_id = report.game_id
+        WHERE listed.game_date IN (SELECT game_date FROM past)
+    ),
+    latest AS (
+        SELECT past.game_id, past.run, max(printed.report_at) AS report_at
+        FROM past
+        LEFT JOIN printed ON printed.game_date = past.game_date AND printed.report_at <= past.cutoff
+        GROUP BY past.game_id, past.run
+    ),
+    lines AS (
+        SELECT report_at, game_id, team_id, player_id, status
+        FROM known_injury_reports
+        WHERE game_id IN (SELECT game_id FROM asked)
+    ),
+    unfiled AS (
+        SELECT DISTINCT report_at, game_id, team_id FROM lines WHERE status = 'not_submitted'
+    ),
+    listed AS (
+        SELECT report_at, game_id, team_id, player_id, min(status) AS status
+        FROM lines
+        WHERE status <> 'not_submitted' AND player_id IS NOT NULL
+        GROUP BY report_at, game_id, team_id, player_id
+    ),
+    each AS (
+        SELECT
+            latest.run,
+            CASE
+                WHEN latest.report_at IS NULL THEN 'no_report'
+                WHEN listed.status IS NOT NULL THEN listed.status
+                WHEN unfiled.team_id IS NOT NULL THEN 'not_submitted'
+                ELSE 'not_listed'
+            END AS status,
+            {was_available("box")} AS was_available
+        FROM latest
+        JOIN known_player_games AS box ON box.game_id = latest.game_id
+        LEFT JOIN listed
+            ON listed.report_at = latest.report_at
+            AND listed.game_id = box.game_id
+            AND listed.team_id = box.team_id
+            AND listed.player_id = box.player_id
+        LEFT JOIN unfiled
+            ON unfiled.report_at = latest.report_at
+            AND unfiled.game_id = box.game_id
+            AND unfiled.team_id = box.team_id
+    )
+    SELECT run, status, count(*) AS players, count(*) FILTER (WHERE was_available) AS available
+    FROM each
+    GROUP BY run, status
+    ORDER BY run, status
+"""
+
 # The games of one Eastern day that hadn't tipped at the cutoff, in the order they tip.
 GAMES_STILL_TO_TIP = """
     SELECT game_id

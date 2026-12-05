@@ -58,8 +58,8 @@ def penalty_of(asked: Asked) -> float:
     """
     if asked.settings.k is None:
         raise FeatureError(
-            f"{asked.feature_id} comes from a regression, and its entry in the registry has no k. "
-            "Give it one: the number of games that weigh as much as the prior."
+            f"{asked.feature_id} is fitted, and its entry in the registry has no k. Give it one: the "
+            "number of games, or of whatever it counts, that weigh as much as the prior."
         )
     return asked.settings.k
 
@@ -133,7 +133,7 @@ class Fitted:
         return sample(self.behind.get(subject, []), k)
 
 
-def fitted_once(asked: Asked, fit: Callable[[Asked], Fitted]) -> Fitted:
+def fitted_once[Fit](asked: Asked, fit: Callable[[Asked], Fit]) -> Fit:
     """A feature's fit, worked out once for each reader, or once for each week where the readers
     share a place to keep fits. A fit is over the league's games of before a Monday, so it is the same
     for every game of one season read in that week."""

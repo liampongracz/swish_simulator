@@ -101,33 +101,55 @@ def add_game(
     schedule_context.build(paths)
 
 
-def add_player_game(paths: Paths, game_id: str, player_id: int, team_id: int, seconds: int = 1800) -> None:
-    """Put one player's line in a game's box score."""
+def add_player_game(
+    paths: Paths,
+    game_id: str,
+    player_id: int,
+    team_id: int,
+    seconds: int = 1800,
+    status: str = "played",
+    reason: str | None = None,
+) -> None:
+    """Put one player's line in a game's box score. One who didn't play has a status that says so,
+    with the box score's comment as its reason where there was one, and no time or points."""
+    played = status == "played"
     with visit(paths) as db:
         db.execute(
             """
             INSERT INTO core.player_games (
-                game_id, player_id, team_id, is_starter, status, seconds, points,
+                game_id, player_id, team_id, is_starter, status, status_reason, seconds, points,
                 source, source_file_id, parser_version, loaded_at
-            ) VALUES (?, ?, ?, TRUE, 'played', ?, 20, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            [game_id, player_id, team_id, seconds, *_FROM],
-        )
+            [
+                game_id, player_id, team_id, played, status, reason, seconds if played else None,
+                20 if played else None, *_FROM,
+            ],
+        )  # fmt: skip
 
 
 def add_injury_row(
-    paths: Paths, report_at: datetime, game_id: str, team_id: int, name: str, status: str = "out"
+    paths: Paths,
+    report_at: datetime,
+    game_id: str,
+    team_id: int,
+    name: str,
+    status: str = "out",
+    *,
+    player_id: int | None = None,
+    reason_category: str | None = "injury",
 ) -> None:
-    """Put one row of one injury report in the database."""
+    """Put one row of one injury report in the database. A row has a player's ID once his name has
+    been matched, and the row of a team that hasn't filed is ``status="not_submitted"``."""
     with visit(paths) as db:
         db.execute(
             """
             INSERT INTO pregame.injury_reports (
-                report_at, game_id, team_id, player_name_raw, status, reason, reason_category,
+                report_at, game_id, team_id, player_id, player_name_raw, status, reason, reason_category,
                 source, source_file_id, parser_version, loaded_at
-            ) VALUES (?, ?, ?, ?, ?, 'Injury/Illness - Left Knee; Soreness', 'injury', ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, 'Injury/Illness - Left Knee; Soreness', ?, ?, ?, ?, ?)
             """,
-            [report_at, game_id, team_id, name, status, *_FROM],
+            [report_at, game_id, team_id, player_id, name, status, reason_category, *_FROM],
         )
 
 

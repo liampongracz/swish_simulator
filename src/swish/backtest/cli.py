@@ -3,6 +3,7 @@
 ``references`` scores the naive references over a stretch of real dates, which gives the numbers each
 baseline step has to beat. ``baseline`` scores the baseline over the same kind of stretch and sets it
 against them. ``tune`` scores the baseline under each setting of one feature's numbers.
+``availability`` scores the chance that each player plays.
 """
 
 from datetime import date
@@ -11,13 +12,24 @@ from typing import Annotated
 import typer
 
 from swish.backtest import references
+from swish.backtest.availability import chance_of_playing, league_rate
 from swish.backtest.baseline import baseline
 from swish.backtest.errors import BacktestError
 from swish.backtest.market import closing_lines, scored_lines
-from swish.backtest.scoring import Compared, Scored, absolute_error, compare_by_date, mean, signed_error
+from swish.backtest.scoring import (
+    Compared,
+    Scored,
+    absolute_error,
+    calibration,
+    compare_by_date,
+    log_loss,
+    mean,
+    signed_error,
+)
 from swish.backtest.tune import HALF_LIFE, K, Setting, settings_to_try
 from swish.backtest.walk import (
     AFTERNOON,
+    AVAILABLE,
     GAME_TARGETS,
     MARGIN,
     PLAYER_TARGETS,
@@ -54,13 +66,13 @@ def _scored(name: str, rows: list[Scored], walked: Walked, target: str, who: str
     return line
 
 
-def _compared(new: str, old: str, compared: Compared | None) -> str:
+def _compared(new: str, old: str, compared: Compared | None, places: int = 3) -> str:
     if compared is None:
         return f"  No game was projected by both {new} and {old}."
     return (
         f"  {new.capitalize()} against {old}, on the {compared.rows:,} both projected: "
-        f"{compared.difference:+.3f} ({compared.low:+.3f} to {compared.high:+.3f} in 90% of "
-        f"resamples of the dates). Better in {compared.wins:.1%} of them."
+        f"{compared.difference:+.{places}f} ({compared.low:+.{places}f} to {compared.high:+.{places}f} in "
+        f"90% of resamples of the dates). Better in {compared.wins:.1%} of them."
     )
 
 
@@ -180,6 +192,70 @@ def baseline_command(
         if market:
             compared = compare_by_date(mine, market, absolute_error)
             typer.echo(_compared("the baseline", "the closing line", compared))
+
+
+def _chances(name: str, rows: list[Scored]) -> str:
+    loss = mean(rows, log_loss)
+    if loss is None:
+        return f"  {name:<16}nothing projected."
+    given = sum(row.projected for row in rows) / len(rows)
+    happened = sum(row.actual for row in rows) / len(rows)
+    return (
+        f"  {name:<16}{len(rows):>7,} projected. Log loss {loss:.4f}. The mean chance given was "
+        f"{given:.1%}, and {happened:.1%} were available."
+    )
+
+
+@app.command("availability")
+def availability_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = AFTERNOON,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score the chance that each player plays over a stretch of past dates.
+
+    For each regular season game from --from to --to, every player on either team's roster as it
+    was known at the run's cutoff is given a chance of being available: of playing, or of sitting by
+    the coach's decision. So far the chance is the league's rate for the player's injury status.
+    Each is set against what the box score says of him, and against one league rate given to
+    everybody. A difference below zero means the chance by status has the smaller log loss. A table
+    then sets the chances given against how often the players were available.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end, run = _day(first, "--from"), _day(last, "--to"), _run(run)
+    registry = read_registry(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        projectors = [chance_of_playing(registry), league_rate(registry)]
+        ours, league = walk_each(db, start, end, run, projectors, [AVAILABLE], holdout=holdout)
+    if not ours.games:
+        raise BacktestError(f"No finished regular season game from {start} to {end} is in the database.")
+    typer.echo(
+        f"Walked {start} to {end} at the {run.replace('_', '-')} cutoff: {ours.games:,} games on "
+        f"{ours.dates:,} dates, with feature set {registry.feature_set_id}."
+    )
+    mine, everybody = ours.of(AVAILABLE), league.of(AVAILABLE)
+    typer.echo("Available, for each rostered player on his team's list in the box score:")
+    typer.echo(_chances("by status", mine))
+    typer.echo(_chances("one league rate", everybody))
+    typer.echo(
+        _compared("the chance by status", "one league rate", compare_by_date(mine, everybody, log_loss), 4)
+    )
+    typer.echo(
+        f"  {ours.missing[AVAILABLE]:,} players on a list were given no chance, as one who joined his "
+        f"team after the cutoff is. {ours.not_played[AVAILABLE]:,} on a roster were on neither list, and "
+        "are left out."
+    )
+    if mine:
+        typer.echo("The chance given, against how often those players were available:")
+        typer.echo(f"  {'chance':<14}{'players':>9}{'mean chance':>14}{'available':>12}")
+        for band in calibration(mine):
+            span = f"{band.low:.0%} to {band.high:.0%}"
+            typer.echo(f"  {span:<14}{band.rows:>9,}{band.given:>14.1%}{band.happened:>12.1%}")
 
 
 def _values(text: str, option: str, *, none: bool = False) -> list[float | None]:

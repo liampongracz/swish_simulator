@@ -2,7 +2,8 @@
 
 A ``Scored`` row is one projected number set against the result. A loss turns a row into a penalty,
 lower being better: ``absolute_error`` for a projected number such as minutes or a margin, and
-``log_loss`` for a probability. ``compare_by_date`` sets two versions against each other on the rows
+``log_loss`` for a probability. ``calibration`` sets probabilities against how often the thing
+happened. ``compare_by_date`` sets two versions against each other on the rows
 both projected, and resamples whole game dates to say how sure the difference is. The design is in the
 Backtest and scoring tab, under "Scores by target" and "Deciding keep or drop".
 
@@ -70,13 +71,55 @@ def log_loss(row: Scored) -> float:
     ``projected`` is the probability that the thing would happen, and ``actual`` is 1 if it did and 0
     if it didn't. Raises BacktestError for anything else.
     """
+    probability = _probability(row)
+    given = probability if row.actual == 1.0 else 1.0 - probability
+    return -math.log(min(max(given, PROBABILITY_FLOOR), 1.0 - PROBABILITY_FLOOR))
+
+
+def _probability(row: Scored) -> float:
     if row.actual not in (0.0, 1.0) or not 0.0 <= row.projected <= 1.0:
         raise BacktestError(
-            f"Log loss takes a probability from 0 to 1 and a result of 0 or 1. The row for {row.target} in "
-            f"game {row.game_id} has {row.projected!r} and {row.actual!r}."
+            f"This score takes a probability from 0 to 1 and a result of 0 or 1. The row for {row.target} "
+            f"in game {row.game_id} has {row.projected!r} and {row.actual!r}."
         )
-    given = row.projected if row.actual == 1.0 else 1.0 - row.projected
-    return -math.log(min(max(given, PROBABILITY_FLOOR), 1.0 - PROBABILITY_FLOOR))
+    return row.projected
+
+
+@dataclass(frozen=True)
+class Band:
+    """The rows whose probability fell in one band, from ``low`` up to ``high``: how many, the mean
+    probability given, and the share of them in which the thing happened. The two are close where
+    the probabilities are calibrated."""
+
+    low: float
+    high: float
+    rows: int
+    given: float
+    happened: float
+
+
+def calibration(rows: Iterable[Scored], bands: int = 10) -> list[Band]:
+    """Set probabilities against how often the thing happened, in bands of equal width.
+
+    A probability of exactly 1 is in the top band. A band with no row is left out. Raises
+    BacktestError for a row that isn't a probability with a result of 0 or 1.
+    """
+    if bands < 1:
+        raise BacktestError(f"Calibration takes 1 band or more, and was asked for {bands}.")
+    held: defaultdict[int, list[Scored]] = defaultdict(list)
+    for row in rows:
+        # A probability on the line between two bands is in the upper one, whatever its last digit.
+        held[min(math.floor(_probability(row) * bands + 1e-9), bands - 1)].append(row)
+    return [
+        Band(
+            low=place / bands,
+            high=(place + 1) / bands,
+            rows=len(within),
+            given=math.fsum(row.projected for row in within) / len(within),
+            happened=math.fsum(row.actual for row in within) / len(within),
+        )
+        for place, within in sorted(held.items())
+    ]
 
 
 def mean(rows: Iterable[Scored], loss: Loss) -> float | None:

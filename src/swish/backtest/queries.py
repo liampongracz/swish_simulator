@@ -9,6 +9,8 @@ Fractions are kept out of the statements, as in the feature builder: each return
 come out the same whatever order DuckDB's threads finish in, and the Python that reads them divides.
 """
 
+from swish.features.queries import was_available
+
 # The harness.
 
 # The finished games of a stretch of dates, in the order they were played.
@@ -27,6 +29,15 @@ PLAYER_RESULTS = """
     FROM core.player_games
     WHERE game_id IN (SELECT unnest(?)) AND seconds > 0
     ORDER BY game_id, team_id, player_id
+"""
+
+# Whether each player on either team's list in the box score of each game named was available: he
+# played or sat by the coach's decision, as the feature builder counts it.
+WHO_WAS_AVAILABLE = f"""
+    SELECT line.game_id, line.team_id, line.player_id, {was_available("line")}
+    FROM core.player_games AS line
+    WHERE line.game_id IN (SELECT unnest(?))
+    ORDER BY line.game_id, line.team_id, line.player_id
 """
 
 # The final score of each game named. Overtime is in it, as the markets settle.

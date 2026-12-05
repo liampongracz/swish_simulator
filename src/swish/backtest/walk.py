@@ -32,10 +32,14 @@ RUNS = runs.RUNS
 MINUTES, POINTS, REBOUNDS, ASSISTS = "minutes", "points", "rebounds", "assists"
 THREES, STEALS, BLOCKS, TURNOVERS = "threes", "steals", "blocks", "turnovers"
 PLAYER_TARGETS = (MINUTES, POINTS, REBOUNDS, ASSISTS, THREES, STEALS, BLOCKS, TURNOVERS)
+# What is projected of a player on the team, whether or not he then plays: the probability that he
+# is available, which is that he plays or sits by the coach's decision.
+AVAILABLE = "available"
+ROSTER_TARGETS = (AVAILABLE,)
 # What is projected of a game: the home team's margin and both teams' points, overtime included.
 MARGIN, TOTAL = "margin", "total"
 GAME_TARGETS = (MARGIN, TOTAL)
-TARGETS = PLAYER_TARGETS + GAME_TARGETS
+TARGETS = PLAYER_TARGETS + ROSTER_TARGETS + GAME_TARGETS
 
 REGULAR_SEASON = ("regular",)
 # The season held back, by the year it starts in. It confirms a finished stage and is never used to
@@ -65,6 +69,10 @@ class Walked:
     ``missing`` counts, by target, the results the projector gave nothing for: a player who played
     and wasn't projected, or a game. ``not_played`` counts the projections of a player who then
     didn't play, which are left out, as a bet on him would be void.
+
+    Whether a player was available has a result for everyone on his team's list in the box score,
+    played or not. For it, ``missing`` counts the players on a list with no projection, and
+    ``not_played`` the projections of a player on neither list: one who had left the team.
     """
 
     run: str
@@ -90,23 +98,31 @@ def cutoff_of(run: str, game_date: date, tip_at: datetime) -> datetime:
 
 
 def results(
-    db: duckdb.DuckDBPyConnection, game_ids: Sequence[str]
+    db: duckdb.DuckDBPyConnection, game_ids: Sequence[str], targets: Sequence[str] = TARGETS
 ) -> dict[tuple[str, str, int | None], tuple[int | None, float]]:
     """What happened in some games: for each game, target and player, the player's team and the
-    result. A game's own targets have no player and no team."""
+    result. A game's own targets have no player and no team. Whether a player was available is 1 or
+    0."""
     found: dict[tuple[str, str, int | None], tuple[int | None, float]] = {}
-    for game_id, team_id, player_id, seconds, *counts in db.execute(
-        queries.PLAYER_RESULTS, [list(game_ids)]
-    ).fetchall():
-        found[game_id, MINUTES, player_id] = (team_id, seconds / 60)
-        for target, count in zip(PLAYER_TARGETS[1:], counts, strict=True):
-            # A count the box score lacks is missing, and nothing is scored against it.
-            if count is not None:
-                found[game_id, target, player_id] = (team_id, float(count))
-    for game_id, home, away in db.execute(queries.GAME_RESULTS, [list(game_ids)]).fetchall():
-        found[game_id, MARGIN, None] = (None, float(home - away))
-        found[game_id, TOTAL, None] = (None, float(home + away))
-    return found
+    if set(targets) & set(PLAYER_TARGETS):
+        for game_id, team_id, player_id, seconds, *counts in db.execute(
+            queries.PLAYER_RESULTS, [list(game_ids)]
+        ).fetchall():
+            found[game_id, MINUTES, player_id] = (team_id, seconds / 60)
+            for target, count in zip(PLAYER_TARGETS[1:], counts, strict=True):
+                # A count the box score lacks is missing, and nothing is scored against it.
+                if count is not None:
+                    found[game_id, target, player_id] = (team_id, float(count))
+    if AVAILABLE in targets:
+        for game_id, team_id, player_id, was_available in db.execute(
+            queries.WHO_WAS_AVAILABLE, [list(game_ids)]
+        ).fetchall():
+            found[game_id, AVAILABLE, player_id] = (team_id, float(was_available))
+    if set(targets) & set(GAME_TARGETS):
+        for game_id, home, away in db.execute(queries.GAME_RESULTS, [list(game_ids)]).fetchall():
+            found[game_id, MARGIN, None] = (None, float(home - away))
+            found[game_id, TOTAL, None] = (None, float(home + away))
+    return {key: result for key, result in found.items() if key[1] in targets}
 
 
 def walk_each(
@@ -166,7 +182,7 @@ def walk_each(
                         _keep(projection, kept, game_ids, targets)
         # Only now is the date's truth read.
         game_ids = [game_id for ids in by_date[game_date].values() for game_id in ids]
-        happened = {key: result for key, result in results(db, game_ids).items() if key[1] in targets}
+        happened = results(db, game_ids, targets)
         for one, kept in zip(walked, projected, strict=True):
             for (game_id, target, player_id), (team_id, actual) in happened.items():
                 if (game_id, target, player_id) in kept:
@@ -205,7 +221,7 @@ def _keep(
     targets: Sequence[str],
 ) -> None:
     key = (projection.game_id, projection.target, projection.player_id)
-    is_players = projection.target in PLAYER_TARGETS
+    is_players = projection.target in PLAYER_TARGETS + ROSTER_TARGETS
     if projection.target not in TARGETS:
         raise BacktestError(
             f"The projector gave {projection.target}, which isn't a target. The targets are "
