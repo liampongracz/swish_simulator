@@ -11,8 +11,8 @@ from swish.common import Paths
 from swish.db import visit
 from swish.features import FeatureError
 from swish.features.arithmetic import shrink, tally
-from swish.features.fits import Column, Played, games_before, refit_day, ridge, sample, weights_by_game
-from swish.features.known import Known
+from swish.features.fits import Column, Played, games_before, ridge, sample, weights_by_game
+from swish.features.known import Known, refit_day
 from tests.features.helpers import CELTICS, KNICKS, LAKERS, NUGGETS, add_game, database, eastern
 
 LEAGUE: Column = ("league",)

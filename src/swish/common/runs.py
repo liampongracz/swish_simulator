@@ -1,0 +1,35 @@
+"""The three scored runs of a game day, and the moment each projects a game from.
+
+The scheduler starts them, the backtest walks past dates at the same moments, and a model fitted on
+past games reads those games as they stood at these moments.
+"""
+
+from datetime import date, datetime, time, timedelta
+
+from swish.common.clock import EASTERN
+from swish.common.errors import SwishError
+
+MORNING, AFTERNOON, PRE_TIP = "morning", "afternoon", "pre_tip"
+RUNS = (MORNING, AFTERNOON, PRE_TIP)
+MORNING_AT = time(10)
+AFTERNOON_AT = time(17)
+# The afternoon run is this long before the tip of a game that starts early.
+AFTERNOON_BEFORE_TIP = timedelta(minutes=60)
+PRE_TIP_BEFORE_TIP = timedelta(minutes=15)
+
+
+def cutoff_of(run: str, game_date: date, tip_at: datetime) -> datetime:
+    """The moment a run projects a game from.
+
+    The morning run is at 10:00 AM Eastern on the game's day. The afternoon run is at 5:00 PM, or 60
+    minutes before the tip if that is earlier. The pre-tip run is 15 minutes before the tip.
+
+    Raises SwishError for a run there isn't.
+    """
+    if run == MORNING:
+        return datetime.combine(game_date, MORNING_AT, tzinfo=EASTERN)
+    if run == AFTERNOON:
+        return min(datetime.combine(game_date, AFTERNOON_AT, tzinfo=EASTERN), tip_at - AFTERNOON_BEFORE_TIP)
+    if run == PRE_TIP:
+        return tip_at - PRE_TIP_BEFORE_TIP
+    raise SwishError(f"There is no {run} run. The runs are {', '.join(RUNS)}.")

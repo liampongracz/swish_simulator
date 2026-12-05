@@ -2,9 +2,12 @@
 
 import inspect
 import re
+from collections.abc import Hashable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
+import duckdb
 import pytest
 
 from swish.common import Paths
@@ -279,6 +282,40 @@ def test_a_reader_remembers_work_until_it_closes_and_what_the_work_read(paths: P
         with Known(db, later) as again:
             assert again.once("games", lambda: count_games(again)) == 1
     assert worked == ["once", "once", "once"]
+
+
+def test_readers_of_one_week_share_a_mondays_fit_only_when_handed_a_place_to_keep_it(paths: Paths) -> None:
+    worked: list[datetime] = []
+
+    def fit(known: Known) -> int:
+        worked.append(known.cutoff)
+        [(games,)] = known.rows("SELECT count(*) FROM known_games")
+        return int(games)
+
+    def ask(db: duckdb.DuckDBPyConnection, cutoff: datetime, fits: dict[Hashable, Any] | None) -> set[str]:
+        with Known(db, cutoff, fits) as known:
+            known.weekly("a fit", lambda: fit(known))
+            known.weekly("a fit", lambda: fit(known))
+            return set(known.read)
+
+    # 19 January 2026 is a Monday.
+    monday, thursday, next_monday = date(2026, 1, 19), date(2026, 1, 22), date(2026, 1, 26)
+    with visit(paths) as db:
+        # With nowhere to keep it, a fit is worked out once for each reader.
+        ask(db, eastern(monday, 10), None)
+        ask(db, eastern(thursday, 17), None)
+        assert len(worked) == 2
+        # With a place to keep it, once for the week, and a later reader still counts what it read.
+        fits: dict[Hashable, Any] = {}
+        ask(db, eastern(monday, 10), fits)
+        assert ask(db, eastern(thursday, 17), fits) == {"known_games"}
+        assert len(worked) == 3
+        # The next Monday's fit is another,
+        ask(db, eastern(next_monday, 10), fits)
+        assert len(worked) == 4
+        # and so is one from before six on a Monday morning, when Sunday's results aren't known yet.
+        ask(db, eastern(monday, 5), fits)
+        assert len(worked) == 5 and len(fits) == 3
 
 
 def test_a_cutoff_with_no_time_zone_is_refused(paths: Paths) -> None:

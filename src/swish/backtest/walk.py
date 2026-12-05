@@ -10,27 +10,23 @@ cutoff. The design is in the Backtest and scoring tab, under "Walking forward" a
 """
 
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Hashable, Iterable, Sequence
 from dataclasses import dataclass, field
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime
+from typing import Any
 
 import duckdb
 
 from swish.backtest import queries
 from swish.backtest.errors import BacktestError
 from swish.backtest.scoring import Scored
-from swish.common import EASTERN
+from swish.common import runs
 from swish.features import Game
 from swish.features.known import Known
 
-# The three runs of a game day, as the design names them.
-MORNING, AFTERNOON, PRE_TIP = "morning", "afternoon", "pre_tip"
-RUNS = (MORNING, AFTERNOON, PRE_TIP)
-MORNING_AT = time(10)
-AFTERNOON_AT = time(17)
-# The afternoon run is this long before the tip of a game that starts early.
-AFTERNOON_BEFORE_TIP = timedelta(minutes=60)
-PRE_TIP_BEFORE_TIP = timedelta(minutes=15)
+# The three runs of a game day, as the design names them. Their cutoffs are in swish.common.runs.
+MORNING, AFTERNOON, PRE_TIP = runs.MORNING, runs.AFTERNOON, runs.PRE_TIP
+RUNS = runs.RUNS
 
 # What is projected of a player who plays: his minutes and his box score counts.
 MINUTES, POINTS, REBOUNDS, ASSISTS = "minutes", "points", "rebounds", "assists"
@@ -84,18 +80,13 @@ class Walked:
 
 
 def cutoff_of(run: str, game_date: date, tip_at: datetime) -> datetime:
-    """The moment a run projects a game from.
+    """The moment a run projects a game from, as ``swish.common.runs`` has it.
 
-    The morning run is at 10:00 AM Eastern on the game's day. The afternoon run is at 5:00 PM, or 60
-    minutes before the tip if that is earlier. The pre-tip run is 15 minutes before the tip.
+    Raises BacktestError for a run there isn't.
     """
-    if run == MORNING:
-        return datetime.combine(game_date, MORNING_AT, tzinfo=EASTERN)
-    if run == AFTERNOON:
-        return min(datetime.combine(game_date, AFTERNOON_AT, tzinfo=EASTERN), tip_at - AFTERNOON_BEFORE_TIP)
-    if run == PRE_TIP:
-        return tip_at - PRE_TIP_BEFORE_TIP
-    raise BacktestError(f"There is no {run} run. The runs are {', '.join(RUNS)}.")
+    if run not in RUNS:
+        raise BacktestError(f"There is no {run} run. The runs are {', '.join(RUNS)}.")
+    return runs.cutoff_of(run, game_date, tip_at)
 
 
 def results(
@@ -163,10 +154,12 @@ def walk_each(
             by_date[game_date][cutoff_of(run, game_date, tip_at)].append(game_id)
 
     walked = [Walked(run) for _ in projectors]
+    # The database is only read from here on, so a fit of one Monday serves every reader of its week.
+    fits: dict[Hashable, Any] = {}
     for game_date in sorted(by_date):
         projected: list[dict[tuple[str, str, int | None], float]] = [{} for _ in projectors]
         for cutoff, game_ids in sorted(by_date[game_date].items()):
-            with Known(db, cutoff) as known:
+            with Known(db, cutoff, fits) as known:
                 games = [known.game(game_id) for game_id in game_ids]
                 for project, kept in zip(projectors, projected, strict=True):
                     for projection in project(known, games):

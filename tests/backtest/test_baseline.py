@@ -14,7 +14,8 @@ from swish.backtest.walk import AFTERNOON, GAME_TARGETS, MARGIN, TOTAL
 from swish.cli import app
 from swish.common import Paths, SwishError
 from swish.db import transaction, visit
-from swish.features import read_registry
+from swish.features import build_context, read_registry
+from swish.models import team_scores
 from tests.backtest.test_walk import add_game
 from tests.features.helpers import CELTICS, KNICKS, LAKERS, NUGGETS, eastern, repo_registry
 from tests.features.test_team_strength import BARELY, DEFENSE, EDGE, LEAGUE, OFFENSE, round_robin, settings
@@ -129,6 +130,20 @@ def test_a_game_is_projected_from_the_fit_of_its_weeks_monday(paths: Paths) -> N
     with visit(paths) as db:
         after = walk(db, FRIDAY, FRIDAY, AFTERNOON, baseline(registry), GAME_TARGETS).rows
     assert before == after and len(before) == 2
+
+
+def test_a_walk_projects_each_game_as_a_build_of_that_game_alone_would(paths: Paths) -> None:
+    # A walk keeps a Monday's fit for the week and a game's values for the night. Neither may change
+    # a number.
+    registry = read_registry(repo_registry())
+    with visit(paths) as db:
+        walked = walk(db, MONDAY, SUNDAY, AFTERNOON, baseline(registry), GAME_TARGETS)
+        for game_id, day in ((FIRST_GAME, MONDAY), (SECOND_GAME, WEDNESDAY), (THIRD_GAME, FRIDAY)):
+            alone = team_scores(build_context(db, paths, registry, game_id, eastern(day, 17), cached=False))
+            assert alone is not None
+            [margin] = [row.projected for row in walked.of(MARGIN) if row.game_id == game_id]
+            [total] = [row.projected for row in walked.of(TOTAL) if row.game_id == game_id]
+            assert (margin, total) == (alone.margin, alone.total)
 
 
 def test_a_game_with_no_game_before_it_is_counted_as_not_projected(home: Path) -> None:

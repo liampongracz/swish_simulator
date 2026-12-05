@@ -58,7 +58,8 @@ context.hash  # a name for exactly this context
   reader for a night's games and may build each game under several registries. A fit over the
   league's games is kept for the whole night, and a feature's values for a game are kept for as long
   as its version, half-life, k and tuned numbers are the same. Nothing is kept from one reader to the
-  next.
+  next, but for a Monday's fit in a backtest's walk: the walk hands its readers one place to keep
+  fits, and `Known.weekly` works a fit out once for the week.
 - **No feature reads the market or past the cutoff, and a check holds it.** The leak check works a
   game's features out three times on a scratch copy of the database: as it came, with the odds tables
   emptied, and with everything learned after the cutoff taken out. A value that changes is a leak. It
@@ -95,8 +96,8 @@ Run them from the working clone, where they read and write the dev database and 
    of its own games. `fits.py` has what such a feature shares: `games_before` reads the games of
    before the refit day, the latest Monday on or before the cutoff; `weights_by_game` weights them
    by age; `ridge` fits the regression, with the feature's `k` as the penalty that pulls each effect
-   toward zero; and `fitted_once` works the fit out once for a reader, since it is the same for every
-   game of a night. Keep everything that depends on tonight's game out of the fit.
+   toward zero; and `fitted_once` works the fit out once for a reader, or once for a week in a walk, since
+   it is the same for every game of a season read in that week. Keep everything that depends on tonight's game out of the fit.
 5. Declare it in `config/features.toml`, with its purpose written before it is tested, and every view
    it reads under `sources`.
 6. When its code later changes what it gives, raise its `version`.

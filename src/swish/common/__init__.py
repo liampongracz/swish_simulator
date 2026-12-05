@@ -3,7 +3,7 @@
 Only this folder knows where anything sits on disk. Other components may call what is listed here.
 """
 
-from swish.common import cron
+from swish.common import cron, runs
 from swish.common.checkout import Checkout
 from swish.common.clock import EASTERN, Clock, SystemClock
 from swish.common.environment import Environment
@@ -91,5 +91,6 @@ __all__ = [
     "held",
     "report_run",
     "running",
+    "runs",
     "start",
 ]

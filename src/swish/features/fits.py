@@ -7,14 +7,14 @@ choices it left open are in docs/decisions/2026-12-05-the-team-anchors.md.
 
 **The pieces:**
 
-1. ``refit_day`` gives the Monday a fit is as of. The design refits these features weekly, on all
-   games before a Monday, and a backtest refits at the same weekly steps. A fit is worked out afresh
-   inside each build, from the reader's rows of before that Monday, so a live run and a backtest of
+1. A fit is as of a Monday, the reader's ``refit_day``. The design refits these features weekly, on
+   all games before a Monday, and a backtest refits at the same weekly steps. A fit is worked out
+   inside the build, from the reader's rows of before that Monday, so a live run and a backtest of
    the same game and cutoff get the same numbers without a saved fit to keep in step.
 2. ``games_before`` reads the finished games a fit uses, one row a game, in a stated order.
 3. ``weights_by_game`` gives each of those games a recency weight from the ages of its two teams.
-4. ``fitted_once`` works a feature's fit out once for a reader, since it is the same for every game
-   of a night.
+4. ``fitted_once`` works a feature's fit out once for a reader, or once for a week where a walk's
+   readers share a place to keep fits, since it is the same for every game read in that week.
 5. ``ridge`` fits a penalized regression: each column's effect is pulled toward zero by its penalty,
    which counts as that many observations of weight 1 saying the effect is zero. It is the
    regression's form of the design's shrinkage, (successes + k x prior) / (opportunities + k).
@@ -25,16 +25,15 @@ Nothing here reads a clock or a file.
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date
 
 import numpy as np
 
-from swish.common import EASTERN
 from swish.features import queries
 from swish.features.arithmetic import games_ago, recency_weights
 from swish.features.define import Asked, tuning_of
 from swish.features.errors import FeatureError
-from swish.features.known import Known
+from swish.features.known import Known, refit_day
 
 # A fitted number is kept to this many decimal places. The digits past them depend on the order a
 # machine's arithmetic is done in, and a context's hash must not.
@@ -63,13 +62,6 @@ def penalty_of(asked: Asked) -> float:
             "Give it one: the number of games that weigh as much as the prior."
         )
     return asked.settings.k
-
-
-def refit_day(cutoff: datetime) -> date:
-    """The Monday a fitted feature is as of at a cutoff: the latest one on or before the cutoff's
-    Eastern date. The fit uses games before it."""
-    day = cutoff.astimezone(EASTERN).date()
-    return day - timedelta(days=day.weekday())
 
 
 @dataclass(frozen=True)
@@ -120,7 +112,7 @@ def games_before(known: Known, season: int, seasons: int) -> list[Played]:
         first, before = season - SEASONS_READ + 1, refit_day(known.cutoff)
         return [Played(*row) for row in known.rows(queries.GAMES_TO_FIT, [first, season, before])]
 
-    games = known.once(("the games a fit reads", season), read)
+    games = known.weekly(("the games a fit reads", season), read)
     return [played for played in games if played.season > season - seasons]
 
 
@@ -142,10 +134,11 @@ class Fitted:
 
 
 def fitted_once(asked: Asked, fit: Callable[[Asked], Fitted]) -> Fitted:
-    """A feature's fit, worked out once for each reader. A fit is over the league's games, so it is
-    the same for every game of one season read at one cutoff."""
+    """A feature's fit, worked out once for each reader, or once for each week where the readers
+    share a place to keep fits. A fit is over the league's games of before a Monday, so it is the same
+    for every game of one season read in that week."""
     key = ("fit", asked.feature_id, asked.game.season, tuning_of(asked.settings))
-    return asked.known.once(key, lambda: fit(asked))
+    return asked.known.weekly(key, lambda: fit(asked))
 
 
 def weights_by_game(

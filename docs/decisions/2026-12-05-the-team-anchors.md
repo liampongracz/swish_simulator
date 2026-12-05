@@ -28,8 +28,16 @@ features each come from one regression over every team's games. `fits.py` holds 
   it.
 - **A reader remembers a fit until it closes.** A fit is over the league's games, so it is the same
   for every game of a night. `Known.once` keeps it for as long as the reader is open, with the views
-  it read, and nothing is kept from one reader to the next. The leak check opens a new reader for
-  each build, so it never sees a remembered fit. A season's walk went from 111 seconds to 33.
+  it read. A season's walk went from 111 seconds to 33.
+- **A walk keeps a Monday's fit for the week.** A fit reads only games of before the refit day, so
+  every reader of one week would work out the same one. A reader can be handed a place to keep fits,
+  and `Known.weekly` keeps a fit there under the refit day and the last day whose results it could
+  use, so a reader of before 6:00 AM on a Monday, when Sunday's results aren't known yet, gets a fit
+  of its own. Only `walk_each` hands one over, and it lasts for that walk. `build_context` and the
+  leak check hand none, so a live build and the leak check work every fit out afresh. A test builds
+  each game of a walk alone and holds the numbers equal. A season's walk went from 33 seconds to
+  about 30 on the made-up league. The larger gain is for the fits to come that read many more rows
+  than a team fit does.
 - **The regression is a ridge.** Each effect of a team is pulled toward zero by a penalty, which
   counts as that many games saying the effect is zero. For one team alone it is the design's
   shrinkage, (successes + k x prior) / (opportunities + k), with the prior at the league's average,

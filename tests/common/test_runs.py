@@ -1,0 +1,34 @@
+"""The three runs of a game day and the moment each projects a game from."""
+
+import re
+from datetime import date, datetime, timedelta
+
+import pytest
+
+from swish.common.clock import EASTERN
+from swish.common.errors import SwishError
+from swish.common.runs import AFTERNOON, MORNING, PRE_TIP, RUNS, cutoff_of
+
+DAY = date(2026, 1, 19)
+EVENING_TIP = datetime(2026, 1, 19, 19, 30, tzinfo=EASTERN)
+MATINEE_TIP = datetime(2026, 1, 19, 13, 0, tzinfo=EASTERN)
+
+
+def test_the_morning_run_is_at_ten_eastern_whenever_the_game_tips() -> None:
+    assert cutoff_of(MORNING, DAY, EVENING_TIP) == datetime(2026, 1, 19, 10, tzinfo=EASTERN)
+    assert cutoff_of(MORNING, DAY, MATINEE_TIP) == datetime(2026, 1, 19, 10, tzinfo=EASTERN)
+
+
+def test_the_afternoon_run_is_at_five_or_an_hour_before_an_early_tip() -> None:
+    assert cutoff_of(AFTERNOON, DAY, EVENING_TIP) == datetime(2026, 1, 19, 17, tzinfo=EASTERN)
+    assert cutoff_of(AFTERNOON, DAY, MATINEE_TIP) == MATINEE_TIP - timedelta(hours=1)
+
+
+def test_the_pre_tip_run_is_fifteen_minutes_before_the_tip() -> None:
+    assert cutoff_of(PRE_TIP, DAY, EVENING_TIP) == datetime(2026, 1, 19, 19, 15, tzinfo=EASTERN)
+
+
+def test_every_run_has_a_cutoff_and_a_run_there_isnt_is_refused() -> None:
+    assert all(cutoff_of(run, DAY, EVENING_TIP) < EVENING_TIP for run in RUNS)
+    with pytest.raises(SwishError, match=re.escape("There is no midnight run")):
+        cutoff_of("midnight", DAY, EVENING_TIP)

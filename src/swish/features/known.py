@@ -46,6 +46,13 @@ def results_through(cutoff: datetime) -> date:
     return eastern.date() - timedelta(days=days_back)
 
 
+def refit_day(cutoff: datetime) -> date:
+    """The Monday a fitted feature is as of at a cutoff: the latest one on or before the cutoff's
+    Eastern date. The fit uses games before it."""
+    day = cutoff.astimezone(EASTERN).date()
+    return day - timedelta(days=day.weekday())
+
+
 def views_named(sql: str) -> set[str]:
     """The reader's views a statement names.
 
@@ -78,10 +85,15 @@ class Known:
 
     A reader is often asked for several games of one night, and a fit over the league's games is the
     same for each of them. ``once`` remembers such work for as long as the reader is open. Nothing is
-    remembered from one reader to the next.
+    remembered from one reader to the next, unless the caller hands every reader the same ``fits``: a
+    place to keep what ``weekly`` works out. A fit of one Monday is then worked out once for all the
+    readers of its week. The caller vouches that the database doesn't change between them, as a
+    backtest reading a copy can. A live build and the leak check hand in nothing.
     """
 
-    def __init__(self, db: duckdb.DuckDBPyConnection, cutoff: datetime) -> None:
+    def __init__(
+        self, db: duckdb.DuckDBPyConnection, cutoff: datetime, fits: dict[Hashable, Any] | None = None
+    ) -> None:
         if cutoff.tzinfo is None or cutoff.utcoffset() is None:
             raise FeatureError(
                 f"The cutoff {cutoff.isoformat()} has no time zone. A cutoff is one moment, so it carries "
@@ -92,6 +104,7 @@ class Known:
         self._db = db
         self._open = False
         self._worked_out: dict[Hashable, Any] = {}
+        self._fits = fits
 
     def __enter__(self) -> Self:
         if self._db.execute(queries.OPEN_CUTOFF).fetchall()[0][0] is not None:
@@ -137,16 +150,36 @@ class Known:
         """
         if not self._open:
             raise FeatureError("This reader is closed. A feature reads only while its build is under way.")
-        if key not in self._worked_out:
+        return self._remembered(self._worked_out, key, work)
+
+    def weekly[Worked](self, key: Hashable, work: Callable[[], Worked]) -> Worked:
+        """What ``work`` gives, for work that reads only games of before the refit day: a fit as of
+        the latest Monday.
+
+        It is remembered like ``once``. If the reader was handed a place to keep fits, it is kept
+        there too, under the refit day and the last day whose results the fit could use, and the next
+        reader of the same week takes it from there.
+        """
+        fits = self._fits
+        if fits is None:
+            return self.once(key, work)
+        monday = refit_day(self.cutoff)
+        through = min(results_through(self.cutoff), monday - timedelta(days=1))
+        return self.once(key, lambda: self._remembered(fits, (monday, through, key), work))
+
+    def _remembered[Worked](
+        self, kept: dict[Hashable, Any], key: Hashable, work: Callable[[], Worked]
+    ) -> Worked:
+        if key not in kept:
             # The views the work reads are kept with it, so a feature that is answered from memory
             # is still held to the sources it declares.
             before, self.read = self.read, set()
             try:
-                self._worked_out[key] = (work(), frozenset(self.read))
+                kept[key] = (work(), frozenset(self.read))
             finally:
                 self.read |= before
         worked: Worked
-        worked, views = self._worked_out[key]
+        worked, views = kept[key]
         self.read |= views
         return worked
 
