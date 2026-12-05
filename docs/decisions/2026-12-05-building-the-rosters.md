@@ -169,8 +169,37 @@ check didn't say why. `swish parse rosters` now gives each miss a reason, the fi
   the ones a rule could be changed for;
 - **nothing named him with the team before that day**.
 
-`--misses 2025` lists each miss of the season that starts in that year. What the reasons show, and any
-rule changed for them, is to be added here.
+`--misses 2025` lists each miss of the season that starts in that year.
+
+### What the reasons show
+
+Liam ran it again the same day. A team-game can have two such players, so there are a few more misses
+than team-games.
+
+| Season | Misses | Joined that day, by the log | Logged after the game | Taken off by the roster | In no record before |
+| --- | --- | --- | --- | --- | --- |
+| 2021-22 | 47 | 46 | 0 | 1, by an injury report | 0 |
+| 2022-23 | 14 | 11 | 0 | 0 | 3 |
+| 2023-24 | 20 | 20 | 0 | 0 | 0 |
+| 2024-25 | 29 | 28 | 1 | 0 | 0 |
+| 2025-26 | 40 | 36 | 0 | 2: an injury report, and a 10-day contract running out | 2 |
+| 2026-27 | 2 | 2 | 0 | 0 | 0 |
+
+Of the 152 misses, 143 are players the log dates to the team on the day of the game. The log gives no
+time of day, so a move counts as known from the next morning, and no roster built at 10:00 AM could
+have had them. The seasons above 1 percent are the ones with the most such signings: 2021-22 had the
+hardship contracts of that winter. The builder's own rules took a player off wrongly three times in
+five and a quarter seasons, and five players were in no record at all. With the same-day arrivals set
+aside, every season is under 0.2 percent of team-games.
+
+**No rule is changed.** Three seasons measure a little more than the first note's range of 0.3 to 1.1
+percent, and the reasons say all of it is same-day arrivals. Two things follow:
+
+- A player who joins on the day of a game and plays has no projection in the morning and afternoon
+  runs. The pre-tip run has the night's list, so it has him.
+- The afternoon run could be given the day's moves if the live log shows them by 5:00 PM. A move that
+  is collected live is known from the pull that showed it, so a season of live collection will say
+  how often that is. Past seasons can't, because their log has dates and no times.
 
 ## Where the build departs from the design
 
