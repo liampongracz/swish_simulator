@@ -48,6 +48,10 @@ feature is checked for leaks (step FB2): it must give the same values with the o
 with everything learned after the cutoff taken out of a scratch copy of the database.
 The arithmetic every rate shares is built (step FB3): recency weights, shrinkage toward a prior and the
 effective sample size behind each estimate.
+
+The backtest has its first slice (step FB4): it walks past dates one at a time, each projected from what
+was known at the cutoff, scores the naive references, and compares two versions by resampling game
+dates. `swish backtest references` runs the references over real dates. See `src/swish/backtest/README.md`.
 `swish features registry` lists the features, `swish features build` builds one game's and
 `swish features leaks` runs the leak check on real games.
 See `src/swish/features/README.md` for the steps still to come.
@@ -307,6 +311,7 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish features registry` | Lists every feature the registry declares, and names the feature set they make. Says where the registry and the code differ |
 | `uv run swish features build GAME_ID --at "2026-12-05 17:00"` | Builds one game's features as they stood at a cutoff, Eastern time, and says what was built. `--values` prints every value, and `--fresh` works them out again |
 | `uv run swish features leaks --at "2026-11-20 17:00"` | Checks on that day's games that no feature reads the market or past the cutoff, on a scratch copy of the database. Says what it took out and each value that changed |
+| `uv run swish backtest references --from 2024-10-22 --to 2025-04-13` | Scores the naive references over those dates: each player's season average and last five games, and the league's average margin and total. Reads the working copy, so run `uv run swish db copy` first |
 | `uv run swish archive status` | Where the raw archive is, and the files for each source and endpoint. In dev it is the live archive, and `--scratch` shows dev's own |
 | `uv run swish archive ls` and `show` | Lists archive files, and prints one unzipped. `--scratch` in dev looks in dev's own archive |
 | `uv run swish archive sync` | Adds a manifest row for every archive file that lacks one. `--dry-run` changes nothing. In dev it fills dev's database from the live archive, and `--rebuild` first empties dev's list of files, which may still hold dev's own from before |

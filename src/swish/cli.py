@@ -13,6 +13,7 @@ import typer
 
 import swish
 from swish.archive import cli as archive_cli
+from swish.backtest import cli as backtest_cli
 from swish.collectors import cli as collectors_cli
 from swish.common import StartupError, SwishError, start
 from swish.common import cli as common_cli
@@ -101,6 +102,7 @@ def create_app() -> typer.Typer:
     new_app.add_typer(collectors_cli.app, name="collect")
     new_app.add_typer(parsers_cli.app, name="parse")
     new_app.add_typer(features_cli.app, name="features")
+    new_app.add_typer(backtest_cli.app, name="backtest")
     return new_app
 
 
