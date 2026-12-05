@@ -1,4 +1,5 @@
-"""The reference loader: fills ref.players and ref.player_seasons from the reference files.
+"""The reference loader: fills ref.players, ref.roster_pulls and ref.player_seasons from the reference
+files.
 
 **ref.players** has a row for every player in the player index, and for any player a roster or a
 player's details name before the index does. Each run with a file still to read works the table out in
@@ -12,6 +13,11 @@ two steps, so that the same files always give the same rows:
 2. *The files about single players.* Each roster and each player's details still to read is taken in
    the order it was fetched. It gives the birth date, which no league list has. For a player the index
    doesn't list yet it gives the rest too, until the index does.
+
+**ref.roster_pulls** has a row for each player on each roster that was fetched live, with the fetch
+time, so the rosters builder can date a signing or a release by the first pull that shows it. A roster
+fetched long after the fact, such as a past season's, shows the team at the season's end and is left
+out.
 
 **ref.player_seasons** takes a season's totals only from a file fetched after that season ended, on or
 after July 1. Totals fetched during a season are skipped: the table holds completed seasons.
@@ -67,6 +73,9 @@ class ReferenceReport:
     with_birth_date: int = 0
     seasons_loaded: list[int] = field(default_factory=list)
     season_rows: int = 0
+    # Rosters fetched live whose players were written to ref.roster_pulls, and the rows written.
+    roster_pulls: int = 0
+    roster_pull_rows: int = 0
     files_parsed: int = 0
     files_skipped: int = 0
     # Files that couldn't be read, as "path: what went wrong".
@@ -85,6 +94,8 @@ class _Run:
         self.version = version
         self.report = report
         self.marks: list[Mark] = []
+        # The rosters fetched live, each as the file, its team and its players.
+        self.pulls: list[tuple[ListedFile, int, list[int]]] = []
         self._good = [file for file in files if file.is_good(reference.PARSER, version)]
 
     def is_due(self, file: ListedFile) -> bool:
@@ -222,6 +233,11 @@ def _single_players(run: _Run, players: dict[int, Player], listed: set[int]) -> 
             said = [one] if one is not None else None
         if said is None:
             continue
+        if file.endpoint == reference.ROSTER and not file.is_backfill:
+            pull = run.read(file, reference.read_roster_list)
+            if pull is None:
+                continue
+            run.pulls.append((file, *pull))
         run.marks.append(worklist.parsed(file))
         for facts in said:
             before = players.get(facts.player_id)
@@ -329,6 +345,15 @@ def load_reference(paths: Paths, version: int, now: datetime) -> ReferenceReport
                     queries.insert_player_seasons(len(batch)), [value for row in batch for value in row]
                 )
             report.season_rows += len(rows)
+        if run.pulls:
+            db.execute(queries.DELETE_ROSTER_PULLS, [[file.file_id for file, _, _ in run.pulls]])
+            listed = [
+                (team_id, file.fetched_at, player_id, file.source, file.file_id, version, now)
+                for file, team_id, players in run.pulls
+                for player_id in players
+            ]
+            db.execute(queries.INSERT_ROSTER_PULLS, [list(column) for column in zip(*listed, strict=True)])
+            report.roster_pulls, report.roster_pull_rows = len(run.pulls), len(listed)
         worklist.mark(db, run.marks, reference.PARSER, version, now)
 
     report.players = len(players)

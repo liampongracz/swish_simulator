@@ -1,4 +1,4 @@
-"""The reference loader: ref.players and ref.player_seasons from the reference files."""
+"""The reference loader: ref.players, ref.roster_pulls and ref.player_seasons from the reference files."""
 
 import json
 from datetime import UTC, date, datetime
@@ -197,6 +197,65 @@ def test_a_roster_that_cannot_be_read_fails_alone(home: Path) -> None:
     assert len(report.failures) == 1 and report.with_birth_date == 17
     marks = statuses(paths)
     assert (marks[index][0], marks[good][0], marks[bad][0]) == ("parsed", "parsed", "failed")
+
+
+def test_a_roster_fetched_live_is_kept_with_its_fetch_time_and_one_fetched_long_after_isnt(
+    home: Path,
+) -> None:
+    paths, clock = database(home), FakeClock(DECEMBER)
+    # A past season's roster, fetched by the backfill: it shows the team at the season's end.
+    save(paths, clock, "commonteamroster", raw(ROSTER), season="2024-25", label="LAL", is_backfill=True)
+    clock.advance(3600)
+    live = save_file(paths, clock, ROSTER)
+    fetched = clock.now()
+
+    def without_bronny(whole: Any) -> None:
+        table = whole["resultSets"][0]
+        column = table["headers"].index("PLAYER_ID")
+        table["rowSet"] = [row for row in table["rowSet"] if row[column] != BRONNY]
+
+    clock.advance(86400)
+    next_day = save_file(paths, clock, ROSTER, changed(raw(ROSTER), without_bronny))
+
+    report = load_reference(paths, 1, NOW)
+
+    assert (report.roster_pulls, report.roster_pull_rows, report.failures) == (2, 33, [])
+    pulls = (
+        "SELECT source_file_id, known_at, count(*), bool_or(player_id = ?) FROM ref.roster_pulls GROUP BY ALL"
+    )
+    assert sorted(rows(paths, pulls, BRONNY)) == [
+        (live, fetched, 17, True),
+        (next_day, clock.now(), 16, False),
+    ]
+    assert rows(
+        paths, "SELECT DISTINCT team_id, source, parser_version, loaded_at FROM ref.roster_pulls"
+    ) == [(1610612747, "nba_stats", 1, NOW)]
+
+    # Reading the rosters again, as after the parser's version is raised, gives the same rows.
+    before = rows(paths, "SELECT * EXCLUDE (parser_version, loaded_at) FROM ref.roster_pulls ORDER BY ALL")
+    again = load_reference(paths, 2, NOW)
+    assert (again.roster_pulls, again.roster_pull_rows) == (2, 33)
+    assert (
+        rows(paths, "SELECT * EXCLUDE (parser_version, loaded_at) FROM ref.roster_pulls ORDER BY ALL")
+        == before
+    )
+    assert rows(paths, "SELECT DISTINCT parser_version FROM ref.roster_pulls") == [(2,)]
+
+
+def test_a_roster_that_names_two_teams_fails(home: Path) -> None:
+    paths, clock = database(home), FakeClock(DECEMBER)
+
+    def two_teams(whole: Any) -> None:
+        table = whole["resultSets"][0]
+        table["rowSet"][0][table["headers"].index("TeamID")] = 1610612738
+
+    bad = save_file(paths, clock, ROSTER, changed(raw(ROSTER), two_teams))
+
+    report = load_reference(paths, 1, NOW)
+
+    assert report.roster_pulls == 0
+    assert statuses(paths)[bad][:3] == ("failed", "reference", 1)
+    assert rows(paths, "SELECT count(*) FROM ref.roster_pulls") == [(0,)]
 
 
 def test_only_a_season_that_was_over_when_its_totals_were_fetched_is_loaded(home: Path) -> None:

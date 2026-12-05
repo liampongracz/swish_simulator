@@ -20,6 +20,7 @@ from tests.features.helpers import (
     add_injury_row,
     add_lineup_row,
     add_player_game,
+    add_roster_spell,
     database,
     eastern,
 )
@@ -100,6 +101,31 @@ def test_a_lineup_known_at_the_cutoff_is_read_and_one_a_second_later_is_not(path
     assert known_rows(paths, cutoff, sql) == [("expected",)]
     assert known_rows(paths, cutoff + SECOND, sql) == [("expected",), ("confirmed",)]
     assert known_rows(paths, cutoff - SECOND, sql) == []
+
+
+def test_a_player_is_on_the_roster_from_the_second_his_arrival_is_known_until_his_leaving_is(
+    paths: Paths,
+) -> None:
+    cutoff = eastern(GAME_DAY, 17)
+    # Traded from the Knicks to the Lakers, and the trade becomes known at the cutoff exactly.
+    add_roster_spell(paths, 2544, KNICKS, eastern(date(2025, 7, 8), 6), end_known_at=cutoff)
+    add_roster_spell(paths, 2544, LAKERS, cutoff, contract_type="two_way")
+    # Signed by the Nuggets, known a second after the cutoff.
+    add_roster_spell(paths, 203999, NUGGETS, cutoff + SECOND)
+
+    sql = "SELECT team_id, player_id, contract_type FROM known_rosters ORDER BY team_id, player_id"
+    # A second before the trade is known he is still a Knick, and the run doesn't have the Nugget.
+    assert known_rows(paths, cutoff - SECOND, sql) == [(KNICKS, 2544, "standard")]
+    assert known_rows(paths, cutoff, sql) == [(LAKERS, 2544, "two_way")]
+    assert known_rows(paths, cutoff + SECOND, sql) == [
+        (NUGGETS, 203999, "standard"),
+        (LAKERS, 2544, "two_way"),
+    ]
+
+    # No column says when a spell ends: a run mustn't know that a player is about to leave.
+    with visit(paths) as db, Known(db, cutoff):
+        columns = {name for name, *_ in db.execute("DESCRIBE known_rosters").fetchall()}
+    assert columns == {"player_id", "team_id", "start_date", "joined_date", "contract_type", "known_at"}
 
 
 def test_the_schedule_is_known_ahead_and_holds_no_result(paths: Paths) -> None:

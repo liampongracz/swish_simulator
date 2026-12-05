@@ -133,3 +133,17 @@ match_method,exact,The name is the player's name in ref.players,1,true
 match_method,manual,A line of the seed file ref.player_names gives the player that name,2,true
 match_method,shortened,"The first name is cut short, as in G Antetokounmpo, and one player in the game fits",3,true
 match_method,shared,"The name means one player on one team and another elsewhere, so the row names no player",4,true
+contract_type,standard,"A standard NBA contract, a rookie's and a rest-of-season one among them",1,true
+contract_type,two_way,Two-way contract,2,true
+contract_type,ten_day,10-day contract,3,true
+transaction_kind,signing,Signed or re-signed by the team,1,true
+transaction_kind,waiver,Waived by the team,2,true
+transaction_kind,trade,Received by the team in a trade,3,true
+transaction_kind,claim,Claimed off waivers by the team,4,true
+transaction_kind,conversion,Contract changed to another kind by the team,5,true
+roster_record,transaction_log,The NBA's transaction log,1,true
+roster_record,box_score,"A box score's list of the team's players, 20 minutes before the tip",2,true
+roster_record,roster_pull,A live pull of the team's roster,3,true
+roster_record,injury_report,An injury report that names the player under the team,4,true
+roster_record,ten_day_rule,"A 10-day contract's ten days ran out, which the signing dates",5,true
+roster_record,offseason_rule,"He wasn't on the team's first list of a season and no record says why, so his contract ran out on June 30",6,true

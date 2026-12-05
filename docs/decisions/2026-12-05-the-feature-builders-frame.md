@@ -51,9 +51,10 @@ A feature reads history through `Known`, which is opened on a connection for one
   what a feature read and stops if one isn't declared, so the registry always says what a feature
   depends on. Step FB2's leak tests can then say which features a change to a table could reach.
 
-The reader has seven views so far: the schedule, each team's schedule, results, team box scores, player
-box scores, injury reports and posted lineups. Each has a test of its boundary. More come with the
-features that need them: possessions, chances and stints, the referees, the rosters and season totals.
+The reader has eight views so far: the schedule, each team's schedule, results, team box scores, player
+box scores, injury reports, posted lineups and, from step R10, each team's roster. Each has a test of
+its boundary. More come with the features that need them: possessions, chances and stints, the referees
+and season totals.
 
 ## A cutoff must be before the tip
 

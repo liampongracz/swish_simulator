@@ -1,11 +1,11 @@
 # swish.parsers
 
-The nine source parsers, the five builders, name matching and the checks.
+The ten source parsers, the six builders, name matching and the checks.
 
 - Design: [Parsers](https://docs.google.com/document/d/1dSMqilE7oqz1ozIgC_x8L93159iwZ1p5DiAaTuVWcJY/edit?tab=t.33b8djgqasby)
 - May import from: common, db and archive.
 
-**Status:** parser step R9, the last. The schedule and reference parsers are built, with team matching and the
+**Status:** parser step R10, the dated rosters. The schedule and reference parsers are built, with team matching and the
 schedule context builder, and so are the box score and rotation parsers and the officials builder. The
 event parser reads each game's play-by-play, puts the NBA's later fixes on it, works out who is on the
 floor, builds possessions, chances and stints, and loads them with the game's actions when the game
@@ -24,22 +24,31 @@ in `ref.id_map`. Three commands run the parsers: every one in order each morning
 minute, and a full rebuild from the archive that checks every table comes back the same. On the laptop
 the first load of the real archive took 46 minutes and a rebuild 38, for 71.8 million rows:
 see [the daily parse and the rebuild](../../../docs/decisions/2026-12-03-the-daily-parse-and-the-rebuild.md).
+Step R10 added the transaction log parser, which loads the NBA's log of signings, waivers and trades
+into `ref.transactions` with the time each move could first be known, and the rosters builder, which
+works out `ref.rosters` from the log, the box score lists, the live roster pulls and the injury
+reports: each player's spells on each team, with the time each arrival and each leaving could first be
+known. All 9,638 moves of the real log are read. The builder's check against five seasons of real box
+score lists is still to be run in dev: see
+[building the rosters](../../../docs/decisions/2026-12-05-building-the-rosters.md).
 
 ## The commands
 
 | Command | What it does |
 | --- | --- |
 | `swish parse schedule` | Loads each season's newest schedule file into `core.games`, with a row in `core.team_games` for each team in each game, then works out rest days, travel and time zone change. |
-| `swish parse reference` | Loads `ref.players` from the player index, the draft history, the draft combines, the rosters and the player details, and each completed season's totals into `ref.player_seasons`. |
+| `swish parse reference` | Loads `ref.players` from the player index, the draft history, the draft combines, the rosters and the player details, and each completed season's totals into `ref.player_seasons`. Each roster that was fetched live also goes into `ref.roster_pulls`, with its fetch time. |
+| `swish parse transactions` | Loads the NBA's transaction log into `ref.transactions`: one row per player per signing, waiver, trade, waiver claim and change of contract, with the time the move could first be known. Says how many moves each copy added, and names any kind of move or contract it doesn't know. |
 | `swish parse games` | Loads each finished game's box scores and spells: `core.player_games`, each team's line in `core.team_games`, `core.player_game_stats`, `core.player_matchups`, `core.game_officials` and `core.player_spells`, then makes `ref.officials` again. Reads the game's two play-by-plays and, when the game passes the box score test, loads `core.events`, `core.possessions`, `core.chances`, `core.stints` and `core.stint_players`. Logs every attempt in `ops.game_loads`. `--limit` loads that many games, oldest first. |
 | `swish parse injuries` | Loads each injury report into `pregame.injury_reports`: one row per player per report with his status, the reason as printed and its category, and one row for each team that hadn't filed. Rows of a game that isn't on the schedule are left out and counted. Says how long reading took. `--limit` reads that many reports, oldest first. |
 | `swish parse referees` | Loads each saved version of the referee assignments page into `pregame.referee_assignments`: one row per official per game per version, with his role. Then matches the officials to `ref.officials` and gives every game no saved page lists its crew from the box score. |
 | `swish parse lineups` | Loads what the daily lineups file said of each team into `pregame.lineups`: one row per player each time a team's entry changed, with whether he starts and whether he is active. Then writes the actual lineup of each loaded game, from its box score. |
 | `swish parse odds` | Loads the prices in each saved response from The Odds API: one row in `market.odds_snapshots` for each game a response has pre-game prices for, and one row in `market.odds` for each price. Then removes the snapshots taken after a game's real tip and labels the rest. Says what it left out: games that had started, games that aren't on the schedule, and books, markets and outcomes the seed files don't have. A long work list is read by several processes at once. `--limit` reads that many responses, oldest first. |
 | `swish parse names` | Matches every name on the injury reports and in the prop odds to a player again: writes the player on each row of `pregame.injury_reports` and `market.odds`, and one row per name in `ref.id_map`. Shows the names that wait for review, each with the nearest player. The injury report and odds parsers run it for their own rows after a load. |
+| `swish parse rosters` | Works out `ref.rosters` again from the transaction log, the box score lists, the roster pulls and the injury reports: each player's spells on each team, with the time each start and each end could first be known. Then sets each team's list in each regular season game against the roster known at 10:00 AM Eastern that morning, by season. |
 | `swish parse held` | Shows the held list: every game whose last load stopped at a step, with the step and the reason, and how many final games no load has tried. Changes nothing. |
-| `swish parse daily` | Runs every command above but `held`, in this order: schedule, reference, games, injuries, referees, lineups, odds, names. One that ends badly doesn't stop the rest. Says how long each took. The morning chain's step 3, and how a first load or a catch-up is done. |
-| `swish parse pregame` | Runs the injuries, referees, lineups and odds commands, each only if it has a file waiting. Quiet when none has. The react lane runs it every minute. `--limit` caps the injury reports and odds responses of one run. |
+| `swish parse daily` | Runs every command above but `held`, in this order: schedule, reference, transactions, games, injuries, referees, lineups, odds, names, rosters. One that ends badly doesn't stop the rest. Says how long each took. The morning chain's step 3, and how a first load or a catch-up is done. |
+| `swish parse pregame` | Runs the transactions, injuries, referees, lineups and odds commands, each only if it has a file waiting, and the rosters command after the log or an injury report. Quiet when none has. The react lane runs it every minute. `--limit` caps the injury reports and odds responses of one run. |
 | `swish parse rebuild` | Deletes every row of the tables the parsers fill (the ref, core, pregame and market schemas, but for the seeded tables), puts every file back on its work list, runs every parser as `daily` does, and says which tables came back with other rows than before, and in which columns. It labels the odds as of the time it began, so a game that has started since the last load doesn't count as a difference. Asks first unless given `--yes`. |
 | `swish parse status` | Shows the files each parser has read or still has to read, what the tables hold, how many games and injury reports are loaded in each season, how many games are held, and the games that couldn't be loaded. Changes nothing. |
 
@@ -50,7 +59,8 @@ safe to run twice. In dev the files are read from the live archive and the rows 
 `swish parse daily` runs the commands in the order they need. By hand, run `swish parse schedule`
 before `swish parse games` and `swish parse injuries`: a game needs its row in `core.games`, and so
 does an injury report's row. A name is matched among the players a team has listed, so
-`swish parse reference` and `swish parse games` come before `swish parse names`.
+`swish parse reference` and `swish parse games` come before `swish parse names`. The rosters are worked
+out from what the others loaded, so `swish parse rosters` comes last.
 
 To read every file again after a parser's rules change, raise its version in `config/parsers.toml`.
 The next run of its command, or of `swish parse daily`, reads them. To load everything again from
@@ -139,7 +149,10 @@ design.
 | `load_schedule.py` | Writes each season's newest schedule into `core.games` and `core.team_games`, matches arenas and marks neutral sites. |
 | `builders/schedule_context.py` | Rest days, back-to-backs, travel and time zone change for each team in each game. |
 | `sources/reference.py` | The readers of the six reference files. |
-| `load_reference.py` | Assembles `ref.players` and `ref.player_seasons`. |
+| `load_reference.py` | Assembles `ref.players` and `ref.player_seasons`, and keeps each live roster pull in `ref.roster_pulls`. |
+| `sources/transactions.py` | The transaction log reader: each player's move in one copy of the log, with its kind, its contract and the order the moves of a day were made in. |
+| `load_transactions.py` | Reads the copies of the log in the order they were fetched and writes each move with the time it could first be known. |
+| `builders/rosters.py` | `ref.rosters`: every record of who was on a team taken in the order it could be known, the 10-day and offseason rules, and the check against the morning roster. |
 | `sources/box_scores.py` | The readers of the traditional, tracking, hustle and matchup box scores, the summary and the live box score, and the rule that gives a player his status. |
 | `sources/rotation.py` | The rotation reader: each player's spells on the floor, and whether they put five a side on the floor for the whole game. |
 | `sources/events.py` | The event parser's reader: one row for each action of the live play-by-play, the check that the running score follows the actions, the box score counts the actions add up to, and the five shot zones. |

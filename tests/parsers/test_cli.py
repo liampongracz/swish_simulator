@@ -141,6 +141,7 @@ def test_the_reference_command_loads_the_players_and_says_what_is_missing(paths:
     assert run("reference").splitlines() == [
         "Read 2 files and skipped 1 that a newer file replaces or that are of a season still being played.",
         "ref.players: 31 players, 31 added or changed. 17 have a birth date.",
+        "ref.roster_pulls: 17 rows from 1 roster fetched live.",
         "The archive has no good copy of the draft history, so what it gives is empty.",
     ]
 
@@ -163,6 +164,7 @@ def test_the_status_command_shows_the_files_and_the_tables(paths: Paths) -> None
         "Files:",
         "  schedule        none in the archive",
         "  reference       none in the archive",
+        "  transactions    none in the archive",
         "  box_scores      none in the archive",
         "  rotation        none in the archive",
         "  events          none in the archive",
@@ -176,6 +178,8 @@ def test_the_status_command_shows_the_files_and_the_tables(paths: Paths) -> None
         "ref.players: 0 players, 0 with a birth date and 0 with a wingspan.",
         "ref.player_seasons: 0 rows for 0 seasons.",
         "ref.officials: 0 officials.",
+        "ref.transactions: 0 moves, 0 of them withdrawn.",
+        "ref.rosters: 0 spells, 0 of them current.",
         "Games loaded, of those that are final, leaving the preseason out:",
         "  none",
         "pregame.injury_reports, by the season of the game:",
@@ -206,6 +210,7 @@ def test_the_status_command_shows_the_files_and_the_tables(paths: Paths) -> None
         "Files:",
         "  schedule        1 to read, 1 parsed, 1 failed",
         "  reference       1 to read",
+        "  transactions    none in the archive",
         "  box_scores      1 to read",
         "  rotation        none in the archive",
         "  events          1 to read",
@@ -223,6 +228,8 @@ def test_the_status_command_shows_the_files_and_the_tables(paths: Paths) -> None
         "ref.players: 0 players, 0 with a birth date and 0 with a wingspan.",
         "ref.player_seasons: 0 rows for 0 seasons.",
         "ref.officials: 0 officials.",
+        "ref.transactions: 0 moves, 0 of them withdrawn.",
+        "ref.rosters: 0 spells, 0 of them current.",
         "Games loaded, of those that are final, leaving the preseason out:",
         "  2023-24     0 of 47 with box scores, 0 with spells, 0 with events",
         "pregame.injury_reports, by the season of the game:",
@@ -336,6 +343,7 @@ def test_the_games_command_ends_badly_when_a_game_cannot_be_loaded(paths: Paths)
         "Files:",
         "  schedule        none in the archive",
         "  reference       none in the archive",
+        "  transactions    none in the archive",
         "  box_scores      2 parsed, 1 failed",
         "  rotation        none in the archive",
         "  events          none in the archive",
@@ -350,6 +358,8 @@ def test_the_games_command_ends_badly_when_a_game_cannot_be_loaded(paths: Paths)
         "ref.players: 0 players, 0 with a birth date and 0 with a wingspan.",
         "ref.player_seasons: 0 rows for 0 seasons.",
         "ref.officials: 0 officials.",
+        "ref.transactions: 0 moves, 0 of them withdrawn.",
+        "ref.rosters: 0 spells, 0 of them current.",
         "Games loaded, of those that are final, leaving the preseason out:",
         "  2021-22     1 of 1 with box scores, 0 with spells, 0 with events",
         "  2025-26     0 of 1 with box scores, 0 with spells, 0 with events",
@@ -923,4 +933,66 @@ def test_the_names_command_matches_every_name_and_lists_the_ones_that_wait(paths
         "  nba_injury 9 names matched, 2 waiting for review",
         "  odds_api   17 names matched, 0 waiting for review",
         "1 game is held. `swish parse held` lists each with its reason.",
+    ]
+
+
+def test_the_transactions_and_rosters_commands_load_the_log_and_work_out_the_spells(paths: Paths) -> None:
+    assert run("transactions") == "No copy of the transaction log is waiting to be read.\n"
+    assert run("rosters").splitlines() == [
+        "Read 0 moves of the transaction log, 0 box score lists, 0 roster pulls and 0 names from the "
+        "injury reports.",
+        "ref.rosters: 0 spells, 0 of them current. 0 written and 0 removed.",
+    ]
+
+    def hardship(whole: Any) -> None:
+        log = whole["NBA_Player_Movement"]["rows"]
+        log[3]["TRANSACTION_DESCRIPTION"] = "Utah Jazz signed guard Cam Thomas to a Hardship Contract."
+        log[4]["Transaction_Type"] = "Suspension"
+
+    clock = FakeClock(datetime(2026, 12, 3, 21, 30, tzinfo=UTC))
+    log = changed(raw("nba_transactions/player_movement_some_moves"), hardship)
+    save(paths, clock, "player_movement", log, source="nba_transactions", season="2026-27")
+
+    assert run("transactions").splitlines() == [
+        "Read 1 copy of the log, starting again from the first.",
+        "ref.transactions: 31 moves, 31 added and 0 changed. 2 of those added are known from the pull that "
+        "showed them, and the rest from the morning after their date.",
+        "  The newest copy has 2 rows for picks and cash, which name no player and are left out.",
+        "  1 move is of a kind the parser doesn't know, and the rosters builder passes over them: "
+        "Suspension (1). Add the kind to swish/parsers/sources/transactions.py.",
+        "  1 signing names a contract the parser doesn't know, so they have none: Hardship Contract (1). "
+        "Add the wording to swish/parsers/sources/transactions.py.",
+    ]
+
+    # Dallas at Miami on 26 October 2026: Miami listed a player the log has on no team.
+    game = SavedGame("0022600122", 2026, date(2026, 10, 26), 1610612742, 1610612748, 1000100, 113, 109)
+    schedule_game(paths, game, tip_at=datetime(2026, 10, 26, 23, 30, tzinfo=UTC))
+    rows(
+        paths,
+        "INSERT INTO core.player_games (game_id, player_id, team_id, is_starter, status, seconds, source, "
+        "source_file_id, parser_version, loaded_at) VALUES (?, 1628389, 1610612748, true, 'played', 2000, "
+        "'nba_stats', 0, 1, ?) RETURNING game_id",
+        game.game_id,
+        NOW,
+    )
+
+    assert run("rosters").splitlines() == [
+        "Read 31 moves of the transaction log, 1 box score list, 0 roster pulls and 0 names from the "
+        "injury reports.",
+        "ref.rosters: 24 spells, 16 of them current. 24 written and 0 removed.",
+        "  Started: 23 by the transaction log, 1 by a box score list.",
+        "  Ended: 5 by the transaction log, 3 by a 10-day contract running out.",
+        "  Contracts: 5 standard, 8 two-way, 3 10-day and 8 that no record names.",
+        "Each team's list in each regular season game, against the roster known at 10:00 AM Eastern that "
+        "day:",
+        "  2026-27     1 team-games. The roster lacked a listed player in 1 (100.0%), one who played 10 "
+        "minutes or more in 1 (100.0%), and had a player the list lacked in 0 (0.0%).",
+    ]
+    assert (
+        run("rosters").splitlines()[1]
+        == "ref.rosters: 24 spells, 16 of them current. 0 written and 0 removed."
+    )
+    assert run("status").splitlines()[17:19] == [
+        "ref.transactions: 31 moves, 0 of them withdrawn.",
+        "ref.rosters: 24 spells, 16 of them current.",
     ]

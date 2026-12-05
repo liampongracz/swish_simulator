@@ -1069,3 +1069,188 @@ FAILED_LOADS = """
       AND load_id = (SELECT max(load_id) FROM ops.game_loads AS other WHERE other.game_id = load.game_id)
     ORDER BY game_id
 """
+
+# The transaction log.
+
+_TRANSACTION_COLUMNS = (
+    "log_group VARCHAR",
+    "team_id INTEGER",
+    "player_id INTEGER",
+    "move_date DATE",
+    "kind VARCHAR",
+    "from_team_id INTEGER",
+    "contract_type VARCHAR",
+    "description VARCHAR",
+    "known_at TIMESTAMPTZ",
+    "is_backfill BOOLEAN",
+    "withdrawn_at TIMESTAMPTZ",
+    "source VARCHAR",
+    "source_file_id BIGINT",
+    "parser_version INTEGER",
+)
+
+# Every stored move, in the columns above.
+TRANSACTIONS = f"""
+    SELECT {", ".join(column.split()[0] for column in _TRANSACTION_COLUMNS)}
+    FROM ref.transactions
+"""
+
+DELETE_TRANSACTIONS = "DELETE FROM ref.transactions"
+
+# Write moves, new or changed. Each value is a list with one entry a move, and the last is the times
+# the rows are written.
+UPSERT_TRANSACTIONS = (
+    _insert_lists("ref.transactions", (*_TRANSACTION_COLUMNS, "loaded_at TIMESTAMPTZ"))
+    + """
+    ON CONFLICT (log_group, team_id, player_id) DO UPDATE SET
+        move_date = excluded.move_date, kind = excluded.kind, from_team_id = excluded.from_team_id,
+        contract_type = excluded.contract_type, description = excluded.description,
+        known_at = excluded.known_at, is_backfill = excluded.is_backfill,
+        withdrawn_at = excluded.withdrawn_at, source = excluded.source,
+        source_file_id = excluded.source_file_id, parser_version = excluded.parser_version,
+        loaded_at = excluded.loaded_at
+"""
+)
+
+# The roster pulls.
+
+DELETE_ROSTER_PULLS = """
+    DELETE FROM ref.roster_pulls WHERE source_file_id IN (SELECT unnest(CAST(? AS BIGINT[])))
+"""
+
+INSERT_ROSTER_PULLS = _insert_lists(
+    "ref.roster_pulls",
+    (
+        "team_id INTEGER",
+        "known_at TIMESTAMPTZ",
+        "player_id INTEGER",
+        "source VARCHAR",
+        "source_file_id BIGINT",
+        "parser_version INTEGER",
+        "loaded_at TIMESTAMPTZ",
+    ),
+)
+
+# The rosters builder: the four records of who was on a team.
+
+# The log's moves that it still shows.
+ROSTER_MOVES = """
+    SELECT log_group, team_id, player_id, move_date, kind, from_team_id, contract_type, known_at
+    FROM ref.transactions
+    WHERE withdrawn_at IS NULL
+"""
+
+# Each team's list in each loaded game: everyone the box score names for it, whether or not he
+# played.
+BOX_SCORE_LISTS = """
+    SELECT game.season, game.game_date, game.tip_at, listed.team_id,
+           list(listed.player_id ORDER BY listed.player_id)
+    FROM core.player_games AS listed
+    JOIN core.games AS game USING (game_id)
+    GROUP BY game.game_id, game.season, game.game_date, game.tip_at, listed.team_id
+"""
+
+ROSTER_PULL_LISTS = """
+    SELECT team_id, known_at, list(player_id ORDER BY player_id)
+    FROM ref.roster_pulls
+    GROUP BY team_id, known_at
+"""
+
+# The first injury report of each Eastern day that names a player under a team.
+INJURY_REPORT_SIGHTINGS = """
+    SELECT team_id, player_id, min(report_at)
+    FROM pregame.injury_reports
+    WHERE player_id IS NOT NULL
+    GROUP BY team_id, player_id, CAST(report_at AT TIME ZONE 'America/New_York' AS DATE)
+"""
+
+_ROSTER_COLUMNS = (
+    "player_id INTEGER",
+    "team_id INTEGER",
+    "start_date DATE",
+    "end_date DATE",
+    "joined_date DATE",
+    "contract_type VARCHAR",
+    "known_at TIMESTAMPTZ",
+    "known_from VARCHAR",
+    "end_known_at TIMESTAMPTZ",
+    "end_known_from VARCHAR",
+)
+
+# Every stored spell, in the columns above.
+ROSTERS = f"""
+    SELECT {", ".join(column.split()[0] for column in _ROSTER_COLUMNS)}
+    FROM ref.rosters
+"""
+
+# Remove the spells with these keys. Each value is a list with one entry a spell.
+DELETE_ROSTER_SPELLS = """
+    DELETE FROM ref.rosters
+    WHERE (player_id, team_id, start_date) IN (
+        SELECT (unnest(CAST(? AS INTEGER[])), unnest(CAST(? AS INTEGER[])), unnest(CAST(? AS DATE[])))
+    )
+"""
+
+# Write spells, new or changed. The last value is the times the rows are written.
+UPSERT_ROSTERS = (
+    _insert_lists("ref.rosters", (*_ROSTER_COLUMNS, "loaded_at TIMESTAMPTZ"))
+    + """
+    ON CONFLICT (player_id, team_id, start_date) DO UPDATE SET
+        end_date = excluded.end_date, joined_date = excluded.joined_date,
+        contract_type = excluded.contract_type, known_at = excluded.known_at,
+        known_from = excluded.known_from, end_known_at = excluded.end_known_at,
+        end_known_from = excluded.end_known_from, loaded_at = excluded.loaded_at
+"""
+)
+
+# The builder's check, by season: each team's list in each regular season game, set against the
+# roster known at an hour of that morning, Eastern. The value is the hour. It gives the team-games,
+# those whose list has a player the morning roster lacks, those where such a player played 10 minutes
+# or more, those whose morning roster has a player the list lacks, and the players behind the counts.
+MORNING_ROSTER_CHECK = """
+    WITH listed AS (
+        SELECT game.season, game.game_id, row.team_id, row.player_id,
+               timezone('America/New_York', CAST(game.game_date AS TIMESTAMP) + to_hours(CAST(? AS INTEGER)))
+                   AS cutoff,
+               coalesce(row.seconds, 0) >= 600 AS is_regular
+        FROM core.player_games AS row
+        JOIN core.games AS game USING (game_id)
+        WHERE game.season_type = 'regular'
+    ),
+    team_games AS (
+        SELECT DISTINCT season, game_id, team_id, cutoff FROM listed
+    ),
+    known AS (
+        SELECT played.game_id, played.team_id, spell.player_id
+        FROM team_games AS played
+        JOIN ref.rosters AS spell
+          ON spell.team_id = played.team_id
+         AND spell.known_at <= played.cutoff
+         AND (spell.end_known_at IS NULL OR spell.end_known_at > played.cutoff)
+    ),
+    compared AS (
+        SELECT coalesce(listed.game_id, known.game_id) AS game_id,
+               coalesce(listed.team_id, known.team_id) AS team_id,
+               count(*) FILTER (WHERE known.player_id IS NULL) AS lacking,
+               count(*) FILTER (WHERE known.player_id IS NULL AND listed.is_regular) AS regulars,
+               count(*) FILTER (WHERE listed.player_id IS NULL) AS extra
+        FROM listed
+        FULL JOIN known
+          ON known.game_id = listed.game_id AND known.team_id = listed.team_id
+         AND known.player_id = listed.player_id
+        GROUP BY ALL
+    )
+    SELECT played.season, count(*),
+           count(*) FILTER (WHERE compared.lacking > 0),
+           count(*) FILTER (WHERE compared.regulars > 0),
+           count(*) FILTER (WHERE compared.extra > 0),
+           CAST(sum(compared.lacking) AS BIGINT), CAST(sum(compared.extra) AS BIGINT)
+    FROM team_games AS played
+    JOIN compared USING (game_id, team_id)
+    GROUP BY played.season
+    ORDER BY played.season
+"""
+
+# What the status command shows of the log and the rosters.
+TRANSACTION_COUNTS = "SELECT count(*), count(withdrawn_at) FROM ref.transactions"
+ROSTER_COUNTS = "SELECT count(*), count(*) FILTER (WHERE end_known_at IS NULL) FROM ref.rosters"
