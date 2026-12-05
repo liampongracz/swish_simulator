@@ -21,8 +21,8 @@ time each was first seen. The odds parser reads every saved response from The Od
 game's morning, afternoon, pre-tip and closing snapshots. The player names builder gives each row of
 an injury report and each prop price its player, and keeps the names that fit nobody on a review list
 in `ref.id_map`. Three commands run the parsers: every one in order each morning, the pre-game ones each
-minute, and a full rebuild from the archive that checks every table comes back the same. The rebuild
-of the real archive hasn't been run yet, so its time isn't known:
+minute, and a full rebuild from the archive that checks every table comes back the same. On the laptop
+the first load of the real archive took 46 minutes and a rebuild 38, for 71.8 million rows:
 see [the daily parse and the rebuild](../../../docs/decisions/2026-12-03-the-daily-parse-and-the-rebuild.md).
 
 ## The commands
@@ -40,7 +40,7 @@ see [the daily parse and the rebuild](../../../docs/decisions/2026-12-03-the-dai
 | `swish parse held` | Shows the held list: every game whose last load stopped at a step, with the step and the reason, and how many final games no load has tried. Changes nothing. |
 | `swish parse daily` | Runs every command above but `held`, in this order: schedule, reference, games, injuries, referees, lineups, odds, names. One that ends badly doesn't stop the rest. Says how long each took. The morning chain's step 3, and how a first load or a catch-up is done. |
 | `swish parse pregame` | Runs the injuries, referees, lineups and odds commands, each only if it has a file waiting. Quiet when none has. The react lane runs it every minute. `--limit` caps the injury reports and odds responses of one run. |
-| `swish parse rebuild` | Deletes every row of the tables the parsers fill (the ref, core, pregame and market schemas, but for the seeded tables), puts every file back on its work list, runs every parser as `daily` does, and says which tables came back with other rows than before. Asks first unless given `--yes`. |
+| `swish parse rebuild` | Deletes every row of the tables the parsers fill (the ref, core, pregame and market schemas, but for the seeded tables), puts every file back on its work list, runs every parser as `daily` does, and says which tables came back with other rows than before, and in which columns. It labels the odds as of the time it began, so a game that has started since the last load doesn't count as a difference. Asks first unless given `--yes`. |
 | `swish parse status` | Shows the files each parser has read or still has to read, what the tables hold, how many games and injury reports are loaded in each season, how many games are held, and the games that couldn't be loaded. Changes nothing. |
 
 Run `swish db migrate` and `swish db seed` first: the teams, their names, the arenas and the codes come

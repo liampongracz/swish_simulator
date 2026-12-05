@@ -323,12 +323,16 @@ def load_odds(
     now: datetime,
     limit: int | None = None,
     workers: int = 1,
+    labels_at: datetime | None = None,
 ) -> OddsReport:
     """Load every saved odds response still to read, oldest first, and at most ``limit`` of them, then
     label the snapshots. ``rules`` are the collectors' odds settings, which say what each snapshot was
     made for. ``now`` is written on the rows as the time they were loaded, and decides which games may
-    still be put on the schedule and which have started. ``workers`` is how many processes read a long
-    work list."""
+    still be put on the schedule. ``workers`` is how many processes read a long work list.
+
+    A game's last snapshot is its close only once the game has started, which is the one thing here
+    that the clock decides and the archive doesn't. ``labels_at`` is the time that is judged at, and
+    ``now`` when it isn't given. The full rebuild gives the time it began."""
     started = time.perf_counter()
     record = Record(paths)
     report = OddsReport()
@@ -363,6 +367,6 @@ def load_odds(
                 run(lambda contents, times: pool.map(read_one, contents, times, chunksize=8))
         else:
             run(lambda contents, times: map(read_one, contents, times))
-    report.built = snapshot_labels.build(paths, rules, touched, now)
+    report.built = snapshot_labels.build(paths, rules, touched, labels_at or now)
     report.seconds = time.perf_counter() - started
     return report

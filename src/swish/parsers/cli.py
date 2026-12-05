@@ -17,7 +17,7 @@ import typer
 from swish.common import Runtime, SystemClock, report_run
 from swish.db import visit
 from swish.parsers import game_load, names, queries, rebuild, standing, worklist
-from swish.parsers.builders import player_names
+from swish.parsers.builders import player_names, snapshot_labels
 from swish.parsers.errors import ParserError
 from swish.parsers.load_games import GamesReport, Versions, load_games, read_corrections
 from swish.parsers.load_injuries import InjuriesReport, load_injury_reports
@@ -151,9 +151,10 @@ def reference_command(context: typer.Context) -> None:
         raise typer.Exit(1)
 
 
-def _games(games: dict[str, str] | list[str], one: str, more: str | None = None) -> None:
+def _games(games: dict[str, str] | list[str], one: str, more: str | None = None, held: bool = False) -> None:
     """Say how many games something is true of, and name the first of them with the reason. ``one`` is
-    the wording for a single game and ``more`` for several, where the two differ."""
+    the wording for a single game and ``more`` for several, where the two differ. ``held`` says the
+    games are held, so `swish parse held` lists the ones not named here."""
     if not games:
         return
     typer.echo(f"{_many(len(games), 'game')} {one if len(games) == 1 else more or one}:")
@@ -161,7 +162,8 @@ def _games(games: dict[str, str] | list[str], one: str, more: str | None = None)
     for game_id, why in list(reasons.items())[:NAMED]:
         typer.echo(f"  {game_id}{': ' + why if why else ''}")
     if len(games) > NAMED:
-        typer.echo(f"  and {len(games) - NAMED:,} more. `swish parse held` lists every game that is held.")
+        rest = " `swish parse held` lists every game that is held." if held else ""
+        typer.echo(f"  and {len(games) - NAMED:,} more.{rest}")
 
 
 def _games_report(report: GamesReport) -> None:
@@ -215,6 +217,7 @@ def _games_report(report: GamesReport) -> None:
             report.held.get(step, {}),
             f"is held at the step {step} and keeps the events it had",
             f"are held at the step {step} and keep the events they had",
+            held=True,
         )
     for name, games in sorted(report.checks.items()):
         _games(games, f"didn't pass the check {name}, which is written in ops.game_loads")
@@ -522,6 +525,12 @@ def odds_command(
     Run `swish parse schedule` first, since a snapshot needs its game in core.games. The real tips come
     from `swish parse games`.
     """
+    _load_the_odds(context, limit)
+
+
+def _load_the_odds(context: typer.Context, limit: int | None, labels_at: datetime | None = None) -> None:
+    """What `swish parse odds` does. ``labels_at`` is the time a game counts as started or not for its
+    closing label, which is now unless the full rebuild gives the time it began."""
     runtime: Runtime = context.obj
     parsers = runtime.settings.parsers
     report = load_odds(
@@ -531,6 +540,7 @@ def odds_command(
         new_now(),
         limit,
         parsers.odds.workers,
+        labels_at,
     )
     built = report.built
     assert built is not None
@@ -679,10 +689,13 @@ def stopwatch() -> float:
     return time.perf_counter()
 
 
-def _steps(context: typer.Context, limit: int | None = None) -> dict[str, Callable[[], None]]:
+def _steps(
+    context: typer.Context, limit: int | None = None, labels_at: datetime | None = None
+) -> dict[str, Callable[[], None]]:
     """Every parser's command, in the order a full load runs them: the schedule and the players, then
     the games, then the pre-game files, which need the games' teams and tips, then the names. ``limit``
-    caps the two parsers that read many small files."""
+    caps the two parsers that read many small files. ``labels_at`` is the time the odds are labeled as
+    of, when it isn't now."""
     return {
         "schedule": lambda: schedule_command(context),
         "reference": lambda: reference_command(context),
@@ -690,7 +703,7 @@ def _steps(context: typer.Context, limit: int | None = None) -> dict[str, Callab
         "injuries": lambda: injuries_command(context, limit=limit),
         "referees": lambda: referees_command(context),
         "lineups": lambda: lineups_command(context),
-        "odds": lambda: odds_command(context, limit=limit),
+        "odds": lambda: _load_the_odds(context, limit, labels_at),
         "names": lambda: names_command(context),
     }
 
@@ -819,10 +832,16 @@ def rebuild_command(
     The tables are those of the ref, core, pregame and market schemas, but for the seeded ones. Nothing
     in the archive, the seed files or the other schemas is changed. Run `swish parse daily` first, so
     that the tables being compared have every file in them. In live, pause the lanes first.
+
+    An odds snapshot is a game's close only once the game has started, so its label depends on the
+    time of day. The rebuild labels the odds as of the time it began, both in the tables as they
+    stand and when it loads them again, so that a game that started since the last run, or starts
+    during this one, doesn't make a table differ.
     """
     runtime: Runtime = context.obj
     paths = runtime.paths
     versions = runtime.settings.parsers.versions
+    began = new_now()
     with visit(paths) as db:
         waiting = sum(
             worklist.due(db, [kind], parser, getattr(versions, parser)) for kind, parser in PARSERS.items()
@@ -835,12 +854,25 @@ def rebuild_command(
             f"{paths.environment.value} database, and loads them again from the archive. Go on?",
             abort=True,
         )
+    labeled = snapshot_labels.build(paths, runtime.settings.collectors.odds, (), began)
+    if labeled.in_play:
+        typer.echo(
+            f"Removed {_many(labeled.in_play, 'snapshot')} taken at or after the real tip of its game."
+        )
+    if labeled.relabeled:
+        typer.echo(
+            f"Labels brought up to now on {_many(labeled.relabeled, 'snapshot')} first, as the next run "
+            "would have."
+        )
+    if labeled.in_play or labeled.relabeled:
+        before = rebuild.states(paths)
+        rows = sum(state.rows for state in before.values())
     emptied = rebuild.empty(paths)
     typer.echo(
         f"Emptied {_many(emptied.tables, 'table')} of {_many(emptied.rows, 'row')}, and put "
         f"{_many(emptied.files, 'file')} back on the work lists."
     )
-    done = _run(_steps(context).items())
+    done = _run(_steps(context, labels_at=began).items())
     _note_failures(runtime)
     after = rebuild.states(paths)
     total = _timing(done)

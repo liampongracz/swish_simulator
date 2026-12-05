@@ -419,6 +419,26 @@ def test_the_games_command_counts_the_later_fixes_and_names_a_game_that_differs(
     assert "An action the parser doesn't know, kept as it arrived in 1 game: drone" in said
 
 
+def test_only_a_long_list_of_held_games_points_to_the_held_command(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    games = [f"00226{number:05}" for number in range(1, cli.NAMED + 3)]
+
+    cli._games(games, "didn't pass the check spells_agree, which is written in ops.game_loads")
+    cli._games(
+        games,
+        "is held at the step events and keeps the events it had",
+        "are held at the step events and keep the events they had",
+        held=True,
+    )
+
+    not_held, held = (lines := capsys.readouterr().out.splitlines())[: cli.NAMED + 2], lines[cli.NAMED + 2 :]
+    assert not_held[0] == "22 games didn't pass the check spells_agree, which is written in ops.game_loads:"
+    assert not_held[-1] == "  and 2 more."
+    assert held[0] == "22 games are held at the step events and keep the events they had:"
+    assert held[-1] == "  and 2 more. `swish parse held` lists every game that is held."
+
+
 def test_the_held_command_lists_each_held_game_and_the_games_command_counts_the_lines_used(
     paths: Paths, monkeypatch: pytest.MonkeyPatch
 ) -> None:

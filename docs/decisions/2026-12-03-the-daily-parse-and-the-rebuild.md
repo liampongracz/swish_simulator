@@ -61,11 +61,15 @@ so two readers of one file leave the rows one reader would. They only do the wor
    core, pregame and market schemas, but for those loaded from the seed files. On the test games that
    is 21 tables.
 2. Asks first, naming the environment and the number of rows. `--yes` skips the question.
-3. In one transaction, deletes every row of those tables and puts every file a parser has read,
+3. Brings the odds labels up to the time the rebuild began, as the next run of the odds parser
+   would, and takes the rows and fingerprints again if that changed any. See the clock, below.
+4. In one transaction, deletes every row of those tables and puts every file a parser has read,
    skipped or failed on back on its list.
-4. Runs every parser in order, as `daily` does, timing each.
-5. Takes the rows and fingerprints again, and says how long each parser took and which tables came
-   back different: another number of rows, or the same number with other values.
+5. Runs every parser in order, as `daily` does, timing each. The odds are labeled as of the time the
+   rebuild began.
+6. Takes the rows and fingerprints again, and says how long each parser took and which tables came
+   back different: another number of rows, or the same number with other values, and then in which
+   columns.
 
 It ends with code 1 if any table differs.
 
@@ -84,24 +88,65 @@ It ends with code 1 if any table differs.
 A table that comes back different has found a parser whose rows depend on something that isn't in the
 archive or the seed files: the order the files arrived in, or what was loaded at the time.
 
+### The clock
+
+One value in the tables depends on the time of day, by design. A game's last odds snapshot is its
+`closing` one only once the game has started, since until then a later snapshot can still come. The
+archive can't say whether a game has started. The clock does, until the game's play-by-play is loaded
+the next morning.
+
+So the same files give another label an hour later, and the first rebuild of the real archive found
+exactly that: see what was measured, below. It isn't a difference between two loads, so the rebuild
+holds the clock still. It takes the time once, when it begins, and labels the odds as of that time
+twice: in the tables as they stand, before the first fingerprints, and in the tables it loads again.
+A game that started since the odds were last labeled, or that starts while the rebuild runs, changes
+nothing in what is compared. The next run of the odds parser then gives such a game its close, as it
+would have anyway.
+
+Only the label is held. The time written on each row as its load time is the real one.
+
+### Which columns
+
+Beside each table's fingerprint the rebuild keeps one number for each column, worked out from that
+column's values alone. When a table has the same number of rows and other values, it names the columns
+whose numbers changed. If none did, the values of each column are the ones it had, on other rows.
+
 ## What was measured
 
 On the saved test games every table comes back the same: a game loaded in full, a game with box
 scores and no play-by-play, an injury report, a prop response, an evening's odds, a season's schedule
 and a player index, 5,983 rows in all. That is a test, and it runs on every commit.
 
-**The rebuild of the real archive has not been run, and its time is not recorded yet.** The parsers
-can't be run on the laptop from where they were written. Once the tables are loaded in dev, this
-gives the design's number:
+On the real archive, in dev on the laptop, with 143,996 files on the work lists:
 
-```
-uv run swish parse daily
-uv run swish parse rebuild
-```
+| | First load, 3 December 2026 | Rebuild, 5 December 2026 |
+| --- | --- | --- |
+| Emptying the tables | | 3 minutes 37 seconds |
+| schedule | 6 seconds | 5 seconds |
+| reference | 1 second | 1 second |
+| games | 15 minutes 55 seconds | 13 minutes 6 seconds |
+| injuries | 22 minutes 21 seconds | 17 minutes 18 seconds |
+| referees | 1 second | 1 second |
+| lineups | 5 seconds | 4 seconds |
+| odds | 7 minutes 26 seconds | 7 minutes 6 seconds |
+| names | 2 seconds | 2 seconds |
+| The parsers together | 45 minutes 56 seconds | 37 minutes 42 seconds |
 
-The first is the first full load, and it prints each parser's time as well. The earlier steps
-estimated that load, from every file read with nothing written, at about an hour. What the rebuild
-prints goes in this note, and if a table differs, its name says which parser to look at.
+- **The tables hold 71,849,856 rows** in 21 tables: 6,927 games, 6,924 of them loaded in full, 27,168
+  injury reports with 2,238,863 rows, and 59,583 odds responses with 388,117 snapshots and 53,406,794
+  prices. The earlier steps had estimated the first load at about an hour.
+- **Every count the parsers printed was the same in both runs, but for one**: labels were set on
+  38,841 snapshots in the first load and on 38,843 in the rebuild.
+- **20 of the 21 tables came back the same.** `market.odds_snapshots` came back with the same number
+  of rows and other values.
+- **The cause was the clock, not a parser.** The first load labeled the odds at about 11:10 PM
+  Eastern on 3 December. The files it read already held game lines for two games of 4 December,
+  Philadelphia at Atlanta and San Antonio at Dallas, and neither had started. The rebuild labeled
+  them at 1:11 AM on 5 December, after both had, so the last snapshot of each was its close. Those are
+  the two labels. The rebuild's check was changed to hold the clock, as described above, and a test
+  now loads odds before their games start and rebuilds after.
+- **Emptying the tables is one visit to the database of 217 seconds.** In live every other program
+  waits its turn for that long, which is one more reason to pause the lanes first.
 
 ## The scheduler
 
@@ -134,9 +179,9 @@ Live's tables are empty until the first `swish parse daily` there. After a deplo
 - **The every-minute run waits.** It says that files wait and the schedule isn't loaded, and ends well.
 - **The next morning chain does the first load**, as its step 3, at 6:00 AM. `swish live run
   morning_chain.parse` starts it sooner.
-- **It can take longer than the estimate.** The bulk lane ends a job after three hours. Each parser
-  marks a file as it finishes it, so a run that is cut short loses nothing, and the next try goes on
-  from where it stopped.
+- **It took 46 minutes in dev.** The bulk lane ends a job after three hours. Each parser marks a file
+  as it finishes it, so a run that is cut short loses nothing, and the next try goes on from where it
+  stopped.
 - **The health summary and the signal to healthchecks.io wait for it** on that one morning.
 - **Load dev first.** The load in dev shows what the real archive does to the parsers before live
   depends on it.
@@ -149,13 +194,23 @@ Live's tables are empty until the first `swish parse daily` there. After a deplo
 - **`swish parse rebuild`, not `swish db rebuild`.** The design lists a rebuild under both. The one
   that exists empties rows and keeps the tables, so it belongs with the parsers. No migration is run.
 - **Games are read one after another.** The design reads files in worker processes. The injury report
-  and odds parsers do. The games parser doesn't yet, and the rebuild's time will say if it should.
+  and odds parsers do. The games parser doesn't. It took 13 to 16 minutes for 6,927 games, in a load
+  that is done once, so it was left as it is.
 - **The market's view isn't rebuilt.** The design ends a rebuild of the market schema by reading
   every snapshot again with the pricer's rules. The pricer isn't built.
 
 ## Still open
 
-- **The measured time of a full rebuild**, above.
+- **A second rebuild of the real archive**, now that the rebuild holds the clock, to see all 21
+  tables come back the same.
+- **A late close isn't looked at again when the real tip arrives.** A close is marked late when it was
+  taken more than 10 minutes before the game's start, and the start is the books' one or the real tip,
+  whichever came first. The real tip is known the next morning. The labels of a game are worked out
+  again when it gets a new snapshot, loses one or has no close, and a game that only got its real tip
+  is none of these. So a close marked late the evening before can stay marked when the real tip, a
+  few minutes before the books' start, would put it within the 10 minutes. It can't have happened in
+  the first load, where every game was loaded before its odds. A rebuild would show it as a difference
+  in the column `is_late_close`.
 - **Which games' injury rows changed between two reports.** The design has the parser hand these to
   the scheduler, which asks for a new projection run. Nothing asks for runs yet, so it comes with the
   scheduler's step that does.
