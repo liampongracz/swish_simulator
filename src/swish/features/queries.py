@@ -1,20 +1,24 @@
 """Every SQL statement the feature builder runs.
 
-There are two kinds, and a test holds the line between them.
+There are three kinds, and tests hold the lines between them.
 
-The first kind is the reader's views, in ``KNOWN_VIEWS``. They are the only statements here that name a
-table or a view of the database, and each one lets through only what was known at the cutoff. The
-cutoff is a variable of the connection, set by ``swish.features.known.Known``. With no reader open it
-is empty, and every view that depends on it gives no rows.
+The first kind is the reader's views, in ``KNOWN_VIEWS``. Each one lets through only what was known at
+the cutoff. The cutoff is a variable of the connection, set by ``swish.features.known.Known``. With no
+reader open it is empty, and every view that depends on it gives no rows.
 
-The second kind is everything else: the statements a feature's code runs. They name the reader's
-views and nothing else, so no feature can read past the cutoff by mistake.
+The second kind is the statements a feature's code runs. They name the reader's views and nothing
+else, so no feature can read past the cutoff by mistake.
+
+The third kind is the leak check's, in ``FORGET`` and below it. They say the cutoff's rule a second
+time, table by table, as what a database would not have held yet. They delete, so they run only on a
+scratch copy that ``swish.features.leaks`` makes and throws away.
 
 Float arithmetic is kept out of these statements. DuckDB adds numbers in whatever order its threads
 finish, and a sum of fractions can then differ in its last digit from one run to the next. A statement
 returns counts and rows in a stated order, and the code that reads it does the arithmetic.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 SET_UTC = "SET TimeZone = 'UTC'"
@@ -236,3 +240,163 @@ REST = """
     GROUP BY this.team_id, this.is_home, this.rest_days, this.is_back_to_back
     ORDER BY this.is_home DESC
 """
+
+# The games of one Eastern day that hadn't tipped at the cutoff, in the order they tip.
+GAMES_STILL_TO_TIP = """
+    SELECT game_id
+    FROM known_schedule
+    WHERE game_date = ? AND (tip_at IS NULL OR tip_at > ?)
+    ORDER BY tip_at, game_id
+"""
+
+# The leak check. Everything from here on runs on a scratch copy of the database.
+
+# The check's own two variables: the cutoff, and the last Eastern date whose results were known by it.
+SET_FORGET_AFTER = "SET VARIABLE forget_after = CAST(? AS TIMESTAMPTZ)"
+SET_FORGET_RESULTS_AFTER = "SET VARIABLE forget_results_after = CAST(? AS DATE)"
+
+_LEARNED_LATER = "> getvariable('forget_after')"
+_RESULT_NOT_KNOWN = "game_date > getvariable('forget_results_after')"
+_OF_A_LATER_GAME = f"game_id IN (SELECT game_id FROM core.games WHERE {_RESULT_NOT_KNOWN})"
+# The columns that say where a row came from and when it was written. No view of the reader has them.
+_WRITTEN = ("source", "source_file_id", "parser_version", "loaded_at")
+
+
+@dataclass(frozen=True)
+class Forget:
+    """What one table holds that was learned after a cutoff, and how a scratch copy forgets it.
+
+    ``gone`` picks the rows that weren't there yet, which are deleted. ``emptied`` picks the rows that
+    were there with less in them: every column outside ``kept`` is emptied, so a column added to the
+    table later is forgotten unless someone says it was known. ``put_back`` gives the columns that
+    held something else before, each with what it held.
+    """
+
+    table: str
+    about: str
+    gone: str | None = None
+    emptied: str | None = None
+    kept: tuple[str, ...] = ()
+    put_back: tuple[tuple[str, str], ...] = ()
+
+
+# One rule for each table a view of the reader reads, unless the table is in TIMELESS. The leak check
+# stops if a view reads a table that is in neither.
+FORGET: tuple[Forget, ...] = (
+    Forget(
+        "core.games",
+        "A game whose result wasn't known yet is on the schedule and not played: no score, no status "
+        "but scheduled, nothing loaded.",
+        emptied=_RESULT_NOT_KNOWN,
+        kept=(
+            "game_id",
+            "season",
+            "season_type",
+            "is_cup",
+            "game_date",
+            "tip_at",
+            "home_team_id",
+            "away_team_id",
+            "venue_id",
+            "is_neutral_site",
+            "schedule_known_at",
+            *_WRITTEN,
+        ),
+        put_back=(("status", "'scheduled'"), ("load_status", "'none'")),
+    ),
+    Forget(
+        "core.team_games",
+        "A team's row of such a game keeps what the schedule gives, its rest and its travel, and has "
+        "no box score.",
+        emptied=_OF_A_LATER_GAME,
+        kept=(
+            "game_id",
+            "team_id",
+            "opponent_team_id",
+            "is_home",
+            "rest_days",
+            "is_back_to_back",
+            "travel_miles",
+            "tz_shift_hours",
+            *_WRITTEN,
+        ),
+    ),
+    Forget("core.player_games", "No player has a line in such a game.", gone=_OF_A_LATER_GAME),
+    Forget(
+        "pregame.injury_reports",
+        "A report printed after the cutoff wasn't printed yet.",
+        gone=f"report_at {_LEARNED_LATER}",
+    ),
+    Forget(
+        "pregame.lineups",
+        "A lineup posted after the cutoff wasn't posted yet, and nor was the one a later game was "
+        "played with.",
+        gone=f"known_at {_LEARNED_LATER}",
+    ),
+    Forget(
+        "ref.rosters",
+        "A spell whose start was learned after the cutoff wasn't known, and one whose end was learned "
+        "after it was still open.",
+        gone=f"known_at {_LEARNED_LATER}",
+        emptied=f"end_known_at {_LEARNED_LATER}",
+        kept=(
+            "player_id",
+            "team_id",
+            "start_date",
+            "joined_date",
+            "contract_type",
+            "known_at",
+            "known_from",
+            "loaded_at",
+        ),
+    ),
+)
+
+# The tables a view of the reader may read that learn nothing as the days pass, each with the reason.
+TIMELESS: dict[str, str] = {
+    "ref.venues": "An arena, and where it stands.",
+}
+
+# Every view of the database with the statement that made it, the reader's own among them.
+VIEWS_AND_THEIR_STATEMENTS = """
+    SELECT table_schema, table_name, view_definition
+    FROM information_schema.views
+    WHERE table_schema NOT IN ('information_schema', 'pg_catalog')
+    ORDER BY table_schema, table_name
+"""
+
+COLUMNS_OF = """
+    SELECT column_name
+    FROM information_schema.columns
+    WHERE table_schema = ? AND table_name = ?
+    ORDER BY ordinal_position
+"""
+
+# The odds tables are found by their schema and never by name, so nothing here names one. The models'
+# side of the wall names no table of the market, and tests/test_market_wall.py holds that.
+ODDS_TABLES = """
+    SELECT table_schema, table_name
+    FROM information_schema.tables
+    WHERE table_schema = 'market' AND table_type = 'BASE TABLE'
+    ORDER BY table_name
+"""
+
+
+def empty_table(schema: str, table: str) -> str:
+    return f'DELETE FROM "{schema}"."{table}"'
+
+
+def forget_rows(rule: Forget) -> str:
+    return f"DELETE FROM {rule.table} WHERE {rule.gone}"
+
+
+def empty_columns(rule: Forget, columns: Sequence[str]) -> str:
+    """Empty every column of the picked rows but the kept ones. ``columns`` is all the table has. A
+    row with nothing to forget is left alone, so the count that comes back is of rows that changed."""
+    put_back = dict(rule.put_back)
+    emptied = [column for column in columns if column not in put_back and column not in rule.kept]
+    changes = [f"{column} = {was}" for column, was in put_back.items()]
+    changes += [f"{column} = NULL" for column in emptied]
+    holds = [f"{column} IS DISTINCT FROM {was}" for column, was in put_back.items()]
+    holds += [f"{column} IS NOT NULL" for column in emptied]
+    return f"UPDATE {rule.table} SET {', '.join(changes)} WHERE ({rule.emptied}) AND ({' OR '.join(holds)})"

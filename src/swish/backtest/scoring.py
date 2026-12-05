@@ -1,0 +1,169 @@
+"""Scores: how far a projection was from what happened, and whether one version beats another.
+
+A ``Scored`` row is one projected number set against the result. A loss turns a row into a penalty,
+lower being better: ``absolute_error`` for a projected number such as minutes or a margin, and
+``log_loss`` for a probability. ``compare_by_date`` sets two versions against each other on the rows
+both projected, and resamples whole game dates to say how sure the difference is. The design is in the
+Backtest and scoring tab, under "Scores by target" and "Deciding keep or drop".
+
+Nothing here reads a database or a clock. The resampling draws from a seed, so the same rows give the
+same range every time.
+"""
+
+import math
+from collections import defaultdict
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
+from datetime import date
+
+import numpy as np
+
+from swish.backtest.errors import BacktestError
+
+# How many times the game dates are drawn again, as the design sets it.
+RESAMPLES = 2000
+# The seed of the resampling, fixed so a comparison can be repeated.
+SEED = 20261205
+# The share of resampled differences inside the range a comparison reports.
+RANGE = 0.90
+# A probability is held this far from 0 and 1 before its log is taken, so one sure miss can't cost
+# without limit.
+PROBABILITY_FLOOR = 1e-6
+
+
+@dataclass(frozen=True)
+class Scored:
+    """One projection set against what happened. A row about a game names no player, and a row about
+    a whole game no team."""
+
+    game_date: date
+    game_id: str
+    target: str
+    team_id: int | None
+    player_id: int | None
+    projected: float
+    actual: float
+
+    @property
+    def subject(self) -> tuple[str, str, int, int]:
+        """What the row is of and about. Two versions are paired on it."""
+        return (self.game_id, self.target, self.team_id or 0, self.player_id or 0)
+
+
+Loss = Callable[[Scored], float]
+
+
+def absolute_error(row: Scored) -> float:
+    """How far the projected number was from the result, either way."""
+    return abs(row.projected - row.actual)
+
+
+def signed_error(row: Scored) -> float:
+    """The projected number less the result. Its mean is the bias: above zero, the projections ran
+    high."""
+    return row.projected - row.actual
+
+
+def log_loss(row: Scored) -> float:
+    """The penalty for the probability given to what happened: minus its natural log.
+
+    ``projected`` is the probability that the thing would happen, and ``actual`` is 1 if it did and 0
+    if it didn't. Raises BacktestError for anything else.
+    """
+    if row.actual not in (0.0, 1.0) or not 0.0 <= row.projected <= 1.0:
+        raise BacktestError(
+            f"Log loss takes a probability from 0 to 1 and a result of 0 or 1. The row for {row.target} in "
+            f"game {row.game_id} has {row.projected!r} and {row.actual!r}."
+        )
+    given = row.projected if row.actual == 1.0 else 1.0 - row.projected
+    return -math.log(min(max(given, PROBABILITY_FLOOR), 1.0 - PROBABILITY_FLOOR))
+
+
+def mean(rows: Iterable[Scored], loss: Loss) -> float | None:
+    """The mean of a loss over rows, or None with no rows."""
+    losses = [loss(row) for row in rows]
+    return math.fsum(losses) / len(losses) if losses else None
+
+
+@dataclass(frozen=True)
+class Compared:
+    """Two versions scored on the rows both projected.
+
+    ``difference`` is the new version's mean loss less the old one's, so below zero the new one is
+    better. ``low`` and ``high`` bound the middle 90 percent of that difference over the resamples of
+    the game dates, and ``wins`` is the share of resamples in which the new version had the lower
+    loss. ``unpaired`` counts the rows only one of the two projected, which are left out.
+    """
+
+    rows: int
+    dates: int
+    unpaired: int
+    new: float
+    old: float
+    difference: float
+    low: float
+    high: float
+    wins: float
+
+
+def compare_by_date(
+    new: Sequence[Scored],
+    old: Sequence[Scored],
+    loss: Loss,
+    *,
+    resamples: int = RESAMPLES,
+    seed: int = SEED,
+) -> Compared | None:
+    """Score two versions on the same rows and resample the game dates to see how often the new wins.
+
+    Rows from one night rise and fall together, so whole dates are drawn, never single rows. Each
+    resample draws as many dates as there are, with replacement, and takes the difference in mean
+    loss over the rows of the dates drawn.
+
+    Returns None when the two share no row. Raises BacktestError if a version has a row twice.
+    """
+    paired = _paired(new, old)
+    if not paired:
+        return None
+    by_date: defaultdict[date, list[tuple[float, float]]] = defaultdict(list)
+    for ours, theirs in paired:
+        by_date[ours.game_date].append((loss(ours), loss(theirs)))
+    dates = sorted(by_date)
+    ours_sum = np.array([math.fsum(one for one, _ in by_date[day]) for day in dates])
+    theirs_sum = np.array([math.fsum(other for _, other in by_date[day]) for day in dates])
+    counts = np.array([len(by_date[day]) for day in dates], dtype=np.float64)
+
+    drawn = np.random.default_rng(seed).integers(0, len(dates), size=(resamples, len(dates)))
+    differences = (ours_sum[drawn].sum(axis=1) - theirs_sum[drawn].sum(axis=1)) / counts[drawn].sum(axis=1)
+    low, high = np.quantile(differences, [(1 - RANGE) / 2, (1 + RANGE) / 2])
+    new_mean = math.fsum(ours_sum) / len(paired)
+    old_mean = math.fsum(theirs_sum) / len(paired)
+    return Compared(
+        rows=len(paired),
+        dates=len(dates),
+        unpaired=len(new) + len(old) - 2 * len(paired),
+        new=new_mean,
+        old=old_mean,
+        difference=new_mean - old_mean,
+        low=float(low),
+        high=float(high),
+        wins=float(np.mean(differences < 0)),
+    )
+
+
+def _paired(new: Sequence[Scored], old: Sequence[Scored]) -> list[tuple[Scored, Scored]]:
+    """The rows both versions have, each with its twin, in a stated order."""
+    theirs = _by_subject(old)
+    return [(row, theirs[subject]) for subject, row in sorted(_by_subject(new).items()) if subject in theirs]
+
+
+def _by_subject(rows: Sequence[Scored]) -> dict[tuple[str, str, int, int], Scored]:
+    found: dict[tuple[str, str, int, int], Scored] = {}
+    for row in rows:
+        if row.subject in found:
+            raise BacktestError(
+                f"A version has two rows for {row.target} in game {row.game_id} (team {row.team_id}, "
+                f"player {row.player_id})."
+            )
+        found[row.subject] = row
+    return found

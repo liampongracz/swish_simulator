@@ -1251,6 +1251,33 @@ MORNING_ROSTER_CHECK = """
     ORDER BY played.season
 """
 
+# Each time a player who went on to play 10 minutes or more of a regular season game wasn't on his
+# team's roster as it was known that morning, oldest first, with his name and his team's.
+MORNING_ROSTER_MISSES = """
+    WITH played AS (
+        SELECT game.season, game.game_id, game.game_date, row.team_id, row.player_id,
+               timezone('America/New_York', CAST(game.game_date AS TIMESTAMP) + to_hours(CAST(? AS INTEGER)))
+                   AS cutoff
+        FROM core.player_games AS row
+        JOIN core.games AS game USING (game_id)
+        WHERE game.season_type = 'regular' AND coalesce(row.seconds, 0) >= 600
+    )
+    SELECT played.season, played.game_id, played.game_date, played.team_id, played.player_id,
+           played.cutoff, team.abbreviation, player.full_name
+    FROM played
+    LEFT JOIN ref.teams AS team ON team.team_id = played.team_id
+    LEFT JOIN ref.players AS player ON player.player_id = played.player_id
+    WHERE NOT EXISTS (
+        SELECT 1
+        FROM ref.rosters AS spell
+        WHERE spell.team_id = played.team_id
+          AND spell.player_id = played.player_id
+          AND spell.known_at <= played.cutoff
+          AND (spell.end_known_at IS NULL OR spell.end_known_at > played.cutoff)
+    )
+    ORDER BY played.game_date, played.game_id, played.team_id, played.player_id
+"""
+
 # What the status command shows of the log and the rosters.
 TRANSACTION_COUNTS = "SELECT count(*), count(withdrawn_at) FROM ref.transactions"
 ROSTER_COUNTS = "SELECT count(*), count(*) FILTER (WHERE end_known_at IS NULL) FROM ref.rosters"

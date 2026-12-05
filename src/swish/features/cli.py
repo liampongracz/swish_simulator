@@ -1,6 +1,7 @@
-"""The ``swish features`` commands: look at the registry, and build one game's features by hand.
+"""The ``swish features`` commands: look at the registry, build one game's features by hand, and
+check real games for leaks.
 
-The daily update and the builds a run asks for come with step FB5. These two are for a person.
+The daily update and the builds a run asks for come with step FB5. These are for a person.
 """
 
 from collections import Counter
@@ -12,7 +13,9 @@ import typer
 from swish.common import EASTERN, Runtime, SystemClock
 from swish.db import visit
 from swish.features.builder import build_context
+from swish.features.context import Value
 from swish.features.errors import FeatureError
+from swish.features.leaks import check
 from swish.features.registry import read_registry, record_feature_set
 
 app = typer.Typer(
@@ -103,13 +106,90 @@ def build_command(
         typer.echo(f"  {feature_id:<4}{declared.settings.name:<28}{counts[feature_id]:,} values{gaps}")
     if values:
         for value in built.values:
-            about = "game" if value.team_id is None and value.player_id is None else ""
-            about += f"team {value.team_id}" if value.team_id is not None else ""
-            about += f" player {value.player_id}" if value.player_id is not None else ""
-            shown = value.text if value.text is not None else value.number
-            sample = f" (sample {value.sample:g})" if value.sample is not None else ""
-            typer.echo(
-                f"  {value.feature} {value.name} {about.strip()}: "
-                f"{'missing' if shown is None else shown}{sample}"
-            )
+            typer.echo(f"  {value.feature} {value.name} {_about(value)}: {_shown(value)}")
     typer.echo(f"Context {built.hash}")
+
+
+def _about(value: Value) -> str:
+    """Whom a value is about: the game, a team, or a player of a team."""
+    if value.team_id is None and value.player_id is None:
+        return "game"
+    about = f"team {value.team_id}" if value.team_id is not None else ""
+    about += f" player {value.player_id}" if value.player_id is not None else ""
+    return about.strip()
+
+
+def _shown(value: Value | None) -> str:
+    """A value as a person reads it. A value that wasn't given at all is absent."""
+    if value is None:
+        return "absent"
+    shown = value.text if value.text is not None else value.number
+    sample = f" (sample {value.sample:g})" if value.sample is not None else ""
+    return f"{'missing' if shown is None else shown}{sample}"
+
+
+@app.command("leaks")
+def leaks_command(
+    context: typer.Context,
+    at: Annotated[
+        str,
+        typer.Option(
+            "--at", help="The cutoff, such as '2026-11-20 17:00'. Eastern time unless it carries a zone."
+        ),
+    ],
+    games: Annotated[
+        list[str] | None,
+        typer.Argument(help="The games to check. Left out: the games of the cutoff's day still to tip."),
+    ] = None,
+    stage: Annotated[int, typer.Option(help="The stage to check: 1, 2 or 3.")] = 1,
+) -> None:
+    """Check on real games that no feature reads the market or past a cutoff.
+
+    Each game's features are worked out three times on a scratch copy of the database: as it came,
+    with the odds tables emptied, and with everything learned after the cutoff taken out as well. A
+    feature that changes is a leak. Pick a cutoff some weeks back, so there is something later to take
+    out. The database itself is only copied, and nothing is saved.
+    """
+    runtime: Runtime = context.obj
+    registry = read_registry(runtime.settings.features)
+    found = check(runtime.paths, registry, cutoff_from(at), games or None, stage=stage)
+    when = f"{found.cutoff.astimezone(EASTERN):%Y-%m-%d %H:%M:%S} Eastern"
+    if not found.games:
+        raise FeatureError(
+            f"No game of that day was still to tip at {when}. Name a game, or move the cutoff."
+        )
+    typer.echo(
+        f"Leak check as known at {when}: {_counted(len(found.games), 'game')} and "
+        f"{_counted(len(found.features), 'feature')} of feature set {registry.feature_set_id}, "
+        f"stage {found.stage}."
+    )
+    typer.echo(
+        f"It ran on a scratch copy of the {runtime.environment.value} database, which is deleted. "
+        "The database itself wasn't changed."
+    )
+    typer.echo(f"Emptied the odds tables: {_counted(found.odds_rows, 'row')}.")
+    typer.echo(f"Took out what was learned after the cutoff: {_counted(found.rows_forgotten, 'row')}.")
+    for table in found.forgotten:
+        parts = [f"{table.gone:,} gone"] if table.gone else []
+        parts += [f"{table.emptied:,} emptied"] if table.emptied else []
+        typer.echo(f"  {table.table:<26}{', '.join(parts) or 'nothing later'}")
+    if found.leaks:
+        typer.echo(f"{_counted(len(found.leaks), 'value')} changed.")
+        for leak in found.leaks:
+            value = leak.before or leak.after
+            assert value is not None
+            typer.echo(
+                f"  {leak.feature} {leak.name} {_about(value)}, game {leak.game_id}: "
+                f"{_shown(leak.before)} before and {_shown(leak.after)} after. It reads {leak.reads}."
+            )
+        raise typer.Exit(code=1)
+    typer.echo(f"No feature changed: {_counted(found.values, 'value')} came out the same all three times.")
+    if not found.rows_forgotten:
+        typer.echo(
+            "But nothing in the database was learned after this cutoff, so the check couldn't have shown "
+            "a feature reading past it. Run it again with an earlier cutoff."
+        )
+
+
+def _counted(number: int, thing: str) -> str:
+    return f"{number:,} {thing}" + ("" if number == 1 else "s")

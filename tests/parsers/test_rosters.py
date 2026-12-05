@@ -13,16 +13,22 @@ from swish.parsers.builders import rosters
 from swish.parsers.builders.rosters import (
     BOX_SCORE,
     INJURY_REPORT,
+    JOINED_THAT_DAY,
     LOG,
+    LOGGED_LATER,
+    NO_RECORD,
     OFFSEASON_RULE,
     ROSTER_PULL,
+    TAKEN_OFF,
     TEN_DAY_RULE,
+    Lacked,
     LoggedMove,
     Named,
     Spell,
     TeamList,
     midnight,
     spells,
+    why_lacked,
 )
 from swish.parsers.load_transactions import known_at
 from swish.parsers.sources.transactions import (
@@ -47,7 +53,7 @@ from tests.parsers.helpers import (
 )
 
 LAKERS, GRIZZLIES, JAZZ = 1610612747, 1610612763, 1610612762
-SMITH, JONES, BROWN, GREEN = 101, 102, 103, 104
+SMITH, JONES, BROWN, GREEN, WHITE = 101, 102, 103, 104, 105
 SECOND = timedelta(seconds=1)
 
 # A long way off, so the log's rule gives every move the morning after its date.
@@ -816,6 +822,60 @@ def test_the_check_sets_each_list_against_the_roster_known_that_morning(paths: P
         players_lacking=1,
         players_extra=1,
     )
+
+
+def test_the_check_says_why_the_roster_lacked_each_player_who_then_played(paths: Paths) -> None:
+    log = Log()
+    add_move(paths, log.add(SIGNING, date(2025, 7, 10), LAKERS, SMITH, STANDARD))
+    # Signed on the day of the game, so the log shows it the next morning.
+    add_move(paths, log.add(SIGNING, date(2025, 12, 1), LAKERS, GREEN, STANDARD))
+    # Waived in November, and back in the box score with no signing in the log.
+    add_move(paths, log.add(SIGNING, date(2025, 7, 12), LAKERS, JONES, TWO_WAY))
+    add_move(paths, log.add(WAIVER, date(2025, 11, 2), LAKERS, JONES))
+    schedule_game(paths, LAKERS_CELTICS, tip_at=eastern(date(2025, 12, 1), 19, 30))
+    add_to_list(paths, LAKERS_CELTICS, LAKERS, SMITH, 1800)
+    add_to_list(paths, LAKERS_CELTICS, LAKERS, GREEN, 700)
+    add_to_list(paths, LAKERS_CELTICS, LAKERS, JONES, 600)
+    # In no record before the game's own list. One who played under 10 minutes isn't counted.
+    add_to_list(paths, LAKERS_CELTICS, CELTICS, BROWN, 1800)
+    add_to_list(paths, LAKERS_CELTICS, CELTICS, WHITE, 599)
+
+    lacked = rosters.build(paths, NOW).lacked
+
+    game = (2025, LAKERS_CELTICS.game_id, date(2025, 12, 1))
+    assert lacked == [
+        Lacked(*game, CELTICS, BROWN, "BOS", None, NO_RECORD),
+        Lacked(*game, LAKERS, JONES, "LAL", None, TAKEN_OFF, LOG, date(2025, 11, 3)),
+        Lacked(*game, LAKERS, GREEN, "LAL", None, JOINED_THAT_DAY),
+    ]
+
+
+def spell_of(known: date, ended: date | None = None, by: str | None = None) -> Spell:
+    """A Lakers spell known from one morning, and ended on another."""
+    end_known_at = eastern(ended, 6) if ended else None
+    return Spell(SMITH, LAKERS, known, ended, known, STANDARD, eastern(known, 6), LOG, end_known_at, by)
+
+
+def test_why_a_roster_lacked_a_player_is_the_first_reason_that_holds() -> None:
+    game_day = date(2025, 12, 1)
+    morning = eastern(game_day, 10)
+    gone = spell_of(date(2025, 7, 10), date(2025, 11, 3), TEN_DAY_RULE)
+
+    # The log dates his arrival that day, whatever went before.
+    assert why_lacked(game_day, morning, [gone], [game_day]) == (JOINED_THAT_DAY, None, None)
+    # The log dates it in the three days after the game, and not on the fourth.
+    assert why_lacked(game_day, morning, [], [date(2025, 12, 4)]) == (LOGGED_LATER, None, None)
+    assert why_lacked(game_day, morning, [], [date(2025, 12, 5)]) == (NO_RECORD, None, None)
+    # The roster had him and took him off: the spell whose end was known last says by what.
+    earlier = spell_of(date(2024, 7, 10), date(2025, 7, 1), OFFSEASON_RULE)
+    assert why_lacked(game_day, morning, [earlier, gone], [date(2025, 7, 9)]) == (
+        TAKEN_OFF,
+        TEN_DAY_RULE,
+        date(2025, 11, 3),
+    )
+    # A spell that ended after that morning didn't take him off the morning's roster.
+    later = spell_of(date(2025, 12, 1), date(2025, 12, 20), LOG)
+    assert why_lacked(game_day, morning, [later], []) == (NO_RECORD, None, None)
 
 
 def test_midnight_is_the_start_of_an_eastern_day() -> None:

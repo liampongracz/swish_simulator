@@ -1,5 +1,6 @@
 """The swish features commands: what a person types to see the registry and to build one game."""
 
+from collections.abc import Iterable
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -9,9 +10,22 @@ from typer.testing import CliRunner
 from swish.cli import app
 from swish.common import Paths, SwishError
 from swish.db import visit
-from swish.features import cli, read_registry
+from swish.features import Value, cli, read_registry
 from swish.features.cli import cutoff_from
-from tests.features.helpers import CELTICS, KNICKS, LAKERS, NUGGETS, add_game, repo_registry
+from swish.features.define import Asked
+from tests.features.helpers import (
+    CELTICS,
+    KNICKS,
+    LAKERS,
+    NUGGETS,
+    add_game,
+    add_odds_snapshot,
+    eastern,
+    entry,
+    plant,
+    registry_with,
+    repo_registry,
+)
 from tests.helpers import repo_paths
 
 NOW = datetime(2026, 12, 5, 15, tzinfo=UTC)
@@ -93,3 +107,73 @@ def test_the_build_command_says_plainly_what_it_cannot_do(paths: Paths) -> None:
     )
     assert "A game is projected before it starts" in run("build", GAME, "--at", "2026-01-20 19:30", code=1)
     assert "There is no stage 7" in run("build", GAME, "--at", "2026-01-20 17:00", "--stage", "7", code=1)
+
+
+# The leak check.
+
+
+def test_the_leaks_command_says_what_it_took_out_and_that_no_feature_changed(paths: Paths) -> None:
+    # A game of the 22nd is in the database with its result, as it is when a past day is checked.
+    add_game(paths, "0022500630", date(2026, 1, 22), KNICKS, LAKERS)
+    add_odds_snapshot(paths, 1, GAME, eastern(date(2026, 1, 20), 16))
+    registry = read_registry(repo_registry())
+    with visit(paths) as db:
+        # The books and the markets the seed files list, and the one pull with its one price.
+        [(market_rows,)] = db.execute(
+            "SELECT (SELECT count(*) FROM market.books) + (SELECT count(*) FROM market.markets) + 2"
+        ).fetchall()
+    assert run("leaks", "--at", "2026-01-20 17:00").splitlines() == [
+        "Leak check as known at 2026-01-20 17:00:00 Eastern: 1 game and "
+        f"{len(registry.features)} feature of feature set {registry.feature_set_id}, stage 1.",
+        "It ran on a scratch copy of the test database, which is deleted. The database itself wasn't "
+        "changed.",
+        f"Emptied the odds tables: {market_rows} rows.",
+        "Took out what was learned after the cutoff: 3 rows.",
+        "  core.games                1 emptied",
+        "  core.team_games           2 emptied",
+        "  core.player_games         nothing later",
+        "  pregame.injury_reports    nothing later",
+        "  pregame.lineups           nothing later",
+        "  ref.rosters               nothing later",
+        "No feature changed: 8 values came out the same all three times.",
+    ]
+    with visit(paths) as db:
+        assert db.execute("SELECT count(*) FROM market.odds").fetchall() == [(1,)]
+        assert db.execute("SELECT status FROM core.games WHERE game_id = '0022500630'").fetchall() == [
+            ("final",)
+        ]
+
+
+def test_the_leaks_command_names_each_value_that_changed_and_fails(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def tomorrows_games(asked: Asked) -> Iterable[Value]:
+        [(played,)] = asked.known._db.execute(
+            "SELECT count(*) FROM core.games WHERE status = 'final'"
+        ).fetchall()
+        return [asked.value("games_played", played, team_id=asked.game.home_team_id)]
+
+    add_game(paths, "0022500630", date(2026, 1, 22), KNICKS, LAKERS)
+    plant(monkeypatch, "A9", tomorrows_games)
+    monkeypatch.setattr(cli, "read_registry", lambda _: read_registry(registry_with({"A9": entry()})))
+    lines = run("leaks", GAME, "--at", "2026-01-20 17:00", code=1).splitlines()
+    assert lines[-2:] == [
+        "1 value changed.",
+        f"  A9 games_played team {NUGGETS}, game {GAME}: 3.0 before and 2.0 after. It reads past the cutoff.",
+    ]
+
+
+def test_the_leaks_command_says_when_it_had_nothing_later_to_take_out(paths: Paths) -> None:
+    lines = run("leaks", "--at", "2026-01-20 17:00").splitlines()
+    assert lines[3] == "Took out what was learned after the cutoff: 0 rows."
+    assert lines[-2:] == [
+        "No feature changed: 8 values came out the same all three times.",
+        "But nothing in the database was learned after this cutoff, so the check couldn't have shown "
+        "a feature reading past it. Run it again with an earlier cutoff.",
+    ]
+
+
+def test_the_leaks_command_says_when_no_game_is_left_to_check(paths: Paths) -> None:
+    assert "No game of that day was still to tip at 2026-01-20 21:00:00 Eastern." in run(
+        "leaks", "--at", "2026-01-20 21:00", code=1
+    )

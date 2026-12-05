@@ -11,8 +11,10 @@ import pytest
 
 from swish.common import EASTERN, FeatureSettings, FeaturesSettings, Paths
 from swish.db import load_seeds, migrate, transaction, visit
-from swish.features import Value, define
+from swish.features import Value, define, known, queries
+from swish.features import registry as registry_module
 from swish.features.define import Asked, Build, Definition
+from swish.features.queries import KnownView
 from swish.parsers.builders import schedule_context
 from tests.helpers import REPO_ROOT, repo_paths
 
@@ -173,6 +175,29 @@ def add_lineup_row(
         )
 
 
+def add_odds_snapshot(paths: Paths, snapshot_id: int, game_id: str, at: datetime) -> None:
+    """Put one pull of one game's odds in the database, with one price in it."""
+    with visit(paths) as db, transaction(db):
+        db.execute(
+            """
+            INSERT INTO market.odds_snapshots (
+                snapshot_id, game_id, market_set, event_id, requested_at, snapshot_at, slot_at, starts_at,
+                snapshot_label, is_late_close, is_historical, prices,
+                source, source_file_id, parser_version, loaded_at
+            ) VALUES (?, ?, 'game', 'event', ?, ?, ?, ?, 'afternoon', FALSE, FALSE, 1, ?, ?, ?, ?)
+            """,
+            [snapshot_id, game_id, at, at, at, at, *_FROM],
+        )
+        db.execute(
+            """
+            INSERT INTO market.odds (snapshot_id, book_key, market_key, outcome, line, price_decimal,
+                price_american)
+            VALUES (?, 'pinnacle', 'spreads', 'home', -4.5, 1.91, -110)
+            """,
+            [snapshot_id],
+        )
+
+
 def entry(**change: Any) -> FeatureSettings:
     """A registry entry for a feature that exists only in a test."""
     fields: dict[str, Any] = {
@@ -203,6 +228,15 @@ def plant(
 ) -> None:
     """Give a feature code for the length of one test, as ``@feature`` would."""
     monkeypatch.setitem(define._DEFINED, feature_id, Definition(feature_id, build, needs, tuned))
+
+
+def plant_view(monkeypatch: pytest.MonkeyPatch, name: str, select: str) -> None:
+    """Give the reader one more view for the length of one test, made by a SELECT statement."""
+    view = KnownView(name, "A test's view.", f"CREATE OR REPLACE TEMP VIEW {name} AS {select}")
+    monkeypatch.setattr(queries, "KNOWN_VIEWS", (*queries.KNOWN_VIEWS, view))
+    monkeypatch.setattr(known, "VIEWS", known.VIEWS | {name})
+    # The registry holds a feature's sources against the name it imported.
+    monkeypatch.setattr(registry_module, "VIEWS", known.VIEWS | {name})
 
 
 def one_value(number: float = 1.0) -> Build:

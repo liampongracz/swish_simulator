@@ -1,1 +1,34 @@
-"""The harness, scoring, reports and the residual audit."""
+"""The harness, scoring, reports and the residual audit.
+
+So far a thin slice: ``walk`` projects a stretch of past dates one at a time, each from what was known
+at the cutoff, the naive references are the first projectors, and ``compare_by_date`` says whether one
+version beats another by more than the noise.
+"""
+
+from swish.backtest.errors import BacktestError
+from swish.backtest.scoring import (
+    Compared,
+    Scored,
+    absolute_error,
+    compare_by_date,
+    log_loss,
+    mean,
+    signed_error,
+)
+from swish.backtest.walk import Projection, Projector, Walked, cutoff_of, walk
+
+__all__ = [
+    "BacktestError",
+    "Compared",
+    "Projection",
+    "Projector",
+    "Scored",
+    "Walked",
+    "absolute_error",
+    "compare_by_date",
+    "cutoff_of",
+    "log_loss",
+    "mean",
+    "signed_error",
+    "walk",
+]

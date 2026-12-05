@@ -4,3 +4,52 @@ The harness, scoring, reports and the residual audit.
 
 - Design: [Backtest and scoring](https://docs.google.com/document/d/1dSMqilE7oqz1ozIgC_x8L93159iwZ1p5DiAaTuVWcJY/edit?tab=t.eg2d4o5hyhjz)
 - May import from: common, db, features, models, overrides, simulator and pricer.
+
+**Status:** a thin slice, built as step FB4 of the feature builder so the baseline's steps can be
+tested as they land. It walks past dates one at a time, scores the naive references, and compares two
+versions by resampling game dates. It writes nothing: the tables, the saved scores, the experiment
+log and the scores against the market are still to come. The choices made are in
+[the scoring slice](../../../docs/decisions/2026-12-05-the-scoring-slice.md).
+
+## How it works
+
+```python
+from swish.backtest import absolute_error, compare_by_date, walk
+from swish.backtest.references import last_five, season_average
+from swish.backtest.walk import AFTERNOON, MINUTES
+from swish.db import read_copy
+
+with read_copy(runtime.paths) as db:
+    old = walk(db, first, last, AFTERNOON, season_average, [MINUTES])
+    new = walk(db, first, last, AFTERNOON, last_five, [MINUTES])
+compared = compare_by_date(new.of(MINUTES), old.of(MINUTES), absolute_error)
+compared.difference  # below zero: the new version is better
+compared.wins  # the share of 2,000 resamples of the dates in which it was
+```
+
+- **A projector** takes the feature builder's reader and a date's games and gives projections. It is
+  handed the reader and never the connection, so it reads only what was known at the cutoff. The
+  naive references are projectors, and each model will be one.
+- **`walk`** goes through the dates in order. For each it opens the reader at the run's cutoff, hands
+  over the day's games, and only then reads what happened.
+- **Who is scored:** for a player's minutes and counts, the players who played. One projected who
+  didn't play is left out and counted. One who played with no projection is counted as missing.
+- **Two versions are compared on the rows both projected**, and whole game dates are resampled 2,000
+  times from a fixed seed, since one night's rows rise and fall together.
+- **The season held back, 2025-26, is refused** unless the walk is told a stage is finished.
+
+## The commands
+
+| Command | What it does |
+| --- | --- |
+| `swish backtest references --from 2024-10-22 --to 2025-04-13` | Scores the naive references over a stretch of past dates: each rostered player's minutes and box score counts by his season average and by his last five games, and each game's margin and total by the league's average. Says the mean absolute error and the bias of each, and whether the last five beat the season average. `--run` picks the morning, afternoon or pre_tip cutoff. It reads the working copy, so run `swish db copy` first. Writes nothing. |
+
+## The modules
+
+| Module | What it holds |
+| --- | --- |
+| `walk.py` | `walk`, the runs' cutoffs, the targets, and reading what happened. |
+| `scoring.py` | The losses, and `compare_by_date`. It reads nothing. |
+| `references.py` | The naive references: season average, last five, league average. |
+| `queries.py` | Every SQL statement: the harness's own, and the references', which name only the reader's views. |
+| `cli.py` | The commands. |

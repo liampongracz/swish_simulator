@@ -144,6 +144,34 @@ lacked one who went on to play 10 minutes or more, and where it had a player the
 note measured that the log leaves the morning roster wrong about a player of 10 minutes or more in 0.3
 to 1.1 percent of team-games. The check should land there.
 
+### The first run in dev
+
+Liam ran it on 2026-12-05, on every game in dev: 9,638 moves, 13,864 box score lists, 150 roster pulls
+and 124,827 names from the injury reports gave 6,123 spells, 526 of them current, in one second.
+
+| Season | Team-games | Roster lacked a listed player | One who played 10 minutes or more | Roster had a player the list lacked |
+| --- | --- | --- | --- | --- |
+| 2021-22 | 2,460 | 150 (6.1%) | 40 (1.6%) | 47 (1.9%) |
+| 2022-23 | 2,460 | 56 (2.3%) | 13 (0.5%) | 26 (1.1%) |
+| 2023-24 | 2,460 | 76 (3.1%) | 19 (0.8%) | 29 (1.2%) |
+| 2024-25 | 2,460 | 88 (3.6%) | 29 (1.2%) | 35 (1.4%) |
+| 2025-26 | 2,460 | 96 (3.9%) | 36 (1.5%) | 48 (2.0%) |
+| 2026-27 | 654 | 22 (3.4%) | 2 (0.3%) | 6 (0.9%) |
+
+Three seasons are inside the first note's range and three are above it: 1.2, 1.5 and 1.6 percent. The
+check didn't say why. `swish parse rosters` now gives each miss a reason, the first of these that holds:
+
+- **he joined that day**: the log dates a signing, a claim or a trade for him to that team on the day
+  of the game, so it showed the next morning. No roster built that morning could have had him;
+- **the log dates his arrival after the game**, by up to three days;
+- **the roster had taken him off**, and by which record or rule: the log, a box score list, an injury
+  report, a 10-day contract running out or the offseason rule. These are the builder's own doing, and
+  the ones a rule could be changed for;
+- **nothing named him with the team before that day**.
+
+`--misses 2025` lists each miss of the season that starts in that year. What the reasons show, and any
+rule changed for them, is to be added here.
+
 ## Where the build departs from the design
 
 - `ref.rosters` has three columns the schema tab doesn't: `joined_date`, and `known_from` and

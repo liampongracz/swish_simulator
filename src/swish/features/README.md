@@ -6,13 +6,18 @@ The feature builder, with one module for each feature group of the catalog.
 - May import from: common and db.
 - Reads nothing from the market schema, and no view or macro built on it. The models never see betting lines, and `tests/test_market_wall.py` holds that.
 
-**Status:** steps FB1, the frame, and R10, the dated rosters. The entry point, the reader that applies
-the cutoff, the registry, the feature sets and the cache are built, and one feature runs through them:
-G1, rest. The reader also has each team's roster as it was known at the cutoff, `known_rosters`, from
-the table `swish parse rosters` builds in `swish.parsers`. No model reads a context yet. The choices
-made while building are in
-[the feature builder's frame](../../../docs/decisions/2026-12-05-the-feature-builders-frame.md) and
-[building the rosters](../../../docs/decisions/2026-12-05-building-the-rosters.md).
+**Status:** steps FB1, the frame, R10, the dated rosters, FB2, the leak check, and FB3, the shared
+arithmetic. The entry point, the reader that applies the cutoff, the registry, the feature sets and
+the cache are built, and one feature runs through them: G1, rest. The reader also has each team's
+roster as it was known at the cutoff, `known_rosters`, from the table `swish parse rosters` builds in
+`swish.parsers`. Every feature the registry builds is checked for leaks, in the tests and by
+`swish features leaks` on real games. The arithmetic that turns a player's games into a rate with its
+uncertainty is built, and no feature uses it yet. No model reads a context yet. The choices made while
+building are in
+[the feature builder's frame](../../../docs/decisions/2026-12-05-the-feature-builders-frame.md),
+[building the rosters](../../../docs/decisions/2026-12-05-building-the-rosters.md),
+[the leak check](../../../docs/decisions/2026-12-05-the-leak-check.md) and
+[the shared arithmetic](../../../docs/decisions/2026-12-05-the-shared-arithmetic.md).
 
 ## How it works
 
@@ -46,6 +51,10 @@ context.hash  # a name for exactly this context
 - **A context is cached** as a Parquet file under `data/<env>/features/<feature set>/<season>/<game>/`,
   named for its cutoff and stage. The next build of the same game, cutoff, set and stage reads it back.
 - **The same inputs give the same context**, to the last digit: the same values and the same hash.
+- **No feature reads the market or past the cutoff, and a check holds it.** The leak check works a
+  game's features out three times on a scratch copy of the database: as it came, with the odds tables
+  emptied, and with everything learned after the cutoff taken out. A value that changes is a leak. It
+  covers every feature the registry builds, without a list of its own.
 
 ## The commands
 
@@ -53,6 +62,7 @@ context.hash  # a name for exactly this context
 | --- | --- |
 | `swish features registry` | Lists every feature the registry declares, with its stage, status, version and tuning, and names the feature set they make. Says where the registry and the code differ. Changes nothing. |
 | `swish features build GAME_ID --at "2026-12-05 17:00"` | Builds one game's features as they stood at a cutoff and says how many values each feature gave, how many are missing, and the context's hash. The time is Eastern unless it carries a zone. `--values` prints every value, `--stage` builds for stage 2 or 3, and `--fresh` works the values out again and replaces the saved file. Writes the feature set's row the first time. |
+| `swish features leaks --at "2026-11-20 17:00"` | Checks on real games that no feature reads the market or past a cutoff. It takes the games of the cutoff's day that hadn't tipped, or the game IDs you give, and says what it took out of its scratch copy and each value that changed. Pick a cutoff some weeks back, so there is something later to take out. It ends with an error if a value changed. The database is only copied, and nothing is saved. |
 
 Run them from the working clone, where they read and write the dev database and `data/dev`.
 
@@ -63,13 +73,21 @@ Run them from the working clone, where they read and write the dev database and 
 2. Put its statements in `queries.py`. They may name the reader's views (`known_games`,
    `known_player_games` and the rest) and nothing else. If it needs history the reader doesn't have,
    add a view to `KNOWN_VIEWS` there, with the cutoff rule in it, and a test of its boundary in
-   `tests/features/test_known.py`.
+   `tests/features/test_known.py`. If the view reads a table no other view does, the leak check stops
+   until the table has a rule in `FORGET`, saying what of it is learned after a cutoff. Put rows of
+   it on both sides of the cutoff in the database `tests/features/test_leaks.py` makes.
 3. Keep fractions out of SQL. A statement returns counts and rows in a stated order, and the Python
    that reads it does the arithmetic. DuckDB adds numbers in whatever order its threads finish, so a
    sum of fractions can differ in its last digit between two runs, and the context's hash with it.
+   For a rate, the arithmetic is in `arithmetic.py`: `games_ago` and `recency_weights` weight a
+   player's games by age, `tally` adds them up, and `shrink` or `layered` pulls the rate toward its
+   prior and gives the estimate with its effective sample size. Give both: `asked.value(name,
+   estimate.rate, sample=estimate.sample)`.
 4. Declare it in `config/features.toml`, with its purpose written before it is tested, and every view
    it reads under `sources`.
 5. When its code later changes what it gives, raise its `version`.
+
+The leak test needs nothing added: it runs on every feature the registry builds.
 
 A value is a number, a word or both missing, about the game, one team or one player. A rate carries
 its effective sample size beside it. A value that can't be worked out is given as missing and never as
@@ -80,12 +98,14 @@ zero.
 | Module | What it holds |
 | --- | --- |
 | `builder.py` | `build_context`, the entry point. |
+| `leaks.py` | The leak check: the scratch copy, what it forgets and the values that changed. |
 | `known.py` | `Known`, the reader, and the rule for when a game's result counts as known. |
-| `queries.py` | Every SQL statement: the reader's views, and the statements the features run. |
+| `queries.py` | Every SQL statement: the reader's views, the statements the features run, and the leak check's rules for what each table learned after a cutoff. |
 | `registry.py` | The registry held against the code, the feature set's ID and its row. |
 | `define.py` | `@feature` and `Asked`: how a feature's code is written down. |
 | `context.py` | `Context`, `Game` and `Value`, and the context's hash. |
 | `cache.py` | Reading and writing a context's Parquet file. |
+| `arithmetic.py` | What every rate shares: recency weights, shrinkage toward a prior, the effective sample size, layered priors, the spread and the garbage-time rule. It reads nothing. |
 | `game_context.py` | Group G of the catalog. So far G1, rest. |
 
 ## The build steps
@@ -97,9 +117,9 @@ next begins. A step's test on real data runs in dev as the step lands.
 | --- | --- | --- |
 | FB1 | The frame: the entry point, the reader, the registry, the feature sets and the cache | A game's context builds twice to the same hash, and a mistyped registry entry stops the program. Done |
 | R10 | The dated rosters table, `ref.rosters`, from the transaction log, the box score lists, the roster pulls and the injury reports, and the reader's view of it | A player's arrival known a second after the cutoff isn't on the roster, and one whose leaving was known a second after still is. Built. In dev, the morning roster should lack a 10-minute player in about 1 percent of team-games or fewer |
-| FB2 | The leak tests, run on every registered feature | A feature planted to read past the cutoff fails. Every feature is unchanged with later games removed and with every odds table emptied |
-| FB3 | The shared arithmetic: recency weights, shrinkage, effective sample size, layered priors and the garbage-time rule | Rates planted in made-up games are recovered, and worked examples match by hand |
-| FB4 | A thin slice of scoring: walking forward by game date, the naive references, error and log loss, resampling by date | A model scored against itself gives zero, and a week checked by hand matches |
+| FB2 | The leak tests, run on every registered feature | A feature planted to read past the cutoff fails. Every feature is unchanged with later games removed and with every odds table emptied. Built. In dev, `swish features leaks` at a cutoff some weeks back should say no feature changed |
+| FB3 | The shared arithmetic: recency weights, shrinkage, effective sample size, layered priors and the garbage-time rule | Rates planted in made-up games are recovered, and worked examples match by hand. Built |
+| FB4 | A thin slice of scoring: walking forward by game date, the naive references, error and log loss, resampling by date | A model scored against itself gives zero, and a week checked by hand matches. Built, in `swish.backtest`. In dev, `swish backtest references` gives the numbers each baseline step has to beat |
 | 1.1 | Team anchors: I1, I2, G4 | Margin and total error beats the league-average reference |
 | 1.2 | Availability: A1, A2, A4 to A6 | Playing probabilities are calibrated against who played |
 | 1.3 | Minutes: A3, B1 to B5, B10, B12, P3 | Minutes error beats the season average and the last-five average, overall and in games with a regular out |

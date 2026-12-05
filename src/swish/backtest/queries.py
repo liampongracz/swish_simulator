@@ -1,0 +1,111 @@
+"""Every SQL statement the backtest runs.
+
+There are two kinds. The statements of the naive references are run through the feature builder's
+reader, so they name its views and nothing else: a reference is a projection like any other, and
+reads only what was known at the cutoff. The harness's own statements name tables, because the games
+to walk and what happened in them are the harness's to know.
+
+Fractions are kept out of the statements, as in the feature builder: each returns whole counts, which
+come out the same whatever order DuckDB's threads finish in, and the Python that reads them divides.
+"""
+
+# The harness.
+
+# The finished games of a stretch of dates, in the order they were played.
+GAMES_TO_WALK = """
+    SELECT game_date, game_id, tip_at, season
+    FROM core.games
+    WHERE game_date BETWEEN ? AND ?
+      AND status = 'final'
+      AND season_type IN (SELECT unnest(?))
+    ORDER BY game_date, tip_at, game_id
+"""
+
+# What each player who played did, in the games named.
+PLAYER_RESULTS = """
+    SELECT game_id, team_id, player_id, seconds, points, oreb + dreb, ast, fg3m, stl, blk, tov
+    FROM core.player_games
+    WHERE game_id IN (SELECT unnest(?)) AND seconds > 0
+    ORDER BY game_id, team_id, player_id
+"""
+
+# The final score of each game named. Overtime is in it, as the markets settle.
+GAME_RESULTS = """
+    SELECT game_id, home_score, away_score
+    FROM core.games
+    WHERE game_id IN (SELECT unnest(?)) AND status = 'final' AND home_score IS NOT NULL
+    ORDER BY game_id
+"""
+
+# The naive references. These run through the reader.
+
+_TOTALS = """
+        count(*) AS games,
+        CAST(sum(line.seconds) AS BIGINT),
+        CAST(sum(line.points) AS BIGINT),
+        CAST(sum(line.oreb + line.dreb) AS BIGINT),
+        CAST(sum(line.ast) AS BIGINT),
+        CAST(sum(line.fg3m) AS BIGINT),
+        CAST(sum(line.stl) AS BIGINT),
+        CAST(sum(line.blk) AS BIGINT),
+        CAST(sum(line.tov) AS BIGINT)
+"""
+
+# For each player on either team's roster in each game named: his games played this season, with any
+# team, and what he did in them in all.
+SEASON_TOTALS = f"""
+    SELECT game.game_id, roster.team_id, roster.player_id, {_TOTALS}
+    FROM known_schedule AS game
+    JOIN known_rosters AS roster ON roster.team_id IN (game.home_team_id, game.away_team_id)
+    JOIN known_player_games AS line
+      ON line.player_id = roster.player_id
+     AND line.season = game.season
+     AND line.season_type <> 'preseason'
+     AND line.seconds > 0
+    WHERE game.game_id IN (SELECT unnest(?))
+    GROUP BY game.game_id, roster.team_id, roster.player_id
+    ORDER BY game.game_id, roster.team_id, roster.player_id
+"""
+
+# The same over the last games he played, of any season. The second parameter is how many.
+LAST_GAMES_TOTALS = f"""
+    WITH lines AS (
+        SELECT game.game_id, roster.team_id, roster.player_id, line.seconds, line.points, line.oreb,
+               line.dreb, line.ast, line.fg3m, line.stl, line.blk, line.tov,
+               row_number() OVER (
+                   PARTITION BY game.game_id, roster.team_id, roster.player_id
+                   ORDER BY line.game_date DESC, line.game_id DESC
+               ) AS games_back
+        FROM known_schedule AS game
+        JOIN known_rosters AS roster ON roster.team_id IN (game.home_team_id, game.away_team_id)
+        JOIN known_player_games AS line
+          ON line.player_id = roster.player_id
+         AND line.season_type <> 'preseason'
+         AND line.seconds > 0
+        WHERE game.game_id IN (SELECT unnest(?))
+    )
+    SELECT line.game_id, line.team_id, line.player_id, {_TOTALS}
+    FROM lines AS line
+    WHERE line.games_back <= ?
+    GROUP BY line.game_id, line.team_id, line.player_id
+    ORDER BY line.game_id, line.team_id, line.player_id
+"""
+
+# For each game named: the league's finished games this season and last, with the home teams' margins
+# and both teams' points added up.
+LEAGUE_TOTALS = """
+    SELECT
+        game.game_id,
+        count(past.game_id) FILTER (WHERE past.season = game.season),
+        CAST(sum(past.home_score - past.away_score) FILTER (WHERE past.season = game.season) AS BIGINT),
+        CAST(sum(past.home_score + past.away_score) FILTER (WHERE past.season = game.season) AS BIGINT),
+        count(past.game_id) FILTER (WHERE past.season = game.season - 1),
+        CAST(sum(past.home_score - past.away_score) FILTER (WHERE past.season = game.season - 1) AS BIGINT),
+        CAST(sum(past.home_score + past.away_score) FILTER (WHERE past.season = game.season - 1) AS BIGINT)
+    FROM known_schedule AS game
+    LEFT JOIN known_games AS past
+      ON past.season IN (game.season, game.season - 1) AND past.season_type <> 'preseason'
+    WHERE game.game_id IN (SELECT unnest(?))
+    GROUP BY game.game_id
+    ORDER BY game.game_id
+"""
