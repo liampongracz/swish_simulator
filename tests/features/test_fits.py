@@ -1,6 +1,7 @@
 """What the fitted features share: the refit day, the games a fit reads, their weights and the
 penalized regression. Worked examples that match by hand."""
 
+import math
 import random
 from datetime import date
 from pathlib import Path
@@ -11,7 +12,18 @@ from swish.common import Paths
 from swish.db import visit
 from swish.features import FeatureError
 from swish.features.arithmetic import shrink, tally
-from swish.features.fits import Column, Played, games_before, ridge, sample, weights_by_game
+from swish.features.fits import (
+    Column,
+    Played,
+    Term,
+    chance_of,
+    games_before,
+    log_odds,
+    logistic,
+    ridge,
+    sample,
+    weights_by_game,
+)
 from swish.features.known import Known, refit_day
 from tests.features.helpers import CELTICS, KNICKS, LAKERS, NUGGETS, add_game, database, eastern
 
@@ -171,3 +183,86 @@ def test_the_sample_behind_an_effect_counts_the_penalty_as_k_games() -> None:
     weights = [1.0, 0.5, 0.25]
     shrunk = shrink(tally([0.0] * 3, [1.0] * 3, weights), 0.0, 5.0)
     assert shrunk is not None and sample(weights, 5.0) == round(shrunk.sample, 6) < 8.0
+
+
+# The penalized regression of a chance.
+
+A: Term = ("a",)
+B: Term = ("b",)
+# A penalty too small to move an effect in its sixth decimal place.
+HARDLY = 1e-9
+
+
+def test_log_odds_and_the_chance_they_stand_for_undo_each_other() -> None:
+    assert log_odds(0.5) == 0.0
+    assert log_odds(0.75) == pytest.approx(math.log(3))
+    assert chance_of(log_odds(0.2)) == pytest.approx(0.2)
+    # A chance of 0 or 1 is held a millionth away, so it still has log odds.
+    assert log_odds(0.0) == pytest.approx(-log_odds(1.0)) and math.isfinite(log_odds(1.0))
+
+
+def test_with_hardly_a_penalty_a_terms_chance_is_its_own_rows_rate() -> None:
+    # 30 of the 40 with the term succeeded, from an offset of even odds: its effect is log 3.
+    effects = logistic([[A], []], [30, 10], [40, 20], [0.0, 0.0], {A: HARDLY})
+    assert effects == {A: round(math.log(3), 6)}
+    # The offset is where a row starts. From odds of 3 to 1 already, the term adds nothing.
+    assert logistic([[A]], [30], [40], [math.log(3)], {A: HARDLY}) == {A: 0.0}
+
+
+def test_a_penalty_pulls_an_effect_toward_nothing_about_as_k_trials_at_the_offsets_chance_would() -> None:
+    # 30 of 40, from even odds, with a penalty of 40 trials at a half: k x p x (1 - p) = 10.
+    [effect] = logistic([[A]], [30], [40], [0.0], {A: 10.0}).values()
+    assert 0 < effect < math.log(3)
+    # At the answer the pull of the rows and the pull of the penalty are equal.
+    assert 30 - 40 * chance_of(effect) == pytest.approx(10.0 * effect, abs=1e-4)
+    # The shared shrinkage would give (30 + 40 x 0.5) / (40 + 40).
+    assert chance_of(effect) == pytest.approx(0.625, abs=0.01)
+    # A larger penalty pulls harder.
+    [harder] = logistic([[A]], [30], [40], [0.0], {A: 100.0}).values()
+    assert 0 < harder < effect
+
+
+def test_a_term_that_never_succeeded_comes_out_finite() -> None:
+    [effect] = logistic([[A]], [0], [200], [log_odds(0.3)], {A: 1.0}).values()
+    assert math.isfinite(effect) and effect < -3
+    # None of 200 leaves the chance small and not nothing: where the 200 pull as hard as the penalty.
+    chance = chance_of(log_odds(0.3) + effect)
+    assert 0 < chance < 0.02
+    assert 200 * chance == pytest.approx(-effect, abs=1e-4)
+
+
+def test_the_effects_of_a_rows_terms_add_on_the_log_odds() -> None:
+    # Planted: an offset of 0.2, a adds 1 and b takes away a half. A million trials a row, with the
+    # successes the planted chance says, and hardly a penalty.
+    planted = {A: 1.0, B: -0.5}
+    rows: list[list[Term]] = [[A], [B], [A, B], []]
+    won = [1e6 * chance_of(0.2 + sum(planted[term] for term in row)) for row in rows]
+    effects = logistic(rows, won, [1e6] * 4, [0.2] * 4, {A: HARDLY, B: HARDLY})
+    assert effects == pytest.approx(planted, abs=1e-5)
+
+
+def test_the_fit_of_a_chance_gives_the_same_numbers_whatever_order_the_rows_come_in() -> None:
+    rows: list[list[Term]] = [[A], [B], [A, B], [], [B], [A]]
+    won, tried, offsets = [3, 9, 4, 5, 2, 8], [10, 12, 9, 10, 8, 9], [0.1, -0.3, 0.2, 0.0, 0.4, -0.2]
+    penalties = {A: 2.0, B: 0.5}
+    first = logistic(rows, won, tried, offsets, penalties)
+    order = list(range(len(rows)))
+    random.Random(7).shuffle(order)
+    again = logistic(
+        [rows[place] for place in order],
+        [won[place] for place in order],
+        [tried[place] for place in order],
+        [offsets[place] for place in order],
+        penalties,
+    )
+    assert first == again and set(first) == {A, B}
+
+
+def test_the_fit_of_a_chance_refuses_what_cannot_be_one() -> None:
+    assert logistic([[], []], [1, 2], [3, 4], [0.0, 0.0], {}) == {}
+    with pytest.raises(FeatureError, match="one of each for each row"):
+        logistic([[A]], [1, 2], [3], [0.0], {A: 1.0})
+    with pytest.raises(FeatureError, match="more successes than trials"):
+        logistic([[A]], [4], [3], [0.0], {A: 1.0})
+    with pytest.raises(FeatureError, match="no penalty above 0 for b"):
+        logistic([[A], [B]], [1, 1], [3, 3], [0.0, 0.0], {A: 1.0, B: 0.0})

@@ -12,7 +12,7 @@ from typing import Annotated
 import typer
 
 from swish.backtest import references
-from swish.backtest.availability import chance_of_playing, league_rate
+from swish.backtest.availability import chance_of_playing, league_rate, steps
 from swish.backtest.baseline import baseline
 from swish.backtest.errors import BacktestError
 from swish.backtest.market import closing_lines, scored_lines
@@ -21,6 +21,7 @@ from swish.backtest.scoring import (
     Scored,
     absolute_error,
     calibration,
+    calibration_by_group,
     compare_by_date,
     log_loss,
     mean,
@@ -197,11 +198,11 @@ def baseline_command(
 def _chances(name: str, rows: list[Scored]) -> str:
     loss = mean(rows, log_loss)
     if loss is None:
-        return f"  {name:<16}nothing projected."
+        return f"  {name:<18}nothing projected."
     given = sum(row.projected for row in rows) / len(rows)
     happened = sum(row.actual for row in rows) / len(rows)
     return (
-        f"  {name:<16}{len(rows):>7,} projected. Log loss {loss:.4f}. The mean chance given was "
+        f"  {name:<18}{len(rows):>7,} projected. Log loss {loss:.4f}. The mean chance given was "
         f"{given:.1%}, and {happened:.1%} were available."
     )
 
@@ -218,10 +219,13 @@ def availability_command(
 
     For each regular season game from --from to --to, every player on either team's roster as it
     was known at the run's cutoff is given a chance of being available: of playing, or of sitting by
-    the coach's decision. So far the chance is the league's rate for the player's injury status.
-    Each is set against what the box score says of him, and against one league rate given to
-    everybody. A difference below zero means the chance by status has the smaller log loss. A table
-    then sets the chances given against how often the players were available.
+    the coach's decision. Each is set against what the box score says of him.
+
+    The chance is scored a step at a time: one league rate given to everybody, then the rate for the
+    player's injury status, then with each group of the regression's terms the registry has in use
+    added in turn. Each step is compared with the one before, and a difference below zero means the
+    step has the smaller log loss. Two tables then set the last step's chances against how often
+    those players were available, by status and by the size of the chance.
 
     It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
     Dates in the season held back are refused without --holdout.
@@ -229,33 +233,43 @@ def availability_command(
     runtime: Runtime = context.obj
     start, end, run = _day(first, "--from"), _day(last, "--to"), _run(run)
     registry = read_registry(runtime.settings.features)
+    ladder = steps(runtime.settings.features)
     with read_copy(runtime.paths) as db:
-        projectors = [chance_of_playing(registry), league_rate(registry)]
-        ours, league = walk_each(db, start, end, run, projectors, [AVAILABLE], holdout=holdout)
-    if not ours.games:
+        projectors = [league_rate(registry), *(chance_of_playing(step.registry) for step in ladder)]
+        league, *walked = walk_each(db, start, end, run, projectors, [AVAILABLE], holdout=holdout)
+    if not league.games:
         raise BacktestError(f"No finished regular season game from {start} to {end} is in the database.")
     typer.echo(
-        f"Walked {start} to {end} at the {run.replace('_', '-')} cutoff: {ours.games:,} games on "
-        f"{ours.dates:,} dates, with feature set {registry.feature_set_id}."
+        f"Walked {start} to {end} at the {run.replace('_', '-')} cutoff: {league.games:,} games on "
+        f"{league.dates:,} dates, with feature set {registry.feature_set_id}."
     )
-    mine, everybody = ours.of(AVAILABLE), league.of(AVAILABLE)
     typer.echo("Available, for each rostered player on his team's list in the box score:")
-    typer.echo(_chances("by status", mine))
-    typer.echo(_chances("one league rate", everybody))
-    typer.echo(
-        _compared("the chance by status", "one league rate", compare_by_date(mine, everybody, log_loss), 4)
-    )
+    before_name, before = "one league rate", league.of(AVAILABLE)
+    typer.echo(_chances(before_name, before))
+    for step, one in zip(ladder, walked, strict=True):
+        rows = one.of(AVAILABLE)
+        typer.echo(_chances(step.name, rows))
+        typer.echo("  " + _compared(step.name, before_name, compare_by_date(rows, before, log_loss), 4))
+        before_name, before = step.name, rows
+    ours = walked[-1]
     typer.echo(
         f"  {ours.missing[AVAILABLE]:,} players on a list were given no chance, as one who joined his "
         f"team after the cutoff is. {ours.not_played[AVAILABLE]:,} on a roster were on neither list, and "
         "are left out."
     )
-    if mine:
-        typer.echo("The chance given, against how often those players were available:")
-        typer.echo(f"  {'chance':<14}{'players':>9}{'mean chance':>14}{'available':>12}")
-        for band in calibration(mine):
+    if before:
+        typer.echo(f"The chance {before_name}, against how often those players were available, by status:")
+        typer.echo(f"  {'status':<16}{'players':>9}{'mean chance':>14}{'available':>12}{'log loss':>11}")
+        for group in calibration_by_group(before):
+            typer.echo(
+                f"  {group.group:<16}{group.rows:>9,}{group.given:>14.1%}{group.happened:>12.1%}"
+                f"{group.log_loss:>11.4f}"
+            )
+        typer.echo("And by the size of the chance:")
+        typer.echo(f"  {'chance':<16}{'players':>9}{'mean chance':>14}{'available':>12}")
+        for band in calibration(before):
             span = f"{band.low:.0%} to {band.high:.0%}"
-            typer.echo(f"  {span:<14}{band.rows:>9,}{band.given:>14.1%}{band.happened:>12.1%}")
+            typer.echo(f"  {span:<16}{band.rows:>9,}{band.given:>14.1%}{band.happened:>12.1%}")
 
 
 def _values(text: str, option: str, *, none: bool = False) -> list[float | None]:

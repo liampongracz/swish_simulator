@@ -12,8 +12,8 @@ import pytest
 from typer.testing import CliRunner
 
 from swish.backtest import compare_by_date, log_loss, mean, walk, walk_each
-from swish.backtest.availability import chance_of_playing, league_rate
-from swish.backtest.scoring import calibration
+from swish.backtest.availability import chance_of_playing, league_rate, steps
+from swish.backtest.scoring import calibration, calibration_by_group
 from swish.backtest.walk import AFTERNOON, AVAILABLE, MORNING, results
 from swish.cli import app
 from swish.common import Paths
@@ -113,7 +113,9 @@ def paths(home: Path) -> Paths:
 
 
 def registry(k: float = K) -> Registry:
-    return read_registry(settings(A2={"k": k}))
+    """The registry with the chance of playing as the status's rate alone, which the counts done by
+    hand are of."""
+    return read_registry(settings(A2={"k": k, "use_reason": 0.0, "use_hours": 0.0, "use_history": 0.0}))
 
 
 def test_each_rostered_player_is_given_his_statuss_chance_and_set_against_the_box_score(
@@ -195,42 +197,100 @@ def test_whether_a_player_was_available_is_read_for_everyone_on_a_list(paths: Pa
     }
 
 
-def test_the_availability_command_scores_the_chance_and_shows_its_calibration(paths: Paths) -> None:
-    run("db", "copy")
-    registered = read_registry(repo_registry())
+def test_a_chance_carries_the_players_status_so_scores_can_be_shown_by_it(paths: Paths) -> None:
     with visit(paths) as db:
-        ours, league = walk_each(
+        walked = walk(db, MONDAY, SUNDAY, AFTERNOON, chance_of_playing(registry()), [AVAILABLE])
+    assert {(row.game_id, row.player_id): row.group for row in walked.rows if row.player_id == LEBRON} == {
+        (MONDAY_GAME, LEBRON): "out",
+        (WEDNESDAY_GAME, LEBRON): "no_report",
+    }
+    by_status = {group.group: group for group in calibration_by_group(walked.rows)}
+    assert set(by_status) == {"out", "not_listed", "no_report"}
+    # Six had no report, of whom five were available, and each was given the same chance.
+    assert by_status["no_report"].rows == 6
+    assert by_status["no_report"].given == pytest.approx(NO_REPORT)
+    assert by_status["no_report"].happened == pytest.approx(5 / 6)
+    assert by_status["out"].log_loss == pytest.approx(-math.log(1 - OUT))
+
+
+def switches(registry: Registry) -> tuple[float, ...]:
+    """Whether the chance of playing has each group of terms in use under a registry."""
+    [chance] = [declared for declared in registry.features if declared.feature_id == "A2"]
+    return tuple(chance.settings.tuned[name] for name in ("use_reason", "use_hours", "use_history"))
+
+
+def test_the_steps_add_one_group_of_terms_at_a_time_and_end_at_the_registrys_own() -> None:
+    features = repo_registry()
+    ladder = steps(features)
+    assert [step.name for step in ladder] == [
+        "by status",
+        "with the reason",
+        "with the hours",
+        "with the history",
+    ]
+    assert [switches(step.registry) for step in ladder] == [(0, 0, 0), (1, 0, 0), (1, 1, 0), (1, 1, 1)]
+    assert ladder[-1].registry.feature_set_id == read_registry(features).feature_set_id
+    # A group the registry leaves out is left out of every step.
+    without = settings(A2={"use_hours": 0.0})
+    assert [step.name for step in steps(without)] == ["by status", "with the reason", "with the history"]
+    assert steps(without)[-1].registry.feature_set_id == read_registry(without).feature_set_id
+
+
+def test_the_availability_command_scores_each_step_against_the_one_before(paths: Paths) -> None:
+    run("db", "copy")
+    features = repo_registry()
+    registered, ladder = read_registry(features), steps(features)
+    with visit(paths) as db:
+        league, *walked = walk_each(
             db,
             MONDAY,
             SUNDAY,
             AFTERNOON,
-            [chance_of_playing(registered), league_rate(registered)],
+            [league_rate(registered), *(chance_of_playing(step.registry) for step in ladder)],
             [AVAILABLE],
         )
-    compared = compare_by_date(ours.rows, league.rows, log_loss)
-    assert compared is not None
     lines = run("backtest", "availability", "--from", "2025-01-13", "--to", "2025-01-19").splitlines()
-    given = sum(row.projected for row in ours.rows) / 12
-    assert lines[:6] == [
+    assert lines[:3] == [
         "Walked 2025-01-13 to 2025-01-19 at the afternoon cutoff: 2 games on 2 dates, with feature set "
         f"{registered.feature_set_id}.",
         "Available, for each rostered player on his team's list in the box score:",
-        f"  by status            12 projected. Log loss {mean(ours.rows, log_loss):.4f}. The mean chance "
-        f"given was {given:.1%}, and 83.3% were available.",
         # Ten of the twelve were available, and everybody was given 27 in 36.
-        "  one league rate      12 projected. Log loss 0.4708. The mean chance given was 75.0%, and 83.3% "
+        "  one league rate        12 projected. Log loss 0.4708. The mean chance given was 75.0%, and 83.3% "
         "were available.",
-        f"  The chance by status against one league rate, on the 12 both projected: "
-        f"{compared.difference:+.4f} ({compared.low:+.4f} to {compared.high:+.4f} in 90% of resamples of "
-        f"the dates). Better in {compared.wins:.1%} of them.",
-        "  0 players on a list were given no chance, as one who joined his team after the cutoff is. 0 on a "
-        "roster were on neither list, and are left out.",
     ]
-    assert lines[6] == "The chance given, against how often those players were available:"
-    assert lines[7].split() == ["chance", "players", "mean", "chance", "available"]
-    bands = calibration(ours.rows)
-    assert len(lines) == 8 + len(bands)
-    assert sum(int(line.split()[3]) for line in lines[8:]) == 12
+    before, place = league.rows, 3
+    for step, one, old in zip(
+        ladder, walked, ["one league rate", *(step.name for step in ladder)], strict=False
+    ):
+        compared = compare_by_date(one.rows, before, log_loss)
+        assert compared is not None
+        given = sum(row.projected for row in one.rows) / 12
+        assert lines[place : place + 2] == [
+            f"  {step.name:<18}{12:>7,} projected. Log loss {mean(one.rows, log_loss):.4f}. The mean chance "
+            f"given was {given:.1%}, and 83.3% were available.",
+            f"    {step.name.capitalize()} against {old}, on the 12 both projected: "
+            f"{compared.difference:+.4f} ({compared.low:+.4f} to {compared.high:+.4f} in 90% of resamples of "
+            f"the dates). Better in {compared.wins:.1%} of them.",
+        ]
+        before, place = one.rows, place + 2
+    # The rate by status beats one rate for everybody.
+    assert mean(walked[0].rows, log_loss) < mean(league.rows, log_loss)  # type: ignore[operator]
+    assert lines[place] == (
+        "  0 players on a list were given no chance, as one who joined his team after the cutoff is. 0 on a "
+        "roster were on neither list, and are left out."
+    )
+    by_status, by_size = calibration_by_group(walked[-1].rows), calibration(walked[-1].rows)
+    assert lines[place + 1] == (
+        "The chance with the history, against how often those players were available, by status:"
+    )
+    assert lines[place + 2].split() == ["status", "players", "mean", "chance", "available", "log", "loss"]
+    shown = [line.split() for line in lines[place + 3 : place + 3 + len(by_status)]]
+    assert [(words[0], int(words[1])) for words in shown] == [
+        (group.group, group.rows) for group in by_status
+    ]
+    assert lines[place + 3 + len(by_status)] == "And by the size of the chance:"
+    assert len(lines) == place + 5 + len(by_status) + len(by_size)
+    assert sum(int(line.split()[3]) for line in lines[-len(by_size) :]) == 12
 
 
 def test_the_availability_command_says_plainly_what_it_cannot_do(paths: Paths) -> None:

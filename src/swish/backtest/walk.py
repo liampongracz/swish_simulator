@@ -51,12 +51,14 @@ HOLDOUT_SEASON = 2025
 @dataclass(frozen=True)
 class Projection:
     """One number a projector gives for one game: a target, and the player it is of if it is a
-    player's."""
+    player's. ``group`` is a word the projector may put on it, such as the player's injury status,
+    for its scores to be shown by."""
 
     game_id: str
     target: str
     projected: float
     player_id: int | None = None
+    group: str | None = None
 
 
 Projector = Callable[[Known, Sequence[Game]], Iterable[Projection]]
@@ -173,7 +175,9 @@ def walk_each(
     # The database is only read from here on, so a fit of one Monday serves every reader of its week.
     fits: dict[Hashable, Any] = {}
     for game_date in sorted(by_date):
-        projected: list[dict[tuple[str, str, int | None], float]] = [{} for _ in projectors]
+        projected: list[dict[tuple[str, str, int | None], tuple[float, str | None]]] = [
+            {} for _ in projectors
+        ]
         for cutoff, game_ids in sorted(by_date[game_date].items()):
             with Known(db, cutoff, fits) as known:
                 games = [known.game(game_id) for game_id in game_ids]
@@ -186,8 +190,10 @@ def walk_each(
         for one, kept in zip(walked, projected, strict=True):
             for (game_id, target, player_id), (team_id, actual) in happened.items():
                 if (game_id, target, player_id) in kept:
-                    number = kept[game_id, target, player_id]
-                    one.rows.append(Scored(game_date, game_id, target, team_id, player_id, number, actual))
+                    number, group = kept[game_id, target, player_id]
+                    one.rows.append(
+                        Scored(game_date, game_id, target, team_id, player_id, number, actual, group)
+                    )
                 else:
                     one.missing[target] += 1
             for _, target, _ in kept.keys() - happened.keys():
@@ -216,7 +222,7 @@ def walk(
 
 def _keep(
     projection: Projection,
-    projected: dict[tuple[str, str, int | None], float],
+    projected: dict[tuple[str, str, int | None], tuple[float, str | None]],
     game_ids: Sequence[str],
     targets: Sequence[str],
 ) -> None:
@@ -244,4 +250,4 @@ def _keep(
             f"The projector gave {projection.target} twice for game {projection.game_id}, "
             f"player {projection.player_id}."
         )
-    projected[key] = float(projection.projected)
+    projected[key] = (float(projection.projected), projection.group)

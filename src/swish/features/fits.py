@@ -18,6 +18,9 @@ choices it left open are in docs/decisions/2026-12-05-the-team-anchors.md.
 5. ``ridge`` fits a penalized regression: each column's effect is pulled toward zero by its penalty,
    which counts as that many observations of weight 1 saying the effect is zero. It is the
    regression's form of the design's shrinkage, (successes + k x prior) / (opportunities + k).
+6. ``logistic`` does the same for a chance: the log odds of a success are an offset plus the effects
+   of a row's terms, each pulled toward zero. It is fitted on counts, a row for each group of trials
+   alike in every term.
 
 Nothing here reads a clock or a file.
 """
@@ -200,6 +203,90 @@ def ridge(
     return {
         column: round(float(effect), DECIMALS) + 0.0 for column, effect in zip(columns, effects, strict=True)
     }
+
+
+Term = tuple[str, ...]
+# The log odds are held this far from certainty, so a rate of 0 or 1 still has log odds.
+_ODDS_FLOOR = 1e-6
+_NEWTON_STEPS = 100
+_MOST_ODDS = 30.0
+
+
+def held(chance: float) -> float:
+    """A probability held a millionth away from 0 and from 1, so it has log odds and some spread."""
+    return min(max(chance, _ODDS_FLOOR), 1.0 - _ODDS_FLOOR)
+
+
+def log_odds(chance: float) -> float:
+    """The log odds of a probability, which is held a millionth away from 0 and from 1."""
+    return float(np.log(held(chance) / (1.0 - held(chance))))
+
+
+def chance_of(odds: float) -> float:
+    """The probability that has these log odds."""
+    return float(np.exp(-np.logaddexp(0.0, -odds)))
+
+
+def logistic(
+    rows: Sequence[Sequence[Term]],
+    successes: Sequence[float],
+    trials: Sequence[float],
+    offsets: Sequence[float],
+    penalties: Mapping[Term, float],
+) -> dict[Term, float]:
+    """Fit a chance to counted rows: the log odds of a success in a row are the row's offset plus the
+    effects of the terms the row has, and each effect is pulled toward zero by its term's penalty.
+
+    A row is a group of ``trials`` alike in every term, of which ``successes`` succeeded, so a
+    million players count as a few hundred rows. A term's penalty is the weight of evidence saying
+    its effect is zero: a penalty of k x p x (1 - p) pulls about as hard as k trials at the chance p.
+    Every term has one, which is what makes a term that never or always succeeded come out finite.
+
+    Raises FeatureError if the sequences differ in length, a row has more successes than trials or
+    fewer than none, or a term's penalty is missing or not above 0.
+    """
+    if not len(rows) == len(successes) == len(trials) == len(offsets):
+        raise FeatureError(
+            f"logistic was handed {len(rows)} rows, {len(successes)} successes, {len(trials)} trials and "
+            f"{len(offsets)} offsets. It takes one of each for each row."
+        )
+    if any(not 0 <= won <= tried for won, tried in zip(successes, trials, strict=True)):
+        raise FeatureError("logistic was handed a row with more successes than trials, or fewer than none.")
+    terms = sorted({term for row in rows for term in row})
+    if not terms:
+        return {}
+    unpulled = [term for term in terms if not penalties.get(term, 0.0) > 0]
+    if unpulled:
+        named = ", ".join("/".join(term) for term in unpulled[:3])
+        raise FeatureError(f"logistic was handed no penalty above 0 for {named}. Every term has one.")
+    place = {term: index for index, term in enumerate(terms)}
+    design = np.zeros((len(rows), len(terms)))
+    for index, row in enumerate(rows):
+        for term in row:
+            design[index, place[term]] = 1.0
+    won, tried = np.asarray(successes, dtype=float), np.asarray(trials, dtype=float)
+    offset, pull = np.asarray(offsets, dtype=float), np.array([penalties[term] for term in terms])
+
+    def likelihood(effects: np.ndarray) -> float:
+        odds = offset + design @ effects
+        return float(np.sum(won * odds - tried * np.logaddexp(0.0, odds)) - 0.5 * np.sum(pull * effects**2))
+
+    effects = np.zeros(len(terms))
+    for _ in range(_NEWTON_STEPS):
+        chance = np.exp(-np.logaddexp(0.0, -(offset + design @ effects)))
+        slope = design.T @ (won - tried * chance) - pull * effects
+        curve = (design * (tried * chance * (1.0 - chance))[:, None]).T @ design + np.diag(pull)
+        step, *_ = np.linalg.lstsq(curve, slope, rcond=None)
+        # A full step can overshoot where a term never succeeded, so it is halved until it gains.
+        size, here = 1.0, likelihood(effects)
+        while likelihood(effects + size * step) < here and size > 1e-6:
+            size /= 2
+        # Past these log odds a chance is nothing or certain to more places than are kept.
+        moved = np.clip(effects + size * step, -_MOST_ODDS, _MOST_ODDS)
+        change, effects = float(np.max(np.abs(moved - effects))), moved
+        if change < 1e-10:
+            break
+    return {term: round(float(effect), DECIMALS) + 0.0 for term, effect in zip(terms, effects, strict=True)}
 
 
 def sample(weights: Sequence[float], k: float) -> float:

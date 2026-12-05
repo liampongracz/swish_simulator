@@ -35,7 +35,7 @@ PROBABILITY_FLOOR = 1e-6
 @dataclass(frozen=True)
 class Scored:
     """One projection set against what happened. A row about a game names no player, and a row about
-    a whole game no team."""
+    a whole game no team. ``group`` is the word its projector put on it, if it put one."""
 
     game_date: date
     game_id: str
@@ -44,6 +44,7 @@ class Scored:
     player_id: int | None
     projected: float
     actual: float
+    group: str | None = None
 
     @property
     def subject(self) -> tuple[str, str, int, int]:
@@ -96,6 +97,37 @@ class Band:
     rows: int
     given: float
     happened: float
+
+
+@dataclass(frozen=True)
+class Grouped:
+    """The rows of one group: how many, the mean probability given, the share of them in which the
+    thing happened, and their mean log loss."""
+
+    group: str
+    rows: int
+    given: float
+    happened: float
+    log_loss: float
+
+
+def calibration_by_group(rows: Iterable[Scored]) -> list[Grouped]:
+    """Set probabilities against how often the thing happened, for each group the rows were put in,
+    in the groups' order. A row in no group is left out."""
+    held: defaultdict[str, list[Scored]] = defaultdict(list)
+    for row in rows:
+        if row.group is not None:
+            held[row.group].append(row)
+    return [
+        Grouped(
+            group=group,
+            rows=len(within),
+            given=math.fsum(_probability(row) for row in within) / len(within),
+            happened=math.fsum(row.actual for row in within) / len(within),
+            log_loss=math.fsum(log_loss(row) for row in within) / len(within),
+        )
+        for group, within in sorted(held.items())
+    ]
 
 
 def calibration(rows: Iterable[Scored], bands: int = 10) -> list[Band]:

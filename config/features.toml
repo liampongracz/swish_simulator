@@ -24,7 +24,7 @@
 # only words does not. `swish features registry` shows the ID this file makes.
 
 # What changed from the registry before. It is written beside the feature set in model.feature_sets.
-description = "Step 1.2a added: injury status (A1) and the chance of playing as the league's rate for each status (A2)."
+description = "Steps 1.2a and 1.2b added: injury status and its history (A1), and the chance of playing from status, reason, hours until the tip and history (A2)."
 
 [features.A1]
 name = "Injury status"
@@ -34,13 +34,15 @@ For each player on either team's roster: what the latest injury report printed a
 cutoff says of him. His status is the report's own word (out, doubtful, questionable, probable or \
 available), or not_listed where his team filed and left him off, not_submitted where his team hasn't \
 filed yet, or no_report where no report that covers the game's date has been printed. A listed \
-player's reason category is given with it, and the age of the report in hours."""
+player's reason category is given with it, and the age of the report in hours. Beside them are the \
+games in a row he has missed going into this one, and whether he played his last game through a \
+listing as doubtful, questionable or probable."""
 purpose = """
 The starting point for the chance a player plays. From out through doubtful, questionable and \
 probable to available and not listed, each status should mean a higher chance of playing than the \
 one before. A team that hasn't filed leaves its players less certain than one that has."""
-sources = ["known_schedule", "known_injury_reports", "known_rosters"]
-window = "Latest report"
+sources = ["known_schedule", "known_games", "known_player_games", "known_injury_reports", "known_rosters"]
+window = "Latest report, and this season's games"
 models = ["availability"]
 
 [features.A2]
@@ -48,20 +50,32 @@ name = "Chance of playing"
 stage = 1
 definition = """
 The probability that each player on either team's roster is available tonight: that he plays or \
-sits by the coach's decision. At step 1.2a it is the league's rate for his injury status (A1): of the \
+sits by the coach's decision. It starts from the league's rate for his injury status (A1): of the \
 players on a team's list in a past game's box score who had that status at the morning, afternoon or \
-pre-tip cutoff of that game, the share who were available. It is refitted each Monday on the games \
+pre-tip cutoff of that game, the share who were available. A penalized logistic regression then adds \
+the reason's category, how long before the tip the cutoff is, the games he has missed in a row and \
+whether he played through a listing, each for his status. It is refitted each Monday on the games \
 before it."""
 purpose = """
 The probability the simulator samples a player in or out with. It turns a label such as questionable \
 into a number calibrated on history. A player listed as out should almost never play, and one who \
-isn't listed almost always."""
-sources = ["known_games", "known_player_games", "known_injury_reports"]
+isn't listed almost always. A questionable player should be likelier to play the closer to the tip \
+he is still listed that way, and one who played his last game through a listing likelier than one \
+newly listed. The longer a listed player has been out, the less likely he plays."""
+sources = ["known_schedule", "known_games", "known_player_games", "known_injury_reports", "known_rosters"]
 window = "This season and the one before"
 prior = "The league's rate of being available, over every player whatever his status."
-# A status's rate is pulled toward the league's by this many players.
+# A status's rate is pulled toward the league's by this many players, and a term of the regression
+# toward nothing about as hard.
 k = 50
 models = ["availability"]
+
+[features.A2.tuned]
+# The regression's three groups of terms. 1 is in use and 0 is left out, which is how each is tested:
+# the reason's category, how long before the tip, and the games missed and played through.
+use_reason = 1
+use_hours = 1
+use_history = 1
 
 [features.G1]
 name = "Rest"

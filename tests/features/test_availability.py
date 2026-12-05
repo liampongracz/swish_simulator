@@ -4,15 +4,17 @@ The rates are counted from two made-up past games whose reports and box scores a
 so each count is one a person can add up.
 """
 
+from collections import Counter
 from datetime import date, datetime
 from pathlib import Path
 
 import pytest
 
-from swish.common import FeaturesSettings, Paths
+from swish.common import FeaturesSettings, Paths, runs
 from swish.db import visit
-from swish.features import Context, build_context, read_registry
+from swish.features import Context, availability, build_context, queries, read_registry
 from swish.features.availability import STATUSES
+from swish.features.known import Known
 from swish.features.leaks import check
 from swish.parsers.sources import box_scores, injury_reports
 from tests.features.helpers import (
@@ -24,6 +26,7 @@ from tests.features.helpers import (
     add_roster_spell,
     database,
     eastern,
+    repo_registry,
 )
 from tests.features.test_team_strength import settings
 
@@ -41,19 +44,27 @@ FIRST, FIRST_DAY = "0022500560", date(2026, 1, 13)
 SECOND, SECOND_DAY = "0022500575", date(2026, 1, 15)
 # A status's rate is pulled toward the league's by this many players in these tests.
 K = 4.0
+# The two values of A1 that say what a player did in the games before.
+HISTORY = ("games_missed", "played_through")
 # A box score in which every player was inactive.
 NOBODY: dict[int, tuple[str, str | None]] = {
     player: ("inactive", None) for players in ROSTER.values() for player in players
 }
 
 
-def registry(k: float = K) -> FeaturesSettings:
-    return settings(A2={"k": k})
+# The regression's three groups of terms, all left out: the chance is then the status's rate alone.
+BY_STATUS = {"use_reason": 0.0, "use_hours": 0.0, "use_history": 0.0}
 
 
-def build(paths: Paths, cutoff: datetime = AFTERNOON, game_id: str = GAME, k: float = K) -> Context:
+def registry(k: float = K, **uses: float) -> FeaturesSettings:
+    return settings(A2={"k": k} | BY_STATUS | uses)
+
+
+def build(
+    paths: Paths, cutoff: datetime = AFTERNOON, game_id: str = GAME, k: float = K, **uses: float
+) -> Context:
     with visit(paths) as db:
-        return build_context(db, paths, read_registry(registry(k)), game_id, cutoff, cached=False)
+        return build_context(db, paths, read_registry(registry(k, **uses)), game_id, cutoff, cached=False)
 
 
 def statuses(context: Context) -> dict[int, str | None]:
@@ -336,3 +347,267 @@ def test_availability_reads_nothing_from_after_the_cutoff_or_from_the_market(pat
     found = check(paths, read_registry(registry()), AFTERNOON)
     assert found.leaks == () and found.rows_forgotten > 0
     assert statuses(build(paths))[LEBRON] == "out"
+
+
+# A1: what a player did in the games before.
+
+# The Lakers' games of the week before, oldest first, by the day of January 2026 each was played on.
+EARLIER = {"0022500540": 8, "0022500550": 10, "0022500560": 12, "0022500570": 14, "0022500580": 16}
+
+
+def history(paths: Paths, lebron: str, final: dict[str, str] | None = None) -> None:
+    """Five Lakers games before tonight's. ``lebron`` says what LeBron did in each, oldest first: P
+    played, C sat by the coach's decision, and X was inactive. ``final`` gives the status the report
+    had him at an hour before a game's tip, for the games it listed him."""
+    for (game_id, day), did in zip(EARLIER.items(), lebron, strict=True):
+        add_game(paths, game_id, date(2026, 1, day), LAKERS, NUGGETS)
+        sat = {"P": ("played", None), "C": ("dnp_coach", "DNP - Coach's Decision"), "X": ("inactive", None)}
+        box(paths, game_id, {LEBRON: sat[did]})
+        if final and game_id in final:
+            add_injury_row(
+                paths, eastern(date(2026, 1, day), 18, 30), game_id, LAKERS, "James, LeBron", final[game_id],
+                player_id=LEBRON,
+            )  # fmt: skip
+
+
+def history_of(context: Context, player_id: int = LEBRON) -> tuple[float | None, float | None]:
+    return (
+        context.number("A1", "games_missed", team_id=LAKERS, player_id=player_id),
+        context.number("A1", "played_through", team_id=LAKERS, player_id=player_id),
+    )
+
+
+@pytest.mark.parametrize(
+    ("lebron", "missed"), [("PPPPP", 0), ("PPPPX", 1), ("PXPXX", 2), ("XXXXX", 5), ("XXXXC", 0), ("XXPCX", 1)]
+)
+def test_games_missed_counts_back_to_the_last_game_he_was_available_for(
+    paths: Paths, lebron: str, missed: int
+) -> None:
+    history(paths, lebron)
+    context = build(paths)
+    assert history_of(context) == (missed, 0.0)
+    # Austin played every one of them.
+    assert history_of(context, AUSTIN) == (0.0, 0.0)
+
+
+def test_games_missed_counts_only_this_seasons_games_that_arent_preseason(paths: Paths) -> None:
+    history(paths, "PPPPP")
+    # He was inactive for a game of last season and for a preseason game of this one.
+    add_game(paths, "0022400900", date(2025, 4, 1), LAKERS, NUGGETS, season=2024)
+    box(paths, "0022400900", {LEBRON: ("inactive", None)})
+    add_game(paths, "0012500010", date(2026, 1, 18), LAKERS, NUGGETS, season_type="preseason")
+    box(paths, "0012500010", {LEBRON: ("inactive", None)})
+    assert history_of(build(paths)) == (0.0, 0.0)
+
+
+def test_a_game_counts_once_its_result_is_known(paths: Paths) -> None:
+    history(paths, "PPPPP")
+    # He was inactive last night, the 19th. That is known from 6:00 the next morning.
+    add_game(paths, "0022500610", date(2026, 1, 19), LAKERS, NUGGETS)
+    box(paths, "0022500610", {LEBRON: ("inactive", None)})
+    assert history_of(build(paths, eastern(GAME_DAY, 5, 59)))[0] == 0
+    assert history_of(build(paths, eastern(GAME_DAY, 6)))[0] == 1
+
+
+def test_he_played_through_a_listing_if_the_final_report_had_him_listed_and_he_was_available(
+    paths: Paths,
+) -> None:
+    history(paths, "PPPPP", {"0022500580": "questionable"})
+    assert history_of(build(paths)) == (0.0, 1.0)
+
+
+@pytest.mark.parametrize(
+    ("lebron", "final"),
+    [
+        # He was listed and sat.
+        ("PPPPX", {"0022500580": "questionable"}),
+        # He played, and the report had him as available, or didn't have him.
+        ("PPPPP", {"0022500580": "available"}),
+        ("PPPPP", {}),
+        # He played through a listing the game before last, and wasn't listed for the last.
+        ("PPPPP", {"0022500570": "questionable"}),
+    ],
+)
+def test_he_didnt_play_through_a_listing_otherwise(paths: Paths, lebron: str, final: dict[str, str]) -> None:
+    history(paths, lebron, final)
+    assert history_of(build(paths))[1] == 0.0
+
+
+def test_a_listing_printed_after_the_tip_or_a_game_long_ago_isnt_played_through(paths: Paths) -> None:
+    # The report listed him only after the game had tipped.
+    history(paths, "PPPPP")
+    add_injury_row(
+        paths, eastern(date(2026, 1, 16), 20), "0022500580", LAKERS, "James, LeBron", "questionable",
+        player_id=LEBRON,
+    )  # fmt: skip
+    assert history_of(build(paths))[1] == 0.0
+    # His last game was more than 30 days before, played through a listing.
+    late, day = "0022500900", date(2026, 3, 1)
+    add_game(paths, late, day, LAKERS, NUGGETS, status="scheduled")
+    printed = eastern(GAME_DAY, 18, 30)
+    add_injury_row(paths, printed, GAME, LAKERS, "James, LeBron", "questionable", player_id=LEBRON)
+    box(paths, GAME, {})
+    with visit(paths) as db:
+        context = build_context(db, paths, read_registry(registry()), late, eastern(day, 17), cached=False)
+    assert history_of(context) == (0.0, 0.0)
+
+
+Group = tuple[str, str, str | None, int, int]
+
+
+def groups_built(context: Context, band: str) -> list[Group]:
+    """The group each rostered player falls in by what A1 gave of him: the wait, his status, his
+    reason's category, the games he has missed and whether he played through a listing."""
+    found: dict[int, dict[str, str | float | None]] = {}
+    for value in context.of("A1"):
+        if value.player_id is not None:
+            found.setdefault(value.player_id, {})[value.name] = value.text or value.number
+    groups: list[Group] = []
+    for said in found.values():
+        status, reason = said["status"], said.get("reason_category")
+        assert isinstance(status, str) and (reason is None or isinstance(reason, str))
+        groups.append(
+            (band, status, reason, int(said["games_missed"] or 0), int(said["played_through"] or 0))
+        )
+    return groups
+
+
+def test_a_past_game_is_read_for_the_fit_exactly_as_it_was_built_on_its_day(paths: Paths) -> None:
+    # The same statement answers for tonight and for the fit. Here a game is built on its day, and
+    # then counted from a week later: every player must fall in the group his build put him in.
+    history(paths, "PXPXP", {"0022500570": "out", "0022500580": "probable"})
+    early, late = eastern(GAME_DAY, 9, 30), eastern(GAME_DAY, 16, 30)
+    add_injury_row(paths, early, GAME, LAKERS, "James, LeBron", "questionable", player_id=LEBRON)
+    add_injury_row(paths, early, GAME, LAKERS, "Reaves, Austin", "out", player_id=AUSTIN)
+    add_injury_row(paths, late, GAME, LAKERS, "Reaves, Austin", "out", player_id=AUSTIN)
+    tip = eastern(GAME_DAY, 19, 30)
+    built: Counter[Group] = Counter()
+    for run in runs.RUNS:
+        cutoff = runs.cutoff_of(run, GAME_DAY, tip)
+        band = availability.ahead_of(cutoff, tip)
+        assert band is not None
+        built.update(groups_built(build(paths, cutoff), band))
+    # LeBron went from questionable to not listed, having played his last game through a listing.
+    assert built["over_6h", "questionable", "injury", 0, 1] == 1
+    assert built["1h_to_6h", "not_listed", None, 0, 1] == 1
+    assert sum(built.values()) == 18
+
+    # Tonight's game is played, and a week passes.
+    box(paths, GAME, {AUSTIN: ("inactive", None)})
+    with visit(paths) as db:
+        db.execute(
+            "UPDATE core.games SET status = 'final', home_score = 110, away_score = 100, periods = 4 "
+            "WHERE game_id = ?",
+            [GAME],
+        )
+    later, later_day = "0022500700", date(2026, 1, 27)
+    add_game(paths, later, later_day, LAKERS, NUGGETS, status="scheduled")
+    game_ids: list[str] = []
+    labels: list[str] = []
+    moments: list[datetime] = []
+    ahead: list[str] = []
+    with visit(paths) as db, Known(db, eastern(later_day, 17)) as known:
+        for game_id, game_date, tip_at in known.rows(queries.GAMES_BEFORE, [2025, 2025, date(2026, 1, 26)]):
+            for run in runs.RUNS:
+                cutoff = runs.cutoff_of(run, game_date, tip_at)
+                game_ids.append(game_id)
+                labels.append(run)
+                moments.append(cutoff)
+                ahead.append((availability.ahead_of(cutoff, tip_at) or "") if game_id == GAME else "another")
+            game_ids.append(game_id)
+            labels.append("tip")
+            moments.append(tip_at)
+            ahead.append("")
+        counted = {
+            (band, status, reason, missed, int(through)): players
+            for band, status, reason, missed, through, players, _ in known.rows(
+                queries.WHO_PLAYED, [game_ids, labels, moments, ahead, availability.LOOKBACK_DAYS, 10]
+            )
+            if band != "another"
+        }
+    assert counted == dict(built)
+
+
+# A2: what the regression adds to a status's rate.
+
+
+def test_with_every_group_of_terms_left_out_the_chance_is_the_statuss_rate(paths: Paths) -> None:
+    last_week(paths)
+    add_injury_row(paths, eastern(GAME_DAY, 16, 30), GAME, LAKERS, "James, LeBron", "out", player_id=LEBRON)
+    assert chances(build(paths))[LEBRON] == round(EXPECTED["out"], 6)
+    # A group in use moves it.
+    assert chances(build(paths, use_hours=1.0))[LEBRON] != round(EXPECTED["out"], 6)
+
+
+def test_a_player_has_the_terms_of_his_status_for_the_groups_in_use() -> None:
+    standing = availability.Standing("questionable", "illness", games_missed=4, played_through=True)
+    everything = {availability.REASON: True, availability.HOURS: True, availability.HISTORY: True}
+    assert standing.terms("over_6h", everything) == [
+        ("reason", "questionable", "illness"),
+        ("ahead", "questionable", "over_6h"),
+        ("missed", "questionable", "3_to_9"),
+        ("played_through", "questionable"),
+    ]
+    assert standing.terms("over_6h", dict.fromkeys(everything, False)) == []
+    assert standing.terms("over_6h", everything | {availability.HISTORY: False}) == [
+        ("reason", "questionable", "illness"),
+        ("ahead", "questionable", "over_6h"),
+    ]
+    # A player who isn't listed has no reason, one who has missed no game has no term for it, and a
+    # game with no tip time has none for the wait.
+    assert availability.Standing("not_listed").terms(None, everything) == []
+
+
+def test_the_bands_of_the_wait_and_of_the_games_missed() -> None:
+    tip = eastern(GAME_DAY, 19, 30)
+    assert availability.ahead_of(eastern(GAME_DAY, 10), tip) == "over_6h"
+    assert availability.ahead_of(eastern(GAME_DAY, 13, 30), tip) == "over_6h"
+    assert availability.ahead_of(eastern(GAME_DAY, 13, 31), tip) == "1h_to_6h"
+    assert availability.ahead_of(eastern(GAME_DAY, 18, 30), tip) == "1h_to_6h"
+    assert availability.ahead_of(eastern(GAME_DAY, 19, 15), tip) == "within_1h"
+    assert availability.ahead_of(eastern(GAME_DAY, 10), None) is None
+    assert [availability.missed_band(games) for games in (0, 1, 2, 3, 9, 10, 40)] == [
+        None, "1_to_2", "1_to_2", "3_to_9", "3_to_9", "10_or_more", "10_or_more",
+    ]  # fmt: skip
+
+
+def test_with_hardly_a_pull_a_statuss_chance_at_each_wait_is_its_own_rate(paths: Paths) -> None:
+    # Five games before the Monday. In each LeBron was questionable in the morning. In the first he
+    # was ruled out by the afternoon and sat, in the second he was cleared and played, and in the
+    # other three he stayed questionable and played twice.
+    plays = {"0022500540": "X", "0022500550": "P", "0022500560": "P", "0022500570": "X", "0022500580": "P"}
+    later = {"0022500540": "out", "0022500550": "available"}
+    for game_id, day in EARLIER.items():
+        add_game(paths, game_id, date(2026, 1, day), LAKERS, NUGGETS)
+        box(paths, game_id, {} if plays[game_id] == "P" else {LEBRON: ("inactive", None)})
+        for hour, status in ((9, "questionable"), (16, later.get(game_id, "questionable"))):
+            add_injury_row(
+                paths, eastern(date(2026, 1, day), hour, 30), game_id, LAKERS, "James, LeBron", status,
+                player_id=LEBRON,
+            )  # fmt: skip
+    for hour in (9, 16):
+        printed = eastern(GAME_DAY, hour, 30)
+        add_injury_row(paths, printed, GAME, LAKERS, "James, LeBron", "questionable", player_id=LEBRON)
+    # In the morning 3 of the 5 questionable played. In the afternoon and before the tip, 2 of 3.
+    hardly = 1e-6
+    assert chances(build(paths, MORNING, k=hardly, use_hours=1.0))[LEBRON] == pytest.approx(3 / 5, abs=1e-5)
+    assert chances(build(paths, AFTERNOON, k=hardly, use_hours=1.0))[LEBRON] == pytest.approx(2 / 3, abs=1e-5)
+    # Without the wait, it is 7 of the 11 at any hour.
+    assert chances(build(paths, MORNING, k=hardly))[LEBRON] == pytest.approx(7 / 11, abs=1e-5)
+    # With the registry's pull, each lands between its own rate and the status's.
+    morning = chances(build(paths, MORNING, k=2.0, use_hours=1.0))[LEBRON]
+    by_status = chances(build(paths, MORNING, k=2.0))[LEBRON]
+    assert morning is not None and by_status is not None and 3 / 5 < morning < by_status
+
+
+def test_availability_with_every_group_in_use_reads_nothing_from_after_the_cutoff(paths: Paths) -> None:
+    history(paths, "PXPXP", {"0022500570": "out", "0022500580": "probable"})
+    add_injury_row(paths, eastern(GAME_DAY, 16, 30), GAME, LAKERS, "James, LeBron", "out", player_id=LEBRON)
+    add_injury_row(
+        paths, eastern(GAME_DAY, 18, 30), GAME, LAKERS, "James, LeBron", "available", player_id=LEBRON
+    )
+    box(paths, GAME, {AUSTIN: ("inactive", None)})
+    add_game(paths, "0022500630", date(2026, 1, 22), NUGGETS, LAKERS)
+    box(paths, "0022500630", {RUI: ("inactive", None)})
+    found = check(paths, read_registry(repo_registry()), AFTERNOON)
+    assert found.leaks == () and found.rows_forgotten > 0
