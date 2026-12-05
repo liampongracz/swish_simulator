@@ -29,8 +29,20 @@ RECORD_WAIT_SECONDS = 1.0
 # A wait this long is also sent to the program's log, with the name of the program that was waited for.
 LONG_WAIT_SECONDS = 30.0
 
+# How every connection swish opens is set up.
+#
 # Every extension swish uses is built into DuckDB. It must never fetch one from the network mid-job.
-CONFIG: dict[str, str | bool | int | float | list[str]] = {"autoinstall_known_extensions": False}
+#
+# DuckDB 2.0.0 works out a part of a statement once when the statement uses it twice, and can then
+# hand one use a column that belongs to the other. A view that joins a table twice, read by the two
+# halves of a UNION ALL, gave the away team the home team's rest days: a wrong answer with no error,
+# and only for some sizes of table. That step is switched off, which costs a little time on such
+# statements and nothing else. tests/db/test_door.py has the statement, and fails for as long as the
+# step is wrong, which is how we will know a later DuckDB has put it right.
+CONFIG: dict[str, str | bool | int | float | list[str]] = {
+    "autoinstall_known_extensions": False,
+    "disabled_optimizers": "common_subplan",
+}
 
 # Threads of one program take turns here; programs take turns on the lock file.
 _registry = threading.Lock()
