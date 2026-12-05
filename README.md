@@ -38,6 +38,12 @@ morning chain. `swish parse pregame` reads the pre-game files that wait, every m
 lane. `swish parse rebuild` empties every table the parsers fill, loads it again from the archive, and
 says how long that took and whether each table came back the same.
 
+The feature builder has its frame (step FB1): one entry point that takes a game and a cutoff and gives
+the game's features from what was known by then, a registry that declares every feature in
+`config/features.toml`, and a cache. One feature runs through it so far, each team's rest, and no model
+reads it yet. `swish features registry` lists the features and `swish features build` builds one game's.
+See `src/swish/features/README.md` for the steps still to come.
+
 ## Where things are
 
 | Folder | What it holds |
@@ -290,6 +296,8 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish live collect backfill reference` | Fetches past seasons' reference data from the NBA into the live archive: team rosters and season totals from 2010-11, the draft combine from 2000-01, the draft history and the list of every player, then the details of each player no roster lists. `--dry-run` prints the files and fetches nothing. `--season` narrows it. Stopped and run again, it fetches nothing twice |
 | `uv run swish collect audit --from 2026-11-09 --to 2026-11-15` | Reads the saved game files of those dates and reports a play-by-play whose final score differs from the box score's, a tracking box score of zeros, a file the archive has no good copy of, and a row of the list of known gaps that no longer holds. Fetches nothing. `--all` also lists what the list already has |
 | `uv run swish collect gaps` | Shows the game files that are missing or incomplete and being asked for again each day, and the ones swish has added to the list of known gaps by itself. Then loads the whole list into the database |
+| `uv run swish features registry` | Lists every feature the registry declares, and names the feature set they make. Says where the registry and the code differ |
+| `uv run swish features build GAME_ID --at "2026-12-05 17:00"` | Builds one game's features as they stood at a cutoff, Eastern time, and says what was built. `--values` prints every value, and `--fresh` works them out again |
 | `uv run swish archive status` | Where the raw archive is, and the files for each source and endpoint. In dev it is the live archive, and `--scratch` shows dev's own |
 | `uv run swish archive ls` and `show` | Lists archive files, and prints one unzipped. `--scratch` in dev looks in dev's own archive |
 | `uv run swish archive sync` | Adds a manifest row for every archive file that lacks one. `--dry-run` changes nothing. In dev it fills dev's database from the live archive, and `--rebuild` first empties dev's list of files, which may still hold dev's own from before |

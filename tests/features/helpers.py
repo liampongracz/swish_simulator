@@ -1,0 +1,179 @@
+"""What the feature tests share: a small database with rows put in by hand, and ways to plant a
+feature that exists only for one test."""
+
+import tomllib
+from collections.abc import Iterable
+from datetime import UTC, date, datetime, time
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from swish.common import EASTERN, FeatureSettings, FeaturesSettings, Paths
+from swish.db import load_seeds, migrate, transaction, visit
+from swish.features import Value, define
+from swish.features.define import Asked, Build, Definition
+from swish.parsers.builders import schedule_context
+from tests.helpers import REPO_ROOT, repo_paths
+
+LAKERS, NUGGETS, KNICKS, CELTICS = 1610612747, 1610612743, 1610612752, 1610612738
+# Each team's own arena, by its ID in ref.venues.
+HOME_OF = {LAKERS: 1000069, NUGGETS: 1000046, KNICKS: 30, CELTICS: 17}
+
+LOADED = datetime(2026, 12, 1, 12, tzinfo=UTC)
+# The columns every loaded row ends with: where it came from and when it was written.
+_FROM = ("nba_stats", 1, 1, LOADED)
+
+
+def eastern(day: date, hour: int, minute: int = 0, second: int = 0) -> datetime:
+    """A moment on the Eastern clock."""
+    return datetime.combine(day, time(hour, minute, second), tzinfo=EASTERN)
+
+
+def database(home: Path) -> Paths:
+    """A database with every migration applied and every seed file loaded, and no games."""
+    paths = repo_paths(home)
+    migrate(paths)
+    load_seeds(paths)
+    return paths
+
+
+def repo_registry() -> FeaturesSettings:
+    """The repository's own registry file."""
+    return FeaturesSettings.model_validate(
+        tomllib.loads((REPO_ROOT / "config" / "features.toml").read_text(encoding="utf-8"))
+    )
+
+
+def add_game(
+    paths: Paths,
+    game_id: str,
+    day: date,
+    away: int,
+    home: int,
+    *,
+    status: str = "final",
+    score: tuple[int, int] | None = (100, 110),
+    season: int = 2025,
+    tip_hour: int = 19,
+) -> None:
+    """Put a game on the schedule as the schedule parser would, with a row for each team. ``score`` is
+    the away team's points and the home team's. Each team's rest and travel are then worked out."""
+    tip = eastern(day, tip_hour, 30).astimezone(UTC)
+    away_score, home_score = score if score and status == "final" else (None, None)
+    load_status = "box_only" if away_score is not None else "none"
+    first = [game_id, season, day, tip, home, away, HOME_OF[home], status, home_score, away_score, LOADED]
+    with visit(paths) as db, transaction(db):
+        db.execute(
+            """
+            INSERT INTO core.games (
+                game_id, season, season_type, is_cup, game_date, tip_at, home_team_id, away_team_id,
+                venue_id, is_neutral_site, status, home_score, away_score, schedule_known_at, load_status,
+                source, source_file_id, parser_version, loaded_at
+            ) VALUES (?, ?, 'regular', FALSE, ?, ?, ?, ?, ?, FALSE, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [*first, load_status, *_FROM],
+        )
+        for team, other, is_home, points in ((home, away, True, home_score), (away, home, False, away_score)):
+            db.execute(
+                """
+                INSERT INTO core.team_games (
+                    game_id, team_id, opponent_team_id, is_home, points,
+                    source, source_file_id, parser_version, loaded_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [game_id, team, other, is_home, points, *_FROM],
+            )
+    schedule_context.build(paths)
+
+
+def add_player_game(paths: Paths, game_id: str, player_id: int, team_id: int, seconds: int = 1800) -> None:
+    """Put one player's line in a game's box score."""
+    with visit(paths) as db:
+        db.execute(
+            """
+            INSERT INTO core.player_games (
+                game_id, player_id, team_id, is_starter, status, seconds, points,
+                source, source_file_id, parser_version, loaded_at
+            ) VALUES (?, ?, ?, TRUE, 'played', ?, 20, ?, ?, ?, ?)
+            """,
+            [game_id, player_id, team_id, seconds, *_FROM],
+        )
+
+
+def add_injury_row(
+    paths: Paths, report_at: datetime, game_id: str, team_id: int, name: str, status: str = "out"
+) -> None:
+    """Put one row of one injury report in the database."""
+    with visit(paths) as db:
+        db.execute(
+            """
+            INSERT INTO pregame.injury_reports (
+                report_at, game_id, team_id, player_name_raw, status, reason, reason_category,
+                source, source_file_id, parser_version, loaded_at
+            ) VALUES (?, ?, ?, ?, ?, 'Injury/Illness - Left Knee; Soreness', 'injury', ?, ?, ?, ?)
+            """,
+            [report_at, game_id, team_id, name, status, *_FROM],
+        )
+
+
+def add_lineup_row(
+    paths: Paths,
+    known_at: datetime,
+    game_id: str,
+    team_id: int,
+    player_id: int,
+    lineup_type: str = "expected",
+) -> None:
+    """Put one player of one version of a team's posted lineup in the database."""
+    with visit(paths) as db:
+        db.execute(
+            """
+            INSERT INTO pregame.lineups (
+                game_id, team_id, player_id, lineup_type, is_starter, is_active, known_at, is_backfill,
+                source, source_file_id, parser_version, loaded_at
+            ) VALUES (?, ?, ?, ?, TRUE, NULL, ?, FALSE, ?, ?, ?, ?)
+            """,
+            [game_id, team_id, player_id, lineup_type, known_at, *_FROM],
+        )
+
+
+def entry(**change: Any) -> FeatureSettings:
+    """A registry entry for a feature that exists only in a test."""
+    fields: dict[str, Any] = {
+        "name": "A test's feature",
+        "stage": 1,
+        "definition": "Whatever the test says.",
+        "purpose": "To test the frame.",
+        "sources": ["known_schedule"],
+        "window": "Current",
+        "models": ["baseline"],
+    }
+    return FeatureSettings(**(fields | change))
+
+
+def registry_with(features: dict[str, FeatureSettings], *, keep: bool = True) -> FeaturesSettings:
+    """The repository's registry with a test's entries added, or only the test's."""
+    kept = dict(repo_registry().features) if keep else {}
+    return FeaturesSettings(description="A test's registry.", features=kept | features)
+
+
+def plant(
+    monkeypatch: pytest.MonkeyPatch,
+    feature_id: str,
+    build: Build,
+    *,
+    needs: tuple[str, ...] = (),
+    tuned: tuple[str, ...] = (),
+) -> None:
+    """Give a feature code for the length of one test, as ``@feature`` would."""
+    monkeypatch.setitem(define._DEFINED, feature_id, Definition(feature_id, build, needs, tuned))
+
+
+def one_value(number: float = 1.0) -> Build:
+    """The code of a feature that gives one value about the game and reads nothing."""
+
+    def build(asked: Asked) -> Iterable[Value]:
+        return [asked.value("number", number)]
+
+    return build

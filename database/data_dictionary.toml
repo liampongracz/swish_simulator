@@ -720,3 +720,45 @@ outcome = "home, away, over, under, yes or no, or for the market on how the firs
 line = "Spread, total or prop line. A spread is from the side of the outcome's team. Null for a moneyline and a yes-or-no prop"
 price_decimal = "Decimal odds: what a stake of 1 returns, the stake included"
 price_american = "American odds as received"
+
+[model.feature_sets]
+about = "One row per version of the feature definitions. The feature builder adds a row the first time it builds with a registry it hasn't seen, so every cached feature file and every fitted model can be traced to the definitions behind it."
+key = ["feature_set_id"]
+
+[model.feature_sets.columns]
+feature_set_id = "fs_ and the first 12 characters of a hash of what the registry says that can change a value: which features there are, and each one's stage, version, half-life, k and tuned numbers"
+code_commit = "Repository commit that first built with it. Null where git couldn't say"
+description = "What changed from the previous version, as the registry file says"
+cache_path = "Folder of cached Parquet feature files, below the data folder"
+created_at = "When the row was written"
+
+[api.game_context]
+about = "One row per game with what the schedule says of it: when and where it is played, and how rested each team is and how far it has come. The feature builder and the UI read it. It holds nothing from the market schema and nothing a game's result adds."
+key = ["game_id"]
+
+[api.game_context.columns]
+game_id = "NBA game ID"
+season = "Starting year, such as 2025 for 2025-26"
+season_type = "preseason, regular, cup_final, play_in or playoffs"
+is_cup = "NBA Cup game"
+game_date = "Eastern date"
+tip_at = "Scheduled tip"
+status = "scheduled, in_progress, final or postponed, as the newest schedule has it. A program that works at a cutoff must not read it for a game that hadn't been played by then"
+home_team_id = "Home team"
+away_team_id = "Away team"
+is_neutral_site = "Neutral or international site"
+venue_id = "Arena, in ref.venues. Null where the arena isn't in the seed file, and then so is every venue column"
+venue_name = "The arena's newest name"
+venue_city = "City"
+venue_latitude = "For travel distance"
+venue_longitude = "For travel distance"
+venue_elevation_ft = "For altitude effects"
+venue_timezone = "Time zone name, such as America/Denver"
+home_rest_days = "Days from the home team's previous game of the season to this one. Null for its first game"
+home_is_back_to_back = "Second night of a back-to-back for the home team"
+home_travel_miles = "Straight-line distance from the arena of the home team's previous game"
+home_tz_shift_hours = "Hours this arena's clock is ahead of the arena of the home team's previous game; negative going west"
+away_rest_days = "Days from the away team's previous game of the season to this one. Null for its first game"
+away_is_back_to_back = "Second night of a back-to-back for the away team"
+away_travel_miles = "Straight-line distance from the arena of the away team's previous game"
+away_tz_shift_hours = "Hours this arena's clock is ahead of the arena of the away team's previous game; negative going west"

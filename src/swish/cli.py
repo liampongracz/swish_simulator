@@ -17,6 +17,7 @@ from swish.collectors import cli as collectors_cli
 from swish.common import StartupError, SwishError, start
 from swish.common import cli as common_cli
 from swish.db import cli as db_cli
+from swish.features import cli as features_cli
 from swish.parsers import cli as parsers_cli
 from swish.scheduler import cli as scheduler_cli
 
@@ -99,6 +100,7 @@ def create_app() -> typer.Typer:
     new_app.add_typer(archive_cli.app, name="archive")
     new_app.add_typer(collectors_cli.app, name="collect")
     new_app.add_typer(parsers_cli.app, name="parse")
+    new_app.add_typer(features_cli.app, name="features")
     return new_app
 
 

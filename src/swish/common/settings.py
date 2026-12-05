@@ -480,6 +480,65 @@ class ParsersSettings(SettingsModel):
     odds: OddsParserSettings = OddsParserSettings()
 
 
+# The models a feature can feed: the components of model.model_versions.
+ModelComponent = Literal[
+    "baseline",
+    "availability",
+    "minutes",
+    "rotation",
+    "possession",
+    "lineup_effects",
+    "state",
+    "context",
+    "spread",
+    "reconciliation",
+    "fitted_features",
+    "pricer",
+]
+# A feature's letter and number in the catalog of the Features tab, such as C3 or P1.
+_FEATURE_ID = r"^[A-IP][1-9][0-9]?$"
+_SNAKE_NAME = r"^[a-z][a-z0-9_]*$"
+_Words = Annotated[str, Field(min_length=1)]
+
+
+class FeatureSettings(SettingsModel):
+    """One feature of the catalog, as the registry declares it."""
+
+    name: _Words
+    # The stage it enters at: 1 the baseline, 2 the stint simulator, 3 the possession simulator.
+    stage: Literal[1, 2, 3]
+    # How it is computed, and which draw it informs with the direction its effect should have. The
+    # purpose is written down before the feature is tested.
+    definition: _Words
+    purpose: _Words
+    # The views of the feature builder's reader that its code reads. Reading any other stops the build.
+    sources: Annotated[list[Annotated[str, Field(pattern=r"^known_[a-z0-9_]+$")]], Field(min_length=1)]
+    # Its recency window in words, such as "Current" or "Two seasons",
+    window: _Words
+    # and, where its games are weighted by age, the number of games after which a game counts half.
+    half_life_games: Annotated[float, Field(gt=0)] | None = None
+    # The prior it shrinks toward, in words, and the number of opportunities at which the estimate is
+    # half the player's own rate and half the prior.
+    prior: _Words | None = None
+    k: Annotated[float, Field(gt=0)] | None = None
+    # The models that use it.
+    models: Annotated[list[ModelComponent], Field(min_length=1)]
+    # Raise by one whenever the code that computes it changes what it gives.
+    version: Annotated[int, Field(ge=1)] = 1
+    # Every feature starts as a candidate. A dropped feature stays declared and is no longer built.
+    status: Literal["candidate", "kept", "dropped"] = "candidate"
+    # Any further numbers its code is tuned by, each by the name the code asks for.
+    tuned: dict[Annotated[str, Field(pattern=_SNAKE_NAME)], float] = {}
+
+
+class FeaturesSettings(SettingsModel):
+    """``config/features.toml``: the feature registry. Every feature is declared once here."""
+
+    # What changed from the registry before. It is written beside the feature set in the database.
+    description: _Words
+    features: dict[Annotated[str, Field(pattern=_FEATURE_ID)], FeatureSettings] = {}
+
+
 class Settings(SettingsModel):
     """Every setting. ``local`` is the outside file; each other field is ``config/<field>.toml``.
 
@@ -491,6 +550,7 @@ class Settings(SettingsModel):
     # Its file must exist like any other. The default only spares a test that builds Settings by hand.
     jobs: JobsSettings = JobsSettings()
     parsers: ParsersSettings = ParsersSettings()
+    features: FeaturesSettings = FeaturesSettings(description="No features yet.")
 
 
 @overload

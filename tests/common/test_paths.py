@@ -1,5 +1,6 @@
 """Paths come from SWISH_HOME and SWISH_ENV, and one environment can't write another's data."""
 
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -119,3 +120,18 @@ def test_another_environments_paths_are_for_reading_only(home: Path) -> None:
             live.writable(target)
     # Its own environment's paths are the same paths, and still its own to write.
     assert dev.for_reading(Environment.DEV).writable(dev.database_file) == dev.database_file
+
+
+def test_a_feature_file_is_named_for_its_feature_set_game_cutoff_and_stage(home: Path) -> None:
+    paths = make_paths(home, Environment.DEV)
+    cutoff = datetime(2026, 1, 20, 17, tzinfo=timezone(timedelta(hours=-5)))
+    file = paths.feature_file("fs_0123456789ab", 2025, "0022500615", cutoff, 1)
+    assert file == (
+        home / "data/dev/features/fs_0123456789ab/2025/0022500615/20260120T220000Z.stage1.parquet"
+    )
+    assert file.is_relative_to(paths.feature_set_folder("fs_0123456789ab"))
+    # A cutoff is kept to the fraction of a second it was given with, so two cutoffs never share a file.
+    exact = datetime(2026, 1, 20, 22, 0, 0, 250000, tzinfo=UTC)
+    assert paths.feature_file("fs_0123456789ab", 2025, "0022500615", exact, 2).name == (
+        "20260120T220000.250000Z.stage2.parquet"
+    )

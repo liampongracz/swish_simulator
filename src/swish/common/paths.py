@@ -3,7 +3,7 @@
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 from swish.common.environment import ENV_VARIABLE, Environment, current_environment
@@ -232,7 +232,23 @@ class Paths:
 
     @property
     def features(self) -> Path:
+        """The feature cache: one folder for each feature set."""
         return self.data / "features"
+
+    def feature_set_folder(self, feature_set_id: str) -> Path:
+        """The cached feature files of one feature set."""
+        return self.features / feature_set_id
+
+    def feature_file(
+        self, feature_set_id: str, season: int, game_id: str, cutoff: datetime, stage: int
+    ) -> Path:
+        """The features of one game as they stood at one cutoff, built for one stage."""
+        moment = cutoff.astimezone(UTC)
+        stamp = moment.strftime("%Y%m%dT%H%M%S") + (
+            f".{moment.microsecond:06d}" if moment.microsecond else ""
+        )
+        name = f"{stamp}Z.stage{stage}.parquet"
+        return self.feature_set_folder(feature_set_id) / str(season) / game_id / name
 
     @property
     def contexts(self) -> Path:

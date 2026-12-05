@@ -1,0 +1,41 @@
+# The feature registry. The design is in the Features tab, section "How every feature is built".
+#
+# Every feature the builder computes is declared once here, under its letter and number in the catalog.
+# A program stops when it starts if an entry has a key it doesn't know, and the feature builder stops
+# if an entry and the code disagree: a feature here with no code, code with no entry, a source the
+# reader doesn't have or a tuned number one side has and the other lacks.
+#
+# An entry has:
+#   name, stage      the catalog's name, and the stage it enters at: 1, 2 or 3
+#   definition       how it is computed
+#   purpose          the draw it informs and the direction its effect should have, written before it is tested
+#   sources          the reader's views its code reads
+#   window           its recency window, in words
+#   half_life_games  where its games are weighted by age, the number of games after which one counts half
+#   prior, k         what it shrinks toward, and how many opportunities weigh as much as the prior
+#   models           the models that use it
+#   version          raise by one whenever its code changes what it gives
+#   status           candidate, kept or dropped. A dropped feature is no longer built
+#   tuned            any further numbers its code is tuned by
+#
+# The half-lives, k and tuned numbers here are settings: chosen once on the development seasons, then
+# changed only by a commit. Changing one, raising a version, or adding or dropping a feature makes a new
+# feature set, with a new ID, so every projection can be traced to the definitions behind it. Changing
+# only words does not. `swish features registry` shows the ID this file makes.
+
+# What changed from the registry before. It is written beside the feature set in model.feature_sets.
+description = "The first feature set: rest (G1), built with the frame in step FB1."
+
+[features.G1]
+name = "Rest"
+stage = 1
+definition = """
+For each team: the days since its previous game of the season, whether this is the second night of a \
+back-to-back, whether it is the team's third game in four nights, and its games in the seven days \
+before. Games of any kind count, preseason included, and postponed games don't."""
+purpose = """
+Tired teams shoot slightly worse and coaches trim minutes. Less rest should lower the team's margin \
+and its regulars' minutes. The effects are fitted on margin, pace and accuracy."""
+sources = ["known_team_schedule"]
+window = "Current"
+models = ["baseline", "context"]

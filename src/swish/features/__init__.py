@@ -1,1 +1,24 @@
-"""The feature builder, with one module for each feature group of the catalog."""
+"""The feature builder, with one module for each feature group of the catalog.
+
+Other components may call what is listed here. ``build_context`` is the one entry point: a game and a
+cutoff in, the game's context out.
+"""
+
+from swish.features.builder import STAGES, build_context
+from swish.features.context import Context, Game, Value
+from swish.features.errors import FeatureError
+from swish.features.registry import Declared, Registry, feature_set_id, read_registry, record_feature_set
+
+__all__ = [
+    "STAGES",
+    "Context",
+    "Declared",
+    "FeatureError",
+    "Game",
+    "Registry",
+    "Value",
+    "build_context",
+    "feature_set_id",
+    "read_registry",
+    "record_feature_set",
+]

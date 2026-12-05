@@ -1,0 +1,230 @@
+"""The reader: only what was known at the cutoff gets through."""
+
+import inspect
+import re
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from swish.common import Paths
+from swish.db import visit
+from swish.features import FeatureError, queries
+from swish.features.known import VIEWS, Known, results_through, views_named
+from tests.features.helpers import (
+    CELTICS,
+    KNICKS,
+    LAKERS,
+    NUGGETS,
+    add_game,
+    add_injury_row,
+    add_lineup_row,
+    add_player_game,
+    database,
+    eastern,
+)
+from tests.helpers import REPO_ROOT
+
+GAME_DAY = date(2026, 1, 20)
+SECOND = timedelta(seconds=1)
+
+
+@pytest.fixture
+def paths(home: Path) -> Paths:
+    return database(home)
+
+
+def known_rows(paths: Paths, cutoff: datetime, sql: str) -> list[tuple[object, ...]]:
+    with visit(paths) as db, Known(db, cutoff) as known:
+        return known.rows(sql)
+
+
+def test_results_count_from_six_in_the_morning_eastern_on_the_day_after() -> None:
+    assert results_through(eastern(date(2026, 1, 21), 5, 59, 59)) == date(2026, 1, 19)
+    assert results_through(eastern(date(2026, 1, 21), 6)) == date(2026, 1, 20)
+    assert results_through(eastern(date(2026, 1, 21), 23, 59, 59)) == date(2026, 1, 20)
+    # The cutoff is one moment, whatever zone it is written in: 11:00 UTC is 6:00 AM Eastern in winter.
+    assert results_through(datetime(2026, 1, 21, 11, tzinfo=UTC)) == date(2026, 1, 20)
+    assert results_through(datetime(2026, 1, 21, 10, 59, 59, tzinfo=UTC)) == date(2026, 1, 19)
+    # In summer time 6:00 AM Eastern is 10:00 UTC.
+    assert results_through(datetime(2026, 4, 2, 10, tzinfo=UTC)) == date(2026, 4, 1)
+
+
+def test_a_games_result_is_read_from_the_morning_after_and_not_a_second_before(paths: Paths) -> None:
+    add_game(paths, "0022500615", GAME_DAY, LAKERS, NUGGETS, score=(106, 111))
+    add_player_game(paths, "0022500615", 2544, LAKERS)
+    morning_after = eastern(GAME_DAY + timedelta(days=1), 6)
+
+    for view in ("known_games", "known_team_games", "known_player_games"):
+        assert known_rows(paths, morning_after - SECOND, f"SELECT game_id FROM {view}") == []
+    # The evening of the game itself, long after its tip, is still too soon.
+    assert known_rows(paths, eastern(GAME_DAY, 23, 59), "SELECT game_id FROM known_games") == []
+
+    assert known_rows(paths, morning_after, "SELECT game_id, away_score, home_score FROM known_games") == [
+        ("0022500615", 106, 111)
+    ]
+    assert known_rows(
+        paths, morning_after, "SELECT team_id, points FROM known_team_games ORDER BY points"
+    ) == [(LAKERS, 106), (NUGGETS, 111)]
+    assert known_rows(paths, morning_after, "SELECT player_id, seconds FROM known_player_games") == [
+        (2544, 1800)
+    ]
+
+
+def test_a_game_that_is_not_final_has_no_result_to_read(paths: Paths) -> None:
+    add_game(paths, "0022500615", GAME_DAY, LAKERS, NUGGETS, status="postponed")
+    add_game(paths, "0022500616", GAME_DAY, KNICKS, CELTICS, status="scheduled")
+    assert known_rows(paths, eastern(date(2026, 3, 1), 10), "SELECT game_id FROM known_games") == []
+
+
+def test_a_report_printed_at_the_cutoff_is_read_and_one_a_second_later_is_not(paths: Paths) -> None:
+    add_game(paths, "0022500615", GAME_DAY, LAKERS, NUGGETS, status="scheduled")
+    cutoff = eastern(GAME_DAY, 17)
+    add_injury_row(paths, cutoff - timedelta(hours=1), "0022500615", LAKERS, "James, LeBron", "questionable")
+    add_injury_row(paths, cutoff, "0022500615", LAKERS, "James, LeBron", "doubtful")
+    add_injury_row(paths, cutoff + SECOND, "0022500615", LAKERS, "James, LeBron", "out")
+
+    sql = "SELECT status FROM known_injury_reports ORDER BY report_at"
+    assert known_rows(paths, cutoff, sql) == [("questionable",), ("doubtful",)]
+    assert known_rows(paths, cutoff + SECOND, sql) == [("questionable",), ("doubtful",), ("out",)]
+    assert known_rows(paths, cutoff - SECOND, sql) == [("questionable",)]
+
+
+def test_a_lineup_known_at_the_cutoff_is_read_and_one_a_second_later_is_not(paths: Paths) -> None:
+    add_game(paths, "0022500615", GAME_DAY, LAKERS, NUGGETS, status="scheduled")
+    cutoff = eastern(GAME_DAY, 19, 10)
+    add_lineup_row(paths, cutoff, "0022500615", LAKERS, 2544, "expected")
+    add_lineup_row(paths, cutoff + SECOND, "0022500615", LAKERS, 2544, "confirmed")
+
+    sql = "SELECT lineup_type FROM known_lineups ORDER BY known_at"
+    assert known_rows(paths, cutoff, sql) == [("expected",)]
+    assert known_rows(paths, cutoff + SECOND, sql) == [("expected",), ("confirmed",)]
+    assert known_rows(paths, cutoff - SECOND, sql) == []
+
+
+def test_the_schedule_is_known_ahead_and_holds_no_result(paths: Paths) -> None:
+    add_game(paths, "0022500615", GAME_DAY, LAKERS, NUGGETS, score=(106, 111))
+    add_game(paths, "0022500700", date(2026, 2, 1), NUGGETS, LAKERS, status="scheduled")
+    long_before = eastern(date(2025, 10, 1), 10)
+
+    assert known_rows(paths, long_before, "SELECT game_id FROM known_schedule ORDER BY game_id") == [
+        ("0022500615",),
+        ("0022500700",),
+    ]
+    assert known_rows(
+        paths,
+        long_before,
+        "SELECT game_id, is_home, rest_days FROM known_team_schedule WHERE team_id = ?".replace(
+            "?", str(LAKERS)
+        )
+        + " ORDER BY game_date",
+    ) == [("0022500615", False, None), ("0022500700", True, 12)]
+
+    with visit(paths) as db, Known(db, long_before):
+        for view in ("known_schedule", "known_team_schedule"):
+            columns = {name for name, *_ in db.execute(f"DESCRIBE {view}").fetchall()}
+            assert not columns & {"status", "home_score", "away_score", "points", "periods", "load_status"}
+
+
+def test_a_game_counts_as_postponed_only_once_its_day_has_passed(paths: Paths) -> None:
+    add_game(paths, "0022500615", GAME_DAY, LAKERS, NUGGETS, status="postponed")
+    sql = "SELECT is_postponed FROM known_schedule"
+    team_sql = "SELECT DISTINCT is_postponed FROM known_team_schedule"
+
+    for cutoff, postponed in (
+        (eastern(GAME_DAY, 17), False),
+        (eastern(GAME_DAY + timedelta(days=1), 6), True),
+    ):
+        assert known_rows(paths, cutoff, sql) == [(postponed,)]
+        assert known_rows(paths, cutoff, team_sql) == [(postponed,)]
+
+
+def test_no_view_carries_when_or_from_where_a_row_was_loaded(paths: Paths) -> None:
+    # A rebuilt database has the same rows with new load times. A context must not change with them.
+    with visit(paths) as db, Known(db, eastern(GAME_DAY, 17)):
+        for view in sorted(VIEWS):
+            columns = {name for name, *_ in db.execute(f"DESCRIBE {view}").fetchall()}
+            assert not columns & {"loaded_at", "source", "source_file_id", "parser_version"}, view
+
+
+def test_a_statement_may_name_the_readers_views_and_nothing_else_of_the_database() -> None:
+    assert views_named("SELECT * FROM known_games JOIN known_team_games USING (game_id)") == {
+        "known_games",
+        "known_team_games",
+    }
+    assert views_named("SELECT 1") == set()
+    for reaching in (
+        "SELECT * FROM core.games",
+        'SELECT * FROM "pregame" . injury_reports',
+        "FROM Api.game_context",
+    ):
+        with pytest.raises(FeatureError, match="reads history only through the reader's views"):
+            views_named(reaching)
+    with pytest.raises(FeatureError, match="known_odds, which the reader doesn't have"):
+        views_named("SELECT * FROM known_odds")
+
+
+def test_a_statement_that_reaches_past_the_reader_is_refused_before_it_runs(paths: Paths) -> None:
+    with visit(paths) as db, Known(db, eastern(GAME_DAY, 17)) as known:
+        with pytest.raises(FeatureError, match=r"names core\.games"):
+            known.rows("SELECT game_id FROM core.games")
+        assert known.read == set()
+        known.rows("SELECT game_id FROM known_games")
+        assert known.read == {"known_games"}
+
+
+def test_every_statement_a_feature_runs_names_only_the_readers_views() -> None:
+    # The statements of the frame itself: the reader's variables and views, the feature sets and the cache.
+    frame = {"SET_UTC", "SET_CUTOFF", "SET_RESULTS_THROUGH", "CLEAR_CUTOFF", "CLEAR_RESULTS_THROUGH"}
+    frame |= {"OPEN_CUTOFF", "RECORD_FEATURE_SET", "READ_VALUES"}
+    statements = {
+        name: value
+        for name, value in vars(queries).items()
+        if isinstance(value, str) and not name.startswith("__") and name not in frame
+    }
+    assert "REST" in statements and "GAME" in statements
+    for name, sql in statements.items():
+        assert views_named(sql), f"queries.{name} reads none of the reader's views."
+
+
+def test_only_the_frame_opens_the_database() -> None:
+    # A feature's module is handed a reader. It has no connection of its own to read past the cutoff with.
+    frame = {"builder.py", "cache.py", "cli.py", "known.py", "registry.py"}
+    opens = re.compile(r"^\s*(import duckdb|from duckdb|from swish\.db|import swish\.db)", re.MULTILINE)
+    folder = REPO_ROOT / "src" / "swish" / "features"
+    assert {file.name for file in folder.glob("*.py") if opens.search(file.read_text())} <= frame
+    assert "duckdb" not in inspect.getsource(queries)
+
+
+def test_one_reader_is_open_on_a_connection_at_a_time(paths: Paths) -> None:
+    add_game(paths, "0022500615", GAME_DAY, LAKERS, NUGGETS)
+    later = eastern(date(2026, 3, 1), 10)
+    with visit(paths) as db:
+        with Known(db, later) as known:
+            with pytest.raises(FeatureError, match="already open on this connection"), Known(db, later):
+                pass
+            assert known.rows("SELECT count(*) FROM known_games") == [(1,)]
+        # Closed, the reader reads nothing, and neither do the views it left on the connection.
+        with pytest.raises(FeatureError, match="This reader is closed"):
+            known.rows("SELECT count(*) FROM known_games")
+        assert db.execute("SELECT count(*) FROM known_games").fetchall() == [(0,)]
+        assert db.execute("SELECT count(*) FROM known_injury_reports").fetchall() == [(0,)]
+        with Known(db, later) as again:
+            assert again.rows("SELECT count(*) FROM known_games") == [(1,)]
+
+
+def test_a_cutoff_with_no_time_zone_is_refused(paths: Paths) -> None:
+    with visit(paths) as db, pytest.raises(FeatureError, match="has no time zone"):
+        Known(db, datetime(2026, 1, 20, 17))
+
+
+def test_the_reader_works_on_a_copy_opened_only_for_reading(paths: Paths) -> None:
+    from swish.db import read_copy, refresh_working_copy
+
+    add_game(paths, "0022500615", GAME_DAY, LAKERS, NUGGETS)
+    refresh_working_copy(paths)
+    with read_copy(paths) as db, Known(db, eastern(date(2026, 3, 1), 10)) as known:
+        assert known.rows("SELECT game_id FROM known_games") == [("0022500615",)]
+        assert known.game("0022500615").home_team_id == NUGGETS
+    with read_copy(paths) as db, Known(db, eastern(GAME_DAY, 10)) as known, pytest.raises(FeatureError):
+        known.game("0029999999")
