@@ -1,7 +1,7 @@
 """The commands that run several parsers: the daily run, the pre-game run and the full rebuild."""
 
 from datetime import UTC, datetime, timedelta
-from itertools import count
+from itertools import chain, count, repeat
 from pathlib import Path
 
 import pytest
@@ -288,8 +288,40 @@ def test_a_rebuild_names_each_table_that_came_back_different(
     assert said.splitlines()[-3:] == [
         "2 tables didn't come back as before:",
         f"  market.odds had {prices:,} rows and has {prices + 1:,}.",
-        "  ref.players has the same number of rows, with different values.",
+        "  ref.players has the same number of rows, with different values in the column full_name.",
     ]
+
+
+def test_a_rebuild_labels_the_odds_as_of_the_time_it_began(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The odds are loaded on the evening they were taken, when none of the next day's ten games has
+    # started. So no snapshot is a close yet.
+    that_night = LINES_EVENING_AT + timedelta(minutes=1)
+    monkeypatch.setattr(cli, "new_now", lambda: that_night)
+    save_archive(paths, FakeClock(FETCHED))
+    run("daily")
+    labels = "SELECT snapshot_label, is_late_close, count(*) FROM market.odds_snapshots GROUP BY ALL"
+    assert rows(paths, labels) == [("interval", False, 10)]
+
+    # A rebuild begins that night and the games start while it runs. It labels as of when it began.
+    clock = chain([that_night], repeat(NOW))
+    monkeypatch.setattr(cli, "new_now", lambda: next(clock))
+    said = run("rebuild", "--yes")
+    assert said.splitlines()[0].startswith("Emptied 21 tables")
+    assert said.splitlines()[-1] == "Every table came back with the same rows as before."
+    assert rows(paths, labels) == [("interval", False, 10)]
+    assert rows(paths, "SELECT DISTINCT loaded_at FROM market.odds_snapshots") == [(NOW,)]
+
+    # A rebuild after the games have started first labels the tables as they stand, as the next run of
+    # the odds parser would have, so the closes it finds aren't a difference.
+    monkeypatch.setattr(cli, "new_now", lambda: NOW)
+    said = run("rebuild", "--yes")
+    assert said.splitlines()[0] == (
+        "Labels brought up to now on 10 snapshots first, as the next run would have."
+    )
+    assert said.splitlines()[-1] == "Every table came back with the same rows as before."
+    assert rows(paths, labels) == [("closing", True, 10)]
 
 
 def test_a_rebuild_asks_first_and_changes_nothing_when_told_no(
@@ -322,13 +354,30 @@ def test_a_rebuild_of_empty_tables_has_nothing_to_compare(paths: Paths) -> None:
     ]
 
 
-def test_differences_are_told_by_table() -> None:
-    same = rebuild.TableState(3, "1")
-    before = {"core.a": same, "core.b": rebuild.TableState(1_200, "2"), "core.c": rebuild.TableState(5, "3")}
-    after = {"core.a": same, "core.b": rebuild.TableState(1_199, "4"), "core.c": rebuild.TableState(5, "5")}
+def test_differences_are_told_by_table_and_by_column() -> None:
+    def state(rows: int, fingerprint: str, **columns: str) -> rebuild.TableState:
+        return rebuild.TableState(rows, fingerprint, dict(columns))
+
+    before = {
+        "core.a": state(3, "1", id="1", name="1"),
+        "core.b": state(1_200, "2", id="1", name="1"),
+        "core.c": state(5, "3", id="1", name="1", label="1"),
+        "core.d": state(5, "3", id="1", name="1", label="1"),
+        "core.e": state(5, "3", id="1", name="1", label="1"),
+    }
+    after = {
+        "core.a": state(3, "1", id="1", name="1"),
+        "core.b": state(1_199, "4", id="2", name="2"),
+        "core.c": state(5, "5", id="1", name="1", label="2"),
+        "core.d": state(5, "5", id="2", name="2", label="2"),
+        # Two rows that swapped their names have the values they had, in other rows.
+        "core.e": state(5, "5", id="1", name="1", label="1"),
+    }
 
     assert rebuild.differences(before, before) == []
     assert rebuild.differences(before, after) == [
         "core.b had 1,200 rows and has 1,199.",
-        "core.c has the same number of rows, with different values.",
+        "core.c has the same number of rows, with different values in the column label.",
+        "core.d has the same number of rows, with different values in the columns id, name and label.",
+        "core.e has the same number of rows, with the same values in each column put together in other rows.",
     ]

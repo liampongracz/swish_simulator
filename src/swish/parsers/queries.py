@@ -74,11 +74,14 @@ def _quoted(name: str) -> str:
 
 
 def table_fingerprint(schema: str, table: str, columns: list[str]) -> str:
-    """How many rows a table has, and a number worked out from every value in the given columns. Two
-    tables with the same rows give the same pair, whatever order the rows are in."""
+    """How many rows a table has, a number worked out from every value in the given columns, and then
+    one number for each column, worked out from its values alone. Two tables with the same rows give
+    the same numbers, whatever order the rows are in. A column's number changes when its values do,
+    and not when the same values are on other rows."""
     names = ", ".join(_quoted(column) for column in columns)
+    each = "".join(f", CAST(sum(hash({_quoted(column)})) AS VARCHAR)" for column in columns)
     return (
-        "SELECT count(*), CAST(bit_xor(hash(each_row)) AS VARCHAR) "
+        f"SELECT count(*), CAST(bit_xor(hash(each_row)) AS VARCHAR){each} "
         f"FROM (SELECT {names} FROM {_quoted(schema)}.{_quoted(table)}) AS each_row"
     )
 

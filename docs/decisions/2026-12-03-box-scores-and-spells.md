@@ -176,7 +176,7 @@ corrections file.
   the last two need the name matching of step R7. The roster builder comes with that step.
 - **Actual lineups** from the pregame lineups file come with step R7.
 - **Several games at once.** Games are read one after another, about 17 a second in a trial on 400
-  copies of a real game, so a full reparse of six seasons takes minutes. Step R9 left them out: the
-  measured time of a full rebuild will say if they are needed.
+  copies of a real game, so a full reparse of six seasons takes minutes. Step R9 left them out, and
+  the rebuild measured on 5 December 2026 loaded all 6,927 games in 13 minutes, so they stay out.
 - **The morning chain** runs the parsers since step R9: see
   [the daily parse and the rebuild](2026-12-03-the-daily-parse-and-the-rebuild.md).

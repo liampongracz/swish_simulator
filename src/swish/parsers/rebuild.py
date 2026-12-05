@@ -5,14 +5,18 @@ The ref, core, pregame and market schemas hold nothing that isn't in the archive
 back on its work list. The parsers then load everything again, as on a first load.
 
 ``states`` takes each table's number of rows and a fingerprint of its values before and after, and
-``differences`` compares them. The same files and the same parser versions must give the same rows, so
-a rebuild that changes a table has found a parser whose rows depend on something else: the order the
-files arrived in, or what was loaded at the time. The time a row was loaded is left out of the
-fingerprint, since it is the one value that must differ.
+``differences`` compares them and names the columns whose values changed. The same files and the same
+parser versions must give the same rows, so a rebuild that changes a table has found a parser whose
+rows depend on something else: the order the files arrived in, or what was loaded at the time. The time
+a row was loaded is left out of the fingerprint, since it is the one value that must differ.
+
+One value does depend on the clock: an odds snapshot is a game's close only once the game has started
+(``swish.parsers.builders.snapshot_labels``). So the rebuild command labels the snapshots as of the
+time it began, both before it takes the first fingerprints and when it loads the odds again.
 """
 
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import duckdb
 
@@ -31,6 +35,8 @@ class TableState:
     rows: int
     # Worked out from every value but the load times. None for a table with no rows.
     fingerprint: str | None
+    # The same for each column by itself, by the column's name.
+    columns: dict[str, str | None] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -61,8 +67,12 @@ def states(paths: Paths) -> dict[str, TableState]:
         for schema, table in _built(db, seeded_tables(paths)):
             columns = [name for (name,) in db.execute(queries.TABLE_COLUMNS, [schema, table]).fetchall()]
             compared = [name for name in columns if name != LOADED_AT]
-            [(rows, fingerprint)] = db.execute(queries.table_fingerprint(schema, table, compared)).fetchall()
-            found[f"{schema}.{table}"] = TableState(int(rows), fingerprint)
+            [(rows, fingerprint, *each)] = db.execute(
+                queries.table_fingerprint(schema, table, compared)
+            ).fetchall()
+            found[f"{schema}.{table}"] = TableState(
+                int(rows), fingerprint, dict(zip(compared, each, strict=True))
+            )
     return found
 
 
@@ -90,5 +100,16 @@ def differences(before: dict[str, TableState], after: dict[str, TableState]) -> 
         if was.rows != now.rows:
             found.append(f"{name} had {was.rows:,} rows and has {now.rows:,}.")
         elif was.fingerprint != now.fingerprint:
-            found.append(f"{name} has the same number of rows, with different values.")
+            changed = [column for column, value in was.columns.items() if now.columns.get(column) != value]
+            found.append(f"{name} has the same number of rows, with {_changed(changed)}.")
     return found
+
+
+def _changed(columns: list[str]) -> str:
+    """What is different in a table whose rows changed, given the columns whose values did."""
+    if not columns:
+        # The values of each column are the ones it had, so they are on other rows.
+        return "the same values in each column put together in other rows"
+    if len(columns) == 1:
+        return f"different values in the column {columns[0]}"
+    return f"different values in the columns {', '.join(columns[:-1])} and {columns[-1]}"
