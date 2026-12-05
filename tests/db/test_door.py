@@ -8,10 +8,11 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
+import duckdb
 import pytest
 
 from swish.common import Environment, WrongEnvironmentError
-from swish.db import DatabaseError, MigrationError, connection, migrate, visit
+from swish.db import DatabaseError, MigrationError, connection, copies, migrate, visit
 from tests.helpers import LOG_MIGRATION, repo_paths, scratch_paths
 
 
@@ -167,3 +168,53 @@ def test_slow_visits_and_long_waits_are_logged(
         pass
     assert "Waited" in caplog.text
     assert "took" in caplog.text
+
+
+# A view that joins a table twice, read twice by one statement, as a view with a home team's row and an
+# away team's row is read to get a row for each team.
+TWO_SIDES = """
+CREATE TABLE core.games (game_id VARCHAR PRIMARY KEY, home INTEGER NOT NULL, away INTEGER NOT NULL);
+CREATE TABLE core.sides (
+    game_id VARCHAR NOT NULL, team INTEGER NOT NULL, rest INTEGER, PRIMARY KEY (game_id, team)
+);
+INSERT INTO core.games VALUES ('1', 10, 20), ('2', 11, 21);
+INSERT INTO core.sides VALUES ('1', 10, 100), ('1', 20, 200), ('2', 11, 101), ('2', 21, 201);
+CREATE VIEW core.both AS
+    SELECT games.game_id, games.home, games.away, home.rest AS home_rest, away.rest AS away_rest
+    FROM core.games AS games
+    LEFT JOIN core.sides AS home ON home.game_id = games.game_id AND home.team = games.home
+    LEFT JOIN core.sides AS away ON away.game_id = games.game_id AND away.team = games.away;
+"""
+EACH_SIDE = """
+    SELECT game_id, home AS team, home_rest AS rest FROM core.both
+    UNION ALL
+    SELECT game_id, away, away_rest FROM core.both
+    ORDER BY game_id, team
+"""
+RIGHT = [("1", 10, 100), ("1", 20, 200), ("2", 11, 101), ("2", 21, 201)]
+
+
+def test_a_view_read_twice_by_one_statement_gives_each_use_its_own_columns(home: Path) -> None:
+    paths = scratch_paths(
+        home, {"0001_log.sql": LOG_MIGRATION, "0002_sides.sql": "CREATE SCHEMA core;" + TWO_SIDES}
+    )
+    migrate(paths)
+    with visit(paths) as db:
+        assert db.execute(EACH_SIDE).fetchall() == RIGHT
+    copies.refresh_working_copy(paths)
+    with copies.read_copy(paths) as db:
+        assert db.execute(EACH_SIDE).fetchall() == RIGHT
+
+
+def test_duckdb_still_needs_its_shared_subplan_step_switched_off() -> None:
+    """Left to itself, DuckDB 2.0.0 gives the away team the home team's number. When this test fails,
+    DuckDB has put that right, and the setting in swish.db.connection.CONFIG can go."""
+    with duckdb.connect() as plain:
+        plain.execute("CREATE SCHEMA core")
+        plain.execute(TWO_SIDES)
+        assert plain.execute(EACH_SIDE).fetchall() == [
+            ("1", 10, 100),
+            ("1", 20, 100),
+            ("2", 11, 101),
+            ("2", 21, 101),
+        ]
