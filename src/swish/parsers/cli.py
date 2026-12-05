@@ -769,14 +769,36 @@ def _by_record(counts: Counter[str]) -> str:
     return ", ".join(f"{counts[record]:,} by {name}" for record, name in ROSTER_RECORDS if counts[record])
 
 
+def _why(lacked: rosters.Lacked) -> str:
+    """Why a morning roster lacked a player, in words."""
+    if lacked.why == rosters.JOINED_THAT_DAY:
+        return "joined that day, by the log"
+    if lacked.why == rosters.LOGGED_LATER:
+        return "joined by a move the log dates after the game"
+    if lacked.why == rosters.TAKEN_OFF:
+        return f"taken off by {dict(ROSTER_RECORDS)[lacked.taken_off_by or '']}"
+    return "in no record before that day"
+
+
 @app.command("rosters")
-def rosters_command(context: typer.Context) -> None:
+def rosters_command(
+    context: typer.Context,
+    misses: Annotated[
+        int | None,
+        typer.Option(
+            "--misses",
+            help="List each time the morning roster lacked a player who then played 10 minutes or more, "
+            "for the season that starts in this year.",
+        ),
+    ] = None,
+) -> None:
     """Work out ref.rosters again: each player's spells on each team, with the time each arrival and
     each leaving could first be known.
 
     It reads the transaction log, the box score lists, the live roster pulls and the injury reports
     from the tables, so run it after the parsers that load them. Then it sets each team's list in each
-    regular season game against the roster known at 10:00 AM Eastern that morning, by season.
+    regular season game against the roster known at 10:00 AM Eastern that morning, by season, and says
+    why the roster lacked each player who went on to play 10 minutes or more.
     """
     runtime: Runtime = context.obj
     built = rosters.build(runtime.paths, new_now())
@@ -812,6 +834,24 @@ def rosters_command(context: typer.Context) -> None:
             f"{check.lacking_a_regular:,} ({check.lacking_a_regular / games:.1%}), and had a player the "
             f"list lacked in {check.with_extra:,} ({check.with_extra / games:.1%})."
         )
+    if built.lacked:
+        typer.echo("Why the roster lacked a player who then played 10 minutes or more, each time it did:")
+    for season in sorted({lacked.season for lacked in built.lacked}):
+        reasons = Counter(_why(lacked) for lacked in built.lacked if lacked.season == season)
+        typer.echo(
+            f"  {_season(season)} {reasons.total():>5,} times: "
+            + ", ".join(f"{count:,} {reason}" for reason, count in reasons.most_common())
+            + "."
+        )
+    if misses is not None:
+        typer.echo(f"Each time in {_season(misses)}:")
+        for lacked in built.lacked:
+            if lacked.season == misses:
+                since = f" on {lacked.taken_off_on.isoformat()}" if lacked.taken_off_on else ""
+                typer.echo(
+                    f"  {lacked.game_date.isoformat()} {lacked.team or lacked.team_id} "
+                    f"{lacked.player or 'no name'} ({lacked.player_id}): {_why(lacked)}{since}."
+                )
     report_run(rows=built.written + built.removed, message=f"{_many(built.spells, 'spell')} worked out")
 
 

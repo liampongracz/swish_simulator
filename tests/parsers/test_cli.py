@@ -987,6 +987,12 @@ def test_the_transactions_and_rosters_commands_load_the_log_and_work_out_the_spe
         "day:",
         "  2026-27     1 team-games. The roster lacked a listed player in 1 (100.0%), one who played 10 "
         "minutes or more in 1 (100.0%), and had a player the list lacked in 0 (0.0%).",
+        "Why the roster lacked a player who then played 10 minutes or more, each time it did:",
+        "  2026-27     1 times: 1 in no record before that day.",
+    ]
+    assert run("rosters", "--misses", "2026").splitlines()[-2:] == [
+        "Each time in 2026-27:",
+        "  2026-10-26 MIA no name (1628389): in no record before that day.",
     ]
     assert (
         run("rosters").splitlines()[1]

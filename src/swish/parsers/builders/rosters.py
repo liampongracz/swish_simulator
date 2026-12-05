@@ -72,6 +72,11 @@ TEN_DAYS = 10
 CONTRACTS_END = (6, 30)
 # A player claimed off waivers this long after his last spell ended keeps the contract he had.
 CLAIMED_WITHIN = timedelta(days=7)
+# Why a morning roster lacked a player who then played. The log dates his arrival that day, so it
+# showed the next morning. Or it dates it up to this many days after the game. Or the roster had him
+# and took him off. Or nothing named him with the team before that day.
+JOINED_THAT_DAY, LOGGED_LATER, TAKEN_OFF, NO_RECORD = "joined_that_day", "logged_later", "taken_off", "none"
+LOGGED_WITHIN = timedelta(days=3)
 # The hour, Eastern, of the morning run the check asks about.
 MORNING_RUN_HOUR = 10
 
@@ -419,6 +424,49 @@ class MorningCheck:
     players_extra: int
 
 
+@dataclass(frozen=True)
+class Lacked:
+    """One time a morning roster lacked a player who then played 10 minutes or more, and why.
+
+    ``why`` is one of JOINED_THAT_DAY, LOGGED_LATER, TAKEN_OFF and NO_RECORD. For a player the roster
+    had taken off, ``taken_off_by`` is the record or rule that ended his spell and ``taken_off_on``
+    the Eastern day that was known.
+    """
+
+    season: int
+    game_id: str
+    game_date: date
+    team_id: int
+    player_id: int
+    team: str | None
+    player: str | None
+    why: str
+    taken_off_by: str | None = None
+    taken_off_on: date | None = None
+
+
+def why_lacked(
+    game_date: date, cutoff: datetime, with_team: Iterable[Spell], arrivals: Iterable[date]
+) -> tuple[str, str | None, date | None]:
+    """Why a roster lacked a player at a cutoff on the day of a game he played in.
+
+    ``with_team`` is his spells with that team, and ``arrivals`` the dates of the log's moves that
+    brought him to it. The first reason that holds is given: the log dates an arrival that day, the
+    log dates one in the few days after, the roster had taken him off, or nothing named him before.
+    """
+    arrivals = list(arrivals)
+    if game_date in arrivals:
+        return JOINED_THAT_DAY, None, None
+    if any(game_date < arrived <= game_date + LOGGED_WITHIN for arrived in arrivals):
+        return LOGGED_LATER, None, None
+    ended = [spell for spell in with_team if spell.end_known_at is not None and spell.end_known_at <= cutoff]
+    if ended:
+        last = max(ended, key=lambda spell: (spell.end_known_at, spell.start_date))
+        assert last.end_known_at is not None
+        return TAKEN_OFF, last.end_known_from, last.end_known_at.astimezone(EASTERN).date()
+    return NO_RECORD, None, None
+
+
 @dataclass
 class Built:
     """What the builder did."""
@@ -438,6 +486,35 @@ class Built:
     roster_pulls: int = 0
     report_names: int = 0
     check: list[MorningCheck] = field(default_factory=list)
+    # Each time a morning roster lacked a player of 10 minutes or more, oldest first.
+    lacked: list[Lacked] = field(default_factory=list)
+
+
+def _lacked(
+    missed: Iterable[tuple[int, str, date, int, int, datetime, str | None, str | None]],
+    found: Iterable[Spell],
+    moves: Iterable[LoggedMove],
+) -> list[Lacked]:
+    with_team: defaultdict[tuple[int, int], list[Spell]] = defaultdict(list)
+    for spell in found:
+        with_team[spell.player_id, spell.team_id].append(spell)
+    arrivals: defaultdict[tuple[int, int], list[date]] = defaultdict(list)
+    for move in moves:
+        if move.kind in (SIGNING, CLAIM, TRADE):
+            arrivals[move.player_id, move.team_id].append(move.move_date)
+    return [
+        Lacked(
+            season,
+            game_id,
+            game_date,
+            team_id,
+            player_id,
+            team,
+            player,
+            *why_lacked(game_date, cutoff, with_team[player_id, team_id], arrivals[player_id, team_id]),
+        )
+        for season, game_id, game_date, team_id, player_id, cutoff, team, player in missed
+    ]
 
 
 def build(paths: Paths, now: datetime) -> Built:
@@ -471,6 +548,8 @@ def build(paths: Paths, now: datetime) -> Built:
             db.execute(queries.UPSERT_ROSTERS, [*columns, [now] * len(changed)])
         checked = db.execute(queries.MORNING_ROSTER_CHECK, [MORNING_RUN_HOUR]).fetchall()
         built.check = [MorningCheck(*row) for row in checked]
+        missed = db.execute(queries.MORNING_ROSTER_MISSES, [MORNING_RUN_HOUR]).fetchall()
+        built.lacked = _lacked(missed, found.values(), moves)
 
     built.spells, built.written, built.removed = len(found), len(changed), len(gone)
     for spell in found.values():
