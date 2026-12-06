@@ -57,10 +57,13 @@ player's injury status at the cutoff with what he did in the games before, and h
 from the league's rate for that status, a regression on the reason, the hours until the tip, that
 history and the second night of a back-to-back, and an adjustment of its own for each team and each
 player. `swish backtest availability` scores it against who was available, a step at a time. Its
-third step has begun (steps 1.3a to 1.3c): each player's recent minutes and role, his minutes at
+third step has begun (steps 1.3a to 1.3d): each player's recent minutes and role, his minutes at
 full strength and the shift when a regular teammate sits, his position scores and his team's minutes
-by position, and the baseline's minutes, scaled to the team's total under each player's ceiling. `swish backtest minutes` scores them against the season
-average and the last five games, overall and for the teams missing a regular.
+by position, the share of his minutes he plays in his first games back from an absence, through a
+listing and on a heavy night, and the baseline's minutes, scaled to the team's total under each
+player's ceiling. `swish backtest minutes` scores them against the season average and the last five
+games, overall, for the teams missing a regular, for the players in their first five games back and
+for those on a second night.
 
 The backtest has its first slice (step FB4): it walks past dates one at a time, each projected from what
 was known at the cutoff, scores the naive references, and compares two versions by resampling game

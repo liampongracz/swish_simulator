@@ -24,7 +24,7 @@
 # only words does not. `swish features registry` shows the ID this file makes.
 
 # What changed from the registry before. It is written beside the feature set in model.feature_sets.
-description = "Steps 1.3a to 1.3c added: recent minutes (B1), starter (B2), full-strength minutes (B3), minutes when a teammate sits (B4), the positional minutes pool (B5) and position scores (P3)."
+description = "Step 1.3d added: return from absence (A3), the share of minutes played through a listing (A1, version 2) and recent workload (B10). Team offense and defense (I1) pulled by k 8, from 15, as tuned on 2022-23 to 2024-25. Each team's adjustment to the chance of playing (A2) left out, as it was no better on 2024-25."
 
 [features.A1]
 name = "Injury status"
@@ -46,7 +46,19 @@ sources = [
     "known_rosters",
 ]
 window = "Latest report, and this season's games"
-models = ["availability"]
+prior = """
+For the share of minutes played through a listing: the share for the status, and for the status \
+none at all, a share of 1."""
+# A share for a status and reason is pulled toward the status's, and that toward 1, by this many
+# player-games.
+k = 30
+models = ["availability", "minutes"]
+version = 2
+
+[features.A1.tuned]
+# The share of his minutes a player plays through a listing as doubtful, questionable or probable,
+# which is part of step 1.3d. 1 is in use and 0 is left out.
+listing_minutes = 1
 
 [features.A2]
 name = "Chance of playing"
@@ -90,7 +102,9 @@ models = ["availability"]
 use_reason = 1
 use_hours = 1
 use_history = 1
-use_team = 1
+# Each team's adjustment was no better on 2024-25 at any cutoff: better in 9%, 63% and 40% of
+# resamples at the afternoon, morning and pre-tip runs. docs/decisions/2026-12-05-who-plays.md.
+use_team = 0
 use_player = 1
 use_rest = 1
 # Each adjustment is pulled toward nothing by this many of the team's or the player's own
@@ -100,6 +114,32 @@ use_rest = 1
 team_k = 50
 player_k = 50
 rest_k = 10
+
+[features.A3]
+name = "Return from absence"
+stage = 1
+definition = """
+For each player on either team's roster who has missed three or more of his team's games in a row \
+this season: which game back tonight is if he plays, counting the games he has been available for \
+since the absence, and how many games the absence was. One who has missed three or more going into \
+tonight is in his first game back. For a player in his first five games back, the share of his \
+minutes from before the absence that he can expect to play: a league curve by the game back and the \
+length of the absence, measured against what players who weren't coming back played of their usual \
+minutes, and refitted each Monday."""
+purpose = """
+A player back from a long absence usually plays fewer minutes for a few games, and his teammates more. \
+His minutes should be lower in his first games back, the more so the longer he was out, and rise \
+toward his level game by game."""
+sources = [
+    "known_schedule", "known_team_schedule", "known_games", "known_player_games", "known_injury_reports",
+    "known_rosters",
+]
+window = "This season's games for the absence; this season and the one before for the curve"
+prior = "The share for the same game back over every length of absence, and for that none, a share of 1."
+# A share for one game back and one band of absence is pulled toward the game back's over every band,
+# and that toward 1, by this many player-games.
+k = 30
+models = ["minutes"]
 
 [features.A4]
 name = "Rest on back-to-backs"
@@ -235,6 +275,26 @@ offseason_games = 8
 # The usual range of a position's share is this many spreads either side of its mean.
 spreads = 2.0
 
+[features.B10]
+name = "Recent workload"
+stage = 1
+definition = """
+For each team, whether tonight is the second night of a back-to-back and whether it is the team's \
+third game in four nights. For each player on either team's roster, his minutes in the 3 and the 7 \
+days before tonight. For a player of 10 minutes a game or more this season on a team with such a \
+night, the share of his usual minutes that players of about his minutes have played on that kind of \
+night, against what they played on other nights, fitted across the league each Monday."""
+purpose = """
+Coaches trim minutes on heavy schedules, most of all for the players who play the most. On a second \
+night or a third game in four, a player who plays a lot should be projected for fewer minutes, and \
+the minutes he loses go to his teammates."""
+sources = ["known_schedule", "known_team_schedule", "known_games", "known_player_games", "known_rosters"]
+window = "The week before tonight; this season and the one before for the shares"
+prior = "A share of 1: no change on a heavy night."
+# A share is pulled toward 1 by this many player-nights.
+k = 30
+models = ["minutes"]
+
 [features.G1]
 name = "Rest"
 stage = 1
@@ -292,7 +352,9 @@ prior = """
 The league's average. Last season's games stay in the regression, with the offseason counted as \
 extra games, so a team starts a season at last season's rating pulled toward the mean."""
 # A team's offense and its defense are each pulled toward the league's average by this many games.
-k = 15
+# 8 was better than 15 on the margin in every resample over 2022-23 to 2024-25, and was the best k at
+# every half-life tried: docs/decisions/2026-12-05-the-team-anchors.md, "On real seasons".
+k = 8
 models = ["baseline", "reconciliation"]
 
 [features.I1.tuned]

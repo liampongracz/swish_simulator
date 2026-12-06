@@ -17,12 +17,12 @@ from tests.features.helpers import CELTICS, LAKERS, entry, registry_with, repo_r
 
 
 def test_every_combination_of_the_grid_is_a_registry_of_its_own() -> None:
-    settings = settings_to_try(repo_registry(), "I1", {"k": [8.0, 30.0], "offseason_games": [6.0, 24.0]})
+    settings = settings_to_try(repo_registry(), "I1", {"k": [4.0, 30.0], "offseason_games": [6.0, 24.0]})
     # The four of the grid, and the registry's own, which the grid left out.
     assert [setting.numbers for setting in settings] == [
-        (("k", 8.0), ("offseason_games", 6.0)),
-        (("k", 8.0), ("offseason_games", 24.0)),
-        (("k", 15.0), ("offseason_games", 12.0)),
+        (("k", 4.0), ("offseason_games", 6.0)),
+        (("k", 4.0), ("offseason_games", 24.0)),
+        (("k", 8.0), ("offseason_games", 12.0)),
         (("k", 30.0), ("offseason_games", 6.0)),
         (("k", 30.0), ("offseason_games", 24.0)),
     ]
@@ -32,7 +32,7 @@ def test_every_combination_of_the_grid_is_a_registry_of_its_own() -> None:
     # Only the one feature's numbers differ, and a number the grid left out stays as it was.
     [changed] = [declared for declared in settings[0].registry.features if declared.feature_id == "I1"]
     assert (changed.settings.k, changed.settings.tuned, changed.settings.half_life_games) == (
-        8.0,
+        4.0,
         {"offseason_games": 6.0},
         20,
     )
@@ -80,7 +80,7 @@ def test_the_tune_command_lists_the_settings_from_the_best_and_compares_it_with_
 ) -> None:
     run("db", "copy")
     asked = ("backtest", "tune", "I1", "--from", "2025-01-13", "--to", "2025-01-19")
-    lines = run(*asked, "--k", "0.000001,15,60").splitlines()
+    lines = run(*asked, "--k", "0.000001,8,60").splitlines()
 
     assert lines[:3] == [
         "Tried 3 settings of I1 over 2025-01-13 to 2025-01-19 at the afternoon cutoff: 3 games on 3 dates.",
@@ -88,7 +88,7 @@ def test_the_tune_command_lists_the_settings_from_the_best_and_compares_it_with_
         "                   k            margin             total",
     ]
     # The week's games went exactly as planted, so the less the ratings are pulled, the better.
-    assert [line.split()[0] for line in lines[3:6]] == ["1e-06", "15", "60"]
+    assert [line.split()[0] for line in lines[3:6]] == ["1e-06", "8", "60"]
     assert lines[4].endswith("   the registry's") and not lines[3].endswith("the registry's")
     margins = [float(line.split()[1]) for line in lines[3:6]]
     assert margins == sorted(margins) and margins[0] < 0.5

@@ -331,3 +331,38 @@ def test_a_player_with_no_position_scores_is_counted_as_the_leagues_minutes_are(
     assert given[1] < given[8] == 48.0
     # The pool is no part of step 1.3a's minutes.
     assert minutes(*roster(chances={7: 0.0}), *placed()) == minutes(*roster(chances={7: 0.0}))
+
+
+# Step 1.3d: the shares of a player's minutes for a return, a listing and a heavy night.
+
+
+def share(feature: str, player: int, number: float) -> Value:
+    return Value(feature, "minutes_share", team_id=LAKERS, player_id=player, number=number)
+
+
+def test_a_players_share_takes_minutes_from_him_and_hands_them_to_his_teammates() -> None:
+    # The first player is in his first game back and plays 60% of his 30. The 12 minutes he gives
+    # up go to the seven others alike, since they all share one scaling.
+    given = minutes(*roster(full=30.0), share("A3", 1, 0.6), full_strength=True)
+    assert given[1] == pytest.approx(18.0 * 240 / 228, abs=1e-6)
+    assert given[2] == pytest.approx(30.0 * 240 / 228, abs=1e-6)
+    assert sum(given.values()) == pytest.approx(240.0)
+
+
+def test_a_player_in_his_ramp_takes_the_ramps_share_and_not_his_listings() -> None:
+    ramp = minutes(*roster(full=30.0), share("A3", 1, 0.6), full_strength=True)
+    both = minutes(*roster(full=30.0), share("A3", 1, 0.6), share("A1", 1, 0.9), full_strength=True)
+    assert both == ramp
+    # Out of a ramp his listing's share is his.
+    listed = minutes(*roster(full=30.0), share("A1", 1, 0.9), full_strength=True)
+    assert listed[1] == pytest.approx(27.0 * 240 / 237, abs=1e-6)
+
+
+def test_a_heavy_nights_share_is_taken_on_top_of_a_return() -> None:
+    given = minutes(*roster(full=30.0), share("A3", 1, 0.6), share("B10", 1, 0.5), full_strength=True)
+    assert given[1] == pytest.approx(9.0 * 240 / 219, abs=1e-6)
+
+
+def test_the_shares_are_no_part_of_step_1_3a() -> None:
+    plain = minutes(*roster())
+    assert minutes(*roster(), share("A3", 1, 0.6), share("B10", 2, 0.5)) == plain

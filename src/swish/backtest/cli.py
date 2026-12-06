@@ -14,7 +14,7 @@ import typer
 
 from swish.backtest import references
 from swish.backtest.availability import chance_of_playing, league_rate, regulars, steps
-from swish.backtest.baseline import baseline, baseline_minutes, minutes_steps
+from swish.backtest.baseline import baseline, baseline_minutes, first_games_back, heavy_nights, minutes_steps
 from swish.backtest.errors import BacktestError
 from swish.backtest.market import closing_lines, scored_lines
 from swish.backtest.scoring import (
@@ -214,13 +214,15 @@ def minutes_command(
     set against the minutes of those who played. The baseline's minutes are scored a step at a
     time: each player's recent minutes as they are, then those scaled to the team's total under each
     player's ceiling, then from his full-strength minutes with the shifts for teammates who may sit,
-    then with position in the prior of a shift, then the baseline's, which holds a team's minutes by
-    position to their usual range. Each step is compared with the step before and with the player's
-    last five games, on the players both projected. A difference below zero means the step's error
-    is the smaller.
+    then with position in the prior of a shift, then with a team's minutes by position held to their
+    usual range, then with the shares of a player's minutes in his first games back, through a
+    listing and on a heavy night, one at a time. Each step is compared with the step before and with
+    the player's last five games, on the players both projected. A difference below zero means the
+    step's error is the smaller.
 
     The same is then shown for the teams that were missing a regular, which is where the shifts for
-    absent teammates are judged.
+    absent teammates are judged, for the players in their first five games back from an absence,
+    where the ramp is, and for the players on the second night of a back-to-back, where workload is.
 
     It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
     Dates in the season held back are refused without --holdout.
@@ -235,8 +237,12 @@ def minutes_command(
             references.last_five,
             *(projector for _, projector in steps),
             regulars(registry),
+            first_games_back(registry),
+            heavy_nights(registry),
         ]
-        *walked, usual = walk_each(db, start, end, run, projectors, [MINUTES, AVAILABLE], holdout=holdout)
+        *walked, usual, back, second = walk_each(
+            db, start, end, run, projectors, [MINUTES, AVAILABLE], holdout=holdout
+        )
     ours = walked[-1]
     if not ours.games:
         raise BacktestError(f"No finished regular season game from {start} to {end} is in the database.")
@@ -258,6 +264,17 @@ def minutes_command(
     )
     rows = [[row for row in one.of(MINUTES) if (row.game_id, row.team_id) in short] for one in walked]
     _minutes_by_step(names, walked, rows, missing=False)
+    for marked, words in (
+        (back, "players in their first five games back from an absence of three games or more"),
+        (second, "players on the second night of a back-to-back"),
+    ):
+        keys = {(row.game_id, row.player_id) for row in marked.of(MINUTES)}
+        typer.echo(f"The same, for the {len(keys):,} times {words} played:")
+        if not keys:
+            typer.echo("  None in these games.")
+            continue
+        rows = [[row for row in one.of(MINUTES) if (row.game_id, row.player_id) in keys] for one in walked]
+        _minutes_by_step(names, walked, rows, missing=False)
 
 
 def _minutes_by_step(

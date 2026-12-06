@@ -3,9 +3,9 @@
 The design is in the Models tab, under "Part 3: how long". The choices it left open are in
 docs/decisions/2026-12-06-minutes.md.
 
-Built so far: B1 and B2, which is step 1.3a, and B3 and B4, which is step 1.3b. The baseline in
-``swish.models`` makes each player's minutes of them, scaled to the team's total. B5, B10 and B12
-come with steps 1.3c to 1.3e.
+Built so far: B1 and B2, which is step 1.3a, B3 and B4, which is step 1.3b, B5, which is part of
+step 1.3c, and B10, which is part of step 1.3d. The baseline in ``swish.models`` makes each player's
+minutes of them, scaled to the team's total. B12 comes with the overrides.
 
 **How B3 and B4 fit together:**
 
@@ -23,9 +23,19 @@ import math
 from collections import defaultdict
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from datetime import date, timedelta
 
 from swish.features import fits, queries
-from swish.features.arithmetic import games_ago, recency_weights, shrink, spread, tally
+from swish.features.arithmetic import (
+    NOTHING,
+    Estimate,
+    Tally,
+    games_ago,
+    recency_weights,
+    shrink,
+    spread,
+    tally,
+)
 from swish.features.context import Value
 from swish.features.define import Asked, feature, tuning_of
 from swish.features.known import refit_day
@@ -40,6 +50,13 @@ HIGH_END = 0.9
 REGULAR_MINUTES = 20.0
 
 _WITHOUT = "without_"
+# B10. A player's recent workload is his minutes in the days before tonight, over these two spans. A
+# player's level is in bands by the minutes he has averaged, each named by its first minutes. Below the
+# first a share of his minutes says little, and he has none.
+WORKLOAD_DAYS = (3, 7)
+WORKLOAD_BANDS = ((10.0, "10_to_19"), (20.0, "20_to_29"), (30.0, "30_or_more"))
+# A night is the team's third game in four nights when it played this many in the three days before.
+THIRD_IN_FOUR = 2
 
 
 def without(player_id: int) -> str:
@@ -65,6 +82,7 @@ class Line:
     minutes: float
     started: bool
     was_available: bool
+    played_on: date | None = None
 
     @property
     def entered(self) -> bool:
@@ -89,10 +107,13 @@ def _rosters_of_the_day(asked: Asked) -> dict[str, list[_Rostered]]:
         tonight = [game_id for (game_id,) in asked.known.rows(queries.GAMES_ON, [day])]
         lines: defaultdict[tuple[str, int, int], list[Line]] = defaultdict(list)
         for row in asked.known.rows(queries.LINES_OF_ROSTERS, [tonight]):
-            game_id, team_id, player_id, played, played_for, season, seconds, started, available = row
+            game_id, team_id, player_id, played, played_for, season, played_on, *rest = row
+            seconds, started, available = rest
             mine = lines[game_id, team_id, player_id]
             if played is not None:
-                mine.append(Line(played, played_for, season, seconds / 60, bool(started), bool(available)))
+                mine.append(
+                    Line(played, played_for, season, seconds / 60, bool(started), bool(available), played_on)
+                )
         found: defaultdict[str, list[_Rostered]] = defaultdict(list)
         for (game_id, team_id, player_id), mine in lines.items():
             found[game_id].append(_Rostered(team_id, player_id, tuple(mine)))
@@ -471,3 +492,121 @@ def positional_minutes_pool(asked: Asked) -> Iterator[Value]:
                     if name == "share" and number is not None
                     else None,
                 )
+
+
+@dataclass(frozen=True)
+class _Nights:
+    """One group of player-nights alike in what the workload share is fitted on: whether the players
+    started, the band of their level, and whether the night was a second of a back-to-back and a third
+    game in four nights. With them are how many there were, their minutes and their levels."""
+
+    started: bool
+    band: int
+    second_night: bool
+    third_in_four: bool
+    games: int
+    minutes: float
+    levels: float
+
+
+# The kinds of night: whether it is a second of a back-to-back, and whether a third game in four.
+NIGHTS = ((False, False), (True, False), (False, True), (True, True))
+
+
+def workload_band(level: float | None) -> int:
+    """The band of a player's level, counted from 1 for the first of ``WORKLOAD_BANDS``, or 0 below it."""
+    if level is None:
+        return 0
+    return sum(1 for start, _ in WORKLOAD_BANDS if start <= level)
+
+
+def _fit_workload(asked: Asked) -> dict[tuple[bool, int, bool, bool], Estimate]:
+    """The share of his level a player plays on each kind of night, by his role and the band of his
+    level.
+
+    A share is the players' minutes over their levels on such nights, against the same over every
+    night of their role and band. A player's level is an average over every kind of night, so the
+    share is taken against that too, and every kind of night has one: on a heavy schedule a starter's
+    is below 1 and a reserve's may be above it, and on the other nights a little the other way. It is
+    pulled toward 1 by k player-nights. The counts are read once a week and shared by every setting.
+    """
+    k, season = fits.penalty_of(asked), asked.game.season
+
+    def read() -> list[_Nights]:
+        first, day = season - SEASONS + 1, refit_day(asked.cutoff)
+        rows = asked.known.rows(
+            queries.MINUTES_BY_SCHEDULE,
+            [first, season, first, season, day, [start for start, _ in WORKLOAD_BANDS]],
+        )
+        return [
+            _Nights(
+                bool(started), int(band), bool(second), bool(third), int(games), float(minutes), float(levels)
+            )
+            for started, band, second, third, games, minutes, levels in rows
+        ]
+
+    nights = asked.known.weekly(("minutes by schedule", season), read)
+    found: dict[tuple[bool, int, bool, bool], Estimate] = {}
+    for started in (True, False):
+        for band in range(1, len(WORKLOAD_BANDS) + 1):
+            alike = [one for one in nights if one.started == started and one.band == band]
+            levels = math.fsum(one.levels for one in alike)
+            usual = math.fsum(one.minutes for one in alike) / levels if levels > 0 else 0.0
+            for second, third in NIGHTS:
+                cell = [one for one in alike if one.second_night == second and one.third_in_four == third]
+                games = sum(one.games for one in cell)
+                cell_levels = math.fsum(one.levels for one in cell)
+                counted = NOTHING
+                if games > 0 and cell_levels > 0 and usual > 0:
+                    share = math.fsum(one.minutes for one in cell) / cell_levels / usual
+                    counted = Tally(games * share, games, games)
+                shrunk = shrink(counted, 1.0, k)
+                if shrunk is not None:
+                    found[started, band, second, third] = Estimate(
+                        round(shrunk.rate, fits.DECIMALS), round(shrunk.sample, fits.DECIMALS)
+                    )
+    return found
+
+
+@feature("B10")
+def recent_workload(asked: Asked) -> Iterator[Value]:
+    """Recent workload: how heavy tonight's schedule is for each team, and how much each player on the
+    two rosters has been playing.
+
+    ``second_night`` is 1 for a team on the second night of a back-to-back, and ``third_in_four`` for
+    a team playing its third game in four nights. ``minutes_3_days`` and ``minutes_7_days`` are a
+    player's minutes in the games of the 3 and the 7 days before tonight, whichever team he played
+    them for.
+
+    ``minutes_share`` is for a player of at least 10 minutes a game this season: the share of his
+    level that players of his role, by whether they started their last game, and of about his level
+    have played on tonight's kind of night, against what they played over all nights. It is fitted
+    across the league each Monday.
+    """
+    game, day = asked.game, asked.game.game_date
+    heavy: dict[int, tuple[bool, bool]] = {}
+    for team_id, second, before in asked.known.rows(queries.TEAM_NIGHTS, [game.game_id]):
+        third = int(before) >= THIRD_IN_FOUR
+        heavy[team_id] = (bool(second), third)
+        yield asked.value("second_night", float(bool(second)), team_id=team_id)
+        yield asked.value("third_in_four", float(third), team_id=team_id)
+    shares = fits.fitted_once(asked, _fit_workload)
+    for player in _tonight(asked):
+        team_id, player_id = player.team_id, player.player_id
+        for days in WORKLOAD_DAYS:
+            since = day - timedelta(days=days)
+            worked = math.fsum(
+                line.minutes
+                for line in player.lines
+                if line.played_on is not None and since <= line.played_on < day
+            )
+            yield asked.value(f"minutes_{days}_days", worked, team_id=team_id, player_id=player_id)
+        entered = [line for line in player.lines if line.entered]
+        played = [line.minutes for line in entered if line.season == game.season]
+        band = workload_band(math.fsum(played) / len(played) if played else None)
+        second, third = heavy.get(team_id, (False, False))
+        share = shares.get((entered[-1].started, band, second, third)) if band and entered else None
+        if share is not None:
+            yield asked.value(
+                "minutes_share", share.rate, team_id=team_id, player_id=player_id, sample=share.sample
+            )
