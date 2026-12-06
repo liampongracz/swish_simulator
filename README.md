@@ -56,7 +56,10 @@ average and the closing line. The numbers they are tuned by are starting values,
 player's injury status at the cutoff with what he did in the games before, and his chance of playing
 from the league's rate for that status, a regression on the reason, the hours until the tip, that
 history and the second night of a back-to-back, and an adjustment of its own for each team and each
-player. `swish backtest availability` scores it against who was available, a step at a time.
+player. `swish backtest availability` scores it against who was available, a step at a time. Its
+third step has begun (step 1.3a): each player's recent minutes and role, and the baseline's minutes,
+scaled to the team's total under each player's ceiling. `swish backtest minutes` scores them against
+the season average and the last five games.
 
 The backtest has its first slice (step FB4): it walks past dates one at a time, each projected from what
 was known at the cutoff, scores the naive references, and compares two versions by resampling game

@@ -24,7 +24,7 @@
 # only words does not. `swish features registry` shows the ID this file makes.
 
 # What changed from the registry before. It is written beside the feature set in model.feature_sets.
-description = "Step 1.2c added: rest on back-to-backs (A4), and in the chance of playing (A2) the second night of a back-to-back and an adjustment of its own for each team and each player."
+description = "Step 1.3a added: recent minutes (B1) and starter (B2)."
 
 [features.A1]
 name = "Injury status"
@@ -121,6 +121,44 @@ sources = [
 ]
 window = "This season"
 models = ["availability"]
+
+[features.B1]
+name = "Recent minutes"
+stage = 1
+definition = """
+For each player on either team's roster: the recency-weighted mean of his minutes in the games he \
+entered, of this season and last, how far they vary from game to game, and their high end, which \
+nine in ten of them were at or below. With them is the share of the games he was available for \
+that he entered."""
+purpose = """
+The center and width of a player's minutes, and the chance a healthy reserve doesn't play. A player \
+whose minutes have risen over his last games should be projected nearer the new level than his \
+season's average is, and one who often sits when available should be given fewer minutes in all."""
+sources = ["known_schedule", "known_games", "known_player_games", "known_rosters"]
+window = "This season and the one before"
+half_life_games = 8
+prior = "His plain mean this season, or last season's until he has entered a game."
+# The recency-weighted mean is pulled toward the prior by this many games.
+k = 2
+models = ["minutes"]
+
+[features.B1.tuned]
+# The offseason between last season's games and this season's counts as this many games.
+offseason_games = 8
+
+[features.B2]
+name = "Starter"
+stage = 1
+definition = """
+For each player on either team's roster, whether he started the last game he entered. With it are \
+the minutes a starter and a reserve play at the high end: over the league's games of this season and \
+last before the latest Monday, the minutes that nine in ten of a role's games were at or below."""
+purpose = """
+Starters play more minutes, on a different timeline. A player's ceiling tonight is the higher of his \
+own high end and his role's, so one who has just become a starter can be given a starter's minutes."""
+sources = ["known_schedule", "known_games", "known_player_games", "known_rosters"]
+window = "Current, and this season and the one before for the roles"
+models = ["minutes"]
 
 [features.G1]
 name = "Rest"

@@ -500,6 +500,41 @@ GAMES_BEFORE = """
     ORDER BY game_date, game_id
 """
 
+# B1 and B2. For each player on a roster of the games named: every box score line that lists him, of
+# the games' season and the one before, the preseason's left out, oldest first. A line has the
+# seconds he played, none for a player who didn't, whether he started, and whether he was available.
+# A player with no line yet has one row, with no game in it.
+LINES_OF_ROSTERS = f"""
+    SELECT
+        game.game_id, roster.team_id, roster.player_id,
+        line.game_id AS played_game_id, line.season,
+        coalesce(line.seconds, 0) AS seconds,
+        coalesce(line.is_starter, FALSE) AS started,
+        {was_available("line")} AS was_available
+    FROM known_schedule AS game
+    JOIN known_rosters AS roster ON roster.team_id IN (game.home_team_id, game.away_team_id)
+    LEFT JOIN known_player_games AS line
+        ON line.player_id = roster.player_id
+        AND line.season IN (game.season, game.season - 1)
+        AND line.season_type <> 'preseason'
+    WHERE game.game_id IN (SELECT unnest(?))
+    ORDER BY game.game_id, roster.team_id, roster.player_id, line.game_date, line.game_id
+"""
+
+# B2. How many seconds the players of a role played at the high end, over the games of some seasons
+# before a day: the starters, and those who came off the bench. The parameters are the share of a
+# role's lines at or below the high end, the first and last season, and the day.
+HIGH_SECONDS_BY_ROLE = """
+    SELECT line.is_starter, quantile_disc(line.seconds, ?) AS high_seconds, count(*) AS lines
+    FROM known_player_games AS line
+    WHERE line.season BETWEEN ? AND ?
+        AND line.season_type <> 'preseason'
+        AND line.game_date < ?
+        AND line.seconds > 0
+    GROUP BY line.is_starter
+    ORDER BY line.is_starter
+"""
+
 # The games of one Eastern day that hadn't tipped at the cutoff, in the order they tip.
 GAMES_STILL_TO_TIP = """
     SELECT game_id

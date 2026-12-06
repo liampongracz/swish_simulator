@@ -103,19 +103,19 @@ def test_a_feature_is_built_after_the_ones_it_needs(monkeypatch: pytest.MonkeyPa
 
 
 def test_a_feature_that_needs_one_it_cannot_have_stops_the_builder(monkeypatch: pytest.MonkeyPatch) -> None:
-    plant(monkeypatch, "A9", one_value(), needs=("B1",))
-    with pytest.raises(FeatureError, match="A9 needs B1, which isn't declared or was dropped"):
+    plant(monkeypatch, "A9", one_value(), needs=("B9",))
+    with pytest.raises(FeatureError, match="A9 needs B9, which isn't declared or was dropped"):
         read_registry(registry_with({"A9": entry()}))
 
-    plant(monkeypatch, "B1", one_value())
-    with pytest.raises(FeatureError, match="A9 needs B1, which isn't declared or was dropped"):
-        read_registry(registry_with({"A9": entry(), "B1": entry(status="dropped")}))
-    with pytest.raises(FeatureError, match="A9 enters at stage 1 and needs B1, which enters only at stage 2"):
-        read_registry(registry_with({"A9": entry(), "B1": entry(stage=2)}))
+    plant(monkeypatch, "B9", one_value())
+    with pytest.raises(FeatureError, match="A9 needs B9, which isn't declared or was dropped"):
+        read_registry(registry_with({"A9": entry(), "B9": entry(status="dropped")}))
+    with pytest.raises(FeatureError, match="A9 enters at stage 1 and needs B9, which enters only at stage 2"):
+        read_registry(registry_with({"A9": entry(), "B9": entry(stage=2)}))
 
-    plant(monkeypatch, "B1", one_value(), needs=("A9",))
+    plant(monkeypatch, "B9", one_value(), needs=("A9",))
     with pytest.raises(FeatureError, match="need each other in a circle"):
-        read_registry(registry_with({"A9": entry(), "B1": entry()}))
+        read_registry(registry_with({"A9": entry(), "B9": entry()}))
 
 
 def test_a_dropped_feature_stays_declared_and_is_not_built() -> None:
@@ -148,8 +148,8 @@ def test_a_change_that_can_change_a_value_makes_a_new_feature_set() -> None:
         only(k=150.0),
         only(tuned={"margin": 20.0}),
         only(status="dropped"),
-        registry_with({"A9": entry(), "B1": entry()}, keep=False),
-        registry_with({"B1": entry()}, keep=False),
+        registry_with({"A9": entry(), "B9": entry()}, keep=False),
+        registry_with({"B9": entry()}, keep=False),
     ]
     ids = [feature_set_id(settings) for settings in changed]
     assert first not in ids and len(set(ids)) == len(ids)
@@ -172,7 +172,7 @@ def test_a_change_of_words_keeps_the_feature_set() -> None:
     ]
     assert {feature_set_id(settings) for settings in same} == {first}
     # Nor does the order the file lists its features in.
-    both = {"A9": entry(), "B1": entry(version=3)}
+    both = {"A9": entry(), "B9": entry(version=3)}
     assert feature_set_id(registry_with(both, keep=False)) == feature_set_id(
         registry_with(dict(reversed(both.items())), keep=False)
     )

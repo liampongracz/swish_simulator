@@ -339,6 +339,21 @@ def test_the_availability_command_scores_each_step_against_the_one_before(paths:
     ]
 
 
+def test_the_tune_command_can_list_a_features_settings_by_the_chance_of_playing(paths: Paths) -> None:
+    run("db", "copy")
+    asked = ("backtest", "tune", "A2", "--from", "2025-01-13", "--to", "2025-01-19", "--by", "available")
+    lines = run(*asked, "--k", "4,50").splitlines()
+    assert lines[:3] == [
+        "Tried 2 settings of A2 over 2025-01-13 to 2025-01-19 at the afternoon cutoff: 2 games on 2 dates.",
+        "The chance of playing's log loss under each, the best on the available first:",
+        "                   k         available",
+    ]
+    losses = [float(line.split()[1]) for line in lines[3:5]]
+    assert losses == sorted(losses) and all(len(line.split()[1]) == 6 for line in lines[3:5])
+    assert sorted(line.split()[0] for line in lines[3:5]) == ["4", "50"]
+    assert lines[5].startswith("Available: ")
+
+
 def test_the_availability_command_says_plainly_what_it_cannot_do(paths: Paths) -> None:
     run("db", "copy")
     message = run("backtest", "availability", "--from", "2025-03-01", "--to", "2025-03-07", code=1)

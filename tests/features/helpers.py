@@ -109,9 +109,12 @@ def add_player_game(
     seconds: int = 1800,
     status: str = "played",
     reason: str | None = None,
+    *,
+    starter: bool = True,
 ) -> None:
     """Put one player's line in a game's box score. One who didn't play has a status that says so,
-    with the box score's comment as its reason where there was one, and no time or points."""
+    with the box score's comment as its reason where there was one, and no time or points. One who
+    played started, unless ``starter`` says he came off the bench."""
     played = status == "played"
     with visit(paths) as db:
         db.execute(
@@ -122,7 +125,7 @@ def add_player_game(
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
-                game_id, player_id, team_id, played, status, reason, seconds if played else None,
+                game_id, player_id, team_id, played and starter, status, reason, seconds if played else None,
                 20 if played else None, *_FROM,
             ],
         )  # fmt: skip

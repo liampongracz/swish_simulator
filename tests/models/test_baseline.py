@@ -1,10 +1,13 @@
-"""The baseline's team scores: a game's two scores from the team anchors, checked by hand."""
+"""The baseline's team scores and minutes: a game's two scores from the team anchors, and each
+player's minutes scaled to the team's total, checked by hand."""
 
 from dataclasses import replace
 from datetime import date
 
+import pytest
+
 from swish.features import Context, Game, Value
-from swish.models import TeamScores, team_scores
+from swish.models import TeamScores, player_minutes, scale_to, team_scores
 from tests.features.helpers import LAKERS, NUGGETS, eastern
 
 GAME = Game(
@@ -77,3 +80,121 @@ def test_a_context_that_lacks_an_anchor_gives_no_scores() -> None:
         replace(value, number=None) if value.name == "league_per_100" else value for value in ANCHORS
     )
     assert team_scores(context(*missing)) is None
+
+
+# The baseline's minutes.
+
+PLAYERS = tuple(range(1, 9))
+
+
+def roster(
+    recent: float = 30.0,
+    *,
+    high: float | None = None,
+    chances: dict[int, float] | None = None,
+    entered: dict[int, float] | None = None,
+    starters: tuple[int, ...] = (),
+) -> list[Value]:
+    """Eight Lakers who have each been playing ``recent`` minutes, with a starter's high end at 40
+    and a reserve's at 35."""
+    values = [
+        Value("B2", "starter_high_minutes", number=40.0),
+        Value("B2", "reserve_high_minutes", number=35.0),
+    ]
+    for player in PLAYERS:
+        values.append(Value("B1", "minutes", team_id=LAKERS, player_id=player, number=recent))
+        values.append(Value("B1", "high_minutes", team_id=LAKERS, player_id=player, number=high))
+        values.append(
+            Value("B2", "started_last", team_id=LAKERS, player_id=player, number=float(player in starters))
+        )
+        if chances and player in chances:
+            values.append(Value("A2", "chance", team_id=LAKERS, player_id=player, number=chances[player]))
+        if entered and player in entered:
+            values.append(
+                Value("B1", "entered_share", team_id=LAKERS, player_id=player, number=entered[player])
+            )
+    return values
+
+
+def minutes(*values: Value) -> dict[int, float]:
+    return {player.player_id: player.minutes for player in player_minutes(context(*values))}
+
+
+def test_the_number_to_scale_by_brings_the_expected_minutes_to_the_total() -> None:
+    # Two players of 30 minutes are to share 50: five sixths each.
+    assert scale_to([30, 30], [40, 40], [1, 1], 50) == 50 / 60
+    # One of them enters half the time, so the two are expected to play 45, and share 60.
+    assert scale_to([30, 30], [40, 40], [1, 0.5], 60) == 60 / 45
+    # The first can't go past 33, so the second takes what is left of 70: (70 - 33) / 30.
+    assert scale_to([30, 30], [33, 40], [1, 1], 70) == 37 / 30
+    # Both at their ceilings come to 73, which is short of 80.
+    assert scale_to([30, 30], [33, 40], [1, 1], 80) is None
+    assert scale_to([30, 30], [33, 40], [1, 1], 73) == pytest.approx(40 / 30)
+
+
+def test_a_team_whose_recent_minutes_come_to_the_total_keeps_them() -> None:
+    # Eight players of 30 minutes are 240, and a game of 48 minutes has 240 to share.
+    assert minutes(*roster()) == dict.fromkeys(PLAYERS, 30.0)
+    # Eight of 25 come to 200, so each is scaled up by 240 / 200.
+    assert minutes(*roster(25.0)) == dict.fromkeys(PLAYERS, 30.0)
+    # An expected length of 48.5 minutes gives the team 242.5.
+    longer = minutes(*roster(), Value("I2", "game_minutes", number=48.5))
+    assert longer == pytest.approx(dict.fromkeys(PLAYERS, 242.5 / 8))
+
+
+def test_a_player_in_doubt_gives_his_teammates_minutes_and_keeps_his_own() -> None:
+    given = minutes(*roster(chances={1: 0.5}))
+    # A teammate plays in a game the first player enters half the time: 7.5 players of 30 minutes
+    # are expected, so each is scaled by 240 / 225.
+    assert given[2] == 32.0 and len(set(given.values())) == 2
+    # His own minutes are for a game he plays in, where all eight play.
+    assert given[1] == 30.0
+    # The share of games he enters when available counts the same way as his chance of playing.
+    assert minutes(*roster(entered={1: 0.5})) == given
+    assert minutes(*roster(chances={1: 0.8}, entered={1: 0.625})) == given
+
+
+def test_no_player_is_scaled_past_his_ceiling() -> None:
+    # A reserve's high end is 35. With two of the eight sure to sit, six of 30 minutes would each
+    # need 40, and are held at 35.
+    held = minutes(*roster(chances={7: 0.0, 8: 0.0}))
+    assert [held[player] for player in (1, 6)] == [35.0, 35.0]
+    # A starter's high end is 40, so the four who started last take what the two reserves can't:
+    # (240 - 2 x 35) / 4 is past 40, and they are held there.
+    starters = minutes(*roster(chances={7: 0.0, 8: 0.0}, starters=(1, 2, 3, 4)))
+    assert [starters[player] for player in (1, 4, 5, 6)] == [40.0, 40.0, 35.0, 35.0]
+    # A player's own high end counts if it is the higher.
+    own = minutes(*roster(high=44.0, chances={7: 0.0, 8: 0.0}))
+    assert own[1] == 40.0
+    # No ceiling is past the length of the game, or below his recent minutes.
+    assert minutes(*roster(high=60.0, chances=dict.fromkeys(range(4, 9), 0.0)))[1] == 48.0
+    assert minutes(*roster(38.0))[1] == 30.0
+    low = [
+        Value("B1", "minutes", team_id=LAKERS, player_id=1, number=38.0),
+        Value("B2", "reserve_high_minutes", number=35.0),
+    ]
+    assert minutes(*low) == {1: 38.0}
+
+
+def test_a_player_with_no_recent_minutes_is_given_none() -> None:
+    values = [value for value in roster() if not (value.name == "minutes" and value.player_id == 8)]
+    values.append(Value("B1", "minutes", team_id=LAKERS, player_id=8))
+    given = minutes(*values)
+    assert set(given) == set(PLAYERS[:-1])
+    # The seven share the 240, each held to a reserve's 35.
+    assert set(given.values()) == {round(240 / 7, 6)}
+    assert player_minutes(context()) == []
+
+
+def test_each_teams_minutes_are_scaled_on_their_own() -> None:
+    nuggets = [
+        Value("B1", "minutes", team_id=NUGGETS, player_id=player, number=20.0) for player in range(21, 31)
+    ]
+    found = player_minutes(context(*roster(25.0), *nuggets))
+    assert [player.team_id for player in found] == sorted(player.team_id for player in found)
+    by_team = {
+        team: {player.minutes for player in found if player.team_id == team} for team in (LAKERS, NUGGETS)
+    }
+    assert by_team == {LAKERS: {30.0}, NUGGETS: {24.0}}
+    [one] = [player for player in found if player.player_id == 1]
+    assert (one.recent, one.ceiling, one.chance) == (25.0, 35.0, 1.0)
