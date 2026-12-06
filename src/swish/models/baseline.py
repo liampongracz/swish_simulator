@@ -2,10 +2,10 @@
 
 So far it projects a game's two scores from the team anchors: each team's offense and defense (I1),
 its pace (I2) and home court (G4), and each player's minutes from his full-strength minutes (B3),
-the shifts for teammates who may sit (B4), his role (B2) and his chance of playing (A2). It plays no
-game. The design is in the Models tab, under "The three stages" and "Part 3: how long". What was
-chosen here is in docs/decisions/2026-12-05-the-team-anchors.md and
-docs/decisions/2026-12-06-minutes.md.
+the shifts for teammates who may sit (B4), his role (B2), his chance of playing (A2) and his team's
+minutes by position (B5, P3). It plays no game. The design is in the Models tab, under "The three
+stages" and "Part 3: how long". What was chosen here is in
+docs/decisions/2026-12-05-the-team-anchors.md and docs/decisions/2026-12-06-minutes.md.
 
 **How a game's scores are projected:**
 
@@ -31,7 +31,10 @@ docs/decisions/2026-12-06-minutes.md.
 5. Every player's minutes are multiplied by one number, each held to his ceiling, so that the
    minutes expected of the team, each player's counted by his chance of entering, come to five
    players for the game's expected length.
-6. A player's minutes are for a game he plays in. So that number is worked out for him with his own
+6. Where the context has the team's usual minutes by position (B5), the minutes expected at guard,
+   at wing and at big are held to their usual range. A position outside it has its players' minutes
+   moved toward the range, each by his score at that position (P3), and the team's are scaled again.
+7. A player's minutes are for a game he plays in. So that number is worked out for him with his own
    chance of entering set to 1: a star who is questionable isn't given more minutes for the chance
    that he sits.
 
@@ -49,11 +52,18 @@ from dataclasses import dataclass
 
 from swish.features import Context
 from swish.features.minutes import teammate_of
+from swish.features.player_profile import NO_POSITION, POSITIONS
 
 REGULATION_MINUTES = 48
 PLAYERS_ON_THE_FLOOR = 5
 # A player who enters a game is given at least this many minutes before the team's are scaled.
 LEAST_MINUTES = 1.0
+# How many times a team's minutes are moved toward its usual range by position and scaled again.
+POOL_ROUNDS = 8
+
+Scores = tuple[float, ...]
+# A team's usual range by position: the lowest and the highest share of its minutes at each.
+Pool = tuple[Scores, Scores]
 DECIMALS = 6
 
 
@@ -140,6 +150,56 @@ def scale_to(
     return None
 
 
+def _reconciled(
+    starts: Sequence[float],
+    ceilings: Sequence[float],
+    chances: Sequence[float],
+    total: float,
+    scores: Sequence[Scores],
+    pool: Pool | None,
+) -> list[float]:
+    """Each player's minutes: the starts scaled by one number to the team's total, each held to his
+    ceiling, and with a pool the minutes expected at each position held to the team's usual range.
+
+    A position's expected minutes are each player's by his chance of entering and his score at it.
+    Where they fall outside the range, each player's minutes are multiplied by the mean, over his
+    scores, of what would bring each position to the nearest edge, and the team's are scaled again.
+    A few rounds bring them as close as the ceilings allow.
+    """
+
+    def scaled(starts: Sequence[float]) -> list[float]:
+        by = scale_to(starts, ceilings, chances, total)
+        return [
+            ceiling if by is None else min(by * start, ceiling)
+            for start, ceiling in zip(starts, ceilings, strict=True)
+        ]
+
+    minutes = scaled(starts)
+    if pool is None:
+        return minutes
+    lows, highs = pool
+    for _ in range(POOL_ROUNDS):
+        expected = [
+            math.fsum(
+                chance * mine * score[place]
+                for chance, mine, score in zip(chances, minutes, scores, strict=True)
+            )
+            for place in range(len(POSITIONS))
+        ]
+        moves = [
+            min(max(at, low * total), high * total) / at if at > 0 else 1.0
+            for at, low, high in zip(expected, lows, highs, strict=True)
+        ]
+        if all(abs(move - 1) < 1e-9 for move in moves):
+            break
+        moved = []
+        for mine, score, ceiling in zip(minutes, scores, ceilings, strict=True):
+            by = math.fsum(part * move for part, move in zip(score, moves, strict=True))
+            moved.append(min(max(mine * by, 1e-9), ceiling))
+        minutes = scaled(moved)
+    return minutes
+
+
 def _starts(context: Context, full_strength: bool) -> dict[int, tuple[int, float, dict[int, float]]]:
     """What each player starts from: his team, his minutes before any shift, and the minutes he is
     expected to gain from each regular teammate who may sit, which is the shift by the chance that
@@ -169,14 +229,16 @@ def player_minutes(context: Context, *, full_strength: bool = True) -> list[Play
     team and player. A player with no chance of playing in the context is taken as sure to be
     available, and one with no share of games entered as sure to enter.
 
-    With ``full_strength`` off a player starts from his recent minutes (B1) and no shift is added.
+    With ``full_strength`` off a player starts from his recent minutes (B1), no shift is added and
+    no position is held to its range.
     """
     length = context.number("I2", "game_minutes") or REGULATION_MINUTES
     # Each feature's numbers by name and player, read once: a context holds hundreds of values.
-    recent, role, playing = (
+    recent, role, playing, position = (
         {(value.name, value.player_id): value.number for value in context.of(feature)}
-        for feature in ("B1", "B2", "A2")
+        for feature in ("B1", "B2", "A2", "P3")
     )
+    usual = {(value.name, value.team_id): value.number for value in context.of("B5")}
     by_team: defaultdict[int, list[tuple[int, float, dict[int, float], float, float]]] = defaultdict(list)
     for player_id, (team_id, level, gains) in _starts(context, full_strength).items():
         started = role.get(("started_last", player_id))
@@ -191,6 +253,17 @@ def player_minutes(context: Context, *, full_strength: bool = True) -> list[Play
         players = sorted(unordered, key=lambda player: player[0])
         ceilings = [ceiling for *_, ceiling, _ in players]
         chances = [chance for *_, chance in players]
+        # A player with no position scores is counted as the league's minutes are shared.
+        scores = [
+            tuple(position.get((name, player_id)) or 0.0 for name in POSITIONS)
+            if position.get((POSITIONS[0], player_id)) is not None
+            else NO_POSITION.scores
+            for player_id, *_ in players
+        ]
+        edges = [[usual.get((f"{name}_{edge}", team_id)) for name in POSITIONS] for edge in ("low", "high")]
+        pool: Pool | None = None
+        if full_strength and all(edge is not None for edge in (*edges[0], *edges[1])):
+            pool = (tuple(edge or 0.0 for edge in edges[0]), tuple(edge or 0.0 for edge in edges[1]))
         for place, (player_id, _, _, ceiling, chance) in enumerate(players):
             # His minutes are for a game he plays in. So he is counted as sure to enter it, and
             # nobody gains minutes from his absence.
@@ -205,8 +278,8 @@ def player_minutes(context: Context, *, full_strength: bool = True) -> list[Play
                 for _, level, gains, high, _ in players
             ]
             with_him = [*chances[:place], 1.0, *chances[place + 1 :]]
-            by = scale_to(starts, ceilings, with_him, PLAYERS_ON_THE_FLOOR * length)
-            scaled = ceiling if by is None else min(by * starts[place], ceiling)
+            total = PLAYERS_ON_THE_FLOOR * length
+            scaled = _reconciled(starts, ceilings, with_him, total, scores, pool)[place]
             found.append(
                 PlayerMinutes(team_id, player_id, round(scaled, DECIMALS), starts[place], ceiling, chance)
             )

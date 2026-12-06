@@ -269,3 +269,65 @@ def test_a_player_with_no_full_strength_minutes_is_given_none() -> None:
     assert player_minutes(context(*roster())) == []
     values = [*roster(full=30.0), Value("B3", "minutes", team_id=LAKERS, player_id=9)]
     assert {player.player_id for player in player_minutes(context(*values))} == set(PLAYERS)
+
+
+# The baseline's minutes by position.
+
+# Four guards, two wings and two bigs, each wholly his position.
+BY_POSITION = dict.fromkeys((1, 2, 3, 4), (1.0, 0.0, 0.0)) | {5: (0.0, 1.0, 0.0), 6: (0.0, 1.0, 0.0)}
+BY_POSITION |= {7: (0.0, 0.0, 1.0), 8: (0.0, 0.0, 1.0)}
+# The team's usual range: half its minutes at guard and a quarter each at wing and at big, give or
+# take a twentieth.
+USUAL = {"guard": (0.45, 0.55), "wing": (0.2, 0.3), "big": (0.2, 0.3)}
+
+
+def placed(
+    positions: dict[int, tuple[float, float, float]] = BY_POSITION,
+    usual: dict[str, tuple[float, float]] = USUAL,
+) -> list[Value]:
+    """The players' position scores and the Lakers' usual range of minutes at each position."""
+    values = []
+    for player, scores in positions.items():
+        for name, score in zip(("guard", "wing", "big"), scores, strict=True):
+            values.append(Value("P3", name, team_id=LAKERS, player_id=player, number=score))
+    for name, (low, high) in usual.items():
+        values.append(Value("B5", f"{name}_low", team_id=LAKERS, number=low))
+        values.append(Value("B5", f"{name}_high", team_id=LAKERS, number=high))
+    return values
+
+
+def test_a_team_inside_its_usual_range_at_every_position_keeps_its_minutes() -> None:
+    given = minutes(*roster(full=30.0), *placed(), full_strength=True)
+    assert given == dict.fromkeys(PLAYERS, 30.0)
+
+
+def test_with_a_big_out_the_other_big_takes_minutes_the_guards_would_have_had() -> None:
+    absent = roster(full=30.0, high=48.0, chances={7: 0.0})
+    # With no pool the seven who play are scaled alike, and the one big has a seventh of the minutes.
+    assert minutes(*absent, full_strength=True)[8] == round(240 / 7, 6)
+    given = minutes(*absent, *placed(), full_strength=True)
+    # The bigs' minutes are brought up to the low end of their range, a fifth of 240.
+    assert given[8] == pytest.approx(48.0, abs=0.5)
+    # The guards were past the high end of theirs, and give up the most.
+    assert given[1] < given[5] < round(240 / 7, 6)
+    assert sum(given[player] for player in (1, 2, 3, 4)) <= 0.55 * 240
+    assert sum(given[player] for player in PLAYERS if player != 7) == pytest.approx(240.0, abs=1e-4)
+    # The absent big's own minutes are for a game he plays in, where every position is in its range.
+    assert given[7] == 30.0
+
+
+def test_no_player_passes_his_ceiling_to_fill_a_position() -> None:
+    # A reserve's high end is 35, so the one big is held there and the bigs stay short.
+    given = minutes(*roster(full=30.0, chances={7: 0.0}), *placed(), full_strength=True)
+    assert given[8] == 35.0
+    assert sum(given[player] for player in PLAYERS if player != 7) == pytest.approx(240.0, abs=1e-4)
+
+
+def test_a_player_with_no_position_scores_is_counted_as_the_leagues_minutes_are() -> None:
+    known = {player: scores for player, scores in BY_POSITION.items() if player != 8}
+    given = minutes(*roster(full=30.0, high=48.0, chances={7: 0.0}), *placed(known), full_strength=True)
+    # He is a fifth of a big, and the only player who is one at all. So he is moved up, as far as
+    # his ceiling, and the bigs still stay short of their range.
+    assert given[1] < given[8] == 48.0
+    # The pool is no part of step 1.3a's minutes.
+    assert minutes(*roster(chances={7: 0.0}), *placed()) == minutes(*roster(chances={7: 0.0}))

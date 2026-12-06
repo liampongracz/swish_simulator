@@ -542,6 +542,42 @@ LINES_OF_TEAMS = f"""
     ORDER BY line.game_date, line.game_id, line.team_id, line.player_id
 """
 
+# The players on the two rosters of a game, as they were known at the cutoff.
+ROSTERS_OF = """
+    SELECT roster.team_id, roster.player_id
+    FROM known_schedule AS game
+    JOIN known_rosters AS roster ON roster.team_id IN (game.home_team_id, game.away_team_id)
+    WHERE game.game_id = ?
+    ORDER BY roster.team_id, roster.player_id
+"""
+
+# P3. What each player did in the games he played of some seasons before a day, the preseason's left
+# out: his seconds, his shots and the threes among them, his assists, his rebounds and his blocks. A
+# game of an earlier season than the last counts for less. The parameters are the last season, twice,
+# the weight of a game of an earlier season, the first and last season, and the day.
+PLAYED_BY_PLAYER = """
+    WITH lines AS (
+        SELECT
+            line.player_id,
+            CASE WHEN line.season = ? THEN 1.0 ELSE ? END AS weight,
+            line.seconds, line.fga, line.fg3a, line.ast, line.oreb + line.dreb AS reb, line.blk
+        FROM known_player_games AS line
+        WHERE line.season BETWEEN ? AND ?
+            AND line.season_type <> 'preseason'
+            AND line.game_date < ?
+            AND line.seconds > 0
+            AND line.fga IS NOT NULL AND line.fg3a IS NOT NULL AND line.ast IS NOT NULL
+            AND line.oreb IS NOT NULL AND line.dreb IS NOT NULL AND line.blk IS NOT NULL
+    )
+    SELECT
+        player_id, sum(weight * seconds) / 60 AS minutes, sum(weight * fga) AS fga,
+        sum(weight * fg3a) AS fg3a, sum(weight * ast) AS ast, sum(weight * reb) AS reb,
+        sum(weight * blk) AS blk
+    FROM lines
+    GROUP BY player_id
+    ORDER BY player_id
+"""
+
 # B2. How many seconds the players of a role played at the high end, over the games of some seasons
 # before a day: the starters, and those who came off the bench. The parameters are the share of a
 # role's lines at or below the high end, the first and last season, and the day.

@@ -14,7 +14,7 @@ import typer
 
 from swish.backtest import references
 from swish.backtest.availability import chance_of_playing, league_rate, regulars, steps
-from swish.backtest.baseline import baseline, baseline_minutes, recent_minutes
+from swish.backtest.baseline import baseline, baseline_minutes, minutes_steps
 from swish.backtest.errors import BacktestError
 from swish.backtest.market import closing_lines, scored_lines
 from swish.backtest.scoring import (
@@ -213,10 +213,11 @@ def minutes_command(
     was known at the run's cutoff is given the minutes he is expected to play if he plays. Each is
     set against the minutes of those who played. The baseline's minutes are scored a step at a
     time: each player's recent minutes as they are, then those scaled to the team's total under each
-    player's ceiling, then the baseline's, which start from his full-strength minutes and the shifts
-    for teammates who may sit. Each step is compared with the step before and with the player's last
-    five games, on the players both projected. A difference below zero means the step's error is the
-    smaller.
+    player's ceiling, then from his full-strength minutes with the shifts for teammates who may sit,
+    then with position in the prior of a shift, then the baseline's, which holds a team's minutes by
+    position to their usual range. Each step is compared with the step before and with the player's
+    last five games, on the players both projected. A difference below zero means the step's error
+    is the smaller.
 
     The same is then shown for the teams that were missing a regular, which is where the shifts for
     absent teammates are judged.
@@ -228,12 +229,11 @@ def minutes_command(
     start, end, run = _day(first, "--from"), _day(last, "--to"), _run(run)
     registry = read_registry(runtime.settings.features)
     with read_copy(runtime.paths) as db:
+        steps = minutes_steps(runtime.settings.features)
         projectors = [
             references.season_average,
             references.last_five,
-            recent_minutes(registry),
-            baseline_minutes(registry, full_strength=False),
-            baseline_minutes(registry),
+            *(projector for _, projector in steps),
             regulars(registry),
         ]
         *walked, usual = walk_each(db, start, end, run, projectors, [MINUTES, AVAILABLE], holdout=holdout)
@@ -244,7 +244,7 @@ def minutes_command(
         f"Walked {start} to {end} at the {run.replace('_', '-')} cutoff: {ours.games:,} games on "
         f"{ours.dates:,} dates, with feature set {registry.feature_set_id}."
     )
-    names = ("season average", "last five games", "recent minutes", "scaled minutes", "the baseline")
+    names = ("season average", "last five games", *(name for name, _ in steps))
     typer.echo("Minutes, for each player who played:")
     _minutes_by_step(names, walked, [one.of(MINUTES) for one in walked], missing=True)
     typer.echo(

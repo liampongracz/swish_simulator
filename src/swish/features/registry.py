@@ -23,6 +23,7 @@ from swish.common import FeatureSettings, FeaturesSettings, Paths
 from swish.features import availability as availability  # Each group's module marks its features.
 from swish.features import game_context as game_context
 from swish.features import minutes as minutes
+from swish.features import player_profile as player_profile
 from swish.features import queries
 from swish.features import team_strength as team_strength
 from swish.features.define import Definition, defined

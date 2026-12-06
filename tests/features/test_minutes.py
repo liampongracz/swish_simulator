@@ -1,6 +1,7 @@
-"""Minutes: recent minutes (B1), starter (B2), full-strength minutes (B3) and minutes when a teammate
-sits (B4), counted from box scores planted by hand."""
+"""Minutes: recent minutes (B1), starter (B2), full-strength minutes (B3), minutes when a teammate
+sits (B4) and the positional minutes pool (B5), counted from box scores planted by hand."""
 
+import math
 from datetime import date, datetime
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from swish.db import visit
 from swish.features import Context, build_context, read_registry
 from swish.features.leaks import check
 from swish.features.minutes import high_end, teammate_of, without
+from swish.features.player_profile import NO_POSITION, POSITIONS, Position, overlap
 from tests.features.helpers import (
     CELTICS,
     KNICKS,
@@ -57,13 +59,19 @@ def build(
     *,
     full: dict[str, float | None] | None = None,
     shifts: dict[str, float | None] | None = None,
+    pool: dict[str, float | None] | None = None,
     **recent: float | None,
 ) -> Context:
-    """Tonight's context, with B1's numbers changed, and B3's and B4's where given. For B1 a
+    """Tonight's context, with B1's numbers changed, and B3's, B4's and B5's where given. For B1 a
     half-life of one game makes each game count half as much as the one after it, and hardly any k
-    leaves the mean as it is."""
+    leaves the mean as it is. For B5 every game counts alike."""
     numbers: dict[str, float | None] = {"half_life_games": 1, "k": 1e-9, "offseason_games": 2.0}
-    registry = settings(B1=numbers | recent, B3=EVENLY | (full or {}), B4=NO_PRIOR | (shifts or {}))
+    registry = settings(
+        B1=numbers | recent,
+        B3=EVENLY | (full or {}),
+        B4=NO_PRIOR | (shifts or {}),
+        B5={"half_life_games": None, "offseason_games": 2.0} | (pool or {}),
+    )
     with visit(paths) as db:
         return build_context(db, paths, read_registry(registry), GAME, cutoff, cached=False)
 
@@ -336,6 +344,97 @@ def test_a_player_who_wasnt_on_the_teams_list_in_its_last_game_has_no_shift_yet(
     assert (value.name, value.number) == ("minutes", None)
     # A team with no game before the Monday has no shifts at all.
     assert build(paths, eastern(date(2026, 1, 5), 17)).of("B4") == ()
+
+
+def give_counts(
+    paths: Paths, player_id: int, *, assists: int, threes: int, rebounds: int, blocks: int
+) -> None:
+    """The counts a player's position is read from, in every game he has played: of 10 shots."""
+    with visit(paths) as db:
+        db.execute(
+            "UPDATE core.player_games SET fga = 10, fg3a = ?, ast = ?, oreb = 0, dreb = ?, blk = ? "
+            "WHERE player_id = ? AND seconds > 0",
+            [threes, assists, rebounds, blocks, player_id],
+        )
+
+
+def position_of(context: Context, player_id: int) -> Position:
+    guard, wing, big = (of(context, name, player_id, "P3") or 0.0 for name in POSITIONS)
+    return Position(guard, wing, big, 0.0)
+
+
+def two_guards_and_a_big(paths: Paths) -> None:
+    """LeBron and Austin play like guards and Rui like a big. Two Nuggets, a big and a guard who
+    each played 36 minutes of one game, give the league enough players to tell them apart."""
+    add_game(paths, "0022500590", date(2026, 1, 9), NUGGETS, KNICKS)
+    add_player_game(paths, "0022500590", NIKOLA, NUGGETS, seconds=36 * 60)
+    add_player_game(paths, "0022500590", JAMAL, NUGGETS, seconds=36 * 60)
+    give_counts(paths, LEBRON, assists=9, threes=5, rebounds=4, blocks=0)
+    give_counts(paths, AUSTIN, assists=8, threes=6, rebounds=3, blocks=0)
+    give_counts(paths, JAMAL, assists=7, threes=6, rebounds=3, blocks=0)
+    give_counts(paths, RUI, assists=1, threes=0, rebounds=9, blocks=1)
+    give_counts(paths, NIKOLA, assists=3, threes=1, rebounds=14, blocks=3)
+
+
+def test_the_prior_counts_a_teammates_room_by_how_far_he_plays_the_regulars_positions(
+    paths: Paths,
+) -> None:
+    lakers_played(paths, (36, 30, 10), (36, 30, 10), (36, 30, 16))
+    two_guards_and_a_big(paths)
+    context = build(paths, shifts={"k": 1e9, "prior_share": 1.0})
+    lebron, austin, rui = (position_of(context, player) for player in (LEBRON, AUSTIN, RUI))
+    near, far = overlap(austin, lebron), overlap(rui, lebron)
+    assert far < near
+    # Austin's room of 6 and Rui's of 4 each count by his overlap with LeBron.
+    given = 36 * 6 * near / (6 * near + 4 * far)
+    assert shift(context, AUSTIN, LEBRON) == pytest.approx(given, abs=1e-5)
+    assert shift(context, RUI, LEBRON) == pytest.approx(36 - given, abs=1e-5)
+    assert given > 21.6
+    # With a position weight of 0 it is by room alone.
+    by_room = build(paths, shifts={"k": 1e9, "prior_share": 1.0, "position_weight": 0.0})
+    assert shift(by_room, AUSTIN, LEBRON) == pytest.approx(21.6, abs=1e-6)
+
+
+# B5: the positional minutes pool.
+
+
+def pool_of(context: Context, team_id: int = LAKERS) -> dict[str, float | None]:
+    return {value.name: value.number for value in context.of("B5") if value.team_id == team_id}
+
+
+def test_a_teams_share_at_a_position_is_its_players_minutes_by_their_scores(paths: Paths) -> None:
+    lakers_played(paths, (36, 30, 10), (36, 30, 34))
+    two_guards_and_a_big(paths)
+    context = build(paths, pool={"spreads": 2.0})
+    scores = {player: position_of(context, player).scores for player in (LEBRON, AUSTIN, RUI)}
+    usual = pool_of(context)
+    for place, position in enumerate(POSITIONS):
+        by_game = [
+            math.fsum(played * scores[player][place] for player, played in zip(scores, minutes, strict=True))
+            / sum(minutes)
+            for minutes in ((36, 30, 10), (36, 30, 34))
+        ]
+        share = sum(by_game) / 2
+        assert usual[f"{position}_share"] == pytest.approx(share, abs=1e-6)
+        # Two games are spread by their difference over the root of 2, and the range is two spreads
+        # either side.
+        wide = 2 * abs(by_game[0] - by_game[1]) / math.sqrt(2)
+        assert usual[f"{position}_low"] == pytest.approx(max(share - wide, 0.0), abs=1e-5)
+        assert usual[f"{position}_high"] == pytest.approx(min(share + wide, 1.0), abs=1e-5)
+    # Rui played far more in the second game, so the bigs' share has the widest range.
+    assert usual["big_high"] - usual["big_low"] > usual["wing_high"] - usual["wing_low"]  # type: ignore[operator]
+    [value] = [one for one in context.of("B5") if one.name == "guard_share" and one.team_id == LAKERS]
+    assert value.sample == 2.0
+
+
+def test_a_team_whose_players_have_no_scores_is_shared_as_the_leagues_minutes_are(paths: Paths) -> None:
+    lakers_played(paths, (36, 30, 10), (36, 30, 34))
+    usual = pool_of(build(paths))
+    assert tuple(usual[f"{position}_share"] for position in POSITIONS) == NO_POSITION.scores
+    assert usual["guard_low"] == usual["guard_high"] == NO_POSITION.guard
+    # A team with no game before the Monday has every value, and each is missing.
+    nuggets = pool_of(build(paths), NUGGETS)
+    assert len(nuggets) == 9 and set(nuggets.values()) == {None}
 
 
 # B3: full-strength minutes.

@@ -29,6 +29,7 @@ from swish.features.arithmetic import games_ago, recency_weights, shrink, spread
 from swish.features.context import Value
 from swish.features.define import Asked, feature, tuning_of
 from swish.features.known import refit_day
+from swish.features.player_profile import NO_POSITION, POSITIONS, overlap, positions
 
 # A player's minutes are read from this season's games and last season's.
 SEASONS = 2
@@ -215,6 +216,27 @@ class Shifts:
     of: dict[tuple[int, int], tuple[float, float]]
 
 
+def _lists_of(asked: Asked, team_id: int) -> dict[str, dict[int, Line]]:
+    """One team's box score lists in its games of this season and last before the latest Monday,
+    oldest first: each player's line by game. Read once for each reader, or once a week where readers
+    share fits."""
+    game = asked.game
+
+    def read() -> dict[str, dict[int, Line]]:
+        lists: dict[str, dict[int, Line]] = {}
+        for row in asked.known.rows(
+            queries.LINES_OF_TEAMS,
+            [[team_id], game.season - SEASONS + 1, game.season, refit_day(asked.cutoff), False],
+        ):
+            _, game_id, season, player_id, seconds, started, available = row
+            lists.setdefault(game_id, {})[player_id] = Line(
+                game_id, team_id, season, seconds / 60, bool(started), bool(available)
+            )
+        return lists
+
+    return asked.known.weekly(("lists of a team", game.season, team_id), read)
+
+
 def _fit_shifts(asked: Asked, team_id: int) -> Shifts:
     """Fit one team's shifts from its games of this season and last before the latest Monday.
 
@@ -223,20 +245,12 @@ def _fit_shifts(asked: Asked, team_id: int) -> Shifts:
     the games he entered for the team are regressed on which regulars were out of each, with a level
     for each season. Each shift is pulled by k games toward its prior: the regular's minutes times the
     player's share of the room that the regular's teammates have below their ceilings, each
-    teammate's room counted by how often he enters.
+    teammate's room counted by how often he enters and by how far he plays the regular's positions.
     """
     game, k = asked.game, fits.penalty_of(asked)
     half_life, offseason = asked.settings.half_life_games, asked.tuned("offseason_games")
     by_role = _high_by_role(asked)
-    lists: dict[str, dict[int, Line]] = {}
-    for row in asked.known.rows(
-        queries.LINES_OF_TEAMS,
-        [[team_id], game.season - SEASONS + 1, game.season, refit_day(asked.cutoff), False],
-    ):
-        _, game_id, season, player_id, seconds, started, available = row
-        lists.setdefault(game_id, {})[player_id] = Line(
-            game_id, team_id, season, seconds / 60, bool(started), bool(available)
-        )
+    lists = _lists_of(asked, team_id)
     if not lists:
         return Shifts(frozenset(), {})
     out = {
@@ -272,8 +286,17 @@ def _fit_shifts(asked: Asked, team_id: int) -> Shifts:
         entered[player], usual[player], room[player] = played, level, ceiling - level
         enters[player] = 1.0 if often is None else often
     regulars = [player for player in usual if usual[player] >= REGULAR_MINUTES]
-    share = asked.tuned("prior_share")
-    all_room = math.fsum(enters[player] * room[player] for player in usual)
+    share, by_position = asked.tuned("prior_share"), asked.tuned("position_weight")
+    scores = positions(asked) if by_position else {}
+    # A teammate's room for a regular's minutes: his room below his ceiling, by how far the two play
+    # the same positions.
+    takes = {
+        (player, regular): room[player]
+        * overlap(scores.get(player, NO_POSITION), scores.get(regular, NO_POSITION)) ** by_position
+        for regular in regulars
+        for player in usual
+        if player != regular
+    }
     found: dict[tuple[int, int], tuple[float, float]] = {}
     for player, played in entered.items():
         others = [regular for regular in regulars if regular != player]
@@ -281,8 +304,8 @@ def _fit_shifts(asked: Asked, team_id: int) -> Shifts:
         for regular in others:
             # The room of everyone but the regular himself, each by how often he enters. The shift is
             # for a game the player enters, so his own room counts whole.
-            pool = all_room - enters[regular] * room[regular]
-            priors[regular] = share * usual[regular] * room[player] / pool if pool > 1e-9 else 0.0
+            pool = math.fsum(enters[other] * takes[other, regular] for other in usual if other != regular)
+            priors[regular] = share * usual[regular] * takes[player, regular] / pool if pool > 1e-9 else 0.0
         rows: list[dict[fits.Column, float]] = []
         outcomes = []
         for line in played:
@@ -303,7 +326,7 @@ def _shifts(asked: Asked, team_id: int) -> Shifts:
     return asked.known.weekly(key, lambda: _fit_shifts(asked, team_id))
 
 
-@feature("B4", tuned=("offseason_games", "prior_share"))
+@feature("B4", tuned=("offseason_games", "prior_share", "position_weight"))
 def minutes_when_a_teammate_sits(asked: Asked) -> Iterator[Value]:
     """Minutes when a teammate sits: how each player's minutes change when each regular teammate is
     out.
@@ -393,3 +416,58 @@ def full_strength_minutes(asked: Asked) -> Iterator[Value]:
             player_id=player.player_id,
             sample=None if level is None else round(level.sample, fits.DECIMALS),
         )
+
+
+@feature("B5", tuned=("offseason_games", "spreads"))
+def positional_minutes_pool(asked: Asked) -> Iterator[Value]:
+    """Positional minutes pool: the share of each team's minutes it usually plays at guard, at wing
+    and at big.
+
+    For each team and each position, ``<position>_share`` is the recency-weighted mean, over the
+    team's games of this season and last before the latest Monday, of the share of the game's minutes
+    that were that position's: each player's minutes counted by his position score (P3). Its sample
+    is the weight of the games behind it. ``<position>_low`` and ``<position>_high`` are the usual
+    range: the share less and plus the tuned number of spreads of it from game to game. Each is
+    missing for a team with no such game.
+    """
+    game = asked.game
+    half_life, offseason = asked.settings.half_life_games, asked.tuned("offseason_games")
+    scores = positions(asked)
+    for team_id in sorted({game.home_team_id, game.away_team_id}):
+        seasons: list[int] = []
+        shares: list[list[float]] = []
+        for listed in _lists_of(asked, team_id).values():
+            played = [(player, line) for player, line in listed.items() if line.entered]
+            total = math.fsum(line.minutes for _, line in played)
+            if total <= 0:
+                continue
+            seasons.append(played[0][1].season)
+            shares.append(
+                [
+                    math.fsum(
+                        line.minutes * scores.get(player, NO_POSITION).scores[place]
+                        for player, line in played
+                    )
+                    / total
+                    for place in range(len(POSITIONS))
+                ]
+            )
+        weights = recency_weights(games_ago(seasons, game.season, offseason), half_life)
+        for place, position in enumerate(POSITIONS):
+            mine = [share[place] for share in shares]
+            usual = tally(mine, [1.0] * len(mine), weights)
+            apart = spread(mine, weights)
+            wide = None if usual.rate is None else asked.tuned("spreads") * (apart or 0.0)
+            for name, number in (
+                ("share", usual.rate),
+                ("low", None if usual.rate is None or wide is None else max(usual.rate - wide, 0.0)),
+                ("high", None if usual.rate is None or wide is None else min(usual.rate + wide, 1.0)),
+            ):
+                yield asked.value(
+                    f"{position}_{name}",
+                    None if number is None else round(number, fits.DECIMALS),
+                    team_id=team_id,
+                    sample=round(usual.sample, fits.DECIMALS)
+                    if name == "share" and number is not None
+                    else None,
+                )

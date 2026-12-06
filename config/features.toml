@@ -24,7 +24,7 @@
 # only words does not. `swish features registry` shows the ID this file makes.
 
 # What changed from the registry before. It is written beside the feature set in model.feature_sets.
-description = "Steps 1.3a and 1.3b added: recent minutes (B1), starter (B2), full-strength minutes (B3) and minutes when a teammate sits (B4)."
+description = "Steps 1.3a to 1.3c added: recent minutes (B1), starter (B2), full-strength minutes (B3), minutes when a teammate sits (B4), the positional minutes pool (B5) and position scores (P3)."
 
 [features.A1]
 name = "Injury status"
@@ -199,7 +199,7 @@ window = "This season and the one before"
 half_life_games = 15
 prior = """
 The absent regular's minutes, handed to his teammates in proportion to their room below their \
-ceilings. Position overlap (P3) joins it with step 1.3c."""
+ceilings and to how far each plays the regular's positions (P3)."""
 # A shift is pulled toward its prior by this many games with the regular out.
 k = 10
 models = ["minutes"]
@@ -210,6 +210,30 @@ offseason_games = 8
 # The share of an absent regular's minutes that the prior hands to his teammates. With 0 a shift
 # starts from nothing, and the baseline's scaling alone makes the minutes good.
 prior_share = 1.0
+# How much position counts in the prior: a teammate's room counts by his overlap with the absent
+# regular's positions, raised to this power. With 0 position isn't used.
+position_weight = 1.0
+
+[features.B5]
+name = "Positional minutes pool"
+stage = 1
+definition = """
+For each team: the share of its minutes it usually plays at guard, at wing and at big, with each \
+player's minutes counted by his position scores (P3), and the range each share usually stays in \
+from game to game."""
+purpose = """
+Keeps a team's minutes in a plausible split by position. With both of a team's bigs out, the \
+players who can play big should take the minutes, not every player alike."""
+sources = ["known_schedule", "known_games", "known_player_games", "known_rosters"]
+window = "This season and the one before, as of the latest Monday"
+half_life_games = 20
+models = ["minutes"]
+
+[features.B5.tuned]
+# The offseason between last season's games and this season's counts as this many games.
+offseason_games = 8
+# The usual range of a position's share is this many spreads either side of its mean.
+spreads = 2.0
 
 [features.G1]
 name = "Rest"
@@ -298,3 +322,19 @@ models = ["baseline", "reconciliation"]
 
 [features.I2.tuned]
 offseason_games = 12
+
+[features.P3]
+name = "Position scores"
+stage = 1
+definition = """
+For each player on either team's roster: how far he is a guard, a wing and a big, as three scores \
+that add to 1. They come from his rebounds and blocks, which count toward his size, and his assists \
+and the share of his shots that are threes, which count against it, over this season and last as of \
+the latest Monday. A guard is in the smallest two fifths of the league's minutes by size, and a big \
+in the largest fifth."""
+purpose = """
+Position pools for minutes (B5) and the prior of who takes an absent teammate's minutes (B4). \
+Matchups use them later."""
+sources = ["known_schedule", "known_games", "known_player_games", "known_rosters"]
+window = "This season, and the one before at half weight"
+models = ["minutes"]

@@ -8,18 +8,22 @@ cutoff, and give what the baseline makes of it.
   starts from his full-strength minutes and the shifts for absent teammates, or, with
   ``full_strength`` off, from his recent minutes.
 - ``recent_minutes``: each rostered player's recent minutes as the feature builder gives them (B1),
-  which is what the baseline's minutes start from. Scoring the two side by side says what the
-  scaling adds.
+  which is what step 1.3a's minutes start from. Scoring the two side by side says what the scaling
+  adds.
+- ``minutes_steps``: the baseline's minutes built up a step at a time, each as a projector.
 """
 
 from collections.abc import Iterator, Sequence
 
 from swish.backtest.walk import MARGIN, MINUTES, TOTAL, Projection, Projector
-from swish.features import Game, Registry, context_from
+from swish.common import FeaturesSettings
+from swish.features import Game, Registry, context_from, read_registry
 from swish.features.known import Known
 from swish.models import player_minutes, team_scores
 
-_RECENT = "B1"
+_RECENT, _SHIFTS, _POOL = "B1", "B4", "B5"
+# The switch in the registry for position in the prior of a shift.
+_POSITION = "position_weight"
 
 
 def baseline(registry: Registry) -> Projector:
@@ -58,3 +62,41 @@ def recent_minutes(registry: Registry) -> Projector:
                     yield Projection(game.game_id, MINUTES, value.number, value.player_id)
 
     return project
+
+
+def minutes_steps(features: FeaturesSettings) -> list[tuple[str, Projector]]:
+    """The baseline's minutes built up a step at a time, each with the words it is shown by.
+
+    - Recent minutes as they are.
+    - Those scaled to the team's total under each player's ceiling, which is step 1.3a.
+    - With the shifts: from full-strength minutes and the shifts for teammates who may sit, which
+      is step 1.3b. It is the registry with position taken out of the prior of a shift, and with
+      no pool by position.
+    - With position: position is in the prior of a shift, and there is still no pool. It is the
+      first half of step 1.3c.
+    - The baseline: the registry as it is, which with the pool by position is the second half.
+
+    A step the registry doesn't use is left out, since it is then the same as the step after it.
+    Scoring each step against the one before says what each adds.
+    """
+    registry = read_registry(features)
+    found = [
+        ("recent minutes", recent_minutes(registry)),
+        ("scaled minutes", baseline_minutes(registry, full_strength=False)),
+    ]
+    entries = dict(features.features)
+    shifts, pool = entries.get(_SHIFTS), entries.get(_POOL)
+    by_position = shifts is not None and shifts.status != "dropped" and shifts.tuned.get(_POSITION, 0) != 0
+    pooled = pool is not None and pool.status != "dropped"
+    if pool is not None:
+        entries[_POOL] = pool.model_copy(update={"status": "dropped"})
+    unpooled = features.model_copy(update={"features": dict(entries)})
+    if by_position and shifts is not None:
+        entries[_SHIFTS] = shifts.model_copy(update={"tuned": shifts.tuned | {_POSITION: 0.0}})
+        plain = read_registry(features.model_copy(update={"features": entries}))
+        found.append(("with the shifts", baseline_minutes(plain)))
+    if pooled:
+        name = "with position" if by_position else "with the shifts"
+        found.append((name, baseline_minutes(read_registry(unpooled))))
+    found.append(("the baseline", baseline_minutes(registry)))
+    return found
