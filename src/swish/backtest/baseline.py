@@ -4,7 +4,9 @@ For each game they build the game's context through the reader the walk opened, 
 cutoff, and give what the baseline makes of it.
 
 - ``baseline``: the game's margin and total, from the team anchors.
-- ``baseline_minutes``: each rostered player's minutes if he plays, scaled to the team's total.
+- ``baseline_minutes``: each rostered player's minutes if he plays, scaled to the team's total. It
+  starts from his full-strength minutes and the shifts for absent teammates, or, with
+  ``full_strength`` off, from his recent minutes.
 - ``recent_minutes``: each rostered player's recent minutes as the feature builder gives them (B1),
   which is what the baseline's minutes start from. Scoring the two side by side says what the
   scaling adds.
@@ -33,12 +35,14 @@ def baseline(registry: Registry) -> Projector:
     return project
 
 
-def baseline_minutes(registry: Registry) -> Projector:
-    """The baseline's minutes under one registry: a projector that gives each rostered player's."""
+def baseline_minutes(registry: Registry, *, full_strength: bool = True) -> Projector:
+    """The baseline's minutes under one registry: a projector that gives each rostered player's.
+    With ``full_strength`` off it gives step 1.3a's: his recent minutes, scaled."""
 
     def project(known: Known, games: Sequence[Game]) -> Iterator[Projection]:
         for game in games:
-            for player in player_minutes(context_from(known, registry, game.game_id)):
+            context = context_from(known, registry, game.game_id)
+            for player in player_minutes(context, full_strength=full_strength):
                 yield Projection(game.game_id, MINUTES, player.minutes, player.player_id)
 
     return project

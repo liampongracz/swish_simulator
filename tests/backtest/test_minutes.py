@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from swish.backtest import absolute_error, compare_by_date, mean, signed_error, walk_each
+from swish.backtest import Scored, absolute_error, compare_by_date, mean, signed_error, walk_each
 from swish.backtest.baseline import baseline_minutes, recent_minutes
 from swish.backtest.references import last_five, season_average
 from swish.backtest.walk import AFTERNOON, MINUTES
@@ -97,51 +97,81 @@ def test_the_baselines_minutes_are_what_the_model_makes_of_each_games_context(pa
     assert set(made) - set(wednesday) == {JAMAL}
     # Three players can't fill 240 minutes, so each is at his ceiling: the high end of his role or
     # his own, whichever is the higher.
-    assert all(player.minutes == player.ceiling >= player.recent for player in made.values())
+    assert all(player.minutes == player.ceiling >= player.start for player in made.values())
 
 
 def test_the_minutes_command_scores_each_step_against_the_one_before_and_the_last_five(paths: Paths) -> None:
     run("db", "copy")
     registry = read_registry(repo_registry())
+    projectors = [
+        season_average,
+        last_five,
+        recent_minutes(registry),
+        baseline_minutes(registry, full_strength=False),
+        baseline_minutes(registry),
+    ]
     with visit(paths) as db:
-        by_season, by_last_five, recent, ours = walk_each(
-            db,
-            MONDAY,
-            SUNDAY,
-            AFTERNOON,
-            [season_average, last_five, recent_minutes(registry), baseline_minutes(registry)],
-            [MINUTES],
-        )
+        walked = walk_each(db, MONDAY, SUNDAY, AFTERNOON, projectors, [MINUTES])
+    names = ("season average", "last five games", "recent minutes", "scaled minutes", "the baseline")
     lines = run("backtest", "minutes", "--from", "2025-01-13", "--to", "2025-01-19").splitlines()
 
-    def scored(name: str, rows: list) -> str:  # type: ignore[type-arg]
+    def scored(name: str, rows: list[Scored]) -> str:
         return (
-            f"  {name:<16}{10:>7,} projected. Mean absolute error {mean(rows, absolute_error):.3f}, "
+            f"  {name:<16}{len(rows):>7,} projected. Mean absolute error {mean(rows, absolute_error):.3f}, "
             f"bias {mean(rows, signed_error):+.3f}."
         )
 
-    def compared(new: str, old: str, new_rows: list, old_rows: list) -> str:  # type: ignore[type-arg]
+    def compared(new: str, old: str, new_rows: list[Scored], old_rows: list[Scored]) -> str:
         found = compare_by_date(new_rows, old_rows, absolute_error)
         assert found is not None
         return (
-            f"    {new.capitalize()} against {old}, on the 10 both projected: {found.difference:+.3f} "
-            f"({found.low:+.3f} to {found.high:+.3f} in 90% of resamples of the dates). Better in "
-            f"{found.wins:.1%} of them."
+            f"    {new.capitalize()} against {old}, on the {len(new_rows)} both projected: "
+            f"{found.difference:+.3f} ({found.low:+.3f} to {found.high:+.3f} in 90% of resamples of the "
+            f"dates). Better in {found.wins:.1%} of them."
         )
 
+    def by_step(rows: list[list[Scored]]) -> list[str]:
+        shown = [scored(names[0], rows[0]), scored(names[1], rows[1])]
+        for place in (2, 3, 4):
+            shown.append(scored(names[place], rows[place]))
+            shown.append(compared(names[place], names[place - 1], rows[place], rows[place - 1]))
+            if place > 2:
+                shown.append(compared(names[place], names[1], rows[place], rows[1]))
+        return shown
+
+    # LeBron missed Monday's game and Jamal Wednesday's, and each had averaged 20 minutes or more.
+    short = {(MONDAY_GAME, LAKERS), (WEDNESDAY_GAME, NUGGETS)}
     assert lines == [
         "Walked 2025-01-13 to 2025-01-19 at the afternoon cutoff: 2 games on 2 dates, with feature set "
         f"{registry.feature_set_id}.",
         "Minutes, for each player who played:",
-        scored("season average", by_season.rows),
-        scored("last five games", by_last_five.rows),
-        scored("recent minutes", recent.rows),
-        compared("recent minutes", "last five games", recent.rows, by_last_five.rows),
-        scored("the baseline", ours.rows),
-        compared("the baseline", "recent minutes", ours.rows, recent.rows),
-        compared("the baseline", "last five games", ours.rows, by_last_five.rows),
+        *by_step([one.rows for one in walked]),
         "  2 times the baseline projected a rostered player who then didn't play. Those are left out.",
+        "The same, for the 2 times a team was missing a regular. A regular had averaged 20 minutes or more "
+        "in the season's games he played:",
+        *by_step([[row for row in one.rows if (row.game_id, row.team_id) in short] for one in walked]),
     ]
+    # The two teammates of each of them who played.
+    assert lines[14].startswith("  season average        4 projected.")
+
+
+def test_the_scaled_minutes_start_from_recent_minutes_and_the_baselines_from_full_strength(
+    paths: Paths,
+) -> None:
+    registry = read_registry(repo_registry())
+    with visit(paths) as db:
+        context = build_context(db, paths, registry, WEDNESDAY_GAME, eastern(WEDNESDAY, 17), cached=False)
+    scaled = {player.player_id: player.start for player in player_minutes(context, full_strength=False)}
+    assert scaled == {
+        player: context.number("B1", "minutes", team_id=team, player_id=player)
+        for team, players in ROSTER.items()
+        for player in players
+    }
+    # Austin played 40 minutes on Monday with LeBron out. At full strength he is projected for
+    # fewer than his recent minutes, which count that game as it was.
+    full = {player.player_id: player.start for player in player_minutes(context)}
+    assert full[AUSTIN] < scaled[AUSTIN]
+    assert context.number("B4", "without_11", team_id=LAKERS, player_id=AUSTIN) is not None
 
 
 def test_the_tune_command_can_list_a_features_settings_by_the_baselines_minutes(paths: Paths) -> None:
@@ -158,6 +188,17 @@ def test_the_tune_command_can_list_a_features_settings_by_the_baselines_minutes(
     assert errors == sorted(errors)
     assert [line.endswith("   the registry's") for line in lines[3:6]].count(True) == 1
     assert lines[6].startswith("Minutes: ")
+
+
+def test_the_tune_command_can_try_the_pull_and_the_prior_of_the_shifts(paths: Paths) -> None:
+    run("db", "copy")
+    asked = ("backtest", "tune", "B4", "--from", "2025-01-13", "--to", "2025-01-19", "--by", "minutes")
+    lines = run(*asked, "--set", "prior_share=0,1").splitlines()
+    assert lines[2].split() == ["prior_share", "minutes"]
+    assert sorted(line.split()[0] for line in lines[3:5]) == ["0", "1"]
+    # The registry's prior hands the whole of an absent regular's minutes out.
+    [registrys] = [line for line in lines[3:5] if line.endswith("   the registry's")]
+    assert registrys.split()[0] == "1"
 
 
 def test_the_minutes_command_says_plainly_what_it_cannot_do(paths: Paths) -> None:

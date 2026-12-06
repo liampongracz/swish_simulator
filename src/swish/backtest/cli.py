@@ -6,13 +6,14 @@ against them. ``tune`` scores the baseline under each setting of one feature's n
 ``availability`` scores the chance that each player plays.
 """
 
+from collections.abc import Sequence
 from datetime import date
 from typing import Annotated
 
 import typer
 
 from swish.backtest import references
-from swish.backtest.availability import REGULAR_MINUTES, chance_of_playing, league_rate, regulars, steps
+from swish.backtest.availability import chance_of_playing, league_rate, regulars, steps
 from swish.backtest.baseline import baseline, baseline_minutes, recent_minutes
 from swish.backtest.errors import BacktestError
 from swish.backtest.market import closing_lines, scored_lines
@@ -45,6 +46,7 @@ from swish.backtest.walk import (
 from swish.common import Runtime
 from swish.db import read_copy
 from swish.features import read_registry
+from swish.features.minutes import REGULAR_MINUTES
 
 app = typer.Typer(
     help="The backtest: past dates projected one at a time, each from what was known then, and scored.",
@@ -210,10 +212,14 @@ def minutes_command(
     For each regular season game from --from to --to, every player on either team's roster as it
     was known at the run's cutoff is given the minutes he is expected to play if he plays. Each is
     set against the minutes of those who played. The baseline's minutes are scored a step at a
-    time: each player's recent minutes as they are, and then scaled to the team's total under each
-    player's ceiling. Each step is compared with the step before and with the player's last five
-    games, on the players both projected. A difference below zero means the step's error is the
+    time: each player's recent minutes as they are, then those scaled to the team's total under each
+    player's ceiling, then the baseline's, which start from his full-strength minutes and the shifts
+    for teammates who may sit. Each step is compared with the step before and with the player's last
+    five games, on the players both projected. A difference below zero means the step's error is the
     smaller.
+
+    The same is then shown for the teams that were missing a regular, which is where the shifts for
+    absent teammates are judged.
 
     It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
     Dates in the season held back are refused without --holdout.
@@ -226,35 +232,49 @@ def minutes_command(
             references.season_average,
             references.last_five,
             recent_minutes(registry),
+            baseline_minutes(registry, full_strength=False),
             baseline_minutes(registry),
+            regulars(registry),
         ]
-        by_season, by_last_five, recent, ours = walk_each(
-            db, start, end, run, projectors, [MINUTES], holdout=holdout
-        )
+        *walked, usual = walk_each(db, start, end, run, projectors, [MINUTES, AVAILABLE], holdout=holdout)
+    ours = walked[-1]
     if not ours.games:
         raise BacktestError(f"No finished regular season game from {start} to {end} is in the database.")
     typer.echo(
         f"Walked {start} to {end} at the {run.replace('_', '-')} cutoff: {ours.games:,} games on "
         f"{ours.dates:,} dates, with feature set {registry.feature_set_id}."
     )
+    names = ("season average", "last five games", "recent minutes", "scaled minutes", "the baseline")
     typer.echo("Minutes, for each player who played:")
-    last_five = by_last_five.of(MINUTES)
-    typer.echo(_scored("season average", by_season.of(MINUTES), by_season, MINUTES, "who played"))
-    typer.echo(_scored("last five games", last_five, by_last_five, MINUTES, "who played"))
-    before_name, before = "last five games", last_five
-    for name, one in (("recent minutes", recent), ("the baseline", ours)):
-        rows = one.of(MINUTES)
-        typer.echo(_scored(name, rows, one, MINUTES, "who played"))
-        typer.echo("  " + _compared(name, before_name, compare_by_date(rows, before, absolute_error)))
-        if before is not last_five:
-            typer.echo(
-                "  " + _compared(name, "last five games", compare_by_date(rows, last_five, absolute_error))
-            )
-        before_name, before = name, rows
+    _minutes_by_step(names, walked, [one.of(MINUTES) for one in walked], missing=True)
     typer.echo(
         f"  {ours.not_played[MINUTES]:,} times the baseline projected a rostered player who then didn't "
         "play. Those are left out."
     )
+    short = {(row.game_id, row.team_id) for row in usual.of(AVAILABLE) if not row.actual}
+    typer.echo(
+        f"The same, for the {len(short):,} times a team was missing a regular. A regular had averaged "
+        f"{REGULAR_MINUTES:g} minutes or more in the season's games he played:"
+    )
+    rows = [[row for row in one.of(MINUTES) if (row.game_id, row.team_id) in short] for one in walked]
+    _minutes_by_step(names, walked, rows, missing=False)
+
+
+def _minutes_by_step(
+    names: Sequence[str], walked: Sequence[Walked], rows: Sequence[list[Scored]], *, missing: bool
+) -> None:
+    """Print each projection's minutes error. The first two are the naive references. Each one after
+    them is compared with the one before it and with the second, the last five games."""
+    last_five = rows[1]
+    for place, (name, one, mine) in enumerate(zip(names, walked, rows, strict=True)):
+        # The players with no projection are counted over every game, and shown once.
+        typer.echo(_scored(name, mine, one if missing else Walked(one.run), MINUTES, "who played"))
+        if place < 2:
+            continue
+        before = compare_by_date(mine, rows[place - 1], absolute_error)
+        typer.echo("  " + _compared(name, names[place - 1], before))
+        if place > 2:
+            typer.echo("  " + _compared(name, names[1], compare_by_date(mine, last_five, absolute_error)))
 
 
 def _chances(name: str, rows: list[Scored]) -> str:

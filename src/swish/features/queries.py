@@ -503,11 +503,12 @@ GAMES_BEFORE = """
 # B1 and B2. For each player on a roster of the games named: every box score line that lists him, of
 # the games' season and the one before, the preseason's left out, oldest first. A line has the
 # seconds he played, none for a player who didn't, whether he started, and whether he was available.
-# A player with no line yet has one row, with no game in it.
+# A line also has its game and the team he was with. A player with no line yet has one row, with no game
+# in it.
 LINES_OF_ROSTERS = f"""
     SELECT
         game.game_id, roster.team_id, roster.player_id,
-        line.game_id AS played_game_id, line.season,
+        line.game_id AS played_game_id, line.team_id AS played_for, line.season,
         coalesce(line.seconds, 0) AS seconds,
         coalesce(line.is_starter, FALSE) AS started,
         {was_available("line")} AS was_available
@@ -519,6 +520,26 @@ LINES_OF_ROSTERS = f"""
         AND line.season_type <> 'preseason'
     WHERE game.game_id IN (SELECT unnest(?))
     ORDER BY game.game_id, roster.team_id, roster.player_id, line.game_date, line.game_id
+"""
+
+# B3 and B4. Every line on some teams' lists in their games of some seasons before a day, the
+# preseason's left out, oldest first: the seconds the player played, whether he started and whether he
+# was available. The parameters are the teams, the first and last season, the day, and whether to give
+# only the lines of players who weren't available. One statement says who was out of a game for the
+# fit of the shifts and for the games restated tonight, so the two can't come apart.
+LINES_OF_TEAMS = f"""
+    SELECT
+        line.team_id, line.game_id, line.season, line.player_id,
+        coalesce(line.seconds, 0) AS seconds,
+        coalesce(line.is_starter, FALSE) AS started,
+        {was_available("line")} AS was_available
+    FROM known_player_games AS line
+    WHERE line.team_id IN (SELECT unnest(?))
+        AND line.season BETWEEN ? AND ?
+        AND line.season_type <> 'preseason'
+        AND line.game_date < ?
+        AND (NOT ? OR NOT {was_available("line")})
+    ORDER BY line.game_date, line.game_id, line.team_id, line.player_id
 """
 
 # B2. How many seconds the players of a role played at the high end, over the games of some seasons

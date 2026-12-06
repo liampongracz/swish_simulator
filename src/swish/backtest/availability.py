@@ -25,11 +25,9 @@ from swish.common import FeatureSettings, FeaturesSettings
 from swish.features import Game, Registry, context_from, read_registry
 from swish.features.availability import HISTORY, HOURS, PLAYER, REASON, REST, TEAM
 from swish.features.known import Known
+from swish.features.minutes import REGULAR_MINUTES
 
 _STATUS, _CHANCE, _REST = "A1", "A2", "A4"
-# A regular is a player who has averaged this many minutes or more in the season's games he played
-# before the one projected.
-REGULAR_MINUTES = 20.0
 # The fit's groups, in the order they are added, each with its switch in the registry and the words it
 # is shown by.
 GROUPS = (

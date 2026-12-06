@@ -6,9 +6,10 @@ The baseline, minutes and possession models: fitting and loading.
 - May import from: common, db and features.
 - Reads nothing from the market schema, and no view or macro built on it. The models never see betting lines, and `tests/test_market_wall.py` holds that.
 
-**Status:** the first parts of the baseline, built as steps 1.1 and 1.3a of the feature builder's
-steps. It gives a game's two scores from the team anchors in the game's context, and each player's
-minutes from his recent minutes, his role and his chance of playing, scaled to the team's total.
+**Status:** the first parts of the baseline, built as steps 1.1, 1.3a and 1.3b of the feature
+builder's steps. It gives a game's two scores from the team anchors in the game's context, and each
+player's minutes from his full-strength minutes, the shifts for teammates who may sit, his role and
+his chance of playing, scaled to the team's total.
 Nothing is fitted here yet: the anchors and the chance of playing are fitted in `swish.features`.
 The choices made are in [the team anchors](../../../docs/decisions/2026-12-05-the-team-anchors.md)
 and [minutes](../../../docs/decisions/2026-12-06-minutes.md).
@@ -29,4 +30,4 @@ for player in player_minutes(context):
 
 | Module | What it holds |
 | --- | --- |
-| `baseline.py` | `team_scores`: a game's pace, possessions and each team's points from team offense and defense (I1), pace (I2) and home court (G4). It gives nothing when the context lacks one of them. `player_minutes`: each rostered player's minutes if he plays, from his recent minutes (B1), his role (B2) and his chance of playing (A2), scaled by `scale_to` to the team's total under each player's ceiling. |
+| `baseline.py` | `team_scores`: a game's pace, possessions and each team's points from team offense and defense (I1), pace (I2) and home court (G4). It gives nothing when the context lacks one of them. `player_minutes`: each rostered player's minutes if he plays, from his full-strength minutes (B3), the shifts for the regular teammates who may sit (B4), his role (B2) and his chance of playing (A2), scaled by `scale_to` to the team's total under each player's ceiling. With `full_strength` off it starts from his recent minutes (B1) instead. |

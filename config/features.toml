@@ -24,7 +24,7 @@
 # only words does not. `swish features registry` shows the ID this file makes.
 
 # What changed from the registry before. It is written beside the feature set in model.feature_sets.
-description = "Step 1.3a added: recent minutes (B1) and starter (B2)."
+description = "Steps 1.3a and 1.3b added: recent minutes (B1), starter (B2), full-strength minutes (B3) and minutes when a teammate sits (B4)."
 
 [features.A1]
 name = "Injury status"
@@ -159,6 +159,57 @@ own high end and his role's, so one who has just become a starter can be given a
 sources = ["known_schedule", "known_games", "known_player_games", "known_rosters"]
 window = "Current, and this season and the one before for the roles"
 models = ["minutes"]
+
+[features.B3]
+name = "Full-strength minutes"
+stage = 1
+definition = """
+For each player on either team's roster: the recency-weighted mean of his minutes in the games he \
+entered, of this season and last, each restated as a game with his team's regulars all available. \
+The shifts (B4) for the regular teammates who were out of a game are taken out of it."""
+purpose = """
+Separates a player's normal role from minutes inflated by teammates' absences. A reserve who has \
+been starting in a regular's place should go back to a reserve's minutes when the regular returns."""
+sources = ["known_schedule", "known_games", "known_player_games", "known_rosters"]
+window = "This season and the one before"
+half_life_games = 15
+prior = "The plain mean of his restated minutes last season, where he has any."
+# The recency-weighted mean is pulled toward the prior by this many games.
+k = 3
+models = ["minutes"]
+
+[features.B3.tuned]
+# The offseason between last season's games and this season's counts as this many games.
+offseason_games = 8
+
+[features.B4]
+name = "Minutes when a teammate sits"
+stage = 1
+definition = """
+For each player on either team's roster and each regular teammate: the change in the player's \
+minutes in a game he enters and the regular misses. It comes from a regression, for each team as of \
+the latest Monday, of each player's minutes on which regulars were out of each game. A regular is a \
+player who has been playing 20 minutes or more."""
+purpose = """
+Gives an absent player's minutes to the players who actually absorb them. When a regular is likely \
+to sit, the teammates who have played more in his absences should be projected for more."""
+sources = ["known_schedule", "known_games", "known_player_games", "known_rosters"]
+window = "This season and the one before"
+# The half-life of the minutes that say who is a regular and what the prior hands out.
+half_life_games = 15
+prior = """
+The absent regular's minutes, handed to his teammates in proportion to their room below their \
+ceilings. Position overlap (P3) joins it with step 1.3c."""
+# A shift is pulled toward its prior by this many games with the regular out.
+k = 10
+models = ["minutes"]
+
+[features.B4.tuned]
+# The offseason between last season's games and this season's counts as this many games.
+offseason_games = 8
+# The share of an absent regular's minutes that the prior hands to his teammates. With 0 a shift
+# starts from nothing, and the baseline's scaling alone makes the minutes good.
+prior_share = 1.0
 
 [features.G1]
 name = "Rest"

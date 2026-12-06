@@ -3,8 +3,20 @@
 The design is in the Models tab, under "Part 3: how long". The choices it left open are in
 docs/decisions/2026-12-06-minutes.md.
 
-Built so far: B1 and B2, which is step 1.3a. The baseline in ``swish.models`` makes each player's
-minutes of them, scaled to the team's total. B3 to B5, B10 and B12 come with steps 1.3b to 1.3e.
+Built so far: B1 and B2, which is step 1.3a, and B3 and B4, which is step 1.3b. The baseline in
+``swish.models`` makes each player's minutes of them, scaled to the team's total. B5, B10 and B12
+come with steps 1.3c to 1.3e.
+
+**How B3 and B4 fit together:**
+
+1. Each Monday, for each team, B4 fits how each player's minutes change when each regular teammate
+   is out: a regression of his minutes in the games he entered on which regulars were out of them.
+2. Each shift starts from a prior that hands the absent regular's minutes to his teammates in
+   proportion to their room below their ceilings, and moves toward the games as they come in.
+3. B3 takes those shifts out of each game a player entered, which restates it as a game at full
+   strength, and gives the recency-weighted mean.
+4. The baseline starts a player from B3 and adds B4's shifts for the regulars who may sit tonight,
+   each by the chance that he does.
 """
 
 import math
@@ -15,21 +27,39 @@ from dataclasses import dataclass
 from swish.features import fits, queries
 from swish.features.arithmetic import games_ago, recency_weights, shrink, spread, tally
 from swish.features.context import Value
-from swish.features.define import Asked, feature
+from swish.features.define import Asked, feature, tuning_of
 from swish.features.known import refit_day
 
 # A player's minutes are read from this season's games and last season's.
 SEASONS = 2
 # The high end of a player's minutes, and of a role's: the share of games at or below it.
 HIGH_END = 0.9
+# A regular is a player who has been playing this many minutes or more in the games he enters. The
+# shifts of B4 are for a regular's absence, and the backtest counts the regulars a team is missing.
+REGULAR_MINUTES = 20.0
+
+_WITHOUT = "without_"
+
+
+def without(player_id: int) -> str:
+    """The name of B4's value for one absent teammate: how a player's minutes change when the
+    teammate with this ID is out."""
+    return f"{_WITHOUT}{player_id}"
+
+
+def teammate_of(name: str) -> int | None:
+    """The absent teammate a value of B4 is about, from the value's name. None for any other name."""
+    return int(name.removeprefix(_WITHOUT)) if name.startswith(_WITHOUT) else None
 
 
 @dataclass(frozen=True)
 class Line:
-    """One box score line of a player: the season, the minutes he played, whether he started and
-    whether he was available. A player who was available and has no minutes sat the game out by the
-    coach's decision."""
+    """One box score line of a player: the game, the team he was with, the season, the minutes he
+    played, whether he started and whether he was available. A player who was available and has no
+    minutes sat the game out by the coach's decision."""
 
+    game_id: str
+    team_id: int
     season: int
     minutes: float
     started: bool
@@ -49,26 +79,30 @@ class _Rostered:
     lines: tuple[Line, ...]
 
 
-def _tonight(asked: Asked) -> list[_Rostered]:
-    """Every rostered player of tonight's game with his lines. One statement answers for every game
-    of the date, since a reader is usually asked for all of a night's games."""
+def _rosters_of_the_day(asked: Asked) -> dict[str, list[_Rostered]]:
+    """Every rostered player of each game of tonight's date with his lines. One statement answers for
+    every game of the date, since a reader is usually asked for all of a night's games."""
     day = asked.game.game_date
 
     def read() -> dict[str, list[_Rostered]]:
         tonight = [game_id for (game_id,) in asked.known.rows(queries.GAMES_ON, [day])]
         lines: defaultdict[tuple[str, int, int], list[Line]] = defaultdict(list)
-        for game_id, team_id, player_id, played, season, seconds, started, available in asked.known.rows(
-            queries.LINES_OF_ROSTERS, [tonight]
-        ):
+        for row in asked.known.rows(queries.LINES_OF_ROSTERS, [tonight]):
+            game_id, team_id, player_id, played, played_for, season, seconds, started, available = row
             mine = lines[game_id, team_id, player_id]
             if played is not None:
-                mine.append(Line(season, seconds / 60, bool(started), bool(available)))
+                mine.append(Line(played, played_for, season, seconds / 60, bool(started), bool(available)))
         found: defaultdict[str, list[_Rostered]] = defaultdict(list)
         for (game_id, team_id, player_id), mine in lines.items():
             found[game_id].append(_Rostered(team_id, player_id, tuple(mine)))
         return dict(found)
 
-    return asked.known.once(("lines of rosters", day), read).get(asked.game.game_id, [])
+    return asked.known.once(("lines of rosters", day), read)
+
+
+def _tonight(asked: Asked) -> list[_Rostered]:
+    """Every rostered player of tonight's game with his lines."""
+    return _rosters_of_the_day(asked).get(asked.game.game_id, [])
 
 
 def high_end(minutes: Sequence[float]) -> float | None:
@@ -168,4 +202,194 @@ def starter(asked: Asked) -> Iterator[Value]:
             float(entered[-1].started) if entered else None,
             team_id=player.team_id,
             player_id=player.player_id,
+        )
+
+
+@dataclass(frozen=True)
+class Shifts:
+    """One team's shifts as of a Monday. ``regulars`` are its regulars then. ``of`` has, for a player
+    on its list and a regular, how many minutes the player gains when the regular is out, and the
+    number of games the player entered with the regular out."""
+
+    regulars: frozenset[int]
+    of: dict[tuple[int, int], tuple[float, float]]
+
+
+def _fit_shifts(asked: Asked, team_id: int) -> Shifts:
+    """Fit one team's shifts from its games of this season and last before the latest Monday.
+
+    The team's players are those on its list in the last of those games. A regular is one of them
+    whose recency-weighted minutes are ``REGULAR_MINUTES`` or more. For each player, his minutes in
+    the games he entered for the team are regressed on which regulars were out of each, with a level
+    for each season. Each shift is pulled by k games toward its prior: the regular's minutes times the
+    player's share of the room that the regular's teammates have below their ceilings, each
+    teammate's room counted by how often he enters.
+    """
+    game, k = asked.game, fits.penalty_of(asked)
+    half_life, offseason = asked.settings.half_life_games, asked.tuned("offseason_games")
+    by_role = _high_by_role(asked)
+    lists: dict[str, dict[int, Line]] = {}
+    for row in asked.known.rows(
+        queries.LINES_OF_TEAMS,
+        [[team_id], game.season - SEASONS + 1, game.season, refit_day(asked.cutoff), False],
+    ):
+        _, game_id, season, player_id, seconds, started, available = row
+        lists.setdefault(game_id, {})[player_id] = Line(
+            game_id, team_id, season, seconds / 60, bool(started), bool(available)
+        )
+    if not lists:
+        return Shifts(frozenset(), {})
+    out = {
+        game_id: frozenset(player for player, line in listed.items() if not line.was_available)
+        for game_id, listed in lists.items()
+    }
+    # The rows come oldest first, so the last list is the latest game's.
+    people = sorted(lists[next(reversed(lists))])
+    entered: dict[int, list[Line]] = {}
+    # Each player's minutes in a game he enters, his room below his ceiling in one, and how often he
+    # enters the games he is available for.
+    usual: dict[int, float] = {}
+    room: dict[int, float] = {}
+    enters: dict[int, float] = {}
+    for player in people:
+        mine = [listed[player] for listed in lists.values() if player in listed]
+        played = [line for line in mine if line.entered]
+        if not played:
+            continue
+        minutes = [line.minutes for line in played]
+        ages = games_ago([line.season for line in played], game.season, offseason)
+        level = tally(minutes, [1.0] * len(minutes), recency_weights(ages, half_life)).rate
+        assert level is not None
+        of_role = by_role.get(played[-1].started)
+        ceiling = max(level, high_end(minutes) or level, of_role[0] if of_role else level)
+        available = [line for line in mine if line.was_available]
+        ages = games_ago([line.season for line in available], game.season, offseason)
+        often = tally(
+            [float(line.entered) for line in available],
+            [1.0] * len(available),
+            recency_weights(ages, half_life),
+        ).rate
+        entered[player], usual[player], room[player] = played, level, ceiling - level
+        enters[player] = 1.0 if often is None else often
+    regulars = [player for player in usual if usual[player] >= REGULAR_MINUTES]
+    share = asked.tuned("prior_share")
+    all_room = math.fsum(enters[player] * room[player] for player in usual)
+    found: dict[tuple[int, int], tuple[float, float]] = {}
+    for player, played in entered.items():
+        others = [regular for regular in regulars if regular != player]
+        priors = {}
+        for regular in others:
+            # The room of everyone but the regular himself, each by how often he enters. The shift is
+            # for a game the player enters, so his own room counts whole.
+            pool = all_room - enters[regular] * room[regular]
+            priors[regular] = share * usual[regular] * room[player] / pool if pool > 1e-9 else 0.0
+        rows: list[dict[fits.Column, float]] = []
+        outcomes = []
+        for line in played:
+            gone = [regular for regular in others if regular in out[line.game_id]]
+            rows.append({("base", line.season): 1.0, **{("out", regular): 1.0 for regular in gone}})
+            outcomes.append(line.minutes - math.fsum(priors[regular] for regular in gone))
+        effects = fits.ridge(rows, outcomes, [1.0] * len(rows), {"out": k})
+        for regular in others:
+            apart = sum(1 for row in rows if ("out", regular) in row)
+            shift = priors[regular] + effects.get(("out", regular), 0.0)
+            found[player, regular] = (round(shift, fits.DECIMALS) + 0.0, float(apart))
+    return Shifts(frozenset(regulars), found)
+
+
+def _shifts(asked: Asked, team_id: int) -> Shifts:
+    """One team's shifts, fitted once for each reader, or once a week where readers share fits."""
+    key = ("fit", asked.feature_id, asked.game.season, team_id, tuning_of(asked.settings))
+    return asked.known.weekly(key, lambda: _fit_shifts(asked, team_id))
+
+
+@feature("B4", tuned=("offseason_games", "prior_share"))
+def minutes_when_a_teammate_sits(asked: Asked) -> Iterator[Value]:
+    """Minutes when a teammate sits: how each player's minutes change when each regular teammate is
+    out.
+
+    For each player on a roster and each regular on it with him, ``without_<the regular's ID>`` is
+    the minutes the player gains in a game he enters and the regular misses. Its sample is the number
+    of games the player entered with the regular out. A regular is a teammate who has been playing
+    ``REGULAR_MINUTES`` or more. It is fitted for each team as of the latest Monday, and a player or a
+    regular who wasn't on the team's list in its last game before then has no shift yet.
+    """
+    rostered: defaultdict[int, list[int]] = defaultdict(list)
+    for player in _tonight(asked):
+        rostered[player.team_id].append(player.player_id)
+    for team_id, players in sorted(rostered.items()):
+        shifts = _shifts(asked, team_id)
+        for player_id in sorted(players):
+            for regular in sorted(shifts.regulars.intersection(players)):
+                if (player_id, regular) in shifts.of:
+                    shift, apart = shifts.of[player_id, regular]
+                    yield asked.value(
+                        without(regular), shift, team_id=team_id, player_id=player_id, sample=apart
+                    )
+
+
+def _absences(asked: Asked) -> dict[tuple[int, str], frozenset[int]]:
+    """Who was out of each past game of the teams that play on tonight's date: the players on the
+    team's list who weren't available, by team and game. The statement is the one the shifts are
+    fitted from."""
+    game = asked.game
+
+    def read() -> dict[tuple[int, str], frozenset[int]]:
+        teams = sorted(
+            {player.team_id for players in _rosters_of_the_day(asked).values() for player in players}
+        )
+        out: defaultdict[tuple[int, str], set[int]] = defaultdict(set)
+        for team_id, game_id, _, player_id, *_ in asked.known.rows(
+            queries.LINES_OF_TEAMS, [teams, game.season - SEASONS + 1, game.season, game.game_date, True]
+        ):
+            out[team_id, game_id].add(player_id)
+        return {key: frozenset(players) for key, players in out.items()}
+
+    return asked.known.once(("absences", game.game_date), read)
+
+
+@feature("B3", needs=("B4",), tuned=("offseason_games",))
+def full_strength_minutes(asked: Asked) -> Iterator[Value]:
+    """Full-strength minutes: how long each player on the two rosters plays when his team's regulars
+    are all available.
+
+    ``minutes`` is the recency-weighted mean of his minutes in the games he entered, of this season
+    and last, each restated as a game at full strength: the shifts (B4) for the regular teammates who
+    were out of it are taken out. A game he played for another team counts as it was. The mean is
+    pulled by k games toward the plain mean of his restated minutes last season, where he has any.
+    It is missing for a player who has entered no game.
+
+    It can be below zero, for a player who plays only when a regular is out. The shifts for the
+    regulars who sit tonight are added back to it, and the baseline gives no player less than a
+    minute.
+    """
+    game, k = asked.game, fits.penalty_of(asked)
+    half_life, offseason = asked.settings.half_life_games, asked.tuned("offseason_games")
+    shifts: defaultdict[int, dict[int, float]] = defaultdict(dict)
+    for value in asked.built["B4"]:
+        regular = teammate_of(value.name)
+        if regular is not None and value.player_id is not None and value.number is not None:
+            shifts[value.player_id][regular] = value.number
+    out = _absences(asked)
+    for player in _tonight(asked):
+        mine = shifts.get(player.player_id, {})
+        entered = [line for line in player.lines if line.entered]
+        restated = []
+        for line in entered:
+            gone = out.get((line.team_id, line.game_id), ()) if line.team_id == player.team_id else ()
+            restated.append(line.minutes - math.fsum(mine.get(regular, 0.0) for regular in gone))
+        weights = recency_weights(
+            games_ago([line.season for line in entered], game.season, offseason), half_life
+        )
+        before = [
+            minutes for minutes, line in zip(restated, entered, strict=True) if line.season < game.season
+        ]
+        prior = tally(before, [1.0] * len(before)).rate
+        level = shrink(tally(restated, [1.0] * len(restated), weights), prior, k)
+        yield asked.value(
+            "minutes",
+            None if level is None else round(level.rate, fits.DECIMALS),
+            team_id=player.team_id,
+            player_id=player.player_id,
+            sample=None if level is None else round(level.sample, fits.DECIMALS),
         )

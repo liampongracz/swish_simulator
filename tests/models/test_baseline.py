@@ -7,6 +7,7 @@ from datetime import date
 import pytest
 
 from swish.features import Context, Game, Value
+from swish.features.minutes import without
 from swish.models import TeamScores, player_minutes, scale_to, team_scores
 from tests.features.helpers import LAKERS, NUGGETS, eastern
 
@@ -94,9 +95,12 @@ def roster(
     chances: dict[int, float] | None = None,
     entered: dict[int, float] | None = None,
     starters: tuple[int, ...] = (),
+    full: float | None = None,
+    shifts: dict[tuple[int, int], float] | None = None,
 ) -> list[Value]:
     """Eight Lakers who have each been playing ``recent`` minutes, with a starter's high end at 40
-    and a reserve's at 35."""
+    and a reserve's at 35. With ``full`` each has that many minutes at full strength, and ``shifts``
+    has what a player gains when a teammate is out, by the two of them."""
     values = [
         Value("B2", "starter_high_minutes", number=40.0),
         Value("B2", "reserve_high_minutes", number=35.0),
@@ -113,11 +117,18 @@ def roster(
             values.append(
                 Value("B1", "entered_share", team_id=LAKERS, player_id=player, number=entered[player])
             )
+        if full is not None:
+            values.append(Value("B3", "minutes", team_id=LAKERS, player_id=player, number=full))
+    for (player, regular), gained in (shifts or {}).items():
+        values.append(Value("B4", without(regular), team_id=LAKERS, player_id=player, number=gained))
     return values
 
 
-def minutes(*values: Value) -> dict[int, float]:
-    return {player.player_id: player.minutes for player in player_minutes(context(*values))}
+def minutes(*values: Value, full_strength: bool = False) -> dict[int, float]:
+    """Each player's minutes. The tests of the scaling start every player from his recent minutes,
+    which is the baseline with ``full_strength`` off."""
+    made = player_minutes(context(*values), full_strength=full_strength)
+    return {player.player_id: player.minutes for player in made}
 
 
 def test_the_number_to_scale_by_brings_the_expected_minutes_to_the_total() -> None:
@@ -183,18 +194,78 @@ def test_a_player_with_no_recent_minutes_is_given_none() -> None:
     assert set(given) == set(PLAYERS[:-1])
     # The seven share the 240, each held to a reserve's 35.
     assert set(given.values()) == {round(240 / 7, 6)}
-    assert player_minutes(context()) == []
+    assert player_minutes(context(), full_strength=False) == []
 
 
 def test_each_teams_minutes_are_scaled_on_their_own() -> None:
     nuggets = [
         Value("B1", "minutes", team_id=NUGGETS, player_id=player, number=20.0) for player in range(21, 31)
     ]
-    found = player_minutes(context(*roster(25.0), *nuggets))
+    found = player_minutes(context(*roster(25.0), *nuggets), full_strength=False)
     assert [player.team_id for player in found] == sorted(player.team_id for player in found)
     by_team = {
         team: {player.minutes for player in found if player.team_id == team} for team in (LAKERS, NUGGETS)
     }
     assert by_team == {LAKERS: {30.0}, NUGGETS: {24.0}}
     [one] = [player for player in found if player.player_id == 1]
-    assert (one.recent, one.ceiling, one.chance) == (25.0, 35.0, 1.0)
+    assert (one.start, one.ceiling, one.chance) == (25.0, 35.0, 1.0)
+
+
+# The baseline's minutes from full strength, with the shifts for teammates who may sit.
+
+# The first player's 30 minutes, handed to the seven others.
+HANDED = {(2, 1): 5.0, (3, 1): 5.0, (4, 1): 5.0, (5, 1): 5.0, (6, 1): 5.0, (7, 1): 3.0, (8, 1): 2.0}
+
+
+def test_a_player_starts_from_full_strength_and_gains_what_an_absent_regular_hands_him() -> None:
+    given = minutes(*roster(full=30.0, chances={1: 0.0}, shifts=HANDED), full_strength=True)
+    # The seven come to 240 with the shifts, so nothing is left for the scaling to do.
+    assert [given[player] for player in (2, 6, 7, 8)] == [35.0, 35.0, 33.0, 32.0]
+    # His own minutes are for a game he plays in, where nobody has gained anything from him.
+    assert given[1] == 30.0
+    # His recent minutes are no part of it.
+    assert minutes(*roster(12.0, full=30.0, chances={1: 0.0}, shifts=HANDED), full_strength=True) == given
+
+
+def test_a_regular_in_doubt_hands_his_minutes_out_by_the_chance_that_he_sits() -> None:
+    given = minutes(*roster(full=30.0, chances={1: 0.5}, shifts=HANDED), full_strength=True)
+    # Half of each shift, and half of his own minutes expected: still 240.
+    assert [given[player] for player in (1, 2, 7, 8)] == [30.0, 32.5, 31.5, 31.0]
+    # A regular who is sure to play, or has no chance in the context, hands nothing out.
+    assert minutes(*roster(full=30.0, shifts=HANDED), full_strength=True) == dict.fromkeys(PLAYERS, 30.0)
+
+
+def test_with_no_shift_the_scaling_alone_makes_an_absent_players_minutes_good() -> None:
+    given = minutes(*roster(full=30.0, chances={1: 0.0}), full_strength=True)
+    assert given[2] == round(240 / 7, 6) and given[1] == 30.0
+
+
+def test_no_shift_takes_a_player_past_his_ceiling_or_below_a_minute() -> None:
+    # 20 more would take the second player to 50, and a reserve's high end is 35. The six others
+    # share what is left of the 240.
+    high = minutes(*roster(full=30.0, chances={1: 0.0}, shifts={(2, 1): 20.0}), full_strength=True)
+    assert high[2] == 35.0 and high[3] == round(205 / 6, 6)
+    # A player's own full-strength minutes count toward his ceiling as his recent minutes do.
+    alone = [
+        Value("B3", "minutes", team_id=LAKERS, player_id=1, number=38.0),
+        Value("B2", "reserve_high_minutes", number=35.0),
+    ]
+    assert minutes(*alone, full_strength=True) == {1: 38.0}
+    # The last player plays only when a regular is out: his minutes at full strength are below
+    # zero, and with the first player sure to play he starts from one minute.
+    values = [
+        value
+        for value in roster(full=30.0, shifts={(8, 1): 9.0})
+        if value.subject[1:] != ("minutes", LAKERS, 8)
+    ]
+    values.append(Value("B3", "minutes", team_id=LAKERS, player_id=8, number=-4.0))
+    low = player_minutes(context(*values))
+    assert [(player.start, player.minutes) for player in low if player.player_id == 8] == [
+        (1.0, round(240 / 211, 6))
+    ]
+
+
+def test_a_player_with_no_full_strength_minutes_is_given_none() -> None:
+    assert player_minutes(context(*roster())) == []
+    values = [*roster(full=30.0), Value("B3", "minutes", team_id=LAKERS, player_id=9)]
+    assert {player.player_id for player in player_minutes(context(*values))} == set(PLAYERS)
