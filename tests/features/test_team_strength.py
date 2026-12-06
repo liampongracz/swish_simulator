@@ -200,7 +200,7 @@ def test_a_team_with_no_game_is_at_the_leagues_average_on_the_prior_alone(paths:
     context = build(paths, settings(I1={"half_life_games": None}, I2={"half_life_games": None}))
     assert numbers(context, "I1", LAKERS) == {"offense_per_100": 110.0, "defense_per_100": 110.0}
     # The registry's k, and nothing else behind it.
-    assert samples(context, "I1", LAKERS) == {"offense_per_100": 15.0, "defense_per_100": 15.0}
+    assert samples(context, "I1", LAKERS) == {"offense_per_100": 8.0, "defense_per_100": 8.0}
     assert numbers(context, "I2", LAKERS) == {"pace_per_48": 100.0}
     assert samples(context, "I2", LAKERS) == {"pace_per_48": 5.0}
 

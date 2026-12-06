@@ -246,13 +246,18 @@ def test_the_steps_add_one_group_at_a_time_and_end_at_the_registrys_own() -> Non
         "with the reason",
         "with the hours",
         "with the history",
-        "with the team",
         "with the player",
         "with rest",
     ]
+    # The registry leaves each team's adjustment out, so no step has it.
+    assert SWITCHES == ("use_reason", "use_hours", "use_history", "use_team", "use_player", "use_rest")
     assert [switches(step.registry) for step in ladder] == [
-        tuple(1.0 if place < used else 0.0 for place in range(len(SWITCHES)))
-        for used in range(len(SWITCHES) + 1)
+        (0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+        (1.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+        (1.0, 1.0, 0.0, 0.0, 0.0, 0.0),
+        (1.0, 1.0, 1.0, 0.0, 0.0, 0.0),
+        (1.0, 1.0, 1.0, 0.0, 1.0, 0.0),
+        (1.0, 1.0, 1.0, 0.0, 1.0, 1.0),
     ]
     assert ladder[-1].registry.feature_set_id == read_registry(features).feature_set_id
     # A group the registry leaves out is left out of every step.

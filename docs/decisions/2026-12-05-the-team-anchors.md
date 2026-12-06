@@ -183,10 +183,41 @@ command doesn't find gains that aren't there.
   12.9 for the margin. The made-up scores are noisier than real ones, so only the comparison carries
   over.
 
+## On real seasons
+
+Run in dev on 6 December, once each team's possessions were counted (before that every fit had no
+game; see [counting each team's possessions](2026-12-06-counting-team-possessions.md)).
+
+`swish backtest baseline` over 2024-25, at the afternoon cutoff, 1,230 games, with I1's k at 15:
+
+| | Margin MAE | Margin bias | Total MAE | Total bias |
+| --- | --- | --- | --- | --- |
+| Baseline | 11.199 | +0.660 | 14.616 | -0.990 |
+| League average | 12.646 | +0.144 | 15.832 | -1.082 |
+| Closing line | 10.515 | +0.226 | 14.084 | -0.818 |
+
+The baseline beat the league average by 1.447 points on the margin (1.239 to 1.658 in 90% of
+resamples of the dates) and by 1.216 on the total (0.919 to 1.524), better in every resample. It was
+0.683 behind the closing line on the margin and 0.532 on the total. Rosters and injuries, which the
+line knows and the anchors don't, come with steps 1.4 and on.
+
+`swish backtest tune I1` over 2022-23 to 2024-25 (3,690 games) on the grid of half-lives 10, 20 and
+40, k 8, 15 and 30, and offseason games 6, 12 and 24:
+
+- **k.** The smaller the k, the better the margin at every half-life: at a half-life of 20, k 8 gave
+  10.817 to 10.832 across the three offseasons, k 15 gave 10.897 to 10.902 and k 30 gave 11.065 to
+  11.095. The best, half-life 20, k 8 and offseason 24, was 0.080 better than the registry's (0.056
+  to 0.102) and better in every resample, and its neighbours agree. **k is now 8.** It is the edge of
+  the grid, so 4, 6, 8 and 11 are to be tried next.
+- **Half-life.** 20 was best at k 8 and k 15 on the margin, with 40 close behind. It stays at 20.
+- **Offseason games.** Within 0.015 of each other at every half-life and k: it stays at 12.
+- **The total** preferred a half-life of 10 at k 8 (14.681), 0.021 better than the registry's and
+  better in 83% of resamples, which isn't enough to change it.
+
 ## Left for later
 
-- **Tuning on real seasons.** The command is built. Running it on dev's development seasons, for
-  I1, I2 and G4 in turn, and changing the registry for what it shows, is next in this step.
+- **Tuning on real seasons.** I1's k has been tuned (above), and lower values are still to try. I2's
+  and G4's settings are next, each with `swish backtest tune`.
 - **Refitting daily.** One line, and the tune command's walk can score it against the weekly refit.
 - **Games with no possessions counted** are left out of the fits. On the first real-data run that was
   every game, since the game loader never wrote the count: see

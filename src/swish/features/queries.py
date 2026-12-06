@@ -266,6 +266,9 @@ GAMES_TO_FIT = """
 
 # A1 and A2. Who was available.
 
+# A3. An absence of this many games in a row or more is one a player returns from.
+RETURN_AFTER = 3
+
 
 def was_available(line: str) -> str:
     """Whether a box score line, under the name ``line``, is of a player who was available: he
@@ -298,6 +301,12 @@ def was_available(line: str) -> str:
 #   games are the box scores of this season that list him, the preseason's left out.
 # - played_through: he was available in the last of those games, the final report before its tip had
 #   him as doubtful, questionable or probable, and it was within the number of days given.
+# - games_back, absence_games and level_before (A3): his last return this season from an absence of
+#   RETURN_AFTER games or more. games_back is which game back this one is, if he plays it: 1 for the
+#   first game after the absence, 2 for the one after he has been available for one more, and so on.
+#   absence_games is how many games the absence was, and level_before the minutes he had averaged in
+#   the season's games he played before it. All three are missing for a player with no such return.
+#   One whose absence has reached RETURN_AFTER games going into this one is in his first game back.
 _STATUS_AND_HISTORY = f"""
     WITH asked AS (
         SELECT unnest(?) AS game_id, unnest(?) AS label, unnest(?) AS at, unnest(?) AS ahead
@@ -398,17 +407,49 @@ _STATUS_AND_HISTORY = f"""
         FROM appearances
         WINDOW his_games AS (PARTITION BY player_id, season ORDER BY game_date, game_id)
     ),
+    counted AS (
+        SELECT
+            game_id, player_id, season, game_date, was_available, last_game_id, last_date, played_last,
+            usual_minutes,
+            place - 1 - coalesce(
+                max(CASE WHEN was_available THEN place END) OVER before_it,
+                0
+            ) AS games_missed,
+            count(*) FILTER (WHERE was_available) OVER before_it AS available_before
+        FROM in_order
+        WINDOW before_it AS (
+            PARTITION BY player_id, season ORDER BY game_date, game_id
+            ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+        )
+    ),
+    returned AS (
+        SELECT
+            *,
+            was_available AND games_missed >= {RETURN_AFTER} AS came_back
+        FROM counted
+    ),
     history AS (
         SELECT
-            game_id, player_id, last_game_id, last_date, played_last, usual_minutes,
-            place - 1 - coalesce(
-                max(CASE WHEN was_available THEN place END) OVER (
-                    PARTITION BY player_id, season ORDER BY game_date, game_id
-                    ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
-                ),
-                0
-            ) AS games_missed
-        FROM in_order
+            game_id, player_id, last_game_id, last_date, played_last, usual_minutes, games_missed,
+            CASE
+                WHEN games_missed >= {RETURN_AFTER} THEN 1
+                ELSE available_before + 1 - last_value(
+                    CASE WHEN came_back THEN available_before END IGNORE NULLS
+                ) OVER before_it
+            END AS games_back,
+            CASE
+                WHEN games_missed >= {RETURN_AFTER} THEN games_missed
+                ELSE last_value(CASE WHEN came_back THEN games_missed END IGNORE NULLS) OVER before_it
+            END AS absence_games,
+            CASE
+                WHEN games_missed >= {RETURN_AFTER} THEN usual_minutes
+                ELSE last_value(CASE WHEN came_back THEN usual_minutes END IGNORE NULLS) OVER before_it
+            END AS level_before
+        FROM returned
+        WINDOW before_it AS (
+            PARTITION BY player_id, season ORDER BY game_date, game_id
+            ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+        )
     ),
     each AS (
         SELECT
@@ -422,7 +463,7 @@ _STATUS_AND_HISTORY = f"""
                 FALSE
             ) AS played_through,
             coalesce(side.is_back_to_back, FALSE) AS second_night,
-            history.usual_minutes
+            history.usual_minutes, history.games_back, history.absence_games, history.level_before
         FROM stood
         JOIN games ON games.game_id = stood.game_id
         LEFT JOIN known_team_schedule AS side
@@ -436,14 +477,14 @@ _STATUS_AND_HISTORY = f"""
     )
 """
 
-# A1 and A4. Each asked player's status and history, for the games asked about under names other than
-# 'tip', with whether the game is the second night of a back-to-back for his team and the minutes he
-# has averaged in the season's games he played before it.
+# A1, A3 and A4. Each asked player's status and history, for the games asked about under names other
+# than 'tip', with whether the game is the second night of a back-to-back for his team, the minutes he
+# has averaged in the season's games he played before it, and his last return from an absence.
 STATUS_AND_HISTORY = f"""
     {_STATUS_AND_HISTORY}
     SELECT
         game_id, team_id, player_id, status, reason_category, report_at, games_missed, played_through,
-        second_night, usual_minutes
+        second_night, usual_minutes, games_back, absence_games, level_before
     FROM each
     ORDER BY game_id, label, team_id, player_id
 """
@@ -483,6 +524,52 @@ WHO_PLAYED = f"""
     ORDER BY ALL
 """
 
+# A1 and A3. What players played in the games they played, against what they had been playing, for
+# the share of his minutes a player plays through a listing and in his first games back. Each row is
+# counted under the status he had at a moment, the reason's category, and, for a player within a
+# number of games of a return, which game back it was and the band of the absence's length. Each group
+# has its player-games, their minutes and their levels. A player's level is the minutes he had
+# averaged before the absence in his first games back, and before the game otherwise. A row whose
+# level is below a least one is left out, since its share would say little.
+#
+# The parameters are STATUS_AND_HISTORY's, then the number of games back a ramp runs, the list of the
+# absence bands' first lengths, and the least level.
+MINUTES_BY_STANDING = f"""
+    {_STATUS_AND_HISTORY},
+    chosen AS (
+        SELECT
+            CAST(? AS INTEGER) AS ramp_games,
+            CAST(? AS INTEGER[]) AS absence_starts,
+            CAST(? AS DOUBLE) AS least_level
+    ),
+    measured AS (
+        SELECT
+            each.status, each.reason_category,
+            each.games_back <= chosen.ramp_games AS in_ramp,
+            each.games_back, each.absence_games, chosen.absence_starts,
+            CASE
+                WHEN each.games_back <= chosen.ramp_games THEN each.level_before
+                ELSE each.usual_minutes
+            END AS level,
+            box.seconds / 60.0 AS minutes
+        FROM each
+        CROSS JOIN chosen
+        JOIN known_player_games AS box
+            ON box.game_id = each.game_id AND box.team_id = each.team_id AND box.player_id = each.player_id
+        WHERE box.seconds > 0
+    )
+    SELECT
+        status, reason_category,
+        CASE WHEN in_ramp THEN games_back END AS game_back,
+        CASE WHEN in_ramp THEN len(list_filter(absence_starts, lambda start: start <= absence_games)) END
+            AS absence_band,
+        count(*) AS games, sum(minutes) AS minutes, sum(level) AS levels
+    FROM measured
+    WHERE level >= (SELECT least_level FROM chosen)
+    GROUP BY ALL
+    ORDER BY ALL
+"""
+
 # A1. The games on the schedule for one date.
 GAMES_ON = """
     SELECT game_id FROM known_schedule WHERE game_date = ? ORDER BY game_id
@@ -503,12 +590,12 @@ GAMES_BEFORE = """
 # B1 and B2. For each player on a roster of the games named: every box score line that lists him, of
 # the games' season and the one before, the preseason's left out, oldest first. A line has the
 # seconds he played, none for a player who didn't, whether he started, and whether he was available.
-# A line also has its game and the team he was with. A player with no line yet has one row, with no game
-# in it.
+# A line also has its game, its date and the team he was with. A player with no line yet has one row,
+# with no game in it.
 LINES_OF_ROSTERS = f"""
     SELECT
         game.game_id, roster.team_id, roster.player_id,
-        line.game_id AS played_game_id, line.team_id AS played_for, line.season,
+        line.game_id AS played_game_id, line.team_id AS played_for, line.season, line.game_date,
         coalesce(line.seconds, 0) AS seconds,
         coalesce(line.is_starter, FALSE) AS started,
         {was_available("line")} AS was_available
@@ -590,6 +677,75 @@ HIGH_SECONDS_BY_ROLE = """
         AND line.seconds > 0
     GROUP BY line.is_starter
     ORDER BY line.is_starter
+"""
+
+# B10. For each team of a game: whether it is the team's second night of a back-to-back, and how many
+# games the team played in the three days before it. A third of them in four nights is two.
+TEAM_NIGHTS = """
+    SELECT
+        tonight.team_id, coalesce(tonight.is_back_to_back, FALSE) AS second_night,
+        count(before.game_id) AS games_before
+    FROM known_team_schedule AS tonight
+    LEFT JOIN known_team_schedule AS before
+        ON before.team_id = tonight.team_id
+        AND before.game_date BETWEEN tonight.game_date - 3 AND tonight.game_date - 1
+        AND NOT before.is_postponed
+        AND before.season_type <> 'preseason'
+    WHERE tonight.game_id = ?
+    GROUP BY ALL
+    ORDER BY tonight.team_id
+"""
+
+# B10. What players played on each kind of night against what they had been playing, over the games of
+# some seasons before a day, the preseason's left out. A player's level is the minutes he had averaged
+# in the season's games he played before the night. Each group is whether the players started, a band of
+# their level, whether the night was the team's second of a back-to-back, and whether it was its third
+# game in four nights, with the player-games, their minutes and their levels. A night below the first
+# band is left out. The parameters are the first and last season, twice, the day, and the list of the
+# bands' starts.
+MINUTES_BY_SCHEDULE = """
+    WITH nights AS (
+        SELECT
+            game_id, team_id, coalesce(is_back_to_back, FALSE) AS second_night,
+            count(*) OVER (
+                PARTITION BY team_id ORDER BY game_date
+                RANGE BETWEEN INTERVAL 3 DAYS PRECEDING AND INTERVAL 1 DAY PRECEDING
+            ) >= 2 AS third_in_four
+        FROM known_team_schedule
+        WHERE season BETWEEN ? AND ? AND season_type <> 'preseason' AND NOT is_postponed
+    ),
+    lines AS (
+        SELECT
+            line.game_id, line.team_id, coalesce(line.is_starter, FALSE) AS started,
+            line.seconds / 60.0 AS minutes,
+            avg(line.seconds) OVER (
+                PARTITION BY line.player_id, line.season ORDER BY line.game_date, line.game_id
+                ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+            ) / 60.0 AS level
+        FROM known_player_games AS line
+        WHERE line.season BETWEEN ? AND ?
+            AND line.season_type <> 'preseason'
+            AND line.game_date < ?
+            AND line.seconds > 0
+    ),
+    banded AS (
+        SELECT
+            lines.started,
+            len(list_filter(CAST(? AS DOUBLE[]), lambda start: start <= lines.level)) AS band,
+            coalesce(nights.second_night, FALSE) AS second_night,
+            coalesce(nights.third_in_four, FALSE) AS third_in_four,
+            lines.minutes, lines.level
+        FROM lines
+        LEFT JOIN nights ON nights.game_id = lines.game_id AND nights.team_id = lines.team_id
+        WHERE lines.level IS NOT NULL
+    )
+    SELECT
+        started, band, second_night, third_in_four, count(*) AS games, sum(minutes) AS minutes,
+        sum(level) AS levels
+    FROM banded
+    WHERE band > 0
+    GROUP BY ALL
+    ORDER BY ALL
 """
 
 # The games of one Eastern day that hadn't tipped at the cutoff, in the order they tip.

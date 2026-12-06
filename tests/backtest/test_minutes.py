@@ -7,9 +7,15 @@ import pytest
 from typer.testing import CliRunner
 
 from swish.backtest import Scored, absolute_error, compare_by_date, mean, signed_error, walk_each
-from swish.backtest.baseline import baseline_minutes, minutes_steps, recent_minutes
+from swish.backtest.baseline import (
+    baseline_minutes,
+    first_games_back,
+    heavy_nights,
+    minutes_steps,
+    recent_minutes,
+)
 from swish.backtest.references import last_five, season_average
-from swish.backtest.walk import AFTERNOON, MINUTES
+from swish.backtest.walk import AFTERNOON, MINUTES, Walked
 from swish.cli import app
 from swish.common import FeatureSettings, Paths
 from swish.db import visit
@@ -105,14 +111,18 @@ def test_the_minutes_command_scores_each_step_against_the_one_before_and_the_las
     registry = read_registry(repo_registry())
     steps = minutes_steps(repo_registry())
     projectors = [season_average, last_five, *(projector for _, projector in steps)]
+    markers = [first_games_back(registry), heavy_nights(registry)]
     with visit(paths) as db:
-        walked = walk_each(db, MONDAY, SUNDAY, AFTERNOON, projectors, [MINUTES])
+        *walked, back, second = walk_each(db, MONDAY, SUNDAY, AFTERNOON, [*projectors, *markers], [MINUTES])
     names = ("season average", "last five games", *(name for name, _ in steps))
     assert names[2:] == (
         "recent minutes",
         "scaled minutes",
         "with the shifts",
         "with position",
+        "with the pool",
+        "with the ramp",
+        "with listings",
         "the baseline",
     )
     lines = run("backtest", "minutes", "--from", "2025-01-13", "--to", "2025-01-19").splitlines()
@@ -141,6 +151,16 @@ def test_the_minutes_command_scores_each_step_against_the_one_before_and_the_las
                 shown.append(compared(names[place], names[1], rows[place], rows[1]))
         return shown
 
+    def marked(marker: Walked, words: str) -> list[str]:
+        keys = {(row.game_id, row.player_id) for row in marker.rows}
+        shown = [f"The same, for the {len(keys):,} times {words} played:"]
+        if not keys:
+            return [*shown, "  None in these games."]
+        return [
+            *shown,
+            *by_step([[row for row in one.rows if (row.game_id, row.player_id) in keys] for one in walked]),
+        ]
+
     # LeBron missed Monday's game and Jamal Wednesday's, and each had averaged 20 minutes or more.
     short = {(MONDAY_GAME, LAKERS), (WEDNESDAY_GAME, NUGGETS)}
     assert lines == [
@@ -152,9 +172,11 @@ def test_the_minutes_command_scores_each_step_against_the_one_before_and_the_las
         "The same, for the 2 times a team was missing a regular. A regular had averaged 20 minutes or more "
         "in the season's games he played:",
         *by_step([[row for row in one.rows if (row.game_id, row.team_id) in short] for one in walked]),
+        *marked(back, "players in their first five games back from an absence of three games or more"),
+        *marked(second, "players on the second night of a back-to-back"),
     ]
     # The two teammates of each of them who played.
-    assert lines[20].startswith("  season average        4 projected.")
+    assert lines[29].startswith("  season average        4 projected.")
 
 
 def test_the_minutes_are_built_up_by_the_steps_the_registry_uses() -> None:
@@ -168,12 +190,28 @@ def test_the_minutes_are_built_up_by_the_steps_the_registry_uses() -> None:
     by_room = shifts.model_copy(update={"tuned": shifts.tuned | {"position_weight": 0.0}})
     dropped = pool.model_copy(update={"status": "dropped"})
     first = ["recent minutes", "scaled minutes"]
-    assert names() == [*first, "with the shifts", "with position", "the baseline"]
-    # With no pool, the baseline is the step with position. With no position in the prior, the
-    # pool is the one step after the shifts.
-    assert names(B5=dropped) == [*first, "with the shifts", "the baseline"]
-    assert names(B4=by_room) == [*first, "with the shifts", "the baseline"]
-    assert names(B4=by_room, B5=dropped) == [*first, "the baseline"]
+    shares = ["with the ramp", "with listings", "the baseline"]
+    assert names() == [*first, "with the shifts", "with position", "with the pool", *shares]
+    # With no pool, the step before the shares is the one with position. With no position in the
+    # prior, the pool is the one step after the shifts.
+    assert names(B5=dropped) == [*first, "with the shifts", "with position", *shares]
+    assert names(B4=by_room) == [*first, "with the shifts", "with the pool", *shares]
+    assert names(B4=by_room, B5=dropped) == [*first, "with the shifts", *shares]
+    # Each of step 1.3d's shares the registry doesn't use is left out, and the last step in use is the
+    # baseline.
+    ramp, listing, workload = (features.features[feature_id] for feature_id in ("A3", "A1", "B10"))
+    no_ramp = ramp.model_copy(update={"status": "dropped"})
+    no_listing = listing.model_copy(update={"tuned": listing.tuned | {"listing_minutes": 0.0}})
+    no_workload = workload.model_copy(update={"status": "dropped"})
+    before = [*first, "with the shifts", "with position", "with the pool"]
+    assert names(A3=no_ramp) == [*before, "with listings", "the baseline"]
+    assert names(B10=no_workload) == [*before, "with the ramp", "the baseline"]
+    assert names(A1=no_listing, B10=no_workload) == [*before, "the baseline"]
+    assert names(A3=no_ramp, A1=no_listing, B10=no_workload, B5=dropped) == [
+        *first,
+        "with the shifts",
+        "the baseline",
+    ]
 
 
 def test_the_scaled_minutes_start_from_recent_minutes_and_the_baselines_from_full_strength(

@@ -224,35 +224,59 @@ def _starts(context: Context, full_strength: bool) -> dict[int, tuple[int, float
     return found
 
 
+def _share(
+    listed: dict[tuple[str, int | None], float | None],
+    back: dict[tuple[str, int | None], float | None],
+    worked: dict[tuple[str, int | None], float | None],
+    player_id: int | None,
+) -> float:
+    """The share of his minutes one player is expected to play tonight: in his first games back from
+    an absence his ramp's (A3), otherwise through a listing his listing's (A1), and on a heavy night
+    times his workload's (B10). A player coming back is often listed, and his ramp already says what
+    a player like him plays, so the two aren't both taken."""
+    ramp, listing = back.get(("minutes_share", player_id)), listed.get(("minutes_share", player_id))
+    own = ramp if ramp is not None else listing
+    load = worked.get(("minutes_share", player_id))
+    return (1.0 if own is None else own) * (1.0 if load is None else load)
+
+
 def player_minutes(context: Context, *, full_strength: bool = True) -> list[PlayerMinutes]:
     """The minutes of each player on the two rosters who has minutes to start from, in the order of
     team and player. A player with no chance of playing in the context is taken as sure to be
-    available, and one with no share of games entered as sure to enter.
+    available, and one with no share of games entered as sure to enter. A player's start is
+    multiplied by the share of his minutes the context gives him for a return, a listing or a heavy
+    night, before the team's minutes are scaled, so the minutes he loses go to his teammates.
 
-    With ``full_strength`` off a player starts from his recent minutes (B1), no shift is added and
-    no position is held to its range.
+    With ``full_strength`` off a player starts from his recent minutes (B1), no shift is added, no
+    share is taken and no position is held to its range.
     """
     length = context.number("I2", "game_minutes") or REGULATION_MINUTES
     # Each feature's numbers by name and player, read once: a context holds hundreds of values.
-    recent, role, playing, position = (
+    recent, role, playing, position, listed, back, worked = (
         {(value.name, value.player_id): value.number for value in context.of(feature)}
-        for feature in ("B1", "B2", "A2", "P3")
+        for feature in ("B1", "B2", "A2", "P3", "A1", "A3", "B10")
     )
+    shares = {
+        player_id: _share(listed, back, worked, player_id) for _, player_id in (*listed, *back, *worked)
+    }
     usual = {(value.name, value.team_id): value.number for value in context.of("B5")}
-    by_team: defaultdict[int, list[tuple[int, float, dict[int, float], float, float]]] = defaultdict(list)
+    by_team: defaultdict[int, list[tuple[int, float, dict[int, float], float, float, float]]] = defaultdict(
+        list
+    )
     for player_id, (team_id, level, gains) in _starts(context, full_strength).items():
+        share = shares.get(player_id, 1.0) if full_strength else 1.0
         started = role.get(("started_last", player_id))
         of_role = role.get(("starter_high_minutes" if started else "reserve_high_minutes", None))
         highs = (recent.get(("high_minutes", player_id)), of_role, level)
         ceiling = min(max(LEAST_MINUTES, *(high for high in highs if high is not None)), length)
         available, enters = playing.get(("chance", player_id)), recent.get(("entered_share", player_id))
         chance = (1.0 if available is None else available) * (1.0 if enters is None else enters)
-        by_team[team_id].append((player_id, level, gains, ceiling, chance))
+        by_team[team_id].append((player_id, level, gains, ceiling, chance, share))
     found = []
     for team_id, unordered in sorted(by_team.items(), key=lambda team: team[0]):
         players = sorted(unordered, key=lambda player: player[0])
-        ceilings = [ceiling for *_, ceiling, _ in players]
-        chances = [chance for *_, chance in players]
+        ceilings = [ceiling for *_, ceiling, _, _ in players]
+        chances = [chance for *_, chance, _ in players]
         # A player with no position scores is counted as the league's minutes are shared.
         scores = [
             tuple(position.get((name, player_id)) or 0.0 for name in POSITIONS)
@@ -264,18 +288,21 @@ def player_minutes(context: Context, *, full_strength: bool = True) -> list[Play
         pool: Pool | None = None
         if full_strength and all(edge is not None for edge in (*edges[0], *edges[1])):
             pool = (tuple(edge or 0.0 for edge in edges[0]), tuple(edge or 0.0 for edge in edges[1]))
-        for place, (player_id, _, _, ceiling, chance) in enumerate(players):
+        for place, (player_id, _, _, ceiling, chance, _) in enumerate(players):
             # His minutes are for a game he plays in. So he is counted as sure to enter it, and
             # nobody gains minutes from his absence.
             starts = [
                 min(
                     max(
-                        level + math.fsum(gain for regular, gain in gains.items() if regular != player_id),
+                        share
+                        * (
+                            level + math.fsum(gain for regular, gain in gains.items() if regular != player_id)
+                        ),
                         LEAST_MINUTES,
                     ),
                     high,
                 )
-                for _, level, gains, high, _ in players
+                for _, level, gains, high, _, share in players
             ]
             with_him = [*chances[:place], 1.0, *chances[place + 1 :]]
             total = PLAYERS_ON_THE_FLOOR * length

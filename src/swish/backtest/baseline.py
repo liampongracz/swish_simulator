@@ -11,17 +11,21 @@ cutoff, and give what the baseline makes of it.
   which is what step 1.3a's minutes start from. Scoring the two side by side says what the scaling
   adds.
 - ``minutes_steps``: the baseline's minutes built up a step at a time, each as a projector.
+- ``first_games_back`` and ``heavy_nights``: markers of the players in their first five games back
+  and on second nights, which the minutes are also scored on.
 """
 
 from collections.abc import Iterator, Sequence
 
 from swish.backtest.walk import MARGIN, MINUTES, TOTAL, Projection, Projector
-from swish.common import FeaturesSettings
+from swish.common import FeatureSettings, FeaturesSettings
 from swish.features import Game, Registry, context_from, read_registry
+from swish.features.availability import LISTING_MINUTES, RAMP_GAMES
 from swish.features.known import Known
 from swish.models import player_minutes, team_scores
 
 _RECENT, _SHIFTS, _POOL = "B1", "B4", "B5"
+_RAMP, _LISTING, _WORKLOAD = "A3", "A1", "B10"
 # The switch in the registry for position in the prior of a shift.
 _POSITION = "position_weight"
 
@@ -70,14 +74,16 @@ def minutes_steps(features: FeaturesSettings) -> list[tuple[str, Projector]]:
     - Recent minutes as they are.
     - Those scaled to the team's total under each player's ceiling, which is step 1.3a.
     - With the shifts: from full-strength minutes and the shifts for teammates who may sit, which
-      is step 1.3b. It is the registry with position taken out of the prior of a shift, and with
-      no pool by position.
-    - With position: position is in the prior of a shift, and there is still no pool. It is the
-      first half of step 1.3c.
-    - The baseline: the registry as it is, which with the pool by position is the second half.
+      is step 1.3b. It is the registry with position taken out of the prior of a shift, with no
+      pool by position and none of step 1.3d's shares.
+    - With position: position is in the prior of a shift. It is the first half of step 1.3c.
+    - With the pool: a team's minutes by position are held to their usual range, the second half.
+    - With the ramp, with listings and with workload: step 1.3d's shares of a player's minutes in his
+      first games back (A3), through a listing (A1) and on a heavy night (B10), added one at a time.
 
-    A step the registry doesn't use is left out, since it is then the same as the step after it.
-    Scoring each step against the one before says what each adds.
+    The last step is the registry as it is, and is shown as the baseline. A step the registry
+    doesn't use is left out, since it is then the same as the step after it. Scoring each step
+    against the one before says what each adds.
     """
     registry = read_registry(features)
     found = [
@@ -85,18 +91,70 @@ def minutes_steps(features: FeaturesSettings) -> list[tuple[str, Projector]]:
         ("scaled minutes", baseline_minutes(registry, full_strength=False)),
     ]
     entries = dict(features.features)
-    shifts, pool = entries.get(_SHIFTS), entries.get(_POOL)
+    # Step 1.3d's parts in the order they are added, each with its entry switched off.
+    added = []
+    ramp, listing, workload = entries.get(_RAMP), entries.get(_LISTING), entries.get(_WORKLOAD)
+    if ramp is not None and ramp.status != "dropped":
+        added.append(("with the ramp", _RAMP, ramp.model_copy(update={"status": "dropped"})))
+    if listing is not None and listing.status != "dropped" and listing.tuned.get(LISTING_MINUTES, 0) != 0:
+        off = listing.model_copy(update={"tuned": listing.tuned | {LISTING_MINUTES: 0.0}})
+        added.append(("with listings", _LISTING, off))
+    if workload is not None and workload.status != "dropped":
+        added.append(("with workload", _WORKLOAD, workload.model_copy(update={"status": "dropped"})))
+    shares_off = entries | {feature_id: off for _, feature_id, off in added}
+
+    shifts, pool = shares_off.get(_SHIFTS), shares_off.get(_POOL)
     by_position = shifts is not None and shifts.status != "dropped" and shifts.tuned.get(_POSITION, 0) != 0
     pooled = pool is not None and pool.status != "dropped"
-    if pool is not None:
-        entries[_POOL] = pool.model_copy(update={"status": "dropped"})
-    unpooled = features.model_copy(update={"features": dict(entries)})
+    unpooled = shares_off | (
+        {_POOL: pool.model_copy(update={"status": "dropped"})} if pool is not None else {}
+    )
+    stages: list[tuple[str, dict[str, FeatureSettings]]] = []
     if by_position and shifts is not None:
-        entries[_SHIFTS] = shifts.model_copy(update={"tuned": shifts.tuned | {_POSITION: 0.0}})
-        plain = read_registry(features.model_copy(update={"features": entries}))
-        found.append(("with the shifts", baseline_minutes(plain)))
+        no_position = shifts.model_copy(update={"tuned": shifts.tuned | {_POSITION: 0.0}})
+        stages.append(("with the shifts", unpooled | {_SHIFTS: no_position}))
     if pooled:
-        name = "with position" if by_position else "with the shifts"
-        found.append((name, baseline_minutes(read_registry(unpooled))))
+        stages.append(("with position" if by_position else "with the shifts", unpooled))
+    last = "with the pool" if pooled else "with position" if by_position else "with the shifts"
+    stages.append((last, shares_off))
+    for name, feature_id, _ in added:
+        stages.append((name, stages[-1][1] | {feature_id: entries[feature_id]}))
+    for name, changed in stages[:-1]:
+        found.append(
+            (name, baseline_minutes(read_registry(features.model_copy(update={"features": changed}))))
+        )
     found.append(("the baseline", baseline_minutes(registry)))
     return found
+
+
+def first_games_back(registry: Registry) -> Projector:
+    """The players in their first five games back from an absence (A3), each given his game back. It
+    is what the minutes are scored on for the ramp: the projection is a marker, not a number of
+    minutes."""
+
+    def project(known: Known, games: Sequence[Game]) -> Iterator[Projection]:
+        for game in games:
+            for value in context_from(known, registry, game.game_id).of(_RAMP):
+                if value.name == "games_back" and value.number is not None and value.number <= RAMP_GAMES:
+                    yield Projection(game.game_id, MINUTES, value.number, value.player_id)
+
+    return project
+
+
+def heavy_nights(registry: Registry) -> Projector:
+    """The players on the two rosters whose team is on the second night of a back-to-back (B10), each
+    given 1. Like ``first_games_back`` it marks the players the minutes are scored on for workload."""
+
+    def project(known: Known, games: Sequence[Game]) -> Iterator[Projection]:
+        for game in games:
+            context = context_from(known, registry, game.game_id)
+            second = {
+                value.team_id
+                for value in context.of(_WORKLOAD)
+                if value.name == "second_night" and value.number
+            }
+            for value in context.of(_WORKLOAD):
+                if value.name == "minutes_7_days" and value.team_id in second:
+                    yield Projection(game.game_id, MINUTES, 1.0, value.player_id)
+
+    return project
