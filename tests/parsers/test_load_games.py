@@ -145,6 +145,8 @@ def test_a_game_is_loaded_whole_from_its_files(home: Path) -> None:
         (SPURS, 106, 41, 105, 14, 50, 10, 10, 14, 31, 24, 7, 5, 9, 16, 12, 0, [39, 31, 22, 14], *stamp),
         (ROCKETS, 111, 43, 83, 10, 27, 15, 22, 6, 37, 29, 5, 9, 14, 11, 12, 0, [28, 32, 22, 29], *stamp),
     ]
+    # With no play-by-play there are no possessions to count.
+    assert rows(paths, "SELECT DISTINCT possessions FROM core.team_games") == [(None,)]
 
     # A player who played, one who sat, and one who wasn't in uniform.
     player = (
@@ -756,6 +758,11 @@ def test_a_game_that_passes_the_box_score_test_has_its_events_loaded(home: Path)
         "core.stint_players": 350,
     }
     assert event_counts(paths, SPURS_ROCKETS) == [576, 196, 227, 35, 350]
+    # Each team's possessions are counted from the possessions just loaded.
+    assert rows(paths, "SELECT team_id, possessions FROM core.team_games ORDER BY team_id") == [
+        (ROCKETS, 98),
+        (SPURS, 98),
+    ]
     assert load(paths).attempted == 0
 
 
@@ -840,6 +847,7 @@ def test_a_game_held_after_its_events_loaded_keeps_them(home: Path) -> None:
     assert event_counts(paths, SPURS_ROCKETS) == [576, 196, 227, 35, 350]
     assert rows(paths, "SELECT DISTINCT source_file_id, loaded_at FROM core.events") == [(live, NOW)]
     assert rows(paths, "SELECT DISTINCT loaded_at FROM core.player_spells") == [(LATER,)]
+    assert rows(paths, "SELECT DISTINCT possessions FROM core.team_games") == [(98,)]
     assert load_status(paths, SPURS_ROCKETS) == "full"
 
 

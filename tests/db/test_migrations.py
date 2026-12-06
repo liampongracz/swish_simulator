@@ -173,3 +173,48 @@ def test_a_file_that_manages_its_own_transaction_is_refused(home: Path, statemen
 def test_the_repositorys_own_migrations_are_well_formed() -> None:
     migrations = read_migrations(REPO_ROOT / "database" / "migrations")
     assert migrations[0].name == "0001_create_schemas.sql"
+
+
+# Corrections to what is in the database.
+
+_TEAM_LINE = """
+    INSERT INTO core.team_games (
+        game_id, team_id, opponent_team_id, is_home, source, source_file_id, parser_version, loaded_at
+    )
+    VALUES (?, ?, ?, ?, 'nba_schedule', 1, 1, now())
+"""
+_POSSESSION = """
+    INSERT INTO core.possessions (
+        possession_id, game_id, stint_id, period, start_seconds, end_seconds, offense_team_id,
+        defense_team_id, start_type, end_type, points, fga, fg3a, fta, oreb, tov, start_margin,
+        is_defense_in_bonus, source, source_file_id, parser_version, loaded_at
+    )
+    VALUES (
+        ?, ?, 's', 1, 0, 10, ?, ?, 'dead_ball', 'made_fg', 2, 1, 0, 0, 0, 0, 0, false, 'nba_live', 2, 1, now()
+    )
+"""
+
+
+def test_the_games_loaded_before_the_loader_counted_possessions_have_them_counted(home: Path) -> None:
+    files = read_migrations(REPO_ROOT / "database" / "migrations")
+    counting = next(migration for migration in files if migration.name == "0019_count_team_possessions.sql")
+    before = {migration.name: migration.sql for migration in files if migration.version < counting.version}
+    paths = scratch_paths(home, before)
+    migrate(paths)
+    with connect(paths) as db:
+        # One game with its events, three possessions for the home team and two for the away, and one
+        # without, as a game held at the box score test is.
+        for game_id, home_team, away_team in (("g1", 1, 2), ("g2", 3, 4)):
+            db.execute(_TEAM_LINE, [game_id, home_team, away_team, True])
+            db.execute(_TEAM_LINE, [game_id, away_team, home_team, False])
+        for number, offense in enumerate((1, 2, 1, 2, 1)):
+            db.execute(_POSSESSION, [f"g1-{number}", "g1", offense, 3 - offense])
+
+    (paths.migrations_dir / counting.name).write_text(counting.sql)
+    assert [migration.name for migration in migrate(paths)] == [counting.name]
+
+    with connect(paths) as db:
+        counted = db.execute(
+            "SELECT game_id, team_id, possessions FROM core.team_games ORDER BY game_id, team_id"
+        ).fetchall()
+    assert counted == [("g1", 1, 3), ("g1", 2, 2), ("g2", 3, None), ("g2", 4, None)]

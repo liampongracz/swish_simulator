@@ -581,6 +581,20 @@ SET_TEAM_LINE = """
     WHERE game_id = ? AND team_id = ?
 """
 
+# Each team's possessions in one game, counted from the game's possessions just written. The
+# parameters are the game, twice. A game whose events aren't loaded keeps the count it had, or none.
+COUNT_TEAM_POSSESSIONS = """
+    UPDATE core.team_games AS line
+    SET possessions = counted.possessions
+    FROM (
+        SELECT offense_team_id AS team_id, count(*) AS possessions
+        FROM core.possessions
+        WHERE game_id = ?
+        GROUP BY offense_team_id
+    ) AS counted
+    WHERE line.game_id = ? AND line.team_id = counted.team_id
+"""
+
 # A game whose events were loaded before keeps them when a later load is held, so it stays full.
 SET_GAME_FACTS = """
     UPDATE core.games

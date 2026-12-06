@@ -188,8 +188,10 @@ command doesn't find gains that aren't there.
 - **Tuning on real seasons.** The command is built. Running it on dev's development seasons, for
   I1, I2 and G4 in turn, and changing the registry for what it shows, is next in this step.
 - **Refitting daily.** One line, and the tune command's walk can score it against the weekly refit.
-- **Games with no possessions counted** are left out of the fits. If dev has many, an estimate from
-  the box score could stand in.
+- **Games with no possessions counted** are left out of the fits. On the first real-data run that was
+  every game, since the game loader never wrote the count: see
+  [counting each team's possessions](2026-12-06-counting-team-possessions.md). With the count written,
+  three held games are left out, and no estimate from the box score stands in for them.
 - **Saved fits.** Each Monday's fit as a `fitted_features` row of `model.model_versions`, with step
   FB5.
 - **The spread around the averages**, and the chance of overtime, with the simulator's stage 1.

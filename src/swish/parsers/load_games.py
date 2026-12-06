@@ -15,8 +15,9 @@ goes into ops.game_loads, and its files are marked. A game whose traditional box
 doesn't add up keeps whatever it had, and only the attempt is written.
 
 The five event tables, with the game's actions, possessions, chances and stints, are replaced the same
-way when the game passes the box score test. A game that doesn't pass keeps the events it had, or
-none, and its box scores and spells are loaded all the same.
+way when the game passes the box score test, and each team's possessions in core.team_games are
+counted from them. A game that doesn't pass keeps the events and the counts it had, or none, and its
+box scores and spells are loaded all the same.
 
 A game that isn't in core.games is left for later: its files stay on the work list, and the next run
 after `swish parse schedule` loads it.
@@ -337,6 +338,7 @@ def _write(
             _insert(db, queries.INSERT_STINTS, load.stints)
             _insert(db, queries.INSERT_STINT_PLAYERS, load.stint_players)
             _insert(db, queries.INSERT_POSSESSIONS, load.possessions)
+            db.execute(queries.COUNT_TEAM_POSSESSIONS, [load.game_id, load.game_id])
             _insert(db, queries.INSERT_CHANCES, load.chances)
             _insert(db, queries.INSERT_EVENTS, load.events)
         [(load_id,)] = db.execute(queries.NEXT_LOAD_ID).fetchall()
