@@ -24,7 +24,7 @@
 # only words does not. `swish features registry` shows the ID this file makes.
 
 # What changed from the registry before. It is written beside the feature set in model.feature_sets.
-description = "Steps 1.2a and 1.2b added: injury status and its history (A1), and the chance of playing from status, reason, hours until the tip and history (A2)."
+description = "Step 1.2c added: rest on back-to-backs (A4), and in the chance of playing (A2) the second night of a back-to-back and an adjustment of its own for each team and each player."
 
 [features.A1]
 name = "Injury status"
@@ -41,7 +41,10 @@ purpose = """
 The starting point for the chance a player plays. From out through doubtful, questionable and \
 probable to available and not listed, each status should mean a higher chance of playing than the \
 one before. A team that hasn't filed leaves its players less certain than one that has."""
-sources = ["known_schedule", "known_games", "known_player_games", "known_injury_reports", "known_rosters"]
+sources = [
+    "known_schedule", "known_team_schedule", "known_games", "known_player_games", "known_injury_reports",
+    "known_rosters",
+]
 window = "Latest report, and this season's games"
 models = ["availability"]
 
@@ -53,16 +56,26 @@ The probability that each player on either team's roster is available tonight: t
 sits by the coach's decision. It starts from the league's rate for his injury status (A1): of the \
 players on a team's list in a past game's box score who had that status at the morning, afternoon or \
 pre-tip cutoff of that game, the share who were available. A penalized logistic regression then adds \
-the reason's category, how long before the tip the cutoff is, the games he has missed in a row and \
-whether he played through a listing, each for his status. It is refitted each Monday on the games \
-before it."""
+the reason's category, how long before the tip the cutoff is, the games he has missed in a row, \
+whether he played through a listing, and whether it is the second night of a back-to-back (A4) with \
+the band of his usual minutes, each for his status. On top come adjustments fitted one after another \
+and each pulled toward nothing: his team's and then his own where he is listed as doubtful, \
+questionable or probable, and his own for a second night his team hasn't yet filed for. It is \
+refitted each Monday on the games before it."""
 purpose = """
 The probability the simulator samples a player in or out with. It turns a label such as questionable \
 into a number calibrated on history. A player listed as out should almost never play, and one who \
 isn't listed almost always. A questionable player should be likelier to play the closer to the tip \
 he is still listed that way, and one who played his last game through a listing likelier than one \
-newly listed. The longer a listed player has been out, the less likely he plays."""
-sources = ["known_schedule", "known_games", "known_player_games", "known_injury_reports", "known_rosters"]
+newly listed. The longer a listed player has been out, the less likely he plays. A player who is \
+listed most nights and plays should be likelier to play than his listing says, and so should any \
+player of a team that lists many. On a second night a player whose team hasn't filed should be less \
+likely to play, the more so the more minutes he usually plays and the more often he has sat such \
+nights out."""
+sources = [
+    "known_schedule", "known_team_schedule", "known_games", "known_player_games", "known_injury_reports",
+    "known_rosters",
+]
 window = "This season and the one before"
 prior = "The league's rate of being available, over every player whatever his status."
 # A status's rate is pulled toward the league's by this many players, and a term of the regression
@@ -71,11 +84,43 @@ k = 50
 models = ["availability"]
 
 [features.A2.tuned]
-# The regression's three groups of terms. 1 is in use and 0 is left out, which is how each is tested:
-# the reason's category, how long before the tip, and the games missed and played through.
+# The fit's groups. 1 is in use and 0 is left out, which is how each is tested: the reason's
+# category, how long before the tip, the games missed and played through, each team's adjustment,
+# each player's, and rest on second nights.
 use_reason = 1
 use_hours = 1
 use_history = 1
+use_team = 1
+use_player = 1
+use_rest = 1
+# Each adjustment is pulled toward nothing by this many of the team's or the player's own
+# player-games. A past game counts once for each cutoff the player had the status at: a listing that
+# stood all day counts three times, and a second night his team hadn't filed for by the morning
+# mostly once. So 50 for a listing and 10 for rest are each some 10 to 17 games.
+team_k = 50
+player_k = 50
+rest_k = 10
+
+[features.A4]
+name = "Rest on back-to-backs"
+stage = 1
+definition = """
+For each team, whether tonight is the second night of a back-to-back. For each player on either \
+team's roster, the minutes he has averaged in this season's games he played before tonight. How \
+often a player has sat second nights out is fitted with the chance of playing (A2), as his own \
+adjustment, so that it is measured against what his status already says. His age isn't used yet: no \
+view of the reader gives a birth date."""
+purpose = """
+Raises the chance of a late scratch before the report is final. A team on a second night has usually \
+filed nothing for it by the morning, and the players it rests are mostly those who play the most. \
+On a second night a player's chance of playing should be lower, and lower still the more minutes he \
+usually plays."""
+sources = [
+    "known_schedule", "known_team_schedule", "known_games", "known_player_games", "known_injury_reports",
+    "known_rosters",
+]
+window = "This season"
+models = ["availability"]
 
 [features.G1]
 name = "Rest"

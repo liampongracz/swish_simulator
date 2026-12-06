@@ -376,11 +376,11 @@ _STATUS_AND_HISTORY = f"""
     appearances AS (
         SELECT
             past.player_id, past.season, past.game_id, past.game_date,
-            {was_available("past")} AS was_available
+            {was_available("past")} AS was_available, past.seconds
         FROM known_player_games AS past
         WHERE past.season IN (SELECT season FROM games) AND past.season_type <> 'preseason'
         UNION ALL
-        SELECT people.player_id, games.season, people.game_id, games.game_date, NULL
+        SELECT people.player_id, games.season, people.game_id, games.game_date, NULL, NULL
         FROM people
         JOIN games ON games.game_id = people.game_id
         WHERE people.game_id NOT IN (SELECT game_id FROM known_games)
@@ -391,13 +391,16 @@ _STATUS_AND_HISTORY = f"""
             row_number() OVER his_games AS place,
             lag(game_id) OVER his_games AS last_game_id,
             lag(game_date) OVER his_games AS last_date,
-            lag(was_available) OVER his_games AS played_last
+            lag(was_available) OVER his_games AS played_last,
+            avg(seconds) FILTER (WHERE seconds > 0) OVER (
+                his_games ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+            ) / 60.0 AS usual_minutes
         FROM appearances
         WINDOW his_games AS (PARTITION BY player_id, season ORDER BY game_date, game_id)
     ),
     history AS (
         SELECT
-            game_id, player_id, last_game_id, last_date, played_last,
+            game_id, player_id, last_game_id, last_date, played_last, usual_minutes,
             place - 1 - coalesce(
                 max(CASE WHEN was_available THEN place END) OVER (
                     PARTITION BY player_id, season ORDER BY game_date, game_id
@@ -417,9 +420,13 @@ _STATUS_AND_HISTORY = f"""
                 AND final.status IN ('doubtful', 'questionable', 'probable')
                 AND history.last_date >= games.game_date - CAST(? AS INTEGER),
                 FALSE
-            ) AS played_through
+            ) AS played_through,
+            coalesce(side.is_back_to_back, FALSE) AS second_night,
+            history.usual_minutes
         FROM stood
         JOIN games ON games.game_id = stood.game_id
+        LEFT JOIN known_team_schedule AS side
+            ON side.game_id = stood.game_id AND side.team_id = stood.team_id
         LEFT JOIN history ON history.game_id = stood.game_id AND history.player_id = stood.player_id
         LEFT JOIN stood AS final
             ON final.game_id = history.last_game_id
@@ -429,30 +436,51 @@ _STATUS_AND_HISTORY = f"""
     )
 """
 
-# A1. Each asked player's status and history, for the games asked about under names other than 'tip'.
+# A1 and A4. Each asked player's status and history, for the games asked about under names other than
+# 'tip', with whether the game is the second night of a back-to-back for his team and the minutes he
+# has averaged in the season's games he played before it.
 STATUS_AND_HISTORY = f"""
     {_STATUS_AND_HISTORY}
-    SELECT game_id, team_id, player_id, status, reason_category, report_at, games_missed, played_through
+    SELECT
+        game_id, team_id, player_id, status, reason_category, report_at, games_missed, played_through,
+        second_night, usual_minutes
     FROM each
     ORDER BY game_id, label, team_id, player_id
 """
 
 # A2. How often players were available, counted by everything the chance of playing is fitted on: how
 # long before the tip, the status, the reason's category, the games missed in a row, up to the number
-# given, and whether he had played through a listing. The parameters are STATUS_AND_HISTORY's, and
-# then that number.
+# given, whether he had played through a listing, whether it was a second night, and on a second
+# night how many of the minutes given his usual minutes reached.
+#
+# Two kinds of player are counted under themselves as well, since each has an adjustment of his own:
+# one whose listing left him in doubt, as doubtful, questionable or probable, who is counted under
+# his team too, and one on a second night whose team hadn't yet filed for it, if he was available for
+# his last game. The parameters are STATUS_AND_HISTORY's, then the number of games, then the list of
+# minutes.
 WHO_PLAYED = f"""
     {_STATUS_AND_HISTORY}
     SELECT
         each.ahead, each.status, each.reason_category, least(each.games_missed, CAST(? AS INTEGER)) AS missed,
-        each.played_through,
+        each.played_through, each.second_night,
+        CASE
+            WHEN each.second_night
+            THEN len(list_filter(CAST(? AS DOUBLE[]), lambda minutes: minutes <= each.usual_minutes))
+            ELSE 0
+        END AS minutes_reached,
+        CASE WHEN each.status IN ('doubtful', 'questionable', 'probable') THEN each.team_id END AS team,
+        CASE
+            WHEN each.status IN ('doubtful', 'questionable', 'probable') THEN each.player_id
+            WHEN each.second_night AND each.status IN ('not_submitted', 'no_report') AND each.games_missed = 0
+            THEN each.player_id
+        END AS player,
         count(*) AS players,
         count(*) FILTER (WHERE {was_available("box")}) AS available
     FROM each
     JOIN known_player_games AS box
         ON box.game_id = each.game_id AND box.team_id = each.team_id AND box.player_id = each.player_id
-    GROUP BY each.ahead, each.status, each.reason_category, missed, each.played_through
-    ORDER BY each.ahead, each.status, each.reason_category, missed, each.played_through
+    GROUP BY ALL
+    ORDER BY ALL
 """
 
 # A1. The games on the schedule for one date.

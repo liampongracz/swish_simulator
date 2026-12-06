@@ -52,10 +52,11 @@ The baseline has its first step (step 1.1), the team anchors: each team's offens
 the home edge, fitted on every team's games as of each Monday, and a game's margin and total made from
 them in `swish.models`. `swish backtest baseline` scores them over real dates against the league's
 average and the closing line. The numbers they are tuned by are starting values, and
-`swish backtest tune` tries others. Its second step has begun (steps 1.2a and 1.2b): each rostered
+`swish backtest tune` tries others. Its second step is built (steps 1.2a to 1.2c): each rostered
 player's injury status at the cutoff with what he did in the games before, and his chance of playing
-from the league's rate for that status and a regression on the reason, the hours until the tip and
-that history. `swish backtest availability` scores it against who was available, a step at a time.
+from the league's rate for that status, a regression on the reason, the hours until the tip, that
+history and the second night of a back-to-back, and an adjustment of its own for each team and each
+player. `swish backtest availability` scores it against who was available, a step at a time.
 
 The backtest has its first slice (step FB4): it walks past dates one at a time, each projected from what
 was known at the cutoff, scores the naive references, and compares two versions by resampling game

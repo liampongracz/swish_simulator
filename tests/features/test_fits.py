@@ -20,6 +20,7 @@ from swish.features.fits import (
     games_before,
     log_odds,
     logistic,
+    own_effects,
     ridge,
     sample,
     weights_by_game,
@@ -266,3 +267,49 @@ def test_the_fit_of_a_chance_refuses_what_cannot_be_one() -> None:
         logistic([[A]], [4], [3], [0.0], {A: 1.0})
     with pytest.raises(FeatureError, match="no penalty above 0 for b"):
         logistic([[A], [B]], [1, 1], [3, 3], [0.0, 0.0], {A: 1.0, B: 0.0})
+
+
+# One effect for each owner of some rows.
+
+
+def test_each_owners_effect_is_what_the_fit_of_a_chance_gives_a_term_all_its_own() -> None:
+    # Three owners with rows at different offsets. An owner's penalty is k times the mean of
+    # p x (1 - p) over its trials at their offsets.
+    owners, won, tried = [7, 7, 8, 9, 9, 9], [9, 4, 1, 6, 0, 3], [10, 12, 9, 6, 5, 4]
+    offsets, k = [0.4, -0.2, 0.0, 1.5, -1.0, 0.3], 5.0
+    penalties: dict[Term, float] = {}
+    for owner in set(owners):
+        mine = [place for place, name in enumerate(owners) if name == owner]
+        spread = sum(
+            tried[place] * chance_of(offsets[place]) * (1 - chance_of(offsets[place])) for place in mine
+        )
+        penalties[("own", str(owner))] = k * spread / sum(tried[place] for place in mine)
+    together = logistic([[("own", str(owner))] for owner in owners], won, tried, offsets, penalties)
+    apart = own_effects(owners, won, tried, offsets, k)
+    assert apart == pytest.approx({owner: together[("own", str(owner))] for owner in set(owners)}, abs=1e-5)
+    assert apart[7] > 0 > apart[8]
+
+
+def test_an_owner_with_few_trials_is_hardly_moved_and_one_with_many_is() -> None:
+    # Both always succeeded where the offset said half would. One had 2 trials and the other 200.
+    effects = own_effects([1, 2], [2, 200], [2, 200], [0.0, 0.0], 50.0)
+    assert 0 < effects[1] < 0.1 and effects[2] > 1.5
+    # A larger k pulls harder, and an owner whose trials went as its offsets said isn't moved.
+    assert 0 < own_effects([2], [200], [200], [0.0], 500.0)[2] < effects[2]
+    assert own_effects([3], [30], [40], [math.log(3)], 50.0) == {3: 0.0}
+
+
+def test_an_owners_effect_comes_out_finite_from_offsets_that_were_all_but_sure() -> None:
+    # The offset said one in a million, and all 20 succeeded.
+    [effect] = own_effects([1], [20], [20], [log_odds(0.0)], 50.0).values()
+    assert math.isfinite(effect) and effect > 5
+
+
+def test_the_effects_of_owners_refuse_what_cannot_be_a_fit() -> None:
+    assert own_effects([], [], [], [], 50.0) == {}
+    with pytest.raises(FeatureError, match="one of each for each row"):
+        own_effects([1, 2], [1], [3], [0.0], 50.0)
+    with pytest.raises(FeatureError, match="more successes than trials"):
+        own_effects([1], [4], [3], [0.0], 50.0)
+    with pytest.raises(FeatureError, match="a k of 0"):
+        own_effects([1], [1], [3], [0.0], 0.0)

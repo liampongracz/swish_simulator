@@ -21,6 +21,8 @@ choices it left open are in docs/decisions/2026-12-05-the-team-anchors.md.
 6. ``logistic`` does the same for a chance: the log odds of a success are an offset plus the effects
    of a row's terms, each pulled toward zero. It is fitted on counts, a row for each group of trials
    alike in every term.
+7. ``own_effects`` fits one effect for each owner of some rows, such as each player, on top of the
+   rows' offsets.
 
 Nothing here reads a clock or a file.
 """
@@ -210,6 +212,7 @@ Term = tuple[str, ...]
 _ODDS_FLOOR = 1e-6
 _NEWTON_STEPS = 100
 _MOST_ODDS = 30.0
+_MOST_STEP = 2.0
 
 
 def held(chance: float) -> float:
@@ -287,6 +290,62 @@ def logistic(
         if change < 1e-10:
             break
     return {term: round(float(effect), DECIMALS) + 0.0 for term, effect in zip(terms, effects, strict=True)}
+
+
+def own_effects(
+    owners: Sequence[int],
+    successes: Sequence[float],
+    trials: Sequence[float],
+    offsets: Sequence[float],
+    k: float,
+) -> dict[int, float]:
+    """Fit an effect of its own for each owner of some counted rows, such as a player: the log odds of
+    a success in a row are the row's offset plus its owner's effect, and each effect is pulled toward
+    zero about as hard as ``k`` more of that owner's trials saying it is zero.
+
+    It is ``logistic`` with one term a row, where no two owners share a row, so each owner's effect is
+    found on its own, and thousands of owners cost little more than a few. An owner's penalty is k
+    times the mean of p x (1 - p) over its trials at their offsets.
+
+    Raises FeatureError if the sequences differ in length, a row has more successes than trials or
+    fewer than none, or k isn't above 0.
+    """
+    if not len(owners) == len(successes) == len(trials) == len(offsets):
+        raise FeatureError(
+            f"own_effects was handed {len(owners)} owners, {len(successes)} successes, {len(trials)} trials "
+            f"and {len(offsets)} offsets. It takes one of each for each row."
+        )
+    if any(not 0 <= won <= tried for won, tried in zip(successes, trials, strict=True)):
+        raise FeatureError(
+            "own_effects was handed a row with more successes than trials, or fewer than none."
+        )
+    if not k > 0:
+        raise FeatureError(f"own_effects was handed a k of {k:g}. It is above 0.")
+    names = sorted(set(owners))
+    if not names:
+        return {}
+    place = {name: index for index, name in enumerate(names)}
+    of = np.array([place[owner] for owner in owners])
+    won, tried = np.asarray(successes, dtype=float), np.asarray(trials, dtype=float)
+    offset, count = np.asarray(offsets, dtype=float), len(names)
+
+    def spread_at(effects: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        chance = np.exp(-np.logaddexp(0.0, -(offset + effects[of])))
+        return chance, np.bincount(of, tried * chance * (1.0 - chance), count)
+
+    _, spread = spread_at(np.zeros(count))
+    each = np.maximum(spread / np.maximum(np.bincount(of, tried, count), 1.0), _ODDS_FLOOR)
+    pull = k * each
+    effects = np.zeros(count)
+    for _ in range(_NEWTON_STEPS):
+        chance, spread = spread_at(effects)
+        slope = np.bincount(of, won - tried * chance, count) - pull * effects
+        # One owner's likelihood bends one way only, so a step held to a fixed size can't run away.
+        step = np.clip(slope / (spread + pull), -_MOST_STEP, _MOST_STEP)
+        effects = np.clip(effects + step, -_MOST_ODDS, _MOST_ODDS)
+        if float(np.max(np.abs(step))) < 1e-10:
+            break
+    return {name: round(float(effect), DECIMALS) + 0.0 for name, effect in zip(names, effects, strict=True)}
 
 
 def sample(weights: Sequence[float], k: float) -> float:

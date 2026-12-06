@@ -9,8 +9,11 @@ that he plays or sits by the coach's decision.
 - ``league_rate``: one rate for everybody, the league's over every player whatever his status. It is
   the naive reference the chance of playing has to beat.
 
-``steps`` gives the chance of playing built up a group of terms at a time, so each group can be
-scored against the model without it.
+- ``regulars``: the chance of playing of each team's regulars alone, for setting the number a team
+  was missing against the number the chances gave.
+
+``steps`` gives the chance of playing built up a group at a time, so each group can be scored
+against the model without it.
 """
 
 from collections.abc import Iterator, Sequence
@@ -20,27 +23,37 @@ from swish.backtest.errors import BacktestError
 from swish.backtest.walk import AVAILABLE, Projection, Projector
 from swish.common import FeatureSettings, FeaturesSettings
 from swish.features import Game, Registry, context_from, read_registry
-from swish.features.availability import HISTORY, HOURS, REASON
+from swish.features.availability import HISTORY, HOURS, PLAYER, REASON, REST, TEAM
 from swish.features.known import Known
 
-_STATUS, _CHANCE = "A1", "A2"
-# The regression's groups of terms, in the order they are added, each with its switch in the registry
-# and the words it is shown by.
-GROUPS = ((REASON, "with the reason"), (HOURS, "with the hours"), (HISTORY, "with the history"))
+_STATUS, _CHANCE, _REST = "A1", "A2", "A4"
+# A regular is a player who has averaged this many minutes or more in the season's games he played
+# before the one projected.
+REGULAR_MINUTES = 20.0
+# The fit's groups, in the order they are added, each with its switch in the registry and the words it
+# is shown by.
+GROUPS = (
+    (REASON, "with the reason"),
+    (HOURS, "with the hours"),
+    (HISTORY, "with the history"),
+    (TEAM, "with the team"),
+    (PLAYER, "with the player"),
+    (REST, "with rest"),
+)
 BY_STATUS = "by status"
 
 
 @dataclass(frozen=True)
 class Step:
-    """The chance of playing with some of its groups of terms in use: its name, and the registry that
-    builds it."""
+    """The chance of playing with some of its groups in use: its name, and the registry that builds
+    it."""
 
     name: str
     registry: Registry
 
 
 def steps(features: FeaturesSettings) -> list[Step]:
-    """The chance of playing built up a group of terms at a time, each step as a registry.
+    """The chance of playing built up a group at a time, each step as a registry.
 
     The first is the status's rate alone. Each step after adds one group the registry has in use, in
     the order of ``GROUPS``, so the last is the registry's own. A group the registry leaves out is
@@ -77,6 +90,28 @@ def chance_of_playing(registry: Registry) -> Projector:
                     yield Projection(
                         game.game_id, AVAILABLE, value.number, value.player_id, status.get(value.player_id)
                     )
+
+    return project
+
+
+def regulars(registry: Registry) -> Projector:
+    """The chance of playing of the regulars alone: the players who had averaged ``REGULAR_MINUTES``
+    or more in the season's games they played. A player who hasn't played this season isn't one."""
+
+    def project(known: Known, games: Sequence[Game]) -> Iterator[Projection]:
+        for game in games:
+            context = context_from(known, registry, game.game_id)
+            usual = {
+                value.player_id: value.number for value in context.of(_REST) if value.name == "usual_minutes"
+            }
+            for value in context.of(_CHANCE):
+                minutes = usual.get(value.player_id)
+                if (
+                    value.name == "chance"
+                    and value.number is not None
+                    and (minutes or 0.0) >= REGULAR_MINUTES
+                ):
+                    yield Projection(game.game_id, AVAILABLE, value.number, value.player_id)
 
     return project
 

@@ -11,6 +11,7 @@ from swish.backtest import (
     absolute_error,
     calibration,
     compare_by_date,
+    counts_missing,
     log_loss,
     mean,
     signed_error,
@@ -67,6 +68,43 @@ def test_calibration_takes_only_probabilities() -> None:
         calibration([row(MONDAY, "a", 30, 34)])
     with pytest.raises(BacktestError, match="1 band or more"):
         calibration([row(MONDAY, "a", 0.5, 1)], bands=0)
+
+
+def chance(game_id: str, team_id: int, player_id: int, projected: float, actual: float) -> Scored:
+    return Scored(MONDAY, game_id, "available", team_id, player_id, projected, actual)
+
+
+def test_the_players_a_team_was_missing_are_counted_against_what_their_chances_gave() -> None:
+    rows = [
+        # A team of two, each given a half: a quarter for none out, a half for one and a quarter for two.
+        chance("a", 1, 7, 0.5, 1),
+        chance("a", 1, 8, 0.5, 0),
+        # The other team in the game, with one player sure to play.
+        chance("a", 2, 9, 1.0, 1),
+        # A team in another game with three who were given 0.9, 0.8 and 0.5, and two of them sat.
+        chance("b", 1, 7, 0.9, 0),
+        chance("b", 1, 8, 0.8, 0),
+        chance("b", 1, 10, 0.5, 1),
+    ]
+    out = counts_missing(rows, most=2)
+    assert out is not None and out.teams == 3
+    assert out.actual == (1 / 3, 1 / 3, 1 / 3)
+    # The third team: none out is 0.9 x 0.8 x 0.5, and one out is 0.1 x 0.8 x 0.5 + 0.9 x 0.2 x 0.5
+    # + 0.9 x 0.8 x 0.5. The rest is two or more.
+    assert out.given == pytest.approx(((0.25 + 1 + 0.36) / 3, (0.5 + 0 + 0.49) / 3, (0.25 + 0 + 0.15) / 3))
+    assert out.expected == pytest.approx((1.0 + 0.0 + 0.8) / 3) and out.happened == 1.0
+    # However far the counts are kept apart, the shares add to one.
+    assert sum(counts_missing(rows).given) == pytest.approx(1.0)  # type: ignore[union-attr]
+    assert counts_missing([]) is None
+
+
+def test_a_count_by_team_refuses_what_it_cannot_count() -> None:
+    with pytest.raises(BacktestError, match="names none"):
+        counts_missing([row(MONDAY, "a", 0.5, 1, player_id=None)])
+    with pytest.raises(BacktestError, match="a probability from 0 to 1 and a result of 0 or 1"):
+        counts_missing([row(MONDAY, "a", 30, 34)])
+    with pytest.raises(BacktestError, match="1 or more"):
+        counts_missing([row(MONDAY, "a", 0.5, 1)], most=0)
 
 
 def test_a_model_scored_against_itself_gives_zero() -> None:

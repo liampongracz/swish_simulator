@@ -130,6 +130,69 @@ def calibration_by_group(rows: Iterable[Scored]) -> list[Grouped]:
     ]
 
 
+@dataclass(frozen=True)
+class Counts:
+    """How many of a team's players a thing didn't happen to in a game, over many teams and games,
+    against how many the probabilities gave.
+
+    ``expected`` and ``happened`` are the mean number a team, as given and as it was. ``given`` and
+    ``actual`` are the shares of teams with none, one, two and so on, and the last of each is of
+    that many or more. The given shares take each player to be drawn on his own, so teams that had
+    several at once more often than given are a sign that players don't sit independently.
+    """
+
+    teams: int
+    expected: float
+    happened: float
+    given: tuple[float, ...]
+    actual: tuple[float, ...]
+
+
+def counts_missing(rows: Iterable[Scored], most: int = 4) -> Counts | None:
+    """Count, for each team in each game, the players a thing didn't happen to, and set the counts
+    against what the players' probabilities gave. Counts of ``most`` or more are kept together.
+
+    Gives None with no row. Raises BacktestError for a row that names no team, or isn't a
+    probability with a result of 0 or 1, or if ``most`` is below 1.
+    """
+    if most < 1:
+        raise BacktestError(f"The counts are kept apart up to 1 or more, and were asked up to {most}.")
+    held: defaultdict[tuple[str, int], list[Scored]] = defaultdict(list)
+    for row in rows:
+        if row.team_id is None:
+            raise BacktestError(
+                f"A count by team takes rows that name a team. The {row.target} row in game {row.game_id} "
+                "names none."
+            )
+        held[row.game_id, row.team_id].append(row)
+    if not held:
+        return None
+    given, actual = [0.0] * (most + 1), [0.0] * (most + 1)
+    expected = happened = 0.0
+    for within in held.values():
+        # The chance of each count, built up a player at a time.
+        chances = [1.0] + [0.0] * most
+        for row in within:
+            misses = 1.0 - _probability(row)
+            moved = [chance * misses for chance in chances]
+            chances = [chance - gone for chance, gone in zip(chances, moved, strict=True)]
+            for count, gone in enumerate(moved):
+                chances[min(count + 1, most)] += gone
+            expected += misses
+        missed = sum(1 for row in within if row.actual == 0.0)
+        happened += missed
+        actual[min(missed, most)] += 1.0
+        given = [total + chance for total, chance in zip(given, chances, strict=True)]
+    teams = len(held)
+    return Counts(
+        teams=teams,
+        expected=expected / teams,
+        happened=happened / teams,
+        given=tuple(total / teams for total in given),
+        actual=tuple(total / teams for total in actual),
+    )
+
+
 def calibration(rows: Iterable[Scored], bands: int = 10) -> list[Band]:
     """Set probabilities against how often the thing happened, in bands of equal width.
 

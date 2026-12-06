@@ -51,7 +51,9 @@ compared.wins  # the share of 2,000 resamples of the dates in which it was
   chance built up a group of its regression's terms at a time, each as a registry, so each group is
   scored against the model without it. A projection can carry a word, its group, and the chance
   carries the player's status: `calibration_by_group` sets the chances given against how often those
-  players were available for each status, and `calibration` does it band by band.
+  players were available for each status, and `calibration` does it band by band. `counts_missing`
+  sets the number of a team's players who weren't available against the number their chances gave,
+  each player taken to be drawn on his own.
 - **The closing line is read after the walk**, as the results are: for each game, the spread and the
   total most books posted in its closing snapshot.
 - **The season held back, 2025-26, is refused** unless the walk is told a stage is finished.
@@ -62,7 +64,7 @@ compared.wins  # the share of 2,000 resamples of the dates in which it was
 | --- | --- |
 | `swish backtest references --from 2024-10-22 --to 2025-04-13` | Scores the naive references over a stretch of past dates: each rostered player's minutes and box score counts by his season average and by his last five games, and each game's margin and total by the league's average. Says the mean absolute error and the bias of each, and whether the last five beat the season average. `--run` picks the morning, afternoon or pre_tip cutoff. It reads the working copy, so run `swish db copy` first. Writes nothing. |
 | `swish backtest baseline --from 2024-10-22 --to 2025-04-13` | Scores the baseline over a stretch of past dates. So far that is each game's margin and total, from the team anchors. Says the mean absolute error and the bias beside the league average's and the closing line's, and whether the baseline beat each on the games both have. Takes `--run` as well, reads the working copy and writes nothing. |
-| `swish backtest availability --from 2024-10-22 --to 2025-04-13` | Scores the chance that each rostered player is available: that he plays, or sits by the coach's decision. It is scored a step at a time: one league rate given to everybody, the rate for his injury status, then with the reason, the hours until the tip and his history added in turn, each compared with the step before. Two tables then set the chances given against how often those players were available, by status and by the size of the chance. Takes `--run` as well, reads the working copy and writes nothing. |
+| `swish backtest availability --from 2024-10-22 --to 2025-04-13` | Scores the chance that each rostered player is available: that he plays, or sits by the coach's decision. It is scored a step at a time: one league rate given to everybody, the rate for his injury status, then with the reason, the hours until the tip, his history, his team's adjustment, his own and rest on second nights added in turn, each compared with the step before. Two tables then set the chances given against how often those players were available, by status and by the size of the chance, and a third sets the number of regulars each team was missing against the number the chances gave. Takes `--run` as well, reads the working copy and writes nothing. |
 | `swish backtest tune I1 --from 2022-10-18 --to 2025-04-13 --k 8,15,30` | Scores the baseline under each setting of one feature's numbers: every combination of the half-lives (`--half-life 10,20,40`, where `none` is no decay), the values of k (`--k`) and the feature's other tuned numbers (`--set offseason_games=6,12,24`), with the registry's own setting among them. Lists the margin and total error of each from the best, by `--by margin` or `--by total`, and compares the best with the registry's. Changes nothing: a better setting goes into `config/features.toml` by hand. The season held back is always refused. |
 
 ## The modules
@@ -70,10 +72,10 @@ compared.wins  # the share of 2,000 resamples of the dates in which it was
 | Module | What it holds |
 | --- | --- |
 | `walk.py` | `walk`, and `walk_each` for several projectors through shared readers, the runs' cutoffs, the targets, and reading what happened. |
-| `scoring.py` | The losses, `calibration`, `calibration_by_group` and `compare_by_date`. It reads nothing. |
+| `scoring.py` | The losses, `calibration`, `calibration_by_group`, `counts_missing` and `compare_by_date`. It reads nothing. |
 | `references.py` | The naive references: season average, last five, league average. |
 | `baseline.py` | The baseline as a projector. |
-| `availability.py` | The chance of playing as a projector, one league rate as its reference, and `steps`: the chance built up a group of terms at a time. |
+| `availability.py` | The chance of playing as a projector, one league rate as its reference, the regulars alone, and `steps`: the chance built up a group at a time. |
 | `tune.py` | A registry for each setting of a grid of one feature's numbers. |
 | `market.py` | The closing spread and total of each game, as a reference. |
 | `queries.py` | Every SQL statement: the harness's own, the closing lines', and the references', which name only the reader's views. |

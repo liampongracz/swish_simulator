@@ -12,7 +12,7 @@ from typing import Annotated
 import typer
 
 from swish.backtest import references
-from swish.backtest.availability import chance_of_playing, league_rate, steps
+from swish.backtest.availability import REGULAR_MINUTES, chance_of_playing, league_rate, regulars, steps
 from swish.backtest.baseline import baseline
 from swish.backtest.errors import BacktestError
 from swish.backtest.market import closing_lines, scored_lines
@@ -23,6 +23,7 @@ from swish.backtest.scoring import (
     calibration,
     calibration_by_group,
     compare_by_date,
+    counts_missing,
     log_loss,
     mean,
     signed_error,
@@ -222,10 +223,12 @@ def availability_command(
     the coach's decision. Each is set against what the box score says of him.
 
     The chance is scored a step at a time: one league rate given to everybody, then the rate for the
-    player's injury status, then with each group of the regression's terms the registry has in use
-    added in turn. Each step is compared with the one before, and a difference below zero means the
-    step has the smaller log loss. Two tables then set the last step's chances against how often
-    those players were available, by status and by the size of the chance.
+    player's injury status, then with each group of the fit the registry has in use added in turn.
+    Each step is compared with the one before, and a difference below zero means the step has the
+    smaller log loss. Two tables then set the last step's chances against how often those players
+    were available, by status and by the size of the chance. A third sets the number of regulars
+    each team was missing against the number the chances gave, with each player drawn on his own
+    as the simulator draws him.
 
     It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
     Dates in the season held back are refused without --holdout.
@@ -235,8 +238,12 @@ def availability_command(
     registry = read_registry(runtime.settings.features)
     ladder = steps(runtime.settings.features)
     with read_copy(runtime.paths) as db:
-        projectors = [league_rate(registry), *(chance_of_playing(step.registry) for step in ladder)]
-        league, *walked = walk_each(db, start, end, run, projectors, [AVAILABLE], holdout=holdout)
+        projectors = [
+            league_rate(registry),
+            *(chance_of_playing(step.registry) for step in ladder),
+            regulars(ladder[-1].registry),
+        ]
+        league, *walked, usual = walk_each(db, start, end, run, projectors, [AVAILABLE], holdout=holdout)
     if not league.games:
         raise BacktestError(f"No finished regular season game from {start} to {end} is in the database.")
     typer.echo(
@@ -270,6 +277,20 @@ def availability_command(
         for band in calibration(before):
             span = f"{band.low:.0%} to {band.high:.0%}"
             typer.echo(f"  {span:<16}{band.rows:>9,}{band.given:>14.1%}{band.happened:>12.1%}")
+    out = counts_missing(usual.of(AVAILABLE))
+    if out is not None:
+        typer.echo(
+            f"Regulars out, for each team in each game. A regular had averaged {REGULAR_MINUTES:g} minutes "
+            "or more in the season's games he played:"
+        )
+        typer.echo(f"  {'regulars out':<16}{'teams given':>13}{'teams that had':>17}")
+        for count, (given, actual) in enumerate(zip(out.given, out.actual, strict=True)):
+            name = "none" if count == 0 else str(count) if count < len(out.given) - 1 else f"{count} or more"
+            typer.echo(f"  {name:<16}{given:>13.1%}{actual:>17.1%}")
+        typer.echo(
+            f"  A team was given {out.expected:.2f} regulars out on average and had {out.happened:.2f}, over "
+            f"{out.teams:,} teams in a game."
+        )
 
 
 def _values(text: str, option: str, *, none: bool = False) -> list[float | None]:

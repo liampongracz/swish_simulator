@@ -1,4 +1,4 @@
-"""Availability: injury status (A1), and the chance of playing as the league's rate by status (A2).
+"""Availability: injury status (A1), rest on back-to-backs (A4) and the chance of playing (A2).
 
 The rates are counted from two made-up past games whose reports and box scores are planted by hand,
 so each count is one a person can add up.
@@ -12,12 +12,13 @@ import pytest
 
 from swish.common import FeaturesSettings, Paths, runs
 from swish.db import visit
-from swish.features import Context, availability, build_context, queries, read_registry
+from swish.features import Context, availability, build_context, fits, queries, read_registry
 from swish.features.availability import STATUSES
 from swish.features.known import Known
 from swish.features.leaks import check
 from swish.parsers.sources import box_scores, injury_reports
 from tests.features.helpers import (
+    CELTICS,
     LAKERS,
     NUGGETS,
     add_game,
@@ -52,12 +53,12 @@ NOBODY: dict[int, tuple[str, str | None]] = {
 }
 
 
-# The regression's three groups of terms, all left out: the chance is then the status's rate alone.
-BY_STATUS = {"use_reason": 0.0, "use_hours": 0.0, "use_history": 0.0}
+# Every group of the fit left out: the chance is then the status's rate alone.
+BY_STATUS = dict.fromkeys(availability.SWITCHES, 0.0)
 
 
 def registry(k: float = K, **uses: float) -> FeaturesSettings:
-    return settings(A2={"k": k} | BY_STATUS | uses)
+    return settings(A2={"k": k, "team_k": k, "player_k": k, "rest_k": k} | BY_STATUS | uses)
 
 
 def build(
@@ -452,34 +453,33 @@ def test_a_listing_printed_after_the_tip_or_a_game_long_ago_isnt_played_through(
     assert history_of(context) == (0.0, 0.0)
 
 
-Group = tuple[str, str, str | None, int, int]
+Group = tuple[str, str, str | None, int, int, int, str | None]
 
 
 def groups_built(context: Context, band: str) -> list[Group]:
-    """The group each rostered player falls in by what A1 gave of him: the wait, his status, his
-    reason's category, the games he has missed and whether he played through a listing."""
+    """The group each rostered player falls in by what A1 and A4 gave of him: the wait, his status,
+    his reason's category, the games he has missed, whether he played through a listing, whether it
+    is a second night, and on one the band of his usual minutes."""
     found: dict[int, dict[str, str | float | None]] = {}
     for value in context.of("A1"):
         if value.player_id is not None:
             found.setdefault(value.player_id, {})[value.name] = value.text or value.number
     groups: list[Group] = []
-    for said in found.values():
+    for value in context.of("A4"):
+        if value.player_id is None:
+            continue
+        said = found[value.player_id]
         status, reason = said["status"], said.get("reason_category")
         assert isinstance(status, str) and (reason is None or isinstance(reason, str))
-        groups.append(
-            (band, status, reason, int(said["games_missed"] or 0), int(said["played_through"] or 0))
-        )
+        second = bool(context.number("A4", "second_night", team_id=value.team_id))
+        minutes = availability.minutes_band(value.number) if second else None
+        missed, through = int(said["games_missed"] or 0), int(said["played_through"] or 0)
+        groups.append((band, status, reason, missed, through, int(second), minutes))
     return groups
 
 
-def test_a_past_game_is_read_for_the_fit_exactly_as_it_was_built_on_its_day(paths: Paths) -> None:
-    # The same statement answers for tonight and for the fit. Here a game is built on its day, and
-    # then counted from a week later: every player must fall in the group his build put him in.
-    history(paths, "PXPXP", {"0022500570": "out", "0022500580": "probable"})
-    early, late = eastern(GAME_DAY, 9, 30), eastern(GAME_DAY, 16, 30)
-    add_injury_row(paths, early, GAME, LAKERS, "James, LeBron", "questionable", player_id=LEBRON)
-    add_injury_row(paths, early, GAME, LAKERS, "Reaves, Austin", "out", player_id=AUSTIN)
-    add_injury_row(paths, late, GAME, LAKERS, "Reaves, Austin", "out", player_id=AUSTIN)
+def built_at_each_cutoff(paths: Paths) -> Counter[Group]:
+    """Tonight's game built at each of the three runs' cutoffs, as the groups its players fell in."""
     tip = eastern(GAME_DAY, 19, 30)
     built: Counter[Group] = Counter()
     for run in runs.RUNS:
@@ -487,12 +487,12 @@ def test_a_past_game_is_read_for_the_fit_exactly_as_it_was_built_on_its_day(path
         band = availability.ahead_of(cutoff, tip)
         assert band is not None
         built.update(groups_built(build(paths, cutoff), band))
-    # LeBron went from questionable to not listed, having played his last game through a listing.
-    assert built["over_6h", "questionable", "injury", 0, 1] == 1
-    assert built["1h_to_6h", "not_listed", None, 0, 1] == 1
-    assert sum(built.values()) == 18
+    return built
 
-    # Tonight's game is played, and a week passes.
+
+def counted_a_week_later(paths: Paths) -> Counter[Group]:
+    """Tonight's game finished, with Austin inactive, and then counted for a fit a week later, as the
+    groups its players are counted in."""
     box(paths, GAME, {AUSTIN: ("inactive", None)})
     with visit(paths) as db:
         db.execute(
@@ -506,6 +506,7 @@ def test_a_past_game_is_read_for_the_fit_exactly_as_it_was_built_on_its_day(path
     labels: list[str] = []
     moments: list[datetime] = []
     ahead: list[str] = []
+    counted: Counter[Group] = Counter()
     with visit(paths) as db, Known(db, eastern(later_day, 17)) as known:
         for game_id, game_date, tip_at in known.rows(queries.GAMES_BEFORE, [2025, 2025, date(2026, 1, 26)]):
             for run in runs.RUNS:
@@ -518,14 +519,56 @@ def test_a_past_game_is_read_for_the_fit_exactly_as_it_was_built_on_its_day(path
             labels.append("tip")
             moments.append(tip_at)
             ahead.append("")
-        counted = {
-            (band, status, reason, missed, int(through)): players
-            for band, status, reason, missed, through, players, _ in known.rows(
-                queries.WHO_PLAYED, [game_ids, labels, moments, ahead, availability.LOOKBACK_DAYS, 10]
-            )
-            if band != "another"
-        }
-    assert counted == dict(built)
+        for row in known.rows(
+            queries.WHO_PLAYED,
+            [game_ids, labels, moments, ahead, availability.LOOKBACK_DAYS, 10, [24.0, 32.0]],
+        ):
+            band, status, reason, missed, through, second, reached, team_id, player_id, players, _ = row
+            # A player in doubt is counted under his team and himself, and one whose team hasn't filed
+            # for a second night under himself.
+            in_doubt = status in availability.IN_DOUBT
+            resting = bool(second) and status in availability.UNFILED and missed == 0
+            assert (team_id is not None) == in_doubt and (player_id is not None) == (in_doubt or resting)
+            if band != "another":
+                minutes = (None, "24_to_31", "32_or_more")[reached]
+                counted[band, status, reason, missed, int(through), int(second), minutes] += players
+    return counted
+
+
+def test_a_past_game_is_read_for_the_fit_exactly_as_it_was_built_on_its_day(paths: Paths) -> None:
+    # The same statement answers for tonight and for the fit. Here a game is built on its day, and
+    # then counted from a week later: every player must fall in the group his build put him in.
+    history(paths, "PXPXP", {"0022500570": "out", "0022500580": "probable"})
+    early, late = eastern(GAME_DAY, 9, 30), eastern(GAME_DAY, 16, 30)
+    add_injury_row(paths, early, GAME, LAKERS, "James, LeBron", "questionable", player_id=LEBRON)
+    add_injury_row(paths, early, GAME, LAKERS, "Reaves, Austin", "out", player_id=AUSTIN)
+    add_injury_row(paths, late, GAME, LAKERS, "Reaves, Austin", "out", player_id=AUSTIN)
+    built = built_at_each_cutoff(paths)
+    # LeBron went from questionable to not listed, having played his last game through a listing.
+    assert built["over_6h", "questionable", "injury", 0, 1, 0, None] == 1
+    assert built["1h_to_6h", "not_listed", None, 0, 1, 0, None] == 1
+    assert sum(built.values()) == 18
+    assert counted_a_week_later(paths) == built
+
+
+def test_a_past_second_night_is_read_for_the_fit_exactly_as_it_was_built_on_its_day(paths: Paths) -> None:
+    # The Lakers and the Nuggets played each other the night before as well. LeBron played 40
+    # minutes of it and Austin 26, and Rui sat by the coach's decision, so has no usual minutes.
+    add_game(paths, "0022500600", date(2026, 1, 19), NUGGETS, LAKERS)
+    for player, seconds in ((LEBRON, 2400), (AUSTIN, 1560), (NIKOLA, 1800), (JAMAL, 1800), (AARON, 1800)):
+        add_player_game(paths, "0022500600", player, LAKERS if player < 20 else NUGGETS, seconds=seconds)
+    add_player_game(paths, "0022500600", RUI, LAKERS, status="dnp_coach", reason="DNP - Coach's Decision")
+    # By the morning Denver has filed, with Nikola questionable, and the Lakers haven't.
+    printed = eastern(GAME_DAY, 9, 30)
+    add_injury_row(paths, printed, GAME, LAKERS, "NOT YET SUBMITTED", "not_submitted", reason_category=None)
+    add_injury_row(paths, printed, GAME, NUGGETS, "Jokic, Nikola", "questionable", player_id=NIKOLA)
+    built = built_at_each_cutoff(paths)
+    assert built["over_6h", "not_submitted", None, 0, 0, 1, "32_or_more"] == 1
+    assert built["over_6h", "not_submitted", None, 0, 0, 1, "24_to_31"] == 1
+    assert built["over_6h", "not_submitted", None, 0, 0, 1, None] == 1
+    assert built["over_6h", "questionable", "injury", 0, 0, 1, "24_to_31"] == 1
+    assert sum(built.values()) == 18
+    assert counted_a_week_later(paths) == built
 
 
 # A2: what the regression adds to a status's rate.
@@ -541,8 +584,9 @@ def test_with_every_group_of_terms_left_out_the_chance_is_the_statuss_rate(paths
 
 def test_a_player_has_the_terms_of_his_status_for_the_groups_in_use() -> None:
     standing = availability.Standing("questionable", "illness", games_missed=4, played_through=True)
-    everything = {availability.REASON: True, availability.HOURS: True, availability.HISTORY: True}
+    everything = dict.fromkeys(availability.SWITCHES, True)
     assert standing.terms("over_6h", everything) == [
+        ("status", "questionable"),
         ("reason", "questionable", "illness"),
         ("ahead", "questionable", "over_6h"),
         ("missed", "questionable", "3_to_9"),
@@ -550,12 +594,27 @@ def test_a_player_has_the_terms_of_his_status_for_the_groups_in_use() -> None:
     ]
     assert standing.terms("over_6h", dict.fromkeys(everything, False)) == []
     assert standing.terms("over_6h", everything | {availability.HISTORY: False}) == [
+        ("status", "questionable"),
         ("reason", "questionable", "illness"),
         ("ahead", "questionable", "over_6h"),
     ]
     # A player who isn't listed has no reason, one who has missed no game has no term for it, and a
-    # game with no tip time has none for the wait.
-    assert availability.Standing("not_listed").terms(None, everything) == []
+    # game with no tip time has none for the wait. He still has the term every player of his status has.
+    assert availability.Standing("not_listed").terms(None, everything) == [("status", "not_listed")]
+    # On a second night he has a term for it, and one for the band of his usual minutes if he is in one.
+    rested = availability.Standing("not_submitted", second_night=True, minutes="32_or_more")
+    assert rested.terms(None, everything) == [
+        ("status", "not_submitted"),
+        ("second_night", "not_submitted"),
+        ("second_night_minutes", "not_submitted", "32_or_more"),
+    ]
+    assert availability.Standing("no_report", second_night=True).terms(None, everything)[1:] == [
+        ("second_night", "no_report")
+    ]
+    assert rested.terms(None, everything | {availability.REST: False}) == [("status", "not_submitted")]
+    # A team's and a player's own adjustments are no terms of the regression.
+    only_own = dict.fromkeys(everything, False) | {availability.TEAM: True, availability.PLAYER: True}
+    assert rested.terms(None, only_own) == []
 
 
 def test_the_bands_of_the_wait_and_of_the_games_missed() -> None:
@@ -568,6 +627,9 @@ def test_the_bands_of_the_wait_and_of_the_games_missed() -> None:
     assert availability.ahead_of(eastern(GAME_DAY, 10), None) is None
     assert [availability.missed_band(games) for games in (0, 1, 2, 3, 9, 10, 40)] == [
         None, "1_to_2", "1_to_2", "3_to_9", "3_to_9", "10_or_more", "10_or_more",
+    ]  # fmt: skip
+    assert [availability.minutes_band(minutes) for minutes in (None, 0.0, 23.9, 24.0, 31.9, 32.0, 41.0)] == [
+        None, None, None, "24_to_31", "24_to_31", "32_or_more", "32_or_more",
     ]  # fmt: skip
 
 
@@ -598,6 +660,146 @@ def test_with_hardly_a_pull_a_statuss_chance_at_each_wait_is_its_own_rate(paths:
     morning = chances(build(paths, MORNING, k=2.0, use_hours=1.0))[LEBRON]
     by_status = chances(build(paths, MORNING, k=2.0))[LEBRON]
     assert morning is not None and by_status is not None and 3 / 5 < morning < by_status
+
+
+# A4, and what a team, a player and a second night add.
+
+
+def test_rest_on_back_to_backs_gives_the_second_night_and_each_players_usual_minutes(paths: Paths) -> None:
+    # The Lakers played Denver on Friday and at Boston last night, so tonight is their second night
+    # and not Denver's.
+    add_game(paths, "0022500580", date(2026, 1, 16), LAKERS, NUGGETS)
+    add_player_game(paths, "0022500580", LEBRON, LAKERS, seconds=1200)
+    add_player_game(paths, "0022500580", AUSTIN, LAKERS, seconds=1800)
+    add_player_game(paths, "0022500580", RUI, LAKERS, status="dnp_coach", reason="DNP - Coach's Decision")
+    add_player_game(paths, "0022500580", NIKOLA, NUGGETS, seconds=2100)
+    add_game(paths, "0022500600", date(2026, 1, 19), LAKERS, CELTICS)
+    add_player_game(paths, "0022500600", LEBRON, LAKERS, seconds=2400)
+    add_player_game(paths, "0022500600", AUSTIN, LAKERS, status="inactive")
+    # A preseason game isn't one of the season's.
+    add_game(paths, "0012500010", date(2025, 10, 10), LAKERS, NUGGETS, season_type="preseason")
+    add_player_game(paths, "0012500010", RUI, LAKERS, seconds=600)
+    context = build(paths)
+    assert {value.team_id: value.number for value in context.of("A4") if value.name == "second_night"} == {
+        LAKERS: 1.0,
+        NUGGETS: 0.0,
+    }
+    usual = {value.player_id: value.number for value in context.of("A4") if value.name == "usual_minutes"}
+    # LeBron averaged 20 and 40 minutes. Austin's is of the one game he played, and Rui has played none.
+    assert usual == {LEBRON: 30.0, AUSTIN: 30.0, RUI: None, NIKOLA: 35.0, JAMAL: None, AARON: None}
+    # Last night's game is known the morning after, and not the night it was played.
+    before = build(paths, eastern(date(2026, 1, 20), 5))
+    assert before.number("A4", "usual_minutes", team_id=LAKERS, player_id=LEBRON) == 20.0
+
+
+def listed_every_night(paths: Paths) -> float:
+    """Five games before the Monday. Each morning's report had LeBron and Nikola as questionable.
+    LeBron played all five and Nikola none. Nobody else was listed, and they all played.
+
+    At the three cutoffs of each game that is 30 questionable players, of whom 15 were available,
+    and 60 not listed, who all were. It gives the rate for a questionable player with a k of 4.
+    """
+    for game_id, day in EARLIER.items():
+        add_game(paths, game_id, date(2026, 1, day), LAKERS, NUGGETS)
+        box(paths, game_id, {NIKOLA: ("inactive", None)})
+        printed = eastern(date(2026, 1, day), 9, 30)
+        add_injury_row(paths, printed, game_id, LAKERS, "James, LeBron", "questionable", player_id=LEBRON)
+        add_injury_row(paths, printed, game_id, NUGGETS, "Jokic, Nikola", "questionable", player_id=NIKOLA)
+    return round((15 + K * 75 / 90) / (30 + K), 6)
+
+
+def questionable_tonight(paths: Paths, *players: tuple[int, int, str]) -> None:
+    for team, player, name in players:
+        add_injury_row(paths, eastern(GAME_DAY, 9, 30), GAME, team, name, "questionable", player_id=player)
+
+
+def test_a_team_whose_listed_players_play_lifts_every_player_it_lists(paths: Paths) -> None:
+    rate = listed_every_night(paths)
+    # Tonight each team lists a player it hasn't listed before.
+    questionable_tonight(paths, (LAKERS, AUSTIN, "Reaves, Austin"), (NUGGETS, JAMAL, "Murray, Jamal"))
+    by_status = chances(build(paths))
+    assert by_status[AUSTIN] == by_status[JAMAL] == rate
+    # The Lakers' 15 listed all played and Denver's 15 all sat, each from the status's rate.
+    start = fits.log_odds(rate)
+    teams = fits.own_effects([LAKERS, NUGGETS], [15, 0], [15, 15], [start, start], K)
+    with_team = chances(build(paths, use_team=1.0))
+    assert with_team[AUSTIN] == pytest.approx(fits.chance_of(start + teams[LAKERS]), abs=2e-6)
+    assert with_team[JAMAL] == pytest.approx(fits.chance_of(start + teams[NUGGETS]), abs=2e-6)
+    assert with_team[JAMAL] < rate < with_team[AUSTIN]  # type: ignore[operator]
+    # A team's adjustment is for its listings in doubt, and a player it doesn't list keeps his rate.
+    assert with_team[RUI] == by_status[RUI] and with_team[AARON] == by_status[AARON]
+    # A player's own adjustment doesn't move one who was never listed before.
+    assert chances(build(paths, use_player=1.0))[AUSTIN] == rate
+
+
+def test_a_player_who_is_listed_every_night_and_plays_is_lifted_above_his_teammates(paths: Paths) -> None:
+    rate = listed_every_night(paths)
+    questionable_tonight(
+        paths,
+        (LAKERS, LEBRON, "James, LeBron"),
+        (LAKERS, AUSTIN, "Reaves, Austin"),
+        (NUGGETS, NIKOLA, "Jokic, Nikola"),
+    )
+    start = fits.log_odds(rate)
+    own = fits.own_effects([LEBRON, NIKOLA], [15, 0], [15, 15], [start, start], K)
+    with_player = chances(build(paths, use_player=1.0))
+    assert with_player[LEBRON] == pytest.approx(fits.chance_of(start + own[LEBRON]), abs=2e-6)
+    assert with_player[NIKOLA] == pytest.approx(fits.chance_of(start + own[NIKOLA]), abs=2e-6)
+    assert with_player[NIKOLA] < rate == with_player[AUSTIN] < with_player[LEBRON]  # type: ignore[operator]
+    # With both in use a player's adjustment is fitted on top of his team's, so it is what the team's
+    # leaves to explain: less than it was alone, and LeBron is still above his teammate.
+    teams = fits.own_effects([LAKERS, NUGGETS], [15, 0], [15, 15], [start, start], K)
+    left = fits.own_effects(
+        [LEBRON, NIKOLA], [15, 0], [15, 15], [start + teams[LAKERS], start + teams[NUGGETS]], K
+    )
+    assert 0 < left[LEBRON] < own[LEBRON]
+    both = chances(build(paths, use_team=1.0, use_player=1.0))
+    assert both[LEBRON] == pytest.approx(fits.chance_of(start + teams[LAKERS] + left[LEBRON]), abs=2e-6)
+    assert both[AUSTIN] == pytest.approx(fits.chance_of(start + teams[LAKERS]), abs=2e-6)
+    assert both[AUSTIN] < both[LEBRON]  # type: ignore[operator]
+
+
+def rested_on_second_nights(paths: Paths, *, tonight: bool = True) -> None:
+    """Three pairs of games on nights in a row before the Monday, with no report printed for any.
+    LeBron sat out the second night of each pair, and everybody else played all six.
+
+    At the three cutoffs of each game that is 108 players with no report, of whom 99 were
+    available: all 54 on the first nights, and 45 of the 54 on the second. With ``tonight`` the two
+    teams also played last night, so tonight is a second night for both.
+    """
+    days = {"0022500540": 8, "0022500541": 9, "0022500560": 12, "0022500561": 13, "0022500580": 16}
+    for game_id, day in (days | {"0022500581": 17}).items():
+        add_game(paths, game_id, date(2026, 1, day), LAKERS, NUGGETS)
+        box(paths, game_id, {LEBRON: ("inactive", None)} if day in (9, 13, 17) else {})
+    if tonight:
+        add_game(paths, "0022500600", date(2026, 1, 19), NUGGETS, LAKERS)
+        box(paths, "0022500600", {})
+
+
+def test_a_player_who_sits_out_second_nights_is_less_likely_to_play_one_before_his_team_files(
+    paths: Paths,
+) -> None:
+    rested_on_second_nights(paths)
+    by_status = chances(build(paths))
+    assert by_status[LEBRON] == by_status[AUSTIN] == round(99 / 108, 6)
+    # With hardly a pull, each player's chance on a second night is his own rate on them.
+    hardly = 1e-6
+    rested = chances(build(paths, k=hardly, use_rest=1.0))
+    assert rested[LEBRON] == pytest.approx(0.0, abs=1e-5) and rested[AUSTIN] == pytest.approx(1.0, abs=1e-5)
+    # With the pull, LeBron is below the rate and his teammate above it.
+    pulled = chances(build(paths, use_rest=1.0))
+    assert pulled[LEBRON] < round(99 / 108, 6) < pulled[AUSTIN]  # type: ignore[operator]
+    # Once his team has filed and left him off, his own second nights no longer count against him.
+    add_injury_row(paths, eastern(GAME_DAY, 16, 30), GAME, NUGGETS, "Jokic, Nikola", "out", player_id=NIKOLA)
+    filed = chances(build(paths, use_rest=1.0))
+    assert statuses(build(paths))[LEBRON] == "not_listed" and filed[LEBRON] == filed[AUSTIN]
+
+
+def test_rest_moves_nobody_on_a_night_that_isnt_a_second_night(paths: Paths) -> None:
+    rested_on_second_nights(paths, tonight=False)
+    rested = chances(build(paths, k=1e-6, use_rest=1.0))
+    # On the first nights all 54 played, and that is the chance of each of them tonight.
+    assert rested[LEBRON] == rested[AUSTIN] == pytest.approx(1.0, abs=1e-5)
 
 
 def test_availability_with_every_group_in_use_reads_nothing_from_after_the_cutoff(paths: Paths) -> None:

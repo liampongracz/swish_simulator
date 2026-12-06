@@ -7,11 +7,12 @@ The feature builder, with one module for each feature group of the catalog.
 - Reads nothing from the market schema, and no view or macro built on it. The models never see betting lines, and `tests/test_market_wall.py` holds that.
 
 **Status:** steps FB1, the frame, R10, the dated rosters, FB2, the leak check, FB3, the shared
-arithmetic, the features of step 1.1, the team anchors, and those of steps 1.2a and 1.2b, the first
-two parts of availability. The entry point, the reader that applies the cutoff, the registry, the
-feature sets and the cache are built, and six features run through them: A1, injury status and its
-history; A2, the chance of playing, from the league's rate for each status and a regression on the
-reason, the time until the tip and the history; G1, rest; G4, home court; I1, team offense and
+arithmetic, the features of step 1.1, the team anchors, and those of steps 1.2a to 1.2c, the three
+parts of availability. The entry point, the reader that applies the cutoff, the registry, the
+feature sets and the cache are built, and seven features run through them: A1, injury status and its
+history; A2, the chance of playing, from the league's rate for each status, a regression on the
+reason, the time until the tip, the history and the second night of a back-to-back, and an adjustment
+of its own for each team and each player; A4, rest on back-to-backs; G1, rest; G4, home court; I1, team offense and
 defense; and I2, team pace. The last three come from regressions over every team's games, and they and A2 are
 refitted as of each Monday. The reader also has each team's
 roster as it was known at the cutoff, `known_rosters`, from the table `swish parse rosters` builds in
@@ -125,8 +126,8 @@ zero.
 | `context.py` | `Context`, `Game` and `Value`, and the context's hash. |
 | `cache.py` | Reading and writing a context's Parquet file. |
 | `arithmetic.py` | What every rate shares: recency weights, shrinkage toward a prior, the effective sample size, layered priors, the spread and the garbage-time rule. It reads nothing. |
-| `fits.py` | What the fitted features share: the refit day, the games a fit reads, their weights, the ridge regression, the sample behind an effect, and the penalized logistic regression on counts. |
-| `availability.py` | Group A of the catalog. So far A1, injury status and what a player did in the games before, and A2, the chance of playing: the league's rate for each status, and a penalized logistic regression on the reason, the time until the tip and the history. |
+| `fits.py` | What the fitted features share: the refit day, the games a fit reads, their weights, the ridge regression, the sample behind an effect, the penalized logistic regression on counts, and the fit of one effect for each owner of some rows, such as each player. |
+| `availability.py` | Group A of the catalog. So far A1, injury status and what a player did in the games before; A4, the second night of a back-to-back and a player's usual minutes; and A2, the chance of playing: the league's rate for each status, a penalized logistic regression on the reason, the time until the tip, the history and the second night, and an adjustment of its own for each team and each player. |
 | `game_context.py` | Group G of the catalog. So far G1, rest, and G4, home court. |
 | `team_strength.py` | Group I of the catalog. So far I1, team offense and defense, and I2, team pace. |
 
@@ -143,7 +144,7 @@ next begins. A step's test on real data runs in dev as the step lands.
 | FB3 | The shared arithmetic: recency weights, shrinkage, effective sample size, layered priors and the garbage-time rule | Rates planted in made-up games are recovered, and worked examples match by hand. Built |
 | FB4 | A thin slice of scoring: walking forward by game date, the naive references, error and log loss, resampling by date | A model scored against itself gives zero, and a week checked by hand matches. Built, in `swish.backtest`. In dev, `swish backtest references` gives the numbers each baseline step has to beat |
 | 1.1 | Team anchors: I1, I2, G4 | Margin and total error beats the league-average reference. Built, with the baseline's margin and total in `swish.models`. On planted games the fits find what was planted. In dev, `swish backtest baseline` should show the baseline better than the league average in 95 percent of resamples. Tuning on the development seasons is still to come |
-| 1.2 | Availability: A1, A2, A4 to A6 | Playing probabilities are calibrated against who played. 1.2a and 1.2b are built: A1 with a player's history, and A2 as the league's rate for each injury status with a regression on the reason, the hours until the tip and the history. In dev, `swish backtest availability` should show the rate by status far below one league rate's log loss, each group of terms better than the step before in 95 percent of resamples, and each status's chances close to how often those players were available. 1.2c is still to come |
+| 1.2 | Availability: A1, A2, A4 to A6 | Playing probabilities are calibrated against who played. 1.2a to 1.2c are built: A1 with a player's history, A4, and A2 as the league's rate for each injury status with a regression on the reason, the hours until the tip, the history and the second night of a back-to-back, and an adjustment of its own for each team and each player. In dev, `swish backtest availability` should show the rate by status far below one league rate's log loss, each group better than the step before in 95 percent of resamples, with rest judged at `--run morning`, each status's chances close to how often those players were available, and the regulars a team was missing close to the number given. A5 and A6 are still to come |
 | 1.3 | Minutes: A3, B1 to B5, B10, B12, P3 | Minutes error beats the season average and the last-five average, overall and in games with a regular out |
 | 1.4 | Roster adjustment: I3, I4 | Margin error improves in games missing a rotation player |
 | 1.5 | Player statistics: C12, P1, P2, P4, P5 | Player statistic error beats the naive references, and the 50 and 80 percent ranges cover |
