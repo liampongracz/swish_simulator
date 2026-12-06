@@ -174,3 +174,10 @@ class Context:
     def of(self, feature: str) -> tuple[Value, ...]:
         """The values one feature gave."""
         return tuple(value for value in self.values if value.feature == feature)
+
+    def number(
+        self, feature: str, name: str, *, team_id: int | None = None, player_id: int | None = None
+    ) -> float | None:
+        """One value's number, or None if the context lacks the value or the value is missing."""
+        subject = (feature, name, team_id or 0, player_id or 0)
+        return next((value.number for value in self.values if value.subject == subject), None)

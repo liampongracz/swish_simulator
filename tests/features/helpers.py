@@ -58,64 +58,101 @@ def add_game(
     score: tuple[int, int] | None = (100, 110),
     season: int = 2025,
     tip_hour: int = 19,
+    possessions: tuple[int, int] | None = None,
+    periods: int = 4,
+    season_type: str = "regular",
+    neutral: bool = False,
 ) -> None:
     """Put a game on the schedule as the schedule parser would, with a row for each team. ``score`` is
-    the away team's points and the home team's. Each team's rest and travel are then worked out."""
+    the away team's points and the home team's, and ``possessions`` the same two teams' possessions,
+    which a game has once its events are loaded. Each team's rest and travel are then worked out."""
     tip = eastern(day, tip_hour, 30).astimezone(UTC)
-    away_score, home_score = score if score and status == "final" else (None, None)
-    load_status = "box_only" if away_score is not None else "none"
-    first = [game_id, season, day, tip, home, away, HOME_OF[home], status, home_score, away_score, LOADED]
+    is_final = score is not None and status == "final"
+    away_score, home_score = score if score and is_final else (None, None)
+    away_possessions, home_possessions = possessions if possessions and is_final else (None, None)
+    load_status = "none" if not is_final else "full" if possessions else "box_only"
     with visit(paths) as db, transaction(db):
         db.execute(
             """
             INSERT INTO core.games (
                 game_id, season, season_type, is_cup, game_date, tip_at, home_team_id, away_team_id,
-                venue_id, is_neutral_site, status, home_score, away_score, schedule_known_at, load_status,
-                source, source_file_id, parser_version, loaded_at
-            ) VALUES (?, ?, 'regular', FALSE, ?, ?, ?, ?, ?, FALSE, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                venue_id, is_neutral_site, status, home_score, away_score, periods, schedule_known_at,
+                load_status, source, source_file_id, parser_version, loaded_at
+            ) VALUES (?, ?, ?, FALSE, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            [*first, load_status, *_FROM],
-        )
-        for team, other, is_home, points in ((home, away, True, home_score), (away, home, False, away_score)):
+            [
+                game_id, season, season_type, day, tip, home, away, HOME_OF[home], neutral, status,
+                home_score, away_score, periods if is_final else None, LOADED, load_status, *_FROM,
+            ],
+        )  # fmt: skip
+        for team, other, is_home, points, counted in (
+            (home, away, True, home_score, home_possessions),
+            (away, home, False, away_score, away_possessions),
+        ):
             db.execute(
                 """
                 INSERT INTO core.team_games (
-                    game_id, team_id, opponent_team_id, is_home, points,
+                    game_id, team_id, opponent_team_id, is_home, points, possessions,
                     source, source_file_id, parser_version, loaded_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                [game_id, team, other, is_home, points, *_FROM],
+                [game_id, team, other, is_home, points, counted, *_FROM],
             )
     schedule_context.build(paths)
 
 
-def add_player_game(paths: Paths, game_id: str, player_id: int, team_id: int, seconds: int = 1800) -> None:
-    """Put one player's line in a game's box score."""
+def add_player_game(
+    paths: Paths,
+    game_id: str,
+    player_id: int,
+    team_id: int,
+    seconds: int = 1800,
+    status: str = "played",
+    reason: str | None = None,
+    *,
+    starter: bool = True,
+) -> None:
+    """Put one player's line in a game's box score. One who didn't play has a status that says so,
+    with the box score's comment as its reason where there was one, and no time or points. One who
+    played started, unless ``starter`` says he came off the bench."""
+    played = status == "played"
     with visit(paths) as db:
         db.execute(
             """
             INSERT INTO core.player_games (
-                game_id, player_id, team_id, is_starter, status, seconds, points,
+                game_id, player_id, team_id, is_starter, status, status_reason, seconds, points,
                 source, source_file_id, parser_version, loaded_at
-            ) VALUES (?, ?, ?, TRUE, 'played', ?, 20, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            [game_id, player_id, team_id, seconds, *_FROM],
-        )
+            [
+                game_id, player_id, team_id, played and starter, status, reason, seconds if played else None,
+                20 if played else None, *_FROM,
+            ],
+        )  # fmt: skip
 
 
 def add_injury_row(
-    paths: Paths, report_at: datetime, game_id: str, team_id: int, name: str, status: str = "out"
+    paths: Paths,
+    report_at: datetime,
+    game_id: str,
+    team_id: int,
+    name: str,
+    status: str = "out",
+    *,
+    player_id: int | None = None,
+    reason_category: str | None = "injury",
 ) -> None:
-    """Put one row of one injury report in the database."""
+    """Put one row of one injury report in the database. A row has a player's ID once his name has
+    been matched, and the row of a team that hasn't filed is ``status="not_submitted"``."""
     with visit(paths) as db:
         db.execute(
             """
             INSERT INTO pregame.injury_reports (
-                report_at, game_id, team_id, player_name_raw, status, reason, reason_category,
+                report_at, game_id, team_id, player_id, player_name_raw, status, reason, reason_category,
                 source, source_file_id, parser_version, loaded_at
-            ) VALUES (?, ?, ?, ?, ?, 'Injury/Illness - Left Knee; Soreness', 'injury', ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, 'Injury/Illness - Left Knee; Soreness', ?, ?, ?, ?, ?)
             """,
-            [report_at, game_id, team_id, name, status, *_FROM],
+            [report_at, game_id, team_id, player_id, name, status, reason_category, *_FROM],
         )
 
 

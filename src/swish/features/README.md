@@ -6,18 +6,27 @@ The feature builder, with one module for each feature group of the catalog.
 - May import from: common and db.
 - Reads nothing from the market schema, and no view or macro built on it. The models never see betting lines, and `tests/test_market_wall.py` holds that.
 
-**Status:** steps FB1, the frame, R10, the dated rosters, FB2, the leak check, and FB3, the shared
-arithmetic. The entry point, the reader that applies the cutoff, the registry, the feature sets and
-the cache are built, and one feature runs through them: G1, rest. The reader also has each team's
+**Status:** steps FB1, the frame, R10, the dated rosters, FB2, the leak check, FB3, the shared
+arithmetic, the features of step 1.1, the team anchors, and those of steps 1.2a to 1.2c, the three
+parts of availability, and of steps 1.3a to 1.3c, the first three parts of minutes. The entry
+point, the reader that applies the cutoff, the registry, the feature sets and the cache are built,
+and thirteen features run through them: A1, injury status and its
+history; A2, the chance of playing, from the league's rate for each status, a regression on the
+reason, the time until the tip, the history and the second night of a back-to-back, and an adjustment
+of its own for each team and each player; A4, rest on back-to-backs; B1, recent minutes; B2, starter; B3, full-strength minutes; B4, minutes when a teammate sits; B5, the positional minutes pool; P3, position scores; G1, rest; G4, home court; I1, team offense and
+defense; and I2, team pace. The last three come from regressions over every team's games, and they and A2 are
+refitted as of each Monday. The reader also has each team's
 roster as it was known at the cutoff, `known_rosters`, from the table `swish parse rosters` builds in
 `swish.parsers`. Every feature the registry builds is checked for leaks, in the tests and by
-`swish features leaks` on real games. The arithmetic that turns a player's games into a rate with its
-uncertainty is built, and no feature uses it yet. No model reads a context yet. The choices made while
-building are in
+`swish features leaks` on real games. The baseline in `swish.models` reads a context and gives a
+game's margin and total. The numbers the three new features are tuned by are starting values, not yet
+fitted on real seasons. The choices made while building are in
 [the feature builder's frame](../../../docs/decisions/2026-12-05-the-feature-builders-frame.md),
 [building the rosters](../../../docs/decisions/2026-12-05-building-the-rosters.md),
-[the leak check](../../../docs/decisions/2026-12-05-the-leak-check.md) and
-[the shared arithmetic](../../../docs/decisions/2026-12-05-the-shared-arithmetic.md).
+[the leak check](../../../docs/decisions/2026-12-05-the-leak-check.md),
+[the shared arithmetic](../../../docs/decisions/2026-12-05-the-shared-arithmetic.md),
+[the team anchors](../../../docs/decisions/2026-12-05-the-team-anchors.md) and
+[who plays](../../../docs/decisions/2026-12-05-who-plays.md).
 
 ## How it works
 
@@ -51,6 +60,12 @@ context.hash  # a name for exactly this context
 - **A context is cached** as a Parquet file under `data/<env>/features/<feature set>/<season>/<game>/`,
   named for its cutoff and stage. The next build of the same game, cutoff, set and stage reads it back.
 - **The same inputs give the same context**, to the last digit: the same values and the same hash.
+- **Through one reader, a feature of a game is worked out once for each tuning.** A backtest opens one
+  reader for a night's games and may build each game under several registries. A fit over the
+  league's games is kept for the whole night, and a feature's values for a game are kept for as long
+  as its version, half-life, k and tuned numbers are the same. Nothing is kept from one reader to the
+  next, but for a Monday's fit in a backtest's walk: the walk hands its readers one place to keep
+  fits, and `Known.weekly` works a fit out once for the week.
 - **No feature reads the market or past the cutoff, and a check holds it.** The leak check works a
   game's features out three times on a scratch copy of the database: as it came, with the odds tables
   emptied, and with everything learned after the cutoff taken out. A value that changes is a leak. It
@@ -83,9 +98,15 @@ Run them from the working clone, where they read and write the dev database and 
    player's games by age, `tally` adds them up, and `shrink` or `layered` pulls the rate toward its
    prior and gives the estimate with its effective sample size. Give both: `asked.value(name,
    estimate.rate, sample=estimate.sample)`.
-4. Declare it in `config/features.toml`, with its purpose written before it is tested, and every view
+4. A rating that depends on whom a team or a player faced comes from a regression, not from a tally
+   of its own games. `fits.py` has what such a feature shares: `games_before` reads the games of
+   before the refit day, the latest Monday on or before the cutoff; `weights_by_game` weights them
+   by age; `ridge` fits the regression, with the feature's `k` as the penalty that pulls each effect
+   toward zero; and `fitted_once` works the fit out once for a reader, or once for a week in a walk, since
+   it is the same for every game of a season read in that week. Keep everything that depends on tonight's game out of the fit.
+5. Declare it in `config/features.toml`, with its purpose written before it is tested, and every view
    it reads under `sources`.
-5. When its code later changes what it gives, raise its `version`.
+6. When its code later changes what it gives, raise its `version`.
 
 The leak test needs nothing added: it runs on every feature the registry builds.
 
@@ -106,7 +127,12 @@ zero.
 | `context.py` | `Context`, `Game` and `Value`, and the context's hash. |
 | `cache.py` | Reading and writing a context's Parquet file. |
 | `arithmetic.py` | What every rate shares: recency weights, shrinkage toward a prior, the effective sample size, layered priors, the spread and the garbage-time rule. It reads nothing. |
-| `game_context.py` | Group G of the catalog. So far G1, rest. |
+| `fits.py` | What the fitted features share: the refit day, the games a fit reads, their weights, the ridge regression, the sample behind an effect, the penalized logistic regression on counts, and the fit of one effect for each owner of some rows, such as each player. |
+| `availability.py` | Group A of the catalog. So far A1, injury status and what a player did in the games before; A4, the second night of a back-to-back and a player's usual minutes; and A2, the chance of playing: the league's rate for each status, a penalized logistic regression on the reason, the time until the tip, the history and the second night, and an adjustment of its own for each team and each player. |
+| `game_context.py` | Group G of the catalog. So far G1, rest, and G4, home court. |
+| `minutes.py` | Group B of the catalog. So far B1, a player's recent minutes, their spread and high end and the share of games he entered; B2, whether he started last and the high end of a starter's and a reserve's minutes; B4, how a player's minutes change when each regular teammate is out, fitted for each team as of Monday; B3, his minutes with those shifts taken out of the games a regular missed; and B5, the share of a team's minutes it usually plays at guard, wing and big. |
+| `player_profile.py` | Group P of the catalog. So far P3, a player's guard, wing and big scores, from his rebounds, blocks, assists and threes set against the league's players as of Monday. |
+| `team_strength.py` | Group I of the catalog. So far I1, team offense and defense, and I2, team pace. |
 
 ## The build steps
 
@@ -120,9 +146,9 @@ next begins. A step's test on real data runs in dev as the step lands.
 | FB2 | The leak tests, run on every registered feature | A feature planted to read past the cutoff fails. Every feature is unchanged with later games removed and with every odds table emptied. Built. In dev, `swish features leaks` at a cutoff some weeks back should say no feature changed |
 | FB3 | The shared arithmetic: recency weights, shrinkage, effective sample size, layered priors and the garbage-time rule | Rates planted in made-up games are recovered, and worked examples match by hand. Built |
 | FB4 | A thin slice of scoring: walking forward by game date, the naive references, error and log loss, resampling by date | A model scored against itself gives zero, and a week checked by hand matches. Built, in `swish.backtest`. In dev, `swish backtest references` gives the numbers each baseline step has to beat |
-| 1.1 | Team anchors: I1, I2, G4 | Margin and total error beats the league-average reference |
-| 1.2 | Availability: A1, A2, A4 to A6 | Playing probabilities are calibrated against who played |
-| 1.3 | Minutes: A3, B1 to B5, B10, B12, P3 | Minutes error beats the season average and the last-five average, overall and in games with a regular out |
+| 1.1 | Team anchors: I1, I2, G4 | Margin and total error beats the league-average reference. Built, with the baseline's margin and total in `swish.models`. On planted games the fits find what was planted. In dev, `swish backtest baseline` should show the baseline better than the league average in 95 percent of resamples. Tuning on the development seasons is still to come |
+| 1.2 | Availability: A1, A2, A4 to A6 | Playing probabilities are calibrated against who played. 1.2a to 1.2c are built: A1 with a player's history, A4, and A2 as the league's rate for each injury status with a regression on the reason, the hours until the tip, the history and the second night of a back-to-back, and an adjustment of its own for each team and each player. In dev, `swish backtest availability` should show the rate by status far below one league rate's log loss, each group better than the step before in 95 percent of resamples, with rest judged at `--run morning`, each status's chances close to how often those players were available, and the regulars a team was missing close to the number given. A5 and A6 are still to come |
+| 1.3 | Minutes: A3, B1 to B5, B10, B12, P3 | Minutes error beats the season average and the last-five average, overall and in games with a regular out. 1.3a is built: B1, recent minutes, B2, starter, and the baseline's minutes scaled to the team's total under each player's ceiling. 1.3b is built: B3, full-strength minutes, and B4, the shift when a regular teammate sits. 1.3c is built: P3, position scores, in the prior of a shift, and B5, the positional minutes pool. In dev, `swish backtest minutes` should show recent minutes below the last five games' error, 5.131 on 2024-25, the scaled minutes below recent minutes, and each step after below the one before for the teams missing a regular, each in 95 percent of resamples. A step that isn't is switched off |
 | 1.4 | Roster adjustment: I3, I4 | Margin error improves in games missing a rotation player |
 | 1.5 | Player statistics: C12, P1, P2, P4, P5 | Player statistic error beats the naive references, and the 50 and 80 percent ranges cover |
 | 1.6 | Context: G2, G3, and G1's effect | Each is kept only if margin and total error gain |

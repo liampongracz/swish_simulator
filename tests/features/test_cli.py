@@ -66,12 +66,12 @@ def test_the_registry_command_lists_each_feature_and_names_the_feature_set(paths
 def test_the_build_command_says_what_it_built_and_writes_the_feature_set_down(paths: Paths) -> None:
     registry = read_registry(repo_registry())
     lines = run("build", GAME, "--at", "2026-01-20 17:00").splitlines()
-    assert lines[:3] == [
+    assert lines[:2] == [
         f"Game {GAME} of 2026-01-20, team {LAKERS} at team {NUGGETS}, "
         "as known at 2026-01-20 17:00:00 Eastern.",
         f"Feature set {registry.feature_set_id}, stage 1.",
-        "  G1  Rest                        8 values, 2 missing",
     ]
+    assert "  G1  Rest                        8 values, 2 missing" in lines
     assert lines[-1].startswith("Context ") and len(lines[-1]) == len("Context ") + 64
 
     with visit(paths) as db:
@@ -124,7 +124,7 @@ def test_the_leaks_command_says_what_it_took_out_and_that_no_feature_changed(pat
         ).fetchall()
     assert run("leaks", "--at", "2026-01-20 17:00").splitlines() == [
         "Leak check as known at 2026-01-20 17:00:00 Eastern: 1 game and "
-        f"{len(registry.features)} feature of feature set {registry.feature_set_id}, stage 1.",
+        f"{len(registry.features)} features of feature set {registry.feature_set_id}, stage 1.",
         "It ran on a scratch copy of the test database, which is deleted. The database itself wasn't "
         "changed.",
         f"Emptied the odds tables: {market_rows} rows.",
@@ -135,7 +135,9 @@ def test_the_leaks_command_says_what_it_took_out_and_that_no_feature_changed(pat
         "  pregame.injury_reports    nothing later",
         "  pregame.lineups           nothing later",
         "  ref.rosters               nothing later",
-        "No feature changed: 8 values came out the same all three times.",
+        # G1 gives 8 values, G4 3, I1 5 and I2 4. With nobody on a roster, A1 and A2 give 1 each
+        # and B2 gives 2. B5 gives 9 for each team, each missing.
+        "No feature changed: 42 values came out the same all three times.",
     ]
     with visit(paths) as db:
         assert db.execute("SELECT count(*) FROM market.odds").fetchall() == [(1,)]
@@ -167,7 +169,9 @@ def test_the_leaks_command_says_when_it_had_nothing_later_to_take_out(paths: Pat
     lines = run("leaks", "--at", "2026-01-20 17:00").splitlines()
     assert lines[3] == "Took out what was learned after the cutoff: 0 rows."
     assert lines[-2:] == [
-        "No feature changed: 8 values came out the same all three times.",
+        # G1 gives 8 values, G4 3, I1 5 and I2 4. With nobody on a roster, A1 and A2 give 1 each
+        # and B2 gives 2. B5 gives 9 for each team, each missing.
+        "No feature changed: 42 values came out the same all three times.",
         "But nothing in the database was learned after this cutoff, so the check couldn't have shown "
         "a feature reading past it. Run it again with an earlier cutoff.",
     ]

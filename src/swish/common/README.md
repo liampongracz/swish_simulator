@@ -21,6 +21,7 @@ Paths, settings, the clock, logging and the environment guard. Only this folder 
 | `cron.py` | The crontab lines that start the four lanes from the live copy, and how to read the Mac's wake schedule. The scheduler's `swish cron` commands write the lines, and the doctor checks them. |
 | `doctor.py`, `cli.py` | The `swish doctor` command. |
 | `clock.py` | `Clock`: the time and a pause, which a test can set. `EASTERN` is the NBA's time zone. |
+| `runs.py` | The three scored runs of a game day, morning, afternoon and pre-tip, and `cutoff_of`: the moment each projects a game from. The backtest walks by it, and a model fitted on past games reads them as they stood then. |
 | `errors.py` | The errors swish raises on purpose, each with a message for a person. |
 
 Logging arrives with the first component that needs it.

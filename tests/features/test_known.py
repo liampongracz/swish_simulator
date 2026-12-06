@@ -2,9 +2,12 @@
 
 import inspect
 import re
+from collections.abc import Hashable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
+import duckdb
 import pytest
 
 from swish.common import Paths
@@ -249,6 +252,70 @@ def test_one_reader_is_open_on_a_connection_at_a_time(paths: Paths) -> None:
         assert db.execute("SELECT count(*) FROM known_injury_reports").fetchall() == [(0,)]
         with Known(db, later) as again:
             assert again.rows("SELECT count(*) FROM known_games") == [(1,)]
+
+
+def test_a_reader_remembers_work_until_it_closes_and_what_the_work_read(paths: Paths) -> None:
+    add_game(paths, "0022500615", GAME_DAY, LAKERS, NUGGETS)
+    later = eastern(date(2026, 3, 1), 10)
+    worked: list[str] = []
+
+    def count_games(known: Known) -> int:
+        worked.append("once")
+        [(games,)] = known.rows("SELECT count(*) FROM known_games")
+        return int(games)
+
+    with visit(paths) as db:
+        with Known(db, later) as known:
+            known.rows("SELECT count(*) FROM known_lineups")
+            assert known.once("games", lambda: count_games(known)) == 1
+            assert known.read == {"known_lineups", "known_games"}
+            # The second time the work isn't done again, and the views it read are still counted
+            # as read: the builder clears them before each feature.
+            known.read.clear()
+            assert known.once("games", lambda: count_games(known)) == 1
+            assert worked == ["once"] and known.read == {"known_games"}
+            # Another key is other work.
+            assert known.once("more", lambda: count_games(known) + 1) == 2
+        with pytest.raises(FeatureError, match="This reader is closed"):
+            known.once("games", lambda: 0)
+        # Nothing is remembered from one reader to the next.
+        with Known(db, later) as again:
+            assert again.once("games", lambda: count_games(again)) == 1
+    assert worked == ["once", "once", "once"]
+
+
+def test_readers_of_one_week_share_a_mondays_fit_only_when_handed_a_place_to_keep_it(paths: Paths) -> None:
+    worked: list[datetime] = []
+
+    def fit(known: Known) -> int:
+        worked.append(known.cutoff)
+        [(games,)] = known.rows("SELECT count(*) FROM known_games")
+        return int(games)
+
+    def ask(db: duckdb.DuckDBPyConnection, cutoff: datetime, fits: dict[Hashable, Any] | None) -> set[str]:
+        with Known(db, cutoff, fits) as known:
+            known.weekly("a fit", lambda: fit(known))
+            known.weekly("a fit", lambda: fit(known))
+            return set(known.read)
+
+    # 19 January 2026 is a Monday.
+    monday, thursday, next_monday = date(2026, 1, 19), date(2026, 1, 22), date(2026, 1, 26)
+    with visit(paths) as db:
+        # With nowhere to keep it, a fit is worked out once for each reader.
+        ask(db, eastern(monday, 10), None)
+        ask(db, eastern(thursday, 17), None)
+        assert len(worked) == 2
+        # With a place to keep it, once for the week, and a later reader still counts what it read.
+        fits: dict[Hashable, Any] = {}
+        ask(db, eastern(monday, 10), fits)
+        assert ask(db, eastern(thursday, 17), fits) == {"known_games"}
+        assert len(worked) == 3
+        # The next Monday's fit is another,
+        ask(db, eastern(next_monday, 10), fits)
+        assert len(worked) == 4
+        # and so is one from before six on a Monday morning, when Sunday's results aren't known yet.
+        ask(db, eastern(monday, 5), fits)
+        assert len(worked) == 5 and len(fits) == 3
 
 
 def test_a_cutoff_with_no_time_zone_is_refused(paths: Paths) -> None:

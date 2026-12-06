@@ -9,6 +9,8 @@ Fractions are kept out of the statements, as in the feature builder: each return
 come out the same whatever order DuckDB's threads finish in, and the Python that reads them divides.
 """
 
+from swish.features.queries import was_available
+
 # The harness.
 
 # The finished games of a stretch of dates, in the order they were played.
@@ -29,12 +31,41 @@ PLAYER_RESULTS = """
     ORDER BY game_id, team_id, player_id
 """
 
+# Whether each player on either team's list in the box score of each game named was available: he
+# played or sat by the coach's decision, as the feature builder counts it.
+WHO_WAS_AVAILABLE = f"""
+    SELECT line.game_id, line.team_id, line.player_id, {was_available("line")}
+    FROM core.player_games AS line
+    WHERE line.game_id IN (SELECT unnest(?))
+    ORDER BY line.game_id, line.team_id, line.player_id
+"""
+
 # The final score of each game named. Overtime is in it, as the markets settle.
 GAME_RESULTS = """
     SELECT game_id, home_score, away_score
     FROM core.games
     WHERE game_id IN (SELECT unnest(?)) AND status = 'final' AND home_score IS NOT NULL
     ORDER BY game_id
+"""
+
+# The closing spread and total of each game named, as each book had it: for each line, the number of
+# books that posted it. A spread is read from the home team's side and a total from the over's. A close
+# taken more than 10 minutes before the start is left out, since the line moved after it.
+CLOSING_GAME_LINES = """
+    SELECT snapshots.game_id, odds.market_key, odds.line, count(DISTINCT odds.book_key) AS books
+    FROM market.odds_snapshots AS snapshots
+    JOIN market.odds AS odds ON odds.snapshot_id = snapshots.snapshot_id
+    WHERE snapshots.game_id IN (SELECT unnest(?))
+        AND snapshots.snapshot_label = 'closing'
+        AND snapshots.market_set = 'game_lines'
+        AND NOT snapshots.is_late_close
+        AND odds.line IS NOT NULL
+        AND (
+            (odds.market_key = 'spreads' AND odds.outcome = 'home')
+            OR (odds.market_key = 'totals' AND odds.outcome = 'over')
+        )
+    GROUP BY snapshots.game_id, odds.market_key, odds.line
+    ORDER BY snapshots.game_id, odds.market_key, odds.line
 """
 
 # The naive references. These run through the reader.

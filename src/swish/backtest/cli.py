@@ -1,17 +1,52 @@
-"""The ``swish backtest`` commands. So far one: the naive references scored over a stretch of real
-dates, which are the numbers each baseline step has to beat."""
+"""The ``swish backtest`` commands.
 
+``references`` scores the naive references over a stretch of real dates, which gives the numbers each
+baseline step has to beat. ``baseline`` scores the baseline over the same kind of stretch and sets it
+against them. ``tune`` scores the baseline under each setting of one feature's numbers.
+``availability`` scores the chance that each player plays.
+"""
+
+from collections.abc import Sequence
 from datetime import date
 from typing import Annotated
 
 import typer
 
 from swish.backtest import references
+from swish.backtest.availability import chance_of_playing, league_rate, regulars, steps
+from swish.backtest.baseline import baseline, baseline_minutes, minutes_steps
 from swish.backtest.errors import BacktestError
-from swish.backtest.scoring import Scored, absolute_error, compare_by_date, mean, signed_error
-from swish.backtest.walk import AFTERNOON, GAME_TARGETS, PLAYER_TARGETS, RUNS, Walked, walk
+from swish.backtest.market import closing_lines, scored_lines
+from swish.backtest.scoring import (
+    Compared,
+    Scored,
+    absolute_error,
+    calibration,
+    calibration_by_group,
+    compare_by_date,
+    counts_missing,
+    log_loss,
+    mean,
+    signed_error,
+)
+from swish.backtest.tune import HALF_LIFE, K, Setting, settings_to_try
+from swish.backtest.walk import (
+    AFTERNOON,
+    AVAILABLE,
+    GAME_TARGETS,
+    MARGIN,
+    MINUTES,
+    PLAYER_TARGETS,
+    RUNS,
+    TOTAL,
+    Walked,
+    walk,
+    walk_each,
+)
 from swish.common import Runtime
 from swish.db import read_copy
+from swish.features import read_registry
+from swish.features.minutes import REGULAR_MINUTES
 
 app = typer.Typer(
     help="The backtest: past dates projected one at a time, each from what was known then, and scored.",
@@ -36,21 +71,48 @@ def _scored(name: str, rows: list[Scored], walked: Walked, target: str, who: str
     return line
 
 
+def _compared(new: str, old: str, compared: Compared | None, places: int = 3) -> str:
+    if compared is None:
+        return f"  No game was projected by both {new} and {old}."
+    return (
+        f"  {new.capitalize()} against {old}, on the {compared.rows:,} both projected: "
+        f"{compared.difference:+.{places}f} ({compared.low:+.{places}f} to {compared.high:+.{places}f} in "
+        f"90% of resamples of the dates). Better in {compared.wins:.1%} of them."
+    )
+
+
+def _closing(market: list[Scored]) -> str:
+    error, bias = mean(market, absolute_error), mean(market, signed_error)
+    if error is None or bias is None:
+        return f"  {'closing line':<16}none in the database for these games."
+    return (
+        f"  {'closing line':<16}{len(market):>7,} with one. Mean absolute error {error:.3f}, "
+        f"bias {bias:+.3f}."
+    )
+
+
+def _run(run: str) -> str:
+    if run not in RUNS:
+        raise BacktestError(f"There is no {run} run. The runs are {', '.join(RUNS)}.")
+    return run
+
+
+_FROM = typer.Option("--from", help="The first game date, such as 2026-10-20.")
+_TO = typer.Option("--to", help="The last game date.")
+_RUN = typer.Option(help="The run whose cutoff is used: morning, afternoon or pre_tip.")
+_HOLDOUT = typer.Option(
+    "--holdout",
+    help="Walk the season held back as well. Only for the one run that confirms a finished stage.",
+)
+
+
 @app.command("references")
 def references_command(
     context: typer.Context,
-    first: Annotated[str, typer.Option("--from", help="The first game date, such as 2026-10-20.")],
-    last: Annotated[str, typer.Option("--to", help="The last game date.")],
-    run: Annotated[
-        str, typer.Option(help="The run whose cutoff is used: morning, afternoon or pre_tip.")
-    ] = AFTERNOON,
-    holdout: Annotated[
-        bool,
-        typer.Option(
-            "--holdout",
-            help="Walk the season held back as well. Only for the one run that confirms a finished stage.",
-        ),
-    ] = False,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = AFTERNOON,
+    holdout: Annotated[bool, _HOLDOUT] = False,
 ) -> None:
     """Score the naive references over a stretch of past dates.
 
@@ -61,9 +123,7 @@ def references_command(
     Nothing is written. Dates in the season held back are refused without --holdout.
     """
     runtime: Runtime = context.obj
-    start, end = _day(first, "--from"), _day(last, "--to")
-    if run not in RUNS:
-        raise BacktestError(f"There is no {run} run. The runs are {', '.join(RUNS)}.")
+    start, end, run = _day(first, "--from"), _day(last, "--to"), _run(run)
     with read_copy(runtime.paths) as db:
         by_season = walk(db, start, end, run, references.season_average, PLAYER_TARGETS, holdout=holdout)
         by_last_five = walk(db, start, end, run, references.last_five, PLAYER_TARGETS, holdout=holdout)
@@ -81,11 +141,7 @@ def references_command(
         typer.echo(_scored("last five games", recent, by_last_five, target, "who played"))
         compared = compare_by_date(recent, season, absolute_error)
         if compared is not None:
-            typer.echo(
-                f"  Last five against the season average, on the {compared.rows:,} both projected: "
-                f"{compared.difference:+.3f} ({compared.low:+.3f} to {compared.high:+.3f} in 90% of "
-                f"resamples of the dates). Better in {compared.wins:.1%} of them."
-            )
+            typer.echo(_compared("last five", "the season average", compared))
     for target in GAME_TARGETS:
         typer.echo(f"{target.capitalize()}, for each game:")
         typer.echo(_scored("league average", by_league.of(target), by_league, target, "games"))
@@ -94,3 +150,344 @@ def references_command(
         f"{not_played:,} times the season average projected a rostered player who then didn't play. "
         "Those are left out."
     )
+
+
+@app.command("baseline")
+def baseline_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = AFTERNOON,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score the baseline over a stretch of past dates, against the naive reference and the market.
+
+    Each regular season game from --from to --to is projected from what was known at the run's
+    cutoff. So far the baseline gives a game's margin and total, from the team anchors: each team's
+    offense, defense and pace, and home court. Each is set against what happened, against the
+    league's average on the same games, and against the closing spread and total where the database
+    has them. A difference below zero means the baseline's error is the smaller.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end, run = _day(first, "--from"), _day(last, "--to"), _run(run)
+    registry = read_registry(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        projectors = [baseline(registry), references.league_average]
+        ours, league = walk_each(db, start, end, run, projectors, GAME_TARGETS, holdout=holdout)
+        lines = closing_lines(db, sorted({row.game_id for row in ours.rows + league.rows}))
+    if not ours.games:
+        raise BacktestError(f"No finished regular season game from {start} to {end} is in the database.")
+    typer.echo(
+        f"Walked {start} to {end} at the {run.replace('_', '-')} cutoff: {ours.games:,} games on "
+        f"{ours.dates:,} dates, with feature set {registry.feature_set_id}."
+    )
+    for target in GAME_TARGETS:
+        mine, average = ours.of(target), league.of(target)
+        market = scored_lines(lines, target, mine + average)
+        typer.echo(f"{target.capitalize()}, for each game:")
+        typer.echo(_scored("baseline", mine, ours, target, "games"))
+        typer.echo(_scored("league average", average, league, target, "games"))
+        typer.echo(
+            _compared("the baseline", "the league average", compare_by_date(mine, average, absolute_error))
+        )
+        typer.echo(_closing(market))
+        if market:
+            compared = compare_by_date(mine, market, absolute_error)
+            typer.echo(_compared("the baseline", "the closing line", compared))
+
+
+@app.command("minutes")
+def minutes_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = AFTERNOON,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score the baseline's minutes over a stretch of past dates, against the naive references.
+
+    For each regular season game from --from to --to, every player on either team's roster as it
+    was known at the run's cutoff is given the minutes he is expected to play if he plays. Each is
+    set against the minutes of those who played. The baseline's minutes are scored a step at a
+    time: each player's recent minutes as they are, then those scaled to the team's total under each
+    player's ceiling, then from his full-strength minutes with the shifts for teammates who may sit,
+    then with position in the prior of a shift, then the baseline's, which holds a team's minutes by
+    position to their usual range. Each step is compared with the step before and with the player's
+    last five games, on the players both projected. A difference below zero means the step's error
+    is the smaller.
+
+    The same is then shown for the teams that were missing a regular, which is where the shifts for
+    absent teammates are judged.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end, run = _day(first, "--from"), _day(last, "--to"), _run(run)
+    registry = read_registry(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        steps = minutes_steps(runtime.settings.features)
+        projectors = [
+            references.season_average,
+            references.last_five,
+            *(projector for _, projector in steps),
+            regulars(registry),
+        ]
+        *walked, usual = walk_each(db, start, end, run, projectors, [MINUTES, AVAILABLE], holdout=holdout)
+    ours = walked[-1]
+    if not ours.games:
+        raise BacktestError(f"No finished regular season game from {start} to {end} is in the database.")
+    typer.echo(
+        f"Walked {start} to {end} at the {run.replace('_', '-')} cutoff: {ours.games:,} games on "
+        f"{ours.dates:,} dates, with feature set {registry.feature_set_id}."
+    )
+    names = ("season average", "last five games", *(name for name, _ in steps))
+    typer.echo("Minutes, for each player who played:")
+    _minutes_by_step(names, walked, [one.of(MINUTES) for one in walked], missing=True)
+    typer.echo(
+        f"  {ours.not_played[MINUTES]:,} times the baseline projected a rostered player who then didn't "
+        "play. Those are left out."
+    )
+    short = {(row.game_id, row.team_id) for row in usual.of(AVAILABLE) if not row.actual}
+    typer.echo(
+        f"The same, for the {len(short):,} times a team was missing a regular. A regular had averaged "
+        f"{REGULAR_MINUTES:g} minutes or more in the season's games he played:"
+    )
+    rows = [[row for row in one.of(MINUTES) if (row.game_id, row.team_id) in short] for one in walked]
+    _minutes_by_step(names, walked, rows, missing=False)
+
+
+def _minutes_by_step(
+    names: Sequence[str], walked: Sequence[Walked], rows: Sequence[list[Scored]], *, missing: bool
+) -> None:
+    """Print each projection's minutes error. The first two are the naive references. Each one after
+    them is compared with the one before it and with the second, the last five games."""
+    last_five = rows[1]
+    for place, (name, one, mine) in enumerate(zip(names, walked, rows, strict=True)):
+        # The players with no projection are counted over every game, and shown once.
+        typer.echo(_scored(name, mine, one if missing else Walked(one.run), MINUTES, "who played"))
+        if place < 2:
+            continue
+        before = compare_by_date(mine, rows[place - 1], absolute_error)
+        typer.echo("  " + _compared(name, names[place - 1], before))
+        if place > 2:
+            typer.echo("  " + _compared(name, names[1], compare_by_date(mine, last_five, absolute_error)))
+
+
+def _chances(name: str, rows: list[Scored]) -> str:
+    loss = mean(rows, log_loss)
+    if loss is None:
+        return f"  {name:<18}nothing projected."
+    given = sum(row.projected for row in rows) / len(rows)
+    happened = sum(row.actual for row in rows) / len(rows)
+    return (
+        f"  {name:<18}{len(rows):>7,} projected. Log loss {loss:.4f}. The mean chance given was "
+        f"{given:.1%}, and {happened:.1%} were available."
+    )
+
+
+@app.command("availability")
+def availability_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = AFTERNOON,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score the chance that each player plays over a stretch of past dates.
+
+    For each regular season game from --from to --to, every player on either team's roster as it
+    was known at the run's cutoff is given a chance of being available: of playing, or of sitting by
+    the coach's decision. Each is set against what the box score says of him.
+
+    The chance is scored a step at a time: one league rate given to everybody, then the rate for the
+    player's injury status, then with each group of the fit the registry has in use added in turn.
+    Each step is compared with the one before, and a difference below zero means the step has the
+    smaller log loss. Two tables then set the last step's chances against how often those players
+    were available, by status and by the size of the chance. A third sets the number of regulars
+    each team was missing against the number the chances gave, with each player drawn on his own
+    as the simulator draws him.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end, run = _day(first, "--from"), _day(last, "--to"), _run(run)
+    registry = read_registry(runtime.settings.features)
+    ladder = steps(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        projectors = [
+            league_rate(registry),
+            *(chance_of_playing(step.registry) for step in ladder),
+            regulars(ladder[-1].registry),
+        ]
+        league, *walked, usual = walk_each(db, start, end, run, projectors, [AVAILABLE], holdout=holdout)
+    if not league.games:
+        raise BacktestError(f"No finished regular season game from {start} to {end} is in the database.")
+    typer.echo(
+        f"Walked {start} to {end} at the {run.replace('_', '-')} cutoff: {league.games:,} games on "
+        f"{league.dates:,} dates, with feature set {registry.feature_set_id}."
+    )
+    typer.echo("Available, for each rostered player on his team's list in the box score:")
+    before_name, before = "one league rate", league.of(AVAILABLE)
+    typer.echo(_chances(before_name, before))
+    for step, one in zip(ladder, walked, strict=True):
+        rows = one.of(AVAILABLE)
+        typer.echo(_chances(step.name, rows))
+        typer.echo("  " + _compared(step.name, before_name, compare_by_date(rows, before, log_loss), 4))
+        before_name, before = step.name, rows
+    ours = walked[-1]
+    typer.echo(
+        f"  {ours.missing[AVAILABLE]:,} players on a list were given no chance, as one who joined his "
+        f"team after the cutoff is. {ours.not_played[AVAILABLE]:,} on a roster were on neither list, and "
+        "are left out."
+    )
+    if before:
+        typer.echo(f"The chance {before_name}, against how often those players were available, by status:")
+        typer.echo(f"  {'status':<16}{'players':>9}{'mean chance':>14}{'available':>12}{'log loss':>11}")
+        for group in calibration_by_group(before):
+            typer.echo(
+                f"  {group.group:<16}{group.rows:>9,}{group.given:>14.1%}{group.happened:>12.1%}"
+                f"{group.log_loss:>11.4f}"
+            )
+        typer.echo("And by the size of the chance:")
+        typer.echo(f"  {'chance':<16}{'players':>9}{'mean chance':>14}{'available':>12}")
+        for band in calibration(before):
+            span = f"{band.low:.0%} to {band.high:.0%}"
+            typer.echo(f"  {span:<16}{band.rows:>9,}{band.given:>14.1%}{band.happened:>12.1%}")
+    out = counts_missing(usual.of(AVAILABLE))
+    if out is not None:
+        typer.echo(
+            f"Regulars out, for each team in each game. A regular had averaged {REGULAR_MINUTES:g} minutes "
+            "or more in the season's games he played:"
+        )
+        typer.echo(f"  {'regulars out':<16}{'teams given':>13}{'teams that had':>17}")
+        for count, (given, actual) in enumerate(zip(out.given, out.actual, strict=True)):
+            name = "none" if count == 0 else str(count) if count < len(out.given) - 1 else f"{count} or more"
+            typer.echo(f"  {name:<16}{given:>13.1%}{actual:>17.1%}")
+        typer.echo(
+            f"  A team was given {out.expected:.2f} regulars out on average and had {out.happened:.2f}, over "
+            f"{out.teams:,} teams in a game."
+        )
+
+
+def _values(text: str, option: str, *, none: bool = False) -> list[float | None]:
+    """The numbers of a list such as 10,20,40. With ``none``, the word none is one of them."""
+    values: list[float | None] = []
+    for word in text.split(","):
+        word = word.strip().lower()
+        if none and word == "none":
+            values.append(None)
+            continue
+        try:
+            values.append(float(word))
+        except ValueError:
+            raise BacktestError(
+                f'"{word}" isn\'t a number. Write {option} as numbers with commas between, like 10,20,40.'
+            ) from None
+    return values
+
+
+def _shown(value: float | None) -> str:
+    return "none" if value is None else f"{value:g}"
+
+
+def _named(setting: Setting) -> str:
+    return ", ".join(f"{name} {_shown(value)}" for name, value in setting.numbers)
+
+
+@app.command("tune")
+def tune_command(
+    context: typer.Context,
+    feature_id: Annotated[str, typer.Argument(help="The feature whose numbers to try, such as I1.")],
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    half_life: Annotated[
+        str | None,
+        typer.Option("--half-life", help="Half-lives to try, in games, such as 10,20,40. none is no decay."),
+    ] = None,
+    k: Annotated[str | None, typer.Option("--k", help="Values of k to try, such as 8,15,30.")] = None,
+    tuned: Annotated[
+        list[str] | None,
+        typer.Option("--set", help="Values to try for one tuned number, such as offseason_games=6,12,24."),
+    ] = None,
+    by: Annotated[
+        str,
+        typer.Option(help="The target the settings are listed by: margin, total, minutes or available."),
+    ] = MARGIN,
+    run: Annotated[str, _RUN] = AFTERNOON,
+) -> None:
+    """Score the baseline under each setting of one feature's numbers, over a stretch of past dates.
+
+    Every combination of the values given is tried, with the registry's own setting among them. Each
+    regular season game from --from to --to is projected under each, from what was known at the
+    run's cutoff, and set against what happened. The settings are listed from the best, and the best
+    is compared with the registry's on the same games.
+
+    --by says what is scored. margin and total score the baseline's margin and total together, by
+    absolute error. minutes scores the baseline's minutes for each player who played, by absolute
+    error. available scores each rostered player's chance of playing, by log loss.
+
+    Nothing is changed: a better setting goes into config/features.toml by hand. It reads the working
+    copy of the database, so run `swish db copy` first. The season held back is always refused, since
+    it is never used to tune.
+    """
+    runtime: Runtime = context.obj
+    start, end, run = _day(first, "--from"), _day(last, "--to"), _run(run)
+    if by not in (*GAME_TARGETS, MINUTES, AVAILABLE):
+        raise BacktestError(
+            f"The settings are listed by {MARGIN} or by {TOTAL}, by {MINUTES} or by {AVAILABLE}, not by {by}."
+        )
+    # What is projected under each setting, the targets scored, the loss, and how the scores are shown.
+    project, targets, loss, places, scored = {
+        MINUTES: (baseline_minutes, (MINUTES,), absolute_error, 3, "The baseline's mean absolute error"),
+        AVAILABLE: (chance_of_playing, (AVAILABLE,), log_loss, 4, "The chance of playing's log loss"),
+    }.get(by, (baseline, GAME_TARGETS, absolute_error, 3, "The baseline's mean absolute error"))
+    grid: dict[str, list[float | None]] = {}
+    if half_life is not None:
+        grid[HALF_LIFE] = _values(half_life, "--half-life", none=True)
+    if k is not None:
+        grid[K] = _values(k, "--k")
+    for given in tuned or []:
+        name, equals, values = given.partition("=")
+        if not equals:
+            raise BacktestError(f'"{given}" names no values. Write --set like offseason_games=6,12,24.')
+        grid[name.strip()] = _values(values, "--set")
+    settings = settings_to_try(runtime.settings.features, feature_id, grid)
+    with read_copy(runtime.paths) as db:
+        projectors = [project(setting.registry) for setting in settings]
+        walked = walk_each(db, start, end, run, projectors, targets)
+    if not walked[0].games:
+        raise BacktestError(f"No finished regular season game from {start} to {end} is in the database.")
+    typer.echo(
+        f"Tried {len(settings):,} settings of {feature_id} over {start} to {end} at the "
+        f"{run.replace('_', '-')} cutoff: {walked[0].games:,} games on {walked[0].dates:,} dates."
+    )
+    errors = [{target: mean(one.of(target), loss) for target in targets} for one in walked]
+    if any(error is None for scores in errors for error in scores.values()):
+        raise BacktestError("Nothing was projected under one of the settings, so there is no error to list.")
+    order = sorted(range(len(settings)), key=lambda place: (errors[place][by], place))
+    names = [name for name, _ in settings[0].numbers]
+    typer.echo(f"{scored} under each, the best on the {by} first:")
+    typer.echo("  " + "".join(f"{name:>18}" for name in [*names, *targets]))
+    for place in order:
+        numbers = "".join(f"{_shown(value):>18}" for _, value in settings[place].numbers)
+        scores = "".join(f"{errors[place][target]:>18.{places}f}" for target in targets)
+        typer.echo("  " + numbers + scores + ("   the registry's" if settings[place].is_registered else ""))
+    [registered] = [place for place, setting in enumerate(settings) if setting.is_registered]
+    for target in targets:
+        best = min(range(len(settings)), key=lambda place: (errors[place][target], place))
+        if best == registered:
+            typer.echo(f"{target.capitalize()}: the registry's setting is the best.")
+            continue
+        compared = compare_by_date(walked[best].of(target), walked[registered].of(target), loss)
+        typer.echo(f"{target.capitalize()}: the best is {_named(settings[best])}.")
+        typer.echo(_compared("it", "the registry's", compared, places))
+    if len(settings) > 2:
+        typer.echo(
+            f"The best of {len(settings):,} settings looks better than it is. Change the registry only for "
+            "one that is better in nearly every resample and whose neighbours in the list agree with it."
+        )

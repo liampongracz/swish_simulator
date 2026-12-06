@@ -24,7 +24,216 @@
 # only words does not. `swish features registry` shows the ID this file makes.
 
 # What changed from the registry before. It is written beside the feature set in model.feature_sets.
-description = "The first feature set: rest (G1), built with the frame in step FB1."
+description = "Steps 1.3a to 1.3c added: recent minutes (B1), starter (B2), full-strength minutes (B3), minutes when a teammate sits (B4), the positional minutes pool (B5) and position scores (P3)."
+
+[features.A1]
+name = "Injury status"
+stage = 1
+definition = """
+For each player on either team's roster: what the latest injury report printed at or before the \
+cutoff says of him. His status is the report's own word (out, doubtful, questionable, probable or \
+available), or not_listed where his team filed and left him off, not_submitted where his team hasn't \
+filed yet, or no_report where no report that covers the game's date has been printed. A listed \
+player's reason category is given with it, and the age of the report in hours. Beside them are the \
+games in a row he has missed going into this one, and whether he played his last game through a \
+listing as doubtful, questionable or probable."""
+purpose = """
+The starting point for the chance a player plays. From out through doubtful, questionable and \
+probable to available and not listed, each status should mean a higher chance of playing than the \
+one before. A team that hasn't filed leaves its players less certain than one that has."""
+sources = [
+    "known_schedule", "known_team_schedule", "known_games", "known_player_games", "known_injury_reports",
+    "known_rosters",
+]
+window = "Latest report, and this season's games"
+models = ["availability"]
+
+[features.A2]
+name = "Chance of playing"
+stage = 1
+definition = """
+The probability that each player on either team's roster is available tonight: that he plays or \
+sits by the coach's decision. It starts from the league's rate for his injury status (A1): of the \
+players on a team's list in a past game's box score who had that status at the morning, afternoon or \
+pre-tip cutoff of that game, the share who were available. A penalized logistic regression then adds \
+the reason's category, how long before the tip the cutoff is, the games he has missed in a row, \
+whether he played through a listing, and whether it is the second night of a back-to-back (A4) with \
+the band of his usual minutes, each for his status. On top come adjustments fitted one after another \
+and each pulled toward nothing: his team's and then his own where he is listed as doubtful, \
+questionable or probable, and his own for a second night his team hasn't yet filed for. It is \
+refitted each Monday on the games before it."""
+purpose = """
+The probability the simulator samples a player in or out with. It turns a label such as questionable \
+into a number calibrated on history. A player listed as out should almost never play, and one who \
+isn't listed almost always. A questionable player should be likelier to play the closer to the tip \
+he is still listed that way, and one who played his last game through a listing likelier than one \
+newly listed. The longer a listed player has been out, the less likely he plays. A player who is \
+listed most nights and plays should be likelier to play than his listing says, and so should any \
+player of a team that lists many. On a second night a player whose team hasn't filed should be less \
+likely to play, the more so the more minutes he usually plays and the more often he has sat such \
+nights out."""
+sources = [
+    "known_schedule", "known_team_schedule", "known_games", "known_player_games", "known_injury_reports",
+    "known_rosters",
+]
+window = "This season and the one before"
+prior = "The league's rate of being available, over every player whatever his status."
+# A status's rate is pulled toward the league's by this many players, and a term of the regression
+# toward nothing about as hard.
+k = 50
+models = ["availability"]
+
+[features.A2.tuned]
+# The fit's groups. 1 is in use and 0 is left out, which is how each is tested: the reason's
+# category, how long before the tip, the games missed and played through, each team's adjustment,
+# each player's, and rest on second nights.
+use_reason = 1
+use_hours = 1
+use_history = 1
+use_team = 1
+use_player = 1
+use_rest = 1
+# Each adjustment is pulled toward nothing by this many of the team's or the player's own
+# player-games. A past game counts once for each cutoff the player had the status at: a listing that
+# stood all day counts three times, and a second night his team hadn't filed for by the morning
+# mostly once. So 50 for a listing and 10 for rest are each some 10 to 17 games.
+team_k = 50
+player_k = 50
+rest_k = 10
+
+[features.A4]
+name = "Rest on back-to-backs"
+stage = 1
+definition = """
+For each team, whether tonight is the second night of a back-to-back. For each player on either \
+team's roster, the minutes he has averaged in this season's games he played before tonight. How \
+often a player has sat second nights out is fitted with the chance of playing (A2), as his own \
+adjustment, so that it is measured against what his status already says. His age isn't used yet: no \
+view of the reader gives a birth date."""
+purpose = """
+Raises the chance of a late scratch before the report is final. A team on a second night has usually \
+filed nothing for it by the morning, and the players it rests are mostly those who play the most. \
+On a second night a player's chance of playing should be lower, and lower still the more minutes he \
+usually plays."""
+sources = [
+    "known_schedule", "known_team_schedule", "known_games", "known_player_games", "known_injury_reports",
+    "known_rosters",
+]
+window = "This season"
+models = ["availability"]
+
+[features.B1]
+name = "Recent minutes"
+stage = 1
+definition = """
+For each player on either team's roster: the recency-weighted mean of his minutes in the games he \
+entered, of this season and last, how far they vary from game to game, and their high end, which \
+nine in ten of them were at or below. With them is the share of the games he was available for \
+that he entered."""
+purpose = """
+The center and width of a player's minutes, and the chance a healthy reserve doesn't play. A player \
+whose minutes have risen over his last games should be projected nearer the new level than his \
+season's average is, and one who often sits when available should be given fewer minutes in all."""
+sources = ["known_schedule", "known_games", "known_player_games", "known_rosters"]
+window = "This season and the one before"
+half_life_games = 8
+prior = "His plain mean this season, or last season's until he has entered a game."
+# The recency-weighted mean is pulled toward the prior by this many games.
+k = 2
+models = ["minutes"]
+
+[features.B1.tuned]
+# The offseason between last season's games and this season's counts as this many games.
+offseason_games = 8
+
+[features.B2]
+name = "Starter"
+stage = 1
+definition = """
+For each player on either team's roster, whether he started the last game he entered. With it are \
+the minutes a starter and a reserve play at the high end: over the league's games of this season and \
+last before the latest Monday, the minutes that nine in ten of a role's games were at or below."""
+purpose = """
+Starters play more minutes, on a different timeline. A player's ceiling tonight is the higher of his \
+own high end and his role's, so one who has just become a starter can be given a starter's minutes."""
+sources = ["known_schedule", "known_games", "known_player_games", "known_rosters"]
+window = "Current, and this season and the one before for the roles"
+models = ["minutes"]
+
+[features.B3]
+name = "Full-strength minutes"
+stage = 1
+definition = """
+For each player on either team's roster: the recency-weighted mean of his minutes in the games he \
+entered, of this season and last, each restated as a game with his team's regulars all available. \
+The shifts (B4) for the regular teammates who were out of a game are taken out of it."""
+purpose = """
+Separates a player's normal role from minutes inflated by teammates' absences. A reserve who has \
+been starting in a regular's place should go back to a reserve's minutes when the regular returns."""
+sources = ["known_schedule", "known_games", "known_player_games", "known_rosters"]
+window = "This season and the one before"
+half_life_games = 15
+prior = "The plain mean of his restated minutes last season, where he has any."
+# The recency-weighted mean is pulled toward the prior by this many games.
+k = 3
+models = ["minutes"]
+
+[features.B3.tuned]
+# The offseason between last season's games and this season's counts as this many games.
+offseason_games = 8
+
+[features.B4]
+name = "Minutes when a teammate sits"
+stage = 1
+definition = """
+For each player on either team's roster and each regular teammate: the change in the player's \
+minutes in a game he enters and the regular misses. It comes from a regression, for each team as of \
+the latest Monday, of each player's minutes on which regulars were out of each game. A regular is a \
+player who has been playing 20 minutes or more."""
+purpose = """
+Gives an absent player's minutes to the players who actually absorb them. When a regular is likely \
+to sit, the teammates who have played more in his absences should be projected for more."""
+sources = ["known_schedule", "known_games", "known_player_games", "known_rosters"]
+window = "This season and the one before"
+# The half-life of the minutes that say who is a regular and what the prior hands out.
+half_life_games = 15
+prior = """
+The absent regular's minutes, handed to his teammates in proportion to their room below their \
+ceilings and to how far each plays the regular's positions (P3)."""
+# A shift is pulled toward its prior by this many games with the regular out.
+k = 10
+models = ["minutes"]
+
+[features.B4.tuned]
+# The offseason between last season's games and this season's counts as this many games.
+offseason_games = 8
+# The share of an absent regular's minutes that the prior hands to his teammates. With 0 a shift
+# starts from nothing, and the baseline's scaling alone makes the minutes good.
+prior_share = 1.0
+# How much position counts in the prior: a teammate's room counts by his overlap with the absent
+# regular's positions, raised to this power. With 0 position isn't used.
+position_weight = 1.0
+
+[features.B5]
+name = "Positional minutes pool"
+stage = 1
+definition = """
+For each team: the share of its minutes it usually plays at guard, at wing and at big, with each \
+player's minutes counted by his position scores (P3), and the range each share usually stays in \
+from game to game."""
+purpose = """
+Keeps a team's minutes in a plausible split by position. With both of a team's bigs out, the \
+players who can play big should take the minutes, not every player alike."""
+sources = ["known_schedule", "known_games", "known_player_games", "known_rosters"]
+window = "This season and the one before, as of the latest Monday"
+half_life_games = 20
+models = ["minutes"]
+
+[features.B5.tuned]
+# The offseason between last season's games and this season's counts as this many games.
+offseason_games = 8
+# The usual range of a position's share is this many spreads either side of its mean.
+spreads = 2.0
 
 [features.G1]
 name = "Rest"
@@ -39,3 +248,93 @@ and its regulars' minutes. The effects are fitted on margin, pace and accuracy."
 sources = ["known_team_schedule"]
 window = "Current"
 models = ["baseline", "context"]
+
+[features.G4]
+name = "Home court"
+stage = 1
+definition = """
+The points for each 100 possessions that playing at home adds to the home team's margin: the league's \
+edge, and tonight's arena's own, which is pulled heavily toward none. Both come from one regression \
+of each game's margin per 100 possessions on the two teams' strengths that season, whether the game \
+had a home team, and the arena. A game at a neutral site has no edge. It is refitted each Monday on \
+the games before it."""
+purpose = """
+Home teams shoot better, foul less and get more free throws. The edge adds to the home team's margin \
+and leaves the total alone. An arena's own effect should be small beside the league's, and largest at \
+altitude."""
+sources = ["known_games", "known_team_games"]
+window = "Three seasons"
+prior = "The league's home edge, for an arena. The league's average team, for a team's strength."
+# An arena's own effect counts half once it has this many home games behind it.
+k = 400
+models = ["baseline", "reconciliation"]
+
+[features.G4.tuned]
+# A team's strength in one season is pulled toward the league's average by this many games.
+team_k = 7
+
+[features.I1]
+name = "Team offense and defense"
+stage = 1
+definition = """
+The points each team scores and allows for each 100 possessions, against an average opponent on a \
+neutral floor, with the league's average beside them. They come from one ridge regression of each \
+team's points per 100 possessions in each game on that team's offense, the opponent's defense and \
+who was at home. A game's weight halves every half-life, counted in its two teams' own games. It is \
+refitted each Monday on the games before it."""
+purpose = """
+The baseline's margin and total, and the target the simulator's average is held close to. A better \
+offense and a worse opposing defense should each raise a team's points."""
+sources = ["known_games", "known_team_games"]
+window = "This season and the one before"
+half_life_games = 20
+prior = """
+The league's average. Last season's games stay in the regression, with the offseason counted as \
+extra games, so a team starts a season at last season's rating pulled toward the mean."""
+# A team's offense and its defense are each pulled toward the league's average by this many games.
+k = 15
+models = ["baseline", "reconciliation"]
+
+[features.I1.tuned]
+# An offseason ages last season's games by this many more.
+offseason_games = 12
+
+[features.I2]
+name = "Team pace"
+stage = 1
+definition = """
+Each team's possessions per 48 minutes against an opponent of average pace, with the league's \
+average beside it, from one ridge regression of each game's pace on its two teams. Play-in and \
+playoff games carry a league-wide shift of their own, and the values are for a game of tonight's \
+kind. The expected length of a game, overtime included, is given with them. It is refitted each \
+Monday on the games before it."""
+purpose = """
+The baseline's total, and the target the simulator's number of possessions is held close to. Two \
+faster teams should make a game with more possessions and so more points, and leave the margin per \
+possession alone."""
+sources = ["known_games", "known_team_games"]
+window = "This season and the one before"
+half_life_games = 20
+prior = "The league's average pace. Last season's games stay in, with the offseason counted as extra games."
+# A team's pace is pulled toward the league's average by this many games.
+k = 5
+models = ["baseline", "reconciliation"]
+
+[features.I2.tuned]
+offseason_games = 12
+
+[features.P3]
+name = "Position scores"
+stage = 1
+definition = """
+For each player on either team's roster: how far he is a guard, a wing and a big, as three scores \
+that add to 1. They come from his rebounds and blocks, which count toward his size, and his assists \
+and the share of his shots that are threes, which count against it, over this season and last as of \
+the latest Monday. A guard is in the smallest two fifths of the league's minutes by size, and a big \
+in the largest fifth."""
+purpose = """
+Position pools for minutes (B5) and the prior of who takes an absent teammate's minutes (B4). \
+Matchups use them later."""
+sources = ["known_schedule", "known_games", "known_player_games", "known_rosters"]
+window = "This season, and the one before at half weight"
+models = ["minutes"]

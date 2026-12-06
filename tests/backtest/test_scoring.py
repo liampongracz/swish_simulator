@@ -9,7 +9,9 @@ from swish.backtest import (
     BacktestError,
     Scored,
     absolute_error,
+    calibration,
     compare_by_date,
+    counts_missing,
     log_loss,
     mean,
     signed_error,
@@ -45,6 +47,64 @@ def test_log_loss_is_minus_the_log_of_the_probability_given_to_what_happened() -
 def test_log_loss_takes_only_a_probability_and_a_result_of_0_or_1(projected: float, actual: float) -> None:
     with pytest.raises(BacktestError, match="a probability from 0 to 1 and a result of 0 or 1"):
         log_loss(row(MONDAY, "a", projected, actual))
+
+
+def test_calibration_sets_the_chance_given_against_how_often_it_happened_band_by_band() -> None:
+    rows = [row(MONDAY, game, 0.12, 0) for game in "abc"] + [row(MONDAY, "d", 0.18, 1)]
+    rows += [row(TUESDAY, "e", 0.9, 1), row(TUESDAY, "f", 1.0, 1), row(TUESDAY, "g", 0.3, 0)]
+    low, middle, top = calibration(rows)
+    # Four chances of 10% to 20%, of which one came in. A band with no row is left out.
+    assert (low.low, low.high, low.rows, low.happened) == (0.1, 0.2, 4, 0.25)
+    assert low.given == pytest.approx(0.135)
+    # A chance on the line between two bands is in the upper one, and a sure thing in the top one.
+    assert (middle.low, middle.rows, middle.happened) == (0.3, 1, 0.0)
+    assert (top.low, top.high, top.rows, top.given, top.happened) == (0.9, 1.0, 2, 0.95, 1.0)
+    assert [band.rows for band in calibration(rows, bands=2)] == [5, 2]
+    assert calibration([]) == []
+
+
+def test_calibration_takes_only_probabilities() -> None:
+    with pytest.raises(BacktestError, match="a probability from 0 to 1 and a result of 0 or 1"):
+        calibration([row(MONDAY, "a", 30, 34)])
+    with pytest.raises(BacktestError, match="1 band or more"):
+        calibration([row(MONDAY, "a", 0.5, 1)], bands=0)
+
+
+def chance(game_id: str, team_id: int, player_id: int, projected: float, actual: float) -> Scored:
+    return Scored(MONDAY, game_id, "available", team_id, player_id, projected, actual)
+
+
+def test_the_players_a_team_was_missing_are_counted_against_what_their_chances_gave() -> None:
+    rows = [
+        # A team of two, each given a half: a quarter for none out, a half for one and a quarter for two.
+        chance("a", 1, 7, 0.5, 1),
+        chance("a", 1, 8, 0.5, 0),
+        # The other team in the game, with one player sure to play.
+        chance("a", 2, 9, 1.0, 1),
+        # A team in another game with three who were given 0.9, 0.8 and 0.5, and two of them sat.
+        chance("b", 1, 7, 0.9, 0),
+        chance("b", 1, 8, 0.8, 0),
+        chance("b", 1, 10, 0.5, 1),
+    ]
+    out = counts_missing(rows, most=2)
+    assert out is not None and out.teams == 3
+    assert out.actual == (1 / 3, 1 / 3, 1 / 3)
+    # The third team: none out is 0.9 x 0.8 x 0.5, and one out is 0.1 x 0.8 x 0.5 + 0.9 x 0.2 x 0.5
+    # + 0.9 x 0.8 x 0.5. The rest is two or more.
+    assert out.given == pytest.approx(((0.25 + 1 + 0.36) / 3, (0.5 + 0 + 0.49) / 3, (0.25 + 0 + 0.15) / 3))
+    assert out.expected == pytest.approx((1.0 + 0.0 + 0.8) / 3) and out.happened == 1.0
+    # However far the counts are kept apart, the shares add to one.
+    assert sum(counts_missing(rows).given) == pytest.approx(1.0)  # type: ignore[union-attr]
+    assert counts_missing([]) is None
+
+
+def test_a_count_by_team_refuses_what_it_cannot_count() -> None:
+    with pytest.raises(BacktestError, match="names none"):
+        counts_missing([row(MONDAY, "a", 0.5, 1, player_id=None)])
+    with pytest.raises(BacktestError, match="a probability from 0 to 1 and a result of 0 or 1"):
+        counts_missing([row(MONDAY, "a", 30, 34)])
+    with pytest.raises(BacktestError, match="1 or more"):
+        counts_missing([row(MONDAY, "a", 0.5, 1)], most=0)
 
 
 def test_a_model_scored_against_itself_gives_zero() -> None:

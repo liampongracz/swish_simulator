@@ -10,36 +10,36 @@ cutoff. The design is in the Backtest and scoring tab, under "Walking forward" a
 """
 
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Hashable, Iterable, Sequence
 from dataclasses import dataclass, field
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime
+from typing import Any
 
 import duckdb
 
 from swish.backtest import queries
 from swish.backtest.errors import BacktestError
 from swish.backtest.scoring import Scored
-from swish.common import EASTERN
+from swish.common import runs
 from swish.features import Game
 from swish.features.known import Known
 
-# The three runs of a game day, as the design names them.
-MORNING, AFTERNOON, PRE_TIP = "morning", "afternoon", "pre_tip"
-RUNS = (MORNING, AFTERNOON, PRE_TIP)
-MORNING_AT = time(10)
-AFTERNOON_AT = time(17)
-# The afternoon run is this long before the tip of a game that starts early.
-AFTERNOON_BEFORE_TIP = timedelta(minutes=60)
-PRE_TIP_BEFORE_TIP = timedelta(minutes=15)
+# The three runs of a game day, as the design names them. Their cutoffs are in swish.common.runs.
+MORNING, AFTERNOON, PRE_TIP = runs.MORNING, runs.AFTERNOON, runs.PRE_TIP
+RUNS = runs.RUNS
 
 # What is projected of a player who plays: his minutes and his box score counts.
 MINUTES, POINTS, REBOUNDS, ASSISTS = "minutes", "points", "rebounds", "assists"
 THREES, STEALS, BLOCKS, TURNOVERS = "threes", "steals", "blocks", "turnovers"
 PLAYER_TARGETS = (MINUTES, POINTS, REBOUNDS, ASSISTS, THREES, STEALS, BLOCKS, TURNOVERS)
+# What is projected of a player on the team, whether or not he then plays: the probability that he
+# is available, which is that he plays or sits by the coach's decision.
+AVAILABLE = "available"
+ROSTER_TARGETS = (AVAILABLE,)
 # What is projected of a game: the home team's margin and both teams' points, overtime included.
 MARGIN, TOTAL = "margin", "total"
 GAME_TARGETS = (MARGIN, TOTAL)
-TARGETS = PLAYER_TARGETS + GAME_TARGETS
+TARGETS = PLAYER_TARGETS + ROSTER_TARGETS + GAME_TARGETS
 
 REGULAR_SEASON = ("regular",)
 # The season held back, by the year it starts in. It confirms a finished stage and is never used to
@@ -51,12 +51,14 @@ HOLDOUT_SEASON = 2025
 @dataclass(frozen=True)
 class Projection:
     """One number a projector gives for one game: a target, and the player it is of if it is a
-    player's."""
+    player's. ``group`` is a word the projector may put on it, such as the player's injury status,
+    for its scores to be shown by."""
 
     game_id: str
     target: str
     projected: float
     player_id: int | None = None
+    group: str | None = None
 
 
 Projector = Callable[[Known, Sequence[Game]], Iterable[Projection]]
@@ -69,6 +71,10 @@ class Walked:
     ``missing`` counts, by target, the results the projector gave nothing for: a player who played
     and wasn't projected, or a game. ``not_played`` counts the projections of a player who then
     didn't play, which are left out, as a bet on him would be void.
+
+    Whether a player was available has a result for everyone on his team's list in the box score,
+    played or not. For it, ``missing`` counts the players on a list with no projection, and
+    ``not_played`` the projections of a player on neither list: one who had left the team.
     """
 
     run: str
@@ -84,64 +90,70 @@ class Walked:
 
 
 def cutoff_of(run: str, game_date: date, tip_at: datetime) -> datetime:
-    """The moment a run projects a game from.
+    """The moment a run projects a game from, as ``swish.common.runs`` has it.
 
-    The morning run is at 10:00 AM Eastern on the game's day. The afternoon run is at 5:00 PM, or 60
-    minutes before the tip if that is earlier. The pre-tip run is 15 minutes before the tip.
+    Raises BacktestError for a run there isn't.
     """
-    if run == MORNING:
-        return datetime.combine(game_date, MORNING_AT, tzinfo=EASTERN)
-    if run == AFTERNOON:
-        return min(datetime.combine(game_date, AFTERNOON_AT, tzinfo=EASTERN), tip_at - AFTERNOON_BEFORE_TIP)
-    if run == PRE_TIP:
-        return tip_at - PRE_TIP_BEFORE_TIP
-    raise BacktestError(f"There is no {run} run. The runs are {', '.join(RUNS)}.")
+    if run not in RUNS:
+        raise BacktestError(f"There is no {run} run. The runs are {', '.join(RUNS)}.")
+    return runs.cutoff_of(run, game_date, tip_at)
 
 
 def results(
-    db: duckdb.DuckDBPyConnection, game_ids: Sequence[str]
+    db: duckdb.DuckDBPyConnection, game_ids: Sequence[str], targets: Sequence[str] = TARGETS
 ) -> dict[tuple[str, str, int | None], tuple[int | None, float]]:
     """What happened in some games: for each game, target and player, the player's team and the
-    result. A game's own targets have no player and no team."""
+    result. A game's own targets have no player and no team. Whether a player was available is 1 or
+    0."""
     found: dict[tuple[str, str, int | None], tuple[int | None, float]] = {}
-    for game_id, team_id, player_id, seconds, *counts in db.execute(
-        queries.PLAYER_RESULTS, [list(game_ids)]
-    ).fetchall():
-        found[game_id, MINUTES, player_id] = (team_id, seconds / 60)
-        for target, count in zip(PLAYER_TARGETS[1:], counts, strict=True):
-            # A count the box score lacks is missing, and nothing is scored against it.
-            if count is not None:
-                found[game_id, target, player_id] = (team_id, float(count))
-    for game_id, home, away in db.execute(queries.GAME_RESULTS, [list(game_ids)]).fetchall():
-        found[game_id, MARGIN, None] = (None, float(home - away))
-        found[game_id, TOTAL, None] = (None, float(home + away))
-    return found
+    if set(targets) & set(PLAYER_TARGETS):
+        for game_id, team_id, player_id, seconds, *counts in db.execute(
+            queries.PLAYER_RESULTS, [list(game_ids)]
+        ).fetchall():
+            found[game_id, MINUTES, player_id] = (team_id, seconds / 60)
+            for target, count in zip(PLAYER_TARGETS[1:], counts, strict=True):
+                # A count the box score lacks is missing, and nothing is scored against it.
+                if count is not None:
+                    found[game_id, target, player_id] = (team_id, float(count))
+    if AVAILABLE in targets:
+        for game_id, team_id, player_id, was_available in db.execute(
+            queries.WHO_WAS_AVAILABLE, [list(game_ids)]
+        ).fetchall():
+            found[game_id, AVAILABLE, player_id] = (team_id, float(was_available))
+    if set(targets) & set(GAME_TARGETS):
+        for game_id, home, away in db.execute(queries.GAME_RESULTS, [list(game_ids)]).fetchall():
+            found[game_id, MARGIN, None] = (None, float(home - away))
+            found[game_id, TOTAL, None] = (None, float(home + away))
+    return {key: result for key, result in found.items() if key[1] in targets}
 
 
-def walk(
+def walk_each(
     db: duckdb.DuckDBPyConnection,
     first: date,
     last: date,
     run: str,
-    project: Projector,
+    projectors: Sequence[Projector],
     targets: Sequence[str],
     *,
     season_types: Sequence[str] = REGULAR_SEASON,
     holdout: bool = False,
-) -> Walked:
-    """Project every finished game from ``first`` to ``last``, date by date, and set each projection
-    against what happened.
+) -> list[Walked]:
+    """Project every finished game from ``first`` to ``last``, date by date, with each of several
+    projectors, and set each one's projections against what happened. It gives one ``Walked`` for
+    each projector, in their order.
+
+    The projectors of a date share one reader for each cutoff. What a reader remembers, such as a
+    fit over the league's games, is then worked out once for all of them, which is what makes trying
+    many settings of one feature affordable.
 
     ``db`` is a connection from ``swish.db.read_copy``, or from ``swish.db.visit`` for a short
-    stretch. ``targets`` are the targets the projector is scored on. A result of one of them with no
-    projection is counted as missing.
-
-    A projection of any other target is passed over.
+    stretch. ``targets`` are the targets the projectors are scored on. A result of one of them with
+    no projection is counted as missing. A projection of any other target is passed over.
 
     The holdout season is walked only with ``holdout``, which is for the one run that confirms a
     finished stage.
 
-    Raises BacktestError if the dates reach into the holdout season without ``holdout``, and if the
+    Raises BacktestError if the dates reach into the holdout season without ``holdout``, and if a
     projector gives a target there isn't, a game it wasn't handed or the same projection twice.
     """
     unknown = sorted(set(targets) - set(TARGETS))
@@ -159,38 +171,63 @@ def walk(
         if tip_at is not None:
             by_date[game_date][cutoff_of(run, game_date, tip_at)].append(game_id)
 
-    walked = Walked(run)
+    walked = [Walked(run) for _ in projectors]
+    # The database is only read from here on, so a fit of one Monday serves every reader of its week.
+    fits: dict[Hashable, Any] = {}
     for game_date in sorted(by_date):
-        projected: dict[tuple[str, str, int | None], float] = {}
+        projected: list[dict[tuple[str, str, int | None], tuple[float, str | None]]] = [
+            {} for _ in projectors
+        ]
         for cutoff, game_ids in sorted(by_date[game_date].items()):
-            with Known(db, cutoff) as known:
+            with Known(db, cutoff, fits) as known:
                 games = [known.game(game_id) for game_id in game_ids]
-                for projection in project(known, games):
-                    _keep(projection, projected, game_ids, targets)
+                for project, kept in zip(projectors, projected, strict=True):
+                    for projection in project(known, games):
+                        _keep(projection, kept, game_ids, targets)
         # Only now is the date's truth read.
         game_ids = [game_id for ids in by_date[game_date].values() for game_id in ids]
-        happened = {key: result for key, result in results(db, game_ids).items() if key[1] in targets}
-        for (game_id, target, player_id), (team_id, actual) in happened.items():
-            if (game_id, target, player_id) in projected:
-                number = projected[game_id, target, player_id]
-                walked.rows.append(Scored(game_date, game_id, target, team_id, player_id, number, actual))
-            else:
-                walked.missing[target] += 1
-        for _, target, _ in projected.keys() - happened.keys():
-            walked.not_played[target] += 1
-        walked.games += len(game_ids)
-        walked.dates += 1
+        happened = results(db, game_ids, targets)
+        for one, kept in zip(walked, projected, strict=True):
+            for (game_id, target, player_id), (team_id, actual) in happened.items():
+                if (game_id, target, player_id) in kept:
+                    number, group = kept[game_id, target, player_id]
+                    one.rows.append(
+                        Scored(game_date, game_id, target, team_id, player_id, number, actual, group)
+                    )
+                else:
+                    one.missing[target] += 1
+            for _, target, _ in kept.keys() - happened.keys():
+                one.not_played[target] += 1
+            one.games += len(game_ids)
+            one.dates += 1
+    return walked
+
+
+def walk(
+    db: duckdb.DuckDBPyConnection,
+    first: date,
+    last: date,
+    run: str,
+    project: Projector,
+    targets: Sequence[str],
+    *,
+    season_types: Sequence[str] = REGULAR_SEASON,
+    holdout: bool = False,
+) -> Walked:
+    """``walk_each`` with one projector: what it projected of every finished game from ``first`` to
+    ``last``, set against what happened."""
+    [walked] = walk_each(db, first, last, run, [project], targets, season_types=season_types, holdout=holdout)
     return walked
 
 
 def _keep(
     projection: Projection,
-    projected: dict[tuple[str, str, int | None], float],
+    projected: dict[tuple[str, str, int | None], tuple[float, str | None]],
     game_ids: Sequence[str],
     targets: Sequence[str],
 ) -> None:
     key = (projection.game_id, projection.target, projection.player_id)
-    is_players = projection.target in PLAYER_TARGETS
+    is_players = projection.target in PLAYER_TARGETS + ROSTER_TARGETS
     if projection.target not in TARGETS:
         raise BacktestError(
             f"The projector gave {projection.target}, which isn't a target. The targets are "
@@ -213,4 +250,4 @@ def _keep(
             f"The projector gave {projection.target} twice for game {projection.game_id}, "
             f"player {projection.player_id}."
         )
-    projected[key] = float(projection.projected)
+    projected[key] = (float(projection.projected), projection.group)

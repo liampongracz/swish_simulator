@@ -241,6 +241,357 @@ REST = """
     ORDER BY this.is_home DESC
 """
 
+# I1, I2 and G4. The finished games a fit reads, one row a game, oldest first: the game, its two teams
+# and arena, how long it ran, and each team's points and possessions. The parameters are the first and
+# last season and the refit day, which the games are before. A game whose possessions weren't counted
+# is left out, since a rating is points for each possession.
+GAMES_TO_FIT = """
+    SELECT
+        games.game_id, games.season, games.season_type, games.game_date, games.home_team_id,
+        games.away_team_id, games.is_neutral_site, games.venue_id, games.periods,
+        home.points, home.possessions, away.points, away.possessions
+    FROM known_games AS games
+    JOIN known_team_games AS home ON home.game_id = games.game_id AND home.is_home
+    JOIN known_team_games AS away ON away.game_id = games.game_id AND NOT away.is_home
+    WHERE games.season BETWEEN ? AND ?
+        AND games.season_type <> 'preseason'
+        AND games.game_date < ?
+        AND games.periods >= 4
+        AND home.points IS NOT NULL
+        AND away.points IS NOT NULL
+        AND home.possessions > 0
+        AND away.possessions > 0
+    ORDER BY games.game_date, games.game_id
+"""
+
+# A1 and A2. Who was available.
+
+
+def was_available(line: str) -> str:
+    """Whether a box score line, under the name ``line``, is of a player who was available: he
+    played, or he dressed and sat by the coach's decision. One who dressed and sat for any other
+    reason the box score gives, such as an injury, was not. A line with no reason is of a player who
+    dressed and never came on, and counts as the coach's decision."""
+    return f"""(
+        {line}.status = 'played'
+        OR ({line}.status = 'dnp_coach' AND coalesce({line}.status_reason ILIKE 'DNP - Coach%', TRUE))
+    )"""
+
+
+# A1 and A2. What the injury report said of each player going into a game, and what he had done in
+# the games before it. One set of steps answers for tonight's game and for the past games a fit learns
+# from, so the two can't come apart.
+#
+# The first four parameters are lists of one length: a game, a name for a moment before it, that
+# moment, and a word for how long before the tip it is, which is handed back untouched. The fifth is a
+# number of days. Tonight's game is asked about at the cutoff, and a past game at the cutoff of each
+# run. Every game a player may have played last is also asked about at its tip, under the name 'tip'.
+#
+# - Who is asked about: where a game's result is known, every player on either team's list in its box
+#   score, played or not. Where it isn't, every player on either team's roster as it was known at the
+#   cutoff.
+# - His status: the latest report is the last one printed at or before the moment that lists any game
+#   of the game's date. A report lists a player, lists his team as not yet submitted, or leaves both
+#   out, and a team with nobody to list isn't in it at all, so a player it leaves out is not listed.
+#   With no report, his status is no_report. A row whose name matched no player is passed over.
+# - games_missed: how many of his games in a row he wasn't available for, going into this one. His
+#   games are the box scores of this season that list him, the preseason's left out.
+# - played_through: he was available in the last of those games, the final report before its tip had
+#   him as doubtful, questionable or probable, and it was within the number of days given.
+_STATUS_AND_HISTORY = f"""
+    WITH asked AS (
+        SELECT unnest(?) AS game_id, unnest(?) AS label, unnest(?) AS at, unnest(?) AS ahead
+    ),
+    moments AS (
+        SELECT asked.game_id, asked.label, asked.at, asked.ahead, game.game_date, game.season
+        FROM asked
+        JOIN known_schedule AS game ON game.game_id = asked.game_id
+    ),
+    games AS (
+        SELECT DISTINCT game_id, game_date, season FROM moments
+    ),
+    printed AS (
+        SELECT DISTINCT listed.game_date, report.report_at
+        FROM known_injury_reports AS report
+        JOIN known_schedule AS listed ON listed.game_id = report.game_id
+        WHERE listed.game_date IN (SELECT game_date FROM games)
+    ),
+    latest AS (
+        SELECT moments.game_id, moments.label, max(printed.report_at) AS report_at
+        FROM moments
+        LEFT JOIN printed ON printed.game_date = moments.game_date AND printed.report_at <= moments.at
+        GROUP BY moments.game_id, moments.label
+    ),
+    lines AS (
+        SELECT report_at, game_id, team_id, player_id, status, reason_category
+        FROM known_injury_reports
+        WHERE game_id IN (SELECT game_id FROM games)
+    ),
+    unfiled AS (
+        SELECT DISTINCT report_at, game_id, team_id FROM lines WHERE status = 'not_submitted'
+    ),
+    listed AS (
+        SELECT
+            report_at, game_id, team_id, player_id,
+            min(status) AS status, min(reason_category) AS reason_category
+        FROM lines
+        WHERE status <> 'not_submitted' AND player_id IS NOT NULL
+        GROUP BY report_at, game_id, team_id, player_id
+    ),
+    people AS (
+        SELECT box.game_id, box.team_id, box.player_id
+        FROM known_player_games AS box
+        WHERE box.game_id IN (SELECT game_id FROM games)
+        UNION ALL
+        SELECT game.game_id, roster.team_id, roster.player_id
+        FROM known_schedule AS game
+        JOIN known_rosters AS roster ON roster.team_id IN (game.home_team_id, game.away_team_id)
+        WHERE game.game_id IN (SELECT game_id FROM games)
+            AND game.game_id NOT IN (SELECT game_id FROM known_games)
+    ),
+    stood AS (
+        SELECT
+            moments.game_id, moments.label, moments.ahead, people.team_id, people.player_id,
+            CASE
+                WHEN latest.report_at IS NULL THEN 'no_report'
+                WHEN listed.status IS NOT NULL THEN listed.status
+                WHEN unfiled.team_id IS NOT NULL THEN 'not_submitted'
+                ELSE 'not_listed'
+            END AS status,
+            listed.reason_category,
+            latest.report_at
+        FROM moments
+        JOIN latest ON latest.game_id = moments.game_id AND latest.label = moments.label
+        JOIN people ON people.game_id = moments.game_id
+        LEFT JOIN listed
+            ON listed.report_at = latest.report_at
+            AND listed.game_id = people.game_id
+            AND listed.team_id = people.team_id
+            AND listed.player_id = people.player_id
+        LEFT JOIN unfiled
+            ON unfiled.report_at = latest.report_at
+            AND unfiled.game_id = people.game_id
+            AND unfiled.team_id = people.team_id
+    ),
+    appearances AS (
+        SELECT
+            past.player_id, past.season, past.game_id, past.game_date,
+            {was_available("past")} AS was_available, past.seconds
+        FROM known_player_games AS past
+        WHERE past.season IN (SELECT season FROM games) AND past.season_type <> 'preseason'
+        UNION ALL
+        SELECT people.player_id, games.season, people.game_id, games.game_date, NULL, NULL
+        FROM people
+        JOIN games ON games.game_id = people.game_id
+        WHERE people.game_id NOT IN (SELECT game_id FROM known_games)
+    ),
+    in_order AS (
+        SELECT
+            player_id, season, game_id, game_date, was_available,
+            row_number() OVER his_games AS place,
+            lag(game_id) OVER his_games AS last_game_id,
+            lag(game_date) OVER his_games AS last_date,
+            lag(was_available) OVER his_games AS played_last,
+            avg(seconds) FILTER (WHERE seconds > 0) OVER (
+                his_games ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+            ) / 60.0 AS usual_minutes
+        FROM appearances
+        WINDOW his_games AS (PARTITION BY player_id, season ORDER BY game_date, game_id)
+    ),
+    history AS (
+        SELECT
+            game_id, player_id, last_game_id, last_date, played_last, usual_minutes,
+            place - 1 - coalesce(
+                max(CASE WHEN was_available THEN place END) OVER (
+                    PARTITION BY player_id, season ORDER BY game_date, game_id
+                    ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+                ),
+                0
+            ) AS games_missed
+        FROM in_order
+    ),
+    each AS (
+        SELECT
+            stood.game_id, stood.label, stood.ahead, stood.team_id, stood.player_id, stood.status,
+            stood.reason_category, stood.report_at,
+            coalesce(history.games_missed, 0) AS games_missed,
+            coalesce(
+                history.played_last
+                AND final.status IN ('doubtful', 'questionable', 'probable')
+                AND history.last_date >= games.game_date - CAST(? AS INTEGER),
+                FALSE
+            ) AS played_through,
+            coalesce(side.is_back_to_back, FALSE) AS second_night,
+            history.usual_minutes
+        FROM stood
+        JOIN games ON games.game_id = stood.game_id
+        LEFT JOIN known_team_schedule AS side
+            ON side.game_id = stood.game_id AND side.team_id = stood.team_id
+        LEFT JOIN history ON history.game_id = stood.game_id AND history.player_id = stood.player_id
+        LEFT JOIN stood AS final
+            ON final.game_id = history.last_game_id
+            AND final.label = 'tip'
+            AND final.player_id = stood.player_id
+        WHERE stood.label <> 'tip'
+    )
+"""
+
+# A1 and A4. Each asked player's status and history, for the games asked about under names other than
+# 'tip', with whether the game is the second night of a back-to-back for his team and the minutes he
+# has averaged in the season's games he played before it.
+STATUS_AND_HISTORY = f"""
+    {_STATUS_AND_HISTORY}
+    SELECT
+        game_id, team_id, player_id, status, reason_category, report_at, games_missed, played_through,
+        second_night, usual_minutes
+    FROM each
+    ORDER BY game_id, label, team_id, player_id
+"""
+
+# A2. How often players were available, counted by everything the chance of playing is fitted on: how
+# long before the tip, the status, the reason's category, the games missed in a row, up to the number
+# given, whether he had played through a listing, whether it was a second night, and on a second
+# night how many of the minutes given his usual minutes reached.
+#
+# Two kinds of player are counted under themselves as well, since each has an adjustment of his own:
+# one whose listing left him in doubt, as doubtful, questionable or probable, who is counted under
+# his team too, and one on a second night whose team hadn't yet filed for it, if he was available for
+# his last game. The parameters are STATUS_AND_HISTORY's, then the number of games, then the list of
+# minutes.
+WHO_PLAYED = f"""
+    {_STATUS_AND_HISTORY}
+    SELECT
+        each.ahead, each.status, each.reason_category, least(each.games_missed, CAST(? AS INTEGER)) AS missed,
+        each.played_through, each.second_night,
+        CASE
+            WHEN each.second_night
+            THEN len(list_filter(CAST(? AS DOUBLE[]), lambda minutes: minutes <= each.usual_minutes))
+            ELSE 0
+        END AS minutes_reached,
+        CASE WHEN each.status IN ('doubtful', 'questionable', 'probable') THEN each.team_id END AS team,
+        CASE
+            WHEN each.status IN ('doubtful', 'questionable', 'probable') THEN each.player_id
+            WHEN each.second_night AND each.status IN ('not_submitted', 'no_report') AND each.games_missed = 0
+            THEN each.player_id
+        END AS player,
+        count(*) AS players,
+        count(*) FILTER (WHERE {was_available("box")}) AS available
+    FROM each
+    JOIN known_player_games AS box
+        ON box.game_id = each.game_id AND box.team_id = each.team_id AND box.player_id = each.player_id
+    GROUP BY ALL
+    ORDER BY ALL
+"""
+
+# A1. The games on the schedule for one date.
+GAMES_ON = """
+    SELECT game_id FROM known_schedule WHERE game_date = ? ORDER BY game_id
+"""
+
+# A1 and A2. The finished games of some seasons before a day, oldest first, with each one's date and
+# tip. The parameters are the first and last season and the day.
+GAMES_BEFORE = """
+    SELECT game_id, game_date, tip_at
+    FROM known_games
+    WHERE season BETWEEN ? AND ?
+        AND season_type <> 'preseason'
+        AND game_date < ?
+        AND tip_at IS NOT NULL
+    ORDER BY game_date, game_id
+"""
+
+# B1 and B2. For each player on a roster of the games named: every box score line that lists him, of
+# the games' season and the one before, the preseason's left out, oldest first. A line has the
+# seconds he played, none for a player who didn't, whether he started, and whether he was available.
+# A line also has its game and the team he was with. A player with no line yet has one row, with no game
+# in it.
+LINES_OF_ROSTERS = f"""
+    SELECT
+        game.game_id, roster.team_id, roster.player_id,
+        line.game_id AS played_game_id, line.team_id AS played_for, line.season,
+        coalesce(line.seconds, 0) AS seconds,
+        coalesce(line.is_starter, FALSE) AS started,
+        {was_available("line")} AS was_available
+    FROM known_schedule AS game
+    JOIN known_rosters AS roster ON roster.team_id IN (game.home_team_id, game.away_team_id)
+    LEFT JOIN known_player_games AS line
+        ON line.player_id = roster.player_id
+        AND line.season IN (game.season, game.season - 1)
+        AND line.season_type <> 'preseason'
+    WHERE game.game_id IN (SELECT unnest(?))
+    ORDER BY game.game_id, roster.team_id, roster.player_id, line.game_date, line.game_id
+"""
+
+# B3 and B4. Every line on some teams' lists in their games of some seasons before a day, the
+# preseason's left out, oldest first: the seconds the player played, whether he started and whether he
+# was available. The parameters are the teams, the first and last season, the day, and whether to give
+# only the lines of players who weren't available. One statement says who was out of a game for the
+# fit of the shifts and for the games restated tonight, so the two can't come apart.
+LINES_OF_TEAMS = f"""
+    SELECT
+        line.team_id, line.game_id, line.season, line.player_id,
+        coalesce(line.seconds, 0) AS seconds,
+        coalesce(line.is_starter, FALSE) AS started,
+        {was_available("line")} AS was_available
+    FROM known_player_games AS line
+    WHERE line.team_id IN (SELECT unnest(?))
+        AND line.season BETWEEN ? AND ?
+        AND line.season_type <> 'preseason'
+        AND line.game_date < ?
+        AND (NOT ? OR NOT {was_available("line")})
+    ORDER BY line.game_date, line.game_id, line.team_id, line.player_id
+"""
+
+# The players on the two rosters of a game, as they were known at the cutoff.
+ROSTERS_OF = """
+    SELECT roster.team_id, roster.player_id
+    FROM known_schedule AS game
+    JOIN known_rosters AS roster ON roster.team_id IN (game.home_team_id, game.away_team_id)
+    WHERE game.game_id = ?
+    ORDER BY roster.team_id, roster.player_id
+"""
+
+# P3. What each player did in the games he played of some seasons before a day, the preseason's left
+# out: his seconds, his shots and the threes among them, his assists, his rebounds and his blocks. A
+# game of an earlier season than the last counts for less. The parameters are the last season, twice,
+# the weight of a game of an earlier season, the first and last season, and the day.
+PLAYED_BY_PLAYER = """
+    WITH lines AS (
+        SELECT
+            line.player_id,
+            CASE WHEN line.season = ? THEN 1.0 ELSE ? END AS weight,
+            line.seconds, line.fga, line.fg3a, line.ast, line.oreb + line.dreb AS reb, line.blk
+        FROM known_player_games AS line
+        WHERE line.season BETWEEN ? AND ?
+            AND line.season_type <> 'preseason'
+            AND line.game_date < ?
+            AND line.seconds > 0
+            AND line.fga IS NOT NULL AND line.fg3a IS NOT NULL AND line.ast IS NOT NULL
+            AND line.oreb IS NOT NULL AND line.dreb IS NOT NULL AND line.blk IS NOT NULL
+    )
+    SELECT
+        player_id, sum(weight * seconds) / 60 AS minutes, sum(weight * fga) AS fga,
+        sum(weight * fg3a) AS fg3a, sum(weight * ast) AS ast, sum(weight * reb) AS reb,
+        sum(weight * blk) AS blk
+    FROM lines
+    GROUP BY player_id
+    ORDER BY player_id
+"""
+
+# B2. How many seconds the players of a role played at the high end, over the games of some seasons
+# before a day: the starters, and those who came off the bench. The parameters are the share of a
+# role's lines at or below the high end, the first and last season, and the day.
+HIGH_SECONDS_BY_ROLE = """
+    SELECT line.is_starter, quantile_disc(line.seconds, ?) AS high_seconds, count(*) AS lines
+    FROM known_player_games AS line
+    WHERE line.season BETWEEN ? AND ?
+        AND line.season_type <> 'preseason'
+        AND line.game_date < ?
+        AND line.seconds > 0
+    GROUP BY line.is_starter
+    ORDER BY line.is_starter
+"""
+
 # The games of one Eastern day that hadn't tipped at the cutoff, in the order they tip.
 GAMES_STILL_TO_TIP = """
     SELECT game_id

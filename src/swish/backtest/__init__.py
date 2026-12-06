@@ -7,28 +7,37 @@ version beats another by more than the noise.
 
 from swish.backtest.errors import BacktestError
 from swish.backtest.scoring import (
+    Band,
     Compared,
+    Counts,
     Scored,
     absolute_error,
+    calibration,
     compare_by_date,
+    counts_missing,
     log_loss,
     mean,
     signed_error,
 )
-from swish.backtest.walk import Projection, Projector, Walked, cutoff_of, walk
+from swish.backtest.walk import Projection, Projector, Walked, cutoff_of, walk, walk_each
 
 __all__ = [
     "BacktestError",
+    "Band",
     "Compared",
+    "Counts",
     "Projection",
     "Projector",
     "Scored",
     "Walked",
     "absolute_error",
+    "calibration",
     "compare_by_date",
+    "counts_missing",
     "cutoff_of",
     "log_loss",
     "mean",
     "signed_error",
     "walk",
+    "walk_each",
 ]

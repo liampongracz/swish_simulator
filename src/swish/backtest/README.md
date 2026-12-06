@@ -6,10 +6,13 @@ The harness, scoring, reports and the residual audit.
 - May import from: common, db, features, models, overrides, simulator and pricer.
 
 **Status:** a thin slice, built as step FB4 of the feature builder so the baseline's steps can be
-tested as they land. It walks past dates one at a time, scores the naive references, and compares two
-versions by resampling game dates. It writes nothing: the tables, the saved scores, the experiment
-log and the scores against the market are still to come. The choices made are in
-[the scoring slice](../../../docs/decisions/2026-12-05-the-scoring-slice.md).
+tested as they land. It walks past dates one at a time, scores the naive references and the baseline,
+and compares two versions by resampling game dates. A game's margin and total are also set against
+the closing line, and each player's chance of playing against who was available. It writes nothing: the tables, the saved scores, the experiment log and the scores
+against the market's probabilities are still to come. The choices made are in
+[the scoring slice](../../../docs/decisions/2026-12-05-the-scoring-slice.md),
+[the team anchors](../../../docs/decisions/2026-12-05-the-team-anchors.md) and
+[who plays](../../../docs/decisions/2026-12-05-who-plays.md).
 
 ## How it works
 
@@ -36,6 +39,23 @@ compared.wins  # the share of 2,000 resamples of the dates in which it was
   didn't play is left out and counted. One who played with no projection is counted as missing.
 - **Two versions are compared on the rows both projected**, and whole game dates are resampled 2,000
   times from a fixed seed, since one night's rows rise and fall together.
+- **Several projectors can walk together.** `walk_each` hands each date's games to all of them
+  through one reader, so what the reader remembers is worked out once. Trying many settings of one
+  feature's numbers is one such walk.
+- **The baseline is a projector** too: `baseline(registry)` builds each game's context through the
+  walk's reader and gives what `swish.models` makes of it.
+- **Whether a player was available is a target of its own**, `available`. Its result is 1 or 0 for
+  every player on a team's list in the box score, played or not, and its projection is a
+  probability, scored by log loss. `chance_of_playing(registry)` gives the feature builder's chance
+  for each rostered player, and `league_rate(registry)` one rate for everybody. `steps` gives the
+  chance built up a group of its regression's terms at a time, each as a registry, so each group is
+  scored against the model without it. A projection can carry a word, its group, and the chance
+  carries the player's status: `calibration_by_group` sets the chances given against how often those
+  players were available for each status, and `calibration` does it band by band. `counts_missing`
+  sets the number of a team's players who weren't available against the number their chances gave,
+  each player taken to be drawn on his own.
+- **The closing line is read after the walk**, as the results are: for each game, the spread and the
+  total most books posted in its closing snapshot.
 - **The season held back, 2025-26, is refused** unless the walk is told a stage is finished.
 
 ## The commands
@@ -43,13 +63,21 @@ compared.wins  # the share of 2,000 resamples of the dates in which it was
 | Command | What it does |
 | --- | --- |
 | `swish backtest references --from 2024-10-22 --to 2025-04-13` | Scores the naive references over a stretch of past dates: each rostered player's minutes and box score counts by his season average and by his last five games, and each game's margin and total by the league's average. Says the mean absolute error and the bias of each, and whether the last five beat the season average. `--run` picks the morning, afternoon or pre_tip cutoff. It reads the working copy, so run `swish db copy` first. Writes nothing. |
+| `swish backtest baseline --from 2024-10-22 --to 2025-04-13` | Scores the baseline over a stretch of past dates. So far that is each game's margin and total, from the team anchors. Says the mean absolute error and the bias beside the league average's and the closing line's, and whether the baseline beat each on the games both have. Takes `--run` as well, reads the working copy and writes nothing. |
+| `swish backtest availability --from 2024-10-22 --to 2025-04-13` | Scores the chance that each rostered player is available: that he plays, or sits by the coach's decision. It is scored a step at a time: one league rate given to everybody, the rate for his injury status, then with the reason, the hours until the tip, his history, his team's adjustment, his own and rest on second nights added in turn, each compared with the step before. Two tables then set the chances given against how often those players were available, by status and by the size of the chance, and a third sets the number of regulars each team was missing against the number the chances gave. Takes `--run` as well, reads the working copy and writes nothing. |
+| `swish backtest minutes --from 2024-10-22 --to 2025-04-13` | Scores the baseline's minutes for each player who played, a step at a time: his recent minutes as they are, then those scaled to the team's total under each player's ceiling, then from his full-strength minutes with the shifts for teammates who may sit, then with position in the prior of a shift, then the baseline's, which holds a team's minutes by position to their usual range. Each is set beside the season average and the last five games, and compared with the step before and with the last five games. The same is then shown for the teams that were missing a regular. Takes `--run` as well, reads the working copy and writes nothing. |
+| `swish backtest tune I1 --from 2022-10-18 --to 2025-04-13 --k 8,15,30` | Scores the baseline under each setting of one feature's numbers: every combination of the half-lives (`--half-life 10,20,40`, where `none` is no decay), the values of k (`--k`) and the feature's other tuned numbers (`--set offseason_games=6,12,24`), with the registry's own setting among them. Lists the margin and total error of each from the best, by `--by margin` or `--by total`, and compares the best with the registry's. `--by minutes` scores the baseline's minutes instead, and `--by available` the chance of playing by log loss, as in `swish backtest tune B1 --from 2022-10-18 --to 2025-04-13 --half-life 4,8,16 --by minutes` and `swish backtest tune B4 --from 2022-10-18 --to 2025-04-13 --k 5,10,20 --set prior_share=0,0.5,1 --by minutes`. Changes nothing: a better setting goes into `config/features.toml` by hand. The season held back is always refused. |
 
 ## The modules
 
 | Module | What it holds |
 | --- | --- |
-| `walk.py` | `walk`, the runs' cutoffs, the targets, and reading what happened. |
-| `scoring.py` | The losses, and `compare_by_date`. It reads nothing. |
+| `walk.py` | `walk`, and `walk_each` for several projectors through shared readers, the runs' cutoffs, the targets, and reading what happened. |
+| `scoring.py` | The losses, `calibration`, `calibration_by_group`, `counts_missing` and `compare_by_date`. It reads nothing. |
 | `references.py` | The naive references: season average, last five, league average. |
-| `queries.py` | Every SQL statement: the harness's own, and the references', which name only the reader's views. |
+| `baseline.py` | The baseline as projectors: a game's margin and total, each player's minutes from full strength or from his recent minutes, and his recent minutes before they are scaled. `minutes_steps` gives the minutes built up a step at a time, each step as the registry with the later ones switched off. |
+| `availability.py` | The chance of playing as a projector, one league rate as its reference, the regulars alone, and `steps`: the chance built up a group at a time. |
+| `tune.py` | A registry for each setting of a grid of one feature's numbers. |
+| `market.py` | The closing spread and total of each game, as a reference. |
+| `queries.py` | Every SQL statement: the harness's own, the closing lines', and the references', which name only the reader's views. |
 | `cli.py` | The commands. |

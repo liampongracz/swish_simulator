@@ -1,0 +1,356 @@
+"""Fitted features: the ones that come from a regression and not from one subject's own counts.
+
+A team's rating is worked out against the opponents it faced, so it can't be a tally of its own games.
+It comes from a regression over every team's games at once. This module holds what those features
+share. The design is in the Features tab, under "Opponent adjustment" and "Fitted features". The
+choices it left open are in docs/decisions/2026-12-05-the-team-anchors.md.
+
+**The pieces:**
+
+1. A fit is as of a Monday, the reader's ``refit_day``. The design refits these features weekly, on
+   all games before a Monday, and a backtest refits at the same weekly steps. A fit is worked out
+   inside the build, from the reader's rows of before that Monday, so a live run and a backtest of
+   the same game and cutoff get the same numbers without a saved fit to keep in step.
+2. ``games_before`` reads the finished games a fit uses, one row a game, in a stated order.
+3. ``weights_by_game`` gives each of those games a recency weight from the ages of its two teams.
+4. ``fitted_once`` works a feature's fit out once for a reader, or once for a week where a walk's
+   readers share a place to keep fits, since it is the same for every game read in that week.
+5. ``ridge`` fits a penalized regression: each column's effect is pulled toward zero by its penalty,
+   which counts as that many observations of weight 1 saying the effect is zero. It is the
+   regression's form of the design's shrinkage, (successes + k x prior) / (opportunities + k).
+6. ``logistic`` does the same for a chance: the log odds of a success are an offset plus the effects
+   of a row's terms, each pulled toward zero. It is fitted on counts, a row for each group of trials
+   alike in every term.
+7. ``own_effects`` fits one effect for each owner of some rows, such as each player, on top of the
+   rows' offsets.
+
+Nothing here reads a clock or a file.
+"""
+
+from collections import defaultdict
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date
+
+import numpy as np
+
+from swish.features import queries
+from swish.features.arithmetic import games_ago, recency_weights
+from swish.features.define import Asked, tuning_of
+from swish.features.errors import FeatureError
+from swish.features.known import Known, refit_day
+
+# A fitted number is kept to this many decimal places. The digits past them depend on the order a
+# machine's arithmetic is done in, and a context's hash must not.
+DECIMALS = 6
+# The longest window any fit reads, in seasons: this one and the two before, for home court.
+SEASONS_READ = 3
+REGULATION_MINUTES = 48
+OVERTIME_MINUTES = 5
+# The season types whose games are played under playoff conditions.
+PLAYOFF_TYPES = frozenset({"play_in", "playoffs"})
+
+# A column of a regression: what kind of effect it is, and whose. ("offense", 1610612747) is one
+# team's offense, ("team", 1610612747, 2025) one team in one season, and ("league",) an effect of no
+# one team.
+Column = tuple[str, *tuple[int, ...]]
+
+
+def penalty_of(asked: Asked) -> float:
+    """A fitted feature's k: the penalty its own effects are pulled toward zero by.
+
+    Raises FeatureError if its entry in the registry has none.
+    """
+    if asked.settings.k is None:
+        raise FeatureError(
+            f"{asked.feature_id} is fitted, and its entry in the registry has no k. Give it one: the "
+            "number of games, or of whatever it counts, that weigh as much as the prior."
+        )
+    return asked.settings.k
+
+
+@dataclass(frozen=True)
+class Played:
+    """One finished game, as a fit reads it."""
+
+    game_id: str
+    season: int
+    season_type: str
+    game_date: date
+    home_team_id: int
+    away_team_id: int
+    is_neutral_site: bool
+    venue_id: int | None
+    periods: int
+    home_points: int
+    home_possessions: int
+    away_points: int
+    away_possessions: int
+
+    @property
+    def possessions(self) -> float:
+        """The game's possessions for one team: the average of the two teams' counts."""
+        return (self.home_possessions + self.away_possessions) / 2
+
+    @property
+    def minutes(self) -> int:
+        """The game's length: 48 minutes and 5 for each overtime."""
+        return REGULATION_MINUTES + OVERTIME_MINUTES * (self.periods - 4)
+
+    @property
+    def is_playoff(self) -> bool:
+        return self.season_type in PLAYOFF_TYPES
+
+
+def games_before(known: Known, season: int, seasons: int) -> list[Played]:
+    """The finished games a fit for a game of ``season`` uses, oldest first: those of that season and
+    the ``seasons - 1`` before it, played before the refit day, with both teams' points and
+    possessions counted. Preseason games are left out.
+
+    The reader is asked once for the longest window any fit uses, and each fit takes its own seasons
+    from that.
+    """
+    if not 1 <= seasons <= SEASONS_READ:
+        raise FeatureError(f"A fit reads 1 to {SEASONS_READ} seasons of games, and was asked for {seasons}.")
+
+    def read() -> list[Played]:
+        first, before = season - SEASONS_READ + 1, refit_day(known.cutoff)
+        return [Played(*row) for row in known.rows(queries.GAMES_TO_FIT, [first, season, before])]
+
+    games = known.weekly(("the games a fit reads", season), read)
+    return [played for played in games if played.season > season - seasons]
+
+
+@dataclass(frozen=True)
+class Fitted:
+    """What one fit gives: each column's effect, for each team or arena with an effect of its own
+    the weights of the games behind it, and the number of games it read."""
+
+    effects: dict[Column, float]
+    behind: dict[int, list[float]]
+    games: int
+    # The average length of those games in minutes, where the feature gives it.
+    minutes: float | None = None
+
+    def sample(self, subject: int, k: float) -> float:
+        """The effective number of games behind one team's or arena's effect, the penalty's k among
+        them."""
+        return sample(self.behind.get(subject, []), k)
+
+
+def fitted_once[Fit](asked: Asked, fit: Callable[[Asked], Fit]) -> Fit:
+    """A feature's fit, worked out once for each reader, or once for each week where the readers
+    share a place to keep fits. A fit is over the league's games of before a Monday, so it is the same
+    for every game of one season read in that week."""
+    key = ("fit", asked.feature_id, asked.game.season, tuning_of(asked.settings))
+    return asked.known.weekly(key, lambda: fit(asked))
+
+
+def weights_by_game(
+    games: Sequence[Played], season: int, half_life: float | None, offseason_games: float
+) -> list[float]:
+    """A recency weight for each game, for a fit that projects a game of ``season``.
+
+    A half-life counts a team's own games, and a game has two teams. Its age is the average of the
+    two teams' ages, each counted back from that team's latest game, with every offseason since
+    counted as ``offseason_games`` extra. The weight is then the same as the two teams' own weights
+    multiplied together and the square root taken.
+    """
+    places: defaultdict[int, list[int]] = defaultdict(list)
+    for place, game in enumerate(games):
+        places[game.home_team_id].append(place)
+        places[game.away_team_id].append(place)
+    ages = [0.0] * len(games)
+    for team_places in places.values():
+        team_ages = games_ago([games[place].season for place in team_places], season, offseason_games)
+        for place, age in zip(team_places, team_ages, strict=True):
+            ages[place] += age / 2
+    return recency_weights(ages, half_life)
+
+
+def ridge(
+    rows: Sequence[Mapping[Column, float]],
+    outcomes: Sequence[float],
+    weights: Sequence[float],
+    penalties: Mapping[str, float],
+) -> dict[Column, float]:
+    """Fit outcome = the sum of each column's effect times the row's value in it, by weighted least
+    squares, with each effect pulled toward zero by the penalty of its kind.
+
+    ``rows`` holds, for each observation, its value in each column it has one in. ``penalties`` gives
+    a penalty for a kind of column, and a kind without one isn't pulled at all. An effect the rows
+    can't tell apart from another comes out as the smallest numbers that fit.
+
+    Raises FeatureError if the three sequences differ in length or a weight or a penalty is below 0.
+    """
+    if not len(rows) == len(outcomes) == len(weights):
+        raise FeatureError(
+            f"ridge was handed {len(rows)} rows, {len(outcomes)} outcomes and {len(weights)} weights. "
+            "It takes one of each for each observation."
+        )
+    if any(weight < 0 for weight in weights) or any(penalty < 0 for penalty in penalties.values()):
+        raise FeatureError("ridge was handed a weight or a penalty below 0.")
+    columns = sorted({column for row in rows for column in row})
+    if not columns:
+        return {}
+    place = {column: index for index, column in enumerate(columns)}
+    design = np.zeros((len(rows), len(columns)))
+    for index, row in enumerate(rows):
+        for column, value in row.items():
+            design[index, place[column]] = value
+    weighted = design * np.asarray(weights, dtype=float)[:, None]
+    normal = weighted.T @ design + np.diag([penalties.get(column[0], 0.0) for column in columns])
+    effects, *_ = np.linalg.lstsq(normal, weighted.T @ np.asarray(outcomes, dtype=float), rcond=None)
+    # Minus zero prints differently from zero and means the same.
+    return {
+        column: round(float(effect), DECIMALS) + 0.0 for column, effect in zip(columns, effects, strict=True)
+    }
+
+
+Term = tuple[str, ...]
+# The log odds are held this far from certainty, so a rate of 0 or 1 still has log odds.
+_ODDS_FLOOR = 1e-6
+_NEWTON_STEPS = 100
+_MOST_ODDS = 30.0
+_MOST_STEP = 2.0
+
+
+def held(chance: float) -> float:
+    """A probability held a millionth away from 0 and from 1, so it has log odds and some spread."""
+    return min(max(chance, _ODDS_FLOOR), 1.0 - _ODDS_FLOOR)
+
+
+def log_odds(chance: float) -> float:
+    """The log odds of a probability, which is held a millionth away from 0 and from 1."""
+    return float(np.log(held(chance) / (1.0 - held(chance))))
+
+
+def chance_of(odds: float) -> float:
+    """The probability that has these log odds."""
+    return float(np.exp(-np.logaddexp(0.0, -odds)))
+
+
+def logistic(
+    rows: Sequence[Sequence[Term]],
+    successes: Sequence[float],
+    trials: Sequence[float],
+    offsets: Sequence[float],
+    penalties: Mapping[Term, float],
+) -> dict[Term, float]:
+    """Fit a chance to counted rows: the log odds of a success in a row are the row's offset plus the
+    effects of the terms the row has, and each effect is pulled toward zero by its term's penalty.
+
+    A row is a group of ``trials`` alike in every term, of which ``successes`` succeeded, so a
+    million players count as a few hundred rows. A term's penalty is the weight of evidence saying
+    its effect is zero: a penalty of k x p x (1 - p) pulls about as hard as k trials at the chance p.
+    Every term has one, which is what makes a term that never or always succeeded come out finite.
+
+    Raises FeatureError if the sequences differ in length, a row has more successes than trials or
+    fewer than none, or a term's penalty is missing or not above 0.
+    """
+    if not len(rows) == len(successes) == len(trials) == len(offsets):
+        raise FeatureError(
+            f"logistic was handed {len(rows)} rows, {len(successes)} successes, {len(trials)} trials and "
+            f"{len(offsets)} offsets. It takes one of each for each row."
+        )
+    if any(not 0 <= won <= tried for won, tried in zip(successes, trials, strict=True)):
+        raise FeatureError("logistic was handed a row with more successes than trials, or fewer than none.")
+    terms = sorted({term for row in rows for term in row})
+    if not terms:
+        return {}
+    unpulled = [term for term in terms if not penalties.get(term, 0.0) > 0]
+    if unpulled:
+        named = ", ".join("/".join(term) for term in unpulled[:3])
+        raise FeatureError(f"logistic was handed no penalty above 0 for {named}. Every term has one.")
+    place = {term: index for index, term in enumerate(terms)}
+    design = np.zeros((len(rows), len(terms)))
+    for index, row in enumerate(rows):
+        for term in row:
+            design[index, place[term]] = 1.0
+    won, tried = np.asarray(successes, dtype=float), np.asarray(trials, dtype=float)
+    offset, pull = np.asarray(offsets, dtype=float), np.array([penalties[term] for term in terms])
+
+    def likelihood(effects: np.ndarray) -> float:
+        odds = offset + design @ effects
+        return float(np.sum(won * odds - tried * np.logaddexp(0.0, odds)) - 0.5 * np.sum(pull * effects**2))
+
+    effects = np.zeros(len(terms))
+    for _ in range(_NEWTON_STEPS):
+        chance = np.exp(-np.logaddexp(0.0, -(offset + design @ effects)))
+        slope = design.T @ (won - tried * chance) - pull * effects
+        curve = (design * (tried * chance * (1.0 - chance))[:, None]).T @ design + np.diag(pull)
+        step, *_ = np.linalg.lstsq(curve, slope, rcond=None)
+        # A full step can overshoot where a term never succeeded, so it is halved until it gains.
+        size, here = 1.0, likelihood(effects)
+        while likelihood(effects + size * step) < here and size > 1e-6:
+            size /= 2
+        # Past these log odds a chance is nothing or certain to more places than are kept.
+        moved = np.clip(effects + size * step, -_MOST_ODDS, _MOST_ODDS)
+        change, effects = float(np.max(np.abs(moved - effects))), moved
+        if change < 1e-10:
+            break
+    return {term: round(float(effect), DECIMALS) + 0.0 for term, effect in zip(terms, effects, strict=True)}
+
+
+def own_effects(
+    owners: Sequence[int],
+    successes: Sequence[float],
+    trials: Sequence[float],
+    offsets: Sequence[float],
+    k: float,
+) -> dict[int, float]:
+    """Fit an effect of its own for each owner of some counted rows, such as a player: the log odds of
+    a success in a row are the row's offset plus its owner's effect, and each effect is pulled toward
+    zero about as hard as ``k`` more of that owner's trials saying it is zero.
+
+    It is ``logistic`` with one term a row, where no two owners share a row, so each owner's effect is
+    found on its own, and thousands of owners cost little more than a few. An owner's penalty is k
+    times the mean of p x (1 - p) over its trials at their offsets.
+
+    Raises FeatureError if the sequences differ in length, a row has more successes than trials or
+    fewer than none, or k isn't above 0.
+    """
+    if not len(owners) == len(successes) == len(trials) == len(offsets):
+        raise FeatureError(
+            f"own_effects was handed {len(owners)} owners, {len(successes)} successes, {len(trials)} trials "
+            f"and {len(offsets)} offsets. It takes one of each for each row."
+        )
+    if any(not 0 <= won <= tried for won, tried in zip(successes, trials, strict=True)):
+        raise FeatureError(
+            "own_effects was handed a row with more successes than trials, or fewer than none."
+        )
+    if not k > 0:
+        raise FeatureError(f"own_effects was handed a k of {k:g}. It is above 0.")
+    names = sorted(set(owners))
+    if not names:
+        return {}
+    place = {name: index for index, name in enumerate(names)}
+    of = np.array([place[owner] for owner in owners])
+    won, tried = np.asarray(successes, dtype=float), np.asarray(trials, dtype=float)
+    offset, count = np.asarray(offsets, dtype=float), len(names)
+
+    def spread_at(effects: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        chance = np.exp(-np.logaddexp(0.0, -(offset + effects[of])))
+        return chance, np.bincount(of, tried * chance * (1.0 - chance), count)
+
+    _, spread = spread_at(np.zeros(count))
+    each = np.maximum(spread / np.maximum(np.bincount(of, tried, count), 1.0), _ODDS_FLOOR)
+    pull = k * each
+    effects = np.zeros(count)
+    for _ in range(_NEWTON_STEPS):
+        chance, spread = spread_at(effects)
+        slope = np.bincount(of, won - tried * chance, count) - pull * effects
+        # One owner's likelihood bends one way only, so a step held to a fixed size can't run away.
+        step = np.clip(slope / (spread + pull), -_MOST_STEP, _MOST_STEP)
+        effects = np.clip(effects + step, -_MOST_ODDS, _MOST_ODDS)
+        if float(np.max(np.abs(step))) < 1e-10:
+            break
+    return {name: round(float(effect), DECIMALS) + 0.0 for name, effect in zip(names, effects, strict=True)}
+
+
+def sample(weights: Sequence[float], k: float) -> float:
+    """The effective number of observations behind one column's effect: those of its own rows, by
+    their weights, with the penalty counted as ``k`` more of weight 1. It is ``shrink``'s sample."""
+    total = float(np.sum(np.asarray(weights, dtype=float))) + k
+    squares = float(np.sum(np.square(np.asarray(weights, dtype=float)))) + k
+    return round(total * total / squares, DECIMALS) if squares > 0 else 0.0

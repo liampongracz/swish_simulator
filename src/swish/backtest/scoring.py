@@ -2,7 +2,8 @@
 
 A ``Scored`` row is one projected number set against the result. A loss turns a row into a penalty,
 lower being better: ``absolute_error`` for a projected number such as minutes or a margin, and
-``log_loss`` for a probability. ``compare_by_date`` sets two versions against each other on the rows
+``log_loss`` for a probability. ``calibration`` sets probabilities against how often the thing
+happened. ``compare_by_date`` sets two versions against each other on the rows
 both projected, and resamples whole game dates to say how sure the difference is. The design is in the
 Backtest and scoring tab, under "Scores by target" and "Deciding keep or drop".
 
@@ -34,7 +35,7 @@ PROBABILITY_FLOOR = 1e-6
 @dataclass(frozen=True)
 class Scored:
     """One projection set against what happened. A row about a game names no player, and a row about
-    a whole game no team."""
+    a whole game no team. ``group`` is the word its projector put on it, if it put one."""
 
     game_date: date
     game_id: str
@@ -43,6 +44,7 @@ class Scored:
     player_id: int | None
     projected: float
     actual: float
+    group: str | None = None
 
     @property
     def subject(self) -> tuple[str, str, int, int]:
@@ -70,13 +72,149 @@ def log_loss(row: Scored) -> float:
     ``projected`` is the probability that the thing would happen, and ``actual`` is 1 if it did and 0
     if it didn't. Raises BacktestError for anything else.
     """
+    probability = _probability(row)
+    given = probability if row.actual == 1.0 else 1.0 - probability
+    return -math.log(min(max(given, PROBABILITY_FLOOR), 1.0 - PROBABILITY_FLOOR))
+
+
+def _probability(row: Scored) -> float:
     if row.actual not in (0.0, 1.0) or not 0.0 <= row.projected <= 1.0:
         raise BacktestError(
-            f"Log loss takes a probability from 0 to 1 and a result of 0 or 1. The row for {row.target} in "
-            f"game {row.game_id} has {row.projected!r} and {row.actual!r}."
+            f"This score takes a probability from 0 to 1 and a result of 0 or 1. The row for {row.target} "
+            f"in game {row.game_id} has {row.projected!r} and {row.actual!r}."
         )
-    given = row.projected if row.actual == 1.0 else 1.0 - row.projected
-    return -math.log(min(max(given, PROBABILITY_FLOOR), 1.0 - PROBABILITY_FLOOR))
+    return row.projected
+
+
+@dataclass(frozen=True)
+class Band:
+    """The rows whose probability fell in one band, from ``low`` up to ``high``: how many, the mean
+    probability given, and the share of them in which the thing happened. The two are close where
+    the probabilities are calibrated."""
+
+    low: float
+    high: float
+    rows: int
+    given: float
+    happened: float
+
+
+@dataclass(frozen=True)
+class Grouped:
+    """The rows of one group: how many, the mean probability given, the share of them in which the
+    thing happened, and their mean log loss."""
+
+    group: str
+    rows: int
+    given: float
+    happened: float
+    log_loss: float
+
+
+def calibration_by_group(rows: Iterable[Scored]) -> list[Grouped]:
+    """Set probabilities against how often the thing happened, for each group the rows were put in,
+    in the groups' order. A row in no group is left out."""
+    held: defaultdict[str, list[Scored]] = defaultdict(list)
+    for row in rows:
+        if row.group is not None:
+            held[row.group].append(row)
+    return [
+        Grouped(
+            group=group,
+            rows=len(within),
+            given=math.fsum(_probability(row) for row in within) / len(within),
+            happened=math.fsum(row.actual for row in within) / len(within),
+            log_loss=math.fsum(log_loss(row) for row in within) / len(within),
+        )
+        for group, within in sorted(held.items())
+    ]
+
+
+@dataclass(frozen=True)
+class Counts:
+    """How many of a team's players a thing didn't happen to in a game, over many teams and games,
+    against how many the probabilities gave.
+
+    ``expected`` and ``happened`` are the mean number a team, as given and as it was. ``given`` and
+    ``actual`` are the shares of teams with none, one, two and so on, and the last of each is of
+    that many or more. The given shares take each player to be drawn on his own, so teams that had
+    several at once more often than given are a sign that players don't sit independently.
+    """
+
+    teams: int
+    expected: float
+    happened: float
+    given: tuple[float, ...]
+    actual: tuple[float, ...]
+
+
+def counts_missing(rows: Iterable[Scored], most: int = 4) -> Counts | None:
+    """Count, for each team in each game, the players a thing didn't happen to, and set the counts
+    against what the players' probabilities gave. Counts of ``most`` or more are kept together.
+
+    Gives None with no row. Raises BacktestError for a row that names no team, or isn't a
+    probability with a result of 0 or 1, or if ``most`` is below 1.
+    """
+    if most < 1:
+        raise BacktestError(f"The counts are kept apart up to 1 or more, and were asked up to {most}.")
+    held: defaultdict[tuple[str, int], list[Scored]] = defaultdict(list)
+    for row in rows:
+        if row.team_id is None:
+            raise BacktestError(
+                f"A count by team takes rows that name a team. The {row.target} row in game {row.game_id} "
+                "names none."
+            )
+        held[row.game_id, row.team_id].append(row)
+    if not held:
+        return None
+    given, actual = [0.0] * (most + 1), [0.0] * (most + 1)
+    expected = happened = 0.0
+    for within in held.values():
+        # The chance of each count, built up a player at a time.
+        chances = [1.0] + [0.0] * most
+        for row in within:
+            misses = 1.0 - _probability(row)
+            moved = [chance * misses for chance in chances]
+            chances = [chance - gone for chance, gone in zip(chances, moved, strict=True)]
+            for count, gone in enumerate(moved):
+                chances[min(count + 1, most)] += gone
+            expected += misses
+        missed = sum(1 for row in within if row.actual == 0.0)
+        happened += missed
+        actual[min(missed, most)] += 1.0
+        given = [total + chance for total, chance in zip(given, chances, strict=True)]
+    teams = len(held)
+    return Counts(
+        teams=teams,
+        expected=expected / teams,
+        happened=happened / teams,
+        given=tuple(total / teams for total in given),
+        actual=tuple(total / teams for total in actual),
+    )
+
+
+def calibration(rows: Iterable[Scored], bands: int = 10) -> list[Band]:
+    """Set probabilities against how often the thing happened, in bands of equal width.
+
+    A probability of exactly 1 is in the top band. A band with no row is left out. Raises
+    BacktestError for a row that isn't a probability with a result of 0 or 1.
+    """
+    if bands < 1:
+        raise BacktestError(f"Calibration takes 1 band or more, and was asked for {bands}.")
+    held: defaultdict[int, list[Scored]] = defaultdict(list)
+    for row in rows:
+        # A probability on the line between two bands is in the upper one, whatever its last digit.
+        held[min(math.floor(_probability(row) * bands + 1e-9), bands - 1)].append(row)
+    return [
+        Band(
+            low=place / bands,
+            high=(place + 1) / bands,
+            rows=len(within),
+            given=math.fsum(row.projected for row in within) / len(within),
+            happened=math.fsum(row.actual for row in within) / len(within),
+        )
+        for place, within in sorted(held.items())
+    ]
 
 
 def mean(rows: Iterable[Scored], loss: Loss) -> float | None:

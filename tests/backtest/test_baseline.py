@@ -1,0 +1,258 @@
+"""The baseline walked forward and scored: against results, the league's average and the closing line."""
+
+from datetime import date, datetime
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from swish.backtest import absolute_error, compare_by_date, mean, signed_error, walk
+from swish.backtest.baseline import baseline
+from swish.backtest.market import closing_lines, scored_lines
+from swish.backtest.references import league_average
+from swish.backtest.walk import AFTERNOON, GAME_TARGETS, MARGIN, TOTAL
+from swish.cli import app
+from swish.common import Paths, SwishError
+from swish.db import transaction, visit
+from swish.features import build_context, read_registry
+from swish.models import team_scores
+from tests.backtest.test_walk import add_game
+from tests.features.helpers import CELTICS, KNICKS, LAKERS, NUGGETS, eastern, repo_registry
+from tests.features.test_team_strength import BARELY, DEFENSE, EDGE, LEAGUE, OFFENSE, round_robin, settings
+from tests.helpers import repo_paths
+
+MONDAY, WEDNESDAY, FRIDAY, SUNDAY = date(2025, 1, 13), date(2025, 1, 15), date(2025, 1, 17), date(2025, 1, 19)
+FIRST_GAME, SECOND_GAME, THIRD_GAME = "0022400501", "0022400503", "0022400504"
+
+
+def as_planted(paths: Paths, game_id: str, day: date, away: int, home: int) -> None:
+    """A finished game that went exactly as the planted strengths say, on 100 possessions a team."""
+    home_points = LEAGUE + OFFENSE[home] + DEFENSE[away] + EDGE // 2
+    away_points = LEAGUE + OFFENSE[away] + DEFENSE[home] - EDGE // 2
+    add_game(paths, game_id, day, away, home, score=(away_points, home_points), possessions=(100, 100))
+
+
+@pytest.fixture
+def paths(home: Path) -> Paths:
+    """The 2024-25 season so far: every team at home to every other once from New Year's Day to the
+    12th, each game exactly as the planted strengths say. Then a week of three games that go the same
+    way, and one game of the season before, which gives the league an average to start from."""
+    for command in (["doctor"], ["db", "migrate"], ["db", "seed"]):
+        assert CliRunner().invoke(app, command).exit_code == 0
+    paths = repo_paths(home)
+    add_game(paths, "0022300900", date(2024, 3, 1), KNICKS, CELTICS, score=(100, 120), season=2023)
+    round_robin(paths, date(2025, 1, 1), season=2024)
+    as_planted(paths, FIRST_GAME, MONDAY, LAKERS, NUGGETS)
+    as_planted(paths, SECOND_GAME, WEDNESDAY, LAKERS, KNICKS)
+    as_planted(paths, THIRD_GAME, FRIDAY, NUGGETS, LAKERS)
+    return paths
+
+
+def add_closing_lines(
+    paths: Paths,
+    snapshot_id: int,
+    game_id: str,
+    at: datetime,
+    spreads: dict[str, float],
+    totals: dict[str, float],
+    *,
+    label: str = "closing",
+    late: bool = False,
+) -> None:
+    """Put one pull of a game's lines in the database: each book's spread, from the home team's side,
+    and its total."""
+    prices = [
+        (book, "spreads", side, sign * line)
+        for book, line in spreads.items()
+        for side, sign in (("home", 1), ("away", -1))
+    ]
+    prices += [(book, "totals", side, line) for book, line in totals.items() for side in ("over", "under")]
+    with visit(paths) as db, transaction(db):
+        db.execute(
+            """
+            INSERT INTO market.odds_snapshots (
+                snapshot_id, game_id, market_set, event_id, requested_at, snapshot_at, slot_at, starts_at,
+                snapshot_label, is_late_close, is_historical, prices,
+                source, source_file_id, parser_version, loaded_at
+            ) VALUES (?, ?, 'game_lines', 'event', ?, ?, ?, ?, ?, ?, TRUE, ?, 'the_odds_api', 1, 1, ?)
+            """,
+            [snapshot_id, game_id, at, at, at, at, label, late, len(prices), at],
+        )
+        for book, market, outcome, line in prices:
+            db.execute(
+                """
+                INSERT INTO market.odds (snapshot_id, book_key, market_key, outcome, line, price_decimal,
+                    price_american)
+                VALUES (?, ?, ?, ?, ?, 1.91, -110)
+                """,
+                [snapshot_id, book, market, outcome, line],
+            )
+
+
+def run(*arguments: str, code: int = 0) -> str:
+    """Run one swish command. An error swish raised on purpose is returned as its message."""
+    result = CliRunner().invoke(app, list(arguments))
+    assert result.exit_code == code, result.output
+    if isinstance(result.exception, SwishError):
+        return result.output + str(result.exception)
+    return result.output
+
+
+# The baseline as a projector.
+
+
+def test_the_baseline_projects_games_that_go_as_planted_to_the_point(paths: Paths) -> None:
+    # With nearly no pull, the fit of the 13th has each team as planted.
+    barely = {"k": BARELY, "half_life_games": None}
+    registry = read_registry(settings(I1=barely, I2=barely, G4={"k": BARELY, "team_k": BARELY}))
+    with visit(paths) as db:
+        walked = walk(db, MONDAY, SUNDAY, AFTERNOON, baseline(registry), GAME_TARGETS)
+    assert (walked.games, walked.dates, dict(walked.missing)) == (3, 3, {})
+    # Monday: Denver 109, the Lakers 115. Wednesday: the Knicks 112, the Lakers 110. Friday: the
+    # Lakers 119, Denver 105.
+    assert [(row.game_id, row.target, row.actual) for row in walked.rows] == [
+        (FIRST_GAME, MARGIN, -6.0),
+        (FIRST_GAME, TOTAL, 224.0),
+        (SECOND_GAME, MARGIN, 2.0),
+        (SECOND_GAME, TOTAL, 222.0),
+        (THIRD_GAME, MARGIN, 14.0),
+        (THIRD_GAME, TOTAL, 224.0),
+    ]
+    assert all(row.projected == pytest.approx(row.actual, abs=1e-3) for row in walked.rows)
+
+
+def test_a_game_is_projected_from_the_fit_of_its_weeks_monday(paths: Paths) -> None:
+    registry = read_registry(repo_registry())
+    with visit(paths) as db:
+        before = walk(db, FRIDAY, FRIDAY, AFTERNOON, baseline(registry), GAME_TARGETS).rows
+    # Thursday's game is known on Friday, and Friday's projection doesn't move for it.
+    add_game(paths, "0022400599", date(2025, 1, 16), CELTICS, LAKERS, score=(80, 160), possessions=(100, 100))
+    with visit(paths) as db:
+        after = walk(db, FRIDAY, FRIDAY, AFTERNOON, baseline(registry), GAME_TARGETS).rows
+    assert before == after and len(before) == 2
+
+
+def test_a_walk_projects_each_game_as_a_build_of_that_game_alone_would(paths: Paths) -> None:
+    # A walk keeps a Monday's fit for the week and a game's values for the night. Neither may change
+    # a number.
+    registry = read_registry(repo_registry())
+    with visit(paths) as db:
+        walked = walk(db, MONDAY, SUNDAY, AFTERNOON, baseline(registry), GAME_TARGETS)
+        for game_id, day in ((FIRST_GAME, MONDAY), (SECOND_GAME, WEDNESDAY), (THIRD_GAME, FRIDAY)):
+            alone = team_scores(build_context(db, paths, registry, game_id, eastern(day, 17), cached=False))
+            assert alone is not None
+            [margin] = [row.projected for row in walked.of(MARGIN) if row.game_id == game_id]
+            [total] = [row.projected for row in walked.of(TOTAL) if row.game_id == game_id]
+            assert (margin, total) == (alone.margin, alone.total)
+
+
+def test_a_game_with_no_game_before_it_is_counted_as_not_projected(home: Path) -> None:
+    for command in (["doctor"], ["db", "migrate"], ["db", "seed"]):
+        assert CliRunner().invoke(app, command).exit_code == 0
+    paths = repo_paths(home)
+    as_planted(paths, FIRST_GAME, MONDAY, LAKERS, NUGGETS)
+    with visit(paths) as db:
+        walked = walk(db, MONDAY, SUNDAY, AFTERNOON, baseline(read_registry(repo_registry())), GAME_TARGETS)
+    assert walked.rows == [] and dict(walked.missing) == {MARGIN: 1, TOTAL: 1}
+
+
+# The closing line.
+
+
+def test_the_markets_line_is_the_one_most_books_posted_at_the_close(paths: Paths) -> None:
+    tip = eastern(MONDAY, 19, 30)
+    # Monday: two books have Denver favored by 4.5 and one by 5.5. One book each has 224.5 and 225.5.
+    add_closing_lines(
+        paths, 1000, FIRST_GAME, tip,
+        {"draftkings": -4.5, "fanduel": -4.5, "betmgm": -5.5}, {"draftkings": 224.5, "fanduel": 225.5},
+    )  # fmt: skip
+    # The afternoon's lines for that game aren't the close.
+    add_closing_lines(
+        paths, 1001, FIRST_GAME, tip, {"draftkings": -9.5}, {"draftkings": 230.5}, label="afternoon"
+    )
+    # Wednesday's close was taken too early to count, and Friday's has the Lakers as underdogs at home.
+    add_closing_lines(paths, 2000, SECOND_GAME, tip, {"draftkings": -1.5}, {"draftkings": 220.5}, late=True)
+    add_closing_lines(paths, 3000, THIRD_GAME, tip, {"draftkings": 2.5}, {})
+    with visit(paths) as db:
+        lines = closing_lines(db, [FIRST_GAME, SECOND_GAME, THIRD_GAME])
+        walked = walk(db, MONDAY, SUNDAY, AFTERNOON, league_average, GAME_TARGETS)
+    assert lines == {(FIRST_GAME, MARGIN): 4.5, (FIRST_GAME, TOTAL): 225.0, (THIRD_GAME, MARGIN): -2.5}
+    # Set against what happened: Denver lost by 6, and the Lakers won by 14.
+    margins = scored_lines(lines, MARGIN, walked.rows)
+    assert [(row.game_id, row.projected, row.actual) for row in margins] == [
+        (FIRST_GAME, 4.5, -6.0),
+        (THIRD_GAME, -2.5, 14.0),
+    ]
+    assert [row.game_date for row in margins] == [MONDAY, FRIDAY]
+    assert [(row.projected, row.actual) for row in scored_lines(lines, TOTAL, walked.rows)] == [
+        (225.0, 224.0)
+    ]
+
+
+# The command.
+
+
+def test_the_baseline_command_sets_the_baseline_against_the_league_and_the_close(paths: Paths) -> None:
+    add_closing_lines(
+        paths, 1000, FIRST_GAME, eastern(MONDAY, 19, 30), {"draftkings": -4.5}, {"draftkings": 225.5}
+    )
+    run("db", "copy")
+    registry = read_registry(repo_registry())
+    with visit(paths) as db:
+        ours = walk(db, MONDAY, SUNDAY, AFTERNOON, baseline(registry), GAME_TARGETS)
+        league = walk(db, MONDAY, SUNDAY, AFTERNOON, league_average, GAME_TARGETS)
+    lines = run("backtest", "baseline", "--from", "2025-01-13", "--to", "2025-01-19").splitlines()
+
+    assert lines[0] == (
+        "Walked 2025-01-13 to 2025-01-19 at the afternoon cutoff: 3 games on 3 dates, with feature set "
+        f"{registry.feature_set_id}."
+    )
+    mine, average = ours.of(MARGIN), league.of(MARGIN)
+    compared = compare_by_date(mine, average, absolute_error)
+    assert compared is not None and compared.difference < 0
+    assert lines[1:5] == [
+        "Margin, for each game:",
+        f"  baseline              3 projected. Mean absolute error {mean(mine, absolute_error):.3f}, bias "
+        f"{mean(mine, signed_error):+.3f}.",
+        # Last season's one game stands in for the league: the home team by 20. The home teams lost by
+        # 6, won by 2 and won by 14.
+        "  league average        3 projected. Mean absolute error 16.667, bias +16.667.",
+        f"  The baseline against the league average, on the 3 both projected: {compared.difference:+.3f} "
+        f"({compared.low:+.3f} to {compared.high:+.3f} in 90% of resamples of the dates). Better in "
+        f"{compared.wins:.1%} of them.",
+    ]
+    # Denver was favored by 4.5 and lost by 6.
+    assert lines[5] == "  closing line          1 with one. Mean absolute error 10.500, bias +10.500."
+    assert lines[6].startswith("  The baseline against the closing line, on the 1 both projected: -")
+    assert lines[7] == "Total, for each game:"
+    assert lines[10].startswith("  The baseline against the league average, on the 3 both projected: ")
+    assert lines[11] == "  closing line          1 with one. Mean absolute error 1.500, bias +1.500."
+    assert len(lines) == 13
+
+
+def test_the_baseline_command_says_when_the_database_has_no_closing_line(paths: Paths) -> None:
+    run("db", "copy")
+    lines = run(
+        "backtest", "baseline", "--from", "2025-01-13", "--to", "2025-01-19", "--run", "morning"
+    ).splitlines()
+    assert lines[0].startswith("Walked 2025-01-13 to 2025-01-19 at the morning cutoff: 3 games on 3 dates")
+    assert lines[5] == "  closing line    none in the database for these games."
+    assert lines[6] == "Total, for each game:" and len(lines) == 11
+
+
+def test_the_baseline_command_says_plainly_what_it_cannot_do(paths: Paths) -> None:
+    assert "There is no working copy" in run(
+        "backtest", "baseline", "--from", "2025-01-13", "--to", "2025-01-19", code=1
+    )
+    run("db", "copy")
+    assert "There is no evening run." in run(
+        "backtest", "baseline", "--from", "2025-01-13", "--to", "2025-01-19", "--run", "evening", code=1
+    )
+    assert "No finished regular season game from 2028-01-12 to 2028-01-18" in run(
+        "backtest", "baseline", "--from", "2028-01-12", "--to", "2028-01-18", code=1
+    )
+    add_game(paths, "0022500001", date(2025, 10, 21), LAKERS, CELTICS, season=2025)
+    run("db", "copy")
+    assert "reaches into 2025-26, the season held back" in run(
+        "backtest", "baseline", "--from", "2025-10-21", "--to", "2025-10-21", code=1
+    )

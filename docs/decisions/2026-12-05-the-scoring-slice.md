@@ -77,6 +77,39 @@ Each projects only the players on either team's roster as it was known at the cu
 - On a made-up season of 1,300 games the three references took 10 to 14 seconds each to walk, and a
   comparison of 38,000 rows a sixth of a second.
 
+## The numbers to beat: 2024-25 in dev
+
+Liam ran `swish backtest references --from 2024-10-22 --to 2025-04-13` on 2026-12-05: 1,230 games
+on 163 dates, at the afternoon cutoff. Mean absolute error, with the bias beside it:
+
+| Target | Season average | Last five games | Last five against the season average (90% range) |
+| --- | --- | --- | --- |
+| Minutes | 5.287 (-0.880) | 5.131 (-0.117) | -0.195 (-0.261 to -0.133) |
+| Points | 4.683 (-0.553) | 4.823 (-0.099) | +0.134 (+0.104 to +0.165) |
+| Rebounds | 1.948 (-0.148) | 2.015 (-0.030) | +0.063 (+0.052 to +0.075) |
+| Assists | 1.351 (-0.143) | 1.398 (-0.026) | +0.047 (+0.038 to +0.056) |
+| Threes | 0.893 (-0.066) | 0.932 (-0.018) | +0.039 (+0.033 to +0.045) |
+| Steals | 0.721 (-0.021) | 0.749 (-0.009) | +0.029 (+0.025 to +0.033) |
+| Blocks | 0.516 (+0.000) | 0.522 (-0.002) | +0.006 (+0.002 to +0.009) |
+| Turnovers | 0.901 (-0.028) | 0.929 (-0.010) | +0.029 (+0.022 to +0.035) |
+
+The league average missed the margin by 12.646 points a game (bias +0.144) and the total by 15.832
+(bias -1.082).
+
+- **Which reference is the harder one depends on the target.** The design calls the last five games
+  the harder to beat. That holds for minutes, where a role changes quickly. For every count the
+  season average is the better, in all or nearly all of the resamples, because five games are too few
+  to average the noise of a count away. The baseline has to beat the better of the two on each
+  target: the last five for minutes, the season average for the rest.
+- **Who had no projection.** The season average projected 25,710 of the 26,302 lines of players who
+  played, and the last five 26,157. By how each reference works, the 145 the last five lacked had
+  no game in two seasons or weren't on the roster known that afternoon, and most of the 592 the
+  season average lacked were playing their first game of the season. The run doesn't count the two
+  apart.
+- **Who was projected and didn't play.** 14,207 times the season average projected a rostered player
+  who then sat, more than a third of all it projected. A projection of minutes that doesn't know who
+  is out is wrong that often, which is what the availability step is for.
+
 ## Left for later steps
 
 - **The tables and the files.** `output.backtest_runs` and `output.backtest_scores`, the per-game

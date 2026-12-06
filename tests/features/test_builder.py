@@ -12,8 +12,9 @@ import pytest
 from swish.common import Environment, FeaturesSettings, Paths, WrongEnvironmentError
 from swish.db import visit
 from swish.features import Context, FeatureError, Value, build_context, cache, queries, read_registry
-from swish.features.builder import work_out_context
+from swish.features.builder import context_from, work_out_context
 from swish.features.define import Asked
+from swish.features.known import Known
 from tests.features.helpers import (
     CELTICS,
     KNICKS,
@@ -153,7 +154,10 @@ def test_a_context_for_a_stage_holds_the_features_that_have_entered_by_then(
     plant(monkeypatch, "A9", one_value())
     plant(monkeypatch, "H1", one_value())
     settings = registry_with({"A9": entry(stage=2), "H1": entry(stage=3)})
-    for stage, features in ((1, {"G1"}), (2, {"G1", "A9"}), (3, {"G1", "A9", "H1"})):
+    # Every feature of the repository's own registry enters at stage 1. A4, B1, B3, B4 and P3 give a
+    # value only for a team with a player on its roster, and this game's teams have none.
+    first = set(repo_registry().features) - {"A4", "B1", "B3", "B4", "P3"}
+    for stage, features in ((1, first), (2, first | {"A9"}), (3, first | {"A9", "H1"})):
         context = build(paths, settings, stage=stage)
         assert {value.feature for value in context.values} == features and context.stage == stage
     with pytest.raises(FeatureError, match="There is no stage 4"):
@@ -292,6 +296,36 @@ def test_a_context_can_be_worked_out_with_no_file_read_or_written(paths: Paths) 
     assert worked_out == build(paths)
     with visit(paths) as db, pytest.raises(FeatureError, match="at or after the tip"):
         work_out_context(db, registry, GAME, eastern(GAME_DAY, 20))
+
+
+def test_through_one_reader_a_feature_of_a_game_is_worked_out_once_for_each_tuning(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_game(paths, "0022500616", GAME_DAY, KNICKS, CELTICS, status="scheduled")
+    worked: list[tuple[str, float | None]] = []
+
+    def counted(asked: Asked) -> Iterable[Value]:
+        worked.append((asked.game.game_id, asked.settings.k))
+        return [asked.value("k", asked.settings.k)]
+
+    plant(monkeypatch, "A9", counted)
+    one = read_registry(registry_with({"A9": entry(k=10.0)}))
+    other = read_registry(registry_with({"A9": entry(k=20.0)}))
+    with visit(paths) as db:
+        with Known(db, AFTERNOON) as known:
+            first = context_from(known, one, GAME)
+            assert context_from(known, one, GAME) == first
+            assert worked == [(GAME, 10.0)]
+            # Another tuning, and another game, are other work.
+            assert context_from(known, other, GAME).of("A9") == (Value("A9", "k", number=20.0),)
+            context_from(known, one, "0022500616")
+            assert worked == [(GAME, 10.0), (GAME, 20.0), ("0022500616", 10.0)]
+            # The first registry's context still has its own values.
+            assert context_from(known, one, GAME).of("A9") == (Value("A9", "k", number=10.0),)
+        # Nothing is carried to the next reader.
+        with Known(db, AFTERNOON) as again:
+            assert context_from(again, one, GAME) == first
+    assert len(worked) == 4
 
 
 def test_each_game_cutoff_feature_set_and_stage_has_a_file_of_its_own(paths: Paths) -> None:
