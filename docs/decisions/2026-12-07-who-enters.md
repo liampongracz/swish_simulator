@@ -86,7 +86,40 @@ the time, and those given 50 to 60 percent, 52.0. In `swish backtest minutes` th
 moved the error by +0.006 and the projected five's ceilings by -0.002, neither clear of chance. The
 entry walk took thirteen seconds for 107 games.
 
-The numbers on real seasons are still to be run in dev:
-`swish backtest entry --from 2024-10-22 --to 2025-04-13` and
-`swish backtest minutes --from 2024-10-22 --to 2025-04-13`. They are to be added at the end of this
-note.
+## On real seasons
+
+`swish backtest entry --from 2024-10-22 --to 2025-04-13`, the 2024-25 season at the afternoon
+cutoff, with feature set fs_56057a5bfdf0:
+
+| Entered | Players | Log loss | Against his own share |
+| --- | --- | --- | --- |
+| His own share, all who were available | 31,131 | 0.3426 | |
+| The chance by rank | 31,131 | 0.2689 | -0.0738, better in 100.0% of resamples |
+| His own share, those who don't always enter | 13,088 | 0.6165 | |
+| The chance by rank | 13,088 | 0.5617 | -0.0548, better in 100.0% |
+
+The chances were close to what happened in every band of size: the players given 40 to 50 percent
+entered 44.4 percent of the time against 44.8 given, and those given 80 to 90 percent, 86.3 against
+85.0. Two small bands of share were off. The 713 who had entered under a quarter of their games
+were given 36.3 percent and entered 29.6, and the 111 new players were given 49.4 and entered 59.5.
+
+`swish backtest minutes` over the same season, each step against the one before:
+
+| Minutes | All 26,145 | Teams missing a regular | Second nights | Listed players |
+| --- | --- | --- | --- | --- |
+| With listings, the baseline before this step | 4.742 | 4.925 | 4.996 | 4.503 |
+| With entry by rank | 4.677 | 4.843 | 4.873 | 4.356 |
+| Difference | -0.065 | -0.082 | -0.123 | -0.147 |
+| With the projected five's ceilings | 4.681 | 4.849 | 4.878 | 4.357 |
+| Difference | +0.004 | +0.006 | +0.005 | +0.001 |
+
+Entry by rank was better in every resample on all four, and it took the bias from +0.57 minutes to
++0.45. It is kept. A player's own share had been too high for the fringe of a full roster and too
+low for the same players on a night when regulars sat, which is where the gain is largest.
+
+The projected five's ceilings were worse overall in all but 0.1 percent of resamples, by little. They
+are switched off, with `projected_role` at 0, and a starter is again whoever started the last game he
+entered. It can be tried again now that the five are chosen with a shorter memory:
+`swish backtest tune B2 --by minutes --set projected_role=0,1`.
+
+The baseline's minutes on 2024-25 are now 4.677, against 5.131 for the last five games.

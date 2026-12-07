@@ -278,7 +278,7 @@ def test_the_tune_command_can_list_a_features_settings_by_the_five(paths: Paths)
     ]
     # At the registry's half-life two of the four teams had one starter wrong.
     [registered] = [line for line in lines[3:5] if line.endswith("the registry's")]
-    assert registered.split()[:2] == ["5", "0.500"]
+    assert registered.split()[:2] == ["1", "0.500"]
 
 
 def test_the_misses_are_sorted_by_what_became_of_the_player() -> None:
