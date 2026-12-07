@@ -116,7 +116,7 @@ def test_the_tune_command_says_plainly_what_it_cannot_do(paths: Paths) -> None:
     assert '"offseason_games" names no values' in run(*asked, "--set", "offseason_games", code=1)
     assert "I1 has no number called summer" in run(*asked, "--set", "summer=1,2", code=1)
     assert "Give at least one value to try" in run(*asked, code=1)
-    assert "listed by margin or by total, by minutes, by available or by started, not by points" in run(
+    assert "by total, by minutes, by available, by started, by five or by entered, not by points" in run(
         *asked, "--k", "8", "--by", "points", code=1
     )
     assert "No finished regular season game from 2028-01-12 to 2028-01-18" in run(

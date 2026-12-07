@@ -9,8 +9,8 @@ from typer.testing import CliRunner
 from swish.backtest import Scored, absolute_error, compare_by_date, squared_error, walk_each
 from swish.backtest.availability import regulars
 from swish.backtest.scoring import calibration
-from swish.backtest.starters import FIVE, fives, last_games_five, not_all, projected_five
-from swish.backtest.walk import AFTERNOON, AVAILABLE, STARTED, results
+from swish.backtest.starters import FIVE, Misses, fives, last_games_five, misses, not_all, projected_five
+from swish.backtest.walk import AFTERNOON, AVAILABLE, ENTERED, STARTED, results
 from swish.cli import app
 from swish.common import Paths
 from swish.db import visit
@@ -213,7 +213,16 @@ def test_the_starters_command_scores_the_projected_five_against_the_last_games(p
     assert {(row.game_id, row.team_id) for row in usual.of(AVAILABLE) if not row.actual} == {
         (MONDAY_GAME, LAKERS)
     }
+    # The Lakers' fifth starter was out on Monday, and each named one who came off the bench on
+    # Wednesday: the Lakers' stand-in for last game's five, and Denver's fifth starter for both.
     assert lines[6:9] == [
+        "What became of the players each named who didn't start:",
+        "  last game's five       3 didn't start. 1 weren't available, 0 dressed and sat, 2 came off the "
+        "bench and 0 were on no list.",
+        "  the baseline           2 didn't start. 1 weren't available, 0 dressed and sat, 1 came off the "
+        "bench and 0 were on no list.",
+    ]
+    assert lines[9:12] == [
         "The same, for the 1 times a team was missing a regular. A regular had averaged 20 minutes or "
         "more in the season's games he played:",
         "  last game's five       1 teams. 4.000 of the five started on average, and all five for 0.0% "
@@ -252,9 +261,38 @@ def test_the_tune_command_can_list_a_features_settings_by_the_chance_of_starting
     assert sum(line.endswith("the registry's") for line in lines[3:5]) == 1
     # By anything else it says what it can list by.
     wrong = run(
-        "backtest", "tune", "B2", "--from", "2025-01-13", "--to", "2025-01-19", "--by", "five", code=1
+        "backtest", "tune", "B2", "--from", "2025-01-13", "--to", "2025-01-19", "--by", "fives", code=1
     )
-    assert "by available or by started, not by five." in wrong
+    assert "by available, by started, by five or by entered, not by fives." in wrong
+
+
+def test_the_tune_command_can_list_a_features_settings_by_the_five(paths: Paths) -> None:
+    run("db", "copy")
+    lines = run(
+        "backtest", "tune", "B2", "--from", "2025-01-13", "--to", "2025-01-19", "--by", "five",
+        "--half-life", "1,5",
+    ).splitlines()  # fmt: skip
+    assert lines[1:3] == [
+        "The starters wrong in a team's projected five under each, the best on the five first:",
+        f"  {'half_life_games':>18}{'five':>18}",
+    ]
+    # At the registry's half-life two of the four teams had one starter wrong.
+    [registered] = [line for line in lines[3:5] if line.endswith("the registry's")]
+    assert registered.split()[:2] == ["5", "0.500"]
+
+
+def test_the_misses_are_sorted_by_what_became_of_the_player() -> None:
+    def row(target: str, player: int, actual: float, group: str | None = None) -> Scored:
+        return Scored(MONDAY, MONDAY_GAME, target, LAKERS, player, 1.0, actual, group)
+
+    # Five named: one started, one was out, one dressed and sat, one came off the bench, and the
+    # fifth, on no list, has no row.
+    named = [row(STARTED, 11, 1.0, FIVE), *(row(STARTED, player, 0.0, FIVE) for player in (12, 13, 14))]
+    named.append(row(STARTED, 16, 1.0))
+    available = [row(AVAILABLE, 12, 0.0), row(AVAILABLE, 13, 1.0), row(AVAILABLE, 14, 1.0)]
+    entered = [row(ENTERED, 13, 0.0), row(ENTERED, 14, 1.0)]
+    assert misses(named, available, entered) == Misses(out=1, sat=1, bench=1, unlisted=1)
+    assert misses(named, available, entered).all == 4
 
 
 def test_squared_error_is_the_square_of_the_miss() -> None:

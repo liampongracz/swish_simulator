@@ -23,10 +23,10 @@ from swish.common import FeatureSettings, FeaturesSettings
 from swish.features import Game, Registry, context_from, read_registry
 from swish.features.availability import LISTING_MINUTES, RAMP_GAMES
 from swish.features.known import Known
-from swish.features.minutes import WORKLOAD_MINUTES
+from swish.features.minutes import ENTER_BY_RANK, PROJECTED_ROLE, WORKLOAD_MINUTES
 from swish.models import player_minutes, team_scores
 
-_RECENT, _SHIFTS, _POOL = "B1", "B4", "B5"
+_RECENT, _STARTER, _SHIFTS, _POOL = "B1", "B2", "B4", "B5"
 _RAMP, _LISTING, _WORKLOAD = "A3", "A1", "B10"
 # The switch in the registry for position in the prior of a shift.
 _POSITION = "position_weight"
@@ -82,6 +82,8 @@ def minutes_steps(features: FeaturesSettings) -> list[tuple[str, Projector]]:
     - With the pool: a team's minutes by position are held to their usual range, the second half.
     - With the ramp, with listings and with workload: step 1.3d's shares of a player's minutes in his
       first games back (A3), through a listing (A1) and on a heavy night (B10), added one at a time.
+    - With entry and with the five: step 1.3e's chance of entering for a player's rank tonight (B1),
+      and a starter's ceiling for the five projected to start (B2).
 
     The last step is the registry as it is, and is shown as the baseline. A step the registry
     doesn't use is left out, since it is then the same as the step after it. Scoring each step
@@ -104,6 +106,14 @@ def minutes_steps(features: FeaturesSettings) -> list[tuple[str, Projector]]:
     if workload is not None and workload.status != "dropped" and workload.tuned.get(WORKLOAD_MINUTES, 0) != 0:
         off = workload.model_copy(update={"tuned": workload.tuned | {WORKLOAD_MINUTES: 0.0}})
         added.append(("with workload", _WORKLOAD, off))
+    # Step 1.3e's two: the chance of entering by rank (B1), and the projected five's ceilings (B2).
+    for name, feature_id, switch in (
+        ("with entry", _RECENT, ENTER_BY_RANK),
+        ("with the five", _STARTER, PROJECTED_ROLE),
+    ):
+        entry = entries.get(feature_id)
+        if entry is not None and entry.status != "dropped" and entry.tuned.get(switch, 0) != 0:
+            added.append((name, feature_id, entry.model_copy(update={"tuned": entry.tuned | {switch: 0.0}})))
     shares_off = entries | {feature_id: off for _, feature_id, off in added}
 
     shifts, pool = shares_off.get(_SHIFTS), shares_off.get(_POOL)

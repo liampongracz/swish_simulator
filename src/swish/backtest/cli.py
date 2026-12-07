@@ -23,6 +23,7 @@ from swish.backtest.baseline import (
     listed_players,
     minutes_steps,
 )
+from swish.backtest.entry import ALWAYS, chance_of_entering, deep_bench, entered_share
 from swish.backtest.errors import BacktestError
 from swish.backtest.market import closing_lines, scored_lines
 from swish.backtest.scoring import (
@@ -38,11 +39,12 @@ from swish.backtest.scoring import (
     signed_error,
     squared_error,
 )
-from swish.backtest.starters import fives, last_games_five, not_all, projected_five
+from swish.backtest.starters import FIVE, fives, last_games_five, misses, not_all, projected_five
 from swish.backtest.tune import HALF_LIFE, K, Setting, settings_to_try
 from swish.backtest.walk import (
     AFTERNOON,
     AVAILABLE,
+    ENTERED,
     GAME_TARGETS,
     MARGIN,
     MINUTES,
@@ -308,7 +310,7 @@ def _minutes_by_step(
             typer.echo("  " + _compared(name, names[1], compare_by_date(mine, last_five, absolute_error)))
 
 
-def _chances(name: str, rows: list[Scored]) -> str:
+def _chances(name: str, rows: list[Scored], did: str = "were available") -> str:
     loss = mean(rows, log_loss)
     if loss is None:
         return f"  {name:<18}nothing projected."
@@ -316,7 +318,7 @@ def _chances(name: str, rows: list[Scored]) -> str:
     happened = sum(row.actual for row in rows) / len(rows)
     return (
         f"  {name:<18}{len(rows):>7,} projected. Log loss {loss:.4f}. The mean chance given was "
-        f"{given:.1%}, and {happened:.1%} were available."
+        f"{given:.1%}, and {happened:.1%} {did}."
     )
 
 
@@ -448,8 +450,9 @@ def starters_command(
 
     Each is scored on how many of its five started, and on the share of teams whose whole five was
     right. The baseline is compared with the reference on the teams both projected: a difference
-    below zero means it got fewer starters wrong. The same is then shown for the teams that were
-    missing a regular. A table sets the baseline's chance of starting against how often those
+    below zero means it got fewer starters wrong. Two lines say what became of the players each named
+    who didn't start: out, dressed and sat, or off the bench. The same scores are then shown for the
+    teams that were missing a regular. A table sets the baseline's chance of starting against how often those
     players started.
 
     It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
@@ -459,9 +462,15 @@ def starters_command(
     start, end, run = _day(first, "--from"), _day(last, "--to"), _run(run)
     registry = read_registry(runtime.settings.features)
     with read_copy(runtime.paths) as db:
-        projectors = [last_games_five, projected_five(registry), regulars(registry)]
-        reference, ours, usual = walk_each(
-            db, start, end, run, projectors, [STARTED, AVAILABLE], holdout=holdout
+        projectors = [
+            last_games_five,
+            projected_five(registry),
+            regulars(registry),
+            chance_of_playing(registry),
+            entered_share(registry),
+        ]
+        reference, ours, usual, playing, entering = walk_each(
+            db, start, end, run, projectors, [STARTED, AVAILABLE, ENTERED], holdout=holdout
         )
     if not ours.games:
         raise BacktestError(f"No finished regular season game from {start} to {end} is in the database.")
@@ -475,6 +484,13 @@ def starters_command(
     typer.echo(_fives(_OURS, mine))
     for line in _fives_compared(mine, theirs):
         typer.echo(line)
+    typer.echo("What became of the players each named who didn't start:")
+    for name, walked in ((_LAST_FIVE, reference), (_OURS, ours)):
+        missed = misses(walked.of(STARTED), playing.of(AVAILABLE), entering.of(ENTERED))
+        typer.echo(
+            f"  {name:<18}{missed.all:>6,} didn't start. {missed.out:,} weren't available, {missed.sat:,} "
+            f"dressed and sat, {missed.bench:,} came off the bench and {missed.unlisted:,} were on no list."
+        )
     short = {(row.game_id, row.team_id) for row in usual.of(AVAILABLE) if not row.actual}
     typer.echo(
         f"The same, for the {len(short):,} times a team was missing a regular. A regular had averaged "
@@ -493,6 +509,79 @@ def starters_command(
         for band in calibration(chances):
             span = f"{band.low:.0%} to {band.high:.0%}"
             typer.echo(f"  {span:<16}{band.rows:>9,}{band.given:>14.1%}{band.happened:>12.1%}")
+
+
+_OWN_SHARE = "his own share"
+
+
+@app.command("entry")
+def entry_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = AFTERNOON,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score the chance that each available player enters the game over a stretch of past dates.
+
+    For each regular season game from --from to --to, each rostered player is given the chance that
+    he enters if he is available: the league's for his rank among the teammates who can play tonight
+    and for how often he has been entering. It is set against whether he did, for the players who
+    were available, and beside the reference, his own share of the games he was available for that
+    he entered.
+
+    Each is scored by log loss, and the baseline is compared with the reference on the players both
+    projected: a difference below zero means it was better. The same is then shown for the players
+    who don't always enter. Two tables set the baseline's chance against how often those players
+    entered, by how often they had been entering and by the size of the chance.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end, run = _day(first, "--from"), _day(last, "--to"), _run(run)
+    registry = read_registry(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        projectors = [entered_share(registry), chance_of_entering(registry), deep_bench(registry)]
+        reference, ours, fringe = walk_each(db, start, end, run, projectors, [ENTERED], holdout=holdout)
+    if not ours.games:
+        raise BacktestError(f"No finished regular season game from {start} to {end} is in the database.")
+    theirs, mine = reference.of(ENTERED), ours.of(ENTERED)
+    if not mine:
+        raise BacktestError(
+            "No chance of entering was projected. The registry has it switched off, with B1's "
+            "enter_by_rank at 0, or the database has no earlier game to fit it from."
+        )
+    typer.echo(
+        f"Walked {start} to {end} at the {run.replace('_', '-')} cutoff: {ours.games:,} games on "
+        f"{ours.dates:,} dates, with feature set {registry.feature_set_id}."
+    )
+    typer.echo("Entered, for each rostered player who was available:")
+    typer.echo(_chances(_OWN_SHARE, theirs, "entered"))
+    typer.echo(_chances(_OURS, mine, "entered"))
+    typer.echo(_compared(_OURS, _OWN_SHARE, compare_by_date(mine, theirs, log_loss), 4))
+    deep = {(row.game_id, row.player_id) for row in fringe.of(ENTERED)}
+    typer.echo(
+        f"The same, for the {len(deep):,} who don't always enter. Each had entered under {ALWAYS:.0%} of "
+        "the games he was available for:"
+    )
+    theirs_deep = [row for row in theirs if (row.game_id, row.player_id) in deep]
+    mine_deep = [row for row in mine if (row.game_id, row.player_id) in deep]
+    typer.echo(_chances(_OWN_SHARE, theirs_deep, "entered"))
+    typer.echo(_chances(_OURS, mine_deep, "entered"))
+    typer.echo(_compared(_OURS, _OWN_SHARE, compare_by_date(mine_deep, theirs_deep, log_loss), 4))
+    typer.echo("The baseline's chance, against how often those players entered, by how often they had:")
+    typer.echo(f"  {'games entered':<16}{'players':>9}{'mean chance':>14}{'entered':>12}{'log loss':>11}")
+    for group in calibration_by_group(mine):
+        typer.echo(
+            f"  {group.group:<16}{group.rows:>9,}{group.given:>14.1%}{group.happened:>12.1%}"
+            f"{group.log_loss:>11.4f}"
+        )
+    typer.echo("And by the size of the chance:")
+    typer.echo(f"  {'chance':<16}{'players':>9}{'mean chance':>14}{'entered':>12}")
+    for band in calibration(mine):
+        span = f"{band.low:.0%} to {band.high:.0%}"
+        typer.echo(f"  {span:<16}{band.rows:>9,}{band.given:>14.1%}{band.happened:>12.1%}")
 
 
 def _values(text: str, option: str, *, none: bool = False) -> list[float | None]:
@@ -537,9 +626,7 @@ def tune_command(
     ] = None,
     by: Annotated[
         str,
-        typer.Option(
-            help="The target the settings are listed by: margin, total, minutes, available or started."
-        ),
+        typer.Option(help="What is scored: margin, total, minutes, available, started, five or entered."),
     ] = MARGIN,
     run: Annotated[str, _RUN] = AFTERNOON,
 ) -> None:
@@ -554,6 +641,8 @@ def tune_command(
     absolute error. minutes scores the baseline's minutes for each player who played, by absolute
     error. available scores each rostered player's chance of playing, by log loss. started scores
     each rostered player's chance of starting, by the square of how far it was from whether he did.
+    five scores each team's projected five, by how many of them didn't start. entered scores each
+    available player's chance of entering, by log loss.
 
     Nothing is changed: a better setting goes into config/features.toml by hand. It reads the working
     copy of the database, so run `swish db copy` first. The season held back is always refused, since
@@ -561,15 +650,16 @@ def tune_command(
     """
     runtime: Runtime = context.obj
     start, end, run = _day(first, "--from"), _day(last, "--to"), _run(run)
-    if by not in (*GAME_TARGETS, MINUTES, AVAILABLE, STARTED):
+    if by not in (*GAME_TARGETS, MINUTES, AVAILABLE, STARTED, ENTERED, FIVE):
         raise BacktestError(
-            f"The settings are listed by {MARGIN} or by {TOTAL}, by {MINUTES}, by {AVAILABLE} or by "
-            f"{STARTED}, not by {by}."
+            f"The settings are listed by {MARGIN} or by {TOTAL}, by {MINUTES}, by {AVAILABLE}, by "
+            f"{STARTED}, by {FIVE} or by {ENTERED}, not by {by}."
         )
     # What is projected under each setting, the targets scored, the loss, and how the scores are shown.
     project, targets, loss, places, scored = {
         MINUTES: (baseline_minutes, (MINUTES,), absolute_error, 3, "The baseline's mean absolute error"),
         AVAILABLE: (chance_of_playing, (AVAILABLE,), log_loss, 4, "The chance of playing's log loss"),
+        ENTERED: (chance_of_entering, (ENTERED,), log_loss, 4, "The chance of entering's log loss"),
         STARTED: (
             projected_five,
             (STARTED,),
@@ -577,6 +667,7 @@ def tune_command(
             4,
             "The chance of starting's mean squared error",
         ),
+        FIVE: (projected_five, (FIVE,), absolute_error, 3, "The starters wrong in a team's projected five"),
     }.get(by, (baseline, GAME_TARGETS, absolute_error, 3, "The baseline's mean absolute error"))
     grid: dict[str, list[float | None]] = {}
     if half_life is not None:
@@ -591,14 +682,19 @@ def tune_command(
     settings = settings_to_try(runtime.settings.features, feature_id, grid)
     with read_copy(runtime.paths) as db:
         projectors = [project(setting.registry) for setting in settings]
-        walked = walk_each(db, start, end, run, projectors, targets)
+        # The projected five are scored as one row for each team, made of the rows for its players.
+        walked = walk_each(db, start, end, run, projectors, (STARTED,) if by == FIVE else targets)
     if not walked[0].games:
         raise BacktestError(f"No finished regular season game from {start} to {end} is in the database.")
     typer.echo(
         f"Tried {len(settings):,} settings of {feature_id} over {start} to {end} at the "
         f"{run.replace('_', '-')} cutoff: {walked[0].games:,} games on {walked[0].dates:,} dates."
     )
-    errors = [{target: mean(one.of(target), loss) for target in targets} for one in walked]
+    rows = [
+        {target: fives(one.of(STARTED)) if target == FIVE else one.of(target) for target in targets}
+        for one in walked
+    ]
+    errors = [{target: mean(one[target], loss) for target in targets} for one in rows]
     if any(error is None for scores in errors for error in scores.values()):
         raise BacktestError("Nothing was projected under one of the settings, so there is no error to list.")
     order = sorted(range(len(settings)), key=lambda place: (errors[place][by], place))
@@ -615,7 +711,7 @@ def tune_command(
         if best == registered:
             typer.echo(f"{target.capitalize()}: the registry's setting is the best.")
             continue
-        compared = compare_by_date(walked[best].of(target), walked[registered].of(target), loss)
+        compared = compare_by_date(rows[best][target], rows[registered][target], loss)
         typer.echo(f"{target.capitalize()}: the best is {_named(settings[best])}.")
         typer.echo(_compared("it", "the registry's", compared, places))
     if len(settings) > 2:

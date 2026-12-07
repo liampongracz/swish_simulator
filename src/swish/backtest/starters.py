@@ -6,6 +6,7 @@
   projected five have to beat.
 - ``fives``: a walk's rows turned into one row for each team in each game, which is what the two
   are scored and compared on: how many of the five named did start.
+- ``misses``: what became of the players named who didn't start: out, sat, or off the bench.
 
 The design scores the share of the projected starters who started and the share of teams whose whole
 five was right, since one wrong starter changes every lineup after it.
@@ -13,6 +14,7 @@ five was right, since one wrong starter changes every lineup after it.
 
 from collections import defaultdict
 from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
 
 from swish.backtest import queries
 from swish.backtest.scoring import Scored
@@ -64,6 +66,43 @@ def fives(rows: Sequence[Scored]) -> list[Scored]:
         Scored(dates[game_id, team_id], game_id, STARTED, team_id, None, float(count), float(STARTERS))
         for (game_id, team_id), count in sorted(right.items())
     ]
+
+
+@dataclass(frozen=True)
+class Misses:
+    """Why the players named in some fives didn't start: how many weren't available, how many
+    dressed and sat by the coach's decision, how many came off the bench, and how many were on no
+    list in the box score or were never named, as where a team had no five to name."""
+
+    out: int
+    sat: int
+    bench: int
+    unlisted: int
+
+    @property
+    def all(self) -> int:
+        return self.out + self.sat + self.bench + self.unlisted
+
+
+def misses(rows: Sequence[Scored], available: Sequence[Scored], entered: Sequence[Scored]) -> Misses:
+    """What became of the players named in the fives of a walk's ``rows`` who didn't start.
+    ``available`` and ``entered`` are rows of those two targets for the same games, from any
+    projector that gives one for every rostered player: only what happened is read from them."""
+    was_available = {(row.game_id, row.player_id): row.actual == 1.0 for row in available}
+    did_enter = {(row.game_id, row.player_id): row.actual == 1.0 for row in entered}
+    out = sat = bench = 0
+    for row in rows:
+        if row.target != STARTED or row.group != FIVE or row.actual == 1.0:
+            continue
+        key = (row.game_id, row.player_id)
+        if not was_available.get(key, False):
+            out += 1
+        elif not did_enter.get(key, False):
+            sat += 1
+        else:
+            bench += 1
+    wrong = sum(int(row.actual - row.projected) for row in fives(rows))
+    return Misses(out, sat, bench, wrong - out - sat - bench)
 
 
 def not_all(row: Scored) -> float:

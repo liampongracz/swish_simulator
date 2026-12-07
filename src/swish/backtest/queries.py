@@ -50,6 +50,15 @@ WHO_STARTED = """
     ORDER BY line.game_id, line.team_id, line.player_id
 """
 
+# Whether each player who was available in the games named entered the game. One who wasn't available
+# has no row.
+WHO_ENTERED = f"""
+    SELECT line.game_id, line.team_id, line.player_id, coalesce(line.seconds, 0) > 0
+    FROM core.player_games AS line
+    WHERE line.game_id IN (SELECT unnest(?)) AND {was_available("line")}
+    ORDER BY line.game_id, line.team_id, line.player_id
+"""
+
 # The final score of each game named. Overtime is in it, as the markets settle.
 GAME_RESULTS = """
     SELECT game_id, home_score, away_score

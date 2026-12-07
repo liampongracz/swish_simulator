@@ -34,9 +34,9 @@ THREES, STEALS, BLOCKS, TURNOVERS = "threes", "steals", "blocks", "turnovers"
 PLAYER_TARGETS = (MINUTES, POINTS, REBOUNDS, ASSISTS, THREES, STEALS, BLOCKS, TURNOVERS)
 # What is projected of a player on the team, whether or not he then plays: the probability that he
 # is available, which is that he plays or sits by the coach's decision, and the probability that he
-# starts.
-AVAILABLE, STARTED = "available", "started"
-ROSTER_TARGETS = (AVAILABLE, STARTED)
+# starts. And of a player who is available: the probability that he enters the game.
+AVAILABLE, STARTED, ENTERED = "available", "started", "entered"
+ROSTER_TARGETS = (AVAILABLE, STARTED, ENTERED)
 # What is projected of a game: the home team's margin and both teams' points, overtime included.
 MARGIN, TOTAL = "margin", "total"
 GAME_TARGETS = (MARGIN, TOTAL)
@@ -76,7 +76,8 @@ class Walked:
     Whether a player was available, and whether he started, have a result for everyone on his team's
     list in the box score, played or not. For them, ``missing`` counts the players on a list with no
     projection, and ``not_played`` the projections of a player on neither list: one who had left the
-    team.
+    team. Whether a player entered has a result only for one who was available, so there
+    ``not_played`` counts the projections of the players who weren't as well.
     """
 
     run: str
@@ -105,8 +106,9 @@ def results(
     db: duckdb.DuckDBPyConnection, game_ids: Sequence[str], targets: Sequence[str] = TARGETS
 ) -> dict[tuple[str, str, int | None], tuple[int | None, float]]:
     """What happened in some games: for each game, target and player, the player's team and the
-    result. A game's own targets have no player and no team. Whether a player was available, and
-    whether he started, are 1 or 0."""
+    result. A game's own targets have no player and no team. Whether a player was available,
+    whether he started and whether he entered are 1 or 0, and only a player who was available has a
+    result for whether he entered."""
     found: dict[tuple[str, str, int | None], tuple[int | None, float]] = {}
     if set(targets) & set(PLAYER_TARGETS):
         for game_id, team_id, player_id, seconds, *counts in db.execute(
@@ -127,6 +129,11 @@ def results(
             queries.WHO_STARTED, [list(game_ids)]
         ).fetchall():
             found[game_id, STARTED, player_id] = (team_id, float(started))
+    if ENTERED in targets:
+        for game_id, team_id, player_id, entered in db.execute(
+            queries.WHO_ENTERED, [list(game_ids)]
+        ).fetchall():
+            found[game_id, ENTERED, player_id] = (team_id, float(entered))
     if set(targets) & set(GAME_TARGETS):
         for game_id, home, away in db.execute(queries.GAME_RESULTS, [list(game_ids)]).fetchall():
             found[game_id, MARGIN, None] = (None, float(home - away))

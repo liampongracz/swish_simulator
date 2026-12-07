@@ -646,6 +646,21 @@ LINES_OF_TEAMS = f"""
     ORDER BY line.game_date, line.game_id, line.team_id, line.player_id
 """
 
+# B1. Every line on every team's list in the games of some seasons before a day, the preseason's left
+# out, oldest first: the seconds the player played and whether he was available. The parameters are
+# the first and last season and the day. The fit of who enters a game reads the whole league's.
+LINES_OF_LEAGUE = f"""
+    SELECT
+        line.game_id, line.team_id, line.season, line.player_id,
+        coalesce(line.seconds, 0) AS seconds,
+        {was_available("line")} AS was_available
+    FROM known_player_games AS line
+    WHERE line.season BETWEEN ? AND ?
+        AND line.season_type <> 'preseason'
+        AND line.game_date < ?
+    ORDER BY line.game_date, line.game_id, line.team_id, line.player_id
+"""
+
 # The players on the two rosters of a game, as they were known at the cutoff.
 ROSTERS_OF = """
     SELECT roster.team_id, roster.player_id

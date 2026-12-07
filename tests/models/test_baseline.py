@@ -7,7 +7,7 @@ from datetime import date
 import pytest
 
 from swish.features import Context, Game, Value
-from swish.features.minutes import without
+from swish.features.minutes import enters_at, without
 from swish.models import TeamScores, player_minutes, scale_to, team_scores
 from tests.features.helpers import LAKERS, NUGGETS, eastern
 
@@ -263,6 +263,39 @@ def test_no_shift_takes_a_player_past_his_ceiling_or_below_a_minute() -> None:
     assert [(player.start, player.minutes) for player in low if player.player_id == 8] == [
         (1.0, round(240 / 211, 6))
     ]
+
+
+def test_the_chance_of_entering_by_rank_takes_the_place_of_a_players_own_share() -> None:
+    # The eighth man has entered half his games, and the league's chance for one like him is a quarter.
+    by_rank = [
+        Value("B1", enters_at(1, "50_to_74"), number=0.25),
+        Value("B1", "standing_minutes", team_id=LAKERS, player_id=8, number=5.0),
+        Value("B1", "standing_share", team_id=LAKERS, player_id=8, number=0.5),
+    ]
+    given = minutes(*roster(full=30.0, entered={8: 0.5}), *by_rank, full_strength=True)
+    # 7.25 players of 30 minutes are expected, so each of the seven is scaled by 240 / 217.5.
+    assert given[1] == pytest.approx(30 * 240 / 217.5, abs=1e-6)
+    # Without it his own share stands: 7.5 players, and 32 minutes.
+    assert minutes(*roster(full=30.0, entered={8: 0.5}), full_strength=True)[1] == 32.0
+    # Step 1.3a's minutes take his own share whatever the context has.
+    assert minutes(*roster(entered={8: 0.5}), *by_rank)[1] == 32.0
+
+
+def test_the_projected_five_are_given_a_starters_ceiling_where_the_registry_says_so() -> None:
+    # The first four started last. The fifth and sixth are the usual starters, and the first three
+    # fill the five as the ones with the lowest IDs among equals.
+    shares = [
+        Value("B2", "started_share", team_id=LAKERS, player_id=player, number=float(player in (5, 6)))
+        for player in PLAYERS
+    ]
+    out = {7: 0.0, 8: 0.0}
+    by_last = minutes(*roster(full=30.0, chances=out, starters=(1, 2, 3, 4)), *shares, full_strength=True)
+    assert [by_last[player] for player in (1, 4, 5, 6)] == [40.0, 40.0, 35.0, 35.0]
+    use = Value("B2", "projected_role", number=1.0)
+    by_five = minutes(
+        *roster(full=30.0, chances=out, starters=(1, 2, 3, 4)), *shares, use, full_strength=True
+    )
+    assert [by_five[player] for player in (1, 4, 5, 6)] == [40.0, 35.0, 40.0, 40.0]
 
 
 def test_a_player_with_no_full_strength_minutes_is_given_none() -> None:

@@ -25,9 +25,11 @@ docs/decisions/2026-12-05-the-team-anchors.md and docs/decisions/2026-12-06-minu
    added, by the chance that the teammate sits.
 3. His ceiling is the higher of his own high end and the high end of his role, a starter's or a
    reserve's, and never below his full-strength minutes or above the length of the game. No shift
-   takes him past it.
-4. His chance of entering is his chance of playing times the share of the games he was available
-   for that he entered.
+   takes him past it. A starter is one who started the last game he entered, or one of the projected
+   five (``swish.models.starters``) where the registry says to use them.
+4. His chance of entering is his chance of playing times the league's chance that a player of his
+   rank among the teammates who can play tonight enters (``swish.models.entry``). Where the registry
+   has that switched off it is the share of the games he was available for that he entered.
 5. Every player's minutes are multiplied by one number, each held to his ceiling, so that the
    minutes expected of the team, each player's counted by his chance of entering, come to five
    players for the game's expected length.
@@ -51,8 +53,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from swish.features import Context
-from swish.features.minutes import teammate_of
+from swish.features.minutes import PROJECTED_ROLE, teammate_of
 from swish.features.player_profile import NO_POSITION, POSITIONS
+from swish.models.entry import entry_chances
+from swish.models.starters import projected_starters
 
 REGULATION_MINUTES = 48
 PLAYERS_ON_THE_FLOOR = 5
@@ -263,13 +267,20 @@ def player_minutes(context: Context, *, full_strength: bool = True) -> list[Play
     by_team: defaultdict[int, list[tuple[int, float, dict[int, float], float, float, float]]] = defaultdict(
         list
     )
+    # With full strength, a player's chance of entering is the league's for his rank tonight where the
+    # context has it, and his role is the projected five's where the registry says to use them.
+    by_rank = entry_chances(context) if full_strength else {}
+    five: set[int] | None = None
+    if full_strength and role.get((PROJECTED_ROLE, None)):
+        five = {player.player_id for player in projected_starters(context) if player.projected}
     for player_id, (team_id, level, gains) in _starts(context, full_strength).items():
         share = shares.get(player_id, 1.0) if full_strength else 1.0
-        started = role.get(("started_last", player_id))
+        started = role.get(("started_last", player_id)) if five is None else player_id in five
         of_role = role.get(("starter_high_minutes" if started else "reserve_high_minutes", None))
         highs = (recent.get(("high_minutes", player_id)), of_role, level)
         ceiling = min(max(LEAST_MINUTES, *(high for high in highs if high is not None)), length)
-        available, enters = playing.get(("chance", player_id)), recent.get(("entered_share", player_id))
+        available = playing.get(("chance", player_id))
+        enters = by_rank.get(player_id, recent.get(("entered_share", player_id)))
         chance = (1.0 if available is None else available) * (1.0 if enters is None else enters)
         by_team[team_id].append((player_id, level, gains, ceiling, chance, share))
     found = []

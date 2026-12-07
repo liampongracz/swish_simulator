@@ -11,7 +11,20 @@ from swish.common import Paths
 from swish.db import visit
 from swish.features import Context, build_context, read_registry
 from swish.features.leaks import check
-from swish.features.minutes import high_end, starter_of, starts_without, teammate_of, without
+from swish.features.minutes import (
+    NEW_PLAYER,
+    Standing,
+    enters_at,
+    entry_band,
+    entry_of,
+    high_end,
+    in_order,
+    standing,
+    starter_of,
+    starts_without,
+    teammate_of,
+    without,
+)
 from swish.features.player_profile import NO_POSITION, POSITIONS, Position, overlap
 from tests.features.helpers import (
     CELTICS,
@@ -167,11 +180,11 @@ def test_the_spread_and_the_high_end_are_of_the_games_he_entered(paths: Paths) -
 def test_a_player_with_no_game_has_every_value_and_each_is_missing(paths: Paths) -> None:
     lebron_played(paths, 20)
     context = build(paths)
-    names = ("minutes", "spread", "high_minutes", "entered_share")
-    assert [of(context, name, AUSTIN) for name in names] == [None] * 4
+    names = ("minutes", "spread", "high_minutes", "entered_share", "standing_minutes", "standing_share")
+    assert [of(context, name, AUSTIN) for name in names] == [None] * 6
     assert {value.name for value in context.of("B1") if value.player_id == AUSTIN} == set(names)
     # One game gives a mean and no spread.
-    assert [of(context, name) for name in names] == [20.0, None, 20.0, 1.0]
+    assert [of(context, name) for name in names] == [20.0, None, 20.0, 1.0, 20.0, 1.0]
 
 
 def test_a_game_counts_from_the_morning_after_it(paths: Paths) -> None:
@@ -562,6 +575,92 @@ def test_a_game_for_another_team_counts_as_it_was(paths: Paths) -> None:
     add_player_game(paths, "0022500500", RUI, CELTICS, seconds=25 * 60, starter=False)
     # His four Lakers games are restated as 10 each, and the Celtics game is left at 25.
     assert of(build(paths), "minutes", RUI, "B3") == pytest.approx(13.0, abs=1e-5)
+
+
+# B1: who enters.
+
+
+def test_a_standing_is_over_the_last_twenty_games_a_player_was_available_for() -> None:
+    assert standing([]) is None
+    assert standing([10.0, 0.0, 20.0]) == Standing(10.0, 2 / 3)
+    # Of 25 games only the last 20 count: five he sat out, then fifteen of 12 minutes.
+    assert standing([30.0] * 5 + [0.0] * 5 + [12.0] * 15) == Standing(9.0, 0.75)
+
+
+def test_a_band_is_of_the_share_of_games_entered() -> None:
+    assert [entry_band(Standing(5.0, share)) for share in (0.0, 0.24, 0.25, 0.5, 0.94, 0.95, 1.0)] == [
+        "under_25", "under_25", "25_to_49", "50_to_74", "75_to_94", "95_or_more", "95_or_more",
+    ]  # fmt: skip
+    assert entry_band(None) == NEW_PLAYER
+    assert (
+        enters_at(3, "50_to_74") == "enters_50_to_74_at_3" and enters_at(22, NEW_PLAYER) == "enters_new_at_15"
+    )
+    assert entry_of("enters_50_to_74_at_3") == (3, "50_to_74") and entry_of("entered_share") is None
+
+
+def test_teammates_are_ranked_by_minutes_with_a_new_player_last() -> None:
+    ranked = in_order(
+        [(14, None), (13, Standing(8.0, 0.5)), (12, Standing(30.0, 1.0)), (11, Standing(8.0, 1.0))]
+    )
+    assert [player_id for player_id, _ in ranked] == [12, 11, 13, 14]
+
+
+# Six Lakers games. LeBron and Austin play 30 minutes, and Rui plays 10 or sits by the coach's decision
+# in every second game. LeBron is inactive for the fifth.
+ENTRY_GAMES = (
+    (30, 30, 10), (30, 30, SAT), (30, 30, 10), (30, 30, SAT), (None, 30, 10), (30, 30, SAT),
+)  # fmt: skip
+
+
+def test_the_chance_of_entering_is_the_leagues_by_rank_and_band_pulled_by_k(paths: Paths) -> None:
+    lakers_played(paths, *ENTRY_GAMES)
+    context = build(paths, entry_k=2.0)
+    # 17 players were available over the six games and 14 entered. At rank 3, five and two: Rui each
+    # time but the fifth game, when he was second of two. With a share of a half or more behind him
+    # at rank 3, three and one: the third game, the fourth and the sixth.
+    league = 14 / 17
+    third = (2 + 2 * league) / (5 + 2)
+    assert context.number("B1", enters_at(3, "50_to_74")) == pytest.approx(
+        (1 + 2 * third) / (3 + 2), abs=1e-6
+    )
+    # At rank 1, six and six, and five of them had always entered.
+    first = (6 + 2 * league) / (6 + 2)
+    assert context.number("B1", enters_at(1, "95_or_more")) == pytest.approx(
+        (5 + 2 * first) / (5 + 2), abs=1e-6
+    )
+    # A cell nobody has been in is its rank's, and a rank nobody has been at is the league's.
+    assert context.number("B1", enters_at(3, "25_to_49")) == pytest.approx(third, abs=1e-6)
+    assert context.number("B1", enters_at(9, NEW_PLAYER)) == pytest.approx(league, abs=1e-6)
+    [cell] = [value for value in context.of("B1") if value.name == enters_at(3, "50_to_74")]
+    assert (cell.team_id, cell.player_id) == (None, None) and cell.sample == pytest.approx(5.0)
+
+
+def test_a_players_standing_tonight_is_from_the_games_he_was_available_for(paths: Paths) -> None:
+    lakers_played(paths, *ENTRY_GAMES)
+    context = build(paths)
+    # LeBron was available for five games. Rui entered three of six.
+    assert (of(context, "standing_minutes"), of(context, "standing_share")) == (30.0, 1.0)
+    assert (of(context, "standing_minutes", RUI), of(context, "standing_share", RUI)) == (5.0, 0.5)
+    # A player with no game has a standing, and it is missing.
+    assert of(context, "standing_minutes", NIKOLA) is None
+    assert "standing_share" in [value.name for value in context.of("B1") if value.player_id == NIKOLA]
+
+
+def test_the_chance_by_rank_is_as_of_the_latest_monday(paths: Paths) -> None:
+    lakers_played(paths, *ENTRY_GAMES)
+    before = build(paths, entry_k=2.0).number("B1", enters_at(3, "50_to_74"))
+    # A game of Monday the 19th waits for the next Monday, though a standing counts it at once.
+    add_game(paths, "0022500600", date(2026, 1, 19), LAKERS, CELTICS)
+    add_player_game(paths, "0022500600", RUI, LAKERS, seconds=600, starter=False)
+    after = build(paths, entry_k=2.0)
+    assert after.number("B1", enters_at(3, "50_to_74")) == before
+    assert of(after, "standing_share", RUI) == pytest.approx(4 / 7)
+
+
+def test_the_chance_by_rank_is_left_out_when_the_registry_switches_it_off(paths: Paths) -> None:
+    lakers_played(paths, *ENTRY_GAMES)
+    names = {value.name for value in build(paths, enter_by_rank=0.0).of("B1")}
+    assert names == {"minutes", "spread", "high_minutes", "entered_share"}
 
 
 def test_minutes_read_nothing_from_after_the_cutoff(paths: Paths) -> None:

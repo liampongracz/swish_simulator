@@ -24,7 +24,7 @@
 # only words does not. `swish features registry` shows the ID this file makes.
 
 # What changed from the registry before. It is written beside the feature set in model.feature_sets.
-description = "Step 1.3e's starters: the share of his games a player has started and his starts in each usual starter's absence (B2), and the share of returning starters who start (A3). Before it, minutes settled on 2024-25: recent workload's share of a player's minutes on a heavy night (B10) switched off, as it made the second nights worse, and the share through a listing (A1) kept. Before it: full-strength minutes (B3) with a half-life of 3 games and no pull toward last season, position left out of the shifts' prior (B4), and the positional minutes pool (B5) dropped. Team offense and defense (I1) pulled by k 8, from 15, as tuned on 2022-23 to 2024-25. Each team's adjustment to the chance of playing (A2) left out, as it was no better on 2024-25."
+description = "Step 1.3e: the share of his games a player has started and his starts in each usual starter's absence (B2), the share of returning starters who start (A3), a player's standing and the league's chance of entering by rank (B1), and a starter's ceiling for the projected five (B2). Before it, minutes settled on 2024-25: recent workload's share of a player's minutes on a heavy night (B10) switched off, as it made the second nights worse, and the share through a listing (A1) kept. Before it: full-strength minutes (B3) with a half-life of 3 games and no pull toward last season, position left out of the shifts' prior (B4), and the positional minutes pool (B5) dropped. Team offense and defense (I1) pulled by k 8, from 15, as tuned on 2022-23 to 2024-25. Each team's adjustment to the chance of playing (A2) left out, as it was no better on 2024-25."
 
 [features.A1]
 name = "Injury status"
@@ -173,7 +173,10 @@ definition = """
 For each player on either team's roster: the recency-weighted mean of his minutes in the games he \
 entered, of this season and last, how far they vary from game to game, and their high end, which \
 nine in ten of them were at or below. With them is the share of the games he was available for \
-that he entered."""
+that he entered. For the chance that he enters tonight there is his standing, which is his minutes a \
+game over the last 20 games he was available for, a game he didn't enter counting as none, with the \
+share of them he entered, and the league's chance of entering for each band of that share at each rank \
+by standing among the teammates available, refitted each Monday."""
 purpose = """
 The center and width of a player's minutes, and the chance a healthy reserve doesn't play. A player \
 whose minutes have risen over his last games should be projected nearer the new level than his \
@@ -185,10 +188,18 @@ prior = "His plain mean this season, or last season's until he has entered a gam
 # The recency-weighted mean is pulled toward the prior by this many games.
 k = 2
 models = ["minutes"]
+# Version 2 added a player's standing and the league's chance of entering by rank.
+version = 2
 
 [features.B1.tuned]
 # The offseason between last season's games and this season's counts as this many games.
 offseason_games = 8
+# Whether the chance of entering by rank is worked out and given: 1 for yes, 0 for no. With it off the
+# baseline takes a player's own share of games entered.
+enter_by_rank = 1
+# A rank's chance of entering is pulled toward the league's, and a band's at that rank toward the
+# rank's, by this many player-games.
+entry_k = 50
 
 [features.B2]
 name = "Starter"
@@ -216,6 +227,9 @@ version = 2
 [features.B2.tuned]
 # The offseason between last season's games and this season's counts as this many games.
 offseason_games = 8
+# Whether the baseline gives a starter's ceiling to the five projected to start: 1 for yes. With 0 it
+# goes to whoever started the last game he entered.
+projected_role = 1
 
 [features.B3]
 name = "Full-strength minutes"
