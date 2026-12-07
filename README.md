@@ -63,7 +63,10 @@ by position, the share of his minutes he plays in his first games back from an a
 listing and on a heavy night, and the baseline's minutes, scaled to the team's total under each
 player's ceiling. `swish backtest minutes` scores them against the season average and the last five
 games, overall, for the teams missing a regular, for the players in their first five games back and
-for those on a second night.
+for those on a second night. The first part of step 1.3e is built too: the five each team is
+projected to start, from its usual starters, who has started in each one's absence and a returning
+starter's chance to start. `swish backtest starters` scores them against the five who started the
+team's last game.
 
 The backtest has its first slice (step FB4): it walks past dates one at a time, each projected from what
 was known at the cutoff, scores the naive references, and compares two versions by resampling game

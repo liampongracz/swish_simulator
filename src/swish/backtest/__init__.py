@@ -18,6 +18,7 @@ from swish.backtest.scoring import (
     log_loss,
     mean,
     signed_error,
+    squared_error,
 )
 from swish.backtest.walk import Projection, Projector, Walked, cutoff_of, walk, walk_each
 
@@ -38,6 +39,7 @@ __all__ = [
     "log_loss",
     "mean",
     "signed_error",
+    "squared_error",
     "walk",
     "walk_each",
 ]

@@ -3,10 +3,11 @@
 ``references`` scores the naive references over a stretch of real dates, which gives the numbers each
 baseline step has to beat. ``baseline`` scores the baseline over the same kind of stretch and sets it
 against them. ``tune`` scores the baseline under each setting of one feature's numbers.
-``availability`` scores the chance that each player plays.
+``availability`` scores the chance that each player plays, ``minutes`` the baseline's minutes a step at
+a time, and ``starters`` the five each team is projected to start.
 """
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from datetime import date
 from typing import Annotated
 
@@ -35,7 +36,9 @@ from swish.backtest.scoring import (
     log_loss,
     mean,
     signed_error,
+    squared_error,
 )
+from swish.backtest.starters import fives, last_games_five, not_all, projected_five
 from swish.backtest.tune import HALF_LIFE, K, Setting, settings_to_try
 from swish.backtest.walk import (
     AFTERNOON,
@@ -45,6 +48,7 @@ from swish.backtest.walk import (
     MINUTES,
     PLAYER_TARGETS,
     RUNS,
+    STARTED,
     TOTAL,
     Walked,
     walk,
@@ -401,6 +405,96 @@ def availability_command(
         )
 
 
+_LAST_FIVE, _OURS = "last game's five", "the baseline"
+
+
+def _fives(name: str, rows: list[Scored]) -> str:
+    right, missed = mean(rows, lambda row: row.projected), mean(rows, not_all)
+    if right is None or missed is None:
+        return f"  {name:<18}nothing projected."
+    return (
+        f"  {name:<18}{len(rows):>6,} teams. {right:.3f} of the five started on average, and all five for "
+        f"{1 - missed:.1%} of the teams."
+    )
+
+
+def _fives_compared(ours: list[Scored], theirs: list[Scored]) -> Iterator[str]:
+    """The projected five against the last game's, on the starters each got wrong and on the teams
+    whose whole five wasn't right."""
+    wrong = compare_by_date(ours, theirs, absolute_error)
+    yield _compared(_OURS, _LAST_FIVE, wrong)
+    whole = compare_by_date(ours, theirs, not_all)
+    if whole is not None:
+        yield (
+            f"    In the share of teams without the whole five right: {whole.difference:+.3f} "
+            f"({whole.low:+.3f} to {whole.high:+.3f}). Better in {whole.wins:.1%} of them."
+        )
+
+
+@app.command("starters")
+def starters_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = AFTERNOON,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score the five each team is projected to start over a stretch of past dates.
+
+    For each regular season game from --from to --to, each team's five are projected from what was
+    known at the run's cutoff: its usual starters who can play, with the teammate who has started in
+    his absence in place of one who can't. They are set against the five who started, and beside
+    the naive reference, the five who started the team's last game.
+
+    Each is scored on how many of its five started, and on the share of teams whose whole five was
+    right. The baseline is compared with the reference on the teams both projected: a difference
+    below zero means it got fewer starters wrong. The same is then shown for the teams that were
+    missing a regular. A table sets the baseline's chance of starting against how often those
+    players started.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end, run = _day(first, "--from"), _day(last, "--to"), _run(run)
+    registry = read_registry(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        projectors = [last_games_five, projected_five(registry), regulars(registry)]
+        reference, ours, usual = walk_each(
+            db, start, end, run, projectors, [STARTED, AVAILABLE], holdout=holdout
+        )
+    if not ours.games:
+        raise BacktestError(f"No finished regular season game from {start} to {end} is in the database.")
+    typer.echo(
+        f"Walked {start} to {end} at the {run.replace('_', '-')} cutoff: {ours.games:,} games on "
+        f"{ours.dates:,} dates, with feature set {registry.feature_set_id}."
+    )
+    theirs, mine = fives(reference.of(STARTED)), fives(ours.of(STARTED))
+    typer.echo("Starters, for each team in each game:")
+    typer.echo(_fives(_LAST_FIVE, theirs))
+    typer.echo(_fives(_OURS, mine))
+    for line in _fives_compared(mine, theirs):
+        typer.echo(line)
+    short = {(row.game_id, row.team_id) for row in usual.of(AVAILABLE) if not row.actual}
+    typer.echo(
+        f"The same, for the {len(short):,} times a team was missing a regular. A regular had averaged "
+        f"{REGULAR_MINUTES:g} minutes or more in the season's games he played:"
+    )
+    theirs_short = [row for row in theirs if (row.game_id, row.team_id) in short]
+    mine_short = [row for row in mine if (row.game_id, row.team_id) in short]
+    typer.echo(_fives(_LAST_FIVE, theirs_short))
+    typer.echo(_fives(_OURS, mine_short))
+    for line in _fives_compared(mine_short, theirs_short):
+        typer.echo(line)
+    chances = ours.of(STARTED)
+    if chances:
+        typer.echo("The baseline's chance of starting, against how often those players started:")
+        typer.echo(f"  {'chance':<16}{'players':>9}{'mean chance':>14}{'started':>12}")
+        for band in calibration(chances):
+            span = f"{band.low:.0%} to {band.high:.0%}"
+            typer.echo(f"  {span:<16}{band.rows:>9,}{band.given:>14.1%}{band.happened:>12.1%}")
+
+
 def _values(text: str, option: str, *, none: bool = False) -> list[float | None]:
     """The numbers of a list such as 10,20,40. With ``none``, the word none is one of them."""
     values: list[float | None] = []
@@ -443,7 +537,9 @@ def tune_command(
     ] = None,
     by: Annotated[
         str,
-        typer.Option(help="The target the settings are listed by: margin, total, minutes or available."),
+        typer.Option(
+            help="The target the settings are listed by: margin, total, minutes, available or started."
+        ),
     ] = MARGIN,
     run: Annotated[str, _RUN] = AFTERNOON,
 ) -> None:
@@ -456,7 +552,8 @@ def tune_command(
 
     --by says what is scored. margin and total score the baseline's margin and total together, by
     absolute error. minutes scores the baseline's minutes for each player who played, by absolute
-    error. available scores each rostered player's chance of playing, by log loss.
+    error. available scores each rostered player's chance of playing, by log loss. started scores
+    each rostered player's chance of starting, by the square of how far it was from whether he did.
 
     Nothing is changed: a better setting goes into config/features.toml by hand. It reads the working
     copy of the database, so run `swish db copy` first. The season held back is always refused, since
@@ -464,14 +561,22 @@ def tune_command(
     """
     runtime: Runtime = context.obj
     start, end, run = _day(first, "--from"), _day(last, "--to"), _run(run)
-    if by not in (*GAME_TARGETS, MINUTES, AVAILABLE):
+    if by not in (*GAME_TARGETS, MINUTES, AVAILABLE, STARTED):
         raise BacktestError(
-            f"The settings are listed by {MARGIN} or by {TOTAL}, by {MINUTES} or by {AVAILABLE}, not by {by}."
+            f"The settings are listed by {MARGIN} or by {TOTAL}, by {MINUTES}, by {AVAILABLE} or by "
+            f"{STARTED}, not by {by}."
         )
     # What is projected under each setting, the targets scored, the loss, and how the scores are shown.
     project, targets, loss, places, scored = {
         MINUTES: (baseline_minutes, (MINUTES,), absolute_error, 3, "The baseline's mean absolute error"),
         AVAILABLE: (chance_of_playing, (AVAILABLE,), log_loss, 4, "The chance of playing's log loss"),
+        STARTED: (
+            projected_five,
+            (STARTED,),
+            squared_error,
+            4,
+            "The chance of starting's mean squared error",
+        ),
     }.get(by, (baseline, GAME_TARGETS, absolute_error, 3, "The baseline's mean absolute error"))
     grid: dict[str, list[float | None]] = {}
     if half_life is not None:

@@ -158,6 +158,41 @@ def test_a_player_below_ten_minutes_says_nothing_of_the_ramp(paths: Paths) -> No
     assert of(build(paths), "A3", "minutes_share", AUSTIN) == 1.0
 
 
+def benched(paths: Paths, player_id: int, *game_ids: str) -> None:
+    """Have a player come off the bench in some games he played."""
+    with visit(paths) as db:
+        for game_id in game_ids:
+            db.execute(
+                "UPDATE core.player_games SET is_starter = FALSE WHERE player_id = ? AND game_id = ?",
+                [player_id, game_id],
+            )
+
+
+def test_a_returning_starters_chance_to_start_is_the_share_of_such_players_who_did(paths: Paths) -> None:
+    # LeBron started, missed three games and came off the bench on his return. Austin, a starter,
+    # has missed the last three, so tonight would be his first game back.
+    played(paths, {LEBRON: "PXXXP", AUSTIN: "PPXXX", RUI: "PPXXX"})
+    benched(paths, LEBRON, "0022500580")
+    # Rui came off the bench before his absence: his return says nothing of who starts.
+    benched(paths, RUI, "0022500540", "0022500550")
+    context = build(paths)
+    # One returning starter, who didn't start: none of one, pulled toward the first game back over
+    # every length and that toward 1.
+    assert of(context, "A3", "start_share", AUSTIN) == pytest.approx(pulled((1, 0.0), (1, 0.0)), abs=1e-6)
+    assert "start_share" not in [value.name for value in context.of("A3") if value.player_id == RUI]
+    assert of(context, "A3", "minutes_share", RUI) is not None
+    # LeBron is in his second game back, which no starter has been in: he is taken to start.
+    assert of(context, "A3", "start_share") == 1.0
+
+
+def test_a_returning_starter_who_started_counts_toward_the_share(paths: Paths) -> None:
+    # LeBron came back off the bench and Nikola came back as a starter: one of two.
+    played(paths, {LEBRON: "PXXXP", NIKOLA: "PXXXP", AUSTIN: "PPXXX"})
+    benched(paths, LEBRON, "0022500580")
+    half = pulled((2, 0.5), (2, 0.5))
+    assert of(build(paths), "A3", "start_share", AUSTIN) == pytest.approx(half, abs=1e-6)
+
+
 # A1: playing through a listing.
 
 
