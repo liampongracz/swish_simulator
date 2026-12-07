@@ -11,8 +11,9 @@ cutoff, and give what the baseline makes of it.
   which is what step 1.3a's minutes start from. Scoring the two side by side says what the scaling
   adds.
 - ``minutes_steps``: the baseline's minutes built up a step at a time, each as a projector.
-- ``first_games_back`` and ``heavy_nights``: markers of the players in their first five games back
-  and on second nights, which the minutes are also scored on.
+- ``first_games_back``, ``listed_players`` and ``heavy_nights``: markers of the players in their
+  first five games back, playing through a listing and on second nights, which the minutes are also
+  scored on.
 """
 
 from collections.abc import Iterator, Sequence
@@ -137,6 +138,26 @@ def first_games_back(registry: Registry) -> Projector:
             for value in context_from(known, registry, game.game_id).of(_RAMP):
                 if value.name == "games_back" and value.number is not None and value.number <= RAMP_GAMES:
                     yield Projection(game.game_id, MINUTES, value.number, value.player_id)
+
+    return project
+
+
+def listed_players(registry: Registry) -> Projector:
+    """The players on the two rosters given a share of their minutes for a listing (A1) and not in
+    their first games back (A3), whose ramp is taken instead, each given 1. Like ``first_games_back``
+    it marks the players the minutes are scored on for listings."""
+
+    def project(known: Known, games: Sequence[Game]) -> Iterator[Projection]:
+        for game in games:
+            context = context_from(known, registry, game.game_id)
+            back = {
+                value.player_id
+                for value in context.of(_RAMP)
+                if value.name == "games_back" and value.number is not None and value.number <= RAMP_GAMES
+            }
+            for value in context.of(_LISTING):
+                if value.name == "minutes_share" and value.number is not None and value.player_id not in back:
+                    yield Projection(game.game_id, MINUTES, 1.0, value.player_id)
 
     return project
 

@@ -399,15 +399,15 @@ def full_strength_minutes(asked: Asked) -> Iterator[Value]:
 
     ``minutes`` is the recency-weighted mean of his minutes in the games he entered, of this season
     and last, each restated as a game at full strength: the shifts (B4) for the regular teammates who
-    were out of it are taken out. A game he played for another team counts as it was. The mean is
-    pulled by k games toward the plain mean of his restated minutes last season, where he has any.
-    It is missing for a player who has entered no game.
+    were out of it are taken out. A game he played for another team counts as it was. It is pulled
+    toward nothing: on 2024-25 a pull toward last season's level made the minutes worse at every
+    half-life tried. It is missing for a player who has entered no game.
 
     It can be below zero, for a player who plays only when a regular is out. The shifts for the
     regulars who sit tonight are added back to it, and the baseline gives no player less than a
     minute.
     """
-    game, k = asked.game, fits.penalty_of(asked)
+    game = asked.game
     half_life, offseason = asked.settings.half_life_games, asked.tuned("offseason_games")
     shifts: defaultdict[int, dict[int, float]] = defaultdict(dict)
     for value in asked.built["B4"]:
@@ -425,17 +425,13 @@ def full_strength_minutes(asked: Asked) -> Iterator[Value]:
         weights = recency_weights(
             games_ago([line.season for line in entered], game.season, offseason), half_life
         )
-        before = [
-            minutes for minutes, line in zip(restated, entered, strict=True) if line.season < game.season
-        ]
-        prior = tally(before, [1.0] * len(before)).rate
-        level = shrink(tally(restated, [1.0] * len(restated), weights), prior, k)
+        level = tally(restated, [1.0] * len(restated), weights)
         yield asked.value(
             "minutes",
-            None if level is None else round(level.rate, fits.DECIMALS),
+            None if level.rate is None else round(level.rate, fits.DECIMALS),
             team_id=player.team_id,
             player_id=player.player_id,
-            sample=None if level is None else round(level.sample, fits.DECIMALS),
+            sample=None if level.rate is None else round(level.sample, fits.DECIMALS),
         )
 
 
@@ -522,7 +518,8 @@ def workload_band(level: float | None) -> int:
 
 def _fit_workload(asked: Asked) -> dict[tuple[bool, int, bool, bool], Estimate]:
     """The share of his level a player plays on each kind of night, by his role and the band of his
-    level.
+    level. His role is whether he started the last game he played before the night, as tonight's is:
+    on a second night a rested starter's place is taken by a reserve, who plays far above his level.
 
     A share is the players' minutes over their levels on such nights, against the same over every
     night of their role and band. A player's level is an average over every kind of night, so the

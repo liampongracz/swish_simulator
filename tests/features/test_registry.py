@@ -18,7 +18,12 @@ from tests.helpers import copy_component_settings, make_paths
 
 def test_the_repositorys_registry_and_the_code_agree() -> None:
     registry = read_registry(repo_registry())
-    assert {declared.feature_id for declared in registry.features} == set(defined())
+    # Every feature the code defines is declared, and every one the registry hasn't dropped is built.
+    assert set(repo_registry().features) == set(defined())
+    dropped = {
+        feature_id for feature_id, entry in repo_registry().features.items() if entry.status == "dropped"
+    }
+    assert {declared.feature_id for declared in registry.features} == set(defined()) - dropped
     assert registry.feature_set_id == feature_set_id(repo_registry())
     assert registry.feature_set_id.startswith("fs_") and len(registry.feature_set_id) == 15
 

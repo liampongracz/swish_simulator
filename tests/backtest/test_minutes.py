@@ -11,6 +11,7 @@ from swish.backtest.baseline import (
     baseline_minutes,
     first_games_back,
     heavy_nights,
+    listed_players,
     minutes_steps,
     recent_minutes,
 )
@@ -23,7 +24,15 @@ from swish.features import build_context, read_registry
 from swish.models import player_minutes
 from tests.backtest.test_baseline import run
 from tests.backtest.test_walk import add_game
-from tests.features.helpers import LAKERS, NUGGETS, add_player_game, add_roster_spell, eastern, repo_registry
+from tests.features.helpers import (
+    LAKERS,
+    NUGGETS,
+    add_injury_row,
+    add_player_game,
+    add_roster_spell,
+    eastern,
+    repo_registry,
+)
 from tests.helpers import repo_paths
 
 LEBRON, AUSTIN, RUI = 11, 12, 13
@@ -111,16 +120,16 @@ def test_the_minutes_command_scores_each_step_against_the_one_before_and_the_las
     registry = read_registry(repo_registry())
     steps = minutes_steps(repo_registry())
     projectors = [season_average, last_five, *(projector for _, projector in steps)]
-    markers = [first_games_back(registry), heavy_nights(registry)]
+    markers = [first_games_back(registry), listed_players(registry), heavy_nights(registry)]
     with visit(paths) as db:
-        *walked, back, second = walk_each(db, MONDAY, SUNDAY, AFTERNOON, [*projectors, *markers], [MINUTES])
+        *walked, back, listed, second = walk_each(
+            db, MONDAY, SUNDAY, AFTERNOON, [*projectors, *markers], [MINUTES]
+        )
     names = ("season average", "last five games", *(name for name, _ in steps))
     assert names[2:] == (
         "recent minutes",
         "scaled minutes",
         "with the shifts",
-        "with position",
-        "with the pool",
         "with the ramp",
         "with listings",
         "the baseline",
@@ -173,10 +182,28 @@ def test_the_minutes_command_scores_each_step_against_the_one_before_and_the_las
         "in the season's games he played:",
         *by_step([[row for row in one.rows if (row.game_id, row.team_id) in short] for one in walked]),
         *marked(back, "players in their first five games back from an absence of three games or more"),
+        *marked(
+            listed, "players listed as doubtful, questionable or probable, outside their first games back,"
+        ),
         *marked(second, "players on the second night of a back-to-back"),
     ]
     # The two teammates of each of them who played.
-    assert lines[29].startswith("  season average        4 projected.")
+    assert lines[23].startswith("  season average        4 projected.")
+
+
+def test_the_listed_players_are_those_given_a_share_for_their_listing(paths: Paths) -> None:
+    # Austin was listed as questionable on Wednesday morning, and Rui as out.
+    for player_id, name, status in (
+        (AUSTIN, "Reaves, Austin", "questionable"),
+        (RUI, "Hachimura, Rui", "out"),
+    ):
+        add_injury_row(
+            paths, eastern(WEDNESDAY, 8), WEDNESDAY_GAME, LAKERS, name, status, player_id=player_id
+        )
+    registry = read_registry(repo_registry())
+    with visit(paths) as db:
+        [listed] = walk_each(db, MONDAY, SUNDAY, AFTERNOON, [listed_players(registry)], [MINUTES])
+    assert {(row.game_id, row.player_id) for row in listed.rows} == {(WEDNESDAY_GAME, AUSTIN)}
 
 
 def test_the_minutes_are_built_up_by_the_steps_the_registry_uses() -> None:
@@ -187,27 +214,34 @@ def test_the_minutes_are_built_up_by_the_steps_the_registry_uses() -> None:
         return [name for name, _ in minutes_steps(given)]
 
     shifts, pool = features.features["B4"], features.features["B5"]
-    by_room = shifts.model_copy(update={"tuned": shifts.tuned | {"position_weight": 0.0}})
-    dropped = pool.model_copy(update={"status": "dropped"})
+    by_position = shifts.model_copy(update={"tuned": shifts.tuned | {"position_weight": 1.0}})
+    pooled = pool.model_copy(update={"status": "candidate"})
     first = ["recent minutes", "scaled minutes"]
     shares = ["with the ramp", "with listings", "the baseline"]
-    assert names() == [*first, "with the shifts", "with position", "with the pool", *shares]
-    # With no pool, the step before the shares is the one with position. With no position in the
-    # prior, the pool is the one step after the shifts.
-    assert names(B5=dropped) == [*first, "with the shifts", "with position", *shares]
-    assert names(B4=by_room) == [*first, "with the shifts", "with the pool", *shares]
-    assert names(B4=by_room, B5=dropped) == [*first, "with the shifts", *shares]
+    # The registry has left position out of the prior and dropped the pool.
+    assert names() == [*first, "with the shifts", *shares]
+    # With both, each is a step. With no pool, the step before the shares is the one with position.
+    # With no position in the prior, the pool is the one step after the shifts.
+    assert names(B4=by_position, B5=pooled) == [
+        *first,
+        "with the shifts",
+        "with position",
+        "with the pool",
+        *shares,
+    ]
+    assert names(B4=by_position) == [*first, "with the shifts", "with position", *shares]
+    assert names(B5=pooled) == [*first, "with the shifts", "with the pool", *shares]
     # Each of step 1.3d's shares the registry doesn't use is left out, and the last step in use is the
     # baseline.
     ramp, listing, workload = (features.features[feature_id] for feature_id in ("A3", "A1", "B10"))
     no_ramp = ramp.model_copy(update={"status": "dropped"})
     no_listing = listing.model_copy(update={"tuned": listing.tuned | {"listing_minutes": 0.0}})
     no_workload = workload.model_copy(update={"status": "dropped"})
-    before = [*first, "with the shifts", "with position", "with the pool"]
+    before = [*first, "with the shifts"]
     assert names(A3=no_ramp) == [*before, "with listings", "the baseline"]
     assert names(B10=no_workload) == [*before, "with the ramp", "the baseline"]
     assert names(A1=no_listing, B10=no_workload) == [*before, "the baseline"]
-    assert names(A3=no_ramp, A1=no_listing, B10=no_workload, B5=dropped) == [
+    assert names(A3=no_ramp, A1=no_listing, B10=no_workload, B5=pooled) == [
         *first,
         "with the shifts",
         "the baseline",

@@ -24,7 +24,7 @@
 # only words does not. `swish features registry` shows the ID this file makes.
 
 # What changed from the registry before. It is written beside the feature set in model.feature_sets.
-description = "Full-strength minutes (B3) with a half-life of 4 games, from 15, as tuned on 2024-25. Before it, step 1.3d added return from absence (A3), the share of minutes played through a listing (A1, version 2) and recent workload (B10). Team offense and defense (I1) pulled by k 8, from 15, as tuned on 2022-23 to 2024-25. Each team's adjustment to the chance of playing (A2) left out, as it was no better on 2024-25."
+description = "Minutes tuned on 2024-25: full-strength minutes (B3) with a half-life of 3 games and no pull toward last season, position left out of the shifts' prior (B4), the positional minutes pool (B5) dropped, and recent workload (B10, version 2) fitted by the role a player had before the night. Before it, step 1.3d added return from absence (A3), the share of minutes played through a listing (A1, version 2) and recent workload. Team offense and defense (I1) pulled by k 8, from 15, as tuned on 2022-23 to 2024-25. Each team's adjustment to the chance of playing (A2) left out, as it was no better on 2024-25."
 
 [features.A1]
 name = "Injury status"
@@ -212,12 +212,12 @@ Separates a player's normal role from minutes inflated by teammates' absences. A
 been starting in a regular's place should go back to a reserve's minutes when the regular returns."""
 sources = ["known_schedule", "known_games", "known_player_games", "known_rosters"]
 window = "This season and the one before"
-# Tuned on 2024-25: 4 games was better than 15 by 0.154 minutes in every resample, and 8 was between.
-half_life_games = 4
-prior = "The plain mean of his restated minutes last season, where he has any."
-# The recency-weighted mean is pulled toward the prior by this many games.
-k = 3
+# Tuned on 2024-25, with no pull: 3 games was best, 2 and 4 within 0.02 of it, and each was better
+# than the design's 15 with a pull of 3 games toward last season's level in every resample.
+half_life_games = 3
 models = ["minutes"]
+# Version 2 has no pull toward last season's level, which made the minutes worse at every half-life.
+version = 2
 
 [features.B3.tuned]
 # The offseason between last season's games and this season's counts as this many games.
@@ -252,8 +252,9 @@ offseason_games = 8
 # starts from nothing, and the baseline's scaling alone makes the minutes good.
 prior_share = 1.0
 # How much position counts in the prior: a teammate's room counts by his overlap with the absent
-# regular's positions, raised to this power. With 0 position isn't used.
-position_weight = 1.0
+# regular's positions, raised to this power. With 0 position isn't used. It is 0, from 1, as on
+# 2024-25 position in the prior was no better (better in 46% of resamples).
+position_weight = 0.0
 
 [features.B5]
 name = "Positional minutes pool"
@@ -269,6 +270,9 @@ sources = ["known_schedule", "known_games", "known_player_games", "known_rosters
 window = "This season and the one before, as of the latest Monday"
 half_life_games = 20
 models = ["minutes"]
+# Dropped on 2024-25: holding a team's minutes to its usual range by position made them worse
+# (better in 4.9% of resamples, and 6.0% for the teams missing a regular).
+status = "dropped"
 
 [features.B5.tuned]
 # The offseason between last season's games and this season's counts as this many games.
@@ -295,6 +299,9 @@ prior = "A share of 1: no change on a heavy night."
 # A share is pulled toward 1 by this many player-nights.
 k = 30
 models = ["minutes"]
+# Version 2 fits the shares by whether a player started his last game, as they are given tonight, not
+# by whether he started the night itself.
+version = 2
 
 [features.G1]
 name = "Rest"
