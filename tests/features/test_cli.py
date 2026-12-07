@@ -60,7 +60,8 @@ def test_the_registry_command_lists_each_feature_and_names_the_feature_set(paths
     lines = run("registry").splitlines()
     assert lines[0] == f"Feature set {registry.feature_set_id}: {registry.description}"
     assert "  G1  Rest                        stage 1  candidate  version 1  Current" in lines
-    assert lines[-1] == f"{len(registry.features)} built."
+    # The registry has dropped one feature, B5, which is listed and not built.
+    assert lines[-1] == f"{len(registry.features)} built, 1 dropped."
 
 
 def test_the_build_command_says_what_it_built_and_writes_the_feature_set_down(paths: Paths) -> None:
@@ -136,8 +137,8 @@ def test_the_leaks_command_says_what_it_took_out_and_that_no_feature_changed(pat
         "  pregame.lineups           nothing later",
         "  ref.rosters               nothing later",
         # G1 gives 8 values, G4 3, I1 5 and I2 4. With nobody on a roster, A1 and A2 give 1 each
-        # and B2 gives 2. B5 gives 9 for each team, each missing, and B10 gives 2 for each team.
-        "No feature changed: 46 values came out the same all three times.",
+        # and B2 gives 2. B10 gives 2 for each team. B5 is dropped and gives none.
+        "No feature changed: 28 values came out the same all three times.",
     ]
     with visit(paths) as db:
         assert db.execute("SELECT count(*) FROM market.odds").fetchall() == [(1,)]
@@ -170,8 +171,8 @@ def test_the_leaks_command_says_when_it_had_nothing_later_to_take_out(paths: Pat
     assert lines[3] == "Took out what was learned after the cutoff: 0 rows."
     assert lines[-2:] == [
         # G1 gives 8 values, G4 3, I1 5 and I2 4. With nobody on a roster, A1 and A2 give 1 each
-        # and B2 gives 2. B5 gives 9 for each team, each missing, and B10 gives 2 for each team.
-        "No feature changed: 46 values came out the same all three times.",
+        # and B2 gives 2. B10 gives 2 for each team. B5 is dropped and gives none.
+        "No feature changed: 28 values came out the same all three times.",
         "But nothing in the database was learned after this cutoff, so the check couldn't have shown "
         "a feature reading past it. Run it again with an earlier cutoff.",
     ]

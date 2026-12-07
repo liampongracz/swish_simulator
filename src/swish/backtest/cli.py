@@ -14,7 +14,14 @@ import typer
 
 from swish.backtest import references
 from swish.backtest.availability import chance_of_playing, league_rate, regulars, steps
-from swish.backtest.baseline import baseline, baseline_minutes, first_games_back, heavy_nights, minutes_steps
+from swish.backtest.baseline import (
+    baseline,
+    baseline_minutes,
+    first_games_back,
+    heavy_nights,
+    listed_players,
+    minutes_steps,
+)
 from swish.backtest.errors import BacktestError
 from swish.backtest.market import closing_lines, scored_lines
 from swish.backtest.scoring import (
@@ -222,7 +229,8 @@ def minutes_command(
 
     The same is then shown for the teams that were missing a regular, which is where the shifts for
     absent teammates are judged, for the players in their first five games back from an absence,
-    where the ramp is, and for the players on the second night of a back-to-back, where workload is.
+    where the ramp is, for the players listed as doubtful, questionable or probable outside a ramp,
+    where listings are, and for the players on the second night of a back-to-back, where workload is.
 
     It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
     Dates in the season held back are refused without --holdout.
@@ -238,9 +246,10 @@ def minutes_command(
             *(projector for _, projector in steps),
             regulars(registry),
             first_games_back(registry),
+            listed_players(registry),
             heavy_nights(registry),
         ]
-        *walked, usual, back, second = walk_each(
+        *walked, usual, back, listed, second = walk_each(
             db, start, end, run, projectors, [MINUTES, AVAILABLE], holdout=holdout
         )
     ours = walked[-1]
@@ -266,6 +275,7 @@ def minutes_command(
     _minutes_by_step(names, walked, rows, missing=False)
     for marked, words in (
         (back, "players in their first five games back from an absence of three games or more"),
+        (listed, "players listed as doubtful, questionable or probable, outside their first games back,"),
         (second, "players on the second night of a back-to-back"),
     ):
         keys = {(row.game_id, row.player_id) for row in marked.of(MINUTES)}

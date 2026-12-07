@@ -698,10 +698,12 @@ TEAM_NIGHTS = """
 
 # B10. What players played on each kind of night against what they had been playing, over the games of
 # some seasons before a day, the preseason's left out. A player's level is the minutes he had averaged
-# in the season's games he played before the night. Each group is whether the players started, a band of
-# their level, whether the night was the team's second of a back-to-back, and whether it was its third
-# game in four nights, with the player-games, their minutes and their levels. A night below the first
-# band is left out. The parameters are the first and last season, twice, the day, and the list of the
+# in the season's games he played before the night, and his role is whether he started the last game he
+# played before it, as the feature gives it tonight: whether he started the night itself isn't known
+# before the tip. Each group is the players' role, a band of their level, whether the night was the
+# team's second of a back-to-back, and whether it was its third game in four nights, with the
+# player-games, their minutes and their levels. A night below the first band, or a player's first game,
+# is left out. The parameters are the first and last season, twice, the day, and the list of the
 # bands' starts.
 MINUTES_BY_SCHEDULE = """
     WITH nights AS (
@@ -716,7 +718,10 @@ MINUTES_BY_SCHEDULE = """
     ),
     lines AS (
         SELECT
-            line.game_id, line.team_id, coalesce(line.is_starter, FALSE) AS started,
+            line.game_id, line.team_id,
+            lag(coalesce(line.is_starter, FALSE)) OVER (
+                PARTITION BY line.player_id ORDER BY line.game_date, line.game_id
+            ) AS started,
             line.seconds / 60.0 AS minutes,
             avg(line.seconds) OVER (
                 PARTITION BY line.player_id, line.season ORDER BY line.game_date, line.game_id
@@ -737,7 +742,7 @@ MINUTES_BY_SCHEDULE = """
             lines.minutes, lines.level
         FROM lines
         LEFT JOIN nights ON nights.game_id = lines.game_id AND nights.team_id = lines.team_id
-        WHERE lines.level IS NOT NULL
+        WHERE lines.level IS NOT NULL AND lines.started IS NOT NULL
     )
     SELECT
         started, band, second_night, third_in_four, count(*) AS games, sum(minutes) AS minutes,

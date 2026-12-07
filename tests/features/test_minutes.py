@@ -64,13 +64,14 @@ def build(
 ) -> Context:
     """Tonight's context, with B1's numbers changed, and B3's, B4's and B5's where given. For B1 a
     half-life of one game makes each game count half as much as the one after it, and hardly any k
-    leaves the mean as it is. For B5 every game counts alike."""
+    leaves the mean as it is. For B5 every game counts alike, and it is built though the registry has
+    dropped it."""
     numbers: dict[str, float | None] = {"half_life_games": 1, "k": 1e-9, "offseason_games": 2.0}
     registry = settings(
         B1=numbers | recent,
         B3=EVENLY | (full or {}),
         B4=NO_PRIOR | (shifts or {}),
-        B5={"half_life_games": None, "offseason_games": 2.0} | (pool or {}),
+        B5={"half_life_games": None, "offseason_games": 2.0, "status": "candidate", **(pool or {})},
     )
     with visit(paths) as db:
         return build_context(db, paths, read_registry(registry), GAME, cutoff, cached=False)
@@ -381,7 +382,7 @@ def test_the_prior_counts_a_teammates_room_by_how_far_he_plays_the_regulars_posi
 ) -> None:
     lakers_played(paths, (36, 30, 10), (36, 30, 10), (36, 30, 16))
     two_guards_and_a_big(paths)
-    context = build(paths, shifts={"k": 1e9, "prior_share": 1.0})
+    context = build(paths, shifts={"k": 1e9, "prior_share": 1.0, "position_weight": 1.0})
     lebron, austin, rui = (position_of(context, player) for player in (LEBRON, AUSTIN, RUI))
     near, far = overlap(austin, lebron), overlap(rui, lebron)
     assert far < near
@@ -454,16 +455,16 @@ def test_full_strength_minutes_take_the_shifts_out_of_the_games_a_regular_missed
     assert of(plain, "minutes", AUSTIN, "B3") == pytest.approx(32.0, abs=1e-5)
 
 
-def test_full_strength_minutes_are_pulled_toward_last_seasons_by_k_games(paths: Paths) -> None:
+def test_full_strength_minutes_are_not_pulled_toward_last_seasons(paths: Paths) -> None:
     lakers_played(paths, (36, 20, 10), season=2024)
     lakers_played(paths, (36, 30, 10), (36, 30, 10))
-    # Austin's three games count alike: (20 + 30 + 30) / 3.
+    # Austin's three games count alike: (20 + 30 + 30) / 3. Last season's game is only an older game,
+    # and any k the registry gives is not used.
     assert of(build(paths), "minutes", AUSTIN, "B3") == pytest.approx(80 / 3, abs=1e-5)
-    # Last season's level is 20, and counts as three more games: (80 + 3 x 20) / 6.
-    pulled = build(paths, full={"k": 3.0})
-    assert of(pulled, "minutes", AUSTIN, "B3") == pytest.approx(140 / 6, abs=1e-5)
-    [value] = [one for one in pulled.of("B3") if one.player_id == AUSTIN]
-    assert value.sample == pytest.approx(6.0, abs=1e-5)
+    unpulled = build(paths, full={"k": 3.0})
+    assert of(unpulled, "minutes", AUSTIN, "B3") == pytest.approx(80 / 3, abs=1e-5)
+    [value] = [one for one in unpulled.of("B3") if one.player_id == AUSTIN]
+    assert value.sample == pytest.approx(3.0, abs=1e-5)
     # With a half-life of one game and an offseason of two, last season's game is four games old:
     # (30 + 15 + 20 / 16) / (1 + 1/2 + 1/16).
     recent = build(paths, full={"half_life_games": 1})

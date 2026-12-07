@@ -155,8 +155,9 @@ def test_a_context_for_a_stage_holds_the_features_that_have_entered_by_then(
     plant(monkeypatch, "H1", one_value())
     settings = registry_with({"A9": entry(stage=2), "H1": entry(stage=3)})
     # Every feature of the repository's own registry enters at stage 1. A3, A4, B1, B3, B4 and P3
-    # give a value only for a team with a player on its roster, and this game's teams have none.
-    first = set(repo_registry().features) - {"A3", "A4", "B1", "B3", "B4", "P3"}
+    # give a value only for a team with a player on its roster, and this game's teams have none. B5
+    # is dropped and isn't built.
+    first = set(repo_registry().features) - {"A3", "A4", "B1", "B3", "B4", "B5", "P3"}
     for stage, features in ((1, first), (2, first | {"A9"}), (3, first | {"A9", "H1"})):
         context = build(paths, settings, stage=stage)
         assert {value.feature for value in context.values} == features and context.stage == stage

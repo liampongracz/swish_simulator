@@ -282,6 +282,27 @@ def test_a_reserves_share_is_fitted_apart_from_a_starters(paths: Paths) -> None:
     assert of(context, "B10", "minutes_share", AUSTIN) == pytest.approx(pulled((4, 1.0)), abs=1e-6)
 
 
+def test_a_spot_start_counts_in_the_role_the_player_had_before_the_night(paths: Paths) -> None:
+    # Rui and Aaron come off the bench, but on the second night, the 13th, Rui started and played 36.
+    days = {"0022500500": 5, "0022500530": 9, "0022500560": 12, "0022500565": 13, "0022500600": 19}
+    for game_id, day in days.items():
+        add_game(paths, game_id, date(2026, 1, day), LAKERS, NUGGETS)
+        for team, players in ROSTER.items():
+            for player in players:
+                spot = (player, day) == (RUI, 13)
+                minutes = 36 if spot else 30
+                starter = spot or player not in (RUI, AARON)
+                add_player_game(paths, game_id, player, team, seconds=60 * minutes, starter=starter)
+    context = build(paths)
+    # Whether he would start wasn't known before the tip, so his night counts with the reserves', as
+    # he came off the bench the night before: 66 of their 60 on the second night, and 186 of 180 over
+    # every night. The starters played every night alike.
+    assert of(context, "B10", "minutes_share", RUI) == pytest.approx(
+        pulled((2, (66 / 60) / (186 / 180))), abs=1e-6
+    )
+    assert of(context, "B10", "minutes_share", AUSTIN) == pytest.approx(pulled((4, 1.0)), abs=1e-6)
+
+
 def test_the_bands_of_a_players_level() -> None:
     assert [workload_band(level) for level in (None, 9.9, 10.0, 19.9, 20.0, 30.0, 44.0)] == [
         0,
