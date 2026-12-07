@@ -57,6 +57,9 @@ WORKLOAD_DAYS = (3, 7)
 WORKLOAD_BANDS = ((10.0, "10_to_19"), (20.0, "20_to_29"), (30.0, "30_or_more"))
 # A night is the team's third game in four nights when it played this many in the three days before.
 THIRD_IN_FOUR = 2
+# B10's switch for the share of a player's minutes on a heavy night. At 0 the share isn't given, and the
+# schedule and the minutes of the days before still are.
+WORKLOAD_MINUTES = "workload_minutes"
 
 
 def without(player_id: int) -> str:
@@ -565,7 +568,7 @@ def _fit_workload(asked: Asked) -> dict[tuple[bool, int, bool, bool], Estimate]:
     return found
 
 
-@feature("B10")
+@feature("B10", tuned=(WORKLOAD_MINUTES,))
 def recent_workload(asked: Asked) -> Iterator[Value]:
     """Recent workload: how heavy tonight's schedule is for each team, and how much each player on the
     two rosters has been playing.
@@ -578,7 +581,7 @@ def recent_workload(asked: Asked) -> Iterator[Value]:
     ``minutes_share`` is for a player of at least 10 minutes a game this season: the share of his
     level that players of his role, by whether they started their last game, and of about his level
     have played on tonight's kind of night, against what they played over all nights. It is fitted
-    across the league each Monday.
+    across the league each Monday, and given only where the registry has ``workload_minutes`` in use.
     """
     game, day = asked.game, asked.game.game_date
     heavy: dict[int, tuple[bool, bool]] = {}
@@ -587,7 +590,7 @@ def recent_workload(asked: Asked) -> Iterator[Value]:
         heavy[team_id] = (bool(second), third)
         yield asked.value("second_night", float(bool(second)), team_id=team_id)
         yield asked.value("third_in_four", float(third), team_id=team_id)
-    shares = fits.fitted_once(asked, _fit_workload)
+    shares = fits.fitted_once(asked, _fit_workload) if asked.tuned(WORKLOAD_MINUTES) != 0 else {}
     for player in _tonight(asked):
         team_id, player_id = player.team_id, player.player_id
         for days in WORKLOAD_DAYS:

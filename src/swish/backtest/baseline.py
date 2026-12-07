@@ -22,6 +22,7 @@ from swish.backtest.walk import MARGIN, MINUTES, TOTAL, Projection, Projector
 from swish.common import FeatureSettings, FeaturesSettings
 from swish.features import Game, Registry, context_from, read_registry
 from swish.features.availability import LISTING_MINUTES, RAMP_GAMES
+from swish.features.minutes import WORKLOAD_MINUTES
 from swish.features.known import Known
 from swish.models import player_minutes, team_scores
 
@@ -100,8 +101,9 @@ def minutes_steps(features: FeaturesSettings) -> list[tuple[str, Projector]]:
     if listing is not None and listing.status != "dropped" and listing.tuned.get(LISTING_MINUTES, 0) != 0:
         off = listing.model_copy(update={"tuned": listing.tuned | {LISTING_MINUTES: 0.0}})
         added.append(("with listings", _LISTING, off))
-    if workload is not None and workload.status != "dropped":
-        added.append(("with workload", _WORKLOAD, workload.model_copy(update={"status": "dropped"})))
+    if workload is not None and workload.status != "dropped" and workload.tuned.get(WORKLOAD_MINUTES, 0) != 0:
+        off = workload.model_copy(update={"tuned": workload.tuned | {WORKLOAD_MINUTES: 0.0}})
+        added.append(("with workload", _WORKLOAD, off))
     shares_off = entries | {feature_id: off for _, feature_id, off in added}
 
     shifts, pool = shares_off.get(_SHIFTS), shares_off.get(_POOL)

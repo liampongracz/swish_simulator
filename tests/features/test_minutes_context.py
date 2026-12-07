@@ -50,7 +50,8 @@ def paths(home: Path) -> Paths:
 
 
 def build(paths: Paths, cutoff: datetime = AFTERNOON, **changes: dict[str, object]) -> Context:
-    registry = read_registry(settings(**({"A1": {"k": K}, "A3": {"k": K}, "B10": {"k": K}} | changes)))
+    shares = {"A1": {"k": K}, "A3": {"k": K}, "B10": {"k": K, "workload_minutes": 1.0}}
+    registry = read_registry(settings(**(shares | changes)))
     with visit(paths) as db:
         return build_context(db, paths, registry, GAME, cutoff, cached=False)
 
@@ -301,6 +302,21 @@ def test_a_spot_start_counts_in_the_role_the_player_had_before_the_night(paths: 
         pulled((2, (66 / 60) / (186 / 180))), abs=1e-6
     )
     assert of(context, "B10", "minutes_share", AUSTIN) == pytest.approx(pulled((4, 1.0)), abs=1e-6)
+
+
+def test_the_workload_share_is_left_out_when_the_registry_switches_it_off(paths: Paths) -> None:
+    days = {"0022500500": 5, "0022500530": 9, "0022500560": 12, "0022500565": 13, "0022500600": 19}
+    for game_id, day in days.items():
+        add_game(paths, game_id, date(2026, 1, day), LAKERS, NUGGETS)
+        for team, players in ROSTER.items():
+            for player in players:
+                add_player_game(paths, game_id, player, team, seconds=60 * 30)
+    context = build(paths, B10={"k": K, "workload_minutes": 0.0})
+    assert of(context, "B10", "minutes_share", AUSTIN) is None
+    # The night and the minutes of the days before are still given. Tonight follows last night's game,
+    # the 19th, where he played 30.
+    assert context.number("B10", "second_night", team_id=LAKERS) == 1.0
+    assert of(context, "B10", "minutes_3_days", AUSTIN) == 30.0
 
 
 def test_the_bands_of_a_players_level() -> None:
