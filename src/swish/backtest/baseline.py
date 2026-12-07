@@ -22,8 +22,8 @@ from swish.backtest.walk import MARGIN, MINUTES, TOTAL, Projection, Projector
 from swish.common import FeatureSettings, FeaturesSettings
 from swish.features import Game, Registry, context_from, read_registry
 from swish.features.availability import LISTING_MINUTES, RAMP_GAMES
-from swish.features.minutes import WORKLOAD_MINUTES
 from swish.features.known import Known
+from swish.features.minutes import WORKLOAD_MINUTES
 from swish.models import player_minutes, team_scores
 
 _RECENT, _SHIFTS, _POOL = "B1", "B4", "B5"
