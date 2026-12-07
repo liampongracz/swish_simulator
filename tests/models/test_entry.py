@@ -1,0 +1,71 @@
+"""Who enters: a player's chance of entering for his rank tonight, checked by hand."""
+
+from datetime import date
+
+import pytest
+
+from swish.features import Context, Game, Value
+from swish.features.minutes import NEW_PLAYER, enters_at
+from swish.models import chance_at, entry_chances
+from tests.features.helpers import LAKERS, NUGGETS, eastern
+
+GAME = Game(
+    "0022500615",
+    2025,
+    "regular",
+    date(2026, 1, 20),
+    eastern(date(2026, 1, 20), 21),
+    NUGGETS,
+    LAKERS,
+    1,
+    False,
+)
+ALWAYS, OFTEN = "95_or_more", "50_to_74"
+# The league's chance of entering: one who nearly always enters does at any rank, and one who enters
+# half the time does less often the further down he is.
+TABLE = {(1, ALWAYS): 1.0, (2, ALWAYS): 0.98, (3, ALWAYS): 0.9}
+TABLE |= {(1, OFTEN): 0.9, (2, OFTEN): 0.8, (3, OFTEN): 0.5, (4, OFTEN): 0.3, (4, NEW_PLAYER): 0.1}
+
+
+def test_a_chance_at_a_rank_between_two_is_taken_between_theirs() -> None:
+    assert chance_at(TABLE, 2, OFTEN) == 0.8
+    assert chance_at(TABLE, 2.25, OFTEN) == pytest.approx(0.75 * 0.8 + 0.25 * 0.5)
+    # A band with no chance at the next rank keeps the one it has, and one with neither has none.
+    assert chance_at(TABLE, 3.5, ALWAYS) == 0.9
+    assert chance_at(TABLE, 1, NEW_PLAYER) is None
+    # A rank past the last is the last.
+    assert chance_at({(15, OFTEN): 0.2}, 17.4, OFTEN) == 0.2
+
+
+def context(playing: dict[int, float]) -> Context:
+    """Four Lakers: two who always enter, then two who enter half the time, by minutes. ``playing``
+    is each one's chance of playing where he isn't sure to."""
+    values = [Value("B1", enters_at(rank, band), number=chance) for (rank, band), chance in TABLE.items()]
+    for player_id, minutes, share in ((11, 34.0, 1.0), (12, 30.0, 1.0), (13, 12.0, 0.6), (14, 6.0, 0.5)):
+        values.append(Value("B1", "standing_minutes", team_id=LAKERS, player_id=player_id, number=minutes))
+        values.append(Value("B1", "standing_share", team_id=LAKERS, player_id=player_id, number=share))
+    # A Laker with no game yet stands behind them all.
+    values.append(Value("B1", "standing_minutes", team_id=LAKERS, player_id=15, number=None))
+    values.append(Value("B1", "standing_share", team_id=LAKERS, player_id=15, number=None))
+    for player_id, chance in playing.items():
+        values.append(Value("A2", "chance", team_id=LAKERS, player_id=player_id, number=chance))
+    return Context(GAME, eastern(date(2026, 1, 20), 17), "fs_test", 1, tuple(values))
+
+
+def test_with_everyone_sure_to_play_a_player_has_the_chance_of_his_place() -> None:
+    assert entry_chances(context({})) == {11: 1.0, 12: 0.98, 13: 0.5, 14: 0.3}
+
+
+def test_a_teammate_ahead_who_may_sit_moves_a_player_up_by_the_chance_that_he_does() -> None:
+    # The second man is at 0.25 to play. The third stands at 2.25 and the fourth at 3.25.
+    found = entry_chances(context({12: 0.25}))
+    assert found[11] == 1.0 and found[12] == 0.98
+    assert found[13] == pytest.approx(0.75 * 0.8 + 0.25 * 0.5)
+    assert found[14] == pytest.approx(0.75 * 0.5 + 0.25 * 0.3)
+    # The new player, fifth of five, stands at 4.25: past the last rank the table has for him.
+    assert found[15] == 0.1
+
+
+def test_a_context_with_no_chance_by_rank_gives_nothing() -> None:
+    values = (Value("B1", "entered_share", team_id=LAKERS, player_id=11, number=1.0),)
+    assert entry_chances(Context(GAME, eastern(date(2026, 1, 20), 17), "fs_test", 1, values)) == {}

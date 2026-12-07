@@ -20,10 +20,11 @@ minutes of them, scaled to the team's total. B12 comes with the overrides.
 """
 
 import math
-from collections import defaultdict
-from collections.abc import Iterator, Sequence
+from collections import defaultdict, deque
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
+from itertools import groupby
 
 from swish.features import fits, queries
 from swish.features.arithmetic import (
@@ -31,6 +32,7 @@ from swish.features.arithmetic import (
     Estimate,
     Tally,
     games_ago,
+    layered,
     recency_weights,
     shrink,
     spread,
@@ -51,6 +53,30 @@ REGULAR_MINUTES = 20.0
 
 _WITHOUT = "without_"
 _STARTS_WITHOUT = "starts_without_"
+# B1. Whether a player enters a game he is available for is fitted across the league by where he
+# stands on his team that night. A player's standing is over the last this many games he was
+# available for.
+ENTRY_GAMES = 20
+# His rank is among the teammates available that night, by standing. Ranks from this one on are
+# counted together.
+ENTRY_RANKS = 15
+# The share of those games he entered is in bands, each named by the shares in it. A player with no
+# such game is new.
+ENTRY_BANDS = (
+    (0.0, "under_25"),
+    (0.25, "25_to_49"),
+    (0.5, "50_to_74"),
+    (0.75, "75_to_94"),
+    (0.95, "95_or_more"),
+)
+NEW_PLAYER = "new"
+# B1's tuned numbers for it: whether the registry has the fit in use, and the player-games a rank's
+# rate and a cell's are pulled by.
+ENTER_BY_RANK, ENTRY_K = "enter_by_rank", "entry_k"
+# B2's tuned number for whether the baseline takes a player's role from the projected five, and the
+# name of the value that says so.
+PROJECTED_ROLE = "projected_role"
+_ENTERS = "enters_"
 # B2. A team's usual starter is a player who started this share or more of the games he entered, the
 # recent ones counting most.
 USUAL_SHARE = 0.5
@@ -86,6 +112,59 @@ def starts_without(player_id: int) -> str:
 def starter_of(name: str) -> int | None:
     """The absent starter a value of B2 is about, from the value's name. None for any other name."""
     return int(name.removeprefix(_STARTS_WITHOUT)) if name.startswith(_STARTS_WITHOUT) else None
+
+
+@dataclass(frozen=True)
+class Standing:
+    """Where a player stands going into a game: his minutes a game over the last ``ENTRY_GAMES`` games
+    he was available for, a game he didn't enter counting as none, and the share of them he entered."""
+
+    minutes: float
+    share: float
+
+
+def standing(minutes: Sequence[float]) -> Standing | None:
+    """A player's standing from his minutes in the games he was available for, oldest first. None
+    for a player with no such game."""
+    last = minutes[-ENTRY_GAMES:]
+    if not last:
+        return None
+    return Standing(math.fsum(last) / len(last), sum(1 for played in last if played > 0) / len(last))
+
+
+def entry_band(stood: Standing | None) -> str:
+    """The band of a player's share of games entered: ``NEW_PLAYER`` for one with no standing."""
+    if stood is None:
+        return NEW_PLAYER
+    return [name for start, name in ENTRY_BANDS if start <= stood.share][-1]
+
+
+def entry_bands() -> tuple[str, ...]:
+    """Every band a player can be in, the new player's first."""
+    return (NEW_PLAYER, *(name for _, name in ENTRY_BANDS))
+
+
+def in_order(players: Iterable[tuple[int, Standing | None]]) -> list[tuple[int, Standing | None]]:
+    """Some teammates in the order of their standing: the most minutes a game first, a new player
+    after everyone who has one, and the lower ID first where two are level."""
+    return sorted(
+        players,
+        key=lambda player: (player[1] is None, -(player[1].minutes if player[1] else 0.0), player[0]),
+    )
+
+
+def enters_at(rank: int, band: str) -> str:
+    """The name of B1's value for one rank and band: the chance that such a player enters a game he
+    is available for. Ranks past ``ENTRY_RANKS`` are counted with it."""
+    return f"{_ENTERS}{band}_at_{min(rank, ENTRY_RANKS)}"
+
+
+def entry_of(name: str) -> tuple[int, str] | None:
+    """The rank and the band a value of B1 is about, from the value's name. None for any other."""
+    if not name.startswith(_ENTERS):
+        return None
+    band, _, rank = name.removeprefix(_ENTERS).rpartition("_at_")
+    return int(rank), band
 
 
 @dataclass(frozen=True)
@@ -153,7 +232,56 @@ def high_end(minutes: Sequence[float]) -> float | None:
     return sorted(minutes)[max(math.ceil(HIGH_END * len(minutes)) - 1, 0)]
 
 
-@feature("B1", tuned=("offseason_games",))
+def _fit_entry(asked: Asked) -> dict[tuple[int, str], Estimate]:
+    """The chance that a player enters a game he is available for, by his rank among the teammates
+    available that night and the band of his share of games entered, over the league's games of this
+    season and last before the latest Monday.
+
+    A player's standing in a game is from the games before it, of that game's season and the one
+    before. A rank's rate is pulled toward the league's by ``entry_k`` player-games, and a cell's
+    toward its rank's by as many.
+    """
+    game, k = asked.game, asked.tuned(ENTRY_K)
+    first = game.season - SEASONS + 1
+    rows = asked.known.rows(queries.LINES_OF_LEAGUE, [first - 1, game.season, refit_day(asked.cutoff)])
+    # Each player's minutes in the last games he was available for, with the season of each.
+    before: defaultdict[int, deque[tuple[int, float]]] = defaultdict(lambda: deque(maxlen=ENTRY_GAMES))
+    entered: defaultdict[tuple[int, str], int] = defaultdict(int)
+    available: defaultdict[tuple[int, str], int] = defaultdict(int)
+    for (_, _, season), lines in groupby(rows, key=lambda row: (row[0], row[1], row[2])):
+        dressed = [(player_id, seconds / 60) for _, _, _, player_id, seconds, could in lines if could]
+        if season >= first:
+            stood = [
+                (player_id, standing([played for of, played in before[player_id] if of >= season - 1]))
+                for player_id, _ in dressed
+            ]
+            minutes = dict(dressed)
+            for place, (player_id, his) in enumerate(in_order(stood), start=1):
+                cell = (min(place, ENTRY_RANKS), entry_band(his))
+                available[cell] += 1
+                entered[cell] += int(minutes[player_id] > 0)
+        for player_id, played in dressed:
+            before[player_id].append((season, played))
+
+    def counted(cells: Iterable[tuple[int, str]]) -> Tally:
+        cells = list(cells)
+        games = float(sum(available[cell] for cell in cells))
+        return Tally(float(sum(entered[cell] for cell in cells)), games, games) if games else NOTHING
+
+    league = counted(available).rate
+    found: dict[tuple[int, str], Estimate] = {}
+    for rank in range(1, ENTRY_RANKS + 1):
+        of_rank = counted(cell for cell in available if cell[0] == rank)
+        for band in entry_bands():
+            chance = layered(league, [(of_rank, k), (counted([(rank, band)]), k)])
+            if chance is not None:
+                found[rank, band] = Estimate(
+                    round(chance.rate, fits.DECIMALS), round(chance.sample, fits.DECIMALS)
+                )
+    return found
+
+
+@feature("B1", tuned=("offseason_games", ENTER_BY_RANK, ENTRY_K))
 def recent_minutes(asked: Asked) -> Iterator[Value]:
     """Recent minutes: how long each player on the two rosters has been playing, and how often.
 
@@ -163,8 +291,25 @@ def recent_minutes(asked: Asked) -> Iterator[Value]:
     his minutes vary from game to game under the same weights, and ``high_minutes`` the high end of
     them. ``entered_share`` is the share of the games he was available for that he entered, under
     the same weights. Each is missing for a player with no such game.
+
+    Where the registry has ``enter_by_rank`` in use, there is also what the chance of entering is
+    made of. ``standing_minutes`` is a player's minutes a game over the last ``ENTRY_GAMES`` games he
+    was available for, a game he didn't enter counting as none, and ``standing_share`` the share of
+    them he entered. ``enters_<band>_at_<rank>`` is the league's, fitted each Monday: the chance that
+    a player in that band of share, at that rank by standing among the teammates available, enters.
     """
     game, k = asked.game, fits.penalty_of(asked)
+    if asked.tuned(ENTER_BY_RANK) != 0:
+        key = ("entry by rank", game.season, asked.tuned(ENTRY_K))
+        for (rank, band), chance in sorted(asked.known.weekly(key, lambda: _fit_entry(asked)).items()):
+            yield asked.value(enters_at(rank, band), chance.rate, sample=chance.sample)
+        for player in _tonight(asked):
+            stood = standing([line.minutes for line in player.lines if line.was_available])
+            for name, number in (
+                ("standing_minutes", None if stood is None else round(stood.minutes, fits.DECIMALS)),
+                ("standing_share", None if stood is None else round(stood.share, fits.DECIMALS)),
+            ):
+                yield asked.value(name, number, team_id=player.team_id, player_id=player.player_id)
     half_life, offseason = asked.settings.half_life_games, asked.tuned("offseason_games")
     for player in _tonight(asked):
         entered = [line for line in player.lines if line.entered]
@@ -221,7 +366,7 @@ def _high_by_role(asked: Asked) -> dict[bool, tuple[float, int]]:
     return asked.known.weekly(("high minutes by role", season), read)
 
 
-@feature("B2", tuned=("offseason_games",))
+@feature("B2", tuned=("offseason_games", PROJECTED_ROLE))
 def starter(asked: Asked) -> Iterator[Value]:
     """Starter: how often each player on the two rosters has been starting, who has started when a
     usual starter was out, and how long a starter and a reserve play at the high end.
@@ -239,8 +384,13 @@ def starter(asked: Asked) -> Iterator[Value]:
     last as of the latest Monday: the minutes that nine in ten of a role's games were at or below.
     The baseline in ``swish.models`` makes the five a team is projected to start of these. The
     starters a team has posted (A5) come later.
+
+    ``projected_role`` is given where the registry has it in use: it tells the baseline to give a
+    starter's ceiling to the projected five, and not to whoever started the last game he entered.
     """
     game = asked.game
+    if asked.tuned(PROJECTED_ROLE) != 0:
+        yield asked.value(PROJECTED_ROLE, 1.0)
     half_life, offseason = asked.settings.half_life_games, asked.tuned("offseason_games")
     by_role = _high_by_role(asked)
     for started, name in ((True, "starter_high_minutes"), (False, "reserve_high_minutes")):

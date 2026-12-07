@@ -11,11 +11,13 @@ builder's steps. It gives a game's two scores from the team anchors in the game'
 player's minutes from his full-strength minutes, the shifts for teammates who may sit, his role, his
 chance of playing and the share of his minutes he plays tonight for a return, a listing or a heavy
 night, scaled to the team's total and held to the team's usual minutes by position. It also gives
-the five each team is projected to start, and each player's chance of starting.
+the five each team is projected to start, each player's chance of starting, and his chance of
+entering a game he is available for.
 Nothing is fitted here yet: the anchors and the chance of playing are fitted in `swish.features`.
 The choices made are in [the team anchors](../../../docs/decisions/2026-12-05-the-team-anchors.md),
-[minutes](../../../docs/decisions/2026-12-06-minutes.md) and
-[who starts](../../../docs/decisions/2026-12-07-who-starts.md).
+[minutes](../../../docs/decisions/2026-12-06-minutes.md),
+[who starts](../../../docs/decisions/2026-12-07-who-starts.md) and
+[who enters](../../../docs/decisions/2026-12-07-who-enters.md).
 
 ```python
 from swish.features import build_context
@@ -37,5 +39,6 @@ for player in projected_starters(context):
 
 | Module | What it holds |
 | --- | --- |
-| `baseline.py` | `team_scores`: a game's pace, possessions and each team's points from team offense and defense (I1), pace (I2) and home court (G4). It gives nothing when the context lacks one of them. `player_minutes`: each rostered player's minutes if he plays, from his full-strength minutes (B3), the shifts for the regular teammates who may sit (B4), his role (B2) and his chance of playing (A2), scaled by `scale_to` to the team's total under each player's ceiling. Where the context has the team's usual minutes by position (B5, dropped from the registry for now), the minutes at guard, wing and big are held to their usual range by the players' position scores (P3). With `full_strength` off it starts from his recent minutes (B1) instead, with no shift and no pool. |
+| `baseline.py` | `team_scores`: a game's pace, possessions and each team's points from team offense and defense (I1), pace (I2) and home court (G4). It gives nothing when the context lacks one of them. `player_minutes`: each rostered player's minutes if he plays, from his full-strength minutes (B3), the shifts for the regular teammates who may sit (B4), his role (B2), which is the projected five's where the registry says so, and his chance of playing (A2) times his chance of entering, scaled by `scale_to` to the team's total under each player's ceiling. Where the context has the team's usual minutes by position (B5, dropped from the registry for now), the minutes at guard, wing and big are held to their usual range by the players' position scores (P3). With `full_strength` off it starts from his recent minutes (B1) instead, with no shift and no pool. |
 | `starters.py` | `starting_five`: the five a team starts for one set of players who can play: its usual starters (B2), each one who can't play replaced by the teammate who has most often started in his absence (B2) or, failing that, who plays the most minutes (B1) at his positions (P3). `start_chances`: each player's chance of starting if he plays, counted over the ways the night can go: who plays (A2) and whether a returning starter starts (A3). `projected_starters`: both read from a game's context, with the five most likely to start marked. |
+| `entry.py` | `entry_chances`: each rostered player's chance of entering a game he is available for: the league's chance (B1) for his band of games entered at his rank by standing among the teammates who can play, a teammate ahead of him counted by his chance of playing (A2). `chance_at` reads the chance at a rank between two whole ones. |

@@ -78,9 +78,9 @@ who comes off the bench is replaced as if he were out.
 - **Each coach's tendency to change starters.** It needs the coaches' spells set against the changes
   of starter, and is worth building only if the score shows the room.
 - **Posted starters (A5).** They replace the projection before the tip, and come with A5.
-- **Starting as an input to minutes.** A reserve who is projected to start still gets a reserve's
-  ceiling in the baseline's minutes. That changes with the second part of the step, as a step of
-  `swish backtest minutes` that can be kept or switched off.
+- **A reserve's increment for starting.** The second part of the step gives the projected five a
+  starter's ceiling in the baseline's minutes, as a step of `swish backtest minutes` that can be
+  kept or switched off. It is in [who enters](2026-12-07-who-enters.md).
 
 ## How it is scored
 
@@ -121,6 +121,32 @@ The walk took twelve seconds for 107 games.
 10 games ahead of the registry's 5 by 0.0018 of squared error. That says only that the made-up
 league's starters never change, so a longer memory costs it nothing.
 
-The numbers on real seasons are still to be run in dev:
-`swish backtest starters --from 2024-10-22 --to 2025-04-13`, at the afternoon cutoff and with
-`--run morning`. They are to be added at the end of this note.
+## On real seasons
+
+`swish backtest starters --from 2024-10-22 --to 2025-04-13`, the 2024-25 season, 2,460 teams in a
+game, with feature set fs_e795ef7d82ca:
+
+| Cutoff | Starters | Of the five, started | All five right | Against last game's five |
+| --- | --- | --- | --- | --- |
+| Afternoon | Last game's five | 4.197 | 46.0% | |
+| Afternoon | The projected five | 4.356 | 48.2% | -0.159 starters wrong, better in 100.0% of resamples. Whole five, better in 97.0% |
+| Morning | Last game's five | 4.197 | 46.0% | |
+| Morning | The projected five | 4.248 | 43.7% | -0.051 starters wrong, better in 99.1%. Whole five, worse: better in 1.6% |
+
+For the 1,868 times a team was missing a regular, the afternoon's five had 4.234 right against
+4.076, better in every resample, and the whole five for 39.6 percent against 38.5, better in 78.3
+percent. In the morning they had 4.101 against 4.077 and the whole five for 34.5 percent against
+38.6, which was worse in every resample.
+
+So in the afternoon the rule beats last game's five on both of the design's scores. In the morning
+it names more starters and has the whole five less often, and the whole five is the score the
+design asks for.
+
+The chances are too sure at the top. In the afternoon the players given 90 percent or more, 98.1
+on average, started 90.9 percent of the time, and the 29,065 given under 10 percent started 3.5
+percent of the time, which is about four starts in ten teams that the rule gave no chance. That is
+what "uncertain spots" and a coach's changes, both left out, would be for. Two things were added to
+find where it goes wrong before either is built: `swish backtest starters` now says what became of
+the named players who didn't start, out, dressed and sat, or off the bench, and `swish backtest
+tune B2 --by five` scores a setting by the starters wrong in the five, so the half-life of the share
+of starts can be tried against the whole five.

@@ -131,6 +131,8 @@ def test_the_minutes_command_scores_each_step_against_the_one_before_and_the_las
         "scaled minutes",
         "with the shifts",
         "with the ramp",
+        "with listings",
+        "with entry",
         "the baseline",
     )
     lines = run("backtest", "minutes", "--from", "2025-01-13", "--to", "2025-01-19").splitlines()
@@ -187,7 +189,7 @@ def test_the_minutes_command_scores_each_step_against_the_one_before_and_the_las
         *marked(second, "players on the second night of a back-to-back"),
     ]
     # The two teammates of each of them who played.
-    assert lines[20].startswith("  season average        4 projected.")
+    assert lines[26].startswith("  season average        4 projected.")
 
 
 def test_the_listed_players_are_those_given_a_share_for_their_listing(paths: Paths) -> None:
@@ -208,9 +210,14 @@ def test_the_listed_players_are_those_given_a_share_for_their_listing(paths: Pat
 def test_the_minutes_are_built_up_by_the_steps_the_registry_uses() -> None:
     features = repo_registry()
 
+    recent, starter = features.features["B1"], features.features["B2"]
+    no_entry = recent.model_copy(update={"tuned": recent.tuned | {"enter_by_rank": 0.0}})
+    last_role = starter.model_copy(update={"tuned": starter.tuned | {"projected_role": 0.0}})
+
     def names(**changed: FeatureSettings) -> list[str]:
-        given = features.model_copy(update={"features": features.features | changed})
-        return [name for name, _ in minutes_steps(given)]
+        """The steps' names, with step 1.3e's two switched off unless ``changed`` has them."""
+        entries = features.features | {"B1": no_entry, "B2": last_role} | changed
+        return [name for name, _ in minutes_steps(features.model_copy(update={"features": entries}))]
 
     shifts, pool = features.features["B4"], features.features["B5"]
     by_position = shifts.model_copy(update={"tuned": shifts.tuned | {"position_weight": 1.0}})
@@ -250,6 +257,12 @@ def test_the_minutes_are_built_up_by_the_steps_the_registry_uses() -> None:
         "with the shifts",
         "the baseline",
     ]
+    # Step 1.3e's two come last, each where the registry uses it, and the registry uses both.
+    so_far = [*before, "with the ramp", "with listings"]
+    assert names(B1=recent) == [*so_far, "the baseline"]
+    assert names(B2=starter) == [*so_far, "the baseline"]
+    assert names(B1=recent, B2=starter) == [*so_far, "with entry", "the baseline"]
+    assert [name for name, _ in minutes_steps(features)] == [*so_far, "with entry", "the baseline"]
 
 
 def test_the_scaled_minutes_start_from_recent_minutes_and_the_baselines_from_full_strength(
