@@ -24,7 +24,7 @@
 # only words does not. `swish features registry` shows the ID this file makes.
 
 # What changed from the registry before. It is written beside the feature set in model.feature_sets.
-description = "Step 1.3e: the share of his games a player has started and his starts in each usual starter's absence (B2), the share of returning starters who start (A3), a player's standing and the league's chance of entering by rank (B1), and a starter's ceiling for the projected five (B2). Before it, minutes settled on 2024-25: recent workload's share of a player's minutes on a heavy night (B10) switched off, as it made the second nights worse, and the share through a listing (A1) kept. Before it: full-strength minutes (B3) with a half-life of 3 games and no pull toward last season, position left out of the shifts' prior (B4), and the positional minutes pool (B5) dropped. Team offense and defense (I1) pulled by k 8, from 15, as tuned on 2022-23 to 2024-25. Each team's adjustment to the chance of playing (A2) left out, as it was no better on 2024-25."
+description = "Step 1.3e settled on 2024-25: the share of starts (B2) with a half-life of 1 game, from 5, the chance of entering by rank (B1) kept, and a starter's ceiling for the projected five (B2) switched off, as it made the minutes a little worse. Before it, minutes settled on 2024-25: recent workload's share of a player's minutes on a heavy night (B10) switched off, as it made the second nights worse, and the share through a listing (A1) kept. Before it: full-strength minutes (B3) with a half-life of 3 games and no pull toward last season, position left out of the shifts' prior (B4), and the positional minutes pool (B5) dropped. Team offense and defense (I1) pulled by k 8, from 15, as tuned on 2022-23 to 2024-25. Each team's adjustment to the chance of playing (A2) left out, as it was no better on 2024-25."
 
 [features.A1]
 name = "Injury status"
@@ -218,8 +218,9 @@ player's ceiling tonight is the higher of his own high end and his role's, so on
 a starter can be given a starter's minutes."""
 sources = ["known_schedule", "known_games", "known_player_games", "known_rosters"]
 window = "This season and the one before"
-# A game counts half as much toward the share of starts for each this many games since.
-half_life_games = 5
+# A game counts half as much toward the share of starts for each this many games since. At 1 a usual
+# starter is whoever started the last game he entered, and the games before it only order them.
+half_life_games = 1
 models = ["minutes"]
 # Version 2 added the share of starts and the starts in a usual starter's absence.
 version = 2
@@ -228,8 +229,8 @@ version = 2
 # The offseason between last season's games and this season's counts as this many games.
 offseason_games = 8
 # Whether the baseline gives a starter's ceiling to the five projected to start: 1 for yes. With 0 it
-# goes to whoever started the last game he entered.
-projected_role = 1
+# goes to whoever started the last game he entered. On 2024-25 the five's ceilings were a little worse.
+projected_role = 0
 
 [features.B3]
 name = "Full-strength minutes"

@@ -41,10 +41,10 @@ who comes off the bench is replaced as if he were out.
 
 ## Choices the design left open
 
-- **"Most of their recent games" is a recency-weighted half.** The share uses a half-life of 5
-  games, with the offseason counted as 8 extra games, so a player who started all of last season
-  and has come off the bench for four games this season is no longer a usual starter. Both numbers
-  are starting values. `swish backtest tune B2 --by started --half-life 3,5,10` lists others.
+- **"Most of their recent games" is a recency-weighted half.** The share started with a half-life of
+  5 games, with the offseason counted as 8 extra games. On 2024-25 a half-life of 1 game was
+  better, and the registry has it now (see "On real seasons"). `swish backtest tune B2 --by five
+  --half-life 1,2,5` lists others.
 - **A stand-in is counted, not weighted.** How many of the missed games he started is a small count
   for most pairs, and the largest count wins. A tie goes to the minutes at the absent starter's
   positions. Only this season's games for this team count, since last season's stand-in may have
@@ -150,3 +150,38 @@ find where it goes wrong before either is built: `swish backtest starters` now s
 the named players who didn't start, out, dressed and sat, or off the bench, and `swish backtest
 tune B2 --by five` scores a setting by the starters wrong in the five, so the half-life of the share
 of starts can be tried against the whole five.
+
+### Where the misses were, and the half-life
+
+The morning's misses, of the players each named who didn't start:
+
+| Starters | Didn't start | Weren't available | Dressed and sat | Came off the bench | On no list |
+| --- | --- | --- | --- | --- | --- |
+| Last game's five | 1,976 | 1,003 | 70 | 861 | 42 |
+| The projected five | 1,851 | 756 | 106 | 988 | 1 |
+
+The rule did what it was built for: it named 247 fewer players who then weren't available. It lost
+half of that back by naming 127 more who played and came off the bench. Those are changes of
+lineup that last game's five sees at once and a share of starts over several games sees late.
+
+`swish backtest tune B2 --by five --half-life 1,2,3,5,10 --run morning`, the starters wrong for
+each team:
+
+| Half-life of the share of starts | Starters wrong |
+| --- | --- |
+| 1 game | 0.644 |
+| 2 | 0.675 |
+| 3 | 0.706 |
+| 5, the registry's | 0.752 |
+| 10 | 0.825 |
+
+Each shorter half-life was better than the one before, and 1 game was better than 5 by 0.109 in
+every resample. The registry now has 1. At that half-life a usual starter is whoever started the
+last game he entered, and the games before it only order them: a starter who has been out is still
+a usual starter, with the most starts behind him, so he takes his place back from the stand-in when
+he can play. That is close to the catalog's own words for B2, "projected starter from the last game
+and the injury report". 0.644 wrong is 4.356 of the five right in the morning, against 4.197 for last
+game's five. The whole five and the afternoon are still to be run at the new half-life.
+
+On the made-up league, whose starters change only when a player is out, 1 game is a little worse
+than 5: 4.617 of the five against 4.687. A real season's lineups change, and that is what decides.

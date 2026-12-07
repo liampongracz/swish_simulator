@@ -132,7 +132,6 @@ def test_the_minutes_command_scores_each_step_against_the_one_before_and_the_las
         "with the shifts",
         "with the ramp",
         "with listings",
-        "with entry",
         "the baseline",
     )
     lines = run("backtest", "minutes", "--from", "2025-01-13", "--to", "2025-01-19").splitlines()
@@ -189,7 +188,7 @@ def test_the_minutes_command_scores_each_step_against_the_one_before_and_the_las
         *marked(second, "players on the second night of a back-to-back"),
     ]
     # The two teammates of each of them who played.
-    assert lines[26].startswith("  season average        4 projected.")
+    assert lines[23].startswith("  season average        4 projected.")
 
 
 def test_the_listed_players_are_those_given_a_share_for_their_listing(paths: Paths) -> None:
@@ -257,12 +256,14 @@ def test_the_minutes_are_built_up_by_the_steps_the_registry_uses() -> None:
         "with the shifts",
         "the baseline",
     ]
-    # Step 1.3e's two come last, each where the registry uses it, and the registry uses both.
+    # Step 1.3e's two come last, each where the registry uses it. The registry uses entry by rank,
+    # and not the projected five's ceilings.
     so_far = [*before, "with the ramp", "with listings"]
+    by_five = starter.model_copy(update={"tuned": starter.tuned | {"projected_role": 1.0}})
     assert names(B1=recent) == [*so_far, "the baseline"]
-    assert names(B2=starter) == [*so_far, "the baseline"]
-    assert names(B1=recent, B2=starter) == [*so_far, "with entry", "the baseline"]
-    assert [name for name, _ in minutes_steps(features)] == [*so_far, "with entry", "the baseline"]
+    assert names(B2=by_five) == [*so_far, "the baseline"]
+    assert names(B1=recent, B2=by_five) == [*so_far, "with entry", "the baseline"]
+    assert [name for name, _ in minutes_steps(features)] == [*so_far, "the baseline"]
 
 
 def test_the_scaled_minutes_start_from_recent_minutes_and_the_baselines_from_full_strength(
