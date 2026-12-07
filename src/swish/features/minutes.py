@@ -50,6 +50,10 @@ HIGH_END = 0.9
 REGULAR_MINUTES = 20.0
 
 _WITHOUT = "without_"
+_STARTS_WITHOUT = "starts_without_"
+# B2. A team's usual starter is a player who started this share or more of the games he entered, the
+# recent ones counting most.
+USUAL_SHARE = 0.5
 # B10. A player's recent workload is his minutes in the days before tonight, over these two spans. A
 # player's level is in bands by the minutes he has averaged, each named by its first minutes. Below the
 # first a share of his minutes says little, and he has none.
@@ -71,6 +75,17 @@ def without(player_id: int) -> str:
 def teammate_of(name: str) -> int | None:
     """The absent teammate a value of B4 is about, from the value's name. None for any other name."""
     return int(name.removeprefix(_WITHOUT)) if name.startswith(_WITHOUT) else None
+
+
+def starts_without(player_id: int) -> str:
+    """The name of B2's value for one absent starter: how many of the games the starter with this ID
+    missed a player started."""
+    return f"{_STARTS_WITHOUT}{player_id}"
+
+
+def starter_of(name: str) -> int | None:
+    """The absent starter a value of B2 is about, from the value's name. None for any other name."""
+    return int(name.removeprefix(_STARTS_WITHOUT)) if name.startswith(_STARTS_WITHOUT) else None
 
 
 @dataclass(frozen=True)
@@ -206,28 +221,77 @@ def _high_by_role(asked: Asked) -> dict[bool, tuple[float, int]]:
     return asked.known.weekly(("high minutes by role", season), read)
 
 
-@feature("B2")
+@feature("B2", tuned=("offseason_games",))
 def starter(asked: Asked) -> Iterator[Value]:
-    """Starter: whether each player on the two rosters started the last game he entered, and how long
-    a starter and a reserve play at the high end.
+    """Starter: how often each player on the two rosters has been starting, who has started when a
+    usual starter was out, and how long a starter and a reserve play at the high end.
 
-    ``started_last`` is missing for a player who has entered no game this season or last.
+    ``started_last`` is whether he started the last game he entered, and ``started_share`` the share
+    of the games he entered, of this season and last, that he started, the recent ones counting most
+    and the offseason between counted as extra games. Both are missing for a player who has entered
+    no game this season or last. A usual starter is one whose share is ``USUAL_SHARE`` or more.
+
+    ``starts_without_<a usual starter's ID>`` is how many of the team's games this season that the
+    usual starter didn't enter a teammate started. Its sample is how many of those games the teammate
+    entered. It is given only where he started one.
+
     ``starter_high_minutes`` and ``reserve_high_minutes`` are the league's, over this season and
     last as of the latest Monday: the minutes that nine in ten of a role's games were at or below.
-    The players a team is projected to start, and the starters it has posted (A5), come later.
+    The baseline in ``swish.models`` makes the five a team is projected to start of these. The
+    starters a team has posted (A5) come later.
     """
+    game = asked.game
+    half_life, offseason = asked.settings.half_life_games, asked.tuned("offseason_games")
     by_role = _high_by_role(asked)
     for started, name in ((True, "starter_high_minutes"), (False, "reserve_high_minutes")):
         high, lines = by_role.get(started, (None, None))
         yield asked.value(name, high, sample=lines)
-    for player in _tonight(asked):
+    usual: defaultdict[int, list[_Rostered]] = defaultdict(list)
+    players = _tonight(asked)
+    for player in players:
         entered = [line for line in player.lines if line.entered]
+        team_id, player_id = player.team_id, player.player_id
         yield asked.value(
             "started_last",
             float(entered[-1].started) if entered else None,
-            team_id=player.team_id,
-            player_id=player.player_id,
+            team_id=team_id,
+            player_id=player_id,
         )
+        ages = games_ago([line.season for line in entered], game.season, offseason)
+        share = tally(
+            [float(line.started) for line in entered], [1.0] * len(entered), recency_weights(ages, half_life)
+        )
+        yield asked.value(
+            "started_share",
+            None if share.rate is None else round(share.rate, fits.DECIMALS),
+            team_id=team_id,
+            player_id=player_id,
+            sample=None if share.rate is None else round(share.sample, fits.DECIMALS),
+        )
+        if share.rate is not None and share.rate >= USUAL_SHARE:
+            usual[team_id].append(player)
+    for player in players:
+        team_id = player.team_id
+        mine = {line.game_id: line for line in player.lines if line.team_id == team_id and line.entered}
+        for regular in sorted(usual[team_id], key=lambda one: one.player_id):
+            if regular.player_id == player.player_id:
+                continue
+            # The team's games of this season that the usual starter was on its list for and didn't enter.
+            missed = [
+                line.game_id
+                for line in regular.lines
+                if line.team_id == team_id and line.season == game.season and not line.entered
+            ]
+            entered_then = [mine[game_id] for game_id in missed if game_id in mine]
+            starts = sum(1 for line in entered_then if line.started)
+            if starts:
+                yield asked.value(
+                    starts_without(regular.player_id),
+                    float(starts),
+                    team_id=team_id,
+                    player_id=player.player_id,
+                    sample=float(len(entered_then)),
+                )
 
 
 @dataclass(frozen=True)

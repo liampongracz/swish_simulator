@@ -33,9 +33,10 @@ MINUTES, POINTS, REBOUNDS, ASSISTS = "minutes", "points", "rebounds", "assists"
 THREES, STEALS, BLOCKS, TURNOVERS = "threes", "steals", "blocks", "turnovers"
 PLAYER_TARGETS = (MINUTES, POINTS, REBOUNDS, ASSISTS, THREES, STEALS, BLOCKS, TURNOVERS)
 # What is projected of a player on the team, whether or not he then plays: the probability that he
-# is available, which is that he plays or sits by the coach's decision.
-AVAILABLE = "available"
-ROSTER_TARGETS = (AVAILABLE,)
+# is available, which is that he plays or sits by the coach's decision, and the probability that he
+# starts.
+AVAILABLE, STARTED = "available", "started"
+ROSTER_TARGETS = (AVAILABLE, STARTED)
 # What is projected of a game: the home team's margin and both teams' points, overtime included.
 MARGIN, TOTAL = "margin", "total"
 GAME_TARGETS = (MARGIN, TOTAL)
@@ -72,9 +73,10 @@ class Walked:
     and wasn't projected, or a game. ``not_played`` counts the projections of a player who then
     didn't play, which are left out, as a bet on him would be void.
 
-    Whether a player was available has a result for everyone on his team's list in the box score,
-    played or not. For it, ``missing`` counts the players on a list with no projection, and
-    ``not_played`` the projections of a player on neither list: one who had left the team.
+    Whether a player was available, and whether he started, have a result for everyone on his team's
+    list in the box score, played or not. For them, ``missing`` counts the players on a list with no
+    projection, and ``not_played`` the projections of a player on neither list: one who had left the
+    team.
     """
 
     run: str
@@ -103,8 +105,8 @@ def results(
     db: duckdb.DuckDBPyConnection, game_ids: Sequence[str], targets: Sequence[str] = TARGETS
 ) -> dict[tuple[str, str, int | None], tuple[int | None, float]]:
     """What happened in some games: for each game, target and player, the player's team and the
-    result. A game's own targets have no player and no team. Whether a player was available is 1 or
-    0."""
+    result. A game's own targets have no player and no team. Whether a player was available, and
+    whether he started, are 1 or 0."""
     found: dict[tuple[str, str, int | None], tuple[int | None, float]] = {}
     if set(targets) & set(PLAYER_TARGETS):
         for game_id, team_id, player_id, seconds, *counts in db.execute(
@@ -120,6 +122,11 @@ def results(
             queries.WHO_WAS_AVAILABLE, [list(game_ids)]
         ).fetchall():
             found[game_id, AVAILABLE, player_id] = (team_id, float(was_available))
+    if STARTED in targets:
+        for game_id, team_id, player_id, started in db.execute(
+            queries.WHO_STARTED, [list(game_ids)]
+        ).fetchall():
+            found[game_id, STARTED, player_id] = (team_id, float(started))
     if set(targets) & set(GAME_TARGETS):
         for game_id, home, away in db.execute(queries.GAME_RESULTS, [list(game_ids)]).fetchall():
             found[game_id, MARGIN, None] = (None, float(home - away))

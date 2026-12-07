@@ -11,7 +11,7 @@ from swish.common import Paths
 from swish.db import visit
 from swish.features import Context, build_context, read_registry
 from swish.features.leaks import check
-from swish.features.minutes import high_end, teammate_of, without
+from swish.features.minutes import high_end, starter_of, starts_without, teammate_of, without
 from swish.features.player_profile import NO_POSITION, POSITIONS, Position, overlap
 from tests.features.helpers import (
     CELTICS,
@@ -60,6 +60,7 @@ def build(
     full: dict[str, float | None] | None = None,
     shifts: dict[str, float | None] | None = None,
     pool: dict[str, float | None] | None = None,
+    starts: dict[str, float | None] | None = None,
     **recent: float | None,
 ) -> Context:
     """Tonight's context, with B1's numbers changed, and B3's, B4's and B5's where given. For B1 a
@@ -69,6 +70,7 @@ def build(
     numbers: dict[str, float | None] = {"half_life_games": 1, "k": 1e-9, "offseason_games": 2.0}
     registry = settings(
         B1=numbers | recent,
+        B2=starts or {},
         B3=EVENLY | (full or {}),
         B4=NO_PRIOR | (shifts or {}),
         B5={"half_life_games": None, "offseason_games": 2.0, "status": "candidate", **(pool or {})},
@@ -196,6 +198,87 @@ def test_a_player_started_last_if_he_started_the_last_game_he_entered(paths: Pat
     add_game(paths, "0022500560", date(2026, 1, 12), LAKERS, CELTICS)
     add_player_game(paths, "0022500560", AUSTIN, LAKERS, starter=False)
     assert of(build(paths), "started_last", AUSTIN, "B2") == 0.0
+
+
+def started(paths: Paths, *games: tuple[bool | None, bool | None, bool | None], season: int = 2025) -> None:
+    """Lakers games, oldest first, with whether LeBron, Austin and Rui each started. False is a game
+    he came off the bench in, and None one he was inactive for."""
+    for place, starts in enumerate(games):
+        game_id = f"002{season % 100}00{700 + place}"
+        day = date(2026, 1, DAYS[place]) if season == 2025 else date(season + 1, 3, 1 + place)
+        add_game(paths, game_id, day, LAKERS, CELTICS, season=season)
+        for player, start in zip((LEBRON, AUSTIN, RUI), starts, strict=True):
+            if start is None:
+                add_player_game(paths, game_id, player, LAKERS, status="inactive")
+            else:
+                add_player_game(paths, game_id, player, LAKERS, starter=start)
+
+
+def test_the_share_of_games_started_is_of_the_games_he_entered_with_the_newest_counting_most(
+    paths: Paths,
+) -> None:
+    # Austin came off the bench, sat one out, then started twice. Rui started once, three games ago.
+    started(paths, (True, False, True), (True, None, None), (True, True, False), (True, True, False))
+    context = build(paths, starts={"half_life_games": 1})
+    # Each game counts half as much as the one after it: Austin's three count 0.25, 0.5 and 1.
+    assert of(context, "started_share", LEBRON, "B2") == 1.0
+    assert of(context, "started_share", AUSTIN, "B2") == pytest.approx(1.5 / 1.75)
+    assert of(context, "started_share", RUI, "B2") == pytest.approx(0.25 / 1.75)
+    [austin] = [v for v in context.of("B2") if v.name == "started_share" and v.player_id == AUSTIN]
+    assert austin.sample == pytest.approx(1.75**2 / (1 + 0.25 + 0.0625))
+    # With every game counting alike, it is two starts in three.
+    evenly = build(paths, starts={"half_life_games": None})
+    assert of(evenly, "started_share", AUSTIN, "B2") == pytest.approx(2 / 3)
+    # A player with no game has a share, and it is missing.
+    assert of(context, "started_share", NIKOLA, "B2") is None
+
+
+def test_last_seasons_starts_count_with_the_offseason_between_as_extra_games(paths: Paths) -> None:
+    started(paths, (True, True, True), season=2024)
+    started(paths, (True, False, True))
+    # Last season's start is one game and an offseason of two back: it counts an eighth of this one.
+    context = build(paths, starts={"half_life_games": 1, "offseason_games": 2})
+    assert of(context, "started_share", AUSTIN, "B2") == pytest.approx(0.125 / 1.125)
+
+
+def stood_in(context: Context, player_id: int) -> dict[int | None, tuple[float | None, float | None]]:
+    """How often a player started in each usual starter's absence, and in how many games he entered."""
+    return {
+        starter_of(value.name): (value.number, value.sample)
+        for value in context.of("B2")
+        if value.player_id == player_id and starter_of(value.name) is not None
+    }
+
+
+def test_starts_in_a_usual_starters_absence_are_counted_over_the_games_he_missed(paths: Paths) -> None:
+    # LeBron missed three games. Rui started two of them and sat one out, and never started otherwise.
+    started(
+        paths,
+        (True, True, False),
+        (None, True, True),
+        (None, True, None),
+        (None, False, True),
+        (True, True, False),
+        (True, True, False),
+    )
+    context = build(paths, starts={"half_life_games": None})
+    # Two starts in the five games he entered leave Rui short of a usual starter.
+    assert of(context, "started_share", RUI, "B2") == pytest.approx(0.4)
+    assert stood_in(context, RUI) == {LEBRON: (2.0, 2.0)}
+    # Austin, a usual starter himself, started two of the three, and LeBron has none for his own absence.
+    assert stood_in(context, AUSTIN) == {LEBRON: (2.0, 3.0)}
+    assert stood_in(context, LEBRON) == {}
+    assert starts_without(LEBRON) == "starts_without_11" and starter_of("started_share") is None
+
+
+def test_only_this_seasons_games_for_this_team_count_toward_starts_in_an_absence(paths: Paths) -> None:
+    # Last season Rui started when LeBron was out. This season LeBron hasn't missed a game.
+    started(paths, (None, True, True), (True, True, False), season=2024)
+    started(paths, (True, True, False), (True, True, False), (True, True, None))
+    context = build(paths, starts={"half_life_games": None})
+    assert stood_in(context, RUI) == {}
+    # Rui missed the last game. He isn't a usual starter, and nobody is counted as standing in for him.
+    assert all(starter_of(value.name) != RUI for value in context.of("B2"))
 
 
 def test_a_roles_high_end_is_the_leagues_as_of_the_latest_monday(paths: Paths) -> None:

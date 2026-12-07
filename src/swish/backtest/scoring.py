@@ -60,6 +60,13 @@ def absolute_error(row: Scored) -> float:
     return abs(row.projected - row.actual)
 
 
+def squared_error(row: Scored) -> float:
+    """The square of how far the projected number was from the result. For a chance set against
+    whether the thing happened it is the Brier score, which is lowest for the true chance, as the
+    absolute error is not."""
+    return (row.projected - row.actual) ** 2
+
+
 def signed_error(row: Scored) -> float:
     """The projected number less the result. Its mean is the bias: above zero, the projections ran
     high."""

@@ -18,7 +18,7 @@ test of either alone would show.
 import math
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
 from swish.common import runs
@@ -172,6 +172,8 @@ class _Rostered:
     usual_minutes: float | None
     games_back: int | None = None
     absence_games: int | None = None
+    # Whether he started the last game he played before his last absence.
+    started_before: bool = False
 
 
 def _tonight(asked: Asked) -> list[_Rostered]:
@@ -193,10 +195,12 @@ def _tonight(asked: Asked) -> list[_Rostered]:
             queries.STATUS_AND_HISTORY, [game_ids, labels, moments, [""] * len(game_ids), LOOKBACK_DAYS]
         ):
             game_id, team_id, player_id, status, reason, report_at, missed, through, second, *rest = row
-            minutes, back, absence, _ = rest
+            minutes, back, absence, _, started = rest
             band = minutes_band(minutes) if second else None
             standing = Standing(status, reason, int(missed), bool(through), bool(second), band)
-            found[game_id].append(_Rostered(team_id, player_id, standing, report_at, minutes, back, absence))
+            found[game_id].append(
+                _Rostered(team_id, player_id, standing, report_at, minutes, back, absence, bool(started))
+            )
         return dict(found)
 
     return asked.known.once(("status and history", day), read).get(asked.game.game_id, [])
@@ -258,6 +262,11 @@ def return_from_absence(asked: Asked) -> Iterator[Value]:
     the absence that players in the same game back from an absence of about the same length have
     played, against what players not coming back played of theirs. It is a league curve fitted each
     Monday, with A1's shares.
+
+    ``start_share`` is for a player in his first five games back who started the last game he played
+    before the absence: the share of such players who started in the same game back from an absence
+    of about the same length. A regular back from a long absence often comes off the bench for a
+    game or two. It is fitted with the minutes' shares.
     """
     shares = fits.fitted_once(asked, _fit_shares)
     for player in _tonight(asked):
@@ -276,6 +285,11 @@ def return_from_absence(asked: Asked) -> Iterator[Value]:
                 player_id=player_id,
                 sample=None if share is None else share.sample,
             )
+            starts = shares.start(absence, back) if player.started_before else None
+            if starts is not None:
+                yield asked.value(
+                    "start_share", starts.rate, team_id=team_id, player_id=player_id, sample=starts.sample
+                )
 
 
 @feature("A4")
@@ -555,7 +569,8 @@ def _standings(
 class Measured:
     """One group of player-games alike in what the shares are fitted on: the status at a run's cutoff,
     the reason's category, and in a ramp which game back it was and the band of the absence's length.
-    With them are how many player-games there were, their minutes and their levels."""
+    With them are how many player-games there were, their minutes and their levels. In a ramp there is
+    also how many were of a player who started before the absence, and how many of those he started."""
 
     status: str
     reason: str | None
@@ -564,6 +579,8 @@ class Measured:
     games: int
     minutes: float
     levels: float
+    starters: int = 0
+    started: int = 0
 
 
 def absence_band(absence_games: int) -> int:
@@ -586,8 +603,18 @@ def _measured(asked: Asked) -> list[Measured]:
             [*moments, LOOKBACK_DAYS, RAMP_GAMES, [start for start, _ in ABSENCE_BANDS], LEAST_LEVEL],
         )
         return [
-            Measured(status, reason, back, band, int(games), float(minutes), float(levels))
-            for status, reason, back, band, games, minutes, levels in rows
+            Measured(
+                status,
+                reason,
+                back,
+                band,
+                int(games),
+                float(minutes),
+                float(levels),
+                int(starters),
+                int(started),
+            )
+            for status, reason, back, band, games, minutes, levels, starters, started in rows
         ]
 
     return asked.known.weekly(("minutes by standing", season), read)
@@ -596,15 +623,22 @@ def _measured(asked: Asked) -> list[Measured]:
 @dataclass(frozen=True)
 class Shares:
     """What the fit of the shares gives: the share of his level a player plays in each game back from
-    each band of absence, and through each listing, by status and by status and reason."""
+    each band of absence, and through each listing, by status and by status and reason. With them is
+    the share of the players who started before an absence who start in each game back from it."""
 
     by_game_back: Mapping[tuple[int, int], Estimate]
     by_status: Mapping[str, Estimate]
     by_reason: Mapping[tuple[str, str], Estimate]
+    starts_by_game_back: Mapping[tuple[int, int], Estimate] = field(default_factory=dict)
 
     def ramp(self, absence_games: int, game_back: int) -> Estimate | None:
         """The share for a player in one game back from an absence of some length."""
         return self.by_game_back.get((absence_band(absence_games), game_back))
+
+    def start(self, absence_games: int, game_back: int) -> Estimate | None:
+        """The share of the players who started before an absence of some length who start in one
+        game back from it."""
+        return self.starts_by_game_back.get((absence_band(absence_games), game_back))
 
     def listing(self, status: str, reason: str | None) -> Estimate | None:
         """The share for a player who plays through a listing with some status and reason."""
@@ -624,6 +658,14 @@ def _share_tally(groups: Sequence[Measured], normal: float) -> Tally:
     return Tally(games * share, games, games)
 
 
+def _start_tally(groups: Sequence[Measured]) -> Tally:
+    """How many of some groups' returning starters started, as a tally of player-games. A player-game
+    read at each run's cutoff counts once."""
+    starters = math.fsum(group.starters for group in groups) / len(runs.RUNS)
+    started = math.fsum(group.started for group in groups) / len(runs.RUNS)
+    return Tally(started, starters, starters) if starters > 0 else NOTHING
+
+
 def _rounded(estimate: Estimate | None) -> Estimate | None:
     if estimate is None:
         return None
@@ -640,6 +682,9 @@ def _fit_shares(asked: Asked) -> Shares:
     A listing's share for one status and reason is pulled toward the status's, and that toward 1, the
     same way. The listings are measured on players not in a ramp, since a player coming back is
     often listed and his ramp already says what he plays.
+
+    The share of returning starters who start is layered the same way: one game back and one band of
+    absence toward that game back over every band, and that toward 1, which is a starter who starts.
     """
     k, measured = fits.penalty_of(asked), _measured(asked)
     normal_groups = [
@@ -649,13 +694,18 @@ def _fit_shares(asked: Asked) -> Shares:
     normal = math.fsum(group.minutes for group in normal_groups) / levels if levels > 0 else 0.0
     in_ramp = [group for group in measured if group.game_back is not None]
     by_game_back: dict[tuple[int, int], Estimate] = {}
+    starts_by_game_back: dict[tuple[int, int], Estimate] = {}
     for back in range(1, RAMP_GAMES + 1):
-        pooled = _share_tally([group for group in in_ramp if group.game_back == back], normal)
+        of_back = [group for group in in_ramp if group.game_back == back]
+        pooled = _share_tally(of_back, normal)
         for band in range(1, len(ABSENCE_BANDS) + 1):
-            cell = [group for group in in_ramp if group.game_back == back and group.absence_band == band]
+            cell = [group for group in of_back if group.absence_band == band]
             share = _rounded(layered(1.0, [(pooled, k), (_share_tally(cell, normal), k)]))
             if share is not None:
                 by_game_back[band, back] = share
+            starts = _rounded(layered(1.0, [(_start_tally(of_back), k), (_start_tally(cell), k)]))
+            if starts is not None:
+                starts_by_game_back[band, back] = starts
     listed = [group for group in measured if group.game_back is None and group.status in IN_DOUBT]
     by_status: dict[str, Estimate] = {}
     by_reason: dict[tuple[str, str], Estimate] = {}
@@ -670,4 +720,4 @@ def _fit_shares(asked: Asked) -> Shares:
             share = _rounded(layered(1.0, [(pooled, k), (_share_tally(cell, normal), k)]))
             if share is not None:
                 by_reason[status, reason] = share
-    return Shares(by_game_back, by_status, by_reason)
+    return Shares(by_game_back, by_status, by_reason, starts_by_game_back)

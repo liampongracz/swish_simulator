@@ -40,6 +40,16 @@ WHO_WAS_AVAILABLE = f"""
     ORDER BY line.game_id, line.team_id, line.player_id
 """
 
+# Whether each player on a team's list in the box score of the games named started the game.
+WHO_STARTED = """
+    SELECT
+        line.game_id, line.team_id, line.player_id,
+        coalesce(line.is_starter, FALSE) AND coalesce(line.seconds, 0) > 0
+    FROM core.player_games AS line
+    WHERE line.game_id IN (SELECT unnest(?))
+    ORDER BY line.game_id, line.team_id, line.player_id
+"""
+
 # The final score of each game named. Overtime is in it, as the markets settle.
 GAME_RESULTS = """
     SELECT game_id, home_score, away_score
@@ -120,6 +130,30 @@ LAST_GAMES_TOTALS = f"""
     WHERE line.games_back <= ?
     GROUP BY line.game_id, line.team_id, line.player_id
     ORDER BY line.game_id, line.team_id, line.player_id
+"""
+
+# For each team of each game named: the players who started its last game before the game's date, the
+# preseason's left out.
+LAST_GAMES_STARTERS = """
+    WITH sides AS (
+        SELECT game.game_id, game.game_date, unnest([game.home_team_id, game.away_team_id]) AS team_id
+        FROM known_schedule AS game
+        WHERE game.game_id IN (SELECT unnest(?))
+    ),
+    last AS (
+        SELECT sides.game_id, sides.team_id, max_by(line.game_id, line.game_date) AS last_game_id
+        FROM sides
+        JOIN known_player_games AS line
+          ON line.team_id = sides.team_id
+         AND line.game_date < sides.game_date
+         AND line.season_type <> 'preseason'
+        GROUP BY sides.game_id, sides.team_id
+    )
+    SELECT last.game_id, last.team_id, line.player_id
+    FROM last
+    JOIN known_player_games AS line ON line.game_id = last.last_game_id AND line.team_id = last.team_id
+    WHERE coalesce(line.is_starter, FALSE) AND line.seconds > 0
+    ORDER BY last.game_id, last.team_id, line.player_id
 """
 
 # For each game named: the league's finished games this season and last, with the home teams' margins

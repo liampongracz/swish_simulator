@@ -1,0 +1,126 @@
+# Who starts
+
+Decided 2026-12-07, while building baseline step 1.3e. The step has two parts: the five a team is
+projected to start, which this note covers, and a fringe player's chance of entering the game, which
+comes next. These are the choices the design left open. The design is in the Models tab, under
+"Part 2: who starts". The code is in `swish.models.starters`, with its inputs in
+`swish.features.minutes` (B2) and `swish.features.availability` (A3), and its scoring in
+`swish.backtest.starters`.
+
+## What is built
+
+1. **The usual starters.** B2 gives each rostered player `started_share`: the share of the games he
+   entered, this season and last, that he started, the recent ones counting most. A usual starter
+   is a player whose share is a half or more.
+2. **The stand-ins.** For each usual starter and each teammate, B2 gives `starts_without_<ID>`: how
+   many of the team's games this season that the usual starter missed the teammate started.
+3. **Returning starters.** A3 gives `start_share` for a player in his first five games back from an
+   absence of three games or more who started the last game he entered before it: the share of
+   such players who started, by the length of the absence and the game back.
+4. **The rule.** `starting_five` takes a team's candidates and the players who can play, and returns
+   the five.
+5. **The chance.** `start_chances` gives each player's chance of starting if he plays, and
+   `projected_starters` reads both from a game's context and marks the projected five.
+6. **The score.** `swish backtest starters` walks past dates and scores the projected five against
+   the five who started each team's last game.
+
+## The rule for the five
+
+For one set of players who can play:
+
+1. The usual starters who can play start, the ones who have started most first, up to five.
+2. Where that leaves a place open, each usual starter who can't play is replaced in turn, by the
+   teammate who has most often started in his absence this season. Failing that, it is the
+   teammate with the most recent minutes (B1) at the absent starter's positions: his minutes times
+   the overlap of the two players' position scores (P3).
+3. A place still open goes to whoever has started most, and then to whoever has played most.
+
+A team with six usual starters, as after a trade or a change of role, starts the five who have
+started most, and the sixth is the first to step in when one of them is out. A returning starter
+who comes off the bench is replaced as if he were out.
+
+## Choices the design left open
+
+- **"Most of their recent games" is a recency-weighted half.** The share uses a half-life of 5
+  games, with the offseason counted as 8 extra games, so a player who started all of last season
+  and has come off the bench for four games this season is no longer a usual starter. Both numbers
+  are starting values. `swish backtest tune B2 --by started --half-life 3,5,10` lists others.
+- **A stand-in is counted, not weighted.** How many of the missed games he started is a small count
+  for most pairs, and the largest count wins. A tie goes to the minutes at the absent starter's
+  positions. Only this season's games for this team count, since last season's stand-in may have
+  left or changed role.
+- **A missed game is one the starter was on the team's list for and didn't enter.** A game he sat
+  by the coach's decision counts, as does one he was inactive for.
+- **A returning starter's chance to start is a league curve.** It is fitted with the ramp of his
+  minutes, from the same games and with the same pull of k games toward the first game back over
+  every length of absence, and that toward 1. A player who came off the bench before his absence
+  has none. It is as of the latest Monday.
+- **A chance of starting is counted over the ways the night can go.** A player whose chance of
+  playing is between 5 and 95 percent may or may not play, and a returning usual starter may or may
+  not start. Every combination is given its five by the rule and its probability, the questions
+  taken as independent, which is the assumption the simulator's sampled rosters will make too. A
+  player's chance of starting if he plays is the probability of the combinations in which he
+  starts, over that of the ones in which he plays.
+- **At most eight questions are left open for a team,** the ones about the players who play most.
+  That is 256 combinations. The rest are given their likelier answer. A team with more than eight
+  players in doubt is rare, and the players left out are the ones least likely to start.
+- **The projected five are the five most likely to start,** each player's chance of playing counted
+  in. So a starter who is unlikely to play isn't one of the five, and his stand-in is.
+- **Tuning the chance is by squared error.** The absolute error of a chance is lowest when every
+  chance is pushed to 0 or 1, and the squared error is lowest for the true chance.
+
+## What is left out for now
+
+- **Uncertain spots.** The design gives two candidates with similar histories a probability each.
+  Here the rule picks one, and the only uncertainty is in who plays and in a returning starter. The
+  calibration table that `swish backtest starters` prints will show what that costs: if the players
+  given 95 to 100 percent start much less often than that, the place to add it is known.
+- **Each coach's tendency to change starters.** It needs the coaches' spells set against the changes
+  of starter, and is worth building only if the score shows the room.
+- **Posted starters (A5).** They replace the projection before the tip, and come with A5.
+- **Starting as an input to minutes.** A reserve who is projected to start still gets a reserve's
+  ceiling in the baseline's minutes. That changes with the second part of the step, as a step of
+  `swish backtest minutes` that can be kept or switched off.
+
+## How it is scored
+
+The design's score is the share of projected starters who did start, and the share of games in
+which the whole five was right. `swish backtest starters` gives both for each team in each game,
+for the projected five and for the reference, the five who started the team's last game. It
+compares the two on the starters each got wrong and on the teams whose whole five wasn't right,
+with the same resampling of dates as the other backtests. It shows the same for the teams that were
+missing a regular, which is where a rule has something to add to last game's five. A last table
+sets the chance of starting against how often those players started.
+
+A projected starter who isn't on his team's list in the box score counts as one who didn't start.
+
+## The result, measured
+
+On planted box scores each rule is held to cases worked out in the tests: the stand-in by starts
+and by position, the sixth usual starter, the returning starter, and the chances of a team with one
+and with two players in doubt.
+
+On the made-up league, starters were planted so that a team's top five by place start, a starter
+who is out is replaced by one fixed backup, and a starter back from six games or more comes off the
+bench half the time. The afternoon walk of two weeks, 214 teams:
+
+| Starters | Of the five, started | All five right |
+| --- | --- | --- |
+| Last game's five | 4.089 | 38.3% of teams |
+| The projected five | 4.687 | 71.5% |
+
+The projected five got 0.598 fewer starters wrong for each team, in every resample. Most of what it
+missed was availability: a projected starter who then sat, or a real starter who had been listed as
+doubtful or questionable. The made-up league has far more players out than a real one, so both the
+reference's misses and the gain are larger here than a real season will give. For the 161 teams
+missing a regular it was 4.609 of the five against 3.994. The players given a chance of starting of
+90 percent or more started 96.5 percent of the time, and those given under 10 percent, 1.4 percent.
+The walk took twelve seconds for 107 games.
+
+`swish backtest tune B2 --by started --half-life 3,5,10` on the same two weeks put a half-life of
+10 games ahead of the registry's 5 by 0.0018 of squared error. That says only that the made-up
+league's starters never change, so a longer memory costs it nothing.
+
+The numbers on real seasons are still to be run in dev:
+`swish backtest starters --from 2024-10-22 --to 2025-04-13`, at the afternoon cutoff and with
+`--run morning`. They are to be added at the end of this note.
