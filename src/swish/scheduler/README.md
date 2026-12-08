@@ -79,6 +79,10 @@ after days asleep and skipping are the rules every daily job has.
   hadn't filled in by the morning is tried again the same day. It has `catch_up = false`: it runs for
   today only, because after days asleep the morning run has already covered the missed days. The
   `afternoon_parse` job follows it and loads what it brought in.
+- **The update step is built and isn't a job yet.** It is `swish features update {date}`, step 4: the
+  day's features and the week's fits, then the working copy. It stays off the jobs file until the
+  feature builder is to run in live. The table to add is in
+  `docs/decisions/2026-12-08-the-daily-update.md`. Until then the `working_copy` job makes the copy.
 - `tests/integration/test_morning_chain.py` runs the real collect step through the real bulk lane:
   two days asleep, and a morning without a network.
 

@@ -4,8 +4,10 @@ Training, live runs and backtests all call ``build_context``, so a feature is wo
 code whoever asks, from what was known at the cutoff and nothing later.
 """
 
+from collections.abc import Hashable, MutableMapping
 from datetime import UTC, datetime
 from functools import partial
+from typing import Any
 
 import duckdb
 
@@ -14,6 +16,7 @@ from swish.features import cache
 from swish.features.context import Context, Game, Value, checked
 from swish.features.define import Asked, tuning_of
 from swish.features.errors import FeatureError
+from swish.features.kept import KeptFits
 from swish.features.known import Known
 from swish.features.registry import Declared, Registry
 
@@ -83,18 +86,20 @@ def build_context(
     *,
     stage: int = 1,
     cached: bool = True,
+    fits: MutableMapping[Hashable, Any] | None = None,
 ) -> Context:
     """Every feature of one game at one cutoff, from rows known at or before it.
 
     ``db`` is a connection from ``swish.db.visit`` for one game, or from ``swish.db.read_copy`` for
     many. With ``cached``, a context built before is read back from its file, and a new one is saved.
-    Without it, the values are worked out afresh and the file is replaced.
+    Without it, the values are worked out afresh and the file is replaced. ``fits`` is a place the
+    week's fits are kept, as the reader takes it: with none, every fit is worked out here.
 
     Raises FeatureError for a game the schedule lacks, a cutoff with no time zone and a cutoff at or
     after the game's tip: a game is projected before it starts.
     """
     _checked_stage(stage)
-    with Known(db, cutoff) as known:
+    with Known(db, cutoff, fits) as known:
         game = _game_before_its_tip(known, game_id)
         if cached:
             saved = cache.read(paths, registry.feature_set_id, game, known.cutoff, stage)
@@ -103,6 +108,25 @@ def build_context(
         context = _work_out(known, registry, game, stage)
     cache.write(paths, context)
     return context
+
+
+def live_context(
+    db: duckdb.DuckDBPyConnection,
+    paths: Paths,
+    registry: Registry,
+    game_id: str,
+    cutoff: datetime,
+    *,
+    stage: int = 1,
+) -> Context:
+    """The context a live run asks for: ``build_context`` with the week's fits read from where the
+    daily update kept them that morning, so a run doesn't fit the league again for every game.
+
+    A fit the update didn't keep is worked out here and kept. The values are those a backtest gives
+    at the same cutoff from the same database, since both fit the same games of before the Monday.
+    """
+    kept = KeptFits(paths, registry.feature_set_id)
+    return build_context(db, paths, registry, game_id, cutoff, stage=stage, fits=kept)
 
 
 def context_from(known: Known, registry: Registry, game_id: str, *, stage: int = 1) -> Context:
