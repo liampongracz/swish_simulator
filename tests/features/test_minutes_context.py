@@ -14,7 +14,7 @@ import pytest
 from swish.common import Paths
 from swish.db import visit
 from swish.features import Context, availability, build_context, read_registry
-from swish.features.minutes import workload_band
+from swish.features.minutes import margin_band, margin_names, margin_share, workload_band
 from tests.features.helpers import (
     CELTICS,
     LAKERS,
@@ -352,6 +352,85 @@ def test_the_workload_share_is_left_out_when_the_registry_switches_it_off(paths:
     # the 19th, where he played 30.
     assert context.number("B10", "second_night", team_id=LAKERS) == 1.0
     assert of(context, "B10", "minutes_3_days", AUSTIN) == 30.0
+
+
+# B10: the share of a player's minutes by how far apart the game ends.
+
+# Five games every few days, the last of them last night. The fit is as of Monday the 19th.
+MARGIN_DAYS = {"0022500500": 5, "0022500530": 9, "0022500560": 12, "0022500565": 13, "0022500600": 19}
+
+
+def margin_games(
+    paths: Paths, minutes_in_the_blowout: dict[int, int], reserves: tuple[int, ...] = ()
+) -> None:
+    """The five games, each ending 5 apart but the one of the 13th, which ends 25 apart. Everyone
+    plays 30 minutes in each, but for the minutes given for the blowout."""
+    for game_id, day in MARGIN_DAYS.items():
+        score = (100, 125) if day == 13 else (100, 105)
+        add_game(paths, game_id, date(2026, 1, day), LAKERS, NUGGETS, score=score)
+        for team, players in ROSTER.items():
+            for player in players:
+                minutes = minutes_in_the_blowout.get(player, 30) if day == 13 else 30
+                add_player_game(
+                    paths, game_id, player, team, seconds=60 * minutes, starter=player not in reserves
+                )
+
+
+def test_a_margins_share_is_what_players_of_that_role_and_level_played_in_such_games(paths: Paths) -> None:
+    margin_games(paths, {LEBRON: 24})
+    context = build(paths)
+    # In the blowout the six, all starters, had averaged 30 and played 174 of their 180. Over the
+    # three games before Monday that have a game before them, 18 player-games, they played 534 of 540.
+    usual = 534 / 540
+    shares = [of(context, "B10", margin_share(name), AUSTIN) for name in margin_names()]
+    assert shares == pytest.approx(
+        [pulled((12, 1.0 / usual)), 1.0, pulled((6, (174 / 180) / usual)), 1.0], abs=1e-6
+    )
+    assert margin_names() == ("under_10", "10_to_19", "20_to_29", "30_or_more")
+    # A share has the player-games behind it, and one no game is behind stands on the pull alone.
+    samples = {
+        value.name: value.sample
+        for value in context.of("B10")
+        if value.player_id == NIKOLA and value.name.startswith("margin_share")
+    }
+    assert samples == {
+        "margin_share_under_10": 12 + K, "margin_share_10_to_19": K,
+        "margin_share_20_to_29": 6 + K, "margin_share_30_or_more": K,
+    }  # fmt: skip
+    # LeBron's level is now 28.8, in the band below, where nobody has played.
+    assert [of(context, "B10", margin_share(name)) for name in margin_names()] == [1.0] * 4
+
+
+def test_a_reserves_share_by_the_margin_is_fitted_apart_from_a_starters(paths: Paths) -> None:
+    # Rui and Aaron come off the bench, and each played 36 in the blowout.
+    margin_games(paths, {RUI: 36, AARON: 36}, reserves=(RUI, AARON))
+    context = build(paths)
+    # The reserves played 72 of their 60 in the blowout, and 192 of 180 over the three games.
+    assert of(context, "B10", margin_share("20_to_29"), RUI) == pytest.approx(
+        pulled((2, (72 / 60) / (192 / 180))), abs=1e-6
+    )
+    assert of(context, "B10", margin_share("under_10"), RUI) == pytest.approx(
+        pulled((4, 1.0 / (192 / 180))), abs=1e-6
+    )
+    # The starters played every game alike.
+    assert of(context, "B10", margin_share("20_to_29"), AUSTIN) == pytest.approx(1.0, abs=1e-6)
+
+
+def test_the_share_by_the_margin_is_as_of_the_latest_monday_and_can_be_switched_off(paths: Paths) -> None:
+    margin_games(paths, {LEBRON: 24})
+    before = of(build(paths), "B10", margin_share("under_10"), AUSTIN)
+    # Last night's game, the 19th, ended 5 apart and waits for the next Monday.
+    assert before == pytest.approx(pulled((12, 540 / 534)), abs=1e-6)
+    off = build(paths, B10={"k": K, "margin_minutes": 0.0})
+    assert not [value.name for value in off.of("B10") if value.name.startswith("margin_share")]
+    assert of(off, "B10", "minutes_3_days", AUSTIN) == 30.0
+
+
+def test_the_bands_of_a_games_margin() -> None:
+    assert [margin_band(margin) for margin in (1, 9, 10, -10, 19, 20, -29, 30, 54)] == [
+        0, 0, 1, 1, 1, 2, 2, 3, 3,
+    ]  # fmt: skip
+    assert margin_share("20_to_29") == "margin_share_20_to_29"
 
 
 def test_the_bands_of_a_players_level() -> None:

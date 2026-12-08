@@ -82,6 +82,11 @@ earned with (I4). `swish backtest baseline` scores the margin and total with and
 and for the games in which a team was missing a regular. Its numbers are starting values, still to
 be tuned on real seasons.
 
+The margin's part in the minutes is built on top of it: the chance that tonight's game ends close or
+far apart, from the baseline's expected margin, moves each player's share of his minutes (B10) and a
+deep reserve's chance of entering (B1). `swish backtest minutes` and `swish backtest entry` score
+each as a step of its own. Both are still to be judged on real seasons.
+
 The backtest has its first slice (step FB4): it walks past dates one at a time, each projected from what
 was known at the cutoff, scores the naive references, and compares two versions by resampling game
 dates. `swish backtest references` runs the references over real dates. See `src/swish/backtest/README.md`.

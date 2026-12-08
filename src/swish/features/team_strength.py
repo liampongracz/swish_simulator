@@ -62,7 +62,19 @@ def _fit_ratings(asked: Asked) -> fits.Fitted:
             weights.append(weight * possessions / 100)
             behind[team].append(weights[-1])
     effects = fits.ridge(rows, outcomes, weights, {"offense": k, "defense": k})
-    return fits.Fitted(effects, dict(behind), len(games))
+    # How far each game's margin fell from what the ratings say of it: the root of the mean square,
+    # the games counted by their recency. A game's two rows are next to each other, home first.
+    missed = 0.0
+    for place, (played, weight) in enumerate(zip(games, recency, strict=True)):
+        said = [
+            math.fsum(effects.get(column, 0.0) * value for column, value in rows[2 * place + side].items())
+            for side in (0, 1)
+        ]
+        expected = (said[0] * played.home_possessions - said[1] * played.away_possessions) / 100
+        missed += weight * (played.home_points - played.away_points - expected) ** 2
+    total = math.fsum(recency)
+    spread = round(math.sqrt(missed / total), fits.DECIMALS) if total > 0 else None
+    return fits.Fitted(effects, dict(behind), len(games), spread=spread)
 
 
 @feature("I1", tuned=("offseason_games",))
@@ -75,11 +87,17 @@ def offense_and_defense(asked: Asked) -> Iterator[Value]:
     minus half the home edge. The team effects are pulled toward zero, which is the league's average,
     by k games. Last season's games stay in with the offseason counted as extra games, which is how
     last season, pulled toward the mean, becomes the prior.
+
+    ``margin_spread`` is how far those games' margins fell from what the ratings say of them: the
+    root of the mean square, in points. It is what the models take a game's margin to vary by around
+    its projection, for the chance of a blowout.
     """
     game, k = asked.game, fits.penalty_of(asked)
     fitted = fits.fitted_once(asked, _fit_ratings)
     league = fitted.effects.get(LEAGUE)
     yield asked.value("league_per_100", league, sample=fitted.games if league is not None else None)
+    if league is not None and fitted.spread is not None:
+        yield asked.value("margin_spread", fitted.spread, sample=fitted.games)
     for team in (game.home_team_id, game.away_team_id):
         behind = fitted.sample(team, k) if league is not None else None
         for name, kind in (("offense_per_100", "offense"), ("defense_per_100", "defense")):

@@ -833,14 +833,17 @@ LINES_OF_TEAMS = f"""
 """
 
 # B1. Every line on every team's list in the games of some seasons before a day, the preseason's left
-# out, oldest first: the seconds the player played and whether he was available. The parameters are
-# the first and last season and the day. The fit of who enters a game reads the whole league's.
+# out, oldest first: the seconds the player played, whether he was available, and the margin the game
+# ended with, either way. The parameters are the first and last season and the day. The fit of who
+# enters a game reads the whole league's.
 LINES_OF_LEAGUE = f"""
     SELECT
         line.game_id, line.team_id, line.season, line.player_id,
         coalesce(line.seconds, 0) AS seconds,
-        {was_available("line")} AS was_available
+        {was_available("line")} AS was_available,
+        abs(game.home_score - game.away_score) AS margin
     FROM known_player_games AS line
+    JOIN known_games AS game ON game.game_id = line.game_id
     WHERE line.season BETWEEN ? AND ?
         AND line.season_type <> 'preseason'
         AND line.game_date < ?
@@ -965,6 +968,49 @@ MINUTES_BY_SCHEDULE = """
     SELECT
         started, band, second_night, third_in_four, count(*) AS games, sum(minutes) AS minutes,
         sum(level) AS levels
+    FROM banded
+    WHERE band > 0
+    GROUP BY ALL
+    ORDER BY ALL
+"""
+
+# B10. What players played by how the game ended against what they had been playing, over the games
+# of some seasons before a day, the preseason's left out. A player's level and his role are as in
+# MINUTES_BY_SCHEDULE. Each group is the players' role, a band of their level and a band of the
+# game's final margin, either way, with the player-games, their minutes and their levels. The
+# parameters are the first and last season, the day, the list of the level bands' starts and the list
+# of the margin bands' starts.
+MINUTES_BY_MARGIN = """
+    WITH lines AS (
+        SELECT
+            line.game_id,
+            lag(coalesce(line.is_starter, FALSE)) OVER (
+                PARTITION BY line.player_id ORDER BY line.game_date, line.game_id
+            ) AS started,
+            line.seconds / 60.0 AS minutes,
+            avg(line.seconds) OVER (
+                PARTITION BY line.player_id, line.season ORDER BY line.game_date, line.game_id
+                ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+            ) / 60.0 AS level
+        FROM known_player_games AS line
+        WHERE line.season BETWEEN ? AND ?
+            AND line.season_type <> 'preseason'
+            AND line.game_date < ?
+            AND line.seconds > 0
+    ),
+    banded AS (
+        SELECT
+            lines.started,
+            len(list_filter(CAST(? AS DOUBLE[]), lambda start: start <= lines.level)) AS band,
+            len(list_filter(
+                CAST(? AS DOUBLE[]), lambda start: start <= abs(game.home_score - game.away_score)
+            )) AS margin_band,
+            lines.minutes, lines.level
+        FROM lines
+        JOIN known_games AS game ON game.game_id = lines.game_id
+        WHERE lines.level IS NOT NULL AND lines.started IS NOT NULL
+    )
+    SELECT started, band, margin_band, count(*) AS games, sum(minutes) AS minutes, sum(level) AS levels
     FROM banded
     WHERE band > 0
     GROUP BY ALL

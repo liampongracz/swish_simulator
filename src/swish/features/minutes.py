@@ -73,6 +73,19 @@ NEW_PLAYER = "new"
 # B1's tuned numbers for it: whether the registry has the fit in use, and the player-games a rank's
 # rate and a cell's are pulled by.
 ENTER_BY_RANK, ENTRY_K = "enter_by_rank", "entry_k"
+# The switch in B10's entry for the margin's part in the minutes: the share of his minutes a player
+# plays by how far apart the game ends.
+MARGIN_MINUTES = "margin_minutes"
+# The switch in B1's entry for the margin's part in the chance of entering: how much likelier a deep
+# reserve is to enter the further apart the game ends.
+ENTER_BY_MARGIN = "enter_by_margin"
+# The bands of a game's final margin, either way, by where each starts. Below the first is a close game.
+MARGIN_BANDS = ((10.0, "10_to_19"), (20.0, "20_to_29"), (30.0, "30_or_more"))
+CLOSE = "under_10"
+# The ranks at which the margin moves a player's chance of entering, in groups by where each starts.
+# Above them a player nearly always enters, whatever the margin.
+DEEP_RANKS = ((9, "9_to_10"), (11, "11_to_12"), (13, "13_or_more"))
+_ENTERS_MORE, _MARGIN_SHARE = "likelier_", "margin_share_"
 # B2's tuned number for whether the baseline takes a player's role from the projected five, and the
 # name of the value that says so.
 PROJECTED_ROLE = "projected_role"
@@ -159,6 +172,47 @@ def enters_at(rank: int, band: str) -> str:
     return f"{_ENTERS}{band}_at_{min(rank, ENTRY_RANKS)}"
 
 
+def margin_names() -> tuple[str, ...]:
+    """The bands of a game's final margin, closest first."""
+    return (CLOSE, *(name for _, name in MARGIN_BANDS))
+
+
+def margin_band(margin: float) -> int:
+    """The band of a final margin, either way: 0 for a close game, then one more for each start of
+    ``MARGIN_BANDS`` it is at or past."""
+    return sum(1 for start, _ in MARGIN_BANDS if start <= abs(margin))
+
+
+def deep_group(rank: float) -> str | None:
+    """The group of ``DEEP_RANKS`` a rank is in, or None above them."""
+    found = None
+    for start, name in DEEP_RANKS:
+        if rank >= start:
+            found = name
+    return found
+
+
+def enters_more(group: str, margin_name: str) -> str:
+    """The name of the value that says how much likelier a player of one group of ranks is to enter
+    a game that ends in one band of margin."""
+    return f"{_ENTERS_MORE}{group}_in_{margin_name}"
+
+
+def more_of(name: str) -> tuple[str, str] | None:
+    """The group of ranks and the band of margin a value named by ``enters_more`` is for, or None
+    for any other name."""
+    if not name.startswith(_ENTERS_MORE):
+        return None
+    group, _, margin_name = name.removeprefix(_ENTERS_MORE).partition("_in_")
+    return group, margin_name
+
+
+def margin_share(margin_name: str) -> str:
+    """The name of the value that gives the share of his minutes a player plays in a game that ends
+    in one band of margin."""
+    return f"{_MARGIN_SHARE}{margin_name}"
+
+
 def entry_of(name: str) -> tuple[int, str] | None:
     """The rank and the band a value of B1 is about, from the value's name. None for any other."""
     if not name.startswith(_ENTERS):
@@ -232,7 +286,16 @@ def high_end(minutes: Sequence[float]) -> float | None:
     return sorted(minutes)[max(math.ceil(HIGH_END * len(minutes)) - 1, 0)]
 
 
-def _fit_entry(asked: Asked) -> dict[tuple[int, str], Estimate]:
+@dataclass(frozen=True)
+class _Entry:
+    """What the fit of who enters gives: the chance of entering by rank and band, and how much
+    likelier a player of each group of deep ranks is to enter by the band of the game's final margin."""
+
+    table: dict[tuple[int, str], Estimate]
+    likelier: dict[tuple[str, str], Estimate]
+
+
+def _fit_entry(asked: Asked) -> _Entry:
     """The chance that a player enters a game he is available for, by his rank among the teammates
     available that night and the band of his share of games entered, over the league's games of this
     season and last before the latest Monday.
@@ -240,6 +303,10 @@ def _fit_entry(asked: Asked) -> dict[tuple[int, str], Estimate]:
     A player's standing in a game is from the games before it, of that game's season and the one
     before. A rank's rate is pulled toward the league's by ``entry_k`` player-games, and a cell's
     toward its rank's by as many.
+
+    With it is the margin's part, for the deep ranks: the rate at which players of a group of ranks
+    entered the games that ended in each band of margin, pulled toward the group's own rate by
+    ``entry_k`` player-games, over the group's rate.
     """
     game, k = asked.game, asked.tuned(ENTRY_K)
     first = game.season - SEASONS + 1
@@ -248,8 +315,13 @@ def _fit_entry(asked: Asked) -> dict[tuple[int, str], Estimate]:
     before: defaultdict[int, deque[tuple[int, float]]] = defaultdict(lambda: deque(maxlen=ENTRY_GAMES))
     entered: defaultdict[tuple[int, str], int] = defaultdict(int)
     available: defaultdict[tuple[int, str], int] = defaultdict(int)
-    for (_, _, season), lines in groupby(rows, key=lambda row: (row[0], row[1], row[2])):
-        dressed = [(player_id, seconds / 60) for _, _, _, player_id, seconds, could in lines if could]
+    # The same two counts for the deep ranks, by group of ranks and band of the game's final margin.
+    deep_entered: defaultdict[tuple[str, int], int] = defaultdict(int)
+    deep_available: defaultdict[tuple[str, int], int] = defaultdict(int)
+    for (_, _, season), listed in groupby(rows, key=lambda row: (row[0], row[1], row[2])):
+        lines = list(listed)
+        ended = margin_band(lines[0][6]) if lines[0][6] is not None else None
+        dressed = [(player_id, seconds / 60) for _, _, _, player_id, seconds, could, _ in lines if could]
         if season >= first:
             stood = [
                 (player_id, standing([played for of, played in before[player_id] if of >= season - 1]))
@@ -260,6 +332,10 @@ def _fit_entry(asked: Asked) -> dict[tuple[int, str], Estimate]:
                 cell = (min(place, ENTRY_RANKS), entry_band(his))
                 available[cell] += 1
                 entered[cell] += int(minutes[player_id] > 0)
+                group = deep_group(place)
+                if group is not None and ended is not None:
+                    deep_available[group, ended] += 1
+                    deep_entered[group, ended] += int(minutes[player_id] > 0)
         for player_id, played in dressed:
             before[player_id].append((season, played))
 
@@ -278,10 +354,23 @@ def _fit_entry(asked: Asked) -> dict[tuple[int, str], Estimate]:
                 found[rank, band] = Estimate(
                     round(chance.rate, fits.DECIMALS), round(chance.sample, fits.DECIMALS)
                 )
-    return found
+    likelier: dict[tuple[str, str], Estimate] = {}
+    for _, group in DEEP_RANKS:
+        apart = range(len(MARGIN_BANDS) + 1)
+        games = float(sum(deep_available[group, ended] for ended in apart))
+        usual = sum(deep_entered[group, ended] for ended in apart) / games if games else 0.0
+        for ended, margin_name in zip(apart, margin_names(), strict=True):
+            there = float(deep_available[group, ended])
+            in_these = Tally(float(deep_entered[group, ended]), there, there) if there else NOTHING
+            rate = shrink(in_these, usual, k) if usual > 0 else None
+            if rate is not None:
+                likelier[group, margin_name] = Estimate(
+                    round(rate.rate / usual, fits.DECIMALS), round(rate.sample, fits.DECIMALS)
+                )
+    return _Entry(found, likelier)
 
 
-@feature("B1", tuned=("offseason_games", ENTER_BY_RANK, ENTRY_K))
+@feature("B1", tuned=("offseason_games", ENTER_BY_RANK, ENTRY_K, ENTER_BY_MARGIN))
 def recent_minutes(asked: Asked) -> Iterator[Value]:
     """Recent minutes: how long each player on the two rosters has been playing, and how often.
 
@@ -297,12 +386,20 @@ def recent_minutes(asked: Asked) -> Iterator[Value]:
     was available for, a game he didn't enter counting as none, and ``standing_share`` the share of
     them he entered. ``enters_<band>_at_<rank>`` is the league's, fitted each Monday: the chance that
     a player in that band of share, at that rank by standing among the teammates available, enters.
+
+    Where it also has ``enter_by_margin`` in use, ``likelier_<ranks>_in_<margin>`` is how many times
+    likelier than usual a player at those ranks has been to enter a game that ended that far apart:
+    a bench empties in a blowout. It is given for the ranks from 9 down, and is the league's.
     """
     game, k = asked.game, fits.penalty_of(asked)
     if asked.tuned(ENTER_BY_RANK) != 0:
         key = ("entry by rank", game.season, asked.tuned(ENTRY_K))
-        for (rank, band), chance in sorted(asked.known.weekly(key, lambda: _fit_entry(asked)).items()):
+        fitted = asked.known.weekly(key, lambda: _fit_entry(asked))
+        for (rank, band), chance in sorted(fitted.table.items()):
             yield asked.value(enters_at(rank, band), chance.rate, sample=chance.sample)
+        if asked.tuned(ENTER_BY_MARGIN) != 0:
+            for (group, margin_name), times in sorted(fitted.likelier.items()):
+                yield asked.value(enters_more(group, margin_name), times.rate, sample=times.sample)
         for player in _tonight(asked):
             stood = standing([line.minutes for line in player.lines if line.was_available])
             for name, number in (
@@ -782,7 +879,45 @@ def _fit_workload(asked: Asked) -> dict[tuple[bool, int, bool, bool], Estimate]:
     return found
 
 
-@feature("B10", tuned=(WORKLOAD_MINUTES,))
+def _fit_margin(asked: Asked) -> dict[tuple[bool, int, int], Estimate]:
+    """The share of his level a player plays in a game by how far apart it ends, by his role and the
+    band of his level, as the workload's share is: the players' minutes over their levels in the
+    games that ended in a band of margin, against the same over every game of their role and band.
+    It is pulled toward 1 by k player-games."""
+    k, season = fits.penalty_of(asked), asked.game.season
+
+    def read() -> list[tuple[bool, int, int, int, float, float]]:
+        first, day = season - SEASONS + 1, refit_day(asked.cutoff)
+        levels, margins = [start for start, _ in WORKLOAD_BANDS], [start for start, _ in MARGIN_BANDS]
+        rows = asked.known.rows(queries.MINUTES_BY_MARGIN, [first, season, day, levels, margins])
+        return [
+            (bool(started), int(band), int(ended), int(games), float(minutes), float(levels))
+            for started, band, ended, games, minutes, levels in rows
+        ]
+
+    cells = asked.known.weekly(("minutes by margin", season), read)
+    found: dict[tuple[bool, int, int], Estimate] = {}
+    for started in (True, False):
+        for band in range(1, len(WORKLOAD_BANDS) + 1):
+            alike = [cell for cell in cells if cell[0] == started and cell[1] == band]
+            levels = math.fsum(cell[5] for cell in alike)
+            usual = math.fsum(cell[4] for cell in alike) / levels if levels > 0 else 0.0
+            for ended in range(len(MARGIN_BANDS) + 1):
+                games = sum(cell[3] for cell in alike if cell[2] == ended)
+                there = math.fsum(cell[5] for cell in alike if cell[2] == ended)
+                counted = NOTHING
+                if games > 0 and there > 0 and usual > 0:
+                    share = math.fsum(cell[4] for cell in alike if cell[2] == ended) / there / usual
+                    counted = Tally(games * share, games, games)
+                shrunk = shrink(counted, 1.0, k)
+                if shrunk is not None:
+                    found[started, band, ended] = Estimate(
+                        round(shrunk.rate, fits.DECIMALS), round(shrunk.sample, fits.DECIMALS)
+                    )
+    return found
+
+
+@feature("B10", tuned=(WORKLOAD_MINUTES, MARGIN_MINUTES))
 def recent_workload(asked: Asked) -> Iterator[Value]:
     """Recent workload: how heavy tonight's schedule is for each team, and how much each player on the
     two rosters has been playing.
@@ -796,6 +931,11 @@ def recent_workload(asked: Asked) -> Iterator[Value]:
     level that players of his role, by whether they started their last game, and of about his level
     have played on tonight's kind of night, against what they played over all nights. It is fitted
     across the league each Monday, and given only where the registry has ``workload_minutes`` in use.
+
+    ``margin_share_<margin>`` is for the same players, where the registry has ``margin_minutes`` in
+    use: the share of his level that players of his role and about his level have played in the
+    games that ended that far apart, either way. A starter sits the end of a blowout and a reserve
+    plays it. The baseline weighs the four by the chance that tonight's game ends in each.
     """
     game, day = asked.game, asked.game.game_date
     heavy: dict[int, tuple[bool, bool]] = {}
@@ -805,6 +945,10 @@ def recent_workload(asked: Asked) -> Iterator[Value]:
         yield asked.value("second_night", float(bool(second)), team_id=team_id)
         yield asked.value("third_in_four", float(third), team_id=team_id)
     shares = fits.fitted_once(asked, _fit_workload) if asked.tuned(WORKLOAD_MINUTES) != 0 else {}
+    by_margin: dict[tuple[bool, int, int], Estimate] = {}
+    if asked.tuned(MARGIN_MINUTES) != 0:
+        key = ("margin shares", game.season, tuning_of(asked.settings))
+        by_margin = asked.known.weekly(key, lambda: _fit_margin(asked))
     for player in _tonight(asked):
         team_id, player_id = player.team_id, player.player_id
         for days in WORKLOAD_DAYS:
@@ -824,3 +968,13 @@ def recent_workload(asked: Asked) -> Iterator[Value]:
             yield asked.value(
                 "minutes_share", share.rate, team_id=team_id, player_id=player_id, sample=share.sample
             )
+        for ended, margin_name in enumerate(margin_names()):
+            apart = by_margin.get((entered[-1].started, band, ended)) if band and entered else None
+            if apart is not None:
+                yield asked.value(
+                    margin_share(margin_name),
+                    apart.rate,
+                    team_id=team_id,
+                    player_id=player_id,
+                    sample=apart.sample,
+                )

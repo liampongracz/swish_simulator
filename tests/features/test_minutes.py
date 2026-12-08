@@ -14,11 +14,14 @@ from swish.features.leaks import check
 from swish.features.minutes import (
     NEW_PLAYER,
     Standing,
+    deep_group,
     enters_at,
+    enters_more,
     entry_band,
     entry_of,
     high_end,
     in_order,
+    more_of,
     standing,
     starter_of,
     starts_without,
@@ -661,6 +664,62 @@ def test_the_chance_by_rank_is_left_out_when_the_registry_switches_it_off(paths:
     lakers_played(paths, *ENTRY_GAMES)
     names = {value.name for value in build(paths, enter_by_rank=0.0).of("B1")}
     assert names == {"minutes", "spread", "high_minutes", "entered_share"}
+
+
+# B1: who enters, by how far apart the game ends.
+
+# Ten Lakers. The first eight play 30 minutes every game, and the last two are the end of the bench.
+DEEP_BENCH = tuple(range(101, 111))
+
+
+def deep_games(paths: Paths, *games: tuple[int, tuple[int, ...]]) -> None:
+    """Lakers games of January, oldest first, on every other day from the 3rd: the points the game
+    ended apart, and which of the last two men entered. Those two dress for every game."""
+    for place, (margin, entered) in enumerate(games):
+        game_id = f"00225008{place:02d}"
+        add_game(paths, game_id, date(2026, 1, 3 + 2 * place), LAKERS, CELTICS, score=(100, 100 + margin))
+        for player in DEEP_BENCH:
+            if player <= 108 or player in entered:
+                add_player_game(paths, game_id, player, LAKERS, seconds=1800 if player <= 108 else 300)
+            else:
+                add_player_game(
+                    paths, game_id, player, LAKERS, status="dnp_coach", reason="DNP - Coach's Decision"
+                )
+
+
+def test_a_deep_reserve_is_likelier_to_enter_a_game_that_ends_far_apart(paths: Paths) -> None:
+    # Two close games and two that ended 25 apart. The ninth man entered one of the close ones, and
+    # both of the last two entered each blowout.
+    deep_games(paths, (5, (109,)), (25, (109, 110)), (5, ()), (25, (109, 110)))
+    context = build(paths, entry_k=2.0)
+    # The two were ninth and tenth every night: eight chances, and five entered. In the close games
+    # one of four, and in the blowouts four of four, each pulled toward five in eight by 2.
+    usual = 5 / 8
+    close = context.number("B1", enters_more("9_to_10", "under_10"))
+    assert close == pytest.approx((1 + 2 * usual) / (4 + 2) / usual, abs=1e-6)
+    blowout = context.number("B1", enters_more("9_to_10", "20_to_29"))
+    assert blowout == pytest.approx((4 + 2 * usual) / (4 + 2) / usual, abs=1e-6)
+    # A band no game ended in is the group's own rate, and a group nobody has been in has no value.
+    assert context.number("B1", enters_more("9_to_10", "30_or_more")) == 1.0
+    names = {value.name for value in context.of("B1") if more_of(value.name) is not None}
+    assert names == {
+        enters_more("9_to_10", name) for name in ("under_10", "10_to_19", "20_to_29", "30_or_more")
+    }
+    [cell] = [value for value in context.of("B1") if value.name == enters_more("9_to_10", "20_to_29")]
+    # It is the league's, on the four chances behind it and the pull's two.
+    assert (cell.team_id, cell.player_id, cell.sample) == (None, None, 6.0)
+    # It is left out where the registry switches it off, and where it has no chance by rank to move.
+    for built in (build(paths, enter_by_margin=0.0), build(paths, enter_by_rank=0.0)):
+        assert not [value for value in built.of("B1") if more_of(value.name) is not None]
+
+
+def test_the_groups_of_deep_ranks_and_the_names_of_their_values() -> None:
+    assert [deep_group(rank) for rank in (1, 8, 8.9, 9, 10.5, 11, 12, 13, 15)] == [
+        None, None, None, "9_to_10", "9_to_10", "11_to_12", "11_to_12", "13_or_more", "13_or_more",
+    ]  # fmt: skip
+    assert enters_more("11_to_12", "30_or_more") == "likelier_11_to_12_in_30_or_more"
+    assert more_of("likelier_11_to_12_in_30_or_more") == ("11_to_12", "30_or_more")
+    assert more_of("enters_50_to_74_at_3") is None and entry_of("likelier_9_to_10_in_under_10") is None
 
 
 def test_minutes_read_nothing_from_after_the_cutoff(paths: Paths) -> None:

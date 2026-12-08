@@ -10,11 +10,13 @@ from swish.models.baseline import (
     PlayerMinutes,
     TeamScores,
     expected_minutes,
+    margin_bands,
     player_minutes,
     scale_to,
     team_scores,
 )
 from swish.models.entry import chance_at, entry_chances
+from swish.models.margin import margin_chances
 from swish.models.playing import chances_of_playing, confirmed_fives
 from swish.models.roster import Shift, roster_shifts, roster_weight
 from swish.models.starters import Candidate, PlayerStart, projected_starters, start_chances, starting_five
@@ -30,6 +32,8 @@ __all__ = [
     "confirmed_fives",
     "entry_chances",
     "expected_minutes",
+    "margin_bands",
+    "margin_chances",
     "player_minutes",
     "projected_starters",
     "roster_shifts",

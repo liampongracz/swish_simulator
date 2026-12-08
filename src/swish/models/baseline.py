@@ -5,8 +5,9 @@ moved for who is expected to play (I3, I4), its pace (I2) and home court (G4), a
 minutes from his full-strength minutes (B3), the shifts for teammates who may sit (B4), his role
 (B2), his chance of playing (A2) and his team's minutes by position (B5, P3). It plays no game. The
 design is in the Models tab, under "The three stages" and "Part 3: how long". What was chosen here
-is in docs/decisions/2026-12-05-the-team-anchors.md, docs/decisions/2026-12-06-minutes.md and
-docs/decisions/2026-12-08-the-roster-adjustment.md.
+is in docs/decisions/2026-12-05-the-team-anchors.md, docs/decisions/2026-12-06-minutes.md,
+docs/decisions/2026-12-08-the-roster-adjustment.md and
+docs/decisions/2026-12-08-the-margin-and-the-minutes.md.
 
 **How a game's scores are projected:**
 
@@ -44,6 +45,13 @@ docs/decisions/2026-12-08-the-roster-adjustment.md.
    chance of entering set to 1: a star who is questionable isn't given more minutes for the chance
    that he sits.
 
+8. The chance that the game ends far apart moves two of these. A player's start is multiplied by
+   the share of his minutes that players like him have played in games that ended in each band of
+   margin (B10), and a deep reserve's chance of entering by how much likelier he is to enter in
+   each (B1), both weighed by the chance of each band tonight (``margin_bands``). That chance is
+   from the game's expected margin with the minutes as they stand before this step, so the two
+   don't chase each other.
+
 With ``full_strength`` off, steps 1 and 2 are replaced by his recent minutes (B1) as they are, which
 is step 1.3a's baseline and what step 1.3b is scored against.
 
@@ -57,9 +65,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from swish.features import Context
-from swish.features.minutes import PROJECTED_ROLE, teammate_of
+from swish.features.minutes import PROJECTED_ROLE, margin_names, margin_share, more_of, teammate_of
 from swish.features.player_profile import NO_POSITION, POSITIONS
 from swish.models.entry import entry_chances
+from swish.models.margin import margin_chances
 from swish.models.playing import chances_of_playing, confirmed_fives
 from swish.models.roster import roster_shifts, roster_weight
 from swish.models.starters import projected_starters
@@ -97,11 +106,12 @@ class TeamScores:
         return self.home + self.away
 
 
-def expected_minutes(context: Context) -> dict[int, dict[int, float]]:
+def expected_minutes(context: Context, *, margin: bool = True) -> dict[int, dict[int, float]]:
     """The minutes expected of each player tonight, by team and player: his minutes if he plays
-    times his chance of entering the game."""
+    times his chance of entering the game. With ``margin`` off they are as they stand before the
+    chance of a blowout moves them."""
     found: defaultdict[int, dict[int, float]] = defaultdict(dict)
-    for player in player_minutes(context):
+    for player in player_minutes(context, margin=margin):
         found[player.team_id][player.player_id] = player.chance * player.minutes
     return dict(found)
 
@@ -110,6 +120,23 @@ def team_scores(context: Context) -> TeamScores | None:
     """The scores the team anchors in a game's context give, each team's rating moved for who is
     expected to play where the context has the roster adjustment. None if the context lacks one of
     the anchors, as it does before the database has any finished game."""
+    return _scores(context, margin=True)
+
+
+def margin_bands(context: Context) -> tuple[float, ...] | None:
+    """The chance that tonight's game ends in each band of margin, closest first
+    (``swish.models.margin``). The expected margin is the baseline's with the minutes as they stand
+    before the margin moves them, since those minutes are what this is for. None where the context
+    lacks the anchors or how far a margin falls from them (I1)."""
+    spread = context.number("I1", "margin_spread")
+    scores = _scores(context, margin=False) if spread is not None and spread > 0 else None
+    if scores is None or spread is None:
+        return None
+    return margin_chances(scores.margin, spread)
+
+
+def _scores(context: Context, *, margin: bool) -> TeamScores | None:
+    """``team_scores``, with the minutes behind the roster adjustment moved for the margin or not."""
     game = context.game
     league = context.number("I1", "league_per_100")
     league_pace = context.number("I2", "league_pace_per_48")
@@ -129,7 +156,9 @@ def team_scores(context: Context) -> TeamScores | None:
         return None
     league, league_pace, minutes, edge, *sides = numbers
     home_offense, home_defense, home_pace, away_offense, away_defense, away_pace = sides
-    shifts = roster_shifts(context, expected_minutes(context)) if roster_weight(context) else {}
+    shifts = (
+        roster_shifts(context, expected_minutes(context, margin=margin)) if roster_weight(context) else {}
+    )
     if game.home_team_id in shifts:
         home_offense += shifts[game.home_team_id].offense
         home_defense += shifts[game.home_team_id].defense
@@ -252,23 +281,50 @@ def _share(
     back: dict[tuple[str, int | None], float | None],
     worked: dict[tuple[str, int | None], float | None],
     player_id: int | None,
+    margins: Sequence[float] | None,
 ) -> float:
     """The share of his minutes one player is expected to play tonight: in his first games back from
     an absence his ramp's (A3), otherwise through a listing his listing's (A1), and on a heavy night
     times his workload's (B10). A player coming back is often listed, and his ramp already says what
-    a player like him plays, so the two aren't both taken."""
+    a player like him plays, so the two aren't both taken.
+
+    With ``margins``, the chance that the game ends in each band of margin, it is also times the
+    share he plays in each (B10), weighed by them."""
     ramp, listing = back.get(("minutes_share", player_id)), listed.get(("minutes_share", player_id))
     own = ramp if ramp is not None else listing
     load = worked.get(("minutes_share", player_id))
-    return (1.0 if own is None else own) * (1.0 if load is None else load)
+    apart = 1.0
+    if margins is not None:
+        apart = math.fsum(
+            chance * (1.0 if share is None else share)
+            for chance, share in zip(
+                margins, (worked.get((margin_share(name), player_id)) for name in margin_names()), strict=True
+            )
+        )
+    return (1.0 if own is None else own) * (1.0 if load is None else load) * apart
 
 
-def player_minutes(context: Context, *, full_strength: bool = True) -> list[PlayerMinutes]:
+def _moved_by_margin(
+    recent: dict[tuple[str, int | None], float | None], worked: dict[tuple[str, int | None], float | None]
+) -> bool:
+    """Whether the context has anything the margin moves: a deep reserve's chance of entering by
+    the band of margin (B1), or a player's share of his minutes by it (B10)."""
+    shares = {margin_share(name) for name in margin_names()}
+    return any(more_of(name) is not None for name, _ in recent) or any(name in shares for name, _ in worked)
+
+
+def player_minutes(
+    context: Context, *, full_strength: bool = True, margin: bool = True
+) -> list[PlayerMinutes]:
     """The minutes of each player on the two rosters who has minutes to start from, in the order of
     team and player. A player with no chance of playing in the context is taken as sure to be
     available, and one with no share of games entered as sure to enter. A player's start is
     multiplied by the share of his minutes the context gives him for a return, a listing or a heavy
     night, before the team's minutes are scaled, so the minutes he loses go to his teammates.
+
+    Where the context has them, the chance that the game ends far apart moves a player's share of
+    his minutes and a deep reserve's chance of entering (``margin_bands``). With ``margin`` off it
+    moves neither, which is what the expected margin itself is worked out from.
 
     With ``full_strength`` off a player starts from his recent minutes (B1), no shift is added, no
     share is taken and no position is held to its range.
@@ -280,8 +336,12 @@ def player_minutes(context: Context, *, full_strength: bool = True) -> list[Play
         for feature in ("B1", "B2", "P3", "A1", "A3", "B10")
     )
     playing = chances_of_playing(context)
+    margins = None
+    if full_strength and margin and _moved_by_margin(recent, worked):
+        margins = margin_bands(context)
     shares = {
-        player_id: _share(listed, back, worked, player_id) for _, player_id in (*listed, *back, *worked)
+        player_id: _share(listed, back, worked, player_id, margins)
+        for _, player_id in (*listed, *back, *worked)
     }
     usual = {(value.name, value.team_id): value.number for value in context.of("B5")}
     by_team: defaultdict[int, list[tuple[int, float, dict[int, float], float, float, float]]] = defaultdict(
@@ -289,7 +349,7 @@ def player_minutes(context: Context, *, full_strength: bool = True) -> list[Play
     )
     # With full strength, a player's chance of entering is the league's for his rank tonight where the
     # context has it, and his role is the projected five's where the registry says to use them.
-    by_rank = entry_chances(context) if full_strength else {}
+    by_rank = entry_chances(context, margins) if full_strength else {}
     five: set[int] | None = None
     if full_strength and role.get((PROJECTED_ROLE, None)):
         five = {player.player_id for player in projected_starters(context) if player.projected}

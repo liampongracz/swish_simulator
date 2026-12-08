@@ -24,7 +24,7 @@
 # only words does not. `swish features registry` shows the ID this file makes.
 
 # What changed from the registry before. It is written beside the feature set in model.feature_sets.
-description = "The roster adjustment (step 1.4) added: player impact (I3), a regression over three seasons of stints with a box-score prior, and the roster-adjusted rating (I4), which moves a team's offense and defense for who is expected to play. Their k, half-life and weight are starting values, still to be tuned on real seasons. Before it, manual availability (A6) added: an availability override from model.overrides, which replaces the chance of playing. Before it, the posted lineup (A5) added: the five a team has posted and its active list, which replace the projected five and the chance of playing before the tip. Before it, step 1.3e settled on 2024-25: the share of starts (B2) with a half-life of 1 game, from 5, the chance of entering by rank (B1) kept, and a starter's ceiling for the projected five (B2) switched off, as it made the minutes a little worse. Before it, minutes settled on 2024-25: recent workload's share of a player's minutes on a heavy night (B10) switched off, as it made the second nights worse, and the share through a listing (A1) kept. Before it: full-strength minutes (B3) with a half-life of 3 games and no pull toward last season, position left out of the shifts' prior (B4), and the positional minutes pool (B5) dropped. Team offense and defense (I1) pulled by k 8, from 15, as tuned on 2022-23 to 2024-25. Each team's adjustment to the chance of playing (A2) left out, as it was no better on 2024-25."
+description = "The margin's part in the minutes added: how far the league's margins fall from the team ratings (I1), the share of his minutes a player plays by how far apart a game ends (B10), and how much likelier a deep reserve is to enter by it (B1). The baseline weighs both by the chance that tonight's game ends that far apart. Both are new and still to be judged on real seasons. Before it, the roster adjustment (step 1.4) added: player impact (I3), a regression over three seasons of stints with a box-score prior, and the roster-adjusted rating (I4), which moves a team's offense and defense for who is expected to play. Their k, half-life and weight are starting values, still to be tuned on real seasons. Before it, manual availability (A6) added: an availability override from model.overrides, which replaces the chance of playing. Before it, the posted lineup (A5) added: the five a team has posted and its active list, which replace the projected five and the chance of playing before the tip. Before it, step 1.3e settled on 2024-25: the share of starts (B2) with a half-life of 1 game, from 5, the chance of entering by rank (B1) kept, and a starter's ceiling for the projected five (B2) switched off, as it made the minutes a little worse. Before it, minutes settled on 2024-25: recent workload's share of a player's minutes on a heavy night (B10) switched off, as it made the second nights worse, and the share through a listing (A1) kept. Before it: full-strength minutes (B3) with a half-life of 3 games and no pull toward last season, position left out of the shifts' prior (B4), and the positional minutes pool (B5) dropped. Team offense and defense (I1) pulled by k 8, from 15, as tuned on 2022-23 to 2024-25. Each team's adjustment to the chance of playing (A2) left out, as it was no better on 2024-25."
 
 [features.A1]
 name = "Injury status"
@@ -218,7 +218,9 @@ nine in ten of them were at or below. With them is the share of the games he was
 that he entered. For the chance that he enters tonight there is his standing, which is his minutes a \
 game over the last 20 games he was available for, a game he didn't enter counting as none, with the \
 share of them he entered, and the league's chance of entering for each band of that share at each rank \
-by standing among the teammates available, refitted each Monday."""
+by standing among the teammates available, refitted each Monday. For the ranks from ninth down there \
+is also how many times likelier than usual such a player has been to enter a game that ended under \
+10 points apart, 10 to 19, 20 to 29, and 30 or more."""
 purpose = """
 The center and width of a player's minutes, and the chance a healthy reserve doesn't play. A player \
 whose minutes have risen over his last games should be projected nearer the new level than his \
@@ -230,8 +232,9 @@ prior = "His plain mean this season, or last season's until he has entered a gam
 # The recency-weighted mean is pulled toward the prior by this many games.
 k = 2
 models = ["minutes"]
-# Version 2 added a player's standing and the league's chance of entering by rank.
-version = 2
+# Version 2 added a player's standing and the league's chance of entering by rank. Version 3 added how
+# much likelier a deep reserve is to enter by how far apart the game ends.
+version = 3
 
 [features.B1.tuned]
 # The offseason between last season's games and this season's counts as this many games.
@@ -242,6 +245,9 @@ enter_by_rank = 1
 # A rank's chance of entering is pulled toward the league's, and a band's at that rank toward the
 # rank's, by this many player-games.
 entry_k = 50
+# Whether a deep reserve's chance of entering is also given by how far apart the game ends: 1 for
+# yes, 0 for no. The baseline weighs it by the chance that tonight's game ends that far apart.
+enter_by_margin = 1
 
 [features.B2]
 name = "Starter"
@@ -362,11 +368,14 @@ For each team, whether tonight is the second night of a back-to-back and whether
 third game in four nights. For each player on either team's roster, his minutes in the 3 and the 7 \
 days before tonight. For a player of 10 minutes a game or more this season on a team with such a \
 night, the share of his usual minutes that players of about his minutes have played on that kind of \
-night, against what they played on other nights, fitted across the league each Monday."""
+night, against what they played on other nights, fitted across the league each Monday. For the same \
+players, the share of their usual minutes that players of their role and about their minutes have \
+played in the games that ended under 10 points apart, 10 to 19, 20 to 29, and 30 or more."""
 purpose = """
 Coaches trim minutes on heavy schedules, most of all for the players who play the most. On a second \
 night or a third game in four, a player who plays a lot should be projected for fewer minutes, and \
-the minutes he loses go to his teammates."""
+the minutes he loses go to his teammates. A starter also sits the end of a blowout and a reserve \
+plays it, so in a game likely to end far apart the starters should be projected for a little less."""
 sources = ["known_schedule", "known_team_schedule", "known_games", "known_player_games", "known_rosters"]
 window = "The week before tonight; this season and the one before for the shares"
 prior = "A share of 1: no change on a heavy night."
@@ -374,13 +383,17 @@ prior = "A share of 1: no change on a heavy night."
 k = 30
 models = ["minutes"]
 # Version 2 fits the shares by whether a player started his last game, as they are given tonight, not
-# by whether he started the night itself.
-version = 2
+# by whether he started the night itself. Version 3 added the share of a player's minutes by how far
+# apart the game ends.
+version = 3
 
 [features.B10.tuned]
 # The share of a player's minutes on a heavy night is given at 1 and not at 0. It is 0: on 2024-25 it
 # made the second nights worse in every resample, in both versions, and the minutes over all no better.
 workload_minutes = 0.0
+# The share of his minutes a player plays by how far apart the game ends is given at 1 and not at 0.
+# The baseline weighs it by the chance that tonight's game ends that far apart.
+margin_minutes = 1
 
 [features.G1]
 name = "Rest"
@@ -428,7 +441,8 @@ The points each team scores and allows for each 100 possessions, against an aver
 neutral floor, with the league's average beside them. They come from one ridge regression of each \
 team's points per 100 possessions in each game on that team's offense, the opponent's defense and \
 who was at home. A game's weight halves every half-life, counted in its two teams' own games. It is \
-refitted each Monday on the games before it."""
+refitted each Monday on the games before it. With them is how far those games' margins fell from \
+what the ratings say of them, in points."""
 purpose = """
 The baseline's margin and total, and the target the simulator's average is held close to. A better \
 offense and a worse opposing defense should each raise a team's points."""
@@ -443,6 +457,8 @@ extra games, so a team starts a season at last season's rating pulled toward the
 # every half-life tried: docs/decisions/2026-12-05-the-team-anchors.md, "On real seasons".
 k = 8
 models = ["baseline", "reconciliation"]
+# Version 2 added how far the games' margins fell from the ratings.
+version = 2
 
 [features.I1.tuned]
 # An offseason ages last season's games by this many more.
