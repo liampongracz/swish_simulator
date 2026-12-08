@@ -35,6 +35,7 @@ from tests.features.helpers import (
     LAKERS,
     NUGGETS,
     add_game,
+    add_override,
     add_player_game,
     add_roster_spell,
     database,
@@ -730,3 +731,82 @@ def test_minutes_read_nothing_from_after_the_cutoff(paths: Paths) -> None:
     add_player_game(paths, "0022500630", LEBRON, LAKERS, seconds=60, starter=False)
     found = check(paths, read_registry(repo_registry()), AFTERNOON)
     assert found.leaks == () and found.rows_forgotten > 0
+
+
+# B12: manual minutes.
+
+TIP = eastern(GAME_DAY, 19, 30)
+ENTERED = eastern(GAME_DAY, 16)
+
+
+def manual(context: Context) -> dict[tuple[int | None, str], float | None]:
+    return {(value.player_id, value.name): value.number for value in context.of("B12")}
+
+
+def test_a_minutes_override_in_force_gives_the_cap_or_the_target_the_user_entered(paths: Paths) -> None:
+    assert manual(build(paths)) == {}
+    add_override(paths, ENTERED, LEBRON, 24.0, game_id=GAME, expires_at=TIP, kind="minutes_cap")
+    add_override(paths, ENTERED, RUI, 30.0, game_id=GAME, expires_at=TIP, kind="minutes_target")
+    context = build(paths)
+    assert manual(context) == {(LEBRON, "cap"): 24.0, (RUI, "target"): 30.0}
+    assert {value.team_id for value in context.of("B12")} == {LAKERS}
+    # A player may have one of each.
+    add_override(paths, ENTERED, LEBRON, 20.0, game_id=GAME, expires_at=TIP, kind="minutes_target")
+    assert manual(build(paths)) == {(LEBRON, "cap"): 24.0, (LEBRON, "target"): 20.0, (RUI, "target"): 30.0}
+    # The morning run came before any was entered.
+    assert manual(build(paths, eastern(GAME_DAY, 10))) == {}
+
+
+def test_a_minutes_override_that_doesnt_apply_gives_nothing(paths: Paths) -> None:
+    cap = "minutes_cap"
+    add_override(
+        paths, ENTERED, LEBRON, 24.0, game_id=GAME, expires_at=TIP, kind=cap,
+        withdrawn_at=eastern(GAME_DAY, 16, 30),
+    )  # fmt: skip
+    add_override(paths, ENTERED, AUSTIN, 24.0, game_id=GAME, expires_at=TIP, kind=cap, draft=True)
+    # An availability override is A6's, and a player on neither roster or another game is nobody's.
+    add_override(paths, ENTERED, RUI, 0.5, game_id=GAME, expires_at=TIP)
+    add_override(paths, ENTERED, 99, 24.0, game_id=GAME, expires_at=TIP, kind=cap)
+    add_override(paths, ENTERED, NIKOLA, 24.0, game_id="0022500630", expires_at=TIP, kind=cap)
+    # No minutes, or more than a game's 48, isn't a value the form saves.
+    add_override(paths, ENTERED, JAMAL, 0.0, game_id=GAME, expires_at=TIP, kind=cap)
+    add_override(paths, ENTERED, JAMAL, 55.0, game_id=GAME, expires_at=TIP, kind="minutes_target")
+    assert manual(build(paths)) == {}
+    # A run from before the withdrawal still applies the first.
+    assert manual(build(paths, eastern(GAME_DAY, 16, 15))) == {(LEBRON, "cap"): 24.0}
+
+
+def test_a_minutes_override_for_every_game_lasts_until_it_expires_and_the_later_of_two_stands(
+    paths: Paths,
+) -> None:
+    sunday, cap = eastern(date(2026, 1, 18), 12), "minutes_cap"
+    # LeBron is on a 24-minute limit for two weeks, and Austin was until this afternoon.
+    add_override(paths, sunday, LEBRON, 24.0, expires_at=eastern(date(2026, 2, 1), 12), kind=cap)
+    add_override(paths, sunday, AUSTIN, 24.0, expires_at=eastern(GAME_DAY, 18), kind=cap)
+    assert manual(build(paths)) == {(LEBRON, "cap"): 24.0}
+    # Word comes that tonight the limit is 28. One for this game outranks one for every game, even
+    # one entered later.
+    add_override(paths, eastern(GAME_DAY, 15), LEBRON, 28.0, game_id=GAME, expires_at=TIP, kind=cap)
+    add_override(paths, ENTERED, LEBRON, 20.0, expires_at=eastern(date(2026, 2, 1), 12), kind=cap)
+    assert manual(build(paths)) == {(LEBRON, "cap"): 28.0}
+    # Of two for this game the later entry stands, and a run from before it has the earlier.
+    add_override(paths, ENTERED, LEBRON, 30.0, game_id=GAME, expires_at=TIP, kind=cap)
+    assert manual(build(paths)) == {(LEBRON, "cap"): 30.0}
+    assert manual(build(paths, eastern(GAME_DAY, 15, 30))) == {(LEBRON, "cap"): 28.0}
+
+
+def test_manual_minutes_read_nothing_from_after_the_cutoff(paths: Paths) -> None:
+    lakers_played(paths, *WITH_AND_WITHOUT)
+    add_override(paths, eastern(GAME_DAY, 15), LEBRON, 24.0, game_id=GAME, expires_at=TIP, kind="minutes_cap")
+    # After the cutoff it is replaced, and a target is entered and another withdrawn.
+    add_override(paths, eastern(GAME_DAY, 18), LEBRON, 30.0, game_id=GAME, expires_at=TIP, kind="minutes_cap")
+    add_override(
+        paths, eastern(GAME_DAY, 18), AUSTIN, 30.0, game_id=GAME, expires_at=TIP, kind="minutes_target"
+    )
+    add_override(
+        paths, eastern(GAME_DAY, 15), RUI, 12.0, game_id=GAME, expires_at=TIP, kind="minutes_target",
+        withdrawn_at=eastern(GAME_DAY, 18),
+    )  # fmt: skip
+    found = check(paths, read_registry(repo_registry()), AFTERNOON)
+    assert found.leaks == () and found.rows_forgotten > 0
+    assert manual(build(paths)) == {(LEBRON, "cap"): 24.0, (RUI, "target"): 12.0}

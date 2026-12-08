@@ -3,7 +3,8 @@
 So far it projects a game's two scores from the team anchors: each team's offense and defense (I1),
 moved for who is expected to play (I3, I4), its pace (I2) and home court (G4), and each player's
 minutes from his full-strength minutes (B3), the shifts for teammates who may sit (B4), his role
-(B2), his chance of playing (A2) and his team's minutes by position (B5, P3). It plays no game. The
+(B2), his chance of playing (A2), his team's minutes by position (B5, P3) and the user's own word
+on his minutes (B12). It plays no game. The
 design is in the Models tab, under "The three stages" and "Part 3: how long". What was chosen here
 is in docs/decisions/2026-12-05-the-team-anchors.md, docs/decisions/2026-12-06-minutes.md,
 docs/decisions/2026-12-08-the-roster-adjustment.md and
@@ -51,6 +52,9 @@ docs/decisions/2026-12-08-the-margin-and-the-minutes.md.
    each (B1), both weighed by the chance of each band tonight (``margin_bands``). That chance is
    from the game's expected margin with the minutes as they stand before this step, so the two
    don't chase each other.
+
+9. A minutes override (B12) is the user's word and comes last. A cap lowers the player's ceiling. A
+   target fixes his minutes, and his teammates' are scaled around them.
 
 With ``full_strength`` off, steps 1 and 2 are replaced by his recent minutes (B1) as they are, which
 is step 1.3a's baseline and what step 1.3b is scored against.
@@ -213,9 +217,13 @@ def _reconciled(
     total: float,
     scores: Sequence[Scores],
     pool: Pool | None,
+    fixed: Sequence[bool] | None = None,
 ) -> list[float]:
     """Each player's minutes: the starts scaled by one number to the team's total, each held to his
     ceiling, and with a pool the minutes expected at each position held to the team's usual range.
+
+    A player marked in ``fixed`` keeps his start, whatever the others need: the minutes expected of
+    him are taken off the total, and the others are scaled to what is left.
 
     A position's expected minutes are each player's by his chance of entering and his score at it.
     Where they fall outside the range, each player's minutes are multiplied by the mean, over his
@@ -223,12 +231,26 @@ def _reconciled(
     A few rounds bring them as close as the ceilings allow.
     """
 
+    kept = [False] * len(starts) if fixed is None else list(fixed)
+    free = [place for place, is_kept in enumerate(kept) if not is_kept]
+
     def scaled(starts: Sequence[float]) -> list[float]:
-        by = scale_to(starts, ceilings, chances, total)
-        return [
-            ceiling if by is None else min(by * start, ceiling)
-            for start, ceiling in zip(starts, ceilings, strict=True)
-        ]
+        left = total - math.fsum(
+            chances[place] * starts[place] for place in range(len(starts)) if kept[place]
+        )
+        by = scale_to(
+            [starts[place] for place in free],
+            [ceilings[place] for place in free],
+            [chances[place] for place in free],
+            left,
+        )
+        found = list(starts)
+        for place in free:
+            # Fixed minutes that come to more than the game holds leave the others none.
+            found[place] = (
+                ceilings[place] if by is None else min(max(by, 0.0) * starts[place], ceilings[place])
+            )
+        return found
 
     minutes = scaled(starts)
     if pool is None:
@@ -249,9 +271,9 @@ def _reconciled(
         if all(abs(move - 1) < 1e-9 for move in moves):
             break
         moved = []
-        for mine, score, ceiling in zip(minutes, scores, ceilings, strict=True):
+        for mine, score, ceiling, is_kept in zip(minutes, scores, ceilings, kept, strict=True):
             by = math.fsum(part * move for part, move in zip(score, moves, strict=True))
-            moved.append(min(max(mine * by, 1e-9), ceiling))
+            moved.append(mine if is_kept else min(max(mine * by, 1e-9), ceiling))
         minutes = scaled(moved)
     return minutes
 
@@ -326,8 +348,12 @@ def player_minutes(
     his minutes and a deep reserve's chance of entering (``margin_bands``). With ``margin`` off it
     moves neither, which is what the expected margin itself is worked out from.
 
+    The user's own word on a player's minutes (B12) comes last. A cap lowers his ceiling. A target
+    fixes his minutes, held to his cap if he has one, and his teammates' are scaled around them. A
+    player with a target and no minutes to start from is given the target.
+
     With ``full_strength`` off a player starts from his recent minutes (B1), no shift is added, no
-    share is taken and no position is held to its range.
+    share is taken, no position is held to its range and no override is applied.
     """
     length = context.number("I2", "game_minutes") or REGULATION_MINUTES
     # Each feature's numbers by name and player, read once: a context holds hundreds of values.
@@ -344,9 +370,10 @@ def player_minutes(
         for _, player_id in (*listed, *back, *worked)
     }
     usual = {(value.name, value.team_id): value.number for value in context.of("B5")}
-    by_team: defaultdict[int, list[tuple[int, float, dict[int, float], float, float, float]]] = defaultdict(
-        list
-    )
+    by_team: defaultdict[
+        int, list[tuple[int, float, dict[int, float], float, float, float, float | None]]
+    ] = defaultdict(list)
+    manual = {(value.name, value.player_id): value for value in context.of("B12")} if full_strength else {}
     # With full strength, a player's chance of entering is the league's for his rank tonight where the
     # context has it, and his role is the projected five's where the registry says to use them.
     by_rank = entry_chances(context, margins) if full_strength else {}
@@ -355,7 +382,12 @@ def player_minutes(
         five = {player.player_id for player in projected_starters(context) if player.projected}
     # A team that has confirmed its five has settled who starts for it tonight.
     posted = confirmed_fives(context) if full_strength else {}
-    for player_id, (team_id, level, gains) in _starts(context, full_strength).items():
+    starting = _starts(context, full_strength)
+    for (name, player_id), value in manual.items():
+        if name == "target" and value.number is not None and player_id not in starting:
+            assert value.team_id is not None and player_id is not None
+            starting[player_id] = (value.team_id, value.number, {})
+    for player_id, (team_id, level, gains) in starting.items():
         share = shares.get(player_id, 1.0) if full_strength else 1.0
         if team_id in posted:
             started: float | bool | None = player_id in posted[team_id]
@@ -364,15 +396,26 @@ def player_minutes(
         of_role = role.get(("starter_high_minutes" if started else "reserve_high_minutes", None))
         highs = (recent.get(("high_minutes", player_id)), of_role, level)
         ceiling = min(max(LEAST_MINUTES, *(high for high in highs if high is not None)), length)
+        cap, target = (
+            None if (name, player_id) not in manual else manual[name, player_id].number
+            for name in ("cap", "target")
+        )
+        if cap is not None:
+            ceiling = min(ceiling, cap)
+        # A target is his minutes, under his cap and the game's length. It is his ceiling too.
+        held = None if target is None else min(target, length if cap is None else cap, length)
+        if held is not None:
+            ceiling = held
         available = playing.get(player_id)
         enters = by_rank.get(player_id, recent.get(("entered_share", player_id)))
         chance = (1.0 if available is None else available) * (1.0 if enters is None else enters)
-        by_team[team_id].append((player_id, level, gains, ceiling, chance, share))
+        by_team[team_id].append((player_id, level, gains, ceiling, chance, share, held))
     found = []
     for team_id, unordered in sorted(by_team.items(), key=lambda team: team[0]):
         players = sorted(unordered, key=lambda player: player[0])
-        ceilings = [ceiling for *_, ceiling, _, _ in players]
-        chances = [chance for *_, chance, _ in players]
+        ceilings = [ceiling for *_, ceiling, _, _, _ in players]
+        chances = [chance for *_, chance, _, _ in players]
+        fixed = [held is not None for *_, held in players]
         # A player with no position scores is counted as the league's minutes are shared.
         scores = [
             tuple(position.get((name, player_id)) or 0.0 for name in POSITIONS)
@@ -384,11 +427,13 @@ def player_minutes(
         pool: Pool | None = None
         if full_strength and all(edge is not None for edge in (*edges[0], *edges[1])):
             pool = (tuple(edge or 0.0 for edge in edges[0]), tuple(edge or 0.0 for edge in edges[1]))
-        for place, (player_id, _, _, ceiling, chance, _) in enumerate(players):
+        for place, (player_id, _, _, ceiling, chance, _, _) in enumerate(players):
             # His minutes are for a game he plays in. So he is counted as sure to enter it, and
             # nobody gains minutes from his absence.
             starts = [
-                min(
+                held
+                if held is not None
+                else min(
                     max(
                         share
                         * (
@@ -398,11 +443,11 @@ def player_minutes(
                     ),
                     high,
                 )
-                for _, level, gains, high, _, share in players
+                for _, level, gains, high, _, share, held in players
             ]
             with_him = [*chances[:place], 1.0, *chances[place + 1 :]]
             total = PLAYERS_ON_THE_FLOOR * length
-            scaled = _reconciled(starts, ceilings, with_him, total, scores, pool)[place]
+            scaled = _reconciled(starts, ceilings, with_him, total, scores, pool, fixed)[place]
             found.append(
                 PlayerMinutes(team_id, player_id, round(scaled, DECIMALS), starts[place], ceiling, chance)
             )

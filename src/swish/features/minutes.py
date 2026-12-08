@@ -4,8 +4,8 @@ The design is in the Models tab, under "Part 3: how long". The choices it left o
 docs/decisions/2026-12-06-minutes.md.
 
 Built so far: B1 and B2, which is step 1.3a, B3 and B4, which is step 1.3b, B5, which is part of
-step 1.3c, and B10, which is part of step 1.3d. The baseline in ``swish.models`` makes each player's
-minutes of them, scaled to the team's total. B12 comes with the overrides.
+step 1.3c, B10, which is part of step 1.3d, and B12, the user's own word on a player's minutes. The
+baseline in ``swish.models`` makes each player's minutes of them, scaled to the team's total.
 
 **How B3 and B4 fit together:**
 
@@ -978,3 +978,27 @@ def recent_workload(asked: Asked) -> Iterator[Value]:
                     player_id=player_id,
                     sample=apart.sample,
                 )
+
+
+# B12: manual minutes.
+
+# The names of B12's two values, by the override type each is from.
+MANUAL_MINUTES = {"minutes_cap": "cap", "minutes_target": "target"}
+# The most minutes an override may give a player: a game's regulation length.
+MOST_MINUTES = 48.0
+
+
+@feature("B12")
+def manual_minutes(asked: Asked) -> Iterator[Value]:
+    """Manual minutes: the minutes overrides in force for each player on the two rosters, as the user
+    entered them in ``model.overrides``.
+
+    ``cap`` is the most minutes the player may play, and ``target`` the minutes he is to play. Each
+    is of the override of its type that applies to tonight's game at the cutoff: entered by then,
+    not withdrawn or expired, for this game or for every game until a time at or after the tip. One
+    for this game outranks one for every game, and of two alike the later entry stands. A player
+    may have one of each.
+    """
+    rows = asked.known.rows(queries.MINUTES_OVERRIDES, [asked.game.game_id, MOST_MINUTES])
+    for team_id, player_id, override_type, value in rows:
+        yield asked.value(MANUAL_MINUTES[override_type], value, team_id=team_id, player_id=player_id)

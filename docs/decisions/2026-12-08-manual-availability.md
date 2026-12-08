@@ -56,8 +56,9 @@ replaces the old one, and an entry for one game outranks one that runs until a d
   feature builder can't read an `api` macro, since its reader takes everything from the `known_*`
   views that the leak check holds, so the two will state the rule twice. When the macro is written,
   a test has to hold it to the same answer as `known_overrides` and A6 on the same rows.
-- **The other types.** Minutes caps and targets are feature B12, and the starter override and usage
-  shift come with their models. `known_overrides` already carries every type.
+- **The other types.** Minutes caps and targets are feature B12, which is built now: see
+  [manual minutes](2026-12-08-manual-minutes.md). The starter override and usage shift come with
+  their models. `known_overrides` already carries every type.
 - **The mark for an override the injury report caught up with.** That is the UI's.
 
 ## How it is checked

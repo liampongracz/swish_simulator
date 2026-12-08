@@ -790,6 +790,33 @@ AVAILABILITY_OVERRIDES = """
     ORDER BY applying.team_id, applying.player_id
 """
 
+# B12. The minutes overrides that apply to each player on the two rosters of one game: a cap, a
+# target, or one of each. The parameters are the game and the most minutes an override may give.
+#
+# An override applies as an availability override does: it names the game, or names none and doesn't
+# expire before the tip. One that names the game outranks one that doesn't, and between two of one
+# type the later entry stands. A value that isn't above zero and at most the game's length isn't one
+# the form saves, and is passed over.
+MINUTES_OVERRIDES = """
+    SELECT roster.team_id, roster.player_id, override.override_type, override.value
+    FROM known_schedule AS game
+    JOIN known_rosters AS roster ON roster.team_id IN (game.home_team_id, game.away_team_id)
+    JOIN known_overrides AS override ON override.player_id = roster.player_id
+    WHERE game.game_id = $1
+      AND override.override_type IN ('minutes_cap', 'minutes_target')
+      AND override.value > 0
+      AND override.value <= $2
+      AND (
+          override.game_id = game.game_id
+          OR (override.game_id IS NULL AND (game.tip_at IS NULL OR override.expires_at >= game.tip_at))
+      )
+    QUALIFY row_number() OVER (
+        PARTITION BY roster.player_id, override.override_type
+        ORDER BY override.game_id IS NOT NULL DESC, override.entered_at DESC, override.override_id DESC
+    ) = 1
+    ORDER BY roster.team_id, roster.player_id, override.override_type
+"""
+
 # B1 and B2. For each player on a roster of the games named: every box score line that lists him, of
 # the games' season and the one before, the preseason's left out, oldest first. A line has the
 # seconds he played, none for a player who didn't, whether he started, and whether he was available.

@@ -5,10 +5,10 @@ Decided 2026-12-08, while building baseline step 1.4: player impact (I3), the ro
 Features tab. These are the choices it left open. The code is `swish.features.team_strength`,
 `swish.models.roster`, `swish.models.baseline` and `swish.backtest.baseline`.
 
-**Nothing here is tuned on real data yet.** k, the half-life and the weight are starting values,
-tried on a made-up league. `swish backtest baseline` scores the adjustment on a real season, and
-`swish backtest tune` tries other numbers on the development seasons. What those runs show in dev,
-and any number changed for them, is to be added at the end of this note.
+**The adjustment is kept on 2024-25** (see "On real seasons"). Its numbers aren't tuned yet: k, the
+half-life and the weight are starting values, tried on a made-up league. `swish backtest tune` tries
+other numbers on the development seasons. What that shows in dev, and any number changed for it, is
+to be added at the end of this note.
 
 ## What the design asks for
 
@@ -134,11 +134,37 @@ Against that, over 107 games:
 | Weight 1, no prior | 2.75 |
 | Weight 1, k 120 | 2.31 |
 
+## On real seasons
+
+`swish backtest baseline --from 2024-10-22 --to 2025-04-13`, at the afternoon cutoff, on dev on
+2026-12-07, with feature set fs_77a75c74370a: k 60, a half-life of 82 games for I3 and 20 for I4,
+and a weight of 1. 1,230 games, 1,111 of them with a team missing a regular.
+
+| | Team anchors | Baseline | Difference (90% of resamples) | Better in |
+| --- | --- | --- | --- | --- |
+| Margin, every game | 11.093 | 10.845 | -0.248 (-0.417 to -0.085) | 99.5% |
+| Margin, a regular missing | 11.029 | 10.766 | -0.263 (-0.448 to -0.080) | 99.5% |
+| Total, every game | 14.614 | 14.533 | -0.081 (-0.217 to +0.053) | 83.8% |
+| Total, a regular missing | 14.650 | 14.608 | -0.042 (-0.192 to +0.103) | 68.5% |
+
+- **The adjustment is kept.** It is better on the margin in more than 95 percent of resamples on
+  its segment and over every game, and the total is no worse.
+- **Nearly every game has a regular missing**, 1,111 of 1,230, so the segment says little more
+  than the whole. A regular is a player of 20 minutes or more, and most teams have one out on most
+  nights.
+- **The closing line is still ahead**: 10.515 on the margin and 14.084 on the total.
+- **The total's bias went from -0.995 to -1.593**, and from -1.140 to -1.921 with a regular
+  missing. The adjustment takes about 0.6 points off the average total, so the lineups expected
+  tonight are rated a little below the lineups the ratings were earned with, on average. On the
+  made-up league the mean shift was -0.10 on offense and +0.05 on defense for each 100 possessions,
+  the same way and smaller. The cause isn't found yet. It doesn't touch the margin, since both
+  teams are moved alike. It is to be looked at with the tuning of k and the weight, which hasn't
+  been run yet.
+
 ## What isn't built yet
 
-- **The expected margin in the minutes.** The design has starters lose minutes in likely blowouts,
-  and a deep reserve's chance of entering rise with the chance of one. Both read the margin this
-  step now gives. They are the next piece.
+- **The expected margin in the minutes.** Built since: see
+  [the margin and the minutes](2026-12-08-the-margin-and-the-minutes.md).
 - **A saved fit.** Each Monday's fit is worked out inside the build. Saving it as a row of
   `model.model_versions` is left to step FB5, as for the team ratings.
 - **The player check.** The design compares the value each player adds in simulation with his I3.
