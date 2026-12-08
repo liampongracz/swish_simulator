@@ -3,7 +3,10 @@
 For each game they build the game's context through the reader the walk opened, at the walk's
 cutoff, and give what the baseline makes of it.
 
-- ``baseline``: the game's margin and total, from the team anchors.
+- ``baseline``: the game's margin and total, from the team anchors moved for who is expected to
+  play.
+- ``score_steps``: the margin and total a step at a time: the team anchors alone, then with the
+  roster adjustment.
 - ``baseline_minutes``: each rostered player's minutes if he plays, scaled to the team's total. It
   starts from his full-strength minutes and the shifts for absent teammates, or, with
   ``full_strength`` off, from his recent minutes.
@@ -24,10 +27,12 @@ from swish.features import Game, Registry, context_from, read_registry
 from swish.features.availability import LISTING_MINUTES, RAMP_GAMES
 from swish.features.known import Known
 from swish.features.minutes import ENTER_BY_RANK, PROJECTED_ROLE, WORKLOAD_MINUTES
+from swish.features.team_strength import ROSTER_WEIGHT
 from swish.models import player_minutes, team_scores
 
 _RECENT, _STARTER, _SHIFTS, _POOL = "B1", "B2", "B4", "B5"
 _RAMP, _LISTING, _WORKLOAD, _POSTED = "A3", "A1", "B10", "A5"
+_IMPACT, _ROSTER = "I3", "I4"
 # The switch in the registry for position in the prior of a shift.
 _POSITION = "position_weight"
 
@@ -43,6 +48,33 @@ def baseline(registry: Registry) -> Projector:
                 yield Projection(game.game_id, TOTAL, scores.total)
 
     return project
+
+
+def score_steps(features: FeaturesSettings) -> list[tuple[str, Projector]]:
+    """The baseline's margin and total built up a step at a time, each with the words it is shown by.
+
+    - The team anchors: each team's offense, defense and pace, and home court. It is the registry
+      with player impact (I3) and the roster-adjusted rating (I4) dropped.
+    - The baseline: the registry as it is, with each team's rating moved for who is expected to
+      play, which is step 1.4.
+
+    Where the registry doesn't use the roster adjustment the two are the same, and only the baseline
+    is given.
+    """
+    registry = read_registry(features)
+    entries = dict(features.features)
+    roster = entries.get(_ROSTER)
+    found = []
+    if roster is not None and roster.status != "dropped" and roster.tuned.get(ROSTER_WEIGHT, 0) != 0:
+        dropped = {
+            feature_id: entries[feature_id].model_copy(update={"status": "dropped"})
+            for feature_id in (_IMPACT, _ROSTER)
+            if feature_id in entries
+        }
+        anchors = read_registry(features.model_copy(update={"features": entries | dropped}))
+        found.append(("team anchors", baseline(anchors)))
+    found.append(("baseline", baseline(registry)))
+    return found
 
 
 def baseline_minutes(registry: Registry, *, full_strength: bool = True) -> Projector:

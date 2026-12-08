@@ -6,18 +6,29 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from swish.backtest import absolute_error, compare_by_date, mean, signed_error, walk
-from swish.backtest.baseline import baseline
+from swish.backtest import absolute_error, compare_by_date, mean, signed_error, walk, walk_each
+from swish.backtest.baseline import baseline, score_steps
 from swish.backtest.market import closing_lines, scored_lines
 from swish.backtest.references import league_average
-from swish.backtest.walk import AFTERNOON, GAME_TARGETS, MARGIN, TOTAL
+from swish.backtest.walk import AFTERNOON, GAME_TARGETS, MARGIN, PRE_TIP, TOTAL
 from swish.cli import app
 from swish.common import Paths, SwishError
 from swish.db import transaction, visit
 from swish.features import build_context, read_registry
 from swish.models import team_scores
 from tests.backtest.test_walk import add_game
-from tests.features.helpers import CELTICS, KNICKS, LAKERS, NUGGETS, eastern, repo_registry
+from tests.features import test_player_impact as impact
+from tests.features.helpers import (
+    CELTICS,
+    KNICKS,
+    LAKERS,
+    NUGGETS,
+    add_lineup_row,
+    add_player_game,
+    add_roster_spell,
+    eastern,
+    repo_registry,
+)
 from tests.features.test_team_strength import BARELY, DEFENSE, EDGE, LEAGUE, OFFENSE, round_robin, settings
 from tests.helpers import repo_paths
 
@@ -210,10 +221,15 @@ def test_the_baseline_command_sets_the_baseline_against_the_league_and_the_close
     mine, average = ours.of(MARGIN), league.of(MARGIN)
     compared = compare_by_date(mine, average, absolute_error)
     assert compared is not None and compared.difference < 0
-    assert lines[1:5] == [
+    # Nobody has a stint or a box score here, so no rating is moved and the anchors are the baseline.
+    error, bias = mean(mine, absolute_error), mean(mine, signed_error)
+    scored = f"3 projected. Mean absolute error {error:.3f}, bias {bias:+.3f}."
+    assert lines[1:7] == [
         "Margin, for each game:",
-        f"  baseline              3 projected. Mean absolute error {mean(mine, absolute_error):.3f}, bias "
-        f"{mean(mine, signed_error):+.3f}.",
+        f"  team anchors          {scored}",
+        f"  baseline              {scored}",
+        "  The baseline against the team anchors, on the 3 both projected: +0.000 (+0.000 to +0.000 in 90% "
+        "of resamples of the dates). Better in 0.0% of them.",
         # Last season's one game stands in for the league: the home team by 20. The home teams lost by
         # 6, won by 2 and won by 14.
         "  league average        3 projected. Mean absolute error 16.667, bias +16.667.",
@@ -222,12 +238,16 @@ def test_the_baseline_command_sets_the_baseline_against_the_league_and_the_close
         f"{compared.wins:.1%} of them.",
     ]
     # Denver was favored by 4.5 and lost by 6.
-    assert lines[5] == "  closing line          1 with one. Mean absolute error 10.500, bias +10.500."
-    assert lines[6].startswith("  The baseline against the closing line, on the 1 both projected: -")
-    assert lines[7] == "Total, for each game:"
-    assert lines[10].startswith("  The baseline against the league average, on the 3 both projected: ")
-    assert lines[11] == "  closing line          1 with one. Mean absolute error 1.500, bias +1.500."
-    assert len(lines) == 13
+    assert lines[7] == "  closing line          1 with one. Mean absolute error 10.500, bias +10.500."
+    assert lines[8].startswith("  The baseline against the closing line, on the 1 both projected: -")
+    assert lines[9] == "Total, for each game:"
+    assert lines[14].startswith("  The baseline against the league average, on the 3 both projected: ")
+    assert lines[15] == "  closing line          1 with one. Mean absolute error 1.500, bias +1.500."
+    assert lines[17:] == [
+        "The same, for the 0 games in which a team was missing a regular. A regular had averaged 20 "
+        "minutes or more in the season's games he played:",
+        "  None in these games.",
+    ]
 
 
 def test_the_baseline_command_says_when_the_database_has_no_closing_line(paths: Paths) -> None:
@@ -236,8 +256,8 @@ def test_the_baseline_command_says_when_the_database_has_no_closing_line(paths: 
         "backtest", "baseline", "--from", "2025-01-13", "--to", "2025-01-19", "--run", "morning"
     ).splitlines()
     assert lines[0].startswith("Walked 2025-01-13 to 2025-01-19 at the morning cutoff: 3 games on 3 dates")
-    assert lines[5] == "  closing line    none in the database for these games."
-    assert lines[6] == "Total, for each game:" and len(lines) == 11
+    assert lines[7] == "  closing line    none in the database for these games."
+    assert lines[8] == "Total, for each game:" and len(lines) == 17
 
 
 def test_the_baseline_command_says_plainly_what_it_cannot_do(paths: Paths) -> None:
@@ -256,3 +276,66 @@ def test_the_baseline_command_says_plainly_what_it_cannot_do(paths: Paths) -> No
     assert "reaches into 2025-26, the season held back" in run(
         "backtest", "baseline", "--from", "2025-10-21", "--to", "2025-10-21", code=1
     )
+
+
+# The roster adjustment in the walk.
+
+
+def test_a_team_missing_its_best_player_is_projected_below_its_anchors(home: Path) -> None:
+    for command in (["doctor"], ["db", "migrate"], ["db", "seed"]):
+        assert CliRunner().invoke(app, command).exit_code == 0
+    paths = repo_paths(home)
+    # The Lakers and Denver have met twice with everyone playing. On Tuesday the 14th they meet
+    # again, and the Lakers' best player is inactive. Half an hour before the tip the list says so.
+    impact.played(paths, "0022400500", date(2025, 1, 5), LAKERS, NUGGETS, season=2024)
+    impact.played(paths, "0022400510", date(2025, 1, 7), NUGGETS, LAKERS, season=2024)
+    tuesday = date(2025, 1, 14)
+    impact.played(paths, FIRST_GAME, tuesday, NUGGETS, LAKERS, sits=(11,), season=2024)
+    add_player_game(paths, FIRST_GAME, 11, LAKERS, status="inactive", reason="INACTIVE_INJURY - Knee")
+    for team_id, players in impact.PLAYERS.items():
+        for player_id in players:
+            add_roster_spell(paths, player_id, team_id, eastern(date(2025, 1, 1), 9))
+    add_lineup_row(paths, eastern(tuesday, 19), FIRST_GAME, LAKERS, 11, starter=None, active=False)
+    run("db", "copy")
+
+    steps = score_steps(repo_registry())
+    assert [name for name, _ in steps] == ["team anchors", "baseline"]
+    with visit(paths) as db:
+        anchors, moved = walk_each(
+            db, tuesday, tuesday, PRE_TIP, [projector for _, projector in steps], GAME_TARGETS
+        )
+    [alone], [with_it] = anchors.of(MARGIN), moved.of(MARGIN)
+    # Denver is at home, so its margin grows when the Lakers are rated without him. He is worth 3
+    # points on offense and 1 on defense for each 100 possessions he plays, before the pull, and
+    # these made-up games have 3,600 possessions a team.
+    assert 0.5 * 36 < with_it.projected - alone.projected < 4 * 36
+
+    lines = run(
+        "backtest", "baseline", "--from", "2025-01-14", "--to", "2025-01-14", "--run", "pre_tip"
+    ).splitlines()
+    assert lines[2].startswith("  team anchors          1 projected.")
+    assert lines[4].startswith("  The baseline against the team anchors, on the 1 both projected: ")
+    assert lines[15] == (
+        "The same, for the 1 game in which a team was missing a regular. A regular had averaged 20 "
+        "minutes or more in the season's games he played:"
+    )
+    assert lines[16] == "Margin:" and lines[17] == lines[2] and lines[18] == lines[3]
+    assert lines[20] == "Total:" and len(lines) == 24
+    # At the afternoon run nothing says he is out, and the two are nearly the same.
+    with visit(paths) as db:
+        anchors, moved = walk_each(
+            db, tuesday, tuesday, AFTERNOON, [projector for _, projector in steps], GAME_TARGETS
+        )
+    assert abs(moved.of(MARGIN)[0].projected - anchors.of(MARGIN)[0].projected) < 0.5 * 36
+
+
+def test_with_the_roster_adjustment_off_the_baseline_is_scored_as_one_step() -> None:
+    kept = repo_registry()
+    assert [name for name, _ in score_steps(kept)] == ["team anchors", "baseline"]
+    entry = kept.features["I4"]
+    for changed in (
+        entry.model_copy(update={"status": "dropped"}),
+        entry.model_copy(update={"tuned": entry.tuned | {"roster_weight": 0.0}}),
+    ):
+        off = kept.model_copy(update={"features": kept.features | {"I4": changed}})
+        assert [name for name, _ in score_steps(off)] == ["baseline"]

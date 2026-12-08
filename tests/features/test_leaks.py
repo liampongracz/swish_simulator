@@ -29,6 +29,7 @@ from tests.features.helpers import (
     add_override,
     add_player_game,
     add_roster_spell,
+    add_stint,
     database,
     eastern,
     entry,
@@ -84,6 +85,10 @@ def paths(home: Path) -> Paths:
     for game_id in ("0022500610", GAME, "0022500630"):
         add_player_game(paths, game_id, STAYS, LAKERS)
     add_player_game(paths, "0022500610", LEAVES, LAKERS)
+    # A stint of the game the night before, and two of the game itself.
+    add_stint(paths, "0022500610", 1, (1, 2, 3, 4, STAYS), (11, 12, 13, 14, 15))
+    add_stint(paths, GAME, 1, (1, 2, 3, 4, STAYS), (21, 22, 23, 24, 25))
+    add_stint(paths, GAME, 2, (1, 2, 3, 4, STAYS), (21, 22, 23, 24, 26))
     add_player_game(paths, "0022500630", ARRIVES, LAKERS)
 
     add_injury_row(paths, CUTOFF - timedelta(minutes=30), GAME, LAKERS, "James, LeBron", "questionable")
@@ -164,6 +169,7 @@ def test_the_check_forgets_what_was_learned_after_the_cutoff_table_by_table(path
         Forgotten("core.games", gone=0, emptied=5),
         Forgotten("core.team_games", gone=0, emptied=8),
         Forgotten("core.player_games", gone=3, emptied=0),
+        Forgotten("core.stints", gone=2, emptied=0),
         Forgotten("pregame.injury_reports", gone=1, emptied=0),
         Forgotten("pregame.lineups", gone=1, emptied=0),
         Forgotten("ref.rosters", gone=1, emptied=1),
@@ -175,7 +181,13 @@ def test_the_check_forgets_what_was_learned_after_the_cutoff_table_by_table(path
 def test_forgetting_takes_nothing_that_was_known_and_everything_that_was_not(paths: Paths) -> None:
     known_then = every_view(paths, CUTOFF)
     seen_later = every_view(paths, MUCH_LATER)
-    for view in ("known_games", "known_player_games", "known_injury_reports", "known_lineups"):
+    for view in (
+        "known_games",
+        "known_player_games",
+        "known_stints",
+        "known_injury_reports",
+        "known_lineups",
+    ):
         assert len(seen_later[view]) > len(known_then[view]), view
     assert seen_later["known_rosters"] != known_then["known_rosters"]
     # A year on, one override is known that wasn't, and one that was withdrawn is gone.
@@ -253,7 +265,7 @@ def test_with_no_games_named_the_check_takes_the_days_games_still_to_tip(paths: 
 def test_a_cutoff_after_everything_in_the_database_leaves_nothing_to_forget(paths: Paths) -> None:
     found = check(paths, read_registry(repo_registry()), MUCH_LATER, [])
     assert found.rows_forgotten == 0
-    assert checked(paths).rows_forgotten == 22
+    assert checked(paths).rows_forgotten == 24
 
 
 # Every table the reader reads has a rule.
@@ -332,6 +344,7 @@ LEAKY_VIEWS = [
     ("core.games", "SELECT game_id FROM core.games WHERE status = 'final'"),
     ("core.team_games", "SELECT game_id FROM core.team_games WHERE points IS NOT NULL"),
     ("core.player_games", "SELECT game_id FROM core.player_games"),
+    ("core.stints", "SELECT game_id FROM core.stints"),
     ("pregame.injury_reports", "SELECT game_id FROM pregame.injury_reports"),
     ("pregame.lineups", "SELECT game_id FROM pregame.lineups"),
     # A player whose arrival wasn't known yet, and one whose leaving wasn't.

@@ -22,6 +22,7 @@ from swish.backtest.baseline import (
     heavy_nights,
     listed_players,
     minutes_steps,
+    score_steps,
 )
 from swish.backtest.entry import ALWAYS, chance_of_entering, deep_bench, entered_share
 from swish.backtest.errors import BacktestError
@@ -185,10 +186,14 @@ def baseline_command(
     """Score the baseline over a stretch of past dates, against the naive reference and the market.
 
     Each regular season game from --from to --to is projected from what was known at the run's
-    cutoff. So far the baseline gives a game's margin and total, from the team anchors: each team's
-    offense, defense and pace, and home court. Each is set against what happened, against the
-    league's average on the same games, and against the closing spread and total where the database
-    has them. A difference below zero means the baseline's error is the smaller.
+    cutoff. The baseline gives a game's margin and total from the team anchors, which are each
+    team's offense, defense and pace, and home court, with each team's rating moved for who is
+    expected to play. Each is set against what happened, against the team anchors alone, against
+    the league's average on the same games, and against the closing spread and total where the
+    database has them. A difference below zero means the baseline's error is the smaller.
+
+    The same is then shown for the games in which a team was missing a regular, which is where the
+    roster adjustment is judged.
 
     It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
     Dates in the season held back are refused without --holdout.
@@ -197,8 +202,12 @@ def baseline_command(
     start, end, run = _day(first, "--from"), _day(last, "--to"), _run(run)
     registry = read_registry(runtime.settings.features)
     with read_copy(runtime.paths) as db:
-        projectors = [baseline(registry), references.league_average]
-        ours, league = walk_each(db, start, end, run, projectors, GAME_TARGETS, holdout=holdout)
+        steps = score_steps(runtime.settings.features)
+        projectors = [*(projector for _, projector in steps), references.league_average, regulars(registry)]
+        *walked, league, usual = walk_each(
+            db, start, end, run, projectors, [*GAME_TARGETS, AVAILABLE], holdout=holdout
+        )
+        ours = walked[-1]
         lines = closing_lines(db, sorted({row.game_id for row in ours.rows + league.rows}))
     if not ours.games:
         raise BacktestError(f"No finished regular season game from {start} to {end} is in the database.")
@@ -206,11 +215,12 @@ def baseline_command(
         f"Walked {start} to {end} at the {run.replace('_', '-')} cutoff: {ours.games:,} games on "
         f"{ours.dates:,} dates, with feature set {registry.feature_set_id}."
     )
+    names = [name for name, _ in steps]
     for target in GAME_TARGETS:
         mine, average = ours.of(target), league.of(target)
         market = scored_lines(lines, target, mine + average)
         typer.echo(f"{target.capitalize()}, for each game:")
-        typer.echo(_scored("baseline", mine, ours, target, "games"))
+        _scores_by_step(names, walked, [one.of(target) for one in walked], target)
         typer.echo(_scored("league average", average, league, target, "games"))
         typer.echo(
             _compared("the baseline", "the league average", compare_by_date(mine, average, absolute_error))
@@ -219,6 +229,33 @@ def baseline_command(
         if market:
             compared = compare_by_date(mine, market, absolute_error)
             typer.echo(_compared("the baseline", "the closing line", compared))
+    if len(steps) < 2:
+        return
+    short = {row.game_id for row in usual.of(AVAILABLE) if not row.actual}
+    typer.echo(
+        f"The same, for the {len(short):,} {'game' if len(short) == 1 else 'games'} in which a team was "
+        "missing a regular. A regular had "
+        f"averaged {REGULAR_MINUTES:g} minutes or more in the season's games he played:"
+    )
+    if not short:
+        typer.echo("  None in these games.")
+        return
+    for target in GAME_TARGETS:
+        typer.echo(f"{target.capitalize()}:")
+        rows = [[row for row in one.of(target) if row.game_id in short] for one in walked]
+        _scores_by_step(names, [Walked(one.run) for one in walked], rows, target)
+
+
+def _scores_by_step(
+    names: Sequence[str], walked: Sequence[Walked], rows: Sequence[list[Scored]], target: str
+) -> None:
+    """Print each step's error on a game target, and each step after the first against the one
+    before it."""
+    for place, (name, one, mine) in enumerate(zip(names, walked, rows, strict=True)):
+        typer.echo(_scored(name, mine, one, target, "games"))
+        if place:
+            compared = compare_by_date(mine, rows[place - 1], absolute_error)
+            typer.echo(_compared(f"the {name}", f"the {names[place - 1]}", compared))
 
 
 @app.command("minutes")

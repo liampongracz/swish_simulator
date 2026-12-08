@@ -1,11 +1,12 @@
 """The baseline: stage 1's model, which every later stage must beat.
 
 So far it projects a game's two scores from the team anchors: each team's offense and defense (I1),
-its pace (I2) and home court (G4), and each player's minutes from his full-strength minutes (B3),
-the shifts for teammates who may sit (B4), his role (B2), his chance of playing (A2) and his team's
-minutes by position (B5, P3). It plays no game. The design is in the Models tab, under "The three
-stages" and "Part 3: how long". What was chosen here is in
-docs/decisions/2026-12-05-the-team-anchors.md and docs/decisions/2026-12-06-minutes.md.
+moved for who is expected to play (I3, I4), its pace (I2) and home court (G4), and each player's
+minutes from his full-strength minutes (B3), the shifts for teammates who may sit (B4), his role
+(B2), his chance of playing (A2) and his team's minutes by position (B5, P3). It plays no game. The
+design is in the Models tab, under "The three stages" and "Part 3: how long". What was chosen here
+is in docs/decisions/2026-12-05-the-team-anchors.md, docs/decisions/2026-12-06-minutes.md and
+docs/decisions/2026-12-08-the-roster-adjustment.md.
 
 **How a game's scores are projected:**
 
@@ -13,9 +14,12 @@ docs/decisions/2026-12-05-the-team-anchors.md and docs/decisions/2026-12-06-minu
    the game from the league's average by its own effect.
 2. Its possessions are that pace over the game's expected length, overtime included, since margins
    and totals are settled with overtime.
-3. A team's points per 100 possessions are its offense plus the opponent's defense, less the
+3. Each team's offense and defense are moved by its roster shift (``swish.models.roster``): the
+   impact of the lineup expected tonight, from the minutes below, less that of the lineups its
+   rating was earned with.
+4. A team's points per 100 possessions are its offense plus the opponent's defense, less the
    league's average, and the home team gets half the home edge while the visitor loses half.
-4. Each team's points are its possessions times that rate.
+5. Each team's points are its possessions times that rate.
 
 **How a team's minutes are projected:**
 
@@ -43,8 +47,8 @@ docs/decisions/2026-12-05-the-team-anchors.md and docs/decisions/2026-12-06-minu
 With ``full_strength`` off, steps 1 and 2 are replaced by his recent minutes (B1) as they are, which
 is step 1.3a's baseline and what step 1.3b is scored against.
 
-Box score lines come with steps 1.4 and 1.5, and the draws around these averages with the
-simulator's stage 1.
+Box score lines come with step 1.5, and the draws around these averages with the simulator's
+stage 1.
 """
 
 import math
@@ -57,6 +61,7 @@ from swish.features.minutes import PROJECTED_ROLE, teammate_of
 from swish.features.player_profile import NO_POSITION, POSITIONS
 from swish.models.entry import entry_chances
 from swish.models.playing import chances_of_playing, confirmed_fives
+from swish.models.roster import roster_shifts, roster_weight
 from swish.models.starters import projected_starters
 
 REGULATION_MINUTES = 48
@@ -92,9 +97,19 @@ class TeamScores:
         return self.home + self.away
 
 
+def expected_minutes(context: Context) -> dict[int, dict[int, float]]:
+    """The minutes expected of each player tonight, by team and player: his minutes if he plays
+    times his chance of entering the game."""
+    found: defaultdict[int, dict[int, float]] = defaultdict(dict)
+    for player in player_minutes(context):
+        found[player.team_id][player.player_id] = player.chance * player.minutes
+    return dict(found)
+
+
 def team_scores(context: Context) -> TeamScores | None:
-    """The scores the team anchors in a game's context give, or None if the context lacks one of
-    them, as it does before the database has any finished game."""
+    """The scores the team anchors in a game's context give, each team's rating moved for who is
+    expected to play where the context has the roster adjustment. None if the context lacks one of
+    the anchors, as it does before the database has any finished game."""
     game = context.game
     league = context.number("I1", "league_per_100")
     league_pace = context.number("I2", "league_pace_per_48")
@@ -114,6 +129,13 @@ def team_scores(context: Context) -> TeamScores | None:
         return None
     league, league_pace, minutes, edge, *sides = numbers
     home_offense, home_defense, home_pace, away_offense, away_defense, away_pace = sides
+    shifts = roster_shifts(context, expected_minutes(context)) if roster_weight(context) else {}
+    if game.home_team_id in shifts:
+        home_offense += shifts[game.home_team_id].offense
+        home_defense += shifts[game.home_team_id].defense
+    if game.away_team_id in shifts:
+        away_offense += shifts[game.away_team_id].offense
+        away_defense += shifts[game.away_team_id].defense
     possessions = (home_pace + away_pace - league_pace) * minutes / REGULATION_MINUTES
     home_rate = home_offense + away_defense - league + edge / 2
     away_rate = away_offense + home_defense - league - edge / 2

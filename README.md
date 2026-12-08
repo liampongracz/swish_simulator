@@ -75,6 +75,13 @@ each with and without them. Manual availability is built too (feature A6): an av
 saved in `model.overrides` replaces a player's chance of playing. Nothing writes overrides yet: the
 form comes with the UI.
 
+Step 1.4, the roster adjustment, is built: each player's impact on his team's scoring and defense
+(I3), from a regression over three seasons of stints with a prior from his box score, and each team's
+rating moved by the difference between the lineup expected tonight and the lineups the rating was
+earned with (I4). `swish backtest baseline` scores the margin and total with and without it, overall
+and for the games in which a team was missing a regular. Its numbers are starting values, still to
+be tuned on real seasons.
+
 The backtest has its first slice (step FB4): it walks past dates one at a time, each projected from what
 was known at the cutoff, scores the naive references, and compares two versions by resampling game
 dates. `swish backtest references` runs the references over real dates. See `src/swish/backtest/README.md`.
