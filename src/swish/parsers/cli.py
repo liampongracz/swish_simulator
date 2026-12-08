@@ -416,14 +416,16 @@ def referees_command(context: typer.Context) -> None:
 def lineups_command(context: typer.Context) -> None:
     """Load what the NBA's daily lineups file said of each team into pregame.lineups: the expected
     five, the active list and the confirmed five, each from the time the first saved copy shows it.
-    Then write the actual lineup of each loaded game, from its box score.
+    Then write the actual lineup of each loaded game, from its box score, and a confirmed lineup from
+    the box score for each team whose own the file doesn't have from before the tip, dated 20 minutes
+    before it.
 
     Run `swish parse schedule` first, and `swish parse games` for the actual lineups.
     """
     runtime: Runtime = context.obj
     report = load_lineups(runtime.paths, runtime.settings.parsers.versions.lineups, new_now())
-    built = report.built
-    assert built is not None
+    built, recovered = report.built, report.recovered
+    assert built is not None and recovered is not None
     if report.days or report.failures:
         kinds = ", ".join(
             f"{report.versions[kind]:,} {kind}" for kind in lineups.LINEUP_TYPES if report.versions[kind]
@@ -451,9 +453,13 @@ def lineups_command(context: typer.Context) -> None:
     typer.echo(
         f"Actual lineups from the box score: {_many(built.games, 'game')}, {_many(built.rows, 'row')}."
     )
+    typer.echo(
+        "Confirmed lineups recovered from the box score, for a team whose own wasn't caught before the "
+        f"tip: {_many(recovered.teams, 'team')}, {_many(recovered.rows, 'row')}."
+    )
     _failures(report.failures)
     report_run(
-        rows=report.rows + built.rows,
+        rows=report.rows + built.rows + recovered.rows,
         message=f"{_many(report.copies, 'copy', 'copies')} of the lineups file loaded",
         partial=bool(report.failures or report.waiting or report.left_out),
     )
@@ -1125,7 +1131,9 @@ def status_command(context: typer.Context) -> None:
         [(spells, current_spells)] = db.execute(queries.ROSTER_COUNTS).fetchall()
         injuries = db.execute(queries.INJURY_REPORT_COUNTS).fetchall()
         [(from_page, from_box, no_official)] = db.execute(queries.REFEREE_COUNTS).fetchall()
-        [(expected, confirmed, actual, lineup_rows)] = db.execute(queries.LINEUP_COUNTS).fetchall()
+        [(expected, confirmed, recovered, actual, lineup_rows)] = db.execute(
+            queries.LINEUP_COUNTS, [lineups.SOURCE]
+        ).fetchall()
         odds_counts = db.execute(queries.ODDS_COUNTS).fetchall()
         name_counts = db.execute(queries.ID_MAP_COUNTS).fetchall()
 
@@ -1188,7 +1196,8 @@ def status_command(context: typer.Context) -> None:
     )
     typer.echo(
         f"pregame.lineups: {_many(expected, 'game')} with an expected lineup, {confirmed:,} with a "
-        f"confirmed one and {actual:,} with the actual one, {_many(lineup_rows, 'row')}."
+        f"confirmed one, {recovered:,} with one recovered from the box score and {actual:,} with the "
+        f"actual one, {_many(lineup_rows, 'row')}."
     )
     typer.echo("market.odds_snapshots, by the season of the game:")
     if not odds_counts:

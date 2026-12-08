@@ -1,4 +1,5 @@
-"""The lineups loader: each team's versions in pregame.lineups, and the actual lineup of a loaded game."""
+"""The lineups loader: each team's versions in pregame.lineups, the actual lineup of a loaded game, and
+the confirmed lineup recovered from its box score for a team whose own was never caught."""
 
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -8,7 +9,8 @@ import pytest
 
 from swish.common import Paths
 from swish.db import visit
-from swish.parsers.builders import actual_lineups
+from swish.parsers.builders import actual_lineups, recovered_lineups
+from swish.parsers.builders.recovered_lineups import Recovered
 from swish.parsers.errors import ParserError
 from swish.parsers.load_lineups import LineupsReport, load_lineups
 from tests.helpers import FakeClock
@@ -476,3 +478,120 @@ def test_the_file_and_the_box_score_sit_side_by_side(paths: Paths) -> None:
         "SELECT lineup_type, parser_version, count(*) FROM pregame.lineups WHERE player_id = 1630198 "
         "GROUP BY ALL ORDER BY 1",
     ) == [("actual", 1, 1), ("confirmed", 2, 2), ("expected", 2, 1)]
+
+
+# The confirmed lineup recovered from the box score.
+
+RECOVERED = (
+    "SELECT team_id, player_id, is_starter, is_active, known_at, is_backfill, source, source_file_id "
+    "FROM pregame.lineups WHERE lineup_type = 'confirmed' AND source <> 'nba_lineups' AND game_id = ? "
+    "ORDER BY team_id, player_id"
+)
+RECOVERED_FOR = (
+    "SELECT DISTINCT game_id, team_id FROM pregame.lineups "
+    "WHERE lineup_type = 'confirmed' AND source <> 'nba_lineups' ORDER BY ALL"
+)
+
+
+def test_a_team_whose_five_the_file_never_had_gets_one_from_the_box_score(paths: Paths) -> None:
+    schedule_day(paths)
+    for player_id, team_id, starter, status in (
+        (1, PISTONS, True, "played"),
+        (2, PISTONS, False, "played"),
+        (3, PISTONS, False, "dnp_coach"),
+        (4, PISTONS, False, "inactive"),
+        (5, MAGIC, True, "played"),
+        (6, MAGIC, False, "not_with_team"),
+    ):
+        player_game(paths, PISTONS_MAGIC, team_id, player_id, starter, status, LATER)
+
+    report = load(paths)
+
+    assert report.recovered == Recovered(2, 6)
+    # It is dated 20 minutes before the tip and marked as a backfill. Who dressed is active.
+    before = GAMES[PISTONS_MAGIC][2] - timedelta(minutes=20)
+    found = [(*row[:4], row[4].astimezone(UTC), *row[5:]) for row in rows(paths, RECOVERED, PISTONS_MAGIC)]
+    assert found == [
+        (MAGIC, 5, True, True, before, True, "nba_stats", 77),
+        (MAGIC, 6, False, False, before, True, "nba_stats", 77),
+        (PISTONS, 1, True, True, before, True, "nba_stats", 77),
+        (PISTONS, 2, False, True, before, True, "nba_stats", 77),
+        (PISTONS, 3, False, True, before, True, "nba_stats", 77),
+        (PISTONS, 4, False, False, before, True, "nba_stats", 77),
+    ]
+    # Nothing is written again until the box score is.
+    assert recovered_lineups.build(paths, 1, LATER + timedelta(hours=1)) == Recovered(0, 0)
+    assert load(paths, LATER + timedelta(hours=2)).recovered == Recovered(0, 0)
+
+
+def test_a_five_the_file_had_before_the_tip_isnt_recovered(paths: Paths) -> None:
+    schedule_day(paths)
+    # The collector caught the first game's confirmed fives and then stopped.
+    for stamp in (LINEUPS_MORNING, LINEUPS_ACTIVE_LIST, LINEUPS_CONFIRMED):
+        save_copy(paths, stamp)
+    player_game(paths, PISTONS_MAGIC, PISTONS, 1, True, "played", LATER)
+    player_game(paths, CELTICS_WIZARDS, CELTICS, 9, True, "played", LATER)
+
+    report = load(paths)
+
+    assert report.recovered == Recovered(1, 1)
+    assert rows(paths, RECOVERED_FOR) == [(CELTICS_WIZARDS, CELTICS)]
+
+
+def test_a_five_the_file_first_showed_after_the_tip_is_recovered(paths: Paths) -> None:
+    schedule_day(paths)
+    # The collector ran in the morning, and again 17 minutes before the last game's tip: the first
+    # two games had tipped by then, and the third's fives were confirmed in time.
+    for stamp in (LINEUPS_MORNING, LINEUPS_LATE):
+        save_copy(paths, stamp)
+    for game_id, team_id in (
+        (PISTONS_MAGIC, PISTONS),
+        (CELTICS_WIZARDS, CELTICS),
+        (MAVERICKS_NUGGETS, NUGGETS),
+    ):
+        player_game(paths, game_id, team_id, 1, True, "played", LATER)
+
+    load(paths)
+
+    assert rows(paths, RECOVERED_FOR) == [(PISTONS_MAGIC, PISTONS), (CELTICS_WIZARDS, CELTICS)]
+    # The file's own late version stays beside it, with the time it was really seen.
+    late = [known_at for kind, known_at, *_ in versions(paths, PISTONS) if kind == "confirmed"]
+    assert late == [GAMES[PISTONS_MAGIC][2] - timedelta(minutes=20), fetched_at(LINEUPS_LATE)]
+
+
+def test_a_recovered_lineup_follows_the_box_score(paths: Paths) -> None:
+    schedule_day(paths)
+    player_game(paths, PISTONS_MAGIC, PISTONS, 1, True, "played", LATER)
+    player_game(paths, CELTICS_WIZARDS, CELTICS, 9, True, "played", LATER)
+    assert recovered_lineups.build(paths, 1, LATER) == Recovered(2, 2)
+
+    # The first game is loaded again with another starter, and the second is no longer loaded.
+    rows(paths, "DELETE FROM core.player_games RETURNING 1")
+    player_game(paths, PISTONS_MAGIC, PISTONS, 2, True, "played", LATER + timedelta(hours=2))
+    built = recovered_lineups.build(paths, 1, LATER + timedelta(hours=3))
+
+    assert built == Recovered(1, 1)
+    assert rows(paths, "SELECT game_id, player_id FROM pregame.lineups") == [(PISTONS_MAGIC, 2)]
+
+
+def test_a_game_with_no_tip_time_has_no_recovered_lineup(paths: Paths) -> None:
+    schedule(paths, PISTONS_MAGIC, PISTONS, MAGIC, None)
+    player_game(paths, PISTONS_MAGIC, PISTONS, 1, True, "played", LATER)
+    assert recovered_lineups.build(paths, 1, LATER) == Recovered(0, 0)
+    assert rows(paths, "SELECT count(*) FROM pregame.lineups") == [(0,)]
+
+
+def test_a_backfilled_copy_of_the_file_takes_the_place_of_a_recovered_lineup(paths: Paths) -> None:
+    schedule_day(paths)
+    player_game(paths, PISTONS_MAGIC, PISTONS, 1, True, "played", LATER)
+    assert load(paths).recovered == Recovered(1, 1)
+    # A week later the file for the day is fetched, as the day left it. Its rows are dated the same.
+    save_copy(paths, LINEUPS_LATE, at=datetime(2026, 12, 1, 9, 0, tzinfo=UTC), is_backfill=True)
+
+    report = load(paths, datetime(2026, 12, 1, 12, 0, tzinfo=UTC))
+
+    assert report.recovered == Recovered(0, 0)
+    assert rows(paths, RECOVERED_FOR) == []
+    assert versions(paths, PISTONS) == [
+        ("confirmed", GAMES[PISTONS_MAGIC][2] - timedelta(minutes=20), 18, 5, 12, 6)
+    ]
