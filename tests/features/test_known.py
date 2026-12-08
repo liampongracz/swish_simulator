@@ -25,6 +25,7 @@ from tests.features.helpers import (
     add_override,
     add_player_game,
     add_roster_spell,
+    add_stint,
     database,
     eastern,
 )
@@ -105,6 +106,23 @@ def test_a_lineup_known_at_the_cutoff_is_read_and_one_a_second_later_is_not(path
     assert known_rows(paths, cutoff, sql) == [("expected",)]
     assert known_rows(paths, cutoff + SECOND, sql) == [("expected",), ("confirmed",)]
     assert known_rows(paths, cutoff - SECOND, sql) == []
+
+
+def test_a_stint_is_read_once_its_games_result_is_known(paths: Paths) -> None:
+    add_game(paths, "0022500610", date(2026, 1, 19), LAKERS, CELTICS)
+    add_game(paths, "0022500620", GAME_DAY, KNICKS, CELTICS, tip_hour=13)
+    add_stint(paths, "0022500610", 1, (1, 2, 3, 4, 5), (11, 12, 13, 14, 15), (20, 24), (19, 18))
+    add_stint(paths, "0022500620", 1, (21, 22, 23, 24, 25), (11, 12, 13, 14, 15))
+    sql = """
+        SELECT game_id, season, seq, home_player_ids, away_player_ids, home_possessions, home_points,
+            away_possessions, away_points
+        FROM known_stints ORDER BY game_id
+    """
+    # At 5:00 PM on the 20th the afternoon game has been played and its result isn't known yet.
+    yesterdays = ("0022500610", 2025, 1, [1, 2, 3, 4, 5], [11, 12, 13, 14, 15], 20, 24, 19, 18)
+    assert known_rows(paths, eastern(GAME_DAY, 17), sql) == [yesterdays]
+    [_, todays] = known_rows(paths, eastern(date(2026, 1, 21), 17), sql)
+    assert todays[0] == "0022500620"
 
 
 def test_an_override_is_read_from_the_second_it_is_entered_until_it_is_withdrawn_or_expires(

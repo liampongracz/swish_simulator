@@ -124,6 +124,22 @@ _PLAYER_GAMES = KnownView(
     """,
 )
 
+_STINTS = KnownView(
+    "known_stints",
+    "Each stretch of a game in known_games with the same ten players on the floor: the two fives, and "
+    "the possessions and points of each team in it. Only for a game whose play-by-play is loaded.",
+    """
+    CREATE OR REPLACE TEMP VIEW known_stints AS
+    SELECT
+        stints.game_id, games.season, games.season_type, games.game_date, stints.seq,
+        stints.start_seconds, stints.end_seconds, stints.start_margin, stints.home_player_ids,
+        stints.away_player_ids, stints.home_possessions, stints.away_possessions, stints.home_points,
+        stints.away_points
+    FROM core.stints AS stints
+    JOIN known_games AS games ON games.game_id = stints.game_id
+    """,
+)
+
 _INJURY_REPORTS = KnownView(
     "known_injury_reports",
     "Every row of every injury report printed at or before the cutoff.",
@@ -184,6 +200,7 @@ KNOWN_VIEWS: tuple[KnownView, ...] = (
     _GAMES,
     _TEAM_GAMES,
     _PLAYER_GAMES,
+    _STINTS,
     _INJURY_REPORTS,
     _LINEUPS,
     _ROSTERS,
@@ -280,6 +297,78 @@ GAMES_TO_FIT = """
         AND home.possessions > 0
         AND away.possessions > 0
     ORDER BY games.game_date, games.game_id
+"""
+
+# I3. Every stint a fit of player impact reads, of the seasons named, played before a day, the
+# preseason's left out. A stint is one row: the game, the home five, the visiting five, and each
+# team's possessions and points in it. Garbage time is left out by the design's rule: a stint that
+# starts with a margin of $4 or more, later than $5 seconds into the game. Effort and rotations
+# change there. A stint in which neither team had a possession says nothing and is left out too.
+STINTS_TO_FIT = """
+    SELECT
+        game_id, home_player_ids, away_player_ids, home_possessions, home_points, away_possessions,
+        away_points
+    FROM known_stints
+    WHERE season BETWEEN $1 AND $2
+        AND season_type <> 'preseason'
+        AND game_date < $3
+        AND len(home_player_ids) = 5
+        AND len(away_player_ids) = 5
+        AND home_possessions + away_possessions > 0
+        AND NOT (abs(start_margin) >= $4 AND start_seconds > $5)
+    ORDER BY game_date, game_id, seq
+"""
+
+# I3. What each player did in the box scores of the same games a fit of player impact reads, a row a
+# player: his games played, his seconds, and each count the box-score prior is built from.
+BOX_TOTALS = """
+    SELECT
+        player_id, count(*) AS games, sum(seconds) AS seconds, sum(points), sum(fga), sum(fta),
+        sum(fg3m), sum(oreb), sum(dreb), sum(ast), sum(stl), sum(blk), sum(tov), sum(pf)
+    FROM known_player_games
+    WHERE season BETWEEN $1 AND $2
+        AND season_type <> 'preseason'
+        AND game_date < $3
+        AND status = 'played'
+        AND seconds > 0
+    GROUP BY player_id
+    ORDER BY player_id
+"""
+
+# I3 and I4. The players a game's impact values are given for: everyone on either roster, and
+# everyone who played for either team in the seasons named before a day. A team's usual lineup is
+# made of the second kind.
+PLAYERS_OF_THE_TEAMS = """
+    SELECT roster.team_id, roster.player_id
+    FROM known_schedule AS game
+    JOIN known_rosters AS roster ON roster.team_id IN (game.home_team_id, game.away_team_id)
+    WHERE game.game_id = $1
+    UNION
+    SELECT line.team_id, line.player_id
+    FROM known_schedule AS game
+    JOIN known_player_games AS line ON line.team_id IN (game.home_team_id, game.away_team_id)
+    WHERE game.game_id = $1
+        AND line.season BETWEEN $2 AND $3
+        AND line.season_type <> 'preseason'
+        AND line.game_date < $4
+        AND line.status = 'played'
+        AND line.seconds > 0
+    ORDER BY ALL
+"""
+
+# I4. The seconds each player played in each of a team's games of the seasons named before a day,
+# oldest game first, for the two teams of one game. It is who a team's rating was earned with.
+MINUTES_BEHIND_A_RATING = """
+    SELECT line.team_id, line.game_id, line.season, line.player_id, line.seconds
+    FROM known_schedule AS game
+    JOIN known_player_games AS line ON line.team_id IN (game.home_team_id, game.away_team_id)
+    WHERE game.game_id = $1
+        AND line.season BETWEEN $2 AND $3
+        AND line.season_type <> 'preseason'
+        AND line.game_date < $4
+        AND line.status = 'played'
+        AND line.seconds > 0
+    ORDER BY line.team_id, line.game_date, line.game_id, line.player_id
 """
 
 # A1 and A2. Who was available.
@@ -963,6 +1052,7 @@ FORGET: tuple[Forget, ...] = (
         ),
     ),
     Forget("core.player_games", "No player has a line in such a game.", gone=_OF_A_LATER_GAME),
+    Forget("core.stints", "No stint of such a game was played yet.", gone=_OF_A_LATER_GAME),
     Forget(
         "pregame.injury_reports",
         "A report printed after the cutoff wasn't printed yet.",

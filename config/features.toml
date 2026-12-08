@@ -24,7 +24,7 @@
 # only words does not. `swish features registry` shows the ID this file makes.
 
 # What changed from the registry before. It is written beside the feature set in model.feature_sets.
-description = "Manual availability (A6) added: an availability override from model.overrides, which replaces the chance of playing. Before it, the posted lineup (A5) added: the five a team has posted and its active list, which replace the projected five and the chance of playing before the tip. Before it, step 1.3e settled on 2024-25: the share of starts (B2) with a half-life of 1 game, from 5, the chance of entering by rank (B1) kept, and a starter's ceiling for the projected five (B2) switched off, as it made the minutes a little worse. Before it, minutes settled on 2024-25: recent workload's share of a player's minutes on a heavy night (B10) switched off, as it made the second nights worse, and the share through a listing (A1) kept. Before it: full-strength minutes (B3) with a half-life of 3 games and no pull toward last season, position left out of the shifts' prior (B4), and the positional minutes pool (B5) dropped. Team offense and defense (I1) pulled by k 8, from 15, as tuned on 2022-23 to 2024-25. Each team's adjustment to the chance of playing (A2) left out, as it was no better on 2024-25."
+description = "The roster adjustment (step 1.4) added: player impact (I3), a regression over three seasons of stints with a box-score prior, and the roster-adjusted rating (I4), which moves a team's offense and defense for who is expected to play. Their k, half-life and weight are starting values, still to be tuned on real seasons. Before it, manual availability (A6) added: an availability override from model.overrides, which replaces the chance of playing. Before it, the posted lineup (A5) added: the five a team has posted and its active list, which replace the projected five and the chance of playing before the tip. Before it, step 1.3e settled on 2024-25: the share of starts (B2) with a half-life of 1 game, from 5, the chance of entering by rank (B1) kept, and a starter's ceiling for the projected five (B2) switched off, as it made the minutes a little worse. Before it, minutes settled on 2024-25: recent workload's share of a player's minutes on a heavy night (B10) switched off, as it made the second nights worse, and the share through a listing (A1) kept. Before it: full-strength minutes (B3) with a half-life of 3 games and no pull toward last season, position left out of the shifts' prior (B4), and the positional minutes pool (B5) dropped. Team offense and defense (I1) pulled by k 8, from 15, as tuned on 2022-23 to 2024-25. Each team's adjustment to the chance of playing (A2) left out, as it was no better on 2024-25."
 
 [features.A1]
 name = "Injury status"
@@ -472,6 +472,66 @@ models = ["baseline", "reconciliation"]
 [features.I2.tuned]
 offseason_games = 12
 
+
+[features.I3]
+name = "Player impact"
+stage = 1
+definition = """
+Each player's effect on the points his team scores and allows for each 100 possessions he is on the \
+floor, against the league's average player. They come from one ridge regression over the stints of \
+this season and the two before: each team's points per 100 possessions in a stint are the league's \
+average, plus the effects of its five on offense, plus those of the other five on defense, plus or \
+minus half the home edge. A stint counts by its possessions and its game's recency, and garbage time \
+is left out. Values are given for everyone on the two rosters and everyone who played for either \
+team in this season or the last. It is refitted each Monday on the games before it."""
+purpose = """
+Builds the roster-adjusted rating (I4): what a team gains or loses with the players expected \
+tonight in place of those its rating was earned with. A player with a higher offense or a lower \
+defense should make his team's margin better when he plays."""
+sources = ["known_games", "known_team_games", "known_stints", "known_player_games", "known_schedule", "known_rosters"]
+window = "Three seasons, recency-weighted"
+# A game a season old weighs a little under half of last night's.
+half_life_games = 82
+prior = """
+The box score. A player's effect is what his box score says plus a part of his own, fitted together. \
+The first is one league-wide weight on minutes a game and on each box score count for 36 minutes, \
+and only the second is pulled toward zero. A player with no stint has the average prior of the tenth \
+of players with the fewest minutes a game."""
+# A player's offense and his defense are each pulled toward his prior by this many hundreds of
+# possessions. It is a starting value, to be tuned on real seasons.
+k = 60
+models = ["baseline", "reconciliation"]
+
+[features.I3.tuned]
+# An offseason ages earlier games by this many more.
+offseason_games = 12
+# The box-score prior: 1 with it, and 0 for every player pulled toward the league's average.
+box_prior = 1.0
+
+[features.I4]
+name = "Roster-adjusted rating"
+stage = 1
+definition = """
+The impact of the lineups each team's rating (I1) was earned with: for each of its games of this \
+season and the last, the sum of its players' impact (I3), each counted by his share of the team's \
+minutes, times five, and the games averaged by the rating's recency weights. The baseline works out \
+the same sum for the minutes projected tonight, and moves the team's offense and defense by the \
+difference times the weight given here."""
+purpose = """
+Corrects a team's rating when injuries or trades change who plays, and gives the minutes model its \
+expected margin. A team missing a regular with a good impact should be projected to score less or \
+allow more than its rating says."""
+sources = ["known_schedule", "known_player_games"]
+window = "This season and the one before, at the rating's half-life"
+# The same as I1's, since it is who that rating was earned with.
+half_life_games = 20
+models = ["baseline", "minutes"]
+
+[features.I4.tuned]
+offseason_games = 12
+# The difference between tonight's lineup and the usual one is multiplied by this. At 0 there is no
+# roster adjustment. It is a starting value, to be tuned on real seasons.
+roster_weight = 1.0
 [features.P3]
 name = "Position scores"
 stage = 1

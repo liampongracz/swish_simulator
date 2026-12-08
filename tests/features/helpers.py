@@ -2,7 +2,7 @@
 feature that exists only for one test."""
 
 import tomllib
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
@@ -127,6 +127,38 @@ def add_player_game(
             [
                 game_id, player_id, team_id, played and starter, status, reason, seconds if played else None,
                 20 if played else None, *_FROM,
+            ],
+        )  # fmt: skip
+
+
+def add_stint(
+    paths: Paths,
+    game_id: str,
+    seq: int,
+    home_five: Sequence[int],
+    away_five: Sequence[int],
+    home: tuple[int, int] = (100, 110),
+    away: tuple[int, int] = (100, 110),
+    *,
+    start_seconds: float = 0.0,
+    start_margin: int = 0,
+) -> None:
+    """Put one stint of a game in the database, as the stint builder would. ``home`` and ``away`` are
+    each team's possessions in it and the points of those possessions."""
+    home_five, away_five = sorted(home_five), sorted(away_five)
+    with visit(paths) as db:
+        db.execute(
+            """
+            INSERT INTO core.stints (
+                stint_id, game_id, seq, start_seconds, end_seconds, home_player_ids, away_player_ids,
+                home_lineup_key, away_lineup_key, home_possessions, away_possessions, home_points,
+                away_points, start_margin, source, source_file_id, parser_version, loaded_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                f"{game_id}-{seq:03d}", game_id, seq, start_seconds, start_seconds + 60.0, home_five,
+                away_five, "-".join(map(str, home_five)), "-".join(map(str, away_five)), home[0], away[0],
+                home[1], away[1], start_margin, *_FROM,
             ],
         )  # fmt: skip
 

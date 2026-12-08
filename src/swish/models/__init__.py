@@ -2,25 +2,38 @@
 
 So far the baseline's first parts: a game's two scores from the team anchors, each player's minutes
 scaled to the team's total, the five each team is projected to start, each player's chance of
-entering a game he is available for, and what a team's posted lineup settles of all three.
+entering a game he is available for, what a team's posted lineup settles of all three, and how far
+a team's rating moves for who is expected to play.
 """
 
-from swish.models.baseline import PlayerMinutes, TeamScores, player_minutes, scale_to, team_scores
+from swish.models.baseline import (
+    PlayerMinutes,
+    TeamScores,
+    expected_minutes,
+    player_minutes,
+    scale_to,
+    team_scores,
+)
 from swish.models.entry import chance_at, entry_chances
 from swish.models.playing import chances_of_playing, confirmed_fives
+from swish.models.roster import Shift, roster_shifts, roster_weight
 from swish.models.starters import Candidate, PlayerStart, projected_starters, start_chances, starting_five
 
 __all__ = [
     "Candidate",
     "PlayerMinutes",
     "PlayerStart",
+    "Shift",
     "TeamScores",
     "chance_at",
     "chances_of_playing",
     "confirmed_fives",
     "entry_chances",
+    "expected_minutes",
     "player_minutes",
     "projected_starters",
+    "roster_shifts",
+    "roster_weight",
     "scale_to",
     "start_chances",
     "starting_five",
