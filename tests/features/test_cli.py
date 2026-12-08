@@ -136,9 +136,9 @@ def test_the_leaks_command_says_what_it_took_out_and_that_no_feature_changed(pat
         "  pregame.injury_reports    nothing later",
         "  pregame.lineups           nothing later",
         "  ref.rosters               nothing later",
-        # G1 gives 8 values, G4 3, I1 5 and I2 4. With nobody on a roster, A1 and A2 give 1 each
+        # G1 gives 8 values, G4 3, I1 5 and I2 4. With nobody on a roster, A1, A2 and A5 give 1 each
         # and B2 gives 2. B10 gives 2 for each team. B5 is dropped and gives none.
-        "No feature changed: 28 values came out the same all three times.",
+        "No feature changed: 29 values came out the same all three times.",
     ]
     with visit(paths) as db:
         assert db.execute("SELECT count(*) FROM market.odds").fetchall() == [(1,)]
@@ -170,9 +170,9 @@ def test_the_leaks_command_says_when_it_had_nothing_later_to_take_out(paths: Pat
     lines = run("leaks", "--at", "2026-01-20 17:00").splitlines()
     assert lines[3] == "Took out what was learned after the cutoff: 0 rows."
     assert lines[-2:] == [
-        # G1 gives 8 values, G4 3, I1 5 and I2 4. With nobody on a roster, A1 and A2 give 1 each
+        # G1 gives 8 values, G4 3, I1 5 and I2 4. With nobody on a roster, A1, A2 and A5 give 1 each
         # and B2 gives 2. B10 gives 2 for each team. B5 is dropped and gives none.
-        "No feature changed: 28 values came out the same all three times.",
+        "No feature changed: 29 values came out the same all three times.",
         "But nothing in the database was learned after this cutoff, so the check couldn't have shown "
         "a feature reading past it. Run it again with an earlier cutoff.",
     ]

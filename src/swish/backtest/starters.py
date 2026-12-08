@@ -4,6 +4,8 @@
   five a team is projected to start marked.
 - ``last_games_five``: the five who started the team's last game, which is the naive reference the
   projected five have to beat.
+- ``posted_five``: the five a team had posted in the NBA's lineups file by the cutoff, expected or
+  confirmed. Before the five is confirmed it is the NBA's own projection, which ours is set beside.
 - ``fives``: a walk's rows turned into one row for each team in each game, which is what the two
   are scored and compared on: how many of the five named did start.
 - ``misses``: what became of the players named who didn't start: out, sat, or off the bench.
@@ -26,6 +28,7 @@ from swish.models.starters import STARTERS
 
 # The word put on the projections of the five a team is projected to start.
 FIVE = "five"
+_POSTED = "A5"
 
 
 def projected_five(registry: Registry) -> Projector:
@@ -49,6 +52,20 @@ def last_games_five(known: Known, games: Sequence[Game]) -> Iterator[Projection]
         queries.LAST_GAMES_STARTERS, [[game.game_id for game in games]]
     ):
         yield Projection(game_id, STARTED, 1.0, player_id, FIVE)
+
+
+def posted_five(registry: Registry) -> Projector:
+    """The five each team had posted by the cutoff (A5), expected or confirmed, each given 1 and
+    marked as one of the five. A team that had posted none has none, and neither has a registry that
+    doesn't build the posted lineup."""
+
+    def project(known: Known, games: Sequence[Game]) -> Iterator[Projection]:
+        for game in games:
+            for value in context_from(known, registry, game.game_id).of(_POSTED):
+                if value.name in ("starter", "expected_starter") and value.number:
+                    yield Projection(game.game_id, STARTED, 1.0, value.player_id, FIVE)
+
+    return project
 
 
 def fives(rows: Sequence[Scored]) -> list[Scored]:

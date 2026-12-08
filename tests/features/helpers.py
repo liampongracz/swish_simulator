@@ -198,17 +198,21 @@ def add_lineup_row(
     team_id: int,
     player_id: int,
     lineup_type: str = "expected",
+    *,
+    starter: bool | None = True,
+    active: bool | None = None,
 ) -> None:
-    """Put one player of one version of a team's posted lineup in the database."""
+    """Put one player of one version of a team's posted lineup in the database: one of its five,
+    unless ``starter`` says otherwise, with what its active list says of him where it has one."""
     with visit(paths) as db:
         db.execute(
             """
             INSERT INTO pregame.lineups (
                 game_id, team_id, player_id, lineup_type, is_starter, is_active, known_at, is_backfill,
                 source, source_file_id, parser_version, loaded_at
-            ) VALUES (?, ?, ?, ?, TRUE, NULL, ?, FALSE, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, FALSE, ?, ?, ?, ?)
             """,
-            [game_id, team_id, player_id, lineup_type, known_at, *_FROM],
+            [game_id, team_id, player_id, lineup_type, starter, active, known_at, *_FROM],
         )
 
 

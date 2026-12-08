@@ -69,3 +69,21 @@ def test_a_teammate_ahead_who_may_sit_moves_a_player_up_by_the_chance_that_he_do
 def test_a_context_with_no_chance_by_rank_gives_nothing() -> None:
     values = (Value("B1", "entered_share", team_id=LAKERS, player_id=11, number=1.0),)
     assert entry_chances(Context(GAME, eastern(date(2026, 1, 20), 17), "fs_test", 1, values)) == {}
+
+
+def test_a_confirmed_starter_enters_whatever_his_rank() -> None:
+    made = context({12: 0.25})
+    posted = (
+        Value("A5", "five", team_id=LAKERS, text="confirmed"),
+        Value("A5", "starter", team_id=LAKERS, player_id=14, number=1.0),
+        Value("A5", "starter", team_id=LAKERS, player_id=13, number=0.0),
+        # The second man is on the active list as out.
+        Value("A5", "active", team_id=LAKERS, player_id=12, number=0.0),
+    )
+    with_five = Context(made.game, made.cutoff, made.feature_set_id, made.stage, (*made.values, *posted))
+    # The third man moves up a whole place for the second, and so does the new one behind them all.
+    # The fourth starts.
+    assert entry_chances(with_five) == {11: 1.0, 12: 0.98, 13: 0.8, 14: 1.0, 15: 0.1}
+    # With no chance of entering by rank in the context, the starters are all it holds.
+    bare = Context(made.game, made.cutoff, made.feature_set_id, made.stage, posted)
+    assert entry_chances(bare) == {14: 1.0}

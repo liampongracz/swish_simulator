@@ -23,6 +23,7 @@ from collections import defaultdict
 
 from swish.features import Context
 from swish.features.minutes import ENTRY_RANKS, Standing, entry_band, entry_of, in_order
+from swish.models.playing import chances_of_playing, confirmed_fives
 
 DECIMALS = 6
 
@@ -40,9 +41,9 @@ def chance_at(table: dict[tuple[int, str], float], rank: float, band: str) -> fl
 
 
 def entry_chances(context: Context) -> dict[int, float]:
-    """Each rostered player's chance of entering tonight's game if he is available, by player. It is
-    empty where the context has no chance of entering by rank, which is where the registry has it
-    switched off or the league has no game yet."""
+    """Each rostered player's chance of entering tonight's game if he is available, by player. Where
+    the context has no chance of entering by rank, which is where the registry has it switched off
+    or the league has no game yet, it holds only the players of a confirmed five."""
     table: dict[tuple[int, str], float] = {}
     stood: defaultdict[int, dict[int, dict[str, float | None]]] = defaultdict(dict)
     for value in context.of("B1"):
@@ -54,9 +55,11 @@ def entry_chances(context: Context) -> dict[int, float]:
             continue
         if value.team_id is not None and value.player_id is not None:
             stood[value.team_id].setdefault(value.player_id, {})[value.name] = value.number
+    # A player in his team's confirmed five (A5) enters, whatever his rank.
+    starting = {player_id: 1.0 for five in confirmed_fives(context).values() for player_id in five}
     if not table:
-        return {}
-    playing = {value.player_id: value.number for value in context.of("A2") if value.name == "chance"}
+        return starting
+    playing = chances_of_playing(context)
     found: dict[int, float] = {}
     for _, players in sorted(stood.items()):
         standings: list[tuple[int, Standing | None]] = []
@@ -70,6 +73,5 @@ def entry_chances(context: Context) -> dict[int, float]:
             chance = chance_at(table, 1 + ahead, entry_band(standing))
             if chance is not None:
                 found[player_id] = round(chance, DECIMALS)
-            available = playing.get(player_id)
-            ahead += 1.0 if available is None else available
-    return found
+            ahead += playing.get(player_id, 1.0)
+    return found | starting

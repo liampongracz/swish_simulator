@@ -27,7 +27,8 @@ docs/decisions/2026-12-07-who-starts.md.
    over that of the ways in which he plays.
 4. The projected five are the five most likely to start, each player's chance of playing counted in.
 
-The starters a team has posted (A5) will replace all of this before the tip.
+Once a team has confirmed its five (A5), about 22 minutes before the tip, that five replaces all of
+this: ``swish.models.playing`` reads it.
 """
 
 import math
@@ -39,6 +40,7 @@ from itertools import product
 from swish.features import Context
 from swish.features.minutes import USUAL_SHARE, starter_of
 from swish.features.player_profile import NO_POSITION, POSITIONS
+from swish.models.playing import chances_of_playing, confirmed_fives
 
 STARTERS = 5
 # A chance within this of nothing or of certain is taken as settled.
@@ -206,10 +208,11 @@ def start_chances(candidates: Sequence[Candidate]) -> dict[int, float]:
 def _candidates(context: Context) -> dict[int, list[Candidate]]:
     """Each team's candidates, read from a game's context. A player is a candidate if the context has
     a share of starts for him, with or without a number, which is every player on the two rosters."""
-    recent, playing, back, position = (
+    recent, back, position = (
         {(value.name, value.player_id): value.number for value in context.of(feature)}
-        for feature in ("B1", "A2", "A3", "P3")
+        for feature in ("B1", "A3", "P3")
     )
+    playing = chances_of_playing(context)
     stood_in: defaultdict[int, dict[int, float]] = defaultdict(dict)
     rostered: dict[int, tuple[int, float | None]] = {}
     for value in context.of("B2"):
@@ -222,7 +225,7 @@ def _candidates(context: Context) -> dict[int, list[Candidate]]:
             rostered[value.player_id] = (value.team_id, value.number)
     found: defaultdict[int, list[Candidate]] = defaultdict(list)
     for player_id, (team_id, share) in sorted(rostered.items()):
-        available, returns = playing.get(("chance", player_id)), back.get(("start_share", player_id))
+        available, returns = playing.get(player_id), back.get(("start_share", player_id))
         scores = (
             tuple(position.get((name, player_id)) or 0.0 for name in POSITIONS)
             if position.get((POSITIONS[0], player_id)) is not None
@@ -245,9 +248,30 @@ def _candidates(context: Context) -> dict[int, list[Candidate]]:
 def projected_starters(context: Context) -> list[PlayerStart]:
     """Each rostered player's chance of starting, and the five each team is projected to start, in
     the order of team and player. The five are the players most likely to start, each one's chance of
-    playing counted in, and a tie goes to whoever has started most."""
+    playing counted in, and a tie goes to whoever has started most.
+
+    A team that has confirmed its five (A5) starts that five: each of them is sure to start, and
+    nobody else on the team does. One of them the roster doesn't have yet is given all the same.
+    """
     found: list[PlayerStart] = []
-    for team_id, candidates in sorted(_candidates(context).items()):
+    posted = confirmed_fives(context)
+    by_team = _candidates(context)
+    for team_id in sorted(posted.keys() | by_team.keys()):
+        candidates = by_team.get(team_id, [])
+        if team_id in posted:
+            confirmed = posted[team_id]
+            known = {one.player_id: one.available for one in candidates}
+            found.extend(
+                PlayerStart(
+                    team_id,
+                    player_id,
+                    float(player_id in confirmed),
+                    known.get(player_id, 1.0),
+                    player_id in confirmed,
+                )
+                for player_id in sorted(known.keys() | confirmed)
+            )
+            continue
         chances = start_chances(candidates)
         rank = {one.player_id: place for place, one in enumerate(_most_started(candidates))}
         likely = sorted(

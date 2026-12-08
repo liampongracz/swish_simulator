@@ -68,7 +68,10 @@ its usual starters, who has started in each one's absence and a returning starte
 start, and the chance that an available player enters the game, from his rank among the teammates
 who can play. `swish backtest starters` scores the five against the five who started the team's last
 game, and `swish backtest entry` the chance of entering against a player's own share of games
-entered.
+entered. The posted lineup is built as well (feature A5 of step 1.2): the five a team has posted in
+the NBA's lineups file and its active list. Before the tip the active list replaces the chance of
+playing and a confirmed five replaces the projected five, and at `--run pre_tip` the backtests score
+each with and without them.
 
 The backtest has its first slice (step FB4): it walks past dates one at a time, each projected from what
 was known at the cutoff, scores the naive references, and compares two versions by resampling game

@@ -7,8 +7,9 @@ Built so far: A1, A4, and A2 as a penalized logistic regression that starts from
 each injury status and adds the reason, the time until the tip, the status's history and the second
 night of a back-to-back, with an adjustment of its own for each team and each player on top. That is
 steps 1.2a to 1.2c. A3, and A1's share of minutes played through a listing, are part of step 1.3d,
-the minutes model's adjustments: the shares are fitted together at the end of this module. A5 and A6
-come after them.
+the minutes model's adjustments: the shares are fitted together at the end of this module. A5 is what
+the NBA's lineups file says of tonight's game: the five a team has posted and its active list.
+``swish.models.playing`` puts it on the chance of playing. A6 comes after it.
 
 One statement gives a player's status and history, for tonight's game and for the past games the
 chance is fitted on. A fit and a projection that read a player differently would be wrong in a way no
@@ -83,6 +84,8 @@ ABSENCE_BANDS = ((queries.RETURN_AFTER, "3_to_5"), (6, "6_to_10"), (11, "11_to_2
 LEAST_LEVEL = 10.0
 # A1's switch for the share of minutes a player plays through a listing. 0 leaves it out.
 LISTING_MINUTES = "listing_minutes"
+# A5. A team's posted five is expected from the morning and confirmed about 22 minutes before the tip.
+EXPECTED, CONFIRMED = "expected", "confirmed"
 
 
 def ahead_of(moment: datetime, tip_at: datetime | None) -> str | None:
@@ -310,6 +313,53 @@ def rest_on_back_to_backs(asked: Asked) -> Iterator[Value]:
         yield asked.value(
             "usual_minutes", player.usual_minutes, team_id=player.team_id, player_id=player.player_id
         )
+
+
+@feature("A5")
+def posted_lineup(asked: Asked) -> Iterator[Value]:
+    """Confirmed starters: what the latest version of each team's entry in the NBA's lineups file, at
+    or before the cutoff, says of tonight's game. A team with no entry yet has no value.
+
+    ``five`` is for a team whose entry names a five, and its text says which: ``expected`` from the
+    morning, and ``confirmed`` from about 22 minutes before the tip. ``starter`` is for each player a
+    confirmed entry names: 1 for the five, and 0 for the others. ``expected_starter`` is 1 for each of
+    an expected five. ``active`` is for each player the entry's active list names, which comes about
+    50 minutes before the tip: 1 for an active player and 0 for an inactive one.
+
+    ``active_chance`` is the league's chance that an active player is available: of the players who
+    dressed in the games of this season and last before the latest Monday, the share who played or
+    sat by the coach's decision. The rest dressed and sat for another reason, such as an injury. A
+    box score's list of who dressed stands in for the active list, which has no history before
+    collection began.
+    """
+    dressed = asked.known.weekly(("available when dressed", asked.game.season), lambda: _dressed(asked))
+    rate = dressed.rate
+    yield asked.value(
+        "active_chance",
+        None if rate is None else round(rate, fits.DECIMALS),
+        sample=None if rate is None else dressed.opportunities,
+    )
+    rows = asked.known.rows(queries.POSTED_LINEUPS, [asked.game.game_id])
+    posted = {team_id: kind for team_id, _, kind, is_starter, _ in rows if is_starter}
+    for team_id, kind in sorted(posted.items()):
+        yield asked.value("five", text=kind, team_id=team_id)
+    for team_id, player_id, kind, is_starter, is_active in rows:
+        if kind == CONFIRMED and team_id in posted:
+            yield asked.value("starter", float(bool(is_starter)), team_id=team_id, player_id=player_id)
+        elif is_starter:
+            yield asked.value("expected_starter", 1.0, team_id=team_id, player_id=player_id)
+        if is_active is not None:
+            yield asked.value("active", float(is_active), team_id=team_id, player_id=player_id)
+
+
+def _dressed(asked: Asked) -> Tally:
+    """The players who dressed in the league's games of this season and last before the latest
+    Monday, and how many of them were available."""
+    season = asked.game.season
+    ((dressed, available),) = asked.known.rows(
+        queries.DRESSED_AND_AVAILABLE, [season - SEASONS + 1, season, refit_day(asked.cutoff)]
+    )
+    return Tally(float(available), float(dressed), float(dressed)) if dressed else NOTHING
 
 
 @dataclass(frozen=True)

@@ -180,3 +180,35 @@ def test_the_projected_five_are_read_from_a_games_context() -> None:
     assert lakers == {ONE, TWO, THREE, FOUR, DEEP}
     # The lone Nugget starts if he plays, there being nobody else.
     assert found[21] == PlayerStart(NUGGETS, 21, 1.0, 1.0, True)
+
+
+def test_a_confirmed_five_replaces_the_projected_five() -> None:
+    values = []
+    for one in TEAM:
+        values.append(Value("B2", "started_share", team_id=LAKERS, player_id=one.player_id, number=one.share))
+        values.append(Value("B1", "minutes", team_id=LAKERS, player_id=one.player_id, number=one.minutes))
+    values.append(Value("A2", "chance", team_id=LAKERS, player_id=CENTER, number=0.25))
+    values.append(Value("A2", "chance", team_id=LAKERS, player_id=SIXTH, number=0.8))
+    values.append(Value("B2", "started_share", team_id=NUGGETS, player_id=21, number=1.0))
+    # The Lakers confirm a five with the deep reserve and a player signed today in it, and without
+    # their second and third guards. The center, who was doubtful, starts.
+    five = (ONE, FOUR, CENTER, DEEP, 99)
+    values.append(Value("A5", "five", team_id=LAKERS, text="confirmed"))
+    for player_id in (*EVERYONE, 99):
+        starts = float(player_id in five)
+        values.append(Value("A5", "starter", team_id=LAKERS, player_id=player_id, number=starts))
+    # Denver's five is still only expected, and its lone player isn't in it.
+    values.append(Value("A5", "five", team_id=NUGGETS, text="expected"))
+    values.append(Value("A5", "expected_starter", team_id=NUGGETS, player_id=22, number=1.0))
+    context = Context(GAME, eastern(date(2026, 1, 20), 20, 45), "fs_test", 1, tuple(values))
+    found = {player.player_id: player for player in projected_starters(context)}
+    assert {player_id for player_id, player in found.items() if player.projected} == {*five, 21}
+    assert found[CENTER] == PlayerStart(LAKERS, CENTER, 1.0, 1.0, True)
+    assert found[TWO] == PlayerStart(LAKERS, TWO, 0.0, 1.0, False)
+    # The sixth man keeps his chance of playing, and doesn't start if he does.
+    assert found[SIXTH] == PlayerStart(LAKERS, SIXTH, 0.0, 0.8, False)
+    assert found[99] == PlayerStart(LAKERS, 99, 1.0, 1.0, True)
+    assert found[21] == PlayerStart(NUGGETS, 21, 1.0, 1.0, True)
+    assert [player.team_id for player in found.values()] == sorted(
+        player.team_id for player in found.values()
+    )

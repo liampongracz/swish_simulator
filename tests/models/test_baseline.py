@@ -298,6 +298,33 @@ def test_the_projected_five_are_given_a_starters_ceiling_where_the_registry_says
     assert [by_five[player] for player in (1, 4, 5, 6)] == [40.0, 35.0, 40.0, 40.0]
 
 
+def test_a_posted_lineup_settles_who_plays_who_enters_and_who_has_a_starters_ceiling() -> None:
+    # The first four started last. The seventh is at 0.8 to play and the eighth enters half his
+    # games: 7.3 players are expected, and 7.8 in a game the eighth plays in.
+    values = roster(full=30.0, chances={7: 0.8}, entered={8: 0.5}, starters=(1, 2, 3, 4))
+    before = minutes(*values, full_strength=True)
+    assert (before[1], before[8]) == (round(240 / 7.3, 6), round(240 / 7.8, 6))
+    # The active list has the seventh out, and the confirmed five has the eighth in it for the first.
+    posted = [Value("A5", "five", team_id=LAKERS, text="confirmed"), Value("A5", "active_chance", number=1.0)]
+    posted += [
+        Value("A5", "starter", team_id=LAKERS, player_id=player, number=float(player in (2, 3, 4, 5, 8)))
+        for player in PLAYERS
+    ]
+    posted.append(Value("A5", "active", team_id=LAKERS, player_id=7, number=0.0))
+    # Seven play, the eighth among them.
+    after = minutes(*values, *posted, full_strength=True)
+    assert after[1] == after[8] == round(240 / 7, 6)
+    made = {player.player_id: player for player in player_minutes(context(*values, *posted))}
+    assert (made[7].chance, made[8].chance) == (0.0, 1.0)
+    # A starter's high end is 40 and a reserve's 35, and the five are the five posted.
+    assert [made[player].ceiling for player in (1, 5, 8)] == [35.0, 40.0, 40.0]
+    # Step 1.3a's minutes keep the role of the last game.
+    scaled = {
+        player.player_id: player for player in player_minutes(context(*values, *posted), full_strength=False)
+    }
+    assert [scaled[player].ceiling for player in (1, 5, 8)] == [40.0, 35.0, 35.0]
+
+
 def test_a_player_with_no_full_strength_minutes_is_given_none() -> None:
     assert player_minutes(context(*roster())) == []
     values = [*roster(full=30.0), Value("B3", "minutes", team_id=LAKERS, player_id=9)]

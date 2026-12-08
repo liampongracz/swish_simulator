@@ -9,8 +9,17 @@ from typer.testing import CliRunner
 from swish.backtest import Scored, absolute_error, compare_by_date, squared_error, walk_each
 from swish.backtest.availability import regulars
 from swish.backtest.scoring import calibration
-from swish.backtest.starters import FIVE, Misses, fives, last_games_five, misses, not_all, projected_five
-from swish.backtest.walk import AFTERNOON, AVAILABLE, ENTERED, STARTED, results
+from swish.backtest.starters import (
+    FIVE,
+    Misses,
+    fives,
+    last_games_five,
+    misses,
+    not_all,
+    posted_five,
+    projected_five,
+)
+from swish.backtest.walk import AFTERNOON, AVAILABLE, ENTERED, PRE_TIP, STARTED, results
 from swish.cli import app
 from swish.common import Paths
 from swish.db import visit
@@ -22,6 +31,7 @@ from tests.features.helpers import (
     LAKERS,
     NUGGETS,
     add_injury_row,
+    add_lineup_row,
     add_player_game,
     add_roster_spell,
     eastern,
@@ -177,6 +187,66 @@ def test_at_the_registrys_own_pull_two_reports_of_out_are_too_few_to_bench_a_sta
     assert monday[FIFTH].projected + monday[SIXTH].projected == pytest.approx(1.0, abs=0.01)
     assert five_of(rows, MONDAY_GAME, LAKERS) == {11, 12, 13, 14, FIFTH}
     assert monday[FIFTH].group == FIVE and monday[SIXTH].group is None
+
+
+def test_at_the_pre_tip_run_a_confirmed_five_replaces_the_projected_five(paths: Paths) -> None:
+    # Denver confirms Wednesday's five 22 minutes before the tip, with its sixth man in for its fifth.
+    for player in NUGGETS_SIX:
+        add_lineup_row(
+            paths, eastern(WEDNESDAY, 19, 8), WEDNESDAY_GAME, NUGGETS, player, "confirmed",
+            starter=player != DENVERS_FIFTH, active=True,
+        )  # fmt: skip
+    registry = read_registry(repo_registry())
+    with visit(paths) as db:
+        [early] = walk_each(db, MONDAY, SUNDAY, AFTERNOON, [projected_five(registry)], [STARTED])
+        [late] = walk_each(db, MONDAY, SUNDAY, PRE_TIP, [projected_five(registry)], [STARTED])
+    assert five_of(early.of(STARTED), WEDNESDAY_GAME, NUGGETS) == {21, 22, 23, 24, DENVERS_FIFTH}
+    assert five_of(late.of(STARTED), WEDNESDAY_GAME, NUGGETS) == {21, 22, 23, 24, DENVERS_SIXTH}
+    assert right(fives(late.of(STARTED)))[WEDNESDAY_GAME, NUGGETS] == 5.0
+    # Each of the five is sure to start, and the one left out is sure not to.
+    denver = {
+        row.player_id: row.projected
+        for row in late.of(STARTED)
+        if (row.game_id, row.team_id) == (WEDNESDAY_GAME, NUGGETS)
+    }
+    assert denver == dict.fromkeys((21, 22, 23, 24, DENVERS_SIXTH), 1.0) | {DENVERS_FIFTH: 0.0}
+    # The Lakers have confirmed nothing, and their five is projected as before.
+    assert five_of(late.of(STARTED), WEDNESDAY_GAME, LAKERS) == five_of(
+        early.of(STARTED), WEDNESDAY_GAME, LAKERS
+    )
+
+
+def test_the_five_a_team_had_posted_by_the_cutoff_are_scored_beside_the_baselines(paths: Paths) -> None:
+    # On Monday morning the Lakers are expected to start their usual five, and their fifth is out.
+    for player in LAKERS_SIX[:5]:
+        add_lineup_row(paths, eastern(MONDAY, 9), MONDAY_GAME, LAKERS, player)
+    # Denver confirms Wednesday's five before the tip.
+    for player in NUGGETS_SIX:
+        add_lineup_row(
+            paths, eastern(WEDNESDAY, 19, 8), WEDNESDAY_GAME, NUGGETS, player, "confirmed",
+            starter=player != DENVERS_FIFTH, active=True,
+        )  # fmt: skip
+    registry = read_registry(repo_registry())
+    with visit(paths) as db:
+        [early] = walk_each(db, MONDAY, SUNDAY, AFTERNOON, [posted_five(registry)], [STARTED])
+        [late] = walk_each(db, MONDAY, SUNDAY, PRE_TIP, [posted_five(registry)], [STARTED])
+    assert five_of(early.of(STARTED), MONDAY_GAME, LAKERS) == {11, 12, 13, 14, FIFTH}
+    assert right(fives(early.of(STARTED))) == {(MONDAY_GAME, LAKERS): 4.0}
+    assert right(fives(late.of(STARTED))) == {(MONDAY_GAME, LAKERS): 4.0, (WEDNESDAY_GAME, NUGGETS): 5.0}
+    run("db", "copy")
+    lines = run(
+        "backtest", "starters", "--from", "2025-01-13", "--to", "2025-01-19", "--run", "pre_tip"
+    ).splitlines()
+    assert lines[0].startswith("Walked 2025-01-13 to 2025-01-19 at the pre-tip cutoff: 2 games on 2 dates")
+    assert lines[6] == (
+        f"  {'the posted five':<18}     2 teams. 4.500 of the five started on average, and all five for "
+        "50.0% of the teams."
+    )
+    assert lines[7].startswith("  The baseline against the posted five, on the 2 both projected: +0.000")
+    assert lines[9] == "What became of the players each named who didn't start:"
+    # With nothing posted, as at any cutoff of a past season, the lines are left out.
+    afternoon = run("backtest", "starters", "--from", "2025-01-15", "--to", "2025-01-19").splitlines()
+    assert not any("the posted five" in line for line in afternoon)
 
 
 def test_the_starters_command_scores_the_projected_five_against_the_last_games(paths: Paths) -> None:
