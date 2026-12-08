@@ -269,7 +269,7 @@ def test_only_the_leak_check_runs_the_statements_that_delete() -> None:
 
 def test_only_the_frame_opens_the_database() -> None:
     # A feature's module is handed a reader. It has no connection of its own to read past the cutoff with.
-    frame = {"builder.py", "cache.py", "cli.py", "known.py", "leaks.py", "registry.py"}
+    frame = {"builder.py", "cache.py", "cli.py", "known.py", "leaks.py", "registry.py", "update.py"}
     opens = re.compile(r"^\s*(import duckdb|from duckdb|from swish\.db|import swish\.db)", re.MULTILINE)
     folder = REPO_ROOT / "src" / "swish" / "features"
     assert {file.name for file in folder.glob("*.py") if opens.search(file.read_text())} <= frame

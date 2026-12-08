@@ -1,22 +1,22 @@
-"""The ``swish features`` commands: look at the registry, build one game's features by hand, and
-check real games for leaks.
-
-The daily update and the builds a run asks for come with step FB5. These are for a person.
+"""The ``swish features`` commands: look at the registry, build one game's features by hand, check
+real games for leaks, and the daily update, which is the morning chain's.
 """
 
+import time
 from collections import Counter
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated
 
 import typer
 
-from swish.common import EASTERN, Runtime, SystemClock
-from swish.db import visit
+from swish.common import EASTERN, Runtime, SystemClock, report_run
+from swish.db import refresh_working_copy, visit
 from swish.features.builder import build_context
 from swish.features.context import Value
 from swish.features.errors import FeatureError
 from swish.features.leaks import check
 from swish.features.registry import read_registry, record_feature_set
+from swish.features.update import update
 
 app = typer.Typer(
     help="The feature builder: what the models are given for a game, from what was known at a cutoff.",
@@ -108,6 +108,82 @@ def build_command(
         for value in built.values:
             typer.echo(f"  {value.feature} {value.name} {_about(value)}: {_shown(value)}")
     typer.echo(f"Context {built.hash}")
+
+
+@app.command("update")
+def update_command(
+    context: typer.Context,
+    day: Annotated[
+        str | None,
+        typer.Argument(help="The day whose games are built, such as 2026-12-08. Today, if left out."),
+    ] = None,
+    at: Annotated[
+        str | None,
+        typer.Option(
+            "--at", help="The cutoff, such as '2026-12-08 06:30', in place of now. Eastern time unless it "
+            "carries a zone."
+        ),
+    ] = None,
+    copy: Annotated[
+        bool, typer.Option("--copy/--no-copy", help="Make a fresh working copy of the database after.")
+    ] = True,
+) -> None:  # fmt: skip
+    """The daily update: build the features of the day's games, keep the week's fits, and make a
+    fresh working copy of the database.
+
+    Each game of the day that hasn't tipped has its context built as known now and saved. The fits
+    those builds ask for, which are as of the week's Monday, are worked out afresh and kept on disk,
+    where the day's runs read them. It says how long that took. Then the working copy is replaced,
+    as `swish db copy` does.
+
+    It is safe to run twice. A day whose games have all tipped, or a day with none, builds nothing
+    and still makes the working copy.
+    """
+    runtime: Runtime = context.obj
+    registry = read_registry(runtime.settings.features)
+    now = cutoff_from(at) if at is not None else new_now()
+    try:
+        chosen = date.fromisoformat(day) if day is not None else now.astimezone(EASTERN).date()
+    except ValueError:
+        raise FeatureError(f'"{day}" isn\'t a day swish can read. Write it like 2026-12-08.') from None
+    with visit(runtime.paths) as db:
+        record_feature_set(db, runtime.paths, registry, runtime.checkout.commit, new_now())
+        done = update(db, runtime.paths, registry, chosen, now)
+    known_at = f"{done.cutoff.astimezone(EASTERN):%Y-%m-%d %H:%M:%S} Eastern"
+    values = sum(len(built.values) for built in done.built)
+    if not done.built and not done.held:
+        typer.echo(f"No game of {chosen.isoformat()} was still to tip at {known_at}, so nothing was built.")
+    else:
+        typer.echo(
+            f"Built the features of {_counted(len(done.built), 'game')} of {chosen.isoformat()}, as known "
+            f"at {known_at}, with feature set {registry.feature_set_id}."
+        )
+        for built in done.built:
+            game = built.game
+            typer.echo(
+                f"  {game.game_id}  team {game.away_team_id} at team {game.home_team_id}  "
+                f"{len(built.values):,} values"
+            )
+        for game_id, why in done.held:
+            typer.echo(f"  {game_id}  not built: {why}")
+        typer.echo(
+            f"Worked out and kept {_counted(done.fits, 'fit')} as of Monday {done.monday.isoformat()}. "
+            f"It took {done.seconds:.1f} seconds."
+        )
+    if done.weeks_forgotten:
+        typer.echo(f"Deleted the fits of {_counted(done.weeks_forgotten, 'earlier week')}.")
+    message = f"{_counted(len(done.built), 'game')} built in {done.seconds:.1f} s"
+    if copy:
+        began = time.monotonic()
+        file = refresh_working_copy(runtime.paths)
+        megabytes, took = file.stat().st_size / 1_000_000, time.monotonic() - began
+        typer.echo(f"The working copy is at {file}: {megabytes:.1f} MB, copied in {took:.2f} seconds.")
+        message += f", working copy in {took:.2f} s"
+    if done.held:
+        message += f", {_counted(len(done.held), 'game')} not built"
+    report_run(rows=values, message=message, partial=bool(done.held))
+    if done.held:
+        raise typer.Exit(1)
 
 
 def _about(value: Value) -> str:

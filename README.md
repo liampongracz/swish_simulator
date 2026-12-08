@@ -109,6 +109,10 @@ was known at the cutoff, scores the naive references, and compares two versions 
 dates. `swish backtest references` runs the references over real dates. See `src/swish/backtest/README.md`.
 `swish features registry` lists the features, `swish features build` builds one game's and
 `swish features leaks` runs the leak check on real games.
+
+The daily update is built (step FB5): `swish features update` builds the features of the day's
+games and keeps the week's fits on disk, so that a live run reads them and gives the context a
+backtest gives at the same cutoff. It isn't on the live morning chain yet.
 See `src/swish/features/README.md` for the steps still to come.
 
 ## Where things are
@@ -366,6 +370,7 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish features registry` | Lists every feature the registry declares, and names the feature set they make. Says where the registry and the code differ |
 | `uv run swish features build GAME_ID --at "2026-12-05 17:00"` | Builds one game's features as they stood at a cutoff, Eastern time, and says what was built. `--values` prints every value, and `--fresh` works them out again |
 | `uv run swish features leaks --at "2026-11-20 17:00"` | Checks on that day's games that no feature reads the market or past the cutoff, on a scratch copy of the database. Says what it took out and each value that changed |
+| `uv run swish features update` | The daily update: builds the features of today's games that haven't tipped, keeps the week's fits on disk, says how long it took, and makes a fresh working copy. `--no-copy` leaves the working copy alone. Not yet run by the live morning chain |
 | `uv run swish backtest references --from 2024-10-22 --to 2025-04-13` | Scores the naive references over those dates: each player's season average and last five games, and the league's average margin and total. Reads the working copy, so run `uv run swish db copy` first |
 | `uv run swish backtest baseline --from 2024-10-22 --to 2025-04-13` | Scores the baseline over those dates: so far each game's margin and total, a step at a time from the team anchors through the roster adjustment to rest, travel and altitude, against what happened, the league's average and the closing line. Reads the working copy too |
 | `uv run swish backtest availability --from 2024-10-22 --to 2025-04-13` | Scores each rostered player's chance of playing over those dates by log loss, a step at a time from one league rate to the full regression, with tables of the chances given against how often those players were available. Reads the working copy too |

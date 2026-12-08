@@ -210,9 +210,12 @@ command = ["signal", "morning-chain"]
 waits_for = ["morning_chain.check"]
 
 # A fresh working copy of the database each morning, for the programs that read for a long time:
-# backtests, model fits, the UI's history pages and notebooks. It becomes part of the morning chain's
-# update step once the feature builder exists. It waits for nothing, so a morning whose collect step
-# failed still gets its copy.
+# backtests, model fits, the UI's history pages and notebooks. It waits for nothing, so a morning whose
+# collect step failed still gets its copy.
+#
+# The morning chain's update step, `swish features update {date}`, is built and makes this copy too. It
+# is left off this list until the feature builder is to run in live: the table to add, which replaces
+# this job, is in docs/decisions/2026-12-08-the-daily-update.md.
 [jobs.working_copy]
 lane = "bulk"
 due = "daily"

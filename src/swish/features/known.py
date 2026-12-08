@@ -15,7 +15,7 @@ Nothing here reads the market schema. ``tests/test_market_wall.py`` holds that.
 """
 
 import re
-from collections.abc import Callable, Hashable, Sequence
+from collections.abc import Callable, Hashable, MutableMapping, Sequence
 from datetime import UTC, date, datetime, time, timedelta
 from types import TracebackType
 from typing import Any, Self
@@ -87,12 +87,17 @@ class Known:
     same for each of them. ``once`` remembers such work for as long as the reader is open. Nothing is
     remembered from one reader to the next, unless the caller hands every reader the same ``fits``: a
     place to keep what ``weekly`` works out. A fit of one Monday is then worked out once for all the
-    readers of its week. The caller vouches that the database doesn't change between them, as a
-    backtest reading a copy can. A live build and the leak check hand in nothing.
+    readers of its week. The caller vouches that the games of before the Monday are the same for
+    all of them. A backtest reading a copy can, and hands in a dictionary. A live build hands in
+    the fits the daily update kept that morning (``swish.features.kept``). The leak check and a
+    build by hand hand in nothing.
     """
 
     def __init__(
-        self, db: duckdb.DuckDBPyConnection, cutoff: datetime, fits: dict[Hashable, Any] | None = None
+        self,
+        db: duckdb.DuckDBPyConnection,
+        cutoff: datetime,
+        fits: MutableMapping[Hashable, Any] | None = None,
     ) -> None:
         if cutoff.tzinfo is None or cutoff.utcoffset() is None:
             raise FeatureError(
@@ -168,7 +173,7 @@ class Known:
         return self.once(key, lambda: self._remembered(fits, (monday, through, key), work))
 
     def _remembered[Worked](
-        self, kept: dict[Hashable, Any], key: Hashable, work: Callable[[], Worked]
+        self, kept: MutableMapping[Hashable, Any], key: Hashable, work: Callable[[], Worked]
     ) -> Worked:
         if key not in kept:
             # The views the work reads are kept with it, so a feature that is answered from memory
