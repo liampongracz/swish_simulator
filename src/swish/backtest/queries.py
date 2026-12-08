@@ -141,6 +141,24 @@ LAST_GAMES_TOTALS = f"""
     ORDER BY line.game_id, line.team_id, line.player_id
 """
 
+# The players on either team's roster in each game named who had played no game of an earlier season,
+# the preseason's left out. They are mostly rookies.
+NEW_PLAYERS = """
+    SELECT game.game_id, roster.player_id
+    FROM known_schedule AS game
+    JOIN known_rosters AS roster ON roster.team_id IN (game.home_team_id, game.away_team_id)
+    WHERE game.game_id IN (SELECT unnest(?))
+      AND NOT EXISTS (
+          SELECT 1
+          FROM known_player_games AS line
+          WHERE line.player_id = roster.player_id
+            AND line.season < game.season
+            AND line.season_type <> 'preseason'
+            AND line.seconds > 0
+      )
+    ORDER BY game.game_id, roster.player_id
+"""
+
 # For each team of each game named: the players who started its last game before the game's date, the
 # preseason's left out.
 LAST_GAMES_STARTERS = """

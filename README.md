@@ -89,6 +89,11 @@ deep reserve's chance of entering (B1). `swish backtest minutes` and `swish back
 each as a step of its own. On 2024-25 the deep reserve's part helped and is kept, and the share of
 a player's minutes did nothing for the games expected to end far apart and is switched off.
 
+Step 1.5, player statistics, has begun (step 1.5a): what each player does for each minute he plays
+(C12), from this season's games pulled toward last season's and the league's, and his box score line
+as his minutes times each rate. `swish backtest stats` scores his points, rebounds, assists, threes,
+steals, blocks and turnovers against his season average and his last five games.
+
 The backtest has its first slice (step FB4): it walks past dates one at a time, each projected from what
 was known at the cutoff, scores the naive references, and compares two versions by resampling game
 dates. `swish backtest references` runs the references over real dates. See `src/swish/backtest/README.md`.

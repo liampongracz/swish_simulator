@@ -790,6 +790,42 @@ AVAILABILITY_OVERRIDES = """
     ORDER BY applying.team_id, applying.player_id
 """
 
+# C12. For each player on a roster of the games named: every game he played of the games' season
+# and the one before, the preseason's left out, oldest first, with its season, his seconds and his
+# counts in the order of swish.features.box_rates.STATS. A line that lacks one of the counts is left
+# out. A player with no such game has one row, with no season in it.
+BOX_LINES_OF_ROSTERS = """
+    SELECT
+        game.game_id, roster.team_id, roster.player_id, line.season, line.seconds,
+        line.points, line.oreb + line.dreb, line.ast, line.fg3m, line.stl, line.blk, line.tov
+    FROM known_schedule AS game
+    JOIN known_rosters AS roster ON roster.team_id IN (game.home_team_id, game.away_team_id)
+    LEFT JOIN known_player_games AS line
+        ON line.player_id = roster.player_id
+        AND line.season IN (game.season, game.season - 1)
+        AND line.season_type <> 'preseason'
+        AND line.seconds > 0
+        AND line.points + line.oreb + line.dreb + line.ast + line.fg3m + line.stl + line.blk + line.tov
+            IS NOT NULL
+    WHERE game.game_id IN (SELECT unnest(?))
+    ORDER BY game.game_id, roster.team_id, roster.player_id, line.game_date, line.game_id
+"""
+
+# C12. The league's minutes and counts over the games of some seasons before a day, the preseason's
+# and the lines that lack a count left out. The parameters are the first and last season and the day.
+LEAGUE_BOX_TOTALS = """
+    SELECT
+        sum(line.seconds) / 60.0, sum(line.points), sum(line.oreb + line.dreb), sum(line.ast),
+        sum(line.fg3m), sum(line.stl), sum(line.blk), sum(line.tov)
+    FROM known_player_games AS line
+    WHERE line.season BETWEEN ? AND ?
+        AND line.season_type <> 'preseason'
+        AND line.game_date < ?
+        AND line.seconds > 0
+        AND line.points + line.oreb + line.dreb + line.ast + line.fg3m + line.stl + line.blk + line.tov
+            IS NOT NULL
+"""
+
 # B12. The minutes overrides that apply to each player on the two rosters of one game: a cap, a
 # target, or one of each. The parameters are the game and the most minutes an override may give.
 #

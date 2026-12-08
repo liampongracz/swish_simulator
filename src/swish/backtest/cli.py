@@ -4,7 +4,8 @@
 baseline step has to beat. ``baseline`` scores the baseline over the same kind of stretch and sets it
 against them. ``tune`` scores the baseline under each setting of one feature's numbers.
 ``availability`` scores the chance that each player plays, ``minutes`` the baseline's minutes a step at
-a time, and ``starters`` the five each team is projected to start.
+a time, ``starters`` the five each team is projected to start, ``entry`` the chance that each
+available player enters, and ``stats`` the baseline's box score lines.
 """
 
 from collections.abc import Iterator, Sequence
@@ -57,6 +58,7 @@ from swish.backtest.starters import (
     posted_five,
     projected_five,
 )
+from swish.backtest.stats import STAT_TARGETS, baseline_lines, new_players
 from swish.backtest.tune import HALF_LIFE, K, Setting, settings_to_try
 from swish.backtest.walk import (
     AFTERNOON,
@@ -380,6 +382,83 @@ def _chances(name: str, rows: list[Scored], did: str = "were available") -> str:
         f"  {name:<18}{len(rows):>7,} projected. Log loss {loss:.4f}. The mean chance given was "
         f"{given:.1%}, and {happened:.1%} {did}."
     )
+
+
+@app.command("stats")
+def stats_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = AFTERNOON,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score the baseline's box score lines over a stretch of past dates, against the naive references.
+
+    For each regular season game from --from to --to, every player on either team's roster as it
+    was known at the run's cutoff is given the points, rebounds, assists, threes, steals, blocks and
+    turnovers he is expected to have if he plays: his projected minutes times what he does for each
+    minute. Each is set against what those who played did, beside his season average and his last
+    five games, and the baseline is compared with both on the players all projected. A difference
+    below zero means the baseline's error is the smaller.
+
+    The same is then shown for the players in their first five games back from an absence, and for
+    the players who had played no game of an earlier season, who are mostly rookies.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end, run = _day(first, "--from"), _day(last, "--to"), _run(run)
+    registry = read_registry(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        projectors = [
+            references.season_average,
+            references.last_five,
+            baseline_lines(registry),
+            first_games_back(registry),
+            new_players,
+        ]
+        *walked, back, new = walk_each(db, start, end, run, projectors, PLAYER_TARGETS, holdout=holdout)
+    ours = walked[-1]
+    if not ours.games:
+        raise BacktestError(f"No finished regular season game from {start} to {end} is in the database.")
+    if not ours.rows:
+        raise BacktestError(
+            "No box score line was projected. The registry has dropped per-minute box rates (C12), or "
+            "the database has no earlier game to count them from."
+        )
+    typer.echo(
+        f"Walked {start} to {end} at the {run.replace('_', '-')} cutoff: {ours.games:,} games on "
+        f"{ours.dates:,} dates, with feature set {registry.feature_set_id}."
+    )
+    for target in STAT_TARGETS:
+        typer.echo(f"{target.capitalize()}, for each player who played:")
+        _stat_by_reference(walked, [one.of(target) for one in walked], target, missing=True)
+    for marked, words in (
+        (back, "players in their first five games back from an absence of three games or more"),
+        (new, "players with no game of an earlier season"),
+    ):
+        keys = {(row.game_id, row.player_id) for row in marked.of(MINUTES)}
+        typer.echo(f"The same, for the {len(keys):,} times {words} played:")
+        if not keys:
+            typer.echo("  None in these games.")
+            continue
+        for target in STAT_TARGETS:
+            typer.echo(f"{target.capitalize()}:")
+            rows = [[row for row in one.of(target) if (row.game_id, row.player_id) in keys] for one in walked]
+            _stat_by_reference(walked, rows, target, missing=False)
+
+
+def _stat_by_reference(
+    walked: Sequence[Walked], rows: Sequence[list[Scored]], target: str, *, missing: bool
+) -> None:
+    """Print one statistic's error under the season average, the last five games and the baseline,
+    and the baseline against each of the two."""
+    names = ("season average", "last five games", _OURS)
+    for name, one, mine in zip(names, walked, rows, strict=True):
+        typer.echo(_scored(name, mine, one if missing else Walked(one.run), target, "who played"))
+    for name, theirs in zip(names[:2], rows[:2], strict=True):
+        typer.echo(_compared(_OURS, name, compare_by_date(rows[2], theirs, absolute_error)))
 
 
 @app.command("availability")
@@ -731,7 +810,10 @@ def tune_command(
     ] = None,
     by: Annotated[
         str,
-        typer.Option(help="What is scored: margin, total, minutes, available, started, five or entered."),
+        typer.Option(
+            help="What is scored: margin, total, minutes, available, started, five or entered, or a "
+            "box score statistic such as points."
+        ),
     ] = MARGIN,
     run: Annotated[str, _RUN] = AFTERNOON,
 ) -> None:
@@ -747,7 +829,8 @@ def tune_command(
     error. available scores each rostered player's chance of playing, by log loss. started scores
     each rostered player's chance of starting, by the square of how far it was from whether he did.
     five scores each team's projected five, by how many of them didn't start. entered scores each
-    available player's chance of entering, by log loss.
+    available player's chance of entering, by log loss. points, rebounds, assists, threes, steals,
+    blocks and turnovers score the baseline's box score lines together, by absolute error.
 
     Nothing is changed: a better setting goes into config/features.toml by hand. It reads the working
     copy of the database, so run `swish db copy` first. The season held back is always refused, since
@@ -755,10 +838,11 @@ def tune_command(
     """
     runtime: Runtime = context.obj
     start, end, run = _day(first, "--from"), _day(last, "--to"), _run(run)
-    if by not in (*GAME_TARGETS, MINUTES, AVAILABLE, STARTED, ENTERED, FIVE):
+    if by not in (*GAME_TARGETS, MINUTES, AVAILABLE, STARTED, ENTERED, FIVE, *STAT_TARGETS):
         raise BacktestError(
             f"The settings are listed by {MARGIN} or by {TOTAL}, by {MINUTES}, by {AVAILABLE}, by "
-            f"{STARTED}, by {FIVE} or by {ENTERED}, not by {by}."
+            f"{STARTED}, by {FIVE}, by {ENTERED} or by a box score statistic such as {STAT_TARGETS[0]}, "
+            f"not by {by}."
         )
     # What is projected under each setting, the targets scored, the loss, and how the scores are shown.
     project, targets, loss, places, scored = {
@@ -773,6 +857,10 @@ def tune_command(
             "The chance of starting's mean squared error",
         ),
         FIVE: (projected_five, (FIVE,), absolute_error, 3, "The starters wrong in a team's projected five"),
+        **dict.fromkeys(
+            STAT_TARGETS,
+            (baseline_lines, STAT_TARGETS, absolute_error, 3, "The baseline's mean absolute error"),
+        ),
     }.get(by, (baseline, GAME_TARGETS, absolute_error, 3, "The baseline's mean absolute error"))
     grid: dict[str, list[float | None]] = {}
     if half_life is not None:

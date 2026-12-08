@@ -131,6 +131,40 @@ def add_player_game(
         )  # fmt: skip
 
 
+def add_box_line(
+    paths: Paths,
+    game_id: str,
+    player_id: int,
+    team_id: int,
+    minutes: float,
+    *,
+    points: int = 0,
+    rebounds: int = 0,
+    assists: int = 0,
+    threes: int = 0,
+    steals: int = 0,
+    blocks: int = 0,
+    turnovers: int | None = 0,
+    starter: bool = True,
+) -> None:
+    """Put the line of a player who played in a game's box score, with every count the baseline's
+    statistics are made of. His rebounds are all defensive. With no turnovers the box score lacks
+    that count."""
+    with visit(paths) as db:
+        db.execute(
+            """
+            INSERT INTO core.player_games (
+                game_id, player_id, team_id, is_starter, status, seconds, points, oreb, dreb, ast, fg3m,
+                stl, blk, tov, source, source_file_id, parser_version, loaded_at
+            ) VALUES (?, ?, ?, ?, 'played', ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                game_id, player_id, team_id, starter, round(minutes * 60), points, rebounds, assists,
+                threes, steals, blocks, turnovers, *_FROM,
+            ],
+        )  # fmt: skip
+
+
 def add_stint(
     paths: Paths,
     game_id: str,

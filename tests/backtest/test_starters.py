@@ -333,7 +333,7 @@ def test_the_tune_command_can_list_a_features_settings_by_the_chance_of_starting
     wrong = run(
         "backtest", "tune", "B2", "--from", "2025-01-13", "--to", "2025-01-19", "--by", "fives", code=1
     )
-    assert "by available, by started, by five or by entered, not by fives." in wrong
+    assert "by five, by entered or by a box score statistic such as points, not by fives." in wrong
 
 
 def test_the_tune_command_can_list_a_features_settings_by_the_five(paths: Paths) -> None:
