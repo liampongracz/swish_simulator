@@ -20,27 +20,34 @@ written afresh.
   when starters are confirmed, and only where no copy from the day itself has the team's confirmed
   five from before the tip.
 
-Then the builder writes the actual lineup of each loaded game, from its box score.
+Then the builders write, from each loaded game's box score, the actual lineup it was played with and
+a confirmed lineup for each team whose own the file doesn't have from before the tip.
 """
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from typing import Any
 
 from swish.archive import ArchiveError
 from swish.common import EASTERN, Paths
 from swish.db import transaction, visit
 from swish.parsers import queries, worklist
-from swish.parsers.builders import actual_lineups
+from swish.parsers.builders import actual_lineups, recovered_lineups
 from swish.parsers.builders.actual_lineups import Built
+from swish.parsers.builders.recovered_lineups import Recovered
 from swish.parsers.errors import ParserError
 from swish.parsers.sources import lineups
-from swish.parsers.sources.lineups import CONFIRMED, FILES, PARSER, GameLineups, TeamLineup
+from swish.parsers.sources.lineups import (
+    CONFIRMED,
+    CONFIRMED_BEFORE_TIP,
+    FILES,
+    PARSER,
+    SOURCE,
+    GameLineups,
+    TeamLineup,
+)
 from swish.parsers.worklist import ListedFile, Mark, Record
-
-# How long before the tip a team's entry in a backfilled copy is taken to have been known.
-CONFIRMED_BEFORE_TIP = timedelta(minutes=20)
 
 
 @dataclass
@@ -60,6 +67,7 @@ class LineupsReport:
     # Files that couldn't be read or loaded, as "path: what went wrong".
     failures: list[str] = field(default_factory=list)
     built: Built | None = None
+    recovered: Recovered | None = None
 
 
 @dataclass(frozen=True)
@@ -102,6 +110,10 @@ def check(games: tuple[GameLineups, ...], known: dict[str, KnownGame]) -> list[s
                     f"between teams {found.away_team_id} and {found.home_team_id}."
                 )
     return left_out
+
+
+# Where a row of ``_rows`` says whether it is from a backfilled copy.
+_IS_BACKFILL = 7
 
 
 def _rows(
@@ -189,8 +201,9 @@ def _read_day(
 
 def load_lineups(paths: Paths, version: int, now: datetime) -> LineupsReport:
     """Load every day that has a copy of the lineups file still to read, then write the actual lineup
-    of each loaded game. ``now`` is written on the rows as the time they were loaded, and decides
-    whether a copy's games may still be put on the schedule."""
+    of each loaded game, and a confirmed one from the box score for each team whose own was never
+    caught. ``now`` is written on the rows as the time they were loaded, and decides whether a copy's
+    games may still be put on the schedule."""
     record = Record(paths)
     report = LineupsReport()
     with visit(paths) as db:
@@ -228,8 +241,13 @@ def load_lineups(paths: Paths, version: int, now: datetime) -> LineupsReport:
     if due:
         with visit(paths) as db, transaction(db):
             db.execute(queries.DELETE_LINEUPS_OF_FILES, [replaced])
+            # A backfilled copy's rows are dated as a recovered lineup's are, so those go first. The
+            # builder puts back the ones still wanted.
+            backfilled = sorted({row[0] for row in rows if row[_IS_BACKFILL]})
+            db.execute(queries.DELETE_RECOVERED_LINEUPS_OF_GAMES, [SOURCE, backfilled])
             if rows:
                 db.execute(queries.INSERT_LINEUPS, [list(column) for column in zip(*rows, strict=True)])
             worklist.mark(db, marks, PARSER, version, now)
     report.built = actual_lineups.build(paths, version, now)
+    report.recovered = recovered_lineups.build(paths, version, now)
     return report

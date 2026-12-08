@@ -186,8 +186,8 @@ def test_the_status_command_shows_the_files_and_the_tables(paths: Paths) -> None
         "  empty",
         "pregame.referee_assignments: 0 games from the referee page and 0 from the box score, 0 officials "
         "with no match.",
-        "pregame.lineups: 0 games with an expected lineup, 0 with a confirmed one and 0 with the actual one, "
-        "0 rows.",
+        "pregame.lineups: 0 games with an expected lineup, 0 with a confirmed one, 0 with one recovered from "
+        "the box score and 0 with the actual one, 0 rows.",
         "market.odds_snapshots, by the season of the game:",
         "  empty",
         "ref.id_map, the names matched to players:",
@@ -236,8 +236,8 @@ def test_the_status_command_shows_the_files_and_the_tables(paths: Paths) -> None
         "  empty",
         "pregame.referee_assignments: 0 games from the referee page and 0 from the box score, 0 officials "
         "with no match.",
-        "pregame.lineups: 0 games with an expected lineup, 0 with a confirmed one and 0 with the actual one, "
-        "0 rows.",
+        "pregame.lineups: 0 games with an expected lineup, 0 with a confirmed one, 0 with one recovered from "
+        "the box score and 0 with the actual one, 0 rows.",
         "market.odds_snapshots, by the season of the game:",
         "  empty",
         "ref.id_map, the names matched to players:",
@@ -367,8 +367,8 @@ def test_the_games_command_ends_badly_when_a_game_cannot_be_loaded(paths: Paths)
         "  empty",
         "pregame.referee_assignments: 0 games from the referee page and 0 from the box score, 0 officials "
         "with no match.",
-        "pregame.lineups: 0 games with an expected lineup, 0 with a confirmed one and 0 with the actual one, "
-        "0 rows.",
+        "pregame.lineups: 0 games with an expected lineup, 0 with a confirmed one, 0 with one recovered from "
+        "the box score and 0 with the actual one, 0 rows.",
         "market.odds_snapshots, by the season of the game:",
         "  empty",
         "ref.id_map, the names matched to players:",
@@ -723,6 +723,8 @@ def test_the_lineups_command_loads_each_teams_versions(paths: Paths) -> None:
     assert run("lineups").splitlines() == [
         "No copy of the lineups file is waiting to be read.",
         "Actual lineups from the box score: 0 games, 0 rows.",
+        "Confirmed lineups recovered from the box score, for a team whose own wasn't caught before the tip: "
+        "0 teams, 0 rows.",
     ]
 
     # Two of the day's three games.
@@ -773,6 +775,8 @@ def test_the_lineups_command_loads_each_teams_versions(paths: Paths) -> None:
         "  3 copies list a game of today that isn't on the schedule. The other games are loaded, and the day "
         "is read again on the next run. Run `swish parse schedule` first if the schedule is behind.",
         "Actual lineups from the box score: 0 games, 0 rows.",
+        "Confirmed lineups recovered from the box score, for a team whose own wasn't caught before the tip: "
+        "0 teams, 0 rows.",
         "1 file couldn't be read:",
     ]
     assert "The file has no list of games." in said[-1]
@@ -780,8 +784,8 @@ def test_the_lineups_command_loads_each_teams_versions(paths: Paths) -> None:
     status = run("status").splitlines()
     assert "  lineups         3 to read, 1 failed" in status
     assert (
-        "pregame.lineups: 2 games with an expected lineup, 1 with a confirmed one and 0 with the actual one, "
-        "90 rows."
+        "pregame.lineups: 2 games with an expected lineup, 1 with a confirmed one, 0 with one recovered from "
+        "the box score and 0 with the actual one, 90 rows."
     ) in status
 
 

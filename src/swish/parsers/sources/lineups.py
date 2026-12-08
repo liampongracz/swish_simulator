@@ -23,6 +23,7 @@ Nothing here opens a file or the database.
 
 import json
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any
 
 from swish.parsers.errors import ParserError
@@ -38,6 +39,10 @@ CONFIRMED = "confirmed"
 # Written by the builder, from the box score.
 ACTUAL = "actual"
 LINEUP_TYPES = (EXPECTED, CONFIRMED, ACTUAL)
+# How long before the tip a team's confirmed five is taken to have been known, where no copy of the
+# file from the day itself says: for a copy fetched long after, and for a five recovered from the box
+# score.
+CONFIRMED_BEFORE_TIP = timedelta(minutes=20)
 
 # What the file writes in lineupStatus and rosterStatus.
 _TYPES = {"Expected": EXPECTED, "Confirmed": CONFIRMED}

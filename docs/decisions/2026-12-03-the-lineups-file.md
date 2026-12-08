@@ -78,6 +78,17 @@ sample, and the feature builder will measure this again over a season.
   today's or later, its copies stay on the work list and the day is read again on the next run.
 - **The actual lineup** is written from `core.player_games` when a game's box score is loaded, and
   again when it is loaded again: who started, and who dressed. It is known from the tip.
+- **A confirmed lineup is recovered from the box score** for each team whose confirmed five the file
+  doesn't have from before the tip. This was added on 2026-12-08, with feature A5. The design
+  treats past seasons' starters as known from 20 minutes before the tip, and the file has no history
+  before 19 November 2026. The recovered rows are of the type `confirmed`, dated 20 minutes before
+  the tip and marked `is_backfill`: the box score's starters are the five, and a player who dressed
+  is active. They carry the box score's source, which tells them from the file's. They are written
+  again when the box score is, and taken out if the box score is or if the file's own confirmed
+  five for the team turns up, as a backfilled copy's would. A five the file first showed after the
+  tip stays beside the recovered one, with the time it was really seen. The same caution holds as
+  for a backfilled copy: this is the lineup played, which a confirmed five was for 508 of 510
+  starters, so a pre-tip run of a past game knows a little more than a live one did.
 
 ## The table
 

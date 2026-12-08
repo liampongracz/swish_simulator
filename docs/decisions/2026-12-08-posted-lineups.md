@@ -58,17 +58,20 @@ models use. `swish backtest starters --run pre_tip` scores the five with the con
 
 ## What it can be checked on
 
-The lineups file has been collected since 19 November 2026, so the posted lineup exists only for the
-games since. A walk of 2024-25 finds nothing posted and its pre-tip steps show no change. Two things
-follow:
+The lineups file has been collected since 19 November 2026, so what a team really posted exists only
+for the games since. There are two places to check it:
 
 - **On the live weeks** the three commands can be run at `--run pre_tip` from 19 November 2026 on.
   That is a few weeks of games: enough to see that the confirmed fives and the active lists are
   read, and too few to tune anything on.
 - **On past seasons** the design recovers the confirmed five and the inactive players from each
-  game's box score, dated 20 minutes before its tip. That isn't built yet, and is the next thing:
-  with it the pre-tip run of 2024-25 knows who started and who was inactive, as the live run does,
-  and the posted lineup's worth to the minutes can be measured over a season.
+  game's box score, dated 20 minutes before its tip. `swish parse lineups` now does that, for every
+  team whose own confirmed five the file doesn't have from before the tip, as
+  [the lineups file](2026-12-03-the-lineups-file.md) sets out. With it the pre-tip run of 2024-25
+  knows who started and who was inactive, as the live run does, and the posted lineup's worth to the
+  minutes can be measured over a season. The five and the inactive players are then right by
+  construction, so the starters' score and most of the chance of playing's say nothing new. What is
+  measured is the minutes, and how often a player who dressed wasn't available.
 
 ## The result, measured
 

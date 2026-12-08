@@ -746,13 +746,81 @@ BOX_SCORE_LINEUPS = """
     WHERE player.game_id IN (SELECT unnest(CAST(? AS VARCHAR[])))
 """
 
-# Games with each kind of lineup, and the table's rows.
+# The recovered lineups: a confirmed five and active list written from a game's box score, for a team
+# whose own was never caught before the tip. They are the confirmed rows that aren't the file's, and
+# the first parameter of each statement here is the file's source.
+
+# The teams with one due: the game's box score is loaded and has a tip time, the file has no
+# confirmed five of the team's from before the tip, and the team's recovered lineup is missing or
+# older than the box score.
+RECOVERED_LINEUPS_DUE = """
+    WITH posted AS (
+        SELECT DISTINCT lineup.game_id, lineup.team_id
+        FROM pregame.lineups AS lineup
+        JOIN core.games AS game USING (game_id)
+        WHERE lineup.lineup_type = 'confirmed' AND lineup.source = $1 AND lineup.is_starter
+          AND lineup.known_at < game.tip_at
+    ),
+    recovered AS (
+        SELECT game_id, team_id, max(loaded_at) AS loaded_at
+        FROM pregame.lineups
+        WHERE lineup_type = 'confirmed' AND source <> $1
+        GROUP BY ALL
+    ),
+    box AS (
+        SELECT game_id, team_id, max(loaded_at) AS loaded_at
+        FROM core.player_games
+        GROUP BY ALL
+    )
+    SELECT box.game_id, box.team_id
+    FROM box
+    JOIN core.games AS game USING (game_id)
+    LEFT JOIN posted USING (game_id, team_id)
+    LEFT JOIN recovered USING (game_id, team_id)
+    WHERE game.tip_at IS NOT NULL
+      AND posted.game_id IS NULL
+      AND (recovered.loaded_at IS NULL OR recovered.loaded_at < box.loaded_at)
+    ORDER BY box.game_id, box.team_id
+"""
+
+# The recovered lineups that no longer stand: those of the teams given, as two lists of one length,
+# which are about to be written again; those of a game whose box score is no longer loaded; and those
+# of a team whose confirmed five the file has from before the tip after all.
+DELETE_RECOVERED_LINEUPS = """
+    DELETE FROM pregame.lineups AS recovered
+    WHERE recovered.lineup_type = 'confirmed' AND recovered.source <> $1
+      AND (
+        (recovered.game_id, recovered.team_id) IN (
+            SELECT (unnest(CAST($2 AS VARCHAR[])), unnest(CAST($3 AS INTEGER[])))
+        )
+        OR recovered.game_id NOT IN (SELECT game_id FROM core.player_games)
+        OR (recovered.game_id, recovered.team_id) IN (
+            SELECT (lineup.game_id, lineup.team_id)
+            FROM pregame.lineups AS lineup
+            JOIN core.games AS game USING (game_id)
+            WHERE lineup.lineup_type = 'confirmed' AND lineup.source = $1 AND lineup.is_starter
+              AND lineup.known_at < game.tip_at
+        )
+      )
+"""
+
+# The recovered lineups of the games given, whatever the team. The file's loader takes them out
+# before it writes a backfilled copy's rows, which are dated the same.
+DELETE_RECOVERED_LINEUPS_OF_GAMES = """
+    DELETE FROM pregame.lineups
+    WHERE lineup_type = 'confirmed' AND source <> $1
+      AND game_id IN (SELECT unnest(CAST($2 AS VARCHAR[])))
+"""
+
+# Games with each kind of lineup, the confirmed ones the file's and then the recovered, and the
+# table's rows. The parameter is the file's source.
 LINEUP_COUNTS = """
-    SELECT count(DISTINCT lineup.game_id) FILTER (WHERE lineup.lineup_type = 'expected'),
-           count(DISTINCT lineup.game_id) FILTER (WHERE lineup.lineup_type = 'confirmed'),
-           count(DISTINCT lineup.game_id) FILTER (WHERE lineup.lineup_type = 'actual'),
+    SELECT count(DISTINCT game_id) FILTER (WHERE lineup_type = 'expected'),
+           count(DISTINCT game_id) FILTER (WHERE lineup_type = 'confirmed' AND source = $1),
+           count(DISTINCT game_id) FILTER (WHERE lineup_type = 'confirmed' AND source <> $1),
+           count(DISTINCT game_id) FILTER (WHERE lineup_type = 'actual'),
            count(*)
-    FROM pregame.lineups AS lineup
+    FROM pregame.lineups
 """
 
 # The odds.
