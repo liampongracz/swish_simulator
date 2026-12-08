@@ -24,7 +24,7 @@
 # only words does not. `swish features registry` shows the ID this file makes.
 
 # What changed from the registry before. It is written beside the feature set in model.feature_sets.
-description = "The posted lineup (A5) added: the five a team has posted and its active list, which replace the projected five and the chance of playing before the tip. Before it, step 1.3e settled on 2024-25: the share of starts (B2) with a half-life of 1 game, from 5, the chance of entering by rank (B1) kept, and a starter's ceiling for the projected five (B2) switched off, as it made the minutes a little worse. Before it, minutes settled on 2024-25: recent workload's share of a player's minutes on a heavy night (B10) switched off, as it made the second nights worse, and the share through a listing (A1) kept. Before it: full-strength minutes (B3) with a half-life of 3 games and no pull toward last season, position left out of the shifts' prior (B4), and the positional minutes pool (B5) dropped. Team offense and defense (I1) pulled by k 8, from 15, as tuned on 2022-23 to 2024-25. Each team's adjustment to the chance of playing (A2) left out, as it was no better on 2024-25."
+description = "Manual availability (A6) added: an availability override from model.overrides, which replaces the chance of playing. Before it, the posted lineup (A5) added: the five a team has posted and its active list, which replace the projected five and the chance of playing before the tip. Before it, step 1.3e settled on 2024-25: the share of starts (B2) with a half-life of 1 game, from 5, the chance of entering by rank (B1) kept, and a starter's ceiling for the projected five (B2) switched off, as it made the minutes a little worse. Before it, minutes settled on 2024-25: recent workload's share of a player's minutes on a heavy night (B10) switched off, as it made the second nights worse, and the share through a listing (A1) kept. Before it: full-strength minutes (B3) with a half-life of 3 games and no pull toward last season, position left out of the shifts' prior (B4), and the positional minutes pool (B5) dropped. Team offense and defense (I1) pulled by k 8, from 15, as tuned on 2022-23 to 2024-25. Each team's adjustment to the chance of playing (A2) left out, as it was no better on 2024-25."
 
 [features.A1]
 name = "Injury status"
@@ -186,6 +186,26 @@ should be closer for it, most of all on teams missing a regular. The expected fi
 used: it has too little history yet to be set against the projected five."""
 sources = ["known_lineups", "known_player_games"]
 window = "Current, and this season and the one before for an active player's chance"
+models = ["availability", "minutes"]
+
+[features.A6]
+name = "Manual availability"
+stage = 1
+definition = """
+For each player on either team's roster: the chance of playing the user has entered for him as an \
+availability override in model.overrides, where one applies to tonight's game at the cutoff. An \
+override applies if it was entered at or before the cutoff, hadn't been withdrawn or expired by \
+then, isn't a draft, and is for this game or for every game until a time at or after the tip. One \
+for this game outranks one for every game, and of two alike the later entry stands. Where the \
+team's posted lineup (A5) changed what it says of the player after the override was entered, the \
+override is marked as overtaken and gives no chance."""
+purpose = """
+Adds news the data doesn't have yet, such as a game-time decision a beat writer reports before the \
+injury report says it. The override replaces the model's chance of playing for that player and \
+game. Runs with an override should score better than the same runs without it, which the live \
+scoring measures. Past seasons have none, so no backtest can."""
+sources = ["known_overrides", "known_schedule", "known_rosters", "known_lineups"]
+window = "Current: the overrides in force at the cutoff"
 models = ["availability", "minutes"]
 
 [features.B1]

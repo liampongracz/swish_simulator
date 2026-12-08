@@ -26,6 +26,7 @@ from tests.features.helpers import (
     add_injury_row,
     add_lineup_row,
     add_odds_snapshot,
+    add_override,
     add_player_game,
     add_roster_spell,
     database,
@@ -97,6 +98,18 @@ def paths(home: Path) -> Paths:
     add_roster_spell(paths, LEAVES, LAKERS, new_year, end_known_at=CUTOFF + SECOND)
     add_roster_spell(paths, LEAVES, KNICKS, eastern(date(2025, 10, 1), 9), end_known_at=new_year)
 
+    # Three manual overrides that last past every reader here. One was entered before the cutoff and
+    # stands, one was entered before it and withdrawn after, and one was entered after.
+    for entered_at, withdrawn_at in (
+        (CUTOFF - SECOND, None),
+        (CUTOFF - SECOND, CUTOFF + SECOND),
+        (CUTOFF + SECOND, None),
+    ):
+        add_override(
+            paths, entered_at, STAYS, 0.0, game_id=GAME,
+            expires_at=MUCH_LATER + timedelta(days=1), withdrawn_at=withdrawn_at,
+        )  # fmt: skip
+
     add_odds_snapshot(paths, 1, GAME, CUTOFF - timedelta(hours=1))
     add_odds_snapshot(paths, 2, GAME, CUTOFF + timedelta(hours=2))
     return paths
@@ -154,6 +167,7 @@ def test_the_check_forgets_what_was_learned_after_the_cutoff_table_by_table(path
         Forgotten("pregame.injury_reports", gone=1, emptied=0),
         Forgotten("pregame.lineups", gone=1, emptied=0),
         Forgotten("ref.rosters", gone=1, emptied=1),
+        Forgotten("model.overrides", gone=1, emptied=1),
     )
     assert checked(paths).odds_rows > 2
 
@@ -164,6 +178,9 @@ def test_forgetting_takes_nothing_that_was_known_and_everything_that_was_not(pat
     for view in ("known_games", "known_player_games", "known_injury_reports", "known_lineups"):
         assert len(seen_later[view]) > len(known_then[view]), view
     assert seen_later["known_rosters"] != known_then["known_rosters"]
+    # A year on, one override is known that wasn't, and one that was withdrawn is gone.
+    assert len(known_then["known_overrides"]) == 2 and len(seen_later["known_overrides"]) == 2
+    assert seen_later["known_overrides"] != known_then["known_overrides"]
 
     check_scratch(paths, read_registry(repo_registry()), CUTOFF)
 
@@ -236,7 +253,7 @@ def test_with_no_games_named_the_check_takes_the_days_games_still_to_tip(paths: 
 def test_a_cutoff_after_everything_in_the_database_leaves_nothing_to_forget(paths: Paths) -> None:
     found = check(paths, read_registry(repo_registry()), MUCH_LATER, [])
     assert found.rows_forgotten == 0
-    assert checked(paths).rows_forgotten == 20
+    assert checked(paths).rows_forgotten == 22
 
 
 # Every table the reader reads has a rule.
@@ -320,6 +337,9 @@ LEAKY_VIEWS = [
     # A player whose arrival wasn't known yet, and one whose leaving wasn't.
     ("ref.rosters", "SELECT player_id FROM ref.rosters"),
     ("ref.rosters", "SELECT player_id FROM ref.rosters WHERE end_date IS NOT NULL"),
+    # An override that hadn't been entered yet, and one that hadn't been withdrawn.
+    ("model.overrides", "SELECT override_id FROM model.overrides"),
+    ("model.overrides", "SELECT override_id FROM model.overrides WHERE NOT is_active"),
 ]
 
 

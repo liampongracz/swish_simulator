@@ -3,7 +3,7 @@ feature that exists only for one test."""
 
 import tomllib
 from collections.abc import Iterable
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -214,6 +214,39 @@ def add_lineup_row(
             """,
             [game_id, team_id, player_id, lineup_type, starter, active, known_at, *_FROM],
         )
+
+
+def add_override(
+    paths: Paths,
+    entered_at: datetime,
+    player_id: int,
+    value: float,
+    *,
+    game_id: str | None = None,
+    expires_at: datetime | None = None,
+    withdrawn_at: datetime | None = None,
+    kind: str = "availability",
+    draft: bool = False,
+) -> int:
+    """Save one manual override as the UI's form would, and give its ID. With no expiry it lasts a
+    day from when it was entered."""
+    with visit(paths) as db, transaction(db):
+        [(override_id,)] = db.execute(
+            "SELECT coalesce(max(override_id), 0) + 1 FROM model.overrides"
+        ).fetchall()
+        db.execute(
+            """
+            INSERT INTO model.overrides (
+                override_id, game_id, team_id, player_id, override_type, value, value_text, reason,
+                entered_at, expires_at, is_active, withdrawn_at, source, is_draft
+            ) VALUES (?, ?, NULL, ?, ?, ?, NULL, 'A beat writer said so.', ?, ?, ?, ?, 'news_report', ?)
+            """,
+            [
+                override_id, game_id, player_id, kind, value, entered_at,
+                expires_at or entered_at + timedelta(days=1), withdrawn_at is None, withdrawn_at, draft,
+            ],
+        )  # fmt: skip
+    return int(override_id)
 
 
 def add_odds_snapshot(paths: Paths, snapshot_id: int, game_id: str, at: datetime) -> None:

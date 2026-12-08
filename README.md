@@ -71,7 +71,9 @@ game, and `swish backtest entry` the chance of entering against a player's own s
 entered. The posted lineup is built as well (feature A5 of step 1.2): the five a team has posted in
 the NBA's lineups file and its active list. Before the tip the active list replaces the chance of
 playing and a confirmed five replaces the projected five, and at `--run pre_tip` the backtests score
-each with and without them.
+each with and without them. Manual availability is built too (feature A6): an availability override
+saved in `model.overrides` replaces a player's chance of playing. Nothing writes overrides yet: the
+form comes with the UI.
 
 The backtest has its first slice (step FB4): it walks past dates one at a time, each projected from what
 was known at the cutoff, scores the naive references, and compares two versions by resampling game

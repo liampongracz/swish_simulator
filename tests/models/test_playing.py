@@ -76,3 +76,20 @@ def test_an_expected_five_settles_nothing() -> None:
     )
     assert chances_of_playing(context(*posted)) == REPORTED
     assert confirmed_fives(context(*posted)) == {}
+
+
+def test_an_override_replaces_the_chance_whatever_else_is_said() -> None:
+    posted = (
+        Value("A5", "five", team_id=LAKERS, text=CONFIRMED),
+        lakers("starter", 11, 1.0),
+        lakers("active", 12, 1.0),
+        # The user has the confirmed starter out, the active player at one half, and the Nugget in.
+        Value("A6", "chance", team_id=LAKERS, player_id=11, number=0.0),
+        Value("A6", "chance", team_id=LAKERS, player_id=12, number=0.5),
+        Value("A6", "chance", team_id=NUGGETS, player_id=21, number=1.0),
+        # One the posted lineup overtook gives no chance.
+        Value("A6", "overtaken", team_id=LAKERS, player_id=13, number=1.0),
+    )
+    assert chances_of_playing(context(*posted)) == {11: 0.0, 12: 0.5, 13: 0.9, 21: 1.0}
+    # He is still one of the five the team confirmed.
+    assert confirmed_fives(context(*posted)) == {LAKERS: frozenset({11})}

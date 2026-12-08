@@ -147,3 +147,13 @@ roster_record,roster_pull,A live pull of the team's roster,3,true
 roster_record,injury_report,An injury report that names the player under the team,4,true
 roster_record,ten_day_rule,"A 10-day contract's ten days ran out, which the signing dates",5,true
 roster_record,offseason_rule,"He wasn't on the team's first list of a season and no record says why, so his contract ran out on June 30",6,true
+override_type,availability,"A chance of playing from 0 to 1, in place of the model's",1,true
+override_type,minutes_cap,A ceiling on the player's minutes,2,true
+override_type,minutes_target,"The player's minutes, with his teammates' fitted around them",3,true
+override_type,starter,Whether the player starts or comes off the bench,4,true
+override_type,usage_shift,"A percent change to the player's share of his team's chances, from -30 to 30",5,true
+override_type,note,"Text shown with the game, which changes nothing in the model",6,true
+override_source,news_report,A news report,1,true
+override_source,team,A team's announcement,2,true
+override_source,own_read,The user's own read,3,true
+override_source,other,Anything else,4,true

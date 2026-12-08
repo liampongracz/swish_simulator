@@ -1,5 +1,5 @@
-"""Availability: injury status (A1), rest on back-to-backs (A4), the chance of playing (A2) and the
-posted lineup (A5).
+"""Availability: injury status (A1), rest on back-to-backs (A4), the chance of playing (A2), the
+posted lineup (A5) and manual availability (A6).
 
 The rates are counted from two made-up past games whose reports and box scores are planted by hand,
 so each count is one a person can add up.
@@ -25,6 +25,7 @@ from tests.features.helpers import (
     add_game,
     add_injury_row,
     add_lineup_row,
+    add_override,
     add_player_game,
     add_roster_spell,
     database,
@@ -949,3 +950,104 @@ def test_the_posted_lineup_reads_nothing_from_after_the_cutoff(paths: Paths) -> 
     found = check(paths, read_registry(registry()), PRE_TIP)
     assert found.leaks == () and found.rows_forgotten > 0
     assert posted(build(paths, PRE_TIP), "starter") == {LEBRON: 1.0, AUSTIN: 0.0, RUI: 1.0}
+
+
+# A6: manual availability.
+
+TIP = eastern(GAME_DAY, 19, 30)
+
+
+def overrides(context: Context) -> dict[int | None, tuple[str, float | None]]:
+    return {value.player_id: (value.name, value.number) for value in context.of("A6")}
+
+
+def test_an_override_in_force_gives_the_chance_the_user_entered(paths: Paths) -> None:
+    assert overrides(build(paths)) == {}
+    add_override(paths, eastern(GAME_DAY, 16), LEBRON, 0.0, game_id=GAME, expires_at=TIP)
+    context = build(paths)
+    assert overrides(context) == {LEBRON: ("chance", 0.0)}
+    [value] = context.of("A6")
+    assert value.team_id == LAKERS
+    # The morning run came before it was entered.
+    assert overrides(build(paths, MORNING)) == {}
+
+
+def test_an_override_that_was_withdrawn_or_is_a_draft_or_of_another_kind_gives_nothing(paths: Paths) -> None:
+    entered = eastern(GAME_DAY, 16)
+    add_override(
+        paths, entered, LEBRON, 0.0, game_id=GAME, expires_at=TIP, withdrawn_at=eastern(GAME_DAY, 16, 30)
+    )
+    add_override(paths, entered, AUSTIN, 0.0, game_id=GAME, expires_at=TIP, draft=True)
+    add_override(paths, entered, RUI, 24.0, game_id=GAME, expires_at=TIP, kind="minutes_cap")
+    # One for a player who is on neither roster, and one for another game.
+    add_override(paths, entered, 99, 0.0, game_id=GAME, expires_at=TIP)
+    add_override(paths, entered, NIKOLA, 0.0, game_id="0022500630", expires_at=TIP)
+    assert overrides(build(paths)) == {}
+    # A run from before the withdrawal still applies the first.
+    assert overrides(build(paths, eastern(GAME_DAY, 16, 15))) == {LEBRON: ("chance", 0.0)}
+
+
+def test_an_override_for_every_game_applies_until_it_expires_and_one_for_the_game_outranks_it(
+    paths: Paths,
+) -> None:
+    entered = eastern(date(2026, 1, 18), 12)
+    # LeBron is out for the week, and Austin until this afternoon, which is before the tip.
+    add_override(paths, entered, LEBRON, 0.0, expires_at=eastern(date(2026, 1, 25), 12))
+    add_override(paths, entered, AUSTIN, 0.0, expires_at=eastern(GAME_DAY, 18))
+    assert overrides(build(paths)) == {LEBRON: ("chance", 0.0)}
+    # Then word comes that LeBron will try to play tonight.
+    add_override(paths, eastern(GAME_DAY, 15), LEBRON, 0.6, game_id=GAME, expires_at=TIP)
+    assert overrides(build(paths)) == {LEBRON: ("chance", 0.6)}
+    # A later entry for every game doesn't outrank the one for tonight.
+    add_override(paths, eastern(GAME_DAY, 16), LEBRON, 0.1, expires_at=eastern(date(2026, 1, 25), 12))
+    assert overrides(build(paths)) == {LEBRON: ("chance", 0.6)}
+
+
+def test_of_two_overrides_alike_the_later_entry_stands(paths: Paths) -> None:
+    add_override(paths, eastern(GAME_DAY, 15), LEBRON, 0.2, game_id=GAME, expires_at=TIP)
+    add_override(paths, eastern(GAME_DAY, 16), LEBRON, 0.8, game_id=GAME, expires_at=TIP)
+    assert overrides(build(paths)) == {LEBRON: ("chance", 0.8)}
+    assert overrides(build(paths, eastern(GAME_DAY, 15, 30))) == {LEBRON: ("chance", 0.2)}
+
+
+def test_a_posted_lineup_that_changes_its_word_after_the_entry_overtakes_the_override(paths: Paths) -> None:
+    post(paths, eastern(GAME_DAY, 9), LAKERS, availability.EXPECTED, (LEBRON, AUSTIN))
+    # At 4 PM the user has LeBron at 0.7 and Rui out. At 6:40 PM the list has LeBron out and Rui in.
+    add_override(paths, eastern(GAME_DAY, 16), LEBRON, 0.7, game_id=GAME, expires_at=TIP)
+    add_override(paths, eastern(GAME_DAY, 16), RUI, 0.0, game_id=GAME, expires_at=TIP)
+    assert overrides(build(paths)) == {LEBRON: ("chance", 0.7), RUI: ("chance", 0.0)}
+    listed = {LEBRON: False, AUSTIN: True, RUI: True}
+    post(paths, eastern(GAME_DAY, 18, 40), LAKERS, availability.EXPECTED, (LEBRON, AUSTIN), listed)
+    assert overrides(build(paths, PRE_TIP)) == {LEBRON: ("overtaken", 1.0), RUI: ("overtaken", 1.0)}
+
+
+def test_an_override_entered_after_the_lineup_said_its_word_stands(paths: Paths) -> None:
+    listed = {LEBRON: True, AUSTIN: True, RUI: True}
+    post(paths, eastern(GAME_DAY, 18, 40), LAKERS, availability.EXPECTED, (LEBRON, AUSTIN), listed)
+    # At 6:50 PM Rui is hurt in warmups. He is still on the list as active.
+    add_override(paths, eastern(GAME_DAY, 18, 50), RUI, 0.0, game_id=GAME, expires_at=TIP)
+    add_override(paths, eastern(GAME_DAY, 18, 50), LEBRON, 0.0, game_id=GAME, expires_at=TIP)
+    assert overrides(build(paths, PRE_TIP)) == {LEBRON: ("chance", 0.0), RUI: ("chance", 0.0)}
+    # At 7:08 PM the five is confirmed with LeBron in it. The list says of Rui what it said before.
+    post(paths, eastern(GAME_DAY, 19, 8), LAKERS, CONFIRMED, (LEBRON, AUSTIN), listed)
+    assert overrides(build(paths, PRE_TIP)) == {LEBRON: ("overtaken", 1.0), RUI: ("chance", 0.0)}
+
+
+def test_manual_availability_reads_nothing_from_after_the_cutoff(paths: Paths) -> None:
+    last_week(paths)
+    add_override(paths, eastern(GAME_DAY, 15), LEBRON, 0.2, game_id=GAME, expires_at=TIP)
+    # After the cutoff it is withdrawn, another is entered, and the lineup is posted.
+    add_override(
+        paths,
+        eastern(GAME_DAY, 15),
+        AUSTIN,
+        0.0,
+        game_id=GAME,
+        expires_at=TIP,
+        withdrawn_at=eastern(GAME_DAY, 18),
+    )
+    add_override(paths, eastern(GAME_DAY, 18), LEBRON, 0.9, game_id=GAME, expires_at=TIP)
+    post(paths, eastern(GAME_DAY, 18, 40), LAKERS, availability.EXPECTED, (LEBRON,), {LEBRON: False})
+    found = check(paths, read_registry(registry()), AFTERNOON)
+    assert found.leaks == () and found.rows_forgotten > 0
+    assert overrides(build(paths)) == {LEBRON: ("chance", 0.2), AUSTIN: ("chance", 0.0)}
