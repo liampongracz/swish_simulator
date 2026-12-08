@@ -27,7 +27,7 @@ from swish.features.minutes import ENTER_BY_RANK, PROJECTED_ROLE, WORKLOAD_MINUT
 from swish.models import player_minutes, team_scores
 
 _RECENT, _STARTER, _SHIFTS, _POOL = "B1", "B2", "B4", "B5"
-_RAMP, _LISTING, _WORKLOAD = "A3", "A1", "B10"
+_RAMP, _LISTING, _WORKLOAD, _POSTED = "A3", "A1", "B10", "A5"
 # The switch in the registry for position in the prior of a shift.
 _POSITION = "position_weight"
 
@@ -70,7 +70,7 @@ def recent_minutes(registry: Registry) -> Projector:
     return project
 
 
-def minutes_steps(features: FeaturesSettings) -> list[tuple[str, Projector]]:
+def minutes_steps(features: FeaturesSettings, *, posted: bool = False) -> list[tuple[str, Projector]]:
     """The baseline's minutes built up a step at a time, each with the words it is shown by.
 
     - Recent minutes as they are.
@@ -84,6 +84,10 @@ def minutes_steps(features: FeaturesSettings) -> list[tuple[str, Projector]]:
       first games back (A3), through a listing (A1) and on a heavy night (B10), added one at a time.
     - With entry and with the five: step 1.3e's chance of entering for a player's rank tonight (B1),
       and a starter's ceiling for the five projected to start (B2).
+    - With the lineup: what each team has posted (A5), which is the players its active list has in
+      and out and the five it has confirmed. It is a step only with ``posted``, which is for the
+      pre-tip run: every step before it is then without the posted lineup. Without ``posted`` every
+      step has it, which says little at an earlier cutoff.
 
     The last step is the registry as it is, and is shown as the baseline. A step the registry
     doesn't use is left out, since it is then the same as the step after it. Scoring each step
@@ -114,6 +118,9 @@ def minutes_steps(features: FeaturesSettings) -> list[tuple[str, Projector]]:
         entry = entries.get(feature_id)
         if entry is not None and entry.status != "dropped" and entry.tuned.get(switch, 0) != 0:
             added.append((name, feature_id, entry.model_copy(update={"tuned": entry.tuned | {switch: 0.0}})))
+    lineup = entries.get(_POSTED)
+    if posted and lineup is not None and lineup.status != "dropped":
+        added.append(("with the lineup", _POSTED, lineup.model_copy(update={"status": "dropped"})))
     shares_off = entries | {feature_id: off for _, feature_id, off in added}
 
     shifts, pool = shares_off.get(_SHIFTS), shares_off.get(_POOL)

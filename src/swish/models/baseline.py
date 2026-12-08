@@ -56,6 +56,7 @@ from swish.features import Context
 from swish.features.minutes import PROJECTED_ROLE, teammate_of
 from swish.features.player_profile import NO_POSITION, POSITIONS
 from swish.models.entry import entry_chances
+from swish.models.playing import chances_of_playing, confirmed_fives
 from swish.models.starters import projected_starters
 
 REGULATION_MINUTES = 48
@@ -211,11 +212,7 @@ def _starts(context: Context, full_strength: bool) -> dict[int, tuple[int, float
     feature = "B3" if full_strength else "B1"
     gains: defaultdict[int, dict[int, float]] = defaultdict(dict)
     if full_strength:
-        sits = {
-            value.player_id: 1.0 - value.number
-            for value in context.of("A2")
-            if value.name == "chance" and value.number is not None
-        }
+        sits = {player_id: 1.0 - chance for player_id, chance in chances_of_playing(context).items()}
         for value in context.of("B4"):
             regular = teammate_of(value.name)
             if regular is not None and value.number is not None and value.player_id is not None:
@@ -256,10 +253,11 @@ def player_minutes(context: Context, *, full_strength: bool = True) -> list[Play
     """
     length = context.number("I2", "game_minutes") or REGULATION_MINUTES
     # Each feature's numbers by name and player, read once: a context holds hundreds of values.
-    recent, role, playing, position, listed, back, worked = (
+    recent, role, position, listed, back, worked = (
         {(value.name, value.player_id): value.number for value in context.of(feature)}
-        for feature in ("B1", "B2", "A2", "P3", "A1", "A3", "B10")
+        for feature in ("B1", "B2", "P3", "A1", "A3", "B10")
     )
+    playing = chances_of_playing(context)
     shares = {
         player_id: _share(listed, back, worked, player_id) for _, player_id in (*listed, *back, *worked)
     }
@@ -273,13 +271,18 @@ def player_minutes(context: Context, *, full_strength: bool = True) -> list[Play
     five: set[int] | None = None
     if full_strength and role.get((PROJECTED_ROLE, None)):
         five = {player.player_id for player in projected_starters(context) if player.projected}
+    # A team that has confirmed its five has settled who starts for it tonight.
+    posted = confirmed_fives(context) if full_strength else {}
     for player_id, (team_id, level, gains) in _starts(context, full_strength).items():
         share = shares.get(player_id, 1.0) if full_strength else 1.0
-        started = role.get(("started_last", player_id)) if five is None else player_id in five
+        if team_id in posted:
+            started: float | bool | None = player_id in posted[team_id]
+        else:
+            started = role.get(("started_last", player_id)) if five is None else player_id in five
         of_role = role.get(("starter_high_minutes" if started else "reserve_high_minutes", None))
         highs = (recent.get(("high_minutes", player_id)), of_role, level)
         ceiling = min(max(LEAST_MINUTES, *(high for high in highs if high is not None)), length)
-        available = playing.get(("chance", player_id))
+        available = playing.get(player_id)
         enters = by_rank.get(player_id, recent.get(("entered_share", player_id)))
         chance = (1.0 if available is None else available) * (1.0 if enters is None else enters)
         by_team[team_id].append((player_id, level, gains, ceiling, chance, share))

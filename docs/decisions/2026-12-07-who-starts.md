@@ -77,7 +77,8 @@ who comes off the bench is replaced as if he were out.
   given 95 to 100 percent start much less often than that, the place to add it is known.
 - **Each coach's tendency to change starters.** It needs the coaches' spells set against the changes
   of starter, and is worth building only if the score shows the room.
-- **Posted starters (A5).** They replace the projection before the tip, and come with A5.
+- **Posted starters (A5).** They replace the projection before the tip. That was built next, and is
+  in [posted lineups](2026-12-08-posted-lineups.md).
 - **A reserve's increment for starting.** The second part of the step gives the projected five a
   starter's ceiling in the baseline's minutes, as a step of `swish backtest minutes` that can be
   kept or switched off. It is in [who enters](2026-12-07-who-enters.md).
@@ -181,7 +182,38 @@ last game he entered, and the games before it only order them: a starter who has
 a usual starter, with the most starts behind him, so he takes his place back from the stand-in when
 he can play. That is close to the catalog's own words for B2, "projected starter from the last game
 and the injury report". 0.644 wrong is 4.356 of the five right in the morning, against 4.197 for last
-game's five. The whole five and the afternoon are still to be run at the new half-life.
+game's five.
 
 On the made-up league, whose starters change only when a player is out, 1 game is a little worse
 than 5: 4.617 of the five against 4.687. A real season's lineups change, and that is what decides.
+
+### At a half-life of 1 game
+
+`swish backtest starters` over the same season at both cutoffs, with feature set fs_305ec3f8d1bd,
+which has the half-life of 1 game:
+
+| Cutoff | Starters | Of the five, started | All five right | Against last game's five |
+| --- | --- | --- | --- | --- |
+| Afternoon | Last game's five | 4.197 | 46.0% | |
+| Afternoon | The projected five | 4.457 | 55.5% | Better on both in 100.0% of resamples |
+| Morning | Last game's five | 4.197 | 46.0% | |
+| Morning | The projected five | 4.356 | 51.0% | Better on both in 100.0% of resamples |
+
+So the projected five now beat last game's five on both of the design's scores at both cutoffs, and
+this part of step 1.3e passes. For the teams missing a regular, the afternoon's five had 4.348 right
+and the whole five for 47.2 percent, against 4.076 and 38.5 percent.
+
+What became of the players the projected five named who didn't start:
+
+| Cutoff | Didn't start | Weren't available | Dressed and sat | Came off the bench | On no list |
+| --- | --- | --- | --- | --- | --- |
+| Afternoon | 1,335 | 422 | 96 | 816 | 1 |
+| Morning | 1,584 | 745 | 91 | 747 | 1 |
+
+The morning's players who came off the bench fell from 988 to 747, which is what the shorter
+half-life was for. The difference between the two cutoffs is now nearly all availability: the
+afternoon's report takes 323 players out of the five who then didn't play.
+
+The chances are still too sure at the top: in the afternoon the players given 90 percent or more,
+98.1 on average, started 93.1 percent of the time. A confirmed five settles that before the tip.
+For the morning and afternoon it is what uncertain spots and a coach's changes would be for.

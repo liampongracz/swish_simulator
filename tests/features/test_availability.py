@@ -1,4 +1,5 @@
-"""Availability: injury status (A1), rest on back-to-backs (A4) and the chance of playing (A2).
+"""Availability: injury status (A1), rest on back-to-backs (A4), the chance of playing (A2) and the
+posted lineup (A5).
 
 The rates are counted from two made-up past games whose reports and box scores are planted by hand,
 so each count is one a person can add up.
@@ -13,7 +14,7 @@ import pytest
 from swish.common import FeaturesSettings, Paths, runs
 from swish.db import visit
 from swish.features import Context, availability, build_context, fits, queries, read_registry
-from swish.features.availability import STATUSES
+from swish.features.availability import CONFIRMED, STATUSES
 from swish.features.known import Known
 from swish.features.leaks import check
 from swish.parsers.sources import box_scores, injury_reports
@@ -23,6 +24,7 @@ from tests.features.helpers import (
     NUGGETS,
     add_game,
     add_injury_row,
+    add_lineup_row,
     add_player_game,
     add_roster_spell,
     database,
@@ -813,3 +815,137 @@ def test_availability_with_every_group_in_use_reads_nothing_from_after_the_cutof
     box(paths, "0022500630", {RUI: ("inactive", None)})
     found = check(paths, read_registry(repo_registry()), AFTERNOON)
     assert found.leaks == () and found.rows_forgotten > 0
+
+
+# A5: the posted lineup.
+
+PRE_TIP = runs.cutoff_of(runs.PRE_TIP, GAME_DAY, eastern(GAME_DAY, 19, 30))
+
+
+def posted(context: Context, name: str) -> dict[int | None, float | None]:
+    return {value.player_id: value.number for value in context.of("A5") if value.name == name}
+
+
+def fives(context: Context) -> dict[int | None, str | None]:
+    return {value.team_id: value.text for value in context.of("A5") if value.name == "five"}
+
+
+def post(
+    paths: Paths,
+    at: datetime,
+    team: int,
+    kind: str,
+    five: tuple[int, ...],
+    listed: dict[int, bool] | None = None,
+) -> None:
+    """One version of a team's entry in the lineups file: its five, and its active list where it has
+    one. A confirmed starter is active, and an expected one is whatever the list says of him."""
+    listed = listed or {}
+    for player in sorted(set(five) | set(listed)):
+        active = listed.get(player, True if kind == CONFIRMED and player in five else None)
+        add_lineup_row(paths, at, GAME, team, player, kind, starter=player in five, active=active)
+
+
+def test_a_team_that_has_posted_nothing_has_no_lineup(paths: Paths) -> None:
+    context = build(paths, PRE_TIP)
+    assert [value.name for value in context.of("A5")] == ["active_chance"]
+    assert fives(context) == {} and posted(context, "active") == {}
+
+
+def test_an_expected_five_is_given_and_isnt_a_confirmed_one(paths: Paths) -> None:
+    post(paths, eastern(GAME_DAY, 9), LAKERS, availability.EXPECTED, (LEBRON, AUSTIN))
+    context = build(paths, MORNING)
+    assert fives(context) == {LAKERS: availability.EXPECTED}
+    assert posted(context, "expected_starter") == {LEBRON: 1.0, AUSTIN: 1.0}
+    assert posted(context, "starter") == {} and posted(context, "active") == {}
+
+
+def test_the_active_list_says_who_is_in_and_out_while_the_five_is_still_expected(paths: Paths) -> None:
+    post(paths, eastern(GAME_DAY, 9), LAKERS, availability.EXPECTED, (LEBRON, AUSTIN))
+    # At 6:40 PM the list comes: the expected starter Austin is out, and Rui is in.
+    listed = {LEBRON: True, AUSTIN: False, RUI: True}
+    post(paths, eastern(GAME_DAY, 18, 40), LAKERS, availability.EXPECTED, (LEBRON, AUSTIN), listed)
+    context = build(paths, PRE_TIP)
+    assert fives(context) == {LAKERS: availability.EXPECTED}
+    assert posted(context, "active") == {LEBRON: 1.0, AUSTIN: 0.0, RUI: 1.0}
+    assert posted(context, "expected_starter") == {LEBRON: 1.0, AUSTIN: 1.0}
+    # The afternoon run came before the list.
+    assert posted(build(paths, AFTERNOON), "active") == {}
+
+
+def test_a_confirmed_five_names_its_starters_and_the_others_it_lists(paths: Paths) -> None:
+    post(paths, eastern(GAME_DAY, 9), LAKERS, availability.EXPECTED, (LEBRON, AUSTIN))
+    listed = {AUSTIN: False, RUI: True}
+    post(paths, eastern(GAME_DAY, 19, 8), LAKERS, CONFIRMED, (LEBRON, RUI), listed)
+    # Denver's list is up, and its five isn't confirmed yet.
+    post(
+        paths,
+        eastern(GAME_DAY, 18, 40),
+        NUGGETS,
+        availability.EXPECTED,
+        (NIKOLA,),
+        {NIKOLA: True, JAMAL: False},
+    )
+    context = build(paths, PRE_TIP)
+    assert fives(context) == {LAKERS: CONFIRMED, NUGGETS: availability.EXPECTED}
+    assert posted(context, "starter") == {LEBRON: 1.0, AUSTIN: 0.0, RUI: 1.0}
+    assert posted(context, "expected_starter") == {NIKOLA: 1.0}
+    assert posted(context, "active") == {LEBRON: 1.0, AUSTIN: 0.0, RUI: 1.0, NIKOLA: 1.0, JAMAL: 0.0}
+
+
+def test_a_version_posted_after_the_cutoff_or_the_box_scores_lineup_isnt_read(paths: Paths) -> None:
+    post(paths, eastern(GAME_DAY, 9), LAKERS, availability.EXPECTED, (LEBRON, AUSTIN))
+    # The five is confirmed a second after the pre-tip cutoff.
+    post(paths, eastern(GAME_DAY, 19, 15, 1), LAKERS, CONFIRMED, (LEBRON, RUI))
+    assert fives(build(paths, PRE_TIP)) == {LAKERS: availability.EXPECTED}
+    # The lineup a game was played with is the box score's and is known from the tip. Were one dated
+    # earlier, it still wouldn't be read as something the team posted.
+    add_lineup_row(paths, eastern(GAME_DAY, 19, 20), GAME, LAKERS, AUSTIN, "actual", active=True)
+    late = build(paths, eastern(GAME_DAY, 19, 29))
+    assert fives(late) == {LAKERS: CONFIRMED}
+    assert posted(late, "starter") == {LEBRON: 1.0, RUI: 1.0}
+
+
+def test_an_entry_that_names_no_five_gives_its_active_list_alone(paths: Paths) -> None:
+    add_lineup_row(paths, eastern(GAME_DAY, 19), GAME, LAKERS, LEBRON, CONFIRMED, starter=None, active=True)
+    add_lineup_row(paths, eastern(GAME_DAY, 19), GAME, LAKERS, AUSTIN, CONFIRMED, starter=None, active=False)
+    context = build(paths, PRE_TIP)
+    assert fives(context) == {} and posted(context, "starter") == {}
+    assert posted(context, "active") == {LEBRON: 1.0, AUSTIN: 0.0}
+
+
+def test_an_active_players_chance_is_how_often_players_who_dressed_were_available(paths: Paths) -> None:
+    assert build(paths).number("A5", "active_chance") is None
+    last_week(paths)
+    # Of the 12 lines of last week's two games, 3 were of inactive players. The 9 who dressed all
+    # played or sat by the coach's decision.
+    [chance] = [value for value in build(paths).of("A5") if value.name == "active_chance"]
+    assert (chance.number, chance.sample) == (1.0, 9)
+    # In a third game one player dressed and sat hurt, one sat with no reason given, and one wasn't
+    # with the team: 5 more dressed, and 4 of them were available.
+    add_game(paths, "0022500590", date(2026, 1, 17), LAKERS, NUGGETS)
+    box(
+        paths,
+        "0022500590",
+        {
+            LEBRON: ("dnp_coach", "DNP - Injury/Illness - Left Ankle; Sprain"),
+            RUI: ("dnp_coach", None),
+            NIKOLA: ("not_with_team", "NWT - Personal Reasons"),
+        },
+    )
+    [chance] = [value for value in build(paths).of("A5") if value.name == "active_chance"]
+    assert (chance.number, chance.sample) == (round(13 / 14, 6), 14)
+    # A game of the Monday the fit is as of changes nothing on the Tuesday.
+    add_game(paths, "0022500610", date(2026, 1, 19), NUGGETS, LAKERS)
+    box(paths, "0022500610", dict.fromkeys(ROSTER[LAKERS], ("dnp_coach", "DNP - Injury/Illness")))
+    assert build(paths).number("A5", "active_chance") == round(13 / 14, 6)
+
+
+def test_the_posted_lineup_reads_nothing_from_after_the_cutoff(paths: Paths) -> None:
+    last_week(paths)
+    post(paths, eastern(GAME_DAY, 9), LAKERS, availability.EXPECTED, (LEBRON, AUSTIN))
+    post(paths, eastern(GAME_DAY, 19, 8), LAKERS, CONFIRMED, (LEBRON, RUI), {AUSTIN: False})
+    post(paths, eastern(GAME_DAY, 19, 20), LAKERS, CONFIRMED, (LEBRON, AUSTIN), {RUI: False})
+    found = check(paths, read_registry(registry()), PRE_TIP)
+    assert found.leaks == () and found.rows_forgotten > 0
+    assert posted(build(paths, PRE_TIP), "starter") == {LEBRON: 1.0, AUSTIN: 0.0, RUI: 1.0}

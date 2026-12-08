@@ -604,6 +604,28 @@ GAMES_BEFORE = """
     ORDER BY game_date, game_id
 """
 
+# A5. What the NBA's lineups file said of one game at the cutoff: every row of the latest version of
+# each team's entry. The lineup a game was played with is the box score's, and is left out.
+POSTED_LINEUPS = """
+    SELECT team_id, player_id, lineup_type, is_starter, is_active
+    FROM known_lineups
+    WHERE game_id = ? AND lineup_type <> 'actual'
+    QUALIFY known_at = max(known_at) OVER (PARTITION BY team_id)
+    ORDER BY team_id, player_id
+"""
+
+# A5. Of the players who dressed in the games of some seasons before a day, the preseason's left out:
+# how many there were, and how many of them were available. The parameters are the first and last
+# season and the day.
+DRESSED_AND_AVAILABLE = f"""
+    SELECT count(*), count(*) FILTER (WHERE {was_available("line")})
+    FROM known_player_games AS line
+    WHERE line.season BETWEEN ? AND ?
+        AND line.season_type <> 'preseason'
+        AND line.game_date < ?
+        AND line.status IN ('played', 'dnp_coach')
+"""
+
 # B1 and B2. For each player on a roster of the games named: every box score line that lists him, of
 # the games' season and the one before, the preseason's left out, oldest first. A line has the
 # seconds he played, none for a player who didn't, whether he started, and whether he was available.

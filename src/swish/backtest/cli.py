@@ -39,7 +39,15 @@ from swish.backtest.scoring import (
     signed_error,
     squared_error,
 )
-from swish.backtest.starters import FIVE, fives, last_games_five, misses, not_all, projected_five
+from swish.backtest.starters import (
+    FIVE,
+    fives,
+    last_games_five,
+    misses,
+    not_all,
+    posted_five,
+    projected_five,
+)
 from swish.backtest.tune import HALF_LIFE, K, Setting, settings_to_try
 from swish.backtest.walk import (
     AFTERNOON,
@@ -49,6 +57,7 @@ from swish.backtest.walk import (
     MARGIN,
     MINUTES,
     PLAYER_TARGETS,
+    PRE_TIP,
     RUNS,
     STARTED,
     TOTAL,
@@ -229,9 +238,10 @@ def minutes_command(
     player's ceiling, then from his full-strength minutes with the shifts for teammates who may sit,
     then with position in the prior of a shift, then with a team's minutes by position held to their
     usual range, then with the shares of a player's minutes in his first games back, through a
-    listing and on a heavy night, one at a time. Each step is compared with the step before and with
-    the player's last five games, on the players both projected. A difference below zero means the
-    step's error is the smaller.
+    listing and on a heavy night, one at a time, then with the chance of entering for his rank. At
+    the pre-tip run the last step, the baseline, adds what each team has posted in the NBA's lineups
+    file. Each step is compared with the step before and with the player's last five games, on the
+    players both projected. A difference below zero means the step's error is the smaller.
 
     The same is then shown for the teams that were missing a regular, which is where the shifts for
     absent teammates are judged, for the players in their first five games back from an absence,
@@ -245,7 +255,7 @@ def minutes_command(
     start, end, run = _day(first, "--from"), _day(last, "--to"), _run(run)
     registry = read_registry(runtime.settings.features)
     with read_copy(runtime.paths) as db:
-        steps = minutes_steps(runtime.settings.features)
+        steps = minutes_steps(runtime.settings.features, posted=run == PRE_TIP)
         projectors = [
             references.season_average,
             references.last_five,
@@ -338,6 +348,8 @@ def availability_command(
 
     The chance is scored a step at a time: one league rate given to everybody, then the rate for the
     player's injury status, then with each group of the fit the registry has in use added in turn.
+    At the pre-tip run the last step adds what each team has posted in the NBA's lineups file: its
+    active list and its confirmed five.
     Each step is compared with the one before, and a difference below zero means the step has the
     smaller log loss. Two tables then set the last step's chances against how often those players
     were available, by status and by the size of the chance. A third sets the number of regulars
@@ -350,7 +362,7 @@ def availability_command(
     runtime: Runtime = context.obj
     start, end, run = _day(first, "--from"), _day(last, "--to"), _run(run)
     registry = read_registry(runtime.settings.features)
-    ladder = steps(runtime.settings.features)
+    ladder = steps(runtime.settings.features, posted=run == PRE_TIP)
     with read_copy(runtime.paths) as db:
         projectors = [
             league_rate(registry),
@@ -407,7 +419,7 @@ def availability_command(
         )
 
 
-_LAST_FIVE, _OURS = "last game's five", "the baseline"
+_LAST_FIVE, _OURS, _POSTED_FIVE = "last game's five", "the baseline", "the posted five"
 
 
 def _fives(name: str, rows: list[Scored]) -> str:
@@ -420,11 +432,11 @@ def _fives(name: str, rows: list[Scored]) -> str:
     )
 
 
-def _fives_compared(ours: list[Scored], theirs: list[Scored]) -> Iterator[str]:
-    """The projected five against the last game's, on the starters each got wrong and on the teams
-    whose whole five wasn't right."""
+def _fives_compared(ours: list[Scored], theirs: list[Scored], name: str = _LAST_FIVE) -> Iterator[str]:
+    """The projected five against another, the last game's unless it is named, on the starters each
+    got wrong and on the teams whose whole five wasn't right."""
     wrong = compare_by_date(ours, theirs, absolute_error)
-    yield _compared(_OURS, _LAST_FIVE, wrong)
+    yield _compared(_OURS, name, wrong)
     whole = compare_by_date(ours, theirs, not_all)
     if whole is not None:
         yield (
@@ -445,15 +457,18 @@ def starters_command(
 
     For each regular season game from --from to --to, each team's five are projected from what was
     known at the run's cutoff: its usual starters who can play, with the teammate who has started in
-    his absence in place of one who can't. They are set against the five who started, and beside
-    the naive reference, the five who started the team's last game.
+    his absence in place of one who can't, or the five the team has confirmed where it has. They
+    are set against the five who started, and beside the naive reference, the five who started the
+    team's last game.
 
     Each is scored on how many of its five started, and on the share of teams whose whole five was
     right. The baseline is compared with the reference on the teams both projected: a difference
-    below zero means it got fewer starters wrong. Two lines say what became of the players each named
-    who didn't start: out, dressed and sat, or off the bench. The same scores are then shown for the
-    teams that were missing a regular. A table sets the baseline's chance of starting against how often those
-    players started.
+    below zero means it got fewer starters wrong. Where teams had posted a five in the NBA's lineups
+    file by the cutoff, expected or confirmed, that five is scored too, and the baseline is compared
+    with it on those teams. Two lines say what became of the players each named who didn't start:
+    out, dressed and sat, or off the bench. The same scores are then shown for the teams that were
+    missing a regular. A table sets the baseline's chance of starting against how often those players
+    started.
 
     It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
     Dates in the season held back are refused without --holdout.
@@ -468,8 +483,9 @@ def starters_command(
             regulars(registry),
             chance_of_playing(registry),
             entered_share(registry),
+            posted_five(registry),
         ]
-        reference, ours, usual, playing, entering = walk_each(
+        reference, ours, usual, playing, entering, file = walk_each(
             db, start, end, run, projectors, [STARTED, AVAILABLE, ENTERED], holdout=holdout
         )
     if not ours.games:
@@ -484,6 +500,11 @@ def starters_command(
     typer.echo(_fives(_OURS, mine))
     for line in _fives_compared(mine, theirs):
         typer.echo(line)
+    posted = fives(file.of(STARTED))
+    if posted:
+        typer.echo(_fives(_POSTED_FIVE, posted))
+        for line in _fives_compared(mine, posted, _POSTED_FIVE):
+            typer.echo(line)
     typer.echo("What became of the players each named who didn't start:")
     for name, walked in ((_LAST_FIVE, reference), (_OURS, ours)):
         missed = misses(walked.of(STARTED), playing.of(AVAILABLE), entering.of(ENTERED))

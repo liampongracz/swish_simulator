@@ -11,10 +11,10 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from swish.backtest import compare_by_date, log_loss, mean, walk, walk_each
+from swish.backtest import Scored, compare_by_date, log_loss, mean, walk, walk_each
 from swish.backtest.availability import chance_of_playing, league_rate, regulars, steps
 from swish.backtest.scoring import calibration, calibration_by_group, counts_missing
-from swish.backtest.walk import AFTERNOON, AVAILABLE, MORNING, results
+from swish.backtest.walk import AFTERNOON, AVAILABLE, MORNING, PRE_TIP, results
 from swish.cli import app
 from swish.common import Paths
 from swish.db import visit
@@ -26,6 +26,7 @@ from tests.features.helpers import (
     LAKERS,
     NUGGETS,
     add_injury_row,
+    add_lineup_row,
     add_player_game,
     add_roster_spell,
     eastern,
@@ -265,6 +266,50 @@ def test_the_steps_add_one_group_at_a_time_and_end_at_the_registrys_own() -> Non
     assert [step.name for step in steps(without)][:3] == ["by status", "with the reason", "with the history"]
     assert len(steps(without)) == len(ladder) - 1
     assert steps(without)[-1].registry.feature_set_id == read_registry(without).feature_set_id
+
+
+def test_at_the_pre_tip_run_the_posted_lineup_is_the_last_step() -> None:
+    features = repo_registry()
+    ladder = steps(features, posted=True)
+    assert [step.name for step in ladder] == [*(step.name for step in steps(features)), "with the lineup"]
+    built = [{declared.feature_id for declared in step.registry.features} for step in ladder]
+    assert all("A5" not in ids for ids in built[:-1]) and "A5" in built[-1]
+    assert ladder[-1].registry.feature_set_id == read_registry(features).feature_set_id
+    # At an earlier run every step has the posted lineup, and none is of it.
+    assert all(
+        "A5" in {declared.feature_id for declared in step.registry.features} for step in steps(features)
+    )
+    # A registry that has dropped it has no step for it.
+    dropped = features.features["A5"].model_copy(update={"status": "dropped"})
+    without = features.model_copy(update={"features": features.features | {"A5": dropped}})
+    assert [step.name for step in steps(without, posted=True)] == [step.name for step in steps(features)]
+
+
+def test_at_the_pre_tip_run_a_posted_active_list_replaces_the_chance_of_playing(paths: Paths) -> None:
+    # Fifty minutes before Monday's tip the Lakers' list has LeBron out and the other two in.
+    for player, active in ((LEBRON, False), (AUSTIN, True), (RUI, True)):
+        add_lineup_row(
+            paths, eastern(MONDAY, 18, 40), MONDAY_GAME, LAKERS, player, starter=False, active=active
+        )
+    ladder = steps(settings(A2={"k": K} | dict.fromkeys(SWITCHES, 0.0)), posted=True)
+    assert [step.name for step in ladder] == ["by status", "with the lineup"]
+    projectors = [chance_of_playing(step.registry) for step in ladder]
+    with visit(paths) as db:
+        before, after = walk_each(db, MONDAY, SUNDAY, PRE_TIP, projectors, [AVAILABLE])
+        early, _ = walk_each(db, MONDAY, SUNDAY, AFTERNOON, projectors, [AVAILABLE])
+
+    def chances(rows: list[Scored], game_id: str) -> dict[int | None, float]:
+        return {row.player_id: row.projected for row in rows if row.game_id == game_id}
+
+    reported = chances(before.rows, MONDAY_GAME)
+    assert reported[LEBRON] == OUT and reported[AUSTIN] == NOT_LISTED
+    # All nine players who dressed in the week learned from were available, so an active player is
+    # sure. Denver has posted nothing, and its players keep the report's chance.
+    assert chances(after.rows, MONDAY_GAME) == reported | {LEBRON: 0.0, AUSTIN: 1.0, RUI: 1.0}
+    assert chances(after.rows, WEDNESDAY_GAME) == chances(before.rows, WEDNESDAY_GAME)
+    assert mean(after.rows, log_loss) < mean(before.rows, log_loss)  # type: ignore[operator]
+    # The afternoon run came before the list.
+    assert chances(early.rows, MONDAY_GAME)[LEBRON] == OUT
 
 
 def test_the_availability_command_scores_each_step_against_the_one_before(paths: Paths) -> None:

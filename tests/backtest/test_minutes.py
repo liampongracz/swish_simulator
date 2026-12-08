@@ -264,6 +264,15 @@ def test_the_minutes_are_built_up_by_the_steps_the_registry_uses() -> None:
     assert names(B2=by_five) == [*so_far, "the baseline"]
     assert names(B1=recent, B2=by_five) == [*so_far, "with entry", "the baseline"]
     assert [name for name, _ in minutes_steps(features)] == [*so_far, "the baseline"]
+    # At the pre-tip run the posted lineup is the last step, and the one before it is without it.
+    assert [name for name, _ in minutes_steps(features, posted=True)] == [
+        *so_far,
+        "with entry",
+        "the baseline",
+    ]
+    no_lineup = features.features["A5"].model_copy(update={"status": "dropped"})
+    dropped = features.model_copy(update={"features": features.features | {"A5": no_lineup}})
+    assert [name for name, _ in minutes_steps(dropped, posted=True)] == [*so_far, "the baseline"]
 
 
 def test_the_scaled_minutes_start_from_recent_minutes_and_the_baselines_from_full_strength(
