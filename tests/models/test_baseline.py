@@ -426,3 +426,67 @@ def test_a_heavy_nights_share_is_taken_on_top_of_a_return() -> None:
 def test_the_shares_are_no_part_of_step_1_3a() -> None:
     plain = minutes(*roster())
     assert minutes(*roster(), share("A3", 1, 0.6), share("B10", 2, 0.5)) == plain
+
+
+# B12: the user's own word on a player's minutes.
+
+
+def manual(name: str, player: int, number: float) -> Value:
+    return Value("B12", name, team_id=LAKERS, player_id=player, number=number)
+
+
+def test_a_cap_lowers_a_players_ceiling_and_his_teammates_take_up_the_rest() -> None:
+    given = minutes(*roster(full=30.0), manual("cap", 1, 16.0), full_strength=True)
+    # He is held to 16, and the seven others share the other 224.
+    assert given[1] == 16.0 and given[2] == 32.0
+    # A cap above what he would play changes nothing.
+    assert minutes(*roster(full=30.0), manual("cap", 1, 36.0), full_strength=True) == dict.fromkeys(
+        PLAYERS, 30.0
+    )
+    [capped] = [
+        player
+        for player in player_minutes(context(*roster(full=30.0), manual("cap", 1, 16.0)))
+        if player.player_id == 1
+    ]
+    assert (capped.start, capped.ceiling, capped.minutes) == (16.0, 16.0, 16.0)
+
+
+def test_a_target_fixes_a_players_minutes_and_his_teammates_are_scaled_around_them() -> None:
+    # Up: he plays 38, past the 35 a reserve's ceiling would allow, and the others give up 8.
+    up = minutes(*roster(full=30.0), manual("target", 1, 38.0), full_strength=True)
+    assert up[1] == 38.0 and up[2] == pytest.approx(202 / 7, abs=1e-6)
+    # Down: nine players of 30 are more than a game holds, so everyone is scaled down but him.
+    nine = [*roster(full=30.0), Value("B3", "minutes", team_id=LAKERS, player_id=9, number=30.0)]
+    plain = minutes(*nine, full_strength=True)
+    assert plain[1] == pytest.approx(240 / 9, abs=1e-6)
+    down = minutes(*nine, manual("target", 1, 30.0), full_strength=True)
+    assert down[1] == 30.0 and down[2] == pytest.approx(210 / 8, abs=1e-6)
+    assert sum(down.values()) == pytest.approx(240.0)
+
+
+def test_a_target_counts_by_the_players_chance_of_playing_for_his_teammates() -> None:
+    # He is even to play, and plays 38 if he does. The others are scaled to 240 less the 19 expected
+    # of him, and his own minutes are for a game he plays in.
+    given = minutes(*roster(full=30.0, chances={1: 0.5}), manual("target", 1, 38.0), full_strength=True)
+    assert given[1] == 38.0 and given[2] == pytest.approx(221 / 7, abs=1e-6)
+
+
+def test_a_target_is_held_to_the_players_cap_and_stands_without_minutes_to_start_from() -> None:
+    both = minutes(*roster(full=30.0), manual("target", 1, 30.0), manual("cap", 1, 24.0), full_strength=True)
+    assert both[1] == 24.0 and both[2] == pytest.approx(216 / 7, abs=1e-6)
+    # A ninth Laker has no game behind him, and the coach says he will play 20.
+    new = minutes(*roster(full=30.0), manual("target", 9, 20.0), full_strength=True)
+    assert new[9] == 20.0 and new[1] == pytest.approx(220 / 8, abs=1e-6)
+    # A cap alone gives him nothing: there is nothing for it to hold.
+    assert 9 not in minutes(*roster(full=30.0), manual("cap", 9, 20.0), full_strength=True)
+
+
+def test_targets_past_what_the_game_holds_leave_the_others_none() -> None:
+    fixed = [manual("target", player, 48.0) for player in range(1, 7)]
+    given = minutes(*roster(full=30.0), *fixed, full_strength=True)
+    assert [given[player] for player in (1, 6, 7, 8)] == [48.0, 48.0, 0.0, 0.0]
+
+
+def test_a_minutes_override_is_no_part_of_step_1_3a() -> None:
+    plain = minutes(*roster())
+    assert minutes(*roster(), manual("cap", 1, 16.0), manual("target", 2, 38.0)) == plain

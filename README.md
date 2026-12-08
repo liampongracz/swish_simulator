@@ -72,8 +72,9 @@ entered. The posted lineup is built as well (feature A5 of step 1.2): the five a
 the NBA's lineups file and its active list. Before the tip the active list replaces the chance of
 playing and a confirmed five replaces the projected five, and at `--run pre_tip` the backtests score
 each with and without them. Manual availability is built too (feature A6): an availability override
-saved in `model.overrides` replaces a player's chance of playing. Nothing writes overrides yet: the
-form comes with the UI.
+saved in `model.overrides` replaces a player's chance of playing. So is manual minutes (feature
+B12): a minutes cap lowers a player's ceiling, and a minutes target fixes his minutes with his
+teammates' scaled around them. Nothing writes overrides yet: the form comes with the UI.
 
 Step 1.4, the roster adjustment, is built: each player's impact on his team's scoring and defense
 (I3), from a regression over three seasons of stints with a prior from his box score, and each team's
