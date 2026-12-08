@@ -97,6 +97,13 @@ is built too (step 1.5c): how far a player's minutes fall from what was expected
 each count give the chance of every count, and `swish backtest ranges` says how often the 50 and 80
 percent ranges held what happened.
 
+Step 1.6, rest, travel and altitude, is built: how far each team came and across how many hours
+of clock (G2), the height it has gained over what it is used to (G3), and what each of those and of
+a back-to-back or a third game in four nights (G1) adds to the points a team scores and allows,
+fitted over three seasons on what the team ratings leave unexplained. The baseline moves each
+team's rating by them, counted from what is usual, and `swish backtest baseline` scores each as a
+step of its own. None is kept until it has been scored on a real season.
+
 The backtest has its first slice (step FB4): it walks past dates one at a time, each projected from what
 was known at the cutoff, scores the naive references, and compares two versions by resampling game
 dates. `swish backtest references` runs the references over real dates. See `src/swish/backtest/README.md`.
@@ -360,7 +367,7 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish features build GAME_ID --at "2026-12-05 17:00"` | Builds one game's features as they stood at a cutoff, Eastern time, and says what was built. `--values` prints every value, and `--fresh` works them out again |
 | `uv run swish features leaks --at "2026-11-20 17:00"` | Checks on that day's games that no feature reads the market or past the cutoff, on a scratch copy of the database. Says what it took out and each value that changed |
 | `uv run swish backtest references --from 2024-10-22 --to 2025-04-13` | Scores the naive references over those dates: each player's season average and last five games, and the league's average margin and total. Reads the working copy, so run `uv run swish db copy` first |
-| `uv run swish backtest baseline --from 2024-10-22 --to 2025-04-13` | Scores the baseline over those dates: so far each game's margin and total, against what happened, the league's average and the closing line. Reads the working copy too |
+| `uv run swish backtest baseline --from 2024-10-22 --to 2025-04-13` | Scores the baseline over those dates: so far each game's margin and total, a step at a time from the team anchors through the roster adjustment to rest, travel and altitude, against what happened, the league's average and the closing line. Reads the working copy too |
 | `uv run swish backtest availability --from 2024-10-22 --to 2025-04-13` | Scores each rostered player's chance of playing over those dates by log loss, a step at a time from one league rate to the full regression, with tables of the chances given against how often those players were available. Reads the working copy too |
 | `uv run swish backtest tune I1 --from 2022-10-18 --to 2025-04-13 --k 8,15,30` | Scores the baseline under each setting of one feature's numbers and lists them from the best. `--half-life` and `--set name=values` give the other numbers to try. Changes nothing |
 | `uv run swish archive status` | Where the raw archive is, and the files for each source and endpoint. In dev it is the live archive, and `--scratch` shows dev's own |

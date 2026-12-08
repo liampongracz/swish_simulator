@@ -71,6 +71,7 @@ from dataclasses import dataclass
 from swish.features import Context
 from swish.features.minutes import PROJECTED_ROLE, margin_names, margin_share, more_of, teammate_of
 from swish.features.player_profile import NO_POSITION, POSITIONS
+from swish.models.conditions import condition_shifts
 from swish.models.entry import entry_chances
 from swish.models.margin import margin_chances
 from swish.models.playing import chances_of_playing, confirmed_fives
@@ -169,6 +170,14 @@ def _scores(context: Context, *, margin: bool) -> TeamScores | None:
     if game.away_team_id in shifts:
         away_offense += shifts[game.away_team_id].offense
         away_defense += shifts[game.away_team_id].defense
+    # What each team comes into the game with: its rest, its travel and the altitude (step 1.6).
+    came = condition_shifts(context)
+    if game.home_team_id in came:
+        home_offense += came[game.home_team_id].offense
+        home_defense += came[game.home_team_id].defense
+    if game.away_team_id in came:
+        away_offense += came[game.away_team_id].offense
+        away_defense += came[game.away_team_id].defense
     possessions = (home_pace + away_pace - league_pace) * minutes / REGULATION_MINUTES
     home_rate = home_offense + away_defense - league + edge / 2
     away_rate = away_offense + home_defense - league - edge / 2

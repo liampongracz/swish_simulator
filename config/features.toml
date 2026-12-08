@@ -24,7 +24,7 @@
 # only words does not. `swish features registry` shows the ID this file makes.
 
 # What changed from the registry before. It is written beside the feature set in model.feature_sets.
-description = "Step 1.5c added: how far a player's minutes fall from what was expected of him (B1) and the spread of each count around the number expected (C12), from which the baseline gives the range of each statistic. Before it, step 1.5a added: per-minute box rates (C12), a player's points, rebounds, assists, threes, steals, blocks and turnovers for each minute, pulled toward last season's and the league's. Its k values are starting values, still to be tuned. Before it, the margin's part settled on 2024-25: how much likelier a deep reserve is to enter by how far apart a game ends (B1) kept, and the share of his minutes a player plays by it (B10) switched off, as it did nothing for the players in games expected to end far apart. Before it: Manual minutes (B12) added: a minutes cap or target from model.overrides, which lowers a player's ceiling or fixes his minutes. Before it, the margin's part in the minutes added: how far the league's margins fall from the team ratings (I1), the share of his minutes a player plays by how far apart a game ends (B10), and how much likelier a deep reserve is to enter by it (B1). The baseline weighs both by the chance that tonight's game ends that far apart. Both are new and still to be judged on real seasons. Before it, the roster adjustment (step 1.4) added: player impact (I3), a regression over three seasons of stints with a box-score prior, and the roster-adjusted rating (I4), which moves a team's offense and defense for who is expected to play. Their k, half-life and weight are starting values, still to be tuned on real seasons. Before it, manual availability (A6) added: an availability override from model.overrides, which replaces the chance of playing. Before it, the posted lineup (A5) added: the five a team has posted and its active list, which replace the projected five and the chance of playing before the tip. Before it, step 1.3e settled on 2024-25: the share of starts (B2) with a half-life of 1 game, from 5, the chance of entering by rank (B1) kept, and a starter's ceiling for the projected five (B2) switched off, as it made the minutes a little worse. Before it, minutes settled on 2024-25: recent workload's share of a player's minutes on a heavy night (B10) switched off, as it made the second nights worse, and the share through a listing (A1) kept. Before it: full-strength minutes (B3) with a half-life of 3 games and no pull toward last season, position left out of the shifts' prior (B4), and the positional minutes pool (B5) dropped. Team offense and defense (I1) pulled by k 8, from 15, as tuned on 2022-23 to 2024-25. Each team's adjustment to the chance of playing (A2) left out, as it was no better on 2024-25."
+description = "Step 1.6 added: travel (G2) and altitude (G3), and what each condition of rest (G1), travel and altitude adds to the points a team scores and allows, which the baseline moves a game's scores by, each counted from what is usual of it. Each is new and still to be judged on real seasons. Before it, step 1.5c added: how far a player's minutes fall from what was expected of him (B1) and the spread of each count around the number expected (C12), from which the baseline gives the range of each statistic. Before it, step 1.5a added: per-minute box rates (C12), a player's points, rebounds, assists, threes, steals, blocks and turnovers for each minute, pulled toward last season's and the league's. Its k values are starting values, still to be tuned. Before it, the margin's part settled on 2024-25: how much likelier a deep reserve is to enter by how far apart a game ends (B1) kept, and the share of his minutes a player plays by it (B10) switched off, as it did nothing for the players in games expected to end far apart. Before it: Manual minutes (B12) added: a minutes cap or target from model.overrides, which lowers a player's ceiling or fixes his minutes. Before it, the margin's part in the minutes added: how far the league's margins fall from the team ratings (I1), the share of his minutes a player plays by how far apart a game ends (B10), and how much likelier a deep reserve is to enter by it (B1). The baseline weighs both by the chance that tonight's game ends that far apart. Both are new and still to be judged on real seasons. Before it, the roster adjustment (step 1.4) added: player impact (I3), a regression over three seasons of stints with a box-score prior, and the roster-adjusted rating (I4), which moves a team's offense and defense for who is expected to play. Their k, half-life and weight are starting values, still to be tuned on real seasons. Before it, manual availability (A6) added: an availability override from model.overrides, which replaces the chance of playing. Before it, the posted lineup (A5) added: the five a team has posted and its active list, which replace the projected five and the chance of playing before the tip. Before it, step 1.3e settled on 2024-25: the share of starts (B2) with a half-life of 1 game, from 5, the chance of entering by rank (B1) kept, and a starter's ceiling for the projected five (B2) switched off, as it made the minutes a little worse. Before it, minutes settled on 2024-25: recent workload's share of a player's minutes on a heavy night (B10) switched off, as it made the second nights worse, and the share through a listing (A1) kept. Before it: full-strength minutes (B3) with a half-life of 3 games and no pull toward last season, position left out of the shifts' prior (B4), and the positional minutes pool (B5) dropped. Team offense and defense (I1) pulled by k 8, from 15, as tuned on 2022-23 to 2024-25. Each team's adjustment to the chance of playing (A2) left out, as it was no better on 2024-25."
 
 [features.A1]
 name = "Injury status"
@@ -463,13 +463,77 @@ stage = 1
 definition = """
 For each team: the days since its previous game of the season, whether this is the second night of a \
 back-to-back, whether it is the team's third game in four nights, and its games in the seven days \
-before. Games of any kind count, preseason included, and postponed games don't."""
+before. Games of any kind count, preseason included, and postponed games don't. With them is what \
+the second night of a back-to-back and a third game in four nights each add to the points a team \
+scores and allows for each 100 possessions, fitted each Monday on three seasons with travel and \
+altitude in the same fit, and the share of teams' nights that are one, at home and away, which an \
+effect is counted from."""
 purpose = """
 Tired teams shoot slightly worse and coaches trim minutes. Less rest should lower the team's margin \
 and its regulars' minutes. The effects are fitted on margin, pace and accuracy."""
-sources = ["known_team_schedule"]
-window = "Current"
+sources = ["known_schedule", "known_team_schedule", "known_games", "known_team_games"]
+window = "Current, and three seasons for the effects"
+prior = "No effect."
+# The effect of a back-to-back and of a third game in four nights are each pulled toward none by this
+# many games. A starting value.
+k = 100
 models = ["baseline", "context"]
+# Version 2 added what a back-to-back and a third game in four nights add to the points a team scores
+# and allows.
+version = 2
+
+[features.G1.tuned]
+# Whether those effects are fitted and given: 1 for yes, 0 for no. The baseline moves a game's scores
+# by the effects it is given.
+effects = 1
+
+[features.G2]
+name = "Travel"
+stage = 1
+definition = """
+For each team: how far it has come from the arena of its previous game, in thousands of miles, and \
+how many hours tonight's clock is ahead of that arena's for a team that came east, or behind it for \
+one that came west. With them is what each adds to the points a team scores and allows for each 100 \
+possessions, fitted each Monday on three seasons with rest and altitude in the same fit, and how much \
+of each is usual for a team at home and for a team away, which an effect is counted from."""
+purpose = """
+A candidate: a long trip or a change of clock may be a small drag on a team's shooting and its \
+margin. It is kept only if the backtest shows the margin and the total gain from it."""
+sources = ["known_schedule", "known_team_schedule", "known_games", "known_team_games"]
+window = "Current, and three seasons for the effects"
+prior = "No effect."
+# Each effect is pulled toward none by this many games. A starting value, and five times rest's and
+# altitude's: a long trip crosses time zones, so miles and hours say nearly the same thing and their
+# separate effects are poorly told apart.
+k = 500
+models = ["baseline", "context"]
+
+[features.G2.tuned]
+# Whether the effects are fitted and given: 1 for yes, 0 for no.
+effects = 1
+
+[features.G3]
+name = "Altitude"
+stage = 1
+definition = """
+For each team: how many thousands of feet higher tonight's arena is than the team is used to, which \
+is its own arena or the highest it has played at in the last three days. With it is what each \
+thousand feet adds to the points a team scores and allows for each 100 possessions, fitted each \
+Monday on three seasons, with the arena's own edge taken out first and rest and travel in the same \
+fit, and the usual gain at home and away, which the effect is counted from."""
+purpose = """
+A candidate: visiting teams may tire faster at altitude, which matters in Denver and Utah. It is \
+kept only if the backtest shows the margin and the total gain from it."""
+sources = ["known_schedule", "known_team_schedule", "known_games", "known_team_games"]
+window = "Current, and three seasons for the effects"
+prior = "No effect."
+# The effect is pulled toward none by this many games at a thousand feet. A starting value.
+k = 100
+models = ["baseline", "context"]
+
+[features.G3.tuned]
+# Whether the effect is fitted and given: 1 for yes, 0 for no.
+effects = 1
 
 [features.G4]
 name = "Home court"

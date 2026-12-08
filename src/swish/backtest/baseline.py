@@ -25,6 +25,7 @@ from swish.backtest.walk import MARGIN, MINUTES, TOTAL, Projection, Projector
 from swish.common import FeatureSettings, FeaturesSettings
 from swish.features import Game, Registry, context_from, read_registry
 from swish.features.availability import LISTING_MINUTES, RAMP_GAMES
+from swish.features.game_context import EFFECTS
 from swish.features.known import Known
 from swish.features.minutes import (
     ENTER_BY_MARGIN,
@@ -39,6 +40,9 @@ from swish.models import player_minutes, team_scores
 _RECENT, _STARTER, _SHIFTS, _POOL = "B1", "B2", "B4", "B5"
 _RAMP, _LISTING, _WORKLOAD, _POSTED = "A3", "A1", "B10", "A5"
 _IMPACT, _ROSTER = "I3", "I4"
+# The features of step 1.6, in the order their effects are added, each with the word its step is
+# shown by.
+CONDITION_STEPS = (("G1", "rest"), ("G2", "travel"), ("G3", "altitude"))
 # The switch in the registry for position in the prior of a shift.
 _POSITION = "position_weight"
 # A game is expected to end far apart where the baseline's margin is this many points or more.
@@ -62,27 +66,59 @@ def score_steps(features: FeaturesSettings) -> list[tuple[str, Projector]]:
     """The baseline's margin and total built up a step at a time, each with the words it is shown by.
 
     - The team anchors: each team's offense, defense and pace, and home court. It is the registry
-      with player impact (I3) and the roster-adjusted rating (I4) dropped.
-    - The baseline: the registry as it is, with each team's rating moved for who is expected to
-      play, which is step 1.4.
+      with player impact (I3) and the roster-adjusted rating (I4) dropped, and with no effect of
+      rest, travel or altitude.
+    - The roster adjustment: each team's rating moved for who is expected to play, which is step
+      1.4.
+    - The rest effect, the travel effect and the altitude effect: what each team comes into the
+      game with (G1, G2, G3), added one at a time, which is step 1.6.
 
-    Where the registry doesn't use the roster adjustment the two are the same, and only the baseline
-    is given.
+    The last step is the registry as it is, and is shown as the baseline. A step the registry
+    doesn't use is left out, since it is then the same as the step before it. Where it uses none of
+    them only the baseline is given.
     """
-    registry = read_registry(features)
     entries = dict(features.features)
-    roster = entries.get(_ROSTER)
-    found = []
-    if roster is not None and roster.status != "dropped" and roster.tuned.get(ROSTER_WEIGHT, 0) != 0:
-        dropped = {
-            feature_id: entries[feature_id].model_copy(update={"status": "dropped"})
-            for feature_id in (_IMPACT, _ROSTER)
-            if feature_id in entries
-        }
-        anchors = read_registry(features.model_copy(update={"features": entries | dropped}))
-        found.append(("team anchors", baseline(anchors)))
-    found.append(("baseline", baseline(registry)))
-    return found
+
+    def used(feature_id: str, switch: str) -> bool:
+        entry = entries.get(feature_id)
+        return entry is not None and entry.status != "dropped" and entry.tuned.get(switch, 0) != 0
+
+    parts = [("roster adjustment", _ROSTER, ROSTER_WEIGHT)]
+    parts += [(f"{name} effect", feature_id, EFFECTS) for feature_id, name in CONDITION_STEPS]
+    added = [part for part in parts if used(part[1], part[2])]
+    # The registry before each part: from the registry as it is, each part switched off in turn, the
+    # last one first. The roster adjustment is switched off by dropping its two features.
+    before = [entries]
+    for _, feature_id, switch in reversed(added):
+        entry = before[0][feature_id]
+        if feature_id == _ROSTER:
+            off = {
+                one: before[0][one].model_copy(update={"status": "dropped"})
+                for one in (_IMPACT, _ROSTER)
+                if one in before[0]
+            }
+        else:
+            off = {feature_id: entry.model_copy(update={"tuned": entry.tuned | {switch: 0.0}})}
+        before.insert(0, before[0] | off)
+    names = ["team anchors", *(name for name, _, _ in added)]
+    names[-1] = "baseline"
+    return [
+        (name, baseline(read_registry(features.model_copy(update={"features": changed}))))
+        for name, changed in zip(names, before, strict=True)
+    ]
+
+
+def games_with(registry: Registry, feature_id: str, state: str, least: float) -> Projector:
+    """The games in which either team comes with ``least`` or more of one condition, each given 1 as
+    its margin. It is a marker for scoring the margin and total on, not a margin."""
+
+    def project(known: Known, games: Sequence[Game]) -> Iterator[Projection]:
+        for game in games:
+            values = context_from(known, registry, game.game_id).of(feature_id)
+            if any(value.name == state and (value.number or 0.0) >= least for value in values):
+                yield Projection(game.game_id, MARGIN, 1.0)
+
+    return project
 
 
 def baseline_minutes(registry: Registry, *, full_strength: bool = True) -> Projector:

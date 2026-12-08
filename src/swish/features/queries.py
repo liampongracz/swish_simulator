@@ -276,6 +276,49 @@ REST = """
     ORDER BY this.is_home DESC
 """
 
+# G1 to G3. What each team came into a game with, the home team first: whether it played the night
+# before, its games in the three days before, how far it came and across how many hours of clock, the
+# height of tonight's arena, of its own, and of the highest arena it played at in the three days
+# before. A team's own arena is the one most of its home games of the season are at. The games
+# counted are its others of the same season, of any kind, that weren't postponed.
+#
+# The rows are of the games of some seasons before a day, the preseason's left out, and of the games
+# named. The parameters are the first and last season, the day, and the games.
+TEAM_CONTEXT = """
+    WITH homes AS (
+        SELECT team.team_id, team.season, mode(game.venue_elevation_ft) AS home_elevation_ft
+        FROM known_team_schedule AS team
+        JOIN known_schedule AS game ON game.game_id = team.game_id
+        WHERE team.is_home AND NOT game.is_neutral_site AND game.venue_elevation_ft IS NOT NULL
+        GROUP BY team.team_id, team.season
+    )
+    SELECT
+        this.game_id,
+        this.team_id,
+        coalesce(this.is_back_to_back, FALSE) AS is_back_to_back,
+        count(other.game_id) AS games_last_3_days,
+        this.travel_miles,
+        this.tz_shift_hours,
+        game.venue_elevation_ft,
+        homes.home_elevation_ft,
+        max(played.venue_elevation_ft) AS recent_elevation_ft
+    FROM known_team_schedule AS this
+    JOIN known_schedule AS game ON game.game_id = this.game_id
+    LEFT JOIN homes ON homes.team_id = this.team_id AND homes.season = this.season
+    LEFT JOIN known_team_schedule AS other
+        ON other.team_id = this.team_id
+        AND other.season = this.season
+        AND NOT other.is_postponed
+        AND other.game_date BETWEEN this.game_date - 3 AND this.game_date - 1
+    LEFT JOIN known_schedule AS played ON played.game_id = other.game_id
+    WHERE (this.season BETWEEN ? AND ? AND this.game_date < ? AND this.season_type <> 'preseason')
+        OR this.game_id IN (SELECT unnest(?))
+    GROUP BY
+        this.game_id, this.game_date, this.team_id, this.is_home, this.is_back_to_back, this.travel_miles,
+        this.tz_shift_hours, game.venue_elevation_ft, homes.home_elevation_ft
+    ORDER BY this.game_date, this.game_id, this.is_home DESC
+"""
+
 # I1, I2 and G4. The finished games a fit reads, one row a game, oldest first: the game, its two teams
 # and arena, how long it ran, and each team's points and possessions. The parameters are the first and
 # last season and the refit day, which the games are before. A game whose possessions weren't counted
