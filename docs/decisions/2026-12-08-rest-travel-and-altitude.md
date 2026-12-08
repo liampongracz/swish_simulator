@@ -5,9 +5,10 @@ rest (G1) add to a game's margin and total. The design gives each feature a line
 tab. These are the choices it left open. The code is `swish.features.game_context`,
 `swish.models.conditions`, `swish.models.baseline` and `swish.backtest.baseline`.
 
-**None of the three is kept or dropped yet.** They are built and tested on made-up games, and are
-candidates until `swish backtest baseline` has been run on a real season in dev. What that shows,
-and any number changed for it, is to be added at the end of this note.
+**None of the three effects is kept.** On 2024-25 none passed the rule, so `effects` is 0 for G1,
+G2 and G3 and the baseline's margin and total are what the roster adjustment gives. The conditions
+themselves are still in the context. What the season showed is under "On real seasons" at the end
+of this note.
 
 ## What the design asks for
 
@@ -151,4 +152,51 @@ badly. That is why travel's k starts at 500.
 
 ## On real seasons
 
-To be added once `swish backtest baseline` has been run in dev.
+`swish backtest baseline --from 2024-10-22 --to 2025-04-13` in dev on 2026-12-08, at the afternoon
+cutoff, with feature set `fs_85ffc997cfd3`: 1,230 games on 163 dates. Each step's mean absolute
+error, with its difference from the step before and the share of resamples of the dates in which it
+was the better.
+
+All 1,230 games:
+
+| Step | Margin | Against the step before | Total | Against the step before |
+| --- | --- | --- | --- | --- |
+| Team anchors | 11.093 | | 14.614 | |
+| Roster adjustment | 10.846 | -0.247, 99.5% | 14.535 | -0.080, 83.3% |
+| Rest | 10.812 | -0.034, 83.2% | 14.551 | +0.016, 5.0% |
+| Travel | 10.809 | -0.003, 73.4% | 14.578 | +0.027, 2.9% |
+| Altitude | 10.832 | +0.023, 2.7% | 14.583 | +0.004, 0.1% |
+
+Each effect on its own games:
+
+| Effect | Its games | Margin against the step before | Total against the step before |
+| --- | --- | --- | --- |
+| Rest | 379 with a team on the second night of a back-to-back | -0.147 (-0.335 to +0.027), 91.2% | +0.001 (-0.047 to +0.046), 47.9% |
+| Travel | 397 with a team that had come 1,000 miles or more | +0.002 (-0.015 to +0.019), 42.0% | +0.069 (+0.005 to +0.133), 3.9% |
+| Altitude | 75 with a team 3,000 feet or more above what it is used to | +0.364 (+0.053 to +0.672), 3.1% | +0.071 (+0.039 to +0.102), 0.0% |
+
+**None passes, and all three are switched off.**
+
+- **Rest** is the near miss. The margin is better on the back-to-back games by 0.147, but in 91.2
+  percent of resamples and not 95. Overall it is
+  better in 83.2 percent, and the total is worse by 0.016 in 95 percent. The harm to the total is
+  outside the back-to-back games, where it is level: an effect counted from what is usual moves
+  every other game a little the other way, and so does the third game in four nights.
+- **Travel** does nothing for the margin, overall or on its own games, and makes the total worse on
+  both. On its own games the total's bias goes from -2.572 to -2.877: the effect lowers a total
+  that was already too low.
+- **Altitude** makes the margin worse by 0.364 on its 75 games. The margin there was already 2.5
+  points too far toward the home team after travel, and altitude makes it 4.2. The likely reading
+  is that home court by venue (G4) has Denver's and Utah's edge already, and that what three
+  seasons of the ratings' misses said of height was those two arenas' own edge, counted again. It
+  is what "Altitude is two arenas" above warned of.
+
+**What is left open:**
+
+- Rest with a stronger pull, or as the back-to-back alone without the third game in four nights.
+  `swish backtest tune G1 --set effects=1 --k 100,300,1000` lists the first against the registry's
+  setting, which now has no effect. One season is 379 back-to-back games, so three seasons would
+  say more than a finer k.
+- The total is 1.6 points too low after the roster adjustment, and 2.5 or more in the games after
+  long trips. That is the roster adjustment's and the anchors', not this step's, and is still to be
+  traced.
