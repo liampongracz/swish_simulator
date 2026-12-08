@@ -6,10 +6,8 @@ blowouts", and the deep bench of step 1.3e, which enters when a game is out of r
 `swish.features.team_strength` (I1), `swish.features.minutes` (B1 and B10), `swish.models.margin`,
 `swish.models.baseline`, `swish.models.entry` and `swish.backtest`.
 
-**Nothing here is judged on real data yet.** Both parts are switched on, so `swish backtest minutes`
-and `swish backtest entry` score them as steps of their own on a real season. A part that isn't
-better on its own segment in 95 percent of resamples, or is worse overall, is switched off, as
-workload's share was. What those runs show in dev is to be added at the end of this note.
+**Judged on 2024-25:** the deep reserves' chance of entering is kept, and the share of a player's
+minutes is switched off. The numbers are in "On real seasons" at the end of this note.
 
 ## What the design asks for
 
@@ -131,6 +129,49 @@ with a spread of 20 points. For the games of 2025-01-15 every share and every ra
 0.94 and 1.06, and over the 107 games of 2025-01-06 to 2025-01-19 the baseline's minutes error was
 the same to the third decimal with the two parts and without, 3.116. So the parts do no harm where there is nothing to
 find. Whether they find the real effect is for the real seasons.
+
+## On real seasons
+
+2024-25, the afternoon run, 1,230 games, feature set fs_3a1b4b5c6d4c, with both parts on. The rule
+is the one every step of the minutes has had: better on its own segment in 95 percent of resamples
+of the dates, and no worse over all.
+
+**The deep reserves' chance of entering (B1), "with blowouts" against "with entry":**
+
+| Players | Minutes error before | After | Difference | Better in |
+| --- | --- | --- | --- | --- |
+| In games expected to end 8 points apart or more (8,915) | 4.721 | 4.713 | -0.008 | 100.0% |
+| All who played (26,145) | 4.677 | 4.675 | -0.002 | 99.7% |
+| With a regular missing (19,699) | 4.843 | 4.841 | -0.002 | 98.0% |
+
+The chance of entering itself, for the 13,088 times a player who doesn't always enter was
+available: a log loss of 0.5596 against 0.5617 by rank alone, better in 99.5 percent of resamples.
+For the 4,435 of them in games expected to end 8 points apart or more it was 0.5364 against 0.5401,
+better in 97.9 percent, and the mean chance given went from 66.9 to 69.2 percent where 69.5 percent
+entered. **Kept.**
+
+**The share of a player's minutes (B10), "the baseline" against "with blowouts":**
+
+| Players | Minutes error before | After | Difference | Better in |
+| --- | --- | --- | --- | --- |
+| In games expected to end 8 points apart or more (8,915) | 4.713 | 4.713 | +0.000 | 50.0% |
+| All who played (26,145) | 4.675 | 4.673 | -0.002 | 91.2% |
+| With a regular missing (19,699) | 4.841 | 4.839 | -0.001 | 82.3% |
+| In their first five games back (2,643) | 4.739 | 4.741 | +0.002 | 18.2% |
+| On a second night (4,779) | 4.873 | 4.875 | +0.002 | 24.2% |
+| Playing through a listing (1,268) | 4.349 | 4.342 | -0.007 | 97.0% |
+
+It did nothing on the segment it was built for and fell short of 95 percent over all, so
+**`margin_minutes` is 0.** The feature still fits the shares, and the switch turns them back on.
+
+Why the share finds so little is likely the size of what there is to find. An expected margin of
+8 points moves the chance of a game ending 20 or more apart by a few points of probability, and a
+starter loses a few minutes in such a game, so the expected change is a fraction of a minute
+against a typical miss of nearly 5. The deep reserves gain more because entering at all is the
+larger part of their minutes. That reading isn't measured here.
+
+The baseline's minutes with the share off are the "with blowouts" line: 4.675 against 5.131 for the
+last five games.
 
 ## What is left out for now
 

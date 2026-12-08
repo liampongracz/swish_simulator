@@ -139,7 +139,6 @@ def test_the_minutes_command_scores_each_step_against_the_one_before_and_the_las
         "with the ramp",
         "with listings",
         "with entry",
-        "with blowouts",
         "the baseline",
     )
     lines = run("backtest", "minutes", "--from", "2025-01-13", "--to", "2025-01-19").splitlines()
@@ -297,14 +296,24 @@ def test_the_minutes_are_built_up_by_the_steps_the_registry_uses() -> None:
     dropped = features.model_copy(update={"features": features.features | {"A5": no_lineup}})
     assert [name for name, _ in minutes_steps(dropped, posted=True)] == [*so_far, "the baseline"]
     # The margin's two come after step 1.3e's: a deep reserve's chance of entering, then each
-    # player's share of his minutes. The registry uses both.
-    assert [name for name, _ in minutes_steps(whole)] == [
+    # player's share of his minutes. The registry uses the first and not the second.
+    assert [name for name, _ in minutes_steps(whole)] == [*so_far, "with entry", "the baseline"]
+    assert [name for name, _ in minutes_steps(whole, posted=True)] == [
         *so_far,
         "with entry",
         "with blowouts",
         "the baseline",
     ]
-    assert [name for name, _ in minutes_steps(whole, posted=True)] == [
+    share = whole.features["B10"]
+    by_share = share.model_copy(update={"tuned": share.tuned | {"margin_minutes": 1.0}})
+    shared = whole.model_copy(update={"features": whole.features | {"B10": by_share}})
+    assert [name for name, _ in minutes_steps(shared)] == [
+        *so_far,
+        "with entry",
+        "with blowouts",
+        "the baseline",
+    ]
+    assert [name for name, _ in minutes_steps(shared, posted=True)] == [
         *so_far,
         "with entry",
         "with blowouts",
@@ -315,12 +324,10 @@ def test_the_minutes_are_built_up_by_the_steps_the_registry_uses() -> None:
     rank_off = whole.features["B1"].model_copy(
         update={"tuned": whole.features["B1"].tuned | {"enter_by_rank": 0.0}}
     )
-    no_rank = whole.model_copy(update={"features": whole.features | {"B1": rank_off}})
+    no_rank = shared.model_copy(update={"features": shared.features | {"B1": rank_off}})
     assert [name for name, _ in minutes_steps(no_rank)] == [*so_far, "the baseline"]
     # Workload's share and the margin's are two switches of one feature, and each is its own step.
-    both = whole.features["B10"].model_copy(
-        update={"tuned": whole.features["B10"].tuned | {"workload_minutes": 1.0}}
-    )
+    both = by_share.model_copy(update={"tuned": by_share.tuned | {"workload_minutes": 1.0}})
     loaded = whole.model_copy(update={"features": whole.features | {"B10": both}})
     assert [name for name, _ in minutes_steps(loaded)] == [
         *so_far,

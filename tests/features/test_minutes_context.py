@@ -50,7 +50,8 @@ def paths(home: Path) -> Paths:
 
 
 def build(paths: Paths, cutoff: datetime = AFTERNOON, **changes: dict[str, object]) -> Context:
-    shares = {"A1": {"k": K}, "A3": {"k": K}, "B10": {"k": K, "workload_minutes": 1.0}}
+    # The registry has switched off B10's two shares. Here both are given unless a test says not.
+    shares = {"A1": {"k": K}, "A3": {"k": K}, "B10": {"k": K, "workload_minutes": 1.0, "margin_minutes": 1.0}}
     registry = read_registry(settings(**(shares | changes)))
     with visit(paths) as db:
         return build_context(db, paths, registry, GAME, cutoff, cached=False)

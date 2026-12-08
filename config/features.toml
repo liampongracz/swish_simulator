@@ -24,7 +24,7 @@
 # only words does not. `swish features registry` shows the ID this file makes.
 
 # What changed from the registry before. It is written beside the feature set in model.feature_sets.
-description = "Manual minutes (B12) added: a minutes cap or target from model.overrides, which lowers a player's ceiling or fixes his minutes. Before it, the margin's part in the minutes added: how far the league's margins fall from the team ratings (I1), the share of his minutes a player plays by how far apart a game ends (B10), and how much likelier a deep reserve is to enter by it (B1). The baseline weighs both by the chance that tonight's game ends that far apart. Both are new and still to be judged on real seasons. Before it, the roster adjustment (step 1.4) added: player impact (I3), a regression over three seasons of stints with a box-score prior, and the roster-adjusted rating (I4), which moves a team's offense and defense for who is expected to play. Their k, half-life and weight are starting values, still to be tuned on real seasons. Before it, manual availability (A6) added: an availability override from model.overrides, which replaces the chance of playing. Before it, the posted lineup (A5) added: the five a team has posted and its active list, which replace the projected five and the chance of playing before the tip. Before it, step 1.3e settled on 2024-25: the share of starts (B2) with a half-life of 1 game, from 5, the chance of entering by rank (B1) kept, and a starter's ceiling for the projected five (B2) switched off, as it made the minutes a little worse. Before it, minutes settled on 2024-25: recent workload's share of a player's minutes on a heavy night (B10) switched off, as it made the second nights worse, and the share through a listing (A1) kept. Before it: full-strength minutes (B3) with a half-life of 3 games and no pull toward last season, position left out of the shifts' prior (B4), and the positional minutes pool (B5) dropped. Team offense and defense (I1) pulled by k 8, from 15, as tuned on 2022-23 to 2024-25. Each team's adjustment to the chance of playing (A2) left out, as it was no better on 2024-25."
+description = "The margin's part settled on 2024-25: how much likelier a deep reserve is to enter by how far apart a game ends (B1) kept, and the share of his minutes a player plays by it (B10) switched off, as it did nothing for the players in games expected to end far apart. Before it: Manual minutes (B12) added: a minutes cap or target from model.overrides, which lowers a player's ceiling or fixes his minutes. Before it, the margin's part in the minutes added: how far the league's margins fall from the team ratings (I1), the share of his minutes a player plays by how far apart a game ends (B10), and how much likelier a deep reserve is to enter by it (B1). The baseline weighs both by the chance that tonight's game ends that far apart. Both are new and still to be judged on real seasons. Before it, the roster adjustment (step 1.4) added: player impact (I3), a regression over three seasons of stints with a box-score prior, and the roster-adjusted rating (I4), which moves a team's offense and defense for who is expected to play. Their k, half-life and weight are starting values, still to be tuned on real seasons. Before it, manual availability (A6) added: an availability override from model.overrides, which replaces the chance of playing. Before it, the posted lineup (A5) added: the five a team has posted and its active list, which replace the projected five and the chance of playing before the tip. Before it, step 1.3e settled on 2024-25: the share of starts (B2) with a half-life of 1 game, from 5, the chance of entering by rank (B1) kept, and a starter's ceiling for the projected five (B2) switched off, as it made the minutes a little worse. Before it, minutes settled on 2024-25: recent workload's share of a player's minutes on a heavy night (B10) switched off, as it made the second nights worse, and the share through a listing (A1) kept. Before it: full-strength minutes (B3) with a half-life of 3 games and no pull toward last season, position left out of the shifts' prior (B4), and the positional minutes pool (B5) dropped. Team offense and defense (I1) pulled by k 8, from 15, as tuned on 2022-23 to 2024-25. Each team's adjustment to the chance of playing (A2) left out, as it was no better on 2024-25."
 
 [features.A1]
 name = "Injury status"
@@ -246,7 +246,9 @@ enter_by_rank = 1
 # rank's, by this many player-games.
 entry_k = 50
 # Whether a deep reserve's chance of entering is also given by how far apart the game ends: 1 for
-# yes, 0 for no. The baseline weighs it by the chance that tonight's game ends that far apart.
+# yes, 0 for no. The baseline weighs it by the chance that tonight's game ends that far apart. It is
+# kept: on 2024-25 it lowered the minutes error in games expected to end 8 points apart or more in
+# every resample, and the log loss of entering in 99.5% of them.
 enter_by_margin = 1
 
 [features.B2]
@@ -392,8 +394,10 @@ version = 3
 # made the second nights worse in every resample, in both versions, and the minutes over all no better.
 workload_minutes = 0.0
 # The share of his minutes a player plays by how far apart the game ends is given at 1 and not at 0.
-# The baseline weighs it by the chance that tonight's game ends that far apart.
-margin_minutes = 1
+# The baseline weighs it by the chance that tonight's game ends that far apart. It is off: on 2024-25
+# it left the minutes where they were for the players in games expected to end 8 points apart or more
+# (+0.000, better in 50.0% of resamples), and over all it was better in 91.2%, short of 95.
+margin_minutes = 0
 
 [features.B12]
 name = "Manual minutes"
