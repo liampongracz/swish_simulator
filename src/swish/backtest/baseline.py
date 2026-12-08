@@ -14,9 +14,9 @@ cutoff, and give what the baseline makes of it.
   which is what step 1.3a's minutes start from. Scoring the two side by side says what the scaling
   adds.
 - ``minutes_steps``: the baseline's minutes built up a step at a time, each as a projector.
-- ``first_games_back``, ``listed_players`` and ``heavy_nights``: markers of the players in their
-  first five games back, playing through a listing and on second nights, which the minutes are also
-  scored on.
+- ``first_games_back``, ``listed_players``, ``heavy_nights`` and ``lopsided_games``: markers of the
+  players in their first five games back, playing through a listing, on second nights and in games
+  expected to end far apart, which the minutes are also scored on.
 """
 
 from collections.abc import Iterator, Sequence
@@ -26,7 +26,13 @@ from swish.common import FeatureSettings, FeaturesSettings
 from swish.features import Game, Registry, context_from, read_registry
 from swish.features.availability import LISTING_MINUTES, RAMP_GAMES
 from swish.features.known import Known
-from swish.features.minutes import ENTER_BY_RANK, PROJECTED_ROLE, WORKLOAD_MINUTES
+from swish.features.minutes import (
+    ENTER_BY_MARGIN,
+    ENTER_BY_RANK,
+    MARGIN_MINUTES,
+    PROJECTED_ROLE,
+    WORKLOAD_MINUTES,
+)
 from swish.features.team_strength import ROSTER_WEIGHT
 from swish.models import player_minutes, team_scores
 
@@ -35,6 +41,8 @@ _RAMP, _LISTING, _WORKLOAD, _POSTED = "A3", "A1", "B10", "A5"
 _IMPACT, _ROSTER = "I3", "I4"
 # The switch in the registry for position in the prior of a shift.
 _POSITION = "position_weight"
+# A game is expected to end far apart where the baseline's margin is this many points or more.
+LOPSIDED = 8.0
 
 
 def baseline(registry: Registry) -> Projector:
@@ -116,6 +124,8 @@ def minutes_steps(features: FeaturesSettings, *, posted: bool = False) -> list[t
       first games back (A3), through a listing (A1) and on a heavy night (B10), added one at a time.
     - With entry and with the five: step 1.3e's chance of entering for a player's rank tonight (B1),
       and a starter's ceiling for the five projected to start (B2).
+    - With blowouts and with the margin: a deep reserve's chance of entering (B1) and each player's
+      share of his minutes (B10), each by the chance that the game ends far apart.
     - With the lineup: what each team has posted (A5), which is the players its active list has in
       and out and the five it has confirmed. It is a step only with ``posted``, which is for the
       pre-tip run: every step before it is then without the posted lineup. Without ``posted`` every
@@ -131,29 +141,45 @@ def minutes_steps(features: FeaturesSettings, *, posted: bool = False) -> list[t
         ("scaled minutes", baseline_minutes(registry, full_strength=False)),
     ]
     entries = dict(features.features)
-    # Step 1.3d's parts in the order they are added, each with its entry switched off.
-    added = []
-    ramp, listing, workload = entries.get(_RAMP), entries.get(_LISTING), entries.get(_WORKLOAD)
-    if ramp is not None and ramp.status != "dropped":
-        added.append(("with the ramp", _RAMP, ramp.model_copy(update={"status": "dropped"})))
-    if listing is not None and listing.status != "dropped" and listing.tuned.get(LISTING_MINUTES, 0) != 0:
-        off = listing.model_copy(update={"tuned": listing.tuned | {LISTING_MINUTES: 0.0}})
-        added.append(("with listings", _LISTING, off))
-    if workload is not None and workload.status != "dropped" and workload.tuned.get(WORKLOAD_MINUTES, 0) != 0:
-        off = workload.model_copy(update={"tuned": workload.tuned | {WORKLOAD_MINUTES: 0.0}})
-        added.append(("with workload", _WORKLOAD, off))
-    # Step 1.3e's two: the chance of entering by rank (B1), and the projected five's ceilings (B2).
-    for name, feature_id, switch in (
+
+    def used(feature_id: str, switch: str | None) -> bool:
+        entry = entries.get(feature_id)
+        if entry is None or entry.status == "dropped":
+            return False
+        return switch is None or entry.tuned.get(switch, 0) != 0
+
+    # The parts added after the shifts, in the order they are added: the words a part is shown by,
+    # its feature, and its switch in the feature's entry. With no switch the whole feature is the
+    # part. Step 1.3d's three come first, then step 1.3e's two, then the margin's two.
+    parts: list[tuple[str, str, str | None]] = [
+        ("with the ramp", _RAMP, None),
+        ("with listings", _LISTING, LISTING_MINUTES),
+        ("with workload", _WORKLOAD, WORKLOAD_MINUTES),
         ("with entry", _RECENT, ENTER_BY_RANK),
         ("with the five", _STARTER, PROJECTED_ROLE),
-    ):
-        entry = entries.get(feature_id)
-        if entry is not None and entry.status != "dropped" and entry.tuned.get(switch, 0) != 0:
-            added.append((name, feature_id, entry.model_copy(update={"tuned": entry.tuned | {switch: 0.0}})))
-    lineup = entries.get(_POSTED)
-    if posted and lineup is not None and lineup.status != "dropped":
-        added.append(("with the lineup", _POSTED, lineup.model_copy(update={"status": "dropped"})))
-    shares_off = entries | {feature_id: off for _, feature_id, off in added}
+        ("with blowouts", _RECENT, ENTER_BY_MARGIN),
+        ("with the margin", _WORKLOAD, MARGIN_MINUTES),
+    ]
+    if posted:
+        parts.append(("with the lineup", _POSTED, None))
+    # A deep reserve's chance by the margin moves his chance by rank, so it needs that one in use.
+    added = [
+        part
+        for part in parts
+        if used(part[1], part[2]) and (part[2] != ENTER_BY_MARGIN or used(_RECENT, ENTER_BY_RANK))
+    ]
+    # The registry before each part: from the registry as it is, each part switched off in turn,
+    # the last one first.
+    before = [entries]
+    for _, feature_id, switch in reversed(added):
+        entry = before[0][feature_id]
+        off = (
+            entry.model_copy(update={"status": "dropped"})
+            if switch is None
+            else entry.model_copy(update={"tuned": entry.tuned | {switch: 0.0}})
+        )
+        before.insert(0, before[0] | {feature_id: off})
+    shares_off = before[0]
 
     shifts, pool = shares_off.get(_SHIFTS), shares_off.get(_POOL)
     by_position = shifts is not None and shifts.status != "dropped" and shifts.tuned.get(_POSITION, 0) != 0
@@ -169,8 +195,8 @@ def minutes_steps(features: FeaturesSettings, *, posted: bool = False) -> list[t
         stages.append(("with position" if by_position else "with the shifts", unpooled))
     last = "with the pool" if pooled else "with position" if by_position else "with the shifts"
     stages.append((last, shares_off))
-    for name, feature_id, _ in added:
-        stages.append((name, stages[-1][1] | {feature_id: entries[feature_id]}))
+    for (name, _, _), with_it in zip(added, before[1:], strict=True):
+        stages.append((name, with_it))
     for name, changed in stages[:-1]:
         found.append(
             (name, baseline_minutes(read_registry(features.model_copy(update={"features": changed}))))
@@ -228,5 +254,23 @@ def heavy_nights(registry: Registry) -> Projector:
             for value in context.of(_WORKLOAD):
                 if value.name == "minutes_7_days" and value.team_id in second:
                     yield Projection(game.game_id, MINUTES, 1.0, value.player_id)
+
+    return project
+
+
+def lopsided_games(registry: Registry, target: str = MINUTES) -> Projector:
+    """The players on the two rosters of a game the baseline expects to end ``LOPSIDED`` points
+    apart or more, each given the margin expected, either way. Like ``first_games_back`` it marks
+    the players a target is scored on for the margin's part."""
+
+    def project(known: Known, games: Sequence[Game]) -> Iterator[Projection]:
+        for game in games:
+            context = context_from(known, registry, game.game_id)
+            scores = team_scores(context)
+            if scores is None or abs(scores.margin) < LOPSIDED:
+                continue
+            for value in context.of(_RECENT):
+                if value.name == "entered_share":
+                    yield Projection(game.game_id, target, abs(scores.margin), value.player_id)
 
     return project

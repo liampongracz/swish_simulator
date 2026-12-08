@@ -7,10 +7,10 @@ import pytest
 from typer.testing import CliRunner
 
 from swish.backtest import absolute_error, compare_by_date, mean, signed_error, walk, walk_each
-from swish.backtest.baseline import baseline, score_steps
+from swish.backtest.baseline import LOPSIDED, baseline, lopsided_games, score_steps
 from swish.backtest.market import closing_lines, scored_lines
 from swish.backtest.references import league_average
-from swish.backtest.walk import AFTERNOON, GAME_TARGETS, MARGIN, PRE_TIP, TOTAL
+from swish.backtest.walk import AFTERNOON, GAME_TARGETS, MARGIN, MINUTES, PRE_TIP, TOTAL
 from swish.cli import app
 from swish.common import Paths, SwishError
 from swish.db import transaction, visit
@@ -321,6 +321,16 @@ def test_a_team_missing_its_best_player_is_projected_below_its_anchors(home: Pat
     )
     assert lines[16] == "Margin:" and lines[17] == lines[2] and lines[18] == lines[3]
     assert lines[20] == "Total:" and len(lines) == 24
+    # The game is expected to end far apart, so its players are marked for the margin's part, each
+    # with the margin expected.
+    with visit(paths) as db:
+        [apart] = walk_each(
+            db, tuesday, tuesday, PRE_TIP, [lopsided_games(read_registry(repo_registry()))], [MINUTES]
+        )
+    rostered = {player_id for players in impact.PLAYERS.values() for player_id in players}
+    assert apart.of(MINUTES) and {row.player_id for row in apart.of(MINUTES)} <= rostered
+    assert {round(row.projected, 6) for row in apart.of(MINUTES)} == {round(abs(with_it.projected), 6)}
+    assert abs(with_it.projected) >= LOPSIDED
     # At the afternoon run nothing says he is out, and the two are nearly the same.
     with visit(paths) as db:
         anchors, moved = walk_each(

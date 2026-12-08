@@ -15,14 +15,26 @@ who else can play tonight: the tenth man enters most games when two regulars are
 3. The league's chance of entering is read for his band of games entered at the rank below his and at
    the rank above (B1), and taken between the two.
 
-The chance of a blowout, which empties a bench, comes with the expected margin in step 1.4.
+4. For a player ninth or lower in that order it is multiplied by how much likelier such a player has
+   been to enter a game that ends in each band of margin (B1), weighed by the chance that tonight's
+   ends in each (``swish.models.margin``): a bench empties in a blowout. It is held to 1.
 """
 
 import math
 from collections import defaultdict
+from collections.abc import Sequence
 
 from swish.features import Context
-from swish.features.minutes import ENTRY_RANKS, Standing, entry_band, entry_of, in_order
+from swish.features.minutes import (
+    ENTRY_RANKS,
+    Standing,
+    deep_group,
+    entry_band,
+    entry_of,
+    in_order,
+    margin_names,
+    more_of,
+)
 from swish.models.playing import chances_of_playing, confirmed_fives
 
 DECIMALS = 6
@@ -40,14 +52,23 @@ def chance_at(table: dict[tuple[int, str], float], rank: float, band: str) -> fl
     return (1 - share) * below + share * above
 
 
-def entry_chances(context: Context) -> dict[int, float]:
+def entry_chances(context: Context, margins: Sequence[float] | None = None) -> dict[int, float]:
     """Each rostered player's chance of entering tonight's game if he is available, by player. Where
     the context has no chance of entering by rank, which is where the registry has it switched off
-    or the league has no game yet, it holds only the players of a confirmed five."""
+    or the league has no game yet, it holds only the players of a confirmed five.
+
+    ``margins`` is the chance that the game ends in each band of margin, closest first. With it, and
+    where the context says how much likelier a deep reserve is to enter in each, his chance is moved
+    for them. Without it no chance is.
+    """
     table: dict[tuple[int, str], float] = {}
+    likelier: dict[tuple[str, str], float] = {}
     stood: defaultdict[int, dict[int, dict[str, float | None]]] = defaultdict(dict)
     for value in context.of("B1"):
-        cell = entry_of(value.name)
+        cell, deep = entry_of(value.name), more_of(value.name)
+        if deep is not None and value.number is not None:
+            likelier[deep] = value.number
+            continue
         if cell is not None and value.number is not None:
             table[cell] = value.number
             continue
@@ -71,6 +92,13 @@ def entry_chances(context: Context) -> dict[int, float]:
         ahead = 0.0
         for player_id, standing in in_order(standings):
             chance = chance_at(table, 1 + ahead, entry_band(standing))
+            group = deep_group(1 + ahead)
+            if chance is not None and margins is not None and group is not None:
+                times = math.fsum(
+                    share * likelier.get((group, name), 1.0)
+                    for share, name in zip(margins, margin_names(), strict=True)
+                )
+                chance = min(chance * times, 1.0)
             if chance is not None:
                 found[player_id] = round(chance, DECIMALS)
             ahead += playing.get(player_id, 1.0)

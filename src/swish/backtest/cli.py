@@ -16,15 +16,23 @@ import typer
 from swish.backtest import references
 from swish.backtest.availability import chance_of_playing, league_rate, regulars, steps
 from swish.backtest.baseline import (
+    LOPSIDED,
     baseline,
     baseline_minutes,
     first_games_back,
     heavy_nights,
     listed_players,
+    lopsided_games,
     minutes_steps,
     score_steps,
 )
-from swish.backtest.entry import ALWAYS, chance_of_entering, deep_bench, entered_share
+from swish.backtest.entry import (
+    ALWAYS,
+    chance_of_entering,
+    deep_bench,
+    entered_share,
+    moved_for_blowouts,
+)
 from swish.backtest.errors import BacktestError
 from swish.backtest.market import closing_lines, scored_lines
 from swish.backtest.scoring import (
@@ -275,15 +283,18 @@ def minutes_command(
     player's ceiling, then from his full-strength minutes with the shifts for teammates who may sit,
     then with position in the prior of a shift, then with a team's minutes by position held to their
     usual range, then with the shares of a player's minutes in his first games back, through a
-    listing and on a heavy night, one at a time, then with the chance of entering for his rank. At
-    the pre-tip run the last step, the baseline, adds what each team has posted in the NBA's lineups
-    file. Each step is compared with the step before and with the player's last five games, on the
-    players both projected. A difference below zero means the step's error is the smaller.
+    listing and on a heavy night, one at a time, then with the chance of entering for his rank, then
+    with a deep reserve's chance of entering and each player's share of his minutes moved for the
+    chance that the game ends far apart. At the pre-tip run the last step, the baseline, adds what
+    each team has posted in the NBA's lineups file. Each step is compared with the step before and
+    with the player's last five games, on the players both projected. A difference below zero means
+    the step's error is the smaller.
 
     The same is then shown for the teams that were missing a regular, which is where the shifts for
     absent teammates are judged, for the players in their first five games back from an absence,
     where the ramp is, for the players listed as doubtful, questionable or probable outside a ramp,
-    where listings are, and for the players on the second night of a back-to-back, where workload is.
+    where listings are, for the players on the second night of a back-to-back, where workload is,
+    and for the players in games the baseline expected to end far apart, where the margin's part is.
 
     It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
     Dates in the season held back are refused without --holdout.
@@ -301,8 +312,9 @@ def minutes_command(
             first_games_back(registry),
             listed_players(registry),
             heavy_nights(registry),
+            lopsided_games(registry),
         ]
-        *walked, usual, back, listed, second = walk_each(
+        *walked, usual, back, listed, second, apart = walk_each(
             db, start, end, run, projectors, [MINUTES, AVAILABLE], holdout=holdout
         )
     ours = walked[-1]
@@ -330,6 +342,7 @@ def minutes_command(
         (back, "players in their first five games back from an absence of three games or more"),
         (listed, "players listed as doubtful, questionable or probable, outside their first games back,"),
         (second, "players on the second night of a back-to-back"),
+        (apart, f"players in games the baseline expected to end {LOPSIDED:g} points apart or more"),
     ):
         keys = {(row.game_id, row.player_id) for row in marked.of(MINUTES)}
         typer.echo(f"The same, for the {len(keys):,} times {words} played:")
@@ -457,6 +470,7 @@ def availability_command(
 
 
 _LAST_FIVE, _OURS, _POSTED_FIVE = "last game's five", "the baseline", "the posted five"
+_BY_RANK = "rank alone"
 
 
 def _fives(name: str, rows: list[Scored]) -> str:
@@ -593,6 +607,10 @@ def entry_command(
     who don't always enter. Two tables set the baseline's chance against how often those players
     entered, by how often they had been entering and by the size of the chance.
 
+    Where the registry moves a deep reserve's chance for the chance of a blowout, the baseline is
+    also compared with the chance by rank alone, on the players who don't always enter and on those
+    of them in games the baseline expected to end far apart.
+
     It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
     Dates in the season held back are refused without --holdout.
     """
@@ -600,8 +618,13 @@ def entry_command(
     start, end, run = _day(first, "--from"), _day(last, "--to"), _run(run)
     registry = read_registry(runtime.settings.features)
     with read_copy(runtime.paths) as db:
+        blowouts = moved_for_blowouts(runtime.settings.features)
         projectors = [entered_share(registry), chance_of_entering(registry), deep_bench(registry)]
-        reference, ours, fringe = walk_each(db, start, end, run, projectors, [ENTERED], holdout=holdout)
+        if blowouts:
+            projectors += [chance_of_entering(registry, blowouts=False), lopsided_games(registry, ENTERED)]
+        reference, ours, fringe, *more = walk_each(
+            db, start, end, run, projectors, [ENTERED], holdout=holdout
+        )
     if not ours.games:
         raise BacktestError(f"No finished regular season game from {start} to {end} is in the database.")
     theirs, mine = reference.of(ENTERED), ours.of(ENTERED)
@@ -640,6 +663,30 @@ def entry_command(
     for band in calibration(mine):
         span = f"{band.low:.0%} to {band.high:.0%}"
         typer.echo(f"  {span:<16}{band.rows:>9,}{band.given:>14.1%}{band.happened:>12.1%}")
+    if not more:
+        return
+    by_rank, apart = more
+    rank_deep = [row for row in by_rank.of(ENTERED) if (row.game_id, row.player_id) in deep]
+    typer.echo(
+        "The baseline moves a deep reserve's chance for the chance of a blowout. Against the chance "
+        "by rank alone, for those who don't always enter:"
+    )
+    typer.echo(_chances(_BY_RANK, rank_deep, "entered"))
+    typer.echo(_chances(_OURS, mine_deep, "entered"))
+    typer.echo(_compared(_OURS, _BY_RANK, compare_by_date(mine_deep, rank_deep, log_loss), 4))
+    lopsided = {(row.game_id, row.player_id) for row in apart.of(ENTERED)} & deep
+    typer.echo(
+        f"The same, for the {len(lopsided):,} of them in games the baseline expected to end "
+        f"{LOPSIDED:g} points apart or more:"
+    )
+    if not lopsided:
+        typer.echo("  None in these games.")
+        return
+    rank_apart = [row for row in rank_deep if (row.game_id, row.player_id) in lopsided]
+    mine_apart = [row for row in mine_deep if (row.game_id, row.player_id) in lopsided]
+    typer.echo(_chances(_BY_RANK, rank_apart, "entered"))
+    typer.echo(_chances(_OURS, mine_apart, "entered"))
+    typer.echo(_compared(_OURS, _BY_RANK, compare_by_date(mine_apart, rank_apart, log_loss), 4))
 
 
 def _values(text: str, option: str, *, none: bool = False) -> list[float | None]:

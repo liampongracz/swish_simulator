@@ -121,7 +121,11 @@ def samples(context: Context, feature: str, team_id: int | None = None) -> dict[
 def test_planted_offense_and_defense_are_found_when_nothing_pulls_them(paths: Paths) -> None:
     round_robin(paths, date(2026, 1, 1))
     context = build(paths, settings(I1={"k": BARELY, "half_life_games": None}))
-    assert numbers(context, "I1") == {"league_per_100": pytest.approx(LEAGUE, abs=NEAR)}
+    # Every game went exactly as planted, so no margin fell any way from what the ratings say.
+    assert numbers(context, "I1") == {
+        "league_per_100": pytest.approx(LEAGUE, abs=NEAR),
+        "margin_spread": pytest.approx(0, abs=NEAR),
+    }
     assert numbers(context, "I1", LAKERS) == {
         "offense_per_100": pytest.approx(114, abs=NEAR),
         "defense_per_100": pytest.approx(109, abs=NEAR),
@@ -132,7 +136,7 @@ def test_planted_offense_and_defense_are_found_when_nothing_pulls_them(paths: Pa
     }
     # Six games each, counted evenly, and the 12 games of the league.
     assert samples(context, "I1", LAKERS)["offense_per_100"] == pytest.approx(6, abs=NEAR)
-    assert samples(context, "I1") == {"league_per_100": 12}
+    assert samples(context, "I1") == {"league_per_100": 12, "margin_spread": 12}
 
 
 def test_the_pull_moves_a_rating_toward_the_leagues_average_and_never_past_it(paths: Paths) -> None:
@@ -355,3 +359,22 @@ def test_the_anchors_read_nothing_from_after_the_cutoff_or_from_the_market(paths
     found = check(paths, read_registry(settings()), AFTERNOON)
     assert found.leaks == () and found.rows_forgotten > 0
     assert numbers(build(paths), "I1", LAKERS)["offense_per_100"] is not None
+
+
+def test_the_margins_spread_is_how_far_the_games_fell_from_the_ratings(paths: Paths) -> None:
+    round_robin(paths, date(2026, 1, 1))
+    # Two more games between teams of nothing planted against each other would move the ratings.
+    # So the fit is pulled so hard that every team is the league's average and nobody has an edge:
+    # each game is then expected to be level, and the spread is the root mean square of the margins.
+    context = build(paths, settings(I1={"k": 1e9, "half_life_games": None}, G4={"k": 1e9}))
+    margins = [
+        (LEAGUE + OFFENSE[home] + DEFENSE[away] + EDGE // 2)
+        - (LEAGUE + OFFENSE[away] + DEFENSE[home] - EDGE // 2)
+        for home in TEAMS
+        for away in TEAMS
+        if home != away
+    ]
+    mean = sum(margins) / len(margins)
+    # One home edge for the league is still fitted, so each margin is measured from their mean.
+    expected = (sum((margin - mean) ** 2 for margin in margins) / len(margins)) ** 0.5
+    assert numbers(context, "I1")["margin_spread"] == pytest.approx(expected, abs=1e-3)

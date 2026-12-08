@@ -7,6 +7,7 @@ import pytest
 from typer.testing import CliRunner
 
 from swish.backtest import compare_by_date, log_loss, walk_each
+from swish.backtest.baseline import lopsided_games
 from swish.backtest.entry import ALWAYS, chance_of_entering, deep_bench, entered_share
 from swish.backtest.scoring import calibration, calibration_by_group
 from swish.backtest.walk import AFTERNOON, ENTERED, results
@@ -131,12 +132,18 @@ def test_the_entry_command_scores_the_chance_against_a_players_own_share(paths: 
     run("db", "copy")
     registry = read_registry(repo_registry())
     with visit(paths) as db:
-        reference, ours, fringe = walk_each(
+        reference, ours, fringe, by_rank, apart = walk_each(
             db,
             MONDAY,
             SUNDAY,
             AFTERNOON,
-            [entered_share(registry), chance_of_entering(registry), deep_bench(registry)],
+            [
+                entered_share(registry),
+                chance_of_entering(registry),
+                deep_bench(registry),
+                chance_of_entering(registry, blowouts=False),
+                lopsided_games(registry, ENTERED),
+            ],
             [ENTERED],
         )
     theirs, mine = reference.of(ENTERED), ours.of(ENTERED)
@@ -184,7 +191,60 @@ def test_the_entry_command_scores_the_chance_against_a_players_own_share(paths: 
     ]
     assert {group.group for group in groups} == {"50_to_74", "95_or_more"}
     assert lines[place + 2 + len(groups)] == "And by the size of the chance:"
-    assert len(lines) == place + 4 + len(groups) + len(calibration(mine))
+    # The registry moves a deep reserve's chance for the chance of a blowout, so the baseline is set
+    # against the chance by rank alone, on those who don't always enter.
+    last = place + 4 + len(groups) + len(calibration(mine))
+    rank_deep = [row for row in by_rank.of(ENTERED) if (row.game_id, row.player_id) in deep]
+    lopsided = {(row.game_id, row.player_id) for row in apart.of(ENTERED)} & deep
+    assert lines[last : last + 3] == [
+        "The baseline moves a deep reserve's chance for the chance of a blowout. Against the chance by "
+        "rank alone, for those who don't always enter:",
+        scored("rank alone", rank_deep),
+        lines[7],
+    ]
+    assert lines[last + 3].startswith("  The baseline against rank alone, on the 4 both projected: ")
+    # Neither game was expected to end 8 points apart.
+    assert not lopsided
+    assert lines[last + 4 :] == [
+        "The same, for the 0 of them in games the baseline expected to end 8 points apart or more:",
+        "  None in these games.",
+    ]
+
+
+def test_the_entry_command_scores_the_lopsided_games_on_their_own(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run("db", "copy")
+    # These made-up games have no ratings, so none is expected to end far apart. Here every game
+    # counts as one: the marker is put on each player who doesn't always enter.
+    monkeypatch.setattr("swish.backtest.cli.lopsided_games", lambda registry, target: deep_bench(registry))
+    registry = read_registry(repo_registry())
+    with visit(paths) as db:
+        ours, fringe, by_rank = walk_each(
+            db,
+            MONDAY,
+            SUNDAY,
+            AFTERNOON,
+            [
+                chance_of_entering(registry),
+                deep_bench(registry),
+                chance_of_entering(registry, blowouts=False),
+            ],
+            [ENTERED],
+        )
+    lines = run("backtest", "entry", "--from", "2025-01-13", "--to", "2025-01-19").splitlines()
+    place = lines.index(
+        "The same, for the 4 of them in games the baseline expected to end 8 points apart or more:"
+    )
+    assert len(lines) == place + 4
+    assert lines[place + 1 : place + 3] == lines[place - 3 : place - 1]
+    assert lines[place + 1].startswith("  rank alone") and lines[place + 2].startswith("  the baseline")
+    assert lines[place + 3].startswith("  The baseline against rank alone, on the 4 both projected: ")
+    # No team here has nine players, so nobody is deep enough to be moved, and the two are the same.
+    deep = {(row.game_id, row.player_id) for row in fringe.of(ENTERED)}
+    assert [row.projected for row in ours.of(ENTERED) if (row.game_id, row.player_id) in deep] == [
+        row.projected for row in by_rank.of(ENTERED) if (row.game_id, row.player_id) in deep
+    ]
 
 
 def test_the_entry_command_says_plainly_what_it_cannot_do(paths: Paths) -> None:

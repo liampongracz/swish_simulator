@@ -12,6 +12,7 @@ from swish.backtest.baseline import (
     first_games_back,
     heavy_nights,
     listed_players,
+    lopsided_games,
     minutes_steps,
     recent_minutes,
 )
@@ -120,9 +121,14 @@ def test_the_minutes_command_scores_each_step_against_the_one_before_and_the_las
     registry = read_registry(repo_registry())
     steps = minutes_steps(repo_registry())
     projectors = [season_average, last_five, *(projector for _, projector in steps)]
-    markers = [first_games_back(registry), listed_players(registry), heavy_nights(registry)]
+    markers = [
+        first_games_back(registry),
+        listed_players(registry),
+        heavy_nights(registry),
+        lopsided_games(registry),
+    ]
     with visit(paths) as db:
-        *walked, back, listed, second = walk_each(
+        *walked, back, listed, second, apart = walk_each(
             db, MONDAY, SUNDAY, AFTERNOON, [*projectors, *markers], [MINUTES]
         )
     names = ("season average", "last five games", *(name for name, _ in steps))
@@ -132,6 +138,8 @@ def test_the_minutes_command_scores_each_step_against_the_one_before_and_the_las
         "with the shifts",
         "with the ramp",
         "with listings",
+        "with entry",
+        "with blowouts",
         "the baseline",
     )
     lines = run("backtest", "minutes", "--from", "2025-01-13", "--to", "2025-01-19").splitlines()
@@ -186,9 +194,11 @@ def test_the_minutes_command_scores_each_step_against_the_one_before_and_the_las
             listed, "players listed as doubtful, questionable or probable, outside their first games back,"
         ),
         *marked(second, "players on the second night of a back-to-back"),
+        *marked(apart, "players in games the baseline expected to end 8 points apart or more"),
     ]
     # The two teammates of each of them who played.
-    assert lines[23].startswith("  season average        4 projected.")
+    [place] = [at for at, line in enumerate(lines) if "a team was missing a regular" in line]
+    assert lines[place + 1].startswith("  season average        4 projected.")
 
 
 def test_the_listed_players_are_those_given_a_share_for_their_listing(paths: Paths) -> None:
@@ -207,7 +217,20 @@ def test_the_listed_players_are_those_given_a_share_for_their_listing(paths: Pat
 
 
 def test_the_minutes_are_built_up_by_the_steps_the_registry_uses() -> None:
-    features = repo_registry()
+    whole = repo_registry()
+    # The margin's two parts come last and are taken up at the end: until then both are off.
+    by_margin = {"B1": "enter_by_margin", "B10": "margin_minutes"}
+    features = whole.model_copy(
+        update={
+            "features": whole.features
+            | {
+                feature_id: whole.features[feature_id].model_copy(
+                    update={"tuned": whole.features[feature_id].tuned | {switch: 0.0}}
+                )
+                for feature_id, switch in by_margin.items()
+            }
+        }
+    )
 
     recent, starter = features.features["B1"], features.features["B2"]
     no_entry = recent.model_copy(update={"tuned": recent.tuned | {"enter_by_rank": 0.0}})
@@ -273,6 +296,39 @@ def test_the_minutes_are_built_up_by_the_steps_the_registry_uses() -> None:
     no_lineup = features.features["A5"].model_copy(update={"status": "dropped"})
     dropped = features.model_copy(update={"features": features.features | {"A5": no_lineup}})
     assert [name for name, _ in minutes_steps(dropped, posted=True)] == [*so_far, "the baseline"]
+    # The margin's two come after step 1.3e's: a deep reserve's chance of entering, then each
+    # player's share of his minutes. The registry uses both.
+    assert [name for name, _ in minutes_steps(whole)] == [
+        *so_far,
+        "with entry",
+        "with blowouts",
+        "the baseline",
+    ]
+    assert [name for name, _ in minutes_steps(whole, posted=True)] == [
+        *so_far,
+        "with entry",
+        "with blowouts",
+        "with the margin",
+        "the baseline",
+    ]
+    # A deep reserve's chance by the margin moves his chance by rank, so without that it is no step.
+    rank_off = whole.features["B1"].model_copy(
+        update={"tuned": whole.features["B1"].tuned | {"enter_by_rank": 0.0}}
+    )
+    no_rank = whole.model_copy(update={"features": whole.features | {"B1": rank_off}})
+    assert [name for name, _ in minutes_steps(no_rank)] == [*so_far, "the baseline"]
+    # Workload's share and the margin's are two switches of one feature, and each is its own step.
+    both = whole.features["B10"].model_copy(
+        update={"tuned": whole.features["B10"].tuned | {"workload_minutes": 1.0}}
+    )
+    loaded = whole.model_copy(update={"features": whole.features | {"B10": both}})
+    assert [name for name, _ in minutes_steps(loaded)] == [
+        *so_far,
+        "with workload",
+        "with entry",
+        "with blowouts",
+        "the baseline",
+    ]
 
 
 def test_the_scaled_minutes_start_from_recent_minutes_and_the_baselines_from_full_strength(

@@ -49,8 +49,9 @@ the Models tab, under "Part 3: how long", at "Deep bench". The code is in `swish
 
 ## What is left out for now
 
-- **The chance of a blowout.** A bench empties in one. It needs the expected margin, which comes
-  with step 1.4, as the margin's part in step 1.3d does.
+- **The chance of a blowout.** A bench empties in one. It needed the expected margin, which came
+  with step 1.4. It is built now: see
+  [the margin and the minutes](2026-12-08-the-margin-and-the-minutes.md).
 - **Sampling.** The simulator will draw who plays and rank each sampled roster whole. The table of
   chances by whole rank is what it will read.
 - **A reserve's increment for starting.** The design gives a reserve who starts more minutes from
