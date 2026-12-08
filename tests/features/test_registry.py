@@ -28,6 +28,10 @@ def test_the_repositorys_registry_and_the_code_agree() -> None:
     assert registry.feature_set_id.startswith("fs_") and len(registry.feature_set_id) == 15
 
 
+# The views rest (G1) reads, as its entry lists them.
+SCHEDULE = '["known_schedule", "known_team_schedule", "known_games", "known_team_games"]'
+
+
 def problems(home: Path, change: str) -> list[str]:
     """What the settings loader says of the repository's registry file with one line of an entry changed."""
     paths = make_paths(home, Environment.DEV)
@@ -42,7 +46,7 @@ def problems(home: Path, change: str) -> list[str]:
 
 
 def test_a_mistyped_key_in_an_entry_stops_the_program_when_it_starts(home: Path) -> None:
-    [problem] = problems(home, 'window = "Current" -> windw = "Current"\nwindow = "Current"')
+    [problem] = problems(home, 'name = "Rest" -> windw = "Current"\nname = "Rest"')
     assert "features.toml: unknown setting features.G1.windw." in problem
 
 
@@ -51,12 +55,12 @@ def test_a_mistyped_key_in_an_entry_stops_the_program_when_it_starts(home: Path)
     [
         ("stage = 1 -> stage = 4", "features.G1.stage"),
         ('models = ["baseline", "context"] -> models = ["baseline", "contxt"]', "features.G1.models.1"),
-        ('sources = ["known_team_schedule"] -> sources = ["core.team_games"]', "features.G1.sources.0"),
-        ('sources = ["known_team_schedule"] -> sources = []', "features.G1.sources"),
+        (f'sources = {SCHEDULE} -> sources = ["core.team_games"]', "features.G1.sources.0"),
+        (f"sources = {SCHEDULE} -> sources = []", "features.G1.sources"),
         ("[features.G1] -> [features.Z1]", "features.Z1"),
-        ('window = "Current" -> window = "Current"\nhalf_life_games = 0', "features.G1.half_life_games"),
-        ('window = "Current" -> window = "Current"\nstatus = "keep"', "features.G1.status"),
-        ('window = "Current" -> window = "Current"\nversion = "2"', "features.G1.version"),
+        ('name = "Rest" -> name = "Rest"\nhalf_life_games = 0', "features.G1.half_life_games"),
+        ('name = "Rest" -> name = "Rest"\nstatus = "keep"', "features.G1.status"),
+        ('name = "Travel" -> name = "Travel"\nversion = "2"', "features.G2.version"),
     ],
 )
 def test_an_entry_with_a_value_that_cannot_be_right_stops_the_program(

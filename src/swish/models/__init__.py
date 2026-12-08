@@ -16,6 +16,7 @@ from swish.models.baseline import (
     scale_to,
     team_scores,
 )
+from swish.models.conditions import condition_shifts
 from swish.models.entry import chance_at, entry_chances
 from swish.models.lines import PlayerLine, player_lines
 from swish.models.margin import margin_chances
@@ -34,6 +35,7 @@ __all__ = [
     "TeamScores",
     "chance_at",
     "chances_of_playing",
+    "condition_shifts",
     "confirmed_fives",
     "count_chances",
     "drawn_minutes",

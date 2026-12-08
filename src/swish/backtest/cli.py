@@ -21,6 +21,7 @@ from swish.backtest.baseline import (
     baseline,
     baseline_minutes,
     first_games_back,
+    games_with,
     heavy_nights,
     listed_players,
     lopsided_games,
@@ -80,6 +81,7 @@ from swish.backtest.walk import (
 from swish.common import Runtime
 from swish.db import read_copy
 from swish.features import read_registry
+from swish.features.game_context import EFFECTS
 from swish.features.minutes import REGULAR_MINUTES
 
 app = typer.Typer(
@@ -203,8 +205,14 @@ def baseline_command(
     the league's average on the same games, and against the closing spread and total where the
     database has them. A difference below zero means the baseline's error is the smaller.
 
+    The margin and the total are built up a step at a time, each compared with the one before: the
+    team anchors, the roster adjustment, and the effects of rest, of travel and of altitude where
+    the registry uses them. The last step is the baseline.
+
     The same is then shown for the games in which a team was missing a regular, which is where the
-    roster adjustment is judged.
+    roster adjustment is judged, and for the games in which a team was on the second night of a
+    back-to-back, had come 1,000 miles or more, or was 3,000 feet or more above what it is used to,
+    which is where those three are.
 
     It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
     Dates in the season held back are refused without --holdout.
@@ -215,8 +223,11 @@ def baseline_command(
     with read_copy(runtime.paths) as db:
         steps = score_steps(runtime.settings.features)
         projectors = [*(projector for _, projector in steps), references.league_average, regulars(registry)]
-        *walked, league, usual = walk_each(
-            db, start, end, run, projectors, [*GAME_TARGETS, AVAILABLE], holdout=holdout
+        marked = [
+            games_with(registry, feature_id, state, least) for feature_id, state, least, _ in _CAME_WITH
+        ]
+        *walked, league, usual, tired, far, high = walk_each(
+            db, start, end, run, [*projectors, *marked], [*GAME_TARGETS, AVAILABLE], holdout=holdout
         )
         ours = walked[-1]
         lines = closing_lines(db, sorted({row.game_id for row in ours.rows + league.rows}))
@@ -243,18 +254,39 @@ def baseline_command(
     if len(steps) < 2:
         return
     short = {row.game_id for row in usual.of(AVAILABLE) if not row.actual}
-    typer.echo(
-        f"The same, for the {len(short):,} {'game' if len(short) == 1 else 'games'} in which a team was "
-        "missing a regular. A regular had "
-        f"averaged {REGULAR_MINUTES:g} minutes or more in the season's games he played:"
-    )
-    if not short:
-        typer.echo("  None in these games.")
-        return
-    for target in GAME_TARGETS:
-        typer.echo(f"{target.capitalize()}:")
-        rows = [[row for row in one.of(target) if row.game_id in short] for one in walked]
-        _scores_by_step(names, [Walked(one.run) for one in walked], rows, target)
+    segments = [
+        (
+            short,
+            "a team was missing a regular. A regular had "
+            f"averaged {REGULAR_MINUTES:g} minutes or more in the season's games he played",
+        )
+    ]
+    # A condition's games are shown where the registry uses its effect, which is then a step.
+    entries = runtime.settings.features.features
+    for (feature_id, _, _, words), games in zip(_CAME_WITH, (tired, far, high), strict=True):
+        entry = entries.get(feature_id)
+        if entry is not None and entry.status != "dropped" and entry.tuned.get(EFFECTS, 0) != 0:
+            segments.append(({row.game_id for row in games.of(MARGIN)}, words))
+    for chosen, words in segments:
+        typer.echo(
+            f"The same, for the {len(chosen):,} {'game' if len(chosen) == 1 else 'games'} in which {words}:"
+        )
+        if not chosen:
+            typer.echo("  None in these games.")
+            continue
+        for target in GAME_TARGETS:
+            typer.echo(f"{target.capitalize()}:")
+            rows = [[row for row in one.of(target) if row.game_id in chosen] for one in walked]
+            _scores_by_step(names, [Walked(one.run) for one in walked], rows, target)
+
+
+# The games each condition of step 1.6 is also scored on: the feature, the value that says how much
+# of it a team has, the least that counts, and the words the games are shown by.
+_CAME_WITH = (
+    ("G1", "is_back_to_back", 1.0, "a team was on the second night of a back-to-back"),
+    ("G2", "thousand_miles", 1.0, "a team had come 1,000 miles or more"),
+    ("G3", "thousand_feet_gained", 3.0, "a team was 3,000 feet or more above what it is used to"),
+)
 
 
 def _scores_by_step(

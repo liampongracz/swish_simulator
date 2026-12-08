@@ -59,7 +59,10 @@ def test_the_registry_command_lists_each_feature_and_names_the_feature_set(paths
     registry = read_registry(repo_registry())
     lines = run("registry").splitlines()
     assert lines[0] == f"Feature set {registry.feature_set_id}: {registry.description}"
-    assert "  G1  Rest                        stage 1  candidate  version 1  Current" in lines
+    assert (
+        "  G1  Rest                        stage 1  candidate  version 2  Current, and three seasons for "
+        "the effects, k 100, effects 1"
+    ) in lines
     # The registry has dropped one feature, B5, which is listed and not built.
     assert lines[-1] == f"{len(registry.features)} built, 1 dropped."
 
@@ -138,9 +141,10 @@ def test_the_leaks_command_says_what_it_took_out_and_that_no_feature_changed(pat
         "  pregame.lineups           nothing later",
         "  ref.rosters               nothing later",
         "  model.overrides           nothing later",
-        # G1 gives 8 values, G4 3, I1 5, I2 4 and I4 1. With nobody on a roster, A1, A2 and A5 give 1
-        # each, A6 gives none and B2 gives 2. B10 gives 2 for each team. B5 is dropped and gives none.
-        "No feature changed: 30 values came out the same all three times.",
+        # G1 gives 8 values, G2 6, G3 2, G4 3, I1 5, I2 4 and I4 1. With nobody on a roster, A1, A2
+        # and A5 give 1 each, A6 gives none and B2 gives 2. B10 gives 2 for each team. B5 is dropped
+        # and gives none.
+        "No feature changed: 38 values came out the same all three times.",
     ]
     with visit(paths) as db:
         assert db.execute("SELECT count(*) FROM market.odds").fetchall() == [(1,)]
@@ -172,9 +176,10 @@ def test_the_leaks_command_says_when_it_had_nothing_later_to_take_out(paths: Pat
     lines = run("leaks", "--at", "2026-01-20 17:00").splitlines()
     assert lines[3] == "Took out what was learned after the cutoff: 0 rows."
     assert lines[-2:] == [
-        # G1 gives 8 values, G4 3, I1 5, I2 4 and I4 1. With nobody on a roster, A1, A2 and A5 give 1
-        # each, A6 gives none and B2 gives 2. B10 gives 2 for each team. B5 is dropped and gives none.
-        "No feature changed: 30 values came out the same all three times.",
+        # G1 gives 8 values, G2 6, G3 2, G4 3, I1 5, I2 4 and I4 1. With nobody on a roster, A1, A2
+        # and A5 give 1 each, A6 gives none and B2 gives 2. B10 gives 2 for each team. B5 is dropped
+        # and gives none.
+        "No feature changed: 38 values came out the same all three times.",
         "But nothing in the database was learned after this cutoff, so the check couldn't have shown "
         "a feature reading past it. Run it again with an earlier cutoff.",
     ]

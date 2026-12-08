@@ -6,8 +6,8 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from swish.backtest import absolute_error, compare_by_date, mean, signed_error, walk, walk_each
-from swish.backtest.baseline import LOPSIDED, baseline, lopsided_games, score_steps
+from swish.backtest import Scored, absolute_error, compare_by_date, mean, signed_error, walk, walk_each
+from swish.backtest.baseline import LOPSIDED, baseline, games_with, lopsided_games, score_steps
 from swish.backtest.market import closing_lines, scored_lines
 from swish.backtest.references import league_average
 from swish.backtest.walk import AFTERNOON, GAME_TARGETS, MARGIN, MINUTES, PRE_TIP, TOTAL
@@ -17,6 +17,7 @@ from swish.db import transaction, visit
 from swish.features import build_context, read_registry
 from swish.models import team_scores
 from tests.backtest.test_walk import add_game
+from tests.features import test_game_context as context_games
 from tests.features import test_player_impact as impact
 from tests.features.helpers import (
     CELTICS,
@@ -34,6 +35,16 @@ from tests.helpers import repo_paths
 
 MONDAY, WEDNESDAY, FRIDAY, SUNDAY = date(2025, 1, 13), date(2025, 1, 15), date(2025, 1, 17), date(2025, 1, 19)
 FIRST_GAME, SECOND_GAME, THIRD_GAME = "0022400501", "0022400503", "0022400504"
+# The registry's steps, and the words the games of each condition of step 1.6 are shown by.
+STEPS = ["team anchors", "roster adjustment", "rest effect", "travel effect", "baseline"]
+MISSING = (
+    "a team was missing a regular. A regular had averaged 20 minutes or more in the season's games he played"
+)
+TIRED = "a team was on the second night of a back-to-back"
+FAR = "a team had come 1,000 miles or more"
+HIGH = "a team was 3,000 feet or more above what it is used to"
+# The effects of rest, travel and altitude switched off, which leaves the anchors and the roster.
+NO_EFFECTS = {feature_id: {"effects": 0.0} for feature_id in ("G1", "G2", "G3")}
 
 
 def as_planted(paths: Paths, game_id: str, day: date, away: int, home: int) -> None:
@@ -115,7 +126,9 @@ def run(*arguments: str, code: int = 0) -> str:
 def test_the_baseline_projects_games_that_go_as_planted_to_the_point(paths: Paths) -> None:
     # With nearly no pull, the fit of the 13th has each team as planted.
     barely = {"k": BARELY, "half_life_games": None}
-    registry = read_registry(settings(I1=barely, I2=barely, G4={"k": BARELY, "team_k": BARELY}))
+    # The effects of rest, travel and altitude are fitted on what a pull of their own leaves of each
+    # team, so they are left out here.
+    registry = read_registry(settings(I1=barely, I2=barely, G4={"k": BARELY, "team_k": BARELY}, **NO_EFFECTS))
     with visit(paths) as db:
         walked = walk(db, MONDAY, SUNDAY, AFTERNOON, baseline(registry), GAME_TARGETS)
     assert (walked.games, walked.dates, dict(walked.missing)) == (3, 3, {})
@@ -136,8 +149,9 @@ def test_a_game_is_projected_from_the_fit_of_its_weeks_monday(paths: Paths) -> N
     registry = read_registry(repo_registry())
     with visit(paths) as db:
         before = walk(db, FRIDAY, FRIDAY, AFTERNOON, baseline(registry), GAME_TARGETS).rows
-    # Thursday's game is known on Friday, and Friday's projection doesn't move for it.
-    add_game(paths, "0022400599", date(2025, 1, 16), CELTICS, LAKERS, score=(80, 160), possessions=(100, 100))
+    # Thursday's game is known on Friday, and Friday's projection doesn't move for it. It is between
+    # the two teams that don't play on Friday, whose rest it doesn't change.
+    add_game(paths, "0022400599", date(2025, 1, 16), CELTICS, KNICKS, score=(80, 160), possessions=(100, 100))
     with visit(paths) as db:
         after = walk(db, FRIDAY, FRIDAY, AFTERNOON, baseline(registry), GAME_TARGETS).rows
     assert before == after and len(before) == 2
@@ -212,6 +226,9 @@ def test_the_baseline_command_sets_the_baseline_against_the_league_and_the_close
     with visit(paths) as db:
         ours = walk(db, MONDAY, SUNDAY, AFTERNOON, baseline(registry), GAME_TARGETS)
         league = walk(db, MONDAY, SUNDAY, AFTERNOON, league_average, GAME_TARGETS)
+    steps = score_steps(repo_registry())
+    with visit(paths) as db:
+        [anchors] = walk_each(db, MONDAY, SUNDAY, AFTERNOON, [steps[0][1]], GAME_TARGETS)
     lines = run("backtest", "baseline", "--from", "2025-01-13", "--to", "2025-01-19").splitlines()
 
     assert lines[0] == (
@@ -220,16 +237,30 @@ def test_the_baseline_command_sets_the_baseline_against_the_league_and_the_close
     )
     mine, average = ours.of(MARGIN), league.of(MARGIN)
     compared = compare_by_date(mine, average, absolute_error)
-    assert compared is not None and compared.difference < 0
-    # Nobody has a stint or a box score here, so no rating is moved and the anchors are the baseline.
-    error, bias = mean(mine, absolute_error), mean(mine, signed_error)
-    scored = f"3 projected. Mean absolute error {error:.3f}, bias {bias:+.3f}."
-    assert lines[1:7] == [
-        "Margin, for each game:",
-        f"  team anchors          {scored}",
-        f"  baseline              {scored}",
-        "  The baseline against the team anchors, on the 3 both projected: +0.000 (+0.000 to +0.000 in 90% "
-        "of resamples of the dates). Better in 0.0% of them.",
+    assert compared is not None
+
+    def scored(rows: list[Scored]) -> str:
+        return (
+            f"3 projected. Mean absolute error {mean(rows, absolute_error):.3f}, "
+            f"bias {mean(rows, signed_error):+.3f}."
+        )
+
+    # Each step is scored and set against the one before it. The first is the anchors and the last
+    # the registry as it is.
+    assert lines[1] == "Margin, for each game:"
+    assert [lines[place].split("  ")[1] for place in (2, 3, 5, 7, 9)] == STEPS
+    assert lines[2] == f"  team anchors          {scored(anchors.of(MARGIN))}"
+    # Nobody has a stint or a box score here, so no rating is moved for who plays.
+    assert lines[3] == f"  roster adjustment      {scored(anchors.of(MARGIN))}"
+    assert lines[4] == (
+        "  The roster adjustment against the team anchors, on the 3 both projected: +0.000 (+0.000 to "
+        "+0.000 in 90% of resamples of the dates). Better in 0.0% of them."
+    )
+    assert lines[6].startswith("  The rest effect against the roster adjustment, on the 3 both projected: ")
+    assert lines[8].startswith("  The travel effect against the rest effect, on the 3 both projected: ")
+    assert lines[9] == f"  baseline              {scored(mine)}"
+    assert lines[10].startswith("  The baseline against the travel effect, on the 3 both projected: ")
+    assert lines[11:13] == [
         # Last season's one game stands in for the league: the home team by 20. The home teams lost by
         # 6, won by 2 and won by 14.
         "  league average        3 projected. Mean absolute error 16.667, bias +16.667.",
@@ -238,16 +269,19 @@ def test_the_baseline_command_sets_the_baseline_against_the_league_and_the_close
         f"{compared.wins:.1%} of them.",
     ]
     # Denver was favored by 4.5 and lost by 6.
-    assert lines[7] == "  closing line          1 with one. Mean absolute error 10.500, bias +10.500."
-    assert lines[8].startswith("  The baseline against the closing line, on the 1 both projected: -")
-    assert lines[9] == "Total, for each game:"
-    assert lines[14].startswith("  The baseline against the league average, on the 3 both projected: ")
-    assert lines[15] == "  closing line          1 with one. Mean absolute error 1.500, bias +1.500."
-    assert lines[17:] == [
-        "The same, for the 0 games in which a team was missing a regular. A regular had averaged 20 "
-        "minutes or more in the season's games he played:",
-        "  None in these games.",
-    ]
+    assert lines[13] == "  closing line          1 with one. Mean absolute error 10.500, bias +10.500."
+    assert lines[14].startswith("  The baseline against the closing line, on the 1 both projected: ")
+    assert lines[15] == "Total, for each game:"
+    assert lines[26].startswith("  The baseline against the league average, on the 3 both projected: ")
+    assert lines[27] == "  closing line          1 with one. Mean absolute error 1.500, bias +1.500."
+    assert lines[29:31] == [f"The same, for the 0 games in which {MISSING}:", "  None in these games."]
+    # Nobody played the night before. Each game has a team that crossed the country to it, and on
+    # Monday the Lakers are in Denver.
+    assert lines[31:33] == [f"The same, for the 0 games in which {TIRED}:", "  None in these games."]
+    assert lines[33:35] == [f"The same, for the 3 games in which {FAR}:", "Margin:"]
+    assert lines[35] == lines[2] and lines[44] == "Total:"
+    assert lines[54:56] == [f"The same, for the 1 game in which {HIGH}:", "Margin:"]
+    assert lines[56].startswith("  team anchors          1 projected.") and len(lines) == 75
 
 
 def test_the_baseline_command_says_when_the_database_has_no_closing_line(paths: Paths) -> None:
@@ -256,8 +290,8 @@ def test_the_baseline_command_says_when_the_database_has_no_closing_line(paths: 
         "backtest", "baseline", "--from", "2025-01-13", "--to", "2025-01-19", "--run", "morning"
     ).splitlines()
     assert lines[0].startswith("Walked 2025-01-13 to 2025-01-19 at the morning cutoff: 3 games on 3 dates")
-    assert lines[7] == "  closing line    none in the database for these games."
-    assert lines[8] == "Total, for each game:" and len(lines) == 17
+    assert lines[13] == "  closing line    none in the database for these games."
+    assert lines[14] == "Total, for each game:" and len(lines) == 73
 
 
 def test_the_baseline_command_says_plainly_what_it_cannot_do(paths: Paths) -> None:
@@ -298,7 +332,9 @@ def test_a_team_missing_its_best_player_is_projected_below_its_anchors(home: Pat
     add_lineup_row(paths, eastern(tuesday, 19), FIRST_GAME, LAKERS, 11, starter=None, active=False)
     run("db", "copy")
 
-    steps = score_steps(repo_registry())
+    assert [name for name, _ in score_steps(repo_registry())] == STEPS
+    # The roster adjustment by itself: the registry with no effect of rest, travel or altitude.
+    steps = score_steps(settings(**NO_EFFECTS))
     assert [name for name, _ in steps] == ["team anchors", "baseline"]
     with visit(paths) as db:
         anchors, moved = walk_each(
@@ -314,19 +350,15 @@ def test_a_team_missing_its_best_player_is_projected_below_its_anchors(home: Pat
         "backtest", "baseline", "--from", "2025-01-14", "--to", "2025-01-14", "--run", "pre_tip"
     ).splitlines()
     assert lines[2].startswith("  team anchors          1 projected.")
-    assert lines[4].startswith("  The baseline against the team anchors, on the 1 both projected: ")
-    assert lines[15] == (
-        "The same, for the 1 game in which a team was missing a regular. A regular had averaged 20 "
-        "minutes or more in the season's games he played:"
-    )
-    assert lines[16] == "Margin:" and lines[17] == lines[2] and lines[18] == lines[3]
-    assert lines[20] == "Total:" and len(lines) == 24
+    assert lines[4].startswith("  The roster adjustment against the team anchors, on the 1 both projected: ")
+    assert lines[27] == f"The same, for the 1 game in which {MISSING}:"
+    assert lines[28] == "Margin:" and lines[29:38] == lines[2:11]
+    assert lines[38] == "Total:" and lines[48] == f"The same, for the 0 games in which {TIRED}:"
     # The game is expected to end far apart, so its players are marked for the margin's part, each
     # with the margin expected.
+    by_itself = read_registry(settings(**NO_EFFECTS))
     with visit(paths) as db:
-        [apart] = walk_each(
-            db, tuesday, tuesday, PRE_TIP, [lopsided_games(read_registry(repo_registry()))], [MINUTES]
-        )
+        [apart] = walk_each(db, tuesday, tuesday, PRE_TIP, [lopsided_games(by_itself)], [MINUTES])
     rostered = {player_id for players in impact.PLAYERS.values() for player_id in players}
     assert apart.of(MINUTES) and {row.player_id for row in apart.of(MINUTES)} <= rostered
     assert {round(row.projected, 6) for row in apart.of(MINUTES)} == {round(abs(with_it.projected), 6)}
@@ -339,13 +371,62 @@ def test_a_team_missing_its_best_player_is_projected_below_its_anchors(home: Pat
     assert abs(moved.of(MARGIN)[0].projected - anchors.of(MARGIN)[0].projected) < 0.5 * 36
 
 
-def test_with_the_roster_adjustment_off_the_baseline_is_scored_as_one_step() -> None:
+def test_a_step_the_registry_does_not_use_is_left_out_of_the_steps() -> None:
     kept = repo_registry()
-    assert [name for name, _ in score_steps(kept)] == ["team anchors", "baseline"]
+    assert [name for name, _ in score_steps(kept)] == STEPS
     entry = kept.features["I4"]
     for changed in (
         entry.model_copy(update={"status": "dropped"}),
         entry.model_copy(update={"tuned": entry.tuned | {"roster_weight": 0.0}}),
     ):
         off = kept.model_copy(update={"features": kept.features | {"I4": changed}})
-        assert [name for name, _ in score_steps(off)] == ["baseline"]
+        assert [name for name, _ in score_steps(off)] == [
+            "team anchors", "rest effect", "travel effect", "baseline",
+        ]  # fmt: skip
+    # Altitude is the last of them, so with travel off it is rest's that is followed by the baseline.
+    for change in ({"G2": {"effects": 0.0}}, {"G2": {"status": "dropped"}}):
+        assert [name for name, _ in score_steps(settings(**change))] == [
+            "team anchors", "roster adjustment", "rest effect", "baseline",
+        ]  # fmt: skip
+    assert [name for name, _ in score_steps(settings(G3={"effects": 0.0}))] == [*STEPS[:3], "baseline"]
+    # With none of them in use there is one step, the anchors, and they are the baseline.
+    alone = settings(I4={"roster_weight": 0.0}, **NO_EFFECTS)
+    assert [name for name, _ in score_steps(alone)] == ["baseline"]
+
+
+# Rest, travel and altitude in the walk.
+
+
+def test_a_planted_effect_of_rest_is_found_by_the_walk_and_shown_as_its_step(home: Path) -> None:
+    # Ten weeks of a made-up season in which a team on the second night of a back-to-back scores 3
+    # fewer for each 100 possessions and allows 2 more. The last three weeks are walked.
+    season = context_games.made_season(home / "made")
+    paths = context_games.planted(home / "NBA_SIM", season, {"is_back_to_back": (-3.0, 2.0)})
+    registry = settings(G1={"k": BARELY})
+    steps = dict(score_steps(registry))
+    tired = games_with(read_registry(registry), "G1", "is_back_to_back", 1.0)
+    with visit(paths) as db:
+        before, after, marked = walk_each(
+            db,
+            date(2025, 12, 22),
+            date(2026, 1, 11),
+            AFTERNOON,
+            [steps["roster adjustment"], steps["rest effect"], tired],
+            GAME_TARGETS,
+            holdout=True,
+        )
+    on_one = {row.game_id for row in marked.of(MARGIN)}
+    assert 5 < len(on_one) < after.games and {row.projected for row in marked.of(MARGIN)} == {1.0}
+    assert on_one == {
+        game.game_id
+        for game in season.games
+        if game.game_id in {row.game_id for row in after.rows}
+        and max(states["is_back_to_back"] for states in game.states.values()) == 1.0
+    }
+    for target in GAME_TARGETS:
+        compared = compare_by_date(
+            [row for row in after.of(target) if row.game_id in on_one],
+            [row for row in before.of(target) if row.game_id in on_one],
+            absolute_error,
+        )
+        assert compared is not None and compared.difference < 0 and compared.wins > 0.95

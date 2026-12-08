@@ -19,8 +19,10 @@ from swish.parsers.builders import schedule_context
 from tests.helpers import REPO_ROOT, repo_paths
 
 LAKERS, NUGGETS, KNICKS, CELTICS = 1610612747, 1610612743, 1610612752, 1610612738
+# Three more for the tests of travel, which need arenas north and south of each other.
+BULLS, ROCKETS, HEAT = 1610612741, 1610612745, 1610612748
 # Each team's own arena, by its ID in ref.venues.
-HOME_OF = {LAKERS: 1000069, NUGGETS: 1000046, KNICKS: 30, CELTICS: 17}
+HOME_OF = {LAKERS: 1000069, NUGGETS: 1000046, KNICKS: 30, CELTICS: 17, BULLS: 66, ROCKETS: 215, HEAT: 1000100}
 
 LOADED = datetime(2026, 12, 1, 12, tzinfo=UTC)
 # The columns every loaded row ends with: where it came from and when it was written.
