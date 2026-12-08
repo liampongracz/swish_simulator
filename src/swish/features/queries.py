@@ -826,6 +826,23 @@ LEAGUE_BOX_TOTALS = """
             IS NOT NULL
 """
 
+# C12. Every line of the league's box scores over the games of some seasons before a day, the
+# preseason's and the lines that lack a count left out: the player, his minutes and his counts in the
+# order of swish.features.box_rates.STATS. The parameters are the first and last season and the day.
+LEAGUE_BOX_LINES = """
+    SELECT
+        line.player_id, line.seconds / 60.0,
+        line.points, line.oreb + line.dreb, line.ast, line.fg3m, line.stl, line.blk, line.tov
+    FROM known_player_games AS line
+    WHERE line.season BETWEEN ? AND ?
+        AND line.season_type <> 'preseason'
+        AND line.game_date < ?
+        AND line.seconds > 0
+        AND line.points + line.oreb + line.dreb + line.ast + line.fg3m + line.stl + line.blk + line.tov
+            IS NOT NULL
+    ORDER BY line.game_date, line.game_id, line.player_id
+"""
+
 # B12. The minutes overrides that apply to each player on the two rosters of one game: a cap, a
 # target, or one of each. The parameters are the game and the most minutes an override may give.
 #
@@ -911,6 +928,31 @@ LINES_OF_LEAGUE = f"""
         AND line.season_type <> 'preseason'
         AND line.game_date < ?
     ORDER BY line.game_date, line.game_id, line.team_id, line.player_id
+"""
+
+# B1. Every game a player played in some seasons before a day, the preseason's left out, with the
+# mean of his minutes in the five games he played before it, of those seasons and the one before the
+# first. A game with fewer earlier ones than the least asked for is left out. The parameters are the
+# season before the first, the last season, the day, the least earlier games and the first season.
+MINUTES_AGAINST_LAST_FIVE = """
+    WITH played AS (
+        SELECT line.player_id, line.game_date, line.game_id, line.season, line.seconds / 60.0 AS minutes
+        FROM known_player_games AS line
+        WHERE line.season BETWEEN ? AND ?
+            AND line.season_type <> 'preseason'
+            AND line.game_date < ?
+            AND line.seconds > 0
+    ), expected AS (
+        SELECT season, minutes, avg(minutes) OVER earlier AS usual, count(*) OVER earlier AS games
+        FROM played
+        WINDOW earlier AS (
+            PARTITION BY player_id ORDER BY game_date, game_id ROWS BETWEEN 5 PRECEDING AND 1 PRECEDING
+        )
+    )
+    SELECT usual, minutes
+    FROM expected
+    WHERE games >= ? AND season >= ?
+    ORDER BY usual, minutes
 """
 
 # The players on the two rosters of a game, as they were known at the cutoff.

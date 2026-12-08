@@ -36,6 +36,7 @@ from swish.backtest.entry import (
 )
 from swish.backtest.errors import BacktestError
 from swish.backtest.market import closing_lines, scored_lines
+from swish.backtest.ranges import coverage, end_names, range_ends
 from swish.backtest.scoring import (
     Compared,
     Scored,
@@ -459,6 +460,93 @@ def _stat_by_reference(
         typer.echo(_scored(name, mine, one if missing else Walked(one.run), target, "who played"))
     for name, theirs in zip(names[:2], rows[:2], strict=True):
         typer.echo(_compared(_OURS, name, compare_by_date(rows[2], theirs, absolute_error)))
+
+
+@app.command("ranges")
+def ranges_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = AFTERNOON,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Say how often the baseline's ranges held what happened, over a stretch of past dates.
+
+    For each regular season game from --from to --to, every player on either team's roster as it
+    was known at the run's cutoff is given a 50 percent range and an 80 percent range for his minutes
+    and for his points, rebounds, assists, threes, steals, blocks and turnovers if he plays. Each is
+    set against what those who played did. A 50 percent range should hold half of them, with a
+    quarter below it and a quarter above, and an 80 percent range four fifths, with a tenth on
+    either side. The baseline passes where each is within 3 percentage points.
+
+    A count is a whole number, so it is taken as spread evenly from half below it to half above, and
+    a count on a range's end is partly inside.
+
+    The same is then shown for the players in their first five games back from an absence, and for
+    the players who had played no game of an earlier season, who are mostly rookies.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end, run = _day(first, "--from"), _day(last, "--to"), _run(run)
+    registry = read_registry(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        projectors = [*range_ends(registry), first_games_back(registry), new_players]
+        *ends, back, new = walk_each(db, start, end, run, projectors, PLAYER_TARGETS, holdout=holdout)
+    if not ends[0].games:
+        raise BacktestError(f"No finished regular season game from {start} to {end} is in the database.")
+    if not any(one.rows for one in ends):
+        raise BacktestError(
+            "No range was projected. The registry gives neither how far minutes fall from what was "
+            "expected (B1's miss_scale) nor the spread of each count (C12's spreads), or the database "
+            "has no earlier game to fit them on."
+        )
+    typer.echo(
+        f"Walked {start} to {end} at the {run.replace('_', '-')} cutoff: {ends[0].games:,} games on "
+        f"{ends[0].dates:,} dates, with feature set {registry.feature_set_id}."
+    )
+    typer.echo(
+        "How often each range held what happened, for each player who played. A 50% range should hold "
+        "50%, with 25% below it and 25% above, and an 80% range 80%, with 10% on either side:"
+    )
+    _coverage_table(ends, None)
+    for marked, words in (
+        (back, "players in their first five games back from an absence of three games or more"),
+        (new, "players with no game of an earlier season"),
+    ):
+        keys = {(row.game_id, row.player_id) for row in marked.of(MINUTES)}
+        typer.echo(f"The same, for the {len(keys):,} times {words} played:")
+        if keys:
+            _coverage_table(ends, keys)
+        else:
+            typer.echo("  None in these games.")
+
+
+def _coverage_table(ends: Sequence[Walked], keys: set[tuple[str, int | None]] | None) -> None:
+    """Print, for each statistic, how often each of the ranges held what happened. ``ends`` are the
+    walks of the ranges' ends in the order of ``end_names``, and ``keys`` the games and players to
+    keep, or None for all."""
+    shares = [name.split("_")[1] for name in end_names()[::2]]
+    heading = f"  {'statistic':<12}{'projected':>10}"
+    for share in shares:
+        heading += f"{f'in the {share}%':>13}{'below':>8}{'above':>8}"
+    typer.echo(heading)
+    for target in PLAYER_TARGETS:
+        line, counted = f"  {target:<12}", False
+        for low, high in zip(ends[::2], ends[1::2], strict=True):
+            lows, highs = (
+                [row for row in one.of(target) if keys is None or (row.game_id, row.player_id) in keys]
+                for one in (low, high)
+            )
+            found = coverage(lows, highs, target)
+            if found is None:
+                line += f"{'none':>13}{'':>8}{'':>8}" if counted else f"{0:>10}{'none':>13}{'':>8}{'':>8}"
+            else:
+                line += "" if counted else f"{found.rows:>10,}"
+                line += f"{found.inside:>13.1%}{found.below:>8.1%}{found.above:>8.1%}"
+            counted = True
+        typer.echo(line.rstrip())
 
 
 @app.command("availability")

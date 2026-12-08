@@ -25,6 +25,8 @@ from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass
 
+import numpy as np
+
 from swish.features import fits, queries
 from swish.features.arithmetic import games_ago, layered, recency_weights, tally
 from swish.features.context import Value
@@ -37,6 +39,21 @@ STATS = ("points", "rebounds", "assists", "threes", "steals", "blocks", "turnove
 SEASONS = 2
 # The number in C12's entry that last season's rate is pulled toward the league's by, in minutes.
 PRIOR_K = "prior_k"
+
+
+# The number in C12's entry for whether the spread of each count is given: 1 for yes, 0 for no.
+SPREADS = "spreads"
+
+
+def spread_of(stat: str) -> str:
+    """The name of the value that gives how far one statistic's counts fall from their average, for
+    each one expected."""
+    return f"{stat}_spread"
+
+
+def growth_of(stat: str) -> str:
+    """The name of the value that gives how much that grows with the number expected."""
+    return f"{stat}_spread_growth"
 
 
 def rate_of(stat: str) -> str:
@@ -88,7 +105,69 @@ def _league(asked: Asked) -> tuple[float, ...] | None:
     return asked.known.weekly(("league box rates", season), read)
 
 
-@feature("C12", tuned=(PRIOR_K,))
+@dataclass(frozen=True)
+class Spread:
+    """How far one statistic's counts fall from their average. The squared miss of a count expected
+    to be ``mean`` is ``per_count * mean + growth * mean**2`` on average. ``lines`` is the number of
+    box score lines it was fitted on."""
+
+    per_count: float
+    growth: float
+    lines: int
+
+
+def fit_spread(expected: np.ndarray, counts: np.ndarray) -> Spread | None:
+    """The curve of one statistic's squared misses against the counts expected, through none at
+    none, with each line weighed by one over its expected count. That weight makes the curve give
+    the misses' total exactly. A curve that would bend down, or start below none, is the straight
+    line with the same total. None with nothing expected."""
+    missed = (counts - expected) ** 2
+    one, two, three = (float((expected**power).sum()) for power in (1, 2, 3))
+    total, weighed = float(missed.sum()), float((expected * missed).sum())
+    if one <= 0:
+        return None
+    bend = one * three - two * two
+    per_count = (total * three - two * weighed) / bend if bend > 0 else 0.0
+    growth = (one * weighed - two * total) / bend if bend > 0 else 0.0
+    if bend <= 0 or growth < 0 or per_count <= 0:
+        per_count, growth = total / one, 0.0
+    return Spread(round(per_count, fits.DECIMALS), round(growth, fits.DECIMALS), len(expected))
+
+
+def _spreads(asked: Asked) -> tuple[Spread | None, ...] | None:
+    """The spread of each statistic over the league's lines of this season and last, as of the
+    latest Monday. None before any game.
+
+    What was expected of a player in a game is a stand-in for the baseline's line: his minutes in it
+    times his rate over his other games of the two seasons, pulled toward the league's by k minutes.
+    """
+    season, k = asked.game.season, fits.penalty_of(asked)
+
+    def read() -> tuple[Spread | None, ...] | None:
+        rows = asked.known.rows(
+            queries.LEAGUE_BOX_LINES, [season - SEASONS + 1, season, refit_day(asked.cutoff)]
+        )
+        if not rows:
+            return None
+        lines = np.asarray(rows, dtype=float)
+        _, player = np.unique(lines[:, 0], return_inverse=True)
+        minutes, counts = lines[:, 1], lines[:, 2:]
+        his_minutes = np.bincount(player, weights=minutes)[player]
+        found = []
+        for place in range(len(STATS)):
+            mine = counts[:, place]
+            his = np.bincount(player, weights=mine)[player]
+            league = float(mine.sum()) / float(minutes.sum())
+            # A player with this one game and no pull has no other game: he is given the league's.
+            others = his_minutes - minutes + k
+            rate = np.where(others > 0, (his - mine + k * league) / np.where(others > 0, others, 1.0), league)
+            found.append(fit_spread(rate * minutes, mine))
+        return tuple(found)
+
+    return asked.known.weekly(("box spreads", season, k), read)
+
+
+@feature("C12", tuned=(PRIOR_K, SPREADS))
 def box_rates(asked: Asked) -> Iterator[Value]:
     """Per-minute box rates: what each player on the two rosters does for each minute he plays.
 
@@ -97,7 +176,17 @@ def box_rates(asked: Asked) -> Iterator[Value]:
     his rate last season by k minutes. Last season's is pulled toward the league's by ``prior_k``
     minutes. The sample is the minutes behind the rate, the priors' among them. A value is missing
     only before the league has played a game and he has none of his own.
+
+    Where the registry has ``spreads`` in use there are the league's ``points_spread`` and
+    ``points_spread_growth``, and the same for each other statistic, fitted each Monday: the squared
+    miss of a count expected to be m is ``spread * m + growth * m**2`` on average. The baseline draws
+    each count from them for its range.
     """
+    if asked.tuned(SPREADS) != 0:
+        for stat, fitted in zip(STATS, _spreads(asked) or (), strict=False):
+            if fitted is not None:
+                yield asked.value(spread_of(stat), fitted.per_count, sample=float(fitted.lines))
+                yield asked.value(growth_of(stat), fitted.growth, sample=float(fitted.lines))
     season, half_life = asked.game.season, asked.settings.half_life_games
     k, prior_k = fits.penalty_of(asked), asked.tuned(PRIOR_K)
     league = _league(asked)

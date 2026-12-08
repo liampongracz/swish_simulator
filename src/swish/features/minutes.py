@@ -86,6 +86,19 @@ CLOSE = "under_10"
 # Above them a player nearly always enters, whatever the margin.
 DEEP_RANKS = ((9, "9_to_10"), (11, "11_to_12"), (13, "13_or_more"))
 _ENTERS_MORE, _MARGIN_SHARE = "likelier_", "margin_share_"
+# How far a player's minutes fall from what was expected of him is given by how many were expected,
+# in bands named by the minutes in them, and at these percents of the games, lowest first.
+MISS_BANDS = ((12.0, "12_to_19"), (20.0, "20_to_27"), (28.0, "28_or_more"))
+FEW_MINUTES = "under_12"
+MISS_PERCENTS = tuple(range(5, 100, 5))
+# What is expected of him, for the fit, is the mean of the last five games he played, and a game
+# counts once he has played this many before it. A band with fewer games than the least gives nothing.
+MISS_EARLIER_GAMES = 3
+MISS_LEAST_GAMES = 20
+# B1's tuned number the misses are multiplied by. The baseline's minutes miss by less than the last
+# five games' mean does.
+MISS_SCALE = "miss_scale"
+_MISS = "miss_"
 # B2's tuned number for whether the baseline takes a player's role from the projected five, and the
 # name of the value that says so.
 PROJECTED_ROLE = "projected_role"
@@ -181,6 +194,22 @@ def margin_band(margin: float) -> int:
     """The band of a final margin, either way: 0 for a close game, then one more for each start of
     ``MARGIN_BANDS`` it is at or past."""
     return sum(1 for start, _ in MARGIN_BANDS if start <= abs(margin))
+
+
+def miss_names() -> tuple[str, ...]:
+    """The bands of expected minutes, fewest first."""
+    return (FEW_MINUTES, *(name for _, name in MISS_BANDS))
+
+
+def miss_band(minutes: float) -> str:
+    """The band of a number of expected minutes."""
+    return miss_names()[sum(1 for start, _ in MISS_BANDS if start <= minutes)]
+
+
+def miss_at(band: str, percent: int) -> str:
+    """The name of the value that gives how far the minutes of a player expected to play that many
+    fall from them, at one percent of the games."""
+    return f"{_MISS}{band}_at_{percent:02d}"
 
 
 def deep_group(rank: float) -> str | None:
@@ -370,7 +399,49 @@ def _fit_entry(asked: Asked) -> _Entry:
     return _Entry(found, likelier)
 
 
-@feature("B1", tuned=("offseason_games", ENTER_BY_RANK, ENTRY_K, ENTER_BY_MARGIN))
+def quantile(ordered: Sequence[float], share: float) -> float:
+    """The number that a share of some numbers, given lowest first, are at or below, read between the
+    two nearest of them."""
+    place = share * (len(ordered) - 1)
+    low = math.floor(place)
+    high = min(low + 1, len(ordered) - 1)
+    return ordered[low] + (place - low) * (ordered[high] - ordered[low])
+
+
+def _fit_misses(asked: Asked) -> dict[str, tuple[int, tuple[float, ...]]]:
+    """How far a player's minutes fell from what was expected of him, by band of expected minutes,
+    over the league's games of this season and last before the latest Monday: the number of games in
+    the band, and the miss at each of ``MISS_PERCENTS``.
+
+    The feature builder doesn't have the baseline's own projections of past games, so what was
+    expected is a stand-in: the mean of the last five games he played. A band's misses are taken from
+    their own mean, so that they are spread around none, and multiplied by ``miss_scale``.
+    """
+    season, scale = asked.game.season, asked.tuned(MISS_SCALE)
+    first = season - SEASONS + 1
+    rows = asked.known.rows(
+        queries.MINUTES_AGAINST_LAST_FIVE,
+        [first - 1, season, refit_day(asked.cutoff), MISS_EARLIER_GAMES, first],
+    )
+    by_band: defaultdict[str, list[float]] = defaultdict(list)
+    for usual, minutes in rows:
+        by_band[miss_band(usual)].append(minutes - usual)
+    found = {}
+    for band, misses in by_band.items():
+        if len(misses) >= MISS_LEAST_GAMES:
+            middle = sum(misses) / len(misses)
+            ordered = sorted(miss - middle for miss in misses)
+            found[band] = (
+                len(misses),
+                tuple(
+                    round(scale * quantile(ordered, percent / 100), fits.DECIMALS)
+                    for percent in MISS_PERCENTS
+                ),
+            )
+    return found
+
+
+@feature("B1", tuned=("offseason_games", ENTER_BY_RANK, ENTRY_K, ENTER_BY_MARGIN, MISS_SCALE))
 def recent_minutes(asked: Asked) -> Iterator[Value]:
     """Recent minutes: how long each player on the two rosters has been playing, and how often.
 
@@ -390,8 +461,18 @@ def recent_minutes(asked: Asked) -> Iterator[Value]:
     Where it also has ``enter_by_margin`` in use, ``likelier_<ranks>_in_<margin>`` is how many times
     likelier than usual a player at those ranks has been to enter a game that ended that far apart:
     a bench empties in a blowout. It is given for the ranks from 9 down, and is the league's.
+
+    ``miss_<minutes>_at_<percent>`` is the league's too, fitted each Monday: how far the minutes of
+    a player expected to play that many fell from them, at that percent of the games, lowest first.
+    The baseline draws a player's minutes from it for the range of each statistic. It is left out
+    where ``miss_scale`` is 0.
     """
     game, k = asked.game, fits.penalty_of(asked)
+    if asked.tuned(MISS_SCALE) != 0:
+        key = ("minutes misses", game.season, asked.tuned(MISS_SCALE))
+        for band, (games, misses) in sorted(asked.known.weekly(key, lambda: _fit_misses(asked)).items()):
+            for percent, miss in zip(MISS_PERCENTS, misses, strict=True):
+                yield asked.value(miss_at(band, percent), miss, sample=float(games))
     if asked.tuned(ENTER_BY_RANK) != 0:
         key = ("entry by rank", game.season, asked.tuned(ENTRY_K))
         fitted = asked.known.weekly(key, lambda: _fit_entry(asked))

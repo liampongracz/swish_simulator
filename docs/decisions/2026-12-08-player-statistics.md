@@ -25,7 +25,7 @@ Decided 2026-12-08, for the first part of baseline step 1.5 (step 1.5a). The cod
    and draft slot (P5) in place of the league's rate. It needs a view over the players' own details,
    which no feature has read yet.
 3. **1.5c:** the spread of each count around its average, and how often the 50 and 80 percent
-   ranges hold what a player did.
+   ranges hold what a player did. It is built: see [the range of a line](2026-12-08-the-range-of-a-line.md).
 
 The averages come first because the other two are measured against them: a prior is kept only if it
 lowers the error of the new players' lines, and a range is only as good as its middle.

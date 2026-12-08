@@ -21,7 +21,11 @@ from swish.features.minutes import (
     entry_of,
     high_end,
     in_order,
+    miss_at,
+    miss_band,
+    miss_names,
     more_of,
+    quantile,
     standing,
     starter_of,
     starts_without,
@@ -665,6 +669,81 @@ def test_the_chance_by_rank_is_left_out_when_the_registry_switches_it_off(paths:
     lakers_played(paths, *ENTRY_GAMES)
     names = {value.name for value in build(paths, enter_by_rank=0.0).of("B1")}
     assert names == {"minutes", "spread", "high_minutes", "entered_share"}
+
+
+# B1: how far minutes fall from what was expected.
+
+# A Celtic who is on neither roster tonight. His minutes go round the same five numbers.
+CYCLE, SOMEONE = (20, 25, 30, 35, 40), 501
+
+
+def cycled(paths: Paths, games: int, first: date = date(2025, 11, 1)) -> None:
+    """Games on every other day from ``first``, in which one player's minutes go round ``CYCLE``."""
+    for place in range(games):
+        game_id = f"00225007{place:02d}"
+        add_game(paths, game_id, date.fromordinal(first.toordinal() + 2 * place), CELTICS, KNICKS)
+        add_player_game(paths, game_id, SOMEONE, CELTICS, seconds=CYCLE[place % 5] * 60)
+
+
+def test_a_miss_is_how_far_minutes_fell_from_the_mean_of_the_last_five_games(paths: Paths) -> None:
+    cycled(paths, 25)
+    context = build(paths, miss_scale=1.0)
+    # From his sixth game on the mean of his last five is 30, so he is expected to play 28 or more,
+    # and his 20 misses are -10, -5, 0, 5 and 10, four times each. Their mean is none.
+    at = {
+        percent: context.number("B1", miss_at("28_or_more", percent)) or 0.0 for percent in range(5, 100, 5)
+    }
+    assert (at[5], at[25], at[50], at[75], at[95]) == (-10.0, -5.0, 0.0, 5.0, 10.0)
+    # A fifth of the way up is 3.8 places into the 20, between the last -10 and the first -5.
+    assert at[20] == pytest.approx(-6.0) and at[80] == pytest.approx(6.0)
+    assert list(at.values()) == sorted(at.values())
+    [lowest] = [value for value in context.of("B1") if value.name == miss_at("28_or_more", 5)]
+    assert (lowest.sample, lowest.team_id, lowest.player_id) == (20.0, None, None)
+    # His fourth and fifth games had three and four before them, whose means are 25 and 27.5. Two
+    # games are too few for their band, and his first three had too few before them to count.
+    names = {value.name for value in context.of("B1") if value.name.startswith("miss_")}
+    assert names == {miss_at("28_or_more", percent) for percent in range(5, 100, 5)}
+
+
+def test_the_misses_are_multiplied_by_the_registrys_scale_and_left_out_at_none(paths: Paths) -> None:
+    cycled(paths, 25)
+    halved = build(paths, miss_scale=0.5)
+    assert halved.number("B1", miss_at("28_or_more", 95)) == 5.0
+    assert halved.number("B1", miss_at("28_or_more", 20)) == pytest.approx(-3.0)
+    off = build(paths, miss_scale=0.0)
+    assert not [value for value in off.of("B1") if value.name.startswith("miss_")]
+
+
+def test_a_bands_misses_are_taken_from_their_own_mean_and_are_as_of_the_latest_monday(paths: Paths) -> None:
+    # With 24 games the last 19 count for the band, one short. A 25th on Monday the 19th of January
+    # waits for the next Monday.
+    cycled(paths, 24)
+    add_game(paths, "0022500799", date(2026, 1, 19), CELTICS, KNICKS)
+    add_player_game(paths, "0022500799", SOMEONE, CELTICS, seconds=45 * 60)
+    assert build(paths, miss_scale=1.0).number("B1", miss_at("28_or_more", 50)) is None
+    # One on Sunday the 18th counts. He plays 45 minutes where 30 were expected, so the 20 misses
+    # are -10, -5, 0 and 5 four times each, 10 three times and 15. Their mean is 0.25, which is taken
+    # from each.
+    add_game(paths, "0022500798", date(2026, 1, 18), CELTICS, KNICKS)
+    add_player_game(paths, "0022500798", SOMEONE, CELTICS, seconds=45 * 60)
+    context = build(paths, miss_scale=1.0)
+    assert context.number("B1", miss_at("28_or_more", 50)) == -0.25
+    assert context.number("B1", miss_at("28_or_more", 5)) == -10.25
+    assert context.number("B1", miss_at("28_or_more", 95)) == pytest.approx(9.75 + 0.05 * 5)
+
+
+def test_the_bands_of_expected_minutes_and_the_names_of_their_values() -> None:
+    assert miss_names() == ("under_12", "12_to_19", "20_to_27", "28_or_more")
+    assert [miss_band(minutes) for minutes in (0.0, 11.9, 12.0, 19.9, 20.0, 27.9, 28.0, 40.0)] == [
+        "under_12", "under_12", "12_to_19", "12_to_19", "20_to_27", "20_to_27", "28_or_more", "28_or_more",
+    ]  # fmt: skip
+    assert (
+        miss_at("under_12", 5) == "miss_under_12_at_05"
+        and miss_at("28_or_more", 95) == "miss_28_or_more_at_95"
+    )
+    assert quantile([1.0, 2.0, 4.0], 0.0) == 1.0 and quantile([1.0, 2.0, 4.0], 1.0) == 4.0
+    assert quantile([1.0, 2.0, 4.0], 0.5) == 2.0 and quantile([1.0, 2.0, 4.0], 0.75) == 3.0
+    assert quantile([7.0], 0.3) == 7.0
 
 
 # B1: who enters, by how far apart the game ends.
