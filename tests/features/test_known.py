@@ -22,6 +22,7 @@ from tests.features.helpers import (
     add_game,
     add_injury_row,
     add_lineup_row,
+    add_override,
     add_player_game,
     add_roster_spell,
     database,
@@ -104,6 +105,26 @@ def test_a_lineup_known_at_the_cutoff_is_read_and_one_a_second_later_is_not(path
     assert known_rows(paths, cutoff, sql) == [("expected",)]
     assert known_rows(paths, cutoff + SECOND, sql) == [("expected",), ("confirmed",)]
     assert known_rows(paths, cutoff - SECOND, sql) == []
+
+
+def test_an_override_is_read_from_the_second_it_is_entered_until_it_is_withdrawn_or_expires(
+    paths: Paths,
+) -> None:
+    entered = eastern(GAME_DAY, 16)
+    hour = SECOND * 3600
+    # One stands until it expires at 7 PM, one is withdrawn at 5 PM, and one is a what-if's draft.
+    stands = add_override(paths, entered, 2544, 0.0, expires_at=entered + 3 * hour)
+    withdrawn = add_override(paths, entered, 2545, 1.0, withdrawn_at=entered + hour)
+    add_override(paths, entered, 2546, 0.5, draft=True)
+
+    sql = "SELECT override_id FROM known_overrides ORDER BY override_id"
+    assert known_rows(paths, entered - SECOND, sql) == []
+    assert known_rows(paths, entered, sql) == [(stands,), (withdrawn,)]
+    # A run with a cutoff before the withdrawal still applies it, and one at it or after doesn't.
+    assert known_rows(paths, entered + hour - SECOND, sql) == [(stands,), (withdrawn,)]
+    assert known_rows(paths, entered + hour, sql) == [(stands,)]
+    assert known_rows(paths, entered + 3 * hour - SECOND, sql) == [(stands,)]
+    assert known_rows(paths, entered + 3 * hour, sql) == []
 
 
 def test_a_player_is_on_the_roster_from_the_second_his_arrival_is_known_until_his_leaving_is(

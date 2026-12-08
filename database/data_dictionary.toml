@@ -783,6 +783,26 @@ description = "What changed from the previous version, as the registry file says
 cache_path = "Folder of cached Parquet feature files, below the data folder"
 created_at = "When the row was written"
 
+[model.overrides]
+about = "One row per manual override: something the user tells the model that the data doesn't know yet, such as a game-time decision. A saved row is never deleted or changed. A correction withdraws it and saves a new one, so every run's record points at exactly what it used. A run applies an override entered at or before its cutoff that hadn't been withdrawn or expired by then and isn't a draft."
+key = ["override_id"]
+
+[model.overrides.columns]
+override_id = "Sequential ID"
+game_id = "The game it is for. Null for every game the player has until it expires"
+team_id = "Team, if the override is for a whole team"
+player_id = "Player, if any"
+override_type = "availability, minutes_cap, minutes_target, starter, usage_shift or note: an override_type in ref.codes"
+value = "Numeric value. For availability, the chance of playing from 0 to 1, which replaces the model's"
+value_text = "Text value, if any"
+reason = "Why it was entered"
+entered_at = "When it was saved, which is when it was known. The system stamps it"
+expires_at = "When it stops applying. An override for one game expires at the game's tip"
+is_active = "False once withdrawn. It is the newest state, so a run at a cutoff reads withdrawn_at instead"
+withdrawn_at = "When it was withdrawn. Null while in force. A run with an earlier cutoff still applies it"
+source = "Where the information came from: news_report, team, own_read or other: an override_source in ref.codes"
+is_draft = "True for a row made only for a what-if run. A draft is never applied to a live run"
+
 [api.game_context]
 about = "One row per game with what the schedule says of it: when and where it is played, and how rested each team is and how far it has come. The feature builder and the UI read it. It holds nothing from the market schema and nothing a game's result adds."
 key = ["game_id"]

@@ -160,6 +160,23 @@ _ROSTERS = KnownView(
     """,
 )
 
+_OVERRIDES = KnownView(
+    "known_overrides",
+    "Every saved manual override in force at the cutoff: entered at or before it, and not withdrawn or "
+    "expired by then. No draft.",
+    """
+    CREATE OR REPLACE TEMP VIEW known_overrides AS
+    SELECT
+        override_id, game_id, team_id, player_id, override_type, value, value_text, entered_at,
+        expires_at
+    FROM model.overrides
+    WHERE NOT is_draft
+      AND entered_at <= getvariable('known_cutoff')
+      AND (withdrawn_at IS NULL OR withdrawn_at > getvariable('known_cutoff'))
+      AND expires_at > getvariable('known_cutoff')
+    """,
+)
+
 # In the order they are made: a view that reads another comes after it.
 KNOWN_VIEWS: tuple[KnownView, ...] = (
     _SCHEDULE,
@@ -170,6 +187,7 @@ KNOWN_VIEWS: tuple[KnownView, ...] = (
     _INJURY_REPORTS,
     _LINEUPS,
     _ROSTERS,
+    _OVERRIDES,
 )
 
 # The feature sets.
@@ -626,6 +644,63 @@ DRESSED_AND_AVAILABLE = f"""
         AND line.status IN ('played', 'dnp_coach')
 """
 
+# A6. The availability override that applies to each player on the two rosters of one game, and
+# whether the team's posted lineup has overtaken it.
+#
+# - An override applies to the game if it names the game, or names none and doesn't expire before the
+#   tip. One that names the game outranks one that doesn't, and between two alike the later entry
+#   stands, which is how a new entry replaces an old one.
+# - It is overtaken if the lineups file changed what it says of the player after the override was
+#   entered: whether he is active, or whether he is in a confirmed five. What the file said before
+#   the entry was there for the user to see.
+AVAILABILITY_OVERRIDES = """
+    WITH said AS (
+        SELECT
+            player_id, known_at, is_active,
+            lineup_type = 'confirmed' AND coalesce(is_starter, FALSE) AS is_confirmed_starter
+        FROM known_lineups
+        WHERE game_id = $1 AND lineup_type <> 'actual'
+    ),
+    changes AS (
+        SELECT
+            player_id, known_at, is_active, is_confirmed_starter,
+            row(is_active, is_confirmed_starter) IS DISTINCT FROM lag(row(is_active, is_confirmed_starter))
+                OVER (PARTITION BY player_id ORDER BY known_at) AS is_change
+        FROM said
+    ),
+    posted AS (
+        SELECT
+            player_id,
+            max(known_at) FILTER (WHERE is_change) AS changed_at,
+            arg_max(is_active IS NOT NULL OR is_confirmed_starter, known_at) AS says_something
+        FROM changes
+        GROUP BY player_id
+    ),
+    applying AS (
+        SELECT roster.team_id, roster.player_id, override.value, override.entered_at
+        FROM known_schedule AS game
+        JOIN known_rosters AS roster ON roster.team_id IN (game.home_team_id, game.away_team_id)
+        JOIN known_overrides AS override ON override.player_id = roster.player_id
+        WHERE game.game_id = $1
+          AND override.override_type = 'availability'
+          AND override.value BETWEEN 0 AND 1
+          AND (
+              override.game_id = game.game_id
+              OR (override.game_id IS NULL AND (game.tip_at IS NULL OR override.expires_at >= game.tip_at))
+          )
+        QUALIFY row_number() OVER (
+            PARTITION BY roster.player_id
+            ORDER BY override.game_id IS NOT NULL DESC, override.entered_at DESC, override.override_id DESC
+        ) = 1
+    )
+    SELECT
+        applying.team_id, applying.player_id, applying.value,
+        coalesce(posted.says_something AND posted.changed_at > applying.entered_at, FALSE) AS is_overtaken
+    FROM applying
+    LEFT JOIN posted USING (player_id)
+    ORDER BY applying.team_id, applying.player_id
+"""
+
 # B1 and B2. For each player on a roster of the games named: every box score line that lists him, of
 # the games' season and the one before, the preseason's left out, oldest first. A line has the
 # seconds he played, none for a player who didn't, whether he started, and whether he was available.
@@ -915,6 +990,28 @@ FORGET: tuple[Forget, ...] = (
             "known_from",
             "loaded_at",
         ),
+    ),
+    Forget(
+        "model.overrides",
+        "An override entered after the cutoff wasn't entered yet, and one withdrawn after it was still "
+        "in force.",
+        gone=f"entered_at {_LEARNED_LATER}",
+        emptied=f"withdrawn_at {_LEARNED_LATER}",
+        kept=(
+            "override_id",
+            "game_id",
+            "team_id",
+            "player_id",
+            "override_type",
+            "value",
+            "value_text",
+            "reason",
+            "entered_at",
+            "expires_at",
+            "source",
+            "is_draft",
+        ),
+        put_back=(("is_active", "TRUE"),),
     ),
 )
 
