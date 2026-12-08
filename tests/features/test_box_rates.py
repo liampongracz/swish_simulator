@@ -3,12 +3,13 @@
 from datetime import date, datetime
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from swish.common import Paths
 from swish.db import visit
 from swish.features import Context, build_context, read_registry
-from swish.features.box_rates import STATS, rate_of
+from swish.features.box_rates import STATS, Spread, fit_spread, growth_of, rate_of, spread_of
 from swish.features.leaks import check
 from tests.features.helpers import (
     CELTICS,
@@ -81,7 +82,9 @@ def test_a_rate_is_a_players_count_over_his_minutes_pulled_toward_the_leagues(pa
     for stat, count in counts.items():
         assert rate(context, stat) == pytest.approx((count + K * count / 90) / (60 + K), abs=1e-6)
     names = {value.name for value in context.of("C12") if value.player_id == LEBRON}
-    assert names == {rate_of(stat) for stat in STATS} and len(context.of("C12")) == 3 * len(STATS)
+    assert names == {rate_of(stat) for stat in STATS}
+    # Three players' rates, and the league's two numbers for the spread of each statistic.
+    assert len(context.of("C12")) == 3 * len(STATS) + 2 * len(STATS)
     # The sample is the minutes behind the rate, the prior's among them.
     [points] = [v for v in context.of("C12") if v.player_id == LEBRON and v.name == rate_of("points")]
     assert points.sample == pytest.approx(60 + K)
@@ -144,6 +147,48 @@ def test_the_leagues_rate_is_as_of_the_latest_monday_and_his_own_is_up_to_the_cu
     assert rate(context) == pytest.approx((90 + K * 60 / 90) / (90 + K), abs=1e-6)
     # Nikola's own games are the same, and the league's rate waits for the next Monday.
     assert rate(context, player_id=NIKOLA) == pytest.approx((12 + K * 60 / 90) / (30 + K), abs=1e-6)
+
+
+def test_a_spread_is_the_curve_of_squared_misses_against_the_counts_expected() -> None:
+    # Three lines expected to be 1, 2 and 4, each missed by just what a curve of 1.5 for each count
+    # expected and a quarter of its square gives: the fit finds the curve.
+    expected = np.array([1.0, 2.0, 4.0])
+    misses = np.sqrt(1.5 * expected + 0.25 * expected**2)
+    assert fit_spread(expected, expected + misses) == Spread(1.5, 0.25, 3)
+    assert fit_spread(expected, expected - misses) == Spread(1.5, 0.25, 3)
+    # Misses that shrink as more is expected would bend the curve down. It is then the straight line
+    # with the same total: squared misses of 4, 1 and 0 over 7 expected.
+    assert fit_spread(expected, expected + np.array([2.0, 1.0, 0.0])) == Spread(round(5 / 7, 6), 0.0, 3)
+    assert fit_spread(np.array([0.0]), np.array([0.0])) is None
+
+
+def test_the_leagues_spread_is_fitted_on_what_each_players_other_games_say_of_each_game(paths: Paths) -> None:
+    this_season(paths)
+    context = build(paths)
+    # The league scores 60 points in 90 minutes. For each line, the player's other games give his
+    # rate, pulled by 30 minutes: LeBron's 30 points were expected to be (18 + 20) / 60 * 30 = 19,
+    # his 18 to be (30 + 20) / 60 * 30 = 25, and Nikola's 12 to be 20 / 30 * 30 = 20. They missed by
+    # 11, 7 and 8. The misses shrink as more is expected, so the spread is the straight line:
+    # (121 + 49 + 64) / (19 + 25 + 20).
+    assert context.number("C12", spread_of("points")) == pytest.approx(234 / 64, abs=1e-6)
+    assert context.number("C12", growth_of("points")) == 0.0
+    [value] = [value for value in context.of("C12") if value.name == spread_of("points")]
+    assert (value.sample, value.team_id, value.player_id) == (3.0, None, None)
+    # With no pull a player's one game has no other to go by, and he is given the league's rate.
+    alone = build(paths, k=0.0)
+    # LeBron's 30 were expected to be 18, his 18 to be 30, and Nikola's 12 to be 20.
+    assert alone.number("C12", spread_of("points")) == pytest.approx((144 + 144 + 64) / 68, abs=1e-6)
+
+
+def test_the_spreads_are_as_of_the_latest_monday_and_can_be_switched_off(paths: Paths) -> None:
+    this_season(paths)
+    before = build(paths).number("C12", spread_of("points"))
+    game(paths, "0022500600", date(2026, 1, 19))
+    add_box_line(paths, "0022500600", LEBRON, LAKERS, 30, points=42)
+    assert build(paths).number("C12", spread_of("points")) == before
+    off = build(paths, spreads=0.0)
+    assert len(off.of("C12")) == 3 * len(STATS)
+    assert off.number("C12", spread_of("points")) is None
 
 
 def test_box_rates_read_nothing_from_after_the_cutoff(paths: Paths) -> None:

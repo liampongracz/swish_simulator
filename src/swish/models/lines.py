@@ -8,7 +8,7 @@ he does for each minute (C12): his points, rebounds, assists, threes, steals, bl
 Like his minutes, the line is for a game he plays in, and his chance of entering is beside it.
 
 The spread of each count around these averages, which the ranges and the props are priced from,
-comes with the rest of step 1.5.
+is in ``swish.models.ranges``.
 """
 
 from dataclasses import dataclass

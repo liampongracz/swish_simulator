@@ -92,7 +92,10 @@ a player's minutes did nothing for the games expected to end far apart and is sw
 Step 1.5, player statistics, has begun (step 1.5a): what each player does for each minute he plays
 (C12), from this season's games pulled toward last season's and the league's, and his box score line
 as his minutes times each rate. `swish backtest stats` scores his points, rebounds, assists, threes,
-steals, blocks and turnovers against his season average and his last five games.
+steals, blocks and turnovers against his season average and his last five games. The range of each
+is built too (step 1.5c): how far a player's minutes fall from what was expected and the spread of
+each count give the chance of every count, and `swish backtest ranges` says how often the 50 and 80
+percent ranges held what happened.
 
 The backtest has its first slice (step FB4): it walks past dates one at a time, each projected from what
 was known at the cutoff, scores the naive references, and compares two versions by resampling game

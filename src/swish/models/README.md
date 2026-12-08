@@ -6,7 +6,7 @@ The baseline, minutes and possession models: fitting and loading.
 - May import from: common, db and features.
 - Reads nothing from the market schema, and no view or macro built on it. The models never see betting lines, and `tests/test_market_wall.py` holds that.
 
-**Status:** the first parts of the baseline, built as steps 1.1, 1.3a to 1.3e, 1.4 and 1.5a of the feature
+**Status:** the first parts of the baseline, built as steps 1.1, 1.3a to 1.3e, 1.4, 1.5a and 1.5c of the feature
 builder's steps. It gives a game's two scores from the team anchors in the game's context, moved
 for who is expected to play, and each
 player's minutes from his full-strength minutes, the shifts for teammates who may sit, his role, his
@@ -15,14 +15,16 @@ night, scaled to the team's total and held to the team's usual minutes by positi
 the five each team is projected to start, each player's chance of starting, and his chance of
 entering a game he is available for. Once a team has posted its lineup, its active list replaces the
 chance of playing and its confirmed five replaces the projected five. Each player's box score line
-is his minutes times what he does for each minute.
+is his minutes times what he does for each minute, and each statistic has a 50 and an 80 percent range
+around it.
 Nothing is fitted here yet: the anchors and the chance of playing are fitted in `swish.features`.
 The choices made are in [the team anchors](../../../docs/decisions/2026-12-05-the-team-anchors.md),
 [minutes](../../../docs/decisions/2026-12-06-minutes.md),
 [who starts](../../../docs/decisions/2026-12-07-who-starts.md),
 [who enters](../../../docs/decisions/2026-12-07-who-enters.md),
-[posted lineups](../../../docs/decisions/2026-12-08-posted-lineups.md) and
-[player statistics](../../../docs/decisions/2026-12-08-player-statistics.md).
+[posted lineups](../../../docs/decisions/2026-12-08-posted-lineups.md),
+[player statistics](../../../docs/decisions/2026-12-08-player-statistics.md) and
+[the range of a line](../../../docs/decisions/2026-12-08-the-range-of-a-line.md).
 
 ```python
 from swish.features import build_context
@@ -51,3 +53,4 @@ for player in projected_starters(context):
 | `entry.py` | `entry_chances`: each rostered player's chance of entering a game he is available for: the league's chance (B1) for his band of games entered at his rank by standing among the teammates who can play, a teammate ahead of him counted by his chance of playing. A confirmed starter (A5) is sure to enter. Given the chance of each band of margin, a player ninth or lower in that order has his chance multiplied by how much likelier such a player is to enter in each (B1), and held to 1. `chance_at` reads the chance at a rank between two whole ones. |
 | `margin.py` | `margin_chances`: the chance that a game expected to end a number of points apart ends under 10 apart, 10 to 19, 20 to 29, or 30 or more, either way, from a bell curve as wide as the league's margins fall from the team ratings (I1's `margin_spread`). |
 | `lines.py` | `player_lines`: each player's box score line if he plays: his minutes from `player_minutes` times his points, rebounds, assists, threes, steals, blocks and turnovers for each minute (C12), with his chance of entering beside it. A statistic the context has no rate for is left out. |
+| `ranges.py` | `player_ranges`: what each player's line may be if he plays. `drawn_minutes` gives twenty numbers of minutes he may play, each as likely as the next, from how far minutes fall from what was expected (B1). `count_chances` gives the chance of every whole count of a statistic over those minutes, from his rate and the statistic's spread (C12). `PlayerRanges.middle` is the middle share of them, the 50 or the 80 percent range, with ends that fall between whole counts. Nothing is drawn at random. |
