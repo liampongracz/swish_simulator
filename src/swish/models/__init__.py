@@ -3,7 +3,8 @@
 So far the baseline's first parts: a game's two scores from the team anchors, each player's minutes
 scaled to the team's total, the five each team is projected to start, each player's chance of
 entering a game he is available for, what a team's posted lineup settles of all three, and how far
-a team's rating moves for who is expected to play.
+a team's rating moves for who is expected to play. With them is each player's box score line: his
+minutes times what he does for each minute.
 """
 
 from swish.models.baseline import (
@@ -16,6 +17,7 @@ from swish.models.baseline import (
     team_scores,
 )
 from swish.models.entry import chance_at, entry_chances
+from swish.models.lines import PlayerLine, player_lines
 from swish.models.margin import margin_chances
 from swish.models.playing import chances_of_playing, confirmed_fives
 from swish.models.roster import Shift, roster_shifts, roster_weight
@@ -23,6 +25,7 @@ from swish.models.starters import Candidate, PlayerStart, projected_starters, st
 
 __all__ = [
     "Candidate",
+    "PlayerLine",
     "PlayerMinutes",
     "PlayerStart",
     "Shift",
@@ -34,6 +37,7 @@ __all__ = [
     "expected_minutes",
     "margin_bands",
     "margin_chances",
+    "player_lines",
     "player_minutes",
     "projected_starters",
     "roster_shifts",
