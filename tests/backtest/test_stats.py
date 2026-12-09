@@ -162,21 +162,26 @@ def test_the_stats_command_scores_each_statistic_against_the_season_average_and_
 def test_the_tune_command_can_list_a_features_settings_by_a_statistic(paths: Paths) -> None:
     run("db", "copy")
     # The registry's own two numbers are among those tried, whatever they are, with one other of each.
-    entry = repo_registry().features["C12"]
-    k, prior_k = f"{entry.k:g}", f"{entry.tuned['prior_k']:g}"
+    tuned = repo_registry().features["C12"].tuned
+    points_k, prior_k = f"{tuned['points_k']:g}", f"{tuned['prior_k']:g}"
     asked = ("backtest", "tune", "C12", *WEEK, "--by", "points")
-    lines = run(*asked, "--k", f"7,{k}", "--set", f"prior_k=0,{prior_k}").splitlines()
+    lines = run(*asked, "--set", f"points_k=7,{points_k}", "--set", f"prior_k=0,{prior_k}").splitlines()
     assert lines[0] == (
         "Tried 4 settings of C12 over 2025-01-13 to 2025-01-19 at the afternoon cutoff: 2 games on 2 dates."
     )
-    assert lines[2].split()[:3] == ["k", "prior_k", "points"]
+    assert lines[2].split()[:3] == ["points_k", "prior_k", "points"]
     assert set(lines[2].split()[2:]) == set(STAT_TARGETS)
     tried = [tuple(one.split()[:2]) for one in lines[3:7]]
-    assert sorted(tried) == sorted([(k, "0"), (k, prior_k), ("7", "0"), ("7", prior_k)])
+    assert sorted(tried) == sorted([(points_k, "0"), (points_k, prior_k), ("7", "0"), ("7", prior_k)])
     errors = [float(one.split()[2]) for one in lines[3:7]]
     assert errors == sorted(errors)
     [registrys] = [one for one in lines[3:7] if one.endswith("   the registry's")]
-    assert registrys.split()[:2] == [k, prior_k]
+    assert registrys.split()[:2] == [points_k, prior_k]
+    # The pull of points is its own: the other statistics' errors don't move with it.
+    by_setting = {tuple(one.split()[:2]): one.split()[3:9] for one in lines[3:7]}
+    assert by_setting["7", prior_k] == by_setting[points_k, prior_k]
+    # Each statistic has a k of its own, so there is no one k to try.
+    assert "C12 has no number called k." in run(*asked, "--k", "30,250", code=1)
 
 
 def test_the_stats_command_says_plainly_what_it_cannot_do(paths: Paths) -> None:

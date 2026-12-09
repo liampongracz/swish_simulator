@@ -6,8 +6,9 @@ Decided 2026-12-08, for the first part of baseline step 1.5 (step 1.5a). The cod
 
 **On 2024-25 it passes on five of the seven statistics and misses on threes and blocks,** with
 the starting values. Two tune runs over 2022-23 to 2024-25 then set `prior_k` to 30, from 500,
-which is better on all seven. k stays at 250 until each statistic has its own. What the season and
-the tunes showed is under "On 2024-25" and "The two pulls, tuned" below. The step is settled when
+which is better on all seven, and gave each statistic a k of its own: 125 minutes for points,
+rebounds, assists, threes and blocks, 250 for turnovers and 500 for steals. What the season and the
+tunes showed is under "On 2024-25" and "The two pulls, tuned" below. The step is settled when
 `swish backtest stats` has been run again with these.
 
 ## What the design asks for
@@ -43,17 +44,18 @@ three layers, each pulled toward the one before it, as "Layered priors" in the d
 2. **His rate last season:** his count over his minutes in last season's games, every game alike,
    pulled toward the league's by `prior_k` minutes.
 3. **His rate this season:** his count over his minutes in this season's games, the newest counting
-   most (half-life 20 games), pulled toward step 2's by k minutes.
+   most (half-life 20 games), pulled toward step 2's by the statistic's own k, in minutes.
 
 What was chosen where the design left it open:
 
 - **A pull is counted in minutes.** A rate is a count over minutes, so k is the number of minutes
   of the prior that are added to his own. With k at 250 a player is halfway from the prior to his
   own rate after 250 minutes, which is seven or eight games for a starter.
-- **One k for every statistic, for now.** Blocks and steals are rarer than points and will want a
-  larger pull. `swish backtest tune C12 --by <statistic>` lists the error of all seven under each
-  setting, so the first run on real seasons shows whether one k can serve. If it can't, each
-  statistic gets its own.
+- **A k for each statistic.** It began as one k for all seven, with the thought that blocks and
+  steals are rarer than points and would want a larger pull. The tunes below showed that one
+  doesn't serve, so each statistic has its own: `points_k`, `rebounds_k` and so on, among the
+  entry's tuned numbers. The entry has no k of its own any more, and `swish backtest tune C12 --k`
+  is refused.
 - **Starting values:** k 250 and `prior_k` 500. Last season's rate was pulled harder because it
   is the prior for the whole of this season, and a player's role changes between seasons. The
   tunes below said otherwise, and `prior_k` is now 30.
@@ -115,8 +117,10 @@ games' on each statistic in 95 percent of resamples. The references project a co
 knowing tonight's minutes, so the baseline should win most where minutes move: for the returning
 players and in games a regular misses.
 
-`swish backtest tune C12 --by points --k … --set prior_k=…` lists the error of every statistic
-under each setting, the best on the one named first.
+`swish backtest tune C12 --by points --set points_k=… --set prior_k=…` lists the error of every
+statistic under each setting, the best on the one named first. A statistic's error moves only with
+its own k and with `prior_k`, so several can be tried in one run by giving each the same number of
+values and reading each column against its own.
 
 ## On a made-up league
 
@@ -228,11 +232,25 @@ so the middle of the three is taken and not the lowest, which had no neighbour b
 that is better than the starting values by 0.026 on points, 0.014 on threes, 0.008 on assists and
 0.005 on rebounds and blocks, and no worse on steals or turnovers.
 
-**k stays at 250, and one k doesn't serve.** At 125 the points are better by another 0.013, assists
-by 0.005 and threes by 0.002, but steals are worse than the starting values by 0.002, and they are
-best at 500. The gain on points was still growing at the lowest k tried. The rare counts want a
-heavier pull than points do, as this note expected, so each statistic is to have its own k. Until
-it has, 250 is the value at which nothing is worse than it was.
+**One k doesn't serve, so each statistic has its own.** At 125 the points are better by another
+0.013, assists by 0.005 and threes by 0.002, but steals are worse than the starting values by
+0.002, and they are best at 500. The rare counts want a heavier pull than points do, as this note
+expected. A statistic's rate depends on no other statistic's k, so each column of the table is
+that statistic's error under its own k, and the best of each is taken at `prior_k` 30:
+
+| Statistic | Its k | Error at it | Error at 250 |
+| --- | --- | --- | --- |
+| Points | 125 | 4.506 | 4.519 |
+| Rebounds | 125 | 1.869 | 1.872 |
+| Assists | 125 | 1.304 | 1.309 |
+| Threes | 125 | 0.865 | 0.867 |
+| Steals | 500 | 0.684 | 0.685 |
+| Blocks | 125 | 0.517 | 0.518 |
+| Turnovers | 250 | 0.872 | 0.872 |
+
+The gain on points was still growing at 125, the lowest k tried, so the five at 125 may want less.
+`swish backtest tune C12 --from 2022-10-18 --to 2025-04-13 --by points --set points_k=30,60,125`
+says for points, and the same for the others.
 
 **What this leaves of the two misses.** Over the three seasons threes are better by 0.014, against
 a gap to the season average of 0.011 on 2024-25, and blocks by 0.005 against a gap of 0.009. Threes
@@ -243,5 +261,5 @@ should be about level and blocks still short. `swish backtest stats --from 2024-
 ## What is left out for now
 
 - The priors of step 1.5b and the spread of step 1.5c, as above.
-- A k for each statistic. The tunes showed that one doesn't serve, and it is the next change.
+- A k below 125 for the five statistics that were best at the lowest value tried.
 - The line's dependence on teammates, opponent and pace.

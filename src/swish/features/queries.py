@@ -870,11 +870,12 @@ LEAGUE_BOX_TOTALS = """
 """
 
 # C12. Every line of the league's box scores over the games of some seasons before a day, the
-# preseason's and the lines that lack a count left out: the player, his minutes and his counts in the
-# order of swish.features.box_rates.STATS. The parameters are the first and last season and the day.
+# preseason's and the lines that lack a count left out, oldest first: the player, the season, his
+# minutes and his counts in the order of swish.features.box_rates.STATS. The parameters are the first
+# and last season and the day.
 LEAGUE_BOX_LINES = """
     SELECT
-        line.player_id, line.seconds / 60.0,
+        line.player_id, line.season, line.seconds / 60.0,
         line.points, line.oreb + line.dreb, line.ast, line.fg3m, line.stl, line.blk, line.tov
     FROM known_player_games AS line
     WHERE line.season BETWEEN ? AND ?

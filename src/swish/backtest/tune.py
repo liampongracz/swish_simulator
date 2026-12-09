@@ -60,9 +60,11 @@ def settings_to_try(
     entry = features.features.get(feature_id)
     if entry is None or entry.status == "dropped":
         raise BacktestError(f"The registry builds no feature {feature_id}.")
-    unknown = sorted(set(grid) - {HALF_LIFE, K} - set(entry.tuned))
+    # A feature whose entry has no k isn't pulled by one, so trying values of it would change nothing.
+    its_own = {HALF_LIFE} | ({K} if entry.k is not None else set()) | set(entry.tuned)
+    unknown = sorted(set(grid) - its_own)
     if unknown:
-        has = ", ".join([HALF_LIFE, K, *sorted(entry.tuned)])
+        has = ", ".join([HALF_LIFE, *([K] if entry.k is not None else []), *sorted(entry.tuned)])
         raise BacktestError(f"{feature_id} has no number called {', '.join(unknown)}. It has {has}.")
     if not grid or any(not values for values in grid.values()):
         raise BacktestError(f"Give at least one value to try for a number of {feature_id}.")

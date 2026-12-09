@@ -9,7 +9,17 @@ import pytest
 from swish.common import Paths
 from swish.db import visit
 from swish.features import Context, build_context, read_registry
-from swish.features.box_rates import STATS, Spread, fit_spread, growth_of, rate_of, spread_of
+from swish.features.arithmetic import games_ago, layered, recency_weights, tally
+from swish.features.box_rates import (
+    STATS,
+    Spread,
+    fit_spread,
+    growth_of,
+    k_of,
+    rate_of,
+    rates_as_they_stood,
+    spread_of,
+)
 from swish.features.leaks import check
 from tests.features.helpers import (
     CELTICS,
@@ -40,9 +50,10 @@ def paths(home: Path) -> Paths:
     return paths
 
 
-def build(paths: Paths, cutoff: datetime = AFTERNOON, **numbers: float | None) -> Context:
-    """Tonight's context, with every game of a season counting alike unless a half-life is given."""
-    changed = {"half_life_games": None, "k": K, "prior_k": PRIOR_K} | numbers
+def build(paths: Paths, cutoff: datetime = AFTERNOON, k: float = K, **numbers: float | None) -> Context:
+    """Tonight's context, with every game of a season counting alike unless a half-life is given, and
+    every statistic pulled by the one k unless it is given its own."""
+    changed = {"half_life_games": None, "prior_k": PRIOR_K} | {k_of(stat): k for stat in STATS} | numbers
     with visit(paths) as db:
         return build_context(db, paths, read_registry(settings(C12=changed)), GAME, cutoff, cached=False)
 
@@ -119,6 +130,17 @@ def test_last_seasons_rate_is_the_prior_and_is_itself_pulled_toward_the_leagues(
     assert rate(build(paths, k=0.0)) == pytest.approx(48 / 60, abs=1e-6)
 
 
+def test_each_statistic_is_pulled_by_its_own_k(paths: Paths) -> None:
+    this_season(paths)
+    # LeBron has 48 points and 12 rebounds in 60 minutes, and the league 60 points and 24 rebounds in
+    # 90. Rebounds are pulled by ten times as many minutes as points.
+    context = build(paths, rebounds_k=10 * K)
+    assert rate(context) == pytest.approx((48 + K * 60 / 90) / (60 + K), abs=1e-6)
+    assert rate(context, "rebounds") == pytest.approx((12 + 10 * K * 24 / 90) / (60 + 10 * K), abs=1e-6)
+    [rebounds] = [v for v in context.of("C12") if v.player_id == LEBRON and v.name == rate_of("rebounds")]
+    assert rebounds.sample == pytest.approx(60 + 10 * K)
+
+
 def test_this_seasons_newest_game_counts_most(paths: Paths) -> None:
     this_season(paths)
     # With a half-life of one game the first counts half: 15 + 18 points in 15 + 30 minutes.
@@ -162,22 +184,86 @@ def test_a_spread_is_the_curve_of_squared_misses_against_the_counts_expected() -
     assert fit_spread(np.array([0.0]), np.array([0.0])) is None
 
 
-def test_the_leagues_spread_is_fitted_on_what_each_players_other_games_say_of_each_game(paths: Paths) -> None:
+def test_a_rate_as_it_stood_is_the_rate_box_rates_gives_from_the_earlier_games_alone() -> None:
+    # Four hundred made-up lines of eleven players over three seasons, oldest first, with two
+    # statistics. Each line's rate as it stood is set against the same arithmetic box_rates uses,
+    # done a line at a time on the player's earlier lines.
+    random = np.random.default_rng(7)
+    count = 400
+    player = random.integers(1, 12, count).astype(float)
+    season = np.sort(random.integers(2023, 2026, count)).astype(float)
+    minutes = random.uniform(1.0, 40.0, count)
+    counts = random.poisson(minutes[:, None] * np.array([0.5, 0.05])).astype(float)
+    league = counts.sum(axis=0) / minutes.sum()
+    for half_life, prior_k, ks in (
+        (20.0, 30.0, (125.0, 500.0)),
+        (3.0, 60.0, (0.0, 30.0)),
+        (None, 0.0, (125.0, 0.0)),
+    ):
+        stood = rates_as_they_stood(
+            player, season, minutes, counts, league, half_life=half_life, prior_k=prior_k, ks=ks
+        )
+        none = 0
+        for line in range(count):
+            his = [one for one in range(line) if player[one] == player[line]]
+            last = [one for one in his if season[one] == season[line] - 1]
+            this = [one for one in his if season[one] == season[line]]
+            weights = recency_weights(
+                games_ago([int(season[line])] * len(this), int(season[line])), half_life
+            )
+            for column, k in enumerate(ks):
+                before = tally(list(counts[last, column]), list(minutes[last]))
+                now = tally(list(counts[this, column]), list(minutes[this]), weights)
+                expected = layered(float(league[column]), [(before, prior_k), (now, k)])
+                if expected is None:
+                    none += 1
+                    assert np.isnan(stood[line, column])
+                else:
+                    assert stood[line, column] == pytest.approx(expected.rate, rel=1e-9)
+        # Only with no pull toward the league is there a line with no rate: a first game.
+        assert (none > 0) == (prior_k == 0)
+
+
+def test_the_leagues_spread_is_fitted_on_each_players_rate_as_it_stood_before_each_game(paths: Paths) -> None:
     this_season(paths)
     context = build(paths)
-    # The league scores 60 points in 90 minutes. For each line, the player's other games give his
-    # rate, pulled by 30 minutes: LeBron's 30 points were expected to be (18 + 20) / 60 * 30 = 19,
-    # his 18 to be (30 + 20) / 60 * 30 = 25, and Nikola's 12 to be 20 / 30 * 30 = 20. They missed by
-    # 11, 7 and 8. The misses shrink as more is expected, so the spread is the straight line:
-    # (121 + 49 + 64) / (19 + 25 + 20).
-    assert context.number("C12", spread_of("points")) == pytest.approx(234 / 64, abs=1e-6)
+    # The league scores 60 points in 90 minutes. Before his first game a player has the league's
+    # rate, so LeBron's 30 points and Nikola's 12 were each expected to be 20. Before his second
+    # LeBron had 30 points in 30 minutes, pulled by 30 minutes: (30 + 20) / 60 * 30 = 25, and he
+    # scored 18. They missed by 10, 8 and 7. The misses shrink as more is expected, so the spread is
+    # the straight line: (100 + 64 + 49) / (20 + 20 + 25).
+    assert context.number("C12", spread_of("points")) == pytest.approx(213 / 65, abs=1e-6)
     assert context.number("C12", growth_of("points")) == 0.0
     [value] = [value for value in context.of("C12") if value.name == spread_of("points")]
     assert (value.sample, value.team_id, value.player_id) == (3.0, None, None)
-    # With no pull a player's one game has no other to go by, and he is given the league's rate.
+    # With no pull LeBron's second game was expected to go as his first did: 30, and he missed by 12.
+    # Squared misses of 100, 64 and 144 against 20, 20 and 30 expected are a curve that bends up.
     alone = build(paths, k=0.0)
-    # LeBron's 30 were expected to be 18, his 18 to be 30, and Nikola's 12 to be 20.
-    assert alone.number("C12", spread_of("points")) == pytest.approx((144 + 144 + 64) / 68, abs=1e-6)
+    assert alone.number("C12", spread_of("points")) == pytest.approx(2.7, abs=1e-6)
+    assert alone.number("C12", growth_of("points")) == pytest.approx(0.07, abs=1e-6)
+
+
+def test_the_season_before_last_is_what_last_seasons_lines_are_set_against_and_is_not_fitted_on(
+    paths: Paths,
+) -> None:
+    this_season(paths)
+    # Two seasons ago LeBron scored 60 in 30 minutes, and last season 15 in 30.
+    game(paths, "0022300900", date(2024, 3, 3), season=2023)
+    game(paths, "0022400900", date(2025, 3, 3), season=2024)
+    add_box_line(paths, "0022300900", LEBRON, LAKERS, 30, points=60)
+    add_box_line(paths, "0022400900", LEBRON, LAKERS, 30, points=15)
+    context = build(paths)
+    # The league's rate is over this season and last: 75 points in 120 minutes. Last season's line
+    # was expected to be what the season before said, pulled toward the league's by 60 minutes:
+    # (60 + 37.5) / 90 * 30 = 32.5. This season LeBron's first game was expected to be
+    # (15 + 37.5) / 90 * 30 = 17.5, Nikola's 18.75, and LeBron's second (30 + 17.5) / 60 * 30 = 23.75.
+    fitted = fit_spread(np.array([32.5, 17.5, 18.75, 23.75]), np.array([15.0, 30.0, 12.0, 18.0]))
+    assert fitted is not None
+    assert context.number("C12", spread_of("points")) == pytest.approx(fitted.per_count, abs=1e-6)
+    assert context.number("C12", growth_of("points")) == pytest.approx(fitted.growth, abs=1e-6)
+    [value] = [value for value in context.of("C12") if value.name == spread_of("points")]
+    # Four lines are fitted on, and the one of two seasons ago is not among them.
+    assert value.sample == 4.0
 
 
 def test_the_spreads_are_as_of_the_latest_monday_and_can_be_switched_off(paths: Paths) -> None:
