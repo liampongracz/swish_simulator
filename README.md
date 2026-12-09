@@ -95,7 +95,10 @@ as his minutes times each rate. `swish backtest stats` scores his points, reboun
 steals, blocks and turnovers against his season average and his last five games. The range of each
 is built too (step 1.5c): how far a player's minutes fall from what was expected and the spread of
 each count give the chance of every count, and `swish backtest ranges` says how often the 50 and 80
-percent ranges held what happened.
+percent ranges held what happened. On 2024-25 the lines beat both references on five of the seven
+statistics, missing on threes and blocks, and last season's rate is since pulled toward the league's
+by 30 minutes, from 500. The ranges hold within 3 points for the minutes and six statistics, and
+are about 5 points too narrow for points.
 
 Step 1.6, rest, travel and altitude, is built: how far each team came and across how many hours
 of clock (G2), the height it has gained over what it is used to (G3), and what each of those and of
