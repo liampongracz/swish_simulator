@@ -5,8 +5,9 @@ player's line may fall from its average. The code is `swish.features.minutes` (B
 `swish.features.box_rates` (C12), `swish.models.ranges` and `swish.backtest.ranges`, and the command
 is `swish backtest ranges`.
 
-**Nothing here is judged on real data yet.** What `swish backtest ranges` shows on a real season in
-dev is to be added at the end of this note.
+**On 2024-25 the ranges of the minutes and of six of the seven statistics hold within 3 points.**
+The ranges of points are too narrow, by about 5 points. `miss_scale` stays as it is. What the season
+showed, and what is to change for points, is under "On 2024-25" below.
 
 ## What the design asks for
 
@@ -138,6 +139,44 @@ Two weeks of the made-up league (107 games, 2,375 lines):
 The seven counts are within 2 points of their stated shares. The minutes are not: the made-up
 league's minutes aren't made the way the NBA's are, and `miss_scale` was set from a real season.
 What the real seasons show decides it.
+
+## On 2024-25
+
+`swish backtest ranges --from 2024-10-22 --to 2025-04-13` in dev on 2026-12-08, at the afternoon
+cutoff, with feature set `fs_69c2a824aaad`: 1,230 games on 163 dates and 26,145 lines of players
+who played.
+
+| Statistic | In the 50% range | Below | Above | In the 80% range | Below | Above |
+| --- | --- | --- | --- | --- | --- | --- |
+| Minutes | 50.0% | 28.0% | 22.1% | 79.6% | 11.4% | 9.1% |
+| Points | 45.2% | 29.3% | 25.5% | 74.5% | 15.3% | 10.3% |
+| Rebounds | 48.5% | 27.0% | 24.5% | 78.1% | 11.4% | 10.4% |
+| Assists | 49.8% | 26.9% | 23.2% | 79.6% | 11.0% | 9.4% |
+| Threes | 49.6% | 26.3% | 24.1% | 79.3% | 10.7% | 10.0% |
+| Steals | 49.2% | 25.0% | 25.8% | 79.1% | 10.0% | 10.9% |
+| Blocks | 50.7% | 25.6% | 23.7% | 80.2% | 10.3% | 9.5% |
+| Turnovers | 50.5% | 25.1% | 24.4% | 80.3% | 10.0% | 9.7% |
+
+- **The minutes pass,** at 50.0 and 79.6 percent, so `miss_scale` stays at its value. They lean
+  low: 28.0 percent of players fell below their 50 percent range and 22.1 above. The likely reason
+  is that a player who leaves a game early falls far below, and nothing sends one as far above.
+- **Six of the seven statistics pass.** Rebounds are the furthest from the mark, at 48.5 and 78.1.
+- **Points don't.** Their ranges hold 45.2 and 74.5 percent, 4.8 and 5.5 short, and more fall
+  below than above, as the points run 0.264 high.
+- **Returning players** (2,643 lines) are the same: points at 44.0 and 73.7, and everything else
+  within 3, the nearest to the edge being rebounds at 77.9 in the 80 percent range.
+- **New players** (3,215 lines) miss on points, at 45.3 and 73.8, and on rebounds, at 46.4 and
+  75.7. Their points and assists lean low, 33.0 and 30.5 percent below the 50 percent range,
+  which is the line running high for them. Step 1.5b's priors are for that.
+
+**Why points, as it is read.** Not checked yet. The spread of a count is fitted against a stand-in
+for the line: a player's minutes in a game times his rate over all his other games of the two
+seasons. That rate has seen the rest of both seasons, and the rate the baseline has on the night
+has seen only what came before. The baseline's line is therefore further from what happens than
+the stand-in is, by however much a player's rate moves over a season, and the spread fitted on the
+stand-in is too small by that. Points are where a rate moves most, with a player's part in his
+team's offense. This is the first item of "What is left out for now" below, and it is the next
+change: the spread fitted against his rate as it stood before each game.
 
 ## What is left out for now
 

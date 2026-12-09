@@ -4,8 +4,11 @@ Decided 2026-12-08, for the first part of baseline step 1.5 (step 1.5a). The cod
 `swish.features.box_rates` (C12), `swish.models.lines` and `swish.backtest.stats`, and the command is
 `swish backtest stats`.
 
-**Nothing here is judged on real data yet.** The two k values are starting values. What
-`swish backtest stats` shows on a real season in dev is to be added at the end of this note.
+**On 2024-25 it passes on five of the seven statistics and misses on threes and blocks,** with
+the starting values. Two tune runs over 2022-23 to 2024-25 then set `prior_k` to 30, from 500,
+which is better on all seven. k stays at 250 until each statistic has its own. What the season and
+the tunes showed is under "On 2024-25" and "The two pulls, tuned" below. The step is settled when
+`swish backtest stats` has been run again with these.
 
 ## What the design asks for
 
@@ -51,8 +54,9 @@ What was chosen where the design left it open:
   larger pull. `swish backtest tune C12 --by <statistic>` lists the error of all seven under each
   setting, so the first run on real seasons shows whether one k can serve. If it can't, each
   statistic gets its own.
-- **Starting values:** k 250 and `prior_k` 500. Last season's rate is pulled harder because it is
-  the prior for the whole of this season, and a player's role changes between seasons.
+- **Starting values:** k 250 and `prior_k` 500. Last season's rate was pulled harder because it
+  is the prior for the whole of this season, and a player's role changes between seasons. The
+  tunes below said otherwise, and `prior_k` is now 30.
 - **The league's rate is one number for every player.** A center and a guard are pulled toward the
   same rebounds for each minute. That is wrong for a player with no history, and step 1.5b's prior
   is there to fix it. For a player with a season behind him it matters little, as the pull is
@@ -133,8 +137,111 @@ The baseline beat the last five games on every statistic, and the season average
 assists, steals and blocks, where it was level or a little ahead. Two weeks of a made-up league say
 little more than that the sums are right: real seasons decide.
 
+## On 2024-25
+
+`swish backtest stats --from 2024-10-22 --to 2025-04-13` in dev on 2026-12-08, at the afternoon
+cutoff, with feature set `fs_cbf67bfb6e90`: 1,230 games on 163 dates. The baseline projected 26,145
+lines of players who played and had none for 157. Mean absolute error, the baseline's bias, and the
+share of resamples of the dates in which the baseline was the better:
+
+| Statistic | Season average | Last five games | Baseline | Baseline's bias | Better than the season average | Better than the last five |
+| --- | --- | --- | --- | --- | --- | --- |
+| Points | 4.683 | 4.823 | 4.561 | +0.264 | 100.0% | 100.0% |
+| Rebounds | 1.948 | 2.015 | 1.890 | +0.048 | 100.0% | 100.0% |
+| Assists | 1.351 | 1.398 | 1.333 | +0.057 | 100.0% | 100.0% |
+| Threes | 0.893 | 0.932 | 0.904 | +0.006 | 0.0% | 100.0% |
+| Steals | 0.721 | 0.749 | 0.707 | -0.013 | 100.0% | 100.0% |
+| Blocks | 0.516 | 0.522 | 0.524 | +0.020 | 0.0% | 10.4% |
+| Turnovers | 0.901 | 0.929 | 0.878 | +0.014 | 100.0% | 100.0% |
+
+**Five of the seven pass the rule.** Points, rebounds, assists, steals and turnovers are below both
+references in every resample. Threes are worse than the season average by 0.011 (0.007 to 0.015)
+and blocks by 0.009 (0.006 to 0.011), and blocks are level with the last five games.
+
+**Returning players** (2,683 lines in a first five games back): the same five pass, by more than
+they do overall, as expected where minutes move. Points are better than the season average by 0.155
+and than the last five by 0.366. Threes and blocks are level with the season average (better in
+39.6% and 41.5% of resamples).
+
+**New players** (3,315 lines of players with no game of an earlier season):
+
+| Statistic | Season average | Last five games | Baseline | Baseline's bias | Better than the season average | Better than the last five |
+| --- | --- | --- | --- | --- | --- | --- |
+| Points | 3.959 | 3.913 | 3.901 | +0.750 | 83.4% | 62.0% |
+| Rebounds | 1.840 | 1.866 | 1.787 | -0.033 | 99.6% | 100.0% |
+| Assists | 1.092 | 1.094 | 1.139 | +0.164 | 0.0% | 0.0% |
+| Threes | 0.716 | 0.741 | 0.771 | +0.070 | 0.0% | 0.1% |
+| Steals | 0.593 | 0.612 | 0.597 | +0.000 | 17.9% | 99.9% |
+| Blocks | 0.433 | 0.443 | 0.469 | -0.004 | 0.0% | 0.0% |
+| Turnovers | 0.772 | 0.797 | 0.769 | +0.026 | 68.4% | 100.0% |
+
+Only rebounds pass. Assists, threes and blocks are worse than both references, and the points run
+0.75 high.
+
+**What it is taken to mean.** This is a reading of the numbers, not something checked yet:
+
+- The three misses look like one cause, the pull toward the league's rate. It is one rate for every
+  player, counted over every player's minutes. A center with no threes last season is pulled a
+  sixth to a quarter of the way toward the league's threes at `prior_k` 500, and a guard toward the
+  league's blocks, where his season average gives him none. Threes and blocks are the two
+  statistics in which players differ most from that one rate.
+- A new player has no rate of his own at first, so he is given the rate of the league's average
+  minute, which is a regular's. That is too many points and assists for most rookies. It is what
+  step 1.5b's priors are for.
+- The baseline runs high on six of the seven, by 2.5% on points. Where a count is rare, the mean
+  absolute error is lower for a projection below a player's average than for his average, so some
+  of the gap on blocks is the bias and not the order of the players.
+
+## The two pulls, tuned
+
+Two runs of `swish backtest tune C12 --from 2022-10-18 --to 2025-04-13` in dev on 2026-12-08:
+3,690 games on 487 dates, 78,161 lines. Mean absolute error under each setting.
+
+The first tried `prior_k` alone, with k at 250:
+
+| `prior_k` | Points | Rebounds | Assists | Threes | Steals | Blocks | Turnovers |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 60 | 4.522 | 1.872 | 1.309 | 0.869 | 0.685 | 0.519 | 0.872 |
+| 125 | 4.526 | 1.872 | 1.310 | 0.871 | 0.685 | 0.520 | 0.873 |
+| 250 | 4.534 | 1.874 | 1.313 | 0.875 | 0.685 | 0.521 | 0.873 |
+| 500, the starting value | 4.545 | 1.877 | 1.317 | 0.881 | 0.685 | 0.523 | 0.874 |
+
+Each step down was better on every statistic, and 60 was better than 500 on all seven in every
+resample. The second went lower and tried k with it:
+
+| k | `prior_k` | Points | Rebounds | Assists | Threes | Steals | Blocks | Turnovers |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 125 | 15 | 4.505 | 1.869 | 1.303 | 0.864 | 0.687 | 0.517 | 0.873 |
+| 125 | 30 | 4.506 | 1.869 | 1.304 | 0.865 | 0.687 | 0.517 | 0.873 |
+| 125 | 60 | 4.508 | 1.869 | 1.304 | 0.866 | 0.687 | 0.518 | 0.874 |
+| 250 | 15 | 4.518 | 1.872 | 1.308 | 0.866 | 0.685 | 0.518 | 0.872 |
+| 250 | 30 | 4.519 | 1.872 | 1.309 | 0.867 | 0.685 | 0.518 | 0.872 |
+| 250 | 60 | 4.522 | 1.872 | 1.309 | 0.869 | 0.685 | 0.519 | 0.872 |
+| 500 | 15 | 4.543 | 1.882 | 1.318 | 0.870 | 0.684 | 0.520 | 0.873 |
+| 500 | 30 | 4.544 | 1.881 | 1.319 | 0.871 | 0.684 | 0.521 | 0.873 |
+| 500 | 60 | 4.548 | 1.881 | 1.319 | 0.873 | 0.684 | 0.521 | 0.873 |
+| 250 | 500, the starting values | 4.545 | 1.877 | 1.317 | 0.881 | 0.685 | 0.523 | 0.874 |
+
+**`prior_k` is set to 30.** The reading of the first season held: the pull toward the league's one
+rate was too heavy. Below 60 it hardly matters, a thousandth or two of a point between 15 and 60,
+so the middle of the three is taken and not the lowest, which had no neighbour below it. At k 250
+that is better than the starting values by 0.026 on points, 0.014 on threes, 0.008 on assists and
+0.005 on rebounds and blocks, and no worse on steals or turnovers.
+
+**k stays at 250, and one k doesn't serve.** At 125 the points are better by another 0.013, assists
+by 0.005 and threes by 0.002, but steals are worse than the starting values by 0.002, and they are
+best at 500. The gain on points was still growing at the lowest k tried. The rare counts want a
+heavier pull than points do, as this note expected, so each statistic is to have its own k. Until
+it has, 250 is the value at which nothing is worse than it was.
+
+**What this leaves of the two misses.** Over the three seasons threes are better by 0.014, against
+a gap to the season average of 0.011 on 2024-25, and blocks by 0.005 against a gap of 0.009. Threes
+should be about level and blocks still short. `swish backtest stats --from 2024-10-22 --to
+2025-04-13` with the new value says, and is to be added here.
+
+
 ## What is left out for now
 
 - The priors of step 1.5b and the spread of step 1.5c, as above.
-- A k for each statistic, until a tune run shows that one doesn't serve.
+- A k for each statistic. The tunes showed that one doesn't serve, and it is the next change.
 - The line's dependence on teammates, opponent and pace.

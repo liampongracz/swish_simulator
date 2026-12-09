@@ -161,19 +161,22 @@ def test_the_stats_command_scores_each_statistic_against_the_season_average_and_
 
 def test_the_tune_command_can_list_a_features_settings_by_a_statistic(paths: Paths) -> None:
     run("db", "copy")
+    # The registry's own two numbers are among those tried, whatever they are, with one other of each.
+    entry = repo_registry().features["C12"]
+    k, prior_k = f"{entry.k:g}", f"{entry.tuned['prior_k']:g}"
     asked = ("backtest", "tune", "C12", *WEEK, "--by", "points")
-    lines = run(*asked, "--k", "30,250", "--set", "prior_k=0,500").splitlines()
+    lines = run(*asked, "--k", f"7,{k}", "--set", f"prior_k=0,{prior_k}").splitlines()
     assert lines[0] == (
         "Tried 4 settings of C12 over 2025-01-13 to 2025-01-19 at the afternoon cutoff: 2 games on 2 dates."
     )
     assert lines[2].split()[:3] == ["k", "prior_k", "points"]
     assert set(lines[2].split()[2:]) == set(STAT_TARGETS)
     tried = [tuple(one.split()[:2]) for one in lines[3:7]]
-    assert sorted(tried) == [("250", "0"), ("250", "500"), ("30", "0"), ("30", "500")]
+    assert sorted(tried) == sorted([(k, "0"), (k, prior_k), ("7", "0"), ("7", prior_k)])
     errors = [float(one.split()[2]) for one in lines[3:7]]
     assert errors == sorted(errors)
     [registrys] = [one for one in lines[3:7] if one.endswith("   the registry's")]
-    assert registrys.split()[:2] == ["250", "500"]
+    assert registrys.split()[:2] == [k, prior_k]
 
 
 def test_the_stats_command_says_plainly_what_it_cannot_do(paths: Paths) -> None:
