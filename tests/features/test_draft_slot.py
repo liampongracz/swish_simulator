@@ -9,7 +9,16 @@ import pytest
 from swish.common import Paths
 from swish.db import visit
 from swish.features import Context, build_context, read_registry
-from swish.features.box_rates import SLOT_PRIOR, STATS, k_of, rate_of, times_league_of
+from swish.features.box_rates import (
+    AGE_PRIOR,
+    ROLE_PRIOR,
+    SIZE_PRIOR,
+    SLOT_PRIOR,
+    STATS,
+    k_of,
+    rate_of,
+    times_league_of,
+)
 from swish.features.known import Known
 from swish.features.leaks import check
 from swish.features.player_profile import ROOKIE_AGE, SlotCurve, age_in, drafted_at
@@ -107,8 +116,9 @@ def paths(home: Path) -> Paths:
 
 
 def build(paths: Paths, **numbers: float | None) -> Context:
-    """Tonight's context, with every game of a season counting alike in the box rates."""
-    changed = {"half_life_games": None} | numbers
+    """Tonight's context, with every game of a season counting alike in the box rates, and the
+    draft slot the only prior of step 1.5b in use, whatever the registry has settled on."""
+    changed = {"half_life_games": None, SLOT_PRIOR: 1, SIZE_PRIOR: 0, AGE_PRIOR: 0, ROLE_PRIOR: 0} | numbers
     with visit(paths) as db:
         return build_context(db, paths, read_registry(settings(C12=changed)), GAME, AFTERNOON, cached=False)
 

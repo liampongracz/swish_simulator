@@ -11,7 +11,17 @@ from swish.common import Paths
 from swish.db import visit
 from swish.features import Context, build_context, read_registry
 from swish.features.arithmetic import Tally
-from swish.features.box_rates import AGE_PRIOR, STATS, aged, carried_of, level_of, rate_of
+from swish.features.box_rates import (
+    AGE_PRIOR,
+    ROLE_PRIOR,
+    SIZE_PRIOR,
+    SLOT_PRIOR,
+    STATS,
+    aged,
+    carried_of,
+    level_of,
+    rate_of,
+)
 from swish.features.leaks import check
 from swish.features.player_profile import CARRIED_BETWEEN, DAYS_IN_A_YEAR, PRIME_AGE, AgeLine
 from tests.features.helpers import (
@@ -126,8 +136,9 @@ def paths(home: Path) -> Paths:
 
 
 def build(paths: Paths, **numbers: float | None) -> Context:
-    """Tonight's context, with every game of a season counting alike in the box rates."""
-    changed = {"half_life_games": None} | numbers
+    """Tonight's context, with every game of a season counting alike in the box rates, and age the
+    only prior of step 1.5b in use, whatever the registry has settled on."""
+    changed = {"half_life_games": None, SLOT_PRIOR: 0, SIZE_PRIOR: 0, AGE_PRIOR: 1, ROLE_PRIOR: 0} | numbers
     with visit(paths) as db:
         return build_context(db, paths, read_registry(settings(C12=changed)), GAME, AFTERNOON, cached=False)
 
