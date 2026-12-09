@@ -29,7 +29,7 @@ above, and a range's ends fall between whole numbers.
 
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -112,13 +112,16 @@ def middle(chances: Sequence[float], share: float) -> tuple[float, float]:
 class PlayerRanges:
     """What one player's line may be if he plays: his projected minutes, how far his minutes fall
     from them at each of ``MISS_PERCENTS`` where the context has it, and the chance of each count of
-    each statistic it has a rate and a spread for, from none up."""
+    each statistic it has a rate and a spread for, from none up. ``parts`` has what each of those
+    statistics' chances were made of besides the minutes: his rate, and the league's spread and
+    growth of the count."""
 
     team_id: int
     player_id: int
     minutes: float
     misses: tuple[float, ...] | None
     chances: dict[str, tuple[float, ...]]
+    parts: dict[str, tuple[float, float, float]] = field(default_factory=dict)
 
     def middle(self, stat: str, share: float) -> tuple[float, float] | None:
         """The ends of the middle ``share`` of what he may do in one statistic, or of his minutes.
@@ -142,11 +145,12 @@ def player_ranges(context: Context) -> list[PlayerRanges]:
         known = [miss for miss in listed if miss is not None]
         misses = tuple(known) if len(known) == len(listed) else None
         drawn = drawn_minutes(player.minutes, misses)
-        chances = {}
+        chances, parts = {}, {}
         for stat in STATS:
             rate = box.get((rate_of(stat), player.player_id))
             spread, growth = box.get((spread_of(stat), None)), box.get((growth_of(stat), None))
             if rate is not None and spread is not None and growth is not None:
                 chances[stat] = count_chances(drawn, rate, spread, growth)
-        found.append(PlayerRanges(player.team_id, player.player_id, player.minutes, misses, chances))
+                parts[stat] = (rate, spread, growth)
+        found.append(PlayerRanges(player.team_id, player.player_id, player.minutes, misses, chances, parts))
     return found

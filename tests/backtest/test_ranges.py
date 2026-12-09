@@ -7,13 +7,25 @@ import pytest
 from typer.testing import CliRunner
 
 from swish.backtest import Scored, walk_each
-from swish.backtest.ranges import Coverage, coverage, end_names, held, range_ends
+from swish.backtest.ranges import (
+    PARTS,
+    Coverage,
+    coverage,
+    end_names,
+    ends_and_parts,
+    ends_given_minutes,
+    held,
+    range_ends,
+    thirds,
+)
+from swish.backtest.stats import STAT_TARGETS
 from swish.backtest.walk import AFTERNOON, MINUTES, PLAYER_TARGETS
 from swish.cli import app
 from swish.common import Paths
 from swish.db import visit
 from swish.features import build_context, read_registry
 from swish.models import player_ranges
+from swish.models.ranges import count_chances, middle
 from tests.backtest.test_baseline import run
 from tests.backtest.test_stats import BOX, NEW, ROSTER
 from tests.backtest.test_walk import add_game
@@ -149,7 +161,95 @@ def test_the_ranges_command_says_how_often_each_range_held_what_happened(paths: 
     )
     assert lines[12] == "  None in these games."
     assert lines[13] == "The same, for the 4 times players with no game of an earlier season played:"
-    assert lines[15].split()[:2] == ["minutes", "4"] and len(lines) == 15 + 8
+    assert lines[15].split()[:2] == ["minutes", "4"]
+    # Then each count's ranges given the minutes played, and both kinds of range by thirds.
+    assert lines[23].startswith("Each count's ranges had the minutes each player went on to play been known")
+    assert [line.split()[0] for line in lines[25:32]] == list(STAT_TARGETS)
+    assert lines[32].startswith("By how many the baseline expected of a player, for the lowest third")
+    assert [line.split()[:2] for line in lines[34:40]] == [
+        ["points,", "lowest"], ["given", "minutes"], ["points,", "middle"], ["given", "minutes"],
+        ["points,", "highest"], ["given", "minutes"],
+    ]  # fmt: skip
+    # Twelve lines of each statistic, four to a third.
+    assert {line.split()[2] for line in lines[34:76]} == {"4"} and len(lines) == 34 + 7 * 6
+    with visit(paths) as db:
+        ends, parts = ends_and_parts(registry)
+        *_, rates, spreads, growths = walk_each(
+            db, MONDAY, SUNDAY, AFTERNOON, [*ends, *parts], PLAYER_TARGETS
+        )
+    given = ends_given_minutes(
+        rates.of("points"), spreads.of("points"), growths.of("points"), low.of(MINUTES)
+    )
+    half = coverage(given[0], given[1], "points")
+    assert half is not None
+    assert lines[25].split()[:5] == [
+        "points",
+        "12",
+        f"{half.inside:.1%}",
+        f"{half.below:.1%}",
+        f"{half.above:.1%}",
+    ]
+
+
+def test_the_parts_walked_are_what_the_models_ranges_were_made_of(paths: Paths) -> None:
+    registry = read_registry(repo_registry())
+    with visit(paths) as db:
+        ends, parts = ends_and_parts(registry)
+        walked = walk_each(db, MONDAY, SUNDAY, AFTERNOON, [*ends, *parts], PLAYER_TARGETS)
+        context = build_context(db, paths, registry, WEDNESDAY_GAME, eastern(WEDNESDAY, 17), cached=False)
+    made = {player.player_id: player for player in player_ranges(context)}
+    expected, rates, spreads, growths = walked[len(ends) :]
+    assert PARTS == ("expected", "rate", "spread", "growth") and len(parts) == len(PARTS)
+    for place, one in enumerate((rates, spreads, growths)):
+        assert {
+            (row.player_id, row.target): row.projected for row in one.rows if row.game_id == WEDNESDAY_GAME
+        } == {
+            (player_id, stat): made_of[place]
+            for player_id, player in made.items()
+            for stat, made_of in player.parts.items()
+        }
+    # Seven statistics for six players in each of two games, and no minutes.
+    assert len(expected.rows) == 2 * 6 * 7 and not expected.of(MINUTES)
+    for row in expected.rows:
+        if row.game_id == WEDNESDAY_GAME:
+            assert row.player_id is not None
+            player = made[row.player_id]
+            assert row.projected == pytest.approx(player.minutes * player.parts[row.target][0])
+
+
+def test_the_ends_given_the_minutes_played_are_the_middle_of_the_counts_chances_at_those_minutes() -> None:
+    def scored(player: int, target: str, projected: float, actual: float) -> Scored:
+        return Scored(MONDAY, MONDAY_GAME, target, LAKERS, player, projected, actual)
+
+    # Two players who do half a point a minute. The first played 30 minutes and the second 10.
+    rates = [scored(11, "points", 0.5, 20), scored(12, "points", 0.5, 2), scored(13, "points", 0.5, 9)]
+    spreads = [scored(player, "points", 2.0, 0) for player in (11, 12, 13)]
+    growths = [scored(player, "points", 0.05, 0) for player in (11, 12)]
+    minutes = [scored(11, MINUTES, 24, 30), scored(12, MINUTES, 24, 10), scored(13, MINUTES, 24, 20)]
+    ends = ends_given_minutes(rates, spreads, growths, minutes)
+    # The third has no growth, so he is left out.
+    assert [[row.player_id for row in end] for end in ends] == [[11, 12]] * 4
+    for place, (player, played) in enumerate(((11, 30.0), (12, 10.0))):
+        chances = count_chances((played,), 0.5, 2.0, 0.05)
+        assert [end[place].projected for end in ends] == [*middle(chances, 0.5), *middle(chances, 0.8)]
+        # Each end keeps what he did, to be set against.
+        assert {end[place].actual for end in ends} == {20.0 if player == 11 else 2.0}
+    # The one who played 30 is set against a range around 15 points, not around the 12 expected of 24.
+    assert ends[0][0].projected < 15 < ends[1][0].projected
+    # 20 points in 30 minutes and 2 in 10 are both inside the wider range around 15 and around 5.
+    assert coverage(ends[2], ends[3], "points") == Coverage(rows=2, inside=1.0, below=0.0, above=0.0)
+
+
+def test_thirds_split_the_players_by_how_many_were_expected() -> None:
+    rows = [
+        Scored(MONDAY, MONDAY_GAME, "points", LAKERS, player, expected, 0.0)
+        for player, expected in ((1, 9.0), (2, 3.0), (3, 30.0), (4, 3.0), (5, 12.0), (6, 21.0), (7, 1.0))
+    ]
+    low, middle_third, high = thirds(rows)
+    assert {player for _, player in low} == {7, 2}
+    assert {player for _, player in middle_third} == {4, 1, 5}
+    assert {player for _, player in high} == {6, 3}
+    assert thirds([]) == [set(), set(), set()]
 
 
 def test_the_ranges_command_says_plainly_what_it_cannot_do(paths: Paths) -> None:

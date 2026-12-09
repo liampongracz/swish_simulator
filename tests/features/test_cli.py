@@ -141,6 +141,7 @@ def test_the_leaks_command_says_what_it_took_out_and_that_no_feature_changed(pat
         "  pregame.lineups           nothing later",
         "  ref.rosters               nothing later",
         "  model.overrides           nothing later",
+        "  ref.player_seasons        nothing later",
         # G1 gives 8 values, G2 6, G3 2, G4 3, I1 5, I2 4 and I4 1. With nobody on a roster, A1, A2
         # and A5 give 1 each, A6 gives none and B2 gives 2. B10 gives 2 for each team. B5 is dropped
         # and gives none.
