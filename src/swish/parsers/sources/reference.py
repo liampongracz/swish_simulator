@@ -232,14 +232,20 @@ def read_draft_history(content: bytes) -> list[Pick]:
     return found
 
 
+# What the NBA puts for the ID of a player it never gave one: a prospect at a combine of the early
+# 2000s who didn't go on to play.
+NO_PLAYER_ID = -1
+
+
 def read_combine(content: bytes) -> tuple[int, dict[int, float]]:
-    """The year of one draft combine, and the wingspan in inches of each player measured there."""
+    """The year of one draft combine, and the wingspan in inches of each player measured there. A
+    player the NBA never gave an ID is left out, as he is nobody ``ref.players`` could hold."""
     asked, rows = _table(content, "DraftCombineStats", ("PLAYER_ID", "WINGSPAN"))
     year = season_year(asked.get("SeasonYear"))
     spans = {}
     for row in rows:
         span = _number(row["WINGSPAN"])
-        if span is not None and span > 0:
+        if span is not None and span > 0 and _whole(row["PLAYER_ID"]) != NO_PLAYER_ID:
             spans[_player_id(row, "PLAYER_ID", "DraftCombineStats")] = span
     return year, spans
 

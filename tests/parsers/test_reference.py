@@ -81,6 +81,20 @@ def test_a_combine_gives_its_year_and_each_measured_wingspan() -> None:
 
     assert len(reference.read_combine(changed(raw(COMBINE), unmeasured))[1]) == len(spans) - 1
 
+    # The combines of the early 2000s list prospects the NBA never gave an ID, as -1. Such a row is
+    # left out and the rest of the file is read. Any other ID that isn't one still fails the file.
+    def without_an_id(whole: Any) -> None:
+        table = whole["resultSets"][0]
+        table["rowSet"][0][table["headers"].index("PLAYER_ID")] = -1
+
+    def with_a_bad_id(whole: Any) -> None:
+        table = whole["resultSets"][0]
+        table["rowSet"][0][table["headers"].index("PLAYER_ID")] = 0
+
+    assert len(reference.read_combine(changed(raw(COMBINE), without_an_id))[1]) == len(spans) - 1
+    with pytest.raises(ParserError, match="has a row with 0 as its player"):
+        reference.read_combine(changed(raw(COMBINE), with_a_bad_id))
+
 
 def test_a_roster_gives_each_players_birth_date() -> None:
     players = {facts.player_id: facts for facts in reference.read_roster(raw(ROSTER))}
