@@ -13,7 +13,7 @@ from swish.cli import app
 from swish.common import Paths
 from swish.db import visit
 from swish.features import build_context, read_registry
-from swish.features.box_rates import SIZE_PRIOR, SLOT_PRIOR
+from swish.features.box_rates import AGE_PRIOR, SIZE_PRIOR, SLOT_PRIOR
 from swish.models import player_lines
 from tests.backtest.test_baseline import run, use
 from tests.backtest.test_walk import add_game
@@ -181,17 +181,22 @@ def rookies_on_file(paths: Paths) -> None:
 
 def test_the_lines_are_built_up_a_prior_at_a_time(paths: Paths) -> None:
     rookies_on_file(paths)
-    on, off = settings(C12={SLOT_PRIOR: 1, SIZE_PRIOR: 0}), settings(C12={SLOT_PRIOR: 0, SIZE_PRIOR: 0})
+    on, off = (
+        settings(C12={SLOT_PRIOR: 1, SIZE_PRIOR: 0, AGE_PRIOR: 0}),
+        settings(C12={SLOT_PRIOR: 0, SIZE_PRIOR: 0, AGE_PRIOR: 0}),
+    )
     # With every prior off the baseline is the only step.
     assert [name for name, _ in line_steps(off, "the baseline")] == ["the baseline"]
     steps = line_steps(on, "the baseline")
     assert [name for name, _ in steps] == [LEAGUE_PRIOR, "the baseline"]
     # Each prior the registry uses is a step, in the order they are added, and the last is the
     # baseline.
-    both = line_steps(settings(C12={SLOT_PRIOR: 1, SIZE_PRIOR: 1}), "the baseline")
+    both = line_steps(settings(C12={SLOT_PRIOR: 1, SIZE_PRIOR: 1, AGE_PRIOR: 0}), "the baseline")
     assert [name for name, _ in both] == [LEAGUE_PRIOR, "draft slot", "the baseline"]
-    only_size = line_steps(settings(C12={SLOT_PRIOR: 0, SIZE_PRIOR: 1}), "the baseline")
+    only_size = line_steps(settings(C12={SLOT_PRIOR: 0, SIZE_PRIOR: 1, AGE_PRIOR: 0}), "the baseline")
     assert [name for name, _ in only_size] == [LEAGUE_PRIOR, "the baseline"]
+    every = line_steps(settings(C12={SLOT_PRIOR: 1, SIZE_PRIOR: 1, AGE_PRIOR: 1}), "the baseline")
+    assert [name for name, _ in every] == [LEAGUE_PRIOR, "draft slot", "size", "the baseline"]
     with visit(paths) as db:
         league, ours, without = walk_each(
             db,
@@ -222,7 +227,7 @@ def test_the_stats_command_shows_the_league_prior_beside_the_baseline_where_the_
 ) -> None:
     rookies_on_file(paths)
     run("db", "copy")
-    use(monkeypatch, settings(C12={SLOT_PRIOR: 1, SIZE_PRIOR: 0}))
+    use(monkeypatch, settings(C12={SLOT_PRIOR: 1, SIZE_PRIOR: 0, AGE_PRIOR: 0}))
     lines = run("backtest", "stats", *WEEK).splitlines()
     points = lines[2:9]
     assert [" ".join(one.split()[:2]) for one in points[:4]] == [
@@ -234,12 +239,12 @@ def test_the_stats_command_shows_the_league_prior_beside_the_baseline_where_the_
     assert points[4].startswith("  The baseline against league prior, on the 12 both projected: ")
     assert points[5].startswith("  The baseline against season average, on the 12 both projected: ")
     assert len(lines) == 4 + 14 * 8
-    use(monkeypatch, settings(C12={SLOT_PRIOR: 0, SIZE_PRIOR: 0}))
+    use(monkeypatch, settings(C12={SLOT_PRIOR: 0, SIZE_PRIOR: 0, AGE_PRIOR: 0}))
     lines = run("backtest", "stats", *WEEK).splitlines()
     assert not [one for one in lines if "league prior" in one]
     assert len(lines) == 4 + 14 * 6
     # With both priors there is a step for each, each against the one before.
-    use(monkeypatch, settings(C12={SLOT_PRIOR: 1, SIZE_PRIOR: 1}))
+    use(monkeypatch, settings(C12={SLOT_PRIOR: 1, SIZE_PRIOR: 1, AGE_PRIOR: 0}))
     lines = run("backtest", "stats", *WEEK).splitlines()
     assert [" ".join(one.split()[:2]) for one in lines[2:10]] == [
         "season average",

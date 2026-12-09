@@ -27,8 +27,9 @@ left for step 1.5b's priors, as are the new players, who still miss on four stat
 1. **1.5a, here:** the averages. C12 and a player's line as his minutes times each rate, scored
    against the season average and the last five games.
 2. **1.5b:** the prior for a player with little or no history: his age (P1), size (P2), role (P4)
-   and draft slot (P5) in place of the league's rate. The draft slot and size are built: see
-   [the draft slot](2026-12-09-the-draft-slot.md) and [size](2026-12-09-size.md).
+   and draft slot (P5) in place of the league's rate. The draft slot, size and age are built: see
+   [the draft slot](2026-12-09-the-draft-slot.md), [size](2026-12-09-size.md) and
+   [age and experience](2026-12-09-age-and-experience.md).
 3. **1.5c:** the spread of each count around its average, and how often the 50 and 80 percent
    ranges hold what a player did. It is built: see [the range of a line](2026-12-08-the-range-of-a-line.md).
 

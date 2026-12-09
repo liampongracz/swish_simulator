@@ -3,12 +3,14 @@
 The design is in the Features tab, under "P. Player profile". The choices it left open for the
 position scores are in docs/decisions/2026-12-06-minutes.md.
 
-Built so far: P3, position scores, which is part of step 1.3c, and P5, the draft slot, and P2,
-size, which are the first two parts of step 1.5b. The minutes features in ``swish.features.minutes``
-take the position scores for the prior of a shift and for a team's minutes by position. Per-minute
-box rates (C12) take the draft slot's rates as the prior of a player with no season behind him, and
-size's as the prior of a player's rebounds, steals and blocks. The choices the design left open are
-in docs/decisions/2026-12-09-the-draft-slot.md and docs/decisions/2026-12-09-size.md.
+Built so far: P3, position scores, which is part of step 1.3c, and P5, the draft slot, P2, size,
+and P1, age and experience, which are the first three parts of step 1.5b. The minutes features in
+``swish.features.minutes`` take the position scores for the prior of a shift and for a team's
+minutes by position. Per-minute box rates (C12) take the draft slot's rates as the prior of a player
+with no season behind him, size's as the prior of a player's rebounds, steals and blocks, and age's
+to carry last season's rate into this one. The choices the design left open are in
+docs/decisions/2026-12-09-the-draft-slot.md, docs/decisions/2026-12-09-size.md and
+docs/decisions/2026-12-09-age-and-experience.md.
 
 **How a player's position scores are worked out:**
 
@@ -41,6 +43,18 @@ in docs/decisions/2026-12-09-the-draft-slot.md and docs/decisions/2026-12-09-siz
 2. For each of the three one curve is fitted through them, each line weighed by its minutes: a
    level, a step for each inch of height and one for its square, and a step for each ten pounds.
 3. A player on tonight's rosters is given the curve's value at his own height and weight.
+
+**How a rate is carried from one season to the next (P1):**
+
+1. Every pair of seasons on file that a player played one after the other, both finished before
+   the season being played, is one line: what he did for each minute in each, as a multiple of
+   what the league did that season.
+2. For each statistic one line is fitted through them, each pair weighed by the minutes of its
+   thinner season: the later season's multiple is a level, plus the earlier season's times a
+   number that has a step for each year of his age from ``PRIME_AGE`` and a step where the earlier
+   season was his first.
+3. A player on tonight's rosters is given that number at his own age, and the league is given the
+   level.
 """
 
 import math
@@ -49,7 +63,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from swish.features import fits, queries
-from swish.features.box_rates import STATS, times_league_of
+from swish.features.box_rates import STATS, carried_of, level_of, times_league_of
 from swish.features.context import Value
 from swish.features.define import Asked, feature
 from swish.features.known import refit_day
@@ -74,6 +88,12 @@ ROOKIE_AGE = 21.0
 # The day of a season a player's age is taken on, as month and day of its second year. The season
 # totals give a whole number of years.
 AGE_DAY = (2, 1)
+DAYS_IN_A_YEAR = 365.25
+# A player's age is counted from this many years in the lines that carry a rate from one season to
+# the next, and a player whose birth date isn't on file is taken to be this old.
+PRIME_AGE = 27.0
+# The share of last season's rate that is carried is held between these.
+CARRIED_BETWEEN = (0.5, 1.5)
 # The statistics a player's size is a prior for, as the design lists them.
 SIZE_STATS = ("rebounds", "steals", "blocks")
 # A player's height is counted in inches from this, and his weight in tens of pounds from this, in
@@ -421,4 +441,127 @@ def size(asked: Asked) -> Iterator[Value]:
                 team_id=team_id,
                 player_id=player_id,
                 sample=float(curve.seasons),
+            )
+
+
+# Age and experience.
+
+
+@dataclass(frozen=True)
+class AgeLine:
+    """How a player's rate in one statistic has gone from one season to the next, as multiples of
+    the league's rate: the later season's is ``level`` plus the earlier season's times ``carried``,
+    which is ``at_prime`` for a player of ``PRIME_AGE``, ``per_year`` more for each year above it,
+    and ``second_year`` more where the earlier season was his first. ``pairs`` is the number of
+    pairs of seasons behind it."""
+
+    level: float
+    at_prime: float
+    per_year: float
+    second_year: float
+    pairs: int
+
+    def carried(self, age: float | None, second: bool) -> float:
+        """The share of his rate last season that a player of this age carries, held between
+        ``CARRIED_BETWEEN``. With no age he is taken to be ``PRIME_AGE``."""
+        years = 0.0 if age is None else age - PRIME_AGE
+        share = self.at_prime + self.per_year * years + (self.second_year if second else 0.0)
+        low, high = CARRIED_BETWEEN
+        return min(max(share, low), high)
+
+
+def age_lines(asked: Asked) -> tuple[AgeLine, ...] | None:
+    """The line of each statistic, in the order of ``STATS``, fitted on every pair of seasons on
+    file that a player played one after the other. None where there is no pair to fit on."""
+
+    def work() -> tuple[AgeLine, ...] | None:
+        league = {
+            season: [float(count) / float(minutes) for count in counts]
+            for season, minutes, *counts in asked.known.rows(queries.SEASON_TOTALS)
+            if minutes
+        }
+        many = len(STATS)
+        designs: tuple[list[dict[fits.Column, float]], ...] = tuple([] for _ in STATS)
+        outcomes: tuple[list[float], ...] = tuple([] for _ in STATS)
+        weights: list[float] = []
+        for season, age, second, *totals in asked.known.rows(queries.SEASON_PAIRS):
+            before, after = league.get(season - 1), league.get(season)
+            if before is None or after is None or not all(rate > 0 for rate in (*before, *after)):
+                continue
+            minutes_before, counts_before = float(totals[0]), totals[1 : 1 + many]
+            minutes_after, counts_after = float(totals[1 + many]), totals[2 + many :]
+            years = 0.0 if age is None else float(age) - PRIME_AGE
+            # A pair says as much as its thinner season does.
+            weights.append(2 * minutes_before * minutes_after / (minutes_before + minutes_after))
+            for place in range(many):
+                earlier = float(counts_before[place]) / minutes_before / before[place]
+                row: dict[fits.Column, float] = {
+                    ("level",): 1.0,
+                    ("carried",): earlier,
+                    ("year",): earlier * years,
+                }
+                if second:
+                    row[("second",)] = earlier
+                designs[place].append(row)
+                outcomes[place].append(float(counts_after[place]) / minutes_after / after[place])
+        if not weights:
+            return None
+        found = []
+        for design, outcome in zip(designs, outcomes, strict=True):
+            fitted = fits.ridge(design, outcome, weights, {})
+            found.append(
+                AgeLine(
+                    level=fitted[("level",)],
+                    at_prime=fitted[("carried",)],
+                    per_year=fitted[("year",)],
+                    second_year=fitted.get(("second",), 0.0),
+                    pairs=len(weights),
+                )
+            )
+        return tuple(found)
+
+    return asked.known.weekly(("age lines", asked.game.season), work)
+
+
+@feature("P1")
+def age_and_experience(asked: Asked) -> Iterator[Value]:
+    """Age and experience: how old each player on the two rosters is, how many seasons he has
+    behind him, and how much of last season's rates a player like him carries into this one.
+
+    ``age`` is his age on the day of the game, in years, missing where his birth date isn't on file,
+    and ``seasons`` the number of seasons' totals on file of his. A player who isn't on file has
+    neither.
+
+    Each also has ``points_carried``, and the same for the other six statistics: the share of his
+    rate last season, as a multiple of the league's, that players of his age have carried into the
+    next season, with more for one whose last season was his first. With them the league has
+    ``points_level`` and the rest: what every player's rate starts from before his own is added.
+    A player's rate this season is expected to be the league's rate times the level, plus his rate
+    last season times the share. They come from every pair of seasons on file that was over before
+    this season began. The sample is the number of those pairs.
+    """
+    lines = age_lines(asked)
+    if lines is not None:
+        for stat, line in zip(STATS, lines, strict=True):
+            yield asked.value(level_of(stat), round(line.level, fits.DECIMALS), sample=float(line.pairs))
+    for team_id, player_id, birth_date, seasons, second in asked.known.rows(
+        queries.AGES_OF_ROSTERS, [asked.game.game_id]
+    ):
+        on_the_day = (
+            None
+            if birth_date is None
+            else round((asked.game.game_date - birth_date).days / DAYS_IN_A_YEAR, fits.DECIMALS)
+        )
+        yield asked.value("age", on_the_day, team_id=team_id, player_id=player_id)
+        yield asked.value("seasons", float(seasons), team_id=team_id, player_id=player_id)
+        if lines is None:
+            continue
+        age = age_in(birth_date, asked.game.season)
+        for stat, line in zip(STATS, lines, strict=True):
+            yield asked.value(
+                carried_of(stat),
+                round(line.carried(age, bool(second)), fits.DECIMALS),
+                team_id=team_id,
+                player_id=player_id,
+                sample=float(line.pairs),
             )

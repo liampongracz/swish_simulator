@@ -1079,6 +1079,64 @@ SEASON_TOTALS = """
     ORDER BY season
 """
 
+# P1. Every pair of seasons on file that a player played one after the other, for the seasons the
+# reader has: the later season, his age in it, whether the earlier was his first in the league, as
+# ROOKIE_SEASONS tells one, then his minutes and counts in the earlier and his minutes and counts in
+# the later, the counts in the order of swish.features.box_rates.STATS.
+SEASON_PAIRS = """
+    WITH first AS (
+        SELECT player_id, min(season) AS season FROM known_player_seasons GROUP BY player_id
+    )
+    SELECT
+        later.season, later.age,
+        first.season = earlier.season AND (
+            first.season > (SELECT min(season) FROM known_player_seasons)
+            OR coalesce(player.draft_year = first.season, FALSE)
+        ),
+        earlier.minutes, earlier.points, earlier.rebounds, earlier.assists, earlier.threes,
+        earlier.steals, earlier.blocks, earlier.turnovers,
+        later.minutes, later.points, later.rebounds, later.assists, later.threes, later.steals,
+        later.blocks, later.turnovers
+    FROM known_player_seasons AS later
+    JOIN known_player_seasons AS earlier
+        ON earlier.player_id = later.player_id AND earlier.season = later.season - 1
+    JOIN first ON first.player_id = later.player_id
+    LEFT JOIN known_players AS player ON player.player_id = later.player_id
+    WHERE earlier.minutes > 0
+        AND later.minutes > 0
+        AND earlier.points + earlier.rebounds + earlier.assists + earlier.threes + earlier.steals
+            + earlier.blocks + earlier.turnovers IS NOT NULL
+        AND later.points + later.rebounds + later.assists + later.threes + later.steals + later.blocks
+            + later.turnovers IS NOT NULL
+    ORDER BY later.season, later.player_id
+"""
+
+# P1. Each player on a roster of one game with his birth date, the number of seasons' totals the
+# reader has of his, and whether the one before the game's season was his first in the league, as
+# ROOKIE_SEASONS tells one. A player who isn't on file has no row.
+AGES_OF_ROSTERS = """
+    WITH seasons AS (
+        SELECT player_id, count(*) AS seasons, min(season) AS first
+        FROM known_player_seasons
+        GROUP BY player_id
+    )
+    SELECT
+        roster.team_id, roster.player_id, player.birth_date, coalesce(seasons.seasons, 0),
+        coalesce(
+            seasons.first = game.season - 1 AND (
+                seasons.first > (SELECT min(season) FROM known_player_seasons)
+                OR coalesce(player.draft_year = seasons.first, FALSE)
+            ),
+            FALSE
+        )
+    FROM known_schedule AS game
+    JOIN known_rosters AS roster ON roster.team_id IN (game.home_team_id, game.away_team_id)
+    JOIN known_players AS player ON player.player_id = roster.player_id
+    LEFT JOIN seasons ON seasons.player_id = roster.player_id
+    WHERE game.game_id = ?
+    ORDER BY roster.team_id, roster.player_id
+"""
+
 # P2. Each season's totals of a player whose height and weight are on file, with them: the season,
 # his height and weight, his minutes, and his counts in the order of
 # swish.features.box_rates.STATS.
