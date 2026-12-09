@@ -1044,7 +1044,6 @@ MINUTES_AGAINST_LAST_FIVE = """
     ORDER BY usual, minutes
 """
 
-# The players on the two rosters of a game, as they were known at the cutoff.
 # P5. Every player's first season on file with his draft and what he did in it, for the seasons the
 # reader has: his overall pick, which an undrafted player has none of, his age, his minutes and his
 # counts in the order of swish.features.box_rates.STATS. A player's first season on file is his first
@@ -1207,6 +1206,7 @@ DRAFTS_OF_ROSTERS = """
     ORDER BY roster.team_id, roster.player_id
 """
 
+# The players on the two rosters of a game, as they were known at the cutoff.
 ROSTERS_OF = """
     SELECT roster.team_id, roster.player_id
     FROM known_schedule AS game
