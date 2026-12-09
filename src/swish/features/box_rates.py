@@ -33,7 +33,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from swish.features import fits, queries
-from swish.features.arithmetic import games_ago, layered, recency_weights, tally
+from swish.features.arithmetic import Tally, games_ago, layered, recency_weights, tally
 from swish.features.context import Value
 from swish.features.define import Asked, feature
 from swish.features.known import refit_day
@@ -48,6 +48,19 @@ PRIOR_K = "prior_k"
 
 # The number in C12's entry for whether the spread of each count is given: 1 for yes, 0 for no.
 SPREADS = "spreads"
+# The number in C12's entry for whether a player with no game of last season is pulled toward what
+# rookies at his draft slot have done (P5), where it is known, and not toward the league's rate: 1
+# for yes, 0 for no.
+SLOT_PRIOR = "slot_prior"
+# The number in C12's entry for whether a player's rebounds, steals and blocks are pulled toward what
+# players of his height and weight have done (P2), where that is known: 1 for yes, 0 for no.
+SIZE_PRIOR = "size_prior"
+# The number in C12's entry for whether a player's rate last season is carried into this one as
+# players of his age have carried theirs (P1), where that is known: 1 for yes, 0 for no.
+AGE_PRIOR = "age_prior"
+# The number in C12's entry for whether the league's rate is multiplied by what the players of a
+# player's role do (P4), for each statistic his size doesn't speak for: 1 for yes, 0 for no.
+ROLE_PRIOR = "role_prior"
 
 
 def spread_of(stat: str) -> str:
@@ -64,6 +77,32 @@ def growth_of(stat: str) -> str:
 def rate_of(stat: str) -> str:
     """The name of the value that gives one statistic's rate."""
     return f"{stat}_per_minute"
+
+
+def times_league_of(stat: str) -> str:
+    """The name of the value the draft slot (P5) gives a rookie for one statistic, and size (P2) a
+    player for some: what players like him did for each minute, as a multiple of what the league
+    did."""
+    return f"{stat}_times_league"
+
+
+def carried_of(stat: str) -> str:
+    """The name of the value age (P1) gives a player for one statistic: the share of his rate last
+    season, as a multiple of the league's, that he carries into this one."""
+    return f"{stat}_carried"
+
+
+def level_of(stat: str) -> str:
+    """The name of the value age (P1) gives the league for one statistic: what every player's rate
+    this season starts from before his own of last season is added, as a multiple of the league's."""
+    return f"{stat}_level"
+
+
+def aged(last: Tally, share: float, start: float) -> Tally:
+    """Last season's tally carried into this one: over the same minutes, a rate of ``start`` plus
+    ``share`` of what it was, and never below none."""
+    counts = max(share * last.successes + start * last.opportunities, 0.0)
+    return Tally(counts, last.opportunities, last.squares)
 
 
 def k_of(stat: str) -> str:
@@ -242,7 +281,11 @@ def _spreads(asked: Asked) -> tuple[Spread | None, ...] | None:
     return asked.known.weekly(("box spreads", season, half_life, prior_k, ks), read)
 
 
-@feature("C12", tuned=(PRIOR_K, SPREADS, *(k_of(stat) for stat in STATS)))
+@feature(
+    "C12",
+    needs=("P1", "P2", "P4", "P5"),
+    tuned=(PRIOR_K, SPREADS, SLOT_PRIOR, SIZE_PRIOR, AGE_PRIOR, ROLE_PRIOR, *(k_of(stat) for stat in STATS)),
+)
 def box_rates(asked: Asked) -> Iterator[Value]:
     """Per-minute box rates: what each player on the two rosters does for each minute he plays.
 
@@ -252,6 +295,16 @@ def box_rates(asked: Asked) -> Iterator[Value]:
     is pulled toward the league's by ``prior_k`` minutes. The sample is the minutes behind the rate,
     the priors' among them. A value is missing only before the league has played a game and he has
     none of his own.
+
+    Where the registry has ``slot_prior`` in use, a player with no game of last season whom the
+    draft slot (P5) gives a multiple of the league's rate is pulled toward the league's rate times
+    it, in place of the league's rate itself. Where it has ``size_prior`` in use, the league's rate
+    is also multiplied by what size (P2) gives for the statistic, for any player it gives one.
+    Where it has ``role_prior`` in use, the league's rate of a statistic size said nothing of is
+    multiplied by what the role cluster (P4) gives for it.
+    Where it has ``age_prior`` in use, his rate last season is first carried into this one as age
+    (P1) says: the league's rate times the statistic's level, plus his own times the share a player
+    of his age carries.
 
     Where the registry has ``spreads`` in use there are the league's ``points_spread`` and
     ``points_spread_growth``, and the same for each other statistic, fitted each Monday: the squared
@@ -265,6 +318,33 @@ def box_rates(asked: Asked) -> Iterator[Value]:
                 yield asked.value(growth_of(stat), fitted.growth, sample=float(fitted.lines))
     season, half_life = asked.game.season, asked.settings.half_life_games
     prior_k, ks = asked.tuned(PRIOR_K), [asked.tuned(k_of(stat)) for stat in STATS]
+    # What rookies at a player's draft slot did, as a multiple of the league's rate, by player and
+    # by the value's name.
+    slots: dict[int | None, dict[str, float]] = defaultdict(dict)
+    if asked.tuned(SLOT_PRIOR) != 0:
+        for given in asked.built["P5"]:
+            if given.number is not None:
+                slots[given.player_id][given.name] = given.number
+    # And what players of his size did, the same way.
+    sizes: dict[int | None, dict[str, float]] = defaultdict(dict)
+    if asked.tuned(SIZE_PRIOR) != 0:
+        for given in asked.built["P2"]:
+            if given.number is not None:
+                sizes[given.player_id][given.name] = given.number
+    # And what the players of his role do.
+    roles: dict[int | None, dict[str, float]] = defaultdict(dict)
+    if asked.tuned(ROLE_PRIOR) != 0:
+        for given in asked.built["P4"]:
+            if given.number is not None:
+                roles[given.player_id][given.name] = given.number
+    # The share of last season's rate each player carries, by player and by the value's name, and
+    # the level each statistic starts from, by its name.
+    carried: dict[int | None, dict[str, float]] = defaultdict(dict)
+    if asked.tuned(AGE_PRIOR) != 0:
+        for given in asked.built["P1"]:
+            if given.number is not None:
+                carried[given.player_id][given.name] = given.number
+    levels = carried[None]
     league = _league(asked)
     players = _lines_of_the_day(asked).get(asked.game.game_id, {})
     for (team_id, player_id), games in sorted(players.items()):
@@ -274,7 +354,20 @@ def box_rates(asked: Asked) -> Iterator[Value]:
         for place, stat in enumerate(STATS):
             last = tally([game.counts[place] for game in before], [game.minutes for game in before])
             this = tally([game.counts[place] for game in now], [game.minutes for game in now], weights)
-            rate = layered(None if league is None else league[place], [(last, prior_k), (this, ks[place])])
+            first = None if league is None else league[place]
+            share, level = carried[player_id].get(carried_of(stat)), levels.get(level_of(stat))
+            if first is not None and share is not None and level is not None:
+                last = aged(last, share, level * first)
+            multiple = slots[player_id].get(times_league_of(stat))
+            if first is not None and multiple is not None and not before:
+                first *= multiple
+            by_size = sizes[player_id].get(times_league_of(stat))
+            by_role = roles[player_id].get(times_league_of(stat))
+            if first is not None and by_size is not None:
+                first *= by_size
+            elif first is not None and by_role is not None:
+                first *= by_role
+            rate = layered(first, [(last, prior_k), (this, ks[place])])
             yield asked.value(
                 rate_of(stat),
                 None if rate is None else round(rate.rate, fits.DECIMALS),

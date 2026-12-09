@@ -37,7 +37,7 @@ from swish.backtest.entry import (
 )
 from swish.backtest.errors import BacktestError
 from swish.backtest.market import closing_lines, scored_lines
-from swish.backtest.ranges import coverage, end_names, range_ends
+from swish.backtest.ranges import coverage, end_names, ends_and_parts, ends_given_minutes, thirds
 from swish.backtest.scoring import (
     Compared,
     Scored,
@@ -60,7 +60,7 @@ from swish.backtest.starters import (
     posted_five,
     projected_five,
 )
-from swish.backtest.stats import STAT_TARGETS, baseline_lines, new_players
+from swish.backtest.stats import STAT_TARGETS, baseline_lines, line_steps, new_players
 from swish.backtest.tune import HALF_LIFE, K, Setting, settings_to_try
 from swish.backtest.walk import (
     AFTERNOON,
@@ -434,8 +434,13 @@ def stats_command(
     five games, and the baseline is compared with both on the players all projected. A difference
     below zero means the baseline's error is the smaller.
 
+    Where the registry uses a prior for players with little history, such as the draft slot, the
+    lines are built up a prior at a time, each compared with the one before. The first, the league
+    prior, pulls every player toward the league's rate. The last is the baseline.
+
     The same is then shown for the players in their first five games back from an absence, and for
-    the players who had played no game of an earlier season, who are mostly rookies.
+    the players who had played no game of an earlier season, who are mostly rookies and are where
+    those priors are judged.
 
     It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
     Dates in the season held back are refused without --holdout.
@@ -444,15 +449,17 @@ def stats_command(
     start, end, run = _day(first, "--from"), _day(last, "--to"), _run(run)
     registry = read_registry(runtime.settings.features)
     with read_copy(runtime.paths) as db:
+        steps = line_steps(runtime.settings.features, _OURS)
         projectors = [
             references.season_average,
             references.last_five,
-            baseline_lines(registry),
+            *(projector for _, projector in steps),
             first_games_back(registry),
             new_players,
         ]
         *walked, back, new = walk_each(db, start, end, run, projectors, PLAYER_TARGETS, holdout=holdout)
     ours = walked[-1]
+    names = ("season average", "last five games", *(name for name, _ in steps))
     if not ours.games:
         raise BacktestError(f"No finished regular season game from {start} to {end} is in the database.")
     if not ours.rows:
@@ -466,7 +473,7 @@ def stats_command(
     )
     for target in STAT_TARGETS:
         typer.echo(f"{target.capitalize()}, for each player who played:")
-        _stat_by_reference(walked, [one.of(target) for one in walked], target, missing=True)
+        _stat_by_reference(names, walked, [one.of(target) for one in walked], target, missing=True)
     for marked, words in (
         (back, "players in their first five games back from an absence of three games or more"),
         (new, "players with no game of an earlier season"),
@@ -479,19 +486,28 @@ def stats_command(
         for target in STAT_TARGETS:
             typer.echo(f"{target.capitalize()}:")
             rows = [[row for row in one.of(target) if (row.game_id, row.player_id) in keys] for one in walked]
-            _stat_by_reference(walked, rows, target, missing=False)
+            _stat_by_reference(names, walked, rows, target, missing=False)
 
 
 def _stat_by_reference(
-    walked: Sequence[Walked], rows: Sequence[list[Scored]], target: str, *, missing: bool
+    names: Sequence[str],
+    walked: Sequence[Walked],
+    rows: Sequence[list[Scored]],
+    target: str,
+    *,
+    missing: bool,
 ) -> None:
-    """Print one statistic's error under the season average, the last five games and the baseline,
-    and the baseline against each of the two."""
-    names = ("season average", "last five games", _OURS)
-    for name, one, mine in zip(names, walked, rows, strict=True):
+    """Print one statistic's error under the season average, the last five games and each step of
+    the baseline's lines, each step after the first against the one before it, and the last step,
+    the baseline, against each of the two references."""
+    for place, (name, one, mine) in enumerate(zip(names, walked, rows, strict=True)):
         typer.echo(_scored(name, mine, one if missing else Walked(one.run), target, "who played"))
+        if place > 2:
+            typer.echo(
+                _compared(name, names[place - 1], compare_by_date(mine, rows[place - 1], absolute_error))
+            )
     for name, theirs in zip(names[:2], rows[:2], strict=True):
-        typer.echo(_compared(_OURS, name, compare_by_date(rows[2], theirs, absolute_error)))
+        typer.echo(_compared(names[-1], name, compare_by_date(rows[-1], theirs, absolute_error)))
 
 
 @app.command("ranges")
@@ -517,6 +533,13 @@ def ranges_command(
     The same is then shown for the players in their first five games back from an absence, and for
     the players who had played no game of an earlier season, who are mostly rookies.
 
+    Two more tables say where a range that is too narrow or too wide goes wrong. The first has
+    each count's ranges as they would have been had the minutes each player went on to play been
+    known, which leaves the spread of the count alone: if these hold what they should and the
+    ranges proper don't, the fault is in how the minutes and the count are put together. The second
+    has both kinds of range for the lowest, middle and highest third of the players by how many
+    the baseline expected of them, which says whether the spread suits some players and not others.
+
     It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
     Dates in the season held back are refused without --holdout.
     """
@@ -524,8 +547,10 @@ def ranges_command(
     start, end, run = _day(first, "--from"), _day(last, "--to"), _run(run)
     registry = read_registry(runtime.settings.features)
     with read_copy(runtime.paths) as db:
-        projectors = [*range_ends(registry), first_games_back(registry), new_players]
-        *ends, back, new = walk_each(db, start, end, run, projectors, PLAYER_TARGETS, holdout=holdout)
+        range_ends, parts = ends_and_parts(registry)
+        projectors = [*range_ends, *parts, first_games_back(registry), new_players]
+        *walked, back, new = walk_each(db, start, end, run, projectors, PLAYER_TARGETS, holdout=holdout)
+    ends, (expected, rates, spreads, growths) = walked[: len(range_ends)], walked[len(range_ends) :]
     if not ends[0].games:
         raise BacktestError(f"No finished regular season game from {start} to {end} is in the database.")
     if not any(one.rows for one in ends):
@@ -553,32 +578,77 @@ def ranges_command(
             _coverage_table(ends, keys)
         else:
             typer.echo("  None in these games.")
+    # Each count's ranges had the minutes each player went on to play been known.
+    played = ends[0].of(MINUTES)
+    given = {
+        target: ends_given_minutes(rates.of(target), spreads.of(target), growths.of(target), played)
+        for target in STAT_TARGETS
+    }
+    typer.echo(
+        "Each count's ranges had the minutes each player went on to play been known, which leaves the "
+        "spread of the count alone:"
+    )
+    _coverage_heading()
+    for target in STAT_TARGETS:
+        _coverage_line(target, given[target], target, None)
+    typer.echo(
+        "By how many the baseline expected of a player, for the lowest third of the players, the middle "
+        "and the highest. Each has the ranges as they were given, and then given the minutes he played:"
+    )
+    _coverage_heading(_THIRD_WIDTH)
+    for target in STAT_TARGETS:
+        proper = [one.of(target) for one in ends]
+        parts_of = thirds(expected.of(target))
+        for third, keys in zip(("lowest", "middle", "highest"), parts_of, strict=True):
+            _coverage_line(f"{target}, {third}", proper, target, keys, _THIRD_WIDTH)
+            _coverage_line("  given minutes", given[target], target, keys, _THIRD_WIDTH)
+
+
+# The width of the first column of the table of thirds, which names the statistic and the third.
+_THIRD_WIDTH = 20
 
 
 def _coverage_table(ends: Sequence[Walked], keys: set[tuple[str, int | None]] | None) -> None:
     """Print, for each statistic, how often each of the ranges held what happened. ``ends`` are the
     walks of the ranges' ends in the order of ``end_names``, and ``keys`` the games and players to
     keep, or None for all."""
+    _coverage_heading()
+    for target in PLAYER_TARGETS:
+        _coverage_line(target, [one.of(target) for one in ends], target, keys)
+
+
+def _coverage_heading(width: int = 12) -> None:
     shares = [name.split("_")[1] for name in end_names()[::2]]
-    heading = f"  {'statistic':<12}{'projected':>10}"
+    heading = f"  {'statistic':<{width}}{'projected':>10}"
     for share in shares:
         heading += f"{f'in the {share}%':>13}{'below':>8}{'above':>8}"
     typer.echo(heading)
-    for target in PLAYER_TARGETS:
-        line, counted = f"  {target:<12}", False
-        for low, high in zip(ends[::2], ends[1::2], strict=True):
-            lows, highs = (
-                [row for row in one.of(target) if keys is None or (row.game_id, row.player_id) in keys]
-                for one in (low, high)
-            )
-            found = coverage(lows, highs, target)
-            if found is None:
-                line += f"{'none':>13}{'':>8}{'':>8}" if counted else f"{0:>10}{'none':>13}{'':>8}{'':>8}"
-            else:
-                line += "" if counted else f"{found.rows:>10,}"
-                line += f"{found.inside:>13.1%}{found.below:>8.1%}{found.above:>8.1%}"
-            counted = True
-        typer.echo(line.rstrip())
+
+
+def _coverage_line(
+    name: str,
+    ends: Sequence[Sequence[Scored]],
+    target: str,
+    keys: set[tuple[str, int | None]] | None,
+    width: int = 12,
+) -> None:
+    """Print how often each of one statistic's ranges held what happened. ``ends`` are the rows of
+    the ranges' ends in the order of ``end_names``, and ``keys`` the games and players to keep, or
+    None for all."""
+    line, counted = f"  {name:<{width}}", False
+    for low, high in zip(ends[::2], ends[1::2], strict=True):
+        lows, highs = (
+            [row for row in one if keys is None or (row.game_id, row.player_id) in keys]
+            for one in (low, high)
+        )
+        found = coverage(lows, highs, target)
+        if found is None:
+            line += f"{'none':>13}{'':>8}{'':>8}" if counted else f"{0:>10}{'none':>13}{'':>8}{'':>8}"
+        else:
+            line += "" if counted else f"{found.rows:>10,}"
+            line += f"{found.inside:>13.1%}{found.below:>8.1%}{found.above:>8.1%}"
+        counted = True
+    typer.echo(line.rstrip())
 
 
 @app.command("availability")

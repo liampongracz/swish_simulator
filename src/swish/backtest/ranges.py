@@ -3,19 +3,28 @@
 - ``range_ends``: the two ends of the 50 percent range and of the 80 percent range of each rostered
   player's minutes and of each statistic of his line, each end as a projector of its own, since a
   walk sets one number against each result.
+- ``ends_and_parts``: those four with what each statistic's range was made of, each as a projector
+  too: the count expected, the player's rate, and the league's spread and growth of the count.
 - ``held``: how much of one result fell in a range, below it and above it.
 - ``coverage``: those three as shares of some results.
+- ``ends_given_minutes``: the ends each count's ranges would have had if the minutes the player went
+  on to play had been known, which leaves the spread of the count alone.
+- ``thirds``: the players of one statistic split in three by how many the baseline expected.
 """
 
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from itertools import pairwise
 
 from swish.backtest.scoring import Scored
 from swish.backtest.walk import MINUTES, PLAYER_TARGETS, Projection, Projector
 from swish.features import Game, Registry, context_from
 from swish.features.known import Known
 from swish.models import PlayerRanges, player_ranges
-from swish.models.ranges import RANGES
+from swish.models.ranges import RANGES, count_chances, middle
+
+# What ``ends_and_parts`` gives of each statistic besides the ends, in its order.
+PARTS = ("expected", "rate", "spread", "growth")
 
 
 def end_names() -> tuple[str, ...]:
@@ -27,6 +36,13 @@ def range_ends(registry: Registry) -> list[Projector]:
     """The baseline's ranges under one registry: a projector for each of ``end_names``, which gives
     that end of the range of each rostered player's minutes and of each statistic the context has
     what it takes for. The four share one reading of each date's games."""
+    return ends_and_parts(registry)[0]
+
+
+def ends_and_parts(registry: Registry) -> tuple[list[Projector], list[Projector]]:
+    """``range_ends``, and with them a projector for each of ``PARTS``: for each statistic a player
+    has a range for, the count the baseline expects of him, his rate for each minute, and the
+    league's spread and growth of the count. All share one reading of each date's games."""
     read: dict[int, dict[str, list[PlayerRanges]]] = {}
 
     def ranges_of(known: Known, games: Sequence[Game]) -> dict[str, list[PlayerRanges]]:
@@ -48,7 +64,20 @@ def range_ends(registry: Registry) -> list[Projector]:
 
         return project
 
-    return [end(share, side) for share in RANGES for side in (0, 1)]
+    def part(place: int | None) -> Projector:
+        """The count expected, with no place, or the part of a statistic at one place."""
+
+        def project(known: Known, games: Sequence[Game]) -> Iterator[Projection]:
+            for game_id, players in ranges_of(known, games).items():
+                for player in players:
+                    for stat, made_of in player.parts.items():
+                        number = player.minutes * made_of[0] if place is None else made_of[place]
+                        yield Projection(game_id, stat, number, player.player_id)
+
+        return project
+
+    parts = [part(None), part(0), part(1), part(2)]
+    return [end(share, side) for share in RANGES for side in (0, 1)], parts
 
 
 def held(low: float, high: float, actual: float, *, whole: bool) -> tuple[float, float, float]:
@@ -89,3 +118,38 @@ def coverage(lows: Sequence[Scored], highs: Sequence[Scored], target: str) -> Co
         return None
     inside, below, above = (sum(part) / len(found) for part in zip(*found, strict=True))
     return Coverage(len(found), inside, below, above)
+
+
+def ends_given_minutes(
+    rates: Sequence[Scored], spreads: Sequence[Scored], growths: Sequence[Scored], minutes: Sequence[Scored]
+) -> list[list[Scored]]:
+    """The ends of one statistic's ranges, in the order of ``end_names``, as they would have been had
+    the minutes each player went on to play been known: the middle of the chances of his count at
+    his rate times those minutes, with the league's spread around it.
+
+    The first three are the walks' rows of the statistic's rate, spread and growth, and ``minutes``
+    any walk's rows of the minutes, whose result is what he played. A player lacking any of the four
+    is left out.
+    """
+    spread_of = {row.subject: row.projected for row in spreads}
+    growth_of = {row.subject: row.projected for row in growths}
+    played = {(row.game_id, row.player_id): row.actual for row in minutes}
+    ends: list[list[Scored]] = [[] for _ in end_names()]
+    for row in rates:
+        his = played.get((row.game_id, row.player_id))
+        if his is None or row.subject not in spread_of or row.subject not in growth_of:
+            continue
+        chances = count_chances((his,), row.projected, spread_of[row.subject], growth_of[row.subject])
+        found = [end for share in RANGES for end in middle(chances, share)]
+        for place, end in enumerate(found):
+            ends[place].append(replace(row, projected=end))
+    return ends
+
+
+def thirds(expected: Sequence[Scored]) -> list[set[tuple[str, int | None]]]:
+    """The games and players of one statistic's rows in three parts of the same size, by how many
+    the baseline expected: the lowest third, the middle and the highest. Players expected the same
+    are kept in the order of game and player."""
+    ordered = sorted(expected, key=lambda row: (row.projected, row.game_id, row.player_id or 0))
+    cuts = [round(len(ordered) * part / 3) for part in range(4)]
+    return [{(row.game_id, row.player_id) for row in ordered[first:last]} for first, last in pairwise(cuts)]

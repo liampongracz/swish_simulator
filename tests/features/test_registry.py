@@ -105,9 +105,11 @@ def test_a_feature_is_built_after_the_ones_it_needs(monkeypatch: pytest.MonkeyPa
     order = [declared.feature_id for declared in registry.features]
     # A9 waits for P9, which waits for H9.
     assert [name for name in order if name in ("A9", "H9", "P9")] == ["H9", "P9", "A9"]
-    # A feature that waits for nothing keeps the catalog's order. A2 waits for A4, and B3 for B4.
+    # A feature that waits for nothing keeps the catalog's order. A2 waits for A4, B3 for B4 and C12
+    # for P1, P2, P4 and P5.
     assert order.index("A4") < order.index("A2") and order.index("B4") < order.index("B3")
-    others = [name for name in order if name not in ("A9", "A2", "B3")]
+    assert all(order.index(needed) < order.index("C12") for needed in ("P1", "P2", "P4", "P5"))
+    others = [name for name in order if name not in ("A9", "A2", "B3", "C12")]
     assert others == sorted(others, key=lambda name: (name[0], int(name[1:]))) and "G1" in others
 
 

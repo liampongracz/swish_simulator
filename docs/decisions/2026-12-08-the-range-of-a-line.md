@@ -6,9 +6,10 @@ player's line may fall from its average. The code is `swish.features.minutes` (B
 is `swish backtest ranges`.
 
 **On 2024-25 the ranges of the minutes and of six of the seven statistics hold within 3 points.**
-The ranges of points were too narrow, by about 5 points. `miss_scale` stays as it is. The spread of
-each count is since fitted against a player's rate as it stood before each game, which is aimed at
-that and is still to be scored on the season. What the season showed is under "On 2024-25" below.
+The ranges of points are too narrow, by about 5 points. `miss_scale` stays as it is. The spread of
+each count is since fitted against a player's rate as it stood before each game, which was aimed at
+that and didn't move it. What the season showed is under "On 2024-25" and "On 2024-25, refitted"
+below, with what is looked at next.
 
 ## What the design asks for
 
@@ -189,9 +190,51 @@ team's offense.
 **What was changed for it.** The spread is now fitted against a player's rate as it stood before
 each game, as "The spread of each count" above lays out. On the made-up league it changes little,
 points from 51.3 and 81.9 percent to 51.5 and 82.4, because a made-up player's rate doesn't move
-over a season. How much of the 5 points it closes on a real season is for `swish backtest ranges
---from 2024-10-22 --to 2025-04-13` to say, and is to be added here. If points are still short, the
-next thing to look at is the ranges by how much was expected of a player.
+over a season.
+
+## On 2024-25, refitted
+
+`swish backtest ranges --from 2024-10-22 --to 2025-04-13` in dev on 2026-12-08, with feature set
+`fs_4a8aca2447cc`, which fits the spread against a player's rate as it stood:
+
+| Statistic | In the 50% range | Below | Above | In the 80% range | Below | Above |
+| --- | --- | --- | --- | --- | --- | --- |
+| Minutes | 50.0% | 28.0% | 22.1% | 79.6% | 11.4% | 9.1% |
+| Points | 45.1% | 28.2% | 26.7% | 74.5% | 14.5% | 11.0% |
+| Rebounds | 48.7% | 26.4% | 24.9% | 78.5% | 11.0% | 10.5% |
+| Assists | 50.1% | 25.3% | 24.5% | 79.8% | 10.3% | 9.9% |
+| Threes | 49.0% | 25.7% | 25.3% | 78.9% | 10.5% | 10.7% |
+| Steals | 49.1% | 24.5% | 26.4% | 79.1% | 9.8% | 11.1% |
+| Blocks | 50.0% | 25.4% | 24.6% | 79.8% | 10.2% | 10.0% |
+| Turnovers | 50.3% | 24.8% | 25.0% | 80.1% | 9.9% | 10.1% |
+
+**Points didn't move:** 45.1 and 74.5 percent, against 45.2 and 74.5. The minutes and the other six
+still pass. Returning players' points are at 43.9 and 74.0, and new players' at 45.5 and 74.2, with
+their rebounds at 47.0 and 76.8.
+
+**So the stand-in wasn't the cause.** The reading above was wrong, or was a small part of it. The
+refit stays, as it is the more honest fit and costs nothing.
+
+**What the numbers do say.** Both of points' ranges are short by the same amount: a 50 percent
+range that holds 45.1 percent and an 80 percent range that holds 74.5 are each what a range 11
+percent too narrow would hold. So the spread of points is about a fifth too small in the square,
+at every width, and it is the same for returning players and new ones. Rebounds are short by 3
+percent in width, and the rare counts by nothing. Two things could do that, and they are told
+apart by `swish backtest ranges`, which now shows both:
+
+1. **The count's own spread is too small for some players,** though right on average: the two
+   numbers for a statistic give the squared miss as `spread * m + growth * m**2`, and what happens
+   may not follow that shape from a bench player's 3 points to a star's 28. The ranges by how many
+   were expected say: the thirds would then differ.
+2. **A player's minutes and what he does with each of them move together,** which the ranges take
+   to be separate. On a night a player plays more than expected he may also score more for each
+   minute, as a coach leaves in the one who is scoring, and less on a night he is in foul trouble.
+   The squared miss is fitted given the minutes he played, so it is right there, and the range
+   around his expected minutes is then too narrow. The ranges given the minutes each played say:
+   they would then hold 50 and 80 percent of the points while the ranges proper hold 45 and 75.
+
+Points lead both readings, as the statistic with the widest spread and the one a coach watches.
+What is done next depends on which the two tables show.
 
 ## What is left out for now
 
