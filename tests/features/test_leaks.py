@@ -27,7 +27,9 @@ from tests.features.helpers import (
     add_lineup_row,
     add_odds_snapshot,
     add_override,
+    add_player,
     add_player_game,
+    add_player_season,
     add_roster_spell,
     add_stint,
     database,
@@ -115,6 +117,19 @@ def paths(home: Path) -> Paths:
             expires_at=MUCH_LATER + timedelta(days=1), withdrawn_at=withdrawn_at,
         )  # fmt: skip
 
+    # A rookie on the Lakers, drafted in 2025, and the totals of three seasons. Those of 2023-24 and
+    # 2024-25 were over, with two rookies' among them. Those of 2025-26, his own among them, weren't.
+    add_player(paths, STAYS, pick=5, born=date(2005, 3, 1), draft_year=2025)
+    add_player(paths, 301, pick=3, born=date(2004, 3, 1), draft_year=2024)
+    add_player(paths, 302, born=date(2001, 3, 1))
+    add_player(paths, 303, pick=20, born=date(1998, 3, 1), draft_year=2018)
+    add_player_season(paths, 303, 2023, 2000, age=25, points=900, rebounds=400, assists=300, threes=120)
+    add_player_season(paths, 303, 2024, 2000, age=26, points=950, rebounds=380, assists=310, threes=130)
+    add_player_season(paths, 301, 2024, 1500, age=20, points=600, rebounds=250, assists=150, threes=60)
+    add_player_season(paths, 302, 2024, 600, age=23, points=180, rebounds=90, assists=40, threes=20)
+    add_player_season(paths, 301, 2025, 1800, age=21, points=900, rebounds=300, assists=200, threes=90)
+    add_player_season(paths, STAYS, 2025, 1700, age=20, points=800, rebounds=300, assists=250, threes=80)
+
     add_odds_snapshot(paths, 1, GAME, CUTOFF - timedelta(hours=1))
     add_odds_snapshot(paths, 2, GAME, CUTOFF + timedelta(hours=2))
     return paths
@@ -174,6 +189,8 @@ def test_the_check_forgets_what_was_learned_after_the_cutoff_table_by_table(path
         Forgotten("pregame.lineups", gone=1, emptied=0),
         Forgotten("ref.rosters", gone=1, emptied=1),
         Forgotten("model.overrides", gone=1, emptied=1),
+        # The two lines of 2025-26, which had months to run.
+        Forgotten("ref.player_seasons", gone=2, emptied=0),
     )
     assert checked(paths).odds_rows > 2
 
@@ -187,6 +204,7 @@ def test_forgetting_takes_nothing_that_was_known_and_everything_that_was_not(pat
         "known_stints",
         "known_injury_reports",
         "known_lineups",
+        "known_player_seasons",
     ):
         assert len(seen_later[view]) > len(known_then[view]), view
     assert seen_later["known_rosters"] != known_then["known_rosters"]
@@ -265,7 +283,7 @@ def test_with_no_games_named_the_check_takes_the_days_games_still_to_tip(paths: 
 def test_a_cutoff_after_everything_in_the_database_leaves_nothing_to_forget(paths: Paths) -> None:
     found = check(paths, read_registry(repo_registry()), MUCH_LATER, [])
     assert found.rows_forgotten == 0
-    assert checked(paths).rows_forgotten == 24
+    assert checked(paths).rows_forgotten == 26
 
 
 # Every table the reader reads has a rule.
@@ -353,6 +371,8 @@ LEAKY_VIEWS = [
     # An override that hadn't been entered yet, and one that hadn't been withdrawn.
     ("model.overrides", "SELECT override_id FROM model.overrides"),
     ("model.overrides", "SELECT override_id FROM model.overrides WHERE NOT is_active"),
+    # A season's totals before the season was over.
+    ("ref.player_seasons", "SELECT player_id FROM ref.player_seasons"),
 ]
 
 

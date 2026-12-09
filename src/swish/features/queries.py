@@ -193,6 +193,49 @@ _OVERRIDES = KnownView(
     """,
 )
 
+_PLAYERS = KnownView(
+    "known_players",
+    "What is on file of each player that no game changes: his birth date, his height, weight and "
+    "wingspan, his listed position, and the year, round and overall pick of his draft. An undrafted "
+    "player has no draft. His first season isn't here, as it isn't known until he has played.",
+    """
+    CREATE OR REPLACE TEMP VIEW known_players AS
+    SELECT
+        player_id, birth_date, height_in, weight_lb, wingspan_in, position, draft_year, draft_round,
+        draft_pick
+    FROM ref.players
+    """,
+)
+
+_PLAYER_SEASONS = KnownView(
+    "known_player_seasons",
+    "Each player's regular season totals for each season that was over by the cutoff: his age, games "
+    "and minutes, and his points, rebounds, assists, made threes, steals, blocks and turnovers. A "
+    "season is over from 1 July of its second year, the day the reference loader takes, and not "
+    "while a regular season game of it is still to be played.",
+    """
+    CREATE OR REPLACE TEMP VIEW known_player_seasons AS
+    SELECT
+        player_id, season, age, games, minutes,
+        CAST(totals ->> 'pts' AS DOUBLE) AS points,
+        CAST(totals ->> 'oreb' AS DOUBLE) + CAST(totals ->> 'dreb' AS DOUBLE) AS rebounds,
+        CAST(totals ->> 'ast' AS DOUBLE) AS assists,
+        CAST(totals ->> 'fg3m' AS DOUBLE) AS threes,
+        CAST(totals ->> 'stl' AS DOUBLE) AS steals,
+        CAST(totals ->> 'blk' AS DOUBLE) AS blocks,
+        CAST(totals ->> 'tov' AS DOUBLE) AS turnovers
+    FROM ref.player_seasons AS totals
+    WHERE make_date(season + 1, 7, 1) <= getvariable('known_results_through')
+        AND NOT EXISTS (
+            SELECT 1
+            FROM core.games AS game
+            WHERE game.season = totals.season
+                AND game.season_type = 'regular'
+                AND game.game_date > getvariable('known_results_through')
+        )
+    """,
+)
+
 # In the order they are made: a view that reads another comes after it.
 KNOWN_VIEWS: tuple[KnownView, ...] = (
     _SCHEDULE,
@@ -205,6 +248,8 @@ KNOWN_VIEWS: tuple[KnownView, ...] = (
     _LINEUPS,
     _ROSTERS,
     _OVERRIDES,
+    _PLAYERS,
+    _PLAYER_SEASONS,
 )
 
 # The feature sets.
@@ -1000,6 +1045,53 @@ MINUTES_AGAINST_LAST_FIVE = """
 """
 
 # The players on the two rosters of a game, as they were known at the cutoff.
+# P5. Every player's first season on file with his draft and what he did in it, for the seasons the
+# reader has: his overall pick, which an undrafted player has none of, his age, his minutes and his
+# counts in the order of swish.features.box_rates.STATS. A player's first season on file is his first
+# in the league where it is later than the first season the table holds, or is the year of his draft.
+# Before that the table can't tell a rookie from a veteran.
+ROOKIE_SEASONS = """
+    WITH first AS (
+        SELECT player_id, min(season) AS season FROM known_player_seasons GROUP BY player_id
+    )
+    SELECT
+        line.season, player.draft_pick, line.age, line.minutes,
+        line.points, line.rebounds, line.assists, line.threes, line.steals, line.blocks, line.turnovers
+    FROM first
+    JOIN known_player_seasons AS line USING (player_id, season)
+    JOIN known_players AS player USING (player_id)
+    WHERE (first.season > (SELECT min(season) FROM known_player_seasons) OR player.draft_year = first.season)
+        AND line.minutes > 0
+        AND line.points + line.rebounds + line.assists + line.threes + line.steals + line.blocks
+            + line.turnovers IS NOT NULL
+    ORDER BY line.season, first.player_id
+"""
+
+# P5. The league's minutes and counts in each season the reader has totals for, in the order of
+# swish.features.box_rates.STATS.
+SEASON_TOTALS = """
+    SELECT
+        season, sum(minutes), sum(points), sum(rebounds), sum(assists), sum(threes), sum(steals),
+        sum(blocks), sum(turnovers)
+    FROM known_player_seasons
+    WHERE points + rebounds + assists + threes + steals + blocks + turnovers IS NOT NULL
+    GROUP BY season
+    ORDER BY season
+"""
+
+# P5. Each player on a roster of one game with what is on file of his draft and his birth date, and
+# whether the reader has a season's totals of his. A player who isn't on file has no row.
+DRAFTS_OF_ROSTERS = """
+    SELECT
+        roster.team_id, roster.player_id, player.draft_pick, player.birth_date,
+        EXISTS (SELECT 1 FROM known_player_seasons AS line WHERE line.player_id = roster.player_id)
+    FROM known_schedule AS game
+    JOIN known_rosters AS roster ON roster.team_id IN (game.home_team_id, game.away_team_id)
+    JOIN known_players AS player ON player.player_id = roster.player_id
+    WHERE game.game_id = ?
+    ORDER BY roster.team_id, roster.player_id
+"""
+
 ROSTERS_OF = """
     SELECT roster.team_id, roster.player_id
     FROM known_schedule AS game
@@ -1183,6 +1275,10 @@ SET_FORGET_RESULTS_AFTER = "SET VARIABLE forget_results_after = CAST(? AS DATE)"
 _LEARNED_LATER = "> getvariable('forget_after')"
 _RESULT_NOT_KNOWN = "game_date > getvariable('forget_results_after')"
 _OF_A_LATER_GAME = f"game_id IN (SELECT game_id FROM core.games WHERE {_RESULT_NOT_KNOWN})"
+_SEASON_NOT_OVER = (
+    "make_date(season + 1, 7, 1) > getvariable('forget_results_after') OR season IN ("
+    f"SELECT season FROM core.games WHERE season_type = 'regular' AND {_RESULT_NOT_KNOWN})"
+)
 # The columns that say where a row came from and when it was written. No view of the reader has them.
 _WRITTEN = ("source", "source_file_id", "parser_version", "loaded_at")
 
@@ -1298,11 +1394,18 @@ FORGET: tuple[Forget, ...] = (
         ),
         put_back=(("is_active", "TRUE"),),
     ),
+    Forget(
+        "ref.player_seasons",
+        "A season's totals weren't there before the season was over: before 1 July of its second year, "
+        "or while one of its regular season games had no result.",
+        gone=_SEASON_NOT_OVER,
+    ),
 )
 
 # The tables a view of the reader may read that learn nothing as the days pass, each with the reason.
 TIMELESS: dict[str, str] = {
     "ref.venues": "An arena, and where it stands.",
+    "ref.players": "A player's birth date, his size and his draft, none of which a game changes.",
 }
 
 # Every view of the database with the statement that made it, the reader's own among them.

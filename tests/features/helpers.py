@@ -1,6 +1,7 @@
 """What the feature tests share: a small database with rows put in by hand, and ways to plant a
 feature that exists only for one test."""
 
+import json
 import tomllib
 from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime, time, timedelta
@@ -165,6 +166,64 @@ def add_box_line(
                 threes, steals, blocks, turnovers, *_FROM,
             ],
         )  # fmt: skip
+
+
+def add_player(
+    paths: Paths,
+    player_id: int,
+    *,
+    pick: int | None = None,
+    born: date | None = None,
+    draft_year: int | None = None,
+) -> None:
+    """Put one player on file, with the overall pick and year of his draft and his birth date. With
+    no pick he is undrafted."""
+    with visit(paths) as db:
+        db.execute(
+            """
+            INSERT INTO ref.players (
+                player_id, full_name, birth_date, draft_year, draft_round, draft_pick, source,
+                source_file_id, parser_version, loaded_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                player_id, f"Player {player_id}", born, draft_year if pick is not None else None,
+                None if pick is None else 1 + (pick > 30), pick, *_FROM,
+            ],
+        )  # fmt: skip
+
+
+def add_player_season(
+    paths: Paths,
+    player_id: int,
+    season: int,
+    minutes: float,
+    *,
+    age: float | None = 21.0,
+    points: float = 0,
+    rebounds: float = 0,
+    assists: float = 0,
+    threes: float = 0,
+    steals: float = 0,
+    blocks: float = 0,
+    turnovers: float = 0,
+) -> None:
+    """Put one player's totals for one regular season on file, as the reference loader would. His
+    rebounds are all defensive."""
+    totals = {
+        "pts": points, "oreb": 0, "dreb": rebounds, "ast": assists, "fg3m": threes, "stl": steals,
+        "blk": blocks, "tov": turnovers,
+    }  # fmt: skip
+    with visit(paths) as db:
+        db.execute(
+            """
+            INSERT INTO ref.player_seasons (
+                player_id, season, age, games, minutes, totals, source, source_file_id, parser_version,
+                loaded_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [player_id, season, age, max(1, round(minutes / 24)), minutes, json.dumps(totals), *_FROM],
+        )
 
 
 def add_stint(

@@ -3,9 +3,11 @@
 The design is in the Features tab, under "P. Player profile". The choices it left open for the
 position scores are in docs/decisions/2026-12-06-minutes.md.
 
-Built so far: P3, position scores, which is part of step 1.3c. The minutes features in
-``swish.features.minutes`` take the same scores for the prior of a shift and for a team's minutes by
-position.
+Built so far: P3, position scores, which is part of step 1.3c, and P5, the draft slot, which is
+the first part of step 1.5b. The minutes features in ``swish.features.minutes`` take the position
+scores for the prior of a shift and for a team's minutes by position. Per-minute box rates (C12) take
+the draft slot's rates as the prior of a player with no season behind him. The choices the design
+left open for the draft slot are in docs/decisions/2026-12-09-the-draft-slot.md.
 
 **How a player's position scores are worked out:**
 
@@ -18,13 +20,26 @@ position.
 4. A guard is a player in the smallest two fifths of the league's minutes by size, a big one in the
    largest fifth, and a wing one between. The three scores add to 1 and change smoothly across each
    line, so a player near one is part each.
+
+**How a draft slot's rates are worked out (P5):**
+
+1. Every rookie season in the season totals on file, each finished before the season being played,
+   is one line: what the rookie did for each minute, as a multiple of what the league did for each
+   minute that season. A multiple carries over from a season when the league shot fewer threes.
+2. For each statistic one curve is fitted through them, each line weighed by its minutes: a level,
+   a step for each doubling of the overall pick, a level of its own for the undrafted, and a step
+   for each year of age.
+3. A player on tonight's rosters with no season on file is given the curve's value at his own pick
+   and age, for each statistic.
 """
 
 import math
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import date
 
 from swish.features import fits, queries
+from swish.features.box_rates import STATS, times_league_of
 from swish.features.context import Value
 from swish.features.define import Asked, feature
 from swish.features.known import refit_day
@@ -43,6 +58,12 @@ BIG_SHARE = 0.2
 # How wide the change from one position to the next is, as a share of the wings' range of sizes.
 BLEND = 0.25
 POSITIONS = ("guard", "wing", "big")
+# A rookie's age is counted from this many years in the curves of the draft slot, and a player whose
+# birth date isn't on file is taken to be this old.
+ROOKIE_AGE = 21.0
+# The day of a season a player's age is taken on, as month and day of its second year. The season
+# totals give a whole number of years.
+AGE_DAY = (2, 1)
 
 
 @dataclass(frozen=True)
@@ -151,4 +172,124 @@ def position_scores(asked: Asked) -> Iterator[Value]:
                 team_id=team_id,
                 player_id=player_id,
                 sample=None if mine is None else round(mine.minutes, fits.DECIMALS),
+            )
+
+
+# The draft slot.
+
+
+@dataclass(frozen=True)
+class SlotCurve:
+    """How a rookie's rate in one statistic has gone with his draft slot and age, as a multiple of
+    the league's rate: ``level`` for the first pick at ``ROOKIE_AGE``, ``per_doubling`` more for each
+    doubling of the overall pick, ``undrafted`` more than the level for a player nobody drafted, and
+    ``per_year`` more for each year of age. ``seasons`` is the number of rookie seasons behind it."""
+
+    level: float
+    per_doubling: float
+    undrafted: float
+    per_year: float
+    seasons: int
+
+    def at(self, pick: int | None, age: float | None) -> float:
+        """The multiple for a rookie taken with this overall pick, or undrafted with none, at this
+        age. It is never below none."""
+        slot = self.undrafted if pick is None else self.per_doubling * math.log2(pick)
+        years = 0.0 if age is None else age - ROOKIE_AGE
+        return max(self.level + slot + self.per_year * years, 0.0)
+
+
+def drafted_at(pick: int | None) -> int | None:
+    """A player's overall pick, or None for one nobody drafted. A pick from before the picks were
+    numbered overall is on file as 0, and counts as none."""
+    return pick if pick is not None and pick >= 1 else None
+
+
+def age_in(birth_date: date | None, season: int) -> float | None:
+    """A player's age in a season, in whole years, as the season totals count it: on ``AGE_DAY`` of
+    the season's second year. None with no birth date."""
+    if birth_date is None:
+        return None
+    month, day = AGE_DAY
+    return float(season + 1 - birth_date.year - ((month, day) < (birth_date.month, birth_date.day)))
+
+
+def slot_curves(asked: Asked) -> tuple[SlotCurve, ...] | None:
+    """The curve of each statistic, in the order of ``STATS``, fitted on every rookie season in the
+    totals on file. None where there is no rookie season to fit on."""
+
+    def work() -> tuple[SlotCurve, ...] | None:
+        league = {
+            season: [float(count) / float(minutes) for count in counts]
+            for season, minutes, *counts in asked.known.rows(queries.SEASON_TOTALS)
+            if minutes
+        }
+        design: list[dict[fits.Column, float]] = []
+        weights: list[float] = []
+        multiples: tuple[list[float], ...] = tuple([] for _ in STATS)
+        for season, pick, age, minutes, *counts in asked.known.rows(queries.ROOKIE_SEASONS):
+            rates = league.get(season)
+            if rates is None or not all(rate > 0 for rate in rates):
+                continue
+            row: dict[fits.Column, float] = {
+                ("level",): 1.0,
+                ("age",): 0.0 if age is None else float(age) - ROOKIE_AGE,
+            }
+            if drafted_at(pick) is None:
+                row[("undrafted",)] = 1.0
+            else:
+                row[("pick",)] = math.log2(pick)
+            design.append(row)
+            weights.append(float(minutes))
+            for place, count in enumerate(counts):
+                multiples[place].append(float(count) / float(minutes) / rates[place])
+        if not design:
+            return None
+        found = []
+        for outcomes in multiples:
+            fitted = fits.ridge(design, outcomes, weights, {})
+            found.append(
+                SlotCurve(
+                    level=fitted[("level",)],
+                    per_doubling=fitted.get(("pick",), 0.0),
+                    undrafted=fitted.get(("undrafted",), 0.0),
+                    per_year=fitted[("age",)],
+                    seasons=len(design),
+                )
+            )
+        return tuple(found)
+
+    return asked.known.weekly(("draft slot curves", asked.game.season), work)
+
+
+@feature("P5")
+def draft_slot(asked: Asked) -> Iterator[Value]:
+    """The draft slot: where each player on the two rosters was drafted, and what a rookie drafted
+    there has done.
+
+    ``overall_pick`` is his pick, missing for a player nobody drafted, and ``undrafted`` is 1 for
+    him and 0 for the rest. A player who isn't on file has neither.
+
+    A player with no season's totals on file, a rookie, also has ``points_times_league`` and the same
+    for rebounds, assists, threes, steals, blocks and turnovers: what rookies at his pick and age
+    did for each minute, as a multiple of what the league did. They come from every rookie season
+    on file that was over before this season began. The sample is the number of those seasons.
+    """
+    curves = slot_curves(asked)
+    for team_id, player_id, pick, birth_date, has_played in asked.known.rows(
+        queries.DRAFTS_OF_ROSTERS, [asked.game.game_id]
+    ):
+        drafted = drafted_at(pick)
+        yield asked.value("overall_pick", drafted, team_id=team_id, player_id=player_id)
+        yield asked.value("undrafted", 1.0 if drafted is None else 0.0, team_id=team_id, player_id=player_id)
+        if has_played or curves is None:
+            continue
+        age = age_in(birth_date, asked.game.season)
+        for stat, curve in zip(STATS, curves, strict=True):
+            yield asked.value(
+                times_league_of(stat),
+                round(curve.at(drafted, age), fits.DECIMALS),
+                team_id=team_id,
+                player_id=player_id,
+                sample=float(curve.seasons),
             )

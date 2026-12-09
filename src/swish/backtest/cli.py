@@ -60,7 +60,7 @@ from swish.backtest.starters import (
     posted_five,
     projected_five,
 )
-from swish.backtest.stats import STAT_TARGETS, baseline_lines, new_players
+from swish.backtest.stats import STAT_TARGETS, baseline_lines, line_steps, new_players
 from swish.backtest.tune import HALF_LIFE, K, Setting, settings_to_try
 from swish.backtest.walk import (
     AFTERNOON,
@@ -434,8 +434,13 @@ def stats_command(
     five games, and the baseline is compared with both on the players all projected. A difference
     below zero means the baseline's error is the smaller.
 
+    Where the registry uses a prior for players with little history, such as the draft slot, the
+    lines are built up a prior at a time, each compared with the one before. The first, the league
+    prior, pulls every player toward the league's rate. The last is the baseline.
+
     The same is then shown for the players in their first five games back from an absence, and for
-    the players who had played no game of an earlier season, who are mostly rookies.
+    the players who had played no game of an earlier season, who are mostly rookies and are where
+    those priors are judged.
 
     It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
     Dates in the season held back are refused without --holdout.
@@ -444,15 +449,17 @@ def stats_command(
     start, end, run = _day(first, "--from"), _day(last, "--to"), _run(run)
     registry = read_registry(runtime.settings.features)
     with read_copy(runtime.paths) as db:
+        steps = line_steps(runtime.settings.features, _OURS)
         projectors = [
             references.season_average,
             references.last_five,
-            baseline_lines(registry),
+            *(projector for _, projector in steps),
             first_games_back(registry),
             new_players,
         ]
         *walked, back, new = walk_each(db, start, end, run, projectors, PLAYER_TARGETS, holdout=holdout)
     ours = walked[-1]
+    names = ("season average", "last five games", *(name for name, _ in steps))
     if not ours.games:
         raise BacktestError(f"No finished regular season game from {start} to {end} is in the database.")
     if not ours.rows:
@@ -466,7 +473,7 @@ def stats_command(
     )
     for target in STAT_TARGETS:
         typer.echo(f"{target.capitalize()}, for each player who played:")
-        _stat_by_reference(walked, [one.of(target) for one in walked], target, missing=True)
+        _stat_by_reference(names, walked, [one.of(target) for one in walked], target, missing=True)
     for marked, words in (
         (back, "players in their first five games back from an absence of three games or more"),
         (new, "players with no game of an earlier season"),
@@ -479,19 +486,28 @@ def stats_command(
         for target in STAT_TARGETS:
             typer.echo(f"{target.capitalize()}:")
             rows = [[row for row in one.of(target) if (row.game_id, row.player_id) in keys] for one in walked]
-            _stat_by_reference(walked, rows, target, missing=False)
+            _stat_by_reference(names, walked, rows, target, missing=False)
 
 
 def _stat_by_reference(
-    walked: Sequence[Walked], rows: Sequence[list[Scored]], target: str, *, missing: bool
+    names: Sequence[str],
+    walked: Sequence[Walked],
+    rows: Sequence[list[Scored]],
+    target: str,
+    *,
+    missing: bool,
 ) -> None:
-    """Print one statistic's error under the season average, the last five games and the baseline,
-    and the baseline against each of the two."""
-    names = ("season average", "last five games", _OURS)
-    for name, one, mine in zip(names, walked, rows, strict=True):
+    """Print one statistic's error under the season average, the last five games and each step of
+    the baseline's lines, each step after the first against the one before it, and the last step,
+    the baseline, against each of the two references."""
+    for place, (name, one, mine) in enumerate(zip(names, walked, rows, strict=True)):
         typer.echo(_scored(name, mine, one if missing else Walked(one.run), target, "who played"))
+        if place > 2:
+            typer.echo(
+                _compared(name, names[place - 1], compare_by_date(mine, rows[place - 1], absolute_error))
+            )
     for name, theirs in zip(names[:2], rows[:2], strict=True):
-        typer.echo(_compared(_OURS, name, compare_by_date(rows[2], theirs, absolute_error)))
+        typer.echo(_compared(names[-1], name, compare_by_date(rows[-1], theirs, absolute_error)))
 
 
 @app.command("ranges")

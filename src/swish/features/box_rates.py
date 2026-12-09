@@ -48,6 +48,10 @@ PRIOR_K = "prior_k"
 
 # The number in C12's entry for whether the spread of each count is given: 1 for yes, 0 for no.
 SPREADS = "spreads"
+# The number in C12's entry for whether a player with no game of last season is pulled toward what
+# rookies at his draft slot have done (P5), where it is known, and not toward the league's rate: 1
+# for yes, 0 for no.
+SLOT_PRIOR = "slot_prior"
 
 
 def spread_of(stat: str) -> str:
@@ -64,6 +68,12 @@ def growth_of(stat: str) -> str:
 def rate_of(stat: str) -> str:
     """The name of the value that gives one statistic's rate."""
     return f"{stat}_per_minute"
+
+
+def times_league_of(stat: str) -> str:
+    """The name of the value the draft slot (P5) gives a rookie for one statistic: what rookies at
+    his slot did for each minute, as a multiple of what the league did."""
+    return f"{stat}_times_league"
 
 
 def k_of(stat: str) -> str:
@@ -242,7 +252,7 @@ def _spreads(asked: Asked) -> tuple[Spread | None, ...] | None:
     return asked.known.weekly(("box spreads", season, half_life, prior_k, ks), read)
 
 
-@feature("C12", tuned=(PRIOR_K, SPREADS, *(k_of(stat) for stat in STATS)))
+@feature("C12", needs=("P5",), tuned=(PRIOR_K, SPREADS, SLOT_PRIOR, *(k_of(stat) for stat in STATS)))
 def box_rates(asked: Asked) -> Iterator[Value]:
     """Per-minute box rates: what each player on the two rosters does for each minute he plays.
 
@@ -252,6 +262,10 @@ def box_rates(asked: Asked) -> Iterator[Value]:
     is pulled toward the league's by ``prior_k`` minutes. The sample is the minutes behind the rate,
     the priors' among them. A value is missing only before the league has played a game and he has
     none of his own.
+
+    Where the registry has ``slot_prior`` in use, a player with no game of last season whom the
+    draft slot (P5) gives a multiple of the league's rate is pulled toward the league's rate times
+    it, in place of the league's rate itself.
 
     Where the registry has ``spreads`` in use there are the league's ``points_spread`` and
     ``points_spread_growth``, and the same for each other statistic, fitted each Monday: the squared
@@ -265,6 +279,13 @@ def box_rates(asked: Asked) -> Iterator[Value]:
                 yield asked.value(growth_of(stat), fitted.growth, sample=float(fitted.lines))
     season, half_life = asked.game.season, asked.settings.half_life_games
     prior_k, ks = asked.tuned(PRIOR_K), [asked.tuned(k_of(stat)) for stat in STATS]
+    # What rookies at a player's draft slot did, as a multiple of the league's rate, by player and
+    # by the value's name.
+    slots: dict[int | None, dict[str, float]] = defaultdict(dict)
+    if asked.tuned(SLOT_PRIOR) != 0:
+        for given in asked.built["P5"]:
+            if given.number is not None:
+                slots[given.player_id][given.name] = given.number
     league = _league(asked)
     players = _lines_of_the_day(asked).get(asked.game.game_id, {})
     for (team_id, player_id), games in sorted(players.items()):
@@ -274,7 +295,11 @@ def box_rates(asked: Asked) -> Iterator[Value]:
         for place, stat in enumerate(STATS):
             last = tally([game.counts[place] for game in before], [game.minutes for game in before])
             this = tally([game.counts[place] for game in now], [game.minutes for game in now], weights)
-            rate = layered(None if league is None else league[place], [(last, prior_k), (this, ks[place])])
+            first = None if league is None else league[place]
+            multiple = slots[player_id].get(times_league_of(stat))
+            if first is not None and multiple is not None and not before:
+                first *= multiple
+            rate = layered(first, [(last, prior_k), (this, ks[place])])
             yield asked.value(
                 rate_of(stat),
                 None if rate is None else round(rate.rate, fits.DECIMALS),
