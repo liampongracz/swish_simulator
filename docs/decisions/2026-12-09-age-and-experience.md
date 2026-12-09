@@ -4,8 +4,10 @@ Decided 2026-12-09, for the third part of baseline step 1.5b. The code is
 `swish.features.player_profile` (P1), `swish.features.box_rates` (C12) and `swish.backtest.stats`,
 and the command is `swish backtest stats`.
 
-**It is built and not yet judged on a real season.** It stays if it lowers the error of the lines
-overall in 95 percent of resamples. `age_prior` in C12's entry switches it on and off.
+**It is switched off.** It stays if it lowers the error of the lines overall in 95 percent of
+resamples, and on 2024-25 it made five of the seven statistics worse. P1 still gives a player's
+age and seasons, and the lines it fits. `age_prior` in C12's entry switches its use on and off,
+and is 0.
 
 ## What the design asks for
 
@@ -91,13 +93,43 @@ step, for every statistic, on all players. The new players' lines don't move.
 
 ## On real seasons
 
-To be added here from `swish backtest stats --from 2024-10-22 --to 2025-04-13`.
+`swish backtest stats --from 2024-10-22 --to 2025-04-13` in dev on 2026-12-09, with the past seasons' totals loaded:
+`ref.player_seasons` had 8,341 rows for the 16 seasons from 2010-11.
+Age's step against size's, in mean absolute error over everyone (26,145 lines):
 
-The first run, on 2026-12-09, said nothing of age: `ref.player_seasons` was empty in dev, as
-the past seasons' reference data had not been fetched, so there was no finished season to fit on
-and its step projected just what the step before it did. `swish backtest stats` now says so in
-words where that happens. The totals come from `swish live collect backfill reference` and
-`swish live parse reference`, and `swish parse status` has the count of seasons loaded.
+| Statistic | Change | In 90% of resamples | Better in |
+| --- | --- | --- | --- |
+| Points | +0.003 | +0.001 to +0.005 | 0.5% |
+| Rebounds | -0.000 | -0.001 to +0.000 | 91.1% |
+| Assists | +0.002 | +0.001 to +0.002 | 0.0% |
+| Threes | +0.004 | +0.004 to +0.005 | 0.0% |
+| Steals | -0.001 | -0.001 to -0.000 | 100% |
+| Blocks | +0.001 | +0.001 to +0.001 | 0.0% |
+| Turnovers | +0.001 | +0.001 to +0.001 | 0.0% |
+
+**Age is switched off.** Points, assists, threes, blocks and turnovers are worse, steals are
+better and rebounds are level. The new players' lines don't move, as they have no last season to
+carry.
+
+**Why, as far as the numbers say.** The line carries a share of last season's rate and starts the
+rest from the league's, so it is a pull toward the league before it is anything about age. The
+tuning already said how hard last season should be pulled: `prior_k` is 30 minutes, the lightest
+tried, and lighter was better on every statistic. The line pulls again on top of that. A season's
+totals regress toward the league from one season to the next partly because a season is a noisy
+measure, and the layers already allow for that through the minutes behind the rate. Steals, the
+noisiest of the seven and the one with the heaviest k, are the one it helps. Points' bias also
+rose with it, from 0.085 high to 0.102.
+
+**What might still be worth having** is the slope alone: what a year of age does to a rate, with a
+player at his prime carrying all of it and no level. It is small, a few percent of a rate for a
+year, and is left for now.
+
+**The first run said nothing of age.** `ref.player_seasons` was empty in dev, as the past seasons'
+reference data had not been fetched, so there was no finished season to fit on and its step
+projected just what the step before it did. `swish backtest stats` now says so in words where that
+happens. The totals come from `swish live collect backfill reference`, which fetches them into the
+live archive, and then `swish archive sync` and `swish parse reference` in dev, which load them.
+`swish parse status` has the count of seasons loaded.
 
 ## What is left out for now
 
