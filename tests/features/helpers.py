@@ -149,21 +149,24 @@ def add_box_line(
     blocks: int = 0,
     turnovers: int | None = 0,
     starter: bool = True,
+    field_goals: int | None = None,
+    free_throws: int | None = None,
 ) -> None:
     """Put the line of a player who played in a game's box score, with every count the baseline's
     statistics are made of. His rebounds are all defensive. With no turnovers the box score lacks
-    that count."""
+    that count, and it says how his points were made only where his field goals, his threes among
+    them, and his free throws are given."""
     with visit(paths) as db:
         db.execute(
             """
             INSERT INTO core.player_games (
                 game_id, player_id, team_id, is_starter, status, seconds, points, oreb, dreb, ast, fg3m,
-                stl, blk, tov, source, source_file_id, parser_version, loaded_at
-            ) VALUES (?, ?, ?, ?, 'played', ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                stl, blk, tov, fgm, ftm, source, source_file_id, parser_version, loaded_at
+            ) VALUES (?, ?, ?, ?, 'played', ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
                 game_id, player_id, team_id, starter, round(minutes * 60), points, rebounds, assists,
-                threes, steals, blocks, turnovers, *_FROM,
+                threes, steals, blocks, turnovers, field_goals, free_throws, *_FROM,
             ],
         )  # fmt: skip
 

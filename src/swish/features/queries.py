@@ -932,6 +932,19 @@ LEAGUE_BOX_LINES = """
     ORDER BY line.game_date, line.game_id, line.player_id
 """
 
+# C12. The league's makes over the games of some seasons before a day, the preseason's and the lines
+# that lack one of the three left out: its free throws, its twos and its threes. The parameters are
+# the first and last season and the day.
+LEAGUE_MAKES = """
+    SELECT sum(line.ftm), sum(line.fgm - line.fg3m), sum(line.fg3m)
+    FROM known_player_games AS line
+    WHERE line.season BETWEEN ? AND ?
+        AND line.season_type <> 'preseason'
+        AND line.game_date < ?
+        AND line.seconds > 0
+        AND line.ftm + line.fgm + line.fg3m IS NOT NULL
+"""
+
 # B12. The minutes overrides that apply to each player on the two rosters of one game: a cap, a
 # target, or one of each. The parameters are the game and the most minutes an override may give.
 #

@@ -267,8 +267,25 @@ def test_the_stats_command_shows_the_league_prior_beside_the_baseline_where_the_
         "The baseline",
     ]
     assert lines[6].startswith("  Draft slot against league prior, on the 12 both projected: ")
-    assert lines[8].startswith("  The baseline against draft slot, on the 12 both projected: ")
+    # Nobody on file has a height, so size adds nothing here, and the command says so.
+    assert lines[8].startswith("  The baseline projected just what draft slot did, for all 12: ")
     assert len(lines) == 4 + 14 * 10
+
+
+def test_the_stats_command_says_when_a_step_projected_just_what_the_one_before_did(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # No season's totals are on file, so the draft slot has no rookie to go on and changes nothing.
+    run("db", "copy")
+    use(monkeypatch, settings(C12={SLOT_PRIOR: 1, SIZE_PRIOR: 0, AGE_PRIOR: 0, ROLE_PRIOR: 0}))
+    lines = run("backtest", "stats", *WEEK).splitlines()
+    assert lines[6] == (
+        "  The baseline projected just what league prior did, for all 12: what it adds had nothing "
+        "to go on in these games, or is switched off."
+    )
+    # It is still set against the two references.
+    assert lines[7].startswith("  The baseline against season average, on the 12 both projected: ")
+    assert len([one for one in lines if "projected just what" in one]) == 14
 
 
 def test_the_tune_command_can_list_a_features_settings_by_a_statistic(paths: Paths) -> None:

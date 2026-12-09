@@ -9,6 +9,7 @@ available player enters, and ``stats`` the baseline's box score lines.
 """
 
 from collections.abc import Iterator, Sequence
+from dataclasses import replace
 from datetime import date
 from typing import Annotated
 
@@ -81,8 +82,10 @@ from swish.backtest.walk import (
 from swish.common import Runtime
 from swish.db import read_copy
 from swish.features import read_registry
+from swish.features.box_rates import AT_A_TIME
 from swish.features.game_context import EFFECTS
 from swish.features.minutes import REGULAR_MINUTES
+from swish.models import Made
 
 app = typer.Typer(
     help="The backtest: past dates projected one at a time, each from what was known then, and scored.",
@@ -499,15 +502,26 @@ def _stat_by_reference(
 ) -> None:
     """Print one statistic's error under the season average, the last five games and each step of
     the baseline's lines, each step after the first against the one before it, and the last step,
-    the baseline, against each of the two references."""
+    the baseline, against each of the two references. A step that projected just what the one
+    before it did is said to have, in place of a comparison that would call it no better."""
     for place, (name, one, mine) in enumerate(zip(names, walked, rows, strict=True)):
         typer.echo(_scored(name, mine, one if missing else Walked(one.run), target, "who played"))
-        if place > 2:
+        if place > 2 and mine and _same(mine, rows[place - 1]):
+            typer.echo(
+                f"  {name.capitalize()} projected just what {names[place - 1]} did, for all {len(mine):,}: "
+                "what it adds had nothing to go on in these games, or is switched off."
+            )
+        elif place > 2:
             typer.echo(
                 _compared(name, names[place - 1], compare_by_date(mine, rows[place - 1], absolute_error))
             )
     for name, theirs in zip(names[:2], rows[:2], strict=True):
         typer.echo(_compared(names[-1], name, compare_by_date(rows[-1], theirs, absolute_error)))
+
+
+def _same(mine: Sequence[Scored], theirs: Sequence[Scored]) -> bool:
+    """Whether two steps projected the same number for the same players."""
+    return {row.subject: row.projected for row in mine} == {row.subject: row.projected for row in theirs}
 
 
 @app.command("ranges")
@@ -538,7 +552,10 @@ def ranges_command(
     known, which leaves the spread of the count alone: if these hold what they should and the
     ranges proper don't, the fault is in how the minutes and the count are put together. The second
     has both kinds of range for the lowest, middle and highest third of the players by how many
-    the baseline expected of them, which says whether the spread suits some players and not others.
+    the baseline expected of them, which says whether the spread suits some players and not others,
+    and the ranges of the minutes for the thirds by minutes. A last table has what each count's
+    chances were made of: the league's spread, growth and lift, and the shares of its points made
+    one, two and three at a time.
 
     It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
     Dates in the season held back are refused without --holdout.
@@ -550,7 +567,7 @@ def ranges_command(
         range_ends, parts = ends_and_parts(registry)
         projectors = [*range_ends, *parts, first_games_back(registry), new_players]
         *walked, back, new = walk_each(db, start, end, run, projectors, PLAYER_TARGETS, holdout=holdout)
-    ends, (expected, rates, spreads, growths) = walked[: len(range_ends)], walked[len(range_ends) :]
+    ends, (expected, *made) = walked[: len(range_ends)], walked[len(range_ends) :]
     if not ends[0].games:
         raise BacktestError(f"No finished regular season game from {start} to {end} is in the database.")
     if not any(one.rows for one in ends):
@@ -580,10 +597,7 @@ def ranges_command(
             typer.echo("  None in these games.")
     # Each count's ranges had the minutes each player went on to play been known.
     played = ends[0].of(MINUTES)
-    given = {
-        target: ends_given_minutes(rates.of(target), spreads.of(target), growths.of(target), played)
-        for target in STAT_TARGETS
-    }
+    given = {target: ends_given_minutes([one.of(target) for one in made], played) for target in STAT_TARGETS}
     typer.echo(
         "Each count's ranges had the minutes each player went on to play been known, which leaves the "
         "spread of the count alone:"
@@ -596,12 +610,48 @@ def ranges_command(
         "and the highest. Each has the ranges as they were given, and then given the minutes he played:"
     )
     _coverage_heading(_THIRD_WIDTH)
+    # A player's minutes are split by the middle of his 50 percent range, which stands in for the
+    # minutes projected.
+    high = {row.subject: row.projected for row in ends[1].of(MINUTES)}
+    middles = [
+        replace(row, projected=(row.projected + high[row.subject]) / 2)
+        for row in ends[0].of(MINUTES)
+        if row.subject in high
+    ]
+    for third, keys in zip(_THIRDS, thirds(middles), strict=True):
+        _coverage_line(f"{MINUTES}, {third}", [one.of(MINUTES) for one in ends], MINUTES, keys, _THIRD_WIDTH)
     for target in STAT_TARGETS:
         proper = [one.of(target) for one in ends]
         parts_of = thirds(expected.of(target))
-        for third, keys in zip(("lowest", "middle", "highest"), parts_of, strict=True):
+        for third, keys in zip(_THIRDS, parts_of, strict=True):
             _coverage_line(f"{target}, {third}", proper, target, keys, _THIRD_WIDTH)
             _coverage_line("  given minutes", given[target], target, keys, _THIRD_WIDTH)
+    typer.echo(
+        "What each count's chances were made of, as the mean over the players projected: the spread of "
+        "a count for each one expected, how that grows with the number expected, and the lift, which "
+        "is how much faster than his minutes a player's count grows when he plays more than projected:"
+    )
+    typer.echo(f"  {'statistic':<12}{'spread':>9}{'growth':>9}{'lift':>9}")
+    by_name = dict(zip(Made.NAMES, made, strict=True))
+    for target in STAT_TARGETS:
+        means = {name: _mean_projected(by_name[name].of(target)) for name in Made.NAMES}
+        if means["spread"] is None:
+            continue
+        line = f"  {target:<12}{means['spread']:>9.3f}{means['growth']:>9.4f}{means['lift']:>+9.3f}"
+        shares = [means[size] or 0.0 for size in AT_A_TIME]
+        if any(shares[1:]):
+            each = ", ".join(f"{share:.1%} in {size}" for size, share in zip(AT_A_TIME, shares, strict=True))
+            line += f"   made {each}"
+        typer.echo(line)
+
+
+def _mean_projected(rows: Sequence[Scored]) -> float | None:
+    """The mean of what some rows projected, or None of none."""
+    return sum(row.projected for row in rows) / len(rows) if rows else None
+
+
+# The names of the three parts ``thirds`` gives, in its order.
+_THIRDS = ("lowest", "middle", "highest")
 
 
 # The width of the first column of the table of thirds, which names the statistic and the third.
