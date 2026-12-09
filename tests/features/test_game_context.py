@@ -7,15 +7,16 @@ made-up games with an effect planted in them and no noise.
 import random
 import shutil
 from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-from swish.common import Paths
+from swish.common import FeaturesSettings, Paths
 from swish.db import transaction, visit
-from swish.features import read_registry
+from swish.features import Context, read_registry
 from swish.features.leaks import check
 from tests.features.helpers import (
     BULLS,
@@ -33,11 +34,11 @@ from tests.features.test_team_strength import (
     BARELY,
     GAME,
     GAME_DAY,
-    build,
     numbers,
     samples,
     settings,
 )
+from tests.features.test_team_strength import build as build_with
 from tests.helpers import repo_paths
 
 # The arenas, as ref.venues has them: feet above the sea.
@@ -50,6 +51,22 @@ SIX = (LAKERS, NUGGETS, BULLS, ROCKETS, KNICKS, HEAT)
 LEAGUE, EDGE = 110, 4
 REST, TRAVEL, ALTITUDE = "G1", "G2", "G3"
 SIDES, WAYS = ("scored", "allowed"), ("east", "west")
+
+
+def with_effects(**changes: Mapping[str, object]) -> FeaturesSettings:
+    """The repository's registry with the effects of rest, travel and altitude in use, whatever its
+    own setting says of them, and some features' numbers changed: G1={"k": 1.0}."""
+    conditions = {
+        feature: {"effects": 1.0, **changes.get(feature, {})} for feature in (REST, TRAVEL, ALTITUDE)
+    }
+    return settings(**{**changes, **conditions})
+
+
+def build(
+    paths: Paths, registry: FeaturesSettings | None = None, game_id: str = GAME, cutoff: datetime = AFTERNOON
+) -> Context:
+    """Build a game's context with the effects in use, unless a registry is given."""
+    return build_with(paths, with_effects() if registry is None else registry, game_id, cutoff)
 
 
 @pytest.fixture
@@ -256,7 +273,7 @@ BACK_TO_BACK = {"is_back_to_back": (-3.0, 2.0)}
 
 def effects(paths: Paths, feature: str, **changes: object) -> dict[str, float | None]:
     """One feature's effects: the league's values that aren't what is usual."""
-    context = build(paths, settings(**{feature: changes}) if changes else None)
+    context = build(paths, with_effects(**{feature: changes}))
     return {
         name: number for name, number in numbers(context, feature).items() if not name.startswith("usual")
     }
@@ -336,7 +353,7 @@ def test_k_pulls_a_features_own_effects_toward_none(home: Path, season: Season) 
         assert (registered[name] or 0.0) * (barely[name] or 0.0) > 0
     assert held == dict.fromkeys(held, pytest.approx(0.0, abs=1e-4))
     # Travel's k is travel's own: the effects of rest are the same whatever it is.
-    with_travel_held = build(paths, settings(G1={"k": BARELY}, G2={"k": 1e9}))
+    with_travel_held = build(paths, with_effects(G1={"k": BARELY}, G2={"k": 1e9}))
     assert {
         name: number for name, number in numbers(with_travel_held, REST).items() if name in barely
     } == barely
@@ -346,7 +363,7 @@ def test_with_effects_off_a_feature_gives_each_teams_condition_and_no_more(
     home: Path, season: Season
 ) -> None:
     paths = planted(home, season, BACK_TO_BACK)
-    on, off = build(paths), build(paths, settings(G1={"effects": 0.0}, G3={"effects": 0.0}))
+    on, off = build(paths), build(paths, with_effects(G1={"effects": 0.0}, G3={"effects": 0.0}))
     assert numbers(off, REST) == {} and numbers(off, ALTITUDE) == {}
     for team in (LAKERS, NUGGETS):
         assert numbers(off, REST, team) == numbers(on, REST, team)
@@ -405,6 +422,6 @@ def test_the_conditions_and_their_effects_read_nothing_past_the_cutoff(home: Pat
     add_game(paths, "0022500610", date(2026, 1, 19), HEAT, KNICKS, score=(60, 160), possessions=(100, 100))
     add_game(paths, "0022500617", GAME_DAY, BULLS, ROCKETS, score=(90, 150), possessions=(90, 90))
     add_game(paths, "0022500620", date(2026, 1, 21), LAKERS, HEAT, score=(90, 150), possessions=(90, 90))
-    found = check(paths, read_registry(settings()), AFTERNOON)
+    found = check(paths, read_registry(with_effects()), AFTERNOON)
     assert found.leaks == () and found.rows_forgotten > 0
     assert numbers(build(paths), REST)["scored_on_back_to_back"] is not None

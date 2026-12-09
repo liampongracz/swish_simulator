@@ -87,13 +87,11 @@ def test_the_tune_command_lists_the_settings_from_the_best_and_compares_it_with_
         "The baseline's mean absolute error under each, the best on the margin first:",
         "                   k            margin             total",
     ]
-    # The week's games went exactly as planted, so the less the ratings are pulled, the better. What
-    # is left with nearly no pull is from the effects of rest, travel and altitude, which a dozen
-    # games can't fit.
+    # The week's games went exactly as planted, so the less the ratings are pulled, the better.
     assert [line.split()[0] for line in lines[3:6]] == ["1e-06", "8", "60"]
     assert lines[4].endswith("   the registry's") and not lines[3].endswith("the registry's")
     margins = [float(line.split()[1]) for line in lines[3:6]]
-    assert margins == sorted(margins) and margins[0] < 1.0
+    assert margins == sorted(margins) and margins[0] < 0.5
     assert lines[6] == "Margin: the best is k 1e-06."
     assert lines[7].startswith("  It against the registry's, on the 3 both projected: -")
     assert lines[-1].startswith("The best of 3 settings looks better than it is.")

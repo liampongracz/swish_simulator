@@ -12,7 +12,8 @@ from swish.backtest.market import closing_lines, scored_lines
 from swish.backtest.references import league_average
 from swish.backtest.walk import AFTERNOON, GAME_TARGETS, MARGIN, MINUTES, PRE_TIP, TOTAL
 from swish.cli import app
-from swish.common import Paths, SwishError
+from swish.common import FeaturesSettings, Paths, Settings, SwishError
+from swish.common.settings import load_settings
 from swish.db import transaction, visit
 from swish.features import build_context, read_registry
 from swish.models import team_scores
@@ -45,6 +46,15 @@ FAR = "a team had come 1,000 miles or more"
 HIGH = "a team was 3,000 feet or more above what it is used to"
 # The effects of rest, travel and altitude switched off, which leaves the anchors and the roster.
 NO_EFFECTS = {feature_id: {"effects": 0.0} for feature_id in ("G1", "G2", "G3")}
+
+
+def use(monkeypatch: pytest.MonkeyPatch, registry: FeaturesSettings) -> None:
+    """Have the commands read this registry in place of the repository's own file."""
+
+    def loaded(paths: Paths) -> Settings:
+        return load_settings(paths).model_copy(update={"features": registry})
+
+    monkeypatch.setattr("swish.common.runtime.load_settings", loaded)
 
 
 def as_planted(paths: Paths, game_id: str, day: date, away: int, home: int) -> None:
@@ -217,16 +227,21 @@ def test_the_markets_line_is_the_one_most_books_posted_at_the_close(paths: Paths
 # The command.
 
 
-def test_the_baseline_command_sets_the_baseline_against_the_league_and_the_close(paths: Paths) -> None:
+def test_the_baseline_command_sets_the_baseline_against_the_league_and_the_close(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
     add_closing_lines(
         paths, 1000, FIRST_GAME, eastern(MONDAY, 19, 30), {"draftkings": -4.5}, {"draftkings": 225.5}
     )
     run("db", "copy")
-    registry = read_registry(repo_registry())
+    # The registry with the effects of rest, travel and altitude in use, so that each is a step.
+    kept = context_games.with_effects()
+    use(monkeypatch, kept)
+    registry = read_registry(kept)
     with visit(paths) as db:
         ours = walk(db, MONDAY, SUNDAY, AFTERNOON, baseline(registry), GAME_TARGETS)
         league = walk(db, MONDAY, SUNDAY, AFTERNOON, league_average, GAME_TARGETS)
-    steps = score_steps(repo_registry())
+    steps = score_steps(kept)
     with visit(paths) as db:
         [anchors] = walk_each(db, MONDAY, SUNDAY, AFTERNOON, [steps[0][1]], GAME_TARGETS)
     lines = run("backtest", "baseline", "--from", "2025-01-13", "--to", "2025-01-19").splitlines()
@@ -290,8 +305,12 @@ def test_the_baseline_command_says_when_the_database_has_no_closing_line(paths: 
         "backtest", "baseline", "--from", "2025-01-13", "--to", "2025-01-19", "--run", "morning"
     ).splitlines()
     assert lines[0].startswith("Walked 2025-01-13 to 2025-01-19 at the morning cutoff: 3 games on 3 dates")
-    assert lines[13] == "  closing line    none in the database for these games."
-    assert lines[14] == "Total, for each game:" and len(lines) == 73
+    # The repository's registry has the effects of rest, travel and altitude off, so the steps are the
+    # anchors and the roster adjustment, which is the baseline, and no condition's games are shown.
+    assert [line.split("  ")[1] for line in lines[2:4]] == ["team anchors", "baseline"]
+    assert lines[7] == "  closing line    none in the database for these games."
+    assert lines[8] == "Total, for each game:" and len(lines) == 17
+    assert lines[15:] == [f"The same, for the 0 games in which {MISSING}:", "  None in these games."]
 
 
 def test_the_baseline_command_says_plainly_what_it_cannot_do(paths: Paths) -> None:
@@ -315,7 +334,9 @@ def test_the_baseline_command_says_plainly_what_it_cannot_do(paths: Paths) -> No
 # The roster adjustment in the walk.
 
 
-def test_a_team_missing_its_best_player_is_projected_below_its_anchors(home: Path) -> None:
+def test_a_team_missing_its_best_player_is_projected_below_its_anchors(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     for command in (["doctor"], ["db", "migrate"], ["db", "seed"]):
         assert CliRunner().invoke(app, command).exit_code == 0
     paths = repo_paths(home)
@@ -332,7 +353,7 @@ def test_a_team_missing_its_best_player_is_projected_below_its_anchors(home: Pat
     add_lineup_row(paths, eastern(tuesday, 19), FIRST_GAME, LAKERS, 11, starter=None, active=False)
     run("db", "copy")
 
-    assert [name for name, _ in score_steps(repo_registry())] == STEPS
+    assert [name for name, _ in score_steps(context_games.with_effects())] == STEPS
     # The roster adjustment by itself: the registry with no effect of rest, travel or altitude.
     steps = score_steps(settings(**NO_EFFECTS))
     assert [name for name, _ in steps] == ["team anchors", "baseline"]
@@ -346,6 +367,7 @@ def test_a_team_missing_its_best_player_is_projected_below_its_anchors(home: Pat
     # these made-up games have 3,600 possessions a team.
     assert 0.5 * 36 < with_it.projected - alone.projected < 4 * 36
 
+    use(monkeypatch, context_games.with_effects())
     lines = run(
         "backtest", "baseline", "--from", "2025-01-14", "--to", "2025-01-14", "--run", "pre_tip"
     ).splitlines()
@@ -372,7 +394,7 @@ def test_a_team_missing_its_best_player_is_projected_below_its_anchors(home: Pat
 
 
 def test_a_step_the_registry_does_not_use_is_left_out_of_the_steps() -> None:
-    kept = repo_registry()
+    kept = context_games.with_effects()
     assert [name for name, _ in score_steps(kept)] == STEPS
     entry = kept.features["I4"]
     for changed in (
@@ -385,10 +407,11 @@ def test_a_step_the_registry_does_not_use_is_left_out_of_the_steps() -> None:
         ]  # fmt: skip
     # Altitude is the last of them, so with travel off it is rest's that is followed by the baseline.
     for change in ({"G2": {"effects": 0.0}}, {"G2": {"status": "dropped"}}):
-        assert [name for name, _ in score_steps(settings(**change))] == [
+        assert [name for name, _ in score_steps(context_games.with_effects(**change))] == [
             "team anchors", "roster adjustment", "rest effect", "baseline",
         ]  # fmt: skip
-    assert [name for name, _ in score_steps(settings(G3={"effects": 0.0}))] == [*STEPS[:3], "baseline"]
+    without_altitude = context_games.with_effects(G3={"effects": 0.0})
+    assert [name for name, _ in score_steps(without_altitude)] == [*STEPS[:3], "baseline"]
     # With none of them in use there is one step, the anchors, and they are the baseline.
     alone = settings(I4={"roster_weight": 0.0}, **NO_EFFECTS)
     assert [name for name, _ in score_steps(alone)] == ["baseline"]
@@ -402,7 +425,7 @@ def test_a_planted_effect_of_rest_is_found_by_the_walk_and_shown_as_its_step(hom
     # fewer for each 100 possessions and allows 2 more. The last three weeks are walked.
     season = context_games.made_season(home / "made")
     paths = context_games.planted(home / "NBA_SIM", season, {"is_back_to_back": (-3.0, 2.0)})
-    registry = settings(G1={"k": BARELY})
+    registry = context_games.with_effects(G1={"k": BARELY})
     steps = dict(score_steps(registry))
     tired = games_with(read_registry(registry), "G1", "is_back_to_back", 1.0)
     with visit(paths) as db:

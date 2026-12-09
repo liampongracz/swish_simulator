@@ -102,7 +102,8 @@ of clock (G2), the height it has gained over what it is used to (G3), and what e
 a back-to-back or a third game in four nights (G1) adds to the points a team scores and allows,
 fitted over three seasons on what the team ratings leave unexplained. The baseline moves each
 team's rating by them, counted from what is usual, and `swish backtest baseline` scores each as a
-step of its own. None is kept until it has been scored on a real season.
+step of its own. On 2024-25 none of the three made the margin or the total better by the rule, so
+all three effects are switched off in the registry. The conditions are still given.
 
 The backtest has its first slice (step FB4): it walks past dates one at a time, each projected from what
 was known at the cutoff, scores the naive references, and compares two versions by resampling game
