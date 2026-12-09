@@ -112,3 +112,6 @@ To be added here from `swish backtest stats --from 2024-10-22 --to 2025-04-13`.
   25 or more, whose rates are a veteran's. The age term carries some of that.
 - **A rookie's minutes.** The draft slot says nothing yet about how much a rookie plays. The
   minutes features have their own priors.
+- **The spread of a count** (C12) is still fitted against rates that start every player from the
+  league's rate, with none of the four priors. The priors move few lines of the thousands it is
+  fitted on.
