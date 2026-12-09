@@ -94,10 +94,10 @@ a game of last season, or for one who isn't on file.
 ## How it is judged
 
 `swish backtest stats` builds the lines up a prior at a time. The first step, shown as "league
-prior", is the registry with `slot_prior` off, and the last is the baseline. Each statistic has the
-baseline against the league prior, overall and for the players with no game of an earlier season,
-who are where this is judged. A later prior of step 1.5b becomes a step of its own between the
-two.
+prior", has every prior of step 1.5b off, and each step after it switches one on: the draft slot,
+size, age and role, the last of which is the baseline. Each statistic has each step against the
+one before, overall and for the players with no game of an earlier season. The draft slot is
+judged on its step against the league prior, for those players.
 
 ## On real seasons
 
@@ -105,8 +105,9 @@ To be added here from `swish backtest stats --from 2024-10-22 --to 2025-04-13`.
 
 ## What is left out for now
 
-- **Age (P1) and role (P4),** two of the other priors of step 1.5b. [Size](2026-12-09-size.md) is
-  built.
+- **The other three priors of step 1.5b** came after it: [size](2026-12-09-size.md),
+  [age and experience](2026-12-09-age-and-experience.md) and
+  [the role cluster](2026-12-09-the-role-cluster.md).
 - **A slope of its own for each round,** and a term for a rookie who came from another league at
   25 or more, whose rates are a veteran's. The age term carries some of that.
 - **A rookie's minutes.** The draft slot says nothing yet about how much a rookie plays. The

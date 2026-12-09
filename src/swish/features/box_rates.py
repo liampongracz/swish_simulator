@@ -58,6 +58,9 @@ SIZE_PRIOR = "size_prior"
 # The number in C12's entry for whether a player's rate last season is carried into this one as
 # players of his age have carried theirs (P1), where that is known: 1 for yes, 0 for no.
 AGE_PRIOR = "age_prior"
+# The number in C12's entry for whether the league's rate is multiplied by what the players of a
+# player's role do (P4), for each statistic his size doesn't speak for: 1 for yes, 0 for no.
+ROLE_PRIOR = "role_prior"
 
 
 def spread_of(stat: str) -> str:
@@ -280,8 +283,8 @@ def _spreads(asked: Asked) -> tuple[Spread | None, ...] | None:
 
 @feature(
     "C12",
-    needs=("P1", "P2", "P5"),
-    tuned=(PRIOR_K, SPREADS, SLOT_PRIOR, SIZE_PRIOR, AGE_PRIOR, *(k_of(stat) for stat in STATS)),
+    needs=("P1", "P2", "P4", "P5"),
+    tuned=(PRIOR_K, SPREADS, SLOT_PRIOR, SIZE_PRIOR, AGE_PRIOR, ROLE_PRIOR, *(k_of(stat) for stat in STATS)),
 )
 def box_rates(asked: Asked) -> Iterator[Value]:
     """Per-minute box rates: what each player on the two rosters does for each minute he plays.
@@ -297,6 +300,8 @@ def box_rates(asked: Asked) -> Iterator[Value]:
     draft slot (P5) gives a multiple of the league's rate is pulled toward the league's rate times
     it, in place of the league's rate itself. Where it has ``size_prior`` in use, the league's rate
     is also multiplied by what size (P2) gives for the statistic, for any player it gives one.
+    Where it has ``role_prior`` in use, the league's rate of a statistic size said nothing of is
+    multiplied by what the role cluster (P4) gives for it.
     Where it has ``age_prior`` in use, his rate last season is first carried into this one as age
     (P1) says: the league's rate times the statistic's level, plus his own times the share a player
     of his age carries.
@@ -326,6 +331,12 @@ def box_rates(asked: Asked) -> Iterator[Value]:
         for given in asked.built["P2"]:
             if given.number is not None:
                 sizes[given.player_id][given.name] = given.number
+    # And what the players of his role do.
+    roles: dict[int | None, dict[str, float]] = defaultdict(dict)
+    if asked.tuned(ROLE_PRIOR) != 0:
+        for given in asked.built["P4"]:
+            if given.number is not None:
+                roles[given.player_id][given.name] = given.number
     # The share of last season's rate each player carries, by player and by the value's name, and
     # the level each statistic starts from, by its name.
     carried: dict[int | None, dict[str, float]] = defaultdict(dict)
@@ -351,8 +362,11 @@ def box_rates(asked: Asked) -> Iterator[Value]:
             if first is not None and multiple is not None and not before:
                 first *= multiple
             by_size = sizes[player_id].get(times_league_of(stat))
+            by_role = roles[player_id].get(times_league_of(stat))
             if first is not None and by_size is not None:
                 first *= by_size
+            elif first is not None and by_role is not None:
+                first *= by_role
             rate = layered(first, [(last, prior_k), (this, ks[place])])
             yield asked.value(
                 rate_of(stat),

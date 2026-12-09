@@ -178,19 +178,21 @@ def add_player(
     height: int | None = None,
     weight: int | None = None,
     wingspan: float | None = None,
+    position: str | None = None,
 ) -> None:
-    """Put one player on file, with the overall pick and year of his draft, his birth date, and his
-    height and wingspan in inches and weight in pounds. With no pick he is undrafted."""
+    """Put one player on file, with the overall pick and year of his draft, his birth date, his
+    height and wingspan in inches and weight in pounds, and his listed position. With no pick he is
+    undrafted."""
     with visit(paths) as db:
         db.execute(
             """
             INSERT INTO ref.players (
-                player_id, full_name, birth_date, height_in, weight_lb, wingspan_in, draft_year,
+                player_id, full_name, birth_date, height_in, weight_lb, wingspan_in, position, draft_year,
                 draft_round, draft_pick, source, source_file_id, parser_version, loaded_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
-                player_id, f"Player {player_id}", born, height, weight, wingspan,
+                player_id, f"Player {player_id}", born, height, weight, wingspan, position,
                 draft_year if pick is not None else None, None if pick is None else 1 + (pick > 30), pick,
                 *_FROM,
             ],

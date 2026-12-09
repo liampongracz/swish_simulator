@@ -3,14 +3,15 @@
 The design is in the Features tab, under "P. Player profile". The choices it left open for the
 position scores are in docs/decisions/2026-12-06-minutes.md.
 
-Built so far: P3, position scores, which is part of step 1.3c, and P5, the draft slot, P2, size,
-and P1, age and experience, which are the first three parts of step 1.5b. The minutes features in
-``swish.features.minutes`` take the position scores for the prior of a shift and for a team's
+Built so far: P3, position scores, which is part of step 1.3c, and the four priors of step 1.5b:
+P5, the draft slot, P2, size, P1, age and experience, and P4, the role cluster. The minutes features
+in ``swish.features.minutes`` take the position scores for the prior of a shift and for a team's
 minutes by position. Per-minute box rates (C12) take the draft slot's rates as the prior of a player
-with no season behind him, size's as the prior of a player's rebounds, steals and blocks, and age's
-to carry last season's rate into this one. The choices the design left open are in
-docs/decisions/2026-12-09-the-draft-slot.md, docs/decisions/2026-12-09-size.md and
-docs/decisions/2026-12-09-age-and-experience.md.
+with no season behind him, size's as the prior of a player's rebounds, steals and blocks, the role
+cluster's as the prior of the rest, and age's to carry last season's rate into this one. The choices
+the design left open are in docs/decisions/2026-12-09-the-draft-slot.md,
+docs/decisions/2026-12-09-size.md, docs/decisions/2026-12-09-age-and-experience.md and
+docs/decisions/2026-12-09-the-role-cluster.md.
 
 **How a player's position scores are worked out:**
 
@@ -55,10 +56,22 @@ docs/decisions/2026-12-09-age-and-experience.md.
    season was his first.
 3. A player on tonight's rosters is given that number at his own age, and the league is given the
    level.
+
+**How a role's rates are worked out (P4):**
+
+1. The roles are the three positions. Each of the league's players belongs to each by his position
+   score (P3), so the three are groups of similar players with soft edges.
+2. A role's rate in a statistic is what the league's players did for each minute over this season
+   and last, as of the latest Monday, each counted by his score for the role. It is kept as a
+   multiple of the league's rate.
+3. A player on tonight's rosters belongs to each role by his own scores where he has played, and by
+   his listed position where he hasn't. With few minutes he is part each: his scores count by his
+   minutes and his listed position by ``PRIOR_MINUTES``.
+4. He is given each role's multiple, counted by how far he belongs to it.
 """
 
 import math
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 
@@ -82,6 +95,8 @@ BIG_SHARE = 0.2
 # How wide the change from one position to the next is, as a share of the wings' range of sizes.
 BLEND = 0.25
 POSITIONS = ("guard", "wing", "big")
+# The position each letter of a listed position stands for.
+LISTED = {"G": "guard", "F": "wing", "C": "big"}
 # A rookie's age is counted from this many years in the curves of the draft slot, and a player whose
 # birth date isn't on file is taken to be this old.
 ROOKIE_AGE = 21.0
@@ -564,4 +579,121 @@ def age_and_experience(asked: Asked) -> Iterator[Value]:
                 team_id=team_id,
                 player_id=player_id,
                 sample=float(line.pairs),
+            )
+
+
+# The role cluster.
+
+
+def listed_scores(position: str | None) -> tuple[float, float, float] | None:
+    """How far a listed position is a guard's, a wing's and a big's: each of its letters an equal
+    part, so "G-F" is half a guard's and half a wing's. None where it has no letter that is known."""
+    letters = [LISTED[letter] for letter in (position or "").upper() if letter in LISTED]
+    if not letters:
+        return None
+    return tuple(letters.count(name) / len(letters) for name in POSITIONS)  # type: ignore[return-value]
+
+
+def role_multiples(
+    scores: Mapping[int, Position], totals: Sequence[Sequence[float]]
+) -> tuple[tuple[float, ...], ...] | None:
+    """Each role's rate in each of ``STATS`` as a multiple of the league's, for the roles in the
+    order of ``POSITIONS``.
+
+    ``totals`` has a row for each player: the player, his minutes and his counts. Each counts
+    toward a role by his score for it, and one with no scores is left out of the roles and the
+    league both. A role nobody belongs to, and a statistic the league has none of, are at the
+    league's rate. None where no player with scores has played.
+    """
+    many = len(STATS)
+    minutes = [0.0] * len(POSITIONS)
+    counts = [[0.0] * many for _ in POSITIONS]
+    for player, played, *did in totals:
+        mine = scores.get(int(player))
+        if mine is None:
+            continue
+        for role, score in enumerate(mine.scores):
+            minutes[role] += score * float(played)
+            for place in range(many):
+                counts[role][place] += score * float(did[place])
+    league_minutes = math.fsum(minutes)
+    if league_minutes <= 0:
+        return None
+    league = [math.fsum(counts[role][place] for role in range(len(POSITIONS))) for place in range(many)]
+    return tuple(
+        tuple(
+            counts[role][place] / minutes[role] / (league[place] / league_minutes)
+            if minutes[role] > 0 and league[place] > 0
+            else 1.0
+            for place in range(many)
+        )
+        for role in range(len(POSITIONS))
+    )
+
+
+def role_shares(mine: Position | None, listed: tuple[float, float, float] | None) -> tuple[float, ...] | None:
+    """How far a player belongs to each role: his position scores counted by his minutes, and his
+    listed position by ``PRIOR_MINUTES``. One of the two alone is taken as it is, and with neither
+    there is None."""
+    if mine is None:
+        return listed
+    if listed is None:
+        return mine.scores
+    weight = mine.minutes / (mine.minutes + PRIOR_MINUTES)
+    return tuple(weight * own + (1 - weight) * told for own, told in zip(mine.scores, listed, strict=True))
+
+
+def _role_multiples(asked: Asked) -> tuple[tuple[float, ...], ...] | None:
+    season = asked.game.season
+
+    def work() -> tuple[tuple[float, ...], ...] | None:
+        rows = asked.known.rows(
+            queries.BOX_TOTALS_BY_PLAYER, [season - SEASONS + 1, season, refit_day(asked.cutoff)]
+        )
+        return role_multiples(positions(asked), rows)
+
+    return asked.known.weekly(("role multiples", season), work)
+
+
+@feature("P4")
+def role_cluster(asked: Asked) -> Iterator[Value]:
+    """The role cluster: the group of similar players each player on the two rosters belongs to, and
+    what that group does.
+
+    The roles are the guards, the wings and the bigs. ``guard_share``, ``wing_share`` and
+    ``big_share`` say how far he belongs to each and add to 1: his position scores (P3) where he
+    has played, his listed position where he hasn't, and with few minutes some of each. The sample
+    is the minutes his scores were counted over. A player with neither has no value.
+
+    ``points_times_league``, and the same for the other six statistics, is what the players of his
+    roles do for each minute, as a multiple of what the league does: each role's rate over this
+    season and last, as of the latest Monday, counted by how far he belongs to it.
+    """
+    scores, multiples = positions(asked), _role_multiples(asked)
+    for team_id, player_id, position in asked.known.rows(
+        queries.LISTED_POSITIONS_OF_ROSTERS, [asked.game.game_id]
+    ):
+        mine = scores.get(player_id)
+        shares = role_shares(mine, listed_scores(position))
+        if shares is None:
+            continue
+        behind = 0.0 if mine is None else round(mine.minutes, fits.DECIMALS)
+        for name, share in zip(POSITIONS, shares, strict=True):
+            yield asked.value(
+                f"{name}_share",
+                round(share, fits.DECIMALS),
+                team_id=team_id,
+                player_id=player_id,
+                sample=behind,
+            )
+        if multiples is None:
+            continue
+        for place, stat in enumerate(STATS):
+            mixed = math.fsum(share * role[place] for share, role in zip(shares, multiples, strict=True))
+            yield asked.value(
+                times_league_of(stat),
+                round(mixed, fits.DECIMALS),
+                team_id=team_id,
+                player_id=player_id,
+                sample=behind,
             )

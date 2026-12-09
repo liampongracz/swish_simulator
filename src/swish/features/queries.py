@@ -1165,6 +1165,35 @@ SIZES_OF_ROSTERS = """
     ORDER BY roster.team_id, roster.player_id
 """
 
+# P4. What each player did over the games of some seasons before a day, the preseason's and the
+# lines that lack a count left out: the player, his minutes and his counts in the order of
+# swish.features.box_rates.STATS. The parameters are the first and last season and the day.
+BOX_TOTALS_BY_PLAYER = """
+    SELECT
+        line.player_id, sum(line.seconds) / 60.0, sum(line.points), sum(line.oreb + line.dreb),
+        sum(line.ast), sum(line.fg3m), sum(line.stl), sum(line.blk), sum(line.tov)
+    FROM known_player_games AS line
+    WHERE line.season BETWEEN ? AND ?
+        AND line.season_type <> 'preseason'
+        AND line.game_date < ?
+        AND line.seconds > 0
+        AND line.points + line.oreb + line.dreb + line.ast + line.fg3m + line.stl + line.blk + line.tov
+            IS NOT NULL
+    GROUP BY line.player_id
+    ORDER BY line.player_id
+"""
+
+# P4. Each player on a roster of one game with his listed position, which one who isn't on file has
+# none of.
+LISTED_POSITIONS_OF_ROSTERS = """
+    SELECT roster.team_id, roster.player_id, player.position
+    FROM known_schedule AS game
+    JOIN known_rosters AS roster ON roster.team_id IN (game.home_team_id, game.away_team_id)
+    LEFT JOIN known_players AS player ON player.player_id = roster.player_id
+    WHERE game.game_id = ?
+    ORDER BY roster.team_id, roster.player_id
+"""
+
 # P5. Each player on a roster of one game with what is on file of his draft and his birth date, and
 # whether the reader has a season's totals of his. A player who isn't on file has no row.
 DRAFTS_OF_ROSTERS = """

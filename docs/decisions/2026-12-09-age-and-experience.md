@@ -86,8 +86,8 @@ minutes features count the offseason that way, where a player's recent games do 
 ## How it is judged
 
 `swish backtest stats` builds the lines up a prior at a time: the league prior, the draft slot,
-size, and then age, which is the baseline. Age is judged on the baseline against the size step,
-for every statistic, on all players. The new players' lines don't move.
+size, age and role, the last of which is the baseline. Age is judged on its step against the size
+step, for every statistic, on all players. The new players' lines don't move.
 
 ## On real seasons
 
@@ -95,7 +95,6 @@ To be added here from `swish backtest stats --from 2024-10-22 --to 2025-04-13`.
 
 ## What is left out for now
 
-- **The role cluster (P4),** the last prior of step 1.5b.
 - **A curve that bends,** with a different slope before and after the prime. One slope is a curve
   with one bend at no particular age, which is what a few thousand pairs can tell.
 - **More than one season back.** A player who missed last season starts from the first layer.
