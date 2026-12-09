@@ -15,14 +15,19 @@ from stage 2 on a player's line comes from the chances the simulator plays.
 2. His rate last season is his count over his minutes in last season's games, every game alike,
    pulled toward the league's by ``prior_k`` minutes.
 3. His rate this season is the same over this season's games, the newest counting most, pulled
-   toward step 2's by k minutes.
+   toward step 2's by the statistic's own k, ``points_k`` and so on, in minutes. A rare count wants
+   a heavier pull than points do.
 
 A player with no game has the league's rate, and one with no game last season is pulled straight
 toward it.
+
+**The spread of each count** is the league's, fitted each Monday on the lines of this season and
+last: how far each count fell from the player's minutes in the game times his rate as it stood
+before that game, worked out through the same three layers from his earlier games alone.
 """
 
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -59,6 +64,12 @@ def growth_of(stat: str) -> str:
 def rate_of(stat: str) -> str:
     """The name of the value that gives one statistic's rate."""
     return f"{stat}_per_minute"
+
+
+def k_of(stat: str) -> str:
+    """The name of the number in C12's entry that one statistic's rate this season is pulled toward
+    the prior by, in minutes."""
+    return f"{stat}_k"
 
 
 @dataclass(frozen=True)
@@ -134,48 +145,113 @@ def fit_spread(expected: np.ndarray, counts: np.ndarray) -> Spread | None:
     return Spread(round(per_count, fits.DECIMALS), round(growth, fits.DECIMALS), len(expected))
 
 
+def rates_as_they_stood(
+    player: np.ndarray,
+    season: np.ndarray,
+    minutes: np.ndarray,
+    counts: np.ndarray,
+    league: np.ndarray,
+    *,
+    half_life: float | None,
+    prior_k: float,
+    ks: Sequence[float],
+) -> np.ndarray:
+    """Each line's rate for each statistic as it stood before that game, from the player's earlier
+    lines alone: a row for each line and a column for each statistic.
+
+    The lines are oldest first, each with its player, its season, his minutes and his counts.
+    ``league`` is the league's rate for each statistic. A rate is worked out as ``box_rates`` works
+    one out: his games of the season before, pulled toward the league's by ``prior_k`` minutes, are
+    the prior of his earlier games of the same season, the newest counting most, which are pulled
+    toward it by the statistic's k. It is not a number where ``box_rates`` would have none: with no
+    pull and no game of his to go by.
+    """
+    key = player.astype(np.int64) * 10_000 + season.astype(np.int64)
+    spells, spell = np.unique(key, return_inverse=True)
+    # The lines put player by player and season by season, each player's still oldest first.
+    order = np.argsort(spell, kind="stable")
+    starts = np.concatenate(([0], np.cumsum(np.bincount(spell))[:-1]))
+    place = np.empty(len(key))
+    place[order] = np.arange(len(key)) - starts[spell[order]]
+    decay = 1.0 if half_life is None else 0.5 ** (1.0 / half_life)
+
+    def earlier(values: np.ndarray) -> np.ndarray:
+        """Each line's sum of the values of his earlier games of the season, the game before it
+        counting in full and each one before that a little less."""
+        lifted = (values * decay**-place)[order]
+        before = np.cumsum(lifted) - lifted
+        within = np.empty(len(values))
+        within[order] = before - before[starts][spell[order]]
+        return within * decay ** (place - 1)
+
+    # His totals of the season before, where he played in it.
+    behind = np.minimum(np.searchsorted(spells, key - 1), len(spells) - 1)
+    played_it = spells[behind] == key - 1
+
+    def last_season(values: np.ndarray) -> np.ndarray:
+        return np.where(played_it, np.bincount(spell, weights=values)[behind], 0.0)
+
+    last_minutes, this_minutes = last_season(minutes), earlier(minutes)
+    has_own = this_minutes > 0
+    stood = np.full(counts.shape, np.nan)
+    for column, k in enumerate(ks):
+        last_counts, this_counts = last_season(counts[:, column]), earlier(counts[:, column])
+        if prior_k > 0:
+            has_prior = np.ones(len(key), dtype=bool)
+            prior = (last_counts + prior_k * league[column]) / (last_minutes + prior_k)
+        else:
+            has_prior = last_minutes > 0
+            prior = np.where(has_prior, last_counts / np.where(has_prior, last_minutes, 1.0), np.nan)
+        own = np.where(has_own, this_counts / np.where(has_own, this_minutes, 1.0), np.nan)
+        if k > 0:
+            pulled = (this_counts + k * np.where(has_prior, prior, 0.0)) / (this_minutes + k)
+            stood[:, column] = np.where(has_prior, pulled, own)
+        else:
+            stood[:, column] = np.where(has_own, own, prior)
+    return stood
+
+
 def _spreads(asked: Asked) -> tuple[Spread | None, ...] | None:
     """The spread of each statistic over the league's lines of this season and last, as of the
     latest Monday. None before any game.
 
     What was expected of a player in a game is a stand-in for the baseline's line: his minutes in it
-    times his rate over his other games of the two seasons, pulled toward the league's by k minutes.
+    times his rate as it stood before the game, from his earlier games and the season before them.
+    The season before last is read for that and is not itself fitted on.
     """
-    season, k = asked.game.season, fits.penalty_of(asked)
+    season, half_life = asked.game.season, asked.settings.half_life_games
+    prior_k, ks = asked.tuned(PRIOR_K), tuple(asked.tuned(k_of(stat)) for stat in STATS)
 
     def read() -> tuple[Spread | None, ...] | None:
-        rows = asked.known.rows(
-            queries.LEAGUE_BOX_LINES, [season - SEASONS + 1, season, refit_day(asked.cutoff)]
-        )
-        if not rows:
+        rows = asked.known.rows(queries.LEAGUE_BOX_LINES, [season - SEASONS, season, refit_day(asked.cutoff)])
+        lines = np.asarray(rows, dtype=float).reshape(len(rows), len(STATS) + 3)
+        player, played_in, minutes, counts = lines[:, 0], lines[:, 1], lines[:, 2], lines[:, 3:]
+        fitted_on = played_in > season - SEASONS
+        if not fitted_on.any():
             return None
-        lines = np.asarray(rows, dtype=float)
-        _, player = np.unique(lines[:, 0], return_inverse=True)
-        minutes, counts = lines[:, 1], lines[:, 2:]
-        his_minutes = np.bincount(player, weights=minutes)[player]
+        league = counts[fitted_on].sum(axis=0) / minutes[fitted_on].sum()
+        stood = rates_as_they_stood(
+            player, played_in, minutes, counts, league, half_life=half_life, prior_k=prior_k, ks=ks
+        )
         found = []
-        for place in range(len(STATS)):
-            mine = counts[:, place]
-            his = np.bincount(player, weights=mine)[player]
-            league = float(mine.sum()) / float(minutes.sum())
-            # A player with this one game and no pull has no other game: he is given the league's.
-            others = his_minutes - minutes + k
-            rate = np.where(others > 0, (his - mine + k * league) / np.where(others > 0, others, 1.0), league)
-            found.append(fit_spread(rate * minutes, mine))
+        for column in range(len(STATS)):
+            use = fitted_on & ~np.isnan(stood[:, column])
+            found.append(fit_spread(stood[use, column] * minutes[use], counts[use, column]))
         return tuple(found)
 
-    return asked.known.weekly(("box spreads", season, k), read)
+    return asked.known.weekly(("box spreads", season, half_life, prior_k, ks), read)
 
 
-@feature("C12", tuned=(PRIOR_K, SPREADS))
+@feature("C12", tuned=(PRIOR_K, SPREADS, *(k_of(stat) for stat in STATS)))
 def box_rates(asked: Asked) -> Iterator[Value]:
     """Per-minute box rates: what each player on the two rosters does for each minute he plays.
 
     ``points_per_minute``, and the same for rebounds, assists, threes, steals, blocks and turnovers,
     are his count over his minutes in this season's games, the newest counting most, pulled toward
-    his rate last season by k minutes. Last season's is pulled toward the league's by ``prior_k``
-    minutes. The sample is the minutes behind the rate, the priors' among them. A value is missing
-    only before the league has played a game and he has none of his own.
+    his rate last season by the statistic's own k, ``points_k`` and so on, in minutes. Last season's
+    is pulled toward the league's by ``prior_k`` minutes. The sample is the minutes behind the rate,
+    the priors' among them. A value is missing only before the league has played a game and he has
+    none of his own.
 
     Where the registry has ``spreads`` in use there are the league's ``points_spread`` and
     ``points_spread_growth``, and the same for each other statistic, fitted each Monday: the squared
@@ -188,7 +264,7 @@ def box_rates(asked: Asked) -> Iterator[Value]:
                 yield asked.value(spread_of(stat), fitted.per_count, sample=float(fitted.lines))
                 yield asked.value(growth_of(stat), fitted.growth, sample=float(fitted.lines))
     season, half_life = asked.game.season, asked.settings.half_life_games
-    k, prior_k = fits.penalty_of(asked), asked.tuned(PRIOR_K)
+    prior_k, ks = asked.tuned(PRIOR_K), [asked.tuned(k_of(stat)) for stat in STATS]
     league = _league(asked)
     players = _lines_of_the_day(asked).get(asked.game.game_id, {})
     for (team_id, player_id), games in sorted(players.items()):
@@ -198,7 +274,7 @@ def box_rates(asked: Asked) -> Iterator[Value]:
         for place, stat in enumerate(STATS):
             last = tally([game.counts[place] for game in before], [game.minutes for game in before])
             this = tally([game.counts[place] for game in now], [game.minutes for game in now], weights)
-            rate = layered(None if league is None else league[place], [(last, prior_k), (this, k)])
+            rate = layered(None if league is None else league[place], [(last, prior_k), (this, ks[place])])
             yield asked.value(
                 rate_of(stat),
                 None if rate is None else round(rate.rate, fits.DECIMALS),

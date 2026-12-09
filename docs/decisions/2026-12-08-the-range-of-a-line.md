@@ -6,8 +6,9 @@ player's line may fall from its average. The code is `swish.features.minutes` (B
 is `swish backtest ranges`.
 
 **On 2024-25 the ranges of the minutes and of six of the seven statistics hold within 3 points.**
-The ranges of points are too narrow, by about 5 points. `miss_scale` stays as it is. What the season
-showed, and what is to change for points, is under "On 2024-25" below.
+The ranges of points were too narrow, by about 5 points. `miss_scale` stays as it is. The spread of
+each count is since fitted against a player's rate as it stood before each game, which is aimed at
+that and is still to be scored on the season. What the season showed is under "On 2024-25" below.
 
 ## What the design asks for
 
@@ -67,9 +68,17 @@ those chances.
   should be near 2. The second number is what is left when chance is taken out: nights when a
   player is simply better or worse than his rate.
 - **The count expected is a stand-in here too.** For each line of the league's box scores of this
-  season and last, it is the player's minutes in that game times his rate over his other games of
-  the two seasons, pulled toward the league's by k minutes. Leaving the game itself out matters: a
-  rate that had the game in it would sit nearer the game's count than a projection can.
+  season and last, it is the player's minutes in that game times his rate as it stood before the
+  game: worked out as C12 works a rate out, from his earlier games of that season, the newest
+  counting most, pulled toward his rate the season before, which is pulled toward the league's.
+  The season before last is read for that and is not itself fitted on.
+- **It began as his rate over all his other games of the two seasons,** the game itself left out.
+  That rate has seen what came after the game too, and sits nearer what he did than a rate known
+  on the night can, so the spread came out too small. "On 2024-25" below has what that did to the
+  ranges of points.
+- **What the stand-in still isn't.** It uses the league's rate over the whole two seasons where the
+  baseline has it as of each Monday, and every player in the box scores where the baseline has
+  those on a roster. Both are small beside a player's own games.
 - **Fitted with each line weighed by one over its expected count.** A squared miss is noisier the
   more is expected, so the lines with more expected count for less. That weight also makes the
   curve give back the total of the squared misses exactly.
@@ -175,12 +184,19 @@ seasons. That rate has seen the rest of both seasons, and the rate the baseline 
 has seen only what came before. The baseline's line is therefore further from what happens than
 the stand-in is, by however much a player's rate moves over a season, and the spread fitted on the
 stand-in is too small by that. Points are where a rate moves most, with a player's part in his
-team's offense. This is the first item of "What is left out for now" below, and it is the next
-change: the spread fitted against his rate as it stood before each game.
+team's offense.
+
+**What was changed for it.** The spread is now fitted against a player's rate as it stood before
+each game, as "The spread of each count" above lays out. On the made-up league it changes little,
+points from 51.3 and 81.9 percent to 51.5 and 82.4, because a made-up player's rate doesn't move
+over a season. How much of the 5 points it closes on a real season is for `swish backtest ranges
+--from 2024-10-22 --to 2025-04-13` to say, and is to be added here. If points are still short, the
+next thing to look at is the ranges by how much was expected of a player.
 
 ## What is left out for now
 
-- **The baseline's own misses** in place of the stand-in, as above.
+- **The baseline's own misses** in place of the stand-ins, once the live system has saved its
+  projections.
 - **Tuning `miss_scale` by a command.** `swish backtest tune` lists settings by an error, and a
   range has none of its own yet. Until it has, the scale is set by reading the coverage.
 - **A player's own steadiness,** and his statistics moving together: a night of more minutes is a
