@@ -3,11 +3,12 @@
 The design is in the Features tab, under "P. Player profile". The choices it left open for the
 position scores are in docs/decisions/2026-12-06-minutes.md.
 
-Built so far: P3, position scores, which is part of step 1.3c, and P5, the draft slot, which is
-the first part of step 1.5b. The minutes features in ``swish.features.minutes`` take the position
-scores for the prior of a shift and for a team's minutes by position. Per-minute box rates (C12) take
-the draft slot's rates as the prior of a player with no season behind him. The choices the design
-left open for the draft slot are in docs/decisions/2026-12-09-the-draft-slot.md.
+Built so far: P3, position scores, which is part of step 1.3c, and P5, the draft slot, and P2,
+size, which are the first two parts of step 1.5b. The minutes features in ``swish.features.minutes``
+take the position scores for the prior of a shift and for a team's minutes by position. Per-minute
+box rates (C12) take the draft slot's rates as the prior of a player with no season behind him, and
+size's as the prior of a player's rebounds, steals and blocks. The choices the design left open are
+in docs/decisions/2026-12-09-the-draft-slot.md and docs/decisions/2026-12-09-size.md.
 
 **How a player's position scores are worked out:**
 
@@ -31,6 +32,15 @@ left open for the draft slot are in docs/decisions/2026-12-09-the-draft-slot.md.
    for each year of age.
 3. A player on tonight's rosters with no season on file is given the curve's value at his own pick
    and age, for each statistic.
+
+**How a size's rates are worked out (P2):**
+
+1. Every season's totals on file of a player whose height and weight are on file, each finished
+   before the season being played, is one line: what he did for each minute in rebounds, steals
+   and blocks, as a multiple of what the league did that season.
+2. For each of the three one curve is fitted through them, each line weighed by its minutes: a
+   level, a step for each inch of height and one for its square, and a step for each ten pounds.
+3. A player on tonight's rosters is given the curve's value at his own height and weight.
 """
 
 import math
@@ -64,6 +74,14 @@ ROOKIE_AGE = 21.0
 # The day of a season a player's age is taken on, as month and day of its second year. The season
 # totals give a whole number of years.
 AGE_DAY = (2, 1)
+# The statistics a player's size is a prior for, as the design lists them.
+SIZE_STATS = ("rebounds", "steals", "blocks")
+# A player's height is counted in inches from this, and his weight in tens of pounds from this, in
+# the curves of size. They are near the league's average, so a curve's level is an average player's.
+USUAL_HEIGHT, USUAL_WEIGHT = 78.0, 215.0
+# No size's multiple of the league's rate is below this. A curve bends, and the shortest players
+# are few.
+LEAST_BY_SIZE = 0.1
 
 
 @dataclass(frozen=True)
@@ -289,6 +307,117 @@ def draft_slot(asked: Asked) -> Iterator[Value]:
             yield asked.value(
                 times_league_of(stat),
                 round(curve.at(drafted, age), fits.DECIMALS),
+                team_id=team_id,
+                player_id=player_id,
+                sample=float(curve.seasons),
+            )
+
+
+# Size.
+
+
+@dataclass(frozen=True)
+class SizeCurve:
+    """How a player's rate in one statistic has gone with his size, as a multiple of the league's
+    rate: ``level`` for a player of ``USUAL_HEIGHT`` and ``USUAL_WEIGHT``, ``per_inch`` more for each
+    inch of height above it and ``per_inch_squared`` more for the square of those inches, and
+    ``per_ten_pounds`` more for each ten pounds. ``seasons`` is the number of players' seasons
+    behind it."""
+
+    level: float
+    per_inch: float
+    per_inch_squared: float
+    per_ten_pounds: float
+    seasons: int
+
+    def at(self, height: float, weight: float) -> float:
+        """The multiple for a player of this height in inches and weight in pounds. It is never
+        below ``LEAST_BY_SIZE``."""
+        inches, tens = height - USUAL_HEIGHT, (weight - USUAL_WEIGHT) / 10
+        curve = (
+            self.level
+            + self.per_inch * inches
+            + self.per_inch_squared * inches**2
+            + self.per_ten_pounds * tens
+        )
+        return max(curve, LEAST_BY_SIZE)
+
+
+def size_curves(asked: Asked) -> tuple[SizeCurve, ...] | None:
+    """The curve of each of ``SIZE_STATS``, in their order, fitted on every season's totals on file
+    of a player whose size is. None where there is none to fit on."""
+    places = [STATS.index(stat) for stat in SIZE_STATS]
+
+    def work() -> tuple[SizeCurve, ...] | None:
+        league = {
+            season: [float(count) / float(minutes) for count in counts]
+            for season, minutes, *counts in asked.known.rows(queries.SEASON_TOTALS)
+            if minutes
+        }
+        design: list[dict[fits.Column, float]] = []
+        weights: list[float] = []
+        multiples: tuple[list[float], ...] = tuple([] for _ in SIZE_STATS)
+        for season, height, weight, minutes, *counts in asked.known.rows(queries.SEASONS_BY_SIZE):
+            rates = league.get(season)
+            if rates is None or not all(rates[place] > 0 for place in places):
+                continue
+            inches = float(height) - USUAL_HEIGHT
+            design.append(
+                {
+                    ("level",): 1.0,
+                    ("inch",): inches,
+                    ("inch squared",): inches**2,
+                    ("ten pounds",): (float(weight) - USUAL_WEIGHT) / 10,
+                }
+            )
+            weights.append(float(minutes))
+            for found, place in zip(multiples, places, strict=True):
+                found.append(float(counts[place]) / float(minutes) / rates[place])
+        if not design:
+            return None
+        curves = []
+        for outcomes in multiples:
+            fitted = fits.ridge(design, outcomes, weights, {})
+            curves.append(
+                SizeCurve(
+                    level=fitted[("level",)],
+                    per_inch=fitted[("inch",)],
+                    per_inch_squared=fitted[("inch squared",)],
+                    per_ten_pounds=fitted[("ten pounds",)],
+                    seasons=len(design),
+                )
+            )
+        return tuple(curves)
+
+    return asked.known.weekly(("size curves", asked.game.season), work)
+
+
+@feature("P2")
+def size(asked: Asked) -> Iterator[Value]:
+    """Size: how big each player on the two rosters is, and what players of his size have done.
+
+    ``height_in``, ``weight_lb`` and ``wingspan_in`` are as they are on file, the wingspan only for
+    a player the draft combine measured. A player who isn't on file has none of them.
+
+    A player whose height and weight are on file also has ``rebounds_times_league``, and the same
+    for steals and blocks: what players of his height and weight did for each minute, as a multiple
+    of what the league did. They come from every season's totals on file that was over before this
+    season began. The sample is the number of players' seasons behind them.
+    """
+    curves = size_curves(asked)
+    for team_id, player_id, height, weight, wingspan in asked.known.rows(
+        queries.SIZES_OF_ROSTERS, [asked.game.game_id]
+    ):
+        for name, number in (("height_in", height), ("weight_lb", weight), ("wingspan_in", wingspan)):
+            yield asked.value(
+                name, None if number is None else float(number), team_id=team_id, player_id=player_id
+            )
+        if curves is None or height is None or weight is None:
+            continue
+        for stat, curve in zip(SIZE_STATS, curves, strict=True):
+            yield asked.value(
+                times_league_of(stat),
+                round(curve.at(float(height), float(weight)), fits.DECIMALS),
                 team_id=team_id,
                 player_id=player_id,
                 sample=float(curve.seasons),

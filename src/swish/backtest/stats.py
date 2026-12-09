@@ -15,7 +15,7 @@ from swish.backtest import queries
 from swish.backtest.walk import MINUTES, PLAYER_TARGETS, Projection, Projector
 from swish.common import FeaturesSettings
 from swish.features import Game, Registry, context_from, read_registry
-from swish.features.box_rates import SLOT_PRIOR, STATS
+from swish.features.box_rates import SIZE_PRIOR, SLOT_PRIOR, STATS
 from swish.features.known import Known
 from swish.models import player_lines
 
@@ -24,7 +24,7 @@ STAT_TARGETS = tuple(target for target in PLAYER_TARGETS if target != MINUTES)
 assert STAT_TARGETS == STATS
 # The priors of step 1.5b in the order they are added, each with the words its step is shown by, the
 # feature whose entry switches it on, and the switch.
-PRIOR_STEPS = (("draft slot", "C12", SLOT_PRIOR),)
+PRIOR_STEPS = (("draft slot", "C12", SLOT_PRIOR), ("size", "C12", SIZE_PRIOR))
 # The words for the lines with none of those priors: every player pulled toward the league's rate.
 LEAGUE_PRIOR = "league prior"
 

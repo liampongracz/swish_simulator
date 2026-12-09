@@ -52,6 +52,9 @@ SPREADS = "spreads"
 # rookies at his draft slot have done (P5), where it is known, and not toward the league's rate: 1
 # for yes, 0 for no.
 SLOT_PRIOR = "slot_prior"
+# The number in C12's entry for whether a player's rebounds, steals and blocks are pulled toward what
+# players of his height and weight have done (P2), where that is known: 1 for yes, 0 for no.
+SIZE_PRIOR = "size_prior"
 
 
 def spread_of(stat: str) -> str:
@@ -71,8 +74,9 @@ def rate_of(stat: str) -> str:
 
 
 def times_league_of(stat: str) -> str:
-    """The name of the value the draft slot (P5) gives a rookie for one statistic: what rookies at
-    his slot did for each minute, as a multiple of what the league did."""
+    """The name of the value the draft slot (P5) gives a rookie for one statistic, and size (P2) a
+    player for some: what players like him did for each minute, as a multiple of what the league
+    did."""
     return f"{stat}_times_league"
 
 
@@ -252,7 +256,11 @@ def _spreads(asked: Asked) -> tuple[Spread | None, ...] | None:
     return asked.known.weekly(("box spreads", season, half_life, prior_k, ks), read)
 
 
-@feature("C12", needs=("P5",), tuned=(PRIOR_K, SPREADS, SLOT_PRIOR, *(k_of(stat) for stat in STATS)))
+@feature(
+    "C12",
+    needs=("P2", "P5"),
+    tuned=(PRIOR_K, SPREADS, SLOT_PRIOR, SIZE_PRIOR, *(k_of(stat) for stat in STATS)),
+)
 def box_rates(asked: Asked) -> Iterator[Value]:
     """Per-minute box rates: what each player on the two rosters does for each minute he plays.
 
@@ -265,7 +273,8 @@ def box_rates(asked: Asked) -> Iterator[Value]:
 
     Where the registry has ``slot_prior`` in use, a player with no game of last season whom the
     draft slot (P5) gives a multiple of the league's rate is pulled toward the league's rate times
-    it, in place of the league's rate itself.
+    it, in place of the league's rate itself. Where it has ``size_prior`` in use, the league's rate
+    is also multiplied by what size (P2) gives for the statistic, for any player it gives one.
 
     Where the registry has ``spreads`` in use there are the league's ``points_spread`` and
     ``points_spread_growth``, and the same for each other statistic, fitted each Monday: the squared
@@ -286,6 +295,12 @@ def box_rates(asked: Asked) -> Iterator[Value]:
         for given in asked.built["P5"]:
             if given.number is not None:
                 slots[given.player_id][given.name] = given.number
+    # And what players of his size did, the same way.
+    sizes: dict[int | None, dict[str, float]] = defaultdict(dict)
+    if asked.tuned(SIZE_PRIOR) != 0:
+        for given in asked.built["P2"]:
+            if given.number is not None:
+                sizes[given.player_id][given.name] = given.number
     league = _league(asked)
     players = _lines_of_the_day(asked).get(asked.game.game_id, {})
     for (team_id, player_id), games in sorted(players.items()):
@@ -299,6 +314,9 @@ def box_rates(asked: Asked) -> Iterator[Value]:
             multiple = slots[player_id].get(times_league_of(stat))
             if first is not None and multiple is not None and not before:
                 first *= multiple
+            by_size = sizes[player_id].get(times_league_of(stat))
+            if first is not None and by_size is not None:
+                first *= by_size
             rate = layered(first, [(last, prior_k), (this, ks[place])])
             yield asked.value(
                 rate_of(stat),

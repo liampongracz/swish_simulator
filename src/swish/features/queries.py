@@ -1079,6 +1079,34 @@ SEASON_TOTALS = """
     ORDER BY season
 """
 
+# P2. Each season's totals of a player whose height and weight are on file, with them: the season,
+# his height and weight, his minutes, and his counts in the order of
+# swish.features.box_rates.STATS.
+SEASONS_BY_SIZE = """
+    SELECT
+        line.season, player.height_in, player.weight_lb, line.minutes,
+        line.points, line.rebounds, line.assists, line.threes, line.steals, line.blocks, line.turnovers
+    FROM known_player_seasons AS line
+    JOIN known_players AS player USING (player_id)
+    WHERE player.height_in IS NOT NULL
+        AND player.weight_lb IS NOT NULL
+        AND line.minutes > 0
+        AND line.points + line.rebounds + line.assists + line.threes + line.steals + line.blocks
+            + line.turnovers IS NOT NULL
+    ORDER BY line.season, line.player_id
+"""
+
+# P2. Each player on a roster of one game with his height, weight and wingspan as they are on file. A
+# player who isn't on file has no row.
+SIZES_OF_ROSTERS = """
+    SELECT roster.team_id, roster.player_id, player.height_in, player.weight_lb, player.wingspan_in
+    FROM known_schedule AS game
+    JOIN known_rosters AS roster ON roster.team_id IN (game.home_team_id, game.away_team_id)
+    JOIN known_players AS player ON player.player_id = roster.player_id
+    WHERE game.game_id = ?
+    ORDER BY roster.team_id, roster.player_id
+"""
+
 # P5. Each player on a roster of one game with what is on file of his draft and his birth date, and
 # whether the reader has a season's totals of his. A player who isn't on file has no row.
 DRAFTS_OF_ROSTERS = """
