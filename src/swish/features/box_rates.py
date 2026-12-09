@@ -24,11 +24,21 @@ toward it.
 **The spread of each count** is the league's, fitted each Monday on the lines of this season and
 last: how far each count fell from the player's minutes in the game times his rate as it stood
 before that game, worked out through the same three layers from his earlier games alone.
+
+**Two more things the range of a count takes**, each the league's and fitted the same Monday:
+
+- How many points are made at a time. A point comes with a free throw, a two or a three, so a low
+  scorer has none far more often than a count made one at a time would. ``points_in_ones``,
+  ``points_in_twos`` and ``points_in_threes`` are the shares of the league's makes worth each.
+- The lift of each count: how much faster than his minutes a player's count grows when he plays
+  more than he has been playing. A count that grew just as his minutes did would have a lift of
+  none. With a lift of 0.3, a player who plays twice his usual minutes does 2 to the power of 1.3
+  times his usual count, and the spread is fitted around that.
 """
 
 from collections import defaultdict
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -48,6 +58,20 @@ PRIOR_K = "prior_k"
 
 # The number in C12's entry for whether the spread of each count is given: 1 for yes, 0 for no.
 SPREADS = "spreads"
+# The number in C12's entry for whether the shares of the league's points made one, two and three at
+# a time are given with the spreads: 1 for yes, 0 for no.
+LUMPS = "lumps"
+# The number in C12's entry for whether the lift of each count is given with the spreads, and the
+# spreads fitted around it: 1 for yes, 0 for no.
+LIFTS = "lifts"
+# What a make is worth, by the name of its share: a free throw, a two and a three.
+AT_A_TIME = ("ones", "twos", "threes")
+# The statistics that are not made one at a time.
+LUMPED = ("points",)
+# Minutes below this many count as this many where the lift sets the minutes played against the usual.
+LEAST_MINUTES = 1.0
+# A lift is held within this much of none.
+MOST_LIFT = 1.0
 # The number in C12's entry for whether a player with no game of last season is pulled toward what
 # rookies at his draft slot have done (P5), where it is known, and not toward the league's rate: 1
 # for yes, 0 for no.
@@ -77,6 +101,25 @@ def growth_of(stat: str) -> str:
 def rate_of(stat: str) -> str:
     """The name of the value that gives one statistic's rate."""
     return f"{stat}_per_minute"
+
+
+def in_of(stat: str, size: str) -> str:
+    """The name of the value that gives the share of one statistic's makes that are worth one of
+    ``AT_A_TIME``."""
+    return f"{stat}_in_{size}"
+
+
+def lift_of(stat: str) -> str:
+    """The name of the value that gives how much faster than his minutes one statistic's count
+    grows when a player plays more than usual."""
+    return f"{stat}_lift"
+
+
+def past_usual(minutes: np.ndarray | float, usual: np.ndarray | float) -> np.ndarray:
+    """How far minutes played are past the usual, as the natural logarithm of one over the other,
+    with either counted as ``LEAST_MINUTES`` where it is less. A count with a lift is its rate times
+    the minutes times e to the power of the lift times this."""
+    return np.log(np.maximum(minutes, LEAST_MINUTES) / np.maximum(usual, LEAST_MINUTES))
 
 
 def times_league_of(stat: str) -> str:
@@ -159,11 +202,13 @@ def _league(asked: Asked) -> tuple[float, ...] | None:
 class Spread:
     """How far one statistic's counts fall from their average. The squared miss of a count expected
     to be ``mean`` is ``per_count * mean + growth * mean**2`` on average. ``lines`` is the number of
-    box score lines it was fitted on."""
+    box score lines it was fitted on. ``lift`` is the lift the counts expected were given before the
+    misses were taken, none where there was none."""
 
     per_count: float
     growth: float
     lines: int
+    lift: float = 0.0
 
 
 def fit_spread(expected: np.ndarray, counts: np.ndarray) -> Spread | None:
@@ -182,6 +227,67 @@ def fit_spread(expected: np.ndarray, counts: np.ndarray) -> Spread | None:
     if bend <= 0 or growth < 0 or per_count <= 0:
         per_count, growth = total / one, 0.0
     return Spread(round(per_count, fits.DECIMALS), round(growth, fits.DECIMALS), len(expected))
+
+
+def fit_lift(expected: np.ndarray, counts: np.ndarray, apart: np.ndarray) -> float | None:
+    """How much faster than his minutes a count grows when a player plays more than usual: the lift
+    at which the counts' misses from ``expected * exp(lift * apart)`` no longer lean with ``apart``,
+    which is ``past_usual`` for each line. It is held within ``MOST_LIFT`` of none. None where no
+    line with something expected of it was apart from the usual."""
+    if float((expected * apart**2).sum()) <= 0:
+        return None
+    lift = 0.0
+    for _ in range(50):
+        lifted = expected * np.exp(lift * apart)
+        step = float((apart * (counts - lifted)).sum()) / float((lifted * apart**2).sum())
+        lift = min(max(lift + step, -MOST_LIFT), MOST_LIFT)
+        if abs(step) < 1e-10:
+            break
+    return round(lift, fits.DECIMALS)
+
+
+class _Earlier:
+    """Where each of some lines, given oldest first, stands among its player's lines of its season,
+    for sums over his earlier lines of the season and over the season before."""
+
+    def __init__(self, player: np.ndarray, season: np.ndarray, half_life: float | None) -> None:
+        key = player.astype(np.int64) * 10_000 + season.astype(np.int64)
+        spells, self.spell = np.unique(key, return_inverse=True)
+        # The lines put player by player and season by season, each player's still oldest first.
+        self.order = np.argsort(self.spell, kind="stable")
+        self.starts = np.concatenate(([0], np.cumsum(np.bincount(self.spell))[:-1]))
+        self.place = np.empty(len(key))
+        self.place[self.order] = np.arange(len(key)) - self.starts[self.spell[self.order]]
+        self.decay = 1.0 if half_life is None else 0.5 ** (1.0 / half_life)
+        # His lines of the season before, where he played in it.
+        self.behind = np.minimum(np.searchsorted(spells, key - 1), len(spells) - 1)
+        self.played_it = spells[self.behind] == key - 1
+
+    def this_season(self, values: np.ndarray) -> np.ndarray:
+        """Each line's sum of the values of his earlier games of the season, the game before it
+        counting in full and each one before that a little less."""
+        lifted = (values * self.decay**-self.place)[self.order]
+        before = np.cumsum(lifted) - lifted
+        within = np.empty(len(values))
+        within[self.order] = before - before[self.starts][self.spell[self.order]]
+        return within * self.decay ** (self.place - 1)
+
+    def last_season(self, values: np.ndarray) -> np.ndarray:
+        """Each line's sum of the values of his games of the season before, none where he had none."""
+        return np.where(self.played_it, np.bincount(self.spell, weights=values)[self.behind], 0.0)
+
+
+def usual_minutes(
+    player: np.ndarray, season: np.ndarray, minutes: np.ndarray, *, half_life: float | None
+) -> np.ndarray:
+    """Each line's minutes a game as they stood before that game: the mean of his earlier games of
+    the season, the newest counting most, or the mean of the season before where he has none yet.
+    Not a number with neither. The lines are oldest first."""
+    earlier, each = _Earlier(player, season, half_life), np.ones(len(minutes))
+    games, played = earlier.this_season(each), earlier.this_season(minutes)
+    last_games, last_played = earlier.last_season(each), earlier.last_season(minutes)
+    before = np.where(last_games > 0, last_played / np.where(last_games > 0, last_games, 1.0), np.nan)
+    return np.where(games > 0, played / np.where(games > 0, games, 1.0), before)
 
 
 def rates_as_they_stood(
@@ -205,38 +311,15 @@ def rates_as_they_stood(
     toward it by the statistic's k. It is not a number where ``box_rates`` would have none: with no
     pull and no game of his to go by.
     """
-    key = player.astype(np.int64) * 10_000 + season.astype(np.int64)
-    spells, spell = np.unique(key, return_inverse=True)
-    # The lines put player by player and season by season, each player's still oldest first.
-    order = np.argsort(spell, kind="stable")
-    starts = np.concatenate(([0], np.cumsum(np.bincount(spell))[:-1]))
-    place = np.empty(len(key))
-    place[order] = np.arange(len(key)) - starts[spell[order]]
-    decay = 1.0 if half_life is None else 0.5 ** (1.0 / half_life)
-
-    def earlier(values: np.ndarray) -> np.ndarray:
-        """Each line's sum of the values of his earlier games of the season, the game before it
-        counting in full and each one before that a little less."""
-        lifted = (values * decay**-place)[order]
-        before = np.cumsum(lifted) - lifted
-        within = np.empty(len(values))
-        within[order] = before - before[starts][spell[order]]
-        return within * decay ** (place - 1)
-
-    # His totals of the season before, where he played in it.
-    behind = np.minimum(np.searchsorted(spells, key - 1), len(spells) - 1)
-    played_it = spells[behind] == key - 1
-
-    def last_season(values: np.ndarray) -> np.ndarray:
-        return np.where(played_it, np.bincount(spell, weights=values)[behind], 0.0)
-
-    last_minutes, this_minutes = last_season(minutes), earlier(minutes)
+    earlier = _Earlier(player, season, half_life)
+    last_minutes, this_minutes = earlier.last_season(minutes), earlier.this_season(minutes)
     has_own = this_minutes > 0
     stood = np.full(counts.shape, np.nan)
     for column, k in enumerate(ks):
-        last_counts, this_counts = last_season(counts[:, column]), earlier(counts[:, column])
+        last_counts = earlier.last_season(counts[:, column])
+        this_counts = earlier.this_season(counts[:, column])
         if prior_k > 0:
-            has_prior = np.ones(len(key), dtype=bool)
+            has_prior = np.ones(len(player), dtype=bool)
             prior = (last_counts + prior_k * league[column]) / (last_minutes + prior_k)
         else:
             has_prior = last_minutes > 0
@@ -257,9 +340,14 @@ def _spreads(asked: Asked) -> tuple[Spread | None, ...] | None:
     What was expected of a player in a game is a stand-in for the baseline's line: his minutes in it
     times his rate as it stood before the game, from his earlier games and the season before them.
     The season before last is read for that and is not itself fitted on.
+
+    Where the registry has ``lifts`` in use, each statistic's lift is fitted first, on the lines of
+    the players with minutes to call usual, and the spread is of the misses from the counts
+    expected with that lift.
     """
     season, half_life = asked.game.season, asked.settings.half_life_games
     prior_k, ks = asked.tuned(PRIOR_K), tuple(asked.tuned(k_of(stat)) for stat in STATS)
+    lifts = asked.tuned(LIFTS) != 0
 
     def read() -> tuple[Spread | None, ...] | None:
         rows = asked.known.rows(queries.LEAGUE_BOX_LINES, [season - SEASONS, season, refit_day(asked.cutoff)])
@@ -272,19 +360,53 @@ def _spreads(asked: Asked) -> tuple[Spread | None, ...] | None:
         stood = rates_as_they_stood(
             player, played_in, minutes, counts, league, half_life=half_life, prior_k=prior_k, ks=ks
         )
+        usual = usual_minutes(player, played_in, minutes, half_life=half_life)
+        apart = np.where(np.isnan(usual), 0.0, past_usual(minutes, np.nan_to_num(usual, nan=1.0)))
         found = []
         for column in range(len(STATS)):
             use = fitted_on & ~np.isnan(stood[:, column])
-            found.append(fit_spread(stood[use, column] * minutes[use], counts[use, column]))
+            expected, lift = stood[use, column] * minutes[use], 0.0
+            if lifts:
+                lift = fit_lift(expected, counts[use, column], apart[use]) or 0.0
+                expected = expected * np.exp(lift * apart[use])
+            fitted = fit_spread(expected, counts[use, column])
+            found.append(None if fitted is None else replace(fitted, lift=lift))
         return tuple(found)
 
-    return asked.known.weekly(("box spreads", season, half_life, prior_k, ks), read)
+    return asked.known.weekly(("box spreads", season, half_life, prior_k, ks, lifts), read)
+
+
+def _makes(asked: Asked) -> tuple[float, ...] | None:
+    """The share of the league's makes worth one, two and three points, in the order of
+    ``AT_A_TIME``, over this season and last as of the latest Monday. None before any make."""
+    season = asked.game.season
+
+    def read() -> tuple[float, ...] | None:
+        ((*made,),) = asked.known.rows(
+            queries.LEAGUE_MAKES, [season - SEASONS + 1, season, refit_day(asked.cutoff)]
+        )
+        made = [float(one or 0) for one in made]
+        if sum(made) <= 0:
+            return None
+        return tuple(round(one / sum(made), fits.DECIMALS) for one in made)
+
+    return asked.known.weekly(("league makes", season), read)
 
 
 @feature(
     "C12",
     needs=("P1", "P2", "P4", "P5"),
-    tuned=(PRIOR_K, SPREADS, SLOT_PRIOR, SIZE_PRIOR, AGE_PRIOR, ROLE_PRIOR, *(k_of(stat) for stat in STATS)),
+    tuned=(
+        PRIOR_K,
+        SPREADS,
+        LUMPS,
+        LIFTS,
+        SLOT_PRIOR,
+        SIZE_PRIOR,
+        AGE_PRIOR,
+        ROLE_PRIOR,
+        *(k_of(stat) for stat in STATS),
+    ),
 )
 def box_rates(asked: Asked) -> Iterator[Value]:
     """Per-minute box rates: what each player on the two rosters does for each minute he plays.
@@ -310,12 +432,23 @@ def box_rates(asked: Asked) -> Iterator[Value]:
     ``points_spread_growth``, and the same for each other statistic, fitted each Monday: the squared
     miss of a count expected to be m is ``spread * m + growth * m**2`` on average. The baseline draws
     each count from them for its range.
+
+    Where it also has ``lifts`` in use there is the league's ``points_lift``, and the same for each
+    other statistic: a player who plays x times his usual minutes does x to the power of one plus
+    the lift times his usual count, and the spread is of the misses from that. Where it has
+    ``lumps`` in use there are ``points_in_ones``, ``points_in_twos`` and ``points_in_threes``: the
+    shares of the league's makes that are free throws, twos and threes.
     """
     if asked.tuned(SPREADS) != 0:
         for stat, fitted in zip(STATS, _spreads(asked) or (), strict=False):
             if fitted is not None:
                 yield asked.value(spread_of(stat), fitted.per_count, sample=float(fitted.lines))
                 yield asked.value(growth_of(stat), fitted.growth, sample=float(fitted.lines))
+                if asked.tuned(LIFTS) != 0:
+                    yield asked.value(lift_of(stat), fitted.lift, sample=float(fitted.lines))
+        makes = _makes(asked) if asked.tuned(LUMPS) != 0 else None
+        for size, of_makes in zip(AT_A_TIME, makes or (), strict=False):
+            yield asked.value(in_of("points", size), of_makes)
     season, half_life = asked.game.season, asked.settings.half_life_games
     prior_k, ks = asked.tuned(PRIOR_K), [asked.tuned(k_of(stat)) for stat in STATS]
     # What rookies at a player's draft slot did, as a multiple of the league's rate, by player and

@@ -24,7 +24,7 @@ from swish.cli import app
 from swish.common import Paths
 from swish.db import visit
 from swish.features import build_context, read_registry
-from swish.models import player_ranges
+from swish.models import Made, player_ranges
 from swish.models.ranges import count_chances, middle
 from tests.backtest.test_baseline import run
 from tests.backtest.test_stats import BOX, NEW, ROSTER
@@ -166,20 +166,37 @@ def test_the_ranges_command_says_how_often_each_range_held_what_happened(paths: 
     assert lines[23].startswith("Each count's ranges had the minutes each player went on to play been known")
     assert [line.split()[0] for line in lines[25:32]] == list(STAT_TARGETS)
     assert lines[32].startswith("By how many the baseline expected of a player, for the lowest third")
-    assert [line.split()[:2] for line in lines[34:40]] == [
+    # The minutes first, by thirds of the minutes, and then each statistic.
+    assert [line.split()[:2] for line in lines[34:43]] == [
+        ["minutes,", "lowest"], ["minutes,", "middle"], ["minutes,", "highest"],
         ["points,", "lowest"], ["given", "minutes"], ["points,", "middle"], ["given", "minutes"],
         ["points,", "highest"], ["given", "minutes"],
     ]  # fmt: skip
-    # Twelve lines of each statistic, four to a third.
-    assert {line.split()[2] for line in lines[34:76]} == {"4"} and len(lines) == 34 + 7 * 6
+    # Twelve lines of the minutes and of each statistic, four to a third.
+    assert {line.split()[2] for line in lines[34:79]} == {"4"}
     with visit(paths) as db:
         ends, parts = ends_and_parts(registry)
-        *_, rates, spreads, growths = walk_each(
-            db, MONDAY, SUNDAY, AFTERNOON, [*ends, *parts], PLAYER_TARGETS
-        )
-    given = ends_given_minutes(
-        rates.of("points"), spreads.of("points"), growths.of("points"), low.of(MINUTES)
-    )
+        _, *made = walk_each(db, MONDAY, SUNDAY, AFTERNOON, [*ends, *parts], PLAYER_TARGETS)[len(ends) :]
+    given = ends_given_minutes([one.of("points") for one in made], low.of(MINUTES))
+    # Last, what each count's chances were made of: the league's spread, growth and lift.
+    assert lines[79].startswith("What each count's chances were made of, as the mean over the players")
+    assert lines[80].split() == ["statistic", "spread", "growth", "lift"]
+    assert [line.split()[0] for line in lines[81:]] == list(STAT_TARGETS)
+    by_name = dict(zip(Made.NAMES, made, strict=True))
+
+    def mean_of(name: str, target: str) -> float:
+        rows = by_name[name].of(target)
+        return sum(row.projected for row in rows) / len(rows)
+
+    assert lines[81].split()[:4] == [
+        "points",
+        f"{mean_of('spread', 'points'):.3f}",
+        f"{mean_of('growth', 'points'):.4f}",
+        f"{mean_of('lift', 'points'):+.3f}",
+    ]
+    # The fixture's box scores don't say how a point was made, so points are made one at a time,
+    # and the line says nothing of the makes.
+    assert mean_of("ones", "points") == 1.0 and "made" not in lines[81]
     half = coverage(given[0], given[1], "points")
     assert half is not None
     assert lines[25].split()[:5] == [
@@ -198,13 +215,13 @@ def test_the_parts_walked_are_what_the_models_ranges_were_made_of(paths: Paths) 
         walked = walk_each(db, MONDAY, SUNDAY, AFTERNOON, [*ends, *parts], PLAYER_TARGETS)
         context = build_context(db, paths, registry, WEDNESDAY_GAME, eastern(WEDNESDAY, 17), cached=False)
     made = {player.player_id: player for player in player_ranges(context)}
-    expected, rates, spreads, growths = walked[len(ends) :]
-    assert PARTS == ("expected", "rate", "spread", "growth") and len(parts) == len(PARTS)
-    for place, one in enumerate((rates, spreads, growths)):
+    expected, *numbers = walked[len(ends) :]
+    assert ("expected", *Made.NAMES) == PARTS and len(parts) == len(PARTS)
+    for place, one in enumerate(numbers):
         assert {
             (row.player_id, row.target): row.projected for row in one.rows if row.game_id == WEDNESDAY_GAME
         } == {
-            (player_id, stat): made_of[place]
+            (player_id, stat): made_of.numbers()[place]
             for player_id, player in made.items()
             for stat, made_of in player.parts.items()
         }
@@ -214,7 +231,7 @@ def test_the_parts_walked_are_what_the_models_ranges_were_made_of(paths: Paths) 
         if row.game_id == WEDNESDAY_GAME:
             assert row.player_id is not None
             player = made[row.player_id]
-            assert row.projected == pytest.approx(player.minutes * player.parts[row.target][0])
+            assert row.projected == pytest.approx(player.minutes * player.parts[row.target].rate)
 
 
 def test_the_ends_given_the_minutes_played_are_the_middle_of_the_counts_chances_at_those_minutes() -> None:
@@ -225,12 +242,16 @@ def test_the_ends_given_the_minutes_played_are_the_middle_of_the_counts_chances_
     rates = [scored(11, "points", 0.5, 20), scored(12, "points", 0.5, 2), scored(13, "points", 0.5, 9)]
     spreads = [scored(player, "points", 2.0, 0) for player in (11, 12, 13)]
     growths = [scored(player, "points", 0.05, 0) for player in (11, 12)]
+    # No lift, 24 minutes projected, a level of one, and every make worth one.
+    rest = [
+        [scored(player, "points", number, 0) for player in (11, 12, 13)] for number in (0, 24, 1, 1, 0, 0)
+    ]
     minutes = [scored(11, MINUTES, 24, 30), scored(12, MINUTES, 24, 10), scored(13, MINUTES, 24, 20)]
-    ends = ends_given_minutes(rates, spreads, growths, minutes)
+    ends = ends_given_minutes([rates, spreads, growths, *rest], minutes)
     # The third has no growth, so he is left out.
     assert [[row.player_id for row in end] for end in ends] == [[11, 12]] * 4
     for place, (player, played) in enumerate(((11, 30.0), (12, 10.0))):
-        chances = count_chances((played,), 0.5, 2.0, 0.05)
+        chances = count_chances((0.5 * played,), 2.0, 0.05)
         assert [end[place].projected for end in ends] == [*middle(chances, 0.5), *middle(chances, 0.8)]
         # Each end keeps what he did, to be set against.
         assert {end[place].actual for end in ends} == {20.0 if player == 11 else 2.0}
@@ -238,6 +259,15 @@ def test_the_ends_given_the_minutes_played_are_the_middle_of_the_counts_chances_
     assert ends[0][0].projected < 15 < ends[1][0].projected
     # 20 points in 30 minutes and 2 in 10 are both inside the wider range around 15 and around 5.
     assert coverage(ends[2], ends[3], "points") == Coverage(rows=2, inside=1.0, below=0.0, above=0.0)
+    # With a lift of 1 and the makes in twos, his chances at the 30 minutes he played are the
+    # model's: 0.5 * 30 * 30 / 24 points expected, in makes worth two.
+    lifted = [[scored(11, "points", number, 20)] for number in (0.5, 2.0, 0.05, 1.0, 24, 1, 0, 1, 0)]
+    chances = count_chances((0.5 * 30 * 30 / 24,), 2.0, 0.05, (0.0, 1.0))
+    assert [end[0].projected for end in ends_given_minutes(lifted, minutes)] == [
+        *middle(chances, 0.5),
+        *middle(chances, 0.8),
+    ]
+    assert chances[1] == pytest.approx(0.0, abs=1e-9) and chances[2] > 0
 
 
 def test_thirds_split_the_players_by_how_many_were_expected() -> None:

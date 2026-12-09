@@ -8,8 +8,11 @@ is `swish backtest ranges`.
 **On 2024-25 the ranges of the minutes and of six of the seven statistics hold within 3 points.**
 The ranges of points are too narrow, by about 5 points. `miss_scale` stays as it is. The spread of
 each count is since fitted against a player's rate as it stood before each game, which was aimed at
-that and didn't move it. What the season showed is under "On 2024-25" and "On 2024-25, refitted"
-below, with what is looked at next.
+that and didn't move it. Two tables added to the command then showed two causes, about half each,
+and each now has its own part of the model: points are made in ones, twos and threes, and a count
+grows faster than a player's minutes when he plays more than usual. Both are still to be judged on
+the season. What it showed is under "On 2024-25", "On 2024-25, refitted" and "On 2024-25, by
+minutes and by thirds" below.
 
 ## What the design asks for
 
@@ -99,16 +102,22 @@ every run, and the simulator can draw from the same chances when it needs whole 
    play. Twenty of them, each as likely as the next, stand in for the rest. They are moved together
    so that their mean is his projected minutes.
 3. At each of the twenty, the count expected is his rate times those minutes, and its spread is the
-   statistic's curve.
+   statistic's curve. Where the statistic has a lift, the count expected is also multiplied by
+   those minutes over his projected minutes, to the power of the lift, and the twenty are then
+   moved together so that their mean is still his rate times his projected minutes.
 4. The chance of each whole count is the negative binomial's with that mean and spread. Where the
    curve gives a spread no wider than a Poisson count's, it is the Poisson's.
-5. The chance of a count is its mean chance over the twenty.
+5. Points are made in ones, twos and threes. It is the number of makes that is negative binomial,
+   each make is a free throw, a two or a three with the league's shares, and the makes are as many
+   and as spread as give the points the mean and the spread of steps 3 and 4.
+6. The chance of a count is its mean chance over the twenty.
 
 What was chosen:
 
-- **The negative binomial stands for every statistic.** It is a count that can be given any spread
-  wider than chance alone. Points aren't made one at a time, so their true chances are lumpier
-  than this, but the mean and the spread are right, and those are what a range is made of.
+- **The negative binomial stands for every statistic but points.** It is a count that can be given
+  any spread wider than chance alone. Points were first given it too, on the reasoning that the
+  mean and the spread are what a range is made of. That was wrong for low scorers: see "Points in
+  ones, twos and threes" below.
 - **A range's ends fall between whole counts.** The chance of a count is spread evenly from half
   below it to half above. Without that a 50 percent range of blocks could only be "0" or "0 to 1",
   and would hold far more than half.
@@ -236,6 +245,108 @@ apart by `swish backtest ranges`, which now shows both:
 Points lead both readings, as the statistic with the widest spread and the one a coach watches.
 What is done next depends on which the two tables show.
 
+## On 2024-25, by minutes and by thirds
+
+The same command on 2026-12-09, with feature set `fs_f9f112b021fb`. The ranges proper were as
+above. Each count's ranges had the minutes each player went on to play been known:
+
+| Statistic | In the 50% range | Below | Above | In the 80% range | Below | Above |
+| --- | --- | --- | --- | --- | --- | --- |
+| Points | 47.7% | 26.3% | 26.0% | 77.4% | 12.5% | 10.1% |
+| Rebounds | 49.6% | 24.9% | 25.5% | 80.0% | 9.9% | 10.2% |
+| Assists | 50.5% | 24.3% | 25.2% | 80.6% | 9.6% | 9.8% |
+| Threes | 50.1% | 24.6% | 25.3% | 80.0% | 9.8% | 10.1% |
+| Steals | 49.2% | 24.0% | 26.8% | 79.3% | 9.6% | 11.1% |
+| Blocks | 50.0% | 25.1% | 24.9% | 79.9% | 10.1% | 10.0% |
+| Turnovers | 49.6% | 24.6% | 25.8% | 79.4% | 9.8% | 10.8% |
+
+And points by how many the baseline expected of a player:
+
+| Third | As given, 50% | As given, 80% | Given minutes, 50% | Below | Given minutes, 80% | Below |
+| --- | --- | --- | --- | --- | --- | --- |
+| Lowest | 43.5% | 72.2% | 45.6% | 29.0% | 75.8% | 14.0% |
+| Middle | 43.9% | 74.1% | 47.9% | 25.6% | 77.3% | 12.6% |
+| Highest | 47.9% | 77.1% | 49.7% | 24.3% | 79.2% | 10.8% |
+
+**Both readings were right, about half each.**
+
+- **With the minutes known, points get back about half of what they lack:** 47.7 and 77.4 percent,
+  from 45.1 and 74.5. The other six hold 50 and 80 once the minutes are known.
+- **What is left is in the low scorers.** Given the minutes, the highest third holds 49.7 and 79.2
+  percent and the lowest 45.6 and 75.8, and what the lowest third misses is below its ranges: 14.0
+  percent of them scored less than the low end of a range that should leave 10 percent below.
+- **The half that the minutes cost is points' own.** Rebounds lose 0.9 and 1.5 points between the
+  two tables and assists 0.3 and 0.8, where points lose 2.6 and 2.9. A minutes draw that was too
+  narrow would cost every count in step with how much of its spread comes from the minutes, and
+  that share is about the same for a reserve's rebounds as for his points. So it is not the draw.
+
+## Points in ones, twos and threes
+
+**Why the low scorers' ranges were short.** A negative binomial count with the right mean and
+spread is still a count made one at a time. A player expected to score 4 has no points about one
+night in five, as 4 points are two makes or fewer. The negative binomial with a mean of 4 and
+points' spread says one night in twelve. So the low end of his range sat above none, and the
+nights he didn't score fell below it. For a scorer of 20 the lumps are small beside the count and
+the two agree, which is why the highest third already held.
+
+- **The league's shares of its makes (C12).** `points_in_ones`, `points_in_twos` and
+  `points_in_threes` are the shares of the league's makes that are free throws, twos and threes,
+  over this season and last as of the latest Monday. A make is then worth about 1.9 points, and a
+  point comes with about 2.2.
+- **The makes are the negative binomial count.** Their mean is the points expected over what a
+  make is worth. Their spread is what gives the points the squared miss the curve asks for, so the
+  mean and the spread of points are just what they were. Where the curve asks for less than a
+  Poisson number of makes would give, it is the Poisson number.
+- **Worked out, not drawn.** The chances of a sum of makes come from the two generating functions,
+  one read at the other, at each turn of a circle wide enough to hold every count kept.
+- **One set of shares for everyone.** A shooter's points come in threes more than a center's. A
+  player's own shares could be made from his rate of threes. Left for now: the spread is the
+  league's too.
+- **Free throws come in pairs,** which the shares don't know, so the chance of no points is still
+  a little low. On a made-up scorer with pairs, the ranges of a player expected to score 3 held
+  44.6 and 73.0 percent as a count made one at a time and 47.8 and 78.7 with the makes, and those
+  of a player expected to score 25 held 49.6 and 79.5, and then 49.9 and 79.9.
+- **Only points.** `LUMPED` in `swish.features.box_rates` lists the statistics not made one at a
+  time, and there is the one.
+- **Switched by `lumps`** in C12's entry.
+
+## The lift of a count
+
+**Why the minutes cost points more than the rest.** The ranges took a player's minutes and what he
+does with each of them to be separate. They aren't: the nights a player plays more than expected
+are nights he is scoring, or a teammate is out and the shots are his, and the nights he plays less
+are the foul trouble and the blowouts. The spread is fitted given the minutes he played, so it is
+right there, and around his expected minutes the range is too narrow.
+
+- **A count grows as the minutes to the power of one plus the lift.** With a lift of none a count
+  grows just as the minutes do, which is what the ranges assumed. With a lift of 0.3, a player who
+  plays twice his usual minutes does 2 to the power of 1.3 times his usual count.
+- **Fitted for each statistic, each Monday (C12),** on the lines the spread is fitted on. What was
+  usual for a player before a game is a stand-in, as it is for the minutes' misses: the mean of his
+  earlier minutes this season, the newest counting most, or last season's mean before his first
+  game. The lift is the one at which the misses no longer lean with how far his minutes were from
+  that. It is held between minus one and one, and minutes under one count as one.
+- **The spread is then fitted around the lifted counts,** so the two don't count the same misses
+  twice.
+- **The line stays the average.** The counts expected at the twenty minutes are moved together so
+  that their mean is his rate times his projected minutes. The lift changes how far a count may
+  fall, not where it is expected.
+- **Nothing is assumed.** A statistic whose count grows just as the minutes do is fitted a lift of
+  none, and its ranges are what they were. On the made-up league, which has no such thing, every
+  lift came to within 0.02 of none.
+- **The stand-in is not the baseline's projection,** which knows who is out. The minutes the
+  baseline misses by are more often the foul trouble and less often the teammate who sat, so the
+  lift the ranges need may be smaller than the one fitted. `swish backtest ranges` says: its last
+  table has the lift of each statistic, and the ranges proper against the ranges given the minutes
+  say whether it was enough.
+- **Switched by `lifts`** in C12's entry.
+
+**How the two are judged.** `swish backtest ranges --from 2024-10-22 --to 2025-04-13`, against the
+tables above. The lumps are right if points' ranges given the minutes hold 50 and 80 percent in
+each third. The lift is right if the ranges proper then hold what the ranges given the minutes do.
+The command also has the minutes' own ranges by thirds now, as the minutes' ranges hold 50.0 and
+79.6 percent over everyone and could still be too wide for some and too narrow for others.
+
 ## What is left out for now
 
 - **The baseline's own misses** in place of the stand-ins, once the live system has saved its
@@ -244,4 +355,8 @@ What is done next depends on which the two tables show.
   range has none of its own yet. Until it has, the scale is set by reading the coverage.
 - **A player's own steadiness,** and his statistics moving together: a night of more minutes is a
   night of more of everything, which the minutes draw carries, and nothing else is shared.
+- **A player's own makes.** The shares of ones, twos and threes are the league's.
+- **Where the minutes' ranges sit.** They are the right width and a little high: 28.0 percent of
+  the minutes played fell below the 50 percent range and 22.1 percent above. The baseline's minutes
+  run a little high, as its points do, by 0.14 a game.
 - **Ranges by tier of minutes.** The design lists bias by minutes tier as a diagnostic.

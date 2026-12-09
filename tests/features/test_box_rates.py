@@ -11,14 +11,22 @@ from swish.db import visit
 from swish.features import Context, build_context, read_registry
 from swish.features.arithmetic import games_ago, layered, recency_weights, tally
 from swish.features.box_rates import (
+    AT_A_TIME,
+    LIFTS,
+    LUMPS,
     STATS,
     Spread,
+    fit_lift,
     fit_spread,
     growth_of,
+    in_of,
     k_of,
+    lift_of,
+    past_usual,
     rate_of,
     rates_as_they_stood,
     spread_of,
+    usual_minutes,
 )
 from swish.features.leaks import check
 from tests.features.helpers import (
@@ -51,9 +59,14 @@ def paths(home: Path) -> Paths:
 
 
 def build(paths: Paths, cutoff: datetime = AFTERNOON, k: float = K, **numbers: float | None) -> Context:
-    """Tonight's context, with every game of a season counting alike unless a half-life is given, and
-    every statistic pulled by the one k unless it is given its own."""
-    changed = {"half_life_games": None, "prior_k": PRIOR_K} | {k_of(stat): k for stat in STATS} | numbers
+    """Tonight's context, with every game of a season counting alike unless a half-life is given,
+    every statistic pulled by the one k unless it is given its own, and neither the lift nor the
+    lumps of the ranges unless they are asked for, whatever the registry has settled on."""
+    changed = (
+        {"half_life_games": None, "prior_k": PRIOR_K, LIFTS: 0, LUMPS: 0}
+        | {k_of(stat): k for stat in STATS}
+        | numbers
+    )
     with visit(paths) as db:
         return build_context(db, paths, read_registry(settings(C12=changed)), GAME, cutoff, cached=False)
 
@@ -275,6 +288,94 @@ def test_the_spreads_are_as_of_the_latest_monday_and_can_be_switched_off(paths: 
     off = build(paths, spreads=0.0)
     assert len(off.of("C12")) == 3 * len(STATS)
     assert off.number("C12", spread_of("points")) is None
+
+
+def test_a_lift_is_how_much_faster_than_the_minutes_a_count_grows() -> None:
+    # Minutes of half, the same and twice the usual, as the logarithm of one over the other.
+    assert past_usual(np.array([10.0, 20.0, 40.0]), 20.0) == pytest.approx([-np.log(2), 0.0, np.log(2)])
+    # Under a minute counts as a minute, played or usual.
+    assert past_usual(np.array([0.2, 3.0]), np.array([3.0, 0.5])) == pytest.approx([-np.log(3), np.log(3)])
+    # Counts that grow as the minutes to the power of 1.3: the lift is 0.3.
+    usual = np.full(6, 20.0)
+    minutes = np.array([5.0, 10.0, 20.0, 20.0, 30.0, 40.0])
+    apart = past_usual(minutes, usual)
+    expected = 0.5 * minutes
+    assert fit_lift(expected, expected * np.exp(0.3 * apart), apart) == pytest.approx(0.3, abs=1e-6)
+    assert fit_lift(expected, expected * np.exp(-0.2 * apart), apart) == pytest.approx(-0.2, abs=1e-6)
+    assert fit_lift(expected, expected, apart) == 0.0
+    # It is held within one of none, and there is none where nobody was apart from his usual.
+    assert fit_lift(expected, expected * np.exp(3 * apart), apart) == 1.0
+    assert fit_lift(expected, expected, np.zeros(6)) is None
+
+
+def test_a_players_usual_minutes_are_those_of_his_earlier_games() -> None:
+    # One player's three games of last season and three of this, and another's one game.
+    player = np.array([1.0, 1.0, 1.0, 2.0, 1.0, 1.0, 1.0])
+    season = np.array([2024.0, 2024.0, 2024.0, 2025.0, 2025.0, 2025.0, 2025.0])
+    minutes = np.array([10.0, 20.0, 30.0, 12.0, 30.0, 20.0, 34.0])
+    usual = usual_minutes(player, season, minutes, half_life=None)
+    # Nothing before his first game ever. Then the mean of his earlier games of the season, and
+    # before his first of a season the mean of the season before.
+    assert np.isnan(usual[0]) and np.isnan(usual[3])
+    assert usual[[1, 2, 4, 5, 6]] == pytest.approx([10.0, 15.0, 20.0, 30.0, 25.0])
+    # With a half-life of one game the game before counts twice the one before that.
+    assert usual_minutes(player, season, minutes, half_life=1.0)[6] == pytest.approx((20 + 30 / 2) / 1.5)
+
+
+def test_the_leagues_lift_is_fitted_first_and_the_spread_around_it(paths: Paths) -> None:
+    this_season(paths)
+    # LeBron's third game is 15 minutes, half his usual 30, and he scores 7.
+    game(paths, "0022500560", date(2026, 1, 12))
+    add_box_line(paths, "0022500560", LEBRON, LAKERS, 15, points=7)
+    plain, lifted = build(paths), build(paths, lifts=1.0)
+    assert plain.number("C12", lift_of("points")) is None
+    # The league scores 67 points in 105 minutes. His first two games were his usual 30 minutes, or
+    # his first ever, as Nikola's was, so only the third says anything of the lift. He stood at
+    # (48 + 30 * 67 / 105) / 90 a minute, which is 11.19 points in 15 minutes, and scored 7: the
+    # lift is what has 11.19 * (1 / 2) ** lift come to 7, about 0.68.
+    stood = (48 + K * 67 / 105) / 90 * 15
+    lift = np.log(stood / 7) / np.log(2)
+    assert lifted.number("C12", lift_of("points")) == pytest.approx(lift, abs=1e-5)
+    [value] = [value for value in lifted.of("C12") if value.name == lift_of("points")]
+    assert (value.sample, value.team_id, value.player_id) == (4.0, None, None)
+    # The spread is then of the misses from the counts expected with the lift, so the third game
+    # misses by nothing and the spread is smaller than it was.
+    first = 67 / 105 * 30
+    second = (30 + K * 67 / 105) / 60 * 30
+    expected, counts = np.array([first, first, second, 7.0]), np.array([30.0, 12.0, 18.0, 7.0])
+    fitted = fit_spread(expected, counts)
+    assert fitted is not None
+    assert lifted.number("C12", spread_of("points")) == pytest.approx(fitted.per_count, abs=1e-4)
+    assert fitted.per_count < (plain.number("C12", spread_of("points")) or 0.0)
+    # Rebounds have a lift of their own. A statistic nobody has a count of has a lift of none.
+    assert lifted.number("C12", lift_of("rebounds")) != lifted.number("C12", lift_of("points"))
+    # With the spreads off there is no lift either.
+    assert build(paths, lifts=1.0, spreads=0.0).number("C12", lift_of("points")) is None
+
+
+def test_the_shares_of_the_leagues_makes_are_given_for_the_points(paths: Paths) -> None:
+    this_season(paths)
+    # The box scores above don't say how a point was made, so there are no shares.
+    assert build(paths, lumps=1.0).number("C12", in_of("points", "ones")) is None
+    # Two more lines that do: 4 free throws, 10 field goals of which 3 are threes, and then 6 free
+    # throws and 5 field goals of which 2 are threes. That is 10 ones, 10 twos and 5 threes.
+    game(paths, "0022500560", date(2026, 1, 12))
+    add_box_line(paths, "0022500560", LEBRON, LAKERS, 30, points=27, threes=3, field_goals=10, free_throws=4)
+    add_box_line(paths, "0022500560", NIKOLA, NUGGETS, 30, points=18, threes=2, field_goals=5, free_throws=6)
+    context = build(paths, lumps=1.0)
+    shares = [context.number("C12", in_of("points", size)) for size in AT_A_TIME]
+    assert shares == [0.4, 0.4, 0.2]
+    # They are the league's, and only the points have them.
+    names = {value.name for value in context.of("C12") if value.player_id is None}
+    assert names == {spread_of(stat) for stat in STATS} | {growth_of(stat) for stat in STATS} | {
+        in_of("points", size) for size in AT_A_TIME
+    }
+    # A game of the Monday of the week is not read yet, and the switch leaves them out.
+    game(paths, "0022500600", date(2026, 1, 19))
+    add_box_line(paths, "0022500600", LEBRON, LAKERS, 30, points=9, threes=3, field_goals=3, free_throws=0)
+    assert build(paths, lumps=1.0).number("C12", in_of("points", "threes")) == 0.2
+    assert build(paths).number("C12", in_of("points", "ones")) is None
+    assert build(paths, lumps=1.0, spreads=0.0).number("C12", in_of("points", "ones")) is None
 
 
 def test_box_rates_read_nothing_from_after_the_cutoff(paths: Paths) -> None:

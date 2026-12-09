@@ -93,6 +93,12 @@ step, for every statistic, on all players. The new players' lines don't move.
 
 To be added here from `swish backtest stats --from 2024-10-22 --to 2025-04-13`.
 
+The first run, on 2026-12-09, said nothing of age: `ref.player_seasons` was empty in dev, as
+the past seasons' reference data had not been fetched, so there was no finished season to fit on
+and its step projected just what the step before it did. `swish backtest stats` now says so in
+words where that happens. The totals come from `swish live collect backfill reference` and
+`swish live parse reference`, and `swish parse status` has the count of seasons loaded.
+
 ## What is left out for now
 
 - **A curve that bends,** with a different slope before and after the prime. One slope is a curve
