@@ -480,8 +480,8 @@ lumps = 1
 # faster than his minutes a player's count grows when he plays more than usual. 1 for yes, 0 for no.
 # Kept on 2024-25, where it was worth 0.9 and 1.0 points of the ranges of points. It was fitted too
 # low then, at 0.12 for points where the baseline's own misses of minutes asked for 0.20, and is now
-# fitted on the lines of players who usually play 12 minutes or more, which gave 0.20. Still to be
-# judged as fitted so.
+# fitted on the lines of players who usually play 12 minutes or more, which gave 0.19. Fitted so, and
+# with the minutes drawn out to their ends, points held 47.7 and 78.0 percent, inside the 3 points.
 lifts = 1
 # Whether a player with no game of last season is pulled toward what rookies at his draft slot and age
 # have done (P5), where that is known, and not toward the league's rate: 1 for yes, 0 for no. Kept on
