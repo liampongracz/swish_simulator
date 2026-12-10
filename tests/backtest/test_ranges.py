@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from swish.backtest import Scored, walk_each
+from swish.backtest import Scored, ranges, walk_each
 from swish.backtest.ranges import (
     PARTS,
     Coverage,
@@ -23,8 +23,9 @@ from swish.backtest.walk import AFTERNOON, MINUTES, PLAYER_TARGETS
 from swish.cli import app
 from swish.common import Paths
 from swish.db import visit
-from swish.features import build_context, read_registry
-from swish.models import Made, player_ranges
+from swish.features import Context, build_context, read_registry
+from swish.features.known import Known
+from swish.models import Made, PlayerRanges, player_ranges
 from swish.models.ranges import count_chances, middle
 from tests.backtest.test_baseline import run
 from tests.backtest.test_stats import BOX, NEW, ROSTER
@@ -121,6 +122,32 @@ def test_the_ends_walked_are_the_models_for_each_games_context(paths: Paths) -> 
     # either way, and the registry counts nine tenths of a miss.
     misses = made[11].misses
     assert misses is not None and -0.9 * 4 < misses[0] < -1.5 and 1.5 < misses[-1] < 0.9 * 4
+
+
+def test_the_ranges_read_are_kept_by_the_reader_for_the_games_it_was_asked(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    read: list[str] = []
+
+    def counted(context: Context) -> list[PlayerRanges]:
+        read.append(context.game.game_id)
+        return player_ranges(context)
+
+    monkeypatch.setattr(ranges, "player_ranges", counted)
+    ends = range_ends(read_registry(repo_registry()))
+    with visit(paths) as db:
+        with Known(db, eastern(MONDAY, 17)) as known:
+            monday, wednesday = known.game(MONDAY_GAME), known.game(WEDNESDAY_GAME)
+            # The four ends share one reading of a game.
+            first = [{projection.game_id for projection in end(known, [monday])} for end in ends]
+            assert first == [{MONDAY_GAME}] * 4 and read == [MONDAY_GAME]
+            # Other games of the same reader are read for themselves. Before the review the
+            # reading was kept by the reader's place in memory alone, and this gave Monday's.
+            assert {projection.game_id for projection in ends[0](known, [wednesday])} == {WEDNESDAY_GAME}
+        # And another reader reads again, as its cutoff is another.
+        with Known(db, eastern(WEDNESDAY, 17)) as later:
+            assert {projection.game_id for projection in ends[0](later, [wednesday])} == {WEDNESDAY_GAME}
+    assert read == [MONDAY_GAME, WEDNESDAY_GAME, WEDNESDAY_GAME]
 
 
 def test_the_ranges_command_says_how_often_each_range_held_what_happened(paths: Paths) -> None:

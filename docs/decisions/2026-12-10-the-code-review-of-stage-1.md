@@ -98,6 +98,73 @@ his mean: the minutes were moved up and then held to 48, and what the hold took 
   minutes, most for the players of few minutes, and a little of each count's for the players of
   many. The command is at the end.
 
+### 7. A confirmed starter the user ruled out still started
+
+A late scratch in the warmup is entered as an availability override (A6) after the team has
+confirmed its five (A5). The chance of playing took the override, and the five did not: he was
+still given as sure to start, and nobody was projected in his place.
+
+- **A confirmed starter with an override that leaves him under a 5 percent chance is no longer one
+  of the five.** `ruled_out_starters` names him, and `confirmed_fives` leaves him out.
+- **His place goes to a teammate**, by the rule the projected five already has for an absent
+  starter: whoever has most often started in his absence, then whoever has the most recent minutes
+  at his positions, among those expected to play. `settled_fives` is the five that come of it.
+  The baseline gives the stand-in a starter's ceiling.
+- An override that leaves him some chance leaves him in the five: the team's word on who starts
+  stands, and the user's on whether he plays.
+- No feature changes, so there is no new version: the models read the same values another way.
+
+### 8. With nothing left to share, the players who sit were given their ceilings
+
+`scale_to` gives the number a team's minutes are multiplied by. Where targets had already used up
+the game and nobody else was expected to play, it gave the number that puts a player at his
+ceiling, where it should have given none.
+
+- **A total of none or less gives 0.** The review also asked for 0 inside the loop where nobody
+  left is expected to play. That was not done: with a total above none the loop reaches that point
+  only by rounding, with the total already met by players held at their ceilings, and 0 there
+  would take their minutes away. A comment says so.
+- Through `player_minutes` the case can't be reached for a player's own minutes, since each is
+  worked out for a game he plays in. It could be reached for the others around him.
+
+### 9. The score of a five counted a traded player for the wrong team
+
+A projection named a player and no team, and the walk took the team from the box score. So a
+player named in one team's five who had since been traded to tonight's opponent, and started for
+it, was counted as a starter the opponent had named: a five with four right could read as five,
+or as six. A team none of whose five were in the box score had no row and was left out of the
+mean. And what became of a named player who didn't start was looked up among the rostered players
+only, so one who came off the bench and wasn't on the roster was counted as out.
+
+- **A projection may name its team**, and is then set only against the player's result for that
+  team. The three projectors of a five all do. What can't be set against a result is kept in the
+  walk's `unscored`.
+- **`fives` takes them**, and gives a team with no row none right.
+- **`misses` reads who was available and who entered from the box scores' own lists.** The
+  starters command no longer walks the chance of playing and of entering to get them.
+- This can move the starters' scores on record by a little, toward fewer right. The command is at
+  the end.
+
+### 10. The ranges of a date were kept by the reader's place in memory
+
+The four ends of the ranges share one reading of each date's games, which was kept under
+`id(known)`. Python gives a new reader the place in memory of one just dropped, so the projectors
+could hand back another cutoff's ranges, and one reader asked about other games was handed the
+first games'.
+
+- **The reading is kept by the reader**, through `known.once`, under the feature set and the
+  games asked. It is dropped when the reader closes.
+
+### 11. One game had a spread
+
+`spread` gives None for fewer than two games' worth of weight, and told by the weight left once
+the mean has used one game's worth up. For one game that is none, but rounding left a little for
+some weights, and the spread came out as 0.0 or as 3e-07.
+
+- **Fewer than two games with any weight give None**, before any arithmetic.
+- B1's spread of a player's minutes is the caller it reaches: a player with one game had a spread
+  of nothing where he now has none. B1 has a new version.
+
 ### 12. Leak tests that could not have failed
 
 Five of the features' own leak tests said that tonight's game was played and left it scheduled, so
@@ -119,6 +186,7 @@ uv run swish features leaks --at "2025-01-15 17:00"
 uv run swish backtest minutes --from 2024-10-22 --to 2025-04-13
 uv run swish backtest minutes --from 2024-10-22 --to 2025-04-13 --run pre_tip
 uv run swish backtest ranges --from 2024-10-22 --to 2025-04-13
+uv run swish backtest starters --from 2024-10-22 --to 2025-04-13
 ```
 
 The leak check should say no feature changed. The minutes should stand within a hundredth of the

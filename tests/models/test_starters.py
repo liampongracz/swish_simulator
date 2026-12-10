@@ -10,7 +10,14 @@ import pytest
 
 from swish.features import Context, Game, Value
 from swish.features.minutes import starts_without
-from swish.models import Candidate, PlayerStart, projected_starters, start_chances, starting_five
+from swish.models import (
+    Candidate,
+    PlayerStart,
+    projected_starters,
+    settled_fives,
+    start_chances,
+    starting_five,
+)
 from tests.features.helpers import LAKERS, NUGGETS, eastern
 
 GUARD, BIG = (0.8, 0.2, 0.0), (0.0, 0.2, 0.8)
@@ -212,3 +219,55 @@ def test_a_confirmed_five_replaces_the_projected_five() -> None:
     assert [player.team_id for player in found.values()] == sorted(
         player.team_id for player in found.values()
     )
+
+
+def test_a_confirmed_starter_the_user_rules_out_loses_his_place_to_a_teammate() -> None:
+    values = []
+    for one in TEAM:
+        values.append(Value("B2", "started_share", team_id=LAKERS, player_id=one.player_id, number=one.share))
+        values.append(Value("B1", "minutes", team_id=LAKERS, player_id=one.player_id, number=one.minutes))
+        for name, score in zip(("guard", "wing", "big"), one.position, strict=True):
+            values.append(Value("P3", name, team_id=LAKERS, player_id=one.player_id, number=score))
+    # The Lakers confirm their usual five, with the sixth man and the backup big active and the deep
+    # reserve inactive.
+    five = (ONE, TWO, THREE, FOUR, CENTER)
+    values.append(Value("A5", "five", team_id=LAKERS, text="confirmed"))
+    values.append(Value("A5", "active_chance", number=0.99))
+    for player_id in sorted(EVERYONE):
+        starts, active = float(player_id in five), float(player_id != DEEP)
+        values.append(Value("A5", "starter", team_id=LAKERS, player_id=player_id, number=starts))
+        values.append(Value("A5", "active", team_id=LAKERS, player_id=player_id, number=active))
+    confirmed = Context(GAME, eastern(date(2026, 1, 20), 20, 45), "fs_test", 1, tuple(values))
+    assert settled_fives(confirmed) == {LAKERS: frozenset(five)}
+
+    # The center turns an ankle in the warmup, and the user rules him out. The backup big has the
+    # most minutes at his positions, and takes his place.
+    scratch = Value("A6", "chance", team_id=LAKERS, player_id=CENTER, number=0.0)
+    scratched = Context(confirmed.game, confirmed.cutoff, "fs_test", 1, (*values, scratch))
+    assert settled_fives(scratched) == {LAKERS: frozenset({ONE, TWO, THREE, FOUR, BACKUP_BIG})}
+    found = {player.player_id: player for player in projected_starters(scratched)}
+    assert found[CENTER] == PlayerStart(LAKERS, CENTER, 0.0, 0.0, False)
+    assert found[BACKUP_BIG] == PlayerStart(LAKERS, BACKUP_BIG, 1.0, 0.99, True)
+    assert found[SIXTH] == PlayerStart(LAKERS, SIXTH, 0.0, 0.99, False)
+    assert {player_id for player_id, player in found.items() if player.projected} == {
+        ONE,
+        TWO,
+        THREE,
+        FOUR,
+        BACKUP_BIG,
+    }
+
+    # Had the deep reserve started in the center's absence before, the place would be his, but he is
+    # inactive tonight. So it is the sixth man's, who has started for the center once.
+    stood_in = (
+        Value("B2", starts_without(CENTER), team_id=LAKERS, player_id=DEEP, number=2.0, sample=2.0),
+        Value("B2", starts_without(CENTER), team_id=LAKERS, player_id=SIXTH, number=1.0, sample=2.0),
+    )
+    history = Context(confirmed.game, confirmed.cutoff, "fs_test", 1, (*values, scratch, *stood_in))
+    assert settled_fives(history) == {LAKERS: frozenset({ONE, TWO, THREE, FOUR, SIXTH})}
+
+    # An override that leaves him some chance leaves him in the five the team confirmed.
+    doubt = Value("A6", "chance", team_id=LAKERS, player_id=CENTER, number=0.5)
+    doubted = Context(confirmed.game, confirmed.cutoff, "fs_test", 1, (*values, doubt))
+    assert settled_fives(doubted) == {LAKERS: frozenset(five)}
+    assert projected_starters(doubted)[CENTER - 1] == PlayerStart(LAKERS, CENTER, 1.0, 0.5, True)

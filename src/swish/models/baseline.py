@@ -74,9 +74,9 @@ from swish.features.player_profile import NO_POSITION, POSITIONS
 from swish.models.conditions import condition_shifts
 from swish.models.entry import entry_chances
 from swish.models.margin import margin_chances
-from swish.models.playing import chances_of_playing, confirmed_fives
+from swish.models.playing import chances_of_playing
 from swish.models.roster import roster_shifts, roster_weight
-from swish.models.starters import projected_starters
+from swish.models.starters import projected_starters, settled_fives
 
 REGULATION_MINUTES = 48
 PLAYERS_ON_THE_FLOOR = 5
@@ -203,8 +203,11 @@ def scale_to(
 ) -> float | None:
     """The number to multiply every player's recent minutes by, each then held to his ceiling, for
     the minutes expected of the team to come to ``total``. A player's minutes count by his chance of
-    entering. None where every player at his ceiling still falls short of it.
+    entering. None where every player at his ceiling still falls short of it. Where there is
+    nothing left to share, a total of none or less, it is 0: nobody is given minutes.
     """
+    if total <= 0:
+        return 0.0
     order = sorted(range(len(recent)), key=lambda place: ceilings[place] / recent[place])
     held = 0.0
     free = math.fsum(chance * minutes for chance, minutes in zip(chances, recent, strict=True))
@@ -213,6 +216,9 @@ def scale_to(
         # a straight line.
         edge = ceilings[place] / recent[place]
         if held + free * edge >= total:
+            # With a total above none, the players held so far fall short of it, so some of the
+            # rest are expected to play and ``free`` is above none. Rounding alone can leave it
+            # at none, with the total already met at this player's edge.
             return (total - held) / free if free > 0 else edge
         held += chances[place] * ceilings[place]
         free -= chances[place] * recent[place]
@@ -389,8 +395,9 @@ def player_minutes(
     five: set[int] | None = None
     if full_strength and role.get((PROJECTED_ROLE, None)):
         five = {player.player_id for player in projected_starters(context) if player.projected}
-    # A team that has confirmed its five has settled who starts for it tonight.
-    posted = confirmed_fives(context) if full_strength else {}
+    # A team that has confirmed its five has settled who starts for it tonight. Where the user has
+    # ruled one of them out since, the teammate who takes his place has a starter's ceiling.
+    posted = settled_fives(context) if full_strength else {}
     starting = _starts(context, full_strength)
     for (name, player_id), value in manual.items():
         if name == "target" and value.number is not None and player_id not in starting:

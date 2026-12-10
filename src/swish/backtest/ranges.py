@@ -45,15 +45,15 @@ def ends_and_parts(registry: Registry) -> tuple[list[Projector], list[Projector]
     """``range_ends``, and with them a projector for each of ``PARTS``: for each statistic a player
     has a range for, the count the baseline expects of him, and then each number its chances were
     made of. All share one reading of each date's games."""
-    read: dict[int, dict[str, list[PlayerRanges]]] = {}
 
     def ranges_of(known: Known, games: Sequence[Game]) -> dict[str, list[PlayerRanges]]:
-        if id(known) not in read:
-            read.clear()
-            read[id(known)] = {
-                game.game_id: player_ranges(context_from(known, registry, game.game_id)) for game in games
-            }
-        return read[id(known)]
+        # Kept by the reader itself, so the ranges are of this reader's cutoff and are dropped
+        # when it closes.
+        ids = tuple(game.game_id for game in games)
+        return known.once(
+            ("backtest ranges", registry.feature_set_id, ids),
+            lambda: {game_id: player_ranges(context_from(known, registry, game_id)) for game_id in ids},
+        )
 
     def end(share: float, side: int) -> Projector:
         def project(known: Known, games: Sequence[Game]) -> Iterator[Projection]:

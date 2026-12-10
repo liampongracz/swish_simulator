@@ -28,7 +28,9 @@ docs/decisions/2026-12-07-who-starts.md.
 4. The projected five are the five most likely to start, each player's chance of playing counted in.
 
 Once a team has confirmed its five (A5), about 22 minutes before the tip, that five replaces all of
-this: ``swish.models.playing`` reads it.
+this: ``swish.models.playing`` reads it. Where the user has ruled one of the five out since (A6),
+his place goes to a teammate by the second step of the rule above, and ``settled_fives`` is the
+five that come of it.
 """
 
 import math
@@ -40,11 +42,9 @@ from itertools import product
 from swish.features import Context
 from swish.features.minutes import USUAL_SHARE, starter_of
 from swish.features.player_profile import NO_POSITION, POSITIONS
-from swish.models.playing import chances_of_playing, confirmed_fives
+from swish.models.playing import UNSURE, chances_of_playing, confirmed_fives, ruled_out_starters
 
 STARTERS = 5
-# A chance within this of nothing or of certain is taken as settled.
-UNSURE = 0.05
 # The most questions about a team that are left open: who plays, and which returning starters start.
 MOST_OPEN = 8
 
@@ -99,6 +99,20 @@ def _most_started(candidates: Sequence[Candidate]) -> list[Candidate]:
     return sorted(candidates, key=lambda one: (-one.share, -one.minutes, one.player_id))
 
 
+def _stand_in(bench: Sequence[Candidate], gone: Candidate) -> Candidate:
+    """Who of the bench takes an absent starter's place: the one who has most often started in his
+    absence, then the one with the most recent minutes at his positions."""
+    return max(
+        bench,
+        key=lambda one: (
+            one.stood_in.get(gone.player_id, 0.0),
+            one.minutes * _overlap(one.position, gone.position),
+            one.minutes,
+            -one.player_id,
+        ),
+    )
+
+
 def _five(order: Sequence[Candidate], active: Collection[int], benched: Collection[int]) -> list[int]:
     """The rule, for candidates already in the order they are looked to."""
     five: list[int] = []
@@ -118,17 +132,7 @@ def _five(order: Sequence[Candidate], active: Collection[int], benched: Collecti
         ]
         if len(five) == STARTERS or not bench:
             break
-        five.append(
-            max(
-                bench,
-                key=lambda one: (
-                    one.stood_in.get(gone.player_id, 0.0),
-                    one.minutes * _overlap(one.position, gone.position),
-                    one.minutes,
-                    -one.player_id,
-                ),
-            ).player_id
-        )
+        five.append(_stand_in(bench, gone).player_id)
     # Whoever has started most, and last of all a returning starter who was to come off the bench.
     for may_be_benched in (False, True):
         for one in order:
@@ -245,6 +249,38 @@ def _candidates(context: Context) -> dict[int, list[Candidate]]:
     return dict(found)
 
 
+def _filled(candidates: Sequence[Candidate], five: frozenset[int], out: frozenset[int]) -> frozenset[int]:
+    """A confirmed five with the place of each starter ruled out since given to a teammate who is
+    expected to play. A place stays open where nobody is left to take it."""
+    order = _most_started(candidates)
+    by_player = {one.player_id: one for one in order}
+    chosen = set(five)
+    for player_id in sorted(out, key=lambda gone: (gone not in by_player, gone)):
+        bench = [
+            one
+            for one in order
+            if one.available >= 0.5 and one.player_id not in chosen and one.player_id not in out
+        ]
+        if not bench:
+            break
+        chosen.add(_stand_in(bench, by_player.get(player_id, Candidate(player_id))).player_id)
+    return frozenset(chosen)
+
+
+def settled_fives(context: Context) -> dict[int, frozenset[int]]:
+    """The five each team that has confirmed one (A5) starts tonight, by team: the five it
+    confirmed, and where the user has ruled one of them out since (A6), a teammate in his place."""
+    posted = confirmed_fives(context)
+    out = ruled_out_starters(context)
+    if not out:
+        return posted
+    by_team = _candidates(context)
+    return {
+        team_id: _filled(by_team.get(team_id, []), five, out[team_id]) if team_id in out else five
+        for team_id, five in posted.items()
+    }
+
+
 def projected_starters(context: Context) -> list[PlayerStart]:
     """Each rostered player's chance of starting, and the five each team is projected to start, in
     the order of team and player. The five are the players most likely to start, each one's chance of
@@ -252,24 +288,26 @@ def projected_starters(context: Context) -> list[PlayerStart]:
 
     A team that has confirmed its five (A5) starts that five: each of them is sure to start, and
     nobody else on the team does. One of them the roster doesn't have yet is given all the same.
+    One the user has ruled out since (A6) doesn't start, and the teammate who takes his place does.
     """
     found: list[PlayerStart] = []
-    posted = confirmed_fives(context)
+    posted = settled_fives(context)
     by_team = _candidates(context)
+    playing = chances_of_playing(context)
     for team_id in sorted(posted.keys() | by_team.keys()):
         candidates = by_team.get(team_id, [])
         if team_id in posted:
-            confirmed = posted[team_id]
-            known = {one.player_id: one.available for one in candidates}
+            settled = posted[team_id]
+            known = {one.player_id for one in candidates}
             found.extend(
                 PlayerStart(
                     team_id,
                     player_id,
-                    float(player_id in confirmed),
-                    known.get(player_id, 1.0),
-                    player_id in confirmed,
+                    float(player_id in settled),
+                    playing.get(player_id, 1.0),
+                    player_id in settled,
                 )
-                for player_id in sorted(known.keys() | confirmed)
+                for player_id in sorted(known | settled)
             )
             continue
         chances = start_chances(candidates)

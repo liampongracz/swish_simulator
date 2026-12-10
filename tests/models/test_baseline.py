@@ -141,6 +141,11 @@ def test_the_number_to_scale_by_brings_the_expected_minutes_to_the_total() -> No
     # Both at their ceilings come to 73, which is short of 80.
     assert scale_to([30, 30], [33, 40], [1, 1], 80) is None
     assert scale_to([30, 30], [33, 40], [1, 1], 73) == pytest.approx(40 / 30)
+    # With nothing left to share nobody is given minutes, whether or not anyone is expected to
+    # play. The second case gave 40 / 30 before the review, which put both at their ceilings.
+    assert scale_to([30, 30], [40, 40], [1, 1], -10) == 0.0
+    assert scale_to([30, 30], [40, 40], [0, 0], -10) == 0.0
+    assert scale_to([30, 30], [40, 40], [0, 0], 0) == 0.0
 
 
 def test_a_team_whose_recent_minutes_come_to_the_total_keeps_them() -> None:
@@ -323,6 +328,17 @@ def test_a_posted_lineup_settles_who_plays_who_enters_and_who_has_a_starters_cei
         player.player_id: player for player in player_minutes(context(*values, *posted), full_strength=False)
     }
     assert [scaled[player].ceiling for player in (1, 5, 8)] == [40.0, 35.0, 35.0]
+    # The user rules the eighth out in the warmup. He doesn't play, and his place in the five goes
+    # to a teammate who can: the first and the sixth are alike, and the first is taken. He has a
+    # starter's ceiling now, and the eighth a reserve's.
+    scratch = [Value("A6", "chance", team_id=LAKERS, player_id=8, number=0.0)]
+    scratch += [
+        Value("B2", "started_share", team_id=LAKERS, player_id=player, number=float(player < 5))
+        for player in PLAYERS
+    ]
+    late = {player.player_id: player for player in player_minutes(context(*values, *posted, *scratch))}
+    assert late[8].chance == 0.0
+    assert [late[player].ceiling for player in (1, 5, 6, 8)] == [40.0, 40.0, 35.0, 35.0]
 
 
 def test_a_player_with_no_full_strength_minutes_is_given_none() -> None:
