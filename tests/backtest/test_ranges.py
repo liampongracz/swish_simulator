@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from swish.backtest import Scored, walk_each
+from swish.backtest import Scored, ranges, walk_each
 from swish.backtest.ranges import (
     PARTS,
     Coverage,
@@ -15,6 +15,7 @@ from swish.backtest.ranges import (
     ends_and_parts,
     ends_given_minutes,
     held,
+    minutes_played,
     range_ends,
     thirds,
 )
@@ -23,8 +24,9 @@ from swish.backtest.walk import AFTERNOON, MINUTES, PLAYER_TARGETS
 from swish.cli import app
 from swish.common import Paths
 from swish.db import visit
-from swish.features import build_context, read_registry
-from swish.models import Made, player_ranges
+from swish.features import Context, build_context, read_registry
+from swish.features.known import Known
+from swish.models import Made, PlayerRanges, player_ranges
 from swish.models.ranges import count_chances, middle
 from tests.backtest.test_baseline import run
 from tests.backtest.test_stats import BOX, NEW, ROSTER
@@ -123,6 +125,32 @@ def test_the_ends_walked_are_the_models_for_each_games_context(paths: Paths) -> 
     assert misses is not None and -0.9 * 4 < misses[0] < -1.5 and 1.5 < misses[-1] < 0.9 * 4
 
 
+def test_the_ranges_read_are_kept_by_the_reader_for_the_games_it_was_asked(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    read: list[str] = []
+
+    def counted(context: Context) -> list[PlayerRanges]:
+        read.append(context.game.game_id)
+        return player_ranges(context)
+
+    monkeypatch.setattr(ranges, "player_ranges", counted)
+    ends = range_ends(read_registry(repo_registry()))
+    with visit(paths) as db:
+        with Known(db, eastern(MONDAY, 17)) as known:
+            monday, wednesday = known.game(MONDAY_GAME), known.game(WEDNESDAY_GAME)
+            # The four ends share one reading of a game.
+            first = [{projection.game_id for projection in end(known, [monday])} for end in ends]
+            assert first == [{MONDAY_GAME}] * 4 and read == [MONDAY_GAME]
+            # Other games of the same reader are read for themselves. Before the review the
+            # reading was kept by the reader's place in memory alone, and this gave Monday's.
+            assert {projection.game_id for projection in ends[0](known, [wednesday])} == {WEDNESDAY_GAME}
+        # And another reader reads again, as its cutoff is another.
+        with Known(db, eastern(WEDNESDAY, 17)) as later:
+            assert {projection.game_id for projection in ends[0](later, [wednesday])} == {WEDNESDAY_GAME}
+    assert read == [MONDAY_GAME, WEDNESDAY_GAME, WEDNESDAY_GAME]
+
+
 def test_the_ranges_command_says_how_often_each_range_held_what_happened(paths: Paths) -> None:
     run("db", "copy")
     lines = run("backtest", "ranges", *WEEK).splitlines()
@@ -177,7 +205,10 @@ def test_the_ranges_command_says_how_often_each_range_held_what_happened(paths: 
     with visit(paths) as db:
         ends, parts = ends_and_parts(registry)
         _, *made = walk_each(db, MONDAY, SUNDAY, AFTERNOON, [*ends, *parts], PLAYER_TARGETS)[len(ends) :]
-    given = ends_given_minutes([one.of("points") for one in made], low.of(MINUTES))
+        played = minutes_played(db, made)
+    # The minutes played are read from the box scores, for everyone who played.
+    assert played == {(row.game_id, row.player_id): row.actual for row in low.of(MINUTES)}
+    given = ends_given_minutes([one.of("points") for one in made], played)
     # Last, what each count's chances were made of: the league's spread, growth and lift.
     assert lines[79].startswith("What each count's chances were made of, as the mean over the players")
     assert lines[80].split() == ["statistic", "spread", "growth", "lift"]
@@ -206,6 +237,26 @@ def test_the_ranges_command_says_how_often_each_range_held_what_happened(paths: 
         f"{half.below:.1%}",
         f"{half.above:.1%}",
     ]
+
+
+def test_with_no_range_of_the_minutes_the_counts_are_still_given_the_minutes_played(paths: Paths) -> None:
+    # With B1's miss_scale at 0 the baseline gives no range of the minutes, so the walk of the ranges
+    # has no row of the minutes to read the minutes played from. The table of each count's ranges
+    # given those minutes was empty then, before the review, and said nothing of it.
+    features = repo_registry()
+    recent = features.features["B1"]
+    off = recent.model_copy(update={"tuned": recent.tuned | {"miss_scale": 0.0}})
+    registry = read_registry(features.model_copy(update={"features": features.features | {"B1": off}}))
+    with visit(paths) as db:
+        ends, parts = ends_and_parts(registry)
+        walked = walk_each(db, MONDAY, SUNDAY, AFTERNOON, [*ends, *parts], PLAYER_TARGETS)
+        played = minutes_played(db, walked)
+    low, (_, *made) = walked[0], walked[len(ends) :]
+    assert not low.of(MINUTES) and low.of("points")
+    # Six players in each of two games, read from the box scores.
+    assert len(played) == 12 and set(played.values()) == {28.0, 32.0}
+    given = ends_given_minutes([one.of("points") for one in made], played)
+    assert [len(end) for end in given] == [12] * len(end_names())
 
 
 def test_the_parts_walked_are_what_the_models_ranges_were_made_of(paths: Paths) -> None:
@@ -246,7 +297,11 @@ def test_the_ends_given_the_minutes_played_are_the_middle_of_the_counts_chances_
     rest = [
         [scored(player, "points", number, 0) for player in (11, 12, 13)] for number in (0, 24, 1, 1, 0, 0)
     ]
-    minutes = [scored(11, MINUTES, 24, 30), scored(12, MINUTES, 24, 10), scored(13, MINUTES, 24, 20)]
+    minutes: dict[tuple[str, int | None], float] = {
+        (MONDAY_GAME, 11): 30.0,
+        (MONDAY_GAME, 12): 10.0,
+        (MONDAY_GAME, 13): 20.0,
+    }
     ends = ends_given_minutes([rates, spreads, growths, *rest], minutes)
     # The third has no growth, so he is left out.
     assert [[row.player_id for row in end] for end in ends] == [[11, 12]] * 4

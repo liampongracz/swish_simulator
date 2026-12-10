@@ -228,7 +228,8 @@ def test_the_role_cluster_reads_nothing_from_after_the_cutoff(paths: Paths) -> N
     add_game(paths, "0022500630", date(2026, 1, 22), LAKERS, CELTICS)
     line(paths, "0022500630", 11)
     found = check(paths, read_registry(repo_registry()), AFTERNOON)
-    assert found.leaks == () and found.rows_forgotten > 0
+    assert found.leaks == ()
+    assert found.forgot("core.games") == 1 and found.forgot("core.player_games") == 1
 
 
 # The prior of a player's rates.

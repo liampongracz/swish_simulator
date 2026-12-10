@@ -4,7 +4,7 @@ from datetime import date
 
 from swish.features import Context, Game, Value
 from swish.features.availability import CONFIRMED, EXPECTED
-from swish.models import chances_of_playing, confirmed_fives
+from swish.models import chances_of_playing, confirmed_fives, ruled_out_starters
 from tests.features.helpers import LAKERS, NUGGETS, eastern
 
 GAME = Game(
@@ -91,5 +91,19 @@ def test_an_override_replaces_the_chance_whatever_else_is_said() -> None:
         Value("A6", "overtaken", team_id=LAKERS, player_id=13, number=1.0),
     )
     assert chances_of_playing(context(*posted)) == {11: 0.0, 12: 0.5, 13: 0.9, 21: 1.0}
-    # He is still one of the five the team confirmed.
-    assert confirmed_fives(context(*posted)) == {LAKERS: frozenset({11})}
+    # The starter the user has out is no longer one of the five, and is named as ruled out.
+    assert confirmed_fives(context(*posted)) == {LAKERS: frozenset()}
+    assert ruled_out_starters(context(*posted)) == {LAKERS: frozenset({11})}
+
+
+def test_a_confirmed_starter_the_user_leaves_some_chance_is_still_one_of_the_five() -> None:
+    posted = (
+        Value("A5", "five", team_id=LAKERS, text=CONFIRMED),
+        lakers("starter", 11, 1.0),
+        lakers("starter", 12, 1.0),
+        Value("A6", "chance", team_id=LAKERS, player_id=11, number=0.5),
+        # A player ruled out who was never one of the five is nobody's place to fill.
+        Value("A6", "chance", team_id=LAKERS, player_id=13, number=0.0),
+    )
+    assert confirmed_fives(context(*posted)) == {LAKERS: frozenset({11, 12})}
+    assert ruled_out_starters(context(*posted)) == {}

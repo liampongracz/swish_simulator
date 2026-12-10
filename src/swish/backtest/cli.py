@@ -38,7 +38,14 @@ from swish.backtest.entry import (
 )
 from swish.backtest.errors import BacktestError
 from swish.backtest.market import closing_lines, scored_lines
-from swish.backtest.ranges import coverage, end_names, ends_and_parts, ends_given_minutes, thirds
+from swish.backtest.ranges import (
+    coverage,
+    end_names,
+    ends_and_parts,
+    ends_given_minutes,
+    minutes_played,
+    thirds,
+)
 from swish.backtest.scoring import (
     Compared,
     Scored,
@@ -76,6 +83,7 @@ from swish.backtest.walk import (
     STARTED,
     TOTAL,
     Walked,
+    results,
     walk,
     walk_each,
 )
@@ -567,6 +575,7 @@ def ranges_command(
         range_ends, parts = ends_and_parts(registry)
         projectors = [*range_ends, *parts, first_games_back(registry), new_players]
         *walked, back, new = walk_each(db, start, end, run, projectors, PLAYER_TARGETS, holdout=holdout)
+        played = minutes_played(db, walked)
     ends, (expected, *made) = walked[: len(range_ends)], walked[len(range_ends) :]
     if not ends[0].games:
         raise BacktestError(f"No finished regular season game from {start} to {end} is in the database.")
@@ -596,7 +605,6 @@ def ranges_command(
         else:
             typer.echo("  None in these games.")
     # Each count's ranges had the minutes each player went on to play been known.
-    played = ends[0].of(MINUTES)
     given = {target: ends_given_minutes([one.of(target) for one in made], played) for target in STAT_TARGETS}
     typer.echo(
         "Each count's ranges had the minutes each player went on to play been known, which leaves the "
@@ -847,37 +855,35 @@ def starters_command(
     start, end, run = _day(first, "--from"), _day(last, "--to"), _run(run)
     registry = read_registry(runtime.settings.features)
     with read_copy(runtime.paths) as db:
-        projectors = [
-            last_games_five,
-            projected_five(registry),
-            regulars(registry),
-            chance_of_playing(registry),
-            entered_share(registry),
-            posted_five(registry),
-        ]
-        reference, ours, usual, playing, entering, file = walk_each(
-            db, start, end, run, projectors, [STARTED, AVAILABLE, ENTERED], holdout=holdout
+        projectors = [last_games_five, projected_five(registry), regulars(registry), posted_five(registry)]
+        reference, ours, usual, file = walk_each(
+            db, start, end, run, projectors, [STARTED, AVAILABLE], holdout=holdout
         )
+        # Who was available and who entered, for what became of a player named who didn't start.
+        # It is read from the box scores themselves, which have players a roster didn't.
+        named = sorted({row.game_id for walked in (reference, ours) for row in walked.of(STARTED)})
+        happened = results(db, named, [AVAILABLE, ENTERED])
     if not ours.games:
         raise BacktestError(f"No finished regular season game from {start} to {end} is in the database.")
     typer.echo(
         f"Walked {start} to {end} at the {run.replace('_', '-')} cutoff: {ours.games:,} games on "
         f"{ours.dates:,} dates, with feature set {registry.feature_set_id}."
     )
-    theirs, mine = fives(reference.of(STARTED)), fives(ours.of(STARTED))
+    theirs = fives(reference.of(STARTED), reference.unscored)
+    mine = fives(ours.of(STARTED), ours.unscored)
     typer.echo("Starters, for each team in each game:")
     typer.echo(_fives(_LAST_FIVE, theirs))
     typer.echo(_fives(_OURS, mine))
     for line in _fives_compared(mine, theirs):
         typer.echo(line)
-    posted = fives(file.of(STARTED))
+    posted = fives(file.of(STARTED), file.unscored)
     if posted:
         typer.echo(_fives(_POSTED_FIVE, posted))
         for line in _fives_compared(mine, posted, _POSTED_FIVE):
             typer.echo(line)
     typer.echo("What became of the players each named who didn't start:")
     for name, walked in ((_LAST_FIVE, reference), (_OURS, ours)):
-        missed = misses(walked.of(STARTED), playing.of(AVAILABLE), entering.of(ENTERED))
+        missed = misses(walked.of(STARTED), happened, walked.unscored)
         typer.echo(
             f"  {name:<18}{missed.all:>6,} didn't start. {missed.out:,} weren't available, {missed.sat:,} "
             f"dressed and sat, {missed.bench:,} came off the bench and {missed.unlisted:,} were on no list."
@@ -1124,7 +1130,10 @@ def tune_command(
         f"{run.replace('_', '-')} cutoff: {walked[0].games:,} games on {walked[0].dates:,} dates."
     )
     rows = [
-        {target: fives(one.of(STARTED)) if target == FIVE else one.of(target) for target in targets}
+        {
+            target: fives(one.of(STARTED), one.unscored) if target == FIVE else one.of(target)
+            for target in targets
+        }
         for one in walked
     ]
     errors = [{target: mean(one[target], loss) for target in targets} for one in rows]

@@ -138,6 +138,12 @@ def test_the_spread_is_the_weighted_standard_deviation() -> None:
     assert spread([30, 34, 38], [1, 1, 2]) == pytest.approx(math.sqrt(44 / 2.5), abs=1e-15)
     assert spread([30]) is None
     assert spread([]) is None
+    # One game has no spread whatever its weight. These two weights round to leave a little
+    # freedom, and gave a spread of 0.0 and of 3e-07 before the review.
+    assert spread([25.0], [0.18728838460958522]) is None
+    assert spread([25.0], [6.353649100015468]) is None
+    # A game of no weight is no game.
+    assert spread([25.0, 31.0], [0.4, 0.0]) is None
     with pytest.raises(FeatureError, match="2 values and 1 weights"):
         spread([1, 2], [1])
 

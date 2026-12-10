@@ -61,11 +61,11 @@ the Models tab, under "Part 3: how long", at "Deep bench". The code is in `swish
 
 ## Each can be switched off
 
-`enter_by_rank` on B1 and `projected_role` on B2 are 1 in the registry. With `enter_by_rank` at 0 the
-league's chances aren't worked out and the baseline takes a player's own share again. With
-`projected_role` at 0 a starter is whoever started the last game he entered. `swish backtest
-minutes` shows each as a step, scored against the step before, so each is kept or switched off by
-what it does on real seasons.
+`enter_by_rank` on B1 is 1 in the registry and `projected_role` on B2 is 0, as decided below. With
+`enter_by_rank` at 0 the league's chances aren't worked out and the baseline takes a player's own
+share again. With `projected_role` at 0 a starter is whoever started the last game he entered.
+`swish backtest minutes` shows each as a step, scored against the step before, so each is kept or
+switched off by what it does on real seasons.
 
 ## The result, measured
 

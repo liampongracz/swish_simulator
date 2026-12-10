@@ -39,6 +39,7 @@ from tests.features.helpers import (
     add_roster_spell,
     database,
     eastern,
+    finish_game,
     repo_registry,
 )
 from tests.features.test_team_strength import settings
@@ -323,6 +324,27 @@ def test_a_players_usual_minutes_are_those_of_his_earlier_games() -> None:
     assert usual_minutes(player, season, minutes, half_life=1.0)[6] == pytest.approx((20 + 30 / 2) / 1.5)
 
 
+@pytest.mark.parametrize("half_life", [0.5, 1.0, 2.0, 20.0, None])
+def test_a_short_half_life_loses_no_digits_however_many_players_come_before(
+    half_life: float | None,
+) -> None:
+    # Five hundred players who each play 82 games of 30 minutes and score 15, a game a day. Summed
+    # in one run over every player, a half-life of one game left the last player with usual minutes
+    # of none before his second game, and a half-life of two games with 32.
+    players, games = 500, 82
+    player = np.tile(np.arange(1.0, players + 1), games)
+    season = np.full(players * games, 2025.0)
+    minutes = np.full(players * games, 30.0)
+    usual = usual_minutes(player, season, minutes, half_life=half_life)
+    assert np.isnan(usual[:players]).all()
+    assert usual[players:] == pytest.approx(30.0, rel=1e-12)
+    points = np.full((players * games, 1), 15.0)
+    stood = rates_as_they_stood(
+        player, season, minutes, points, np.array([0.5]), half_life=half_life, prior_k=0.0, ks=(0.0,)
+    )
+    assert stood[players:, 0] == pytest.approx(0.5, rel=1e-12)
+
+
 def test_the_leagues_lift_is_fitted_first_and_the_spread_around_it(paths: Paths) -> None:
     this_season(paths)
     # LeBron's third game is 15 minutes, half his usual 30, and he scores 7.
@@ -396,9 +418,11 @@ def test_the_shares_of_the_leagues_makes_are_given_for_the_points(paths: Paths) 
 def test_box_rates_read_nothing_from_after_the_cutoff(paths: Paths) -> None:
     this_season(paths)
     # Tonight's game is played, and one after it.
+    finish_game(paths, GAME)
     add_box_line(paths, GAME, LEBRON, LAKERS, 40, points=50)
     game(paths, "0022500630", date(2026, 1, 22))
     add_box_line(paths, "0022500630", LEBRON, LAKERS, 40, points=50)
     found = check(paths, read_registry(repo_registry()), AFTERNOON)
-    assert found.leaks == () and found.rows_forgotten > 0
+    assert found.leaks == ()
+    assert found.forgot("core.games") == 2 and found.forgot("core.player_games") == 2
     assert rate(build(paths)) == pytest.approx((48 + K * 60 / 90) / (60 + K), abs=1e-6)

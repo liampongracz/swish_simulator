@@ -104,6 +104,37 @@ def add_game(
     schedule_context.build(paths)
 
 
+def finish_game(
+    paths: Paths,
+    game_id: str,
+    score: tuple[int, int] = (100, 110),
+    possessions: tuple[int, int] | None = None,
+) -> None:
+    """Give a game that is on the schedule its result, as the database holds it once the game has
+    been played: the away team's points and the home team's, and the same two teams' possessions
+    where its events are loaded. A leak test does this to the game it checks, since a past day's
+    database holds that game's result too."""
+    away_score, home_score = score
+    away_possessions, home_possessions = possessions or (None, None)
+    with visit(paths) as db, transaction(db):
+        db.execute(
+            """
+            UPDATE core.games
+            SET status = 'final', home_score = ?, away_score = ?, periods = 4, load_status = ?
+            WHERE game_id = ?
+            """,
+            [home_score, away_score, "full" if possessions else "box_only", game_id],
+        )
+        for is_home, points, counted in (
+            (True, home_score, home_possessions),
+            (False, away_score, away_possessions),
+        ):
+            db.execute(
+                "UPDATE core.team_games SET points = ?, possessions = ? WHERE game_id = ? AND is_home = ?",
+                [points, counted, game_id, is_home],
+            )
+
+
 def add_player_game(
     paths: Paths,
     game_id: str,

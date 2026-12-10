@@ -15,7 +15,8 @@ ranges on every run, and the simulator can draw from the same chances when it ne
    about as many: the miss at every fifth percent of the games, and at each percent of the
    lowest five and the highest. Added to his minutes, and held between none and a whole game, they
    give the minutes he may play. ``DRAWS`` of them, each as likely as the next, stand in for the
-   rest, moved together so that their mean is his minutes.
+   rest, moved together so that their mean is his minutes. The range of his minutes is read off
+   the same minutes, moved the same way.
 3. At each of those minutes the count expected is his rate (C12) times them. Where the league has
    a lift for the statistic (C12), a count grows faster or slower than the minutes do: it is also
    multiplied by the minutes over his projected minutes, to the power of the lift. The counts
@@ -82,17 +83,66 @@ def minutes_at(projected: float, misses: Sequence[float], shares: Sequence[float
     return [float(one) for one in np.clip(projected + missed, 0.0, float(REGULATION_MINUTES))]
 
 
+# A product within this of a whole game is at a whole game: the last digit of a division and a
+# multiplication can land either side of it. Whoever scales by the number holds each to a whole game.
+_AT_THE_HOLD = 1e-9
+
+
+def scale_of(minutes: Sequence[float], mean: float) -> float | None:
+    """The number to multiply each of some numbers of minutes by, each then held to a whole game,
+    for their mean to be ``mean``. None where they can't be brought to it: where the mean asked for
+    is below none, or is more than a whole game for each of those above none gives."""
+    if mean < 0:
+        return None
+    top = float(REGULATION_MINUTES)
+    ordered = sorted(minutes, reverse=True)
+    for place, most in enumerate(ordered):
+        if most <= 0:
+            # Every number above none is held at a whole game and the mean is still short.
+            return None
+        # With every number before this one held at a whole game, the rest are scaled alike. They
+        # are added up afresh each time: taking the largest off a running total left a little
+        # behind where the rest were none, and the little was then scaled up to the mean.
+        by = (mean * len(ordered) - top * place) / math.fsum(ordered[place:])
+        if by * most <= top + _AT_THE_HOLD:
+            return by
+    return None
+
+
+def _drawn(projected: float, misses: Sequence[float]) -> tuple[list[float], float] | None:
+    """The minutes at the middle of each of ``DRAWS`` equal shares of a player's games, lowest
+    first, as the misses give them, with the number that moves them together so that their mean is
+    his projected minutes. None where nothing moves them to it."""
+    drawn = minutes_at(projected, misses, [(place + 0.5) / DRAWS for place in range(DRAWS)])
+    by = scale_of(drawn, projected)
+    return None if by is None else (drawn, by)
+
+
 def drawn_minutes(projected: float, misses: Sequence[float] | None) -> tuple[float, ...]:
     """``DRAWS`` numbers of minutes a player projected for ``projected`` may play, each as likely as
     the next, with his projected minutes as their mean. With no misses known, or none projected,
-    there is the one."""
-    if misses is None or projected <= 0:
+    there is the one.
+
+    The minutes the misses give are moved together by one number, each then held to a whole game.
+    The number is the one that leaves their mean at his projected minutes with the hold counted
+    in, so a player projected for most of a game keeps his mean too.
+    """
+    moved = None if misses is None or projected <= 0 else _drawn(projected, misses)
+    if moved is None:
         return (projected,)
-    drawn = minutes_at(projected, misses, [(place + 0.5) / DRAWS for place in range(DRAWS)])
-    mean = sum(drawn) / DRAWS
-    if mean <= 0:
-        return (projected,)
-    return tuple(round(min(one * projected / mean, float(REGULATION_MINUTES)), DECIMALS) for one in drawn)
+    drawn, by = moved
+    return tuple(round(min(one * by, float(REGULATION_MINUTES)), DECIMALS) for one in drawn)
+
+
+def minutes_between(projected: float, misses: Sequence[float], share: float) -> tuple[float, float]:
+    """The ends of the middle ``share`` of the minutes a player projected for ``projected`` may
+    play: the minutes at those two shares of his games, moved as ``drawn_minutes`` moves its own,
+    so that the range of his minutes is of the same minutes his counts are worked out over."""
+    ends = minutes_at(projected, misses, [(1 - share) / 2, (1 + share) / 2])
+    moved = _drawn(projected, misses) if projected > 0 else None
+    by = 1.0 if moved is None else moved[1]
+    low, high = (min(end * by, float(REGULATION_MINUTES)) for end in ends)
+    return round(low, DECIMALS), round(high, DECIMALS)
 
 
 def count_chances(
@@ -238,8 +288,7 @@ class PlayerRanges:
         if stat == MINUTES:
             if self.misses is None:
                 return None
-            low, high = minutes_at(self.minutes, self.misses, [(1 - share) / 2, (1 + share) / 2])
-            return round(low, DECIMALS), round(high, DECIMALS)
+            return minutes_between(self.minutes, self.misses, share)
         return middle(self.chances[stat], share) if stat in self.chances else None
 
 

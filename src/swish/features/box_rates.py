@@ -259,11 +259,16 @@ class _Earlier:
     def __init__(self, player: np.ndarray, season: np.ndarray, half_life: float | None) -> None:
         key = player.astype(np.int64) * 10_000 + season.astype(np.int64)
         spells, self.spell = np.unique(key, return_inverse=True)
-        # The lines put player by player and season by season, each player's still oldest first.
-        self.order = np.argsort(self.spell, kind="stable")
-        self.starts = np.concatenate(([0], np.cumsum(np.bincount(self.spell))[:-1]))
-        self.place = np.empty(len(key))
-        self.place[self.order] = np.arange(len(key)) - self.starts[self.spell[self.order]]
+        self.spells = len(spells)
+        # Each line's place among his lines of the season, the oldest at none: the lines are put
+        # player by player and season by season, each player's still oldest first, and counted
+        # from the start of his.
+        order = np.argsort(self.spell, kind="stable")
+        lines = np.bincount(self.spell, minlength=len(spells))
+        starts = np.concatenate(([0], np.cumsum(lines)[:-1]))
+        self.place = np.empty(len(key), dtype=np.int64)
+        self.place[order] = np.arange(len(key)) - starts[self.spell[order]]
+        self.longest = int(lines.max()) if len(key) else 0
         self.decay = 1.0 if half_life is None else 0.5 ** (1.0 / half_life)
         # His lines of the season before, where he played in it.
         self.behind = np.minimum(np.searchsorted(spells, key - 1), len(spells) - 1)
@@ -271,12 +276,19 @@ class _Earlier:
 
     def this_season(self, values: np.ndarray) -> np.ndarray:
         """Each line's sum of the values of his earlier games of the season, the game before it
-        counting in full and each one before that a little less."""
-        lifted = (values * self.decay**-self.place)[self.order]
-        before = np.cumsum(lifted) - lifted
-        within = np.empty(len(values))
-        within[self.order] = before - before[self.starts][self.spell[self.order]]
-        return within * self.decay ** (self.place - 1)
+        counting in full and each one before that a little less.
+
+        Each player's season is summed on its own, one game at a time: the sum so far, made a
+        little less, plus the game before. Nothing is carried from one player to the next, and no
+        value is made large to be made small again, so a short half-life loses no digits.
+        """
+        # A row for each player's season and a column for each place in it.
+        by_place = np.zeros((self.spells, self.longest))
+        by_place[self.spell, self.place] = values
+        before = np.zeros_like(by_place)
+        for place in range(1, self.longest):
+            before[:, place] = before[:, place - 1] * self.decay + by_place[:, place - 1]
+        return before[self.spell, self.place]
 
     def last_season(self, values: np.ndarray) -> np.ndarray:
         """Each line's sum of the values of his games of the season before, none where he had none."""

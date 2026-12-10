@@ -53,16 +53,39 @@ HOLDOUT_SEASON = 2025
 class Projection:
     """One number a projector gives for one game: a target, and the player it is of if it is a
     player's. ``group`` is a word the projector may put on it, such as the player's injury status,
-    for its scores to be shown by."""
+    for its scores to be shown by.
+
+    ``team_id`` is the team a player's projection is made for, where the projector says. It is then
+    set only against a result of his for that team: a player named in one team's five who starts
+    for the other, having been traded, is no starter of the team that named him.
+    """
 
     game_id: str
     target: str
     projected: float
     player_id: int | None = None
     group: str | None = None
+    team_id: int | None = None
+
+
+@dataclass(frozen=True)
+class Unscored:
+    """A projection made for a team that no result could be set against: the player was on no list
+    of that team's in the box score, or the result has no place for him, as whether a player entered
+    has none for one who wasn't available."""
+
+    game_date: date
+    game_id: str
+    target: str
+    team_id: int
+    player_id: int | None
+    projected: float
+    group: str | None = None
 
 
 Projector = Callable[[Known, Sequence[Game]], Iterable[Projection]]
+# A projection's game, target, player and the team it names, if it names one.
+_Key = tuple[str, str, int | None, int | None]
 
 
 @dataclass
@@ -78,10 +101,14 @@ class Walked:
     projection, and ``not_played`` the projections of a player on neither list: one who had left the
     team. Whether a player entered has a result only for one who was available, so there
     ``not_played`` counts the projections of the players who weren't as well.
+
+    ``unscored`` has the projections left out that named a team, each with the team it was made
+    for. A team whose every projection was left out has no row, and is found only there.
     """
 
     run: str
     rows: list[Scored] = field(default_factory=list)
+    unscored: list[Unscored] = field(default_factory=list)
     games: int = 0
     dates: int = 0
     missing: Counter[str] = field(default_factory=Counter)
@@ -189,9 +216,7 @@ def walk_each(
     # The database is only read from here on, so a fit of one Monday serves every reader of its week.
     fits: dict[Hashable, Any] = {}
     for game_date in sorted(by_date):
-        projected: list[dict[tuple[str, str, int | None], tuple[float, str | None]]] = [
-            {} for _ in projectors
-        ]
+        projected: list[dict[_Key, tuple[float, str | None]]] = [{} for _ in projectors]
         for cutoff, game_ids in sorted(by_date[game_date].items()):
             with Known(db, cutoff, fits) as known:
                 games = [known.game(game_id) for game_id in game_ids]
@@ -202,16 +227,27 @@ def walk_each(
         game_ids = [game_id for ids in by_date[game_date].values() for game_id in ids]
         happened = results(db, game_ids, targets)
         for one, kept in zip(walked, projected, strict=True):
+            scored: set[_Key] = set()
             for (game_id, target, player_id), (team_id, actual) in happened.items():
-                if (game_id, target, player_id) in kept:
-                    number, group = kept[game_id, target, player_id]
-                    one.rows.append(
-                        Scored(game_date, game_id, target, team_id, player_id, number, actual, group)
-                    )
+                # A projection made for a team is set against the player's result for that team,
+                # and one that names no team against his result for whichever team he was on.
+                for key in ((game_id, target, player_id, team_id), (game_id, target, player_id, None)):
+                    if key in kept:
+                        number, group = kept[key]
+                        one.rows.append(
+                            Scored(game_date, game_id, target, team_id, player_id, number, actual, group)
+                        )
+                        scored.add(key)
+                        break
                 else:
                     one.missing[target] += 1
-            for _, target, _ in kept.keys() - happened.keys():
+            for key, (number, group) in kept.items():
+                if key in scored:
+                    continue
+                game_id, target, player_id, named = key
                 one.not_played[target] += 1
+                if named is not None:
+                    one.unscored.append(Unscored(game_date, game_id, target, named, player_id, number, group))
             one.games += len(game_ids)
             one.dates += 1
     return walked
@@ -236,11 +272,11 @@ def walk(
 
 def _keep(
     projection: Projection,
-    projected: dict[tuple[str, str, int | None], tuple[float, str | None]],
+    projected: dict[_Key, tuple[float, str | None]],
     game_ids: Sequence[str],
     targets: Sequence[str],
 ) -> None:
-    key = (projection.game_id, projection.target, projection.player_id)
+    key = (projection.game_id, projection.target, projection.player_id, projection.team_id)
     is_players = projection.target in PLAYER_TARGETS + ROSTER_TARGETS
     if projection.target not in TARGETS:
         raise BacktestError(
@@ -259,6 +295,12 @@ def _keep(
             f"A projection of {projection.target} for game {projection.game_id} "
             + ("names no player." if is_players else "names a player, and is of the whole game.")
         )
+    if not is_players and projection.team_id is not None:
+        raise BacktestError(
+            f"A projection of {projection.target} for game {projection.game_id} names a team, and is "
+            "of the whole game."
+        )
+    # A player may be given once for each team that names him.
     if key in projected:
         raise BacktestError(
             f"The projector gave {projection.target} twice for game {projection.game_id}, "

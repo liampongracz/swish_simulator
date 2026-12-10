@@ -1,5 +1,6 @@
 """The projected five walked forward and scored against the five who started each team's last game."""
 
+from collections.abc import Iterator, Sequence
 from datetime import date
 from pathlib import Path
 
@@ -19,12 +20,23 @@ from swish.backtest.starters import (
     posted_five,
     projected_five,
 )
-from swish.backtest.walk import AFTERNOON, AVAILABLE, ENTERED, PRE_TIP, STARTED, results
+from swish.backtest.walk import (
+    AFTERNOON,
+    AVAILABLE,
+    ENTERED,
+    PRE_TIP,
+    STARTED,
+    Projection,
+    Unscored,
+    results,
+    walk,
+)
 from swish.cli import app
 from swish.common import Paths
 from swish.db import visit
-from swish.features import read_registry
+from swish.features import Game, read_registry
 from swish.features.availability import SWITCHES
+from swish.features.known import Known
 from tests.backtest.test_baseline import run
 from tests.backtest.test_walk import add_game
 from tests.features.helpers import (
@@ -359,10 +371,59 @@ def test_the_misses_are_sorted_by_what_became_of_the_player() -> None:
     # fifth, on no list, has no row.
     named = [row(STARTED, 11, 1.0, FIVE), *(row(STARTED, player, 0.0, FIVE) for player in (12, 13, 14))]
     named.append(row(STARTED, 16, 1.0))
-    available = [row(AVAILABLE, 12, 0.0), row(AVAILABLE, 13, 1.0), row(AVAILABLE, 14, 1.0)]
-    entered = [row(ENTERED, 13, 0.0), row(ENTERED, 14, 1.0)]
-    assert misses(named, available, entered) == Misses(out=1, sat=1, bench=1, unlisted=1)
-    assert misses(named, available, entered).all == 4
+    # What happened is read as the walk reads it, for everyone on a list in the box score.
+    happened: dict[tuple[str, str, int | None], tuple[int | None, float]] = {
+        (MONDAY_GAME, AVAILABLE, 12): (LAKERS, 0.0),
+        (MONDAY_GAME, AVAILABLE, 13): (LAKERS, 1.0),
+        (MONDAY_GAME, AVAILABLE, 14): (LAKERS, 1.0),
+        (MONDAY_GAME, ENTERED, 13): (LAKERS, 0.0),
+        (MONDAY_GAME, ENTERED, 14): (LAKERS, 1.0),
+    }
+    unscored = [Unscored(MONDAY, MONDAY_GAME, STARTED, LAKERS, 15, 1.0, FIVE)]
+    assert misses(named, happened, unscored) == Misses(out=1, sat=1, bench=1, unlisted=1)
+    assert misses(named, happened, unscored).all == 4
+    # A team named with no row at all had five more on no list.
+    gone = [Unscored(MONDAY, MONDAY_GAME, STARTED, NUGGETS, player, 1.0, FIVE) for player in NUGGETS_SIX[:5]]
+    assert misses(named, happened, [*unscored, *gone]) == Misses(out=1, sat=1, bench=1, unlisted=6)
+
+
+def test_a_player_named_for_one_team_who_starts_for_the_other_counts_for_neither(paths: Paths) -> None:
+    # On Friday the Lakers' first starter has been traded to Denver, and starts for it in the place
+    # of Denver's sixth man. The Lakers' sixth man starts in his.
+    friday, friday_game = date(2025, 1, 17), "0022400520"
+    add_game(paths, friday_game, friday, LAKERS, NUGGETS)
+    for player in LAKERS_SIX[1:]:
+        add_player_game(paths, friday_game, player, LAKERS, starter=True)
+    for player in (11, *NUGGETS_SIX):
+        add_player_game(paths, friday_game, player, NUGGETS, starter=player != DENVERS_SIXTH)
+    with visit(paths) as db:
+        walked = walk(db, friday, friday, AFTERNOON, last_games_five, [STARTED])
+    # Wednesday's fives are named: the Lakers' with him in it, and Denver's with its sixth man. Four
+    # of each started. Before the review his start was counted for Denver, as a fifth.
+    assert right(fives(walked.of(STARTED), walked.unscored)) == {
+        (friday_game, LAKERS): 4.0,
+        (friday_game, NUGGETS): 4.0,
+    }
+    assert walked.unscored == [Unscored(friday, friday_game, STARTED, LAKERS, 11, 1.0, FIVE)]
+    assert 11 not in {row.player_id for row in walked.rows}
+    # His start for Denver is a result nobody projected.
+    assert (walked.missing[STARTED], walked.not_played[STARTED]) == (3, 1)
+
+
+def test_a_team_none_of_whose_five_were_on_its_list_got_none_right(paths: Paths) -> None:
+    def strangers(known: Known, games: Sequence[Game]) -> Iterator[Projection]:
+        for game in games:
+            for player in range(91, 96):
+                yield Projection(game.game_id, STARTED, 1.0, player, FIVE, LAKERS)
+
+    with visit(paths) as db:
+        walked = walk(db, MONDAY, MONDAY, AFTERNOON, strangers, [STARTED])
+    assert walked.rows == [] and len(walked.unscored) == 5
+    # With no row the team was left out before the review, which flattered the mean.
+    assert fives(walked.rows) == []
+    assert fives(walked.rows, walked.unscored) == [
+        Scored(MONDAY, MONDAY_GAME, STARTED, LAKERS, None, 0.0, 5.0)
+    ]
 
 
 def test_squared_error_is_the_square_of_the_miss() -> None:

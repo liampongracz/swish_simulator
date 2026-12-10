@@ -60,7 +60,7 @@ def test_a_mistyped_key_in_an_entry_stops_the_program_when_it_starts(home: Path)
         ("[features.G1] -> [features.Z1]", "features.Z1"),
         ('name = "Rest" -> name = "Rest"\nhalf_life_games = 0', "features.G1.half_life_games"),
         ('name = "Rest" -> name = "Rest"\nstatus = "keep"', "features.G1.status"),
-        ('name = "Travel" -> name = "Travel"\nversion = "2"', "features.G2.version"),
+        ('name = "Altitude" -> name = "Altitude"\nversion = "2"', "features.G3.version"),
     ],
 )
 def test_an_entry_with_a_value_that_cannot_be_right_stops_the_program(

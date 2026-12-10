@@ -332,9 +332,10 @@ right there, and around his expected minutes the range is too narrow.
 - **A count grows as the minutes to the power of one plus the lift.** With a lift of none a count
   grows just as the minutes do, which is what the ranges assumed. With a lift of 0.3, a player who
   plays twice his usual minutes does 2 to the power of 1.3 times his usual count.
-- **Fitted for each statistic, each Monday (C12),** on the lines the spread is fitted on. What was
-  usual for a player before a game is a stand-in, as it is for the minutes' misses: the mean of his
-  earlier minutes this season, the newest counting most, or last season's mean before his first
+- **Fitted for each statistic, each Monday (C12),** on the lines the spread is fitted on at first,
+  and since version 9 on the lines of players who usually play 12 minutes or more (see below). What
+  was usual for a player before a game is a stand-in, as it is for the minutes' misses: the mean of
+  his earlier minutes this season, the newest counting most, or last season's mean before his first
   game. The lift is the one at which the misses no longer lean with how far his minutes were from
   that. It is held between minus one and one, and minutes under one count as one.
 - **The spread is then fitted around the lifted counts,** so the two don't count the same misses

@@ -13,12 +13,14 @@
 - ``thirds``: the players of one statistic split in three by how many the baseline expected.
 """
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from itertools import pairwise
 
+import duckdb
+
 from swish.backtest.scoring import Scored
-from swish.backtest.walk import MINUTES, PLAYER_TARGETS, Projection, Projector
+from swish.backtest.walk import MINUTES, PLAYER_TARGETS, Projection, Projector, Walked, results
 from swish.features import Game, Registry, context_from
 from swish.features.known import Known
 from swish.models import Made, PlayerRanges, player_ranges
@@ -45,15 +47,15 @@ def ends_and_parts(registry: Registry) -> tuple[list[Projector], list[Projector]
     """``range_ends``, and with them a projector for each of ``PARTS``: for each statistic a player
     has a range for, the count the baseline expects of him, and then each number its chances were
     made of. All share one reading of each date's games."""
-    read: dict[int, dict[str, list[PlayerRanges]]] = {}
 
     def ranges_of(known: Known, games: Sequence[Game]) -> dict[str, list[PlayerRanges]]:
-        if id(known) not in read:
-            read.clear()
-            read[id(known)] = {
-                game.game_id: player_ranges(context_from(known, registry, game.game_id)) for game in games
-            }
-        return read[id(known)]
+        # Kept by the reader itself, so the ranges are of this reader's cutoff and are dropped
+        # when it closes.
+        ids = tuple(game.game_id for game in games)
+        return known.once(
+            ("backtest ranges", registry.feature_set_id, ids),
+            lambda: {game_id: player_ranges(context_from(known, registry, game_id)) for game_id in ids},
+        )
 
     def end(share: float, side: int) -> Projector:
         def project(known: Known, games: Sequence[Game]) -> Iterator[Projection]:
@@ -122,18 +124,31 @@ def coverage(lows: Sequence[Scored], highs: Sequence[Scored], target: str) -> Co
     return Coverage(len(found), inside, below, above)
 
 
-def ends_given_minutes(made: Sequence[Sequence[Scored]], minutes: Sequence[Scored]) -> list[list[Scored]]:
+Played = Mapping[tuple[str, int | None], float]
+
+
+def minutes_played(
+    db: duckdb.DuckDBPyConnection, walks: Iterable[Walked]
+) -> dict[tuple[str, int | None], float]:
+    """The minutes each player played in the games of some walks' rows, by game and player, read
+    from the box scores as a walk reads them. A walk's own rows of the minutes have only the players
+    it gave minutes for, and a registry with no range of minutes gives none."""
+    game_ids = sorted({row.game_id for walked in walks for row in walked.rows})
+    happened = results(db, game_ids, [MINUTES])
+    return {(game_id, player_id): minutes for (game_id, _, player_id), (_, minutes) in happened.items()}
+
+
+def ends_given_minutes(made: Sequence[Sequence[Scored]], played: Played) -> list[list[Scored]]:
     """The ends of one statistic's ranges, in the order of ``end_names``, as they would have been had
     the minutes each player went on to play been known: the middle of the chances of his count at
     those minutes, as the model makes them.
 
     ``made`` is the walks' rows of each number the statistic's chances were made of, in the order
-    of the model's ``Made.NAMES``, and ``minutes`` any walk's rows of the minutes, whose result is
-    what he played. A player lacking any of them is left out.
+    of the model's ``Made.NAMES``, and ``played`` the minutes each player played by game and
+    player, as ``minutes_played`` gives them. A player lacking any of them is left out.
     """
     first, *rest = made
     others = [{row.subject: row.projected for row in rows} for rows in rest]
-    played = {(row.game_id, row.player_id): row.actual for row in minutes}
     ends: list[list[Scored]] = [[] for _ in end_names()]
     for row in first:
         his = played.get((row.game_id, row.player_id))

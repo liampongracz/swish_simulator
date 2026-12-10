@@ -14,9 +14,14 @@ EVENING_TIP = datetime(2026, 1, 19, 19, 30, tzinfo=EASTERN)
 MATINEE_TIP = datetime(2026, 1, 19, 13, 0, tzinfo=EASTERN)
 
 
-def test_the_morning_run_is_at_ten_eastern_whenever_the_game_tips() -> None:
+def test_the_morning_run_is_at_ten_eastern_or_an_hour_before_a_tip_earlier_than_eleven() -> None:
     assert cutoff_of(MORNING, DAY, EVENING_TIP) == datetime(2026, 1, 19, 10, tzinfo=EASTERN)
     assert cutoff_of(MORNING, DAY, MATINEE_TIP) == datetime(2026, 1, 19, 10, tzinfo=EASTERN)
+    # A game in Paris or Abu Dhabi can tip at ten in the morning, Eastern. Before the review its
+    # morning cutoff was the tip itself, and the feature builder refuses a game that has started.
+    overseas = datetime(2026, 1, 19, 10, 0, tzinfo=EASTERN)
+    assert cutoff_of(MORNING, DAY, overseas) == datetime(2026, 1, 19, 9, tzinfo=EASTERN)
+    assert all(cutoff_of(run, DAY, overseas) < overseas for run in RUNS)
 
 
 def test_the_afternoon_run_is_at_five_or_an_hour_before_an_early_tip() -> None:

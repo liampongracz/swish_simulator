@@ -79,7 +79,8 @@ def line_steps(features: FeaturesSettings, last: str) -> list[tuple[str, Project
 
 
 def new_players(known: Known, games: Sequence[Game]) -> Iterator[Projection]:
-    """The rostered players who had played no game of an earlier season in the database, each given
-    1. It is a marker for scoring them on, not a number of minutes."""
+    """The rostered players who had played no game of an earlier season in the database and have
+    no totals of one on file, each given 1. It is a marker for scoring them on, not a number of
+    minutes."""
     for game_id, player_id in known.rows(queries.NEW_PLAYERS, [[game.game_id for game in games]]):
         yield Projection(game_id, MINUTES, 1.0, player_id)

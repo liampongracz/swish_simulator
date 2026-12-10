@@ -6,7 +6,7 @@ import pytest
 
 from swish.features import Context, Game, Value
 from swish.features.minutes import NEW_PLAYER, enters_at
-from swish.models import chance_at, entry_chances
+from swish.models import chance_at, entry_chances, settled_fives
 from tests.features.helpers import LAKERS, NUGGETS, eastern
 
 GAME = Game(
@@ -87,3 +87,34 @@ def test_a_confirmed_starter_enters_whatever_his_rank() -> None:
     # With no chance of entering by rank in the context, the starters are all it holds.
     bare = Context(made.game, made.cutoff, made.feature_set_id, made.stage, posted)
     assert entry_chances(bare) == {14: 1.0}
+
+
+def test_the_teammate_who_takes_a_scratched_starters_place_enters_as_a_starter_does() -> None:
+    made = context({})
+    posted = (
+        Value("A5", "five", team_id=LAKERS, text="confirmed"),
+        Value("A5", "starter", team_id=LAKERS, player_id=11, number=1.0),
+        Value("A5", "starter", team_id=LAKERS, player_id=12, number=1.0),
+        *(Value("A5", "active", team_id=LAKERS, player_id=player, number=1.0) for player in (11, 12, 13, 14)),
+        # The first two are the usual starters. Of the bench, who plays the most stands in, and the
+        # fourth man plays more than the third here.
+        *(
+            Value("B2", "started_share", team_id=LAKERS, player_id=player, number=float(player < 13))
+            for player in (11, 12, 13, 14)
+        ),
+        Value("B1", "minutes", team_id=LAKERS, player_id=13, number=6.0),
+        Value("B1", "minutes", team_id=LAKERS, player_id=14, number=12.0),
+    )
+    confirmed = Context(made.game, made.cutoff, made.feature_set_id, made.stage, (*made.values, *posted))
+    assert settled_fives(confirmed) == {LAKERS: frozenset({11, 12})}
+    assert entry_chances(confirmed)[14] == 0.3
+    # The user rules the second starter out in the warmup. The fourth man takes his place in the
+    # five, so he enters: before the follow-up review he kept the chance of his place on the bench,
+    # while the projected five and his ceiling already had him starting.
+    scratch = Value("A6", "chance", team_id=LAKERS, player_id=12, number=0.0)
+    scratched = Context(made.game, made.cutoff, made.feature_set_id, made.stage, (*confirmed.values, scratch))
+    assert settled_fives(scratched) == {LAKERS: frozenset({11, 14})}
+    found = entry_chances(scratched)
+    assert found[11] == 1.0 and found[14] == 1.0
+    # The third man moves up a place for the starter who is out, and stays a reserve.
+    assert found[13] == 0.8

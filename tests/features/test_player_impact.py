@@ -28,6 +28,7 @@ from tests.features.helpers import (
     add_stint,
     database,
     eastern,
+    finish_game,
     registry_with,
     repo_registry,
 )
@@ -345,9 +346,19 @@ def test_the_usual_lineup_weighs_a_teams_games_by_their_recency(home: Path) -> N
 
 
 def test_the_roster_adjustment_reads_nothing_from_after_the_cutoff(paths: Paths) -> None:
-    # The game itself is played with a five that scores 300, and a game follows it.
+    # The game itself is played with a five that scores 300 and a player sitting out, and a game
+    # like it follows.
+    finish_game(paths, GAME, (3960, 3960), (3600, 3600))
+    add_stint(paths, GAME, 1, fives(NUGGETS)[0], fives(LAKERS)[0], (100, 300), (100, 110))
+    for team_id, players in PLAYERS.items():
+        for player_id in players:
+            if player_id != 12:
+                add_player_game(paths, GAME, player_id, team_id, SECONDS[player_id])
     played(paths, "0022500630", date(2026, 1, 22), LAKERS, NUGGETS, sits=(12,))
     add_stint(paths, "0022500630", 40, fives(LAKERS)[0], fives(NUGGETS)[0], (100, 300), (100, 110))
     found = check(paths, read_registry(settings(I3=ALONE, I4=NO_DECAY)), AFTERNOON)
-    assert found.leaks == () and found.rows_forgotten > 0
+    assert found.leaks == ()
+    # Both games had a result, stints and box score lines to forget.
+    assert found.forgot("core.games") == 2
+    assert found.forgot("core.stints") == 38 and found.forgot("core.player_games") > 0
     assert impact(build(paths, settings(I3=ALONE))) == PLANTED

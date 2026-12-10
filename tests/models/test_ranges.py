@@ -9,7 +9,7 @@ from swish.features import Value
 from swish.features.box_rates import AT_A_TIME, growth_of, in_of, lift_of, rate_of, spread_of
 from swish.features.minutes import MISS_PERCENTS, miss_at
 from swish.models import Made, count_chances, drawn_minutes, made_of, player_ranges
-from swish.models.ranges import DRAWS, middle, minutes_at
+from swish.models.ranges import DRAWS, middle, minutes_at, minutes_between, scale_of
 from tests.features.helpers import LAKERS
 from tests.models.test_baseline import context, roster
 
@@ -41,8 +41,71 @@ def test_the_minutes_drawn_are_as_likely_as_each_other_and_keep_the_projected_as
     # A player near the floor can't miss far below it, so the draws are moved to keep his mean.
     low = drawn_minutes(4.0, EVEN)
     assert low[0] == 0.0 and sum(low) / DRAWS == pytest.approx(4.0, abs=1e-5)
+    # One near a whole game can't miss far above it. The draws held at 48 minutes stay there, and
+    # the rest are moved up for all of them to keep his mean.
+    high = drawn_minutes(44.0, EVEN)
+    assert high[-1] == 48.0 and sum(high) / DRAWS == pytest.approx(44.0, abs=1e-5)
+    assert all(one <= 48.0 for one in high) and list(high) == sorted(high)
     # With no misses known, or no minutes, there is the one.
     assert drawn_minutes(30.0, None) == (30.0,) and drawn_minutes(0.0, EVEN) == (0.0,)
+
+
+def test_minutes_are_moved_to_a_mean_by_one_number_with_the_hold_at_a_whole_game_counted_in() -> None:
+    assert scale_of([10.0, 20.0], 15.0) == 1.0 and scale_of([10.0, 20.0], 30.0) == 2.0
+    # At a mean of 40 the 20 is held at 48, and the 10 goes to 32 for the two to average 40.
+    assert scale_of([10.0, 20.0], 40.0) == 3.2
+    assert scale_of([10.0, 20.0], 48.0) == 4.8
+    # Nothing moves minutes of none, and nothing brings a mean past a whole game or below none.
+    assert scale_of([0.0, 0.0], 5.0) is None and scale_of([10.0, 20.0], 49.0) is None
+    assert scale_of([10.0, 20.0], -5.0) is None
+    assert scale_of([10.0, 20.0], 0.0) == 0.0 and scale_of([], 5.0) is None
+
+
+def test_minutes_of_none_are_never_scaled_up_to_a_mean_the_rest_cant_reach() -> None:
+    # Half the numbers are none. The other half at a whole game each average 24, so 30 can't be had.
+    # Before the follow-up review the sum of what was left was kept by taking each number off it,
+    # which left about 1e-14 where there was none, and that was scaled by 1e16 to make the mean.
+    drawn = [1.3] * 50 + [0.0] * 50
+    assert scale_of(drawn, 30.0) is None
+    # The most they can average is had with every one of them at a whole game.
+    most = scale_of(drawn, 24.0)
+    assert most is not None and most == pytest.approx(48.0 / 1.3)
+    assert sum(min(one * most, 48.0) for one in drawn) / 100 == pytest.approx(24.0)
+
+
+@pytest.mark.parametrize("last", [41.9, 11.7, 29.7])
+def test_a_mean_of_a_whole_game_is_reached_though_the_division_rounds_past_it(last: float) -> None:
+    # Ninety-nine at a whole game and one short of it: the one is scaled to a whole game. 48 over
+    # the one, times the one, can come out a last digit above 48, which read as past the hold and
+    # gave None before the follow-up review.
+    by = scale_of([48.0] * 99 + [last], 48.0)
+    assert by == pytest.approx(48.0 / last)
+
+
+@pytest.mark.parametrize("projected", [2.0, 4.0, 30.0, 44.0, 47.0])
+def test_the_range_of_a_players_minutes_is_of_the_minutes_his_counts_are_drawn_over(
+    projected: float,
+) -> None:
+    drawn = drawn_minutes(projected, EVEN)
+    for share in (0.5, 0.8):
+        low, high = minutes_between(projected, EVEN, share)
+        # The end at a tenth of his games lies between the draws either side of it: the tenth
+        # draw is the middle of the hundredth just below, and the eleventh of the one just above.
+        under, over = round(DRAWS * (1 - share) / 2), round(DRAWS * (1 + share) / 2)
+        assert drawn[under - 1] <= low <= drawn[under]
+        assert drawn[over - 1] <= high <= drawn[over]
+    # Away from both ends nothing is moved, and the range is the misses' own.
+    assert minutes_between(30.0, EVEN, 0.8) == (22.0, 38.0)
+
+
+def test_a_low_players_range_of_minutes_tops_out_below_what_his_misses_alone_would_give() -> None:
+    # Projected for 4 minutes, he can't play less than none, so the minutes his misses give average
+    # more than 4, and all are moved down to keep his mean. The top of his range comes down with
+    # them. Before the review the range was read off the misses unmoved, and so off other minutes
+    # than his counts were drawn over.
+    low, high = minutes_between(4.0, EVEN, 0.8)
+    unmoved = minutes_at(4.0, EVEN, [0.9])[0]
+    assert unmoved == 12.0 and (low, high) == (0.0, 9.795918)
 
 
 def test_a_counts_chances_have_the_mean_and_the_spread_asked_for() -> None:

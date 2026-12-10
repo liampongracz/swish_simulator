@@ -10,17 +10,20 @@
   are scored and compared on: how many of the five named did start.
 - ``misses``: what became of the players named who didn't start: out, sat, or off the bench.
 
+Each projector says which team a player is named for, so a player named in one team's five who has
+since been traded to tonight's opponent, and starts for it, counts for neither.
+
 The design scores the share of the projected starters who started and the share of teams whose whole
 five was right, since one wrong starter changes every lineup after it.
 """
 
 from collections import defaultdict
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 
 from swish.backtest import queries
 from swish.backtest.scoring import Scored
-from swish.backtest.walk import STARTED, Projection, Projector
+from swish.backtest.walk import AVAILABLE, ENTERED, STARTED, Projection, Projector, Unscored
 from swish.features import Game, Registry, context_from
 from swish.features.known import Known
 from swish.models import projected_starters
@@ -39,7 +42,12 @@ def projected_five(registry: Registry) -> Projector:
         for game in games:
             for player in projected_starters(context_from(known, registry, game.game_id)):
                 yield Projection(
-                    game.game_id, STARTED, player.starts, player.player_id, FIVE if player.projected else None
+                    game.game_id,
+                    STARTED,
+                    player.starts,
+                    player.player_id,
+                    FIVE if player.projected else None,
+                    player.team_id,
                 )
 
     return project
@@ -48,10 +56,10 @@ def projected_five(registry: Registry) -> Projector:
 def last_games_five(known: Known, games: Sequence[Game]) -> Iterator[Projection]:
     """The players who started each team's last game, each given 1 and marked as one of the five. A
     team with no game before this one has none."""
-    for game_id, _team_id, player_id in known.rows(
+    for game_id, team_id, player_id in known.rows(
         queries.LAST_GAMES_STARTERS, [[game.game_id for game in games]]
     ):
-        yield Projection(game_id, STARTED, 1.0, player_id, FIVE)
+        yield Projection(game_id, STARTED, 1.0, player_id, FIVE, team_id)
 
 
 def posted_five(registry: Registry) -> Projector:
@@ -63,17 +71,23 @@ def posted_five(registry: Registry) -> Projector:
         for game in games:
             for value in context_from(known, registry, game.game_id).of(_POSTED):
                 if value.name in ("starter", "expected_starter") and value.number:
-                    yield Projection(game.game_id, STARTED, 1.0, value.player_id, FIVE)
+                    yield Projection(game.game_id, STARTED, 1.0, value.player_id, FIVE, value.team_id)
 
     return project
 
 
-def fives(rows: Sequence[Scored]) -> list[Scored]:
-    """One row for each team in each game that has a row: how many of the five it was projected to
-    start did start, set against five. A projected starter who was on no list in the box score has
-    no row, and so counts as one who didn't start."""
+def fives(rows: Sequence[Scored], unscored: Sequence[Unscored] = ()) -> list[Scored]:
+    """One row for each team in each game that was projected: how many of the five it was projected
+    to start did start, set against five. A projected starter who was on no list of the team's in
+    the box score has no row, and so counts as one who didn't start. ``unscored`` are the walk's
+    projections with no result, which is where a team none of whose players has a row is found: it
+    got none of its five right."""
     right: defaultdict[tuple[str, int], int] = defaultdict(int)
     dates = {}
+    for left_out in unscored:
+        if left_out.target == STARTED:
+            dates[left_out.game_id, left_out.team_id] = left_out.game_date
+            right[left_out.game_id, left_out.team_id] += 0
     for row in rows:
         if row.target != STARTED or row.team_id is None:
             continue
@@ -101,24 +115,30 @@ class Misses:
         return self.out + self.sat + self.bench + self.unlisted
 
 
-def misses(rows: Sequence[Scored], available: Sequence[Scored], entered: Sequence[Scored]) -> Misses:
+Happened = Mapping[tuple[str, str, int | None], tuple[int | None, float]]
+
+
+def misses(rows: Sequence[Scored], happened: Happened, unscored: Sequence[Unscored] = ()) -> Misses:
     """What became of the players named in the fives of a walk's ``rows`` who didn't start.
-    ``available`` and ``entered`` are rows of those two targets for the same games, from any
-    projector that gives one for every rostered player: only what happened is read from them."""
-    was_available = {(row.game_id, row.player_id): row.actual == 1.0 for row in available}
-    did_enter = {(row.game_id, row.player_id): row.actual == 1.0 for row in entered}
+
+    ``happened`` is what ``swish.backtest.walk.results`` gives for the same games, with who was
+    available and who entered in it. It has everyone on a list in the box score, where a projector's
+    rows have only the players it projected. ``unscored`` are the walk's projections with no result,
+    as ``fives`` takes them.
+    """
     out = sat = bench = 0
     for row in rows:
         if row.target != STARTED or row.group != FIVE or row.actual == 1.0:
             continue
-        key = (row.game_id, row.player_id)
-        if not was_available.get(key, False):
+        _, was_available = happened.get((row.game_id, AVAILABLE, row.player_id), (None, 0.0))
+        _, did_enter = happened.get((row.game_id, ENTERED, row.player_id), (None, 0.0))
+        if not was_available:
             out += 1
-        elif not did_enter.get(key, False):
+        elif not did_enter:
             sat += 1
         else:
             bench += 1
-    wrong = sum(int(row.actual - row.projected) for row in fives(rows))
+    wrong = sum(int(row.actual - row.projected) for row in fives(rows, unscored))
     return Misses(out, sat, bench, wrong - out - sat - bench)
 
 

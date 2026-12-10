@@ -86,6 +86,12 @@ class Checked:
         have shown a feature reading past it."""
         return sum(table.gone + table.emptied for table in self.forgotten)
 
+    def forgot(self, table: str) -> int:
+        """How many rows of one table the database had learned after the cutoff. A test of one
+        feature asks for the table its feature reads: with none of its rows forgotten, the check
+        could not have shown that feature reading past the cutoff."""
+        return sum(one.gone + one.emptied for one in self.forgotten if one.table == table)
+
 
 def tables_behind(db: duckdb.DuckDBPyConnection) -> dict[str, set[str]]:
     """The tables each view of the reader reads, through any view of the database in between."""
@@ -155,13 +161,15 @@ def _forget(db: duckdb.DuckDBPyConnection, cutoff: datetime) -> tuple[Forgotten,
             gone = db.execute(queries.forget_rows(rule)).fetchall()[0][0]
         if rule.emptied is not None:
             columns = [name for (name,) in db.execute(queries.COLUMNS_OF, [schema, table]).fetchall()]
-            missing = sorted(set(rule.kept) - set(columns))
+            missing = sorted({*rule.kept, *rule.worked_out} - set(columns))
             if missing:
                 raise FeatureError(
-                    f"The leak check's rule for {rule.table} keeps {', '.join(missing)}, which the table "
+                    f"The leak check's rule for {rule.table} names {', '.join(missing)}, which the table "
                     "doesn't have."
                 )
             emptied = db.execute(queries.empty_columns(rule, columns)).fetchall()[0][0]
+            if rule.worked_out:
+                db.execute(queries.empty_worked_out(rule))
         forgotten.append(Forgotten(rule.table, gone, emptied))
     return tuple(forgotten)
 

@@ -24,7 +24,7 @@
 # only words does not. `swish features registry` shows the ID this file makes.
 
 # What changed from the registry before. It is written beside the feature set in model.feature_sets.
-description = "The ranges of points after the lumps and the lift, on 2024-25: recent minutes (B1) version 5 give how far minutes fall from what was expected at each percent of the lowest five and the highest five as well as at every fifth, from which the baseline draws a hundred numbers of minutes where it drew twenty, as the minutes played were spread a tenth wider than the twenty and the counts' ranges were too narrow for it. Per-minute box rates (C12) version 9 fit the lift of each count on the lines of players who usually play 12 minutes or more, as the lift the baseline's own misses of minutes asked for was the rest's and not the fringe's. The shares of the makes worth one, two and three (lumps) are kept: with the minutes known, points' ranges held 49.3 and 78.9 percent, from 47.7 and 77.4. Before it, step 1.5b settled on 2024-25: the draft slot (P5), size (P2) and the role cluster (P4) are kept as priors of a player's per-minute rates (C12), each better for the players with no game of an earlier season in 95 percent of resamples on the statistics it speaks for and none worse overall, and age (P1) is switched off as a prior, as carrying last season's rate by it made five of the seven statistics worse. Before it, the ranges of points after 2024-25: per-minute box rates (C12) version 8 give the shares of the league's makes worth one, two and three points, from which the baseline has points made in ones, twos and threes, and the lift of each count, how much faster than his minutes a player's count grows when he plays more than usual, around which the spread is now fitted. Both are new and still to be judged on real seasons. Before it, step 1.5b, fourth part, added: the role cluster (P4), how far a player is a guard, a wing and a big, from his position scores where he has played and his listed position where he hasn't, and what the league's players of those roles do for each minute as a multiple of the league's rate. Per-minute box rates (C12) version 7 multiply the league's rate by it as the first prior of each statistic size says nothing of. Still to be judged on real seasons. Before it, step 1.5b, third part, added: age and experience (P1), a player's age and seasons in the league, and the share of his rate last season that players of his age have carried into the next, fitted on every pair of seasons' totals from 2010-11 that was over. Per-minute box rates (C12) version 6 carry last season's rate into this one by it before anything is pulled toward it. Still to be judged on real seasons. Before it, step 1.5b, second part, added: size (P2), a player's height, weight and wingspan, and what players of his height and weight have done for each minute in rebounds, steals and blocks as a multiple of the league's rate, fitted on every season's totals from 2010-11 that was over. Per-minute box rates (C12) version 5 multiply the league's rate by it as the first prior of those three. Still to be judged on real seasons. Before it, step 1.5b, first part, added: the draft slot (P5), what rookies drafted where a player was drafted, at his age, have done for each minute as a multiple of the league's rate, fitted on every rookie season from 2010-11 that was over. Per-minute box rates (C12) version 4 pull a player with no game of last season toward the league's rate times it, in place of the league's rate. Still to be judged on real seasons. Before it, per-minute box rates (C12) version 3: each statistic's rate this season is pulled toward the prior by its own k, 125 minutes for points, rebounds, assists, threes and blocks, 250 for turnovers and 500 for steals, as tuned on 2022-23 to 2024-25, and the spread of each count is fitted against a player's rate as it stood before each game, where it was fitted against his rate over all his other games, which made the ranges of points too narrow on 2024-25. Before it, per-minute box rates (C12) tuned on 2022-23 to 2024-25: last season's rate pulled toward the league's by 30 minutes, from 500, which is better on all seven statistics. Its k stays at 250, as a lower one is better for points and worse for steals. Before it, step 1.6 settled on 2024-25: what rest (G1), travel (G2) and altitude (G3) add to the points a team scores and allows switched off, all three, as none made the margin or the total better on its own games in 95 percent of resamples, and each made the total or the margin worse overall. The conditions themselves are still given. Before it, step 1.6 added: travel (G2) and altitude (G3), and what each condition of rest (G1), travel and altitude adds to the points a team scores and allows, which the baseline moves a game's scores by, each counted from what is usual of it. Before it, step 1.5c added: how far a player's minutes fall from what was expected of him (B1) and the spread of each count around the number expected (C12), from which the baseline gives the range of each statistic. Before it, step 1.5a added: per-minute box rates (C12), a player's points, rebounds, assists, threes, steals, blocks and turnovers for each minute, pulled toward last season's and the league's. Its k values are starting values, still to be tuned. Before it, the margin's part settled on 2024-25: how much likelier a deep reserve is to enter by how far apart a game ends (B1) kept, and the share of his minutes a player plays by it (B10) switched off, as it did nothing for the players in games expected to end far apart. Before it: Manual minutes (B12) added: a minutes cap or target from model.overrides, which lowers a player's ceiling or fixes his minutes. Before it, the margin's part in the minutes added: how far the league's margins fall from the team ratings (I1), the share of his minutes a player plays by how far apart a game ends (B10), and how much likelier a deep reserve is to enter by it (B1). The baseline weighs both by the chance that tonight's game ends that far apart. Both are new and still to be judged on real seasons. Before it, the roster adjustment (step 1.4) added: player impact (I3), a regression over three seasons of stints with a box-score prior, and the roster-adjusted rating (I4), which moves a team's offense and defense for who is expected to play. Their k, half-life and weight are starting values, still to be tuned on real seasons. Before it, manual availability (A6) added: an availability override from model.overrides, which replaces the chance of playing. Before it, the posted lineup (A5) added: the five a team has posted and its active list, which replace the projected five and the chance of playing before the tip. Before it, step 1.3e settled on 2024-25: the share of starts (B2) with a half-life of 1 game, from 5, the chance of entering by rank (B1) kept, and a starter's ceiling for the projected five (B2) switched off, as it made the minutes a little worse. Before it, minutes settled on 2024-25: recent workload's share of a player's minutes on a heavy night (B10) switched off, as it made the second nights worse, and the share through a listing (A1) kept. Before it: full-strength minutes (B3) with a half-life of 3 games and no pull toward last season, position left out of the shifts' prior (B4), and the positional minutes pool (B5) dropped. Team offense and defense (I1) pulled by k 8, from 15, as tuned on 2022-23 to 2024-25. Each team's adjustment to the chance of playing (A2) left out, as it was no better on 2024-25."
+description = "The fixes from the code review of stage 1. Rest (G1) version 3, travel (G2) version 2, rest on back-to-backs (A4) version 2, the chance of playing (A2) version 2 and recent workload (B10) version 4 take a team's rest and travel from the schedule as it was known at the cutoff: a game counts as postponed only once its day has passed, where the stored columns they read before left out every game postponed since. Minutes when a teammate sits (B4) version 2 hand no player a prior shift larger than his own room or than the regular's minutes, which a player who seldom enters could be handed many times over. Per-minute box rates (C12) version 10 add up each player's earlier games of a season on their own, so a short half-life loses no digits. Age and experience (P1), size (P2) and the draft slot (P5) version 2 fit on the seasons that were over on the latest Monday, the same whichever day of the week asks first. Recent minutes (B1) version 6 give no spread of a player's minutes from a single game, where rounding gave some weights a spread of nothing. Team offense and defense (I1) version 3 set each game's margin against the ratings fitted without that game for the spread of the margin, as the ratings fitted with it miss it by less than they would a new game. Recent workload (B10) counts a preseason game toward a third game in four nights, as rest does. Injury status (A1) version 3, return from absence (A3) version 3 and recent workload add up the levels behind their shares of minutes exactly, and position scores (P3) version 2 each season's whole counts, where a sum of fractions could differ in its last digit from one run to the next. Injury status version 3, the chance of playing version 2, the share of starts (B2) version 3, minutes when a teammate sits version 2 and recent workload version 4 also count changes made earlier with no new version. None of them changes a setting. Nineteen features are marked kept, as their decision notes have them on 2024-25. Before it, the ranges of points after the lumps and the lift, on 2024-25: recent minutes (B1) version 5 give how far minutes fall from what was expected at each percent of the lowest five and the highest five as well as at every fifth, from which the baseline draws a hundred numbers of minutes where it drew twenty, as the minutes played were spread a tenth wider than the twenty and the counts' ranges were too narrow for it. Per-minute box rates (C12) version 9 fit the lift of each count on the lines of players who usually play 12 minutes or more, as the lift the baseline's own misses of minutes asked for was the rest's and not the fringe's. The shares of the makes worth one, two and three (lumps) are kept: with the minutes known, points' ranges held 49.3 and 78.9 percent, from 47.7 and 77.4. Before it, step 1.5b settled on 2024-25: the draft slot (P5), size (P2) and the role cluster (P4) are kept as priors of a player's per-minute rates (C12), each better for the players with no game of an earlier season in 95 percent of resamples on the statistics it speaks for and none worse overall, and age (P1) is switched off as a prior, as carrying last season's rate by it made five of the seven statistics worse. Before it, the ranges of points after 2024-25: per-minute box rates (C12) version 8 give the shares of the league's makes worth one, two and three points, from which the baseline has points made in ones, twos and threes, and the lift of each count, how much faster than his minutes a player's count grows when he plays more than usual, around which the spread is now fitted. Both are new and still to be judged on real seasons. Before it, step 1.5b, fourth part, added: the role cluster (P4), how far a player is a guard, a wing and a big, from his position scores where he has played and his listed position where he hasn't, and what the league's players of those roles do for each minute as a multiple of the league's rate. Per-minute box rates (C12) version 7 multiply the league's rate by it as the first prior of each statistic size says nothing of. Still to be judged on real seasons. Before it, step 1.5b, third part, added: age and experience (P1), a player's age and seasons in the league, and the share of his rate last season that players of his age have carried into the next, fitted on every pair of seasons' totals from 2010-11 that was over. Per-minute box rates (C12) version 6 carry last season's rate into this one by it before anything is pulled toward it. Still to be judged on real seasons. Before it, step 1.5b, second part, added: size (P2), a player's height, weight and wingspan, and what players of his height and weight have done for each minute in rebounds, steals and blocks as a multiple of the league's rate, fitted on every season's totals from 2010-11 that was over. Per-minute box rates (C12) version 5 multiply the league's rate by it as the first prior of those three. Still to be judged on real seasons. Before it, step 1.5b, first part, added: the draft slot (P5), what rookies drafted where a player was drafted, at his age, have done for each minute as a multiple of the league's rate, fitted on every rookie season from 2010-11 that was over. Per-minute box rates (C12) version 4 pull a player with no game of last season toward the league's rate times it, in place of the league's rate. Still to be judged on real seasons. Before it, per-minute box rates (C12) version 3: each statistic's rate this season is pulled toward the prior by its own k, 125 minutes for points, rebounds, assists, threes and blocks, 250 for turnovers and 500 for steals, as tuned on 2022-23 to 2024-25, and the spread of each count is fitted against a player's rate as it stood before each game, where it was fitted against his rate over all his other games, which made the ranges of points too narrow on 2024-25. Before it, per-minute box rates (C12) tuned on 2022-23 to 2024-25: last season's rate pulled toward the league's by 30 minutes, from 500, which is better on all seven statistics. Its k stays at 250, as a lower one is better for points and worse for steals. Before it, step 1.6 settled on 2024-25: what rest (G1), travel (G2) and altitude (G3) add to the points a team scores and allows switched off, all three, as none made the margin or the total better on its own games in 95 percent of resamples, and each made the total or the margin worse overall. The conditions themselves are still given. Before it, step 1.6 added: travel (G2) and altitude (G3), and what each condition of rest (G1), travel and altitude adds to the points a team scores and allows, which the baseline moves a game's scores by, each counted from what is usual of it. Before it, step 1.5c added: how far a player's minutes fall from what was expected of him (B1) and the spread of each count around the number expected (C12), from which the baseline gives the range of each statistic. Before it, step 1.5a added: per-minute box rates (C12), a player's points, rebounds, assists, threes, steals, blocks and turnovers for each minute, pulled toward last season's and the league's. Its k values are starting values, still to be tuned. Before it, the margin's part settled on 2024-25: how much likelier a deep reserve is to enter by how far apart a game ends (B1) kept, and the share of his minutes a player plays by it (B10) switched off, as it did nothing for the players in games expected to end far apart. Before it: Manual minutes (B12) added: a minutes cap or target from model.overrides, which lowers a player's ceiling or fixes his minutes. Before it, the margin's part in the minutes added: how far the league's margins fall from the team ratings (I1), the share of his minutes a player plays by how far apart a game ends (B10), and how much likelier a deep reserve is to enter by it (B1). The baseline weighs both by the chance that tonight's game ends that far apart. Both are new and still to be judged on real seasons. Before it, the roster adjustment (step 1.4) added: player impact (I3), a regression over three seasons of stints with a box-score prior, and the roster-adjusted rating (I4), which moves a team's offense and defense for who is expected to play. Their k, half-life and weight are starting values, still to be tuned on real seasons. Before it, manual availability (A6) added: an availability override from model.overrides, which replaces the chance of playing. Before it, the posted lineup (A5) added: the five a team has posted and its active list, which replace the projected five and the chance of playing before the tip. Before it, step 1.3e settled on 2024-25: the share of starts (B2) with a half-life of 1 game, from 5, the chance of entering by rank (B1) kept, and a starter's ceiling for the projected five (B2) switched off, as it made the minutes a little worse. Before it, minutes settled on 2024-25: recent workload's share of a player's minutes on a heavy night (B10) switched off, as it made the second nights worse, and the share through a listing (A1) kept. Before it: full-strength minutes (B3) with a half-life of 3 games and no pull toward last season, position left out of the shifts' prior (B4), and the positional minutes pool (B5) dropped. Team offense and defense (I1) pulled by k 8, from 15, as tuned on 2022-23 to 2024-25. Each team's adjustment to the chance of playing (A2) left out, as it was no better on 2024-25."
 
 [features.A1]
 name = "Injury status"
@@ -36,7 +36,10 @@ available), or not_listed where his team filed and left him off, not_submitted w
 filed yet, or no_report where no report that covers the game's date has been printed. A listed \
 player's reason category is given with it, and the age of the report in hours. Beside them are the \
 games in a row he has missed going into this one, and whether he played his last game through a \
-listing as doubtful, questionable or probable."""
+listing as doubtful, questionable or probable. For a player listed as doubtful, questionable or \
+probable there is also the share of his usual minutes that players with his status and reason have \
+played in a game they played through such a listing, against what players not listed played, \
+fitted across the league each Monday."""
 purpose = """
 The starting point for the chance a player plays. From out through doubtful, questionable and \
 probable to available and not listed, each status should mean a higher chance of playing than the \
@@ -45,7 +48,7 @@ sources = [
     "known_schedule", "known_team_schedule", "known_games", "known_player_games", "known_injury_reports",
     "known_rosters",
 ]
-window = "Latest report, and this season's games"
+window = "Latest report, and this season's games; this season and the one before for the share"
 prior = """
 For the share of minutes played through a listing: the share for the status, and for the status \
 none at all, a share of 1."""
@@ -53,7 +56,11 @@ none at all, a share of 1."""
 # player-games.
 k = 30
 models = ["availability", "minutes"]
-version = 2
+# Version 2 added the share of his minutes a player plays through a listing. The games missed in a
+# row and whether he played through a listing were added later with no new version, which the code
+# review of stage 1 found. Version 3 counts them, and adds up the levels behind the share exactly.
+version = 3
+status = "kept"
 
 [features.A1.tuned]
 # The share of his minutes a player plays through a listing as doubtful, questionable or probable,
@@ -94,6 +101,11 @@ prior = "The league's rate of being available, over every player whatever his st
 # toward nothing about as hard.
 k = 50
 models = ["availability"]
+# Version 2 reads a team's second night from the schedule as it was known at the cutoff. It also
+# counts what was added to the fit after version 1 with no new version, which the code review of
+# stage 1 found.
+version = 2
+status = "kept"
 
 [features.A2.tuned]
 # The fit's groups. 1 is in use and 0 is left out, which is how each is tested: the reason's
@@ -142,8 +154,10 @@ prior = "The share for the same game back over every length of absence, and for 
 # and that toward 1, by this many player-games.
 k = 30
 models = ["minutes"]
-# Version 2 added the share of returning starters who start.
-version = 2
+# Version 2 added the share of returning starters who start. Version 3 adds up the levels behind the
+# shares exactly, where a sum of fractions could differ in its last digit from one run to the next.
+version = 3
+status = "kept"
 
 [features.A4]
 name = "Rest on back-to-backs"
@@ -152,8 +166,8 @@ definition = """
 For each team, whether tonight is the second night of a back-to-back. For each player on either \
 team's roster, the minutes he has averaged in this season's games he played before tonight. How \
 often a player has sat second nights out is fitted with the chance of playing (A2), as his own \
-adjustment, so that it is measured against what his status already says. His age isn't used yet: no \
-view of the reader gives a birth date."""
+adjustment, so that it is measured against what his status already says. His age isn't used, though \
+the design's prior for it is by age and minutes: the bands of minutes alone are what was fitted."""
 purpose = """
 Raises the chance of a late scratch before the report is final. A team on a second night has usually \
 filed nothing for it by the morning, and the players it rests are mostly those who play the most. \
@@ -165,6 +179,9 @@ sources = [
 ]
 window = "This season"
 models = ["availability"]
+# Version 2 reads the second night from the schedule as it was known at the cutoff.
+version = 2
+status = "kept"
 
 [features.A5]
 name = "Confirmed starters"
@@ -187,6 +204,7 @@ used: it has too little history yet to be set against the projected five."""
 sources = ["known_lineups", "known_player_games"]
 window = "Current, and this season and the one before for an active player's chance"
 models = ["availability", "minutes"]
+status = "kept"
 
 [features.A6]
 name = "Manual availability"
@@ -229,7 +247,7 @@ The center and width of a player's minutes, and the chance a healthy reserve doe
 whose minutes have risen over his last games should be projected nearer the new level than his \
 season's average is, and one who often sits when available should be given fewer minutes in all."""
 sources = ["known_schedule", "known_games", "known_player_games", "known_rosters"]
-window = "This season and the one before"
+window = "This season and the one before; a season more for the league's chance of entering and the misses"
 half_life_games = 8
 prior = "His plain mean this season, or last season's until he has entered a game."
 # The recency-weighted mean is pulled toward the prior by this many games.
@@ -238,8 +256,10 @@ models = ["minutes"]
 # Version 2 added a player's standing and the league's chance of entering by rank. Version 3 added how
 # much likelier a deep reserve is to enter by how far apart the game ends. Version 4 added how far
 # minutes fall from what was expected. Version 5 gives it at each percent of the lowest five and the
-# highest five too, where the nights cut short and run long are.
-version = 5
+# highest five too, where the nights cut short and run long are. Version 6 gives no spread of a
+# player's minutes from a single game, where rounding gave some weights a spread of nothing.
+version = 6
+status = "kept"
 
 [features.B1.tuned]
 # The offseason between last season's games and this season's counts as this many games.
@@ -257,8 +277,9 @@ entry_k = 50
 enter_by_margin = 1
 # How far minutes fall from what was expected is measured against the mean of a player's last five
 # games, and multiplied by this number. The baseline's minutes miss by less than that mean does: 4.675
-# against 5.131 on 2024-25, a ratio of 0.91. A starting value, to be set by how often the ranges of
-# `swish backtest ranges` hold what happened. At 0 the misses aren't given.
+# against 5.131 on 2024-25, a ratio of 0.91. With it the ranges of the minutes held within 3 points of
+# 50 and 80 percent on 2024-25: docs/decisions/2026-12-08-the-range-of-a-line.md. At 0 the misses
+# aren't given.
 miss_scale = 0.9
 
 [features.B2]
@@ -276,14 +297,17 @@ Starters play more minutes, on a different timeline. A team should be projected 
 starters who can play, and in place of one who can't, the teammate who has started in his absence. A \
 player's ceiling tonight is the higher of his own high end and his role's, so one who has just become \
 a starter can be given a starter's minutes."""
-sources = ["known_schedule", "known_games", "known_player_games", "known_rosters"]
+sources = ["known_schedule", "known_player_games", "known_rosters"]
 window = "This season and the one before"
 # A game counts half as much toward the share of starts for each this many games since. At 1 a usual
 # starter is whoever started the last game he entered, and the games before it only order them.
 half_life_games = 1
 models = ["minutes"]
-# Version 2 added the share of starts and the starts in a usual starter's absence.
-version = 2
+# Version 2 added the share of starts and the starts in a usual starter's absence. The switch for the
+# projected five's ceiling was added later with no new version, which the code review of stage 1
+# found. Version 3 counts it.
+version = 3
+status = "kept"
 
 [features.B2.tuned]
 # The offseason between last season's games and this season's counts as this many games.
@@ -302,7 +326,7 @@ The shifts (B4) for the regular teammates who were out of a game are taken out o
 purpose = """
 Separates a player's normal role from minutes inflated by teammates' absences. A reserve who has \
 been starting in a regular's place should go back to a reserve's minutes when the regular returns."""
-sources = ["known_schedule", "known_games", "known_player_games", "known_rosters"]
+sources = ["known_schedule", "known_player_games", "known_rosters"]
 window = "This season and the one before"
 # Tuned on 2024-25, with no pull: 3 games was best, 2 and 4 within 0.02 of it, and each was better
 # than the design's 15 with a pull of 3 games toward last season's level in every resample.
@@ -310,6 +334,7 @@ half_life_games = 3
 models = ["minutes"]
 # Version 2 has no pull toward last season's level, which made the minutes worse at every half-life.
 version = 2
+status = "kept"
 
 [features.B3.tuned]
 # The offseason between last season's games and this season's counts as this many games.
@@ -326,7 +351,7 @@ player who has been playing 20 minutes or more."""
 purpose = """
 Gives an absent player's minutes to the players who actually absorb them. When a regular is likely \
 to sit, the teammates who have played more in his absences should be projected for more."""
-sources = ["known_schedule", "known_games", "known_player_games", "known_rosters"]
+sources = ["known_schedule", "known_player_games", "known_rosters"]
 window = "This season and the one before"
 # The half-life of the minutes that say who is a regular and what the prior hands out.
 half_life_games = 15
@@ -336,6 +361,11 @@ ceilings and to how far each plays the regular's positions (P3)."""
 # A shift is pulled toward its prior by this many games with the regular out.
 k = 10
 models = ["minutes"]
+# Version 2 hands no player a prior shift larger than his own room or than the regular's minutes. It
+# also counts the position overlap in the prior, added after version 1 with no new version, which the
+# code review of stage 1 found.
+version = 2
+status = "kept"
 
 [features.B4.tuned]
 # The offseason between last season's games and this season's counts as this many games.
@@ -358,7 +388,7 @@ from game to game."""
 purpose = """
 Keeps a team's minutes in a plausible split by position. With both of a team's bigs out, the \
 players who can play big should take the minutes, not every player alike."""
-sources = ["known_schedule", "known_games", "known_player_games", "known_rosters"]
+sources = ["known_player_games"]
 window = "This season and the one before, as of the latest Monday"
 half_life_games = 20
 models = ["minutes"]
@@ -378,11 +408,14 @@ stage = 1
 definition = """
 For each team, whether tonight is the second night of a back-to-back and whether it is the team's \
 third game in four nights. For each player on either team's roster, his minutes in the 3 and the 7 \
-days before tonight. For a player of 10 minutes a game or more this season on a team with such a \
-night, the share of his usual minutes that players of about his minutes have played on that kind of \
-night, against what they played on other nights, fitted across the league each Monday. For the same \
-players, the share of their usual minutes that players of their role and about their minutes have \
-played in the games that ended under 10 points apart, 10 to 19, 20 to 29, and 30 or more."""
+days before tonight. For a player of 10 minutes a game or more this season, the share of his usual \
+minutes that players of his role, by whether they started their last game, and of about his minutes \
+have played on tonight's kind of night, whichever of the four it is, against what they played over \
+all nights, fitted across the league each Monday. For the same players, the share of their usual \
+minutes that players of their role and about their minutes have played in the games that ended \
+under 10 points apart, 10 to 19, 20 to 29, and 30 or more. Each of the two is given only where the \
+registry has it in use. A game of any kind counts toward a second night and a third in four, the \
+preseason's among them, as it does toward a team's rest (G1)."""
 purpose = """
 Coaches trim minutes on heavy schedules, most of all for the players who play the most. On a second \
 night or a third game in four, a player who plays a lot should be projected for fewer minutes, and \
@@ -396,8 +429,11 @@ k = 30
 models = ["minutes"]
 # Version 2 fits the shares by whether a player started his last game, as they are given tonight, not
 # by whether he started the night itself. Version 3 added the share of a player's minutes by how far
-# apart the game ends.
-version = 3
+# apart the game ends. The switch for the share on a heavy night was added before it with no new
+# version, which the code review of stage 1 found. Version 4 counts it, takes the second night from
+# the schedule as it was known at the cutoff, counts a preseason game toward a third in four nights,
+# and adds up the levels behind the shares exactly.
+version = 4
 
 [features.B10.tuned]
 # The share of a player's minutes on a heavy night is given at 1 and not at 0. It is 0: on 2024-25 it
@@ -461,8 +497,10 @@ models = ["baseline"]
 # rate into this one for a player's age (P1). Version 7 starts the statistics size says nothing of
 # from the rate of a player's role (P4). Version 8 added the shares of the league's makes worth one,
 # two and three points, and the lift of each count, which the spread is now fitted around. Version 9
-# fits the lift on the lines of the players who usually play 12 minutes or more.
-version = 9
+# fits the lift on the lines of the players who usually play 12 minutes or more. Version 10 adds up
+# each player's earlier games of a season on their own, so a short half-life loses no digits.
+version = 10
+status = "kept"
 
 [features.C12.tuned]
 # Last season's rate is pulled toward the league's by this many minutes. 30, from 500, as tuned on
@@ -537,8 +575,9 @@ prior = "No effect."
 k = 100
 models = ["baseline", "context"]
 # Version 2 added what a back-to-back and a third game in four nights add to the points a team scores
-# and allows.
-version = 2
+# and allows. Version 3 takes a team's rest from the schedule as it was known at the cutoff: a game
+# counts as postponed only once its day has passed.
+version = 3
 
 [features.G1.tuned]
 # Whether those effects are fitted and given: 1 for yes, 0 for no. The baseline moves a game's scores
@@ -566,6 +605,9 @@ prior = "No effect."
 # separate effects are poorly told apart.
 k = 500
 models = ["baseline", "context"]
+# Version 2 takes a team's travel from the schedule as it was known at the cutoff: a game counts as
+# postponed only once its day has passed.
+version = 2
 
 [features.G2.tuned]
 # Whether the effects are fitted and given: 1 for yes, 0 for no. Off since 2024-25 was scored: they
@@ -615,6 +657,7 @@ prior = "The league's home edge, for an arena. The league's average team, for a 
 # An arena's own effect counts half once it has this many home games behind it.
 k = 400
 models = ["baseline", "reconciliation"]
+status = "kept"
 
 [features.G4.tuned]
 # A team's strength in one season is pulled toward the league's average by this many games.
@@ -629,7 +672,7 @@ neutral floor, with the league's average beside them. They come from one ridge r
 team's points per 100 possessions in each game on that team's offense, the opponent's defense and \
 who was at home. A game's weight halves every half-life, counted in its two teams' own games. It is \
 refitted each Monday on the games before it. With them is how far those games' margins fell from \
-what the ratings say of them, in points."""
+what the ratings say of them, in points, each game set against the ratings fitted without it."""
 purpose = """
 The baseline's margin and total, and the target the simulator's average is held close to. A better \
 offense and a worse opposing defense should each raise a team's points."""
@@ -644,8 +687,10 @@ extra games, so a team starts a season at last season's rating pulled toward the
 # every half-life tried: docs/decisions/2026-12-05-the-team-anchors.md, "On real seasons".
 k = 8
 models = ["baseline", "reconciliation"]
-# Version 2 added how far the games' margins fell from the ratings.
-version = 2
+# Version 2 added how far the games' margins fell from the ratings. Version 3 sets each game against
+# the ratings fitted without it: the ratings fitted with it miss it by less than they would a new game.
+version = 3
+status = "kept"
 
 [features.I1.tuned]
 # An offseason ages last season's games by this many more.
@@ -671,6 +716,7 @@ prior = "The league's average pace. Last season's games stay in, with the offsea
 # A team's pace is pulled toward the league's average by this many games.
 k = 5
 models = ["baseline", "reconciliation"]
+status = "kept"
 
 [features.I2.tuned]
 offseason_games = 12
@@ -704,6 +750,7 @@ of players with the fewest minutes a game."""
 # possessions. It is a starting value, to be tuned on real seasons.
 k = 60
 models = ["baseline", "reconciliation"]
+status = "kept"
 
 [features.I3.tuned]
 # An offseason ages earlier games by this many more.
@@ -729,6 +776,7 @@ window = "This season and the one before, at the rating's half-life"
 # The same as I1's, since it is who that rating was earned with.
 half_life_games = 20
 models = ["baseline", "minutes"]
+status = "kept"
 
 [features.I4.tuned]
 offseason_games = 12
@@ -755,6 +803,9 @@ for each minute than he did the season before, most of all after his first seaso
 sources = ["known_schedule", "known_rosters", "known_players", "known_player_seasons"]
 window = "Every finished season on file, from 2010-11"
 models = ["baseline"]
+# Version 2 fits on the seasons that were over on the latest Monday. Version 1 fitted on the seasons
+# over at the cutoff of whichever game of the week asked first, so two runs of one week could differ.
+version = 2
 
 [features.P2]
 name = "Size"
@@ -773,6 +824,10 @@ from the same number."""
 sources = ["known_schedule", "known_rosters", "known_players", "known_player_seasons"]
 window = "Every finished season on file, from 2010-11"
 models = ["baseline"]
+# Version 2 fits on the seasons that were over on the latest Monday. Version 1 fitted on the seasons
+# over at the cutoff of whichever game of the week asked first, so two runs of one week could differ.
+version = 2
+status = "kept"
 
 [features.P3]
 name = "Position scores"
@@ -786,9 +841,13 @@ in the largest fifth."""
 purpose = """
 Position pools for minutes (B5) and the prior of who takes an absent teammate's minutes (B4). \
 Matchups use them later."""
-sources = ["known_schedule", "known_games", "known_player_games", "known_rosters"]
+sources = ["known_schedule", "known_player_games", "known_rosters"]
 window = "This season, and the one before at half weight"
 models = ["minutes"]
+status = "kept"
+# Version 2 adds up each season's whole counts and weighs the two seasons after, where a sum of
+# fractions could differ in its last digit from one run to the next.
+version = 2
 
 [features.P4]
 name = "Role cluster"
@@ -808,6 +867,7 @@ a big, and the league's one rate starts a new player of either kind from the sam
 sources = ["known_schedule", "known_rosters", "known_players", "known_player_games"]
 window = "This season and the one before"
 models = ["baseline"]
+status = "kept"
 
 [features.P5]
 name = "Draft slot"
@@ -826,3 +886,7 @@ late pick or an undrafted player less than a high pick."""
 sources = ["known_schedule", "known_rosters", "known_players", "known_player_seasons"]
 window = "Every finished season on file, from 2010-11"
 models = ["baseline"]
+# Version 2 fits on the seasons that were over on the latest Monday. Version 1 fitted on the seasons
+# over at the cutoff of whichever game of the week asked first, so two runs of one week could differ.
+version = 2
+status = "kept"

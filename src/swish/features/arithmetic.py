@@ -179,12 +179,17 @@ def spread(values: Sequence[float], weights: Sequence[float] | None = None) -> f
     """How far a quantity varies from game to game around its weighted mean: the weighted standard
     deviation, corrected for the mean being worked out from the same games.
 
-    Returns None where it can't be told: fewer than two games' worth of weight.
+    Returns None where it can't be told: fewer than two games with any weight, or fewer than two
+    games' worth of weight.
     """
     if weights is None:
         weights = [1.0] * len(values)
     if len(values) != len(weights):
         raise FeatureError(f"spread was handed {len(values)} values and {len(weights)} weights.")
+    # One game has no spread. The weight left below would come to none for it, but rounding can
+    # leave a little, and with it a spread of nothing or next to nothing.
+    if sum(weight > 0 for weight in weights) < 2:
+        return None
     total = math.fsum(weights)
     squares = math.fsum(weight * weight for weight in weights)
     # The weight left once the mean has used up one game's worth.

@@ -33,7 +33,7 @@ table by table:
 | Table | What it forgets |
 | --- | --- |
 | `core.games` | A game whose result wasn't known is on the schedule and not played: no score, status scheduled, nothing loaded |
-| `core.team_games` | A team's row of such a game keeps the schedule's part, its rest and travel, and has no box score |
+| `core.team_games` | A team's row of such a game says who plays whom and where, and has no box score. Its stored rest and travel go too, since 2026-12-10: see below |
 | `core.player_games` | No player has a line in such a game |
 | `pregame.injury_reports` | A report printed after the cutoff is gone |
 | `pregame.lineups` | A lineup known after the cutoff is gone |
@@ -96,6 +96,29 @@ games took 3 seconds, with half the database taken out of the copy.
 - **Fitted features.** A rating refitted each week must be fitted only on games before each cutoff.
   The check will see it if the fit is done inside the build. A fit saved ahead in a file is outside
   the database, and steps 1.1 and FB5 must keep its date with it.
+
+## The stored rest and travel, after the code review
+
+Added 2026-12-10. The review of stage 1 found a leak the check had passed. The schedule parser stores
+each team's rest and travel in `core.team_games`, worked out from the team's game before, and it
+skips a game that was postponed. It skips every game postponed to date. So a row of tonight's game
+could say three days of rest because last night's game was called off, hours before anyone knew
+that. `known_team_schedule` passed those columns through, and the rule for `core.team_games` kept
+them as part of the schedule, so the check forgot nothing and saw no change.
+
+Both halves are put right:
+
+- **The view works the rest and the travel out itself**, from `known_schedule` and the games that
+  weren't known to be postponed at the cutoff. A test holds it equal to the stored columns once
+  every postponement is known, and another holds the hours before the morning after a postponement.
+- **The check no longer keeps the stored columns.** They aren't a fact of the schedule: they depend
+  on which later games were played. A feature that read them again would change when they are taken
+  out, and a planted view of them is one of the tests.
+
+A row that loses only its stored rest isn't counted among the rows forgotten. Every game still to
+be played has such rows, however little was learned after the cutoff, so counting them would stop
+the check from ever saying "nothing in the database was learned after this cutoff". The rule lists
+the four columns as worked out, apart from the columns it keeps.
 
 ## Left for later steps
 

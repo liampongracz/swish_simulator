@@ -357,7 +357,8 @@ def test_the_anchors_read_nothing_from_after_the_cutoff_or_from_the_market(paths
     add_game(paths, "0022500617", GAME_DAY, KNICKS, CELTICS, score=(90, 140), possessions=(90, 90))
     add_game(paths, "0022500620", date(2026, 1, 21), LAKERS, KNICKS, score=(90, 140), possessions=(90, 90))
     found = check(paths, read_registry(settings()), AFTERNOON)
-    assert found.leaks == () and found.rows_forgotten > 0
+    # The games of the 20th and the 21st had results to forget. The 19th's was known.
+    assert found.leaks == () and found.forgot("core.games") == 2
     assert numbers(build(paths), "I1", LAKERS)["offense_per_100"] is not None
 
 
@@ -374,7 +375,14 @@ def test_the_margins_spread_is_how_far_the_games_fell_from_the_ratings(paths: Pa
         for away in TEAMS
         if home != away
     ]
-    mean = sum(margins) / len(margins)
-    # One home edge for the league is still fitted, so each margin is measured from their mean.
-    expected = (sum((margin - mean) ** 2 for margin in margins) / len(margins)) ** 0.5
+    # One home edge for the league is still fitted, and each game is set against the fit made
+    # without it. So each margin is measured from the mean of the other eleven.
+    others = [(sum(margins) - margin) / (len(margins) - 1) for margin in margins]
+    expected = (
+        sum((margin - other) ** 2 for margin, other in zip(margins, others, strict=True)) / len(margins)
+    ) ** 0.5
     assert numbers(context, "I1")["margin_spread"] == pytest.approx(expected, abs=1e-3)
+    # Measured from the mean of all twelve, as before the review, it came to a twelfth less.
+    mean = sum(margins) / len(margins)
+    inside = (sum((margin - mean) ** 2 for margin in margins) / len(margins)) ** 0.5
+    assert expected == pytest.approx(inside * 12 / 11)

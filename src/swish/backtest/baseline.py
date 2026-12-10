@@ -172,10 +172,6 @@ def minutes_steps(features: FeaturesSettings, *, posted: bool = False) -> list[t
     against the one before says what each adds.
     """
     registry = read_registry(features)
-    found = [
-        ("recent minutes", recent_minutes(registry)),
-        ("scaled minutes", baseline_minutes(registry, full_strength=False)),
-    ]
     entries = dict(features.features)
 
     def used(feature_id: str, switch: str | None) -> bool:
@@ -183,6 +179,17 @@ def minutes_steps(features: FeaturesSettings, *, posted: bool = False) -> list[t
         if entry is None or entry.status == "dropped":
             return False
         return switch is None or entry.tuned.get(switch, 0) != 0
+
+    # The scaled minutes take each player's chance of playing, which the posted lineup replaces. So
+    # where the lineup is a step of its own, they are worked out without it like every step before it.
+    unposted = registry
+    if posted and used(_POSTED, None):
+        dropped = entries[_POSTED].model_copy(update={"status": "dropped"})
+        unposted = read_registry(features.model_copy(update={"features": entries | {_POSTED: dropped}}))
+    found = [
+        ("recent minutes", recent_minutes(registry)),
+        ("scaled minutes", baseline_minutes(unposted, full_strength=False)),
+    ]
 
     # The parts added after the shifts, in the order they are added: the words a part is shown by,
     # its feature, and its switch in the feature's entry. With no switch the whole feature is the

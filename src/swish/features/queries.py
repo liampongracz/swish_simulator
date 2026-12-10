@@ -56,28 +56,83 @@ _SCHEDULE = KnownView(
     """,
 )
 
+# The miles of the earth's radius, as ``swish.parsers.builders.schedule_context`` has them.
+_EARTH_MILES = 3958.8
+
 _TEAM_SCHEDULE = KnownView(
     "known_team_schedule",
-    "One row per team per game on the schedule, with how rested the team is and how far it has come.",
-    """
+    "One row per team per game on the schedule, with how rested the team is and how far it has come, "
+    "worked out here from the games before it that weren't known to be postponed.",
+    # The rest and the travel are worked out from the team's game before, in the same season, as
+    # swish.parsers.builders.schedule_context works out the columns of core.team_games: the days
+    # between the two dates, whether that is 1, the miles between the two arenas to a tenth, and the
+    # hours between their clocks at this game's tip, or at noon Eastern while it has no tip. The game
+    # before is the team's last one of any kind that wasn't postponed. Those stored columns aren't
+    # read here, because the parser skips every game that has been postponed since, and a reader
+    # mustn't know of a postponement until the game's day has passed.
+    f"""
     CREATE OR REPLACE TEMP VIEW known_team_schedule AS
+    WITH sides AS (
+        SELECT
+            game_id, season, season_type, game_date, tip_at, home_team_id AS team_id,
+            away_team_id AS opponent_team_id, TRUE AS is_home, venue_id, venue_latitude,
+            venue_longitude, venue_timezone, is_postponed
+        FROM known_schedule
+        UNION ALL
+        SELECT
+            game_id, season, season_type, game_date, tip_at, away_team_id AS team_id,
+            home_team_id AS opponent_team_id, FALSE AS is_home, venue_id, venue_latitude,
+            venue_longitude, venue_timezone, is_postponed
+        FROM known_schedule
+    ),
+    placed AS (
+        SELECT
+            *,
+            coalesce(tip_at, timezone('America/New_York', CAST(game_date AS TIMESTAMP) + INTERVAL 12 HOUR))
+                AS moment
+        FROM sides
+    ),
+    after AS (
+        SELECT
+            *,
+            last_value(
+                CASE WHEN NOT is_postponed THEN {{
+                    'game_date': game_date,
+                    'latitude': venue_latitude,
+                    'longitude': venue_longitude,
+                    'timezone': venue_timezone
+                }} END
+                IGNORE NULLS
+            ) OVER (
+                PARTITION BY team_id, season
+                ORDER BY game_date, moment, game_id
+                ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+            ) AS before
+        FROM placed
+    ),
+    apart AS (
+        SELECT
+            *,
+            sqrt(
+                pow(sin((radians(venue_latitude) - radians(before.latitude)) / 2), 2)
+                + cos(radians(before.latitude)) * cos(radians(venue_latitude))
+                    * pow(sin(radians(venue_longitude - before.longitude) / 2), 2)
+            ) AS half_chord
+        FROM after
+    )
     SELECT
-        game_id, season, season_type, game_date, tip_at, home_team_id AS team_id,
-        away_team_id AS opponent_team_id, TRUE AS is_home, venue_id,
-        home_rest_days AS rest_days, home_is_back_to_back AS is_back_to_back,
-        home_travel_miles AS travel_miles, home_tz_shift_hours AS tz_shift_hours,
-        coalesce(status = 'postponed' AND game_date <= getvariable('known_results_through'), FALSE)
-            AS is_postponed
-    FROM api.game_context
-    UNION ALL
-    SELECT
-        game_id, season, season_type, game_date, tip_at, away_team_id AS team_id,
-        home_team_id AS opponent_team_id, FALSE AS is_home, venue_id,
-        away_rest_days AS rest_days, away_is_back_to_back AS is_back_to_back,
-        away_travel_miles AS travel_miles, away_tz_shift_hours AS tz_shift_hours,
-        coalesce(status = 'postponed' AND game_date <= getvariable('known_results_through'), FALSE)
-            AS is_postponed
-    FROM api.game_context
+        game_id, season, season_type, game_date, tip_at, team_id, opponent_team_id, is_home, venue_id,
+        CAST(game_date - before.game_date AS INTEGER) AS rest_days,
+        game_date - before.game_date = 1 AS is_back_to_back,
+        round(2 * {_EARTH_MILES} * asin(CASE WHEN half_chord > 1.0 THEN 1.0 ELSE half_chord END), 1)
+            AS travel_miles,
+        CAST(round(
+            date_diff(
+                'second', timezone(before.timezone, moment), timezone(venue_timezone, moment)
+            ) / 3600.0
+        ) AS INTEGER) AS tz_shift_hours,
+        is_postponed
+    FROM apart
     """,
 )
 
@@ -730,6 +785,11 @@ WHO_PLAYED = f"""
     ORDER BY ALL
 """
 
+# The sum of some players' levels, each a number of minutes with a fraction. A sum of fractions can
+# differ in its last digit with the order they are added in, which DuckDB doesn't keep. So each level
+# is first held to a millionth of a minute as a decimal, and decimals add exactly in any order.
+_EXACT_LEVELS = "sum(CAST(level AS DECIMAL(18, 6)))"
+
 # A1 and A3. What players played in the games they played, against what they had been playing, for
 # the share of his minutes a player plays through a listing and in his first games back. Each row is
 # counted under the status he had at a moment, the reason's category, and, for a player within a
@@ -738,7 +798,8 @@ WHO_PLAYED = f"""
 # averaged before the absence in his first games back, and before the game otherwise. A row whose
 # level is below a least one is left out, since its share would say little. A group in a ramp also
 # has how many of its player-games were of a player who started the last game he played before the
-# absence, and in how many of those he started.
+# absence, and in how many of those he started. The minutes come as whole seconds and the levels as
+# an exact sum, as _EXACT_LEVELS says.
 #
 # The parameters are STATUS_AND_HISTORY's, then the number of games back a ramp runs, the list of the
 # absence bands' first lengths, and the least level.
@@ -759,7 +820,7 @@ MINUTES_BY_STANDING = f"""
                 WHEN each.games_back <= chosen.ramp_games THEN each.level_before
                 ELSE each.usual_minutes
             END AS level,
-            box.seconds / 60.0 AS minutes,
+            box.seconds,
             coalesce(each.started_before, FALSE) AS started_before,
             coalesce(box.is_starter, FALSE) AS started
         FROM each
@@ -773,7 +834,7 @@ MINUTES_BY_STANDING = f"""
         CASE WHEN in_ramp THEN games_back END AS game_back,
         CASE WHEN in_ramp THEN len(list_filter(absence_starts, lambda start: start <= absence_games)) END
             AS absence_band,
-        count(*) AS games, sum(minutes) AS minutes, sum(level) AS levels,
+        count(*) AS games, sum(seconds) AS seconds, {_EXACT_LEVELS} AS levels,
         count(*) FILTER (WHERE in_ramp AND started_before) AS starters,
         count(*) FILTER (WHERE in_ramp AND started_before AND started) AS started
     FROM measured
@@ -1057,60 +1118,81 @@ MINUTES_AGAINST_LAST_FIVE = """
     ORDER BY usual, minutes
 """
 
-# P5. Every player's first season on file with his draft and what he did in it, for the seasons the
-# reader has: his overall pick, which an undrafted player has none of, his age, his minutes and his
-# counts in the order of swish.features.box_rates.STATS. A player's first season on file is his first
-# in the league where it is later than the first season the table holds, or is the year of his draft.
-# Before that the table can't tell a rookie from a veteran.
-ROOKIE_SEASONS = """
-    WITH first AS (
-        SELECT player_id, min(season) AS season FROM known_player_seasons GROUP BY player_id
+# P1, P2 and P5. The seasons a fit that is kept for a week may read: those that were over before a
+# day, which is the week's Monday. A season is over from 1 July of its second year, and not while a
+# regular season game of it is still to be played, as known_player_seasons has it of the cutoff.
+# Without this a fit read whatever the first cutoff of its week could see, and in the week of 1 July
+# that is a season more on Wednesday than on Monday. The day is the statement's one parameter.
+_SEASONS_OVER = """
+    over AS (
+        SELECT line.*
+        FROM known_player_seasons AS line
+        WHERE make_date(line.season + 1, 7, 1) < $1
+            AND NOT EXISTS (
+                SELECT 1
+                FROM known_schedule AS game
+                WHERE game.season = line.season
+                    AND game.season_type = 'regular'
+                    AND game.game_date >= $1
+            )
+    )
+"""
+
+# P5. Every player's first season on file with his draft and what he did in it, for the seasons that
+# were over before a day: his overall pick, which an undrafted player has none of, his age, his
+# minutes and his counts in the order of swish.features.box_rates.STATS. A player's first season on
+# file is his first in the league where it is later than the first season the table holds, or is the
+# year of his draft. Before that the table can't tell a rookie from a veteran.
+ROOKIE_SEASONS = f"""
+    WITH {_SEASONS_OVER},
+    first AS (
+        SELECT player_id, min(season) AS season FROM over GROUP BY player_id
     )
     SELECT
         line.season, player.draft_pick, line.age, line.minutes,
         line.points, line.rebounds, line.assists, line.threes, line.steals, line.blocks, line.turnovers
     FROM first
-    JOIN known_player_seasons AS line USING (player_id, season)
+    JOIN over AS line USING (player_id, season)
     JOIN known_players AS player USING (player_id)
-    WHERE (first.season > (SELECT min(season) FROM known_player_seasons) OR player.draft_year = first.season)
+    WHERE (first.season > (SELECT min(season) FROM over) OR player.draft_year = first.season)
         AND line.minutes > 0
         AND line.points + line.rebounds + line.assists + line.threes + line.steals + line.blocks
             + line.turnovers IS NOT NULL
     ORDER BY line.season, first.player_id
 """
 
-# P5. The league's minutes and counts in each season the reader has totals for, in the order of
-# swish.features.box_rates.STATS.
-SEASON_TOTALS = """
-    SELECT
-        season, sum(minutes), sum(points), sum(rebounds), sum(assists), sum(threes), sum(steals),
-        sum(blocks), sum(turnovers)
-    FROM known_player_seasons
+# P1, P2 and P5. Each player's minutes and counts in each season that was over before a day, in the
+# order of swish.features.box_rates.STATS, a row a player. The code adds them up to the league's:
+# they are fractions, and a sum of them made here could differ in its last digit from run to run.
+SEASON_TOTALS = f"""
+    WITH {_SEASONS_OVER}
+    SELECT season, minutes, points, rebounds, assists, threes, steals, blocks, turnovers
+    FROM over
     WHERE points + rebounds + assists + threes + steals + blocks + turnovers IS NOT NULL
-    GROUP BY season
-    ORDER BY season
+    ORDER BY season, player_id
 """
 
-# P1. Every pair of seasons on file that a player played one after the other, for the seasons the
-# reader has: the later season, his age in it, whether the earlier was his first in the league, as
-# ROOKIE_SEASONS tells one, then his minutes and counts in the earlier and his minutes and counts in
-# the later, the counts in the order of swish.features.box_rates.STATS.
-SEASON_PAIRS = """
-    WITH first AS (
-        SELECT player_id, min(season) AS season FROM known_player_seasons GROUP BY player_id
+# P1. Every pair of seasons on file that a player played one after the other, for the seasons that
+# were over before a day: the later season, his age in it, whether the earlier was his first in the
+# league, as ROOKIE_SEASONS tells one, then his minutes and counts in the earlier and his minutes and
+# counts in the later, the counts in the order of swish.features.box_rates.STATS.
+SEASON_PAIRS = f"""
+    WITH {_SEASONS_OVER},
+    first AS (
+        SELECT player_id, min(season) AS season FROM over GROUP BY player_id
     )
     SELECT
         later.season, later.age,
         first.season = earlier.season AND (
-            first.season > (SELECT min(season) FROM known_player_seasons)
+            first.season > (SELECT min(season) FROM over)
             OR coalesce(player.draft_year = first.season, FALSE)
         ),
         earlier.minutes, earlier.points, earlier.rebounds, earlier.assists, earlier.threes,
         earlier.steals, earlier.blocks, earlier.turnovers,
         later.minutes, later.points, later.rebounds, later.assists, later.threes, later.steals,
         later.blocks, later.turnovers
-    FROM known_player_seasons AS later
-    JOIN known_player_seasons AS earlier
+    FROM over AS later
+    JOIN over AS earlier
         ON earlier.player_id = later.player_id AND earlier.season = later.season - 1
     JOIN first ON first.player_id = later.player_id
     LEFT JOIN known_players AS player ON player.player_id = later.player_id
@@ -1149,14 +1231,15 @@ AGES_OF_ROSTERS = """
     ORDER BY roster.team_id, roster.player_id
 """
 
-# P2. Each season's totals of a player whose height and weight are on file, with them: the season,
-# his height and weight, his minutes, and his counts in the order of
-# swish.features.box_rates.STATS.
-SEASONS_BY_SIZE = """
+# P2. Each season's totals of a player whose height and weight are on file, with them, for the
+# seasons that were over before a day: the season, his height and weight, his minutes, and his
+# counts in the order of swish.features.box_rates.STATS.
+SEASONS_BY_SIZE = f"""
+    WITH {_SEASONS_OVER}
     SELECT
         line.season, player.height_in, player.weight_lb, line.minutes,
         line.points, line.rebounds, line.assists, line.threes, line.steals, line.blocks, line.turnovers
-    FROM known_player_seasons AS line
+    FROM over AS line
     JOIN known_players AS player USING (player_id)
     WHERE player.height_in IS NOT NULL
         AND player.weight_lb IS NOT NULL
@@ -1229,30 +1312,24 @@ ROSTERS_OF = """
 """
 
 # P3. What each player did in the games he played of some seasons before a day, the preseason's left
-# out: his seconds, his shots and the threes among them, his assists, his rebounds and his blocks. A
-# game of an earlier season than the last counts for less. The parameters are the last season, twice,
-# the weight of a game of an earlier season, the first and last season, and the day.
+# out: his seconds, his shots and the threes among them, his assists, his rebounds and his blocks.
+# One row has his games of the newest season, which is the game's own, and another his games of the
+# seasons before it, the earlier first, since the code counts a game of an earlier season for less.
+# The parameters are the newest season, the first and newest season, and the day.
 PLAYED_BY_PLAYER = """
-    WITH lines AS (
-        SELECT
-            line.player_id,
-            CASE WHEN line.season = ? THEN 1.0 ELSE ? END AS weight,
-            line.seconds, line.fga, line.fg3a, line.ast, line.oreb + line.dreb AS reb, line.blk
-        FROM known_player_games AS line
-        WHERE line.season BETWEEN ? AND ?
-            AND line.season_type <> 'preseason'
-            AND line.game_date < ?
-            AND line.seconds > 0
-            AND line.fga IS NOT NULL AND line.fg3a IS NOT NULL AND line.ast IS NOT NULL
-            AND line.oreb IS NOT NULL AND line.dreb IS NOT NULL AND line.blk IS NOT NULL
-    )
     SELECT
-        player_id, sum(weight * seconds) / 60 AS minutes, sum(weight * fga) AS fga,
-        sum(weight * fg3a) AS fg3a, sum(weight * ast) AS ast, sum(weight * reb) AS reb,
-        sum(weight * blk) AS blk
-    FROM lines
-    GROUP BY player_id
-    ORDER BY player_id
+        line.player_id, line.season = ? AS of_this_season,
+        sum(line.seconds), sum(line.fga), sum(line.fg3a), sum(line.ast), sum(line.oreb + line.dreb),
+        sum(line.blk)
+    FROM known_player_games AS line
+    WHERE line.season BETWEEN ? AND ?
+        AND line.season_type <> 'preseason'
+        AND line.game_date < ?
+        AND line.seconds > 0
+        AND line.fga IS NOT NULL AND line.fg3a IS NOT NULL AND line.ast IS NOT NULL
+        AND line.oreb IS NOT NULL AND line.dreb IS NOT NULL AND line.blk IS NOT NULL
+    GROUP BY ALL
+    ORDER BY ALL
 """
 
 # B2. How many seconds the players of a role played at the high end, over the games of some seasons
@@ -1270,7 +1347,8 @@ HIGH_SECONDS_BY_ROLE = """
 """
 
 # B10. For each team of a game: whether it is the team's second night of a back-to-back, and how many
-# games the team played in the three days before it. A third of them in four nights is two.
+# games the team played in the three days before it. A third of them in four nights is two. Games of
+# any kind count, the preseason's among them, as they do for the team's rest (G1).
 TEAM_NIGHTS = """
     SELECT
         tonight.team_id, coalesce(tonight.is_back_to_back, FALSE) AS second_night,
@@ -1280,7 +1358,6 @@ TEAM_NIGHTS = """
         ON before.team_id = tonight.team_id
         AND before.game_date BETWEEN tonight.game_date - 3 AND tonight.game_date - 1
         AND NOT before.is_postponed
-        AND before.season_type <> 'preseason'
     WHERE tonight.game_id = ?
     GROUP BY ALL
     ORDER BY tonight.team_id
@@ -1293,9 +1370,11 @@ TEAM_NIGHTS = """
 # before the tip. Each group is the players' role, a band of their level, whether the night was the
 # team's second of a back-to-back, and whether it was its third game in four nights, with the
 # player-games, their minutes and their levels. A night below the first band, or a player's first game,
-# is left out. The parameters are the first and last season, twice, the day, and the list of the
-# bands' starts.
-MINUTES_BY_SCHEDULE = """
+# is left out. What kind of night it was counts the team's games of any kind before it, the
+# preseason's among them, though no preseason night is itself one of the nights. The minutes come as
+# whole seconds and the levels as an exact sum, as _EXACT_LEVELS says. The parameters are the first
+# and last season, twice, the day, and the list of the bands' starts.
+MINUTES_BY_SCHEDULE = f"""
     WITH nights AS (
         SELECT
             game_id, team_id, coalesce(is_back_to_back, FALSE) AS second_night,
@@ -1304,7 +1383,7 @@ MINUTES_BY_SCHEDULE = """
                 RANGE BETWEEN INTERVAL 3 DAYS PRECEDING AND INTERVAL 1 DAY PRECEDING
             ) >= 2 AS third_in_four
         FROM known_team_schedule
-        WHERE season BETWEEN ? AND ? AND season_type <> 'preseason' AND NOT is_postponed
+        WHERE season BETWEEN ? AND ? AND NOT is_postponed
     ),
     lines AS (
         SELECT
@@ -1312,7 +1391,7 @@ MINUTES_BY_SCHEDULE = """
             lag(coalesce(line.is_starter, FALSE)) OVER (
                 PARTITION BY line.player_id ORDER BY line.game_date, line.game_id
             ) AS started,
-            line.seconds / 60.0 AS minutes,
+            line.seconds,
             avg(line.seconds) OVER (
                 PARTITION BY line.player_id, line.season ORDER BY line.game_date, line.game_id
                 ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
@@ -1329,14 +1408,14 @@ MINUTES_BY_SCHEDULE = """
             len(list_filter(CAST(? AS DOUBLE[]), lambda start: start <= lines.level)) AS band,
             coalesce(nights.second_night, FALSE) AS second_night,
             coalesce(nights.third_in_four, FALSE) AS third_in_four,
-            lines.minutes, lines.level
+            lines.seconds, lines.level
         FROM lines
         LEFT JOIN nights ON nights.game_id = lines.game_id AND nights.team_id = lines.team_id
         WHERE lines.level IS NOT NULL AND lines.started IS NOT NULL
     )
     SELECT
-        started, band, second_night, third_in_four, count(*) AS games, sum(minutes) AS minutes,
-        sum(level) AS levels
+        started, band, second_night, third_in_four, count(*) AS games, sum(seconds) AS seconds,
+        {_EXACT_LEVELS} AS levels
     FROM banded
     WHERE band > 0
     GROUP BY ALL
@@ -1346,17 +1425,17 @@ MINUTES_BY_SCHEDULE = """
 # B10. What players played by how the game ended against what they had been playing, over the games
 # of some seasons before a day, the preseason's left out. A player's level and his role are as in
 # MINUTES_BY_SCHEDULE. Each group is the players' role, a band of their level and a band of the
-# game's final margin, either way, with the player-games, their minutes and their levels. The
+# game's final margin, either way, with the player-games, their seconds and their levels. The
 # parameters are the first and last season, the day, the list of the level bands' starts and the list
 # of the margin bands' starts.
-MINUTES_BY_MARGIN = """
+MINUTES_BY_MARGIN = f"""
     WITH lines AS (
         SELECT
             line.game_id,
             lag(coalesce(line.is_starter, FALSE)) OVER (
                 PARTITION BY line.player_id ORDER BY line.game_date, line.game_id
             ) AS started,
-            line.seconds / 60.0 AS minutes,
+            line.seconds,
             avg(line.seconds) OVER (
                 PARTITION BY line.player_id, line.season ORDER BY line.game_date, line.game_id
                 ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
@@ -1374,12 +1453,13 @@ MINUTES_BY_MARGIN = """
             len(list_filter(
                 CAST(? AS DOUBLE[]), lambda start: start <= abs(game.home_score - game.away_score)
             )) AS margin_band,
-            lines.minutes, lines.level
+            lines.seconds, lines.level
         FROM lines
         JOIN known_games AS game ON game.game_id = lines.game_id
         WHERE lines.level IS NOT NULL AND lines.started IS NOT NULL
     )
-    SELECT started, band, margin_band, count(*) AS games, sum(minutes) AS minutes, sum(level) AS levels
+    SELECT
+        started, band, margin_band, count(*) AS games, sum(seconds) AS seconds, {_EXACT_LEVELS} AS levels
     FROM banded
     WHERE band > 0
     GROUP BY ALL
@@ -1418,7 +1498,9 @@ class Forget:
     ``gone`` picks the rows that weren't there yet, which are deleted. ``emptied`` picks the rows that
     were there with less in them: every column outside ``kept`` is emptied, so a column added to the
     table later is forgotten unless someone says it was known. ``put_back`` gives the columns that
-    held something else before, each with what it held.
+    held something else before, each with what it held. ``worked_out`` gives the columns of those rows
+    that are worked out from other rows and could hold something learned later. They are emptied too,
+    and a row that loses only them isn't counted: it shows nothing was learned after the cutoff.
     """
 
     table: str
@@ -1427,6 +1509,7 @@ class Forget:
     emptied: str | None = None
     kept: tuple[str, ...] = ()
     put_back: tuple[tuple[str, str], ...] = ()
+    worked_out: tuple[str, ...] = ()
 
 
 # One rule for each table a view of the reader reads, unless the table is in TIMELESS. The leak check
@@ -1455,20 +1538,12 @@ FORGET: tuple[Forget, ...] = (
     ),
     Forget(
         "core.team_games",
-        "A team's row of such a game keeps what the schedule gives, its rest and its travel, and has "
-        "no box score.",
+        "A team's row of such a game says who plays whom and where, and has no box score. Its stored "
+        "rest and travel go too: the parser works them out skipping every game postponed since, so "
+        "they can hold a postponement that wasn't known yet.",
         emptied=_OF_A_LATER_GAME,
-        kept=(
-            "game_id",
-            "team_id",
-            "opponent_team_id",
-            "is_home",
-            "rest_days",
-            "is_back_to_back",
-            "travel_miles",
-            "tz_shift_hours",
-            *_WRITTEN,
-        ),
+        kept=("game_id", "team_id", "opponent_team_id", "is_home", *_WRITTEN),
+        worked_out=("rest_days", "is_back_to_back", "travel_miles", "tz_shift_hours"),
     ),
     Forget("core.player_games", "No player has a line in such a game.", gone=_OF_A_LATER_GAME),
     Forget("core.stints", "No stint of such a game was played yet.", gone=_OF_A_LATER_GAME),
@@ -1573,9 +1648,16 @@ def empty_columns(rule: Forget, columns: Sequence[str]) -> str:
     """Empty every column of the picked rows but the kept ones. ``columns`` is all the table has. A
     row with nothing to forget is left alone, so the count that comes back is of rows that changed."""
     put_back = dict(rule.put_back)
-    emptied = [column for column in columns if column not in put_back and column not in rule.kept]
+    apart = (*put_back, *rule.kept, *rule.worked_out)
+    emptied = [column for column in columns if column not in apart]
     changes = [f"{column} = {was}" for column, was in put_back.items()]
     changes += [f"{column} = NULL" for column in emptied]
     holds = [f"{column} IS DISTINCT FROM {was}" for column, was in put_back.items()]
     holds += [f"{column} IS NOT NULL" for column in emptied]
     return f"UPDATE {rule.table} SET {', '.join(changes)} WHERE ({rule.emptied}) AND ({' OR '.join(holds)})"
+
+
+def empty_worked_out(rule: Forget) -> str:
+    """Empty the worked-out columns of the picked rows."""
+    changes = ", ".join(f"{column} = NULL" for column in rule.worked_out)
+    return f"UPDATE {rule.table} SET {changes} WHERE ({rule.emptied})"

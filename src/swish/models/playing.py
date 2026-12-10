@@ -22,13 +22,18 @@ without A5 gives the chance of playing as the injury report alone has it, which 
 lineup is scored against, and one without A6 gives the model alone.
 
 ``confirmed_fives`` is the five of each team that has confirmed one. It replaces the projected five,
-and its players are sure to enter the game.
+and its players are sure to enter the game. A starter the user has ruled out since, a late scratch
+in the warmup, is no longer one of them: ``ruled_out_starters`` has him, and
+``swish.models.starters`` gives his place to a teammate.
 """
 
 from collections import defaultdict
 
 from swish.features import Context
 from swish.features.availability import CONFIRMED
+
+# A chance within this of nothing or of certain is taken as settled.
+UNSURE = 0.05
 
 
 def chances_of_playing(context: Context) -> dict[int, float]:
@@ -53,9 +58,7 @@ def chances_of_playing(context: Context) -> dict[int, float]:
     return found
 
 
-def confirmed_fives(context: Context) -> dict[int, frozenset[int]]:
-    """The five of each team that has confirmed one, by team. A team that has posted nothing, or
-    whose five is still only expected, isn't in it."""
+def _posted_fives(context: Context) -> dict[int, set[int]]:
     posted = context.of("A5")
     confirmed = {value.team_id for value in posted if value.name == "five" and value.text == CONFIRMED}
     fives: defaultdict[int, set[int]] = defaultdict(set)
@@ -63,4 +66,28 @@ def confirmed_fives(context: Context) -> dict[int, frozenset[int]]:
         if value.name == "starter" and value.number and value.team_id in confirmed:
             assert value.team_id is not None and value.player_id is not None
             fives[value.team_id].add(value.player_id)
-    return {team_id: frozenset(five) for team_id, five in sorted(fives.items())}
+    return dict(fives)
+
+
+def ruled_out_starters(context: Context) -> dict[int, frozenset[int]]:
+    """The players of a confirmed five the user has ruled out since, by team: each has an
+    availability override in force (A6) that leaves him next to no chance of playing. A team with
+    none isn't in it."""
+    out = {
+        value.player_id
+        for value in context.of("A6")
+        if value.name == "chance" and value.number is not None and value.number < UNSURE
+    }
+    found = {team_id: frozenset(five & out) for team_id, five in sorted(_posted_fives(context).items())}
+    return {team_id: gone for team_id, gone in found.items() if gone}
+
+
+def confirmed_fives(context: Context) -> dict[int, frozenset[int]]:
+    """The five of each team that has confirmed one, by team, without any of them the user has
+    ruled out since. A team that has posted nothing, or whose five is still only expected, isn't
+    in it."""
+    out = ruled_out_starters(context)
+    return {
+        team_id: frozenset(five - out.get(team_id, frozenset()))
+        for team_id, five in sorted(_posted_fives(context).items())
+    }
