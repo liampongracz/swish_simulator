@@ -4,9 +4,10 @@ Decided 2026-12-09, for the fourth and last part of baseline step 1.5b. The code
 `swish.features.player_profile` (P4), `swish.features.box_rates` (C12) and `swish.backtest.stats`,
 and the command is `swish backtest stats`.
 
-**It is built and not yet judged on a real season.** It stays if it lowers the error of the new
-players' lines in 95 percent of resamples and makes no statistic worse overall. `role_prior` in
-C12's entry switches it on and off.
+**It is kept.** It stays if it lowers the error of the new players' lines in 95 percent of
+resamples and makes no statistic worse overall. On 2024-25 it did for their assists, threes,
+blocks and turnovers, and nothing was worse overall. `role_prior` in C12's entry switches it on
+and off.
 
 ## What the design asks for
 
@@ -79,31 +80,34 @@ turnovers.
 
 ## On real seasons
 
-`swish backtest stats --from 2024-10-22 --to 2025-04-13` in dev on 2026-12-09, with feature set
-`fs_f9f112b021fb`. The role's step against the step before it, in mean absolute error:
+`swish backtest stats --from 2024-10-22 --to 2025-04-13` in dev on 2026-12-09, with the past seasons' totals loaded:
+`ref.player_seasons` had 8,341 rows for the 16 seasons from 2010-11.
+Role's step against the step before it, in mean absolute error, with size speaking for rebounds,
+steals and blocks where a player's height and weight are on file:
 
 | Statistic | New players (3,215) | Better in | Everyone (26,145) | Better in |
 | --- | --- | --- | --- | --- |
-| Points | -0.002 | 97.5% | -0.000 | 98.0% |
-| Rebounds | -0.035 | 100% | -0.005 | 100% |
-| Assists | -0.010 | 100% | -0.001 | 100% |
-| Threes | -0.007 | 100% | -0.002 | 100% |
-| Steals | +0.000 | 10.2% | +0.000 | 31.4% |
-| Blocks | -0.013 | 100% | -0.002 | 100% |
+| Points | -0.001 | 93.0% | -0.000 | 93.9% |
+| Rebounds | -0.000 | 80.8% | -0.000 | 79.9% |
+| Assists | -0.008 | 100% | -0.001 | 100% |
+| Threes | -0.006 | 100% | -0.002 | 100% |
+| Steals | +0.000 | 8.1% | +0.000 | 9.1% |
+| Blocks | -0.001 | 100% | -0.000 | 100% |
 | Turnovers | -0.001 | 100% | -0.000 | 100% |
 
-**The role cluster stays.** It is better for the new players in 95 percent of resamples or more on
-six of the seven statistics, and nothing is worse overall. Steals didn't move. Blocks overall now
-tie the season average, 0.515 against 0.516, where they were 0.002 behind.
+**The role cluster stays.** It is better for the new players in every resample on assists, threes
+and turnovers, which are its own to speak for, and on blocks for the players with no size on
+file. Points are better in 93.0 percent, just short. Steals moved by less than 0.0005 either way.
+Nothing is worse overall.
 
-**It spoke for rebounds, steals and blocks too in this run,** which are size's. No finished
-season's totals were loaded, so size (P2), the draft slot (P5) and age (P1) had nothing to fit on
-and gave nothing, and role is the prior of whatever size says nothing of. Once the totals are
-loaded and size speaks for those three, role's part is the other four, where it gained least.
-The new players are still worse than their season average on threes (+0.031) and blocks (+0.011).
+The new players are still worse than their season average on threes, 0.731 against 0.716, and on
+blocks, 0.444 against 0.433. Both were further off before the four priors: 0.754 and 0.458.
 
-For the players in their first five games back it is 0.001 worse on points and 0.002 on assists,
-which is not who it is for.
+**The first run, earlier the same day,** had no finished season's totals loaded, so size (P2), the
+draft slot (P5) and age (P1) gave nothing and role spoke for rebounds, steals and blocks too. Its
+step was then better for the new players in every resample on rebounds (-0.035), assists
+(-0.010), threes (-0.007), blocks (-0.013) and turnovers, and in 97.5 percent on points. Size
+does better on rebounds and blocks than role did, which is why it speaks first for those three.
 
 ## What is left out for now
 

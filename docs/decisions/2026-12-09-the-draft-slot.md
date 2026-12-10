@@ -4,9 +4,10 @@ Decided 2026-12-09, for the first part of baseline step 1.5b. The code is
 `swish.features.player_profile` (P5), `swish.features.box_rates` (C12) and `swish.backtest.stats`,
 and the command is `swish backtest stats`.
 
-**It is built and not yet judged on a real season.** The rule is the one every part of the baseline
-is held to: it stays if it lowers the error of the new players' lines in 95 percent of resamples and
-makes no statistic worse overall. `slot_prior` in C12's entry switches it on and off.
+**It is kept.** The rule is the one every part of the baseline is held to: it stays if it lowers
+the error of the new players' lines in 95 percent of resamples and makes no statistic worse
+overall. On 2024-25 it was better for them in every resample on all seven statistics, and their
+points went from 0.497 high to 0.023. `slot_prior` in C12's entry switches it on and off.
 
 ## What the design asks for
 
@@ -101,13 +102,36 @@ judged on its step against the league prior, for those players.
 
 ## On real seasons
 
-To be added here from `swish backtest stats --from 2024-10-22 --to 2025-04-13`.
+`swish backtest stats --from 2024-10-22 --to 2025-04-13` in dev on 2026-12-09, with the past seasons' totals loaded:
+`ref.player_seasons` had 8,341 rows for the 16 seasons from 2010-11.
+The draft slot's step against the league prior, in mean absolute error:
 
-The first run, on 2026-12-09, said nothing of the draft slot: `ref.player_seasons` was empty in dev, as
-the past seasons' reference data had not been fetched, so there was no finished season to fit on
-and its step projected just what the step before it did. `swish backtest stats` now says so in
-words where that happens. The totals come from `swish live collect backfill reference` and
-`swish live parse reference`, and `swish parse status` has the count of seasons loaded.
+| Statistic | New players (3,215) | Better in | Their bias, before and after | Everyone (26,145) | Better in |
+| --- | --- | --- | --- | --- | --- |
+| Points | -0.107 | 100% | +0.497, +0.023 | -0.013 | 100% |
+| Rebounds | -0.013 | 100% | -0.029, -0.103 | -0.002 | 100% |
+| Assists | -0.027 | 100% | +0.105, -0.008 | -0.003 | 100% |
+| Threes | -0.016 | 100% | +0.048, -0.006 | -0.002 | 100% |
+| Steals | -0.001 | 100% | +0.006, +0.002 | -0.000 | 100% |
+| Blocks | -0.002 | 100% | +0.003, +0.003 | -0.000 | 100% |
+| Turnovers | -0.005 | 100% | +0.026, +0.012 | -0.001 | 100% |
+
+**The draft slot stays.** It is better for the new players in every resample on every statistic,
+and for everyone too. The league's rate had a rookie scoring half a point a game too many, and
+his slot's rate has him right. With it the new players' points are 3.726 against a season average
+of 3.959, and their assists beat the season average, 1.076 against 1.092, where they were behind it.
+
+- **Rebounds are the one bias it makes worse,** from 0.029 low to 0.103 low, while the error still
+  falls. Size then speaks for rebounds.
+- **It helps the players back from an absence too,** by 0.039 on points: a rookie back from an
+  injury has few games, so his prior still counts.
+
+**The first run said nothing of the draft slot.** `ref.player_seasons` was empty in dev, as the past seasons'
+reference data had not been fetched, so there was no finished season to fit on and its step
+projected just what the step before it did. `swish backtest stats` now says so in words where that
+happens. The totals come from `swish live collect backfill reference`, which fetches them into the
+live archive, and then `swish archive sync` and `swish parse reference` in dev, which load them.
+`swish parse status` has the count of seasons loaded.
 
 ## What is left out for now
 
