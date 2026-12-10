@@ -16,8 +16,12 @@ grows faster than a player's minutes when he plays more than usual. What it show
 **With those two, points hold 46.7 and 76.7 percent, 0.3 short of the 3 points.** The makes did
 their part and are kept: with the minutes known, points hold 49.3 and 78.9. The lift did little of
 its own. A probe of the walk found why: the minutes drawn left out the nights cut short and run
-long, and the lift was fitted too low. Both are changed, under "On 2024-25, with the makes and the
-lift", and are still to be judged on the season.
+long, and the lift was fitted too low. Both were changed, under "On 2024-25, with the makes and
+the lift".
+
+**With those changes the ranges of the minutes and of all seven statistics hold within 3 points:**
+points hold 47.7 and 78.0 percent. That is under "On 2024-25, with the ends of the minutes", and is
+where step 1.5c stands.
 
 ## What the design asks for
 
@@ -445,6 +449,49 @@ held 49.3 and 78.8 percent where a hundred held 50.1 and 80.1.
 and the ranges proper should be nearer the ranges given the minutes than 2.6 and 2.2. From the
 probe and the made-up scorer, about 48 and 78.5 are expected. What would still be missing is
 where the minutes' ranges sit, which is below.
+
+## On 2024-25, with the ends of the minutes
+
+The same command in dev on 2026-12-09, with feature set `fs_2b87f67c1428`, which has B1 at version 5
+and C12 at version 9: the same 1,230 games and 26,145 lines.
+
+| Statistic | In the 50% range | Below | Above | In the 80% range | Below | Above |
+| --- | --- | --- | --- | --- | --- | --- |
+| Minutes | 50.0% | 28.0% | 22.1% | 79.6% | 11.4% | 9.1% |
+| Points | 47.7% | 26.3% | 26.0% | 78.0% | 11.6% | 10.4% |
+| Rebounds | 49.2% | 25.7% | 25.1% | 79.1% | 10.4% | 10.5% |
+| Assists | 50.5% | 24.7% | 24.8% | 80.2% | 9.8% | 9.9% |
+| Threes | 49.3% | 25.2% | 25.5% | 79.2% | 10.2% | 10.6% |
+| Steals | 49.1% | 24.4% | 26.5% | 79.1% | 9.8% | 11.1% |
+| Blocks | 49.9% | 25.4% | 24.7% | 79.7% | 10.2% | 10.1% |
+| Turnovers | 50.2% | 24.8% | 25.0% | 79.9% | 9.9% | 10.2% |
+
+**All eight pass the rule.** Points hold 47.7 and 78.0 percent, from 46.7 and 76.7, which is 2.3
+and 2.0 points from their stated shares. Rebounds and threes are each a few tenths nearer theirs.
+Assists are 0.3 further in the 50 percent range, at 50.5, and the rest moved by 0.1 or not at all.
+
+- **The ranges of the minutes are just as they were,** as they are read off the same percents.
+- **Given the minutes, points hold 49.1 and 78.8 percent,** against 49.3 and 78.9 before: the
+  spread is fitted around a larger lift and is all but unchanged at 2.237. Points now lose 1.4 and
+  0.8 points between the two tables, from 2.6 and 2.2.
+- **The lifts fitted** were 0.193 for points, 0.022 for rebounds, 0.067 for assists, 0.265 for
+  threes, 0.079 for steals, 0.048 for blocks and -0.239 for turnovers. Points' and threes' are what
+  the probe found on the lines of players of 12 minutes or more.
+- **Points by thirds:** the lowest third holds 46.9 and 77.1 percent, the middle 46.2 and 77.3, and
+  the highest 50.0 and 79.6. Given the minutes they hold 48.6 and 78.3, 48.9 and 78.7, and 50.0 and
+  79.4. So what is still missing is in the lower two thirds and is the minutes', about 2 points of
+  each range. The lift the walk asked for was largest in the middle third, and there is one lift
+  for everyone.
+- **The players apart.** Those with no game of an earlier season hold 47.3 and 77.8 percent of
+  their points, and 47.5 and 77.6 of their rebounds. Those in their first five games back hold 46.9
+  and 77.6 percent of their points, on 2,643 lines, which is 0.1 past the 3 points in the 50 percent
+  range. The rule is on every player who played, and a share of 2,643 lines is good to about a
+  point, so it is written down and nothing is changed for it.
+- **It came in under what was expected,** which was about 48 and 78.5. The ends of the minutes are
+  the stand-in's, of a player's minutes against the mean of his last five games, and may be lighter
+  than the ends of the baseline's own misses.
+
+`lumps` and `lifts` both stay on.
 
 ## What is left out for now
 
