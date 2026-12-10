@@ -280,6 +280,22 @@ def test_workload_gives_each_teams_nights_and_each_players_minutes_in_the_days_b
     }  # fmt: skip
 
 
+def test_a_preseason_game_counts_toward_a_third_in_four_as_it_does_toward_the_teams_rest(
+    paths: Paths,
+) -> None:
+    played(paths, {})
+    # The Lakers hosted the Celtics on the 18th, and played them again on the 19th in a game the
+    # schedule has as the preseason's. Rest (G1) counts a game of any kind. Before the review
+    # workload left the preseason's out, and the two disagreed about the same night.
+    add_game(paths, "0022500590", date(2026, 1, 18), CELTICS, LAKERS)
+    add_game(paths, "0012500099", date(2026, 1, 19), LAKERS, CELTICS, season_type="preseason")
+    context = build(paths)
+    assert context.number("G1", "is_three_in_four", team_id=LAKERS) == 1.0
+    assert context.number("B10", "third_in_four", team_id=LAKERS) == 1.0
+    assert context.number("B10", "second_night", team_id=LAKERS) == 1.0
+    assert context.number("B10", "third_in_four", team_id=NUGGETS) == 0.0
+
+
 def test_a_second_nights_share_is_what_players_of_that_level_played_on_one(paths: Paths) -> None:
     # Four games, the last two on back-to-back nights, the 12th and 13th, and another last night.
     days = {"0022500500": 5, "0022500530": 9, "0022500560": 12, "0022500565": 13, "0022500600": 19}

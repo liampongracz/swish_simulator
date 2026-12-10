@@ -6,17 +6,25 @@ The baseline, minutes and possession models: fitting and loading.
 - May import from: common, db and features.
 - Reads nothing from the market schema, and no view or macro built on it. The models never see betting lines, and `tests/test_market_wall.py` holds that.
 
-**Status:** the first parts of the baseline, built as steps 1.1, 1.3a to 1.3e, 1.4, 1.5a, 1.5c and 1.6 of the feature
-builder's steps. It gives a game's two scores from the team anchors in the game's context, moved
-for who is expected to play and for each team's rest, travel and altitude, and each
-player's minutes from his full-strength minutes, the shifts for teammates who may sit, his role, his
-chance of playing and the share of his minutes he plays tonight for a return, a listing or a heavy
-night, scaled to the team's total and held to the team's usual minutes by position. It also gives
-the five each team is projected to start, each player's chance of starting, and his chance of
-entering a game he is available for. Once a team has posted its lineup, its active list replaces the
-chance of playing and its confirmed five replaces the projected five. Each player's box score line
-is his minutes times what he does for each minute, and each statistic has a 50 and an 80 percent range
-around it.
+**Status:** the baseline of stage 1, built as steps 1.1 to 1.6 of the feature builder's steps. It
+gives a game's two scores from the team anchors in the game's context, moved for who is expected to
+play (I3, I4), and each player's minutes from his full-strength minutes, the shifts for teammates who
+may sit, his role, his chance of playing and the share of his minutes he plays tonight in his first
+games back or through a listing, scaled to the team's total. It also gives the five each team is
+projected to start, each player's chance of starting, and his chance of entering a game he is
+available for, by his rank among the teammates who can play and by how far apart the game may end.
+Step 1.2's later parts are here too: once a team has posted its lineup (A5), its active list replaces
+the chance of playing and its confirmed five replaces the projected five, less any starter ruled out
+since, and an override replaces a player's chance of playing (A6) or caps or fixes his minutes (B12).
+Each player's box score line is his minutes times what he does for each minute, and each statistic
+has a 50 and an 80 percent range around it.
+
+Five parts are built and switched off in `config/features.toml`, as none helped on 2024-25: the
+effects of rest, travel and altitude on the scores (`effects` on G1 to G3), the share of a player's
+minutes on a heavy night and by the expected margin (`workload_minutes` and `margin_minutes` on
+B10), position in the prior of a shift (`position_weight` on B4), and a starter's ceiling for the
+projected five (`projected_role` on B2). The team's usual minutes by position (B5) is dropped, so no
+context has it and the baseline doesn't hold the minutes to it.
 Nothing is fitted here yet: the anchors and the chance of playing are fitted in `swish.features`.
 The choices made are in [the team anchors](../../../docs/decisions/2026-12-05-the-team-anchors.md),
 [minutes](../../../docs/decisions/2026-12-06-minutes.md),

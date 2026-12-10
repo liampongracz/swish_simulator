@@ -13,7 +13,8 @@ MORNING, AFTERNOON, PRE_TIP = "morning", "afternoon", "pre_tip"
 RUNS = (MORNING, AFTERNOON, PRE_TIP)
 MORNING_AT = time(10)
 AFTERNOON_AT = time(17)
-# The afternoon run is this long before the tip of a game that starts early.
+# The morning and the afternoon run are this long before the tip of a game that starts early.
+MORNING_BEFORE_TIP = timedelta(minutes=60)
 AFTERNOON_BEFORE_TIP = timedelta(minutes=60)
 PRE_TIP_BEFORE_TIP = timedelta(minutes=15)
 
@@ -21,13 +22,14 @@ PRE_TIP_BEFORE_TIP = timedelta(minutes=15)
 def cutoff_of(run: str, game_date: date, tip_at: datetime) -> datetime:
     """The moment a run projects a game from.
 
-    The morning run is at 10:00 AM Eastern on the game's day. The afternoon run is at 5:00 PM, or 60
-    minutes before the tip if that is earlier. The pre-tip run is 15 minutes before the tip.
+    The morning run is at 10:00 AM Eastern on the game's day, and the afternoon run at 5:00 PM.
+    Each is 60 minutes before the tip if that is earlier: a game played overseas can tip before
+    10:00 AM Eastern. The pre-tip run is 15 minutes before the tip.
 
     Raises SwishError for a run there isn't.
     """
     if run == MORNING:
-        return datetime.combine(game_date, MORNING_AT, tzinfo=EASTERN)
+        return min(datetime.combine(game_date, MORNING_AT, tzinfo=EASTERN), tip_at - MORNING_BEFORE_TIP)
     if run == AFTERNOON:
         return min(datetime.combine(game_date, AFTERNOON_AT, tzinfo=EASTERN), tip_at - AFTERNOON_BEFORE_TIP)
     if run == PRE_TIP:

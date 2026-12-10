@@ -195,6 +195,22 @@ def ridge(
     columns = sorted({column for row in rows for column in row})
     if not columns:
         return {}
+    _, weighted, normal = _normal(rows, weights, penalties, columns)
+    effects, *_ = np.linalg.lstsq(normal, weighted.T @ np.asarray(outcomes, dtype=float), rcond=None)
+    # Minus zero prints differently from zero and means the same.
+    return {
+        column: round(float(effect), DECIMALS) + 0.0 for column, effect in zip(columns, effects, strict=True)
+    }
+
+
+def _normal(
+    rows: Sequence[Mapping[Column, float]],
+    weights: Sequence[float],
+    penalties: Mapping[str, float],
+    columns: Sequence[Column],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The rows as a matrix with a column for each of ``columns``, the same with each row multiplied
+    by its weight, and the matrix ``ridge`` solves: the second times the first, plus the penalties."""
     place = {column: index for index, column in enumerate(columns)}
     design = np.zeros((len(rows), len(columns)))
     for index, row in enumerate(rows):
@@ -202,11 +218,58 @@ def ridge(
             design[index, place[column]] = value
     weighted = design * np.asarray(weights, dtype=float)[:, None]
     normal = weighted.T @ design + np.diag([penalties.get(column[0], 0.0) for column in columns])
-    effects, *_ = np.linalg.lstsq(normal, weighted.T @ np.asarray(outcomes, dtype=float), rcond=None)
-    # Minus zero prints differently from zero and means the same.
-    return {
-        column: round(float(effect), DECIMALS) + 0.0 for column, effect in zip(columns, effects, strict=True)
-    }
+    return design, weighted, normal
+
+
+# A set of observations the fit gives back whole, whatever they say, has no miss with them left
+# out: nothing else speaks for it. Its misses are left as the fit with them in has them.
+_ALL_ITS_OWN = 1e-9
+
+
+def left_out(
+    rows: Sequence[Mapping[Column, float]],
+    outcomes: Sequence[float],
+    weights: Sequence[float],
+    penalties: Mapping[str, float],
+    together: int = 1,
+) -> list[float]:
+    """How far each outcome falls from what ``ridge`` says of it when fitted without it: the
+    outcome less the fitted value, one for each observation.
+
+    The observations are left out ``together`` at a time, in the order given: with 2, the first two
+    are left out of the fit that speaks for either, then the next two. A game's two teams are left
+    out together that way.
+
+    A fit's misses on the observations it was fitted to are smaller than its misses on a new one,
+    since it has bent toward each of them. These are its misses on a new one. Nothing is fitted
+    again: for least squares with fixed penalties, the misses with a set left out follow exactly
+    from the misses with it in and from how far the fit bends toward that set.
+
+    Raises FeatureError if the three sequences differ in length or aren't a whole number of sets.
+    """
+    if not len(rows) == len(outcomes) == len(weights) or len(rows) % together:
+        raise FeatureError(
+            f"left_out was handed {len(rows)} rows, {len(outcomes)} outcomes and {len(weights)} weights, "
+            f"to leave out {together} at a time. It takes one of each for each observation, and a whole "
+            "number of sets."
+        )
+    columns = sorted({column for row in rows for column in row})
+    if not columns:
+        return [float(outcome) for outcome in outcomes]
+    design, weighted, normal = _normal(rows, weights, penalties, columns)
+    given = np.asarray(outcomes, dtype=float)
+    inverse = np.linalg.pinv(normal)
+    missed = (given - design @ (inverse @ (weighted.T @ given))).reshape(-1, together)
+    # How far the fitted value of each observation of a set moves with the outcome of each: the
+    # set's rows, times the inverse, times the set's weighted rows.
+    sets = (design @ inverse).reshape(-1, together, len(columns))
+    bends = np.einsum("sap,sbp->sab", sets, weighted.reshape(-1, together, len(columns)))
+    left = np.eye(together) - bends
+    found = missed.copy()
+    told = np.abs(np.linalg.det(left)) > _ALL_ITS_OWN
+    if told.any():
+        found[told] = np.linalg.solve(left[told], missed[told][:, :, None])[:, :, 0]
+    return [float(one) for one in found.reshape(-1)]
 
 
 Term = tuple[str, ...]

@@ -310,10 +310,12 @@ def test_every_statement_a_feature_runs_names_only_the_readers_views() -> None:
     leak_check = {"SET_FORGET_AFTER", "SET_FORGET_RESULTS_AFTER", "VIEWS_AND_THEIR_STATEMENTS"}
     leak_check |= {"COLUMNS_OF", "ODDS_TABLES", "_LEARNED_LATER", "_RESULT_NOT_KNOWN", "_OF_A_LATER_GAME"}
     leak_check |= {"_SEASON_NOT_OVER"}
+    # A part of other statements that names no table: how the levels behind a share are added up.
+    parts = {"_EXACT_LEVELS"}
     statements = {
         name: value
         for name, value in vars(queries).items()
-        if isinstance(value, str) and not name.startswith("__") and name not in frame | leak_check
+        if isinstance(value, str) and not name.startswith("__") and name not in frame | leak_check | parts
     }
     assert "REST" in statements and "GAME" in statements
     for name, sql in statements.items():

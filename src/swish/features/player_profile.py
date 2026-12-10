@@ -74,6 +74,7 @@ import math
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
+from typing import Any
 
 from swish.features import fits, queries
 from swish.features.box_rates import STATS, carried_of, level_of, times_league_of
@@ -153,10 +154,19 @@ def positions(asked: Asked) -> dict[int, Position]:
     season = asked.game.season
 
     def work() -> dict[int, Position]:
-        rows = asked.known.rows(
-            queries.PLAYED_BY_PLAYER,
-            [season, LAST_SEASON_WEIGHT, season - SEASONS + 1, season, refit_day(asked.cutoff)],
-        )
+        # Each player's whole counts of the earlier seasons and of this one, the earlier counted
+        # for less. The weighing is done here, where the order of the adding is fixed.
+        weighed: dict[int, list[float]] = {}
+        for player, of_this_season, *counts in asked.known.rows(
+            queries.PLAYED_BY_PLAYER, [season, season - SEASONS + 1, season, refit_day(asked.cutoff)]
+        ):
+            weight = 1.0 if of_this_season else LAST_SEASON_WEIGHT
+            mine = weighed.setdefault(player, [0.0] * len(counts))
+            for place, count in enumerate(counts):
+                mine[place] += weight * count
+        rows: list[tuple[Any, ...]] = [
+            (player, seconds / 60, *rest) for player, (seconds, *rest) in sorted(weighed.items())
+        ]
         minutes = {player: float(played) for player, played, *_ in rows}
         league = math.fsum(minutes.values())
         if league <= 0:

@@ -684,12 +684,12 @@ def _measured(asked: Asked) -> list[Measured]:
                 back,
                 band,
                 int(games),
-                float(minutes),
+                seconds / 60,
                 float(levels),
                 int(starters),
                 int(started),
             )
-            for status, reason, back, band, games, minutes, levels, starters, started in rows
+            for status, reason, back, band, games, seconds, levels, starters, started in rows
         ]
 
     return asked.known.weekly(("minutes by standing", season), read)

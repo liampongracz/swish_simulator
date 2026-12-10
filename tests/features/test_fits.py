@@ -18,6 +18,7 @@ from swish.features.fits import (
     Term,
     chance_of,
     games_before,
+    left_out,
     log_odds,
     logistic,
     own_effects,
@@ -166,6 +167,51 @@ def test_the_regression_gives_the_same_numbers_whatever_order_the_games_come_in(
         [rows[i] for i in order], [outcomes[i] for i in order], [weights[i] for i in order], penalties
     )
     assert first == again and len(first) == 61
+
+
+@pytest.mark.parametrize("together", [1, 2])
+def test_the_misses_with_an_observation_left_out_are_those_of_the_fit_made_without_it(together: int) -> None:
+    chance = random.Random(7)
+    rows: Rows = []
+    outcomes: list[float] = []
+    for _ in range(40):
+        home, away = chance.sample(range(6), 2)
+        # A game's two teams, one after the other, as team offense and defense has them.
+        rows.append({LEAGUE: 1.0, ("offense", home): 1.0, ("defense", away): 1.0})
+        rows.append({LEAGUE: 1.0, ("offense", away): 1.0, ("defense", home): 1.0})
+        outcomes += [chance.gauss(110, 12), chance.gauss(110, 12)]
+    weights = [chance.random() for _ in rows]
+    penalties = {"offense": 3.0, "defense": 3.0}
+    found = left_out(rows, outcomes, weights, penalties, together)
+    for first in range(0, len(rows), together):
+        kept = [place for place in range(len(rows)) if not first <= place < first + together]
+        without = ridge(
+            [rows[place] for place in kept],
+            [outcomes[place] for place in kept],
+            [weights[place] for place in kept],
+            penalties,
+        )
+        for place in range(first, first + together):
+            said = math.fsum(without[column] * value for column, value in rows[place].items())
+            assert found[place] == pytest.approx(outcomes[place] - said, abs=1e-4)
+    # They are larger than the misses of the fit made with every observation in it.
+    with_all = ridge(rows, outcomes, weights, penalties)
+    inside = [
+        outcome - math.fsum(with_all[column] * value for column, value in row.items())
+        for row, outcome in zip(rows, outcomes, strict=True)
+    ]
+    assert math.fsum(one * one for one in found) > math.fsum(one * one for one in inside)
+
+
+def test_an_observation_nothing_else_speaks_for_keeps_its_miss() -> None:
+    # A team with one game and no penalty is fitted exactly, and left out it has nothing to be
+    # fitted from. An observation of no weight was never in the fit, and its miss is as it was.
+    rows: Rows = [{("team", 1): 1.0}, {("team", 2): 1.0}, {("team", 2): 1.0}, {("team", 2): 1.0}]
+    found = left_out(rows, [10.0, 20.0, 30.0, 40.0], [1.0, 1.0, 1.0, 0.0], {})
+    assert found == pytest.approx([0.0, -10.0, 10.0, 15.0])
+    assert left_out([], [], [], {}) == []
+    with pytest.raises(FeatureError, match="a whole number of sets"):
+        left_out(rows[:3], [1.0, 2.0, 3.0], [1.0, 1.0, 1.0], {}, together=2)
 
 
 def test_the_regression_refuses_what_cannot_be_a_fit() -> None:

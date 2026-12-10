@@ -940,9 +940,9 @@ def _fit_workload(asked: Asked) -> dict[tuple[bool, int, bool, bool], Estimate]:
         )
         return [
             _Nights(
-                bool(started), int(band), bool(second), bool(third), int(games), float(minutes), float(levels)
+                bool(started), int(band), bool(second), bool(third), int(games), seconds / 60, float(levels)
             )
-            for started, band, second, third, games, minutes, levels in rows
+            for started, band, second, third, games, seconds, levels in rows
         ]
 
     nights = asked.known.weekly(("minutes by schedule", season), read)
@@ -980,8 +980,8 @@ def _fit_margin(asked: Asked) -> dict[tuple[bool, int, int], Estimate]:
         levels, margins = [start for start, _ in WORKLOAD_BANDS], [start for start, _ in MARGIN_BANDS]
         rows = asked.known.rows(queries.MINUTES_BY_MARGIN, [first, season, day, levels, margins])
         return [
-            (bool(started), int(band), int(ended), int(games), float(minutes), float(levels))
-            for started, band, ended, games, minutes, levels in rows
+            (bool(started), int(band), int(ended), int(games), seconds / 60, float(levels))
+            for started, band, ended, games, seconds, levels in rows
         ]
 
     cells = asked.known.weekly(("minutes by margin", season), read)

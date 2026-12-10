@@ -38,7 +38,14 @@ from swish.backtest.entry import (
 )
 from swish.backtest.errors import BacktestError
 from swish.backtest.market import closing_lines, scored_lines
-from swish.backtest.ranges import coverage, end_names, ends_and_parts, ends_given_minutes, thirds
+from swish.backtest.ranges import (
+    coverage,
+    end_names,
+    ends_and_parts,
+    ends_given_minutes,
+    minutes_played,
+    thirds,
+)
 from swish.backtest.scoring import (
     Compared,
     Scored,
@@ -568,6 +575,7 @@ def ranges_command(
         range_ends, parts = ends_and_parts(registry)
         projectors = [*range_ends, *parts, first_games_back(registry), new_players]
         *walked, back, new = walk_each(db, start, end, run, projectors, PLAYER_TARGETS, holdout=holdout)
+        played = minutes_played(db, walked)
     ends, (expected, *made) = walked[: len(range_ends)], walked[len(range_ends) :]
     if not ends[0].games:
         raise BacktestError(f"No finished regular season game from {start} to {end} is in the database.")
@@ -597,7 +605,6 @@ def ranges_command(
         else:
             typer.echo("  None in these games.")
     # Each count's ranges had the minutes each player went on to play been known.
-    played = ends[0].of(MINUTES)
     given = {target: ends_given_minutes([one.of(target) for one in made], played) for target in STAT_TARGETS}
     typer.echo(
         "Each count's ranges had the minutes each player went on to play been known, which leaves the "

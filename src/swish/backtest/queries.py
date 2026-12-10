@@ -142,7 +142,9 @@ LAST_GAMES_TOTALS = f"""
 """
 
 # The players on either team's roster in each game named who had played no game of an earlier season,
-# the preseason's left out. They are mostly rookies.
+# the preseason's left out, and have no totals of an earlier season on file. They are mostly rookies.
+# The totals are asked too because the box scores start in 2022-23: by the games alone, every
+# veteran would be new in that season.
 NEW_PLAYERS = """
     SELECT game.game_id, roster.player_id
     FROM known_schedule AS game
@@ -155,6 +157,11 @@ NEW_PLAYERS = """
             AND line.season < game.season
             AND line.season_type <> 'preseason'
             AND line.seconds > 0
+      )
+      AND NOT EXISTS (
+          SELECT 1
+          FROM known_player_seasons AS totals
+          WHERE totals.player_id = roster.player_id AND totals.season < game.season
       )
     ORDER BY game.game_id, roster.player_id
 """

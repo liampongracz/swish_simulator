@@ -162,7 +162,8 @@ entered. **Kept.**
 | Playing through a listing (1,268) | 4.349 | 4.342 | -0.007 | 97.0% |
 
 It did nothing on the segment it was built for and fell short of 95 percent over all, so
-**`margin_minutes` is 0.** The feature still fits the shares, and the switch turns them back on.
+**`margin_minutes` is 0.** At 0 the feature doesn't fit the shares at all (`minutes_share` in
+`swish.features.minutes` skips the fit), and at 1 it fits them and uses them again.
 
 Why the share finds so little is likely the size of what there is to find. An expected margin of
 8 points moves the chance of a game ending 20 or more apart by a few points of probability, and a

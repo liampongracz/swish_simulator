@@ -15,6 +15,7 @@ from swish.backtest.ranges import (
     ends_and_parts,
     ends_given_minutes,
     held,
+    minutes_played,
     range_ends,
     thirds,
 )
@@ -204,7 +205,10 @@ def test_the_ranges_command_says_how_often_each_range_held_what_happened(paths: 
     with visit(paths) as db:
         ends, parts = ends_and_parts(registry)
         _, *made = walk_each(db, MONDAY, SUNDAY, AFTERNOON, [*ends, *parts], PLAYER_TARGETS)[len(ends) :]
-    given = ends_given_minutes([one.of("points") for one in made], low.of(MINUTES))
+        played = minutes_played(db, made)
+    # The minutes played are read from the box scores, for everyone who played.
+    assert played == {(row.game_id, row.player_id): row.actual for row in low.of(MINUTES)}
+    given = ends_given_minutes([one.of("points") for one in made], played)
     # Last, what each count's chances were made of: the league's spread, growth and lift.
     assert lines[79].startswith("What each count's chances were made of, as the mean over the players")
     assert lines[80].split() == ["statistic", "spread", "growth", "lift"]
@@ -273,7 +277,11 @@ def test_the_ends_given_the_minutes_played_are_the_middle_of_the_counts_chances_
     rest = [
         [scored(player, "points", number, 0) for player in (11, 12, 13)] for number in (0, 24, 1, 1, 0, 0)
     ]
-    minutes = [scored(11, MINUTES, 24, 30), scored(12, MINUTES, 24, 10), scored(13, MINUTES, 24, 20)]
+    minutes: dict[tuple[str, int | None], float] = {
+        (MONDAY_GAME, 11): 30.0,
+        (MONDAY_GAME, 12): 10.0,
+        (MONDAY_GAME, 13): 20.0,
+    }
     ends = ends_given_minutes([rates, spreads, growths, *rest], minutes)
     # The third has no growth, so he is left out.
     assert [[row.player_id for row in end] for end in ends] == [[11, 12]] * 4

@@ -124,6 +124,12 @@ def test_new_players_are_those_with_no_game_of_an_earlier_season(paths: Paths) -
         (game, player) for game in (MONDAY_GAME, WEDNESDAY_GAME) for player in NEW
     }
     assert {row.projected for row in new.rows} == {1.0}
+    # One of them has the totals of an earlier season on file, as a veteran has of the seasons
+    # before the box scores start. He is no longer new.
+    add_player_season(paths, RUI, 2023, 1800.0)
+    with visit(paths) as db:
+        [new] = walk_each(db, MONDAY, SUNDAY, AFTERNOON, [new_players], [MINUTES])
+    assert {row.player_id for row in new.rows} == NEW - {RUI}
 
 
 def test_the_stats_command_scores_each_statistic_against_the_season_average_and_the_last_five(
