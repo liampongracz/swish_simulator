@@ -35,8 +35,8 @@ def test_the_minutes_at_a_share_of_games_are_the_projected_plus_the_miss_there()
 
 def test_the_minutes_drawn_are_as_likely_as_each_other_and_keep_the_projected_as_their_mean() -> None:
     drawn = drawn_minutes(30.0, EVEN)
-    # The middle of each twentieth of the games: 2.5 percent, 7.5 percent and so on.
-    assert len(drawn) == DRAWS and drawn[0] == 20.5 and drawn[-1] == 39.5
+    # The middle of each hundredth of the games: half a percent, a percent and a half and so on.
+    assert len(drawn) == DRAWS == 100 and drawn[0] == 20.1 and drawn[-1] == 39.9
     assert sum(drawn) / DRAWS == pytest.approx(30.0)
     # A player near the floor can't miss far below it, so the draws are moved to keep his mean.
     low = drawn_minutes(4.0, EVEN)

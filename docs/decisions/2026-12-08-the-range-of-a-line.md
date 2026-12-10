@@ -10,9 +10,14 @@ The ranges of points are too narrow, by about 5 points. `miss_scale` stays as it
 each count is since fitted against a player's rate as it stood before each game, which was aimed at
 that and didn't move it. Two tables added to the command then showed two causes, about half each,
 and each now has its own part of the model: points are made in ones, twos and threes, and a count
-grows faster than a player's minutes when he plays more than usual. Both are still to be judged on
-the season. What it showed is under "On 2024-25", "On 2024-25, refitted" and "On 2024-25, by
-minutes and by thirds" below.
+grows faster than a player's minutes when he plays more than usual. What it showed is under "On
+2024-25", "On 2024-25, refitted" and "On 2024-25, by minutes and by thirds" below.
+
+**With those two, points hold 46.7 and 76.7 percent, 0.3 short of the 3 points.** The makes did
+their part and are kept: with the minutes known, points hold 49.3 and 78.9. The lift did little of
+its own. A probe of the walk found why: the minutes drawn left out the nights cut short and run
+long, and the lift was fitted too low. Both are changed, under "On 2024-25, with the makes and the
+lift", and are still to be judged on the season.
 
 ## What the design asks for
 
@@ -52,7 +57,8 @@ those chances.
   fall a long way and can't rise far. The bands are under 12 minutes, 12 to 19, 20 to 27, and 28
   or more.
 - **As percents, not as one spread.** For each band the feature gives the miss at every fifth
-  percent of the games, from the 5th to the 95th. A single spread would need a shape to go with
+  percent of the games, from the 5th to the 95th, and since 2026-12-09 at each percent below the
+  5th and above the 95th too. A single spread would need a shape to go with
   it, and there is no reason to think minutes misses have one of the usual ones: a player who
   leaves hurt or sits out a blowout misses by far more than chance would have it. The percents
   take the misses as they fell.
@@ -99,18 +105,19 @@ every run, and the simulator can draw from the same chances when it needs whole 
 
 1. A player's projected minutes are the baseline's.
 2. The misses of his band, added to them and held between none and 48, give the minutes he may
-   play. Twenty of them, each as likely as the next, stand in for the rest. They are moved together
-   so that their mean is his projected minutes.
-3. At each of the twenty, the count expected is his rate times those minutes, and its spread is the
-   statistic's curve. Where the statistic has a lift, the count expected is also multiplied by
-   those minutes over his projected minutes, to the power of the lift, and the twenty are then
+   play. A hundred of them, each as likely as the next, stand in for the rest: the middle of each
+   hundredth of his games. They were twenty until 2026-12-09. They are moved together so that their
+   mean is his projected minutes.
+3. At each of the hundred, the count expected is his rate times those minutes, and its spread is
+   the statistic's curve. Where the statistic has a lift, the count expected is also multiplied by
+   those minutes over his projected minutes, to the power of the lift, and the hundred are then
    moved together so that their mean is still his rate times his projected minutes.
 4. The chance of each whole count is the negative binomial's with that mean and spread. Where the
    curve gives a spread no wider than a Poisson count's, it is the Poisson's.
 5. Points are made in ones, twos and threes. It is the number of makes that is negative binomial,
    each make is a free throw, a two or a three with the league's shares, and the makes are as many
    and as spread as give the points the mean and the spread of steps 3 and 4.
-6. The chance of a count is its mean chance over the twenty.
+6. The chance of a count is its mean chance over the hundred.
 
 What was chosen:
 
@@ -328,7 +335,7 @@ right there, and around his expected minutes the range is too narrow.
   that. It is held between minus one and one, and minutes under one count as one.
 - **The spread is then fitted around the lifted counts,** so the two don't count the same misses
   twice.
-- **The line stays the average.** The counts expected at the twenty minutes are moved together so
+- **The line stays the average.** The counts expected at the minutes drawn are moved together so
   that their mean is his rate times his projected minutes. The lift changes how far a count may
   fall, not where it is expected.
 - **Nothing is assumed.** A statistic whose count grows just as the minutes do is fitted a lift of
@@ -347,6 +354,98 @@ each third. The lift is right if the ranges proper then hold what the ranges giv
 The command also has the minutes' own ranges by thirds now, as the minutes' ranges hold 50.0 and
 79.6 percent over everyone and could still be too wide for some and too narrow for others.
 
+## On 2024-25, with the makes and the lift
+
+`swish backtest ranges --from 2024-10-22 --to 2025-04-13` in dev on 2026-12-09, with feature set
+`fs_123dd1ab9d69`, which has `lumps` and `lifts` on: the same 1,230 games and 26,145 lines.
+
+| Statistic | In the 50% range | Below | Above | In the 80% range | Below | Above |
+| --- | --- | --- | --- | --- | --- | --- |
+| Minutes | 50.0% | 28.0% | 22.1% | 79.6% | 11.4% | 9.1% |
+| Points | 46.7% | 27.0% | 26.3% | 76.7% | 12.4% | 10.9% |
+| Rebounds | 48.8% | 25.9% | 25.2% | 78.6% | 10.7% | 10.6% |
+| Assists | 50.2% | 25.0% | 24.9% | 79.9% | 10.1% | 10.1% |
+| Threes | 49.0% | 25.4% | 25.6% | 78.9% | 10.3% | 10.8% |
+| Steals | 49.0% | 24.4% | 26.5% | 79.1% | 9.8% | 11.1% |
+| Blocks | 49.9% | 25.4% | 24.7% | 79.7% | 10.2% | 10.1% |
+| Turnovers | 50.1% | 24.9% | 25.0% | 79.8% | 9.9% | 10.2% |
+
+Each count's ranges had the minutes each player went on to play been known:
+
+| Statistic | In the 50% range | Below | Above | In the 80% range | Below | Above |
+| --- | --- | --- | --- | --- | --- | --- |
+| Points | 49.3% | 24.9% | 25.8% | 78.9% | 10.6% | 10.5% |
+| Rebounds | 49.5% | 24.6% | 25.9% | 79.8% | 9.7% | 10.4% |
+| Assists | 50.4% | 23.9% | 25.7% | 80.4% | 9.5% | 10.1% |
+| Threes | 49.8% | 24.4% | 25.8% | 79.6% | 9.8% | 10.6% |
+| Steals | 49.0% | 24.0% | 27.0% | 79.2% | 9.6% | 11.2% |
+| Blocks | 49.9% | 25.2% | 24.9% | 79.8% | 10.1% | 10.1% |
+| Turnovers | 50.0% | 24.5% | 25.5% | 79.8% | 9.8% | 10.5% |
+
+And points by how many the baseline expected of a player:
+
+| Third | As given, 50% | As given, 80% | Given minutes, 50% | Below | Given minutes, 80% | Below |
+| --- | --- | --- | --- | --- | --- | --- |
+| Lowest | 46.2% | 76.0% | 48.8% | 25.9% | 78.6% | 11.0% |
+| Middle | 45.1% | 75.9% | 48.9% | 24.6% | 78.6% | 10.7% |
+| Highest | 48.9% | 78.2% | 50.1% | 24.2% | 79.5% | 10.0% |
+
+The league's makes were 28.9 percent free throws, 49.1 percent twos and 22.0 percent threes. The
+lifts fitted were 0.119 for points, 0.028 for rebounds, 0.033 for assists, 0.178 for threes, 0.090
+for steals, 0.094 for blocks and -0.190 for turnovers.
+
+- **The makes are kept.** With the minutes known, points hold 49.3 and 78.9 percent, from 47.7 and
+  77.4, and each third is within 1.4 points. The lowest third went from 45.6 and 75.8 to 48.8 and
+  78.6, and the share of it below the 80 percent range from 14.0 percent to 11.0.
+- **The lift did little.** Points still lose 2.6 and 2.2 points between the two tables, where they
+  lost 2.6 and 2.9. Without it they would hold 45.8 and 75.7, so it is worth 0.9 and 1.0.
+- **Points are 0.3 short of the rule,** at 46.7 and 76.7 percent, from 45.1 and 74.5. The minutes
+  and the other six statistics pass.
+
+**A probe of the walk said why.** A script run once in dev on the same dates, which walked them as
+the command does and kept each player's projected minutes, misses and what his chances were made
+of. It is not in the repository. It showed three things.
+
+1. **The minutes drawn were too few to reach the ends.** Twenty draws put the lowest at 2.5
+   percent of a player's games and the highest at 97.5, each read off a line through the 5th and
+   10th percents or the 90th and 95th. The minutes played went past the lowest draw 3.0 to 4.9
+   percent of the time by band, and past the highest 2.6 to 4.3 percent, where 2.5 should. Between
+   the 5th and the 95th they fell 88.8 to 91.0 percent of the time, so the percents themselves were
+   right. The minutes played were spread 6.04, 6.70, 6.23 and 5.66 minutes around their mean in
+   the four bands, and the draws 5.37, 6.22, 5.79 and 4.80: a tenth narrower.
+2. **The lift was fitted too low.** Fitted again on the walk's own misses, against how far the
+   minutes played were from the baseline's projection, points asked for 0.082 more, 0.20 in all,
+   and threes for 0.119 more. The feature's fit is over every line, and the lines that weigh most
+   in it are those farthest from a player's usual minutes, which are a fringe player's: a man who
+   usually plays three minutes at the end of a game and plays twenty. Fitted on his kind alone,
+   those who usually play under 12 minutes, the lift of points is 0.025. Fitted on the rest it is
+   0.196, which is what the walk asked for, and 0.263 for threes.
+3. **Neither is the whole of it.** With the lift the walk asked for, points would have held 47.4
+   and 77.4 percent. With every miss of the minutes a fifth wider, which is more than the ends
+   lack, they would have held 49.0 and 79.0, as they do given the minutes.
+
+"So it is not the draw", above, was wrong in part. The reasoning held for a draw too narrow
+throughout. One that is right in the middle and short at the ends costs the count with the most
+of its spread in single nights, and on a made-up scorer with ends as heavy as these, twenty draws
+held 49.3 and 78.8 percent where a hundred held 50.1 and 80.1.
+
+**What was changed for it.**
+
+- **The misses at each percent of the lowest five and the highest five (B1, version 5),** beside
+  every fifth percent. A band has thousands of games, so its first percent stands on a hundred
+  or so.
+- **A hundred draws** in `swish.models.ranges`, the middle of each hundredth of a player's games,
+  which reach those percents. The ranges of the minutes themselves are read off the same percents
+  as before and don't change.
+- **The lift is fitted on the lines of players who usually play 12 minutes or more (C12, version
+  9),** `LIFT_LEAST_USUAL` in `swish.features.box_rates`. The spread is still fitted on every
+  line, around the counts expected with that lift, and every player's count is given it.
+
+**How it is judged.** The same command. Points should hold within 3 points of 50 and 80 percent,
+and the ranges proper should be nearer the ranges given the minutes than 2.6 and 2.2. From the
+probe and the made-up scorer, about 48 and 78.5 are expected. What would still be missing is
+where the minutes' ranges sit, which is below.
+
 ## What is left out for now
 
 - **The baseline's own misses** in place of the stand-ins, once the live system has saved its
@@ -358,5 +457,8 @@ The command also has the minutes' own ranges by thirds now, as the minutes' rang
 - **A player's own makes.** The shares of ones, twos and threes are the league's.
 - **Where the minutes' ranges sit.** They are the right width and a little high: 28.0 percent of
   the minutes played fell below the 50 percent range and 22.1 percent above. The baseline's minutes
-  run a little high, as its points do, by 0.14 a game.
+  run a little high, as its points do, by 0.14 a game. It is the starters': those projected for 28
+  minutes or more played 1.09 fewer on average, and the other bands were within 0.3.
+- **A lift by how much a player plays.** One lift serves everyone. The walk's own misses asked for
+  more of it in the middle third of scorers than in the lowest or the highest.
 - **Ranges by tier of minutes.** The design lists bias by minutes tier as a diagnostic.

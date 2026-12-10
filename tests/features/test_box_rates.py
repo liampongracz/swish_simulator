@@ -12,6 +12,7 @@ from swish.features import Context, build_context, read_registry
 from swish.features.arithmetic import games_ago, layered, recency_weights, tally
 from swish.features.box_rates import (
     AT_A_TIME,
+    LIFT_LEAST_USUAL,
     LIFTS,
     LUMPS,
     STATS,
@@ -351,6 +352,20 @@ def test_the_leagues_lift_is_fitted_first_and_the_spread_around_it(paths: Paths)
     assert lifted.number("C12", lift_of("rebounds")) != lifted.number("C12", lift_of("points"))
     # With the spreads off there is no lift either.
     assert build(paths, lifts=1.0, spreads=0.0).number("C12", lift_of("points")) is None
+
+
+def test_a_player_of_few_usual_minutes_says_nothing_of_the_lift(paths: Paths) -> None:
+    this_season(paths)
+    # Austin plays 6 minutes and then 24, four times his usual, and scores far more for each of them.
+    add_box_line(paths, "0022500540", AUSTIN, LAKERS, 6, points=1)
+    add_box_line(paths, "0022500550", AUSTIN, LAKERS, 24, points=20)
+    # His is the only line apart from its player's usual minutes, and 6 is under the 12 a lift is
+    # fitted from, so there is no lift. The spread is still of his lines with the rest.
+    lifted = build(paths, lifts=1.0)
+    assert LIFT_LEAST_USUAL == 12.0 and lifted.number("C12", lift_of("points")) == 0.0
+    [value] = [value for value in lifted.of("C12") if value.name == spread_of("points")]
+    assert value.sample == 5.0
+    assert lifted.number("C12", spread_of("points")) == build(paths).number("C12", spread_of("points"))
 
 
 def test_the_shares_of_the_leagues_makes_are_given_for_the_points(paths: Paths) -> None:

@@ -33,7 +33,8 @@ before that game, worked out through the same three layers from his earlier game
 - The lift of each count: how much faster than his minutes a player's count grows when he plays
   more than he has been playing. A count that grew just as his minutes did would have a lift of
   none. With a lift of 0.3, a player who plays twice his usual minutes does 2 to the power of 1.3
-  times his usual count, and the spread is fitted around that.
+  times his usual count, and the spread is fitted around that. It is fitted on the lines of the
+  players who usually play 12 minutes or more.
 """
 
 from collections import defaultdict
@@ -72,6 +73,11 @@ LUMPED = ("points",)
 LEAST_MINUTES = 1.0
 # A lift is held within this much of none.
 MOST_LIFT = 1.0
+# A lift is fitted on the lines of players whose usual minutes were at least this many. A player of
+# fewer plays the ends of games already decided, and what he does for each of those minutes says
+# little of a night he plays more: on 2024-25 the lift of points was 0.03 on his lines and 0.20 on
+# the rest, and it is the rest's that the baseline's own misses of minutes asked for.
+LIFT_LEAST_USUAL = 12.0
 # The number in C12's entry for whether a player with no game of last season is pulled toward what
 # rookies at his draft slot have done (P5), where it is known, and not toward the league's rate: 1
 # for yes, 0 for no.
@@ -342,8 +348,8 @@ def _spreads(asked: Asked) -> tuple[Spread | None, ...] | None:
     The season before last is read for that and is not itself fitted on.
 
     Where the registry has ``lifts`` in use, each statistic's lift is fitted first, on the lines of
-    the players with minutes to call usual, and the spread is of the misses from the counts
-    expected with that lift.
+    the players whose usual minutes were ``LIFT_LEAST_USUAL`` or more, and the spread is of every
+    line's miss from the count expected with that lift.
     """
     season, half_life = asked.game.season, asked.settings.half_life_games
     prior_k, ks = asked.tuned(PRIOR_K), tuple(asked.tuned(k_of(stat)) for stat in STATS)
@@ -362,12 +368,15 @@ def _spreads(asked: Asked) -> tuple[Spread | None, ...] | None:
         )
         usual = usual_minutes(player, played_in, minutes, half_life=half_life)
         apart = np.where(np.isnan(usual), 0.0, past_usual(minutes, np.nan_to_num(usual, nan=1.0)))
+        regular = np.nan_to_num(usual, nan=0.0) >= LIFT_LEAST_USUAL
         found = []
         for column in range(len(STATS)):
-            use = fitted_on & ~np.isnan(stood[:, column])
-            expected, lift = stood[use, column] * minutes[use], 0.0
+            line = stood[:, column] * minutes
+            use = fitted_on & ~np.isnan(line)
+            expected, lift = line[use], 0.0
             if lifts:
-                lift = fit_lift(expected, counts[use, column], apart[use]) or 0.0
+                regulars = use & regular
+                lift = fit_lift(line[regulars], counts[regulars, column], apart[regulars]) or 0.0
                 expected = expected * np.exp(lift * apart[use])
             fitted = fit_spread(expected, counts[use, column])
             found.append(None if fitted is None else replace(fitted, lift=lift))

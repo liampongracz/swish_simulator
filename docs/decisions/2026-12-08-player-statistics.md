@@ -10,7 +10,9 @@ which is better on all seven, and gave each statistic a k of its own: 125 minute
 rebounds, assists, threes and blocks, 250 for turnovers and 500 for steals. What the season and the
 tunes showed is under "On 2024-25" and "The two pulls, tuned" below. **With them, six of the seven
 pass,** which is under "On 2024-25, tuned". Blocks are 0.002 short of the season average and are
-left for step 1.5b's priors, as are the new players, who still miss on four statistics.
+left for step 1.5b's priors, as are the new players, who still miss on four statistics. **With the
+priors of step 1.5b six of the seven still pass and blocks tie the season average,** which is under
+"On 2024-25, with the priors" and is where step 1.5 stands.
 
 ## What the design asks for
 
@@ -302,9 +304,53 @@ helped and didn't cure it, as a new player is still started from the rate of the
 minute. The first of step 1.5b's priors, [the draft slot](2026-12-09-the-draft-slot.md), is for
 that.
 
+## On 2024-25, with the priors
+
+`swish backtest stats --from 2024-10-22 --to 2025-04-13` in dev on 2026-12-09, with feature set
+`fs_123dd1ab9d69`: the draft slot, size and the role cluster as priors and age switched off, as
+step 1.5b settled them. Each has its own note: [the draft slot](2026-12-09-the-draft-slot.md),
+[size](2026-12-09-size.md), [age and experience](2026-12-09-age-and-experience.md) and
+[the role cluster](2026-12-09-the-role-cluster.md). The same 1,230 games and 26,145 lines.
+
+| Statistic | Season average | Last five games | Baseline | Baseline's bias | Better than the season average | Better than the last five |
+| --- | --- | --- | --- | --- | --- | --- |
+| Points | 4.683 | 4.823 | 4.512 | +0.084 | 100.0% | 100.0% |
+| Rebounds | 1.948 | 2.015 | 1.876 | +0.052 | 100.0% | 100.0% |
+| Assists | 1.351 | 1.398 | 1.316 | +0.014 | 100.0% | 100.0% |
+| Threes | 0.893 | 0.932 | 0.884 | -0.005 | 100.0% | 100.0% |
+| Steals | 0.721 | 0.749 | 0.705 | -0.025 | 100.0% | 100.0% |
+| Blocks | 0.516 | 0.522 | 0.515 | +0.022 | 62.5% | 100.0% |
+| Turnovers | 0.901 | 0.929 | 0.874 | +0.004 | 100.0% | 100.0% |
+
+**Six of the seven pass, and blocks tie.** Blocks are 0.001 better than the season average (-0.003
+to +0.002), where they were 0.002 worse, and that is still inside what the resamples can tell
+apart. The other six are each a little better than they were tuned, points by 0.013, and the
+points' bias is 0.084 high, from 0.143.
+
+**Returning players** (2,643 lines): all seven are better than the season average in 99 percent of
+resamples or more. Blocks are better than the last five games in 72.9 percent, and the other six in
+every one.
+
+**New players** (3,215 lines):
+
+| Statistic | Season average | Last five games | Baseline | Baseline's bias | Better than the season average | Better than the last five |
+| --- | --- | --- | --- | --- | --- | --- |
+| Points | 3.959 | 3.913 | 3.725 | +0.014 | 100.0% | 100.0% |
+| Rebounds | 1.840 | 1.866 | 1.703 | -0.101 | 100.0% | 100.0% |
+| Assists | 1.092 | 1.094 | 1.068 | -0.013 | 98.1% | 99.2% |
+| Threes | 0.716 | 0.741 | 0.731 | -0.005 | 0.7% | 90.1% |
+| Steals | 0.593 | 0.612 | 0.596 | -0.005 | 24.1% | 99.9% |
+| Blocks | 0.433 | 0.443 | 0.444 | +0.013 | 0.1% | 39.8% |
+| Turnovers | 0.772 | 0.797 | 0.763 | +0.010 | 91.7% | 100.0% |
+
+Points, rebounds and assists pass, where points and rebounds did. The points no longer run high:
+their bias is 0.014, from 0.497. Threes and blocks are closer to the season average than they were,
+by 0.023 and 0.014, and are still worse than it, by 0.016 and 0.010. A new player's season average
+is of few games, and for the two rarest counts it is still the better guess than the league's
+players like him.
 
 ## What is left out for now
 
-- The priors of step 1.5b and the spread of step 1.5c, as above.
+- Blocks, which tie the season average and don't beat it, and the new players' threes and blocks.
 - A k below 125 for the five statistics that were best at the lowest value tried.
 - The line's dependence on teammates, opponent and pace.

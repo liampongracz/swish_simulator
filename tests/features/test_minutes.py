@@ -12,6 +12,7 @@ from swish.db import visit
 from swish.features import Context, build_context, read_registry
 from swish.features.leaks import check
 from swish.features.minutes import (
+    MISS_PERCENTS,
     NEW_PLAYER,
     Standing,
     deep_group,
@@ -702,7 +703,9 @@ def test_a_miss_is_how_far_minutes_fell_from_the_mean_of_the_last_five_games(pat
     # His fourth and fifth games had three and four before them, whose means are 25 and 27.5. Two
     # games are too few for their band, and his first three had too few before them to count.
     names = {value.name for value in context.of("B1") if value.name.startswith("miss_")}
-    assert names == {miss_at("28_or_more", percent) for percent in range(5, 100, 5)}
+    # Every fifth percent from the 5th to the 95th, and each one below and above those.
+    assert names == {miss_at("28_or_more", percent) for percent in MISS_PERCENTS}
+    assert len(MISS_PERCENTS) == 27 and MISS_PERCENTS[:6] == (1, 2, 3, 4, 5, 10)
 
 
 def test_the_misses_are_multiplied_by_the_registrys_scale_and_left_out_at_none(paths: Paths) -> None:
@@ -730,6 +733,9 @@ def test_a_bands_misses_are_taken_from_their_own_mean_and_are_as_of_the_latest_m
     assert context.number("B1", miss_at("28_or_more", 50)) == -0.25
     assert context.number("B1", miss_at("28_or_more", 5)) == -10.25
     assert context.number("B1", miss_at("28_or_more", 95)) == pytest.approx(9.75 + 0.05 * 5)
+    # The first percent is still the lowest of the 20, and the 99th is most of the way to the highest.
+    assert context.number("B1", miss_at("28_or_more", 1)) == -10.25
+    assert context.number("B1", miss_at("28_or_more", 99)) == pytest.approx(9.75 + 0.81 * 5)
 
 
 def test_the_bands_of_expected_minutes_and_the_names_of_their_values() -> None:
