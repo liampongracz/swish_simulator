@@ -13,7 +13,7 @@ import pytest
 
 from swish.common import Environment, FeaturesSettings, Paths
 from swish.db import visit
-from swish.features import FeatureError, Value, leaks, queries, read_registry
+from swish.features import FeatureError, Value, build_context, leaks, queries, read_registry
 from swish.features.define import Asked, Build
 from swish.features.known import Known
 from swish.features.leaks import PAST_THE_CUTOFF, THE_MARKET, Checked, Forgotten, check, check_scratch
@@ -174,6 +174,26 @@ def test_no_registered_feature_reads_the_market_or_past_the_cutoff(paths: Paths,
         assert table.gone + table.emptied > 0, f"The made-up database has no later rows of {table.table}."
 
 
+def test_a_postponement_not_yet_known_changes_no_feature(paths: Paths) -> None:
+    # Denver's game of the 18th was postponed. At noon on the 18th nobody knew, so Denver comes into
+    # the game of the 20th on one day's rest and not on three. The table's own rest for that game was
+    # worked out later, knowing, and the check takes it out.
+    noon = eastern(date(2026, 1, 18), 12)
+    registry = read_registry(repo_registry())
+    with visit(paths) as db:
+        [(stored,)] = db.execute(
+            "SELECT rest_days FROM core.team_games WHERE game_id = ? AND team_id = ?", [GAME, NUGGETS]
+        ).fetchall()
+        context = build_context(db, paths, registry, GAME, noon, cached=False)
+    rest = {value.team_id: value.number for value in context.of("G1") if value.name == "rest_days"}
+    assert (stored, rest[NUGGETS]) == (4, 2.0)
+    found = check(paths, registry, noon, [GAME])
+    assert found.leaks == ()
+    # Every team's row from the 18th on but one: the Knicks had no game before the 18th, so their
+    # row of that day's postponed game had no rest stored and nothing to lose.
+    assert Forgotten("core.team_games", gone=0, emptied=15) in found.forgotten
+
+
 # What the check forgets.
 
 
@@ -182,7 +202,8 @@ def test_the_check_forgets_what_was_learned_after_the_cutoff_table_by_table(path
         # The three games of the 20th and the one of the 22nd were final, and the one of the 23rd was
         # postponed. The game of the 25th was only ever scheduled, so it had nothing to forget.
         Forgotten("core.games", gone=0, emptied=5),
-        Forgotten("core.team_games", gone=0, emptied=8),
+        # Each of those six games has two teams, and each team's row had its stored rest to lose.
+        Forgotten("core.team_games", gone=0, emptied=12),
         Forgotten("core.player_games", gone=3, emptied=0),
         Forgotten("core.stints", gone=2, emptied=0),
         Forgotten("pregame.injury_reports", gone=1, emptied=0),
@@ -220,7 +241,9 @@ def test_forgetting_takes_nothing_that_was_known_and_everything_that_was_not(pat
     assert every_view(paths, MUCH_LATER) == known_then
 
 
-def test_a_game_not_yet_played_is_left_on_the_schedule_with_its_rest_and_no_result(paths: Paths) -> None:
+def test_a_game_not_yet_played_is_left_on_the_schedule_with_no_result_and_no_stored_rest(
+    paths: Paths,
+) -> None:
     check_scratch(paths, read_registry(repo_registry()), CUTOFF)
     with visit(paths) as db:
         games = db.execute(
@@ -247,7 +270,15 @@ def test_a_game_not_yet_played_is_left_on_the_schedule_with_its_rest_and_no_resu
     ]
     assert all(row[8] is not None for row in games)
     # The Lakers played the night before, and Denver last played on the 16th.
-    assert teams == [(LAKERS, 1, True, None, None, None), (NUGGETS, 4, False, None, None, None)]
+    # The stored rest goes with the box score: it was worked out knowing which later games were
+    # postponed. The reader works a team's rest out itself, from the schedule as it was known.
+    assert teams == [(LAKERS, None, None, None, None, None), (NUGGETS, None, None, None, None, None)]
+    with visit(paths) as db, Known(db, CUTOFF) as known:
+        assert known.rows(
+            "SELECT team_id, rest_days, is_back_to_back FROM known_team_schedule WHERE game_id = ? "
+            "ORDER BY is_home",
+            [GAME],
+        ) == [(LAKERS, 1, True), (NUGGETS, 4, False)]
     assert before == [("final", 110, 4), ("postponed", None, None), ("final", 110, 4)]
 
 
@@ -283,7 +314,7 @@ def test_with_no_games_named_the_check_takes_the_days_games_still_to_tip(paths: 
 def test_a_cutoff_after_everything_in_the_database_leaves_nothing_to_forget(paths: Paths) -> None:
     found = check(paths, read_registry(repo_registry()), MUCH_LATER, [])
     assert found.rows_forgotten == 0
-    assert checked(paths).rows_forgotten == 26
+    assert checked(paths).rows_forgotten == 30
 
 
 # Every table the reader reads has a rule.
@@ -361,6 +392,8 @@ def test_a_feature_that_reaches_round_the_reader_for_a_price_is_caught(
 LEAKY_VIEWS = [
     ("core.games", "SELECT game_id FROM core.games WHERE status = 'final'"),
     ("core.team_games", "SELECT game_id FROM core.team_games WHERE points IS NOT NULL"),
+    # The rest the parser stored, worked out knowing which later games were postponed.
+    ("core.team_games", "SELECT game_id FROM core.team_games WHERE rest_days IS NOT NULL"),
     ("core.player_games", "SELECT game_id FROM core.player_games"),
     ("core.stints", "SELECT game_id FROM core.stints"),
     ("pregame.injury_reports", "SELECT game_id FROM pregame.injury_reports"),

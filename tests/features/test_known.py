@@ -14,8 +14,13 @@ from swish.common import Paths
 from swish.db import visit
 from swish.features import FeatureError, queries
 from swish.features.known import VIEWS, Known, results_through, views_named
+from swish.parsers.builders import schedule_context
+from swish.parsers.builders.schedule_context import miles_between
+from swish.parsers.seeds import venues
 from tests.features.helpers import (
     CELTICS,
+    HEAT,
+    HOME_OF,
     KNICKS,
     LAKERS,
     NUGGETS,
@@ -205,6 +210,62 @@ def test_a_game_counts_as_postponed_only_once_its_day_has_passed(paths: Paths) -
     ):
         assert known_rows(paths, cutoff, sql) == [(postponed,)]
         assert known_rows(paths, cutoff, team_sql) == [(postponed,)]
+
+
+def test_a_teams_rest_and_travel_count_a_postponed_game_until_its_day_has_passed(paths: Paths) -> None:
+    add_game(paths, "0022500590", date(2026, 1, 17), LAKERS, KNICKS)
+    add_game(paths, "0022500610", date(2026, 1, 19), LAKERS, CELTICS, status="postponed")
+    add_game(paths, "0022500615", GAME_DAY, LAKERS, NUGGETS, status="scheduled")
+    columns = "rest_days, is_back_to_back, travel_miles, tz_shift_hours"
+    sql = f"SELECT {columns} FROM known_team_schedule WHERE game_id = '0022500615' AND team_id = {LAKERS}"
+    with visit(paths) as db:
+        arenas = venues(db)
+        stored = db.execute(
+            f"SELECT {columns} FROM core.team_games WHERE game_id = '0022500615' AND team_id = ?", [LAKERS]
+        ).fetchall()
+    boston, new_york, denver = (arenas.get(HOME_OF[team]) for team in (CELTICS, KNICKS, NUGGETS))
+    assert boston is not None and new_york is not None and denver is not None
+
+    # Until 6:00 AM on the 20th nobody knew that the game of the 19th wasn't played: the Lakers come
+    # from Boston on the second night of a back-to-back.
+    assert known_rows(paths, eastern(GAME_DAY, 5, 59, 59), sql) == [
+        (1, True, miles_between(boston, denver), -2)
+    ]
+    # From then on they come from New York, where they played on the 17th.
+    from_new_york = [(3, False, miles_between(new_york, denver), -2)]
+    assert known_rows(paths, eastern(GAME_DAY, 6), sql) == from_new_york
+    # The table's own columns only ever say the second, which is why the view doesn't read them.
+    assert stored == from_new_york
+
+
+def test_the_views_rest_and_travel_are_the_tables_once_every_postponement_is_known(paths: Paths) -> None:
+    # Five teams over three weeks: games at one o'clock and at night, two postponed, one with no tip
+    # time yet, a preseason game, and a second season.
+    days = [date(2026, 1, 1) + timedelta(days=day) for day in range(21)]
+    teams = (LAKERS, NUGGETS, KNICKS, CELTICS, HEAT)
+    add_game(paths, "0012500001", date(2025, 10, 10), LAKERS, HEAT, season_type="preseason")
+    add_game(paths, "0022400001", date(2025, 1, 5), KNICKS, LAKERS, season=2024)
+    for number, day in enumerate(days):
+        away, home = teams[number % 5], teams[(number * 2 + 1) % 5]
+        if away != home:
+            status = "postponed" if number in (4, 11) else "final" if number < 15 else "scheduled"
+            add_game(paths, f"00225{number:05d}", day, away, home, status=status, tip_hour=13 + number % 9)
+    with visit(paths) as db:
+        db.execute("UPDATE core.games SET tip_at = NULL WHERE game_id = '0022500018'")
+    schedule_context.build(paths)
+
+    columns = "game_id, team_id, rest_days, is_back_to_back, travel_miles, tz_shift_hours"
+    with visit(paths) as db:
+        stored = db.execute(f"SELECT {columns} FROM core.team_games ORDER BY game_id, team_id").fetchall()
+    seen = known_rows(
+        paths,
+        eastern(date(2026, 3, 1), 12),
+        f"SELECT {columns} FROM known_team_schedule ORDER BY game_id, team_id",
+    )
+    assert seen == stored
+    miles = [row[4] for row in stored if row[4] is not None]
+    assert sum(one > 0 for one in miles) > 10
+    assert {row[5] for row in stored} >= {-3, -2, 0, 2, 3}
 
 
 def test_no_view_carries_when_or_from_where_a_row_was_loaded(paths: Paths) -> None:

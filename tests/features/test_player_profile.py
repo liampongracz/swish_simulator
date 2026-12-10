@@ -20,6 +20,7 @@ from tests.features.helpers import (
     add_roster_spell,
     database,
     eastern,
+    finish_game,
     repo_registry,
 )
 
@@ -155,6 +156,13 @@ def test_last_seasons_games_count_for_half_and_a_game_of_monday_waits_a_week(pat
 
 def test_position_scores_read_nothing_from_after_the_cutoff(paths: Paths) -> None:
     five_by_rebounds(paths)
+    # Tonight's game is played, and one after it. In each the smallest of the five rebounds like the
+    # largest, which would move every player's scores.
+    finish_game(paths, GAME)
     played(paths, GAME, 11, rebounds=20)
+    add_game(paths, "0022500630", date(2026, 1, 22), LAKERS, CELTICS)
+    played(paths, "0022500630", 11, rebounds=20)
     found = check(paths, read_registry(repo_registry()), AFTERNOON)
-    assert found.leaks == () and found.rows_forgotten > 0
+    assert found.leaks == ()
+    # Both games' results were there to forget, and both lines.
+    assert found.forgot("core.games") == 2 and found.forgot("core.player_games") == 2

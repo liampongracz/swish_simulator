@@ -261,7 +261,7 @@ def test_the_season_being_played_is_neither_fitted_on_nor_makes_a_rookie_a_veter
 def test_the_draft_slot_reads_nothing_from_after_the_cutoff(paths: Paths) -> None:
     season_of(paths, HIGH_PICK, 2025, 1500, 900, 21)
     found = check(paths, read_registry(repo_registry()), AFTERNOON)
-    assert found.leaks == () and found.rows_forgotten > 0
+    assert found.leaks == () and found.forgot("ref.player_seasons") > 0
 
 
 # The prior of a rookie's rates.

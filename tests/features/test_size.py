@@ -217,7 +217,7 @@ def test_size_reads_nothing_from_after_the_cutoff(paths: Paths) -> None:
     add_player(paths, 308, height=84, weight=260)
     season_of(paths, 308, 2025, 3000, blocks=0.0)
     found = check(paths, read_registry(repo_registry()), AFTERNOON)
-    assert found.leaks == () and found.rows_forgotten > 0
+    assert found.leaks == () and found.forgot("ref.player_seasons") > 0
 
 
 # The prior of a player's rates.

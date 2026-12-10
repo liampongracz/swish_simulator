@@ -664,6 +664,7 @@ def _fit_shifts(asked: Asked, team_id: int) -> Shifts:
     for each season. Each shift is pulled by k games toward its prior: the regular's minutes times the
     player's share of the room that the regular's teammates have below their ceilings, each
     teammate's room counted by how often he enters and by how far he plays the regular's positions.
+    The prior is never more than the player's own room, nor more than the minutes handed out.
     """
     game, k = asked.game, fits.penalty_of(asked)
     half_life, offseason = asked.settings.half_life_games, asked.tuned("offseason_games")
@@ -723,7 +724,12 @@ def _fit_shifts(asked: Asked, team_id: int) -> Shifts:
             # The room of everyone but the regular himself, each by how often he enters. The shift is
             # for a game the player enters, so his own room counts whole.
             pool = math.fsum(enters[other] * takes[other, regular] for other in usual if other != regular)
-            priors[regular] = share * usual[regular] * takes[player, regular] / pool if pool > 1e-9 else 0.0
+            left = share * usual[regular]
+            handed = left * takes[player, regular] / pool if pool > 1e-9 else 0.0
+            # No prior hands a player more than his own room, or more than the regular leaves. One
+            # who seldom enters and holds most of the room there is would be handed many times both:
+            # his room counts whole here and by how often he enters in the pool.
+            priors[regular] = min(handed, room[player], left)
         rows: list[dict[fits.Column, float]] = []
         outcomes = []
         for line in played:

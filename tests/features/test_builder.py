@@ -454,6 +454,24 @@ def test_a_postponed_game_is_not_a_game_played(paths: Paths) -> None:
     }
 
 
+def test_a_game_postponed_last_night_still_counts_until_the_morning(paths: Paths) -> None:
+    with visit(paths) as db:
+        db.execute(
+            "UPDATE core.games SET status = 'postponed', home_score = NULL WHERE game_id = '0022500610'"
+        )
+    from swish.parsers.builders import schedule_context
+
+    schedule_context.build(paths)
+    # At 5:00 AM the results of the 19th aren't in, so nobody knows that game wasn't played. The
+    # team's rest and its count of games agree: the second night, and the third game in four.
+    assert numbers(build(paths, cutoff=eastern(GAME_DAY, 5)), "G1", LAKERS) == {
+        "rest_days": 1.0,
+        "is_back_to_back": 1.0,
+        "is_three_in_four": 1.0,
+        "games_last_7_days": 2.0,
+    }
+
+
 def test_rest_counts_the_seven_days_before_and_not_an_eighth(home: Path) -> None:
     paths = database(home)
     add_game(paths, "0022500500", date(2026, 1, 12), LAKERS, KNICKS)

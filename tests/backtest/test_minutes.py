@@ -7,6 +7,7 @@ import pytest
 from typer.testing import CliRunner
 
 from swish.backtest import Scored, absolute_error, compare_by_date, mean, signed_error, walk_each
+from swish.backtest import baseline as baseline_module
 from swish.backtest.baseline import (
     baseline_minutes,
     first_games_back,
@@ -17,11 +18,11 @@ from swish.backtest.baseline import (
     recent_minutes,
 )
 from swish.backtest.references import last_five, season_average
-from swish.backtest.walk import AFTERNOON, MINUTES, Walked
+from swish.backtest.walk import AFTERNOON, MINUTES, Projector, Walked
 from swish.cli import app
 from swish.common import FeatureSettings, Paths
 from swish.db import visit
-from swish.features import build_context, read_registry
+from swish.features import Registry, build_context, read_registry
 from swish.models import player_minutes
 from tests.backtest.test_baseline import run
 from tests.backtest.test_walk import add_game
@@ -336,6 +337,39 @@ def test_the_minutes_are_built_up_by_the_steps_the_registry_uses() -> None:
         "with blowouts",
         "the baseline",
     ]
+
+
+def test_at_the_pre_tip_run_only_the_last_step_has_the_posted_lineup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Each step's registry, as the ladder hands it to the projector it makes.
+    handed: list[tuple[bool, Registry]] = []
+
+    def record(registry: Registry, *, full_strength: bool = True) -> Projector:
+        handed.append((full_strength, registry))
+        return baseline_minutes(registry, full_strength=full_strength)
+
+    monkeypatch.setattr(baseline_module, "baseline_minutes", record)
+
+    def with_the_lineup(*, posted: bool) -> dict[str, bool]:
+        handed.clear()
+        names = [name for name, _ in minutes_steps(repo_registry(), posted=posted)]
+        # Recent minutes are B1's own value and read no chance of playing, so they have no registry
+        # to hold here.
+        assert names[0] == "recent minutes" and len(names) == len(handed) + 1
+        return {
+            name: any(declared.feature_id == "A5" for declared in registry.features)
+            for name, (_, registry) in zip(names[1:], handed, strict=True)
+        }
+
+    # The scaled minutes take each player's chance of playing, which the posted lineup replaces, so
+    # they are without it too. Only the baseline, the step that adds the lineup, has it.
+    pre_tip = with_the_lineup(posted=True)
+    assert handed[0][0] is False and pre_tip["scaled minutes"] is False
+    assert [name for name, has in pre_tip.items() if has] == ["the baseline"]
+    assert len(pre_tip) > 3
+    # At an earlier run the lineup is no step, and every step has it.
+    assert all(with_the_lineup(posted=False).values())
 
 
 def test_the_scaled_minutes_start_from_recent_minutes_and_the_baselines_from_full_strength(

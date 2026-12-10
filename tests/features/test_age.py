@@ -230,7 +230,7 @@ def test_the_season_being_played_is_not_fitted_on(paths: Paths) -> None:
 def test_age_reads_nothing_from_after_the_cutoff(paths: Paths) -> None:
     League(paths).season(301, 2025, 1500, 0.0)
     found = check(paths, read_registry(repo_registry()), AFTERNOON)
-    assert found.leaks == () and found.rows_forgotten > 0
+    assert found.leaks == () and found.forgot("ref.player_seasons") > 0
 
 
 # How a rate is carried.

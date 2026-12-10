@@ -423,5 +423,5 @@ def test_the_conditions_and_their_effects_read_nothing_past_the_cutoff(home: Pat
     add_game(paths, "0022500617", GAME_DAY, BULLS, ROCKETS, score=(90, 150), possessions=(90, 90))
     add_game(paths, "0022500620", date(2026, 1, 21), LAKERS, HEAT, score=(90, 150), possessions=(90, 90))
     found = check(paths, read_registry(with_effects()), AFTERNOON)
-    assert found.leaks == () and found.rows_forgotten > 0
+    assert found.leaks == () and found.forgot("core.games") == 2
     assert numbers(build(paths), REST)["scored_on_back_to_back"] is not None

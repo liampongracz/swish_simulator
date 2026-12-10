@@ -30,6 +30,7 @@ from tests.features.helpers import (
     add_roster_spell,
     database,
     eastern,
+    finish_game,
     repo_registry,
 )
 from tests.features.test_team_strength import settings
@@ -345,11 +346,14 @@ def test_availability_reads_nothing_from_after_the_cutoff_or_from_the_market(pat
     add_injury_row(
         paths, eastern(GAME_DAY, 18, 30), GAME, LAKERS, "James, LeBron", "available", player_id=LEBRON
     )
+    finish_game(paths, GAME)
     box(paths, GAME, {AUSTIN: ("inactive", None)})
     add_game(paths, "0022500630", date(2026, 1, 22), NUGGETS, LAKERS)
     box(paths, "0022500630", {RUI: ("inactive", None)})
     found = check(paths, read_registry(registry()), AFTERNOON)
-    assert found.leaks == () and found.rows_forgotten > 0
+    assert found.leaks == ()
+    assert found.forgot("core.games") == 2 and found.forgot("core.player_games") > 0
+    assert found.forgot("pregame.injury_reports") == 1
     assert statuses(build(paths))[LEBRON] == "out"
 
 
@@ -811,11 +815,14 @@ def test_availability_with_every_group_in_use_reads_nothing_from_after_the_cutof
     add_injury_row(
         paths, eastern(GAME_DAY, 18, 30), GAME, LAKERS, "James, LeBron", "available", player_id=LEBRON
     )
+    finish_game(paths, GAME)
     box(paths, GAME, {AUSTIN: ("inactive", None)})
     add_game(paths, "0022500630", date(2026, 1, 22), NUGGETS, LAKERS)
     box(paths, "0022500630", {RUI: ("inactive", None)})
     found = check(paths, read_registry(repo_registry()), AFTERNOON)
-    assert found.leaks == () and found.rows_forgotten > 0
+    assert found.leaks == ()
+    assert found.forgot("core.games") == 2 and found.forgot("core.player_games") > 0
+    assert found.forgot("pregame.injury_reports") == 1
 
 
 # A5: the posted lineup.
@@ -948,7 +955,7 @@ def test_the_posted_lineup_reads_nothing_from_after_the_cutoff(paths: Paths) -> 
     post(paths, eastern(GAME_DAY, 19, 8), LAKERS, CONFIRMED, (LEBRON, RUI), {AUSTIN: False})
     post(paths, eastern(GAME_DAY, 19, 20), LAKERS, CONFIRMED, (LEBRON, AUSTIN), {RUI: False})
     found = check(paths, read_registry(registry()), PRE_TIP)
-    assert found.leaks == () and found.rows_forgotten > 0
+    assert found.leaks == () and found.forgot("pregame.lineups") > 0
     assert posted(build(paths, PRE_TIP), "starter") == {LEBRON: 1.0, AUSTIN: 0.0, RUI: 1.0}
 
 
@@ -1049,5 +1056,6 @@ def test_manual_availability_reads_nothing_from_after_the_cutoff(paths: Paths) -
     add_override(paths, eastern(GAME_DAY, 18), LEBRON, 0.9, game_id=GAME, expires_at=TIP)
     post(paths, eastern(GAME_DAY, 18, 40), LAKERS, availability.EXPECTED, (LEBRON,), {LEBRON: False})
     found = check(paths, read_registry(registry()), AFTERNOON)
-    assert found.leaks == () and found.rows_forgotten > 0
+    assert found.leaks == ()
+    assert found.forgot("model.overrides") > 0 and found.forgot("pregame.lineups") > 0
     assert overrides(build(paths)) == {LEBRON: ("chance", 0.2), AUSTIN: ("chance", 0.0)}

@@ -86,6 +86,13 @@ class Checked:
         have shown a feature reading past it."""
         return sum(table.gone + table.emptied for table in self.forgotten)
 
+    def forgot(self, table: str) -> int:
+        """How many rows of one table the database had learned after the cutoff. A team's rows of
+        the games still to be played always have their stored rest to lose, so a test of one
+        feature asks for the table its feature reads: with none of its rows forgotten, the check
+        could not have shown that feature reading past the cutoff."""
+        return sum(one.gone + one.emptied for one in self.forgotten if one.table == table)
+
 
 def tables_behind(db: duckdb.DuckDBPyConnection) -> dict[str, set[str]]:
     """The tables each view of the reader reads, through any view of the database in between."""

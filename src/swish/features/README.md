@@ -49,8 +49,9 @@ context.hash  # a name for exactly this context
 - **The cutoff is applied in one place.** A feature reads history only through the reader, `Known`,
   whose views let through what was known at the cutoff. A row with a time of its own, such as an injury
   report, is read if that time is at or before the cutoff. A game's result is read from 6:00 AM
-  Eastern on the day after the game. The schedule is known ahead. A feature's statement that names a
-  table is refused before it runs.
+  Eastern on the day after the game. The schedule is known ahead, and a game counts as postponed
+  only once its day has passed: a team's rest and travel are worked out from the schedule as it was
+  known then. A feature's statement that names a table is refused before it runs.
 - **Every feature is declared once**, in `config/features.toml`: what it is, what it reads, its
   half-life, prior and k, the models that use it and its stage. A key the file shouldn't have stops
   every program when it starts. A feature declared with no code, code with no entry, a source the

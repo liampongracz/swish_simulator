@@ -56,28 +56,83 @@ _SCHEDULE = KnownView(
     """,
 )
 
+# The miles of the earth's radius, as ``swish.parsers.builders.schedule_context`` has them.
+_EARTH_MILES = 3958.8
+
 _TEAM_SCHEDULE = KnownView(
     "known_team_schedule",
-    "One row per team per game on the schedule, with how rested the team is and how far it has come.",
-    """
+    "One row per team per game on the schedule, with how rested the team is and how far it has come, "
+    "worked out here from the games before it that weren't known to be postponed.",
+    # The rest and the travel are worked out from the team's game before, in the same season, as
+    # swish.parsers.builders.schedule_context works out the columns of core.team_games: the days
+    # between the two dates, whether that is 1, the miles between the two arenas to a tenth, and the
+    # hours between their clocks at this game's tip, or at noon Eastern while it has no tip. The game
+    # before is the team's last one of any kind that wasn't postponed. Those stored columns aren't
+    # read here, because the parser skips every game that has been postponed since, and a reader
+    # mustn't know of a postponement until the game's day has passed.
+    f"""
     CREATE OR REPLACE TEMP VIEW known_team_schedule AS
+    WITH sides AS (
+        SELECT
+            game_id, season, season_type, game_date, tip_at, home_team_id AS team_id,
+            away_team_id AS opponent_team_id, TRUE AS is_home, venue_id, venue_latitude,
+            venue_longitude, venue_timezone, is_postponed
+        FROM known_schedule
+        UNION ALL
+        SELECT
+            game_id, season, season_type, game_date, tip_at, away_team_id AS team_id,
+            home_team_id AS opponent_team_id, FALSE AS is_home, venue_id, venue_latitude,
+            venue_longitude, venue_timezone, is_postponed
+        FROM known_schedule
+    ),
+    placed AS (
+        SELECT
+            *,
+            coalesce(tip_at, timezone('America/New_York', CAST(game_date AS TIMESTAMP) + INTERVAL 12 HOUR))
+                AS moment
+        FROM sides
+    ),
+    after AS (
+        SELECT
+            *,
+            last_value(
+                CASE WHEN NOT is_postponed THEN {{
+                    'game_date': game_date,
+                    'latitude': venue_latitude,
+                    'longitude': venue_longitude,
+                    'timezone': venue_timezone
+                }} END
+                IGNORE NULLS
+            ) OVER (
+                PARTITION BY team_id, season
+                ORDER BY game_date, moment, game_id
+                ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+            ) AS before
+        FROM placed
+    ),
+    apart AS (
+        SELECT
+            *,
+            sqrt(
+                pow(sin((radians(venue_latitude) - radians(before.latitude)) / 2), 2)
+                + cos(radians(before.latitude)) * cos(radians(venue_latitude))
+                    * pow(sin(radians(venue_longitude - before.longitude) / 2), 2)
+            ) AS half_chord
+        FROM after
+    )
     SELECT
-        game_id, season, season_type, game_date, tip_at, home_team_id AS team_id,
-        away_team_id AS opponent_team_id, TRUE AS is_home, venue_id,
-        home_rest_days AS rest_days, home_is_back_to_back AS is_back_to_back,
-        home_travel_miles AS travel_miles, home_tz_shift_hours AS tz_shift_hours,
-        coalesce(status = 'postponed' AND game_date <= getvariable('known_results_through'), FALSE)
-            AS is_postponed
-    FROM api.game_context
-    UNION ALL
-    SELECT
-        game_id, season, season_type, game_date, tip_at, away_team_id AS team_id,
-        home_team_id AS opponent_team_id, FALSE AS is_home, venue_id,
-        away_rest_days AS rest_days, away_is_back_to_back AS is_back_to_back,
-        away_travel_miles AS travel_miles, away_tz_shift_hours AS tz_shift_hours,
-        coalesce(status = 'postponed' AND game_date <= getvariable('known_results_through'), FALSE)
-            AS is_postponed
-    FROM api.game_context
+        game_id, season, season_type, game_date, tip_at, team_id, opponent_team_id, is_home, venue_id,
+        CAST(game_date - before.game_date AS INTEGER) AS rest_days,
+        game_date - before.game_date = 1 AS is_back_to_back,
+        round(2 * {_EARTH_MILES} * asin(CASE WHEN half_chord > 1.0 THEN 1.0 ELSE half_chord END), 1)
+            AS travel_miles,
+        CAST(round(
+            date_diff(
+                'second', timezone(before.timezone, moment), timezone(venue_timezone, moment)
+            ) / 3600.0
+        ) AS INTEGER) AS tz_shift_hours,
+        is_postponed
+    FROM apart
     """,
 )
 
@@ -1455,20 +1510,11 @@ FORGET: tuple[Forget, ...] = (
     ),
     Forget(
         "core.team_games",
-        "A team's row of such a game keeps what the schedule gives, its rest and its travel, and has "
-        "no box score.",
+        "A team's row of such a game says who plays whom and where, and has no box score. Its stored "
+        "rest and travel go too: the parser works them out skipping every game postponed since, so "
+        "they can hold a postponement that wasn't known yet.",
         emptied=_OF_A_LATER_GAME,
-        kept=(
-            "game_id",
-            "team_id",
-            "opponent_team_id",
-            "is_home",
-            "rest_days",
-            "is_back_to_back",
-            "travel_miles",
-            "tz_shift_hours",
-            *_WRITTEN,
-        ),
+        kept=("game_id", "team_id", "opponent_team_id", "is_home", *_WRITTEN),
     ),
     Forget("core.player_games", "No player has a line in such a game.", gone=_OF_A_LATER_GAME),
     Forget("core.stints", "No stint of such a game was played yet.", gone=_OF_A_LATER_GAME),

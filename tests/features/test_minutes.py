@@ -45,6 +45,7 @@ from tests.features.helpers import (
     add_roster_spell,
     database,
     eastern,
+    finish_game,
     repo_registry,
 )
 from tests.features.test_team_strength import settings
@@ -397,25 +398,65 @@ def test_the_prior_hands_a_regulars_minutes_out_by_the_room_below_each_teammates
     lakers_played(paths, (36, 30, 10), (36, 30, 10), (36, 30, 16))
     # Nine in ten of the starters' games were at or below 36 minutes, and of the reserves' 16. LeBron
     # plays 36 and has no room. Austin plays 30 and has 6. Rui plays 12 and has 4.
-    context = build(paths, shifts={"k": 1e9, "prior_share": 1.0})
-    # LeBron's 36 minutes go to Austin and Rui as 6 to 4.
-    assert shift(context, AUSTIN, LEBRON) == pytest.approx(21.6, abs=1e-6)
-    assert shift(context, RUI, LEBRON) == pytest.approx(14.4, abs=1e-6)
-    # Austin's 30 all go to Rui, the one teammate with room.
-    assert shift(context, RUI, AUSTIN) == pytest.approx(30.0, abs=1e-6)
+    context = build(paths, shifts={"k": 1e9, "prior_share": 0.25})
+    # A quarter of LeBron's 36 minutes go to Austin and Rui as 6 to 4.
+    assert shift(context, AUSTIN, LEBRON) == pytest.approx(5.4, abs=1e-6)
+    assert shift(context, RUI, LEBRON) == pytest.approx(3.6, abs=1e-6)
     assert shift(context, LEBRON, AUSTIN) == pytest.approx(0.0, abs=1e-6)
-    # The prior can hand out a share of them.
-    half = build(paths, shifts={"k": 1e9, "prior_share": 0.5})
-    assert shift(half, AUSTIN, LEBRON) == pytest.approx(10.8, abs=1e-6)
+    # The prior can hand out another share of them.
+    eighth = build(paths, shifts={"k": 1e9, "prior_share": 0.125})
+    assert shift(eighth, AUSTIN, LEBRON) == pytest.approx(2.7, abs=1e-6)
+
+
+def test_the_prior_hands_no_player_more_than_his_room(paths: Paths) -> None:
+    lakers_played(paths, (36, 30, 10), (36, 30, 10), (36, 30, 16))
+    # All of LeBron's 36 minutes would be 21.6 for Austin and 14.4 for Rui. Austin has room for 6
+    # and Rui for 4, and each is handed that.
+    context = build(paths, shifts={"k": 1e9, "prior_share": 1.0})
+    assert shift(context, AUSTIN, LEBRON) == pytest.approx(6.0, abs=1e-6)
+    assert shift(context, RUI, LEBRON) == pytest.approx(4.0, abs=1e-6)
+    # Rui is the one teammate with room for Austin's 30, and is handed his 4.
+    assert shift(context, RUI, AUSTIN) == pytest.approx(4.0, abs=1e-6)
 
 
 def test_the_prior_counts_a_teammates_room_by_how_often_he_enters(paths: Paths) -> None:
     lakers_played(paths, (36, 30, 10), (36, 30, 10), (36, 30, 16), (36, 30, SAT))
-    context = build(paths, shifts={"k": 1e9, "prior_share": 1.0})
+    context = build(paths, shifts={"k": 1e9, "prior_share": 0.125})
     # Rui enters three games in four, so his room of 4 counts as 3 of the 9 there are to fill. In a
-    # game he enters, he takes his whole share: 36 x 4 / 9.
-    assert shift(context, AUSTIN, LEBRON) == pytest.approx(24.0, abs=1e-6)
-    assert shift(context, RUI, LEBRON) == pytest.approx(16.0, abs=1e-6)
+    # game he enters, he takes his whole share of the 4.5 minutes handed out: 4.5 x 4 / 9.
+    assert shift(context, AUSTIN, LEBRON) == pytest.approx(3.0, abs=1e-6)
+    assert shift(context, RUI, LEBRON) == pytest.approx(2.0, abs=1e-6)
+
+
+def test_a_player_who_seldom_enters_is_handed_no_more_than_his_room_or_the_regulars_minutes(
+    paths: Paths,
+) -> None:
+    # LeBron and Rui play 32 minutes a game, which is the starters' high end, so neither has room.
+    # Austin sits nine games out and enters the tenth, which LeBron misses, for 12 minutes.
+    add_game(paths, "0022400900", date(2025, 3, 1), LAKERS, CELTICS, season=2024)
+    add_player_game(paths, "0022400900", NIKOLA, NUGGETS, seconds=30 * 60, starter=False)
+    for place in range(10):
+        game_id = f"00225007{place:02d}"
+        add_game(paths, game_id, date(2026, 1, 1 + place), LAKERS, CELTICS)
+        last = place == 9
+        if last:
+            add_player_game(paths, game_id, LEBRON, LAKERS, status="inactive")
+            add_player_game(paths, game_id, AUSTIN, LAKERS, seconds=12 * 60, starter=False)
+        else:
+            add_player_game(paths, game_id, LEBRON, LAKERS, seconds=32 * 60)
+            add_player_game(
+                paths, game_id, AUSTIN, LAKERS, status="dnp_coach", reason="DNP - Coach's Decision"
+            )
+        add_player_game(paths, game_id, RUI, LAKERS, seconds=32 * 60)
+    context = build(paths, shifts={"k": 10.0, "prior_share": 1.0}, full={"half_life_games": None})
+    # A reserve's high end is 30 minutes, so Austin has room for 18. He holds all the room there is
+    # and enters one game in ten, so uncapped the prior would hand him ten times LeBron's 32 minutes.
+    assert context.number("B2", "reserve_high_minutes") == 30.0
+    assert shift(context, AUSTIN, LEBRON) == pytest.approx(18.0, abs=1e-6)
+    assert shift(context, AUSTIN, RUI) == pytest.approx(18.0, abs=1e-6)
+    # His full-strength minutes are his one game less the shift for LeBron, who missed it: below
+    # zero, as they are for a player who plays only when a regular is out, and by no more than that.
+    assert of(context, "minutes", AUSTIN, "B3") == pytest.approx(-6.0, abs=1e-5)
 
 
 def test_each_season_has_its_own_level_so_a_change_of_role_isnt_taken_for_a_shift(paths: Paths) -> None:
@@ -487,18 +528,19 @@ def test_the_prior_counts_a_teammates_room_by_how_far_he_plays_the_regulars_posi
 ) -> None:
     lakers_played(paths, (36, 30, 10), (36, 30, 10), (36, 30, 16))
     two_guards_and_a_big(paths)
-    context = build(paths, shifts={"k": 1e9, "prior_share": 1.0, "position_weight": 1.0})
+    context = build(paths, shifts={"k": 1e9, "prior_share": 0.125, "position_weight": 1.0})
     lebron, austin, rui = (position_of(context, player) for player in (LEBRON, AUSTIN, RUI))
     near, far = overlap(austin, lebron), overlap(rui, lebron)
     assert far < near
-    # Austin's room of 6 and Rui's of 4 each count by his overlap with LeBron.
-    given = 36 * 6 * near / (6 * near + 4 * far)
+    # Austin's room of 6 and Rui's of 4 each count by his overlap with LeBron, for the 4.5 minutes
+    # that an eighth of LeBron's 36 are.
+    given = 4.5 * 6 * near / (6 * near + 4 * far)
     assert shift(context, AUSTIN, LEBRON) == pytest.approx(given, abs=1e-5)
-    assert shift(context, RUI, LEBRON) == pytest.approx(36 - given, abs=1e-5)
-    assert given > 21.6
+    assert shift(context, RUI, LEBRON) == pytest.approx(4.5 - given, abs=1e-5)
+    assert given > 2.7
     # With a position weight of 0 it is by room alone.
-    by_room = build(paths, shifts={"k": 1e9, "prior_share": 1.0, "position_weight": 0.0})
-    assert shift(by_room, AUSTIN, LEBRON) == pytest.approx(21.6, abs=1e-6)
+    by_room = build(paths, shifts={"k": 1e9, "prior_share": 0.125, "position_weight": 0.0})
+    assert shift(by_room, AUSTIN, LEBRON) == pytest.approx(2.7, abs=1e-6)
 
 
 # B5: the positional minutes pool.
@@ -811,11 +853,13 @@ def test_the_groups_of_deep_ranks_and_the_names_of_their_values() -> None:
 def test_minutes_read_nothing_from_after_the_cutoff(paths: Paths) -> None:
     lakers_played(paths, *WITH_AND_WITHOUT)
     # Tonight's game is played, and one after it.
+    finish_game(paths, GAME)
     add_player_game(paths, GAME, LEBRON, LAKERS, seconds=2880)
     add_game(paths, "0022500630", date(2026, 1, 22), LAKERS, CELTICS)
     add_player_game(paths, "0022500630", LEBRON, LAKERS, seconds=60, starter=False)
     found = check(paths, read_registry(repo_registry()), AFTERNOON)
-    assert found.leaks == () and found.rows_forgotten > 0
+    assert found.leaks == ()
+    assert found.forgot("core.games") == 2 and found.forgot("core.player_games") == 2
 
 
 # B12: manual minutes.
@@ -893,5 +937,5 @@ def test_manual_minutes_read_nothing_from_after_the_cutoff(paths: Paths) -> None
         withdrawn_at=eastern(GAME_DAY, 18),
     )  # fmt: skip
     found = check(paths, read_registry(repo_registry()), AFTERNOON)
-    assert found.leaks == () and found.rows_forgotten > 0
+    assert found.leaks == () and found.forgot("model.overrides") == 3
     assert manual(build(paths)) == {(LEBRON, "cap"): 24.0, (RUI, "target"): 12.0}

@@ -357,7 +357,8 @@ def test_the_anchors_read_nothing_from_after_the_cutoff_or_from_the_market(paths
     add_game(paths, "0022500617", GAME_DAY, KNICKS, CELTICS, score=(90, 140), possessions=(90, 90))
     add_game(paths, "0022500620", date(2026, 1, 21), LAKERS, KNICKS, score=(90, 140), possessions=(90, 90))
     found = check(paths, read_registry(settings()), AFTERNOON)
-    assert found.leaks == () and found.rows_forgotten > 0
+    # The games of the 20th and the 21st had results to forget. The 19th's was known.
+    assert found.leaks == () and found.forgot("core.games") == 2
     assert numbers(build(paths), "I1", LAKERS)["offense_per_100"] is not None
 
 

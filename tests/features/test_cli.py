@@ -60,7 +60,7 @@ def test_the_registry_command_lists_each_feature_and_names_the_feature_set(paths
     lines = run("registry").splitlines()
     assert lines[0] == f"Feature set {registry.feature_set_id}: {registry.description}"
     assert (
-        "  G1  Rest                        stage 1  candidate  version 2  Current, and three seasons for "
+        "  G1  Rest                        stage 1  candidate  version 3  Current, and three seasons for "
         "the effects, k 100, effects 0"
     ) in lines
     # The registry has dropped one feature, B5, which is listed and not built.

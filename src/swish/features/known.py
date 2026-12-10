@@ -9,7 +9,9 @@ The rule of the cutoff is applied there and nowhere else:
   AM Eastern on the day after the game's date. Games are used by their date, as the design says, and
   6:00 AM is the hour of the morning's collection, when the files of last night's games are fetched.
 - **The schedule** is known ahead: every game's date, tip time, teams and arena. Whether a game was
-  postponed is known once its day has passed.
+  postponed is known once its day has passed. A team's rest and travel are worked out in the view
+  from the games before that weren't known to be postponed, and never read from the columns the
+  schedule parser stores, which leave out every game postponed since.
 
 Nothing here reads the market schema. ``tests/test_market_wall.py`` holds that.
 """
