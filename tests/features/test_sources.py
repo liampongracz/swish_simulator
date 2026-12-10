@@ -1,10 +1,10 @@
-"""Every source a feature declares is one its code can read.
+"""A feature's declared sources are the views its code can read, and no others.
 
-The builder stops a feature that reads a view its entry doesn't list. Nothing stopped the other
-mistake: an entry that lists a view the code no longer reads, which the registry then says the feature
-depends on. Whether the code reads a view can turn on a setting or on what the database holds, so it
-is told here from the code itself: the statements a feature's function names, and those of every
-function of ``swish.features`` it can reach.
+The builder stops a feature that reads a view its entry doesn't list, but only on a path that runs.
+Nothing stopped the other mistake: an entry that lists a view the code no longer reads, which the
+registry then says the feature depends on. Whether the code reads a view can turn on a setting or on
+what the database holds, so both are told here from the code itself: the statements a feature's
+function names, and those of every function of ``swish.features`` it can reach.
 """
 
 import ast
@@ -122,7 +122,7 @@ def views_by_feature() -> dict[str, set[str]]:
     return found
 
 
-def test_every_source_a_feature_declares_is_named_in_a_statement_its_code_can_reach() -> None:
+def test_a_features_sources_are_the_views_its_code_can_reach_and_no_others() -> None:
     views = views_by_feature()
     entries = repo_registry().features
     # Every entry has code to read, the dropped one too.
@@ -135,6 +135,18 @@ def test_every_source_a_feature_declares_is_named_in_a_statement_its_code_can_re
     assert unread == {}, (
         "These entries of config/features.toml list a source the feature's code never reads. Take "
         f"it out of the entry's sources: {unread}"
+    )
+    # The other way round. The builder refuses a feature that reads a view its entry doesn't list,
+    # but only on a path that runs: a statement behind a switch that is off is read by nobody until
+    # the switch is turned on.
+    unlisted = {
+        feature_id: sorted(views[feature_id] - set(entry.sources))
+        for feature_id, entry in entries.items()
+        if views[feature_id] - set(entry.sources)
+    }
+    assert unlisted == {}, (
+        "The code of these features can reach a statement that reads a view their entry of "
+        f"config/features.toml doesn't list. Add it to the entry's sources: {unlisted}"
     )
 
 

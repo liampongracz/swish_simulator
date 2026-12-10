@@ -55,8 +55,31 @@ def test_minutes_are_moved_to_a_mean_by_one_number_with_the_hold_at_a_whole_game
     # At a mean of 40 the 20 is held at 48, and the 10 goes to 32 for the two to average 40.
     assert scale_of([10.0, 20.0], 40.0) == 3.2
     assert scale_of([10.0, 20.0], 48.0) == 4.8
-    # Nothing moves minutes of none, and nothing brings a mean past a whole game.
+    # Nothing moves minutes of none, and nothing brings a mean past a whole game or below none.
     assert scale_of([0.0, 0.0], 5.0) is None and scale_of([10.0, 20.0], 49.0) is None
+    assert scale_of([10.0, 20.0], -5.0) is None
+    assert scale_of([10.0, 20.0], 0.0) == 0.0 and scale_of([], 5.0) is None
+
+
+def test_minutes_of_none_are_never_scaled_up_to_a_mean_the_rest_cant_reach() -> None:
+    # Half the numbers are none. The other half at a whole game each average 24, so 30 can't be had.
+    # Before the follow-up review the sum of what was left was kept by taking each number off it,
+    # which left about 1e-14 where there was none, and that was scaled by 1e16 to make the mean.
+    drawn = [1.3] * 50 + [0.0] * 50
+    assert scale_of(drawn, 30.0) is None
+    # The most they can average is had with every one of them at a whole game.
+    most = scale_of(drawn, 24.0)
+    assert most is not None and most == pytest.approx(48.0 / 1.3)
+    assert sum(min(one * most, 48.0) for one in drawn) / 100 == pytest.approx(24.0)
+
+
+@pytest.mark.parametrize("last", [41.9, 11.7, 29.7])
+def test_a_mean_of_a_whole_game_is_reached_though_the_division_rounds_past_it(last: float) -> None:
+    # Ninety-nine at a whole game and one short of it: the one is scaled to a whole game. 48 over
+    # the one, times the one, can come out a last digit above 48, which read as past the hold and
+    # gave None before the follow-up review.
+    by = scale_of([48.0] * 99 + [last], 48.0)
+    assert by == pytest.approx(48.0 / last)
 
 
 @pytest.mark.parametrize("projected", [2.0, 4.0, 30.0, 44.0, 47.0])

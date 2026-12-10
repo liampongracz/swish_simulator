@@ -300,6 +300,27 @@ the prior of a player who seldom enters (2), a short half-life over many players
 across the first of July (5), a confirmed starter ruled out (7), nothing left to share (8), a traded
 player and a five wholly off the list (9), and a postponement the reader doesn't know of yet (1).
 
+## The review of the fixes
+
+The fixes were read in turn, as pull request 74, and four more things were found. All are fixed in
+the same pull request. None changes a feature, so no version moves.
+
+- **Minutes of none could be scaled up to a mean out of reach.** `scale_of`, added for finding 6,
+  kept the sum of the minutes not yet held by taking each off a running total. Where the rest were
+  none that left about 1e-14, which was then scaled by 1e16 to make the mean. The sum is now added
+  up afresh at each step, and a number at none ends the search.
+- **A mean of a whole game could read as past it.** 48 over a number, times the number, can come
+  out a last digit above 48, and `scale_of` then gave None. A product within a billionth of a whole
+  game is at it. A mean below none gives None too.
+- **The teammate who took a scratched starter's place kept a reserve's chance of entering.** The
+  fix for finding 7 gave him the start and a starter's ceiling, but `entry_chances` still read the
+  confirmed five less the starter ruled out. It reads `settled_fives` now, so he is sure to enter.
+- **The sources test only looked one way.** It failed on a source the code doesn't read. It now
+  also fails on a view the code can reach that the entry doesn't list, which the builder only
+  catches on a path that runs.
+- Three smaller ones: a stale sentence in the features README's row for step 1.3, `fits.left_out`
+  refusing a set of none, and a test of the ranges given the minutes played with `miss_scale` at 0.
+
 ## The versions
 
 Sixteen features have a new version, and the feature set is new: A1 3, A2 2, A3 3, A4 2, B1 6, B2 3,

@@ -212,6 +212,10 @@ def test_an_observation_nothing_else_speaks_for_keeps_its_miss() -> None:
     assert left_out([], [], [], {}) == []
     with pytest.raises(FeatureError, match="a whole number of sets"):
         left_out(rows[:3], [1.0, 2.0, 3.0], [1.0, 1.0, 1.0], {}, together=2)
+    # A set of none, or of fewer, is no set.
+    for together in (0, -1):
+        with pytest.raises(FeatureError, match="a whole number of sets"):
+            left_out(rows[:3], [1.0, 2.0, 3.0], [1.0, 1.0, 1.0], {}, together=together)
 
 
 def test_the_regression_refuses_what_cannot_be_a_fit() -> None:

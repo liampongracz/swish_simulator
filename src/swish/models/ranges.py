@@ -83,21 +83,29 @@ def minutes_at(projected: float, misses: Sequence[float], shares: Sequence[float
     return [float(one) for one in np.clip(projected + missed, 0.0, float(REGULATION_MINUTES))]
 
 
+# A product within this of a whole game is at a whole game: the last digit of a division and a
+# multiplication can land either side of it. Whoever scales by the number holds each to a whole game.
+_AT_THE_HOLD = 1e-9
+
+
 def scale_of(minutes: Sequence[float], mean: float) -> float | None:
     """The number to multiply each of some numbers of minutes by, each then held to a whole game,
-    for their mean to be ``mean``. None where they can't be brought to it: where none of them is
-    above none, or the mean asked for is more than even a whole game for each of them gives."""
+    for their mean to be ``mean``. None where they can't be brought to it: where the mean asked for
+    is below none, or is more than a whole game for each of those above none gives."""
+    if mean < 0:
+        return None
     top = float(REGULATION_MINUTES)
     ordered = sorted(minutes, reverse=True)
-    held, free = 0.0, math.fsum(ordered)
     for place, most in enumerate(ordered):
-        if free <= 0:
+        if most <= 0:
+            # Every number above none is held at a whole game and the mean is still short.
             return None
-        # With every number before this one held at a whole game, the rest are scaled alike.
-        by = (mean * len(ordered) - held) / free
-        if by * most <= top:
+        # With every number before this one held at a whole game, the rest are scaled alike. They
+        # are added up afresh each time: taking the largest off a running total left a little
+        # behind where the rest were none, and the little was then scaled up to the mean.
+        by = (mean * len(ordered) - top * place) / math.fsum(ordered[place:])
+        if by * most <= top + _AT_THE_HOLD:
             return by
-        held, free = top * (place + 1), free - most
     return None
 
 

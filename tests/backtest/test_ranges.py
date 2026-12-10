@@ -239,6 +239,26 @@ def test_the_ranges_command_says_how_often_each_range_held_what_happened(paths: 
     ]
 
 
+def test_with_no_range_of_the_minutes_the_counts_are_still_given_the_minutes_played(paths: Paths) -> None:
+    # With B1's miss_scale at 0 the baseline gives no range of the minutes, so the walk of the ranges
+    # has no row of the minutes to read the minutes played from. The table of each count's ranges
+    # given those minutes was empty then, before the review, and said nothing of it.
+    features = repo_registry()
+    recent = features.features["B1"]
+    off = recent.model_copy(update={"tuned": recent.tuned | {"miss_scale": 0.0}})
+    registry = read_registry(features.model_copy(update={"features": features.features | {"B1": off}}))
+    with visit(paths) as db:
+        ends, parts = ends_and_parts(registry)
+        walked = walk_each(db, MONDAY, SUNDAY, AFTERNOON, [*ends, *parts], PLAYER_TARGETS)
+        played = minutes_played(db, walked)
+    low, (_, *made) = walked[0], walked[len(ends) :]
+    assert not low.of(MINUTES) and low.of("points")
+    # Six players in each of two games, read from the box scores.
+    assert len(played) == 12 and set(played.values()) == {28.0, 32.0}
+    given = ends_given_minutes([one.of("points") for one in made], played)
+    assert [len(end) for end in given] == [12] * len(end_names())
+
+
 def test_the_parts_walked_are_what_the_models_ranges_were_made_of(paths: Paths) -> None:
     registry = read_registry(repo_registry())
     with visit(paths) as db:

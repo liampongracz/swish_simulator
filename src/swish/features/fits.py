@@ -245,9 +245,10 @@ def left_out(
     again: for least squares with fixed penalties, the misses with a set left out follow exactly
     from the misses with it in and from how far the fit bends toward that set.
 
-    Raises FeatureError if the three sequences differ in length or aren't a whole number of sets.
+    Raises FeatureError if the three sequences differ in length or aren't a whole number of sets
+    of one or more.
     """
-    if not len(rows) == len(outcomes) == len(weights) or len(rows) % together:
+    if not len(rows) == len(outcomes) == len(weights) or together < 1 or len(rows) % together:
         raise FeatureError(
             f"left_out was handed {len(rows)} rows, {len(outcomes)} outcomes and {len(weights)} weights, "
             f"to leave out {together} at a time. It takes one of each for each observation, and a whole "
