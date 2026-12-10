@@ -24,7 +24,9 @@ saw nothing.
   and the games that weren't known to be postponed at the cutoff. A test holds the view equal to the
   stored columns once every postponement is known.
 - **The check forgets the stored columns.** They aren't a fact of the schedule, so the rule for
-  `core.team_games` no longer keeps them, and a view that read them again is caught.
+  `core.team_games` no longer keeps them, and a view that read them again is caught. A row that
+  loses only them isn't counted as forgotten, or the check could never say that a database had
+  learned nothing after a cutoff.
 - **G1, G2, A2, A4 and B10 have a new version**, since each reads the view.
 
 The parser still writes the columns, for readers that want today's word and have no cutoff.
@@ -70,6 +72,32 @@ half-life of 20 games the loss was in the thirteenth digit.
 
 ## The medium findings
 
+### 5. A week's fits depended on which day asked first
+
+P1, P2 and P5 fit their curves once a week and keep them for the week. The seasons they were fitted
+on were the ones over at the cutoff of whichever game asked first. In the week a season ends, a
+run that began on Monday kept fits without that season, and one that began on Thursday kept fits
+with it, under the same key.
+
+- **The fits take the seasons over on the Monday**, which the queries are now handed. The league's
+  rates by season behind them are kept by the week as well.
+- **P1, P2 and P5 have a new version.**
+
+### 6. The range of a player's minutes was read off other minutes than his counts
+
+A player's counts are worked out over a hundred numbers of minutes, moved together so that their
+mean is his projected minutes. The range of his minutes was read off the misses unmoved. For a
+player projected for 4 minutes the two were far apart: the unmoved range went to 12 minutes at the
+top where the moved minutes stop under 10. And a player projected for most of a game lost some of
+his mean: the minutes were moved up and then held to 48, and what the hold took wasn't given back.
+
+- **The range of minutes is read off the moved minutes**, through `minutes_between`.
+- **The number they are moved by counts the hold at 48 minutes in**, so the mean is kept at any
+  projection. `scale_of` works it out exactly, with no search.
+- This can move the ranges on record: the share of games inside the 50 and the 80 percent range of
+  minutes, most for the players of few minutes, and a little of each count's for the players of
+  many. The command is at the end.
+
 ### 12. Leak tests that could not have failed
 
 Five of the features' own leak tests said that tonight's game was played and left it scheduled, so
@@ -77,9 +105,8 @@ its rows could never be read, and P3's had no later game at all. Each asked only
 forgot some row of any table.
 
 - **Each test finishes tonight's game and plays a later one**, with rows that would move its feature.
-- **Each names the table whose rows had to be forgotten**, through `Checked.forgot`. It matters
-  more since finding 1: a team's rows of the games still to be played always have their stored rest
-  to lose, so the total alone says nothing.
+- **Each names the table whose rows had to be forgotten**, through `Checked.forgot`. The total
+  alone is passed by a later row of any table, whether the feature reads that table or not.
 
 ## What to run
 
@@ -91,7 +118,9 @@ uv run swish db copy
 uv run swish features leaks --at "2025-01-15 17:00"
 uv run swish backtest minutes --from 2024-10-22 --to 2025-04-13
 uv run swish backtest minutes --from 2024-10-22 --to 2025-04-13 --run pre_tip
+uv run swish backtest ranges --from 2024-10-22 --to 2025-04-13
 ```
 
 The leak check should say no feature changed. The minutes should stand within a hundredth of the
-4.675 on record, and the pre-tip run gives the ladder as it should have been.
+4.675 on record, and the pre-tip run gives the ladder as it should have been. The ranges
+should each still hold within 3 points of 50 and of 80 percent of the games.

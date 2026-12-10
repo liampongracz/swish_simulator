@@ -115,9 +115,10 @@ Both halves are put right:
   on which later games were played. A feature that read them again would change when they are taken
   out, and a planted view of them is one of the tests.
 
-One cost: a team's rows of games still to be played now always have something to lose, so "nothing
-was learned after this cutoff" is said only where the schedule has no later game at all. The
-features' own leak tests name the table that must have lost rows.
+A row that loses only its stored rest isn't counted among the rows forgotten. Every game still to
+be played has such rows, however little was learned after the cutoff, so counting them would stop
+the check from ever saying "nothing in the database was learned after this cutoff". The rule lists
+the four columns as worked out, apart from the columns it keeps.
 
 ## Left for later steps
 

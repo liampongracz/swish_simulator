@@ -187,11 +187,7 @@ def test_a_postponement_not_yet_known_changes_no_feature(paths: Paths) -> None:
         context = build_context(db, paths, registry, GAME, noon, cached=False)
     rest = {value.team_id: value.number for value in context.of("G1") if value.name == "rest_days"}
     assert (stored, rest[NUGGETS]) == (4, 2.0)
-    found = check(paths, registry, noon, [GAME])
-    assert found.leaks == ()
-    # Every team's row from the 18th on but one: the Knicks had no game before the 18th, so their
-    # row of that day's postponed game had no rest stored and nothing to lose.
-    assert Forgotten("core.team_games", gone=0, emptied=15) in found.forgotten
+    assert check(paths, registry, noon, [GAME]).leaks == ()
 
 
 # What the check forgets.
@@ -202,8 +198,10 @@ def test_the_check_forgets_what_was_learned_after_the_cutoff_table_by_table(path
         # The three games of the 20th and the one of the 22nd were final, and the one of the 23rd was
         # postponed. The game of the 25th was only ever scheduled, so it had nothing to forget.
         Forgotten("core.games", gone=0, emptied=5),
-        # Each of those six games has two teams, and each team's row had its stored rest to lose.
-        Forgotten("core.team_games", gone=0, emptied=12),
+        # The two teams of each of the four final games had a box score to lose. The rows of the
+        # other two games lost only their stored rest, which isn't counted: it is worked out from
+        # the schedule, and is there however little was learned after the cutoff.
+        Forgotten("core.team_games", gone=0, emptied=8),
         Forgotten("core.player_games", gone=3, emptied=0),
         Forgotten("core.stints", gone=2, emptied=0),
         Forgotten("pregame.injury_reports", gone=1, emptied=0),
@@ -314,7 +312,7 @@ def test_with_no_games_named_the_check_takes_the_days_games_still_to_tip(paths: 
 def test_a_cutoff_after_everything_in_the_database_leaves_nothing_to_forget(paths: Paths) -> None:
     found = check(paths, read_registry(repo_registry()), MUCH_LATER, [])
     assert found.rows_forgotten == 0
-    assert checked(paths).rows_forgotten == 30
+    assert checked(paths).rows_forgotten == 26
 
 
 # Every table the reader reads has a rule.

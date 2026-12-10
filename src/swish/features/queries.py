@@ -1112,60 +1112,81 @@ MINUTES_AGAINST_LAST_FIVE = """
     ORDER BY usual, minutes
 """
 
-# P5. Every player's first season on file with his draft and what he did in it, for the seasons the
-# reader has: his overall pick, which an undrafted player has none of, his age, his minutes and his
-# counts in the order of swish.features.box_rates.STATS. A player's first season on file is his first
-# in the league where it is later than the first season the table holds, or is the year of his draft.
-# Before that the table can't tell a rookie from a veteran.
-ROOKIE_SEASONS = """
-    WITH first AS (
-        SELECT player_id, min(season) AS season FROM known_player_seasons GROUP BY player_id
+# P1, P2 and P5. The seasons a fit that is kept for a week may read: those that were over before a
+# day, which is the week's Monday. A season is over from 1 July of its second year, and not while a
+# regular season game of it is still to be played, as known_player_seasons has it of the cutoff.
+# Without this a fit read whatever the first cutoff of its week could see, and in the week of 1 July
+# that is a season more on Wednesday than on Monday. The day is the statement's one parameter.
+_SEASONS_OVER = """
+    over AS (
+        SELECT line.*
+        FROM known_player_seasons AS line
+        WHERE make_date(line.season + 1, 7, 1) < $1
+            AND NOT EXISTS (
+                SELECT 1
+                FROM known_schedule AS game
+                WHERE game.season = line.season
+                    AND game.season_type = 'regular'
+                    AND game.game_date >= $1
+            )
+    )
+"""
+
+# P5. Every player's first season on file with his draft and what he did in it, for the seasons that
+# were over before a day: his overall pick, which an undrafted player has none of, his age, his
+# minutes and his counts in the order of swish.features.box_rates.STATS. A player's first season on
+# file is his first in the league where it is later than the first season the table holds, or is the
+# year of his draft. Before that the table can't tell a rookie from a veteran.
+ROOKIE_SEASONS = f"""
+    WITH {_SEASONS_OVER},
+    first AS (
+        SELECT player_id, min(season) AS season FROM over GROUP BY player_id
     )
     SELECT
         line.season, player.draft_pick, line.age, line.minutes,
         line.points, line.rebounds, line.assists, line.threes, line.steals, line.blocks, line.turnovers
     FROM first
-    JOIN known_player_seasons AS line USING (player_id, season)
+    JOIN over AS line USING (player_id, season)
     JOIN known_players AS player USING (player_id)
-    WHERE (first.season > (SELECT min(season) FROM known_player_seasons) OR player.draft_year = first.season)
+    WHERE (first.season > (SELECT min(season) FROM over) OR player.draft_year = first.season)
         AND line.minutes > 0
         AND line.points + line.rebounds + line.assists + line.threes + line.steals + line.blocks
             + line.turnovers IS NOT NULL
     ORDER BY line.season, first.player_id
 """
 
-# P5. The league's minutes and counts in each season the reader has totals for, in the order of
-# swish.features.box_rates.STATS.
-SEASON_TOTALS = """
-    SELECT
-        season, sum(minutes), sum(points), sum(rebounds), sum(assists), sum(threes), sum(steals),
-        sum(blocks), sum(turnovers)
-    FROM known_player_seasons
+# P1, P2 and P5. Each player's minutes and counts in each season that was over before a day, in the
+# order of swish.features.box_rates.STATS, a row a player. The code adds them up to the league's:
+# they are fractions, and a sum of them made here could differ in its last digit from run to run.
+SEASON_TOTALS = f"""
+    WITH {_SEASONS_OVER}
+    SELECT season, minutes, points, rebounds, assists, threes, steals, blocks, turnovers
+    FROM over
     WHERE points + rebounds + assists + threes + steals + blocks + turnovers IS NOT NULL
-    GROUP BY season
-    ORDER BY season
+    ORDER BY season, player_id
 """
 
-# P1. Every pair of seasons on file that a player played one after the other, for the seasons the
-# reader has: the later season, his age in it, whether the earlier was his first in the league, as
-# ROOKIE_SEASONS tells one, then his minutes and counts in the earlier and his minutes and counts in
-# the later, the counts in the order of swish.features.box_rates.STATS.
-SEASON_PAIRS = """
-    WITH first AS (
-        SELECT player_id, min(season) AS season FROM known_player_seasons GROUP BY player_id
+# P1. Every pair of seasons on file that a player played one after the other, for the seasons that
+# were over before a day: the later season, his age in it, whether the earlier was his first in the
+# league, as ROOKIE_SEASONS tells one, then his minutes and counts in the earlier and his minutes and
+# counts in the later, the counts in the order of swish.features.box_rates.STATS.
+SEASON_PAIRS = f"""
+    WITH {_SEASONS_OVER},
+    first AS (
+        SELECT player_id, min(season) AS season FROM over GROUP BY player_id
     )
     SELECT
         later.season, later.age,
         first.season = earlier.season AND (
-            first.season > (SELECT min(season) FROM known_player_seasons)
+            first.season > (SELECT min(season) FROM over)
             OR coalesce(player.draft_year = first.season, FALSE)
         ),
         earlier.minutes, earlier.points, earlier.rebounds, earlier.assists, earlier.threes,
         earlier.steals, earlier.blocks, earlier.turnovers,
         later.minutes, later.points, later.rebounds, later.assists, later.threes, later.steals,
         later.blocks, later.turnovers
-    FROM known_player_seasons AS later
-    JOIN known_player_seasons AS earlier
+    FROM over AS later
+    JOIN over AS earlier
         ON earlier.player_id = later.player_id AND earlier.season = later.season - 1
     JOIN first ON first.player_id = later.player_id
     LEFT JOIN known_players AS player ON player.player_id = later.player_id
@@ -1204,14 +1225,15 @@ AGES_OF_ROSTERS = """
     ORDER BY roster.team_id, roster.player_id
 """
 
-# P2. Each season's totals of a player whose height and weight are on file, with them: the season,
-# his height and weight, his minutes, and his counts in the order of
-# swish.features.box_rates.STATS.
-SEASONS_BY_SIZE = """
+# P2. Each season's totals of a player whose height and weight are on file, with them, for the
+# seasons that were over before a day: the season, his height and weight, his minutes, and his
+# counts in the order of swish.features.box_rates.STATS.
+SEASONS_BY_SIZE = f"""
+    WITH {_SEASONS_OVER}
     SELECT
         line.season, player.height_in, player.weight_lb, line.minutes,
         line.points, line.rebounds, line.assists, line.threes, line.steals, line.blocks, line.turnovers
-    FROM known_player_seasons AS line
+    FROM over AS line
     JOIN known_players AS player USING (player_id)
     WHERE player.height_in IS NOT NULL
         AND player.weight_lb IS NOT NULL
@@ -1473,7 +1495,9 @@ class Forget:
     ``gone`` picks the rows that weren't there yet, which are deleted. ``emptied`` picks the rows that
     were there with less in them: every column outside ``kept`` is emptied, so a column added to the
     table later is forgotten unless someone says it was known. ``put_back`` gives the columns that
-    held something else before, each with what it held.
+    held something else before, each with what it held. ``worked_out`` gives the columns of those rows
+    that are worked out from other rows and could hold something learned later. They are emptied too,
+    and a row that loses only them isn't counted: it shows nothing was learned after the cutoff.
     """
 
     table: str
@@ -1482,6 +1506,7 @@ class Forget:
     emptied: str | None = None
     kept: tuple[str, ...] = ()
     put_back: tuple[tuple[str, str], ...] = ()
+    worked_out: tuple[str, ...] = ()
 
 
 # One rule for each table a view of the reader reads, unless the table is in TIMELESS. The leak check
@@ -1515,6 +1540,7 @@ FORGET: tuple[Forget, ...] = (
         "they can hold a postponement that wasn't known yet.",
         emptied=_OF_A_LATER_GAME,
         kept=("game_id", "team_id", "opponent_team_id", "is_home", *_WRITTEN),
+        worked_out=("rest_days", "is_back_to_back", "travel_miles", "tz_shift_hours"),
     ),
     Forget("core.player_games", "No player has a line in such a game.", gone=_OF_A_LATER_GAME),
     Forget("core.stints", "No stint of such a game was played yet.", gone=_OF_A_LATER_GAME),
@@ -1619,9 +1645,16 @@ def empty_columns(rule: Forget, columns: Sequence[str]) -> str:
     """Empty every column of the picked rows but the kept ones. ``columns`` is all the table has. A
     row with nothing to forget is left alone, so the count that comes back is of rows that changed."""
     put_back = dict(rule.put_back)
-    emptied = [column for column in columns if column not in put_back and column not in rule.kept]
+    apart = (*put_back, *rule.kept, *rule.worked_out)
+    emptied = [column for column in columns if column not in apart]
     changes = [f"{column} = {was}" for column, was in put_back.items()]
     changes += [f"{column} = NULL" for column in emptied]
     holds = [f"{column} IS DISTINCT FROM {was}" for column, was in put_back.items()]
     holds += [f"{column} IS NOT NULL" for column in emptied]
     return f"UPDATE {rule.table} SET {', '.join(changes)} WHERE ({rule.emptied}) AND ({' OR '.join(holds)})"
+
+
+def empty_worked_out(rule: Forget) -> str:
+    """Empty the worked-out columns of the picked rows."""
+    changes = ", ".join(f"{column} = NULL" for column in rule.worked_out)
+    return f"UPDATE {rule.table} SET {changes} WHERE ({rule.emptied})"

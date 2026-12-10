@@ -1,14 +1,16 @@
 """The draft slot (P5), fitted on season totals planted by hand, and the prior it gives a rookie's
 per-minute rates (C12)."""
 
+from collections.abc import Hashable
 from datetime import date, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from swish.common import Paths
 from swish.db import visit
-from swish.features import Context, build_context, read_registry
+from swish.features import Context, Value, build_context, read_registry
 from swish.features.box_rates import (
     AGE_PRIOR,
     ROLE_PRIOR,
@@ -256,6 +258,43 @@ def test_the_season_being_played_is_neither_fitted_on_nor_makes_a_rookie_a_veter
         )
     assert later.number("P5", times_league_of("points"), team_id=LAKERS, player_id=HIGH_PICK) is None
     assert later.number("P5", "overall_pick", team_id=LAKERS, player_id=HIGH_PICK) == 4
+
+
+def test_a_weeks_fits_are_the_same_whichever_day_of_it_asks_first(paths: Paths) -> None:
+    # The week of Monday 30 June 2025. The totals of 2024-25 are known from 6:00 AM on 2 July, so
+    # Wednesday's reader sees a season that Monday's didn't. P5, P2 and P1 each keep their fit for
+    # the week, and it has to be the same fit whichever day works it out.
+    monday, wednesday, next_monday = date(2025, 6, 30), date(2025, 7, 2), date(2025, 7, 7)
+    games = {day: f"00225000{day.day:02d}" for day in (monday, wednesday, next_monday)}
+    for day, game_id in games.items():
+        add_game(paths, game_id, day, LAKERS, NUGGETS, status="scheduled")
+    add_player(paths, 15, pick=4, born=date(2004, 6, 1), draft_year=2025, height=78, weight=210)
+    add_roster_spell(paths, 15, LAKERS, eastern(date(2025, 6, 1), 12))
+    assert seasons_known(paths, eastern(monday, 17)) == [2022, 2023]
+    assert seasons_known(paths, eastern(wednesday, 17)) == [2022, 2023, 2024]
+    registry = read_registry(repo_registry())
+
+    def fitted(days: tuple[date, ...], kept: dict[Hashable, Any] | None) -> list[tuple[Value, ...]]:
+        """The three features of each day's game, built in this order through one place for fits."""
+        found = []
+        with visit(paths) as db:
+            for day in days:
+                context = build_context(
+                    db, paths, registry, games[day], eastern(day, 17), cached=False, fits=kept
+                )
+                found.append(tuple(value for name in ("P1", "P2", "P5") for value in context.of(name)))
+        return found
+
+    [alone_monday], [alone_wednesday] = fitted((monday,), None), fitted((wednesday,), None)
+    assert fitted((monday, wednesday), {}) == [alone_monday, alone_wednesday]
+    assert fitted((wednesday, monday), {}) == [alone_wednesday, alone_monday]
+    # Neither day's fit has the season that ended in the week. The next Monday's has it: the
+    # rookie's multiple is fitted on the four rookies of 2024-25 too.
+    seasons = {
+        day: next(value.sample for value in values if value.name == times_league_of("points"))
+        for day, [values] in ((day, fitted((day,), None)) for day in games)
+    }
+    assert seasons == {monday: 2.0, wednesday: 2.0, next_monday: 6.0}
 
 
 def test_the_draft_slot_reads_nothing_from_after_the_cutoff(paths: Paths) -> None:

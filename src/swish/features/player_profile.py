@@ -267,20 +267,43 @@ def age_in(birth_date: date | None, season: int) -> float | None:
     return float(season + 1 - birth_date.year - ((month, day) < (birth_date.month, birth_date.day)))
 
 
+def _league_by_season(asked: Asked) -> dict[int, list[float]]:
+    """The league's rate for each statistic, in the order of ``STATS``, in each season that was over
+    before the latest Monday: every player's counts over every player's minutes. The totals are
+    fractions, so they are added up here and not in the statement, in the order the rows come.
+
+    Like the curves fitted against it, it reads the seasons over before the Monday and not those
+    over at the cutoff, so that it is the same for every cutoff of the week it is kept for.
+    """
+
+    def work() -> dict[int, list[float]]:
+        by_season: dict[int, list[list[float]]] = {}
+        for season, *totals in asked.known.rows(queries.SEASON_TOTALS, [refit_day(asked.cutoff)]):
+            columns = by_season.setdefault(season, [[] for _ in totals])
+            for column, total in zip(columns, totals, strict=True):
+                column.append(float(total))
+        found = {}
+        for season, (minutes, *counts) in by_season.items():
+            played = math.fsum(minutes)
+            if played:
+                found[season] = [math.fsum(count) / played for count in counts]
+        return found
+
+    return asked.known.weekly(("league rates by season",), work)
+
+
 def slot_curves(asked: Asked) -> tuple[SlotCurve, ...] | None:
     """The curve of each statistic, in the order of ``STATS``, fitted on every rookie season in the
     totals on file. None where there is no rookie season to fit on."""
 
     def work() -> tuple[SlotCurve, ...] | None:
-        league = {
-            season: [float(count) / float(minutes) for count in counts]
-            for season, minutes, *counts in asked.known.rows(queries.SEASON_TOTALS)
-            if minutes
-        }
+        league = _league_by_season(asked)
         design: list[dict[fits.Column, float]] = []
         weights: list[float] = []
         multiples: tuple[list[float], ...] = tuple([] for _ in STATS)
-        for season, pick, age, minutes, *counts in asked.known.rows(queries.ROOKIE_SEASONS):
+        for season, pick, age, minutes, *counts in asked.known.rows(
+            queries.ROOKIE_SEASONS, [refit_day(asked.cutoff)]
+        ):
             rates = league.get(season)
             if rates is None or not all(rate > 0 for rate in rates):
                 continue
@@ -384,15 +407,13 @@ def size_curves(asked: Asked) -> tuple[SizeCurve, ...] | None:
     places = [STATS.index(stat) for stat in SIZE_STATS]
 
     def work() -> tuple[SizeCurve, ...] | None:
-        league = {
-            season: [float(count) / float(minutes) for count in counts]
-            for season, minutes, *counts in asked.known.rows(queries.SEASON_TOTALS)
-            if minutes
-        }
+        league = _league_by_season(asked)
         design: list[dict[fits.Column, float]] = []
         weights: list[float] = []
         multiples: tuple[list[float], ...] = tuple([] for _ in SIZE_STATS)
-        for season, height, weight, minutes, *counts in asked.known.rows(queries.SEASONS_BY_SIZE):
+        for season, height, weight, minutes, *counts in asked.known.rows(
+            queries.SEASONS_BY_SIZE, [refit_day(asked.cutoff)]
+        ):
             rates = league.get(season)
             if rates is None or not all(rates[place] > 0 for place in places):
                 continue
@@ -490,16 +511,12 @@ def age_lines(asked: Asked) -> tuple[AgeLine, ...] | None:
     file that a player played one after the other. None where there is no pair to fit on."""
 
     def work() -> tuple[AgeLine, ...] | None:
-        league = {
-            season: [float(count) / float(minutes) for count in counts]
-            for season, minutes, *counts in asked.known.rows(queries.SEASON_TOTALS)
-            if minutes
-        }
+        league = _league_by_season(asked)
         many = len(STATS)
         designs: tuple[list[dict[fits.Column, float]], ...] = tuple([] for _ in STATS)
         outcomes: tuple[list[float], ...] = tuple([] for _ in STATS)
         weights: list[float] = []
-        for season, age, second, *totals in asked.known.rows(queries.SEASON_PAIRS):
+        for season, age, second, *totals in asked.known.rows(queries.SEASON_PAIRS, [refit_day(asked.cutoff)]):
             before, after = league.get(season - 1), league.get(season)
             if before is None or after is None or not all(rate > 0 for rate in (*before, *after)):
                 continue
