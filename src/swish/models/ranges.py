@@ -12,9 +12,10 @@ ranges on every run, and the simulator can draw from the same chances when it ne
 
 1. His minutes if he plays are the baseline's (``player_minutes``).
 2. How far minutes fall from what was expected is the league's (B1), for players expected to play
-   about as many: the miss at every fifth percent of the games. Added to his minutes, and held
-   between none and a whole game, they give the minutes he may play. ``DRAWS`` of them, each as
-   likely as the next, stand in for the rest, moved together so that their mean is his minutes.
+   about as many: the miss at every fifth percent of the games, and at each percent of the
+   lowest five and the highest. Added to his minutes, and held between none and a whole game, they
+   give the minutes he may play. ``DRAWS`` of them, each as likely as the next, stand in for the
+   rest, moved together so that their mean is his minutes.
 3. At each of those minutes the count expected is his rate (C12) times them. Where the league has
    a lift for the statistic (C12), a count grows faster or slower than the minutes do: it is also
    multiplied by the minutes over his projected minutes, to the power of the lift. The counts
@@ -55,8 +56,10 @@ from swish.features.box_rates import (
 from swish.features.minutes import MISS_PERCENTS, miss_at, miss_band
 from swish.models.baseline import REGULATION_MINUTES, player_minutes
 
-# The minutes a player may play are stood in for by this many, each as likely as the next.
-DRAWS = 20
+# The minutes a player may play are stood in for by this many, each as likely as the next: the
+# middle of each hundredth of his games. Twenty left the lowest and highest at 2.5 and 97.5 percent,
+# and on 2024-25 the minutes played were spread a tenth wider than those, which cost the counts.
+DRAWS = 100
 # The ranges the baseline is held to: the middle half of what may happen, and the middle four fifths.
 RANGES = (0.5, 0.8)
 MINUTES = "minutes"

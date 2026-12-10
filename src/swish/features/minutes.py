@@ -87,10 +87,12 @@ CLOSE = "under_10"
 DEEP_RANKS = ((9, "9_to_10"), (11, "11_to_12"), (13, "13_or_more"))
 _ENTERS_MORE, _MARGIN_SHARE = "likelier_", "margin_share_"
 # How far a player's minutes fall from what was expected of him is given by how many were expected,
-# in bands named by the minutes in them, and at these percents of the games, lowest first.
+# in bands named by the minutes in them, and at these percents of the games, lowest first: every
+# fifth from the 5th to the 95th, and each one below and above those. A night cut short or run long
+# is far from the rest, and a line through the 5th and 10th doesn't reach it.
 MISS_BANDS = ((12.0, "12_to_19"), (20.0, "20_to_27"), (28.0, "28_or_more"))
 FEW_MINUTES = "under_12"
-MISS_PERCENTS = tuple(range(5, 100, 5))
+MISS_PERCENTS = (1, 2, 3, 4, *range(5, 100, 5), 96, 97, 98, 99)
 # What is expected of him, for the fit, is the mean of the last five games he played, and a game
 # counts once he has played this many before it. A band with fewer games than the least gives nothing.
 MISS_EARLIER_GAMES = 3
