@@ -65,6 +65,10 @@ It is the league's, refitted each Monday with the ratings.
   place.
 - **One spread for every game.** A game with a regular out, or early in a season, is less certain.
   That is for the simulator, which draws the game.
+- **The total's spread beside it, added on 2026-12-11.** `total_spread` is the same measure of the
+  two teams' points together, each game set against the ratings fitted without it, as the margin's
+  has been since the code review of stage 1. The simulator's first stage draws a game's total
+  around its projection by it, where it had a fixed 18.5 points. Nothing in the baseline reads it.
 
 ## The chance of each band (`swish.models.margin`)
 

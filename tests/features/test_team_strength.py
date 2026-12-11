@@ -125,6 +125,7 @@ def test_planted_offense_and_defense_are_found_when_nothing_pulls_them(paths: Pa
     assert numbers(context, "I1") == {
         "league_per_100": pytest.approx(LEAGUE, abs=NEAR),
         "margin_spread": pytest.approx(0, abs=NEAR),
+        "total_spread": pytest.approx(0, abs=NEAR),
     }
     assert numbers(context, "I1", LAKERS) == {
         "offense_per_100": pytest.approx(114, abs=NEAR),
@@ -136,7 +137,7 @@ def test_planted_offense_and_defense_are_found_when_nothing_pulls_them(paths: Pa
     }
     # Six games each, counted evenly, and the 12 games of the league.
     assert samples(context, "I1", LAKERS)["offense_per_100"] == pytest.approx(6, abs=NEAR)
-    assert samples(context, "I1") == {"league_per_100": 12, "margin_spread": 12}
+    assert samples(context, "I1") == {"league_per_100": 12, "margin_spread": 12, "total_spread": 12}
 
 
 def test_the_pull_moves_a_rating_toward_the_leagues_average_and_never_past_it(paths: Paths) -> None:
@@ -386,3 +387,17 @@ def test_the_margins_spread_is_how_far_the_games_fell_from_the_ratings(paths: Pa
     mean = sum(margins) / len(margins)
     inside = (sum((margin - mean) ** 2 for margin in margins) / len(margins)) ** 0.5
     assert expected == pytest.approx(inside * 12 / 11)
+    # The total's spread is measured the same way: each game's two scores together, from the mean of
+    # the other eleven games' totals.
+    totals = [
+        2 * LEAGUE + OFFENSE[home] + DEFENSE[away] + OFFENSE[away] + DEFENSE[home]
+        for home in TEAMS
+        for away in TEAMS
+        if home != away
+    ]
+    rest = [(sum(totals) - total) / (len(totals) - 1) for total in totals]
+    apart = (
+        sum((total - other) ** 2 for total, other in zip(totals, rest, strict=True)) / len(totals)
+    ) ** 0.5
+    assert apart > 1
+    assert numbers(context, "I1")["total_spread"] == pytest.approx(apart, abs=1e-3)
