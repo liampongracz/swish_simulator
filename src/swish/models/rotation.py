@@ -16,21 +16,26 @@ one for each game it plays.
    out, and stage 1's models are asked again: who starts (``swish.models.starters``) and each
    player's minutes and chance of entering (``swish.models.baseline``). So a starter drawn out
    gives his minutes to the teammates who absorb them and his start to his stand-in.
-2. **Choosing.** Each rotation of the team's library (B13) has a weight: it halves with every
+2. **Garbage time out.** A rotation in which the team emptied its bench is restated as a game
+   still to be won: it is its own up to that step, and from there on the nearest of the team's
+   games in which it didn't. Tonight's blowout is ``swish.models.benching``'s to play.
+3. **Choosing.** Each rotation of the team's library (B13) has a weight: it halves with every
    ``template_half_life`` of the team's games since, and is multiplied by ``starter_out`` for each
    of its starters who doesn't start tonight and by ``reserve_out`` for each of its three
    most-played reserves who isn't in uniform. The heaviest are kept.
-3. **A night's budget.** Each template is given a night of its own: every player in uniform who
+4. **A night's budget.** Each template is given a night of its own: every player in uniform who
    doesn't start enters by his chance of entering, and each who plays is given his minutes plus a
    draw from his night-to-night spread (B1). They are scaled to regulation's 240, each held to
-   his ceiling.
-4. **Filling gaps.** A starter of the template who doesn't start tonight hands his spells to one
+   his ceiling. The minutes and the chances are for a game still to be won: stage 1's are for
+   games as they went, so what garbage time has done to each player's nights in the team's
+   rotations is taken out first (``garbage_time``).
+5. **Filling gaps.** A starter of the template who doesn't start tonight hands his spells to one
    of tonight's starters who didn't start then, and takes that player's if he had any. A player
    of the template who isn't playing tonight hands his to a player who wasn't in it. Who takes
    whose is by how often the one has come on for the other (B13), pulled toward how alike their
    positions are, and by how close the minutes are. A player still without a spell takes part of
    one from the teammate he most often comes on for.
-5. **Fitting the budget.** Spells are lengthened and shortened a half minute at a time, at their
+6. **Fitting the budget.** Spells are lengthened and shortened a half minute at a time, at their
    ends, where coaches make their changes: at a substitution the player over his budget gives a
    step to the player under it, the widest gap first, until no substitution has two players a
    minute apart. The spells of a player nobody replaced shrink to nothing this way.
@@ -38,14 +43,15 @@ one for each game it plays.
 A substitution is one player for another in one of five **seats**. Where several players change at
 once the play-by-play doesn't say who came on for whom, and they are paired by B13.
 
-Nothing here yet answers the game: blowouts, foul trouble, a close finish and overtime are steps
-2.1b to 2.1d, and the step-by-step model for a team with too few rotations of its own is still to
-come. Until then a team's templates are the best it has, however few fit, and the backtest says
-how they do where few do.
+A blowout is answered by ``swish.models.benching`` (step 2.1b). Foul trouble, a close finish and
+overtime are steps 2.1c and 2.1d, and the step-by-step model for a team with too few rotations of
+its own is still to come. Until then a team's templates are the best it has, however few fit, and
+the backtest says how they do where few do.
 """
 
 import hashlib
 import math
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
@@ -64,6 +70,7 @@ from swish.features.rotations import (
     TEMPLATE_HALF_LIFE,
     Rotation,
     Rotations,
+    spells_of,
 )
 from swish.models.baseline import LEAST_MINUTES, REGULATION_MINUTES, player_minutes, scale_to
 from swish.models.errors import RotationError
@@ -72,10 +79,13 @@ from swish.models.starters import projected_starters
 __all__ = [
     "RESERVES",
     "TEMPLATES",
+    "GarbageTime",
     "Night",
     "Templates",
     "edited",
     "fits",
+    "garbage_time",
+    "neutral",
     "on_the_floor",
     "seats_of",
     "templates_for",
@@ -196,6 +206,75 @@ def _worked_night(context: Context, team_id: int, in_uniform: Mapping[int, bool]
         {player_id: stage_1[player_id].chance if player_id in stage_1 else 0.0 for player_id in dressed},
         {player_id: spread.get(player_id) or 0.0 for player_id in dressed},
     )
+
+
+def neutral(rotations: Sequence[Rotation]) -> list[Rotation]:
+    """A team's rotations as each would have gone in a game still to be won. One in which the
+    team emptied its bench is its own up to that step, and from there on the nearest of the
+    team's games in which it didn't, one with the same starters before any other. The bench is
+    emptied in tonight's game by ``swish.models.benching``, from the margin, and would be counted
+    twice if the templates had it in them too. With no game to take the rest from, a rotation is
+    left as it was played."""
+    whole = [place for place, rotation in enumerate(rotations) if rotation.emptied is None]
+    restated = []
+    for place, rotation in enumerate(rotations):
+        if rotation.emptied is None or not whole:
+            restated.append(rotation)
+            continue
+        starters = rotation.starters
+        nearest = min(
+            whole, key=lambda other: (rotations[other].starters != starters, abs(other - place), other)
+        )
+        fives = [*rotation.fives()[: rotation.emptied], *rotations[nearest].fives()[rotation.emptied :]]
+        restated.append(replace(rotation, spells=spells_of(fives), emptied=None))
+    return restated
+
+
+@dataclass(frozen=True)
+class GarbageTime:
+    """What garbage time has done to each player's nights in a team's rotations. ``minutes`` is
+    what to add to a player's minutes in a game he plays in to have them for a game still to be
+    won, and ``entering`` what to multiply his chance of entering by: the share of the games he
+    entered that he would have entered had none been decided."""
+
+    minutes: dict[int, float]
+    entering: dict[int, float]
+
+
+NO_GARBAGE_TIME = GarbageTime({}, {})
+
+
+def garbage_time(played: Sequence[Rotation], restated: Sequence[Rotation], half_life: float) -> GarbageTime:
+    """What garbage time has done to each player's nights, from a team's rotations as they were
+    played and as ``neutral`` restated them, oldest first. A game counts by its age in the team's
+    games, as a template's weight does.
+
+    Stage 1's minutes are for games as they went, and so have the regulars' early nights and the
+    last players' late minutes in them. The bench is emptied again in the simulated games that
+    are decided, so a template's budget is for a game that isn't: a regular's minutes go up by
+    what garbage time has cost him, and a player who has entered only with the game decided
+    doesn't enter by his chance at all.
+    """
+    entered: defaultdict[int, float] = defaultdict(float)
+    was: defaultdict[int, float] = defaultdict(float)
+    would_enter: defaultdict[int, float] = defaultdict(float)
+    would: defaultdict[int, float] = defaultdict(float)
+    for age, (before, after) in enumerate(zip(reversed(played), reversed(restated), strict=True)):
+        weight = 0.5 ** (age / half_life)
+        for player_id, steps in before.steps_of().items():
+            entered[player_id] += weight
+            was[player_id] += weight * steps
+        for player_id, steps in after.steps_of().items():
+            would_enter[player_id] += weight
+            would[player_id] += weight * steps
+    minutes, entering = {}, {}
+    for player_id, games in entered.items():
+        neutral_games = would_enter.get(player_id, 0.0)
+        entering[player_id] = min(neutral_games / games, 1.0)
+        if neutral_games > 0:
+            shift = would[player_id] / neutral_games - was[player_id] / games
+            minutes[player_id] = shift / STEPS_A_MINUTE
+    return GarbageTime(minutes, entering)
 
 
 def _reserves(rotation: Rotation) -> tuple[int, ...]:
@@ -529,24 +608,32 @@ def edited(
     return fives
 
 
-def _budget(night: Night, scale: float, generator: np.random.Generator) -> dict[int, int]:
+def _budget(
+    night: Night, scale: float, generator: np.random.Generator, garbage: GarbageTime = NO_GARBAGE_TIME
+) -> dict[int, int]:
     """One night's budget of steps for each player who plays: the starters and whoever enters by
     his chance, each given his minutes and a draw from his spread, scaled to regulation with each
-    held to his ceiling, and rounded to whole steps that add up to five players for every step."""
+    held to his ceiling, and rounded to whole steps that add up to five players for every step.
+    The minutes and the chances are for a game still to be won: stage 1's, with what garbage
+    time has done to each player's nights taken out."""
     dressed = sorted(night.minutes)
     enters = generator.random(len(dressed))
     swings = np.clip(generator.standard_normal(len(dressed)), -_WIDEST, _WIDEST)
     playing = [
         player_id
         for player_id, draw in zip(dressed, enters, strict=True)
-        if player_id in night.starters or (draw < night.chances[player_id] and night.minutes[player_id] > 0)
+        if player_id in night.starters
+        or (
+            draw < night.chances[player_id] * garbage.entering.get(player_id, 1.0)
+            and night.minutes[player_id] > 0
+        )
     ]
     ceilings = [max(night.ceilings[player_id], LEAST_MINUTES) for player_id in playing]
+    usual = {
+        player_id: night.minutes[player_id] + garbage.minutes.get(player_id, 0.0) for player_id in playing
+    }
     drawn = [
-        min(
-            max(night.minutes[player_id] + scale * night.spreads[player_id] * float(swing), LEAST_MINUTES),
-            ceiling,
-        )
+        min(max(usual[player_id] + scale * night.spreads[player_id] * float(swing), LEAST_MINUTES), ceiling)
         for player_id, swing, ceiling in zip(
             playing, (swings[dressed.index(player_id)] for player_id in playing), ceilings, strict=True
         )
@@ -617,9 +704,10 @@ def templates_for(
     playing = {int(player_id): bool(is_in) for player_id, is_in in zip(player_ids, in_uniform, strict=True)}
     night = tonight(context, team_id, playing)
     library = context.table("B13", Rotations)
-    rotations = library.by_team.get(team_id, ()) if library is not None else ()
-    if library is None or not rotations:
+    played = library.by_team.get(team_id, ()) if library is not None else ()
+    if library is None or not played:
         raise RotationError(f"The context has no rotation of team {team_id} to start tonight's from.")
+    rotations = context.once(("neutral rotations", team_id), lambda: neutral(played))
     number = {value.name: value.number for value in context.of("B13") if value.player_id is None}
     dressed = sorted(night.minutes)
     weights = weights_of(
@@ -643,8 +731,10 @@ def templates_for(
     fives = np.zeros((len(order), STEPS, ON_THE_FLOOR), dtype=np.int64)
     steps = np.zeros((len(order), len(place_of)), dtype=np.int64)
     scale = _number(number, SPREAD_SCALE, 1.0)
+    half_life = _number(number, TEMPLATE_HALF_LIFE, float(TEMPLATES))
+    garbage = context.once(("garbage time", team_id), lambda: garbage_time(played, rotations, half_life))
     for at, place in enumerate(order):
-        budget = _budget(night, scale, stream)
+        budget = _budget(night, scale, stream, garbage)
         for player_id, count in budget.items():
             steps[at, place_of[player_id]] = count
         for step, five in enumerate(edited(rotations[place], night.starters, budget, pairs)):

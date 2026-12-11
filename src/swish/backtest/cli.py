@@ -29,6 +29,7 @@ from swish.backtest.baseline import (
     minutes_steps,
     score_steps,
 )
+from swish.backtest.benching import left_of, margin_of, walk_benches
 from swish.backtest.draws import (
     AGAINST,
     ASSIST,
@@ -170,6 +171,7 @@ from swish.features import read_registry
 from swish.features.box_rates import AT_A_TIME
 from swish.features.game_context import EFFECTS
 from swish.features.minutes import REGULAR_MINUTES
+from swish.features.rotations import MARGIN_BANDS, MINUTES_LEFT_BANDS, SIDES
 from swish.models import Made
 from swish.models.draws import ZONES
 from swish.models.shares import BLOCK_ZONES
@@ -1682,6 +1684,106 @@ def rotation_command(
     typer.echo(
         f"{rotated.without_stints:,} teams' games had no whole rotation loaded, and "
         f"{rotated.without_library:,} had no rotation of their own to start from. Neither is scored."
+    )
+
+
+@app.command("benching")
+def benching_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score when a team empties its bench, and what that does to the fourth quarter.
+
+    This is step 2.1b of the minutes and rotation model. For each team of each finished regular
+    season game from --from to --to, the game is followed along the margin it was played to, from
+    what was known at the run's cutoff. A team's regulars are the five in uniform with the most
+    minutes by stage 1.
+
+    First is the chance, at each half-minute step of the second half with a team 15 points or more
+    ahead or behind and a regular still to come, that it takes the last of them off for good: the
+    league's table by side, margin and minutes left (B9), scored by log loss against one chance
+    for every step, with how often a bench was expected to be emptied and how often it was.
+
+    Then the fourth quarter: log loss on whether each player in uniform was on the floor at each
+    half minute, from the rotation templates alone and from the templates with the bench emptied
+    along the game's margin, and the regulars' minutes in the quarter under each beside what they
+    played, by how far apart the teams were as the quarter began.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    registry = rotation_registry(runtime.settings.features, also=("B9",))
+    with read_copy(runtime.paths) as db:
+        benched = walk_benches(db, start, end, _run(run), registry, holdout=holdout)
+    typer.echo(
+        f"Scored the benches of {benched.teams:,} teams in {benched.games:,} games on {benched.dates:,} "
+        f"dates, {start} to {end}, each as known at the {benched.run} run and along the margin its game "
+        "was played to."
+    )
+    compared = benched.when.compared()
+    if compared is None:
+        typer.echo("No team had a step at which it could have emptied its bench.")
+    else:
+        typer.echo(
+            f"A bench was emptied {benched.emptied:,} times. Log loss on whether a team emptied its bench "
+            f"at each of {compared.rows:,} half-minute steps at which it could have. Lower is better: "
+            f"one chance for every step {compared.old:.4f}, the table {compared.new:.4f}: "
+            f"{compared.difference:+.4f} ({compared.low:+.4f} to {compared.high:+.4f} in 90% of resamples "
+            f"of the dates). Better in {compared.wins:.1%} of them."
+        )
+        typer.echo("How often a bench was emptied at a step, and how often the table expected it:")
+        typer.echo(f"  {'':<30}{'steps':>10}{'emptied':>10}{'expected':>10}")
+        for by, names in (
+            (
+                benched.by_margin,
+                [margin_of(side, band) for side in SIDES for band in range(len(MARGIN_BANDS))],
+            ),
+            (benched.by_time, [left_of(band) for band in reversed(range(len(MINUTES_LEFT_BANDS)))]),
+        ):
+            for name in names:
+                if name in by:
+                    cell = by[name]
+                    typer.echo(f"  {name:<30}{cell.rows:>10,}{cell.happened:>10,}{cell.players:>10.1f}")
+    typer.echo(
+        "The fourth quarter. Log loss on whether each player in uniform was on the floor at each half "
+        f"minute, each chance held {FLOOR:.0%} from none and from certain, by how far apart the teams "
+        "were as it began. Lower is better:"
+    )
+    for group, draw in benched.fourth.items():
+        scored = draw.compared()
+        if scored is None:
+            typer.echo(f"  {group:<20}nothing to score.")
+            continue
+        typer.echo(
+            f"  {group:<20}{scored.rows:>10,} scored. Templates alone {scored.old:.4f}, with the bench "
+            f"emptied {scored.new:.4f}: {scored.difference:+.4f} ({scored.low:+.4f} to {scored.high:+.4f}). "
+            f"Better in {scored.wins:.1%} of resamples."
+        )
+    typer.echo(
+        "The five regulars' minutes in the fourth quarter, of 60, for a team on average, and how far "
+        "each version was from what they played:"
+    )
+    typer.echo(
+        f"  {'':<20}{'teams':>8}{'played':>9}{'templates':>11}{'apart':>8}{'with bench':>12}{'apart':>8}"
+    )
+    for group, minutes in benched.regulars.items():
+        if minutes.rows:
+            rows = minutes.rows
+            typer.echo(
+                f"  {group:<20}{rows:>8,}{minutes.played / rows:>9.2f}{minutes.templates / rows:>11.2f}"
+                f"{minutes.templates_apart / rows:>8.2f}{minutes.benched / rows:>12.2f}"
+                f"{minutes.benched_apart / rows:>8.2f}"
+            )
+    typer.echo(
+        f"{benched.without_stints:,} teams' games had no whole rotation or no possession loaded, "
+        f"{benched.without_table:,} had no table of when benches are emptied yet, and "
+        f"{benched.without_library:,} had no rotation of their own to start from, which leaves them out "
+        "of the fourth quarter only."
     )
 
 

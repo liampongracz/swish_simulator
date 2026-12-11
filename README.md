@@ -132,8 +132,11 @@ shooter's own zone and his make at the rim. `swish backtest draws` scores the fi
 its ten draws. Step 2.1a has its first part, the rotation templates: each team's past rotations
 on the half-minute grid and who comes on for whom (B13), weighed, edited for who is in uniform
 and fitted to each player's minutes, which `swish backtest rotation` scores on who is on the floor
-at each half minute. Steps 2.2b, 2.2c, 2.3a and 2.4 haven't been run on real seasons yet, and nor
-has 2.1a.
+at each half minute. Step 2.1b is the blowouts: the league's table of when a team empties its
+bench, by side, margin and minutes left (B9), which the simulator reads at each half-minute step,
+with each team's rotations and minutes restated without garbage time so that it isn't counted
+twice. `swish backtest benching` scores it. Steps 2.2b, 2.2c, 2.3a and 2.4 haven't been run on
+real seasons yet, and nor have 2.1a and 2.1b.
 
 The backtest has its first slice (step FB4): it walks past dates one at a time, each projected from what
 was known at the cutoff, scores the naive references, and compares two versions by resampling game
@@ -408,6 +411,7 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish backtest tune I1 --from 2022-10-18 --to 2025-04-13 --k 8,15,30` | Scores the baseline under each setting of one feature's numbers and lists them from the best. `--half-life` and `--set name=values` give the other numbers to try, and `--draw make` or another draw scores a draw of a chance in place of the baseline. Changes nothing |
 | `uv run swish backtest tendencies --from 2024-10-22 --to 2025-04-13` | Scores each team's pace on offense and on defense and how often it runs, built as known before each game, against the league's for every team: the seconds its possessions took by absolute error, and whether each possession won in play was in transition by log loss |
 | `uv run swish backtest rotation --from 2024-10-22 --to 2025-04-13` | Scores who is on the floor at each half minute from each team's rotation templates, built as known before each game for the players who were in uniform, against every step alike and against the same rotations as they were played, with the realism checks and how far the templates' minutes are from stage 1's |
+| `uv run swish backtest benching --from 2024-10-22 --to 2025-04-13` | Scores when a team empties its bench, each game followed along the margin it was played to: the table's chance at each half-minute step at which a team could have against one chance for every step, with the expected and the emptied counts by margin and by minutes left, and then the fourth quarter, who is on the floor and the regulars' minutes, from the templates alone and with the bench emptied |
 | `uv run swish archive status` | Where the raw archive is, and the files for each source and endpoint. In dev it is the live archive, and `--scratch` shows dev's own |
 | `uv run swish archive ls` and `show` | Lists archive files, and prints one unzipped. `--scratch` in dev looks in dev's own archive |
 | `uv run swish archive sync` | Adds a manifest row for every archive file that lacks one. `--dry-run` changes nothing. In dev it fills dev's database from the live archive, and `--rebuild` first empties dev's list of files, which may still hold dev's own from before |

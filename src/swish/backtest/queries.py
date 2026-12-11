@@ -266,6 +266,17 @@ ROTATIONS_PLAYED = """
     ORDER BY stints.game_id, stints.seq
 """
 
+# The score as those games were played, through the same reader: when each possession of regulation
+# began, in seconds from the tip, and the home team's margin then. The parameters are the same.
+MARGINS_PLAYED = """
+    SELECT DISTINCT
+        game_id, possession_start_seconds,
+        CASE WHEN is_home_offense THEN start_margin ELSE -start_margin END AS home_margin
+    FROM known_chances
+    WHERE game_id IN (SELECT unnest($1)) AND possession_start_seconds < $2
+    ORDER BY game_id, possession_start_seconds, home_margin
+"""
+
 # The draws of a chance. This one statement is run through the feature builder's reader, opened the
 # day after the games, and names its view of the chances: who ended a chance, what a transition
 # chance is and what is left out are then said once, in swish.features.queries, for the rates and

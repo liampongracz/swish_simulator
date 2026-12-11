@@ -15,6 +15,8 @@ from swish.models.rotation import (
     _Pairs,
     edited,
     fits,
+    garbage_time,
+    neutral,
     on_the_floor,
     seats_of,
     templates_for,
@@ -254,3 +256,53 @@ def test_each_template_is_given_a_night_of_its_own() -> None:
     # enters about half the time.
     assert 2.0 < minutes[:, 0].std() < 6.0 and abs(minutes[:, 0].mean() - 36.0) < 2.5
     assert 8 <= (templates.steps[:, 7] > 0).sum() <= 22
+
+
+def test_a_rotation_with_the_bench_emptied_ends_as_a_game_still_to_be_won() -> None:
+    deep = [[6, 7, 8, 9, 10]] * 16
+    blown = Rotation("b", date(2026, 1, 12), 2025, 30, spells_of([*night()[:80], *deep]), (), 80)
+    other = rotation("c", starters=(1, 2, 3, 4, 6), bench=(5, 7, 8))
+    restated = neutral([other, blown, rotation("a")])
+    # The two the bench wasn't emptied in are as they were. The one it was is its own for 80
+    # steps and then the nearest with the same starters: the one after it, and not the one before.
+    assert restated[0] is other and restated[2] == rotation("a")
+    assert restated[1].emptied is None and restated[1].game_id == "b"
+    assert restated[1].fives() == night()
+    # With only another five's game to take the rest from, it takes that one's.
+    assert neutral([other, blown])[1].fives() == [*night()[:80], *other.fives()[80:]]
+    # And with no other game it is left as it was played.
+    assert neutral([blown]) == [blown]
+
+
+def test_garbage_time_is_taken_out_of_a_templates_budget() -> None:
+    deep = [[6, 7, 8, 9, 10]] * 16
+    blown = Rotation("b", date(2026, 1, 12), 2025, 30, spells_of([*night()[:80], *deep]), (), 80)
+    played = [rotation("a"), blown]
+    garbage = garbage_time(played, neutral(played), 1e9)
+    # 9 and 10 entered only with the game decided, so neither enters a game still to be won.
+    assert garbage.entering[9] == 0.0 and garbage.entering[10] == 0.0
+    assert 9 not in garbage.minutes and garbage.entering[1] == 1.0
+    # 2 and 3 play the whole of a usual night and lost eight minutes of one game in two to it.
+    assert garbage.minutes[2] == pytest.approx(4.0) and garbage.minutes[3] == pytest.approx(4.0)
+    # The reserves' usual last eight minutes have four of them on for part: 8 gave up a minute
+    # and a half of his usual night to play all eight with the game decided.
+    usual, was = steps_in(night()), steps_in([*night()[:80], *deep])
+    assert garbage.minutes[8] == pytest.approx((usual[8] - was[8]) / 2 / 2)
+    assert garbage.minutes[8] < 0 < garbage.minutes[1]
+    # With a short half-life the older game hardly counts.
+    newest = garbage_time(played, neutral(played), 0.1)
+    assert newest.minutes[2] == pytest.approx(8.0, abs=0.01)
+    # A team that never emptied its bench has nothing to take out.
+    whole = garbage_time([rotation("a")], [rotation("a")], 15.0)
+    assert set(whole.entering.values()) == {1.0} and set(whole.minutes.values()) == {0.0}
+
+    # In the templates: the two never enter by their chance, however high stage 1 has it, and a
+    # regular's budget is above his stage 1 minutes.
+    minutes = {1: 30.0, 2: 40.0, 3: 40.0, 4: 26.0, 5: 26.0, 6: 26.0, 7: 26.0, 8: 20.0}
+    game = held(*played, minutes=minutes)
+    order = (*EIGHT, 9, 10)
+    extra = [Value("B3", "minutes", team_id=LAKERS, player_id=player_id, number=6.0) for player_id in (9, 10)]
+    game = context(*game.values, *extra, *game.tables)
+    templates = templates_for(game, LAKERS, order, [True] * 10)
+    assert (templates.steps[:, 8:] == 0).all()
+    assert (templates.steps[:, 0] > 60).all() and (templates.steps[:, 7] < 40).all()

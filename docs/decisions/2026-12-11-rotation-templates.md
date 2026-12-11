@@ -45,9 +45,11 @@ of the design follow, and how far a player's minutes in the templates are from s
   That is the coaching-change rule (E9), which is step 2.1e's. Until then a new coach's team
   starts from his predecessor's rotations, weighed down only by age and by who played.
 - **Every game is in the library, blowouts too.** The design keeps competitive games, each "up to
-  the point where a game event took over". Where a blowout or foul trouble took over is steps
-  2.1b and 2.1c's to say. The coverage check found the count of fitting rotations nearly the same
-  with and without the games that ended far apart.
+  the point where a game event took over". Since step 2.1b a rotation says the step its team
+  emptied its bench at, and is restated from there as a game still to be won before it is made a
+  template: see [emptying the bench](2026-12-11-emptying-the-bench.md). Where foul trouble took
+  over is step 2.1c's to say. The coverage check found the count of fitting rotations nearly the
+  same with and without the games that ended far apart.
 - **A weight, not a rule for what fits.** The design draws a template "weighted toward recent
   games and toward games whose available players match tonight's, with the starting five counting
   most". A rotation's weight halves every `template_half_life` of the team's games (15), and is
@@ -70,10 +72,11 @@ of the design follow, and how far a player's minutes in the templates are from s
   spells of a player nobody replaced shrink to nothing the same way. Where no substitution is left
   to move and two players are still apart, as for one who played all 48 minutes that night and is
   to sit tonight, a substitution is made: the end of his longest spell that doesn't end the game.
-- **Tonight's minutes are stage 1's, not yet neutral.** The design's budget is a player's minutes
-  "in a game that stays competitive and ends in regulation". Stage 1's minutes are for games as
-  they went, blowouts included, scaled here to 240. Restating past games as neutral belongs with
-  step 2.1b, which adds the blowouts back.
+- **Tonight's minutes are stage 1's, with garbage time taken out.** The design's budget is a
+  player's minutes "in a game that stays competitive and ends in regulation". Stage 1's minutes
+  are for games as they went, blowouts included, scaled here to 240. Since step 2.1b each
+  player's minutes and chance of entering are shifted by what garbage time has done to his nights
+  in the team's rotations, and the blowouts are added back by the simulator.
 - **One set of templates for each set of players in uniform.** The simulator draws who is active
   in each game it plays and asks for the templates of that set, once for each set it draws. So a
   starter drawn out gives his minutes to the teammates stage 1 says absorb them, his start to his
@@ -90,7 +93,7 @@ of the design follow, and how far a player's minutes in the templates are from s
 - **The step-by-step model (B6, B7)** for a team with fewer than five rotations that fit. The
   coverage check put that at about one team-game in sixteen. `swish backtest rotation` scores
   those team-games on their own, which says how much the model has to add.
-- **Neutral budgets**, with step 2.1b.
+- Neutral budgets came with step 2.1b: see [emptying the bench](2026-12-11-emptying-the-bench.md).
 
 ## The numbers
 

@@ -32,7 +32,7 @@ he played.
 
 import math
 from collections import defaultdict
-from collections.abc import Hashable, Sequence
+from collections.abc import Hashable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from typing import Any
@@ -50,7 +50,14 @@ from swish.common.clock import EASTERN
 from swish.features import Context, Registry, context_from, read_registry
 from swish.features.arithmetic import REGULATION_SECONDS
 from swish.features.known import Known
-from swish.features.rotations import ON_THE_FLOOR, STEPS, Rotations, on_the_grid, spells_of
+from swish.features.rotations import (
+    ON_THE_FLOOR,
+    STEPS,
+    Rotations,
+    margins_on_the_grid,
+    on_the_grid,
+    spells_of,
+)
 from swish.models.baseline import REGULATION_MINUTES
 from swish.models.errors import RotationError
 from swish.models.rotation import STEPS_A_MINUTE, Templates, fits, on_the_floor, templates_for, tonight
@@ -65,13 +72,14 @@ COVERED, SHORT = f"{ENOUGH} or more rotations fit", f"fewer than {ENOUGH} fit"
 _READ_AT = time(12)
 
 
-def rotation_registry(features: FeaturesSettings) -> Registry:
+def rotation_registry(features: FeaturesSettings, also: Sequence[str] = ()) -> Registry:
     """The registry with stage 1's features and the rotations (B13) built, and nothing else of
-    stage 2: the templates read no other. The feature set it names is its own."""
+    stage 2 but the features of ``also``: the templates read no other. The feature set it names
+    is its own."""
     keep = [
         feature_id
         for feature_id, entry in features.features.items()
-        if entry.stage == 1 or feature_id == "B13"
+        if entry.stage == 1 or feature_id == "B13" or feature_id in also
     ]
     kept = [feature_id for feature_id in keep if features.features[feature_id].status != "dropped"]
     return read_registry(only(features, kept))
@@ -265,6 +273,96 @@ def _check(rotated: Rotated, templates: Templates, on: np.ndarray, played: np.nd
     rotated.checks[SPELL_SPREAD].add(spread / STEPS_A_MINUTE, float(np.std(real)) / STEPS_A_MINUTE)
 
 
+@dataclass(frozen=True)
+class TeamGame:
+    """One team's game of a walk: its game's context at the run's cutoff, and what the day after
+    showed. ``in_uniform`` are the players who were available in the box score. ``played`` is the
+    five it had on the floor at each step, None where the game has no whole rotation loaded, and
+    ``margins`` its own margin as each step began, None where the game has no possession loaded.
+    """
+
+    day: date
+    context: Context
+    team_id: int
+    in_uniform: tuple[int, ...]
+    played: list[list[int]] | None
+    margins: list[int] | None
+
+
+def walked(
+    db: duckdb.DuckDBPyConnection,
+    first: date,
+    last: date,
+    run: str,
+    registry: Registry,
+    *,
+    season_types: Sequence[str] = REGULAR_SEASON,
+    holdout: bool = False,
+) -> Iterator[list[TeamGame]]:
+    """Walk the finished games from ``first`` to ``last`` date by date: each date's team-games,
+    two for a game, each with its game's context at the run's cutoff. A date's truth is read only
+    once its contexts are built.
+
+    ``db`` is a connection from ``swish.db.read_copy``.
+
+    Raises BacktestError if the dates reach into the holdout season without ``holdout``.
+    """
+    by_date: defaultdict[date, defaultdict[datetime, list[str]]] = defaultdict(lambda: defaultdict(list))
+    for game_date, game_id, tip_at, season in db.execute(
+        queries.GAMES_TO_WALK, [first, last, list(season_types)]
+    ).fetchall():
+        if season == HOLDOUT_SEASON and not holdout:
+            raise BacktestError(
+                f"{first} to {last} reaches into {season}-{(season + 1) % 100:02d}, the season held back. "
+                "It is scored once, when a stage is finished, and never to tune or to choose."
+            )
+        if tip_at is not None:
+            by_date[game_date][cutoff_of(run, game_date, tip_at)].append(game_id)
+
+    remembered: dict[Hashable, Any] = {}
+    for game_date in sorted(by_date):
+        contexts: dict[str, Context] = {}
+        for cutoff, game_ids in sorted(by_date[game_date].items()):
+            with Known(db, cutoff, remembered) as known:
+                for game_id in game_ids:
+                    contexts[game_id] = context_from(known, registry, game_id, stage=STAGE)
+        # Only now is the date's truth read.
+        games = sorted(contexts)
+        after = datetime.combine(game_date + timedelta(days=1), _READ_AT, tzinfo=EASTERN)
+        with Known(db, after) as known:
+            stints = known.rows(queries.ROTATIONS_PLAYED, [games, REGULATION_SECONDS])
+            scores = known.rows(queries.MARGINS_PLAYED, [games, REGULATION_SECONDS])
+        available: defaultdict[tuple[str, int], list[int]] = defaultdict(list)
+        for game_id, team_id, player_id, was_available in db.execute(
+            queries.WHO_WAS_AVAILABLE, [games]
+        ).fetchall():
+            if was_available:
+                available[game_id, team_id].append(player_id)
+        by_team: defaultdict[tuple[str, int], list[tuple[float, float, Sequence[int]]]] = defaultdict(list)
+        for game_id, home, away, start, end, home_five, away_five in stints:
+            by_team[game_id, home].append((float(start), float(end), home_five))
+            by_team[game_id, away].append((float(start), float(end), away_five))
+        possessions: defaultdict[str, list[tuple[float, int]]] = defaultdict(list)
+        for game_id, start, margin in scores:
+            possessions[game_id].append((float(start), int(margin)))
+        team_games = []
+        for game_id in games:
+            game = contexts[game_id].game
+            home_margins = margins_on_the_grid(possessions[game_id]) if game_id in possessions else None
+            for team_id, sign in ((game.home_team_id, 1), (game.away_team_id, -1)):
+                team_games.append(
+                    TeamGame(
+                        game_date,
+                        contexts[game_id],
+                        team_id,
+                        tuple(available[game_id, team_id]),
+                        on_the_grid(by_team.get((game_id, team_id), [])),
+                        None if home_margins is None else [sign * margin for margin in home_margins],
+                    )
+                )
+        yield team_games
+
+
 def walk_rotations(
     db: duckdb.DuckDBPyConnection,
     first: date,
@@ -283,51 +381,13 @@ def walk_rotations(
 
     Raises BacktestError if the dates reach into the holdout season without ``holdout``.
     """
-    by_date: defaultdict[date, defaultdict[datetime, list[str]]] = defaultdict(lambda: defaultdict(list))
-    for game_date, game_id, tip_at, season in db.execute(
-        queries.GAMES_TO_WALK, [first, last, list(season_types)]
-    ).fetchall():
-        if season == HOLDOUT_SEASON and not holdout:
-            raise BacktestError(
-                f"{first} to {last} reaches into {season}-{(season + 1) % 100:02d}, the season held back. "
-                "It is scored once, when a stage is finished, and never to tune or to choose."
-            )
-        if tip_at is not None:
-            by_date[game_date][cutoff_of(run, game_date, tip_at)].append(game_id)
-
     rotated = Rotated(run)
-    remembered: dict[Hashable, Any] = {}
-    for game_date in sorted(by_date):
-        contexts: dict[str, Context] = {}
-        for cutoff, game_ids in sorted(by_date[game_date].items()):
-            with Known(db, cutoff, remembered) as known:
-                for game_id in game_ids:
-                    contexts[game_id] = context_from(known, registry, game_id, stage=STAGE)
-        # Only now is the date's truth read.
-        games = sorted(contexts)
-        after = datetime.combine(game_date + timedelta(days=1), _READ_AT, tzinfo=EASTERN)
-        with Known(db, after) as known:
-            stints = known.rows(queries.ROTATIONS_PLAYED, [games, REGULATION_SECONDS])
-        available: defaultdict[tuple[str, int], list[int]] = defaultdict(list)
-        for game_id, team_id, player_id, was_available in db.execute(
-            queries.WHO_WAS_AVAILABLE, [games]
-        ).fetchall():
-            if was_available:
-                available[game_id, team_id].append(player_id)
-        by_team: defaultdict[tuple[str, int], list[tuple[float, float, Sequence[int]]]] = defaultdict(list)
-        for game_id, home, away, start, end, home_five, away_five in stints:
-            by_team[game_id, home].append((float(start), float(end), home_five))
-            by_team[game_id, away].append((float(start), float(end), away_five))
-        for game_id in games:
-            game = contexts[game_id].game
-            for team_id in (game.home_team_id, game.away_team_id):
-                played = on_the_grid(by_team.get((game_id, team_id), []))
-                if played is None:
-                    rotated.without_stints += 1
-                    continue
-                score_team(
-                    rotated, game_date, contexts[game_id], team_id, available[game_id, team_id], played
-                )
-        rotated.games += len(games)
+    for team_games in walked(db, first, last, run, registry, season_types=season_types, holdout=holdout):
+        for one in team_games:
+            if one.played is None:
+                rotated.without_stints += 1
+            else:
+                score_team(rotated, one.day, one.context, one.team_id, one.in_uniform, one.played)
+        rotated.games += len(team_games) // 2
         rotated.dates += 1
     return rotated

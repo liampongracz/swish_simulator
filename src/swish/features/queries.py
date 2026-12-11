@@ -1718,14 +1718,14 @@ DRAFTS_OF_ROSTERS = """
 
 # B13. Every stint of the regulation of two teams' finished games of some seasons, the preseason's
 # left out, in the order they were played: the game, its season and day, the home team and the
-# visitor, how far apart it ended, when the stint started and ended in seconds from the tip, and
-# the two fives. The parameters are the first and last season, the two teams, and the seconds of
-# regulation.
+# visitor, how far apart it ended, when the stint started and ended in seconds from the tip, the
+# two fives, and the home team's margin as the stint started. The parameters are the first and last
+# season, the two teams, and the seconds of regulation.
 ROTATION_STINTS = """
     SELECT
         stints.game_id, stints.season, stints.game_date, games.home_team_id, games.away_team_id,
         abs(games.home_score - games.away_score) AS margin, stints.start_seconds, stints.end_seconds,
-        stints.home_player_ids, stints.away_player_ids
+        stints.home_player_ids, stints.away_player_ids, stints.start_margin
     FROM known_stints AS stints
     JOIN known_games AS games ON games.game_id = stints.game_id
     WHERE stints.season BETWEEN $1 AND $2
@@ -1744,6 +1744,37 @@ ROTATION_AVAILABLE = f"""
         AND line.team_id IN ($3, $4)
         AND {was_available("line")}
     ORDER BY line.game_id, line.team_id, line.player_id
+"""
+
+# B9. Every stint of the regulation of the league's finished games of some seasons played before a
+# day, the preseason's left out, in the order they were played: the game, the home team and the
+# visitor, when the stint started and ended in seconds from the tip, and the two fives. The
+# parameters are the first and last season, the day, and the seconds of regulation.
+BENCH_STINTS = """
+    SELECT
+        stints.game_id, games.home_team_id, games.away_team_id, stints.start_seconds, stints.end_seconds,
+        stints.home_player_ids, stints.away_player_ids
+    FROM known_stints AS stints
+    JOIN known_games AS games ON games.game_id = stints.game_id
+    WHERE stints.season BETWEEN $1 AND $2
+        AND stints.season_type <> 'preseason'
+        AND stints.game_date < $3
+        AND stints.start_seconds < $4
+    ORDER BY stints.game_date, stints.game_id, stints.seq
+"""
+
+# B9. The score through the same games: when each possession of regulation began, in seconds from
+# the tip, and the home team's margin then. The parameters are the same.
+BENCH_MARGINS = """
+    SELECT DISTINCT
+        game_id, possession_start_seconds,
+        CASE WHEN is_home_offense THEN start_margin ELSE -start_margin END AS home_margin
+    FROM known_chances
+    WHERE season BETWEEN $1 AND $2
+        AND season_type <> 'preseason'
+        AND game_date < $3
+        AND possession_start_seconds < $4
+    ORDER BY game_id, possession_start_seconds, home_margin
 """
 
 # The players on the two rosters of a game, as they were known at the cutoff.

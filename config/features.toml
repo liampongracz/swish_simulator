@@ -24,7 +24,7 @@
 # only words does not. `swish features registry` shows the ID this file makes.
 
 # What changed from the registry before. It is written beside the feature set in model.feature_sets.
-description = "Step 2.1a's first part added, at stage 2: substitution pairs (B13), with each of tonight's two teams' rotations of this season and last on the half-minute grid, read fresh for each game, how often each teammate came on as each player left the floor, and the numbers the rotation model is tuned by. Nothing else changed."
+description = "Step 2.1b added, at stage 2: blowout benching (B9), the league's table of when a team empties its bench by side, margin and minutes left, as of the latest Monday, with the margin under which the regulars come back. B13 is at version 2: each rotation now says the step its team emptied its bench at, and no substitution from that step on is counted in the pairs. Nothing else changed."
 
 [features.A1]
 name = "Injury status"
@@ -462,6 +462,35 @@ sources = ["known_schedule", "known_rosters", "known_overrides"]
 window = "Current: the minutes overrides in force at the cutoff"
 models = ["minutes"]
 
+[features.B9]
+name = "Blowout benching"
+stage = 2
+definition = """
+The league's table of when a team empties its bench, as of the latest Monday, from the games of this \
+season and last. A team's regulars in a game are the five who played in it with the most minutes a \
+game over the team's last 10 games. It empties its bench at the half-minute step from which none of \
+them is on the floor again, where that is in the second half with the team 15 points or more ahead \
+or behind. The table gives the share of the steps at which it could have, the second half's steps \
+with the margin that large up to the one it did at, at which it did: for a team leading and for one \
+trailing, by the margin in four bands and the minutes left in seven. A cell is pulled toward its \
+margin's share over every time, and that toward the side's own. With it is the margin under which \
+the regulars come back."""
+purpose = """
+Starters sit and reserves play in blowouts, which is why a player's minutes depend on the margin. In \
+each simulated game the chance that a team empties its bench is read from the table at every step, \
+from the margin and the time left. A larger margin and less time left should both raise it, and a \
+team that trails should give up later than one that leads."""
+sources = ["known_games", "known_stints", "known_chances"]
+window = "This season and last"
+prior = "The side's share at that margin over every time left, and before that the side's own."
+# A cell's share is pulled toward its margin's by this many steps at risk. A starting value.
+k = 50
+models = ["minutes"]
+
+[features.B9.tuned]
+# The regulars come back where the margin falls under this many points. A starting value.
+margin_closes = 10
+
 [features.B13]
 name = "Substitution pairs"
 stage = 2
@@ -472,7 +501,9 @@ regulation on the half-minute grid, with who was available that night and how fa
 ended. And from them, for each player who left the floor, how often each teammate came on at the \
 same step, a game counting by its age in the team's games and each offseason since as extra games. \
 Where several come on at once each counts in equal parts. A game with a step that hasn't five \
-players is left out. The rotations are read fresh for each game and not as of the latest Monday."""
+players is left out. The rotations are read fresh for each game and not as of the latest Monday. A \
+rotation also says the step its team emptied its bench at, as B9 marks it, and no substitution from \
+that step on is counted."""
 purpose = """
 The rotations are the templates the rotation timeline starts from: tonight's rotation is one the \
 team has played, edited for who is in uniform and for each player's minutes. The pairs decide who \
@@ -484,6 +515,9 @@ window = "This season and last, a team's newest 82 games; the pairs recency-weig
 half_life_games = 20
 prior = "How alike the two players' positions are, which the rotation model adds."
 models = ["minutes"]
+# Version 2 added the step a rotation's team emptied its bench at, and left the substitutions from
+# that step on out of the pairs.
+version = 2
 
 [features.B13.tuned]
 offseason_games = 20
