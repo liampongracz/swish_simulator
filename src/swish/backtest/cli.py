@@ -5,9 +5,12 @@ baseline step has to beat. ``baseline`` scores the baseline over the same kind o
 against them. ``tune`` scores the baseline under each setting of one feature's numbers.
 ``availability`` scores the chance that each player plays, ``minutes`` the baseline's minutes a step at
 a time, ``starters`` the five each team is projected to start, ``entry`` the chance that each
-available player enters, and ``stats`` the baseline's box score lines.
+available player enters, and ``stats`` the baseline's box score lines. ``stage-2`` runs every
+backtest of stage 2 in turn.
 """
 
+import time
+import traceback
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from datetime import date
@@ -209,7 +212,7 @@ from swish.backtest.walk import (
     walk,
     walk_each,
 )
-from swish.common import Runtime
+from swish.common import Runtime, SwishError
 from swish.db import read_copy
 from swish.features import read_registry
 from swish.features.box_rates import AT_A_TIME
@@ -2791,3 +2794,82 @@ def lineups_command(
         f"{scored.without_rates:,} games had no rate for the offense and {scored.without_chances:,} no "
         f"chance loaded. {scored.unplaced:,} chances were left out for who was on the floor."
     )
+
+
+# Every backtest of stage 2, in the order `swish backtest stage-2` runs them.
+_STAGE_2: tuple[tuple[str, Callable[..., None]], ...] = (
+    ("draws", draws_command),
+    ("tendencies", tendencies_command),
+    ("rotation", rotation_command),
+    ("benching", benching_command),
+    ("fouls", fouls_command),
+    ("closing", closing_command),
+    ("other-fouls", other_fouls_command),
+    ("swings", swings_command),
+    ("lineups", lineups_command),
+    ("role-priors", role_priors_command),
+    ("crashing", crashing_command),
+    ("team-fouls", team_fouls_command),
+    ("creation", creation_command),
+    ("sizes", sizes_command),
+    ("lineup-pace", lineup_pace_command),
+)
+
+
+@app.command("stage-2")
+def stage_2_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+    only: Annotated[
+        str | None,
+        typer.Option(help="Run only these, by name and separated by commas, such as crashing,sizes."),
+    ] = None,
+) -> None:
+    """Run every backtest of stage 2, one after another, each as its own command would.
+
+    They are draws, tendencies, rotation, benching, fouls, closing, other-fouls, swings, lineups,
+    role-priors, crashing, team-fouls, creation, sizes and lineup-pace, in that order and each
+    over --from to --to. Each one's output is printed under a line with its name, with the
+    minutes it took. One that stops says why, and the rest still run, so one start gives the
+    whole of stage 2 to read. The last line says how many ran to the end.
+
+    To keep the output, send it to a file as well as the screen:
+    `swish backtest stage-2 --from 2024-10-22 --to 2025-04-13 | tee stage-2.txt`.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    names = [name for name, _ in _STAGE_2]
+    asked = names if only is None else [name.strip() for name in only.split(",") if name.strip()]
+    unknown = [name for name in asked if name not in names]
+    if unknown or not asked:
+        raise BacktestError(
+            f"--only takes the names of stage 2's backtests, and {', '.join(unknown) or 'none'} was given. "
+            f"They are {', '.join(names)}."
+        )
+    stopped = []
+    for name, command in _STAGE_2:
+        if name not in asked:
+            continue
+        typer.echo(f"=== swish backtest {name} ===")
+        began = time.monotonic()
+        try:
+            command(context, first, last, run, holdout)
+        except SwishError as error:
+            stopped.append(name)
+            typer.echo(f"Stopped: {error}")
+        except Exception:  # One that breaks is shown whole, and the rest still run.
+            stopped.append(name)
+            typer.echo("Stopped by an error nobody raised on purpose:")
+            typer.echo(traceback.format_exc().rstrip())
+        typer.echo(f"({(time.monotonic() - began) / 60:.1f} minutes)")
+        typer.echo("")
+    typer.echo(
+        f"{len(asked) - len(stopped)} of {len(asked)} ran to the end."
+        + (f" Stopped: {', '.join(stopped)}." if stopped else "")
+    )
+    if stopped:
+        raise typer.Exit(1)

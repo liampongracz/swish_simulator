@@ -7,7 +7,7 @@ The harness, scoring, reports and the residual audit.
 
 **Status:** a thin slice, built as step FB4 of the feature builder so the baseline's steps can be
 tested as they land. It walks past dates one at a time, scores the naive references and the baseline,
-and compares two versions by resampling game dates. Twenty-five commands read it, listed below. A game's
+and compares two versions by resampling game dates. Twenty-six commands read it, listed below. A game's
 margin and total are set against the closing line (`baseline`), each player's chance of playing
 against who was available (`availability`), each player's minutes and box score line against what he
 did (`minutes`, `stats`) and their ranges against how often they held it (`ranges`), each team's
@@ -19,7 +19,8 @@ chance from the players' own rates against the league's, by log loss on the chan
 with the five on defense after them, and `tendencies` scores each team's pace and how often it runs
 against the league's. Thirteen more of stage 2's are in the table: `rotation`, `benching`, `fouls`,
 `closing`, `other-fouls`, `swings`, `lineups`, `role-priors`, `crashing`, `team-fouls`,
-`creation`, `sizes` and `lineup-pace`.
+`creation`, `sizes` and `lineup-pace`,
+and `stage-2`, which runs them all in turn.
 It writes nothing: the tables, the saved scores, the experiment log and the scores
 against the market's probabilities are still to come. The choices made are in
 [the scoring slice](../../../docs/decisions/2026-12-05-the-scoring-slice.md),
@@ -119,6 +120,7 @@ compared.wins  # the share of 2,000 resamples of the dates in which it was
 | `swish backtest creation --from 2024-10-22 --to 2025-04-13` | Scores creation (F3), part of step 2.5. For each game the rates of a chance, the shares beside the shooter, D4, D7, F1 and F3 are built from what was known at the run's cutoff. Whether each chance a player ended was a turnover is scored from his own rate with the defenders and the usage load in, and whether each shot he made was assisted from his own share for the zone, each then with creation in as well, by log loss with the dates resampled. Each is given once more over the fives with fewer than 50 earlier chances together, and under each is what was expected against what happened by how far the passing around the player was from his usual |
 | `swish backtest sizes --from 2024-10-22 --to 2025-04-13` | Scores rebounding size (F5), part of step 2.5. For each game the shares beside the shooter and F5 are built from what was known at the run's cutoff. Whether each rebounded miss went to the offense is scored by log loss with the ten players' shares alone and with what the two fives' combined rebounding and heights add, with the dates resampled, over every miss and once more over the fives on offense with fewer than 50 earlier chances together. Under it is the offense's share expected each way and what happened, by how far the sizes were expected to move it |
 | `swish backtest lineup-pace --from 2024-10-22 --to 2025-04-13` | Scores lineup pace (F8), part of step 2.3. For each game E1, E2 and F8 are built from what was known at the run's cutoff. How many seconds each first chance took is scored by squared error, by the five on offense, with the two teams' pace alone and with what the five adds, with the dates resampled, over every first chance and once more over the fives with fewer than 50 earlier chances together. Under it are the seconds expected each way and what a first chance took, by how many the five was expected to add |
+| `swish backtest stage-2 --from 2024-10-22 --to 2025-04-13` | Runs every backtest of stage 2, one after another and each as its own command would: `draws`, `tendencies`, `rotation`, `benching`, `fouls`, `closing`, `other-fouls`, `swings`, `lineups`, `role-priors`, `crashing`, `team-fouls`, `creation`, `sizes` and `lineup-pace`. Each one's output is printed under a line with its name and followed by the minutes it took. One that stops says why and the rest still run, and the last line says how many ran to the end. `--only crashing,sizes` runs some of them. Add `| tee stage-2.txt` to keep the output |
 
 ## The modules
 
