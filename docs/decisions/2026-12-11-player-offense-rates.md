@@ -189,6 +189,23 @@ What was expected against what happened says where the starting values are off:
   rate gave 35.5. The other four zones are within 0.5 points. The zone's k, and whether the other
   zones of its kind should move its prior, are what to try.
 
-Still to do in step 2.2a: tune each half-life and k by this score on 2022-23 to 2024-25, which needs
-`swish backtest tune` to score a draw, and score points against stage 1 once the simulator reads
+## Tuning
+
+`swish backtest tune` scores one draw under each setting of one feature's numbers with `--draw`,
+by the players' log loss, and compares the best with the registry's by resampling the dates. The
+settings share one walk, so what doesn't depend on the numbers is read once. These are the first
+to try, on the three development seasons, each for what the table above says:
+
+```
+uv run swish backtest tune C3 --from 2022-10-18 --to 2025-04-13 --draw make --set above_break_three_k=300,1200 --set nearby=0,1
+uv run swish backtest tune C2 --from 2022-10-18 --to 2025-04-13 --draw zone --half-life 15,40 --k 30,120
+uv run swish backtest tune C1 --from 2022-10-18 --to 2025-04-13 --draw who --k 100,400
+uv run swish backtest tune C8 --from 2022-10-18 --to 2025-04-13 --draw turnover --k 75,300
+```
+
+Each setting costs about what `swish backtest draws` does for the same dates, and usage costs the
+most, as each k is a fit across the league every week. A setting is changed in the registry only
+where it is better in nearly every resample and its neighbours agree with it.
+
+Still to do in step 2.2a: run these, and score points against stage 1 once the simulator reads
 these rates.

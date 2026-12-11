@@ -21,11 +21,14 @@ from swish.backtest.draws import (
     ZONE,
     Draw,
     band_of,
+    only,
     registry_of,
     walk_draws,
+    walk_draws_each,
 )
 from swish.backtest.errors import BacktestError
 from swish.backtest.scoring import PROBABILITY_FLOOR
+from swish.backtest.tune import settings_to_try
 from swish.common import Paths
 from swish.db import visit
 from swish.features import build_context
@@ -42,10 +45,19 @@ from swish.models.draws import (
     zones,
 )
 from tests.backtest.test_baseline import run
-from tests.features.helpers import LAKERS, NUGGETS, add_roster_spell, database, eastern, repo_registry
+from tests.features.helpers import (
+    LAKERS,
+    NUGGETS,
+    add_roster_spell,
+    database,
+    eastern,
+    repo_registry,
+    set_free_throws,
+)
 from tests.features.test_offense import (
     ABOVE,
     AUSTIN,
+    CORNER,
     LAKERS_FIVE,
     LEBRON,
     MID,
@@ -288,3 +300,119 @@ def test_the_draws_command_gives_each_draws_log_loss_and_what_was_expected(paths
     )
     refused = run("backtest", "draws", "--from", "2026-01-20", "--to", "2026-01-20", code=1)
     assert "the season held back" in refused
+
+
+def test_several_registries_are_scored_in_one_walk_as_each_is_alone(paths: Paths) -> None:
+    settings = settings_to_try(only(repo_registry()), "C8", {"k": [5.0]})
+    assert [dict(setting.numbers)["k"] for setting in settings] == [5.0, 150.0]
+    with visit(paths) as db:
+        both = walk_draws_each(db, DAY, DAY, "pre_tip", [one.registry for one in settings], holdout=True)
+        alone = [walk_draws(db, DAY, DAY, "pre_tip", one.registry, holdout=True) for one in settings]
+    for together, apart in zip(both, alone, strict=True):
+        assert (together.games, together.dates, together.unplaced) == (
+            apart.games,
+            apart.dates,
+            apart.unplaced,
+        )
+        for draw in DRAWS:
+            assert together.draws[draw].players == apart.draws[draw].players, draw
+            assert together.draws[draw].league == apart.draws[draw].league, draw
+    # A smaller k leaves LeBron's own turnovers of the 8th with more say, so the two differ on the
+    # turnover, and on no draw that turnovers have nothing to do with.
+    assert both[0].draws[TURNOVER].players != both[1].draws[TURNOVER].players
+    assert both[0].draws[WHO].players == both[1].draws[WHO].players
+    assert both[0].draws[TURNOVER].league == both[1].draws[TURNOVER].league
+
+
+@pytest.fixture
+def earlier(home: Path) -> Paths:
+    """The same two games a season earlier, in a season that may be tuned on: 8 and 20 January 2025."""
+    paths = database(home)
+    for player, team in ((LEBRON, LAKERS), (AUSTIN, LAKERS), (NIKOLA, NUGGETS)):
+        add_roster_spell(paths, player, team, eastern(date(2024, 10, 1), 12))
+    before = Planted(paths, "0022400540", date(2025, 1, 8), season=2024)
+    before.add(LEBRON, "turnover", 6, turnover_type="live")
+    before.shots(LEBRON, MID, 2, 2)
+    before.shots(AUSTIN, ABOVE, 2, 6)
+    before.shots(AUSTIN, CORNER, 1, 1)
+    before.shots(NIKOLA, PAINT, 6, 4, start_type="defensive_rebound", seconds=5.0)
+    before.shots(NIKOLA, RIM, 5, 5)
+    before.add(NIKOLA, "free_throws", is_shooting_foul=True, fta=2, ftm=1)
+    set_free_throws(paths, "0022400540", NIKOLA, 1, 2)
+    game = Planted(paths, "0022400615", date(2025, 1, 20), season=2024)
+    game.add(LEBRON, "turnover", 3, turnover_type="live")
+    game.shots(LEBRON, MID, 1, 0)
+    game.shots(AUSTIN, ABOVE, 0, 2)
+    return paths
+
+
+def test_the_tune_command_lists_a_features_settings_by_a_draw(earlier: Paths) -> None:
+    run("db", "copy")
+    asked = ("backtest", "tune", "C8", "--from", "2025-01-20", "--to", "2025-01-20")
+    lines = run(*asked, "--draw", "turnover", "--k", "5,1000").splitlines()
+    assert lines[0] == (
+        "Tried 3 settings of C8 over 2025-01-20 to 2025-01-20 at the pre-tip cutoff: 1 games on 1 dates."
+    )
+    assert lines[1] == (
+        "Log loss on turnover with each player given his own rates, on 6 scored under each, the best first:"
+    )
+    assert lines[2].split() == ["k", "log", "loss"]
+    # LeBron lost 6 of the 10 chances he ended on the 8th and 3 of 4 tonight, so the less his rate
+    # is pulled toward the league's, the better.
+    listed = [line.split() for line in lines[3:6]]
+    assert [words[0] for words in listed] == ["5", "150", "1000"]
+    assert [float(words[1]) for words in listed] == sorted(float(words[1]) for words in listed)
+    assert lines[4].endswith("   the registry's")
+    assert lines[6] == "The best is k 5."
+    assert lines[7].startswith("  It against the registry's, on the 6 both scored: -")
+    assert lines[8].startswith("The best of 3 settings looks better than it is.")
+    # With the registry's own setting the best, there is nothing to compare.
+    assert (
+        run(*asked, "--draw", "turnover", "--k", "1000").splitlines()[-1]
+        == "The registry's setting is the best."
+    )
+
+
+def test_tuning_by_a_draw_says_plainly_what_it_cannot_do(earlier: Paths) -> None:
+    run("db", "copy")
+    asked = ("backtest", "tune", "C8", "--from", "2025-01-20", "--to", "2025-01-20")
+    assert "There is no draw called points. The draws are who, turnover, zone" in run(
+        *asked, "--draw", "points", "--k", "5", code=1
+    )
+    refused = run(
+        "backtest",
+        "tune",
+        "I1",
+        "--from",
+        "2025-01-20",
+        "--to",
+        "2025-01-20",
+        "--draw",
+        "who",
+        "--k",
+        "5",
+        code=1,
+    )
+    assert "The draws read C1, C2, C3, C5, C7, C8, and I1 isn't one of them" in refused
+    assert "Give at least one value to try" in run(*asked, "--draw", "turnover", code=1)
+    # No free throw was taken on the 20th.
+    assert "No chance was scored on free throw under one of the settings" in run(
+        *asked, "--draw", "free-throw", "--k", "5", code=1
+    )
+    # The season held back is never tuned on.
+    Planted(earlier, TONIGHT, DAY)
+    run("db", "copy")
+    assert "reaches into 2025-26, the season held back" in run(
+        "backtest",
+        "tune",
+        "C8",
+        "--from",
+        "2026-01-20",
+        "--to",
+        "2026-01-20",
+        "--draw",
+        "turnover",
+        "--k",
+        "5",
+        code=1,
+    )

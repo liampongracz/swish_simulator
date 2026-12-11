@@ -118,5 +118,6 @@ win by the most for each row, as players differ most in them. The make through a
 better than the league's: a player has few fouled twos a season, and if it isn't, `and_one_k` goes
 up until the league's share is all that is left.
 
-Still to do: tune each half-life and k by this score on 2022-23 to 2024-25, and check free throw
-attempts per game once the simulator reads these rates.
+Still to do: tune each half-life and k by this score on 2022-23 to 2024-25, with `swish backtest
+tune C5 --draw foul`, `--draw through` and `swish backtest tune C7 --draw free-throw`, and check
+free throw attempts per game once the simulator reads these rates.

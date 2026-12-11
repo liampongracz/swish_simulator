@@ -32,6 +32,7 @@ from swish.backtest.baseline import (
 from swish.backtest.draws import (
     DRAWS,
     EVERY,
+    FEATURES,
     FOUL,
     FREE_THROW,
     MAKE,
@@ -45,8 +46,10 @@ from swish.backtest.draws import (
     ZONE,
     Expected,
     band_of,
+    only,
     registry_of,
     walk_draws,
+    walk_draws_each,
 )
 from swish.backtest.entry import (
     ALWAYS,
@@ -72,6 +75,7 @@ from swish.backtest.scoring import (
     calibration,
     calibration_by_group,
     compare_by_date,
+    compare_sums,
     counts_missing,
     log_loss,
     mean,
@@ -1232,6 +1236,97 @@ def draws_command(
     )
 
 
+def _grid(half_life: str | None, k: str | None, tuned: list[str] | None) -> dict[str, list[float | None]]:
+    """The values to try for each of a feature's numbers, from the tune command's options."""
+    grid: dict[str, list[float | None]] = {}
+    if half_life is not None:
+        grid[HALF_LIFE] = _values(half_life, "--half-life", none=True)
+    if k is not None:
+        grid[K] = _values(k, "--k")
+    for given in tuned or []:
+        name, equals, values = given.partition("=")
+        if not equals:
+            raise BacktestError(f'"{given}" names no values. Write --set like offseason_games=6,12,24.')
+        grid[name.strip()] = _values(values, "--set")
+    return grid
+
+
+# The draws a feature's numbers can be tuned by, as --draw names them.
+DRAW_NAMES = {
+    "who": WHO,
+    "turnover": TURNOVER,
+    "zone": ZONE,
+    "foul": FOUL,
+    "make": MAKE,
+    "through": THROUGH,
+    "free-throw": FREE_THROW,
+}
+
+
+def _tune_by_draw(
+    runtime: Runtime,
+    feature_id: str,
+    start: date,
+    end: date,
+    run: str,
+    draw: str,
+    grid: dict[str, list[float | None]],
+) -> None:
+    """Score one draw of a chance under each setting of one feature's numbers, and list them."""
+    if draw not in DRAW_NAMES:
+        raise BacktestError(f"There is no draw called {draw}. The draws are {', '.join(DRAW_NAMES)}.")
+    if feature_id not in FEATURES:
+        raise BacktestError(
+            f"The draws read {', '.join(FEATURES)}, and {feature_id} isn't one of them, so no setting of it "
+            "would change their score."
+        )
+    name = DRAW_NAMES[draw]
+    settings = settings_to_try(only(runtime.settings.features), feature_id, grid)
+    with read_copy(runtime.paths) as db:
+        walked = walk_draws_each(db, start, end, run, [setting.registry for setting in settings])
+    if not walked[0].games:
+        raise BacktestError(f"No finished regular season game from {start} to {end} is in the database.")
+    typer.echo(
+        f"Tried {len(settings):,} settings of {feature_id} over {start} to {end} at the "
+        f"{run.replace('_', '-')} cutoff: {walked[0].games:,} games on {walked[0].dates:,} dates."
+    )
+    totals = [(sum(one.draws[name].players.values()), sum(one.draws[name].rows.values())) for one in walked]
+    if any(not rows for _, rows in totals):
+        raise BacktestError(
+            f"No chance was scored on {name} under one of the settings, so there is none to list."
+        )
+    losses = [loss / rows for loss, rows in totals]
+    order = sorted(range(len(settings)), key=lambda place: (losses[place], place))
+    rows = totals[order[0]][1]
+    typer.echo(
+        f"Log loss on {name} with each player given his own rates, on {rows:,} scored under each, the "
+        "best first:"
+    )
+    typer.echo("  " + "".join(f"{one:>18}" for one in [*(one for one, _ in settings[0].numbers), "log loss"]))
+    for place in order:
+        numbers = "".join(f"{_shown(value):>18}" for _, value in settings[place].numbers)
+        typer.echo(
+            "  "
+            + numbers
+            + f"{losses[place]:>18.5f}"
+            + ("   the registry's" if settings[place].is_registered else "")
+        )
+    [registered] = [place for place, setting in enumerate(settings) if setting.is_registered]
+    best = order[0]
+    if best == registered:
+        typer.echo("The registry's setting is the best.")
+    else:
+        mine, its = walked[best].draws[name], walked[registered].draws[name]
+        compared = compare_sums(mine.players, its.players, mine.rows)
+        typer.echo(f"The best is {_named(settings[best])}.")
+        typer.echo(_compared("it", "the registry's", compared, 5).replace("both projected", "both scored"))
+    if len(settings) > 2:
+        typer.echo(
+            f"The best of {len(settings):,} settings looks better than it is. Change the registry only for "
+            "one that is better in nearly every resample and whose neighbours in the list agree with it."
+        )
+
+
 @app.command("tune")
 def tune_command(
     context: typer.Context,
@@ -1254,7 +1349,20 @@ def tune_command(
             "box score statistic such as points."
         ),
     ] = MARGIN,
-    run: Annotated[str, _RUN] = AFTERNOON,
+    draw: Annotated[
+        str | None,
+        typer.Option(
+            help="Score one draw of a chance in place of the baseline: who, turnover, zone, foul, make, "
+            "through or free-throw."
+        ),
+    ] = None,
+    run: Annotated[
+        str | None,
+        typer.Option(
+            help="The run whose cutoff is used: morning, afternoon or pre_tip. Afternoon unless it is "
+            "given, and pre_tip with --draw."
+        ),
+    ] = None,
 ) -> None:
     """Score the baseline under each setting of one feature's numbers, over a stretch of past dates.
 
@@ -1271,12 +1379,21 @@ def tune_command(
     available player's chance of entering, by log loss. points, rebounds, assists, threes, steals,
     blocks and turnovers score the baseline's box score lines together, by absolute error.
 
+    --draw scores one draw of a chance in place of the baseline, by log loss with each player given
+    his own rates, as `swish backtest draws` scores it: who ended the chance, turnover, zone, foul,
+    make, through a foul or free-throw. It is for the features those draws read, and --by is then
+    left aside.
+
     Nothing is changed: a better setting goes into config/features.toml by hand. It reads the working
     copy of the database, so run `swish db copy` first. The season held back is always refused, since
     it is never used to tune.
     """
     runtime: Runtime = context.obj
-    start, end, run = _day(first, "--from"), _day(last, "--to"), _run(run)
+    start, end = _day(first, "--from"), _day(last, "--to")
+    run = _run(run if run is not None else AFTERNOON if draw is None else PRE_TIP)
+    if draw is not None:
+        _tune_by_draw(runtime, feature_id, start, end, run, draw, _grid(half_life, k, tuned))
+        return
     if by not in (*GAME_TARGETS, MINUTES, AVAILABLE, STARTED, ENTERED, FIVE, *STAT_TARGETS):
         raise BacktestError(
             f"The settings are listed by {MARGIN} or by {TOTAL}, by {MINUTES}, by {AVAILABLE}, by "
@@ -1301,17 +1418,7 @@ def tune_command(
             (baseline_lines, STAT_TARGETS, absolute_error, 3, "The baseline's mean absolute error"),
         ),
     }.get(by, (baseline, GAME_TARGETS, absolute_error, 3, "The baseline's mean absolute error"))
-    grid: dict[str, list[float | None]] = {}
-    if half_life is not None:
-        grid[HALF_LIFE] = _values(half_life, "--half-life", none=True)
-    if k is not None:
-        grid[K] = _values(k, "--k")
-    for given in tuned or []:
-        name, equals, values = given.partition("=")
-        if not equals:
-            raise BacktestError(f'"{given}" names no values. Write --set like offseason_games=6,12,24.')
-        grid[name.strip()] = _values(values, "--set")
-    settings = settings_to_try(runtime.settings.features, feature_id, grid)
+    settings = settings_to_try(runtime.settings.features, feature_id, _grid(half_life, k, tuned))
     with read_copy(runtime.paths) as db:
         projectors = [project(setting.registry) for setting in settings]
         # The projected five are scored as one row for each team, made of the rows for its players.

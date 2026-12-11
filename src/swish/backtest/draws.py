@@ -81,10 +81,9 @@ WHO_BANDS = (0.0, 0.10, 0.15, 0.20, 0.25, 0.30)
 _READ_AT = time(12)
 
 
-def registry_of(features: FeaturesSettings, keep: Sequence[str] = FEATURES) -> Registry:
-    """The registry with only some features built: every other is marked dropped, which is how a
-    registry says a feature isn't built. The feature set it names is its own, and nothing built
-    under it is saved.
+def only(features: FeaturesSettings, keep: Sequence[str] = FEATURES) -> FeaturesSettings:
+    """The registry's settings with only some features built: every other is marked dropped, which
+    is how a registry says a feature isn't built.
 
     Raises BacktestError for a feature the registry doesn't have.
     """
@@ -95,7 +94,16 @@ def registry_of(features: FeaturesSettings, keep: Sequence[str] = FEATURES) -> R
         feature_id: entry if feature_id in keep else entry.model_copy(update={"status": "dropped"})
         for feature_id, entry in features.features.items()
     }
-    return read_registry(features.model_copy(update={"features": kept}))
+    return features.model_copy(update={"features": kept})
+
+
+def registry_of(features: FeaturesSettings, keep: Sequence[str] = FEATURES) -> Registry:
+    """The registry with only some features built, as ``only`` has it. The feature set it names is
+    its own, and nothing built under it is saved.
+
+    Raises BacktestError for a feature the registry doesn't have.
+    """
+    return read_registry(only(features, keep))
 
 
 def _loss(chance: float) -> float:
@@ -257,22 +265,23 @@ def score_chance(
         score(MAKE, zone, makes(rates, player_id, zone), makes(league, player_id, zone), bool(is_made))
 
 
-def walk_draws(
+def walk_draws_each(
     db: duckdb.DuckDBPyConnection,
     first: date,
     last: date,
     run: str,
-    registry: Registry,
+    registries: Sequence[Registry],
     *,
     season_types: Sequence[str] = REGULAR_SEASON,
     holdout: bool = False,
-) -> Drawn:
-    """Score the draws on every chance of the finished games from ``first`` to ``last``, date
-    by date, each game from its context at the run's cutoff.
+) -> list[Drawn]:
+    """Score the draws on every chance of the finished games from ``first`` to ``last``, date by
+    date, each game from its context at the run's cutoff, once under each registry.
 
-    ``db`` is a connection from ``swish.db.read_copy``. ``registry`` is one from ``registry_of``,
-    or any that builds the features the draws read. A date's chances are read only once its
-    contexts are built, through the feature builder's reader opened the day after.
+    ``db`` is a connection from ``swish.db.read_copy``. Each registry is one from ``registry_of``,
+    or any that builds the features the draws read. The registries share one reader, so what
+    doesn't depend on a feature's numbers is read once for all of them. A date's chances are read
+    only once its contexts are built, through the feature builder's reader opened the day after.
 
     Raises BacktestError if the dates reach into the holdout season without ``holdout``.
     """
@@ -288,27 +297,44 @@ def walk_draws(
         if tip_at is not None:
             by_date[game_date][cutoff_of(run, game_date, tip_at)].append(game_id)
 
-    drawn = Drawn(run)
+    every = [Drawn(run) for _ in registries]
     fits: dict[Hashable, Any] = {}
     garbage_time = (GARBAGE_TIME_MARGIN, REGULATION_SECONDS - GARBAGE_TIME_SECONDS_LEFT)
     for game_date in sorted(by_date):
-        rates: dict[str, Offense | None] = {}
+        rates: list[dict[str, Offense | None]] = [{} for _ in registries]
         for cutoff, game_ids in sorted(by_date[game_date].items()):
             with Known(db, cutoff, fits) as known:
                 for game_id in game_ids:
-                    rates[game_id] = offense(context_from(known, registry, game_id, stage=STAGE))
+                    for under, registry in zip(rates, registries, strict=True):
+                        under[game_id] = offense(context_from(known, registry, game_id, stage=STAGE))
         # Only now is the date's truth read.
+        games = sorted(game_id for game_ids in by_date[game_date].values() for game_id in game_ids)
         after = datetime.combine(game_date + timedelta(days=1), _READ_AT, tzinfo=EASTERN)
         with Known(db, after) as known:
-            played = known.rows(queries.CHANCES_PLAYED, [list(rates), *garbage_time])
-        seen: set[str] = set()
-        for game_id, five, *chance in played:
-            seen.add(game_id)
-            mine = rates[game_id]
-            if mine is not None:
-                score_chance(drawn, game_date, mine, five, *chance)
-        drawn.games += len(rates)
-        drawn.dates += 1
-        drawn.without_rates += sum(mine is None for mine in rates.values())
-        drawn.without_chances += len(set(rates) - seen)
+            played = known.rows(queries.CHANCES_PLAYED, [games, *garbage_time])
+        seen = {game_id for game_id, *_ in played}
+        for drawn, under in zip(every, rates, strict=True):
+            for game_id, five, *chance in played:
+                mine = under[game_id]
+                if mine is not None:
+                    score_chance(drawn, game_date, mine, five, *chance)
+            drawn.games += len(games)
+            drawn.dates += 1
+            drawn.without_rates += sum(mine is None for mine in under.values())
+            drawn.without_chances += len(set(games) - seen)
+    return every
+
+
+def walk_draws(
+    db: duckdb.DuckDBPyConnection,
+    first: date,
+    last: date,
+    run: str,
+    registry: Registry,
+    *,
+    season_types: Sequence[str] = REGULAR_SEASON,
+    holdout: bool = False,
+) -> Drawn:
+    """Score the draws under one registry, as ``walk_draws_each`` does under each of several."""
+    [drawn] = walk_draws_each(db, first, last, run, [registry], season_types=season_types, holdout=holdout)
     return drawn
