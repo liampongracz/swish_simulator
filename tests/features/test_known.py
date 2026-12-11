@@ -339,9 +339,10 @@ def test_every_statement_a_feature_runs_names_only_the_readers_views() -> None:
     leak_check |= {"COLUMNS_OF", "ODDS_TABLES", "_LEARNED_LATER", "_RESULT_NOT_KNOWN", "_OF_A_LATER_GAME"}
     leak_check |= {"_SEASON_NOT_OVER"}
     # A part of other statements that names no table: how the levels behind a share are added up.
-    # And what a chance is ended by, what a shot and a fouled miss are and what transition is, which
-    # name columns, and the name of the zone at the rim.
-    parts = {"_EXACT_LEVELS", "A_FOULED_MISS", "A_SHOT", "ENDED_BY_SOMEBODY", "IN_TRANSITION", "RIM"}
+    # And what a chance is ended by, what a shot, a fouled miss and a rebounded miss are and what
+    # transition is, which name columns, and the name of the zone at the rim.
+    parts = {"_EXACT_LEVELS", "A_FOULED_MISS", "A_REBOUND", "A_SHOT", "ENDED_BY_SOMEBODY", "IN_TRANSITION"}
+    parts |= {"RIM"}
     statements = {
         name: value
         for name, value in vars(queries).items()

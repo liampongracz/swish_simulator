@@ -71,6 +71,10 @@ from tests.features.test_offense import (
 )
 
 TONIGHT, DAY = "0022500615", date(2026, 1, 20)
+# The draws these games can be scored on. Nobody was credited beside a shooter on the 8th, so the
+# league has no share for the assist, the block and the rebound, which tests/backtest/test_credits.py
+# scores.
+SCORED = DRAWS[:7]
 # A Laker on the floor whom no roster has, and a player who is on neither five.
 UNLISTED, SENT_ON = 13, 99
 
@@ -119,7 +123,9 @@ def test_each_draw_is_scored_on_the_chances_it_has_something_to_say_of(paths: Pa
     assert (drawn.games, drawn.dates, drawn.without_rates, drawn.without_chances) == (1, 1, 0, 0)
     # The heave is left out. The free throws of the player sent on are in no five.
     assert (drawn.unplaced, drawn.short_handed) == (1, 0)
-    rows = {draw: sum(drawn.draws[draw].rows.values()) for draw in DRAWS}
+    assert (drawn.without_shares, drawn.uncredited) == (1, 0)
+    assert all(drawn.draws[draw].compared() is None for draw in DRAWS[7:])
+    rows = {draw: sum(drawn.draws[draw].rows.values()) for draw in SCORED}
     # Who ended it: every chance but the heave and the trip of the player sent on. Whether it was a
     # turnover: every one a player ended. The zone: the four attempts. Whether it drew a foul: the
     # four attempts and the fouled miss. Make or miss: the three attempts that drew no foul.
@@ -175,11 +181,11 @@ def test_each_draw_is_scored_on_the_chances_it_has_something_to_say_of(paths: Pa
         # three had drawn a foul, so Austin's was sure not to.
         held = {
             draw: [min(max(chance, PROBABILITY_FLOOR), 1 - PROBABILITY_FLOOR) for chance in chances[draw]]
-            for draw in DRAWS
+            for draw in SCORED
         }
-        return {draw: math.fsum(-math.log(chance) for chance in held[draw]) for draw in DRAWS}
+        return {draw: math.fsum(-math.log(chance) for chance in held[draw]) for draw in SCORED}
 
-    for draw in DRAWS:
+    for draw in SCORED:
         assert drawn.draws[draw].players[DAY] == pytest.approx(losses(rates)[draw]), draw
         assert drawn.draws[draw].league[DAY] == pytest.approx(losses(league)[draw]), draw
         compared = drawn.draws[draw].compared()
@@ -273,10 +279,13 @@ def test_the_draws_command_gives_each_draws_log_loss_and_what_was_expected(paths
         ["free", "throw", "3"],
     ]
     assert all("in 90% of resamples of the dates). Better in" in line for line in lines[2:9])
-    assert lines[9] == "How often each thing was expected under each, and how often it happened:"
-    assert lines[10] == " who ends it, by the chance a player on the floor was given:"
-    assert lines[11].split() == ["rows", "league", "players", "happened"]
-    assert [line.strip().split("  ")[0] for line in lines[12:18]] == [
+    assert [line.split() for line in lines[9:12]] == [
+        [draw, "nothing", "to", "score."] for draw in ("assist", "block", "rebound")
+    ]
+    assert lines[12] == "How often each thing was expected under each, and how often it happened:"
+    assert lines[13] == " who ends it, by the chance a player on the floor was given:"
+    assert lines[14].split() == ["rows", "league", "players", "happened"]
+    assert [line.strip().split("  ")[0] for line in lines[15:21]] == [
         "0% to 10%",
         "10% to 15%",
         "15% to 20%",
@@ -288,15 +297,20 @@ def test_the_draws_command_gives_each_draws_log_loss_and_what_was_expected(paths
     assert any(line.split()[:3] == ["above", "break", "three"] for line in lines)
     assert " shooting foul, the share of tries that drew one, a fouled miss counted as a try:" in lines
     assert " through a foul, the share of fouled tries that went in:" in lines
-    assert lines[-4] == " free throw, the share made on the trips from a shooting foul:"
+    thrown = lines.index(" free throw, the share made on the trips from a shooting foul:")
     # The league made 7 of 10. Nikola's 1 of 2 is pulled toward that by the registry's 30, and the
     # player sent on has the league's for both of his.
     players = ((1 + 30 * 0.7) / 32 + 2 * 0.7) / 3
-    assert lines[-2].split() == ["every", "one", "3", "70.0%", f"{players:.1%}", "66.7%"]
-    assert lines[-1] == (
+    assert lines[thrown + 2].split() == ["every", "one", "3", "70.0%", f"{players:.1%}", "66.7%"]
+    assert lines[-2] == (
         "0 games had no league rate to draw from and 0 had no chance loaded. 1 chances were ended by a "
         "player who wasn't one of the five on the floor and 0 had other than five on it, and are left "
         "out of who ends it."
+    )
+    assert lines[-1] == (
+        "1 games had no league share to draw the assist, the block and the rebound from. 0 makes and "
+        "misses had a shooter or a player credited who wasn't among the five of his side, and are left "
+        "out of those three."
     )
     refused = run("backtest", "draws", "--from", "2026-01-20", "--to", "2026-01-20", code=1)
     assert "the season held back" in refused
@@ -393,7 +407,9 @@ def test_tuning_by_a_draw_says_plainly_what_it_cannot_do(earlier: Paths) -> None
         "5",
         code=1,
     )
-    assert "The draws read C1, C2, C3, C5, C7, C8, and I1 isn't one of them" in refused
+    assert (
+        "The draw of who ends it is scored from C1, C2, C3, C5, C7, C8, and I1 isn't one of them" in refused
+    )
     assert "Give at least one value to try" in run(*asked, "--draw", "turnover", code=1)
     # No free throw was taken on the 20th.
     assert "No chance was scored on free throw under one of the settings" in run(

@@ -1,0 +1,393 @@
+"""Who is credited beside the shooter: C4, assisted share; C9, assist rate; C10, offensive
+rebounding; D3, blocks; and D6, defensive rebounding. They enter at stage 2.
+
+The design is in the Features tab, under "C. Offense" and "D. Defense", and in the Possession model
+tab, under "The draws". The choices it left open are in
+docs/decisions/2026-12-11-assists-blocks-and-rebounds.md.
+
+A field goal attempt can credit a second player, and the possession model draws who:
+
+- **An assist** on a make. Whether it was assisted starts from the shooter's assisted share in
+  the zone (C4), and who of his four teammates passed from their assist rates (C9).
+- **A block** on a miss. Whether and by whom starts from the block rates of the five defenders
+  for the zone (D3).
+- **A rebound** of a miss. Who of the ten gets it, or which team, starts from the offensive
+  rebounding shares of the five on offense (C10) and the defensive ones of the five on defense
+  (D6).
+
+**A share is for each opportunity on the floor.** C9 is a player's assists over his teammates'
+makes while he was on the floor, C10 and D6 his rebounds over the rebounded misses while he was on
+the floor on that side, and D3 his blocks over the opponents' misses from a zone while he was on
+it. The five on the floor are the ones at the shot. A chance is one of five when a player's share
+is the league's, so the model takes each as a strength: his chance of the credit is his share over
+the sum of those it is drawn among.
+
+**What is counted** is field goal attempts. Heaves are left out, and so is garbage time by the
+design's rule. The preseason is left out and the playoffs are counted with the regular season. A
+rebound is of a missed field goal: one after a missed free throw is its own case, and isn't here.
+
+Each is a tally of a player's games, pulled toward a prior with ``swish.features.arithmetic``.
+The league's rates are as of the latest Monday.
+"""
+
+from collections import defaultdict
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
+
+from swish.features import fits, queries
+from swish.features.arithmetic import Estimate, games_ago, layered, recency_weights, shrink, tally
+from swish.features.context import Value
+from swish.features.define import Asked, feature
+from swish.features.known import refit_day
+from swish.features.offense import (
+    ACCURACY_SEASONS,
+    OFFSEASON_GAMES,
+    ON_THE_FLOOR,
+    PRIOR_K,
+    SEASONS,
+    ZONES,
+    garbage_time_rule,
+    given_rate,
+    k_of,
+    over,
+)
+from swish.features.tables import Given, Table
+
+# The zones a block is counted in, in the order the statements give their counts, and for each
+# shot zone the one of them it is in: the two kinds of three are one.
+BLOCK_ZONES = tuple(name for name, _ in queries.BLOCK_ZONES)
+BLOCK_ZONE_OF = {zone: name for name, zones in queries.BLOCK_ZONES for zone in zones}
+
+
+def assisted_share_of(zone: str) -> str:
+    """The name of the value that gives the share of a player's makes from one zone that were
+    assisted."""
+    return f"{zone}_assisted_share"
+
+
+def block_rate_of(zone: str) -> str:
+    """The name of the value that gives a player's blocks for each miss from one of
+    ``BLOCK_ZONES`` while he is on the floor."""
+    return f"{zone}_block_rate"
+
+
+@dataclass(frozen=True)
+class _Night:
+    """What a player was credited with in one game he played. ``made`` has for each zone his made
+    field goals and how many were assisted. On offense: his teammates' makes while he was on the
+    floor and the ones he assisted, and the rebounded misses and the ones he rebounded. On defense:
+    the rebounded misses and the ones he rebounded, and for each of ``BLOCK_ZONES`` the opponents'
+    misses from it and the ones he blocked."""
+
+    season: int
+    made: tuple[tuple[int, int], ...]
+    teammates_made: int
+    assists: int
+    offensive_chances: int
+    offensive_rebounds: int
+    defensive_chances: int
+    defensive_rebounds: int
+    blocks: tuple[tuple[int, int], ...]
+
+
+def _pairs(counts: Sequence[int]) -> tuple[tuple[int, int], ...]:
+    return tuple((counts[place], counts[place + 1]) for place in range(0, len(counts), 2))
+
+
+def _night(season: int, counts: Sequence[int | None]) -> _Night:
+    """One game's counts, in the order ``queries.SHARE_COUNTS_OF_ROSTERS`` gives them. A set with
+    no counts is one in which there was nothing to count."""
+    numbers = [int(count or 0) for count in counts]
+    shooter, rest = numbers[: queries.SHOOTER_COUNTS], numbers[queries.SHOOTER_COUNTS :]
+    teammates_made, assists, offensive_chances, offensive_rebounds = rest[: queries.OFFENSE_COUNTS]
+    defensive_chances, defensive_rebounds, *blocked = rest[queries.OFFENSE_COUNTS :]
+    return _Night(
+        season,
+        _pairs(shooter),
+        teammates_made,
+        assists,
+        offensive_chances,
+        offensive_rebounds,
+        defensive_chances,
+        defensive_rebounds,
+        _pairs(blocked),
+    )
+
+
+def _nights_of_the_day(asked: Asked) -> dict[str, dict[tuple[int, int], list[_Night]]]:
+    """Every rostered player of each game of tonight's date with the games he played, oldest first,
+    by game and then by team and player. One statement answers for every game of the date and for
+    each of the features that read it."""
+    day = asked.game.game_date
+
+    def read() -> dict[str, dict[tuple[int, int], list[_Night]]]:
+        tonight = [game_id for (game_id,) in asked.known.rows(queries.GAMES_ON, [day])]
+        found: defaultdict[str, dict[tuple[int, int], list[_Night]]] = defaultdict(dict)
+        for game_id, team_id, player_id, season, *counts in asked.known.rows(
+            queries.SHARE_COUNTS_OF_ROSTERS, [tonight, *garbage_time_rule()]
+        ):
+            mine = found[game_id].setdefault((team_id, player_id), [])
+            if season is not None:
+                mine.append(_night(season, counts))
+        return dict(found)
+
+    return asked.known.once(("share counts of rosters", day), read)
+
+
+@dataclass(frozen=True)
+class _League:
+    """What the league's field goal attempts credited over some seasons, as of a Monday: for each
+    zone the makes and how many were assisted, the misses that were rebounded and how many of them
+    went to a player of the offense, to the offense as a team, to a player of the defense and to
+    the defense as a team, and for each of ``BLOCK_ZONES`` the misses and how many were blocked."""
+
+    made: tuple[tuple[int, int], ...]
+    rebounded: int
+    offensive: int
+    team_offensive: int
+    defensive: int
+    team_defensive: int
+    blocks: tuple[tuple[int, int], ...]
+
+
+def _league(asked: Asked, seasons: int) -> _League:
+    """The league's counts over this season and the ``seasons - 1`` before it, as of the latest
+    Monday."""
+    season = asked.game.season
+
+    def read() -> _League:
+        ((*counts,),) = asked.known.rows(
+            queries.LEAGUE_SHARE_TOTALS,
+            [season - seasons + 1, season, refit_day(asked.cutoff), *garbage_time_rule()],
+        )
+        numbers = [int(count or 0) for count in counts]
+        shooter, rest = numbers[: queries.SHOOTER_COUNTS], numbers[queries.SHOOTER_COUNTS :]
+        rebounded, offensive, team_offensive, defensive, team_defensive, *blocked = rest
+        return _League(
+            _pairs(shooter), rebounded, offensive, team_offensive, defensive, team_defensive, _pairs(blocked)
+        )
+
+    return asked.known.weekly(("league share totals", season, seasons), read)
+
+
+def _layers(asked: Asked, nights: Sequence[_Night]) -> tuple[list[_Night], list[_Night], list[float]]:
+    """A player's games of last season, those of this one, and this season's recency weights."""
+    season = asked.game.season
+    before = [night for night in nights if night.season == season - 1]
+    now = [night for night in nights if night.season == season]
+    weights = recency_weights(
+        games_ago([night.season for night in now], season), asked.settings.half_life_games
+    )
+    return before, now, weights
+
+
+def _rounded(number: float | None) -> float | None:
+    return None if number is None else round(number, fits.DECIMALS)
+
+
+# C4: assisted share.
+
+
+@dataclass(frozen=True)
+class AssistedShares(Table):
+    """C4's table: the share of the league's made field goals from each zone that were assisted,
+    over this season and last, as of a Monday. ``by_zone`` is the share, by the zone, and ``makes``
+    how many makes each was counted on, in the order of ``ZONES``. A zone with no make isn't in
+    ``by_zone``."""
+
+    by_zone: dict[str, float]
+    makes: tuple[int, ...]
+
+
+@feature("C4", tuned=(PRIOR_K,))
+def assisted_share(asked: Asked) -> Iterator[Value | Given]:
+    """Assisted share (C4): the share of a player's made field goals from each zone that were
+    assisted.
+
+    For every player on either roster and each zone, ``<zone>_assisted_share`` is his assisted
+    makes over his makes from it in this season's games, the newest counting most where the entry
+    has a half-life, pulled toward his share last season by k makes. Last season's is pulled toward
+    the league's for the zone by ``prior_k``. The sample is the makes behind it, the priors' among
+    them.
+
+    The league's shares are the table ``AssistedShares``. A value is missing where the league has
+    no make from the zone.
+    """
+    prior_k, k = asked.tuned(PRIOR_K), fits.penalty_of(asked)
+    totals = _league(asked, SEASONS)
+    league = {
+        zone: assisted / made for zone, (made, assisted) in zip(ZONES, totals.made, strict=True) if made
+    }
+    if league:
+        yield asked.table(
+            AssistedShares(
+                {zone: round(share, fits.DECIMALS) for zone, share in league.items()},
+                tuple(made for made, _ in totals.made),
+            )
+        )
+    players = _nights_of_the_day(asked).get(asked.game.game_id, {})
+    for (team_id, player_id), nights in sorted(players.items()):
+        before, now, weights = _layers(asked, nights)
+        for place, zone in enumerate(ZONES):
+            last = tally(
+                [night.made[place][1] for night in before], [night.made[place][0] for night in before]
+            )
+            this = tally(
+                [night.made[place][1] for night in now], [night.made[place][0] for night in now], weights
+            )
+            rate = layered(league.get(zone), [(last, prior_k), (this, k)])
+            yield given_rate(asked, assisted_share_of(zone), rate, team_id, player_id)
+
+
+# C9, C10 and D6: a player's share of what his five could be credited with.
+
+
+def _share_on_the_floor(
+    asked: Asked, name: str, league: float | None, counts: tuple[str, str]
+) -> Iterator[Value]:
+    """One share for every player on either roster: what he was credited with over his chances on
+    the floor in this season's games, the newest counting most, pulled toward his share last
+    season by k chances, which is pulled toward the league's by ``prior_k``. ``counts`` names the
+    two counts of a night: his credits and his chances."""
+    prior_k, k = asked.tuned(PRIOR_K), fits.penalty_of(asked)
+    credited, chances = counts
+    players = _nights_of_the_day(asked).get(asked.game.game_id, {})
+    for (team_id, player_id), nights in sorted(players.items()):
+        before, now, weights = _layers(asked, nights)
+        last = tally(
+            [getattr(night, credited) for night in before], [getattr(night, chances) for night in before]
+        )
+        this = tally(
+            [getattr(night, credited) for night in now], [getattr(night, chances) for night in now], weights
+        )
+        yield given_rate(asked, name, layered(league, [(last, prior_k), (this, k)]), team_id, player_id)
+
+
+@feature("C9", tuned=(PRIOR_K,))
+def assist_rate(asked: Asked) -> Iterator[Value]:
+    """Assist rate (C9): the share of his teammates' made field goals a player assisted while he
+    was on the floor.
+
+    ``assist_rate`` is given for every player on either roster: his assists over his teammates'
+    makes while he was on the floor in this season's games, the newest counting most, pulled toward
+    his rate last season by k makes. Last season's is pulled toward the league's by ``prior_k``.
+    The sample is the makes behind it, the priors' among them.
+
+    The game has ``league_assist_rate``: the league's assisted makes over this season and last,
+    over four times its makes, as each make has four teammates of the shooter on the floor. It is
+    missing before the league has made a shot.
+    """
+    totals = _league(asked, SEASONS)
+    made = sum(made for made, _ in totals.made)
+    league = over(sum(assisted for _, assisted in totals.made), (ON_THE_FLOOR - 1) * made)
+    yield asked.value("league_assist_rate", _rounded(league))
+    yield from _share_on_the_floor(asked, "assist_rate", league, ("assists", "teammates_made"))
+
+
+@feature("C10", tuned=(PRIOR_K,))
+def offensive_rebounding(asked: Asked) -> Iterator[Value]:
+    """Offensive rebounding (C10): the share of his team's rebounded misses a player rebounded
+    while he was on the floor.
+
+    ``offensive_rebound_share`` is given for every player on either roster: his offensive rebounds
+    over his team's missed field goals that were rebounded while he was on the floor, in this
+    season's games, the newest counting most, pulled toward his share last season by k misses.
+    Last season's is pulled toward the league's by ``prior_k``. The sample is the misses behind it,
+    the priors' among them.
+
+    The game has ``league_offensive_rebound_share``, the share of the league's rebounded misses
+    over this season and last that one player of the offense got, a fifth of what its players got
+    between them, and ``league_team_offensive_share``, the share credited to the offense as a team
+    and to no player. Both are missing before the league has rebounded a miss.
+    """
+    totals = _league(asked, SEASONS)
+    league = over(totals.offensive, ON_THE_FLOOR * totals.rebounded)
+    yield asked.value("league_offensive_rebound_share", _rounded(league))
+    yield asked.value("league_team_offensive_share", _rounded(over(totals.team_offensive, totals.rebounded)))
+    counts = ("offensive_rebounds", "offensive_chances")
+    yield from _share_on_the_floor(asked, "offensive_rebound_share", league, counts)
+
+
+@feature("D6", tuned=(PRIOR_K,))
+def defensive_rebounding(asked: Asked) -> Iterator[Value]:
+    """Defensive rebounding (D6): the share of the opponents' rebounded misses a player rebounded
+    while he was on the floor.
+
+    ``defensive_rebound_share`` is given for every player on either roster: his defensive rebounds
+    over the opponents' missed field goals that were rebounded while he was on the floor, in this
+    season's games, the newest counting most, pulled toward his share last season by k misses.
+    Last season's is pulled toward the league's by ``prior_k``. The sample is the misses behind it,
+    the priors' among them.
+
+    The game has ``league_defensive_rebound_share``, the share of the league's rebounded misses
+    over this season and last that one player of the defense got, and
+    ``league_team_defensive_share``, the share credited to the defense as a team. Both are missing
+    before the league has rebounded a miss.
+    """
+    totals = _league(asked, SEASONS)
+    league = over(totals.defensive, ON_THE_FLOOR * totals.rebounded)
+    yield asked.value("league_defensive_rebound_share", _rounded(league))
+    yield asked.value("league_team_defensive_share", _rounded(over(totals.team_defensive, totals.rebounded)))
+    counts = ("defensive_rebounds", "defensive_chances")
+    yield from _share_on_the_floor(asked, "defensive_rebound_share", league, counts)
+
+
+# D3: blocks.
+
+
+@dataclass(frozen=True)
+class BlockRates(Table):
+    """D3's table: how often one defender blocked a missed field goal from each of ``BLOCK_ZONES``
+    across the league, over this season and the two before, as of a Monday. ``by_zone`` is the
+    blocks over five times the misses, by the zone, as five defenders were on the floor for each,
+    and ``misses`` how many misses each was counted on, in the order of ``BLOCK_ZONES``. A zone
+    with no miss isn't in ``by_zone``."""
+
+    by_zone: dict[str, float]
+    misses: tuple[int, ...]
+
+
+@feature("D3", tuned=(*(k_of(zone) for zone in BLOCK_ZONES), OFFSEASON_GAMES))
+def blocks(asked: Asked) -> Iterator[Value | Given]:
+    """Blocks (D3): how often a player blocks an opponent's missed field goal from each zone while
+    he is on the floor.
+
+    For every player on either roster and each of ``BLOCK_ZONES``, the rim, the paint, midrange
+    and the threes as one, ``<zone>_block_rate`` is his blocks over the opponents' misses from it
+    while he was on the floor, in the games he played of this season and the two before, the
+    newest counting most and each offseason since counted as ``offseason_games`` more games. It is
+    pulled toward the league's rate for the zone by the zone's own k, ``restricted_area_k`` and so
+    on, in misses. The sample is the misses behind it, the prior's among them.
+
+    It is for each miss and not for each attempt, as the catalog has it: the possession model
+    draws the make first, and then whether the miss was blocked. The league's rates are the table
+    ``BlockRates``. A value is missing where the league has no miss from the zone.
+    """
+    season, half_life = asked.game.season, asked.settings.half_life_games
+    ks = [asked.tuned(k_of(zone)) for zone in BLOCK_ZONES]
+    totals = _league(asked, ACCURACY_SEASONS)
+    league = {
+        zone: blocked / (ON_THE_FLOOR * missed)
+        for zone, (missed, blocked) in zip(BLOCK_ZONES, totals.blocks, strict=True)
+        if missed
+    }
+    if league:
+        yield asked.table(
+            BlockRates(
+                {zone: round(rate, fits.DECIMALS) for zone, rate in league.items()},
+                tuple(missed for missed, _ in totals.blocks),
+            )
+        )
+    players = _nights_of_the_day(asked).get(asked.game.game_id, {})
+    for (team_id, player_id), nights in sorted(players.items()):
+        ages = games_ago([night.season for night in nights], season, asked.tuned(OFFSEASON_GAMES))
+        weights = recency_weights(ages, half_life)
+        for place, zone in enumerate(BLOCK_ZONES):
+            counted = tally(
+                [night.blocks[place][1] for night in nights],
+                [night.blocks[place][0] for night in nights],
+                weights,
+            )
+            prior = league.get(zone)
+            rate: Estimate | None = shrink(counted, prior, ks[place]) if prior is not None else None
+            yield given_rate(asked, block_rate_of(zone), rate, team_id, player_id)

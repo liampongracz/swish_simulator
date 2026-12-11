@@ -1,4 +1,4 @@
-"""Scoring the draws of a chance: steps 2.2a and 2.2b of the possession model, on chances held out.
+"""Scoring the draws of a chance: steps 2.2a to 2.2c of the possession model, on chances held out.
 
 The design is in the Possession model tab, under "Build steps and tests", and in the Backtest and
 scoring tab: a draw is scored by log loss, the penalty for the chance given to what happened. Each
@@ -20,6 +20,15 @@ and with each player given his own. The first is the reference a model has to be
 6. ``THROUGH``: whether a try that drew a shooting foul went in. A fouled three goes in at the
    league's rate for every player, so only the twos can tell the two versions apart.
 7. ``FREE_THROW``: whether each free throw of those chances went in.
+8. ``ASSIST``: whether a made field goal was assisted, and by which of the shooter's four teammates.
+9. ``BLOCK``: whether a missed field goal was blocked, and by which of the five defenders.
+10. ``REBOUND``: which of the ten on the floor got a missed field goal that was rebounded, or which
+    team. A miss the period ended on has no rebound, and the rebound of a missed free throw is its
+    own case, for a later step.
+
+The first seven are drawn from ``swish.models.draws`` and the last three from
+``swish.models.shares``, and a game is scored on each set where its context has the league's
+numbers for it.
 
 The five on the floor are the five who were: this scores the rates with the rotation known, which
 is the design's "actual rotation" run. Heaves and garbage time are left out, as the rates leave
@@ -47,6 +56,7 @@ from swish.common.clock import EASTERN
 from swish.features import Registry, context_from, read_registry
 from swish.features.arithmetic import GARBAGE_TIME_MARGIN, GARBAGE_TIME_SECONDS_LEFT, REGULATION_SECONDS
 from swish.features.known import Known
+from swish.models import shares
 from swish.models.draws import (
     VALUES,
     ZONES,
@@ -61,21 +71,43 @@ from swish.models.draws import (
     who_ends,
     zones,
 )
+from swish.models.shares import BLOCK_ZONE_OF, DEFENSIVE, OFFENSIVE, Shares
 
 WHO, TURNOVER, ZONE, MAKE = "who ends it", "turnover", "shot zone", "make or miss"
 FOUL, THROUGH, FREE_THROW = "shooting foul", "through a foul", "free throw"
-DRAWS = (WHO, TURNOVER, ZONE, FOUL, MAKE, THROUGH, FREE_THROW)
-# The features the draws read. No other is built.
-FEATURES = ("C1", "C2", "C3", "C5", "C7", "C8")
+ASSIST, BLOCK, REBOUND = "assist", "block", "rebound"
+DRAWS = (WHO, TURNOVER, ZONE, FOUL, MAKE, THROUGH, FREE_THROW, ASSIST, BLOCK, REBOUND)
+# What is set against what happened beside the draws' own: each teammate's chance of the assist
+# and each player's of the rebound.
+PASSER, REBOUNDER = "the passer", "the rebounder"
+# The features the draws read: those the first seven read between them, and those the last three
+# do. No other is built.
+RATE_FEATURES = ("C1", "C2", "C3", "C5", "C7", "C8")
+SHARE_FEATURES = ("C4", "C9", "C10", "D3", "D6")
+FEATURES = ("C1", "C2", "C3", "C4", "C5", "C7", "C8", "C9", "C10", "D3", "D6")
 # What a try was worth, in words, for the draws shown by it, and the one line of free throws.
 WORTH = {2: "twos", 3: "threes"}
 EVERY = "every one"
+# The features behind each draw. A draw is scored only where the league's numbers of all of them
+# are known, so they are built together.
+READ_BY = {draw: SHARE_FEATURES if draw in (ASSIST, BLOCK, REBOUND) else RATE_FEATURES for draw in DRAWS}
 # The stage those features enter at.
 STAGE = 2
 # What a chance a player ended was, for the turnover draw.
 WITH_A_STEAL, WITHOUT_ONE, NEITHER = "with a steal", "without one", "no turnover"
 # The bands a player's chance of ending a chance is shown by: each from its number up to the next.
 WHO_BANDS = (0.0, 0.10, 0.15, 0.20, 0.25, 0.30)
+# The bands a teammate's chance of the assist and a player's of the rebound are shown by.
+CREDIT_BANDS = (0.0, 0.05, 0.10, 0.15, 0.20, 0.30)
+# Who a rebound went to, in words: a player of a side, or the side as a team.
+REBOUNDS = {
+    (OFFENSIVE, True): "a player on offense",
+    (OFFENSIVE, False): "the offense as a team",
+    (DEFENSIVE, True): "a player on defense",
+    (DEFENSIVE, False): "the defense as a team",
+}
+# The chances' word for a rebound credited to a team is its side's with this before it.
+_TEAM = "team_"
 # A game's chances are read through the feature builder's reader, opened at this time on the day
 # after, when the game's result is known.
 _READ_AT = time(12)
@@ -157,35 +189,44 @@ class Drawn:
     ``draws`` has each draw's scores. ``by`` has, for each draw, how often each thing was expected
     and how often it happened: for ``WHO`` by the band of the chance a player was given, for
     ``TURNOVER`` by its kind, for ``ZONE`` and ``MAKE`` by the zone, for ``FOUL`` and ``THROUGH``
-    by what the try was worth, and for ``FREE_THROW`` in one line.
+    by what the try was worth, and for ``FREE_THROW`` in one line. For ``ASSIST`` it is whether a
+    make was assisted, by the zone, for ``BLOCK`` whether a miss was blocked, by the block's zone,
+    and for ``REBOUND`` who the rebound went to, as ``REBOUNDS`` words it. Under ``PASSER`` and
+    ``REBOUNDER`` are each teammate's chance of the assist and each player's of the rebound, by
+    the band of ``CREDIT_BANDS`` the chance given was in.
 
     ``games`` counts the games walked, ``without_rates`` those whose context had no league rate to
-    draw from, and ``without_chances`` those with no chance loaded. ``unplaced`` counts the chances
-    ended by a player who wasn't one of the five on the floor, as a free throw shooter sent on for
-    the trip isn't, and ``short_handed`` those with other than five on the floor. Both are left
-    out of ``WHO``.
+    draw from, ``without_shares`` those with no league share for the last three draws, and
+    ``without_chances`` those with no chance loaded. ``unplaced`` counts the chances ended by a
+    player who wasn't one of the five on the floor, as a free throw shooter sent on for the trip
+    isn't, and ``short_handed`` those with other than five on the floor. Both are left out of
+    ``WHO``. ``uncredited`` counts the assists, blocks and rebounds that couldn't be scored: the
+    shooter or the player credited wasn't among the five of his side, or a side had other than
+    five.
     """
 
     run: str
     draws: dict[str, Draw] = field(default_factory=lambda: {draw: Draw() for draw in DRAWS})
     by: dict[str, defaultdict[str, Expected]] = field(
-        default_factory=lambda: {draw: defaultdict(Expected) for draw in DRAWS}
+        default_factory=lambda: {draw: defaultdict(Expected) for draw in (*DRAWS, PASSER, REBOUNDER)}
     )
     games: int = 0
     dates: int = 0
     without_rates: int = 0
+    without_shares: int = 0
     without_chances: int = 0
     unplaced: int = 0
     short_handed: int = 0
+    uncredited: int = 0
 
 
-def band_of(chance: float) -> str:
-    """The band of ``WHO_BANDS`` a chance falls in, in words."""
-    low = max(edge for edge in WHO_BANDS if edge <= chance)
-    place = WHO_BANDS.index(low)
-    if place == len(WHO_BANDS) - 1:
+def band_of(chance: float, bands: Sequence[float] = WHO_BANDS) -> str:
+    """The band a chance falls in, in words: one of ``WHO_BANDS``, or of the bands given."""
+    low = max(edge for edge in bands if edge <= chance)
+    place = bands.index(low)
+    if place == len(bands) - 1:
         return f"{low:.0%} or more"
-    return f"{low:.0%} to {WHO_BANDS[place + 1]:.0%}"
+    return f"{low:.0%} to {bands[place + 1]:.0%}"
 
 
 def score_chance(
@@ -265,6 +306,71 @@ def score_chance(
         score(MAKE, zone, makes(rates, player_id, zone), makes(league, player_id, zone), bool(is_made))
 
 
+def _is_a_five(five: Sequence[int]) -> bool:
+    return len(five) == 5 and len(set(five)) == 5
+
+
+def score_credits(
+    drawn: Drawn,
+    day: date,
+    given: Shares,
+    five: Sequence[int],
+    defense: Sequence[int],
+    player_id: int | None,
+    end_type: str,
+    zone: str | None,
+    assist_player_id: int | None = None,
+    block_player_id: int | None = None,
+    rebound_type: str | None = None,
+    rebound_player_id: int | None = None,
+) -> None:
+    """Score who was credited beside the shooter of one field goal attempt, under the players'
+    shares and under the league's: the assist of a make, and the block and the rebound of a miss."""
+    if player_id is None or zone not in ZONES or end_type not in ("made_fg", "missed_fg"):
+        return
+    league = shares.of_the_league(given)
+    if end_type == "made_fg":
+        teammates = [one for one in five if one != player_id]
+        if not _is_a_five(five) or len(teammates) != 4 or assist_player_id not in (None, *teammates):
+            drawn.uncredited += 1
+            return
+        mine = shares.assist(given, player_id, teammates, zone)
+        usual = shares.assist(league, player_id, teammates, zone)
+        drawn.draws[ASSIST].add(day, mine[assist_player_id], usual[assist_player_id])
+        drawn.by[ASSIST][zone].add(1 - mine[None], 1 - usual[None], assist_player_id is not None)
+        for teammate in teammates:
+            band = band_of(mine[teammate], CREDIT_BANDS)
+            drawn.by[PASSER][band].add(mine[teammate], usual[teammate], teammate == assist_player_id)
+        return
+    if not _is_a_five(defense) or block_player_id not in (None, *defense):
+        drawn.uncredited += 1
+    else:
+        mine, usual = shares.block(given, defense, zone), shares.block(league, defense, zone)
+        drawn.draws[BLOCK].add(day, mine[block_player_id], usual[block_player_id])
+        drawn.by[BLOCK][BLOCK_ZONE_OF[zone]].add(1 - mine[None], 1 - usual[None], block_player_id is not None)
+    if rebound_type is None:
+        return
+    side = rebound_type.removeprefix(_TEAM)
+    by_a_player = not rebound_type.startswith(_TEAM)
+    got = (side, rebound_player_id if by_a_player else None)
+    among = shares.rebound(given, five, defense) if _is_a_five(five) and _is_a_five(defense) else {}
+    if got not in among:
+        drawn.uncredited += 1
+        return
+    even = shares.rebound(league, five, defense)
+    drawn.draws[REBOUND].add(day, among[got], even[got])
+    for kind, words in REBOUNDS.items():
+        which = [who for who in among if (who[0], who[1] is not None) == kind]
+        drawn.by[REBOUND][words].add(
+            sum(among[who] for who in which),
+            sum(even[who] for who in which),
+            (side, by_a_player) == kind,
+        )
+    for who, chance in among.items():
+        if who[1] is not None:
+            drawn.by[REBOUNDER][band_of(chance, CREDIT_BANDS)].add(chance, even[who], who == got)
+
+
 def walk_draws_each(
     db: duckdb.DuckDBPyConnection,
     first: date,
@@ -301,12 +407,13 @@ def walk_draws_each(
     fits: dict[Hashable, Any] = {}
     garbage_time = (GARBAGE_TIME_MARGIN, REGULATION_SECONDS - GARBAGE_TIME_SECONDS_LEFT)
     for game_date in sorted(by_date):
-        rates: list[dict[str, Offense | None]] = [{} for _ in registries]
+        rates: list[dict[str, tuple[Offense | None, Shares | None]]] = [{} for _ in registries]
         for cutoff, game_ids in sorted(by_date[game_date].items()):
             with Known(db, cutoff, fits) as known:
                 for game_id in game_ids:
                     for under, registry in zip(rates, registries, strict=True):
-                        under[game_id] = offense(context_from(known, registry, game_id, stage=STAGE))
+                        context = context_from(known, registry, game_id, stage=STAGE)
+                        under[game_id] = (offense(context), shares.shares(context))
         # Only now is the date's truth read.
         games = sorted(game_id for game_ids in by_date[game_date].values() for game_id in game_ids)
         after = datetime.combine(game_date + timedelta(days=1), _READ_AT, tzinfo=EASTERN)
@@ -314,13 +421,20 @@ def walk_draws_each(
             played = known.rows(queries.CHANCES_PLAYED, [games, *garbage_time])
         seen = {game_id for game_id, *_ in played}
         for drawn, under in zip(every, rates, strict=True):
-            for game_id, five, *chance in played:
-                mine = under[game_id]
+            for game_id, five, defense, *chance in played:
+                mine, given = under[game_id]
                 if mine is not None:
-                    score_chance(drawn, game_date, mine, five, *chance)
+                    score_chance(drawn, game_date, mine, five, *chance[: queries.CHANCE_COLUMNS])
+                if given is not None:
+                    player_id, end_type, _, zone = chance[:4]
+                    credited = chance[queries.CHANCE_COLUMNS :]
+                    score_credits(
+                        drawn, game_date, given, five, defense, player_id, end_type, zone, *credited
+                    )
             drawn.games += len(games)
             drawn.dates += 1
-            drawn.without_rates += sum(mine is None for mine in under.values())
+            drawn.without_rates += sum(mine is None for mine, _ in under.values())
+            drawn.without_shares += sum(given is None for _, given in under.values())
             drawn.without_chances += len(set(games) - seen)
     return every
 

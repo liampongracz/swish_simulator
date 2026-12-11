@@ -30,12 +30,19 @@ from swish.backtest.baseline import (
     score_steps,
 )
 from swish.backtest.draws import (
+    ASSIST,
+    BLOCK,
+    CREDIT_BANDS,
     DRAWS,
     EVERY,
-    FEATURES,
     FOUL,
     FREE_THROW,
     MAKE,
+    PASSER,
+    READ_BY,
+    REBOUND,
+    REBOUNDER,
+    REBOUNDS,
     THROUGH,
     TURNOVER,
     WHO,
@@ -129,6 +136,7 @@ from swish.features.game_context import EFFECTS
 from swish.features.minutes import REGULAR_MINUTES
 from swish.models import Made
 from swish.models.draws import ZONES
+from swish.models.shares import BLOCK_ZONES
 
 app = typer.Typer(
     help="The backtest: past dates projected one at a time, each from what was known then, and scored.",
@@ -1139,12 +1147,12 @@ def templates_command(
     )
 
 
-def _expected(name: str, expected: Expected) -> str:
+def _expected(name: str, expected: Expected, width: int = 20) -> str:
     """One line of how often a thing was expected under each version and how often it happened."""
     if not expected.rows:
-        return f"  {name:<20}{0:>10,}"
+        return f"  {name:<{width}}{0:>10,}"
     return (
-        f"  {name:<20}{expected.rows:>10,}{expected.league / expected.rows:>10.1%}"
+        f"  {name:<{width}}{expected.rows:>10,}{expected.league / expected.rows:>10.1%}"
         f"{expected.players / expected.rows:>10.1%}{expected.happened / expected.rows:>10.1%}"
     )
 
@@ -1159,21 +1167,23 @@ def draws_command(
 ) -> None:
     """Score the draws of a chance from the players' own rates, on chances held out.
 
-    This is steps 2.2a and 2.2b of the possession model. For each finished regular season game
+    This is steps 2.2a to 2.2c of the possession model. For each finished regular season game
     from --from to --to, the players' rates are built from what was known at the run's cutoff:
-    usage (C1), shot mix (C2), accuracy by zone (C3), shooting fouls drawn (C5), free-throw
-    accuracy (C7) and turnovers (C8). Each chance of the game is then scored on seven draws: who of
-    the five on offense ended it, whether it was a turnover, which zone the shot came from, whether
-    it drew a shooting foul, whether it went in with no foul and through one, and whether each free
-    throw went in. Each draw is scored by log loss, twice: with every player given the league's
-    rates, and with each given his own. A step is kept where the players' rates are better on its
-    draw in 95 percent of resamples of the game dates.
+    usage (C1), shot mix (C2), accuracy by zone (C3), assisted share (C4), shooting fouls drawn
+    (C5), free-throw accuracy (C7), turnovers (C8), assist rate (C9), rebounding on offense (C10)
+    and on defense (D6), and blocks (D3). Each chance of the game is then scored on ten draws: who
+    of the five on offense ended it, whether it was a turnover, which zone the shot came from,
+    whether it drew a shooting foul, whether it went in with no foul and through one, whether each
+    free throw went in, whether a make was assisted and by whom, whether a miss was blocked and by
+    whom, and who got the rebound of a miss. Each draw is scored by log loss, twice: with every
+    player given the league's rates, and with each given his own. A step is kept where the
+    players' rates are better on its draw in 95 percent of resamples of the game dates.
 
-    The five on the floor are the five who were, so this scores the rates and not the rotation.
+    The fives on the floor are the fives who were, so this scores the rates and not the rotation.
     Heaves and garbage time are left out. A second table sets how often each thing was expected
     against how often it happened: for who ends a chance by the chance a player on the floor was
-    given, and for the other draws by the kind of turnover, by the zone and by what the shot was
-    worth.
+    given, for the passer and the rebounder the same, and for the other draws by the kind of
+    turnover, by the zone, by what the shot was worth and by who the rebound went to.
 
     It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
     Dates in the season held back are refused without --holdout.
@@ -1228,11 +1238,38 @@ def draws_command(
     typer.echo(f" {FREE_THROW}, the share made on the trips from a shooting foul:")
     typer.echo(f"  {'':<20}{heading}")
     typer.echo(_expected(EVERY, drawn.by[FREE_THROW][EVERY]))
+    typer.echo(f" {ASSIST}, the share of makes that were assisted, by zone:")
+    typer.echo(f"  {'':<20}{heading}")
+    for zone in ZONES:
+        typer.echo(_expected(zone.replace("_", " "), drawn.by[ASSIST][zone]))
+    typer.echo(f" {ASSIST}, by the chance a teammate of the shooter was given of it:")
+    typer.echo(f"  {'':<20}{heading}")
+    for low in CREDIT_BANDS:
+        name = band_of(low, CREDIT_BANDS)
+        typer.echo(_expected(name, drawn.by[PASSER][name]))
+    typer.echo(f" {BLOCK}, the share of misses that were blocked, by zone:")
+    typer.echo(f"  {'':<20}{heading}")
+    for zone in BLOCK_ZONES:
+        typer.echo(_expected(zone.replace("_", " "), drawn.by[BLOCK][zone]))
+    typer.echo(f" {REBOUND}, the share of rebounded misses that went to each:")
+    typer.echo(f"  {'':<24}{heading}")
+    for words in REBOUNDS.values():
+        typer.echo(_expected(words, drawn.by[REBOUND][words], 24))
+    typer.echo(f" {REBOUND}, by the chance a player on the floor was given of it:")
+    typer.echo(f"  {'':<20}{heading}")
+    for low in CREDIT_BANDS:
+        name = band_of(low, CREDIT_BANDS)
+        typer.echo(_expected(name, drawn.by[REBOUNDER][name]))
     typer.echo(
         f"{drawn.without_rates:,} games had no league rate to draw from and {drawn.without_chances:,} "
         f"had no chance loaded. {drawn.unplaced:,} chances were ended by a player who wasn't one of the "
         f"five on the floor and {drawn.short_handed:,} had other than five on it, and are left out of "
         f"{WHO}."
+    )
+    typer.echo(
+        f"{drawn.without_shares:,} games had no league share to draw the {ASSIST}, the {BLOCK} and the "
+        f"{REBOUND} from. {drawn.uncredited:,} makes and misses had a shooter or a player credited who "
+        "wasn't among the five of his side, and are left out of those three."
     )
 
 
@@ -1260,6 +1297,9 @@ DRAW_NAMES = {
     "make": MAKE,
     "through": THROUGH,
     "free-throw": FREE_THROW,
+    "assist": ASSIST,
+    "block": BLOCK,
+    "rebound": REBOUND,
 }
 
 
@@ -1275,13 +1315,14 @@ def _tune_by_draw(
     """Score one draw of a chance under each setting of one feature's numbers, and list them."""
     if draw not in DRAW_NAMES:
         raise BacktestError(f"There is no draw called {draw}. The draws are {', '.join(DRAW_NAMES)}.")
-    if feature_id not in FEATURES:
-        raise BacktestError(
-            f"The draws read {', '.join(FEATURES)}, and {feature_id} isn't one of them, so no setting of it "
-            "would change their score."
-        )
     name = DRAW_NAMES[draw]
-    settings = settings_to_try(only(runtime.settings.features), feature_id, grid)
+    read = READ_BY[name]
+    if feature_id not in read:
+        raise BacktestError(
+            f"The draw of {name} is scored from {', '.join(read)}, and {feature_id} isn't one of them, so "
+            "no setting of it would change the score."
+        )
+    settings = settings_to_try(only(runtime.settings.features, read), feature_id, grid)
     with read_copy(runtime.paths) as db:
         walked = walk_draws_each(db, start, end, run, [setting.registry for setting in settings])
     if not walked[0].games:
@@ -1353,7 +1394,7 @@ def tune_command(
         str | None,
         typer.Option(
             help="Score one draw of a chance in place of the baseline: who, turnover, zone, foul, make, "
-            "through or free-throw."
+            "through, free-throw, assist, block or rebound."
         ),
     ] = None,
     run: Annotated[
@@ -1381,8 +1422,8 @@ def tune_command(
 
     --draw scores one draw of a chance in place of the baseline, by log loss with each player given
     his own rates, as `swish backtest draws` scores it: who ended the chance, turnover, zone, foul,
-    make, through a foul or free-throw. It is for the features those draws read, and --by is then
-    left aside.
+    make, through a foul, free-throw, assist, block or rebound. It is for the features the draw is
+    scored from, and --by is then left aside.
 
     Nothing is changed: a better setting goes into config/features.toml by hand. It reads the working
     copy of the database, so run `swish db copy` first. The season held back is always refused, since

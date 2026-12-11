@@ -1213,6 +1213,162 @@ CHANCES_ENDED_BY_FIVES = f"""
     ORDER BY chance.game_date, chance.game_id, chance.offense_player_ids, chance.player_id
 """
 
+# C4, C9, C10, D3 and D6: who is credited beside the shooter. The zones a block is counted in, each
+# with the zones it holds: the two kinds of three are one, as a three is seldom blocked.
+BLOCK_ZONES = (
+    ("restricted_area", ("restricted_area",)),
+    ("paint", ("paint",)),
+    ("midrange", ("midrange",)),
+    ("three", ("corner_three", "above_break_three")),
+)
+# A missed field goal that somebody rebounded, a team's rebounds among them: one available to the
+# ten on the floor. A miss the period ended on has none.
+A_REBOUND = "(chance.end_type = 'missed_fg' AND chance.rebound_type IS NOT NULL)"
+
+
+def _in(zones: tuple[str, ...]) -> str:
+    return "chance.zone IN (" + ", ".join(f"'{zone}'" for zone in zones) + ")"
+
+
+def _shooter_counts() -> str:
+    """For some made field goals, by zone: how many there were and how many were assisted."""
+    counts = []
+    for zone in SHOT_ZONES:
+        made = f"chance.end_type = 'made_fg' AND chance.zone = '{zone}'"
+        counts.append(f"count(*) FILTER ({made})")
+        counts.append(f"count(*) FILTER ({made} AND chance.assist_player_id IS NOT NULL)")
+    return ",\n            ".join(counts)
+
+
+def _offense_counts(player: str) -> str:
+    """What one of the five on offense is counted for over some field goal attempts: the makes of
+    his teammates, the ones he assisted, the misses that were rebounded, and the ones he rebounded.
+    ``player`` is the statement's name for him."""
+    return f"""count(*) FILTER (chance.end_type = 'made_fg' AND chance.player_id IS DISTINCT FROM {player}),
+            count(*) FILTER (chance.end_type = 'made_fg' AND chance.assist_player_id = {player}),
+            count(*) FILTER ({A_REBOUND}),
+            count(*) FILTER ({A_REBOUND} AND chance.rebound_type = 'offensive'
+                AND chance.rebound_player_id = {player})"""
+
+
+def _block_counts(blocked: str) -> list[str]:
+    """For each of ``BLOCK_ZONES``, the missed field goals from it and how many of them were
+    blocked, where ``blocked`` is the statement's test of that."""
+    counts = []
+    for _, zones in BLOCK_ZONES:
+        missed = f"chance.end_type = 'missed_fg' AND {_in(zones)}"
+        counts.append(f"count(*) FILTER ({missed})")
+        counts.append(f"count(*) FILTER ({missed} AND {blocked})")
+    return counts
+
+
+def _defense_counts(player: str) -> str:
+    """What one of the five on defense is counted for over some field goal attempts: the misses
+    that were rebounded and the ones he rebounded, and then for each of ``BLOCK_ZONES`` the misses
+    from it and the ones he blocked."""
+    counts = [
+        f"count(*) FILTER ({A_REBOUND})",
+        f"""count(*) FILTER ({A_REBOUND} AND chance.rebound_type = 'defensive'
+                AND chance.rebound_player_id = {player})""",
+        *_block_counts(f"chance.block_player_id = {player}"),
+    ]
+    return ",\n            ".join(counts)
+
+
+# How many columns each of the three gives.
+SHOOTER_COUNTS = 2 * len(SHOT_ZONES)
+OFFENSE_COUNTS = 4
+DEFENSE_COUNTS = 2 + 2 * len(BLOCK_ZONES)
+
+# C4, C9, C10, D3 and D6. For each player on a roster of the games named: every game he played of
+# the games' season and the two before, the preseason's left out, oldest first, with its season and
+# three sets of counts over the game's field goal attempts, heaves and garbage time left out: of
+# the shots he made, as _shooter_counts has them, of the attempts he was on the floor for on
+# offense, as _offense_counts has them, and of those he was on the floor for on defense, as
+# _defense_counts has them. A game with none of a set, or whose play-by-play isn't loaded, has no
+# counts for it. A player with no such game has one row, with no season in it. The parameters are
+# the games, and the margin and the seconds of the garbage-time rule.
+SHARE_COUNTS_OF_ROSTERS = f"""
+    WITH tonight AS (
+        SELECT game.game_id, game.season, roster.team_id, roster.player_id
+        FROM known_schedule AS game
+        JOIN known_rosters AS roster ON roster.team_id IN (game.home_team_id, game.away_team_id)
+        WHERE game.game_id IN (SELECT unnest($1))
+    ),
+    shots AS (
+        SELECT chance.*
+        FROM known_chances AS chance
+        WHERE chance.season >= (SELECT min(season) - 2 FROM tonight)
+            AND chance.season <= (SELECT max(season) FROM tonight)
+            AND chance.season_type <> 'preseason'
+            AND {A_SHOT}
+            AND {counted("$2", "$3")}
+    ),
+    shooter AS (
+        SELECT
+            chance.game_id, chance.player_id,
+            {_shooter_counts()}
+        FROM shots AS chance
+        WHERE chance.player_id IN (SELECT player_id FROM tonight)
+        GROUP BY chance.game_id, chance.player_id
+    ),
+    offense AS (
+        SELECT
+            chance.game_id, on_floor.player_id,
+            {_offense_counts("on_floor.player_id")}
+        FROM shots AS chance, unnest(chance.offense_player_ids) AS on_floor(player_id)
+        WHERE on_floor.player_id IN (SELECT player_id FROM tonight)
+        GROUP BY chance.game_id, on_floor.player_id
+    ),
+    defense AS (
+        SELECT
+            chance.game_id, on_floor.player_id,
+            {_defense_counts("on_floor.player_id")}
+        FROM shots AS chance, unnest(chance.defense_player_ids) AS on_floor(player_id)
+        WHERE on_floor.player_id IN (SELECT player_id FROM tonight)
+        GROUP BY chance.game_id, on_floor.player_id
+    )
+    SELECT
+        tonight.game_id, tonight.team_id, tonight.player_id, line.season,
+        shooter.* EXCLUDE (game_id, player_id),
+        offense.* EXCLUDE (game_id, player_id),
+        defense.* EXCLUDE (game_id, player_id)
+    FROM tonight
+    LEFT JOIN known_player_games AS line
+        ON line.player_id = tonight.player_id
+        AND line.season BETWEEN tonight.season - 2 AND tonight.season
+        AND line.season_type <> 'preseason'
+        AND line.seconds > 0
+    LEFT JOIN shooter ON shooter.game_id = line.game_id AND shooter.player_id = line.player_id
+    LEFT JOIN offense ON offense.game_id = line.game_id AND offense.player_id = line.player_id
+    LEFT JOIN defense ON defense.game_id = line.game_id AND defense.player_id = line.player_id
+    ORDER BY tonight.game_id, tonight.team_id, tonight.player_id, line.game_date, line.game_id
+"""
+
+# C4, C9, C10, D3 and D6. The league's field goal attempts over the games of some seasons before a
+# day, the preseason's, heaves and garbage time left out: the makes by zone and how many were
+# assisted, as _shooter_counts has them. Then the misses that were rebounded, and how many of those
+# a player of the offense got, the offense got as a team, a player of the defense got and the
+# defense got as a team. Then for each of BLOCK_ZONES the misses from it and how many were blocked.
+# The parameters are the first and last season, the day, and the margin and the seconds of the
+# garbage-time rule.
+LEAGUE_SHARE_TOTALS = f"""
+    SELECT
+        {_shooter_counts()},
+        count(*) FILTER ({A_REBOUND}),
+        count(*) FILTER ({A_REBOUND} AND chance.rebound_type = 'offensive'),
+        count(*) FILTER ({A_REBOUND} AND chance.rebound_type = 'team_offensive'),
+        count(*) FILTER ({A_REBOUND} AND chance.rebound_type = 'defensive'),
+        count(*) FILTER ({A_REBOUND} AND chance.rebound_type = 'team_defensive'),
+        {", ".join(_block_counts("chance.block_player_id IS NOT NULL"))}
+    FROM known_chances AS chance
+    WHERE chance.season BETWEEN $1 AND $2
+        AND chance.season_type <> 'preseason'
+        AND chance.game_date < $3
+        AND {A_SHOT}
+        AND {counted("$4", "$5")}
+"""
+
 # B12. The minutes overrides that apply to each player on the two rosters of one game: a cap, a
 # target, or one of each. The parameters are the game and the most minutes an override may give.
 #

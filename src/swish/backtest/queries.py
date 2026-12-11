@@ -248,15 +248,19 @@ NIGHTS_PLAYED = f"""
 # day after the games, and names its view of the chances: who ended a chance, what a transition
 # chance is and what is left out are then said once, in swish.features.queries, for the rates and
 # for what they are scored on. It gives every chance of the games named that somebody ended, heaves
-# and garbage time left out, in the order they were played: the game, the five on offense, who ended
-# it, how, the kind of turnover, the zone, whether the shot went in, whether it drew a shooting foul,
-# whether the chance was in transition, what the shot was worth, and the free throws taken and made.
+# and garbage time left out, in the order they were played: the game, the five on offense and the
+# five on defense, and then CHANCE_COLUMNS of the chance itself: who ended it, how, the kind of
+# turnover, the zone, whether the shot went in, whether it drew a shooting foul, whether the chance
+# was in transition, what the shot was worth, and the free throws taken and made. After them is who
+# was credited beside a shooter: who assisted, who blocked, the type of rebound and who got it.
 # The parameters are the games, and the margin and the seconds of the garbage-time rule.
+CHANCE_COLUMNS = 10
 CHANCES_PLAYED = f"""
     SELECT
-        chance.game_id, chance.offense_player_ids, chance.player_id, chance.end_type,
-        chance.turnover_type, chance.zone, chance.is_made, chance.is_shooting_foul,
-        {IN_TRANSITION}, chance.shot_value, chance.fta, chance.ftm
+        chance.game_id, chance.offense_player_ids, chance.defense_player_ids, chance.player_id,
+        chance.end_type, chance.turnover_type, chance.zone, chance.is_made, chance.is_shooting_foul,
+        {IN_TRANSITION}, chance.shot_value, chance.fta, chance.ftm,
+        chance.assist_player_id, chance.block_player_id, chance.rebound_type, chance.rebound_player_id
     FROM known_chances AS chance
     WHERE chance.game_id IN (SELECT unnest($1))
         AND {ENDED_BY_SOMEBODY}

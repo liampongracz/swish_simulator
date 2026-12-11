@@ -190,7 +190,7 @@ def _night(season: int, counts: Sequence[int | None], free_throws: tuple[int, in
     )
 
 
-def _garbage_time() -> tuple[int, int]:
+def garbage_time_rule() -> tuple[int, int]:
     """The two numbers of the garbage-time rule a statement takes: the margin, and the seconds into
     the game after which it holds."""
     return GARBAGE_TIME_MARGIN, REGULATION_SECONDS - GARBAGE_TIME_SECONDS_LEFT
@@ -206,7 +206,7 @@ def _nights_of_the_day(asked: Asked) -> dict[str, dict[tuple[int, int], list[_Ni
         tonight = [game_id for (game_id,) in asked.known.rows(queries.GAMES_ON, [day])]
         found: defaultdict[str, dict[tuple[int, int], list[_Night]]] = defaultdict(dict)
         for game_id, team_id, player_id, season, made, taken, *counts in asked.known.rows(
-            queries.CHANCE_COUNTS_OF_ROSTERS, [tonight, *_garbage_time()]
+            queries.CHANCE_COUNTS_OF_ROSTERS, [tonight, *garbage_time_rule()]
         ):
             mine = found[game_id].setdefault((team_id, player_id), [])
             if season is not None:
@@ -233,7 +233,7 @@ def _league(asked: Asked, seasons: int) -> _League | None:
     def read() -> _League | None:
         ((team_turnovers, *counts),) = asked.known.rows(
             queries.LEAGUE_CHANCE_TOTALS,
-            [season - seasons + 1, season, refit_day(asked.cutoff), *_garbage_time()],
+            [season - seasons + 1, season, refit_day(asked.cutoff), *garbage_time_rule()],
         )
         players = _night(season, counts)
         return _League(int(team_turnovers or 0), players) if players.ended else None
@@ -241,7 +241,7 @@ def _league(asked: Asked, seasons: int) -> _League | None:
     return asked.known.weekly(("league chance totals", season, seasons), read)
 
 
-def _given(asked: Asked, name: str, estimate: Estimate | None, team_id: int, player_id: int) -> Value:
+def given_rate(asked: Asked, name: str, estimate: Estimate | None, team_id: int, player_id: int) -> Value:
     """One player's rate as a value, with the sample behind it. Missing where there is none."""
     return asked.value(
         name,
@@ -252,7 +252,7 @@ def _given(asked: Asked, name: str, estimate: Estimate | None, team_id: int, pla
     )
 
 
-def _share(count: float, of: float) -> float | None:
+def over(count: float, of: float) -> float | None:
     return count / of if of > 0 else None
 
 
@@ -277,7 +277,7 @@ def turnovers(asked: Asked) -> Iterator[Value]:
     prior_k, k = asked.tuned(PRIOR_K), fits.penalty_of(asked)
     league = _league(asked, SEASONS)
     firsts: dict[str, float | None] = {
-        kind: None if league is None else _share(league.players.turnovers(kind), league.players.ended)
+        kind: None if league is None else over(league.players.turnovers(kind), league.players.ended)
         for kind in TURNOVERS
     }
     for kind in TURNOVERS:
@@ -294,7 +294,7 @@ def turnovers(asked: Asked) -> Iterator[Value]:
             last = tally([night.turnovers(kind) for night in before], [night.ended for night in before])
             this = tally([night.turnovers(kind) for night in now], [night.ended for night in now], weights)
             rate = layered(firsts[kind], [(last, prior_k), (this, k)])
-            yield _given(asked, turnover_rate_of(kind), rate, team_id, player_id)
+            yield given_rate(asked, turnover_rate_of(kind), rate, team_id, player_id)
 
 
 # C2: shot mix.
@@ -384,14 +384,14 @@ def shot_mix(asked: Asked) -> Iterator[Value | Given]:
             this = tally([night.attempts[place][0] for night in now], taken(now, 0), weights)
             first = None if league is None else league.half_court[zone]
             slow.append(layered(first, [(last, prior_k), (this, k)]))
-            yield _given(asked, share_of(zone), slow[-1], team_id, player_id)
+            yield given_rate(asked, share_of(zone), slow[-1], team_id, player_id)
         priors: list[float] | list[None] = [None] * len(ZONES)
         if league is not None and all(share is not None for share in slow):
             priors = moved_to_transition([share.rate for share in slow if share is not None], league)
         for place, zone in enumerate(ZONES):
             fast = tally([night.attempts[place][1] for night in nights], taken(nights, 1), both)
             rate = shrink(fast, priors[place], transition_k) if priors[place] is not None else None
-            yield _given(asked, transition_share_of(zone), rate, team_id, player_id)
+            yield given_rate(asked, transition_share_of(zone), rate, team_id, player_id)
 
 
 # C3: accuracy by zone.
@@ -482,7 +482,7 @@ def accuracy(asked: Asked) -> Iterator[Value | Given]:
                 )
                 prior = min(max(prior * multiple, _LEAST_PRIOR), 1 - _LEAST_PRIOR)
             rate = shrink(counted[place], prior, ks[place]) if prior is not None else None
-            yield _given(asked, accuracy_of(zone), rate, team_id, player_id)
+            yield given_rate(asked, accuracy_of(zone), rate, team_id, player_id)
 
 
 # C5: shooting fouls drawn.
@@ -546,7 +546,7 @@ def shooting_fouls(asked: Asked) -> Iterator[Value]:
     through: dict[int, float | None] = {}
     for place, value in enumerate(VALUES):
         tried, fouled, made = (0, 0, 0) if league is None else league.players.fouls[place]
-        drawn[value], through[value] = _share(fouled, tried), _share(made, fouled)
+        drawn[value], through[value] = over(fouled, tried), over(made, fouled)
     ratio = None if league is None else rim_foul_ratio(league.players)
     for name, number in (
         *((f"league_{foul_rate_of(value)}", drawn[value]) for value in VALUES),
@@ -569,13 +569,13 @@ def shooting_fouls(asked: Asked) -> Iterator[Value]:
                 [night.fouls[place][1] for night in now], [night.fouls[place][0] for night in now], weights
             )
             rate = layered(drawn[value], [(last, ks[value][0]), (this, ks[value][1])])
-            yield _given(asked, foul_rate_of(value), rate, team_id, player_id)
+            yield given_rate(asked, foul_rate_of(value), rate, team_id, player_id)
         at = VALUES.index(2)
         went_in = tally(
             [night.fouls[at][2] for night in nights], [night.fouls[at][1] for night in nights], both
         )
         share = shrink(went_in, through[2], and_one_k) if through[2] is not None else None
-        yield _given(asked, and_one_share_of(2), share, team_id, player_id)
+        yield given_rate(asked, and_one_share_of(2), share, team_id, player_id)
 
 
 # C7: free-throw accuracy.
@@ -590,7 +590,7 @@ def _league_free_throws(asked: Asked) -> float | None:
         ((made, taken),) = asked.known.rows(
             queries.LEAGUE_FREE_THROWS, [season - ACCURACY_SEASONS + 1, season, refit_day(asked.cutoff)]
         )
-        return _share(int(made or 0), int(taken or 0))
+        return over(int(made or 0), int(taken or 0))
 
     return asked.known.weekly(("league free throws", season), read)
 
@@ -621,7 +621,7 @@ def free_throws(asked: Asked) -> Iterator[Value]:
             recency_weights(ages, half_life),
         )
         rate = shrink(made, league, k) if league is not None else None
-        yield _given(asked, "free_throw_accuracy", rate, team_id, player_id)
+        yield given_rate(asked, "free_throw_accuracy", rate, team_id, player_id)
 
 
 # C1: usage.
@@ -727,7 +727,7 @@ def _fit_usage(asked: Asked) -> Usage:
     prior_k, k = asked.tuned(PRIOR_K), fits.penalty_of(asked)
     rows = asked.known.rows(
         queries.CHANCES_ENDED_BY_FIVES,
-        [season - SEASONS + 1, season, refit_day(asked.cutoff), *_garbage_time()],
+        [season - SEASONS + 1, season, refit_day(asked.cutoff), *garbage_time_rule()],
     )
     # One row for each five in each game, with what each of its players ended.
     units: dict[tuple[str, tuple[int, ...]], list[int]] = {}
@@ -808,7 +808,7 @@ def usage(asked: Asked) -> Iterator[Value]:
     yield asked.value("league_team_share", None if team_share is None else round(team_share, fits.DECIMALS))
     for team_id, player_id in sorted(_nights_of_the_day(asked).get(asked.game.game_id, {})):
         estimate = fitted.strength.get(player_id, Estimate(EVEN, k))
-        yield _given(asked, "strength", estimate, team_id, player_id)
+        yield given_rate(asked, "strength", estimate, team_id, player_id)
         usual = fitted.usual_sum.get(player_id)
         yield asked.value(
             "usual_sum",
