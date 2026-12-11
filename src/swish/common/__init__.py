@@ -39,6 +39,7 @@ from swish.common.settings import (
     ReferenceSettings,
     Settings,
     SettingsModel,
+    SimulatorSettings,
     TidySettings,
     TimedSettings,
 )
@@ -79,6 +80,7 @@ __all__ = [
     "Settings",
     "SettingsError",
     "SettingsModel",
+    "SimulatorSettings",
     "StartupError",
     "SwishError",
     "SystemClock",

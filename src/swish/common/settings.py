@@ -540,6 +540,22 @@ class FeaturesSettings(SettingsModel):
     features: dict[Annotated[str, Field(pattern=_FEATURE_ID)], FeatureSettings] = {}
 
 
+class SimulatorSettings(SettingsModel):
+    """``config/simulator.toml``: the seed every run's own seed is made from, how many games a run
+    simulates and in what blocks, and stage 1's starting value for the spread of a total."""
+
+    # A run's seed is worked out from this and the game's ID, so every run of a game shares it.
+    base_seed: Annotated[int, Field(ge=0)] = 20261211
+    # Simulations run in blocks of this many, each with random numbers of its own.
+    block_size: Annotated[int, Field(ge=1)] = 2000
+    # A live run and a sign-off backtest simulate this many games, and a screening backtest this many.
+    sims: Annotated[int, Field(ge=1)] = 10000
+    screening_sims: Annotated[int, Field(ge=1)] = 2000
+    # How far a game's total falls from what the team anchors say, in points, where the game's
+    # context doesn't give it. Stage 1 draws its scores this wide.
+    total_spread: Annotated[float, Field(gt=0)] = 18.5
+
+
 class Settings(SettingsModel):
     """Every setting. ``local`` is the outside file; each other field is ``config/<field>.toml``.
 
@@ -552,6 +568,7 @@ class Settings(SettingsModel):
     jobs: JobsSettings = JobsSettings()
     parsers: ParsersSettings = ParsersSettings()
     features: FeaturesSettings = FeaturesSettings(description="No features yet.")
+    simulator: SimulatorSettings = SimulatorSettings()
 
 
 @overload

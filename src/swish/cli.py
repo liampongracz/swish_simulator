@@ -21,6 +21,7 @@ from swish.db import cli as db_cli
 from swish.features import cli as features_cli
 from swish.parsers import cli as parsers_cli
 from swish.scheduler import cli as scheduler_cli
+from swish.simulator import cli as simulator_cli
 
 # Commands that must run when the setup is broken, because they are how it gets fixed.
 _STARTS_ITSELF = frozenset({"doctor"})
@@ -103,6 +104,7 @@ def create_app() -> typer.Typer:
     new_app.add_typer(parsers_cli.app, name="parse")
     new_app.add_typer(features_cli.app, name="features")
     new_app.add_typer(backtest_cli.app, name="backtest")
+    new_app.add_typer(simulator_cli.app, name="simulate")
     return new_app
 
 
