@@ -24,6 +24,7 @@ from tests.features.helpers import (
     KNICKS,
     LAKERS,
     NUGGETS,
+    add_chance,
     add_game,
     add_injury_row,
     add_lineup_row,
@@ -128,6 +129,33 @@ def test_a_stint_is_read_once_its_games_result_is_known(paths: Paths) -> None:
     assert known_rows(paths, eastern(GAME_DAY, 17), sql) == [yesterdays]
     [_, todays] = known_rows(paths, eastern(date(2026, 1, 21), 17), sql)
     assert todays[0] == "0022500620"
+
+
+def test_a_chance_is_read_once_its_games_result_is_known_with_the_fives_on_the_floor(paths: Paths) -> None:
+    add_game(paths, "0022500610", date(2026, 1, 19), LAKERS, CELTICS)
+    add_game(paths, "0022500620", GAME_DAY, KNICKS, CELTICS, tip_hour=13)
+    # Boston is at home in both, with its five first.
+    add_stint(paths, "0022500610", 1, (11, 12, 13, 14, 15), (1, 2, 3, 4, 5))
+    add_stint(paths, "0022500620", 1, (11, 12, 13, 14, 15), (21, 22, 23, 24, 25))
+    add_chance(
+        paths, "0022500610", 1, LAKERS, CELTICS, 3, "made_fg", zone="corner_three", start_seconds=30.0,
+        start_margin=-4,
+    )  # fmt: skip
+    add_chance(paths, "0022500610", 2, CELTICS, LAKERS, None, "turnover", turnover_type="dead")
+    add_chance(paths, "0022500620", 1, KNICKS, CELTICS, 21, "missed_fg", zone="paint")
+    sql = """
+        SELECT game_id, season, offense_team_id, is_home_offense, offense_player_ids, defense_player_ids,
+            possession_start_seconds, start_margin, end_type, player_id, zone, shot_value, is_made,
+            turnover_type
+        FROM known_chances ORDER BY chance_id
+    """
+    game, lakers, celtics = "0022500610", [1, 2, 3, 4, 5], [11, 12, 13, 14, 15]
+    # At 5:00 PM on the 20th the afternoon game has been played and its result isn't known yet.
+    assert known_rows(paths, eastern(GAME_DAY, 17), sql) == [
+        (game, 2025, LAKERS, False, lakers, celtics, 30.0, -4, "made_fg", 3, "corner_three", 3, True, None),
+        (game, 2025, CELTICS, True, celtics, lakers, 0.0, 0, "turnover", None, None, None, None, "dead"),
+    ]  # fmt: skip
+    assert len(known_rows(paths, eastern(date(2026, 1, 21), 17), sql)) == 3
 
 
 def test_an_override_is_read_from_the_second_it_is_entered_until_it_is_withdrawn_or_expires(
@@ -311,7 +339,8 @@ def test_every_statement_a_feature_runs_names_only_the_readers_views() -> None:
     leak_check |= {"COLUMNS_OF", "ODDS_TABLES", "_LEARNED_LATER", "_RESULT_NOT_KNOWN", "_OF_A_LATER_GAME"}
     leak_check |= {"_SEASON_NOT_OVER"}
     # A part of other statements that names no table: how the levels behind a share are added up.
-    parts = {"_EXACT_LEVELS"}
+    # And what a chance is ended by, what a shot is and what transition is, which name columns.
+    parts = {"_EXACT_LEVELS", "A_SHOT", "ENDED_BY_SOMEBODY", "IN_TRANSITION"}
     statements = {
         name: value
         for name, value in vars(queries).items()

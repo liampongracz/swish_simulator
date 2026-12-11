@@ -29,6 +29,20 @@ from swish.backtest.baseline import (
     minutes_steps,
     score_steps,
 )
+from swish.backtest.draws import (
+    DRAWS,
+    MAKE,
+    TURNOVER,
+    WHO,
+    WHO_BANDS,
+    WITH_A_STEAL,
+    WITHOUT_ONE,
+    ZONE,
+    Expected,
+    band_of,
+    registry_of,
+    walk_draws,
+)
 from swish.backtest.entry import (
     ALWAYS,
     chance_of_entering,
@@ -105,6 +119,7 @@ from swish.features.box_rates import AT_A_TIME
 from swish.features.game_context import EFFECTS
 from swish.features.minutes import REGULAR_MINUTES
 from swish.models import Made
+from swish.models.draws import ZONES
 
 app = typer.Typer(
     help="The backtest: past dates projected one at a time, each from what was known then, and scored.",
@@ -1112,6 +1127,89 @@ def templates_command(
     typer.echo(
         f"{none_on_file:,} team-games had no earlier game under the coach, a team's first game under "
         "a coach among them."
+    )
+
+
+def _expected(name: str, expected: Expected) -> str:
+    """One line of how often a thing was expected under each version and how often it happened."""
+    if not expected.rows:
+        return f"  {name:<20}{0:>10,}"
+    return (
+        f"  {name:<20}{expected.rows:>10,}{expected.league / expected.rows:>10.1%}"
+        f"{expected.players / expected.rows:>10.1%}{expected.happened / expected.rows:>10.1%}"
+    )
+
+
+@app.command("draws")
+def draws_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score the draws of a chance from the players' own rates, on chances held out.
+
+    This is step 2.2a of the possession model. For each finished regular season game from --from
+    to --to, the players' rates are built from what was known at the run's cutoff: usage (C1), shot
+    mix (C2), accuracy by zone (C3) and turnovers (C8). Each chance of the game is then scored on
+    four draws: who of the five on offense ended it, whether it was a turnover, which zone the shot
+    came from, and whether a shot that drew no foul went in. Each draw is scored by log loss, twice:
+    with every player given the league's rates, and with each given his own. A step is kept where
+    the players' rates are better on its draw in 95 percent of resamples of the game dates.
+
+    The five on the floor are the five who were, so this scores the rates and not the rotation.
+    Heaves and garbage time are left out. A second table sets how often each thing was expected
+    against how often it happened: for who ends a chance by the chance a player on the floor was
+    given, and for the other draws by the kind of turnover and by the zone.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    registry = registry_of(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        drawn = walk_draws(db, start, end, _run(run), registry, holdout=holdout)
+    typer.echo(
+        f"Scored the draws of {drawn.games:,} games on {drawn.dates:,} dates, {start} to {end}, each "
+        f"game as known at the {drawn.run} run and with the five on the floor known."
+    )
+    typer.echo(
+        "Log loss on each draw, with every player given the league's rates and with each given his own. "
+        "Lower is better:"
+    )
+    for draw in DRAWS:
+        compared = drawn.draws[draw].compared()
+        if compared is None:
+            typer.echo(f"  {draw:<14}nothing to score.")
+            continue
+        typer.echo(
+            f"  {draw:<14}{compared.rows:>9,} scored. League {compared.old:.4f}, players "
+            f"{compared.new:.4f}: {compared.difference:+.4f} ({compared.low:+.4f} to {compared.high:+.4f} "
+            f"in 90% of resamples of the dates). Better in {compared.wins:.1%} of them."
+        )
+    typer.echo("How often each thing was expected under each, and how often it happened:")
+    heading = f"{'rows':>10}{'league':>10}{'players':>10}{'happened':>10}"
+    typer.echo(f" {WHO}, by the chance a player on the floor was given:")
+    typer.echo(f"  {'':<20}{heading}")
+    for low in WHO_BANDS:
+        name = band_of(low)
+        typer.echo(_expected(name, drawn.by[WHO][name]))
+    typer.echo(f" {TURNOVER}, by its kind:")
+    typer.echo(f"  {'':<20}{heading}")
+    for kind in (WITH_A_STEAL, WITHOUT_ONE):
+        typer.echo(_expected(kind, drawn.by[TURNOVER][kind]))
+    for draw, words in ((ZONE, "the share of attempts from each zone"), (MAKE, "the share made, by zone")):
+        typer.echo(f" {draw}, {words}:")
+        typer.echo(f"  {'':<20}{heading}")
+        for zone in ZONES:
+            typer.echo(_expected(zone.replace("_", " "), drawn.by[draw][zone]))
+    typer.echo(
+        f"{drawn.without_rates:,} games had no league rate to draw from and {drawn.without_chances:,} "
+        f"had no chance loaded. {drawn.unplaced:,} chances were ended by a player who wasn't one of the "
+        f"five on the floor and {drawn.short_handed:,} had other than five on it, and are left out of "
+        f"{WHO}."
     )
 
 

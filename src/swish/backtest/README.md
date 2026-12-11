@@ -7,19 +7,23 @@ The harness, scoring, reports and the residual audit.
 
 **Status:** a thin slice, built as step FB4 of the feature builder so the baseline's steps can be
 tested as they land. It walks past dates one at a time, scores the naive references and the baseline,
-and compares two versions by resampling game dates. Nine commands read it, listed below. A game's
+and compares two versions by resampling game dates. Eleven commands read it, listed below. A game's
 margin and total are set against the closing line (`baseline`), each player's chance of playing
 against who was available (`availability`), each player's minutes and box score line against what he
 did (`minutes`, `stats`) and their ranges against how often they held it (`ranges`), each team's
 projected five against who started (`starters`), and each player's chance of entering against whether
 he did (`entry`). `references` scores the naive references alone, and `tune` scores the baseline
-under other settings of one feature's numbers. It writes nothing: the tables, the saved scores, the experiment log and the scores
+under other settings of one feature's numbers. Two commands are stage 2's: `templates` counts how
+often a team has enough rotations of its own that fit a game, and `draws` scores the draws of a
+chance from the players' own rates against the league's, by log loss on the chances of past games.
+It writes nothing: the tables, the saved scores, the experiment log and the scores
 against the market's probabilities are still to come. The choices made are in
 [the scoring slice](../../../docs/decisions/2026-12-05-the-scoring-slice.md),
 [the team anchors](../../../docs/decisions/2026-12-05-the-team-anchors.md),
 [who plays](../../../docs/decisions/2026-12-05-who-plays.md),
-[player statistics](../../../docs/decisions/2026-12-08-player-statistics.md) and
-[the range of a line](../../../docs/decisions/2026-12-08-the-range-of-a-line.md).
+[player statistics](../../../docs/decisions/2026-12-08-player-statistics.md),
+[the range of a line](../../../docs/decisions/2026-12-08-the-range-of-a-line.md) and
+[player offense rates](../../../docs/decisions/2026-12-11-player-offense-rates.md).
 
 ## How it works
 
@@ -93,13 +97,14 @@ compared.wins  # the share of 2,000 resamples of the dates in which it was
 | `swish backtest ranges --from 2024-10-22 --to 2025-04-13` | Says how often the baseline's 50 and 80 percent ranges held what happened, for the minutes and each of the seven statistics of every player who played, with the share below each range and above it. A count is taken as spread from half below it to half above, as the ranges are made. The same is shown for the players in their first five games back and for those with no game of an earlier season. The baseline passes where each range is within 3 percentage points of its stated share. Two more tables say where a range goes wrong: each count's ranges as they would have been had the minutes played been known, and both kinds of range for the lowest, middle and highest third of the players by how many were expected, with the minutes' own ranges by thirds of the minutes. A last table has what each count's chances were made of: the league's spread, growth and lift, and the shares of its points made in ones, twos and threes. |
 | `swish backtest tune I1 --from 2022-10-18 --to 2025-04-13 --k 8,15,30` | Scores the baseline under each setting of one feature's numbers: every combination of the half-lives (`--half-life 10,20,40`, where `none` is no decay), the values of k (`--k`) and the feature's other tuned numbers (`--set offseason_games=6,12,24`), with the registry's own setting among them. Lists the margin and total error of each from the best, by `--by margin` or `--by total`, and compares the best with the registry's. `--by minutes` scores the baseline's minutes instead, `--by available` the chance of playing by log loss, `--by started` the chance of starting by squared error, `--by five` the projected five by the starters wrong for each team, `--by entered` the chance of entering by log loss, and `--by points` or another statistic the baseline's box score lines, listing all seven, as in `swish backtest tune B1 --from 2022-10-18 --to 2025-04-13 --half-life 4,8,16 --by minutes` and `swish backtest tune B4 --from 2022-10-18 --to 2025-04-13 --k 5,10,20 --set prior_share=0,0.5,1 --by minutes`. A feature whose entry has no k refuses `--k`: per-minute box rates have a k for each statistic among their tuned numbers, as in `swish backtest tune C12 --from 2022-10-18 --to 2025-04-13 --by points --set points_k=30,60,125`. Changes nothing: a better setting goes into `config/features.toml` by hand. The season held back is always refused. |
 | `swish backtest templates --from 2024-10-22 --to 2025-04-13` | The template coverage check that stage 2's rotation timeline starts from. For each team in each game of the dates, counts the team's earlier games of this season and last under the same coach whose rotation fits the game: every one of its starters who could play that night started. Says for what share of team-games 5 or more fit, with none of a rotation's starters and top three reserves replaced for being unavailable, with at most one, at most two, and any number, over every earlier game and over the ones that ended under 20 points apart. The same is shown by how many games the team had played under its coach. It walks nothing and scores nothing: the starters and who was available are the box score's own. Reads the working copy and writes nothing. |
+| `swish backtest draws --from 2024-10-22 --to 2025-04-13` | Scores the draws of a chance from the players' own rates, which is step 2.2a of the possession model. For each game the rates are built from what was known at the run's cutoff: usage (C1), shot mix (C2), accuracy by zone (C3) and turnovers (C8), and no other feature. Each chance of the game is then scored by log loss on four draws: who of the five on offense ended it, whether it was a turnover, which zone the shot came from, and whether a shot that drew no foul went in. Each is scored with every player given the league's rates and with each given his own, and the two are compared by resampling the dates. The five on the floor are the five who were, and heaves and garbage time are left out. A second table sets how often each thing was expected against how often it happened: by the chance a player was given of ending a chance, by the kind of turnover and by the zone. Takes `--run`, which is `pre_tip` unless it is given, reads the working copy and writes nothing. |
 
 ## The modules
 
 | Module | What it holds |
 | --- | --- |
 | `walk.py` | `walk`, and `walk_each` for several projectors through shared readers, the runs' cutoffs, the targets, and reading what happened. |
-| `scoring.py` | The losses, `calibration`, `calibration_by_group`, `counts_missing` and `compare_by_date`. It reads nothing. |
+| `scoring.py` | The losses, `calibration`, `calibration_by_group`, `counts_missing`, `compare_by_date`, and `compare_sums` for two versions already added up by date. It reads nothing. |
 | `references.py` | The naive references: season average, last five, league average. |
 | `baseline.py` | The baseline as projectors: a game's margin and total, each player's minutes from full strength or from his recent minutes, and his recent minutes before they are scaled. `score_steps` gives the margin and total built up a step at a time: the team anchors alone, which is the registry with I3 and I4 dropped and no effect of rest, travel or altitude, then the roster adjustment, then the effects of rest (G1), travel (G2) and altitude (G3), each as the registry with the later ones switched off. A step the registry doesn't use is left out, and the last is the baseline. `games_with` marks the games in which a team comes with some amount of one condition, which the margin and total are also scored on. `minutes_steps` gives the minutes built up a step at a time, each step as the registry with the later ones switched off, and for the pre-tip run with the posted lineup as the last. `first_games_back`, `listed_players`, `heavy_nights` and `lopsided_games` mark the players the minutes are also scored on: in their first games back, playing through a listing, on a second night, and in games the baseline expects to end 8 points apart or more. |
 | `availability.py` | The chance of playing as a projector, one league rate as its reference, the regulars alone, and `steps`: the chance built up a group at a time, with the posted lineup as the last step of the pre-tip run. |
@@ -110,5 +115,6 @@ compared.wins  # the share of 2,000 resamples of the dates in which it was
 | `tune.py` | A registry for each setting of a grid of one feature's numbers. |
 | `market.py` | The closing spread and total of each game, as a reference. |
 | `templates.py` | The template coverage check: a team's `Night`, `replaced`, which says whether one night's rotation fits another and how many of its eight would be replaced, and `covered`, the count of a team-game's library that fits. |
+| `draws.py` | `walk_draws`: the four draws of a chance scored on the chances of past games, each date's losses added up under the players' rates and under the league's, with how often each thing was expected and happened. `registry_of` gives a registry that builds only the features the draws read. |
 | `queries.py` | Every SQL statement: the harness's own, the closing lines', and the references', which name only the reader's views. |
 | `cli.py` | The commands. |

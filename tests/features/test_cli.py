@@ -129,7 +129,7 @@ def test_the_leaks_command_says_what_it_took_out_and_that_no_feature_changed(pat
         ).fetchall()
     assert run("leaks", "--at", "2026-01-20 17:00").splitlines() == [
         "Leak check as known at 2026-01-20 17:00:00 Eastern: 1 game and "
-        f"{len(registry.features)} features of feature set {registry.feature_set_id}, stage 1.",
+        f"{len(registry.at_stage(1))} features of feature set {registry.feature_set_id}, stage 1.",
         "It ran on a scratch copy of the test database, which is deleted. The database itself wasn't "
         "changed.",
         f"Emptied the odds tables: {market_rows} rows.",
@@ -138,6 +138,8 @@ def test_the_leaks_command_says_what_it_took_out_and_that_no_feature_changed(pat
         "  core.team_games           2 emptied",
         "  core.player_games         nothing later",
         "  core.stints               nothing later",
+        "  core.possessions          nothing later",
+        "  core.chances              nothing later",
         "  pregame.injury_reports    nothing later",
         "  pregame.lineups           nothing later",
         "  ref.rosters               nothing later",

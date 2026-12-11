@@ -195,6 +195,37 @@ _STINTS = KnownView(
     """,
 )
 
+_CHANCES = KnownView(
+    "known_chances",
+    "Each chance of a game in known_games: how it began and how it ended, who ended it and from "
+    "where, and the five on offense and the five on defense at the action that ended it. Only for a "
+    "game whose play-by-play is loaded.",
+    # The stint is the one on the floor at the action that ended the chance: the foul, for free
+    # throws. The possession gives the team with the ball, and when it began and how far apart the
+    # teams were then, which is what the garbage-time rule reads.
+    """
+    CREATE OR REPLACE TEMP VIEW known_chances AS
+    SELECT
+        chances.chance_id, chances.game_id, games.season, games.season_type, games.game_date,
+        possessions.offense_team_id, possessions.defense_team_id,
+        possessions.offense_team_id = games.home_team_id AS is_home_offense,
+        CASE WHEN possessions.offense_team_id = games.home_team_id
+            THEN stints.home_player_ids ELSE stints.away_player_ids END AS offense_player_ids,
+        CASE WHEN possessions.offense_team_id = games.home_team_id
+            THEN stints.away_player_ids ELSE stints.home_player_ids END AS defense_player_ids,
+        possessions.start_seconds AS possession_start_seconds, possessions.start_margin,
+        chances.start_seconds, chances.end_seconds, chances.start_type, chances.end_type,
+        chances.player_id, chances.zone, chances.shot_value, chances.is_made, chances.is_shooting_foul,
+        chances.turnover_type, chances.assist_player_id, chances.block_player_id,
+        chances.steal_player_id, chances.foul_player_id, chances.fta, chances.ftm,
+        chances.rebound_type, chances.rebound_player_id, chances.is_heave
+    FROM core.chances AS chances
+    JOIN core.possessions AS possessions ON possessions.possession_id = chances.possession_id
+    JOIN core.stints AS stints ON stints.stint_id = chances.stint_id
+    JOIN known_games AS games ON games.game_id = chances.game_id
+    """,
+)
+
 _INJURY_REPORTS = KnownView(
     "known_injury_reports",
     "Every row of every injury report printed at or before the cutoff.",
@@ -299,6 +330,7 @@ KNOWN_VIEWS: tuple[KnownView, ...] = (
     _TEAM_GAMES,
     _PLAYER_GAMES,
     _STINTS,
+    _CHANCES,
     _INJURY_REPORTS,
     _LINEUPS,
     _ROSTERS,
@@ -1011,6 +1043,140 @@ LEAGUE_MAKES = """
         AND line.ftm + line.fgm + line.fg3m IS NOT NULL
 """
 
+# C1, C2, C3 and C8: what a player does with a chance. The five shot zones, as in ref.codes, in the
+# order the statements below give their counts.
+SHOT_ZONES = ("restricted_area", "paint", "midrange", "corner_three", "above_break_three")
+# A chance that began with the defense's rebound or a live turnover and ended within this many
+# seconds is a transition chance, as E2 in the catalog has it. Any other is a half-court one.
+TRANSITION_SECONDS = 8
+
+A_SHOT = "chance.end_type IN ('made_fg', 'missed_fg')"
+# The ways a chance is ended by somebody, as usage (C1) counts them: a field goal attempt, a trip to
+# the line from a shooting foul, and a turnover.
+ENDED_BY_SOMEBODY = f"""({A_SHOT} OR chance.end_type = 'turnover'
+            OR (chance.end_type = 'free_throws' AND chance.is_shooting_foul))"""
+IN_TRANSITION = f"""(chance.start_type IN ('defensive_rebound', 'live_turnover')
+            AND chance.end_seconds - chance.start_seconds <= {TRANSITION_SECONDS})"""
+
+
+def counted(margin: str, seconds: str) -> str:
+    """What a rate of chances leaves out: a heave, and garbage time by the design's rule, a chance
+    of a possession that began with a margin of ``margin`` or more, later than ``seconds`` into the
+    game. The two are the statement's names for its parameters."""
+    return f"""NOT chance.is_heave
+            AND NOT (abs(chance.start_margin) >= {margin} AND chance.possession_start_seconds > {seconds})"""
+
+
+def _chance_counts() -> str:
+    """The counts of some chances, as columns: the chances ended, the turnovers with a steal and the
+    turnovers without one. Then for each zone the field goal attempts from it in the half court and
+    in transition, a made shot that drew a foul among them. Then for each zone the attempts that
+    drew no foul and how many of them went in. A fouled miss is in none of the zones' counts: it is
+    no attempt, and most seasons' feeds give it no zone."""
+    counts = [
+        "count(*)",
+        "count(*) FILTER (chance.end_type = 'turnover' AND chance.turnover_type = 'live')",
+        "count(*) FILTER (chance.end_type = 'turnover' AND chance.turnover_type = 'dead')",
+    ]
+    for zone in SHOT_ZONES:
+        shot = f"{A_SHOT} AND chance.zone = '{zone}'"
+        counts.append(f"count(*) FILTER ({shot} AND NOT {IN_TRANSITION})")
+        counts.append(f"count(*) FILTER ({shot} AND {IN_TRANSITION})")
+    for zone in SHOT_ZONES:
+        clean = f"{A_SHOT} AND chance.zone = '{zone}' AND NOT chance.is_shooting_foul"
+        counts.append(f"count(*) FILTER ({clean})")
+        counts.append(f"count(*) FILTER ({clean} AND chance.is_made)")
+    return ",\n            ".join(counts)
+
+
+# How many columns _chance_counts gives.
+CHANCE_COUNTS = 3 + 4 * len(SHOT_ZONES)
+
+# C2, C3 and C8. For each player on a roster of the games named: every game he played of the games'
+# season and the two before, the preseason's left out, oldest first, with its season and what he did
+# with the chances he ended in it, as _chance_counts has them. A game in which he ended none, or
+# whose play-by-play isn't loaded, has no counts. A player with no such game has one row, with no
+# season in it. The parameters are the games, and the margin and the seconds of the garbage-time
+# rule.
+CHANCE_COUNTS_OF_ROSTERS = f"""
+    WITH tonight AS (
+        SELECT game.game_id, game.season, roster.team_id, roster.player_id
+        FROM known_schedule AS game
+        JOIN known_rosters AS roster ON roster.team_id IN (game.home_team_id, game.away_team_id)
+        WHERE game.game_id IN (SELECT unnest($1))
+    ),
+    counted AS (
+        SELECT
+            chance.game_id, chance.player_id,
+            {_chance_counts()}
+        FROM known_chances AS chance
+        WHERE chance.player_id IN (SELECT player_id FROM tonight)
+            AND chance.season_type <> 'preseason'
+            AND {ENDED_BY_SOMEBODY}
+            AND {counted("$2", "$3")}
+        GROUP BY chance.game_id, chance.player_id
+    )
+    SELECT
+        tonight.game_id, tonight.team_id, tonight.player_id, line.season,
+        counted.* EXCLUDE (game_id, player_id)
+    FROM tonight
+    LEFT JOIN known_player_games AS line
+        ON line.player_id = tonight.player_id
+        AND line.season BETWEEN tonight.season - 2 AND tonight.season
+        AND line.season_type <> 'preseason'
+        AND line.seconds > 0
+    LEFT JOIN counted ON counted.game_id = line.game_id AND counted.player_id = line.player_id
+    ORDER BY tonight.game_id, tonight.team_id, tonight.player_id, line.game_date, line.game_id
+"""
+
+# C1, C2, C3 and C8. The league's chances over the games of some seasons before a day, the
+# preseason's left out: the turnovers charged to a team and no player, and then what the players did
+# with the chances they ended, as _chance_counts has them. The parameters are the first and last
+# season, the day, and the margin and the seconds of the garbage-time rule.
+LEAGUE_CHANCE_TOTALS = f"""
+    WITH ended AS (
+        SELECT chance.*
+        FROM known_chances AS chance
+        WHERE chance.season BETWEEN $1 AND $2
+            AND chance.season_type <> 'preseason'
+            AND chance.game_date < $3
+            AND {ENDED_BY_SOMEBODY}
+            AND {counted("$4", "$5")}
+    )
+    SELECT
+        (
+            SELECT count(*)
+            FROM ended AS chance
+            WHERE chance.player_id IS NULL AND chance.end_type = 'turnover'
+        ),
+        players.*
+    FROM (
+        SELECT
+            {_chance_counts()}
+        FROM ended AS chance
+        WHERE chance.player_id IS NOT NULL
+    ) AS players
+"""
+
+# C1. How many chances each player ended with each five he was on the floor in, game by game, over
+# the games of some seasons before a day, the preseason's left out: the game, its season, the five
+# on offense, the player and the count. A chance charged to the team is left out, and so is one
+# with other than five on the floor. The parameters are the first and last season, the day, and the
+# margin and the seconds of the garbage-time rule.
+CHANCES_ENDED_BY_FIVES = f"""
+    SELECT chance.game_id, chance.season, chance.offense_player_ids, chance.player_id, count(*)
+    FROM known_chances AS chance
+    WHERE chance.season BETWEEN $1 AND $2
+        AND chance.season_type <> 'preseason'
+        AND chance.game_date < $3
+        AND len(chance.offense_player_ids) = 5
+        AND chance.player_id IS NOT NULL
+        AND {ENDED_BY_SOMEBODY}
+        AND {counted("$4", "$5")}
+    GROUP BY chance.game_date, chance.game_id, chance.season, chance.offense_player_ids, chance.player_id
+    ORDER BY chance.game_date, chance.game_id, chance.offense_player_ids, chance.player_id
+"""
+
 # B12. The minutes overrides that apply to each player on the two rosters of one game: a cap, a
 # target, or one of each. The parameters are the game and the most minutes an override may give.
 #
@@ -1552,6 +1718,8 @@ FORGET: tuple[Forget, ...] = (
     ),
     Forget("core.player_games", "No player has a line in such a game.", gone=_OF_A_LATER_GAME),
     Forget("core.stints", "No stint of such a game was played yet.", gone=_OF_A_LATER_GAME),
+    Forget("core.possessions", "No possession of such a game was played yet.", gone=_OF_A_LATER_GAME),
+    Forget("core.chances", "No chance of such a game was played yet.", gone=_OF_A_LATER_GAME),
     Forget(
         "pregame.injury_reports",
         "A report printed after the cutoff wasn't printed yet.",
