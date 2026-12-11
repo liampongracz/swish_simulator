@@ -226,6 +226,45 @@ _CHANCES = KnownView(
     """,
 )
 
+# The fouls the box score counts as a player's personal fouls, six of which put him out: every kind
+# the feed calls personal or offensive, as in ref.codes and in swish.parsers.sources.events. A
+# technical foul is none of them.
+PERSONAL_FOULS = (
+    "personal",
+    "shooting",
+    "loose_ball",
+    "take",
+    "transition_take",
+    "away_from_play",
+    "clear_path",
+    "flagrant_1",
+    "flagrant_2",
+    "double_personal",
+    "offensive",
+    "charge",
+    "offensive_off_the_ball",
+)
+
+_FOULS = KnownView(
+    "known_fouls",
+    "Each personal foul of a game in known_games, offensive fouls included: who was charged, for "
+    "which team, in which period and how long after the tip. Only for a game whose play-by-play is "
+    "loaded.",
+    f"""
+    CREATE OR REPLACE TEMP VIEW known_fouls AS
+    SELECT
+        events.game_id, games.season, games.season_type, games.game_date, events.order_number,
+        events.action_number, events.period, events.elapsed_seconds, events.team_id, events.player_id,
+        events.sub_type
+    FROM core.events AS events
+    JOIN known_games AS games ON games.game_id = events.game_id
+    WHERE events.action_type = 'foul'
+        AND events.sub_type IN ({", ".join(f"'{code}'" for code in PERSONAL_FOULS)})
+        AND events.player_id IS NOT NULL
+        AND events.team_id IS NOT NULL
+    """,
+)
+
 _INJURY_REPORTS = KnownView(
     "known_injury_reports",
     "Every row of every injury report printed at or before the cutoff.",
@@ -331,6 +370,7 @@ KNOWN_VIEWS: tuple[KnownView, ...] = (
     _PLAYER_GAMES,
     _STINTS,
     _CHANCES,
+    _FOULS,
     _INJURY_REPORTS,
     _LINEUPS,
     _ROSTERS,
@@ -1716,6 +1756,21 @@ DRAFTS_OF_ROSTERS = """
     ORDER BY roster.team_id, roster.player_id
 """
 
+# E6. Every personal foul of the regulation of the league's finished games of some seasons played
+# before a day, the preseason's left out, in the order they were called: the game, the team and the
+# player charged, the period, and the seconds from the tip. The parameters are the first and last
+# season, the day, and the seconds of regulation.
+TROUBLE_FOULS = """
+    SELECT game_id, team_id, player_id, period, elapsed_seconds
+    FROM known_fouls
+    WHERE season BETWEEN $1 AND $2
+        AND season_type <> 'preseason'
+        AND game_date < $3
+        AND elapsed_seconds <= $4
+        AND period <= 4
+    ORDER BY game_date, game_id, order_number, action_number
+"""
+
 # B13. Every stint of the regulation of two teams' finished games of some seasons, the preseason's
 # left out, in the order they were played: the game, its season and day, the home team and the
 # visitor, how far apart it ended, when the stint started and ended in seconds from the tip, the
@@ -2024,6 +2079,7 @@ FORGET: tuple[Forget, ...] = (
     Forget("core.stints", "No stint of such a game was played yet.", gone=_OF_A_LATER_GAME),
     Forget("core.possessions", "No possession of such a game was played yet.", gone=_OF_A_LATER_GAME),
     Forget("core.chances", "No chance of such a game was played yet.", gone=_OF_A_LATER_GAME),
+    Forget("core.events", "No action of such a game had happened yet.", gone=_OF_A_LATER_GAME),
     Forget(
         "pregame.injury_reports",
         "A report printed after the cutoff wasn't printed yet.",

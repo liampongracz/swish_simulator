@@ -24,7 +24,7 @@
 # only words does not. `swish features registry` shows the ID this file makes.
 
 # What changed from the registry before. It is written beside the feature set in model.feature_sets.
-description = "Step 2.1b added, at stage 2: blowout benching (B9), the league's table of when a team empties its bench by side, margin and minutes left, as of the latest Monday, with the margin under which the regulars come back. B13 is at version 2: each rotation now says the step its team emptied its bench at, and no substitution from that step on is counted in the pairs. Nothing else changed."
+description = "Step 2.1c added, at stage 2: foul-trouble policy (E6), the league's table of how often a player is off the floor a minute after each of his first five fouls, by period and minutes left, as of the latest Monday, with how long before the end a player benched in the fourth quarter comes back. Nothing else changed."
 
 [features.A1]
 name = "Injury status"
@@ -1163,6 +1163,35 @@ models = ["possession"]
 
 [features.E2.tuned]
 offseason_games = 12
+
+[features.E6]
+name = "Foul-trouble policy"
+stage = 2
+definition = """
+The league's table of what a coach does with a player who fouls, as of the latest Monday, from the \
+games of this season and last. Every personal foul of regulation charged to a player on the floor, \
+his first to his fifth, is counted by which of his it was, the period, and the minutes left in the \
+period in three bands, with whether he was off the floor two half-minute steps later. A foul with \
+fewer than two steps left in its period isn't counted. The table gives the share of the fouls \
+after which he sat. A cell is pulled toward its foul's and period's share over every time, and that \
+toward the foul's own. With it is how long before the end a player benched in the fourth quarter \
+comes back."""
+purpose = """
+A player whose fouls run ahead of the period is taken off, so foul trouble costs him minutes and \
+gives them to his replacement. In each simulated game a player who fouls is benched with the \
+chance the table has for that foul, read against the chance after a first foul, which is how \
+often a player sits at that point for any reason. A second foul in the first quarter and a fourth \
+in the third should each sit a player far more often than a first."""
+sources = ["known_games", "known_stints", "known_fouls"]
+window = "This season and last"
+prior = "The share for that foul and period over every time left, and before that the foul's own."
+# A cell's share is pulled toward its foul's and period's by this many fouls. A starting value.
+k = 50
+models = ["minutes"]
+
+[features.E6.tuned]
+# A player benched in the fourth quarter comes back with this many minutes left. A starting value.
+late_minutes = 5
 
 [features.G1]
 name = "Rest"

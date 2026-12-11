@@ -147,6 +147,7 @@ from swish.backtest.tendencies import (
     walk_tendencies_each,
 )
 from swish.backtest.tendencies import READ_BY as TENDENCY_READ_BY
+from swish.backtest.trouble import walk_fouls
 from swish.backtest.tune import HALF_LIFE, K, Setting, settings_to_try
 from swish.backtest.walk import (
     AFTERNOON,
@@ -1784,6 +1785,79 @@ def benching_command(
         f"{benched.without_table:,} had no table of when benches are emptied yet, and "
         f"{benched.without_library:,} had no rotation of their own to start from, which leaves them out "
         "of the fourth quarter only."
+    )
+
+
+@app.command("fouls")
+def fouls_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score what a coach does with a player who fouls, and the minutes it costs him.
+
+    This is step 2.1c of the minutes and rotation model. For each team of each finished regular
+    season game from --from to --to, the game is followed along the fouls that were called, from
+    what was known at the run's cutoff.
+
+    First is whether a player sat: for his second to his fifth personal foul, the league's share
+    of such fouls after which the player was off the floor a minute later (E6), by which foul it
+    was, the period and the minutes left in it, scored by log loss against one share for every
+    foul, with how often a player sat and how often it was expected.
+
+    Then the minutes after a foul that runs ahead of the period, such as a second in the first
+    quarter: the player's minutes in the rest of the period, from the rotation templates alone and
+    with the benching played, beside what he played.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    registry = rotation_registry(runtime.settings.features, also=("E6",))
+    with read_copy(runtime.paths) as db:
+        troubled = walk_fouls(db, start, end, _run(run), registry, holdout=holdout)
+    typer.echo(
+        f"Scored the fouls of {troubled.teams:,} teams in {troubled.games:,} games on {troubled.dates:,} "
+        f"dates, {start} to {end}, each as known at the {troubled.run} run and along the fouls its game "
+        "was played with."
+    )
+    compared = troubled.sat.compared()
+    if compared is None:
+        typer.echo("No player on the floor was charged with a second foul.")
+    else:
+        typer.echo(
+            f"Log loss on whether a player was off the floor a minute after each of {compared.rows:,} "
+            f"fouls, his second to his fifth. Lower is better: one share for every foul {compared.old:.4f}, "
+            f"the table {compared.new:.4f}: {compared.difference:+.4f} ({compared.low:+.4f} to "
+            f"{compared.high:+.4f} in 90% of resamples of the dates). Better in {compared.wins:.1%} of them."
+        )
+        typer.echo("How often a player sat after a foul, and how often the table expected it:")
+        typer.echo(f"  {'':<36}{'fouls':>9}{'sat':>9}{'expected':>10}")
+        for name, cell in troubled.by_foul.items():
+            if cell.rows:
+                typer.echo(f"  {name:<36}{cell.rows:>9,}{cell.happened:>9,}{cell.players:>10.1f}")
+    typer.echo(
+        "A player's minutes in the rest of the period after a foul that runs ahead of it, on average, and "
+        "how far each version was from what he played:"
+    )
+    typer.echo(
+        f"  {'':<36}{'fouls':>8}{'played':>9}{'templates':>11}{'apart':>8}{'with bench':>12}{'apart':>8}"
+    )
+    for name, minutes in troubled.after.items():
+        if minutes.rows:
+            rows = minutes.rows
+            typer.echo(
+                f"  {name:<36}{rows:>8,}{minutes.played / rows:>9.2f}{minutes.templates / rows:>11.2f}"
+                f"{minutes.templates_apart / rows:>8.2f}{minutes.benched / rows:>12.2f}"
+                f"{minutes.benched_apart / rows:>8.2f}"
+            )
+    typer.echo(
+        f"{troubled.without_stints:,} teams' games had no whole rotation loaded, "
+        f"{troubled.without_table:,} had no table of foul trouble yet, and {troubled.without_library:,} "
+        "had no rotation of their own to start from, which leaves them out of the minutes only."
     )
 
 

@@ -17,6 +17,7 @@ from swish.features.known import VIEWS, Known, results_through, views_named
 from swish.parsers.builders import schedule_context
 from swish.parsers.builders.schedule_context import miles_between
 from swish.parsers.seeds import venues
+from swish.parsers.sources import events
 from tests.features.helpers import (
     CELTICS,
     HEAT,
@@ -25,6 +26,7 @@ from tests.features.helpers import (
     LAKERS,
     NUGGETS,
     add_chance,
+    add_foul,
     add_game,
     add_injury_row,
     add_lineup_row,
@@ -467,3 +469,28 @@ def test_the_reader_works_on_a_copy_opened_only_for_reading(paths: Paths) -> Non
         assert known.game("0022500615").home_team_id == NUGGETS
     with read_copy(paths) as db, Known(db, eastern(GAME_DAY, 10)) as known, pytest.raises(FeatureError):
         known.game("0029999999")
+
+
+def test_a_personal_foul_is_read_once_its_games_result_is_known(paths: Paths) -> None:
+    add_game(paths, "0022500610", date(2026, 1, 19), LAKERS, CELTICS)
+    add_game(paths, "0022500620", GAME_DAY, KNICKS, CELTICS, tip_hour=13)
+    add_foul(paths, "0022500610", 7, LAKERS, 3, 95.0)
+    add_foul(paths, "0022500610", 9, CELTICS, 11, 720.0, kind="charge")
+    # A technical foul isn't a personal foul, and a foul charged to the bench has no player.
+    add_foul(paths, "0022500610", 12, LAKERS, 3, 800.0, kind="technical")
+    add_foul(paths, "0022500610", 14, LAKERS, None, 900.0)
+    add_foul(paths, "0022500620", 5, KNICKS, 21, 60.0, kind="shooting")
+    sql = """
+        SELECT game_id, season, period, elapsed_seconds, team_id, player_id, sub_type
+        FROM known_fouls ORDER BY game_id, order_number
+    """
+    # At 5:00 PM on the 20th the afternoon game has been played and its result isn't known yet.
+    assert known_rows(paths, eastern(GAME_DAY, 17), sql) == [
+        ("0022500610", 2025, 1, 95.0, LAKERS, 3, "personal"),
+        ("0022500610", 2025, 1, 720.0, CELTICS, 11, "charge"),
+    ]
+    assert len(known_rows(paths, eastern(date(2026, 1, 21), 17), sql)) == 3
+
+
+def test_the_readers_personal_fouls_are_the_parsers() -> None:
+    assert set(queries.PERSONAL_FOULS) == events.PERSONAL_FOULS

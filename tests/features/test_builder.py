@@ -159,7 +159,8 @@ def test_a_context_for_a_stage_holds_the_features_that_have_entered_by_then(
     # I3 gives none before a stint is loaded. B5 is dropped and isn't built. C1 to C5, C7 to C10, D1
     # to D7, E1 and E2 enter at stage 2, where C1, C5, C7, C8, C9, C10, D4, D6, D7, E1 and E2 give
     # the league's numbers for the game, missing as they are, and D1, D2 and D5 the weight the
-    # model gives a five's effects. B13 and B9 enter at stage 2 too, and give the rotation model's numbers.
+    # model gives a five's effects. B13, B9 and E6 enter at stage 2 too, and give the rotation
+    # model's numbers.
     first = set(repo_registry().features) - {
         "B9",
         "B13",
@@ -181,6 +182,7 @@ def test_a_context_for_a_stage_holds_the_features_that_have_entered_by_then(
         "D7",
         "E1",
         "E2",
+        "E6",
         "A3",
         "A4",
         "A6",
@@ -215,6 +217,7 @@ def test_a_context_for_a_stage_holds_the_features_that_have_entered_by_then(
         "D7",
         "E1",
         "E2",
+        "E6",
     }
     for stage, features in ((1, first), (2, second), (3, second | {"H1"})):
         context = build(paths, settings, stage=stage)

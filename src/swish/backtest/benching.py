@@ -89,10 +89,11 @@ def left_of(band: int) -> str:
 
 
 @dataclass
-class RegularsMinutes:
-    """The five regulars' minutes in the fourth quarter over some team-games: what they played,
-    what the templates alone gave them and what the templates gave them with the bench emptied,
-    and how far each of the two was from what they played."""
+class MinutesPlayed:
+    """Some players' minutes in a stretch of a game over some rows, as the five regulars' in the
+    fourth quarter over some team-games: what they played, what the templates alone gave them and
+    what the templates gave them with a game event played, and how far each of the two was from
+    what they played."""
 
     rows: int = 0
     played: float = 0.0
@@ -132,8 +133,8 @@ class Benched:
     by_margin: defaultdict[str, Expected] = field(default_factory=lambda: defaultdict(Expected))
     by_time: defaultdict[str, Expected] = field(default_factory=lambda: defaultdict(Expected))
     fourth: dict[str, Draw] = field(default_factory=lambda: {group: Draw() for group in (EVERY, *APARTS)})
-    regulars: dict[str, RegularsMinutes] = field(
-        default_factory=lambda: {group: RegularsMinutes() for group in (EVERY, *APARTS)}
+    regulars: dict[str, MinutesPlayed] = field(
+        default_factory=lambda: {group: MinutesPlayed() for group in (EVERY, *APARTS)}
     )
     games: int = 0
     dates: int = 0

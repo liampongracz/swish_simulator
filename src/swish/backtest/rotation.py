@@ -279,6 +279,8 @@ class TeamGame:
     showed. ``in_uniform`` are the players who were available in the box score. ``played`` is the
     five it had on the floor at each step, None where the game has no whole rotation loaded, and
     ``margins`` its own margin as each step began, None where the game has no possession loaded.
+    ``fouls`` are its personal fouls of regulation in the order they were called: the period, the
+    seconds from the tip and the player.
     """
 
     day: date
@@ -287,6 +289,7 @@ class TeamGame:
     in_uniform: tuple[int, ...]
     played: list[list[int]] | None
     margins: list[int] | None
+    fouls: tuple[tuple[int, float, int], ...] = ()
 
 
 def walked(
@@ -332,6 +335,7 @@ def walked(
         with Known(db, after) as known:
             stints = known.rows(queries.ROTATIONS_PLAYED, [games, REGULATION_SECONDS])
             scores = known.rows(queries.MARGINS_PLAYED, [games, REGULATION_SECONDS])
+            called = known.rows(queries.FOULS_PLAYED, [games, REGULATION_SECONDS])
         available: defaultdict[tuple[str, int], list[int]] = defaultdict(list)
         for game_id, team_id, player_id, was_available in db.execute(
             queries.WHO_WAS_AVAILABLE, [games]
@@ -345,6 +349,9 @@ def walked(
         possessions: defaultdict[str, list[tuple[float, int]]] = defaultdict(list)
         for game_id, start, margin in scores:
             possessions[game_id].append((float(start), int(margin)))
+        fouls: defaultdict[tuple[str, int], list[tuple[int, float, int]]] = defaultdict(list)
+        for game_id, team_id, player_id, period, elapsed in called:
+            fouls[game_id, int(team_id)].append((int(period), float(elapsed), int(player_id)))
         team_games = []
         for game_id in games:
             game = contexts[game_id].game
@@ -358,6 +365,7 @@ def walked(
                         tuple(available[game_id, team_id]),
                         on_the_grid(by_team.get((game_id, team_id), [])),
                         None if home_margins is None else [sign * margin for margin in home_margins],
+                        tuple(fouls[game_id, team_id]),
                     )
                 )
         yield team_games

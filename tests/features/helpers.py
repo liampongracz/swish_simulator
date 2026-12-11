@@ -2,6 +2,7 @@
 feature that exists only for one test."""
 
 import json
+import math
 import tomllib
 from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime, time, timedelta
@@ -396,6 +397,36 @@ def add_chance(
                 start_seconds + seconds, start_type, end_type, player_id, zone, shot_value,
                 (end_type == "made_fg") if is_shot else None, is_shooting_foul, turnover_type, fta, ftm,
                 is_heave, assist, block, rebound, rebounder, steal, fouler, *_FROM,
+            ],
+        )  # fmt: skip
+
+
+def add_foul(
+    paths: Paths,
+    game_id: str,
+    number: int,
+    team_id: int,
+    player_id: int | None,
+    elapsed_seconds: float,
+    *,
+    kind: str = "personal",
+) -> None:
+    """Put one foul of a game in the database, as the event parser would: the action's number in
+    the game, who was charged and for which team, how long after the tip, and the kind of foul.
+    The period is the quarter that second is in, the last second of a quarter belonging to it."""
+    period = min(max(math.ceil(elapsed_seconds / 720.0), 1), 4)
+    with visit(paths) as db:
+        db.execute(
+            """
+            INSERT INTO core.events (
+                game_id, action_number, order_number, period, clock_seconds, elapsed_seconds, team_id,
+                action_type, sub_type, qualifiers, player_id, home_score, away_score, source,
+                source_file_id, parser_version, loaded_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'foul', ?, [], ?, 0, 0, ?, ?, ?, ?)
+            """,
+            [
+                game_id, number, number * 10, period, period * 720.0 - elapsed_seconds, elapsed_seconds,
+                team_id, kind, player_id, *_FROM,
             ],
         )  # fmt: skip
 

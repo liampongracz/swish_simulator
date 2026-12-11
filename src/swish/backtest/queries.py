@@ -277,6 +277,16 @@ MARGINS_PLAYED = """
     ORDER BY game_id, possession_start_seconds, home_margin
 """
 
+# The personal fouls of those games' regulation, through the same reader, in the order they were
+# called: the game, the team and the player charged, the period, and the seconds from the tip. The
+# parameters are the same.
+FOULS_PLAYED = """
+    SELECT game_id, team_id, player_id, period, elapsed_seconds
+    FROM known_fouls
+    WHERE game_id IN (SELECT unnest($1)) AND elapsed_seconds <= $2 AND period <= 4
+    ORDER BY game_id, order_number, action_number
+"""
+
 # The draws of a chance. This one statement is run through the feature builder's reader, opened the
 # day after the games, and names its view of the chances: who ended a chance, what a transition
 # chance is and what is left out are then said once, in swish.features.queries, for the rates and

@@ -87,6 +87,7 @@ __all__ = [
     "garbage_time",
     "neutral",
     "on_the_floor",
+    "pairs_for",
     "seats_of",
     "templates_for",
     "tonight",
@@ -683,6 +684,20 @@ def _stream(context: Context, team_id: int, dressed: Sequence[int]) -> np.random
     return np.random.default_rng(int.from_bytes(hashlib.sha256(named.encode("ascii")).digest()[:8], "big"))
 
 
+def pairs_for(context: Context, team_id: int) -> _Pairs:
+    """How readily each of a team's players takes another's place, as tonight's context has it:
+    the substitution pairs (B13), pulled toward how alike two players' positions are. With no
+    library it is the positions alone."""
+    library = context.table("B13", Rotations)
+    number = {value.name: value.number for value in context.of("B13") if value.player_id is None}
+    return _Pairs(
+        library.came_on.get(team_id, {}) if library is not None else {},
+        library.left.get(team_id, {}) if library is not None else {},
+        _positions(context),
+        _number(number, PAIR_K, 0.0 if library is not None else 1.0),
+    )
+
+
 def templates_for(
     context: Context,
     team_id: int,
@@ -719,13 +734,7 @@ def templates_for(
         _number(number, RESERVE_OUT, 1.0),
     )
     order = sorted(range(len(rotations)), key=lambda place: (-weights[place], -place))[:most]
-    positions = _positions(context)
-    pairs = _Pairs(
-        library.came_on.get(team_id, {}),
-        library.left.get(team_id, {}),
-        positions,
-        _number(number, PAIR_K, 0.0),
-    )
+    pairs = pairs_for(context, team_id)
     stream = generator if generator is not None else _stream(context, team_id, dressed)
     place_of = {int(player_id): place for place, player_id in enumerate(player_ids)}
     fives = np.zeros((len(order), STEPS, ON_THE_FLOOR), dtype=np.int64)

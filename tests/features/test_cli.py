@@ -140,6 +140,7 @@ def test_the_leaks_command_says_what_it_took_out_and_that_no_feature_changed(pat
         "  core.stints               nothing later",
         "  core.possessions          nothing later",
         "  core.chances              nothing later",
+        "  core.events               nothing later",
         "  pregame.injury_reports    nothing later",
         "  pregame.lineups           nothing later",
         "  ref.rosters               nothing later",

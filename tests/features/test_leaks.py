@@ -23,6 +23,7 @@ from tests.features.helpers import (
     LAKERS,
     NUGGETS,
     add_chance,
+    add_foul,
     add_game,
     add_injury_row,
     add_lineup_row,
@@ -97,6 +98,9 @@ def paths(home: Path) -> Paths:
     add_chance(paths, GAME, 1, LAKERS, NUGGETS, STAYS, "made_fg", zone="midrange")
     add_chance(paths, GAME, 2, LAKERS, NUGGETS, STAYS, "turnover", turnover_type="live", stint=2)
     add_player_game(paths, "0022500630", ARRIVES, LAKERS)
+    # A foul of the game the night before, and one of the game itself.
+    add_foul(paths, "0022500610", 1, LAKERS, STAYS, 100.0)
+    add_foul(paths, GAME, 1, LAKERS, STAYS, 100.0)
 
     add_injury_row(paths, CUTOFF - timedelta(minutes=30), GAME, LAKERS, "James, LeBron", "questionable")
     add_injury_row(paths, CUTOFF, GAME, LAKERS, "James, LeBron", "probable")
@@ -211,6 +215,8 @@ def test_the_check_forgets_what_was_learned_after_the_cutoff_table_by_table(path
         Forgotten("core.stints", gone=2, emptied=0),
         Forgotten("core.possessions", gone=2, emptied=0),
         Forgotten("core.chances", gone=2, emptied=0),
+        # The game's own foul.
+        Forgotten("core.events", gone=1, emptied=0),
         Forgotten("pregame.injury_reports", gone=1, emptied=0),
         Forgotten("pregame.lineups", gone=1, emptied=0),
         Forgotten("ref.rosters", gone=1, emptied=1),
@@ -320,7 +326,7 @@ def test_with_no_games_named_the_check_takes_the_days_games_still_to_tip(paths: 
 def test_a_cutoff_after_everything_in_the_database_leaves_nothing_to_forget(paths: Paths) -> None:
     found = check(paths, read_registry(repo_registry()), MUCH_LATER, [])
     assert found.rows_forgotten == 0
-    assert checked(paths).rows_forgotten == 30
+    assert checked(paths).rows_forgotten == 31
 
 
 # Every table the reader reads has a rule.
@@ -341,10 +347,10 @@ def test_every_table_a_view_of_the_reader_reads_has_a_rule_or_a_reason(paths: Pa
 def test_a_view_of_a_table_with_no_rule_stops_the_check(
     paths: Paths, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    plant_view(monkeypatch, "known_events", "SELECT game_id FROM core.events")
+    plant_view(monkeypatch, "known_spells", "SELECT game_id FROM core.player_spells")
     with pytest.raises(
         FeatureError,
-        match=r"known_events reads core\.events, and the leak check has no rule for that table",
+        match=r"known_spells reads core\.player_spells, and the leak check has no rule for that table",
     ):
         checked(paths)
 
@@ -404,6 +410,7 @@ LEAKY_VIEWS = [
     ("core.stints", "SELECT game_id FROM core.stints"),
     ("core.possessions", "SELECT game_id FROM core.possessions"),
     ("core.chances", "SELECT game_id FROM core.chances"),
+    ("core.events", "SELECT game_id FROM core.events"),
     ("pregame.injury_reports", "SELECT game_id FROM pregame.injury_reports"),
     ("pregame.lineups", "SELECT game_id FROM pregame.lineups"),
     # A player whose arrival wasn't known yet, and one whose leaving wasn't.
