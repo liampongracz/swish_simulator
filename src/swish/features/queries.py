@@ -248,16 +248,27 @@ PERSONAL_FOULS = (
 _FOULS = KnownView(
     "known_fouls",
     "Each personal foul of a game in known_games, offensive fouls included: who was charged, for "
-    "which team, in which period and how long after the tip. Only for a game whose play-by-play is "
-    "loaded.",
+    "which team, in which period and how long after the tip, who drew it and which official called "
+    "it, where the feed says, and the team with the ball and the two fives on the floor, where the "
+    "action is in a possession. Only for a game whose play-by-play is loaded.",
     f"""
     CREATE OR REPLACE TEMP VIEW known_fouls AS
     SELECT
         events.game_id, games.season, games.season_type, games.game_date, events.order_number,
         events.action_number, events.period, events.elapsed_seconds, events.team_id, events.player_id,
-        events.sub_type
+        events.sub_type, events.foul_drawn_player_id AS drawn_player_id, events.official_id,
+        possessions.offense_team_id, possessions.start_margin,
+        possessions.start_seconds AS possession_start_seconds,
+        CASE WHEN possessions.offense_team_id = games.home_team_id THEN stints.home_player_ids
+            WHEN possessions.offense_team_id = games.away_team_id THEN stints.away_player_ids
+            END AS offense_player_ids,
+        CASE WHEN possessions.offense_team_id = games.home_team_id THEN stints.away_player_ids
+            WHEN possessions.offense_team_id = games.away_team_id THEN stints.home_player_ids
+            END AS defense_player_ids
     FROM core.events AS events
     JOIN known_games AS games ON games.game_id = events.game_id
+    LEFT JOIN core.possessions AS possessions ON possessions.possession_id = events.possession_id
+    LEFT JOIN core.stints AS stints ON stints.stint_id = events.stint_id
     WHERE events.action_type = 'foul'
         AND events.sub_type IN ({", ".join(f"'{code}'" for code in PERSONAL_FOULS)})
         AND events.player_id IS NOT NULL
@@ -1830,6 +1841,123 @@ BENCH_MARGINS = """
         AND game_date < $3
         AND possession_start_seconds < $4
     ORDER BY game_id, possession_start_seconds, home_margin
+"""
+
+# C6 and D7. A foul that isn't on a shot: a personal foul of the team without the ball that the feed
+# doesn't call a shooting foul. An offensive foul is the offense's own, and a double foul is charged
+# to both sides and gives nobody the ball or the line.
+AN_OTHER_FOUL = """(foul.team_id <> foul.offense_team_id
+            AND foul.sub_type NOT IN ('shooting', 'double_personal', 'offensive', 'charge',
+                'offensive_off_the_ball'))"""
+
+
+def fouls_counted(margin: str, seconds: str) -> str:
+    """What a rate of fouls leaves out: garbage time by the design's rule, as ``counted`` has it
+    for a chance, by the possession the foul was in."""
+    return f"NOT (abs(foul.start_margin) >= {margin} AND foul.possession_start_seconds > {seconds})"
+
+
+# C6 and D7. For each player on the rosters of some games and each game he played of his game's
+# season and the one before, the preseason's left out, oldest first: the chances his team had while
+# he was on the floor and the fouls not on a shot he drew in them, and the chances the opponents had
+# while he was on the floor and the fouls not on a shot he was charged with in them. A chance is any
+# but a heave or one in garbage time, whoever ended it or nobody. A player with no game has one row
+# with no season. The parameters are the games, and the margin and the seconds of the garbage-time
+# rule.
+OTHER_FOULS_OF_ROSTERS = f"""
+    WITH tonight AS (
+        SELECT game.game_id, game.season, roster.team_id, roster.player_id
+        FROM known_schedule AS game
+        JOIN known_rosters AS roster ON roster.team_id IN (game.home_team_id, game.away_team_id)
+        WHERE game.game_id IN (SELECT unnest($1))
+    ),
+    chances AS (
+        SELECT chance.game_id, chance.offense_player_ids, chance.defense_player_ids
+        FROM known_chances AS chance
+        WHERE chance.season >= (SELECT min(season) - 1 FROM tonight)
+            AND chance.season <= (SELECT max(season) FROM tonight)
+            AND chance.season_type <> 'preseason'
+            AND {counted("$2", "$3")}
+    ),
+    on_offense AS (
+        SELECT chance.game_id, on_floor.player_id, count(*) AS chances
+        FROM chances AS chance, unnest(chance.offense_player_ids) AS on_floor(player_id)
+        WHERE on_floor.player_id IN (SELECT player_id FROM tonight)
+        GROUP BY chance.game_id, on_floor.player_id
+    ),
+    on_defense AS (
+        SELECT chance.game_id, on_floor.player_id, count(*) AS chances
+        FROM chances AS chance, unnest(chance.defense_player_ids) AS on_floor(player_id)
+        WHERE on_floor.player_id IN (SELECT player_id FROM tonight)
+        GROUP BY chance.game_id, on_floor.player_id
+    ),
+    fouls AS (
+        SELECT foul.*
+        FROM known_fouls AS foul
+        WHERE foul.season >= (SELECT min(season) - 1 FROM tonight)
+            AND foul.season <= (SELECT max(season) FROM tonight)
+            AND foul.season_type <> 'preseason'
+            AND {AN_OTHER_FOUL}
+            AND {fouls_counted("$2", "$3")}
+    ),
+    drawn AS (
+        SELECT foul.game_id, foul.drawn_player_id AS player_id, count(*) AS fouls
+        FROM fouls AS foul
+        WHERE list_contains(foul.offense_player_ids, foul.drawn_player_id)
+        GROUP BY foul.game_id, foul.drawn_player_id
+    ),
+    charged AS (
+        SELECT foul.game_id, foul.player_id, count(*) AS fouls
+        FROM fouls AS foul
+        WHERE list_contains(foul.defense_player_ids, foul.player_id)
+        GROUP BY foul.game_id, foul.player_id
+    )
+    SELECT
+        tonight.game_id, tonight.team_id, tonight.player_id, line.season,
+        on_offense.chances, drawn.fouls, on_defense.chances, charged.fouls
+    FROM tonight
+    LEFT JOIN known_player_games AS line
+        ON line.player_id = tonight.player_id
+        AND line.season BETWEEN tonight.season - 1 AND tonight.season
+        AND line.season_type <> 'preseason'
+        AND line.seconds > 0
+    LEFT JOIN on_offense ON on_offense.game_id = line.game_id AND on_offense.player_id = line.player_id
+    LEFT JOIN on_defense ON on_defense.game_id = line.game_id AND on_defense.player_id = line.player_id
+    LEFT JOIN drawn ON drawn.game_id = line.game_id AND drawn.player_id = line.player_id
+    LEFT JOIN charged ON charged.game_id = line.game_id AND charged.player_id = line.player_id
+    ORDER BY tonight.game_id, tonight.team_id, tonight.player_id, line.game_date, line.game_id
+"""
+
+# C6 and D7. The league's chances over the games of some seasons before a day, the preseason's,
+# heaves and garbage time left out: how many there were, how many ended at the line with no
+# shooting foul, as in the penalty, and how many ended with the offense's own foul. The parameters
+# are the first and last season, the day, and the margin and the seconds of the garbage-time rule.
+LEAGUE_OTHER_CHANCES = f"""
+    SELECT
+        count(*),
+        count(*) FILTER (chance.end_type = 'free_throws' AND NOT chance.is_shooting_foul),
+        count(*) FILTER (chance.end_type = 'foul')
+    FROM known_chances AS chance
+    WHERE chance.season BETWEEN $1 AND $2
+        AND chance.season_type <> 'preseason'
+        AND chance.game_date < $3
+        AND {counted("$4", "$5")}
+"""
+
+# C6 and D7. The league's fouls not on a shot over the same games: how many there were, how many the
+# feed names a player of the five on offense as drawing, and how many were charged to one of the
+# five on defense. The parameters are the same.
+LEAGUE_OTHER_FOULS = f"""
+    SELECT
+        count(*),
+        count(*) FILTER (list_contains(foul.offense_player_ids, foul.drawn_player_id)),
+        count(*) FILTER (list_contains(foul.defense_player_ids, foul.player_id))
+    FROM known_fouls AS foul
+    WHERE foul.season BETWEEN $1 AND $2
+        AND foul.season_type <> 'preseason'
+        AND foul.game_date < $3
+        AND {AN_OTHER_FOUL}
+        AND {fouls_counted("$4", "$5")}
 """
 
 # The players on the two rosters of a game, as they were known at the cutoff.

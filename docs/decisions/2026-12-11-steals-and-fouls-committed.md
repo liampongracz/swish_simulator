@@ -41,8 +41,8 @@ with the regular season, as for the other rates.
 
 - D4 has the charges a player draws beside his steals. A chance doesn't say who drew an offensive
   foul, so an offensive foul stays a turnover without a steal, with no defender credited.
-- D7 has the fouls that aren't on a shot. They come with the step that draws them, with the
-  bonus and foul trouble.
+- D7 has the fouls that aren't on a shot. They came with the step that draws them, 2.6a: see
+  [the fouls that aren't on a shot](2026-12-11-other-fouls.md).
 
 **How each is read.**
 

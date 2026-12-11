@@ -410,23 +410,30 @@ def add_foul(
     elapsed_seconds: float,
     *,
     kind: str = "personal",
+    drawn: int | None = None,
+    possession: int | None = None,
+    stint: int | None = None,
 ) -> None:
     """Put one foul of a game in the database, as the event parser would: the action's number in
     the game, who was charged and for which team, how long after the tip, and the kind of foul.
-    The period is the quarter that second is in, the last second of a quarter belonging to it."""
+    The period is the quarter that second is in, the last second of a quarter belonging to it.
+    ``drawn`` is who drew it. ``possession`` is the ``seq`` of the possession it was called in, as
+    ``add_chance`` numbers them, and ``stint`` the ``seq`` of the stint on the floor."""
     period = min(max(math.ceil(elapsed_seconds / 720.0), 1), 4)
     with visit(paths) as db:
         db.execute(
             """
             INSERT INTO core.events (
                 game_id, action_number, order_number, period, clock_seconds, elapsed_seconds, team_id,
-                action_type, sub_type, qualifiers, player_id, home_score, away_score, source,
-                source_file_id, parser_version, loaded_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'foul', ?, [], ?, 0, 0, ?, ?, ?, ?)
+                action_type, sub_type, qualifiers, player_id, foul_drawn_player_id, home_score,
+                away_score, possession_id, stint_id, source, source_file_id, parser_version, loaded_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'foul', ?, [], ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)
             """,
             [
                 game_id, number, number * 10, period, period * 720.0 - elapsed_seconds, elapsed_seconds,
-                team_id, kind, player_id, *_FROM,
+                team_id, kind, player_id, drawn,
+                None if possession is None else f"{game_id}-{possession:03d}",
+                None if stint is None else f"{game_id}-{stint:03d}", *_FROM,
             ],
         )  # fmt: skip
 

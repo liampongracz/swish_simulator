@@ -28,6 +28,7 @@ from swish.features import fouls as fouls
 from swish.features import game_context as game_context
 from swish.features import minutes as minutes
 from swish.features import offense as offense
+from swish.features import other_fouls as other_fouls
 from swish.features import player_profile as player_profile
 from swish.features import queries
 from swish.features import rotations as rotations

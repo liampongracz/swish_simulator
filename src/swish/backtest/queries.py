@@ -11,10 +11,12 @@ come out the same whatever order DuckDB's threads finish in, and the Python that
 
 from swish.features.queries import (
     A_FIRST_CHANCE,
+    AN_OTHER_FOUL,
     ENDED_BY_SOMEBODY,
     IN_TRANSITION,
     WON_IN_PLAY,
     counted,
+    fouls_counted,
     was_available,
 )
 
@@ -285,6 +287,36 @@ FOULS_PLAYED = """
     FROM known_fouls
     WHERE game_id IN (SELECT unnest($1)) AND elapsed_seconds <= $2 AND period <= 4
     ORDER BY game_id, order_number, action_number
+"""
+
+# The fouls that aren't on a shot. Through the same reader, opened the day after the games, so that
+# what such a foul is and what is left out are said once, in swish.features.queries. Every chance of
+# the games named, heaves and garbage time left out, whoever ended it or nobody, in the order they
+# were played: the game, the team with the ball, the five on offense and the five on defense, and
+# whether it ended at the line with no shooting foul. The parameters are the games, and the margin
+# and the seconds of the garbage-time rule.
+OTHER_CHANCES_PLAYED = f"""
+    SELECT
+        chance.game_id, chance.offense_team_id, chance.offense_player_ids, chance.defense_player_ids,
+        chance.end_type = 'free_throws' AND NOT chance.is_shooting_foul
+    FROM known_chances AS chance
+    WHERE chance.game_id IN (SELECT unnest($1))
+        AND {counted("$2", "$3")}
+    ORDER BY chance.chance_id
+"""
+
+# And the fouls not on a shot of the same games, garbage time left out, in the order they were
+# called: the game, the team with the ball, the two fives, who was charged and who drew it. The
+# parameters are the same.
+OTHER_FOULS_PLAYED = f"""
+    SELECT
+        foul.game_id, foul.offense_team_id, foul.offense_player_ids, foul.defense_player_ids,
+        foul.player_id, foul.drawn_player_id
+    FROM known_fouls AS foul
+    WHERE foul.game_id IN (SELECT unnest($1))
+        AND {AN_OTHER_FOUL}
+        AND {fouls_counted("$2", "$3")}
+    ORDER BY foul.game_id, foul.order_number, foul.action_number
 """
 
 # The draws of a chance. This one statement is run through the feature builder's reader, opened the

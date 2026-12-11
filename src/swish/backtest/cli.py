@@ -82,6 +82,11 @@ from swish.backtest.entry import (
 )
 from swish.backtest.errors import BacktestError
 from swish.backtest.market import closing_lines, scored_lines
+from swish.backtest.other_fouls import BANDS as OTHER_FOUL_BANDS
+from swish.backtest.other_fouls import CHARGED as WHO_IS_CHARGED
+from swish.backtest.other_fouls import DRAWER as WHO_DREW_IT
+from swish.backtest.other_fouls import FOULS as FOULS_DRAWN
+from swish.backtest.other_fouls import other_fouls_registry, walk_other_fouls
 from swish.backtest.ranges import (
     coverage,
     end_names,
@@ -1919,6 +1924,80 @@ def closing_command(
         f"{closed.without_stints:,} had no whole rotation or no possession loaded, and "
         f"{closed.without_library:,} had no rotation of their own to start from. {closed.without_fives:,} "
         "of the teams scored had no close finish of their own to take a closing five from."
+    )
+
+
+@app.command("other-fouls")
+def other_fouls_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score the fouls that aren't on a shot: how many a team draws, who is charged and who drew it.
+
+    This is step 2.6a of the possession model. For each finished regular season game from --from
+    to --to, the fouls drawn (C6) and committed (D7) are built from what was known at the run's
+    cutoff, and the game's own chances and fouls are then read.
+
+    First is how many such fouls each team drew in a game, against the chance of one summed over
+    its chances with the fives that were on the floor: the players' own rates against the
+    league's rate for every chance, by absolute error, with what was expected and drawn by how
+    far from the league's a team was expected to be.
+
+    Then which of the five defenders was charged with each, and which of the five on offense drew
+    it, by log loss against one chance in five. Last, shown and not scored, the chances that ended
+    at the line with no shooting foul against what the league's share gives.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    registry = other_fouls_registry(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        fouled = walk_other_fouls(db, start, end, _run(run), registry, holdout=holdout)
+    typer.echo(
+        f"Scored the fouls not on a shot of {fouled.teams:,} teams in {fouled.games:,} games on "
+        f"{fouled.dates:,} dates, {start} to {end}, each as known at the {fouled.run} run."
+    )
+    words = {
+        FOULS_DRAWN: ("Mean absolute error on the fouls not on a shot a team drew in a game", "team-games"),
+        WHO_IS_CHARGED: ("Log loss on which of the five defenders was charged", "fouls"),
+        WHO_DREW_IT: ("Log loss on which of the five on offense drew it", "fouls"),
+    }
+    for name, (scored, rows) in words.items():
+        compared = fouled.draws[name].compared()
+        if compared is None:
+            continue
+        typer.echo(
+            f"{scored}, over {compared.rows:,} {rows}. Lower is better: the league's {compared.old:.4f}, "
+            f"the players' {compared.new:.4f}: {compared.difference:+.4f} ({compared.low:+.4f} to "
+            f"{compared.high:+.4f} in 90% of resamples of the dates). Better in {compared.wins:.1%} of them."
+        )
+    if fouled.teams:
+        typer.echo(
+            "The fouls a team drew in a game, on average, by how far from the league's it was expected to be:"
+        )
+        typer.echo(f"  {'':<26}{'team-games':>12}{'league':>9}{'expected':>10}{'drawn':>8}")
+        for place, cell in enumerate(fouled.by):
+            if cell.rows:
+                band = _apart(OTHER_FOUL_BANDS, place, "fouls", "fewer", "more")
+                typer.echo(
+                    f"  {band:<26}{cell.rows:>12,}{cell.league / cell.rows:>9.2f}"
+                    f"{cell.teams / cell.rows:>10.2f}{cell.happened / cell.rows:>8.2f}"
+                )
+        line, teams = fouled.at_the_line, fouled.teams
+        typer.echo(
+            "Chances that ended at the line with no shooting foul, a team-game: "
+            f"{line.teams / teams:.2f} expected, {line.league / teams:.2f} with the league's rates, "
+            f"{line.happened / teams:.2f} played."
+        )
+    typer.echo(
+        f"{fouled.without_rates:,} games had no league rate yet and {fouled.without_chances:,} no chance "
+        f"loaded. {fouled.unplaced:,} fouls were charged to a player not among the five on defense, and "
+        f"{fouled.undrawn:,} name no player of the five on offense as drawing them."
     )
 
 

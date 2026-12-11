@@ -43,7 +43,7 @@ from collections import defaultdict
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
-from swish.features import fits, queries
+from swish.features import fits, other_fouls, queries
 from swish.features.arithmetic import Estimate, games_ago, layered, recency_weights, shrink, tally
 from swish.features.context import Value
 from swish.features.define import Asked, feature
@@ -463,10 +463,16 @@ def forced_turnovers(asked: Asked) -> Iterator[Value]:
         yield given_rate(asked, "steal_rate", rate, team_id, player_id)
 
 
-@feature("D7", tuned=(PRIOR_K, LINEUP_WEIGHT))
+# D7's other half is weighed by a number of its own, and pulled toward its priors by its own ks.
+OTHER_LINEUP_WEIGHT = "other_lineup_weight"
+OTHER_K = "other_k"
+OTHER_PRIOR_K = "other_prior_k"
+
+
+@feature("D7", tuned=(PRIOR_K, LINEUP_WEIGHT, OTHER_K, OTHER_PRIOR_K, OTHER_LINEUP_WEIGHT))
 def fouls_committed(asked: Asked) -> Iterator[Value]:
-    """Fouls committed (D7), the shooting fouls: how often a player is charged with a shooting
-    foul on an opponent's try while he is on the floor.
+    """Fouls committed (D7): how often a player is charged with a shooting foul on an opponent's
+    try while he is on the floor, and how often with a foul that isn't on a shot.
 
     ``shooting_foul_rate`` is given for every player on either roster: the shooting fouls he was
     charged with over the opponents' tries while he was on the floor, a try being a field goal
@@ -479,10 +485,25 @@ def fouls_committed(asked: Asked) -> Iterator[Value]:
     five defenders' rates against the league's the possession model moves a shooting foul's
     chance by. The rate is missing before the league has had a try.
 
-    The catalog's other half, the fouls that aren't on a shot, comes with the step that draws them.
+    ``other_foul_rate`` is the other half: the fouls not on a shot he was charged with over the
+    chances the opponents had while he was on the floor, as ``swish.features.other_fouls`` counts
+    them, pulled toward last season's by ``other_k`` chances and that toward the league's by
+    ``other_prior_k``. With it are ``league_other_foul_rate``, the league's such fouls charged to
+    a defender over five times its chances, and ``other_lineup_weight``.
     """
     totals = _league(asked, SEASONS)
     league = over(totals.fouls, ON_THE_FLOOR * totals.tries)
     yield asked.value("league_shooting_foul_rate", _rounded(league))
     yield asked.value(LINEUP_WEIGHT, asked.tuned(LINEUP_WEIGHT))
     yield from _share_on_the_floor(asked, "shooting_foul_rate", league, ("fouls", "tries_against"))
+    others = other_fouls.league_fouls(asked)
+    other_league = over(others.charged, ON_THE_FLOOR * others.chances)
+    yield asked.value("league_other_foul_rate", _rounded(other_league))
+    yield asked.value(OTHER_LINEUP_WEIGHT, asked.tuned(OTHER_LINEUP_WEIGHT))
+    yield from other_fouls.rates_on_the_floor(
+        asked,
+        other_fouls.CHARGED_RATE,
+        other_league,
+        ("charged", "defense"),
+        (asked.tuned(OTHER_PRIOR_K), asked.tuned(OTHER_K)),
+    )
