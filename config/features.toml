@@ -24,7 +24,7 @@
 # only words does not. `swish features registry` shows the ID this file makes.
 
 # What changed from the registry before. It is written beside the feature set in model.feature_sets.
-description = "Step 2.6a added, at stage 2: other fouls drawn (C6), each player's fouls not on a shot drawn over his team's chances while he was on the floor, with the league's such fouls for each chance, the share of chances that end at the line with no shooting foul and the share that end with the offense's own foul. D7 gained its other half, the fouls not on a shot a player is charged with, which raised it to version 2, and then the share of a player's turnovers nobody stole that were his own offensive foul, which raises it to version 3. Step 2.6b's first part added, at stage 2: the game-to-game swing (C13), how far apart a player's nights are in usage and in accuracy beyond what chance alone produces, with the league's. Step 2.5's first part added, at stage 2: the usage sum (F1), what the sum of a five's usage strengths does to a player's shot zone, his makes and his turnovers for each 1 it is above the sum he usually plays in, and spacing (F2), each player's made threes for each attempt, what his four teammates' usually add up to, and what the spacing around him does to his shot zone and his makes. A switch added to C2, C4, C5, C8, C9, C10, D3, D4, D6 and D7, role_prior, off in each: with it on, the oldest layer of a player's rate is pulled toward what the players of his roles do in place of the league's rate. With it off every value is what it was, so no version is raised. Step 2.3b's first part added, at stage 2: crashing the glass (E3), what each team adds to the log odds that a rebounded miss goes to the offense, on its own misses and on its opponents', beyond what the ten players' rebounding shares give, with the weight the rebound draw uses of it, and the team foul tendency (E5), what each team's defense adds to the log odds of a shooting foul on a try and of a foul not on a shot in a chance, beyond what its five defenders' rates give, with the weight the foul draws use of it. Step 2.5 added, at stage 2: creation (F3), each player's assists for each of his teammates' makes this season, what his four teammates' usually add up to, and what the passing around him does to his turnovers and to whether his makes are assisted, and rebounding size (F5), three slopes for what the two fives' combined rebounding and their heights add to the log odds that a rebounded miss goes to the offense, with each roster player's height. Step 2.3 added, at stage 2: lineup pace (F8), each player's effect on the seconds a possession takes to the end of its first chance, beyond his team's pace, and each team's usual sum of the five's effects. Nothing else changed."
+description = "Step 2.6a added, at stage 2: other fouls drawn (C6), each player's fouls not on a shot drawn over his team's chances while he was on the floor, with the league's such fouls for each chance, the share of chances that end at the line with no shooting foul and the share that end with the offense's own foul. D7 gained its other half, the fouls not on a shot a player is charged with, which raised it to version 2, and then the share of a player's turnovers nobody stole that were his own offensive foul, which raises it to version 3. Step 2.6b's first part added, at stage 2: the game-to-game swing (C13), how far apart a player's nights are in usage and in accuracy beyond what chance alone produces, with the league's. Step 2.5's first part added, at stage 2: the usage sum (F1), what the sum of a five's usage strengths does to a player's shot zone, his makes and his turnovers for each 1 it is above the sum he usually plays in, and spacing (F2), each player's made threes for each attempt, what his four teammates' usually add up to, and what the spacing around him does to his shot zone and his makes. A switch added to C2, C4, C5, C8, C9, C10, D3, D4, D6 and D7, role_prior, off in each: with it on, the oldest layer of a player's rate is pulled toward what the players of his roles do in place of the league's rate. With it off every value is what it was, so no version is raised. Step 2.3b's first part added, at stage 2: crashing the glass (E3), what each team adds to the log odds that a rebounded miss goes to the offense, on its own misses and on its opponents', beyond what the ten players' rebounding shares give, with the weight the rebound draw uses of it, and the team foul tendency (E5), what each team's defense adds to the log odds of a shooting foul on a try and of a foul not on a shot in a chance, beyond what its five defenders' rates give, with the weight the foul draws use of it. Step 2.5 added, at stage 2: creation (F3), each player's assists for each of his teammates' makes this season, what his four teammates' usually add up to, and what the passing around him does to his turnovers and to whether his makes are assisted, and rebounding size (F5), three slopes for what the two fives' combined rebounding and their heights add to the log odds that a rebounded miss goes to the offense, with each roster player's height. Step 2.3 added, at stage 2: lineup pace (F8), each player's effect on the seconds a possession takes to the end of its first chance, beyond his team's pace, and each team's usual sum of the five's effects. Step 2.6a added, at stage 2: the referee crew (G5), what the game's officials add to the log odds of a shooting foul on a try and of a foul not on a shot in a chance, beyond what the teams and the players on the floor would draw, with how many officials the crew has and the weight the foul draws use of it. Nothing else changed."
 
 [features.A1]
 name = "Injury status"
@@ -1670,6 +1670,35 @@ status = "kept"
 [features.G4.tuned]
 # A team's strength in one season is pulled toward the league's average by this many games.
 team_k = 7
+
+[features.G5]
+name = "Referee crew"
+stage = 2
+definition = """
+What the game's officials add to the log odds that a try draws a shooting foul, and to the log odds \
+that a chance has a foul that isn't on a shot, beyond what the teams and the players on the floor \
+would draw. Each is the sum of the effects of the game's officials, as the latest referee \
+assignments known at the cutoff name them, the alternate left out. An official's effect is his own \
+in one ridge regression, refitted each Monday, of what the five defenders' own rates left over in \
+each team's chances of each game (the team foul tendency's leftovers) on the offense's and the \
+defense's own of the season and the officials who worked the game. A game no saved referee page \
+lists has the crew of its box score, taken as known from 9:00 AM Eastern on its day. With them \
+are how many officials the crew has and the weight the possession model gives its value."""
+purpose = """
+Some officials call more fouls than others. A crew that calls more should mean more free throws, \
+an earlier penalty and more foul trouble for both teams."""
+sources = ["known_games", "known_team_games", "known_chances", "known_fouls", "known_referees"]
+window = "This season and the one before, every game alike"
+prior = "No effect: the crew calls what the teams and the players would draw."
+# An official's effect is pulled toward nothing by this many of a team's games, two for each game he
+# works. A starting value.
+k = 150
+models = ["possession"]
+
+[features.G5.tuned]
+# How much of the crew's value the possession model uses: 0 is none of it and 1 all of it. A
+# starting value.
+weight = 1.0
 
 [features.I1]
 name = "Team offense and defense"

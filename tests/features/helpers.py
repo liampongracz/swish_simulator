@@ -523,6 +523,31 @@ def add_lineup_row(
         )
 
 
+def add_referee(
+    paths: Paths,
+    known_at: datetime,
+    game_id: str,
+    official_id: int | None,
+    role: str | None = "referee",
+    *,
+    name: str | None = None,
+    backfill: bool = False,
+) -> None:
+    """Put one official of one version of a game's crew in the database, as the referee page had
+    him. One the page named before his first game has no ID, and a crew copied from the box score
+    is ``backfill`` and has no roles."""
+    with visit(paths) as db:
+        db.execute(
+            """
+            INSERT INTO pregame.referee_assignments (
+                game_id, official_id, official_name_raw, jersey_num, role, known_at, is_backfill,
+                source, source_file_id, parser_version, loaded_at
+            ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [game_id, official_id, name or f"Official {official_id}", role, known_at, backfill, *_FROM],
+        )
+
+
 def add_override(
     paths: Paths,
     entered_at: datetime,

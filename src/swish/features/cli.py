@@ -257,7 +257,7 @@ def leaks_command(
     for table in found.forgotten:
         parts = [f"{table.gone:,} gone"] if table.gone else []
         parts += [f"{table.emptied:,} emptied"] if table.emptied else []
-        typer.echo(f"  {table.table:<26}{', '.join(parts) or 'nothing later'}")
+        typer.echo(f"  {table.table:<30}{', '.join(parts) or 'nothing later'}")
     if found.leaks:
         typer.echo(f"{_counted(len(found.leaks), 'value')} changed.")
         for leak in found.leaks:

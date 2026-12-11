@@ -25,6 +25,7 @@ NAMES = (
     "creation",
     "sizes",
     "lineup-pace",
+    "referees",
 )
 ON_THE_20TH = ("--from", "2026-01-20", "--to", "2026-01-20")
 

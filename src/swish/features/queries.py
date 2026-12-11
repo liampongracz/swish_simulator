@@ -299,6 +299,21 @@ _LINEUPS = KnownView(
     """,
 )
 
+_REFEREES = KnownView(
+    "known_referees",
+    "Every row of every version of the referee assignments known at or before the cutoff: one for "
+    "each official of a game, with his role where the page gave one. A game no saved page lists has its "
+    "crew from the box score, known from 9:00 AM Eastern on its day. An official named before his "
+    "first game here has the ID that game gave him: the page had his name, and the ID only says who "
+    "he is.",
+    """
+    CREATE OR REPLACE TEMP VIEW known_referees AS
+    SELECT game_id, official_id, role, known_at, is_backfill
+    FROM pregame.referee_assignments
+    WHERE known_at <= getvariable('known_cutoff')
+    """,
+)
+
 _ROSTERS = KnownView(
     "known_rosters",
     "Each team's roster as it was known at the cutoff: one row per player, with the contract he is on "
@@ -384,6 +399,7 @@ KNOWN_VIEWS: tuple[KnownView, ...] = (
     _FOULS,
     _INJURY_REPORTS,
     _LINEUPS,
+    _REFEREES,
     _ROSTERS,
     _OVERRIDES,
     _PLAYERS,
@@ -2404,6 +2420,12 @@ FORGET: tuple[Forget, ...] = (
         gone=f"known_at {_LEARNED_LATER}",
     ),
     Forget(
+        "pregame.referee_assignments",
+        "A version of the referee assignments posted after the cutoff wasn't posted yet, and nor was "
+        "the crew of a later game that the box score gave.",
+        gone=f"known_at {_LEARNED_LATER}",
+    ),
+    Forget(
         "ref.rosters",
         "A spell whose start was learned after the cutoff wasn't known, and one whose end was learned "
         "after it was still open.",
@@ -2666,4 +2688,33 @@ OTHER_FOUL_TOTALS_BY_PLAYER = f"""
     FROM defended
     LEFT JOIN charged ON charged.player_id = defended.player_id
     ORDER BY defended.player_id
+"""
+
+# G5. The crew of every game as it stood at the cutoff: the officials of the latest version known
+# of each game, the alternate left out, and an official with no ID yet. One row for each game with
+# its officials in order.
+CREWS = """
+    SELECT game_id, list(official_id ORDER BY official_id)
+    FROM (
+        SELECT game_id, official_id, role
+        FROM known_referees
+        QUALIFY known_at = max(known_at) OVER (PARTITION BY game_id)
+    )
+    WHERE role IS DISTINCT FROM 'alternate' AND official_id IS NOT NULL
+    GROUP BY game_id
+    ORDER BY game_id
+"""
+
+# G5. One game's crew at the cutoff, as CREWS has it: one row for each official, with whether he
+# has an ID.
+CREW_OF_GAME = """
+    SELECT official_id
+    FROM (
+        SELECT official_id, role
+        FROM known_referees
+        WHERE game_id = ?
+        QUALIFY known_at = max(known_at) OVER ()
+    )
+    WHERE role IS DISTINCT FROM 'alternate'
+    ORDER BY official_id
 """

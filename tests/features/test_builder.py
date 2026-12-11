@@ -195,6 +195,7 @@ def test_a_context_for_a_stage_holds_the_features_that_have_entered_by_then(
         "F3",
         "F5",
         "F8",
+        "G5",
         "A3",
         "A4",
         "A6",
@@ -240,6 +241,7 @@ def test_a_context_for_a_stage_holds_the_features_that_have_entered_by_then(
         "F3",
         "F5",
         "F8",
+        "G5",
     }
     for stage, features in ((1, first), (2, second), (3, second | {"H1"})):
         context = build(paths, settings, stage=stage)

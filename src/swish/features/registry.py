@@ -33,6 +33,7 @@ from swish.features import offense as offense
 from swish.features import other_fouls as other_fouls
 from swish.features import player_profile as player_profile
 from swish.features import queries
+from swish.features import referees as referees
 from swish.features import rotations as rotations
 from swish.features import shares as shares
 from swish.features import sizes as sizes

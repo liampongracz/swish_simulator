@@ -32,6 +32,7 @@ from tests.features.helpers import (
     add_lineup_row,
     add_override,
     add_player_game,
+    add_referee,
     add_roster_spell,
     add_stint,
     database,
@@ -113,6 +114,18 @@ def test_a_lineup_known_at_the_cutoff_is_read_and_one_a_second_later_is_not(path
     sql = "SELECT lineup_type FROM known_lineups ORDER BY known_at"
     assert known_rows(paths, cutoff, sql) == [("expected",)]
     assert known_rows(paths, cutoff + SECOND, sql) == [("expected",), ("confirmed",)]
+    assert known_rows(paths, cutoff - SECOND, sql) == []
+
+
+def test_a_crew_known_at_the_cutoff_is_read_and_one_a_second_later_is_not(paths: Paths) -> None:
+    add_game(paths, "0022500615", GAME_DAY, LAKERS, NUGGETS, status="scheduled")
+    cutoff = eastern(GAME_DAY, 9)
+    add_referee(paths, cutoff, "0022500615", 48, "crew_chief")
+    add_referee(paths, cutoff + SECOND, "0022500615", 23, "crew_chief")
+
+    sql = "SELECT official_id, role, is_backfill FROM known_referees ORDER BY known_at"
+    assert known_rows(paths, cutoff, sql) == [(48, "crew_chief", False)]
+    assert known_rows(paths, cutoff + SECOND, sql) == [(48, "crew_chief", False), (23, "crew_chief", False)]
     assert known_rows(paths, cutoff - SECOND, sql) == []
 
 

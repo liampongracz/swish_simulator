@@ -121,6 +121,10 @@ from swish.backtest.ranges import (
     minutes_played,
     thirds,
 )
+from swish.backtest.referees import FEATURES as REFEREE_FEATURES
+from swish.backtest.referees import OTHER as CREW_OTHER_FOULS
+from swish.backtest.referees import SHOOTING as CREW_SHOOTING_FOULS
+from swish.backtest.referees import referees_registry, walk_referees, walk_referees_each
 from swish.backtest.rotation import (
     AS_PLAYED,
     CHECKS,
@@ -165,9 +169,7 @@ from swish.backtest.swings import USAGE as CHANCES_ENDED
 from swish.backtest.swings import swings_registry, walk_swings
 from swish.backtest.team_fouls import FEATURES as TEAM_FOUL_FEATURES
 from swish.backtest.team_fouls import OTHER as TEAM_OTHER_FOULS
-from swish.backtest.team_fouls import OTHER_BANDS as TEAM_OTHER_BANDS
 from swish.backtest.team_fouls import SHOOTING as TEAM_SHOOTING_FOULS
-from swish.backtest.team_fouls import SHOOTING_BANDS as TEAM_SHOOTING_BANDS
 from swish.backtest.team_fouls import TeamFouled, team_fouls_registry, walk_team_fouls, walk_team_fouls_each
 from swish.backtest.templates import (
     BLOWOUT,
@@ -1633,33 +1635,89 @@ def team_fouls_command(
         "is how many a team drew in a game, by the loss of a count. With the players' rates alone and "
         "with what the defending team adds to them. Lower is better:"
     )
-    for name in (TEAM_SHOOTING_FOULS, TEAM_OTHER_FOULS):
+    _fouls_scored(scored, "Players alone", "with the teams", "the defending team", ("players", "teams"))
+    typer.echo(
+        f"{scored.without_numbers:,} games had no league number to start from and "
+        f"{scored.without_chances:,} had no chance loaded."
+    )
+
+
+def _fouls_scored(
+    scored: TeamFouled, reference: str, with_it: str, mover: str, columns: tuple[str, str]
+) -> None:
+    """Print a walk's two scores of the fouls, and what was expected against what happened by how
+    far ``mover`` was expected to move it. ``reference`` and ``with_it`` name the two things
+    scored, and ``columns`` head them in the second table, the reference first."""
+    shooting, other = scored.names
+    for name in scored.names:
         compared = scored.draws[name].compared()
         if compared is None:
             typer.echo(f"  {name:<26}nothing to score.")
             continue
         typer.echo(
-            f"  {name:<26}{compared.rows:>9,} scored. Players alone {compared.old:.4f}, with the teams "
+            f"  {name:<26}{compared.rows:>9,} scored. {reference} {compared.old:.4f}, {with_it} "
             f"{compared.new:.4f}: {compared.difference:+.4f} ({compared.low:+.4f} to {compared.high:+.4f} "
             f"in 90% of resamples of the dates). Better in {compared.wins:.1%} of them."
         )
+    typer.echo(f"What was expected under each and what happened, by how far {mover} was expected to move it:")
+    heading = f"{'rows':>10}{columns[0]:>10}{columns[1]:>10}{'happened':>10}"
+    typer.echo(f" {shooting}, the share of tries that drew one, a row a try:")
+    typer.echo(f"  {'':<26}{heading}")
+    for place in range(len(scored.bands[0]) + 1):
+        words = _apart(scored.bands[0], place, "points", "below", "above", 100.0)
+        typer.echo(_against(words, scored.by[shooting][place], ".1%"))
+    typer.echo(f" {other}, the fouls a team drew, a row a team in a game:")
+    typer.echo(f"  {'':<26}{heading}")
+    for place in range(len(scored.bands[1]) + 1):
+        words = _apart(scored.bands[1], place, "fouls", "fewer", "more")
+        typer.echo(_against(words, scored.by[other][place], ".2f"))
+
+
+@app.command("referees")
+def referees_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score the referee crew: are more fouls called under a crew whose officials call more?
+
+    This is step 2.6a of the possession model for the referees. For each finished regular season
+    game from --from to --to, the rates of a chance, the fouls (C6, D7), the team's foul tendency
+    (E5) and the referee crew (G5) are built from what was known at the run's cutoff. The game is
+    then scored twice: with what the players' rates and the defending team give, and with what
+    the crew adds to that.
+
+    Shooting fouls are whether each try drew one, by log loss. Fouls not on a shot are how many
+    each team drew in the game, against the chance of one summed over its chances, by the loss of
+    a count: what was expected, less what happened times its natural log. The feature is kept
+    where the crews' numbers are better in 95 percent of resamples of the game dates.
+
+    A second table sets what was expected against what happened, by how far the crew was expected
+    to move it. A game whose crew wasn't known at the cutoff isn't scored. A try or a chance with
+    other than five listed on a side is left out, with heaves and garbage time.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    registry = referees_registry(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        scored = walk_referees(db, start, end, _run(run), registry, holdout=holdout)
     typer.echo(
-        "What was expected under each and what happened, by how far the defending team was expected to "
-        "move it:"
+        f"Scored the referee crew in {scored.games:,} games on {scored.dates:,} dates, {start} to "
+        f"{end}, each game as known at the {scored.run} run."
     )
-    heading = f"{'rows':>10}{'players':>10}{'teams':>10}{'happened':>10}"
-    typer.echo(f" {TEAM_SHOOTING_FOULS}, the share of tries that drew one, a row a try:")
-    typer.echo(f"  {'':<26}{heading}")
-    for place in range(len(TEAM_SHOOTING_BANDS) + 1):
-        words = _apart(TEAM_SHOOTING_BANDS, place, "points", "below", "above", 100.0)
-        typer.echo(_against(words, scored.by[TEAM_SHOOTING_FOULS][place], ".1%"))
-    typer.echo(f" {TEAM_OTHER_FOULS}, the fouls a team drew, a row a team in a game:")
-    typer.echo(f"  {'':<26}{heading}")
-    for place in range(len(TEAM_OTHER_BANDS) + 1):
-        words = _apart(TEAM_OTHER_BANDS, place, "fouls", "fewer", "more")
-        typer.echo(_against(words, scored.by[TEAM_OTHER_FOULS][place], ".2f"))
     typer.echo(
-        f"{scored.without_numbers:,} games had no league number to start from and "
+        f"{CREW_SHOOTING_FOULS} is whether each try drew a shooting foul, by log loss. {CREW_OTHER_FOULS} "
+        "is how many a team drew in a game, by the loss of a count. With the players' rates and the "
+        "defending team alone, and with what the crew adds to them. Lower is better:"
+    )
+    _fouls_scored(scored, "Without the crew", "with it", "the crew", ("without", "with"))
+    typer.echo(
+        f"{scored.without_numbers:,} games had no crew known or no league number to start from and "
         f"{scored.without_chances:,} had no chance loaded."
     )
 
@@ -1704,6 +1762,8 @@ DRAW_NAMES = {
     "lineup-pace": LINEUP_PACE,
     "team-shooting-fouls": TEAM_SHOOTING_FOULS,
     "team-other-fouls": TEAM_OTHER_FOULS,
+    "crew-shooting-fouls": CREW_SHOOTING_FOULS,
+    "crew-other-fouls": CREW_OTHER_FOULS,
 }
 # What each of a team's tendencies is scored by, for the tune command's heading.
 _TENDENCY_SCORES = {
@@ -1716,6 +1776,8 @@ _TENDENCY_SCORES = {
     TEAM_SHOOTING_FOULS: "Log loss on whether a try drew a shooting foul, with what the defending team adds",
     TEAM_OTHER_FOULS: "The loss of a count on the fouls not on a shot a team drew, with what the "
     "defending team adds",
+    CREW_SHOOTING_FOULS: "Log loss on whether a try drew a shooting foul, with what the crew adds",
+    CREW_OTHER_FOULS: "The loss of a count on the fouls not on a shot a team drew, with what the crew adds",
 }
 # The draws scored with a team's own tendency in: the feature each is tuned for, what is built to
 # score it, and what walks it.
@@ -1732,6 +1794,8 @@ _WITH_THE_TEAMS: dict[
     LINEUP_PACE: (("F8",), LINEUP_PACE_FEATURES, walk_lineup_pace_each),
     TEAM_SHOOTING_FOULS: (("E5",), TEAM_FOUL_FEATURES, walk_team_fouls_each),
     TEAM_OTHER_FOULS: (("E5",), TEAM_FOUL_FEATURES, walk_team_fouls_each),
+    CREW_SHOOTING_FOULS: (("G5",), REFEREE_FEATURES, walk_referees_each),
+    CREW_OTHER_FOULS: (("G5",), REFEREE_FEATURES, walk_referees_each),
 }
 
 
@@ -1790,7 +1854,7 @@ def _tune_by_draw(
         else "squared error"
         if name == LINEUP_PACE
         else "loss"
-        if name == TEAM_OTHER_FOULS
+        if name in (TEAM_OTHER_FOULS, CREW_OTHER_FOULS)
         else "log loss"
     )
     typer.echo("  " + "".join(f"{one:>18}" for one in [*(one for one, _ in settings[0].numbers), loss]))
@@ -2813,6 +2877,7 @@ _STAGE_2: tuple[tuple[str, Callable[..., None]], ...] = (
     ("creation", creation_command),
     ("sizes", sizes_command),
     ("lineup-pace", lineup_pace_command),
+    ("referees", referees_command),
 )
 
 

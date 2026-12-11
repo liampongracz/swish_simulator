@@ -32,6 +32,7 @@ from tests.features.helpers import (
     add_player,
     add_player_game,
     add_player_season,
+    add_referee,
     add_roster_spell,
     add_stint,
     database,
@@ -107,6 +108,9 @@ def paths(home: Path) -> Paths:
     add_injury_row(paths, CUTOFF + SECOND, GAME, LAKERS, "James, LeBron", "out")
     add_lineup_row(paths, CUTOFF - timedelta(hours=1), GAME, LAKERS, STAYS)
     add_lineup_row(paths, CUTOFF + timedelta(hours=2), GAME, LAKERS, STAYS, "confirmed")
+    # The crew as the morning's page had it, and a change to it posted after the cutoff.
+    add_referee(paths, CUTOFF - timedelta(hours=8), GAME, 48, "crew_chief")
+    add_referee(paths, CUTOFF + timedelta(hours=1), GAME, 23, "crew_chief")
 
     new_year = eastern(date(2026, 1, 1), 9)
     add_roster_spell(paths, STAYS, LAKERS, new_year)
@@ -219,6 +223,7 @@ def test_the_check_forgets_what_was_learned_after_the_cutoff_table_by_table(path
         Forgotten("core.events", gone=1, emptied=0),
         Forgotten("pregame.injury_reports", gone=1, emptied=0),
         Forgotten("pregame.lineups", gone=1, emptied=0),
+        Forgotten("pregame.referee_assignments", gone=1, emptied=0),
         Forgotten("ref.rosters", gone=1, emptied=1),
         Forgotten("model.overrides", gone=1, emptied=1),
         # The two lines of 2025-26, which had months to run.
@@ -237,6 +242,7 @@ def test_forgetting_takes_nothing_that_was_known_and_everything_that_was_not(pat
         "known_chances",
         "known_injury_reports",
         "known_lineups",
+        "known_referees",
         "known_player_seasons",
     ):
         assert len(seen_later[view]) > len(known_then[view]), view
@@ -326,7 +332,7 @@ def test_with_no_games_named_the_check_takes_the_days_games_still_to_tip(paths: 
 def test_a_cutoff_after_everything_in_the_database_leaves_nothing_to_forget(paths: Paths) -> None:
     found = check(paths, read_registry(repo_registry()), MUCH_LATER, [])
     assert found.rows_forgotten == 0
-    assert checked(paths).rows_forgotten == 31
+    assert checked(paths).rows_forgotten == 32
 
 
 # Every table the reader reads has a rule.
@@ -413,6 +419,7 @@ LEAKY_VIEWS = [
     ("core.events", "SELECT game_id FROM core.events"),
     ("pregame.injury_reports", "SELECT game_id FROM pregame.injury_reports"),
     ("pregame.lineups", "SELECT game_id FROM pregame.lineups"),
+    ("pregame.referee_assignments", "SELECT game_id FROM pregame.referee_assignments"),
     # A player whose arrival wasn't known yet, and one whose leaving wasn't.
     ("ref.rosters", "SELECT player_id FROM ref.rosters"),
     ("ref.rosters", "SELECT player_id FROM ref.rosters WHERE end_date IS NOT NULL"),

@@ -22,7 +22,7 @@ time, as the features leave them out.
 
 import math
 from collections import defaultdict
-from collections.abc import Hashable, Sequence
+from collections.abc import Callable, Hashable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from typing import Any
@@ -43,7 +43,7 @@ from swish.features.offense import garbage_time_rule
 from swish.models import against
 from swish.models.draws import Offense, offense
 from swish.models.other_fouls import foul_chance, other_fouls_of
-from swish.models.team_fouls import TeamFouls, more_other_fouls, more_shooting_fouls, team_fouls
+from swish.models.team_fouls import more_other_fouls, more_shooting_fouls, team_fouls
 
 SHOOTING, OTHER = "team shooting fouls", "team fouls not on a shot"
 SCORED = (SHOOTING, OTHER)
@@ -72,28 +72,63 @@ def count_loss(expected: float, happened: int) -> float:
     return held - happened * math.log(held)
 
 
+@dataclass(frozen=True)
+class Added:
+    """What is added to the log odds of each kind of foul against one defense: under what is
+    scored, and under the reference it is scored against, which adds nothing unless it says so."""
+
+    shooting: float
+    other: float
+    shooting_before: float = 0.0
+    other_before: float = 0.0
+
+
+# What is added against each defending team in one game, by the team.
+Adds = Callable[[int], Added]
+
+
+def of_the_teams(context: Context) -> Adds | None:
+    """What a game's context adds for each defending team: the team's own tendency, against the
+    players' rates alone. None where the context has no number of E5."""
+    teams = team_fouls(context)
+    if teams is None:
+        return None
+    return lambda defense_team_id: Added(
+        more_shooting_fouls(teams, defense_team_id), more_other_fouls(teams, defense_team_id)
+    )
+
+
 @dataclass
 class TeamFouled:
-    """What a walk of the team's foul tendency gives.
+    """What a walk of the team's foul tendency gives, or a walk of anything else that moves the
+    two kinds of foul.
 
-    ``draws`` has each of ``SCORED``: with the defending team's tendency in under ``players``, and
-    the players' rates alone under ``league``. ``by`` has, for each, what was expected under each
-    and what happened by the band the team was expected to move it by: ``teams`` with it in and
-    ``league`` without. For ``SHOOTING`` a row is a try and for ``OTHER`` a team in a game.
+    ``names`` are what the two scores are called, the shooting fouls first, and ``bands`` the
+    edges each is shown by. ``draws`` has each of ``names``: with what is scored in under
+    ``players``, and the reference under ``league``. For the team's tendency that is the
+    defending team's own against the players' rates alone. ``by`` has, for each, what was
+    expected under each and what happened by the band it was expected to be moved by: ``teams``
+    with it in and ``league`` without. For the shooting fouls a row is a try and for the others a
+    team in a game.
 
-    ``games`` counts the games walked, ``without_numbers`` those whose context had no number of
-    E5 or no rate to start from, and ``without_chances`` those with no chance loaded.
+    ``games`` counts the games walked, ``without_numbers`` those whose context had no number to
+    add or no rate to start from, and ``without_chances`` those with no chance loaded.
     """
 
     run: str
-    draws: dict[str, Draw] = field(default_factory=lambda: {name: Draw() for name in SCORED})
-    by: dict[str, defaultdict[int, Against]] = field(
-        default_factory=lambda: {name: defaultdict(Against) for name in SCORED}
-    )
+    names: tuple[str, str] = SCORED
+    bands: tuple[tuple[float, ...], tuple[float, ...]] = (SHOOTING_BANDS, OTHER_BANDS)
+    draws: dict[str, Draw] = field(default_factory=dict)
+    by: dict[str, defaultdict[int, Against]] = field(default_factory=dict)
     games: int = 0
     dates: int = 0
     without_numbers: int = 0
     without_chances: int = 0
+
+    def __post_init__(self) -> None:
+        for name in self.names:
+            self.draws.setdefault(name, Draw())
+            self.by.setdefault(name, defaultdict(Against))
 
 
 def score_tries(
@@ -101,8 +136,7 @@ def score_tries(
     day: date,
     rates: Offense,
     defended: against.Defense,
-    teams: TeamFouls,
-    defense_team_id: int,
+    added: Added,
     defenders: Sequence[int],
     player_id: int,
     value: int,
@@ -111,12 +145,12 @@ def score_tries(
 ) -> None:
     """Score one player's tries of one value against one five: ``fouls`` of ``tries`` drew a
     shooting foul."""
-    alone = against.fouled_on(rates, defended, player_id, value, defenders)
-    more = more_shooting_fouls(teams, defense_team_id)
-    moved = against.fouled_on(rates, defended, player_id, value, defenders, more)
-    scored.draws[SHOOTING].add_losses(day, _loss(moved, fouls, tries), _loss(alone, fouls, tries), tries)
-    band = band_of(moved - alone, SHOOTING_BANDS)
-    scored.by[SHOOTING][band].add(moved * tries, alone * tries, fouls, tries)
+    alone = against.fouled_on(rates, defended, player_id, value, defenders, added.shooting_before)
+    moved = against.fouled_on(rates, defended, player_id, value, defenders, added.shooting)
+    name = scored.names[0]
+    scored.draws[name].add_losses(day, _loss(moved, fouls, tries), _loss(alone, fouls, tries), tries)
+    band = band_of(moved - alone, scored.bands[0])
+    scored.by[name][band].add(moved * tries, alone * tries, fouls, tries)
 
 
 # One team's chances in a game against one five: the team on defense, the two fives and the count.
@@ -124,7 +158,7 @@ Chances = tuple[int, Sequence[int], Sequence[int], int]
 
 
 def score_chances(
-    scored: TeamFouled, day: date, context: Context, teams: TeamFouls, chances: Sequence[Chances], drawn: int
+    scored: TeamFouled, day: date, context: Context, adds: Adds, chances: Sequence[Chances], drawn: int
 ) -> bool:
     """Score the fouls not on a shot one team drew in one game, ``drawn`` of them, over its
     chances by the fives on the floor. False where the context has no rate for them."""
@@ -140,11 +174,14 @@ def score_chances(
     attacking = places([mine for _, mine, _, _ in chances])
     defending = places([theirs for _, _, theirs, _ in chances])
     counts = np.array([count for *_, count in chances], dtype=float)
-    more = np.array([more_other_fouls(teams, defense_team_id) for defense_team_id, *_ in chances])
-    alone = float((foul_chance(given, attacking, defending) * counts).sum())
+    added = [adds(defense_team_id) for defense_team_id, *_ in chances]
+    before = np.array([one.other_before for one in added])
+    more = np.array([one.other for one in added])
+    alone = float((foul_chance(given, attacking, defending, before) * counts).sum())
     moved = float((foul_chance(given, attacking, defending, more) * counts).sum())
-    scored.draws[OTHER].add_losses(day, count_loss(moved, drawn), count_loss(alone, drawn))
-    scored.by[OTHER][band_of(moved - alone, OTHER_BANDS)].add(moved, alone, drawn)
+    name = scored.names[1]
+    scored.draws[name].add_losses(day, count_loss(moved, drawn), count_loss(alone, drawn))
+    scored.by[name][band_of(moved - alone, scored.bands[1])].add(moved, alone, drawn)
     return True
 
 
@@ -157,6 +194,9 @@ def walk_team_fouls_each(
     *,
     season_types: Sequence[str] = REGULAR_SEASON,
     holdout: bool = False,
+    adds: Callable[[Context], Adds | None] = of_the_teams,
+    names: tuple[str, str] = SCORED,
+    bands: tuple[tuple[float, ...], tuple[float, ...]] = (SHOOTING_BANDS, OTHER_BANDS),
 ) -> list[TeamFouled]:
     """Score the team's foul tendency on the finished games from ``first`` to ``last``, date by
     date, each game from its context at the run's cutoff, once under each registry.
@@ -165,6 +205,10 @@ def walk_team_fouls_each(
     ``team_fouls_registry``, or any that builds the features scored. The registries share one
     reader. A date's tries, chances and fouls are read only once its contexts are built, through
     the feature builder's reader opened the day after.
+
+    ``adds`` gives what a game's context adds against each defending team, and the reference it
+    is scored against: the team's own tendency against the players' rates alone, unless another
+    is handed in. ``names`` and ``bands`` are what the two scores are called and shown by.
 
     Raises BacktestError if the dates reach into the holdout season without ``holdout``.
     """
@@ -180,7 +224,7 @@ def walk_team_fouls_each(
         if tip_at is not None:
             by_date[game_date][cutoff_of(run, game_date, tip_at)].append(game_id)
 
-    every = [TeamFouled(run) for _ in registries]
+    every = [TeamFouled(run, names, bands) for _ in registries]
     fits: dict[Hashable, Any] = {}
     for game_date in sorted(by_date):
         contexts: list[dict[str, Context]] = [{} for _ in registries]
@@ -207,22 +251,22 @@ def walk_team_fouls_each(
             }
         seen = {game_id for game_id, _ in chances}
         for scored, under in zip(every, contexts, strict=True):
-            read = {game_id: team_fouls(context) for game_id, context in under.items()}
-            unread = {game_id for game_id, teams in read.items() if teams is None}
+            read = {game_id: adds(context) for game_id, context in under.items()}
+            unread = {game_id for game_id, added in read.items() if added is None}
             for game_id, defense_team_id, defenders, player_id, value, count, fouls in tries:
-                context, teams = under[game_id], read[game_id]
+                context, added = under[game_id], read[game_id]
                 rates, defended = offense(context), against.defense(context)
-                if teams is None or rates is None or defended is None:
+                if added is None or rates is None or defended is None:
                     unread.add(game_id)
                     continue
                 score_tries(
-                    scored, game_date, rates, defended, teams, int(defense_team_id),
+                    scored, game_date, rates, defended, added(int(defense_team_id)),
                     [int(player) for player in defenders], int(player_id), int(value), int(count), int(fouls),
                 )  # fmt: skip
             for (game_id, team_id), mine in sorted(chances.items()):
-                teams = read[game_id]
-                if teams is None or not score_chances(
-                    scored, game_date, under[game_id], teams, mine, drawn.get((game_id, team_id), 0)
+                added = read[game_id]
+                if added is None or not score_chances(
+                    scored, game_date, under[game_id], added, mine, drawn.get((game_id, team_id), 0)
                 ):
                     unread.add(game_id)
             scored.games += len(games)

@@ -381,10 +381,10 @@ def crashing(asked: Asked) -> Iterator[Value]:
 
 # E5: the team's foul tendency.
 
-_Beyond = dict[tuple[str, int], tuple[float, int]]
+Beyond = dict[tuple[str, int], tuple[float, int]]
 
 
-def _fouls_beyond(asked: Asked) -> tuple[_Beyond | None, _Beyond | None]:
+def fouls_beyond(asked: Asked) -> tuple[Beyond | None, Beyond | None]:
     """For each team's chances with the ball in each game the fit reads, by the game and that
     team: how far the log odds of a foul by its opponent's defense were from what the five
     defenders on the floor give, added up, and how many they were added up over. First for a
@@ -398,7 +398,7 @@ def _fouls_beyond(asked: Asked) -> tuple[_Beyond | None, _Beyond | None]:
     """
     season = asked.game.season
 
-    def read() -> tuple[_Beyond | None, _Beyond | None]:
+    def read() -> tuple[Beyond | None, Beyond | None]:
         parameters = [season - SEASONS + 1, season, refit_day(asked.cutoff), *garbage_time_rule()]
         league = shares.league_totals(asked, SEASONS)
         others = other_fouls.league_fouls(asked)
@@ -439,7 +439,7 @@ def _fouls_beyond(asked: Asked) -> tuple[_Beyond | None, _Beyond | None]:
                 total[key][0] += (happened - expected) / (league_rate * (1.0 - league_rate))
                 total[key][1] += trials
 
-        def counted(total: dict[tuple[str, int], list[float]]) -> _Beyond | None:
+        def counted(total: dict[tuple[str, int], list[float]]) -> Beyond | None:
             return {key: (beyond, int(over)) for key, (beyond, over) in total.items()} or None
 
         return counted(shooting), counted(other)
@@ -448,7 +448,7 @@ def _fouls_beyond(asked: Asked) -> tuple[_Beyond | None, _Beyond | None]:
 
 
 def _fit_fouls(asked: Asked) -> tuple[_Fitted, _Fitted]:
-    shooting, other = _fouls_beyond(asked)
+    shooting, other = fouls_beyond(asked)
     return (
         _Fitted({}, 0) if shooting is None else _fit_counted(asked, shooting, A_GAME_OF_TRIES),
         _Fitted({}, 0) if other is None else _fit_counted(asked, other, A_GAME_OF_ALL_CHANCES),
