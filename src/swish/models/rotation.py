@@ -156,8 +156,15 @@ def tonight(context: Context, team_id: int, in_uniform: Mapping[int, bool]) -> N
     ``in_uniform`` says which, by player. Five start: the five stage 1 projects, and where it
     projects fewer, the players in uniform with the most minutes beside them.
 
+    It is worked out once for a context, a team and a set of players, whoever asks.
+
     Raises RotationError where fewer than five are in uniform.
     """
+    key = ("the night of", team_id, tuple(sorted(in_uniform.items())))
+    return context.once(key, lambda: _worked_night(context, team_id, in_uniform))
+
+
+def _worked_night(context: Context, team_id: int, in_uniform: Mapping[int, bool]) -> Night:
     dressed = [player_id for player_id, is_in in sorted(in_uniform.items()) if is_in]
     if len(dressed) < ON_THE_FLOOR:
         raise RotationError(
