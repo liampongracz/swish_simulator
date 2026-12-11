@@ -16,17 +16,14 @@ from swish.features.box_rates import (
     LIFTS,
     LUMPS,
     STATS,
+    CountSpreads,
     Spread,
     fit_lift,
     fit_spread,
-    growth_of,
-    in_of,
     k_of,
-    lift_of,
     past_usual,
     rate_of,
     rates_as_they_stood,
-    spread_of,
     usual_minutes,
 )
 from swish.features.leaks import check
@@ -109,8 +106,9 @@ def test_a_rate_is_a_players_count_over_his_minutes_pulled_toward_the_leagues(pa
         assert rate(context, stat) == pytest.approx((count + K * count / 90) / (60 + K), abs=1e-6)
     names = {value.name for value in context.of("C12") if value.player_id == LEBRON}
     assert names == {rate_of(stat) for stat in STATS}
-    # Three players' rates, and the league's two numbers for the spread of each statistic.
-    assert len(context.of("C12")) == 3 * len(STATS) + 2 * len(STATS)
+    # Three players' rates. The league's spread of each statistic is in the feature's table.
+    assert len(context.of("C12")) == 3 * len(STATS)
+    assert set(spreads(context).by_stat) == set(STATS)
     # The sample is the minutes behind the rate, the prior's among them.
     [points] = [v for v in context.of("C12") if v.player_id == LEBRON and v.name == rate_of("points")]
     assert points.sample == pytest.approx(60 + K)
@@ -239,6 +237,18 @@ def test_a_rate_as_it_stood_is_the_rate_box_rates_gives_from_the_earlier_games_a
         assert (none > 0) == (prior_k == 0)
 
 
+def spreads(context: Context) -> CountSpreads:
+    """C12's table of spreads, which the context must have."""
+    table = context.table("C12", CountSpreads)
+    assert table is not None
+    return table
+
+
+def spread(context: Context, stat: str = "points") -> Spread:
+    """The league's spread of one statistic, which the context must have."""
+    return spreads(context).by_stat[stat]
+
+
 def test_the_leagues_spread_is_fitted_on_each_players_rate_as_it_stood_before_each_game(paths: Paths) -> None:
     this_season(paths)
     context = build(paths)
@@ -247,15 +257,13 @@ def test_the_leagues_spread_is_fitted_on_each_players_rate_as_it_stood_before_ea
     # LeBron had 30 points in 30 minutes, pulled by 30 minutes: (30 + 20) / 60 * 30 = 25, and he
     # scored 18. They missed by 10, 8 and 7. The misses shrink as more is expected, so the spread is
     # the straight line: (100 + 64 + 49) / (20 + 20 + 25).
-    assert context.number("C12", spread_of("points")) == pytest.approx(213 / 65, abs=1e-6)
-    assert context.number("C12", growth_of("points")) == 0.0
-    [value] = [value for value in context.of("C12") if value.name == spread_of("points")]
-    assert (value.sample, value.team_id, value.player_id) == (3.0, None, None)
+    assert spread(context).per_count == pytest.approx(213 / 65, abs=1e-6)
+    assert (spread(context).growth, spread(context).lines) == (0.0, 3)
     # With no pull LeBron's second game was expected to go as his first did: 30, and he missed by 12.
     # Squared misses of 100, 64 and 144 against 20, 20 and 30 expected are a curve that bends up.
     alone = build(paths, k=0.0)
-    assert alone.number("C12", spread_of("points")) == pytest.approx(2.7, abs=1e-6)
-    assert alone.number("C12", growth_of("points")) == pytest.approx(0.07, abs=1e-6)
+    assert spread(alone).per_count == pytest.approx(2.7, abs=1e-6)
+    assert spread(alone).growth == pytest.approx(0.07, abs=1e-6)
 
 
 def test_the_season_before_last_is_what_last_seasons_lines_are_set_against_and_is_not_fitted_on(
@@ -274,22 +282,21 @@ def test_the_season_before_last_is_what_last_seasons_lines_are_set_against_and_i
     # (15 + 37.5) / 90 * 30 = 17.5, Nikola's 18.75, and LeBron's second (30 + 17.5) / 60 * 30 = 23.75.
     fitted = fit_spread(np.array([32.5, 17.5, 18.75, 23.75]), np.array([15.0, 30.0, 12.0, 18.0]))
     assert fitted is not None
-    assert context.number("C12", spread_of("points")) == pytest.approx(fitted.per_count, abs=1e-6)
-    assert context.number("C12", growth_of("points")) == pytest.approx(fitted.growth, abs=1e-6)
-    [value] = [value for value in context.of("C12") if value.name == spread_of("points")]
+    assert spread(context).per_count == pytest.approx(fitted.per_count, abs=1e-6)
+    assert spread(context).growth == pytest.approx(fitted.growth, abs=1e-6)
     # Four lines are fitted on, and the one of two seasons ago is not among them.
-    assert value.sample == 4.0
+    assert spread(context).lines == 4
 
 
 def test_the_spreads_are_as_of_the_latest_monday_and_can_be_switched_off(paths: Paths) -> None:
     this_season(paths)
-    before = build(paths).number("C12", spread_of("points"))
+    before = spreads(build(paths))
     game(paths, "0022500600", date(2026, 1, 19))
     add_box_line(paths, "0022500600", LEBRON, LAKERS, 30, points=42)
-    assert build(paths).number("C12", spread_of("points")) == before
+    assert spreads(build(paths)) == before
     off = build(paths, spreads=0.0)
     assert len(off.of("C12")) == 3 * len(STATS)
-    assert off.number("C12", spread_of("points")) is None
+    assert off.table("C12", CountSpreads) is None
 
 
 def test_a_lift_is_how_much_faster_than_the_minutes_a_count_grows() -> None:
@@ -351,16 +358,15 @@ def test_the_leagues_lift_is_fitted_first_and_the_spread_around_it(paths: Paths)
     game(paths, "0022500560", date(2026, 1, 12))
     add_box_line(paths, "0022500560", LEBRON, LAKERS, 15, points=7)
     plain, lifted = build(paths), build(paths, lifts=1.0)
-    assert plain.number("C12", lift_of("points")) is None
+    assert spread(plain).lift == 0.0
     # The league scores 67 points in 105 minutes. His first two games were his usual 30 minutes, or
     # his first ever, as Nikola's was, so only the third says anything of the lift. He stood at
     # (48 + 30 * 67 / 105) / 90 a minute, which is 11.19 points in 15 minutes, and scored 7: the
     # lift is what has 11.19 * (1 / 2) ** lift come to 7, about 0.68.
     stood = (48 + K * 67 / 105) / 90 * 15
     lift = np.log(stood / 7) / np.log(2)
-    assert lifted.number("C12", lift_of("points")) == pytest.approx(lift, abs=1e-5)
-    [value] = [value for value in lifted.of("C12") if value.name == lift_of("points")]
-    assert (value.sample, value.team_id, value.player_id) == (4.0, None, None)
+    assert spread(lifted).lift == pytest.approx(lift, abs=1e-5)
+    assert spread(lifted).lines == 4
     # The spread is then of the misses from the counts expected with the lift, so the third game
     # misses by nothing and the spread is smaller than it was.
     first = 67 / 105 * 30
@@ -368,12 +374,12 @@ def test_the_leagues_lift_is_fitted_first_and_the_spread_around_it(paths: Paths)
     expected, counts = np.array([first, first, second, 7.0]), np.array([30.0, 12.0, 18.0, 7.0])
     fitted = fit_spread(expected, counts)
     assert fitted is not None
-    assert lifted.number("C12", spread_of("points")) == pytest.approx(fitted.per_count, abs=1e-4)
-    assert fitted.per_count < (plain.number("C12", spread_of("points")) or 0.0)
+    assert spread(lifted).per_count == pytest.approx(fitted.per_count, abs=1e-4)
+    assert fitted.per_count < spread(plain).per_count
     # Rebounds have a lift of their own. A statistic nobody has a count of has a lift of none.
-    assert lifted.number("C12", lift_of("rebounds")) != lifted.number("C12", lift_of("points"))
+    assert spread(lifted, "rebounds").lift != spread(lifted).lift
     # With the spreads off there is no lift either.
-    assert build(paths, lifts=1.0, spreads=0.0).number("C12", lift_of("points")) is None
+    assert build(paths, lifts=1.0, spreads=0.0).table("C12", CountSpreads) is None
 
 
 def test_a_player_of_few_usual_minutes_says_nothing_of_the_lift(paths: Paths) -> None:
@@ -384,35 +390,31 @@ def test_a_player_of_few_usual_minutes_says_nothing_of_the_lift(paths: Paths) ->
     # His is the only line apart from its player's usual minutes, and 6 is under the 12 a lift is
     # fitted from, so there is no lift. The spread is still of his lines with the rest.
     lifted = build(paths, lifts=1.0)
-    assert LIFT_LEAST_USUAL == 12.0 and lifted.number("C12", lift_of("points")) == 0.0
-    [value] = [value for value in lifted.of("C12") if value.name == spread_of("points")]
-    assert value.sample == 5.0
-    assert lifted.number("C12", spread_of("points")) == build(paths).number("C12", spread_of("points"))
+    assert LIFT_LEAST_USUAL == 12.0 and spread(lifted).lift == 0.0
+    assert spread(lifted).lines == 5
+    assert spread(lifted) == spread(build(paths))
 
 
 def test_the_shares_of_the_leagues_makes_are_given_for_the_points(paths: Paths) -> None:
     this_season(paths)
     # The box scores above don't say how a point was made, so there are no shares.
-    assert build(paths, lumps=1.0).number("C12", in_of("points", "ones")) is None
+    assert spreads(build(paths, lumps=1.0)).points_made_in is None
     # Two more lines that do: 4 free throws, 10 field goals of which 3 are threes, and then 6 free
     # throws and 5 field goals of which 2 are threes. That is 10 ones, 10 twos and 5 threes.
     game(paths, "0022500560", date(2026, 1, 12))
     add_box_line(paths, "0022500560", LEBRON, LAKERS, 30, points=27, threes=3, field_goals=10, free_throws=4)
     add_box_line(paths, "0022500560", NIKOLA, NUGGETS, 30, points=18, threes=2, field_goals=5, free_throws=6)
     context = build(paths, lumps=1.0)
-    shares = [context.number("C12", in_of("points", size)) for size in AT_A_TIME]
-    assert shares == [0.4, 0.4, 0.2]
-    # They are the league's, and only the points have them.
-    names = {value.name for value in context.of("C12") if value.player_id is None}
-    assert names == {spread_of(stat) for stat in STATS} | {growth_of(stat) for stat in STATS} | {
-        in_of("points", size) for size in AT_A_TIME
-    }
+    assert spreads(context).points_made_in == (0.4, 0.4, 0.2) and len(AT_A_TIME) == 3
+    # They are the league's, in its table with a spread for each statistic, and every value is a player's.
+    assert set(spreads(context).by_stat) == set(STATS)
+    assert not [value for value in context.of("C12") if value.player_id is None]
     # A game of the Monday of the week is not read yet, and the switch leaves them out.
     game(paths, "0022500600", date(2026, 1, 19))
     add_box_line(paths, "0022500600", LEBRON, LAKERS, 30, points=9, threes=3, field_goals=3, free_throws=0)
-    assert build(paths, lumps=1.0).number("C12", in_of("points", "threes")) == 0.2
-    assert build(paths).number("C12", in_of("points", "ones")) is None
-    assert build(paths, lumps=1.0, spreads=0.0).number("C12", in_of("points", "ones")) is None
+    assert spreads(build(paths, lumps=1.0)).points_made_in == (0.4, 0.4, 0.2)
+    assert spreads(build(paths)).points_made_in is None
+    assert build(paths, lumps=1.0, spreads=0.0).table("C12", CountSpreads) is None
 
 
 def test_box_rates_read_nothing_from_after_the_cutoff(paths: Paths) -> None:

@@ -10,22 +10,21 @@ import pytest
 from swish.common import Paths
 from swish.db import visit
 from swish.features import Context, build_context, read_registry
+from swish.features.arithmetic import Estimate
 from swish.features.leaks import check
 from swish.features.minutes import (
     MISS_PERCENTS,
     NEW_PLAYER,
+    EntryChances,
+    MinutesMisses,
+    Misses,
     Standing,
     deep_group,
-    enters_at,
-    enters_more,
     entry_band,
-    entry_of,
     high_end,
     in_order,
-    miss_at,
     miss_band,
     miss_names,
-    more_of,
     quantile,
     standing,
     starter_of,
@@ -100,6 +99,20 @@ def build(
     )
     with visit(paths) as db:
         return build_context(db, paths, read_registry(registry), GAME, cutoff, cached=False)
+
+
+def entries(context: Context) -> EntryChances:
+    """B1's table of who enters, which the context must have."""
+    table = context.table("B1", EntryChances)
+    assert table is not None
+    return table
+
+
+def misses_at(context: Context, band: str = "28_or_more") -> dict[int, float]:
+    """The misses of one band of B1's table of misses, by percent."""
+    table = context.table("B1", MinutesMisses)
+    assert table is not None
+    return dict(zip(MISS_PERCENTS, table.bands[band].at, strict=True))
 
 
 def of(context: Context, name: str, player_id: int = LEBRON, feature: str = "B1") -> float | None:
@@ -643,10 +656,9 @@ def test_a_band_is_of_the_share_of_games_entered() -> None:
         "under_25", "under_25", "25_to_49", "50_to_74", "75_to_94", "95_or_more", "95_or_more",
     ]  # fmt: skip
     assert entry_band(None) == NEW_PLAYER
-    assert (
-        enters_at(3, "50_to_74") == "enters_50_to_74_at_3" and enters_at(22, NEW_PLAYER) == "enters_new_at_15"
-    )
-    assert entry_of("enters_50_to_74_at_3") == (3, "50_to_74") and entry_of("entered_share") is None
+    # In the table of who enters, a rank past the last is counted with the last.
+    table = EntryChances({(15, NEW_PLAYER): Estimate(0.1, 4.0)}, {})
+    assert table.at(22, NEW_PLAYER) == 0.1 and table.at(3, "50_to_74") is None
 
 
 def test_teammates_are_ranked_by_minutes_with_a_new_player_last() -> None:
@@ -665,25 +677,21 @@ ENTRY_GAMES = (
 
 def test_the_chance_of_entering_is_the_leagues_by_rank_and_band_pulled_by_k(paths: Paths) -> None:
     lakers_played(paths, *ENTRY_GAMES)
-    context = build(paths, entry_k=2.0)
+    table = entries(build(paths, entry_k=2.0))
     # 17 players were available over the six games and 14 entered. At rank 3, five and two: Rui each
     # time but the fifth game, when he was second of two. With a share of a half or more behind him
     # at rank 3, three and one: the third game, the fourth and the sixth.
     league = 14 / 17
     third = (2 + 2 * league) / (5 + 2)
-    assert context.number("B1", enters_at(3, "50_to_74")) == pytest.approx(
-        (1 + 2 * third) / (3 + 2), abs=1e-6
-    )
+    assert table.at(3, "50_to_74") == pytest.approx((1 + 2 * third) / (3 + 2), abs=1e-6)
     # At rank 1, six and six, and five of them had always entered.
     first = (6 + 2 * league) / (6 + 2)
-    assert context.number("B1", enters_at(1, "95_or_more")) == pytest.approx(
-        (5 + 2 * first) / (5 + 2), abs=1e-6
-    )
+    assert table.at(1, "95_or_more") == pytest.approx((5 + 2 * first) / (5 + 2), abs=1e-6)
     # A cell nobody has been in is its rank's, and a rank nobody has been at is the league's.
-    assert context.number("B1", enters_at(3, "25_to_49")) == pytest.approx(third, abs=1e-6)
-    assert context.number("B1", enters_at(9, NEW_PLAYER)) == pytest.approx(league, abs=1e-6)
-    [cell] = [value for value in context.of("B1") if value.name == enters_at(3, "50_to_74")]
-    assert (cell.team_id, cell.player_id) == (None, None) and cell.sample == pytest.approx(5.0)
+    assert table.at(3, "25_to_49") == pytest.approx(third, abs=1e-6)
+    assert table.at(9, NEW_PLAYER) == pytest.approx(league, abs=1e-6)
+    # The sample is the three chances behind it and the pull's two.
+    assert table.by_rank[3, "50_to_74"].sample == pytest.approx(5.0)
 
 
 def test_a_players_standing_tonight_is_from_the_games_he_was_available_for(paths: Paths) -> None:
@@ -699,19 +707,20 @@ def test_a_players_standing_tonight_is_from_the_games_he_was_available_for(paths
 
 def test_the_chance_by_rank_is_as_of_the_latest_monday(paths: Paths) -> None:
     lakers_played(paths, *ENTRY_GAMES)
-    before = build(paths, entry_k=2.0).number("B1", enters_at(3, "50_to_74"))
+    before = entries(build(paths, entry_k=2.0))
     # A game of Monday the 19th waits for the next Monday, though a standing counts it at once.
     add_game(paths, "0022500600", date(2026, 1, 19), LAKERS, CELTICS)
     add_player_game(paths, "0022500600", RUI, LAKERS, seconds=600, starter=False)
     after = build(paths, entry_k=2.0)
-    assert after.number("B1", enters_at(3, "50_to_74")) == before
+    assert entries(after) == before
     assert of(after, "standing_share", RUI) == pytest.approx(4 / 7)
 
 
 def test_the_chance_by_rank_is_left_out_when_the_registry_switches_it_off(paths: Paths) -> None:
     lakers_played(paths, *ENTRY_GAMES)
-    names = {value.name for value in build(paths, enter_by_rank=0.0).of("B1")}
-    assert names == {"minutes", "spread", "high_minutes", "entered_share"}
+    off = build(paths, enter_by_rank=0.0)
+    assert {value.name for value in off.of("B1")} == {"minutes", "spread", "high_minutes", "entered_share"}
+    assert off.table("B1", EntryChances) is None
 
 
 # B1: how far minutes fall from what was expected.
@@ -733,30 +742,29 @@ def test_a_miss_is_how_far_minutes_fell_from_the_mean_of_the_last_five_games(pat
     context = build(paths, miss_scale=1.0)
     # From his sixth game on the mean of his last five is 30, so he is expected to play 28 or more,
     # and his 20 misses are -10, -5, 0, 5 and 10, four times each. Their mean is none.
-    at = {
-        percent: context.number("B1", miss_at("28_or_more", percent)) or 0.0 for percent in range(5, 100, 5)
-    }
+    at = {percent: miss for percent, miss in misses_at(context).items() if percent % 5 == 0}
     assert (at[5], at[25], at[50], at[75], at[95]) == (-10.0, -5.0, 0.0, 5.0, 10.0)
     # A fifth of the way up is 3.8 places into the 20, between the last -10 and the first -5.
     assert at[20] == pytest.approx(-6.0) and at[80] == pytest.approx(6.0)
     assert list(at.values()) == sorted(at.values())
-    [lowest] = [value for value in context.of("B1") if value.name == miss_at("28_or_more", 5)]
-    assert (lowest.sample, lowest.team_id, lowest.player_id) == (20.0, None, None)
+    table = context.table("B1", MinutesMisses)
+    assert table is not None and table.bands["28_or_more"].games == 20
     # His fourth and fifth games had three and four before them, whose means are 25 and 27.5. Two
     # games are too few for their band, and his first three had too few before them to count.
-    names = {value.name for value in context.of("B1") if value.name.startswith("miss_")}
+    assert set(table.bands) == {"28_or_more"}
     # Every fifth percent from the 5th to the 95th, and each one below and above those.
-    assert names == {miss_at("28_or_more", percent) for percent in MISS_PERCENTS}
-    assert len(MISS_PERCENTS) == 27 and MISS_PERCENTS[:6] == (1, 2, 3, 4, 5, 10)
+    assert len(table.bands["28_or_more"].at) == len(MISS_PERCENTS) == 27
+    assert MISS_PERCENTS[:6] == (1, 2, 3, 4, 5, 10)
+    # A player's misses are those of the band of his expected minutes.
+    assert table.of(31.0) == table.bands["28_or_more"].at and table.of(20.0) is None
 
 
 def test_the_misses_are_multiplied_by_the_registrys_scale_and_left_out_at_none(paths: Paths) -> None:
     cycled(paths, 25)
     halved = build(paths, miss_scale=0.5)
-    assert halved.number("B1", miss_at("28_or_more", 95)) == 5.0
-    assert halved.number("B1", miss_at("28_or_more", 20)) == pytest.approx(-3.0)
-    off = build(paths, miss_scale=0.0)
-    assert not [value for value in off.of("B1") if value.name.startswith("miss_")]
+    assert misses_at(halved)[95] == 5.0
+    assert misses_at(halved)[20] == pytest.approx(-3.0)
+    assert build(paths, miss_scale=0.0).table("B1", MinutesMisses) is None
 
 
 def test_a_bands_misses_are_taken_from_their_own_mean_and_are_as_of_the_latest_monday(paths: Paths) -> None:
@@ -765,30 +773,27 @@ def test_a_bands_misses_are_taken_from_their_own_mean_and_are_as_of_the_latest_m
     cycled(paths, 24)
     add_game(paths, "0022500799", date(2026, 1, 19), CELTICS, KNICKS)
     add_player_game(paths, "0022500799", SOMEONE, CELTICS, seconds=45 * 60)
-    assert build(paths, miss_scale=1.0).number("B1", miss_at("28_or_more", 50)) is None
+    assert build(paths, miss_scale=1.0).table("B1", MinutesMisses) is None
     # One on Sunday the 18th counts. He plays 45 minutes where 30 were expected, so the 20 misses
     # are -10, -5, 0 and 5 four times each, 10 three times and 15. Their mean is 0.25, which is taken
     # from each.
     add_game(paths, "0022500798", date(2026, 1, 18), CELTICS, KNICKS)
     add_player_game(paths, "0022500798", SOMEONE, CELTICS, seconds=45 * 60)
-    context = build(paths, miss_scale=1.0)
-    assert context.number("B1", miss_at("28_or_more", 50)) == -0.25
-    assert context.number("B1", miss_at("28_or_more", 5)) == -10.25
-    assert context.number("B1", miss_at("28_or_more", 95)) == pytest.approx(9.75 + 0.05 * 5)
+    at = misses_at(build(paths, miss_scale=1.0))
+    assert at[50] == -0.25
+    assert at[5] == -10.25
+    assert at[95] == pytest.approx(9.75 + 0.05 * 5)
     # The first percent is still the lowest of the 20, and the 99th is most of the way to the highest.
-    assert context.number("B1", miss_at("28_or_more", 1)) == -10.25
-    assert context.number("B1", miss_at("28_or_more", 99)) == pytest.approx(9.75 + 0.81 * 5)
+    assert at[1] == -10.25
+    assert at[99] == pytest.approx(9.75 + 0.81 * 5)
 
 
-def test_the_bands_of_expected_minutes_and_the_names_of_their_values() -> None:
+def test_the_bands_of_expected_minutes_and_a_place_among_ordered_numbers() -> None:
     assert miss_names() == ("under_12", "12_to_19", "20_to_27", "28_or_more")
     assert [miss_band(minutes) for minutes in (0.0, 11.9, 12.0, 19.9, 20.0, 27.9, 28.0, 40.0)] == [
         "under_12", "under_12", "12_to_19", "12_to_19", "20_to_27", "20_to_27", "28_or_more", "28_or_more",
     ]  # fmt: skip
-    assert (
-        miss_at("under_12", 5) == "miss_under_12_at_05"
-        and miss_at("28_or_more", 95) == "miss_28_or_more_at_95"
-    )
+    assert MinutesMisses({"under_12": Misses(30, (-1.0, 1.0))}).of(4.0) == (-1.0, 1.0)
     assert quantile([1.0, 2.0, 4.0], 0.0) == 1.0 and quantile([1.0, 2.0, 4.0], 1.0) == 4.0
     assert quantile([1.0, 2.0, 4.0], 0.5) == 2.0 and quantile([1.0, 2.0, 4.0], 0.75) == 3.0
     assert quantile([7.0], 0.3) == 7.0
@@ -819,35 +824,32 @@ def test_a_deep_reserve_is_likelier_to_enter_a_game_that_ends_far_apart(paths: P
     # Two close games and two that ended 25 apart. The ninth man entered one of the close ones, and
     # both of the last two entered each blowout.
     deep_games(paths, (5, (109,)), (25, (109, 110)), (5, ()), (25, (109, 110)))
-    context = build(paths, entry_k=2.0)
+    table = entries(build(paths, entry_k=2.0))
     # The two were ninth and tenth every night: eight chances, and five entered. In the close games
     # one of four, and in the blowouts four of four, each pulled toward five in eight by 2.
     usual = 5 / 8
-    close = context.number("B1", enters_more("9_to_10", "under_10"))
+    close = table.times("9_to_10", "under_10")
     assert close == pytest.approx((1 + 2 * usual) / (4 + 2) / usual, abs=1e-6)
-    blowout = context.number("B1", enters_more("9_to_10", "20_to_29"))
+    blowout = table.times("9_to_10", "20_to_29")
     assert blowout == pytest.approx((4 + 2 * usual) / (4 + 2) / usual, abs=1e-6)
-    # A band no game ended in is the group's own rate, and a group nobody has been in has no value.
-    assert context.number("B1", enters_more("9_to_10", "30_or_more")) == 1.0
-    names = {value.name for value in context.of("B1") if more_of(value.name) is not None}
-    assert names == {
-        enters_more("9_to_10", name) for name in ("under_10", "10_to_19", "20_to_29", "30_or_more")
+    # A band no game ended in is the group's own rate, and a group nobody has been in isn't there.
+    assert table.likelier["9_to_10", "30_or_more"].rate == 1.0
+    assert set(table.likelier) == {
+        ("9_to_10", name) for name in ("under_10", "10_to_19", "20_to_29", "30_or_more")
     }
-    [cell] = [value for value in context.of("B1") if value.name == enters_more("9_to_10", "20_to_29")]
-    # It is the league's, on the four chances behind it and the pull's two.
-    assert (cell.team_id, cell.player_id, cell.sample) == (None, None, 6.0)
+    assert table.times("11_to_12", "20_to_29") == 1.0
+    # It is on the four chances behind it and the pull's two.
+    assert table.likelier["9_to_10", "20_to_29"].sample == 6.0
     # It is left out where the registry switches it off, and where it has no chance by rank to move.
-    for built in (build(paths, enter_by_margin=0.0), build(paths, enter_by_rank=0.0)):
-        assert not [value for value in built.of("B1") if more_of(value.name) is not None]
+    without_margin = entries(build(paths, entry_k=2.0, enter_by_margin=0.0))
+    assert without_margin.likelier == {} and without_margin.by_rank == table.by_rank
+    assert build(paths, enter_by_rank=0.0).table("B1", EntryChances) is None
 
 
-def test_the_groups_of_deep_ranks_and_the_names_of_their_values() -> None:
+def test_the_groups_of_deep_ranks() -> None:
     assert [deep_group(rank) for rank in (1, 8, 8.9, 9, 10.5, 11, 12, 13, 15)] == [
         None, None, None, "9_to_10", "9_to_10", "11_to_12", "11_to_12", "13_or_more", "13_or_more",
     ]  # fmt: skip
-    assert enters_more("11_to_12", "30_or_more") == "likelier_11_to_12_in_30_or_more"
-    assert more_of("likelier_11_to_12_in_30_or_more") == ("11_to_12", "30_or_more")
-    assert more_of("enters_50_to_74_at_3") is None and entry_of("likelier_9_to_10_in_under_10") is None
 
 
 def test_minutes_read_nothing_from_after_the_cutoff(paths: Paths) -> None:

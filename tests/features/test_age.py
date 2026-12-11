@@ -17,9 +17,9 @@ from swish.features.box_rates import (
     SIZE_PRIOR,
     SLOT_PRIOR,
     STATS,
+    AgeLevels,
     aged,
     carried_of,
-    level_of,
     rate_of,
 )
 from swish.features.leaks import check
@@ -183,7 +183,9 @@ def test_a_player_is_given_the_share_players_of_his_age_carried_and_the_league_i
 ) -> None:
     context = build(paths)
     many = len(STATS)
-    assert [context.number("P1", level_of(stat)) for stat in STATS] == [pytest.approx(LEVEL)] * many
+    levels = context.table("P1", AgeLevels)
+    assert levels is not None and list(levels.by_stat) == list(STATS)
+    assert [levels.by_stat[stat].level for stat in STATS] == [pytest.approx(LEVEL)] * many
     assert shares(context, PRIME) == [pytest.approx(carried(27))] * many
     assert shares(context, OLD) == [pytest.approx(carried(35))] * many
     # The one of 21 played his first season last season.
@@ -193,6 +195,7 @@ def test_a_player_is_given_the_share_players_of_his_age_carried_and_the_league_i
     # The sample is the pairs of seasons the lines were fitted on: two of each of the four planted
     # players whose 2023-24 wasn't a first season, and one of each of the other two.
     assert {value.sample for value in context.of("P1") if value.sample is not None} == {10.0}
+    assert {level.pairs for level in levels.by_stat.values()} == {10}
 
 
 def test_every_player_on_file_has_his_age_on_the_day_and_his_seasons(paths: Paths) -> None:
@@ -203,7 +206,7 @@ def test_every_player_on_file_has_his_age_on_the_day_and_his_seasons(paths: Path
     assert [age(context, "seasons", player) for player in (PRIME, SECOND_YEAR, ROOKIE)] == [2, 1, 0]
     # One who isn't on file has nothing at all.
     assert {value.player_id for value in context.of("P1")} == {
-        None, PRIME, SECOND_YEAR, OLD, ROOKIE, NO_BIRTHDAY,
+        PRIME, SECOND_YEAR, OLD, ROOKIE, NO_BIRTHDAY,
     }  # fmt: skip
 
 
@@ -224,7 +227,9 @@ def test_the_season_being_played_is_not_fitted_on(paths: Paths) -> None:
     for player in PAIRS:
         league.season(player, 2025, 1500, 0.0)
     league.season(SECOND_YEAR, 2025, 1500, 0.0)
-    assert build(paths).of("P1") == before.of("P1")
+    after = build(paths)
+    assert after.of("P1") == before.of("P1")
+    assert after.table("P1", AgeLevels) == before.table("P1", AgeLevels) is not None
 
 
 def test_age_reads_nothing_from_after_the_cutoff(paths: Paths) -> None:
@@ -259,5 +264,6 @@ def test_a_players_rate_last_season_is_carried_by_his_age_before_it_is_pulled_an
     assert rate(off, OLD) == pytest.approx((60 + 30 * league) / (30 + 30))
     # A player with no game of last season has nothing to carry.
     assert rate(context, ROOKIE) == rate(off, ROOKIE)
-    # Age's own values are the same either way.
+    # Age's own values and its table are the same either way.
     assert off.of("P1") == context.of("P1")
+    assert off.table("P1", AgeLevels) == context.table("P1", AgeLevels)

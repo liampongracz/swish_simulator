@@ -11,10 +11,15 @@ The function is handed an ``Asked`` and gives the feature's values for one game.
 through ``asked.known``, takes its half-life, k and tuned numbers from ``asked.settings``, which is
 the feature's entry in the registry, and never reads a clock or a file. The same game, cutoff and
 registry then always give the same values.
+
+What a feature fits across the league, and a model needs whole, it gives as a table and not as
+values (``swish.features.tables``):
+
+    yield asked.table(MinutesMisses(bands))
 """
 
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import SupportsFloat, SupportsIndex
 
@@ -22,6 +27,7 @@ from swish.common import FeatureSettings
 from swish.features.context import Game, Value, make_value
 from swish.features.errors import FeatureError
 from swish.features.known import Known
+from swish.features.tables import Given, Table, given
 
 
 @dataclass(frozen=True)
@@ -35,6 +41,8 @@ class Asked:
     settings: FeatureSettings
     # The values of the features this one said it needs, by feature ID.
     built: Mapping[str, tuple[Value, ...]]
+    # The tables those features gave, by feature ID.
+    tables: Mapping[str, tuple[Given, ...]] = field(default_factory=dict)
 
     def tuned(self, name: str) -> float:
         """One of the feature's tuned numbers, from its entry in the registry."""
@@ -63,6 +71,21 @@ class Asked:
         """
         return make_value(self.feature_id, name, team_id, player_id, number, text, sample)
 
+    def table(self, table: Table) -> Given:
+        """One table of this feature: what it fitted across the league, for the models to read whole.
+
+        Raises FeatureError for what isn't a table or holds what a table can't.
+        """
+        return given(self.feature_id, table)
+
+    def table_of[Kind: Table](self, feature_id: str, kind: type[Kind]) -> Kind | None:
+        """One table of a feature this one said it needs, by its class. None if that feature gave
+        no such table."""
+        for one in self.tables.get(feature_id, ()):
+            if type(one.table) is kind:
+                return one.table
+        return None
+
 
 def tuning_of(settings: FeatureSettings) -> tuple[object, ...]:
     """Everything in a feature's entry that can change a value it gives: its version, half-life, k and
@@ -70,7 +93,7 @@ def tuning_of(settings: FeatureSettings) -> tuple[object, ...]:
     return (settings.version, settings.half_life_games, settings.k, tuple(sorted(settings.tuned.items())))
 
 
-Build = Callable[[Asked], Iterable[Value]]
+Build = Callable[[Asked], Iterable[Value | Given]]
 
 
 @dataclass(frozen=True)

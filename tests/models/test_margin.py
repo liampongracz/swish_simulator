@@ -5,8 +5,10 @@ from statistics import NormalDist
 
 import pytest
 
-from swish.features import Value
-from swish.features.minutes import enters_at, enters_more, margin_names, margin_share
+from swish.features import Value, tables
+from swish.features.arithmetic import Estimate
+from swish.features.minutes import EntryChances, margin_names, margin_share
+from swish.features.tables import Given
 from swish.models import entry_chances, margin_bands, margin_chances, player_minutes, team_scores
 from tests.features.helpers import LAKERS, NUGGETS
 from tests.models.test_baseline import ANCHORS, context, roster
@@ -56,7 +58,7 @@ def shares(player: int, *numbers: float) -> list[Value]:
     ]
 
 
-def minutes(*values: Value, margin: bool = True) -> dict[int, float]:
+def minutes(*values: Value | Given, margin: bool = True) -> dict[int, float]:
     made = player_minutes(context(*values), margin=margin)
     return {player.player_id: player.minutes for player in made}
 
@@ -103,23 +105,33 @@ def test_the_margin_moves_nothing_without_its_chances_or_when_it_is_left_out() -
 
 # Ten Lakers by standing. The ninth and tenth enter three games in ten in the usual game.
 BAND = "25_to_49"
-BENCH = [Value("B1", enters_at(rank, "95_or_more"), number=1.0) for rank in range(1, 11)]
-BENCH += [Value("B1", enters_at(rank, BAND), number=0.3) for rank in range(1, 11)]
+STANDING: list[Value] = []
 for place in range(1, 11):
     deep = place >= 9
-    BENCH.append(
+    STANDING.append(
         Value("B1", "standing_minutes", team_id=LAKERS, player_id=place, number=3.0 if deep else 40.0 - place)
     )
-    BENCH.append(Value("B1", "standing_share", team_id=LAKERS, player_id=place, number=0.3 if deep else 1.0))
+    STANDING.append(
+        Value("B1", "standing_share", team_id=LAKERS, player_id=place, number=0.3 if deep else 1.0)
+    )
+BY_RANK = {(rank, "95_or_more"): Estimate(1.0, 100.0) for rank in range(1, 11)}
+BY_RANK |= {(rank, BAND): Estimate(0.3, 100.0) for rank in range(1, 11)}
 # Such a player is half as likely to enter a close game, and three times as likely one 20 apart.
-LIKELIER = [
-    Value("B1", enters_more("9_to_10", name), number=times)
-    for name, times in zip(margin_names(), (0.5, 1.5, 3.0, 3.5), strict=True)
-]
+TIMES = dict(zip(margin_names(), (0.5, 1.5, 3.0, 3.5), strict=True))
+
+
+def bench(*bands: str) -> list[Value | Given]:
+    """The ten, with the league's chance of entering at each rank and how much likelier the ninth
+    and tenth are to enter in each of ``bands`` of margin."""
+    likelier = {("9_to_10", name): Estimate(TIMES[name], 100.0) for name in bands}
+    return [*STANDING, tables.given("B1", EntryChances(BY_RANK, likelier))]
+
+
+BENCH = bench(*margin_names())
 
 
 def test_a_deep_reserves_chance_is_moved_by_the_chance_of_each_band() -> None:
-    made = context(*BENCH, *LIKELIER)
+    made = context(*BENCH)
     chances = (0.6, 0.25, 0.1, 0.05)
     found = entry_chances(made, chances)
     times = 0.6 * 0.5 + 0.25 * 1.5 + 0.1 * 3.0 + 0.05 * 3.5
@@ -129,19 +141,20 @@ def test_a_deep_reserves_chance_is_moved_by_the_chance_of_each_band() -> None:
     assert entry_chances(made)[9] == 0.3
     # A chance is held to 1, and a band the context has nothing for leaves the chance as it is.
     assert entry_chances(made, (0.0, 0.0, 0.0, 1.0))[9] == 1.0
-    assert entry_chances(context(*BENCH, LIKELIER[2]), (0.5, 0.0, 0.5, 0.0))[9] == pytest.approx(0.3 * 2.0)
+    one_band = context(*bench(margin_names()[2]))
+    assert entry_chances(one_band, (0.5, 0.0, 0.5, 0.0))[9] == pytest.approx(0.3 * 2.0)
 
 
 def test_a_reserve_moved_up_by_a_teammates_doubt_is_deep_only_from_the_ninth_place() -> None:
     # The third man is even to play, so the ninth stands at 8.5 and the tenth at 9.5.
     doubt = Value("A2", "chance", team_id=LAKERS, player_id=3, number=0.5)
-    found = entry_chances(context(*BENCH, *LIKELIER, doubt), (0.0, 0.0, 1.0, 0.0))
+    found = entry_chances(context(*BENCH, doubt), (0.0, 0.0, 1.0, 0.0))
     assert found[9] == 0.3 and found[10] == pytest.approx(0.9)
 
 
 def test_the_baselines_minutes_take_the_deep_reserves_chance_by_the_margin() -> None:
     # Ten Lakers of 30 minutes at full strength, the last two as above, in Denver.
-    values = [*ANCHORS, SPREAD, *BENCH, *LIKELIER]
+    values = [*ANCHORS, SPREAD, *BENCH]
     values += [
         Value("B3", "minutes", team_id=LAKERS, player_id=player, number=30.0) for player in range(1, 11)
     ]

@@ -13,7 +13,7 @@ same range every time.
 
 import math
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 
@@ -270,23 +270,55 @@ def compare_by_date(
     paired = _paired(new, old)
     if not paired:
         return None
-    by_date: defaultdict[date, list[tuple[float, float]]] = defaultdict(list)
+    ours_by_date: defaultdict[date, list[float]] = defaultdict(list)
+    theirs_by_date: defaultdict[date, list[float]] = defaultdict(list)
     for ours, theirs in paired:
-        by_date[ours.game_date].append((loss(ours), loss(theirs)))
-    dates = sorted(by_date)
-    ours_sum = np.array([math.fsum(one for one, _ in by_date[day]) for day in dates])
-    theirs_sum = np.array([math.fsum(other for _, other in by_date[day]) for day in dates])
-    counts = np.array([len(by_date[day]) for day in dates], dtype=np.float64)
+        ours_by_date[ours.game_date].append(loss(ours))
+        theirs_by_date[ours.game_date].append(loss(theirs))
+    return compare_sums(
+        {day: math.fsum(losses) for day, losses in ours_by_date.items()},
+        {day: math.fsum(losses) for day, losses in theirs_by_date.items()},
+        {day: len(losses) for day, losses in ours_by_date.items()},
+        unpaired=len(new) + len(old) - 2 * len(paired),
+        resamples=resamples,
+        seed=seed,
+    )
+
+
+def compare_sums(
+    new: Mapping[date, float],
+    old: Mapping[date, float],
+    counts: Mapping[date, int],
+    *,
+    unpaired: int = 0,
+    resamples: int = RESAMPLES,
+    seed: int = SEED,
+) -> Compared | None:
+    """``compare_by_date`` for two versions already added up by date: each date's sum of the new
+    version's losses, of the old one's on the same rows, and how many rows they are. It is for
+    rows too many to hold one by one, as the chances of a season are.
+
+    Returns None with no row. Raises BacktestError if the three don't have the same dates.
+    """
+    if not new.keys() == old.keys() == counts.keys():
+        raise BacktestError("The two versions and the counts handed to compare_sums have different dates.")
+    dates = sorted(day for day in counts if counts[day] > 0)
+    if not dates:
+        return None
+    ours_sum = np.array([new[day] for day in dates])
+    theirs_sum = np.array([old[day] for day in dates])
+    rows = np.array([counts[day] for day in dates], dtype=np.float64)
 
     drawn = np.random.default_rng(seed).integers(0, len(dates), size=(resamples, len(dates)))
-    differences = (ours_sum[drawn].sum(axis=1) - theirs_sum[drawn].sum(axis=1)) / counts[drawn].sum(axis=1)
+    differences = (ours_sum[drawn].sum(axis=1) - theirs_sum[drawn].sum(axis=1)) / rows[drawn].sum(axis=1)
     low, high = np.quantile(differences, [(1 - RANGE) / 2, (1 + RANGE) / 2])
-    new_mean = math.fsum(ours_sum) / len(paired)
-    old_mean = math.fsum(theirs_sum) / len(paired)
+    total = int(rows.sum())
+    new_mean = math.fsum(ours_sum) / total
+    old_mean = math.fsum(theirs_sum) / total
     return Compared(
-        rows=len(paired),
+        rows=total,
         dates=len(dates),
-        unpaired=len(new) + len(old) - 2 * len(paired),
+        unpaired=unpaired,
         new=new_mean,
         old=old_mean,
         difference=new_mean - old_mean,

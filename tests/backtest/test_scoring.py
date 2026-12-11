@@ -16,8 +16,9 @@ from swish.backtest import (
     mean,
     signed_error,
 )
+from swish.backtest.scoring import compare_sums
 
-MONDAY, TUESDAY = date(2026, 1, 12), date(2026, 1, 13)
+MONDAY, TUESDAY, WEDNESDAY = date(2026, 1, 12), date(2026, 1, 13), date(2026, 1, 14)
 
 
 def row(day: date, game_id: str, projected: float, actual: float, player_id: int | None = 7) -> Scored:
@@ -133,6 +134,26 @@ def test_two_versions_are_compared_on_the_rows_both_have_by_resampling_whole_dat
     # times in four, and the range runs from -1 to +1.
     assert (compared.low, compared.high) == (-1.0, 1.0)
     assert compared.wins == pytest.approx(0.75, abs=0.03)
+
+
+def test_two_versions_added_up_by_date_compare_as_their_rows_do() -> None:
+    new = [row(MONDAY, "a", 31, 30), row(MONDAY, "b", 32, 30), row(TUESDAY, "c", 35, 30)]
+    old = [row(MONDAY, "a", 33, 30), row(MONDAY, "b", 28, 30), row(TUESDAY, "c", 26, 30)]
+    by_row = compare_by_date(new, old, absolute_error)
+    summed = compare_sums({MONDAY: 3.0, TUESDAY: 5.0}, {MONDAY: 5.0, TUESDAY: 4.0}, {MONDAY: 2, TUESDAY: 1})
+    assert summed == by_row
+    # A date with no row is passed over, and with no row at all there is nothing to compare.
+    with_none = compare_sums(
+        {MONDAY: 3.0, TUESDAY: 5.0, WEDNESDAY: 0.0},
+        {MONDAY: 5.0, TUESDAY: 4.0, WEDNESDAY: 0.0},
+        {MONDAY: 2, TUESDAY: 1, WEDNESDAY: 0},
+    )
+    assert with_none == by_row
+    assert (
+        compare_sums({}, {}, {}) is None and compare_sums({MONDAY: 0.0}, {MONDAY: 0.0}, {MONDAY: 0}) is None
+    )
+    with pytest.raises(BacktestError, match="different dates"):
+        compare_sums({MONDAY: 3.0}, {TUESDAY: 5.0}, {MONDAY: 2})
 
 
 def test_rows_only_one_version_has_are_left_out_and_counted() -> None:

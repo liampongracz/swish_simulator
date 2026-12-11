@@ -4,27 +4,18 @@ from dataclasses import replace
 
 import pytest
 
-from swish.features import Value
+from swish.features import Value, tables
+from swish.features.game_context import ConditionEffects, Effect
 from swish.models import Shift, condition_shifts, team_scores
 from tests.features.helpers import LAKERS, NUGGETS
 from tests.models.test_baseline import ANCHORS, GAME, context
 
 # The second night of a back-to-back takes 2 points from what a team scores for each 100 possessions
 # and adds 1 to what it allows. One night in ten is one for a team at home, and one in five away.
-REST = (
-    Value("G1", "scored_on_back_to_back", number=-2.0),
-    Value("G1", "allowed_on_back_to_back", number=1.0),
-    Value("G1", "usual_is_back_to_back_at_home", number=0.1),
-    Value("G1", "usual_is_back_to_back_away", number=0.2),
-)
+REST = (tables.given("G1", ConditionEffects({"is_back_to_back": Effect(-2.0, 1.0, 0.1, 0.2)}, 3000)),)
 # A thousand miles takes half a point from what a team scores and adds a quarter to what it allows.
 # A team at home has usually come 200 miles and a visitor 600.
-TRAVEL = (
-    Value("G2", "scored_per_thousand_miles", number=-0.5),
-    Value("G2", "allowed_per_thousand_miles", number=0.25),
-    Value("G2", "usual_thousand_miles_at_home", number=0.2),
-    Value("G2", "usual_thousand_miles_away", number=0.6),
-)
+TRAVEL = (tables.given("G2", ConditionEffects({"thousand_miles": Effect(-0.5, 0.25, 0.2, 0.6)}, 3000)),)
 # The Lakers played last night and have come 1,600 miles. Denver, at home, did neither.
 TONIGHT = (
     Value("G1", "is_back_to_back", team_id=LAKERS, number=1.0),
@@ -55,8 +46,9 @@ def test_a_teams_conditions_add_up() -> None:
 
 def test_a_condition_with_no_effect_moves_nothing() -> None:
     # The registry has the effects of travel off, so there is how far each team came and no more.
+    # A table that has nothing for a condition moves nothing for it either.
     assert condition_shifts(context(*REST, *TONIGHT)) == condition_shifts(
-        context(*REST, *TONIGHT, Value("G2", "scored_per_thousand_miles", number=-0.5))
+        context(*REST, *TONIGHT, tables.given("G2", ConditionEffects({}, 3000)))
     )
     assert condition_shifts(context(*TONIGHT)) == {}
     assert condition_shifts(context()) == {}

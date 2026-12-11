@@ -133,6 +133,8 @@ class Fitted:
     minutes: float | None = None
     # How far those games' margins fell from what the fit says of them, where the feature gives it.
     spread: float | None = None
+    # How far their totals fell from it, where the feature gives it.
+    total_spread: float | None = None
 
     def sample(self, subject: int, k: float) -> float:
         """The effective number of games behind one team's or arena's effect, the penalty's k among

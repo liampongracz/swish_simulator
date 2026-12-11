@@ -63,19 +63,25 @@ def _fit_ratings(asked: Asked) -> fits.Fitted:
             behind[team].append(weights[-1])
     penalties = {"offense": k, "defense": k}
     effects = fits.ridge(rows, outcomes, weights, penalties)
-    # How far each game's margin fell from what the ratings say of it: the root of the mean square,
-    # the games counted by their recency. The ratings are the ones fitted without that game, as the
-    # ratings fitted with it have bent toward its score and miss it by less than they would a new
-    # game. A game's two rows are next to each other, home first, and are left out together.
+    # How far each game's margin, and its total, fell from what the ratings say of it: the root of
+    # the mean square, the games counted by their recency. The ratings are the ones fitted without
+    # that game, as the ratings fitted with it have bent toward its score and miss it by less than
+    # they would a new game. A game's two rows are next to each other, home first, and are left out
+    # together.
     apart = fits.left_out(rows, outcomes, weights, penalties, together=2)
-    squares = []
+    margins, totals = [], []
     for place, (played, weight) in enumerate(zip(games, recency, strict=True)):
-        home, away = apart[2 * place], apart[2 * place + 1]
-        missed = (home * played.home_possessions - away * played.away_possessions) / 100
-        squares.append(weight * missed * missed)
-    total = math.fsum(recency)
-    spread = round(math.sqrt(math.fsum(squares) / total), fits.DECIMALS) if total > 0 else None
-    return fits.Fitted(effects, dict(behind), len(games), spread=spread)
+        home = apart[2 * place] * played.home_possessions
+        away = apart[2 * place + 1] * played.away_possessions
+        margin, total = (home - away) / 100, (home + away) / 100
+        margins.append(weight * margin * margin)
+        totals.append(weight * total * total)
+    counted = math.fsum(recency)
+
+    def spread(squares: list[float]) -> float | None:
+        return round(math.sqrt(math.fsum(squares) / counted), fits.DECIMALS) if counted > 0 else None
+
+    return fits.Fitted(effects, dict(behind), len(games), spread=spread(margins), total_spread=spread(totals))
 
 
 @feature("I1", tuned=("offseason_games",))
@@ -92,7 +98,8 @@ def offense_and_defense(asked: Asked) -> Iterator[Value]:
     ``margin_spread`` is how far those games' margins fell from what the ratings say of them: the
     root of the mean square, in points, each game set against the ratings fitted without it. It is
     what the models take a game's margin to vary by around its projection, for the chance of a
-    blowout.
+    blowout. ``total_spread`` is the same of the two teams' points together, which the simulator
+    takes a game's total to vary by.
     """
     game, k = asked.game, fits.penalty_of(asked)
     fitted = fits.fitted_once(asked, _fit_ratings)
@@ -100,6 +107,8 @@ def offense_and_defense(asked: Asked) -> Iterator[Value]:
     yield asked.value("league_per_100", league, sample=fitted.games if league is not None else None)
     if league is not None and fitted.spread is not None:
         yield asked.value("margin_spread", fitted.spread, sample=fitted.games)
+    if league is not None and fitted.total_spread is not None:
+        yield asked.value("total_spread", fitted.total_spread, sample=fitted.games)
     for team in (game.home_team_id, game.away_team_id):
         behind = fitted.sample(team, k) if league is not None else None
         for name, kind in (("offense_per_100", "offense"), ("defense_per_100", "defense")):

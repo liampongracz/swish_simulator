@@ -11,20 +11,21 @@ ranges on every run, and the simulator can draw from the same chances when it ne
 **How the chances of a player's count are made:**
 
 1. His minutes if he plays are the baseline's (``player_minutes``).
-2. How far minutes fall from what was expected is the league's (B1), for players expected to play
-   about as many: the miss at every fifth percent of the games, and at each percent of the
-   lowest five and the highest. Added to his minutes, and held between none and a whole game, they
-   give the minutes he may play. ``DRAWS`` of them, each as likely as the next, stand in for the
-   rest, moved together so that their mean is his minutes. The range of his minutes is read off
-   the same minutes, moved the same way.
+2. How far minutes fall from what was expected is the league's (B1's table ``MinutesMisses``),
+   for players expected to play about as many: the miss at every fifth percent of the games, and
+   at each percent of the lowest five and the highest. Added to his minutes, and held between none
+   and a whole game, they give the minutes he may play. ``DRAWS`` of them, each as likely as the
+   next, stand in for the rest, moved together so that their mean is his minutes. The range of his
+   minutes is read off the same minutes, moved the same way.
 3. At each of those minutes the count expected is his rate (C12) times them. Where the league has
    a lift for the statistic (C12), a count grows faster or slower than the minutes do: it is also
    multiplied by the minutes over his projected minutes, to the power of the lift. The counts
    expected are then moved together so that their mean is still his rate times his minutes.
 4. Around a count expected to be m, the count falls with a squared miss of
    ``spread * m + growth * m**2`` on average, which are the league's two numbers for the statistic
-   (C12). The chance of each whole count is the negative binomial's with that mean and spread, or
-   the Poisson's where the spread is no wider than its own.
+   (C12's table ``CountSpreads``, which has the lift and the shares of step 5 too). The chance of
+   each whole count is the negative binomial's with that mean and spread, or the Poisson's where
+   the spread is no wider than its own.
 5. Points are not made one at a time. Where the league has the shares of its makes worth one, two
    and three (C12), it is the number of makes that is negative binomial, each make is worth one of
    the three with those chances, and the makes are as many and as spread as give the points the
@@ -44,17 +45,8 @@ from typing import ClassVar
 import numpy as np
 
 from swish.features import Context
-from swish.features.box_rates import (
-    AT_A_TIME,
-    STATS,
-    growth_of,
-    in_of,
-    lift_of,
-    past_usual,
-    rate_of,
-    spread_of,
-)
-from swish.features.minutes import MISS_PERCENTS, miss_at, miss_band
+from swish.features.box_rates import AT_A_TIME, LUMPED, STATS, CountSpreads, past_usual, rate_of
+from swish.features.minutes import MISS_PERCENTS, MinutesMisses
 from swish.models.baseline import REGULATION_MINUTES, player_minutes
 
 # The minutes a player may play are stood in for by this many, each as likely as the next: the
@@ -294,26 +286,23 @@ class PlayerRanges:
 
 def player_ranges(context: Context) -> list[PlayerRanges]:
     """The ranges of each player the baseline gives minutes, in the order of team and player."""
-    league = {value.name: value.number for value in context.of("B1") if value.player_id is None}
+    missed = context.table("B1", MinutesMisses)
+    spreads = context.table("C12", CountSpreads)
     box = {(value.name, value.player_id): value.number for value in context.of("C12")}
     found = []
     for player in player_minutes(context):
-        band = miss_band(player.minutes)
-        listed = [league.get(miss_at(band, percent)) for percent in MISS_PERCENTS]
-        known = [miss for miss in listed if miss is not None]
-        misses = tuple(known) if len(known) == len(listed) else None
+        misses = None if missed is None else missed.of(player.minutes)
         drawn = drawn_minutes(player.minutes, misses)
         chances, parts = {}, {}
         for stat in STATS:
             rate = box.get((rate_of(stat), player.player_id))
-            spread, growth = box.get((spread_of(stat), None)), box.get((growth_of(stat), None))
-            if rate is not None and spread is not None and growth is not None:
-                lift = box.get((lift_of(stat), None)) or 0.0
-                shares = [box.get((in_of(stat, size), None)) for size in AT_A_TIME]
-                sizes = tuple(share for share in shares if share is not None)
+            spread = None if spreads is None else spreads.by_stat.get(stat)
+            if rate is not None and spread is not None:
+                # Points are made one, two or three at a time, where the league's shares are known.
+                sizes = spreads.points_made_in if spreads is not None and stat in LUMPED else None
                 parts[stat] = made_of(
-                    drawn, player.minutes, rate, spread, growth, lift,
-                    sizes if len(sizes) == len(AT_A_TIME) else ONE_AT_A_TIME,
+                    drawn, player.minutes, rate, spread.per_count, spread.growth, spread.lift,
+                    ONE_AT_A_TIME if sizes is None else sizes,
                 )  # fmt: skip
                 chances[stat] = parts[stat].chances(drawn)
         found.append(PlayerRanges(player.team_id, player.player_id, player.minutes, misses, chances, parts))

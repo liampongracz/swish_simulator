@@ -12,10 +12,11 @@ import pytest
 
 from swish.common import EASTERN, FeatureSettings, FeaturesSettings, Paths
 from swish.db import load_seeds, migrate, transaction, visit
-from swish.features import Value, define, known, queries
+from swish.features import Context, Game, Value, define, known, queries
 from swish.features import registry as registry_module
 from swish.features.define import Asked, Build, Definition
 from swish.features.queries import KnownView
+from swish.features.tables import Given
 from swish.parsers.builders import schedule_context
 from tests.helpers import REPO_ROOT, repo_paths
 
@@ -28,6 +29,19 @@ HOME_OF = {LAKERS: 1000069, NUGGETS: 1000046, KNICKS: 30, CELTICS: 17, BULLS: 66
 LOADED = datetime(2026, 12, 1, 12, tzinfo=UTC)
 # The columns every loaded row ends with: where it came from and when it was written.
 _FROM = ("nba_stats", 1, 1, LOADED)
+
+
+def context_of(game: Game, cutoff: datetime, held: Iterable[Value | Given], *, stage: int = 1) -> Context:
+    """A context made by hand, of values and of tables given with ``swish.features.tables.given``."""
+    held = tuple(held)
+    return Context(
+        game,
+        cutoff,
+        "fs_test",
+        stage,
+        tuple(one for one in held if isinstance(one, Value)),
+        tuple(one for one in held if isinstance(one, Given)),
+    )
 
 
 def eastern(day: date, hour: int, minute: int = 0, second: int = 0) -> datetime:
@@ -294,6 +308,65 @@ def add_stint(
                 f"{game_id}-{seq:03d}", game_id, seq, start_seconds, start_seconds + 60.0, home_five,
                 away_five, "-".join(map(str, home_five)), "-".join(map(str, away_five)), home[0], away[0],
                 home[1], away[1], start_margin, *_FROM,
+            ],
+        )  # fmt: skip
+
+
+def add_chance(
+    paths: Paths,
+    game_id: str,
+    seq: int,
+    offense_team_id: int,
+    defense_team_id: int,
+    player_id: int | None,
+    end_type: str = "missed_fg",
+    *,
+    stint: int = 1,
+    zone: str | None = None,
+    turnover_type: str | None = None,
+    is_shooting_foul: bool = False,
+    is_heave: bool = False,
+    start_type: str = "made_shot",
+    start_seconds: float = 0.0,
+    seconds: float = 15.0,
+    start_margin: int = 0,
+) -> None:
+    """Put one possession of one chance in the database, as the possession builder would: who ended
+    it and how. ``stint`` is the ``seq`` of the stint on the floor, which ``add_stint`` puts there. A
+    shot is worth three from a zone whose name ends in three, and two from any other."""
+    is_shot = end_type in ("made_fg", "missed_fg")
+    is_three = zone is not None and zone.endswith("three")
+    shot_value = (3 if is_three else 2) if is_shot or is_shooting_foul else None
+    possession = f"{game_id}-{seq:03d}"
+    with visit(paths) as db:
+        db.execute(
+            """
+            INSERT INTO core.possessions (
+                possession_id, game_id, stint_id, period, start_seconds, end_seconds, offense_team_id,
+                defense_team_id, start_type, end_type, points, fga, fg3a, fta, oreb, tov, start_margin,
+                is_defense_in_bonus, source, source_file_id, parser_version, loaded_at
+            ) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, 0, ?, ?, FALSE, ?, ?, ?, ?)
+            """,
+            [
+                possession, game_id, f"{game_id}-{stint:03d}", start_seconds, start_seconds + seconds,
+                offense_team_id, defense_team_id, start_type, end_type, int(is_shot),
+                int(is_shot and is_three), int(end_type == "turnover"), start_margin, *_FROM,
+            ],
+        )  # fmt: skip
+        db.execute(
+            """
+            INSERT INTO core.chances (
+                chance_id, possession_id, game_id, stint_id, seq, start_seconds, end_seconds, start_type,
+                end_type, player_id, zone, shot_value, is_made, is_shooting_foul, turnover_type,
+                other_foul_actions, fta, ftm, is_sub_during_fts, is_heave, source, source_file_id,
+                parser_version, loaded_at
+            ) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, [], 0, 0, FALSE, ?, ?, ?, ?, ?)
+            """,
+            [
+                f"{possession}-1", possession, game_id, f"{game_id}-{stint:03d}", start_seconds,
+                start_seconds + seconds, start_type, end_type, player_id, zone, shot_value,
+                (end_type == "made_fg") if is_shot else None, is_shooting_foul, turnover_type, is_heave,
+                *_FROM,
             ],
         )  # fmt: skip
 

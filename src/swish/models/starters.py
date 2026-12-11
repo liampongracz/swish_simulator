@@ -269,7 +269,12 @@ def _filled(candidates: Sequence[Candidate], five: frozenset[int], out: frozense
 
 def settled_fives(context: Context) -> dict[int, frozenset[int]]:
     """The five each team that has confirmed one (A5) starts tonight, by team: the five it
-    confirmed, and where the user has ruled one of them out since (A6), a teammate in his place."""
+    confirmed, and where the user has ruled one of them out since (A6), a teammate in his place.
+    They are worked out once for a context, and each caller is handed a dictionary of its own."""
+    return dict(context.once("settled fives", lambda: _worked_fives(context)))
+
+
+def _worked_fives(context: Context) -> dict[int, frozenset[int]]:
     posted = confirmed_fives(context)
     out = ruled_out_starters(context)
     if not out:

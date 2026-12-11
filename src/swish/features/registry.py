@@ -24,6 +24,7 @@ from swish.features import availability as availability  # Each group's module m
 from swish.features import box_rates as box_rates
 from swish.features import game_context as game_context
 from swish.features import minutes as minutes
+from swish.features import offense as offense
 from swish.features import player_profile as player_profile
 from swish.features import queries
 from swish.features import team_strength as team_strength

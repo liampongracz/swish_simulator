@@ -20,7 +20,8 @@ docs/decisions/2026-12-08-rest-travel-and-altitude.md.
    visitors who have mostly travelled. So an effect moves a team only by how far tonight is from
    usual, and a rested team at home is a little above its rating.
 4. Each feature gives the effects of its own conditions, pulled toward none by its own k, and what
-   is usual of each. The others' are in its fit under a penalty of their own.
+   is usual of each, in its table ``ConditionEffects``. The others' are in its fit under a penalty
+   of their own.
 """
 
 from collections import defaultdict
@@ -33,24 +34,19 @@ from swish.features import fits, queries
 from swish.features.context import Value
 from swish.features.define import Asked, feature, tuning_of
 from swish.features.known import refit_day
+from swish.features.tables import Given, Table
 
 # The number in the entries of G1 to G3 for whether the effects of its conditions are fitted and
 # given: 1 for yes, 0 for no. The baseline moves a game's scores by the effects it is given.
 EFFECTS = "effects"
-# The conditions of each feature: the name of the value that says how much of it a team has tonight,
-# and the end of the names of its two effects, ``scored_<end>`` and ``allowed_<end>``, which are
-# what one of it adds to the points the team scores and allows for each 100 possessions. What is
-# usual of it is in ``usual_<value>_at_home`` and ``usual_<value>_away``.
-CONDITIONS: dict[str, tuple[tuple[str, str], ...]] = {
-    "G1": (("is_back_to_back", "on_back_to_back"), ("is_three_in_four", "on_three_in_four")),
-    "G2": (
-        ("thousand_miles", "per_thousand_miles"),
-        ("hours_east", "per_hour_east"),
-        ("hours_west", "per_hour_west"),
-    ),
-    "G3": (("thousand_feet_gained", "per_thousand_feet_gained"),),
+# The conditions of each feature, each by the name of the value that says how much of it a team has
+# tonight. The feature's table ``ConditionEffects`` has the effect of each under the same name.
+CONDITIONS: dict[str, tuple[str, ...]] = {
+    "G1": ("is_back_to_back", "is_three_in_four"),
+    "G2": ("thousand_miles", "hours_east", "hours_west"),
+    "G3": ("thousand_feet_gained",),
 }
-_STATES = tuple(state for conditions in CONDITIONS.values() for state, _ in conditions)
+_STATES = tuple(state for conditions in CONDITIONS.values() for state in conditions)
 # The effects are fitted on this season's games and those of the two seasons before.
 CONTEXT_SEASONS = 3
 # What the fit of step 1 pulls a team's offense and defense and an arena's own edge toward none by,
@@ -62,20 +58,32 @@ _LEAGUE: fits.Column = ("league",)
 _HOME: fits.Column = ("home",)
 
 
-def scored_name(end: str) -> str:
-    """The name of the value that gives what a condition adds to the points a team scores."""
-    return f"scored_{end}"
+@dataclass(frozen=True)
+class Effect:
+    """What one of a condition does to a team, and how much of it is usual. ``scored`` and
+    ``allowed`` are what one of it adds to the points the team scores and allows for each 100
+    possessions. ``usual_at_home`` and ``usual_away`` are the league's average of the condition for
+    a team at home and for a team away, which an effect is counted from. A team at a neutral site is
+    away."""
+
+    scored: float
+    allowed: float
+    usual_at_home: float
+    usual_away: float
+
+    def usual(self, *, at_home: bool) -> float:
+        """What is usual of the condition for a team at home, or for one away."""
+        return self.usual_at_home if at_home else self.usual_away
 
 
-def allowed_name(end: str) -> str:
-    """The name of the value that gives what a condition adds to the points a team allows."""
-    return f"allowed_{end}"
+@dataclass(frozen=True)
+class ConditionEffects(Table):
+    """The table of G1, G2 and G3 each: the effect of each of the feature's conditions, by the
+    condition's name in ``CONDITIONS``, the league's as of a Monday. ``games`` is the number of
+    games the effects were fitted on."""
 
-
-def usual_name(state: str, *, at_home: bool) -> str:
-    """The name of the value that gives the league's average of a condition, for a team at home or
-    for a team away. A team at a neutral site is away."""
-    return f"usual_{state}_{'at_home' if at_home else 'away'}"
+    by_condition: dict[str, Effect]
+    games: int
 
 
 def _came(asked: Asked, first: int, last: int, games: list[str]) -> dict[tuple[str, int], tuple[float, ...]]:
@@ -185,12 +193,12 @@ def _left_over(asked: Asked) -> _Left:
     return asked.known.weekly(("scoring the teams and arenas don't explain", season), work)
 
 
-def _fit_effects(asked: Asked) -> tuple[dict[str, tuple[float, float, float, float]], int]:
-    """For each of one feature's conditions, by the name of its value: what one of it adds to the
-    points a team scores and allows for each 100 possessions, and what is usual of it at home and
-    away. With them, the number of games read."""
+def _fit_effects(asked: Asked) -> ConditionEffects:
+    """The effect of each of one feature's conditions: what one of it adds to the points a team
+    scores and allows for each 100 possessions, and what is usual of it at home and away. With
+    them, the number of games read."""
     over, k = _left_over(asked), fits.penalty_of(asked)
-    mine = {state for state, _ in CONDITIONS[asked.feature_id]}
+    mine = set(CONDITIONS[asked.feature_id])
     rows: list[dict[fits.Column, float]] = []
     for own, faced in zip(over.own, over.faced, strict=True):
         row: dict[fits.Column, float] = {}
@@ -201,7 +209,7 @@ def _fit_effects(asked: Asked) -> tuple[dict[str, tuple[float, float, float, flo
         rows.append(row)
     effects = fits.ridge(rows, list(over.left), list(over.weights), {"mine": k, "other": _OTHERS_K})
     found = {
-        state: (
+        state: Effect(
             effects.get(("mine", place, 0), 0.0),
             effects.get(("mine", place, 1), 0.0),
             round(float(over.usual[0, place]), fits.DECIMALS),
@@ -210,37 +218,30 @@ def _fit_effects(asked: Asked) -> tuple[dict[str, tuple[float, float, float, flo
         for place, state in enumerate(_STATES)
         if state in mine
     }
-    return found, over.games
+    return ConditionEffects(found, over.games)
 
 
-def _effects(asked: Asked) -> Iterator[Value]:
-    """The league's values for one feature's conditions: what each adds to the points a team scores
-    and to the points it allows, and what is usual of it at home and away. None is given where the
-    registry has ``effects`` off, or before the database has a finished game."""
+def _effects(asked: Asked) -> Iterator[Given]:
+    """The table of one feature's conditions: what each adds to the points a team scores and to the
+    points it allows, and what is usual of it at home and away. None is given where the registry
+    has ``effects`` off, or before the database has a finished game."""
     if asked.tuned(EFFECTS) == 0:
         return
     key = ("effects of conditions", asked.feature_id, asked.game.season, tuning_of(asked.settings))
-    found, games = asked.known.weekly(key, lambda: _fit_effects(asked))
-    if not games:
-        return
-    for state, end in CONDITIONS[asked.feature_id]:
-        scored, allowed, at_home, away = found[state]
-        yield asked.value(scored_name(end), scored, sample=games)
-        yield asked.value(allowed_name(end), allowed, sample=games)
-        yield asked.value(usual_name(state, at_home=True), at_home, sample=games)
-        yield asked.value(usual_name(state, at_home=False), away, sample=games)
+    fitted = asked.known.weekly(key, lambda: _fit_effects(asked))
+    if fitted.games:
+        yield asked.table(fitted)
 
 
 @feature("G1", tuned=(EFFECTS,))
-def rest(asked: Asked) -> Iterator[Value]:
+def rest(asked: Asked) -> Iterator[Value | Given]:
     """Rest: for each team, the days since its last game, whether this is the second night of a
     back-to-back or the third game in four nights, and its games in the seven days before.
 
-    Where the registry has ``effects`` in use there are also the league's ``scored_on_back_to_back``
-    and ``allowed_on_back_to_back``, and the same two ``on_three_in_four``: what such a night adds
-    to the points a team scores and allows for each 100 possessions, fitted each Monday. With them
-    are ``usual_is_back_to_back_at_home`` and ``_away`` and the same two of ``is_three_in_four``: the
-    share of teams' nights that were one, which an effect is counted from.
+    Where the registry has ``effects`` in use there is also the table ``ConditionEffects``, the
+    league's, fitted each Monday: what the second night of a back-to-back, and what the third game
+    in four nights, adds to the points a team scores and allows for each 100 possessions. With each
+    is the share of teams' nights that were one, at home and away, which an effect is counted from.
     """
     for team_id, rest_days, is_back_to_back, last_3_days, last_7_days in asked.known.rows(
         queries.REST, [asked.game.game_id]
@@ -256,38 +257,37 @@ def rest(asked: Asked) -> Iterator[Value]:
 
 
 @feature("G2", tuned=(EFFECTS,))
-def travel(asked: Asked) -> Iterator[Value]:
+def travel(asked: Asked) -> Iterator[Value | Given]:
     """Travel: for each team, how far it has come from its last game's arena, in thousands of miles,
     and how many hours ahead or behind tonight's clock is of that arena's: ``hours_east`` for a
     team that came east, ``hours_west`` for one that came west. A team with no game before this one,
     or an arena the database can't place, has none of each.
 
-    Where the registry has ``effects`` in use there are also the league's ``scored_`` and
-    ``allowed_per_thousand_miles``, ``per_hour_east`` and ``per_hour_west``: what each adds to the
-    points a team scores and allows for each 100 possessions, fitted each Monday. With them is what
-    is usual of each, at home and away, which an effect is counted from.
+    Where the registry has ``effects`` in use there is also the table ``ConditionEffects``, the
+    league's, fitted each Monday: what each thousand miles, each hour east and each hour west adds
+    to the points a team scores and allows for each 100 possessions. With each is what is usual of
+    it, at home and away, which an effect is counted from.
     """
     for team_id, came in sorted(_tonight(asked).items()):
-        for state, _ in CONDITIONS["G2"]:
+        for state in CONDITIONS["G2"]:
             yield asked.value(state, round(came[state], fits.DECIMALS), team_id=team_id)
     yield from _effects(asked)
 
 
 @feature("G3", tuned=(EFFECTS,))
-def altitude(asked: Asked) -> Iterator[Value]:
+def altitude(asked: Asked) -> Iterator[Value | Given]:
     """Altitude: for each team, how many thousands of feet higher tonight's arena is than the team is
     used to. It is used to its own arena, or to the highest arena it has played at in the last three
     days if that is higher. A team at home, or at an arena no higher, has gained none.
 
-    Where the registry has ``effects`` in use there are also the league's
-    ``scored_per_thousand_feet_gained`` and ``allowed_per_thousand_feet_gained``: what each thousand
-    feet adds to the points a team scores and allows for each 100 possessions, fitted each Monday.
-    The arena's own edge is taken out first, as home court (G4) has it, so this is what the height
-    explains beyond that. With them is the usual gain, at home and away, which the effect is counted
-    from.
+    Where the registry has ``effects`` in use there is also the table ``ConditionEffects``, the
+    league's, fitted each Monday: what each thousand feet adds to the points a team scores and
+    allows for each 100 possessions. The arena's own edge is taken out first, as home court (G4) has
+    it, so this is what the height explains beyond that. With it is the usual gain, at home and
+    away, which the effect is counted from.
     """
     for team_id, came in sorted(_tonight(asked).items()):
-        for state, _ in CONDITIONS["G3"]:
+        for state in CONDITIONS["G3"]:
             yield asked.value(state, round(came[state], fits.DECIMALS), team_id=team_id)
     yield from _effects(asked)
 

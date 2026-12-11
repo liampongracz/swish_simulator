@@ -4,11 +4,16 @@ A context that has been built once is read back from its file. The files of one 
 folder, the one its row in model.feature_sets names, with a folder for each season and each game. A
 file also names its game and its cutoff on every row, so many files can be read as one table.
 
+A file holds the game's own values. The tables its features fitted across the league are each kept
+once, in the feature set's ``tables`` folder (``swish.features.tables``), and the file names them: the
+feature, the kind and the digest of each, in the file's own metadata under ``tables``.
+
 A file holds what the database gave when it was built. A game loaded again later, as after a stat
 correction, doesn't change it: build with ``cached=False`` to work the values out afresh and replace
 the file.
 """
 
+import json
 import os
 from datetime import datetime
 from pathlib import Path
@@ -17,7 +22,7 @@ import duckdb
 import numpy as np
 
 from swish.common import Paths
-from swish.features import queries
+from swish.features import queries, tables
 from swish.features.context import Context, Game, Value, checked
 
 
@@ -26,9 +31,13 @@ def _file(paths: Paths, feature_set_id: str, game: Game, cutoff: datetime, stage
 
 
 def write(paths: Paths, context: Context) -> Path:
-    """Save a context's values. The file appears whole or not at all."""
+    """Save a context's values, and each of its tables that isn't saved yet. The file appears whole
+    or not at all, and after the tables it names."""
     target = paths.writable(_file(paths, context.feature_set_id, context.game, context.cutoff, context.stage))
     target.parent.mkdir(parents=True, exist_ok=True)
+    for given in context.tables:
+        tables.keep(paths, context.feature_set_id, given)
+    named = json.dumps([[given.feature, given.name, given.digest] for given in context.tables])
     values = context.values
     # Missing is a mask on a whole number, not-a-number on a fraction and None on a word. DuckDB reads
     # each of the three as a missing value.
@@ -49,7 +58,7 @@ def write(paths: Paths, context: Context) -> Path:
     try:
         with duckdb.connect() as scratch:
             scratch.execute(queries.SET_UTC)
-            scratch.execute(queries.write_values(str(temporary)))
+            scratch.execute(queries.write_values(str(temporary), named))
         temporary.replace(target)
     finally:
         temporary.unlink(missing_ok=True)
@@ -57,10 +66,19 @@ def write(paths: Paths, context: Context) -> Path:
 
 
 def read(paths: Paths, feature_set_id: str, game: Game, cutoff: datetime, stage: int) -> Context | None:
-    """The saved context of a game at a cutoff, or None if it hasn't been built."""
+    """The saved context of a game at a cutoff, or None if it hasn't been built, or one of the
+    tables it names can no longer be read: it is then built again."""
     file = _file(paths, feature_set_id, game, cutoff, stage)
     if not file.is_file():
         return None
     with duckdb.connect() as scratch:
         found = scratch.execute(queries.READ_VALUES, [str(file)]).fetchall()
-    return Context(game, cutoff, feature_set_id, stage, checked(Value(*row) for row in found))
+        named = scratch.execute(queries.READ_TABLES_NAMED, [str(file)]).fetchall()
+    given = []
+    for feature, name, digest in json.loads(named[0][0]) if named else []:
+        table = tables.kept(paths, feature_set_id, feature, name, digest)
+        if table is None:
+            return None
+        given.append(table)
+    values = checked(Value(*row) for row in found)
+    return Context(game, cutoff, feature_set_id, stage, values, tables.checked(given))

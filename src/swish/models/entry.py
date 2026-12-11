@@ -13,11 +13,11 @@ who else can play tonight: the tenth man enters most games when two regulars are
 2. His rank is among the teammates who can play tonight, by standing. A teammate ahead of him who
    may not play counts by his chance of playing (A2), so a rank is seldom a whole number.
 3. The league's chance of entering is read for his band of games entered at the rank below his and at
-   the rank above (B1), and taken between the two.
+   the rank above, and taken between the two. The chances are B1's table ``EntryChances``.
 
 4. For a player ninth or lower in that order it is multiplied by how much likelier such a player has
-   been to enter a game that ends in each band of margin (B1), weighed by the chance that tonight's
-   ends in each (``swish.models.margin``): a bench empties in a blowout. It is held to 1.
+   been to enter a game that ends in each band of margin (the same table), weighed by the chance
+   that tonight's ends in each (``swish.models.margin``): a bench empties in a blowout. It is held to 1.
 """
 
 import math
@@ -27,13 +27,12 @@ from collections.abc import Sequence
 from swish.features import Context
 from swish.features.minutes import (
     ENTRY_RANKS,
+    EntryChances,
     Standing,
     deep_group,
     entry_band,
-    entry_of,
     in_order,
     margin_names,
-    more_of,
 )
 from swish.models.playing import chances_of_playing
 from swish.models.starters import settled_fives
@@ -41,12 +40,12 @@ from swish.models.starters import settled_fives
 DECIMALS = 6
 
 
-def chance_at(table: dict[tuple[int, str], float], rank: float, band: str) -> float | None:
+def chance_at(table: EntryChances, rank: float, band: str) -> float | None:
     """The league's chance of entering for one band at a rank that may fall between two: the chances
     at the ranks on either side of it, by how near it is to each. None where the table has neither."""
     low = min(max(math.floor(rank), 1), ENTRY_RANKS)
     high = min(low + 1, ENTRY_RANKS)
-    below, above = table.get((low, band)), table.get((high, band))
+    below, above = table.at(low, band), table.at(high, band)
     if below is None or above is None:
         return below if above is None else above
     share = min(max(rank - low, 0.0), 1.0)
@@ -55,25 +54,17 @@ def chance_at(table: dict[tuple[int, str], float], rank: float, band: str) -> fl
 
 def entry_chances(context: Context, margins: Sequence[float] | None = None) -> dict[int, float]:
     """Each rostered player's chance of entering tonight's game if he is available, by player. Where
-    the context has no chance of entering by rank, which is where the registry has it switched off
-    or the league has no game yet, it holds only the players of a confirmed five, as ``settled_fives``
-    has it.
+    the context has no table of the chance of entering by rank, which is where the registry has it
+    switched off or the league has no game yet, it holds only the players of a confirmed five, as
+    ``settled_fives`` has it.
 
     ``margins`` is the chance that the game ends in each band of margin, closest first. With it, and
-    where the context says how much likelier a deep reserve is to enter in each, his chance is moved
+    where the table says how much likelier a deep reserve is to enter in each, his chance is moved
     for them. Without it no chance is.
     """
-    table: dict[tuple[int, str], float] = {}
-    likelier: dict[tuple[str, str], float] = {}
+    table = context.table("B1", EntryChances)
     stood: defaultdict[int, dict[int, dict[str, float | None]]] = defaultdict(dict)
     for value in context.of("B1"):
-        cell, deep = entry_of(value.name), more_of(value.name)
-        if deep is not None and value.number is not None:
-            likelier[deep] = value.number
-            continue
-        if cell is not None and value.number is not None:
-            table[cell] = value.number
-            continue
         if value.name not in ("standing_minutes", "standing_share"):
             continue
         if value.team_id is not None and value.player_id is not None:
@@ -81,7 +72,7 @@ def entry_chances(context: Context, margins: Sequence[float] | None = None) -> d
     # A player in his team's confirmed five (A5) enters, whatever his rank. So does the teammate who
     # takes the place of one the user has ruled out since (A6): he starts.
     starting = {player_id: 1.0 for five in settled_fives(context).values() for player_id in five}
-    if not table:
+    if table is None:
         return starting
     playing = chances_of_playing(context)
     found: dict[int, float] = {}
@@ -98,7 +89,7 @@ def entry_chances(context: Context, margins: Sequence[float] | None = None) -> d
             group = deep_group(1 + ahead)
             if chance is not None and margins is not None and group is not None:
                 times = math.fsum(
-                    share * likelier.get((group, name), 1.0)
+                    share * table.times(group, name)
                     for share, name in zip(margins, margin_names(), strict=True)
                 )
                 chance = min(chance * times, 1.0)

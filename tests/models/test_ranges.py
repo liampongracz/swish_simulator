@@ -5,9 +5,10 @@ import math
 import numpy as np
 import pytest
 
-from swish.features import Value
-from swish.features.box_rates import AT_A_TIME, growth_of, in_of, lift_of, rate_of, spread_of
-from swish.features.minutes import MISS_PERCENTS, miss_at
+from swish.features import Value, tables
+from swish.features.box_rates import AT_A_TIME, CountSpreads, Spread, rate_of
+from swish.features.minutes import MISS_PERCENTS, MinutesMisses, Misses
+from swish.features.tables import Given
 from swish.models import Made, count_chances, drawn_minutes, made_of, player_ranges
 from swish.models.ranges import DRAWS, middle, minutes_at, minutes_between, scale_of
 from tests.features.helpers import LAKERS
@@ -205,19 +206,19 @@ def values(player: int, **rates: float) -> list[Value]:
 
 
 def league(
-    misses: tuple[float, ...] = EVEN, band: str = "28_or_more", **spreads: tuple[float, ...]
-) -> list[Value]:
-    """The league's misses of minutes, and for each statistic named its spread and growth, and its
-    lift where a third number is given."""
-    found = [
-        Value("B1", miss_at(band, percent), number=miss)
-        for percent, miss in zip(MISS_PERCENTS, misses, strict=True)
+    misses: tuple[float, ...] = EVEN,
+    band: str = "28_or_more",
+    makes: tuple[float, ...] | None = None,
+    **spreads: tuple[float, ...],
+) -> list[Given]:
+    """The league's tables: its misses of minutes for one band, and for each statistic named its
+    spread and growth, and its lift where a third number is given. ``makes`` is the shares of its
+    makes worth one, two and three."""
+    by_stat = {stat: Spread(spread, growth, 5000, *lift) for stat, (spread, growth, *lift) in spreads.items()}
+    return [
+        tables.given("B1", MinutesMisses({band: Misses(400, misses)})),
+        tables.given("C12", CountSpreads(by_stat, makes)),
     ]
-    for stat, (spread, growth, *lift) in spreads.items():
-        found.append(Value("C12", spread_of(stat), number=spread))
-        found.append(Value("C12", growth_of(stat), number=growth))
-        found.extend(Value("C12", lift_of(stat), number=one) for one in lift)
-    return found
 
 
 def test_a_players_ranges_are_made_of_his_minutes_his_rates_and_the_leagues_spreads() -> None:
@@ -266,11 +267,7 @@ def test_the_leagues_lift_and_the_shares_of_its_makes_go_into_a_players_chances(
     made = context(
         *roster(full=30.0),
         *values(1, points=0.7, blocks=0.1),
-        *league(points=(2.2, 0.01, 0.4), blocks=(1.0, 0.0)),
-        *(
-            Value("C12", in_of("points", size), number=share)
-            for size, share in zip(AT_A_TIME, sizes, strict=True)
-        ),
+        *league(makes=sizes, points=(2.2, 0.01, 0.4), blocks=(1.0, 0.0)),
     )
     first, drawn = player_ranges(made)[0], drawn_minutes(30.0, EVEN)
     points = first.parts["points"]
@@ -281,12 +278,5 @@ def test_the_leagues_lift_and_the_shares_of_its_makes_go_into_a_players_chances(
     # The lift and the lumps both widen what the points may be.
     plain = count_chances([0.7 * minutes for minutes in drawn], 2.2, 0.01)
     assert mean_and_spread(first.chances["points"])[1] > mean_and_spread(plain)[1]
-    # Blocks have neither, and only some of the three shares are no shares.
+    # Blocks have no lift, and are made one at a time whatever the shares of the league's makes.
     assert first.parts["blocks"] == Made(0.1, 1.0, 0.0, 0.0, 30.0, 1.0, (1.0,))
-    partly = context(
-        *roster(full=30.0),
-        *values(1, points=0.7),
-        *league(points=(2.2, 0.01)),
-        Value("C12", in_of("points", "ones"), number=0.2),
-    )
-    assert player_ranges(partly)[0].parts["points"].sizes == (1.0,)
