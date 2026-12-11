@@ -4,7 +4,6 @@ import numpy as np
 import pytest
 
 from swish.features import Value
-from swish.features.box_rates import AT_A_TIME, in_of
 from swish.models import player_ranges, team_scores
 from swish.simulator import stage1
 from swish.simulator.checks import DRAWN, all_passed, check
@@ -89,11 +88,7 @@ def test_a_players_counts_fall_as_the_baselines_ranges_say(drawn: Simulations) -
 
 
 def test_points_are_made_one_two_and_three_at_a_time_where_the_league_says_so() -> None:
-    sizes = [
-        Value("C12", in_of("points", size), number=share)
-        for size, share in zip(AT_A_TIME, (0.2, 0.5, 0.3), strict=True)
-    ]
-    made = stage_1_context(*sizes)
+    made = stage_1_context(makes=(0.2, 0.5, 0.3))
     star = next(one for one in player_ranges(made) if one.player_id == 1)
     points = stage1.draw(stage1.prepare(made, CONFIG), GAMES, SEED, 0).stat("points")[:, AWAY, 0]
     chances = np.asarray(star.chances["points"])

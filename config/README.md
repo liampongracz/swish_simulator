@@ -7,7 +7,7 @@ settings) it used.
 - One TOML file per component, such as `collectors.toml`, `parsers.toml` and `pricer.toml`.
 - `jobs.toml`: the four lanes with their time limits, the laptop's wake time and how long it is held awake, and when an alert goes to the phone (quiet hours, the hourly limit and each check's threshold), what the weekly tidy step keeps, and the scheduler's list of jobs (lane, due rule, the day of the week for a weekly job, command and what it waits for).
 - `features.toml`: the feature registry. Every feature the builder computes is declared once there, with its half-life, k and tuned numbers. Changing one makes a new feature set.
-- `simulator.toml`: the base seed every game's seed is made from, how many games a run and a screening run simulate, the size of a block, and the spread of a game's total until the feature builder fits one.
+- `simulator.toml`: the base seed every game's seed is made from, how many games a run and a screening run simulate, the size of a block, and the spread of a game's total for a context that has none.
 - `config.example.toml`: the shape of the outside settings file, with no real values.
 
 API keys and this Mac's own paths never go here. They live in `~/projects/NBA_SIM/settings/config.toml`,

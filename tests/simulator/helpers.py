@@ -11,6 +11,7 @@ from swish.common import Paths, SimulatorSettings
 from swish.db import transaction, visit
 from swish.features import Context, Value
 from swish.features.box_rates import rate_of
+from swish.features.tables import Given
 from swish.simulator import loop, output, seeds
 from swish.simulator.loop import END_TYPES, NOBODY, START_TYPES, Trace
 from swish.simulator.output import Simulations
@@ -89,11 +90,16 @@ LAKERS_EIGHT = tuple(range(1, 9))
 NUGGETS_EIGHT = tuple(range(101, 109))
 
 
-def stage_1_context(*more: Value, chances: dict[int, float] | None = None) -> Context:
+def stage_1_context(
+    *more: Value | Given,
+    chances: dict[int, float] | None = None,
+    makes: tuple[float, ...] | None = None,
+) -> Context:
     """A game's context with what stage 1 reads: the team anchors, how far a margin falls from
     them, eight players a team who have each been playing 30 minutes, the league's misses of
     minutes and spreads of each statistic, and rates for the first player of each team. ``chances``
-    has a Laker's chance of playing where it isn't certain."""
+    has a Laker's chance of playing where it isn't certain, and ``makes`` the shares of the league's
+    makes worth one, two and three."""
     lakers = roster(full=30.0, chances=chances)
     nuggets = [
         replace(value, team_id=NUGGETS, player_id=(value.player_id or 0) + 100)
@@ -111,7 +117,7 @@ def stage_1_context(*more: Value, chances: dict[int, float] | None = None) -> Co
         *lakers,
         *nuggets,
         *rates,
-        *league(EVEN, "28_or_more", **SPREADS),
+        *league(EVEN, "28_or_more", makes, **SPREADS),
         *more,
     )
 

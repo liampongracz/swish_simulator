@@ -16,7 +16,8 @@ sims = 10000
 screening_sims = 2000
 
 # Stage 1 plays no game: it draws a game's margin around what the team anchors say, as wide as the
-# league's margins fall from them (I1's margin_spread), and its total as wide as this many points
-# where the game's context gives no spread for the total. No feature gives one yet, so this is a
-# starting value: the design's table of sampling errors takes a total to be spread about 19 points.
+# league's margins fall from them (I1's margin_spread), and its total as wide as I1's total_spread.
+# This many points stand in where a game's context has no total_spread, as one built before I1 gave
+# it has none. Nobody fitted this number: the design's table of sampling errors takes a total to be
+# spread about 19 points.
 total_spread = 18.5

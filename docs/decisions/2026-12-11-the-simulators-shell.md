@@ -40,10 +40,9 @@ it will read is here: a kept run's folder, through `swish.simulator.files`.
 ## Choices that depart from the design, or that it leaves open
 
 - **The margin and the total are drawn apart.** The margin is drawn around the baseline's with
-  I1's `margin_spread`, and the total around the baseline's with the context's `total_spread`,
-  each like a bell curve. The feature builder gives no `total_spread` yet, so it comes from
-  `config/simulator.toml`, where 18.5 points is a starting value nobody fitted. I1 should fit it
-  as it fits the margin's.
+  I1's `margin_spread`, and the total around the baseline's with I1's `total_spread`, each like a
+  bell curve. I1 gives `total_spread` from its version 4 on, measured as the margin's is. A context
+  without one falls back on `config/simulator.toml`, where 18.5 points is a number nobody fitted.
 - **Each player is drawn by himself.** His minutes are the baseline's, which already count how
   often each teammate plays. They aren't moved for who was drawn out tonight, so in a simulated
   game where a starter sits his teammates don't play more. The lines don't add up to the team's
