@@ -69,6 +69,17 @@ from swish.backtest.starters import (
     projected_five,
 )
 from swish.backtest.stats import STAT_TARGETS, baseline_lines, line_steps, new_players
+from swish.backtest.templates import (
+    BLOWOUT,
+    ENOUGH,
+    EXPERIENCE,
+    REPLACED,
+    RESERVES,
+    Covered,
+    covered,
+    nights_through,
+    share_covered,
+)
 from swish.backtest.tune import HALF_LIFE, K, Setting, settings_to_try
 from swish.backtest.walk import (
     AFTERNOON,
@@ -1037,6 +1048,71 @@ def _shown(value: float | None) -> str:
 
 def _named(setting: Setting) -> str:
     return ", ".join(f"{name} {_shown(value)}" for name, value in setting.numbers)
+
+
+def _share(share: float | None) -> str:
+    return f"{'none':>10}" if share is None else f"{share:>10.1%}"
+
+
+def _coverage(rows: Sequence[Covered]) -> None:
+    """Print, for some team-games, the share with enough templates that fit at each number replaced."""
+    typer.echo(f"  {'replaced at most':<20}{'every game':>10}{'competitive':>14}")
+    for place, most in enumerate(REPLACED):
+        words = "any number" if most is None else ("none", "one", "two")[most]
+        close = _share(share_covered(rows, place, competitive=True))
+        typer.echo(f"  {words:<20}{_share(share_covered(rows, place))}{close:>14}")
+
+
+@app.command("templates")
+def templates_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Count how often a team had enough rotations of its own to build a game's rotation from.
+
+    Stage 2 builds each simulated game's rotation from one the coach has used, a template, and
+    falls back on a step-by-step substitution model where fewer than five templates fit. This is
+    the design's coverage check, run before either is built: its answer says how much work the
+    step-by-step model deserves.
+
+    For each team in each regular season game from --from to --to, the library is the team's
+    earlier regular season games of this season and last under the coach in charge that day. A
+    template fits when each of its starters who was available for the game started it. Its
+    starters and the three reserves who played most are its eight, and one of the eight who wasn't
+    available has to be replaced. The report gives the share of team-games with five or more
+    templates that fit when none of the eight is replaced, at most one, at most two, and any
+    number, over every game in the library and over the games that ended under 20 points apart. It
+    then gives the same by how many games the team had played under its coach.
+
+    Who started and who was available are the box score's own, as the pre-tip run knows them from
+    the posted lineup. It reads the working copy of the database, so run `swish db copy` first.
+    Nothing is written. Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    with read_copy(runtime.paths) as db:
+        rows = covered(nights_through(db, start, end, holdout=holdout), start, end)
+    games = len({row.game_id for row in rows})
+    typer.echo(f"Counted {start} to {end}: {len(rows):,} team-games in {games:,} games.")
+    typer.echo(
+        f"The share with {ENOUGH} or more templates that fit, by how many of a template's starters and "
+        f"top {RESERVES} reserves are replaced. A competitive game ended under {BLOWOUT} points apart:"
+    )
+    _coverage(rows)
+    typer.echo("The same, by the games the team had played under its coach, this season and last:")
+    starts = [start_at for start_at, _ in EXPERIENCE]
+    for place, (start_at, words) in enumerate(EXPERIENCE):
+        below = starts[place + 1] if place + 1 < len(starts) else None
+        band = [row for row in rows if row.library >= start_at and (below is None or row.library < below)]
+        typer.echo(f" {words} games, {len(band):,} team-games:")
+        _coverage(band)
+    none_on_file = sum(1 for row in rows if not row.library)
+    typer.echo(
+        f"{none_on_file:,} team-games had no earlier game under the coach, a team's first game under "
+        "a coach among them."
+    )
 
 
 @app.command("tune")

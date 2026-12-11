@@ -208,3 +208,38 @@ LEAGUE_TOTALS = """
     GROUP BY game.game_id
     ORDER BY game.game_id
 """
+
+# The template coverage check.
+
+# The seasons that have a finished regular season game in a stretch of dates.
+SEASONS_OF_GAMES = """
+    SELECT DISTINCT season
+    FROM core.games
+    WHERE game_date BETWEEN ? AND ? AND status = 'final' AND season_type = 'regular'
+    ORDER BY season
+"""
+
+# One row for each player who was available in each finished regular season game of some seasons
+# through a day, in the order the games were played: the game, how far apart it ended, the coach in
+# charge of his team that day, whether he started and his time on the floor in seconds. A game belongs
+# to the coach whose spell holds its date. The parameters are the first and last season and the day.
+NIGHTS_PLAYED = f"""
+    SELECT
+        game.game_date, game.game_id, game.season, line.team_id,
+        abs(game.home_score - game.away_score) AS margin,
+        spell.coach,
+        line.player_id,
+        coalesce(line.is_starter, FALSE) AND coalesce(line.seconds, 0) > 0 AS started,
+        coalesce(line.seconds, 0) AS seconds
+    FROM core.games AS game
+    JOIN core.player_games AS line USING (game_id)
+    LEFT JOIN ref.coach_spells AS spell
+        ON spell.team_id = line.team_id
+        AND game.game_date BETWEEN spell.from_date AND coalesce(spell.to_date, DATE '9999-12-31')
+    WHERE game.season BETWEEN ? AND ?
+      AND game.game_date <= ?
+      AND game.status = 'final'
+      AND game.season_type = 'regular'
+      AND {was_available("line")}
+    ORDER BY game.game_date, game.tip_at, game.game_id, line.team_id, line.player_id
+"""
