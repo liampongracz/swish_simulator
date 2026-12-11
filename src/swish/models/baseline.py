@@ -67,9 +67,10 @@ import math
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import partial
 
 from swish.features import Context
-from swish.features.minutes import PROJECTED_ROLE, margin_names, margin_share, more_of, teammate_of
+from swish.features.minutes import PROJECTED_ROLE, EntryChances, margin_names, margin_share, teammate_of
 from swish.features.player_profile import NO_POSITION, POSITIONS
 from swish.models.conditions import condition_shifts
 from swish.models.entry import entry_chances
@@ -141,7 +142,12 @@ def margin_bands(context: Context) -> tuple[float, ...] | None:
 
 
 def _scores(context: Context, *, margin: bool) -> TeamScores | None:
-    """``team_scores``, with the minutes behind the roster adjustment moved for the margin or not."""
+    """``team_scores``, with the minutes behind the roster adjustment moved for the margin or not.
+    Each is worked out once for a context."""
+    return context.once(("team scores", margin), lambda: _worked_scores(context, margin=margin))
+
+
+def _worked_scores(context: Context, *, margin: bool) -> TeamScores | None:
     game = context.game
     league = context.number("I1", "league_per_100")
     league_pace = context.number("I2", "league_pace_per_48")
@@ -341,13 +347,12 @@ def _share(
     return (1.0 if own is None else own) * (1.0 if load is None else load) * apart
 
 
-def _moved_by_margin(
-    recent: dict[tuple[str, int | None], float | None], worked: dict[tuple[str, int | None], float | None]
-) -> bool:
+def _moved_by_margin(context: Context, worked: dict[tuple[str, int | None], float | None]) -> bool:
     """Whether the context has anything the margin moves: a deep reserve's chance of entering by
-    the band of margin (B1), or a player's share of his minutes by it (B10)."""
+    the band of margin (B1's table of who enters), or a player's share of his minutes by it (B10)."""
     shares = {margin_share(name) for name in margin_names()}
-    return any(more_of(name) is not None for name, _ in recent) or any(name in shares for name, _ in worked)
+    entries = context.table("B1", EntryChances)
+    return (entries is not None and bool(entries.likelier)) or any(name in shares for name, _ in worked)
 
 
 def player_minutes(
@@ -369,7 +374,16 @@ def player_minutes(
 
     With ``full_strength`` off a player starts from his recent minutes (B1), no shift is added, no
     share is taken, no position is held to its range and no override is applied.
+
+    A game's minutes are worked out once for a context, whichever of the scores, the lines and the
+    ranges asks first, and each is handed a list of its own.
     """
+    key = ("player minutes", full_strength, margin)
+    work = partial(_worked_minutes, context, full_strength=full_strength, margin=margin)
+    return list(context.once(key, work))
+
+
+def _worked_minutes(context: Context, *, full_strength: bool, margin: bool) -> tuple[PlayerMinutes, ...]:
     length = context.number("I2", "game_minutes") or REGULATION_MINUTES
     # Each feature's numbers by name and player, read once: a context holds hundreds of values.
     recent, role, position, listed, back, worked = (
@@ -378,7 +392,7 @@ def player_minutes(
     )
     playing = chances_of_playing(context)
     margins = None
-    if full_strength and margin and _moved_by_margin(recent, worked):
+    if full_strength and margin and _moved_by_margin(context, worked):
         margins = margin_bands(context)
     shares = {
         player_id: _share(listed, back, worked, player_id, margins)
@@ -467,4 +481,4 @@ def player_minutes(
             found.append(
                 PlayerMinutes(team_id, player_id, round(scaled, DECIMALS), starts[place], ceiling, chance)
             )
-    return found
+    return tuple(found)

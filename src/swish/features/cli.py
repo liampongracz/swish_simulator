@@ -79,7 +79,9 @@ def build_command(
     fresh: Annotated[
         bool, typer.Option("--fresh", help="Work the values out again, and replace the saved file.")
     ] = False,
-    values: Annotated[bool, typer.Option("--values", help="Print every value.")] = False,
+    values: Annotated[
+        bool, typer.Option("--values", help="Print every value, and every entry of every table.")
+    ] = False,
 ) -> None:
     """Build one game's features as they stood at a cutoff, and say what was built.
 
@@ -100,13 +102,20 @@ def build_command(
     typer.echo(f"Feature set {built.feature_set_id}, stage {built.stage}.")
     counts = Counter(value.feature for value in built.values)
     missing = Counter(value.feature for value in built.values if value.number is None and value.text is None)
+    tables = Counter(given.feature for given in built.tables)
     for declared in registry.at_stage(built.stage):
         feature_id = declared.feature_id
         gaps = f", {missing[feature_id]} missing" if missing[feature_id] else ""
-        typer.echo(f"  {feature_id:<4}{declared.settings.name:<28}{counts[feature_id]:,} values{gaps}")
+        fitted = f", {_counted(tables[feature_id], 'table')}" if tables[feature_id] else ""
+        typer.echo(
+            f"  {feature_id:<4}{declared.settings.name:<28}{counts[feature_id]:,} values{gaps}{fitted}"
+        )
     if values:
         for value in built.values:
             typer.echo(f"  {value.feature} {value.name} {_about(value)}: {_shown(value)}")
+        for given in built.tables:
+            for place, what in given.entries.items():
+                typer.echo(f"  {given.feature} {given.name} {place}: {'missing' if what is None else what}")
     typer.echo(f"Context {built.hash}")
 
 

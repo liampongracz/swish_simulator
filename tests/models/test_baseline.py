@@ -6,10 +6,22 @@ from datetime import date
 
 import pytest
 
-from swish.features import Context, Game, Value
-from swish.features.minutes import enters_at, without
-from swish.models import TeamScores, player_minutes, scale_to, team_scores
-from tests.features.helpers import LAKERS, NUGGETS, eastern
+from swish.features import Context, Game, Value, tables
+from swish.features.arithmetic import Estimate
+from swish.features.minutes import EntryChances, without
+from swish.features.tables import Given
+from swish.models import (
+    PlayerMinutes,
+    TeamScores,
+    baseline,
+    margin_bands,
+    player_lines,
+    player_minutes,
+    player_ranges,
+    scale_to,
+    team_scores,
+)
+from tests.features.helpers import LAKERS, NUGGETS, context_of, eastern
 
 GAME = Game(
     "0022500615",
@@ -24,8 +36,8 @@ GAME = Game(
 )
 
 
-def context(*values: Value) -> Context:
-    return Context(GAME, eastern(date(2026, 1, 20), 17), "fs_test", 1, values)
+def context(*held: Value | Given) -> Context:
+    return context_of(GAME, eastern(date(2026, 1, 20), 17), held)
 
 
 # Denver, at home, scores 114 and allows 109 for each 100 possessions and plays at 102. The Lakers
@@ -124,7 +136,7 @@ def roster(
     return values
 
 
-def minutes(*values: Value, full_strength: bool = False) -> dict[int, float]:
+def minutes(*values: Value | Given, full_strength: bool = False) -> dict[int, float]:
     """Each player's minutes. The tests of the scaling start every player from his recent minutes,
     which is the baseline with ``full_strength`` off."""
     made = player_minutes(context(*values), full_strength=full_strength)
@@ -272,8 +284,8 @@ def test_no_shift_takes_a_player_past_his_ceiling_or_below_a_minute() -> None:
 
 def test_the_chance_of_entering_by_rank_takes_the_place_of_a_players_own_share() -> None:
     # The eighth man has entered half his games, and the league's chance for one like him is a quarter.
-    by_rank = [
-        Value("B1", enters_at(1, "50_to_74"), number=0.25),
+    by_rank: list[Value | Given] = [
+        tables.given("B1", EntryChances({(1, "50_to_74"): Estimate(0.25, 100.0)}, {})),
         Value("B1", "standing_minutes", team_id=LAKERS, player_id=8, number=5.0),
         Value("B1", "standing_share", team_id=LAKERS, player_id=8, number=0.5),
     ]
@@ -506,3 +518,29 @@ def test_targets_past_what_the_game_holds_leave_the_others_none() -> None:
 def test_a_minutes_override_is_no_part_of_step_1_3a() -> None:
     plain = minutes(*roster())
     assert minutes(*roster(), manual("cap", 1, 16.0), manual("target", 2, 38.0)) == plain
+
+
+def test_a_games_minutes_are_worked_out_once_for_a_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    worked: list[tuple[bool, bool]] = []
+    real = baseline._worked_minutes
+
+    def counted(context: Context, *, full_strength: bool, margin: bool) -> tuple[PlayerMinutes, ...]:
+        worked.append((full_strength, margin))
+        return real(context, full_strength=full_strength, margin=margin)
+
+    monkeypatch.setattr(baseline, "_worked_minutes", counted)
+    spread = Value("I1", "margin_spread", number=12.0)
+    weight = Value("I4", "weight", number=1.0)
+    made = context(*ANCHORS, spread, weight, *roster(full=30.0))
+    first = player_minutes(made)
+    # The scores, the lines and the ranges all start from the same minutes.
+    assert team_scores(made) is not None and margin_bands(made) is not None
+    assert len(player_lines(made)) == len(player_ranges(made)) == len(first)
+    assert sorted(worked) == sorted(set(worked)) and (True, True) in worked
+    # Each caller has a list of its own, so one that changes its list changes nobody else's.
+    again = player_minutes(made)
+    assert again == first and again is not first
+    # Step 1.3a's minutes are other minutes, and another context starts again.
+    player_minutes(made, full_strength=False)
+    player_minutes(replace(made, values=made.values[:-1]))
+    assert worked.count((False, True)) == 1 and worked.count((True, True)) == 2

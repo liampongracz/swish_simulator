@@ -23,13 +23,15 @@ toward it.
 
 **The spread of each count** is the league's, fitted each Monday on the lines of this season and
 last: how far each count fell from the player's minutes in the game times his rate as it stood
-before that game, worked out through the same three layers from his earlier games alone.
+before that game, worked out through the same three layers from his earlier games alone. The
+spreads are given whole, as the table ``CountSpreads``.
 
-**Two more things the range of a count takes**, each the league's and fitted the same Monday:
+**Two more things the range of a count takes**, each the league's, fitted the same Monday and in
+the same table:
 
 - How many points are made at a time. A point comes with a free throw, a two or a three, so a low
-  scorer has none far more often than a count made one at a time would. ``points_in_ones``,
-  ``points_in_twos`` and ``points_in_threes`` are the shares of the league's makes worth each.
+  scorer has none far more often than a count made one at a time would. ``points_made_in`` is the
+  shares of the league's makes worth each.
 - The lift of each count: how much faster than his minutes a player's count grows when he plays
   more than he has been playing. A count that grew just as his minutes did would have a lift of
   none. With a lift of 0.3, a player who plays twice his usual minutes does 2 to the power of 1.3
@@ -48,6 +50,7 @@ from swish.features.arithmetic import Tally, games_ago, layered, recency_weights
 from swish.features.context import Value
 from swish.features.define import Asked, feature
 from swish.features.known import refit_day
+from swish.features.tables import Given, Table
 
 # The statistics a rate is given for, in the order the statements below give their counts.
 STATS = ("points", "rebounds", "assists", "threes", "steals", "blocks", "turnovers")
@@ -93,32 +96,9 @@ AGE_PRIOR = "age_prior"
 ROLE_PRIOR = "role_prior"
 
 
-def spread_of(stat: str) -> str:
-    """The name of the value that gives how far one statistic's counts fall from their average, for
-    each one expected."""
-    return f"{stat}_spread"
-
-
-def growth_of(stat: str) -> str:
-    """The name of the value that gives how much that grows with the number expected."""
-    return f"{stat}_spread_growth"
-
-
 def rate_of(stat: str) -> str:
     """The name of the value that gives one statistic's rate."""
     return f"{stat}_per_minute"
-
-
-def in_of(stat: str, size: str) -> str:
-    """The name of the value that gives the share of one statistic's makes that are worth one of
-    ``AT_A_TIME``."""
-    return f"{stat}_in_{size}"
-
-
-def lift_of(stat: str) -> str:
-    """The name of the value that gives how much faster than his minutes one statistic's count
-    grows when a player plays more than usual."""
-    return f"{stat}_lift"
 
 
 def past_usual(minutes: np.ndarray | float, usual: np.ndarray | float) -> np.ndarray:
@@ -141,10 +121,23 @@ def carried_of(stat: str) -> str:
     return f"{stat}_carried"
 
 
-def level_of(stat: str) -> str:
-    """The name of the value age (P1) gives the league for one statistic: what every player's rate
-    this season starts from before his own of last season is added, as a multiple of the league's."""
-    return f"{stat}_level"
+@dataclass(frozen=True)
+class Level:
+    """What every player's rate in one statistic starts from this season before his own of last
+    season is added, as a multiple of the league's rate. ``pairs`` is the number of pairs of
+    seasons it was fitted on."""
+
+    level: float
+    pairs: int
+
+
+@dataclass(frozen=True)
+class AgeLevels(Table):
+    """The table of age (P1): the level of each statistic, by the statistic. It is the league's,
+    from every pair of seasons that was over before this season began. It is defined here because
+    P1's module takes the statistics from this one."""
+
+    by_stat: dict[str, Level]
 
 
 def aged(last: Tally, share: float, start: float) -> Tally:
@@ -215,6 +208,19 @@ class Spread:
     growth: float
     lines: int
     lift: float = 0.0
+
+
+@dataclass(frozen=True)
+class CountSpreads(Table):
+    """C12's table of how far counts fall from what was expected, the league's as of a Monday.
+
+    ``by_stat`` is the spread of each statistic, by the statistic. One the league has too few lines
+    to fit isn't in it. A spread's ``lift`` is 0 where the registry has ``lifts`` off.
+    ``points_made_in`` is the shares of the league's makes worth one, two and three points, in the
+    order of ``AT_A_TIME``. It is None where the registry has ``lumps`` off, or before any make."""
+
+    by_stat: dict[str, Spread]
+    points_made_in: tuple[float, ...] | None
 
 
 def fit_spread(expected: np.ndarray, counts: np.ndarray) -> Spread | None:
@@ -429,7 +435,7 @@ def _makes(asked: Asked) -> tuple[float, ...] | None:
         *(k_of(stat) for stat in STATS),
     ),
 )
-def box_rates(asked: Asked) -> Iterator[Value]:
+def box_rates(asked: Asked) -> Iterator[Value | Given]:
     """Per-minute box rates: what each player on the two rosters does for each minute he plays.
 
     ``points_per_minute``, and the same for rebounds, assists, threes, steals, blocks and turnovers,
@@ -449,27 +455,25 @@ def box_rates(asked: Asked) -> Iterator[Value]:
     (P1) says: the league's rate times the statistic's level, plus his own times the share a player
     of his age carries.
 
-    Where the registry has ``spreads`` in use there are the league's ``points_spread`` and
-    ``points_spread_growth``, and the same for each other statistic, fitted each Monday: the squared
-    miss of a count expected to be m is ``spread * m + growth * m**2`` on average. The baseline draws
-    each count from them for its range.
+    Where the registry has ``spreads`` in use there is the table ``CountSpreads``, the league's,
+    fitted each Monday. It has each statistic's spread and its growth: the squared miss of a count
+    expected to be m is ``spread * m + growth * m**2`` on average. The baseline draws each count
+    from them for its range.
 
-    Where it also has ``lifts`` in use there is the league's ``points_lift``, and the same for each
-    other statistic: a player who plays x times his usual minutes does x to the power of one plus
-    the lift times his usual count, and the spread is of the misses from that. Where it has
-    ``lumps`` in use there are ``points_in_ones``, ``points_in_twos`` and ``points_in_threes``: the
-    shares of the league's makes that are free throws, twos and threes.
+    Where it also has ``lifts`` in use the table has each statistic's lift: a player who plays x
+    times his usual minutes does x to the power of one plus the lift times his usual count, and the
+    spread is of the misses from that. Where it has ``lumps`` in use the table has the shares of
+    the league's makes that are free throws, twos and threes.
     """
     if asked.tuned(SPREADS) != 0:
-        for stat, fitted in zip(STATS, _spreads(asked) or (), strict=False):
-            if fitted is not None:
-                yield asked.value(spread_of(stat), fitted.per_count, sample=float(fitted.lines))
-                yield asked.value(growth_of(stat), fitted.growth, sample=float(fitted.lines))
-                if asked.tuned(LIFTS) != 0:
-                    yield asked.value(lift_of(stat), fitted.lift, sample=float(fitted.lines))
+        spreads = {
+            stat: fitted
+            for stat, fitted in zip(STATS, _spreads(asked) or (), strict=False)
+            if fitted is not None
+        }
         makes = _makes(asked) if asked.tuned(LUMPS) != 0 else None
-        for size, of_makes in zip(AT_A_TIME, makes or (), strict=False):
-            yield asked.value(in_of("points", size), of_makes)
+        if spreads or makes is not None:
+            yield asked.table(CountSpreads(spreads, makes))
     season, half_life = asked.game.season, asked.settings.half_life_games
     prior_k, ks = asked.tuned(PRIOR_K), [asked.tuned(k_of(stat)) for stat in STATS]
     # What rookies at a player's draft slot did, as a multiple of the league's rate, by player and
@@ -492,13 +496,15 @@ def box_rates(asked: Asked) -> Iterator[Value]:
             if given.number is not None:
                 roles[given.player_id][given.name] = given.number
     # The share of last season's rate each player carries, by player and by the value's name, and
-    # the level each statistic starts from, by its name.
+    # the level each statistic starts from, by the statistic.
     carried: dict[int | None, dict[str, float]] = defaultdict(dict)
+    levels: dict[str, Level] = {}
     if asked.tuned(AGE_PRIOR) != 0:
         for given in asked.built["P1"]:
             if given.number is not None:
                 carried[given.player_id][given.name] = given.number
-    levels = carried[None]
+        age_levels = asked.table_of("P1", AgeLevels)
+        levels = {} if age_levels is None else age_levels.by_stat
     league = _league(asked)
     players = _lines_of_the_day(asked).get(asked.game.game_id, {})
     for (team_id, player_id), games in sorted(players.items()):
@@ -509,9 +515,9 @@ def box_rates(asked: Asked) -> Iterator[Value]:
             last = tally([game.counts[place] for game in before], [game.minutes for game in before])
             this = tally([game.counts[place] for game in now], [game.minutes for game in now], weights)
             first = None if league is None else league[place]
-            share, level = carried[player_id].get(carried_of(stat)), levels.get(level_of(stat))
+            share, level = carried[player_id].get(carried_of(stat)), levels.get(stat)
             if first is not None and share is not None and level is not None:
-                last = aged(last, share, level * first)
+                last = aged(last, share, level.level * first)
             multiple = slots[player_id].get(times_league_of(stat))
             if first is not None and multiple is not None and not before:
                 first *= multiple

@@ -54,8 +54,8 @@ docs/decisions/2026-12-09-the-role-cluster.md.
    thinner season: the later season's multiple is a level, plus the earlier season's times a
    number that has a step for each year of his age from ``PRIME_AGE`` and a step where the earlier
    season was his first.
-3. A player on tonight's rosters is given that number at his own age, and the league is given the
-   level.
+3. A player on tonight's rosters is given that number at his own age, and the levels are given
+   whole, as the table ``AgeLevels``.
 
 **How a role's rates are worked out (P4):**
 
@@ -77,10 +77,11 @@ from datetime import date
 from typing import Any
 
 from swish.features import fits, queries
-from swish.features.box_rates import STATS, carried_of, level_of, times_league_of
+from swish.features.box_rates import STATS, AgeLevels, Level, carried_of, times_league_of
 from swish.features.context import Value
 from swish.features.define import Asked, feature
 from swish.features.known import refit_day
+from swish.features.tables import Given
 
 # A player's rates are read from this season's games and last season's, which count for half.
 SEASONS = 2
@@ -566,7 +567,7 @@ def age_lines(asked: Asked) -> tuple[AgeLine, ...] | None:
 
 
 @feature("P1")
-def age_and_experience(asked: Asked) -> Iterator[Value]:
+def age_and_experience(asked: Asked) -> Iterator[Value | Given]:
     """Age and experience: how old each player on the two rosters is, how many seasons he has
     behind him, and how much of last season's rates a player like him carries into this one.
 
@@ -576,16 +577,22 @@ def age_and_experience(asked: Asked) -> Iterator[Value]:
 
     Each also has ``points_carried``, and the same for the other six statistics: the share of his
     rate last season, as a multiple of the league's, that players of his age have carried into the
-    next season, with more for one whose last season was his first. With them the league has
-    ``points_level`` and the rest: what every player's rate starts from before his own is added.
-    A player's rate this season is expected to be the league's rate times the level, plus his rate
-    last season times the share. They come from every pair of seasons on file that was over before
-    this season began. The sample is the number of those pairs.
+    next season, with more for one whose last season was his first. With them is the table
+    ``AgeLevels``, the league's: the level of each statistic, which is what every player's rate
+    starts from before his own is added. A player's rate this season is expected to be the league's
+    rate times the level, plus his rate last season times the share. They come from every pair of
+    seasons on file that was over before this season began. The sample is the number of those pairs.
     """
     lines = age_lines(asked)
     if lines is not None:
-        for stat, line in zip(STATS, lines, strict=True):
-            yield asked.value(level_of(stat), round(line.level, fits.DECIMALS), sample=float(line.pairs))
+        yield asked.table(
+            AgeLevels(
+                {
+                    stat: Level(round(line.level, fits.DECIMALS), line.pairs)
+                    for stat, line in zip(STATS, lines, strict=True)
+                }
+            )
+        )
     for team_id, player_id, birth_date, seasons, second in asked.known.rows(
         queries.AGES_OF_ROSTERS, [asked.game.game_id]
     ):

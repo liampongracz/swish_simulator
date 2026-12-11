@@ -26,6 +26,12 @@ B10), position in the prior of a shift (`position_weight` on B4), and a starter'
 projected five (`projected_role` on B2). The team's usual minutes by position (B5) is dropped, so no
 context has it and the baseline doesn't hold the minutes to it.
 Nothing is fitted here yet: the anchors and the chance of playing are fitted in `swish.features`.
+What a feature fits across the league comes to a model whole, as a table asked for by its class:
+`context.table("B1", EntryChances)` is the league's chance of entering, and None where the registry
+has it switched off. A game's minutes, its scores, the chances of playing and the confirmed fives
+are each worked out once for a context, whichever of the scores, the lines and the ranges asks
+first. Both are in
+[tables for what the league fits](../../../docs/decisions/2026-12-11-tables-for-what-the-league-fits.md).
 The choices made are in [the team anchors](../../../docs/decisions/2026-12-05-the-team-anchors.md),
 [minutes](../../../docs/decisions/2026-12-06-minutes.md),
 [who starts](../../../docs/decisions/2026-12-07-who-starts.md),

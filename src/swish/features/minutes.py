@@ -22,7 +22,7 @@ baseline in ``swish.models`` makes each player's minutes of them, scaled to the 
 import math
 from collections import defaultdict, deque
 from collections.abc import Iterable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from itertools import groupby
 
@@ -42,6 +42,7 @@ from swish.features.context import Value
 from swish.features.define import Asked, feature, tuning_of
 from swish.features.known import refit_day
 from swish.features.player_profile import NO_POSITION, POSITIONS, overlap, positions
+from swish.features.tables import Given, Table
 
 # A player's minutes are read from this season's games and last season's.
 SEASONS = 2
@@ -85,7 +86,7 @@ CLOSE = "under_10"
 # The ranks at which the margin moves a player's chance of entering, in groups by where each starts.
 # Above them a player nearly always enters, whatever the margin.
 DEEP_RANKS = ((9, "9_to_10"), (11, "11_to_12"), (13, "13_or_more"))
-_ENTERS_MORE, _MARGIN_SHARE = "likelier_", "margin_share_"
+_MARGIN_SHARE = "margin_share_"
 # How far a player's minutes fall from what was expected of him is given by how many were expected,
 # in bands named by the minutes in them, and at these percents of the games, lowest first: every
 # fifth from the 5th to the 95th, and each one below and above those. A night cut short or run long
@@ -100,11 +101,9 @@ MISS_LEAST_GAMES = 20
 # B1's tuned number the misses are multiplied by. The baseline's minutes miss by less than the last
 # five games' mean does.
 MISS_SCALE = "miss_scale"
-_MISS = "miss_"
 # B2's tuned number for whether the baseline takes a player's role from the projected five, and the
 # name of the value that says so.
 PROJECTED_ROLE = "projected_role"
-_ENTERS = "enters_"
 # B2. A team's usual starter is a player who started this share or more of the games he entered, the
 # recent ones counting most.
 USUAL_SHARE = 0.5
@@ -181,12 +180,6 @@ def in_order(players: Iterable[tuple[int, Standing | None]]) -> list[tuple[int, 
     )
 
 
-def enters_at(rank: int, band: str) -> str:
-    """The name of B1's value for one rank and band: the chance that such a player enters a game he
-    is available for. Ranks past ``ENTRY_RANKS`` are counted with it."""
-    return f"{_ENTERS}{band}_at_{min(rank, ENTRY_RANKS)}"
-
-
 def margin_names() -> tuple[str, ...]:
     """The bands of a game's final margin, closest first."""
     return (CLOSE, *(name for _, name in MARGIN_BANDS))
@@ -208,12 +201,6 @@ def miss_band(minutes: float) -> str:
     return miss_names()[sum(1 for start, _ in MISS_BANDS if start <= minutes)]
 
 
-def miss_at(band: str, percent: int) -> str:
-    """The name of the value that gives how far the minutes of a player expected to play that many
-    fall from them, at one percent of the games."""
-    return f"{_MISS}{band}_at_{percent:02d}"
-
-
 def deep_group(rank: float) -> str | None:
     """The group of ``DEEP_RANKS`` a rank is in, or None above them."""
     found = None
@@ -223,33 +210,10 @@ def deep_group(rank: float) -> str | None:
     return found
 
 
-def enters_more(group: str, margin_name: str) -> str:
-    """The name of the value that says how much likelier a player of one group of ranks is to enter
-    a game that ends in one band of margin."""
-    return f"{_ENTERS_MORE}{group}_in_{margin_name}"
-
-
-def more_of(name: str) -> tuple[str, str] | None:
-    """The group of ranks and the band of margin a value named by ``enters_more`` is for, or None
-    for any other name."""
-    if not name.startswith(_ENTERS_MORE):
-        return None
-    group, _, margin_name = name.removeprefix(_ENTERS_MORE).partition("_in_")
-    return group, margin_name
-
-
 def margin_share(margin_name: str) -> str:
     """The name of the value that gives the share of his minutes a player plays in a game that ends
     in one band of margin."""
     return f"{_MARGIN_SHARE}{margin_name}"
-
-
-def entry_of(name: str) -> tuple[int, str] | None:
-    """The rank and the band a value of B1 is about, from the value's name. None for any other."""
-    if not name.startswith(_ENTERS):
-        return None
-    band, _, rank = name.removeprefix(_ENTERS).rpartition("_at_")
-    return int(rank), band
 
 
 @dataclass(frozen=True)
@@ -318,15 +282,56 @@ def high_end(minutes: Sequence[float]) -> float | None:
 
 
 @dataclass(frozen=True)
-class _Entry:
-    """What the fit of who enters gives: the chance of entering by rank and band, and how much
-    likelier a player of each group of deep ranks is to enter by the band of the game's final margin."""
+class EntryChances(Table):
+    """B1's table of who enters, the league's as of a Monday.
 
-    table: dict[tuple[int, str], Estimate]
+    ``by_rank`` is the chance that a player enters a game he is available for, by his rank by
+    standing among the teammates available, from 1 to ``ENTRY_RANKS``, and the band of his share of
+    games entered. ``likelier`` is how many times likelier than usual a player of a group of deep
+    ranks has been to enter a game that ended in a band of margin, by the group and the band. It is
+    empty where the registry has ``enter_by_margin`` off. Each rate has the player-games behind it
+    as its sample."""
+
+    by_rank: dict[tuple[int, str], Estimate]
     likelier: dict[tuple[str, str], Estimate]
 
+    def at(self, rank: int, band: str) -> float | None:
+        """The chance of entering at one rank for one band. Ranks past ``ENTRY_RANKS`` are counted
+        with it. None where the league had no such player."""
+        found = self.by_rank.get((min(rank, ENTRY_RANKS), band))
+        return None if found is None else found.rate
 
-def _fit_entry(asked: Asked) -> _Entry:
+    def times(self, group: str, margin_name: str) -> float:
+        """How many times likelier a player of one group of ranks is to enter a game that ends in
+        one band of margin: 1 where the table doesn't say."""
+        found = self.likelier.get((group, margin_name))
+        return 1.0 if found is None else found.rate
+
+
+@dataclass(frozen=True)
+class Misses:
+    """How far the minutes of the players expected to play a band of minutes fell from them: the
+    number of games in the band, and the miss at each of ``MISS_PERCENTS``, lowest first."""
+
+    games: int
+    at: tuple[float, ...]
+
+
+@dataclass(frozen=True)
+class MinutesMisses(Table):
+    """B1's table of how far a player's minutes fall from what was expected of him, the league's as
+    of a Monday, by band of expected minutes. A band with too few games isn't in it."""
+
+    bands: dict[str, Misses]
+
+    def of(self, minutes: float) -> tuple[float, ...] | None:
+        """The misses of a player expected to play ``minutes``, at each of ``MISS_PERCENTS``. None
+        where his band isn't in the table."""
+        found = self.bands.get(miss_band(minutes))
+        return None if found is None else found.at
+
+
+def _fit_entry(asked: Asked) -> EntryChances:
     """The chance that a player enters a game he is available for, by his rank among the teammates
     available that night and the band of his share of games entered, over the league's games of this
     season and last before the latest Monday.
@@ -398,7 +403,7 @@ def _fit_entry(asked: Asked) -> _Entry:
                 likelier[group, margin_name] = Estimate(
                     round(rate.rate / usual, fits.DECIMALS), round(rate.sample, fits.DECIMALS)
                 )
-    return _Entry(found, likelier)
+    return EntryChances(found, likelier)
 
 
 def quantile(ordered: Sequence[float], share: float) -> float:
@@ -410,7 +415,7 @@ def quantile(ordered: Sequence[float], share: float) -> float:
     return ordered[low] + (place - low) * (ordered[high] - ordered[low])
 
 
-def _fit_misses(asked: Asked) -> dict[str, tuple[int, tuple[float, ...]]]:
+def _fit_misses(asked: Asked) -> MinutesMisses:
     """How far a player's minutes fell from what was expected of him, by band of expected minutes,
     over the league's games of this season and last before the latest Monday: the number of games in
     the band, and the miss at each of ``MISS_PERCENTS``.
@@ -433,18 +438,18 @@ def _fit_misses(asked: Asked) -> dict[str, tuple[int, tuple[float, ...]]]:
         if len(misses) >= MISS_LEAST_GAMES:
             middle = sum(misses) / len(misses)
             ordered = sorted(miss - middle for miss in misses)
-            found[band] = (
+            found[band] = Misses(
                 len(misses),
                 tuple(
                     round(scale * quantile(ordered, percent / 100), fits.DECIMALS)
                     for percent in MISS_PERCENTS
                 ),
             )
-    return found
+    return MinutesMisses(found)
 
 
 @feature("B1", tuned=("offseason_games", ENTER_BY_RANK, ENTRY_K, ENTER_BY_MARGIN, MISS_SCALE))
-def recent_minutes(asked: Asked) -> Iterator[Value]:
+def recent_minutes(asked: Asked) -> Iterator[Value | Given]:
     """Recent minutes: how long each player on the two rosters has been playing, and how often.
 
     ``minutes`` is the recency-weighted mean of his minutes in the games he entered, of this season
@@ -457,32 +462,31 @@ def recent_minutes(asked: Asked) -> Iterator[Value]:
     Where the registry has ``enter_by_rank`` in use, there is also what the chance of entering is
     made of. ``standing_minutes`` is a player's minutes a game over the last ``ENTRY_GAMES`` games he
     was available for, a game he didn't enter counting as none, and ``standing_share`` the share of
-    them he entered. ``enters_<band>_at_<rank>`` is the league's, fitted each Monday: the chance that
-    a player in that band of share, at that rank by standing among the teammates available, enters.
+    them he entered. With them is the table ``EntryChances``, the league's, fitted each Monday: the
+    chance that a player in a band of share, at a rank by standing among the teammates available,
+    enters.
 
-    Where it also has ``enter_by_margin`` in use, ``likelier_<ranks>_in_<margin>`` is how many times
-    likelier than usual a player at those ranks has been to enter a game that ended that far apart:
-    a bench empties in a blowout. It is given for the ranks from 9 down, and is the league's.
+    Where it also has ``enter_by_margin`` in use, the table says how many times likelier than usual
+    a player at the ranks from 9 down has been to enter a game that ended that far apart: a bench
+    empties in a blowout.
 
-    ``miss_<minutes>_at_<percent>`` is the league's too, fitted each Monday: how far the minutes of
-    a player expected to play that many fell from them, at that percent of the games, lowest first.
+    The table ``MinutesMisses`` is the league's too, fitted each Monday: how far the minutes of a
+    player expected to play that many fell from them, at each percent of the games, lowest first.
     The baseline draws a player's minutes from it for the range of each statistic. It is left out
     where ``miss_scale`` is 0.
     """
     game, k = asked.game, fits.penalty_of(asked)
     if asked.tuned(MISS_SCALE) != 0:
         key = ("minutes misses", game.season, asked.tuned(MISS_SCALE))
-        for band, (games, misses) in sorted(asked.known.weekly(key, lambda: _fit_misses(asked)).items()):
-            for percent, miss in zip(MISS_PERCENTS, misses, strict=True):
-                yield asked.value(miss_at(band, percent), miss, sample=float(games))
+        misses = asked.known.weekly(key, lambda: _fit_misses(asked))
+        if misses.bands:
+            yield asked.table(misses)
     if asked.tuned(ENTER_BY_RANK) != 0:
         key = ("entry by rank", game.season, asked.tuned(ENTRY_K))
         fitted = asked.known.weekly(key, lambda: _fit_entry(asked))
-        for (rank, band), chance in sorted(fitted.table.items()):
-            yield asked.value(enters_at(rank, band), chance.rate, sample=chance.sample)
-        if asked.tuned(ENTER_BY_MARGIN) != 0:
-            for (group, margin_name), times in sorted(fitted.likelier.items()):
-                yield asked.value(enters_more(group, margin_name), times.rate, sample=times.sample)
+        if fitted.by_rank:
+            by_margin = asked.tuned(ENTER_BY_MARGIN) != 0
+            yield asked.table(fitted if by_margin else replace(fitted, likelier={}))
         for player in _tonight(asked):
             stood = standing([line.minutes for line in player.lines if line.was_available])
             for name, number in (

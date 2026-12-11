@@ -12,10 +12,11 @@ import pytest
 
 from swish.common import EASTERN, FeatureSettings, FeaturesSettings, Paths
 from swish.db import load_seeds, migrate, transaction, visit
-from swish.features import Value, define, known, queries
+from swish.features import Context, Game, Value, define, known, queries
 from swish.features import registry as registry_module
 from swish.features.define import Asked, Build, Definition
 from swish.features.queries import KnownView
+from swish.features.tables import Given
 from swish.parsers.builders import schedule_context
 from tests.helpers import REPO_ROOT, repo_paths
 
@@ -28,6 +29,19 @@ HOME_OF = {LAKERS: 1000069, NUGGETS: 1000046, KNICKS: 30, CELTICS: 17, BULLS: 66
 LOADED = datetime(2026, 12, 1, 12, tzinfo=UTC)
 # The columns every loaded row ends with: where it came from and when it was written.
 _FROM = ("nba_stats", 1, 1, LOADED)
+
+
+def context_of(game: Game, cutoff: datetime, held: Iterable[Value | Given], *, stage: int = 1) -> Context:
+    """A context made by hand, of values and of tables given with ``swish.features.tables.given``."""
+    held = tuple(held)
+    return Context(
+        game,
+        cutoff,
+        "fs_test",
+        stage,
+        tuple(one for one in held if isinstance(one, Value)),
+        tuple(one for one in held if isinstance(one, Given)),
+    )
 
 
 def eastern(day: date, hour: int, minute: int = 0, second: int = 0) -> datetime:

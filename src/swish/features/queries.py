@@ -324,7 +324,8 @@ def _file(path: str) -> str:
     return "'" + path.replace("'", "''") + "'"
 
 
-def write_values(file: str) -> str:
+def write_values(file: str, tables: str) -> str:
+    """Write a context's values to a file, with the tables it names as text in the file's metadata."""
     return f"""
         COPY (
             SELECT
@@ -338,12 +339,16 @@ def write_values(file: str) -> str:
                 CAST(text AS VARCHAR) AS text,
                 CAST(sample AS DOUBLE) AS sample
             FROM rows
-        ) TO {_file(file)} (FORMAT PARQUET)
+        ) TO {_file(file)} (FORMAT PARQUET, KV_METADATA {{tables: {_file(tables)}}})
     """
 
 
 READ_VALUES = """
     SELECT feature, name, team_id, player_id, number, text, sample FROM read_parquet(?)
+"""
+
+READ_TABLES_NAMED = """
+    SELECT decode(value) FROM parquet_kv_metadata(?) WHERE decode(key) = 'tables'
 """
 
 # The builder.

@@ -43,6 +43,8 @@ as well: A2's adjustment for each team, position in B4's prior, and a starter's 
 projected five in B2. I1's k and C12's are tuned on 2022-23 to 2024-25. The numbers of I2, G4, I3
 and I4 are starting values still. The code review of stage 1 and what was done about it is in
 [the code review of stage 1](../../../docs/decisions/2026-12-10-the-code-review-of-stage-1.md).
+How a context holds what a feature fits across the league, which is the layout stage 2 builds on, is
+in [tables for what the league fits](../../../docs/decisions/2026-12-11-tables-for-what-the-league-fits.md).
 The choices made while building are in
 [the feature builder's frame](../../../docs/decisions/2026-12-05-the-feature-builders-frame.md),
 [building the rosters](../../../docs/decisions/2026-12-05-building-the-rosters.md),
@@ -64,6 +66,7 @@ registry = read_registry(runtime.settings.features)
 with visit(runtime.paths) as db:
     context = build_context(db, runtime.paths, registry, "0022500615", cutoff)
 context.of("G1")  # the values of one feature
+context.table("B1", EntryChances)  # a table one feature fitted across the league, or None
 context.hash  # a name for exactly this context
 ```
 
@@ -81,9 +84,19 @@ context.hash  # a name for exactly this context
   features are built, and each one's stage, version, half-life, k and tuned numbers. Change any of
   those and the ID changes. Change only words and it doesn't. The first build with a new set writes its
   row in `model.feature_sets`.
+- **A context holds values and tables.** A value is about the game, one team or one player. A table
+  is what a feature fitted across the league as of Monday, given whole as a typed object: B1's
+  chances of entering and misses of minutes, C12's spreads, the effects of G1 to G3 and P1's levels.
+  A model asks for a table by its feature and its class, and gets None where the registry has the
+  fit switched off.
 - **A context is cached** as a Parquet file under `data/<env>/features/<feature set>/<season>/<game>/`,
   named for its cutoff and stage. The next build of the same game, cutoff, set and stage reads it back.
-- **The same inputs give the same context**, to the last digit: the same values and the same hash.
+  The file holds the values and names the tables. A table is kept once, under
+  `data/<env>/features/<feature set>/tables/`, for every game of the week that names it.
+- **The same inputs give the same context**, to the last digit: the same values, the same tables and
+  the same hash.
+- **What is made of a context is worked out once.** `context.once` remembers it with the context, so
+  the baseline's scores, lines and ranges all read one pass over a game's minutes.
 - **Through one reader, a feature of a game is worked out once for each tuning.** A backtest opens one
   reader for a night's games and may build each game under several registries. A fit over the
   league's games is kept for the whole night, and a feature's values for a game are kept for as long
@@ -92,15 +105,16 @@ context.hash  # a name for exactly this context
   fits, and `Known.weekly` works a fit out once for the week.
 - **No feature reads the market or past the cutoff, and a check holds it.** The leak check works a
   game's features out three times on a scratch copy of the database: as it came, with the odds tables
-  emptied, and with everything learned after the cutoff taken out. A value that changes is a leak. It
-  covers every feature the registry builds, without a list of its own.
+  emptied, and with everything learned after the cutoff taken out. A value that changes is a leak,
+  and so is any number of a table. It covers every feature the registry builds, without a list of
+  its own.
 
 ## The commands
 
 | Command | What it does |
 | --- | --- |
 | `swish features registry` | Lists every feature the registry declares, with its stage, status, version and tuning, and names the feature set they make. Says where the registry and the code differ. Changes nothing. |
-| `swish features build GAME_ID --at "2026-12-05 17:00"` | Builds one game's features as they stood at a cutoff and says how many values each feature gave, how many are missing, and the context's hash. The time is Eastern unless it carries a zone. `--values` prints every value, `--stage` builds for stage 2 or 3, and `--fresh` works the values out again and replaces the saved file. Writes the feature set's row the first time. |
+| `swish features build GAME_ID --at "2026-12-05 17:00"` | Builds one game's features as they stood at a cutoff and says how many values and tables each feature gave, how many values are missing, and the context's hash. The time is Eastern unless it carries a zone. `--values` prints every value and every entry of every table, `--stage` builds for stage 2 or 3, and `--fresh` works the values out again and replaces the saved file. Writes the feature set's row the first time. |
 | `swish features leaks --at "2026-11-20 17:00"` | Checks on real games that no feature reads the market or past a cutoff. It takes the games of the cutoff's day that hadn't tipped, or the game IDs you give, and says what it took out of its scratch copy and each value that changed. Pick a cutoff some weeks back, so there is something later to take out. It ends with an error if a value changed. The database is only copied, and nothing is saved. |
 | `swish features update` | The daily update, which is the morning chain's step once it is switched on. Builds the features of each of today's games that hasn't tipped, as known now, works out the week's fits afresh and keeps them on disk for the day's runs, says how long that took, and then replaces the working copy as `swish db copy` does. Takes a day, `--at` for another cutoff and `--no-copy`. Safe to run twice. |
 
@@ -110,6 +124,9 @@ Run them from the working clone, where they read and write the dev database and 
 
 1. Write its function in the module of its group, marked `@feature("B1")`. It is handed an `Asked`: the
    game, the cutoff, the reader and its own entry of the registry. It gives values with `asked.value`.
+   What it fits across the league it gives whole, as a table: a frozen dataclass with `Table` as its
+   base, defined in the same module and given with `asked.table`. A key belongs in a table's
+   dictionary and never in a value's name.
 2. Put its statements in `queries.py`. They may name the reader's views (`known_games`,
    `known_player_games` and the rest) and nothing else. If it needs history the reader doesn't have,
    add a view to `KNOWN_VIEWS` there, with the cutoff rule in it, and a test of its boundary in
@@ -131,26 +148,30 @@ Run them from the working clone, where they read and write the dev database and 
    it is the same for every game of a season read in that week. Keep everything that depends on tonight's game out of the fit.
 5. Declare it in `config/features.toml`, with its purpose written before it is tested, and every view
    it reads under `sources`.
-6. When its code later changes what it gives, raise its `version`.
+6. When its code later changes what it gives, in values or in tables, raise its `version`. Raise it
+   too when a table's class is renamed or its fields change: a saved table of the old shape can't be
+   read back, and the contexts that name it are built again.
 
 The leak test needs nothing added: it runs on every feature the registry builds.
 
 A value is a number, a word or both missing, about the game, one team or one player. A rate carries
 its effective sample size beside it. A value that can't be worked out is given as missing and never as
-zero.
+zero. A table holds plain things: numbers, words, dates, tuples, sets, dictionaries and other frozen
+dataclasses. A table with nothing in it isn't given.
 
 ## The modules
 
 | Module | What it holds |
 | --- | --- |
 | `builder.py` | `build_context`, the entry point, and `live_context`, the same for a live run with the week's fits read from where the update kept them. |
-| `leaks.py` | The leak check: the scratch copy, what it forgets and the values that changed. |
+| `leaks.py` | The leak check: the scratch copy, what it forgets, and the values and the entries of tables that changed. |
 | `known.py` | `Known`, the reader, and the rule for when a game's result counts as known. |
 | `queries.py` | Every SQL statement: the reader's views, the statements the features run, and the leak check's rules for what each table learned after a cutoff. |
 | `registry.py` | The registry held against the code, the feature set's ID and its row. |
-| `define.py` | `@feature` and `Asked`: how a feature's code is written down. |
-| `context.py` | `Context`, `Game` and `Value`, and the context's hash. |
-| `cache.py` | Reading and writing a context's Parquet file. |
+| `define.py` | `@feature` and `Asked`: how a feature's code is written down, and how it gives a value or a table. |
+| `context.py` | `Context`, `Game` and `Value`, the context's hash, and `Context.once` for what is made of a context. |
+| `tables.py` | `Table`, the base of what a feature fits across the league, a table's digest and its entries, and where a table is kept. |
+| `cache.py` | Reading and writing a context's Parquet file, and the tables it names. |
 | `kept.py` | `KeptFits`: the week's fits on disk, a folder for each feature set and each Monday, for the builds of a live day. |
 | `update.py` | `update`: the daily update. It builds the context of each of the day's games that hasn't tipped and keeps the week's fits those builds work out. |
 | `arithmetic.py` | What every rate shares: recency weights, shrinkage toward a prior, the effective sample size, layered priors, the spread and the garbage-time rule. It reads nothing. |

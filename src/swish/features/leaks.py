@@ -10,7 +10,8 @@ against each other. Each game's features are worked out three times on a scratch
 3. with everything learned after the cutoff taken out as well: results, box scores, reports, lineups
    and roster moves. A feature that differs now reads past the cutoff.
 
-A feature that passes gives the same values all three times.
+A feature that passes gives the same values all three times, and the same tables: a table a feature
+fitted across the league is held to the same rule, number by number.
 
 The check runs on every feature the registry builds, and on any database: the made-up one of the tests,
 and dev's own, where ``swish features leaks`` runs it on real games. It only ever changes its scratch
@@ -45,7 +46,8 @@ _TABLE = re.compile(r"\b(ops|ref|core|pregame|market|model|output|api)\s*\.\s*(\
 class Leak:
     """One value of one game that changed when it shouldn't have. ``reads`` says what the feature
     must have read for it to change: the market, or past the cutoff. A side is None where the value
-    was there one time and not the other."""
+    was there one time and not the other. For a number of a table, ``name`` is the table's kind and
+    the number's place in it."""
 
     game_id: str
     feature: str
@@ -174,11 +176,27 @@ def _forget(db: duckdb.DuckDBPyConnection, cutoff: datetime) -> tuple[Forgotten,
     return tuple(forgotten)
 
 
+def _held(context: Context) -> dict[tuple[str, str, int, int], Value]:
+    """Everything a context holds, by what it is of: its values, and each number and word of its
+    tables as a value named by the table's kind and the place in it."""
+    held = {value.subject: value for value in context.values}
+    for given in context.tables:
+        for place, what in given.entries.items():
+            is_number = isinstance(what, (int, float)) and not isinstance(what, bool)
+            value = Value(
+                given.feature,
+                f"{given.name} {place}",
+                number=float(what) if is_number else None,
+                text=None if is_number or what is None else str(what),
+            )
+            held[value.subject] = value
+    return held
+
+
 def _differences(reads: str, before: Sequence[Context], after: Sequence[Context]) -> list[Leak]:
     leaks: list[Leak] = []
     for one, other in zip(before, after, strict=True):
-        was = {value.subject: value for value in one.values}
-        now = {value.subject: value for value in other.values}
+        was, now = _held(one), _held(other)
         for subject in sorted(set(was) | set(now)):
             if was.get(subject) != now.get(subject):
                 value = was.get(subject) or now[subject]
@@ -244,7 +262,7 @@ def check_scratch(
         stage=stage,
         games=games,
         features=tuple(declared.feature_id for declared in registry.at_stage(stage)),
-        values=sum(len(context.values) for context in as_it_came),
+        values=sum(len(_held(context)) for context in as_it_came),
         odds_rows=odds_rows,
         forgotten=forgotten,
         leaks=tuple(leaks),
