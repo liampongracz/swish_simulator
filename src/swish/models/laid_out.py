@@ -1,0 +1,330 @@
+"""The draws of a chance for many chances at once: what the simulator's loop reads.
+
+``swish.models.draws``, ``swish.models.shares`` and ``swish.models.against`` each give one chance
+of one draw, from players named by id, which is what the backtests score. The simulator advances
+every game of a block together, two million chances to a run, and can't ask for them one at a
+time. This module says the same rules once more for arrays.
+
+``lay_out`` reads a context once and lays every number the draws read out by place: a row for
+each player, in the order the caller names them, so a place is a row of each array. Each draw
+then takes arrays of places, one row for each chance, and gives an array of chances with a row
+for each. A draw here gives exactly what its namesake gives for the same players, and the tests
+hold each to it, so a rule is changed in both or in neither. ``of`` lays out what the three
+modules read of a context, for a caller who holds them.
+
+**Places.** ``shooter`` is an array of n places, ``five`` and ``defenders`` are n by 5, and
+``teammates`` n by 4. A zone is its place in ``ZONES``. What comes back has a column for each
+option of the draw, in the order each function says, and its rows add up to 1 where the options
+are the whole of the draw.
+
+A context with no rate for a defender, as one built without D4 and D7, lays out five average
+defenders: every chance is then the player's own. One with no rate for the offense or no share
+gives nothing to lay out.
+"""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+import numpy as np
+
+from swish.features import Context
+from swish.features.offense import RIM, ZONES
+from swish.models import against, draws, shares
+from swish.models.against import Defense
+from swish.models.draws import Offense, value_of
+from swish.models.shares import Shares
+
+__all__ = [
+    "LaidOut",
+    "assist",
+    "block",
+    "fouled",
+    "fouler",
+    "lay_out",
+    "makes",
+    "of",
+    "rebound",
+    "stealer",
+    "tries",
+    "turnover",
+    "who_ends",
+    "zones",
+]
+
+_RIM = ZONES.index(RIM)
+_THREES = np.array([value_of(zone) == 3 for zone in ZONES])
+_OTHER_TWOS = ~_THREES & (np.arange(len(ZONES)) != _RIM)
+# No miss is taken to be blocked more often than this, as ``swish.models.shares`` has it.
+_MOST_BLOCKS = 0.95
+
+
+@dataclass(frozen=True)
+class LaidOut:
+    """Every number the draws read, for some players, by place. Each array has a row for each of
+    ``player_ids``, in their order.
+
+    Of the player with the ball: ``strength`` is his usage strength, ``turnovers`` the chance that
+    a chance he ends is a turnover with a steal and without one, ``mix`` his field goal attempts by
+    zone in the half court and then in transition, ``fouled`` the chance that his try from each
+    zone draws a shooting foul, ``through`` the chance that a fouled try from each zone goes in,
+    ``accuracy`` the chance that an attempt from each zone that draws no foul does, and
+    ``free_throws`` the chance that each of his free throws does. ``team_share`` is the share of
+    ended chances charged to a team.
+
+    Of who is credited beside the shooter: ``assisted`` is the share of his makes from each zone
+    that are assisted, ``assists`` his assist rate, ``offensive`` and ``defensive`` his rebounding
+    shares, and ``blocks`` his blocks for each miss from each zone of ``ZONES``. ``team_offensive``
+    and ``team_defensive`` are the shares of rebounds credited to each side as a team.
+
+    Of a defender: ``steals`` and ``fouls_committed`` are his rates, with the league's for one
+    defender beside them, and ``rim_deterrence``, ``rim_accuracy`` and ``three_deterrence`` his
+    effects in log odds. The five weights say how much of a five's rates and effects moves each
+    draw.
+    """
+
+    player_ids: tuple[int, ...]
+    strength: np.ndarray
+    turnovers: np.ndarray
+    mix: np.ndarray
+    fouled: np.ndarray
+    through: np.ndarray
+    accuracy: np.ndarray
+    free_throws: np.ndarray
+    team_share: float
+    assisted: np.ndarray
+    assists: np.ndarray
+    offensive: np.ndarray
+    defensive: np.ndarray
+    blocks: np.ndarray
+    team_offensive: float
+    team_defensive: float
+    steals: np.ndarray
+    fouls_committed: np.ndarray
+    rim_deterrence: np.ndarray
+    rim_accuracy: np.ndarray
+    three_deterrence: np.ndarray
+    league_steals: float
+    league_fouls: float
+    steal_weight: float
+    foul_weight: float
+    rim_weight: float
+    rim_make_weight: float
+    three_weight: float
+
+
+def lay_out(context: Context, player_ids: Sequence[int]) -> LaidOut | None:
+    """Every number the draws read for these players, by place, from a game's context. A player
+    the context says nothing of has the league's numbers, as he has in each draw. None where the
+    context has no rate for the offense or no share to draw the credits from."""
+    rates, given = draws.offense(context), shares.shares(context)
+    if rates is None or given is None:
+        return None
+    return of(rates, given, against.defense(context), player_ids)
+
+
+def of(rates: Offense, given: Shares, defended: Defense | None, player_ids: Sequence[int]) -> LaidOut:
+    """The same from what the three modules read of a context, for a caller who holds them: one
+    who wants every player at the league's, say, from each module's ``of_the_league``. With no
+    defense every chance is the player's own."""
+    mine = [rates.of(player_id) for player_id in player_ids]
+    credit = [given.of(player_id) for player_id in player_ids]
+    block_at = [shares.BLOCK_ZONES.index(shares.BLOCK_ZONE_OF[zone]) for zone in ZONES]
+    # With no defender's rate every defender is the same, and no draw is moved.
+    average = against.Defender(1.0, 1.0)
+    defenders = [defended.of(player_id) if defended is not None else average for player_id in player_ids]
+    league = defended.league if defended is not None else average
+
+    def rows(numbers: Sequence[Sequence[float]], width: int) -> np.ndarray:
+        return np.array(numbers, dtype=float).reshape(len(player_ids), width)
+
+    return LaidOut(
+        tuple(player_ids),
+        np.array([one.strength for one in mine], dtype=float),
+        rows([(one.live, one.dead) for one in mine], 2),
+        np.array([(one.mix, one.mix_in_transition) for one in mine], dtype=float).reshape(
+            len(player_ids), 2, len(ZONES)
+        ),
+        rows([draws.foul_by_zone(one, rates.rim_ratio) for one in mine], len(ZONES)),
+        rows(
+            [[one.and_ones[draws.VALUES.index(value_of(zone))] for zone in ZONES] for one in mine], len(ZONES)
+        ),
+        rows([one.accuracy for one in mine], len(ZONES)),
+        np.array([one.free_throws for one in mine], dtype=float),
+        rates.team_share,
+        rows([one.assisted for one in credit], len(ZONES)),
+        np.array([one.assists for one in credit], dtype=float),
+        np.array([one.offensive for one in credit], dtype=float),
+        np.array([one.defensive for one in credit], dtype=float),
+        rows([[one.blocks[at] for at in block_at] for one in credit], len(ZONES)),
+        given.team_offensive,
+        given.team_defensive,
+        np.array([one.steals for one in defenders], dtype=float),
+        np.array([one.fouls for one in defenders], dtype=float),
+        np.array([one.rim_deterrence for one in defenders], dtype=float),
+        np.array([one.rim_accuracy for one in defenders], dtype=float),
+        np.array([one.three_deterrence for one in defenders], dtype=float),
+        league.steals,
+        league.fouls,
+        *(
+            (
+                defended.steal_weight,
+                defended.foul_weight,
+                defended.rim_weight,
+                defended.rim_make_weight,
+                defended.three_weight,
+            )
+            if defended is not None
+            else (0.0,) * 5
+        ),
+    )
+
+
+def _shifted(chance: np.ndarray, shift: np.ndarray) -> np.ndarray:
+    """Each chance with a number added to its log odds. Nothing and certain stay as they are."""
+    times = np.exp(shift)
+    inside = (chance > 0) & (chance < 1)
+    held = np.where(inside, chance, 0.5)
+    moved: np.ndarray = np.where(inside, held * times / (1 - held + held * times), chance)
+    return moved
+
+
+def _log_ratio(rates: np.ndarray, defenders: np.ndarray, league: float) -> tuple[np.ndarray, np.ndarray]:
+    """How often each five does something as a multiple of what five average defenders do, as a
+    log, and whether it does it at all: a five that never does moves nothing."""
+    ratio = rates[defenders].sum(axis=1) / (defenders.shape[1] * league)
+    some = ratio > 0
+    return np.log(np.where(some, ratio, 1.0)), some
+
+
+def _among(rates: np.ndarray) -> np.ndarray:
+    """Each row's rates as shares of the row, and even shares where the row has none."""
+    total = rates.sum(axis=1, keepdims=True)
+    width = rates.shape[1]
+    shared: np.ndarray = np.where(total > 0, rates / np.where(total > 0, total, 1.0), 1.0 / width)
+    return shared
+
+
+def who_ends(laid: LaidOut, five: np.ndarray) -> np.ndarray:
+    """The chance that each of the five on offense ends the chance, and in the last column that it
+    is a turnover charged to the team: n by 6."""
+    strengths = laid.strength[five]
+    players = (1 - laid.team_share) * strengths / strengths.sum(axis=1, keepdims=True)
+    return np.column_stack([players, np.full(len(five), laid.team_share)])
+
+
+def turnover(laid: LaidOut, shooter: np.ndarray, defenders: np.ndarray) -> np.ndarray:
+    """The chance that a chance each player ends is a turnover with a steal, and without one,
+    against these defenders: n by 2."""
+    live, dead = laid.turnovers[shooter, 0], laid.turnovers[shooter, 1]
+    log_ratio, some = _log_ratio(laid.steals, defenders, laid.league_steals)
+    stolen = np.where(some, _shifted(live, laid.steal_weight * log_ratio), live)
+    rest = np.where(live < 1, dead * (1 - stolen) / np.where(live < 1, 1 - live, 1.0), 0.0)
+    return np.column_stack([stolen, rest])
+
+
+def stealer(laid: LaidOut, defenders: np.ndarray) -> np.ndarray:
+    """The chance that each of the five defenders is the one who stole the ball, on a turnover
+    with a steal: n by 5."""
+    return _among(laid.steals[defenders])
+
+
+def fouler(laid: LaidOut, defenders: np.ndarray) -> np.ndarray:
+    """The chance that each of the five defenders is the one charged with a shooting foul: n by
+    5."""
+    return _among(laid.fouls_committed[defenders])
+
+
+def zones(laid: LaidOut, shooter: np.ndarray, defenders: np.ndarray, in_transition: np.ndarray) -> np.ndarray:
+    """The chance that each player's field goal attempt comes from each zone, against these
+    defenders: n by 5, in the order of ``ZONES``."""
+    alone = laid.mix[shooter, np.asarray(in_transition).astype(int)]
+    whole = alone.sum(axis=1, keepdims=True)
+    mix = alone / np.where(whole > 0, whole, 1.0)
+    threes = mix[:, _THREES].sum(axis=1)
+    at_rim = mix[:, _RIM]
+    twos = 1 - threes
+    others = twos - at_rim
+    from_three = _shifted(threes, laid.three_weight * laid.three_deterrence[defenders].sum(axis=1))
+    rim_of_twos = np.where(
+        twos > 0,
+        _shifted(
+            at_rim / np.where(twos > 0, twos, 1.0),
+            laid.rim_weight * laid.rim_deterrence[defenders].sum(axis=1),
+        ),
+        0.0,
+    )
+    moved = np.empty_like(mix)
+    moved[:, _THREES] = np.where(
+        (threes > 0)[:, None],
+        mix[:, _THREES] * (from_three / np.where(threes > 0, threes, 1.0))[:, None],
+        0.0,
+    )
+    moved[:, _RIM] = (1 - from_three) * rim_of_twos
+    moved[:, _OTHER_TWOS] = np.where(
+        (others > 0)[:, None],
+        mix[:, _OTHER_TWOS]
+        * ((1 - from_three) * (1 - rim_of_twos) / np.where(others > 0, others, 1.0))[:, None],
+        0.0,
+    )
+    unmoved: np.ndarray = np.where(whole > 0, moved, alone)
+    return unmoved
+
+
+def fouled(laid: LaidOut, shooter: np.ndarray, defenders: np.ndarray) -> np.ndarray:
+    """The chance that each player's try from each zone draws a shooting foul, against these
+    defenders: n by 5."""
+    alone = laid.fouled[shooter]
+    log_ratio, some = _log_ratio(laid.fouls_committed, defenders, laid.league_fouls)
+    moved: np.ndarray = np.where(
+        some[:, None], _shifted(alone, (laid.foul_weight * log_ratio)[:, None]), alone
+    )
+    return moved
+
+
+def tries(laid: LaidOut, shooter: np.ndarray, defenders: np.ndarray, in_transition: np.ndarray) -> np.ndarray:
+    """The chance that each player's try comes from each zone, against these defenders: his
+    attempts against them with the fouled misses put back. n by 5."""
+    mix = zones(laid, shooter, defenders, in_transition)
+    back = mix / (1 - fouled(laid, shooter, defenders) * (1 - laid.through[shooter]))
+    total = back.sum(axis=1, keepdims=True)
+    whole: np.ndarray = np.where(total > 0, back / np.where(total > 0, total, 1.0), mix)
+    return whole
+
+
+def makes(laid: LaidOut, shooter: np.ndarray, defenders: np.ndarray) -> np.ndarray:
+    """The chance that each player's attempt from each zone goes in, where it draws no foul,
+    against these defenders: n by 5. Only the rim's is moved."""
+    made: np.ndarray = laid.accuracy[shooter].copy()
+    made[:, _RIM] = _shifted(made[:, _RIM], laid.rim_make_weight * laid.rim_accuracy[defenders].sum(axis=1))
+    return made
+
+
+def assist(laid: LaidOut, shooter: np.ndarray, teammates: np.ndarray, zone: np.ndarray) -> np.ndarray:
+    """The chance that each of the shooter's four teammates assisted his make from a zone, and in
+    the last column that nobody did: n by 5."""
+    assisted = laid.assisted[shooter, zone]
+    return np.column_stack([assisted[:, None] * _among(laid.assists[teammates]), 1 - assisted])
+
+
+def block(laid: LaidOut, defenders: np.ndarray, zone: np.ndarray) -> np.ndarray:
+    """The chance that each of the five defenders blocked a miss from a zone, and in the last
+    column that nobody did: n by 6."""
+    rates = laid.blocks[defenders, np.asarray(zone)[:, None]]
+    total = rates.sum(axis=1, keepdims=True)
+    scale = np.where(total > _MOST_BLOCKS, _MOST_BLOCKS / np.where(total > 0, total, 1.0), 1.0)
+    return np.column_stack([scale * rates, 1 - scale * total])
+
+
+def rebound(laid: LaidOut, offense: np.ndarray, defense: np.ndarray) -> np.ndarray:
+    """The chance that each of the ten on the floor gets a rebounded miss, or a team: n by 12, the
+    five on offense, the five on defense, the offense as a team and then the defense as a team."""
+    strengths = np.column_stack(
+        [
+            laid.offensive[offense],
+            laid.defensive[defense],
+            np.full(len(offense), laid.team_offensive),
+            np.full(len(offense), laid.team_defensive),
+        ]
+    )
+    shared: np.ndarray = strengths / strengths.sum(axis=1, keepdims=True)
+    return shared
