@@ -24,7 +24,7 @@
 # only words does not. `swish features registry` shows the ID this file makes.
 
 # What changed from the registry before. It is written beside the feature set in model.feature_sets.
-description = "Step 2.6a added, at stage 2: other fouls drawn (C6), each player's fouls not on a shot drawn over his team's chances while he was on the floor, with the league's such fouls for each chance, the share of chances that end at the line with no shooting foul and the share that end with the offense's own foul. D7 gained its other half, the fouls not on a shot a player is charged with, which raised it to version 2, and then the share of a player's turnovers nobody stole that were his own offensive foul, which raises it to version 3. Nothing else changed."
+description = "Step 2.6a added, at stage 2: other fouls drawn (C6), each player's fouls not on a shot drawn over his team's chances while he was on the floor, with the league's such fouls for each chance, the share of chances that end at the line with no shooting foul and the share that end with the offense's own foul. D7 gained its other half, the fouls not on a shot a player is charged with, which raised it to version 2, and then the share of a player's turnovers nobody stole that were his own offensive foul, which raises it to version 3. Step 2.6b's first part added, at stage 2: the game-to-game swing (C13), how far apart a player's nights are in usage and in accuracy beyond what chance alone produces, with the league's. Nothing else changed."
 
 [features.A1]
 name = "Injury status"
@@ -973,6 +973,38 @@ threes_k = 125
 steals_k = 500
 blocks_k = 125
 turnovers_k = 250
+
+[features.C13]
+name = "Game-to-game swing"
+stage = 2
+definition = """
+For each player on either team's roster: how far apart his nights are, beyond what chance alone \
+produces, in usage and in accuracy. The usage swing is the standard deviation, from one game to the \
+next, of the log of his strength at ending his team's chances (C1), and the accuracy swing that of \
+the log odds that his attempt goes in. Each is counted from his nights of this season and last as \
+of the latest Monday, each night set against his own average of its season: the chances he ended \
+against what his strength of that season expected beside the fives he was on the floor with, and \
+the shots he made, of his attempts that drew no foul, against his accuracy of that season from each \
+zone. What the squared misses have beyond their binomial spread is the swing's square. A player's \
+own is pulled toward the league's, which is the same over every player's nights. Heaves, garbage \
+time and the preseason are left out."""
+purpose = """
+The third layer of a projection's range: the simulator gives each player one swing in usage and \
+one in accuracy for a whole simulated game, which widens the range of his line without moving its \
+average. A streaky player should have a wider range of points than a steady one with the same \
+average. A candidate, kept only if the ranges cover better with it."""
+sources = ["known_schedule", "known_rosters", "known_chances"]
+window = "This season and the one before, every game alike"
+prior = "The league's swing."
+# A player's usage swing is pulled toward the league's by this many of his games. A starting
+# value: one player's nights say little about his spread.
+k = 100
+models = ["possession"]
+
+[features.C13.tuned]
+# His accuracy swing is pulled toward the league's by this many games. A starting value, larger
+# than usage's: a night's makes are few, and say less.
+accuracy_k = 500
 
 [features.D1]
 name = "Rim deterrence"

@@ -1264,6 +1264,38 @@ CHANCES_ENDED_BY_FIVES = f"""
     ORDER BY chance.game_date, chance.game_id, chance.offense_player_ids, chance.player_id
 """
 
+
+def clean_by_zone() -> str:
+    """For some field goal attempts that drew no foul, by zone: how many there were and how many
+    went in."""
+    counts = []
+    for zone in SHOT_ZONES:
+        counts.append(f"count(*) FILTER (chance.zone = '{zone}')")
+        counts.append(f"count(*) FILTER (chance.zone = '{zone}' AND chance.is_made)")
+    return ",\n        ".join(counts)
+
+
+# C13. The field goal attempts that drew no foul, for each player and each game of some seasons
+# before a day, the preseason's left out: the player, the season, the game, and for each zone his
+# attempts and how many went in. Heaves and garbage time are left out. The parameters are the first
+# and last season, the day, and the margin and the seconds of the garbage-time rule.
+CLEAN_SHOTS_BY_GAME = f"""
+    SELECT
+        chance.player_id, chance.season, chance.game_id,
+        {clean_by_zone()}
+    FROM known_chances AS chance
+    WHERE chance.season BETWEEN $1 AND $2
+        AND chance.season_type <> 'preseason'
+        AND chance.game_date < $3
+        AND {A_SHOT}
+        AND NOT chance.is_shooting_foul
+        AND chance.player_id IS NOT NULL
+        AND chance.zone IN ({", ".join(f"'{zone}'" for zone in SHOT_ZONES)})
+        AND {counted("$4", "$5")}
+    GROUP BY chance.player_id, chance.season, chance.game_id
+    ORDER BY chance.player_id, chance.season, chance.game_id
+"""
+
 # C4, C9, C10, D3, D4, D6 and D7: who is credited beside the player who ended a chance. The zones a
 # block is counted in, each with the zones it holds: the two kinds of three are one, as a three is
 # seldom blocked.

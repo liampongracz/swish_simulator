@@ -11,11 +11,14 @@ come out the same whatever order DuckDB's threads finish in, and the Python that
 
 from swish.features.queries import (
     A_FIRST_CHANCE,
+    A_SHOT,
     AN_OFFENSIVE_FOUL,
     AN_OTHER_FOUL,
     ENDED_BY_SOMEBODY,
     IN_TRANSITION,
+    SHOT_ZONES,
     WON_IN_PLAY,
+    clean_by_zone,
     counted,
     fouls_counted,
     was_available,
@@ -333,6 +336,39 @@ FOUL_KINDS_PLAYED = f"""
         count(*) FILTER (foul.sub_type = 'double_personal')
     FROM known_fouls AS foul
     WHERE foul.game_id IN (SELECT unnest($1))
+"""
+
+# The player's night. Through the same reader, opened the day after the games. How many chances each
+# player ended with each five he was on the floor in, in the games named, as the usage fit counts
+# them: the game, the five on offense, the player and the count. The parameters are the games, and
+# the margin and the seconds of the garbage-time rule.
+ENDED_BY_FIVES_PLAYED = f"""
+    SELECT chance.game_id, chance.offense_player_ids, chance.player_id, count(*)
+    FROM known_chances AS chance
+    WHERE chance.game_id IN (SELECT unnest($1))
+        AND len(chance.offense_player_ids) = 5
+        AND chance.player_id IS NOT NULL
+        AND {ENDED_BY_SOMEBODY}
+        AND {counted("$2", "$3")}
+    GROUP BY chance.game_id, chance.offense_player_ids, chance.player_id
+    ORDER BY chance.game_id, chance.offense_player_ids, chance.player_id
+"""
+
+# And each player's field goal attempts that drew no foul in the same games: the game, the player,
+# and for each zone his attempts and how many went in. The parameters are the same.
+CLEAN_SHOTS_PLAYED = f"""
+    SELECT
+        chance.game_id, chance.player_id,
+        {clean_by_zone()}
+    FROM known_chances AS chance
+    WHERE chance.game_id IN (SELECT unnest($1))
+        AND {A_SHOT}
+        AND NOT chance.is_shooting_foul
+        AND chance.player_id IS NOT NULL
+        AND chance.zone IN ({", ".join(f"'{zone}'" for zone in SHOT_ZONES)})
+        AND {counted("$2", "$3")}
+    GROUP BY chance.game_id, chance.player_id
+    ORDER BY chance.game_id, chance.player_id
 """
 
 # The draws of a chance. This one statement is run through the feature builder's reader, opened the

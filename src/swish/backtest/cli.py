@@ -129,6 +129,11 @@ from swish.backtest.starters import (
     projected_five,
 )
 from swish.backtest.stats import STAT_TARGETS, baseline_lines, line_steps, new_players
+from swish.backtest.swings import ACCURACY as SHOTS_MADE
+from swish.backtest.swings import COMPARED as SWING_COMPARISONS
+from swish.backtest.swings import RANGES as SWING_RANGES
+from swish.backtest.swings import USAGE as CHANCES_ENDED
+from swish.backtest.swings import swings_registry, walk_swings
 from swish.backtest.templates import (
     BLOWOUT,
     ENOUGH,
@@ -2145,3 +2150,74 @@ def tune_command(
             f"The best of {len(settings):,} settings looks better than it is. Change the registry only for "
             "one that is better in nearly every resample and whose neighbours in the list agree with it."
         )
+
+
+@app.command("swings")
+def swings_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score the player's night: are a player's nights as far apart as the ranges say?
+
+    This is the first part of step 2.6b of the possession model. For each finished regular season
+    game from --from to --to, the players' own rates and the game-to-game swing (C13) are built
+    from what was known at the run's cutoff, and the game's own chances are then read.
+
+    Two counts are scored: the chances a player ended, given the fives he was on the floor with,
+    and the shots he made, given his attempts from each zone. Each is set against four widths,
+    each adding to the one before: chance alone, the uncertainty of his rate, the league's swing,
+    and his own swing in place of the league's.
+
+    For each width: the squared miss over the one expected, which is 1 for the right width and
+    above 1 for a range too narrow, and how often the middle 50 and 80 percent of the range held
+    the count. Then the log loss with the league's swing against none, and with his own against
+    the league's, with the dates resampled.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    registry = swings_registry(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        swung = walk_swings(db, start, end, _run(run), registry, holdout=holdout)
+    typer.echo(
+        f"Scored the players' nights of {swung.games:,} games on {swung.dates:,} dates, {start} to {end}, "
+        f"each as known at the {swung.run} run."
+    )
+    words = {CHANCES_ENDED: "Chances ended", SHOTS_MADE: "Shots made"}
+    for count, shown in words.items():
+        widths = swung.widths[count]
+        nights = next(iter(widths.values())).nights
+        if not nights:
+            continue
+        typer.echo(
+            f"{shown}, over {nights:,} player-games. The squared miss over the one expected, which is 1 "
+            "for the right width, and how often the middle of the range held the count:"
+        )
+        ranges = "".join(f"{f'{share:.0%}':>9}" for share in SWING_RANGES)
+        typer.echo(f"  {'':<30}{'ratio':>8}{ranges}")
+        for place, (width, cell) in enumerate(widths.items()):
+            held = "".join(
+                f"{cell.held[at] / cell.ranged:>9.1%}" if cell.ranged else f"{'':>9}"
+                for at in range(len(SWING_RANGES))
+            )
+            name = width if not place else f"and {width}"
+            typer.echo(f"  {name:<30}{cell.ratio / cell.nights:>8.3f}{held}")
+        for new, old in SWING_COMPARISONS:
+            compared = swung.draws[count][new, old].compared()
+            if compared is None:
+                continue
+            typer.echo(
+                f"Log loss with {new} against {old}, over {compared.rows:,} player-games. Lower is "
+                f"better: {compared.old:.4f} without it, {compared.new:.4f} with it: "
+                f"{compared.difference:+.4f} ({compared.low:+.4f} to {compared.high:+.4f} in 90% of "
+                f"resamples of the dates). Better in {compared.wins:.1%} of them."
+            )
+    typer.echo(
+        f"{swung.without_rates:,} games had no rate or no swing yet and {swung.without_chances:,} no "
+        "chance loaded."
+    )

@@ -7,7 +7,7 @@ The harness, scoring, reports and the residual audit.
 
 **Status:** a thin slice, built as step FB4 of the feature builder so the baseline's steps can be
 tested as they land. It walks past dates one at a time, scores the naive references and the baseline,
-and compares two versions by resampling game dates. Eleven commands read it, listed below. A game's
+and compares two versions by resampling game dates. Eighteen commands read it, listed below. A game's
 margin and total are set against the closing line (`baseline`), each player's chance of playing
 against who was available (`availability`), each player's minutes and box score line against what he
 did (`minutes`, `stats`) and their ranges against how often they held it (`ranges`), each team's
@@ -17,7 +17,8 @@ under other settings of one feature's numbers. Three commands are stage 2's: `te
 often a team has enough rotations of its own that fit a game, `draws` scores the draws of a
 chance from the players' own rates against the league's, by log loss on the chances of past games,
 with the five on defense after them, and `tendencies` scores each team's pace and how often it runs
-against the league's.
+against the league's. Six more of stage 2's are in the table: `rotation`, `benching`, `fouls`,
+`closing`, `other-fouls` and `swings`.
 It writes nothing: the tables, the saved scores, the experiment log and the scores
 against the market's probabilities are still to come. The choices made are in
 [the scoring slice](../../../docs/decisions/2026-12-05-the-scoring-slice.md),
@@ -109,6 +110,7 @@ compared.wins  # the share of 2,000 resamples of the dates in which it was
 | `swish backtest fouls --from 2024-10-22 --to 2025-04-13` | Scores what a coach does with a player who fouls, which is step 2.1c of the minutes and rotation model. Each team's game is followed along the fouls that were called, from its context at the run's cutoff. Prints the log loss of the table's share (E6) on whether a player was off the floor a minute after each of his second to fifth fouls, against one share for every foul, how often a player sat and how often it was expected for each foul and quarter, and for the fouls that run ahead of the period the player's minutes in the rest of the period from the templates alone and with the benching played, beside what he played |
 | `swish backtest closing --from 2024-10-22 --to 2025-04-13` | Scores who a team has on the floor at the end of a close game, which is step 2.1d of the minutes and rotation model. Each team's game is followed along the margin it was played with, from its context at the run's cutoff, and scored from the first step inside the last five minutes at which the team was within the close margin (B8) to the end of regulation. Prints the share of that time played by each five's own players: the templates', the closing fives by their weights, the likeliest closing five and the five with the most minutes. Then log loss on whether each player in uniform was on the floor at each of those steps, the closing fives against the templates alone, with the dates resampled |
 | `swish backtest other-fouls --from 2024-10-22 --to 2025-04-13` | Scores the fouls that aren't on a shot, which is step 2.6a of the possession model. Only C6 and D7 are built, each game from what was known at the run's cutoff, and the game's chances and fouls are read the day after. Prints the mean absolute error on the fouls each team drew in a game, the players' own rates against the league's rate for every chance, with the dates resampled, and what was expected and drawn by how far from the league's a team was expected to be. Then log loss on which of the five defenders was charged and on which of the five on offense drew it, against one chance in five, and the chances that ended at the line with no shooting foul beside what the league's share gives. The last line but one counts every personal foul of the games by kind: shooting, not on a shot, offensive, double, and the rest |
+| `swish backtest swings --from 2024-10-22 --to 2025-04-13` | Scores the player's night, which is the first part of step 2.6b. The players' own rates and the swing (C13) are built for each game from what was known at the run's cutoff, and the game's chances are read the day after. Two counts are scored, the chances a player ended given the fives he was on the floor with and the shots he made given his attempts from each zone, each against four widths: chance alone, with the uncertainty of his rate, with the league's swing, and with his own. Prints for each the squared miss over the one expected, 1 being the right width, and how often the middle 50 and 80 percent of the range held the count. Then the log loss with the league's swing against none and with his own against the league's, with the dates resampled |
 
 ## The modules
 
@@ -133,5 +135,6 @@ compared.wins  # the share of 2,000 resamples of the dates in which it was
 | `trouble.py` | `walk_fouls`: step 2.1c scored. `score_team` scores the table's share for each of a team's counted fouls past a player's first against the league's one share, by `foul_of`, and for the fouls `in_trouble` adds the player's minutes in the rest of the period to `MinutesPlayed`: what he played, and what `minutes_after` gives him from the templates that have him on at the foul, alone and with the benching played |
 | `closing.py` | `walk_closings`: step 2.1d scored. `close_from` is the step a team starts closing at along the margins it played with, and `shares_played` how many of the player-steps from there each of `VERSIONS` had the right player on the floor for. `Closed` holds them with the log loss and the counts of what wasn't scored |
 | `other_fouls.py` | `walk_other_fouls`: step 2.6a scored. `score_game` sums `swish.models.other_fouls`'s chance of a foul over each team's chances with the fives on the floor, under the players' rates and under the league's, and sets it against the fouls the team drew, and scores who was charged and who drew each foul. `Fouled` holds the three scores, the expected and drawn fouls by band, the chances at the line, the personal fouls by kind (`KINDS`), and the counts of what wasn't scored |
+| `swings.py` | `walk_swings`: the player's night scored. `score_game` sets each player's chances ended and shots made against what his rates expected, and `Swung.add` scores the miss under each of `WIDTHS` and adds the two comparisons of `COMPARED`. A `Width` holds the squared misses over the ones expected and how much of each range held the count, a whole number being spread from half below it to half above |
 | `queries.py` | Every SQL statement: the harness's own, the closing lines', and the references', which name only the reader's views. |
 | `cli.py` | The commands. |

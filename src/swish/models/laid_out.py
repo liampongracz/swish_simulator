@@ -179,7 +179,7 @@ def of(rates: Offense, given: Shares, defended: Defense | None, player_ids: Sequ
     )
 
 
-def _shifted(chance: np.ndarray, shift: np.ndarray) -> np.ndarray:
+def shifted(chance: np.ndarray, shift: np.ndarray) -> np.ndarray:
     """Each chance with a number added to its log odds. Nothing and certain stay as they are."""
     times = np.exp(shift)
     inside = (chance > 0) & (chance < 1)
@@ -217,7 +217,7 @@ def turnover(laid: LaidOut, shooter: np.ndarray, defenders: np.ndarray) -> np.nd
     against these defenders: n by 2."""
     live, dead = laid.turnovers[shooter, 0], laid.turnovers[shooter, 1]
     log_ratio, some = _log_ratio(laid.steals, defenders, laid.league_steals)
-    stolen = np.where(some, _shifted(live, laid.steal_weight * log_ratio), live)
+    stolen = np.where(some, shifted(live, laid.steal_weight * log_ratio), live)
     rest = np.where(live < 1, dead * (1 - stolen) / np.where(live < 1, 1 - live, 1.0), 0.0)
     return np.column_stack([stolen, rest])
 
@@ -244,10 +244,10 @@ def zones(laid: LaidOut, shooter: np.ndarray, defenders: np.ndarray, in_transiti
     at_rim = mix[:, _RIM]
     twos = 1 - threes
     others = twos - at_rim
-    from_three = _shifted(threes, laid.three_weight * laid.three_deterrence[defenders].sum(axis=1))
+    from_three = shifted(threes, laid.three_weight * laid.three_deterrence[defenders].sum(axis=1))
     rim_of_twos = np.where(
         twos > 0,
-        _shifted(
+        shifted(
             at_rim / np.where(twos > 0, twos, 1.0),
             laid.rim_weight * laid.rim_deterrence[defenders].sum(axis=1),
         ),
@@ -276,7 +276,7 @@ def fouled(laid: LaidOut, shooter: np.ndarray, defenders: np.ndarray) -> np.ndar
     alone = laid.fouled[shooter]
     log_ratio, some = _log_ratio(laid.fouls_committed, defenders, laid.league_fouls)
     moved: np.ndarray = np.where(
-        some[:, None], _shifted(alone, (laid.foul_weight * log_ratio)[:, None]), alone
+        some[:, None], shifted(alone, (laid.foul_weight * log_ratio)[:, None]), alone
     )
     return moved
 
@@ -295,7 +295,7 @@ def makes(laid: LaidOut, shooter: np.ndarray, defenders: np.ndarray) -> np.ndarr
     """The chance that each player's attempt from each zone goes in, where it draws no foul,
     against these defenders: n by 5. Only the rim's is moved."""
     made: np.ndarray = laid.accuracy[shooter].copy()
-    made[:, _RIM] = _shifted(made[:, _RIM], laid.rim_make_weight * laid.rim_accuracy[defenders].sum(axis=1))
+    made[:, _RIM] = shifted(made[:, _RIM], laid.rim_make_weight * laid.rim_accuracy[defenders].sum(axis=1))
     return made
 
 

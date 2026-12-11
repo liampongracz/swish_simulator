@@ -638,7 +638,12 @@ class Strengths:
 
 
 def fit_strengths(
-    fives: np.ndarray, ended: np.ndarray, weights: np.ndarray, prior: np.ndarray, k: float
+    fives: np.ndarray,
+    ended: np.ndarray,
+    weights: np.ndarray,
+    prior: np.ndarray,
+    k: float,
+    settled: float = _SETTLED,
 ) -> Strengths:
     """The strength of each player at ending his team's chances.
 
@@ -663,7 +668,8 @@ def fit_strengths(
     (Hunter, 2004, "MM algorithms for generalized Bradley-Terry models"), which never makes the fit
     worse where the weights are all alike.
 
-    A strength of ``EVEN`` is the share an average player ends beside four average players.
+    A strength of ``EVEN`` is the share an average player ends beside four average players. The
+    rounds stop once no strength moves by ``settled``.
     """
     players = len(prior)
     chances = ended.sum(axis=1)
@@ -673,9 +679,9 @@ def fit_strengths(
         sums = strength[fives].sum(axis=1)
         faced = np.bincount(fives.ravel(), (weights * (chances / sums)[:, None]).ravel(), players)
         moved = (mine + k * prior) / (faced + k)
-        settled = float(np.abs(moved - strength).max(initial=0.0)) < _SETTLED
+        still = float(np.abs(moved - strength).max(initial=0.0)) < settled
         strength = moved
-        if settled:
+        if still:
             break
     sums = strength[fives].sum(axis=1)
     each = (chances / sums)[:, None]
@@ -718,6 +724,55 @@ def _ages(player: np.ndarray, game: np.ndarray) -> np.ndarray:
     return (last - np.arange(len(pairs)))[where].astype(np.float64)
 
 
+@dataclass(frozen=True)
+class EndedByFives:
+    """The chances the players ended, a row for each five in each game: the five's players, what
+    each of them ended, the season, and the game by its place among the games in the order they
+    were played."""
+
+    fives: np.ndarray
+    ended: np.ndarray
+    season: np.ndarray
+    game: np.ndarray
+
+
+def ended_by_fives(asked: Asked) -> EndedByFives | None:
+    """What every five ended in each game of this season and last, as of the refit day. None
+    before any chance. It is read once for a reader and not kept from week to week: what is kept
+    is each fit."""
+    season = asked.game.season
+
+    def read() -> EndedByFives | None:
+        rows = asked.known.rows(
+            queries.CHANCES_ENDED_BY_FIVES,
+            [season - SEASONS + 1, season, refit_day(asked.cutoff), *garbage_time_rule()],
+        )
+        # One row for each five in each game, with what each of its players ended.
+        units: dict[tuple[str, tuple[int, ...]], list[int]] = {}
+        seasons: list[int] = []
+        for game_id, played, five, player_id, count in rows:
+            key = (game_id, tuple(five))
+            if key not in units:
+                units[key] = [0] * ON_THE_FLOOR
+                seasons.append(int(played))
+            # A free throw can be shot by a player sent on for it, who was in no five.
+            if player_id in key[1]:
+                units[key][key[1].index(player_id)] += int(count)
+        if not units:
+            return None
+        games = {
+            game_id: place for place, game_id in enumerate(dict.fromkeys(game_id for game_id, _ in units))
+        }
+        return EndedByFives(
+            np.array([five for _, five in units], dtype=np.int64),
+            np.array(list(units.values()), dtype=np.float64),
+            np.array(seasons, dtype=np.int64),
+            np.array([games[game_id] for game_id, _ in units], dtype=np.int64),
+        )
+
+    return asked.known.once(("chances ended by fives", season), read)
+
+
 def _fit_usage(asked: Asked) -> Usage:
     """Fit every player's usage, as of the refit day, in two layers: last season's games with every
     game alike, each player pulled toward ``EVEN`` by ``prior_k``, and then this season's, the
@@ -725,28 +780,10 @@ def _fit_usage(asked: Asked) -> Usage:
     season by k."""
     season, half_life = asked.game.season, asked.settings.half_life_games
     prior_k, k = asked.tuned(PRIOR_K), fits.penalty_of(asked)
-    rows = asked.known.rows(
-        queries.CHANCES_ENDED_BY_FIVES,
-        [season - SEASONS + 1, season, refit_day(asked.cutoff), *garbage_time_rule()],
-    )
-    # One row for each five in each game, with what each of its players ended.
-    units: dict[tuple[str, tuple[int, ...]], list[int]] = {}
-    seasons: list[int] = []
-    for game_id, played, five, player_id, count in rows:
-        key = (game_id, tuple(five))
-        if key not in units:
-            units[key] = [0] * ON_THE_FLOOR
-            seasons.append(int(played))
-        # A free throw can be shot by a player sent on for it, who was in no five.
-        if player_id in key[1]:
-            units[key][key[1].index(player_id)] += int(count)
-    if not units:
+    read = ended_by_fives(asked)
+    if read is None:
         return _NO_USAGE
-    every = np.array([five for _, five in units], dtype=np.int64)
-    ended = np.array(list(units.values()), dtype=np.float64)
-    played_in = np.array(seasons, dtype=np.int64)
-    games = {game_id: place for place, game_id in enumerate(dict.fromkeys(game_id for game_id, _ in units))}
-    game = np.array([games[game_id] for game_id, _ in units], dtype=np.int64)
+    every, ended, played_in, game = read.fives, read.ended, read.season, read.game
     players, places = np.unique(every, return_inverse=True)
     places = places.reshape(every.shape)
     counted = ended.sum(axis=1) > 0
@@ -774,7 +811,7 @@ def _fit_usage(asked: Asked) -> Usage:
         assert estimate is not None
         estimates[int(player_id)] = estimate
     usual_sum = {int(players[place]): float(usual[place]) for place in np.flatnonzero(~np.isnan(usual))}
-    return Usage(estimates, usual_sum, len(units))
+    return Usage(estimates, usual_sum, len(every))
 
 
 @feature("C1", tuned=(PRIOR_K,))
