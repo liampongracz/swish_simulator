@@ -173,6 +173,15 @@ dates. `swish backtest references` runs the references over real dates. See `src
 `swish features registry` lists the features, `swish features build` builds one game's and
 `swish features leaks` runs the leak check on real games.
 
+The simulator has its first two build steps (S1 and S2). A run has its inputs, outputs, record, seeds
+and blocks, and stage 1 draws the baseline's scores and each player's line into simulated games. The
+loop plays a game chance by chance on the half-minute grid, on a rotation it is handed, with every
+player at the league's rates, and six rules are checked in every simulated game.
+`swish simulate league` counts a season's rates, replays its rotations and sets the simulated league
+against the real one, and `swish simulate speed` times 10,000 games. On 2024-25 the simulated league
+matches the real one on pace, scoring, the free throw rate and the rebound rate, and 10,000 games take
+5 seconds on one core. See `src/swish/simulator/README.md`.
+
 The daily update is built (step FB5): `swish features update` builds the features of the day's
 games and keeps the week's fits on disk, so that a live run reads them and gives the context a
 backtest gives at the same cutoff. It isn't on the live morning chain yet.
@@ -455,6 +464,9 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish backtest referees --from 2024-10-22 --to 2025-04-13` | Scores the referee crew (G5): whether each try drew a shooting foul, by log loss, and how many fouls not on a shot each team drew, with the players and the defending team alone and with what the game's officials add |
 | `uv run swish backtest handling --from 2024-10-22 --to 2025-04-13` | Scores ball handling (C11): which of the five ended each chance, by log loss, with the five's usage strengths alone and with the lean toward its ball handlers, over every chance and over the fives that have seldom played together |
 | `uv run swish backtest stage-2 --from 2024-10-22 --to 2025-04-13` | Runs every backtest of stage 2 in turn, each as its own command would, and prints each one's output under its name. One that stops says why and the rest still run. `--only` names some of them |
+| `uv run swish simulate league --season 2024-25` | Checks the loop against the league: counts the season's rates, replays each game's rotation at them, and prints each figure for the real league and the simulated one. `--games 200` replays that many. It reads the working copy, so run `swish db copy` first |
+| `uv run swish simulate speed` | Times 10,000 simulated games of a made-up matchup on one core, against the target of a minute |
+| `uv run swish simulate game 0022600315 --at '2026-12-05 17:00'` | Runs stage 1 for one game from what was known at the cutoff. `--keep` keeps the run in its folder |
 | `uv run swish archive status` | Where the raw archive is, and the files for each source and endpoint. In dev it is the live archive, and `--scratch` shows dev's own |
 | `uv run swish archive ls` and `show` | Lists archive files, and prints one unzipped. `--scratch` in dev looks in dev's own archive |
 | `uv run swish archive sync` | Adds a manifest row for every archive file that lacks one. `--dry-run` changes nothing. In dev it fills dev's database from the live archive, and `--rebuild` first empties dev's list of files, which may still hold dev's own from before |

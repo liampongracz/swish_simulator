@@ -263,6 +263,10 @@ class Paths:
     def runs(self) -> Path:
         return self.data / "runs"
 
+    def run_folder(self, game_id: str, run_id: str) -> Path:
+        """The files of one simulation run: its simulated games and its record."""
+        return self.runs / game_id / run_id
+
     @property
     def backtests(self) -> Path:
         return self.data / "backtests"
