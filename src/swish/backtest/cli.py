@@ -42,12 +42,15 @@ from swish.backtest.draws import (
     FOULER,
     FREE_THROW,
     MAKE,
+    MAKE_AGAINST,
     PASSER,
     READ_BY,
     REBOUND,
     REBOUNDER,
     REBOUNDS,
+    RIM_AGAINST,
     STEALER,
+    THREES_AGAINST,
     THROUGH,
     TURNOVER,
     TURNOVER_AGAINST,
@@ -57,9 +60,11 @@ from swish.backtest.draws import (
     WITHOUT_ONE,
     WORTH,
     ZONE,
+    ZONE_AGAINST,
     Drawn,
     Expected,
     band_of,
+    effect_bands,
     five_band,
     only,
     registry_of,
@@ -1180,7 +1185,7 @@ def _expected(name: str, expected: Expected, width: int = 20) -> str:
 
 def _defended(drawn: Drawn) -> None:
     """Print the scores of the five on defense: who stole the ball and who was charged, and the
-    turnover and the shooting foul with the five defenders' rates in."""
+    turnover, the shooting foul, the shot zone and the make at the rim with the five in."""
     typer.echo(
         "The five on defense. Log loss on which of them was credited, with every defender given the "
         "league's rates and with each given his own:"
@@ -1196,16 +1201,16 @@ def _defended(drawn: Drawn) -> None:
             f"in 90% of resamples of the dates). Better in {compared.wins:.1%} of them."
         )
     typer.echo(
-        f"Log loss on the {TURNOVER} and the {FOUL} from the player's own rate alone, and with the five "
-        "defenders' rates in:"
+        f"Log loss on the {TURNOVER}, the {FOUL}, the {ZONE} and the make at the rim from the player's "
+        "own rates alone, and with the five defenders in:"
     )
     for draw in AGAINST:
         compared = drawn.draws[draw].compared()
         if compared is None:
-            typer.echo(f"  {draw:<32}nothing to score.")
+            typer.echo(f"  {draw:<34}nothing to score.")
             continue
         typer.echo(
-            f"  {draw:<32}{compared.rows:>9,} scored. Alone {compared.old:.4f}, with the five "
+            f"  {draw:<34}{compared.rows:>9,} scored. Alone {compared.old:.4f}, with the five "
             f"{compared.new:.4f}: {compared.difference:+.5f} ({compared.low:+.5f} to {compared.high:+.5f} "
             f"in 90% of resamples of the dates). Better in {compared.wins:.1%} of them."
         )
@@ -1226,6 +1231,15 @@ def _defended(drawn: Drawn) -> None:
         for low in FIVE_BANDS:
             name = five_band(low)
             typer.echo(_expected(name, drawn.by[draw][name]))
+    for draw, shown, words in (
+        (ZONE_AGAINST, THREES_AGAINST, "the share of attempts that were threes"),
+        (ZONE_AGAINST, RIM_AGAINST, "the share of twos that were at the rim"),
+        (MAKE_AGAINST, MAKE_AGAINST, "the share that went in"),
+    ):
+        typer.echo(f" {draw}, {words}, by what the five do to its log odds:")
+        typer.echo(f"  {'':<24}{heading}")
+        for name in effect_bands():
+            typer.echo(_expected(name, drawn.by[shown][name], 24))
 
 
 @app.command("draws")
@@ -1238,7 +1252,7 @@ def draws_command(
 ) -> None:
     """Score the draws of a chance from the players' own rates, on chances held out.
 
-    This is steps 2.2a to 2.2c and 2.4a of the possession model. For each finished regular season game
+    This is steps 2.2a to 2.2c and 2.4 of the possession model. For each finished regular season game
     from --from to --to, the players' rates are built from what was known at the run's cutoff:
     usage (C1), shot mix (C2), accuracy by zone (C3), assisted share (C4), shooting fouls drawn
     (C5), free-throw accuracy (C7), turnovers (C8), assist rate (C9), rebounding on offense (C10)
@@ -1253,8 +1267,10 @@ def draws_command(
     The five on defense are scored after them, from each defender's steals (D4) and the shooting
     fouls he commits (D7): which of the five stole the ball on a turnover with a steal and which
     was charged with a shooting foul, each against the five being as likely as one another, and
-    then the turnover and the shooting foul again with the five's rates in. Those two are set
-    against the player's own rate alone, as that is what the defenders have to add to.
+    then the turnover and the shooting foul again with the five's rates in. The shot zone is
+    scored again with the five's three-point deterrence (D5) and rim deterrence (D1) in, and the
+    make at the rim with their rim accuracy allowed (D2). Those four are set against the player's
+    own rates alone, as that is what the defenders have to add to.
 
     The fives on the floor are the fives who were, so this scores the rates and not the rotation.
     Heaves and garbage time are left out. A second table sets how often each thing was expected
@@ -1485,6 +1501,8 @@ DRAW_NAMES = {
     "fouler": FOULER,
     "turnover-against": TURNOVER_AGAINST,
     "foul-against": FOUL_AGAINST,
+    "zone-against": ZONE_AGAINST,
+    "make-against": MAKE_AGAINST,
     "length": LENGTH,
     "transition": TRANSITION,
 }
@@ -1594,7 +1612,7 @@ def tune_command(
         typer.Option(
             help="Score one draw of a chance in place of the baseline: who, turnover, zone, foul, make, "
             "through, free-throw, assist, block, rebound, stealer, fouler, turnover-against, "
-            "foul-against, length or transition."
+            "foul-against, zone-against, make-against, length or transition."
         ),
     ] = None,
     run: Annotated[
@@ -1623,7 +1641,8 @@ def tune_command(
     --draw scores one draw of a chance in place of the baseline, by log loss with each player given
     his own rates, as `swish backtest draws` scores it: who ended the chance, turnover, zone, foul,
     make, through a foul, free-throw, assist, block or rebound, and of the five on defense stealer,
-    fouler, turnover-against and foul-against. length and transition score a team's tendencies as
+    fouler, turnover-against, foul-against, zone-against and make-against. length and transition
+    score a team's tendencies as
     `swish backtest tendencies` does. It is for the features the draw is scored from, and --by is
     then left aside.
 

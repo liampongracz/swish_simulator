@@ -1386,6 +1386,40 @@ LEAGUE_SHARE_TOTALS = f"""
         AND {counted("$4", "$5")}
 """
 
+# The field goal attempts the defenders' effects are fitted on (D1, D2, D5), counted for each season,
+# each five on defense, each shooter and whether the chance was in transition: the season, the five
+# defenders from the lowest id up, the shooter, whether it was in transition, the attempts, how many
+# were threes, how many were at the rim, how many of those at the rim drew no foul, and how many of
+# those went in. A chance with other than five defenders listed is left out, with heaves, garbage
+# time and the preseason. The parameters are the first season and the last, the day the games are
+# before, and the margin and the seconds of the garbage-time rule.
+SHOTS_DEFENDED = f"""
+    WITH shot AS (
+        SELECT chance.*, list_sort(chance.defense_player_ids) AS five
+        FROM known_chances AS chance
+        WHERE chance.season BETWEEN $1 AND $2
+            AND chance.season_type <> 'preseason'
+            AND chance.game_date < $3
+            AND {A_SHOT}
+            AND chance.player_id IS NOT NULL
+            AND chance.zone IN ({", ".join(f"'{zone}'" for zone in SHOT_ZONES)})
+            AND len(list_distinct(chance.defense_player_ids)) = 5
+            AND {counted("$4", "$5")}
+    )
+    SELECT
+        chance.season, chance.five[1], chance.five[2], chance.five[3], chance.five[4], chance.five[5],
+        chance.player_id,
+        {IN_TRANSITION} AS in_transition,
+        count(*),
+        count(*) FILTER (chance.shot_value = 3),
+        count(*) FILTER (chance.zone = '{RIM}'),
+        count(*) FILTER (chance.zone = '{RIM}' AND NOT chance.is_shooting_foul),
+        count(*) FILTER (chance.zone = '{RIM}' AND NOT chance.is_shooting_foul AND chance.is_made)
+    FROM shot AS chance
+    GROUP BY ALL
+    ORDER BY ALL
+"""
+
 # B12. The minutes overrides that apply to each player on the two rosters of one game: a cap, a
 # target, or one of each. The parameters are the game and the most minutes an override may give.
 #

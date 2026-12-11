@@ -1,8 +1,10 @@
-"""The five on defense, from each defender's own rates: step 2.4a of the possession model.
+"""The five on defense, from each defender's own rates and effects: step 2.4 of the possession
+model.
 
-The design is in the Possession model tab, under "The draws" and "The defense". The draws of
-``swish.models.draws`` start from the player with the ball alone. This module puts in what the
-five defenders on the floor do to two of them, and says which of the five did it:
+The design is in the Possession model tab, under "The draws", "How an adjustment is fitted" and
+"Lineup effects". The draws of ``swish.models.draws`` start from the player with the ball alone.
+This module puts in what the five defenders on the floor do to four of them, and says which of the
+five did it:
 
 - ``turnover``: whether a chance a player ends is a turnover with a steal, and without one, with
   the five defenders' steal rates (D4) in.
@@ -10,6 +12,10 @@ five defenders on the floor do to two of them, and says which of the five did it
   five commit (D7) in.
 - ``stealer``: which of the five stole the ball, and ``fouler``: which was charged with the
   shooting foul. A defender's chance is his own rate over the five's sum.
+- ``zones``: which zone his field goal attempt comes from, with the five's three-point deterrence
+  (D5) and rim deterrence (D1) in, and ``tries`` the same for a try, the fouled misses put back.
+- ``makes``: whether his attempt goes in where it draws no foul, with the five's rim accuracy
+  allowed (D2) in for a shot at the rim.
 
 **How the five move a chance.** ``steals_against`` is the five's steal rates summed, over five
 times the league's rate: 1.2 for a five that steals a fifth more often than five average
@@ -18,21 +24,33 @@ number raised to the feature's ``lineup_weight``, so a weight of 0 leaves the pl
 as it was and a weight of 1 moves it by the whole ratio. A turnover without a steal keeps its
 share of what is left. ``fouls_against`` and the shooting foul work the same way.
 
-With every defender given the league's rates the ratio is 1, the chances are those of
-``swish.models.draws``, and each of the five is as likely as another to be credited.
+**How the five move where a shot comes from.** A defender's effect on a draw is in log odds
+against an average defender, and the five's add up. Their sum, times the feature's
+``lineup_weight``, is added to the log odds of the shooter's own chance: first that his attempt is
+a three (D5), then that a two is at the rim (D1), which is the order the effects were fitted in.
+The two kinds of three keep their shares of his threes, and the paint and midrange theirs of his
+twos away from the rim. A shot at the rim that draws no foul goes in with his own accuracy moved
+the same way (D2). Nothing is moved for accuracy elsewhere: what defenders do to it is mostly
+noise.
+
+With every defender given the league's rates the ratio is 1, every effect is 0, the chances are
+those of ``swish.models.draws``, and each of the five is as likely as another to be credited. A
+context built without D1, D2 or D5 has no effect for it, and the draw it would move is left alone.
 
 ``defense`` reads the rates of a context once. A defender the context says nothing of, or says
 nothing of for one rate, has the league's for it, and ``of_the_league`` gives every defender the
 league's.
 """
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
 from swish.features import Context
+from swish.features.offense import RIM, ZONES
 from swish.features.shares import LINEUP_WEIGHT
 from swish.models import draws
-from swish.models.draws import Offense
+from swish.models.draws import Offense, value_of
 
 __all__ = [
     "Defender",
@@ -42,32 +60,49 @@ __all__ = [
     "fouled_on",
     "fouler",
     "fouls_against",
+    "makes",
     "of_the_league",
+    "rim_accuracy_allowed",
+    "rim_deterrence",
     "stealer",
     "steals_against",
+    "three_point_deterrence",
+    "tries",
     "turnover",
+    "zones",
 ]
 
 
 @dataclass(frozen=True)
 class Defender:
     """One defender's own rates while he is on the floor: his steals for each chance the opponents
-    end, and the shooting fouls he is charged with for each of their tries."""
+    end, and the shooting fouls he is charged with for each of their tries. After them are his
+    effects in log odds against an average defender, 0 where the context has none: on an
+    opponent's two being at the rim (D1), on a shot at the rim going in (D2), and on an attempt
+    being a three (D5)."""
 
     steals: float
     fouls: float
+    rim_deterrence: float = 0.0
+    rim_accuracy: float = 0.0
+    three_deterrence: float = 0.0
 
 
 @dataclass(frozen=True)
 class Defense:
     """What a context says of the defenders: each rostered player's rates, the league's for a
     player it says nothing of, and how much of a five's rates against the league's moves the
-    chance of a steal and of a shooting foul."""
+    chance of a steal and of a shooting foul. After them is how much of a five's effects, added
+    up, moves the chance that a two is at the rim, that a shot at the rim goes in, and that an
+    attempt is a three: 0 where the context has no such effect."""
 
     players: dict[int, Defender]
     league: Defender
     steal_weight: float
     foul_weight: float
+    rim_weight: float = 0.0
+    rim_make_weight: float = 0.0
+    three_weight: float = 0.0
 
     def of(self, player_id: int) -> Defender:
         """One defender's rates: his own, or the league's."""
@@ -89,17 +124,29 @@ def _read(context: Context) -> Defense | None:
         return None
     league = Defender(steals, fouls)
     given: dict[int, dict[str, float]] = {}
-    for feature_id in ("D4", "D7"):
+    for feature_id in ("D1", "D2", "D4", "D5", "D7"):
         for value in context.of(feature_id):
             if value.player_id is not None and value.number is not None:
                 given.setdefault(value.player_id, {})[value.name] = value.number
     players = {
         player_id: Defender(
-            mine.get("steal_rate", league.steals), mine.get("shooting_foul_rate", league.fouls)
+            mine.get("steal_rate", league.steals),
+            mine.get("shooting_foul_rate", league.fouls),
+            mine.get("rim_deterrence", 0.0),
+            mine.get("rim_accuracy_allowed", 0.0),
+            mine.get("three_point_deterrence", 0.0),
         )
         for player_id, mine in given.items()
     }
-    return Defense(players, league, steal_weight, foul_weight)
+    return Defense(
+        players,
+        league,
+        steal_weight,
+        foul_weight,
+        context.number("D1", LINEUP_WEIGHT) or 0.0,
+        context.number("D2", LINEUP_WEIGHT) or 0.0,
+        context.number("D5", LINEUP_WEIGHT) or 0.0,
+    )
 
 
 def defense(context: Context) -> Defense | None:
@@ -146,12 +193,35 @@ def fouls_against(given: Defense, defenders: Sequence[int]) -> float:
     return sum(given.of(player_id).fouls for player_id in defenders) / (len(defenders) * given.league.fouls)
 
 
+def rim_deterrence(given: Defense, defenders: Sequence[int]) -> float:
+    """What the defenders on the floor do between them to the log odds that an opponent's two is
+    at the rim (D1): their effects added up. Below 0 for a five that keeps shots away from it."""
+    return math.fsum(given.of(player_id).rim_deterrence for player_id in defenders)
+
+
+def rim_accuracy_allowed(given: Defense, defenders: Sequence[int]) -> float:
+    """What the defenders on the floor do between them to the log odds that a shot at the rim goes
+    in (D2): their effects added up."""
+    return math.fsum(given.of(player_id).rim_accuracy for player_id in defenders)
+
+
+def three_point_deterrence(given: Defense, defenders: Sequence[int]) -> float:
+    """What the defenders on the floor do between them to the log odds that an opponent's attempt
+    is a three (D5): their effects added up."""
+    return math.fsum(given.of(player_id).three_deterrence for player_id in defenders)
+
+
+def _shifted(chance: float, shift: float) -> float:
+    """A chance with a number added to its log odds. Nothing and certain stay as they are."""
+    if not 0 < chance < 1:
+        return chance
+    times = math.exp(shift)
+    return chance * times / (1 - chance + chance * times)
+
+
 def _moved(chance: float, ratio: float, weight: float) -> float:
     """A chance with its odds multiplied by a ratio raised to a weight."""
-    if ratio <= 0 or chance >= 1:
-        return chance
-    times = ratio**weight
-    return chance * times / (1 - chance + chance * times)
+    return _shifted(chance, weight * math.log(ratio)) if ratio > 0 else chance
 
 
 def turnover(rates: Offense, given: Defense, player_id: int, defenders: Sequence[int]) -> tuple[float, float]:
@@ -175,3 +245,64 @@ def fouled_on(rates: Offense, given: Defense, player_id: int, value: int, defend
     return _moved(
         draws.fouled_on(rates, player_id, value), fouls_against(given, defenders), given.foul_weight
     )
+
+
+def zones(
+    rates: Offense, given: Defense, player_id: int, defenders: Sequence[int], *, in_transition: bool = False
+) -> tuple[float, ...]:
+    """The chance that this player's field goal attempt comes from each zone, in the order of
+    ``ZONES``, against these defenders. The log odds that it is a three are moved by the
+    defenders' three-point deterrence, and then the log odds that a two is at the rim by their rim
+    deterrence. Within the threes and within the twos away from the rim his own mix is kept."""
+    alone = draws.zones(rates, player_id, in_transition=in_transition)
+    whole = math.fsum(alone)
+    if whole <= 0:
+        return alone
+    mix = [share / whole for share in alone]
+    threes = math.fsum(share for zone, share in zip(ZONES, mix, strict=True) if value_of(zone) == 3)
+    at_rim = mix[ZONES.index(RIM)]
+    twos = 1 - threes
+    others = twos - at_rim
+    from_three = _shifted(threes, given.three_weight * three_point_deterrence(given, defenders))
+    rim_of_twos = (
+        _shifted(at_rim / twos, given.rim_weight * rim_deterrence(given, defenders)) if twos > 0 else 0.0
+    )
+    moved = []
+    for zone, share in zip(ZONES, mix, strict=True):
+        if value_of(zone) == 3:
+            moved.append(share * from_three / threes if threes > 0 else 0.0)
+        elif zone == RIM:
+            moved.append((1 - from_three) * rim_of_twos)
+        else:
+            moved.append(share * (1 - from_three) * (1 - rim_of_twos) / others if others > 0 else 0.0)
+    return tuple(moved)
+
+
+def tries(
+    rates: Offense, given: Defense, player_id: int, defenders: Sequence[int], *, in_transition: bool = False
+) -> tuple[float, ...]:
+    """The chance that this player's try comes from each zone, in the order of ``ZONES``, against
+    these defenders: his mix of attempts against them with the fouled misses put back, as
+    ``swish.models.draws.tries`` puts them back, from the fouls these defenders commit."""
+    mix = zones(rates, given, player_id, defenders, in_transition=in_transition)
+    shares = [
+        share
+        / (
+            1
+            - fouled(rates, given, player_id, zone, defenders)
+            * (1 - draws.makes_through(rates, player_id, value_of(zone)))
+        )
+        for zone, share in zip(ZONES, mix, strict=True)
+    ]
+    total = math.fsum(shares)
+    return tuple(share / total for share in shares) if total > 0 else mix
+
+
+def makes(rates: Offense, given: Defense, player_id: int, zone: str, defenders: Sequence[int]) -> float:
+    """The chance that this player's attempt from one zone goes in, where it draws no foul,
+    against these defenders. At the rim the log odds are moved by the defenders' rim accuracy
+    allowed, and from anywhere else it is his own."""
+    alone = draws.makes(rates, player_id, zone)
+    if zone != RIM:
+        return alone
+    return _shifted(alone, given.rim_make_weight * rim_accuracy_allowed(given, defenders))

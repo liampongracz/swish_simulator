@@ -1,5 +1,5 @@
 """Scoring the five on defense on chances held out: who stole the ball, who was charged, and the
-turnover and the shooting foul with the five defenders' rates in."""
+turnover, the shooting foul, the shot zone and the make at the rim with the five defenders in."""
 
 import math
 from datetime import date
@@ -14,10 +14,16 @@ from swish.backtest.draws import (
     FIVE_BANDS,
     FOUL_AGAINST,
     FOULER,
+    MAKE_AGAINST,
     RATE_FEATURES,
     READ_BY,
+    RIM_AGAINST,
     STEALER,
+    THREES_AGAINST,
     TURNOVER_AGAINST,
+    ZONE_AGAINST,
+    effect_band,
+    effect_bands,
     five_band,
     registry_of,
     walk_draws,
@@ -27,9 +33,17 @@ from swish.db import visit
 from swish.features import Context, build_context
 from swish.models import against, draws
 from swish.models.against import Defense, defense, fouler, of_the_league, stealer
-from swish.models.draws import Offense, offense
+from swish.models.draws import ZONES, Offense, offense
 from tests.backtest.test_baseline import run
-from tests.features.helpers import LAKERS, NUGGETS, add_roster_spell, database, eastern, repo_registry
+from tests.features.helpers import (
+    LAKERS,
+    NUGGETS,
+    add_roster_spell,
+    add_stint,
+    database,
+    eastern,
+    repo_registry,
+)
 from tests.features.test_offense import (
     ABOVE,
     AUSTIN,
@@ -40,6 +54,7 @@ from tests.features.test_offense import (
     NIKOLA,
     NUGGETS_FIVE,
     PAINT,
+    RIM,
     Planted,
     this_season,
 )
@@ -48,18 +63,27 @@ from tests.features.test_shares import OTHER_NUGGET, with_the_ball_lost
 TONIGHT, DAY = "0022500615", date(2026, 1, 20)
 # A player who is on neither five.
 SENT_ON = 99
+# Denver's five with a reserve in Nikola's place.
+WITHOUT_NIKOLA = (26, *NUGGETS_FIVE[1:])
 
 
 def plant(paths: Paths, season: int = 2025) -> None:
     """The game of 8 January that the rates are counted from, with its steals and its shooting
-    fouls credited, and a game on the 20th to score: four turnovers, three of them with a steal
-    and one of those by a player who wasn't on the floor, two tries that drew a shooting foul and
-    two that didn't."""
+    fouls credited, and a stint with Nikola off the floor in which the Lakers got to the rim and
+    shot threes, where with him on it they settled for midrange. Then a game on the 20th to score:
+    four turnovers, three of them with a steal and one of those by a player who wasn't on the
+    floor, two tries that drew a shooting foul, and four shots that didn't, two of them at the
+    rim."""
     for player, team in ((LEBRON, LAKERS), (AUSTIN, LAKERS), (NEW, LAKERS), (NIKOLA, NUGGETS)):
         add_roster_spell(paths, player, team, eastern(date(2024, 10, 1), 12))
     year = season + 1
     before = this_season(paths, f"002{season % 100}00540", date(year, 1, 8), season=season)
     with_the_ball_lost(before)
+    add_stint(paths, before.game_id, 2, WITHOUT_NIKOLA, LAKERS_FIVE)
+    before.add(LEBRON, "made_fg", 8, zone=RIM, stint=2)
+    before.add(AUSTIN, "made_fg", 6, zone=ABOVE, stint=2)
+    before.add(LEBRON, "missed_fg", 6, zone=MID)
+    before.add(AUSTIN, "missed_fg", 6, zone=MID)
     game = Planted(paths, f"002{season % 100}00615", date(year, 1, 20), season=season)
     game.add(LEBRON, "turnover", turnover_type="live", steal=NIKOLA)
     game.add(LEBRON, "turnover", turnover_type="live", steal=SENT_ON)
@@ -69,6 +93,8 @@ def plant(paths: Paths, season: int = 2025) -> None:
     game.add(NIKOLA, "made_fg", zone=PAINT, is_shooting_foul=True, fouler=AUSTIN, fta=1, ftm=1)
     game.add(AUSTIN, "made_fg", zone=ABOVE)
     game.add(NIKOLA, "missed_fg", zone=MID)
+    game.add(LEBRON, "missed_fg", zone=RIM)
+    game.add(LEBRON, "made_fg", zone=RIM)
 
 
 @pytest.fixture
@@ -90,8 +116,16 @@ def test_the_five_on_defense_are_scored_on_the_steals_and_the_fouls_of_the_night
     assert (drawn.games, drawn.without_rates, drawn.without_defense) == (1, 0, 0)
     rows = {draw: sum(drawn.draws[draw].rows.values()) for draw in DEFENDED}
     # Two steals by a defender on the floor and one by a player who wasn't. Two shooting fouls. All
-    # eight chances for the turnover, and the four that weren't one for the shooting foul.
-    assert rows == {STEALER: 2, FOULER: 2, TURNOVER_AGAINST: 8, FOUL_AGAINST: 4}
+    # ten chances for the turnover, and the six that weren't one for the shooting foul. The five
+    # field goal attempts for the zone, and the two at the rim that drew no foul for the make.
+    assert rows == {
+        STEALER: 2,
+        FOULER: 2,
+        TURNOVER_AGAINST: 10,
+        FOUL_AGAINST: 6,
+        ZONE_AGAINST: 5,
+        MAKE_AGAINST: 2,
+    }
     assert (drawn.undefended, drawn.uncharged) == (0, 1)
 
     context = tonight(paths)
@@ -129,6 +163,9 @@ def test_the_five_on_defense_are_scored_on_the_steals_and_the_fouls_of_the_night
             chance = against.fouled_on(mine, version, player, value, five)
             return chance if happened else 1 - chance
 
+        def zone(player: int, where: str, five: tuple[int, ...]) -> float:
+            return against.zones(mine, version, player, five)[ZONES.index(where)]
+
         chances = {
             TURNOVER_AGAINST: [
                 lost(LEBRON, NUGGETS_FIVE, 0),
@@ -139,12 +176,27 @@ def test_the_five_on_defense_are_scored_on_the_steals_and_the_fouls_of_the_night
                 lost(NIKOLA, LAKERS_FIVE, 2),
                 lost(AUSTIN, NUGGETS_FIVE, 2),
                 lost(NIKOLA, LAKERS_FIVE, 2),
+                lost(LEBRON, NUGGETS_FIVE, 2),
+                lost(LEBRON, NUGGETS_FIVE, 2),
             ],
             FOUL_AGAINST: [
                 foul(LEBRON, 2, NUGGETS_FIVE, True),
                 foul(NIKOLA, 2, LAKERS_FIVE, True),
                 foul(AUSTIN, 3, NUGGETS_FIVE, False),
                 foul(NIKOLA, 2, LAKERS_FIVE, False),
+                foul(LEBRON, 2, NUGGETS_FIVE, False),
+                foul(LEBRON, 2, NUGGETS_FIVE, False),
+            ],
+            ZONE_AGAINST: [
+                zone(NIKOLA, PAINT, LAKERS_FIVE),
+                zone(AUSTIN, ABOVE, NUGGETS_FIVE),
+                zone(NIKOLA, MID, LAKERS_FIVE),
+                zone(LEBRON, RIM, NUGGETS_FIVE),
+                zone(LEBRON, RIM, NUGGETS_FIVE),
+            ],
+            MAKE_AGAINST: [
+                1 - against.makes(mine, version, LEBRON, RIM, NUGGETS_FIVE),
+                against.makes(mine, version, LEBRON, RIM, NUGGETS_FIVE),
             ],
         }
         return {draw: math.fsum(-math.log(chance) for chance in chances[draw]) for draw in chances}
@@ -158,11 +210,37 @@ def test_the_five_on_defense_are_scored_on_the_steals_and_the_fouls_of_the_night
     # Each five is shown in the band its steals put it in, with how often a steal was expected
     # with it and without it, and how often there was one.
     bands = drawn.by[TURNOVER_AGAINST]
-    assert sum(band.rows for band in bands.values()) == 8
+    assert sum(band.rows for band in bands.values()) == 10
     assert sum(band.happened for band in bands.values()) == 3
     band = bands[five_band(against.steals_against(given, NUGGETS_FIVE))]
     assert against.steals_against(given, NUGGETS_FIVE) > 1 and band.players > band.league
     assert sum(band.happened for band in drawn.by[FOUL_AGAINST].values()) == 2
+    # With Nikola on the floor on the 8th the Lakers got to the rim less and took fewer threes, so
+    # Denver's five with him lowers both tonight, and a shot at the rim is likelier to miss.
+    assert given.of(NIKOLA).rim_deterrence < 0 and given.of(NIKOLA).three_deterrence < 0
+    assert against.zones(rates, given, LEBRON, NUGGETS_FIVE)[0] < draws.zones(rates, LEBRON)[0]
+    assert against.makes(rates, given, LEBRON, RIM, NUGGETS_FIVE) < draws.makes(rates, LEBRON, RIM)
+    # The share of threes is shown for each attempt, the rim's share for each two, and the make
+    # for each shot at the rim, by what the five do to it.
+    assert sum(band.rows for band in drawn.by[THREES_AGAINST].values()) == 5
+    assert sum(band.happened for band in drawn.by[THREES_AGAINST].values()) == 1
+    assert sum(band.rows for band in drawn.by[RIM_AGAINST].values()) == 4
+    assert sum(band.happened for band in drawn.by[RIM_AGAINST].values()) == 2
+    held = drawn.by[MAKE_AGAINST][effect_band(against.rim_accuracy_allowed(given, NUGGETS_FIVE))]
+    assert (held.rows, held.happened) == (2, 1) and held.players < held.league
+
+
+def test_a_fives_effects_are_shown_by_how_far_they_move_the_log_odds() -> None:
+    assert effect_bands() == (
+        "lowered by 0.06 or more",
+        "lowered by 0.02 to 0.06",
+        "within 0.02",
+        "raised by 0.02 to 0.06",
+        "raised by 0.06 or more",
+    )
+    assert [effect_band(effect) for effect in (-0.5, -0.06001, -0.06, -0.02, 0.0, 0.02, 0.06, 9.0)] == [
+        effect_bands()[place] for place in (0, 0, 1, 2, 2, 3, 4, 4)
+    ]
 
 
 def test_a_five_is_shown_by_how_it_stands_against_five_average_defenders() -> None:
@@ -189,12 +267,16 @@ def test_the_draws_command_shows_the_five_on_defense(paths: Paths) -> None:
     ]
     assert all("League 1.6094, players " in line for line in lines[start + 1 : start + 3])
     assert lines[start + 3] == (
-        "Log loss on the turnover and the shooting foul from the player's own rate alone, and with the "
-        "five defenders' rates in:"
+        "Log loss on the turnover, the shooting foul, the shot zone and the make at the rim from the "
+        "player's own rates alone, and with the five defenders in:"
     )
-    assert lines[start + 4].split()[:6] == ["turnover", "against", "the", "five", "8", "scored."]
-    assert lines[start + 5].split()[:7] == ["shooting", "foul", "against", "the", "five", "4", "scored."]
-    assert all(" Alone " in line and ", with the five " in line for line in lines[start + 4 : start + 6])
+    assert [line.split("scored.")[0].split() for line in lines[start + 4 : start + 8]] == [
+        ["turnover", "against", "the", "five", "10"],
+        ["shooting", "foul", "against", "the", "five", "6"],
+        ["shot", "zone", "against", "the", "five", "5"],
+        ["make", "at", "the", "rim", "against", "the", "five", "2"],
+    ]
+    assert all(" Alone " in line and ", with the five " in line for line in lines[start + 4 : start + 8])
     stole = lines.index(
         " who steals it, by the chance a defender on the floor was given of having stolen it:"
     )
@@ -208,6 +290,15 @@ def test_the_draws_command_shows_the_five_on_defense(paths: Paths) -> None:
     assert [line[2:22].strip() for line in lines[lost + 2 : lost + 7]] == [
         five_band(low) for low in FIVE_BANDS
     ]
+    for words, rows in (
+        (" shot zone against the five, the share of attempts that were threes", 5),
+        (" shot zone against the five, the share of twos that were at the rim", 4),
+        (" make at the rim against the five, the share that went in", 2),
+    ):
+        at = lines.index(f"{words}, by what the five do to its log odds:")
+        assert lines[at + 1].split() == ["rows", "alone", "with", "five", "happened"]
+        assert [line[2:26].strip() for line in lines[at + 2 : at + 7]] == list(effect_bands())
+        assert sum(int(line[26:36]) for line in lines[at + 2 : at + 7]) == rows
     assert lines[-1] == (
         "0 games had no league rate for a defender. 0 chances had other than five on defense, and 1 steals "
         "and shooting fouls were credited to a player who wasn't among the five, and are left out of the "
@@ -224,15 +315,15 @@ def test_the_tune_command_scores_the_weight_of_the_five_by_the_turnover(home: Pa
         "Tried 2 settings of D4 over 2025-01-20 to 2025-01-20 at the pre-tip cutoff: 1 games on 1 dates."
     )
     assert lines[1] == (
-        "Log loss on turnover against the five with each player given his own rates, on 8 scored under "
+        "Log loss on turnover against the five with each player given his own rates, on 10 scored under "
         "each, the best first:"
     )
     assert lines[2].split() == ["lineup_weight", "log", "loss"]
     assert sorted(line.split()[0] for line in lines[3:5]) == ["0", "1"]
     assert sum(line.endswith("   the registry's") for line in lines[3:5]) == 1
     # A defender's rate is tuned by a draw that reads it.
-    assert READ_BY[STEALER] == READ_BY[FOULER] == DEFENSE_FEATURES == ("D4", "D7")
-    assert READ_BY[TURNOVER_AGAINST] == READ_BY[FOUL_AGAINST] == (*RATE_FEATURES, *DEFENSE_FEATURES)
+    assert READ_BY[STEALER] == READ_BY[FOULER] == DEFENSE_FEATURES == ("D1", "D2", "D4", "D5", "D7")
+    assert all(READ_BY[draw] == (*RATE_FEATURES, *DEFENSE_FEATURES) for draw in AGAINST)
     refused = run(*asked, "--draw", "rebound", "--k", "5", code=1)
     assert "The draw of rebound is scored from C4, C9, C10, D3, D6, and D4 isn't one of them" in refused
     lines = run("backtest", "tune", "D7", *asked[3:], "--draw", "fouler", "--k", "5,800").splitlines()
@@ -240,3 +331,14 @@ def test_the_tune_command_scores_the_weight_of_the_five_by_the_turnover(home: Pa
         "Log loss on who is charged with each player given his own rates, on 2 scored under each, the "
         "best first:"
     )
+    # The weight of the five's effects on the zone is tuned by the zone, and the fit behind them is
+    # the same whatever the weight.
+    lines = run(
+        "backtest", "tune", "D1", *asked[3:], "--draw", "zone-against", "--set", "lineup_weight=0,2"
+    ).splitlines()
+    assert lines[1] == (
+        "Log loss on shot zone against the five with each player given his own rates, on 5 scored under "
+        "each, the best first:"
+    )
+    assert sorted(line.split()[0] for line in lines[3:6]) == ["0", "1", "2"]
+    assert len({line.split()[1] for line in lines[3:6]}) == 3

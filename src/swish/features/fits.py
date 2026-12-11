@@ -360,6 +360,87 @@ def logistic(
     return {term: round(float(effect), DECIMALS) + 0.0 for term, effect in zip(terms, effects, strict=True)}
 
 
+# How many rows of a wide fit are added to its curvature at a time. It bounds the memory used.
+_WIDE_CHUNK = 50_000
+
+
+def logistic_wide(
+    places: np.ndarray, successes: np.ndarray, trials: np.ndarray, pull: np.ndarray
+) -> np.ndarray:
+    """Fit a chance to counted rows, as ``logistic`` does, where the rows are many and each has
+    only a few of the terms: the log odds of a success in a row are the sum of the effects of the
+    terms it has, each pulled toward zero by its penalty.
+
+    ``places`` has a row for each observation and, across it, the places of the terms the row has
+    among ``pull``, the penalty of each term. A place below 0 is no term. A row has no term twice.
+    The rows are never laid out as a matrix of every term, so two seasons of shots, each with a
+    shooter and five defenders among a thousand players, fit in memory. The effects come back in
+    the order of ``pull``, kept to ``DECIMALS`` places.
+
+    Raises FeatureError if the rows differ in number, a row has more successes than trials or
+    fewer than none, a place is past the terms, or a penalty is not above 0.
+    """
+    won, tried = np.asarray(successes, dtype=float), np.asarray(trials, dtype=float)
+    pull = np.asarray(pull, dtype=float)
+    if places.ndim != 2 or not len(places) == len(won) == len(tried):
+        raise FeatureError(
+            f"logistic_wide was handed {len(places)} rows of places, {len(won)} successes and "
+            f"{len(tried)} trials. It takes one of each for each row."
+        )
+    if np.any(won < 0) or np.any(won > tried):
+        raise FeatureError(
+            "logistic_wide was handed a row with more successes than trials, or fewer than none."
+        )
+    terms = len(pull)
+    if np.any(pull <= 0) or (places.size and int(places.max()) >= terms):
+        raise FeatureError(
+            "logistic_wide was handed a penalty that is not above 0, or a place past its terms. Every "
+            "term has a penalty."
+        )
+    if not terms:
+        return np.zeros(0)
+    has = places >= 0
+    at = np.where(has, places, 0)
+
+    def odds_at(effects: np.ndarray) -> np.ndarray:
+        summed: np.ndarray = np.where(has, effects[at], 0.0).sum(axis=1)
+        return summed
+
+    def likelihood(effects: np.ndarray) -> float:
+        odds = odds_at(effects)
+        return float(np.sum(won * odds - tried * np.logaddexp(0.0, odds)) - 0.5 * np.sum(pull * effects**2))
+
+    effects = np.zeros(terms)
+    for _ in range(_NEWTON_STEPS):
+        chance = np.exp(-np.logaddexp(0.0, -odds_at(effects)))
+        missed = (won - tried * chance)[:, None] * has
+        slope = np.bincount(at.ravel(), weights=missed.ravel(), minlength=terms) - pull * effects
+        weight = tried * chance * (1.0 - chance)
+        curve = np.zeros(terms * terms)
+        for start in range(0, len(at), _WIDE_CHUNK):
+            some, there = at[start : start + _WIDE_CHUNK], has[start : start + _WIDE_CHUNK]
+            pairs = some[:, :, None] * terms + some[:, None, :]
+            both = (there[:, :, None] & there[:, None, :]) * weight[start : start + _WIDE_CHUNK, None, None]
+            curve += np.bincount(pairs.ravel(), weights=both.ravel(), minlength=terms * terms)
+        # Every term is pulled, so the curvature can be solved outright, which is far quicker for
+        # a thousand players than the smallest numbers that fit.
+        curved = curve.reshape(terms, terms) + np.diag(pull)
+        try:
+            step = np.linalg.solve(curved, slope)
+        except np.linalg.LinAlgError:
+            step = np.linalg.lstsq(curved, slope, rcond=None)[0]
+        # A full step can overshoot where a term never succeeded, so it is halved until it gains.
+        size, here = 1.0, likelihood(effects)
+        while likelihood(effects + size * step) < here and size > 1e-6:
+            size /= 2
+        moved = np.clip(effects + size * step, -_MOST_ODDS, _MOST_ODDS)
+        change, effects = float(np.max(np.abs(moved - effects))), moved
+        if change < 1e-10:
+            break
+    rounded: np.ndarray = np.round(effects, DECIMALS) + 0.0
+    return rounded
+
+
 def own_effects(
     owners: Sequence[int],
     successes: Sequence[float],

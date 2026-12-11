@@ -315,7 +315,8 @@ def test_the_draws_command_gives_each_draws_log_loss_and_what_was_expected(paths
     # Nobody was credited with a steal or charged with a foul before tonight.
     assert lines[-1].startswith("1 games had no league rate for a defender. 0 chances had other than five")
     assert "  who steals it   nothing to score." in lines
-    assert "  shooting foul against the five  nothing to score." in lines
+    assert "  shooting foul against the five    nothing to score." in lines
+    assert "  make at the rim against the five  nothing to score." in lines
     refused = run("backtest", "draws", "--from", "2026-01-20", "--to", "2026-01-20", code=1)
     assert "the season held back" in refused
 

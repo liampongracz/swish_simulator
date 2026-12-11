@@ -1,5 +1,7 @@
 """The five on defense: who steals the ball, who is charged, and what the five do to the chance."""
 
+import math
+
 import pytest
 
 from swish.features import Context, Value
@@ -12,7 +14,7 @@ from swish.models.against import defense, fouler, fouls_against, of_the_league, 
 from swish.models.draws import offense
 from tests.features.helpers import NUGGETS, context_of, eastern
 from tests.models.test_baseline import GAME
-from tests.models.test_draws import LEAGUE, MID, RIM, THROUGH_A_THREE
+from tests.models.test_draws import ABOVE, CORNER, LEAGUE, MID, PAINT, RIM, SLOW, THROUGH_A_THREE
 from tests.models.test_draws import player as with_the_ball
 
 # The league's numbers for a defender: his steals for each chance and the shooting fouls he is
@@ -113,3 +115,74 @@ def test_a_context_with_no_league_rate_for_a_defender_gives_nothing() -> None:
     assert defense(held) is defense(held)
     # A stage 1 context has no defender's rate at all.
     assert defense(context_of(GAME, eastern(GAME.game_date, 17), ())) is None
+
+
+# The five's effects on where a shot comes from and on a shot at the rim, the whole of each moving
+# the draw.
+EFFECTS: tuple[Value | Given, ...] = (
+    make_value("D1", LINEUP_WEIGHT, number=1.0),
+    make_value("D2", LINEUP_WEIGHT, number=1.0),
+    make_value("D5", LINEUP_WEIGHT, number=0.5),
+)
+
+
+def log_odds(chance: float) -> float:
+    return math.log(chance / (1 - chance))
+
+
+def test_the_five_move_where_a_shot_comes_from_and_whether_it_goes_in_at_the_rim() -> None:
+    held = context(
+        *EFFECTS,
+        defender(6, "D1", "rim_deterrence", -0.3),
+        defender(7, "D1", "rim_deterrence", 0.1),
+        defender(6, "D2", "rim_accuracy_allowed", -0.25),
+        defender(8, "D5", "three_point_deterrence", 0.4),
+    )
+    rates, given = offense(held), defense(held)
+    assert rates is not None and given is not None
+    assert against.rim_deterrence(given, FIVE) == pytest.approx(-0.2)
+    assert against.rim_accuracy_allowed(given, FIVE) == pytest.approx(-0.25)
+    assert against.three_point_deterrence(given, FIVE) == pytest.approx(0.4)
+    alone = dict(zip((RIM, PAINT, MID, CORNER, ABOVE), draws.zones(rates, 1), strict=True))
+    moved = dict(zip((RIM, PAINT, MID, CORNER, ABOVE), against.zones(rates, given, 1, FIVE), strict=True))
+    assert tuple(alone.values()) == SLOW and sum(moved.values()) == pytest.approx(1.0)
+    # The log odds of a three move by half the five's 0.4, as the weight says.
+    threes, threes_alone = moved[CORNER] + moved[ABOVE], alone[CORNER] + alone[ABOVE]
+    assert log_odds(threes) == pytest.approx(log_odds(threes_alone) + 0.5 * 0.4)
+    # Then the log odds that a two is at the rim move by the five's -0.2.
+    at_rim, at_rim_alone = moved[RIM] / (1 - threes), alone[RIM] / (1 - threes_alone)
+    assert log_odds(at_rim) == pytest.approx(log_odds(at_rim_alone) - 0.2)
+    # Within the threes and within the twos away from the rim his own mix is kept.
+    assert moved[CORNER] / moved[ABOVE] == pytest.approx(alone[CORNER] / alone[ABOVE])
+    assert moved[PAINT] / moved[MID] == pytest.approx(alone[PAINT] / alone[MID])
+    # A 65 percent finisher against rim protection worth -0.25 makes 59 percent, as the design has
+    # it, and nothing moves away from the rim.
+    made = against.makes(rates, given, 1, RIM, FIVE)
+    assert draws.makes(rates, 1, RIM) == 0.65 and made == pytest.approx(0.5912, abs=1e-4)
+    assert against.makes(rates, given, 1, MID, FIVE) == draws.makes(rates, 1, MID)
+    # The zones of tries are the attempts against the five with the fouled misses put back.
+    tried = against.tries(rates, given, 1, FIVE)
+    back = [
+        share / (1 - against.fouled(rates, given, 1, zone, FIVE) * (1 - draws.makes_through(rates, 1, value)))
+        for (zone, share), value in zip(moved.items(), (2, 2, 2, 3, 3), strict=True)
+    ]
+    assert tried == pytest.approx([one / sum(back) for one in back])
+    # Five average defenders leave every one of them as the player's own.
+    usual = of_the_league(given)
+    assert against.zones(rates, usual, 1, FIVE) == pytest.approx(draws.zones(rates, 1))
+    assert against.zones(rates, usual, 1, FIVE, in_transition=True) == pytest.approx(
+        draws.zones(rates, 1, in_transition=True)
+    )
+    assert against.tries(rates, usual, 1, FIVE) == pytest.approx(draws.tries(rates, 1))
+    assert against.makes(rates, usual, 1, RIM, FIVE) == pytest.approx(0.65)
+
+
+def test_a_context_without_an_effect_leaves_its_draw_alone() -> None:
+    # Built without D1, D2 and D5, the context has no weight for them, and an effect counts for
+    # nothing.
+    held = context(defender(6, "D1", "rim_deterrence", -0.3), defender(6, "D2", "rim_accuracy_allowed", -0.3))
+    rates, given = offense(held), defense(held)
+    assert rates is not None and given is not None
+    assert (given.rim_weight, given.rim_make_weight, given.three_weight) == (0.0, 0.0, 0.0)
+    assert against.zones(rates, given, 1, FIVE) == pytest.approx(draws.zones(rates, 1))
+    assert against.makes(rates, given, 1, RIM, FIVE) == draws.makes(rates, 1, RIM)

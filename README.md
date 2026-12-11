@@ -124,9 +124,12 @@ adds each team's pace on offense and on defense (E1) and how often it runs (E2),
 chance's length is scaled for the two teams on the floor, and `swish backtest tendencies` scores
 them against the league's. Step 2.4a is the first of the five on defense: each defender's steals
 (D4) and the shooting fouls he commits (D7), which say who stole the ball and who was charged, and
-move the chance of a steal and of a shooting foul for the five on the floor. `swish backtest draws`
-scores them after its ten draws. Steps 2.2b, 2.2c, 2.3a and 2.4a haven't been run on real seasons
-yet.
+move the chance of a steal and of a shooting foul for the five on the floor. Step 2.4b adds what
+a defender does to where the opponents shoot from and to their shots at the rim: rim deterrence
+(D1), rim accuracy allowed (D2) and three-point deterrence (D5), each his effect in one regression
+of the league's shots on the shooter and the five defenders. The five's effects add up and move the
+shooter's own zone and his make at the rim. `swish backtest draws` scores the five on defense after
+its ten draws. Steps 2.2b, 2.2c, 2.3a and 2.4 haven't been run on real seasons yet.
 
 The backtest has its first slice (step FB4): it walks past dates one at a time, each projected from what
 was known at the cutoff, scores the naive references, and compares two versions by resampling game
