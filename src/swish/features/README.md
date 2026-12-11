@@ -7,9 +7,9 @@ The feature builder, with one module for each feature group of the catalog.
 - Reads nothing from the market schema, and no view or macro built on it. The models never see betting lines, and `tests/test_market_wall.py` holds that.
 
 **Status:** every step of stage 1 is built: FB1 to FB5 and steps 1.1 to 1.6, as the table of build
-steps below has them, and stage 2 has its first three, steps 2.2a to 2.2c. The entry point, the reader
-that applies the cutoff, the registry, the feature sets and the cache are built, and 37 features
-run through them, 26 at stage 1 and 11 more at stage 2:
+steps below has them, and stage 2 has its first four, steps 2.2a to 2.2c and 2.3a. The entry point, the
+reader that applies the cutoff, the registry, the feature sets and the cache are built, and 39
+features run through them, 26 at stage 1 and 13 more at stage 2:
 
 - **Who plays.** A1, injury status and its history, with the share of his minutes a player plays
   through a listing; A2, the chance of playing; A3, return from absence; A4, rest on back-to-backs;
@@ -22,6 +22,8 @@ run through them, 26 at stage 1 and 11 more at stage 2:
   C7, free-throw accuracy; C8, turnovers.
 - **Beside the shooter, at stage 2.** C4, assisted share; C9, assist rate; C10, offensive
   rebounding; D3, blocks; D6, defensive rebounding.
+- **A team's tendencies, at stage 2.** E1, pace on offense and on defense; E2, transition
+  frequency.
 - **The game.** G1, rest; G2, travel; G3, altitude; G4, home court.
 - **Teams and impact.** I1, team offense and defense; I2, team pace; I3, player impact; I4, the
   roster-adjusted rating.
@@ -34,8 +36,8 @@ builder doesn't build it.
 Whatever is fitted across the league is fitted as of each Monday: the regressions of I1, I2, I3 and
 G4, A2's, the effects of G1 to G3 where they are on, the league's tables behind A1, A3, A5, B1, B2,
 B4, B10 and C12, the position scores of P3 and P4, the curves of P1, P2 and P5, and at stage 2
-the usage strengths of C1, the league's rates behind C2, C3, C5, C7 and C8, and its shares behind
-C4, C9, C10, D3 and D6. The reader also
+the usage strengths of C1, the league's rates behind C2, C3, C5, C7 and C8, its shares behind
+C4, C9, C10, D3 and D6, and the regressions of E1 and E2. The reader also
 has each team's roster as it was known at the cutoff, `known_rosters`, from the table
 `swish parse rosters` builds in `swish.parsers`. Every feature the registry builds is checked for
 leaks, in the tests and by `swish features leaks` on real games. The baseline in `swish.models`
@@ -55,8 +57,10 @@ in [tables for what the league fits](../../../docs/decisions/2026-12-11-tables-f
 Stage 2's first features, what a player does with a chance, are in
 [player offense rates](../../../docs/decisions/2026-12-11-player-offense-rates.md) and
 [shooting fouls and free throws](../../../docs/decisions/2026-12-11-shooting-fouls-and-free-throws.md),
-and who is credited beside the shooter in
-[assists, blocks and rebounds](../../../docs/decisions/2026-12-11-assists-blocks-and-rebounds.md).
+who is credited beside the shooter in
+[assists, blocks and rebounds](../../../docs/decisions/2026-12-11-assists-blocks-and-rebounds.md),
+and a team's tendencies in
+[pace and transition](../../../docs/decisions/2026-12-11-pace-and-transition.md).
 The choices made while building are in
 [the feature builder's frame](../../../docs/decisions/2026-12-05-the-feature-builders-frame.md),
 [building the rosters](../../../docs/decisions/2026-12-05-building-the-rosters.md),
@@ -196,6 +200,7 @@ dataclasses. A table with nothing in it isn't given.
 | `shares.py` | Who is credited beside the shooter, at stage 2, each counted over the field goal attempts a player was on the floor for, from the five on each side at the shot. C4, assisted share: the share of his makes from each zone that were assisted, with the league's by zone as a table. C9, assist rate: his assists over his teammates' makes while he was on the floor. C10 and D6, rebounding: his rebounds over the rebounded misses while he was on the floor on offense and on defense, with the league's share for a player and for each side as a team. D3, blocks: his blocks over the opponents' misses from the rim, the paint, midrange and the threes as one, each pulled toward the league's by its own k, with the league's rates as a table. The first four pull this season toward last and last toward the league's, and blocks read three seasons as one tally. |
 | `player_profile.py` | Group P of the catalog. So far P3, a player's guard, wing and big scores, from his rebounds, blocks, assists and threes set against the league's players as of Monday, and P5, the draft slot: a player's overall pick, and for a rookie what rookies at his pick and age have done for each minute as a multiple of the league's rate, fitted on every finished season's totals, and P2, size: a player's height, weight and wingspan, and what players of his height and weight have done in rebounds, steals and blocks as a multiple of the league's rate, and P1, age and experience: a player's age and seasons, and the share of last season's rates that players of his age have carried into the next, and P4, the role cluster: how far a player is a guard, a wing and a big, from his position scores or his listed position, and what the players of those roles do as a multiple of the league's rate. |
 | `team_strength.py` | Group I of the catalog. I1, team offense and defense, and I2, team pace. I3, player impact: each player's effect on the points his team scores and allows for each 100 possessions, from one regression over three seasons of stints with a box-score prior fitted in it. I4, the feature builder's half of the roster-adjusted rating: the impact of the lineups each team's rating was earned with. |
+| `tendencies.py` | Group E of the catalog at stage 2: what a team does whoever is on the floor. E1, pace: the seconds a team's possessions take to the end of their first chance, on offense and on defense, from one ridge regression of each team's average in a game on its own offense and its opponent's defense, as the team ratings are fitted. E2, transition frequency: of the possessions begun with the ball won in play, the share whose first chance ended within 8 seconds, fitted the same way. A chance the horn cut or that ended in a heave is left out, and garbage time is in. |
 
 ## The build steps
 
@@ -219,3 +224,4 @@ next begins. A step's test on real data runs in dev as the step lands.
 | 2.2a | Player offense from the players' rates alone: C1, C2, C3, C8, with F1 worked out for a five by the model | Log loss on each draw beats the league's rates. Built: the reader's view of chances, the four features, the draws in `swish.models` and `swish backtest draws`. On planted chances each rate is what was planted, and a strength comes out the same whoever a player played beside. In dev, `swish backtest draws` should show the players' rates below the league's on who ends a chance, the turnover, the zone and the make, each in 95 percent of resamples. On 2024-25 it did, each in every resample: 1.5962 against 1.6391 on who ends a chance, 0.4503 against 0.4542 on the turnover, 1.3674 against 1.5042 on the zone and 0.6589 against 0.6611 on the make, so the four are kept. Every k is still a starting value, to be tuned by the same score |
 | 2.2b | Shooting fouls and free throws: C5, C7 | Log loss on fouls, and free throw attempts per game. Built: the two features, the foul, the make through a foul and the free throw in `swish.models.draws`, with a player's rate on twos split between the rim and the other twos by the league's ratio, and three more lines of `swish backtest draws`. On planted chances each rate is what was planted, and drawn in the simulator's order a player's attempts by zone, his fouls for each try and his makes through a foul come out as his rates have them. In dev, `swish backtest draws` should show the players' rates below the league's on the shooting foul, the make through a foul and the free throw, each in 95 percent of resamples. Free throw attempts per game wait for the simulator to read these rates. Not run on real seasons yet, and every k is a starting value |
 | 2.2c | Assists, blocks and rebounds from shares: C4, C9, C10, D3, D6 | Player rebounds and assists against stage 1. Built: the five features, the assist, the block and the rebound in `swish.models.shares`, and three more lines of `swish backtest draws`, each by log loss against the league's shares. On planted shots each share is what was planted: a player's assists over his teammates' makes on the floor, his rebounds over the rebounded misses on his side, his blocks over the opponents' misses from a zone. In dev, `swish backtest draws` should show the players' shares below the league's on the assist, the block and the rebound, each in 95 percent of resamples. Rebounds and assists per game against stage 1 wait for the simulator to read these shares. Not run on real seasons yet, and every k is a starting value |
+| 2.3a | Pace and transition: E1, E2 | Possessions per game and totals. Built: the two features, a chance's length for one team's offense against another's defense in `swish.models.tempo`, and `swish backtest tendencies`, which sets each team's first chances in a game against its own numbers and against the league's: the seconds they took by absolute error, and whether each possession won in play was in transition by log loss. On planted games each team's seconds and share on each side are what was planted. In dev, `swish backtest tendencies` should show the teams' numbers below the league's on both, each in 95 percent of resamples. Possessions per game wait for the simulator to read the scale. Not run on real seasons yet, and every k is a starting value |

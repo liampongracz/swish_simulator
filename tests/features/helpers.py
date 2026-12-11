@@ -346,6 +346,7 @@ def add_chance(
     block: int | None = None,
     rebound: str | None = None,
     rebounder: int | None = None,
+    place: int = 1,
 ) -> None:
     """Put one possession of one chance in the database, as the possession builder would: who ended
     it and how. ``stint`` is the ``seq`` of the stint on the floor, which ``add_stint`` puts there. A
@@ -353,7 +354,8 @@ def add_chance(
     ``shot_value`` says what it was worth, as it must for a fouled three that missed and has no
     zone. ``fta`` and ``ftm`` are the free throws taken and made. ``assist`` and ``block`` are who assisted
     a make and who blocked a miss, ``rebound`` the type of rebound that followed and ``rebounder``
-    who got it, where a player did."""
+    who got it, where a player did. ``place`` is the chance's place in its possession, which is past
+    1 for a chance after an offensive rebound."""
     is_shot = end_type in ("made_fg", "missed_fg")
     is_three = shot_value == 3 if shot_value is not None else zone is not None and zone.endswith("three")
     shot_value = (3 if is_three else 2) if is_shot or is_shooting_foul else None
@@ -382,11 +384,11 @@ def add_chance(
                 block_player_id, rebound_type, rebound_player_id, source, source_file_id,
                 parser_version, loaded_at
             ) VALUES (
-                ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, [], ?, ?, FALSE, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, [], ?, ?, FALSE, ?, ?, ?, ?, ?, ?, ?, ?, ?
             )
             """,
             [
-                f"{possession}-1", possession, game_id, f"{game_id}-{stint:03d}", start_seconds,
+                f"{possession}-{place}", possession, game_id, f"{game_id}-{stint:03d}", place, start_seconds,
                 start_seconds + seconds, start_type, end_type, player_id, zone, shot_value,
                 (end_type == "made_fg") if is_shot else None, is_shooting_foul, turnover_type, fta, ftm,
                 is_heave, assist, block, rebound, rebounder, *_FROM,

@@ -51,6 +51,7 @@ from swish.backtest.draws import (
     WITHOUT_ONE,
     WORTH,
     ZONE,
+    Drawn,
     Expected,
     band_of,
     only,
@@ -110,6 +111,19 @@ from swish.backtest.templates import (
     nights_through,
     share_covered,
 )
+from swish.backtest.tendencies import FEATURES as TENDENCIES
+from swish.backtest.tendencies import (
+    LENGTH,
+    LENGTH_BANDS,
+    TRANSITION,
+    TRANSITION_BANDS,
+    Against,
+    Tended,
+    tendencies_registry,
+    walk_tendencies,
+    walk_tendencies_each,
+)
+from swish.backtest.tendencies import READ_BY as TENDENCY_READ_BY
 from swish.backtest.tune import HALF_LIFE, K, Setting, settings_to_try
 from swish.backtest.walk import (
     AFTERNOON,
@@ -1273,6 +1287,104 @@ def draws_command(
     )
 
 
+def _apart(bands: Sequence[float], place: int, unit: str, under: str, over: str, scale: float = 1.0) -> str:
+    """The band a team was expected to be in against the league's, in words."""
+
+    def shown(edge: float) -> str:
+        return f"{abs(edge) * scale:g}"
+
+    if place == 0:
+        return f"{shown(bands[0])} {unit} or more {under}"
+    if place == len(bands):
+        return f"{shown(bands[-1])} {unit} or more {over}"
+    low, high = bands[place - 1], bands[place]
+    if low < 0 < high:
+        return f"within {shown(high)} {unit}"
+    near, far = sorted((abs(low), abs(high)))
+    return f"{near * scale:g} to {far * scale:g} {unit} {under if high <= 0 else over}"
+
+
+def _against(name: str, one: Against, shown: str) -> str:
+    """One line of what was expected under each version and what happened, as averages."""
+    if not one.rows:
+        return f"  {name:<26}{0:>10,}"
+    league, teams, happened = (
+        format(number / one.rows, shown) for number in (one.league, one.teams, one.happened)
+    )
+    return f"  {name:<26}{one.rows:>10,}{league:>10}{teams:>10}{happened:>10}"
+
+
+@app.command("tendencies")
+def tendencies_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score each team's pace and how often it runs, on games held out.
+
+    This is step 2.3a of the possession model. For each finished regular season game from --from to
+    --to, pace (E1) and transition frequency (E2) are built from what was known at the run's
+    cutoff. The game's own possessions are then set against them twice: with each team given its
+    own numbers, and with every team given the league's. Chance length is the seconds a team's
+    possessions took to the end of their first chance, on average over the game, scored by
+    absolute error for each team in each game. Transition is whether each possession begun with
+    the ball won in play, after a defensive rebound or a steal, ended within 8 seconds, scored by
+    log loss. A feature is kept where the teams' numbers are better in 95 percent of resamples of
+    the game dates.
+
+    A second table sets what was expected against what happened, by how far from the league's a
+    team was expected to be. A chance the horn cut or that ended in a heave is left out.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    registry = tendencies_registry(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        tended = walk_tendencies(db, start, end, _run(run), registry, holdout=holdout)
+    typer.echo(
+        f"Scored the tendencies of {tended.games:,} games on {tended.dates:,} dates, {start} to {end}, "
+        f"each game as known at the {tended.run} run."
+    )
+    typer.echo(
+        f"{LENGTH} is the seconds a team's possessions took to the end of their first chance, by "
+        f"absolute error for each team in each game. {TRANSITION} is whether a possession won in play "
+        "ended within 8 seconds, by log loss. With every team given the league's numbers and with each "
+        "given its own. Lower is better:"
+    )
+    for name in (LENGTH, TRANSITION):
+        compared = tended.draws[name].compared()
+        if compared is None:
+            typer.echo(f"  {name:<16}nothing to score.")
+            continue
+        typer.echo(
+            f"  {name:<16}{compared.rows:>9,} scored. League {compared.old:.4f}, teams "
+            f"{compared.new:.4f}: {compared.difference:+.4f} ({compared.low:+.4f} to {compared.high:+.4f} "
+            f"in 90% of resamples of the dates). Better in {compared.wins:.1%} of them."
+        )
+    typer.echo(
+        "What was expected under each and what happened, by how far from the league's a team was expected:"
+    )
+    heading = f"{'rows':>10}{'league':>10}{'teams':>10}{'happened':>10}"
+    typer.echo(f" {LENGTH}, in seconds, a row a team in a game:")
+    typer.echo(f"  {'':<26}{heading}")
+    for place in range(len(LENGTH_BANDS) + 1):
+        words = _apart(LENGTH_BANDS, place, "seconds", "faster", "slower")
+        typer.echo(_against(words, tended.by[LENGTH][place], ".2f"))
+    typer.echo(f" {TRANSITION}, the share in transition, a row a possession won in play:")
+    typer.echo(f"  {'':<26}{heading}")
+    for place in range(len(TRANSITION_BANDS) + 1):
+        words = _apart(TRANSITION_BANDS, place, "points", "below", "above", 100.0)
+        typer.echo(_against(words, tended.by[TRANSITION][place], ".1%"))
+    typer.echo(
+        f"{tended.without_numbers:,} games had no league number to start from and "
+        f"{tended.without_chances:,} had no chance loaded."
+    )
+
+
 def _grid(half_life: str | None, k: str | None, tuned: list[str] | None) -> dict[str, list[float | None]]:
     """The values to try for each of a feature's numbers, from the tune command's options."""
     grid: dict[str, list[float | None]] = {}
@@ -1300,6 +1412,13 @@ DRAW_NAMES = {
     "assist": ASSIST,
     "block": BLOCK,
     "rebound": REBOUND,
+    "length": LENGTH,
+    "transition": TRANSITION,
+}
+# What each of a team's tendencies is scored by, for the tune command's heading.
+_TENDENCY_SCORES = {
+    LENGTH: f"Absolute error in seconds on {LENGTH} with each team given its own numbers",
+    TRANSITION: f"Log loss on {TRANSITION} with each team given its own numbers",
 }
 
 
@@ -1316,15 +1435,23 @@ def _tune_by_draw(
     if draw not in DRAW_NAMES:
         raise BacktestError(f"There is no draw called {draw}. The draws are {', '.join(DRAW_NAMES)}.")
     name = DRAW_NAMES[draw]
-    read = READ_BY[name]
+    of_a_team = name in TENDENCY_READ_BY
+    read = TENDENCY_READ_BY[name] if of_a_team else READ_BY[name]
     if feature_id not in read:
         raise BacktestError(
             f"The draw of {name} is scored from {', '.join(read)}, and {feature_id} isn't one of them, so "
             "no setting of it would change the score."
         )
-    settings = settings_to_try(only(runtime.settings.features, read), feature_id, grid)
+    # A team's tendencies are read together, so both are built whichever is tuned.
+    built = TENDENCIES if of_a_team else read
+    settings = settings_to_try(only(runtime.settings.features, built), feature_id, grid)
+    registries = [setting.registry for setting in settings]
+    walked: Sequence[Drawn | Tended]
     with read_copy(runtime.paths) as db:
-        walked = walk_draws_each(db, start, end, run, [setting.registry for setting in settings])
+        if of_a_team:
+            walked = walk_tendencies_each(db, start, end, run, registries)
+        else:
+            walked = walk_draws_each(db, start, end, run, registries)
     if not walked[0].games:
         raise BacktestError(f"No finished regular season game from {start} to {end} is in the database.")
     typer.echo(
@@ -1339,11 +1466,10 @@ def _tune_by_draw(
     losses = [loss / rows for loss, rows in totals]
     order = sorted(range(len(settings)), key=lambda place: (losses[place], place))
     rows = totals[order[0]][1]
-    typer.echo(
-        f"Log loss on {name} with each player given his own rates, on {rows:,} scored under each, the "
-        "best first:"
-    )
-    typer.echo("  " + "".join(f"{one:>18}" for one in [*(one for one, _ in settings[0].numbers), "log loss"]))
+    scored_by = _TENDENCY_SCORES.get(name, f"Log loss on {name} with each player given his own rates")
+    typer.echo(f"{scored_by}, on {rows:,} scored under each, the best first:")
+    loss = "error" if name == LENGTH else "log loss"
+    typer.echo("  " + "".join(f"{one:>18}" for one in [*(one for one, _ in settings[0].numbers), loss]))
     for place in order:
         numbers = "".join(f"{_shown(value):>18}" for _, value in settings[place].numbers)
         typer.echo(

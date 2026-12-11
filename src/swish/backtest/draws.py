@@ -159,6 +159,12 @@ class Draw:
         self.league[day] += _loss(league)
         self.rows[day] += 1
 
+    def add_losses(self, day: date, players: float, league: float, rows: int = 1) -> None:
+        """Some rows whose penalties are already worked out: each version's, added up over them."""
+        self.players[day] += players
+        self.league[day] += league
+        self.rows[day] += rows
+
     def compared(self) -> Compared | None:
         """The players' rates against the league's, with the game dates resampled. None with no
         row."""

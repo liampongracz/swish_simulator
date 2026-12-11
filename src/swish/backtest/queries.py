@@ -9,7 +9,14 @@ Fractions are kept out of the statements, as in the feature builder: each return
 come out the same whatever order DuckDB's threads finish in, and the Python that reads them divides.
 """
 
-from swish.features.queries import ENDED_BY_SOMEBODY, IN_TRANSITION, counted, was_available
+from swish.features.queries import (
+    A_FIRST_CHANCE,
+    ENDED_BY_SOMEBODY,
+    IN_TRANSITION,
+    WON_IN_PLAY,
+    counted,
+    was_available,
+)
 
 # The harness.
 
@@ -266,4 +273,23 @@ CHANCES_PLAYED = f"""
         AND {ENDED_BY_SOMEBODY}
         AND {counted("$2", "$3")}
     ORDER BY chance.chance_id
+"""
+
+# The tendencies of a team. Run through the feature builder's reader, opened the day after the games,
+# as CHANCES_PLAYED is, so that what a first chance is and what transition is are said once. For
+# each team in each game named: the team it played, the first chances of its possessions, the
+# seconds they took between them, how many began with the ball won in play, and how many of those
+# were in transition. The parameter is the games.
+FIRST_CHANCES_PLAYED = f"""
+    SELECT
+        chance.game_id, chance.offense_team_id, chance.defense_team_id,
+        count(*),
+        sum(chance.end_seconds - chance.start_seconds),
+        count(*) FILTER ({WON_IN_PLAY}),
+        count(*) FILTER ({IN_TRANSITION})
+    FROM known_chances AS chance
+    WHERE chance.game_id IN (SELECT unnest($1))
+        AND {A_FIRST_CHANCE}
+    GROUP BY chance.game_id, chance.offense_team_id, chance.defense_team_id
+    ORDER BY chance.game_id, chance.offense_team_id
 """

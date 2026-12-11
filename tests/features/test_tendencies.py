@@ -1,0 +1,246 @@
+"""Pace (E1) and transition frequency (E2), fitted on made-up games with the answer planted in them."""
+
+from datetime import date, datetime
+from pathlib import Path
+
+import pytest
+
+from swish.common import Paths
+from swish.db import visit
+from swish.features import Context, build_context, fits, read_registry
+from swish.features.tendencies import A_GAME_OF_CHANCES, A_GAME_WON_IN_PLAY
+from tests.features.helpers import (
+    CELTICS,
+    LAKERS,
+    NUGGETS,
+    add_chance,
+    add_game,
+    add_stint,
+    database,
+    eastern,
+)
+from tests.features.test_team_strength import BARELY, settings
+
+# Tuesday 20 January 2026: the Lakers at Denver. The fits are as of Monday the 19th.
+GAME, GAME_DAY = "0022500615", date(2026, 1, 20)
+AFTERNOON = eastern(GAME_DAY, 17)
+FIVES = {
+    LAKERS: (11, 12, 13, 14, 15),
+    NUGGETS: (21, 22, 23, 24, 25),
+    CELTICS: (31, 32, 33, 34, 35),
+}
+# What is planted: the league's seconds to the end of a first chance, and each team's effect on
+# offense and on defense, each adding to nothing over the three teams.
+LEAGUE = 14.0
+OFFENSE = {LAKERS: -1.0, NUGGETS: 0.0, CELTICS: 1.0}
+DEFENSE = {LAKERS: 0.5, NUGGETS: -0.5, CELTICS: 0.0}
+# And the same of the share of possessions won in play that are in transition.
+RUNS = 0.5
+RUNNING = {LAKERS: 0.25, NUGGETS: 0.0, CELTICS: -0.25}
+ALLOWING = {LAKERS: 0.0, NUGGETS: 0.25, CELTICS: -0.25}
+ALIKE = {"half_life_games": None, "offseason_games": 0}
+
+
+class Played:
+    """One finished game with a five of each team on the floor, and a counter for its chances."""
+
+    def __init__(
+        self, paths: Paths, game_id: str, day: date, away: int, home: int, season_type: str = "regular"
+    ) -> None:
+        self.paths, self.game_id, self.seq = paths, game_id, 0
+        season = day.year if day.month >= 10 else day.year - 1
+        add_game(
+            paths, game_id, day, away, home, possessions=(100, 100), season=season, season_type=season_type
+        )
+        add_stint(paths, game_id, 1, FIVES[home], FIVES[away])
+        self.other = {home: away, away: home}
+
+    def add(self, team: int, many: int = 1, *, seconds: float = 15.0, **how: object) -> None:
+        """``many`` chances of one team that took ``seconds`` each, missed shots unless told otherwise."""
+        for _ in range(many):
+            self.seq += 1
+            add_chance(
+                self.paths, self.game_id, self.seq, team, self.other[team], FIVES[team][0],
+                seconds=seconds, **how,  # type: ignore[arg-type]
+            )  # fmt: skip
+
+
+@pytest.fixture
+def paths(home: Path) -> Paths:
+    paths = database(home)
+    add_game(paths, GAME, GAME_DAY, LAKERS, NUGGETS, status="scheduled")
+    return paths
+
+
+def build(
+    paths: Paths, game_id: str = GAME, cutoff: datetime = AFTERNOON, **changes: dict[str, float | None]
+) -> Context:
+    """A game's context for stage 2, with every game counting alike unless a change says otherwise."""
+    numbers: dict[str, dict[str, float | None]] = {"E1": dict(ALIKE), "E2": dict(ALIKE)}
+    for feature_id, change in changes.items():
+        numbers[feature_id] = numbers[feature_id] | change
+    registry = read_registry(settings(**numbers))
+    with visit(paths) as db:
+        return build_context(db, paths, registry, game_id, cutoff, stage=2, cached=False)
+
+
+def round_robin(paths: Paths, year: int = 2026) -> None:
+    """Each of three teams at each of the others in January, every team's first chances as long,
+    and as often in transition, as what is planted says. Each team has four chances a game: two
+    after a made shot, and two with the ball won in play of which the planted share end within 8
+    seconds."""
+    pairs = ((LAKERS, NUGGETS), (NUGGETS, CELTICS), (CELTICS, LAKERS))
+    for place, (away, home) in enumerate(pairs):
+        game = Played(paths, f"002{(year - 1) % 100}0050{place}", date(year, 1, 6 + 2 * place), away, home)
+        for team, opponent in ((away, home), (home, away)):
+            seconds = LEAGUE + OFFENSE[team] + DEFENSE[opponent]
+            share = RUNS + RUNNING[team] + ALLOWING[opponent]
+            # Four possessions won in play, a quarter of them for each quarter of the share, and
+            # four after a made shot. The eight take the planted seconds on average.
+            fast = round(4 * share)
+            game.add(team, fast, seconds=6.0, start_type="defensive_rebound")
+            game.add(team, 4 - fast, seconds=20.0, start_type="live_turnover")
+            rest = (8 * seconds - 6.0 * fast - 20.0 * (4 - fast)) / 4
+            game.add(team, 4, seconds=rest, start_type="made_shot")
+
+
+def test_pace_finds_each_teams_seconds_on_offense_and_on_defense(paths: Paths) -> None:
+    round_robin(paths)
+    context = build(paths, E1={"k": BARELY})
+    assert context.number("E1", "league_seconds") == pytest.approx(LEAGUE, abs=1e-3)
+    for team in (LAKERS, NUGGETS):
+        offense, defense = (
+            context.number("E1", name, team_id=team) for name in ("offense_seconds", "defense_seconds")
+        )
+        assert offense == pytest.approx(LEAGUE + OFFENSE[team], abs=1e-3)
+        assert defense == pytest.approx(LEAGUE + DEFENSE[team], abs=1e-3)
+    # The league's number is over the three games, and each team's over its own two.
+    values = {(value.name, value.team_id): value for value in context.of("E1")}
+    assert len(values) == 5 and values["league_seconds", None].sample == 3
+    behind = fits.sample([8 / A_GAME_OF_CHANCES] * 2, BARELY)
+    assert values["offense_seconds", LAKERS].sample == pytest.approx(behind)
+
+
+def test_transition_finds_how_often_each_team_runs_and_lets_its_opponents_run(paths: Paths) -> None:
+    round_robin(paths)
+    context = build(paths, E2={"k": BARELY})
+    assert context.number("E2", "league_transition_share") == pytest.approx(RUNS, abs=1e-3)
+    for team in (LAKERS, NUGGETS):
+        offense = context.number("E2", "offense_transition_share", team_id=team)
+        defense = context.number("E2", "defense_transition_share", team_id=team)
+        assert offense == pytest.approx(RUNS + RUNNING[team], abs=1e-3)
+        assert defense == pytest.approx(RUNS + ALLOWING[team], abs=1e-3)
+    values = {(value.name, value.team_id): value for value in context.of("E2")}
+    behind = fits.sample([4 / A_GAME_WON_IN_PLAY] * 2, BARELY)
+    assert len(values) == 5 and values["defense_transition_share", NUGGETS].sample == pytest.approx(behind)
+
+
+def test_a_teams_effect_is_pulled_toward_the_leagues_by_k_games(paths: Paths) -> None:
+    game = Played(paths, "0022500500", date(2026, 1, 6), LAKERS, NUGGETS)
+    game.add(LAKERS, 10, seconds=12.0, start_type="defensive_rebound")
+    game.add(NUGGETS, 10, seconds=16.0, start_type="defensive_rebound")
+    game.add(NUGGETS, 5, seconds=4.0, start_type="live_turnover")
+    k = 0.3
+    context = build(paths, E1={"k": k}, E2={"k": k})
+    # The Lakers took 12 seconds and Denver 12: fifteen chances of 16 and 4. Nothing tells them
+    # apart, and nothing tells the Lakers' offense from Denver's defense.
+    assert context.number("E1", "league_seconds") == pytest.approx(12.0, abs=1e-5)
+    assert context.number("E1", "offense_seconds", team_id=LAKERS) == pytest.approx(12.0, abs=1e-5)
+    # The Lakers ran on none of 10 and Denver on 5 of 15. With one game the league's share is
+    # between the two, and each side's effect has half of what is left of the gap after the pull.
+    lakers, nuggets = 10 / A_GAME_WON_IN_PLAY, 15 / A_GAME_WON_IN_PLAY
+    league = context.number("E2", "league_transition_share")
+    running = context.number("E2", "offense_transition_share", team_id=NUGGETS)
+    allowing = context.number("E2", "defense_transition_share", team_id=LAKERS)
+    assert league is not None and running is not None and allowing is not None
+    assert 0 < league < 1 / 3 and running == pytest.approx(allowing, abs=1e-6)
+    # What the fit leaves of Denver's game: its share, less the league's and the two effects, is
+    # the effect times k over the game's weight.
+    effect = running - league
+    assert 1 / 3 - league - 2 * effect == pytest.approx(effect * k / nuggets, abs=1e-5)
+    stopping = context.number("E2", "defense_transition_share", team_id=NUGGETS)
+    assert stopping is not None and 0 - league - 2 * (stopping - league) == pytest.approx(
+        (stopping - league) * k / lakers, abs=1e-5
+    )
+    # With a pull of many games both teams are at the league's.
+    pulled = build(paths, E2={"k": 1e6})
+    assert pulled.number("E2", "offense_transition_share", team_id=NUGGETS) == pytest.approx(
+        pulled.number("E2", "league_transition_share"), abs=1e-4
+    )
+
+
+def test_only_a_possessions_first_chance_that_the_clock_did_not_end_is_counted(paths: Paths) -> None:
+    round_robin(paths)
+    context = build(paths, E1={"k": 1.0}, E2={"k": 1.0})
+    game = Played(paths, "0022500510", date(2026, 1, 14), LAKERS, NUGGETS)
+    # A putback after an offensive rebound, a chance the horn cut, a heave, and a preseason game.
+    game.add(LAKERS, 3, seconds=2.0, start_type="offensive_rebound", place=2)
+    game.add(LAKERS, seconds=1.0, end_type="period_end", start_type="defensive_rebound")
+    game.add(NUGGETS, seconds=3.0, start_type="live_turnover", is_heave=True)
+    preseason = Played(paths, "0012500010", date(2025, 10, 10), LAKERS, NUGGETS, season_type="preseason")
+    preseason.add(LAKERS, 5, seconds=3.0, start_type="defensive_rebound")
+    again = build(paths, E1={"k": 1.0}, E2={"k": 1.0})
+    for feature_id in ("E1", "E2"):
+        assert [value.number for value in again.of(feature_id)] == [
+            value.number for value in context.of(feature_id)
+        ], feature_id
+    # Garbage time is in: a game's possessions are counted to its end.
+    late = Played(paths, "0022500511", date(2026, 1, 15), LAKERS, NUGGETS)
+    late.add(LAKERS, 8, seconds=5.0, start_margin=30, start_seconds=2700.0)
+    late.add(NUGGETS, 8, seconds=14.0, start_margin=-30, start_seconds=2700.0)
+    faster = build(paths, E1={"k": 1.0})
+    before = context.number("E1", "offense_seconds", team_id=LAKERS)
+    after = faster.number("E1", "offense_seconds", team_id=LAKERS)
+    assert before is not None and after is not None and after < before
+
+
+def test_the_newest_games_count_most_and_a_game_of_this_week_waits_for_monday(paths: Paths) -> None:
+    older = Played(paths, "0022500500", date(2026, 1, 6), LAKERS, NUGGETS)
+    newer = Played(paths, "0022500501", date(2026, 1, 8), LAKERS, NUGGETS)
+    for game, seconds in ((older, 12.0), (newer, 16.0)):
+        game.add(LAKERS, 4, seconds=seconds)
+        game.add(NUGGETS, 4, seconds=seconds)
+    assert build(paths).number("E1", "league_seconds") == pytest.approx(14.0)
+    # With a half-life of one game the older game counts half.
+    halved = build(paths, E1={"half_life_games": 1})
+    assert halved.number("E1", "league_seconds") == pytest.approx((0.5 * 12 + 16) / 1.5, abs=1e-5)
+    # A game of Monday the 19th is after the fit's day, and changes nothing until the next Monday.
+    monday = Played(paths, "0022500600", date(2026, 1, 19), LAKERS, NUGGETS)
+    monday.add(LAKERS, 4, seconds=30.0)
+    monday.add(NUGGETS, 4, seconds=30.0)
+    assert build(paths).number("E1", "league_seconds") == pytest.approx(14.0)
+
+
+def test_playoff_games_carry_a_shift_of_their_own(paths: Paths) -> None:
+    for game_id, day, kind, seconds in (
+        ("0022400500", date(2025, 1, 6), "regular", 14.0),
+        ("0042400101", date(2025, 4, 20), "playoffs", 16.0),
+    ):
+        game = Played(paths, game_id, day, LAKERS, NUGGETS, season_type=kind)
+        game.add(LAKERS, 4, seconds=seconds)
+        game.add(NUGGETS, 4, seconds=seconds)
+    # Tonight is a regular season game of the next season, which reads last season's.
+    assert build(paths).number("E1", "league_seconds") == pytest.approx(14.0, abs=1e-5)
+    add_game(
+        paths, "0042500101", date(2026, 4, 20), LAKERS, NUGGETS, status="scheduled", season_type="playoffs"
+    )
+    tonight = build(paths, "0042500101", eastern(date(2026, 4, 20), 17))
+    assert tonight.number("E1", "league_seconds") == pytest.approx(16.0, abs=1e-5)
+    assert tonight.number("E1", "offense_seconds", team_id=LAKERS) == pytest.approx(16.0, abs=1e-5)
+
+
+def test_before_the_league_has_a_game_nothing_is_known(paths: Paths) -> None:
+    context = build(paths)
+    for feature_id in ("E1", "E2"):
+        assert [value.number for value in context.of(feature_id)] == [None] * 5
+    # A game with its result and no play-by-play is read by neither.
+    add_game(paths, "0022500500", date(2026, 1, 6), LAKERS, NUGGETS, possessions=(100, 100))
+    assert build(paths).number("E1", "league_seconds") is None
+    # And a team with no game of its own is at the league's.
+    game = Played(paths, "0022500501", date(2026, 1, 8), CELTICS, NUGGETS)
+    game.add(CELTICS, 4, seconds=12.0)
+    game.add(NUGGETS, 4, seconds=16.0)
+    known = build(paths, E1={"k": 1.0})
+    assert known.number("E1", "offense_seconds", team_id=LAKERS) == known.number("E1", "league_seconds")
+    samples = {(value.name, value.team_id): value.sample for value in known.of("E1")}
+    assert samples["offense_seconds", LAKERS] == fits.sample([], 1.0)

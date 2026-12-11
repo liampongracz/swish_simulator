@@ -197,9 +197,9 @@ _STINTS = KnownView(
 
 _CHANCES = KnownView(
     "known_chances",
-    "Each chance of a game in known_games: how it began and how it ended, who ended it and from "
-    "where, and the five on offense and the five on defense at the action that ended it. Only for a "
-    "game whose play-by-play is loaded.",
+    "Each chance of a game in known_games: its place in its possession, how it began and how it "
+    "ended, who ended it and from where, and the five on offense and the five on defense at the "
+    "action that ended it. Only for a game whose play-by-play is loaded.",
     # The stint is the one on the floor at the action that ended the chance: the foul, for free
     # throws. The possession gives the team with the ball, and when it began and how far apart the
     # teams were then, which is what the garbage-time rule reads.
@@ -207,7 +207,7 @@ _CHANCES = KnownView(
     CREATE OR REPLACE TEMP VIEW known_chances AS
     SELECT
         chances.chance_id, chances.game_id, games.season, games.season_type, games.game_date,
-        possessions.offense_team_id, possessions.defense_team_id,
+        chances.seq, possessions.offense_team_id, possessions.defense_team_id,
         possessions.offense_team_id = games.home_team_id AS is_home_offense,
         CASE WHEN possessions.offense_team_id = games.home_team_id
             THEN stints.home_player_ids ELSE stints.away_player_ids END AS offense_player_ids,
@@ -2026,3 +2026,33 @@ def empty_worked_out(rule: Forget) -> str:
     """Empty the worked-out columns of the picked rows."""
     changes = ", ".join(f"{column} = NULL" for column in rule.worked_out)
     return f"UPDATE {rule.table} SET {changes} WHERE ({rule.emptied})"
+
+
+# E1 and E2: how long a team takes and how often it runs.
+
+# The first chance of a possession that the clock didn't end: one the horn cut, or that ended in a
+# heave, says nothing of how long a team takes. And a possession that began with the ball won in
+# play, after a defensive rebound or a steal, which is one a team can run on.
+A_FIRST_CHANCE = "(chance.seq = 1 AND chance.end_type <> 'period_end' AND NOT chance.is_heave)"
+WON_IN_PLAY = "chance.start_type IN ('defensive_rebound', 'live_turnover')"
+
+# E1 and E2. For each team in each game of some seasons before a day, the preseason's left out: the
+# first chances of its possessions, as A_FIRST_CHANCE has them, the seconds they took between them,
+# how many began with the ball won in play, and how many of those were in transition. Garbage time
+# is in: a game's possessions are counted to its end. The parameters are the first and last season
+# and the day.
+FIRST_CHANCES_OF_GAMES = f"""
+    SELECT
+        chance.game_id, chance.offense_team_id,
+        count(*),
+        sum(chance.end_seconds - chance.start_seconds),
+        count(*) FILTER ({WON_IN_PLAY}),
+        count(*) FILTER ({IN_TRANSITION})
+    FROM known_chances AS chance
+    WHERE chance.season BETWEEN $1 AND $2
+        AND chance.season_type <> 'preseason'
+        AND chance.game_date < $3
+        AND {A_FIRST_CHANCE}
+    GROUP BY chance.game_id, chance.offense_team_id
+    ORDER BY chance.game_id, chance.offense_team_id
+"""

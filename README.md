@@ -119,8 +119,10 @@ beside the shooter: how often a player's makes are assisted (C4), his assists fo
 teammate (C9), his rebounds for each rebounded miss on offense (C10) and on defense (D6), and his
 blocks for each miss (D3), each counted over what he was on the floor for. `swish backtest draws`
 scores the ten draws they start, by log loss on the chances of past games against the league's
-rates. On 2024-25 the players' rates beat the league's on each of step 2.2a's four draws. Steps
-2.2b and 2.2c haven't been run on real seasons yet.
+rates. On 2024-25 the players' rates beat the league's on each of step 2.2a's four draws. Step 2.3a
+adds each team's pace on offense and on defense (E1) and how often it runs (E2), from which a
+chance's length is scaled for the two teams on the floor, and `swish backtest tendencies` scores
+them against the league's. Steps 2.2b, 2.2c and 2.3a haven't been run on real seasons yet.
 
 The backtest has its first slice (step FB4): it walks past dates one at a time, each projected from what
 was known at the cutoff, scores the naive references, and compares two versions by resampling game
@@ -393,6 +395,7 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish backtest baseline --from 2024-10-22 --to 2025-04-13` | Scores the baseline over those dates: so far each game's margin and total, a step at a time from the team anchors through the roster adjustment to rest, travel and altitude, against what happened, the league's average and the closing line. Reads the working copy too |
 | `uv run swish backtest availability --from 2024-10-22 --to 2025-04-13` | Scores each rostered player's chance of playing over those dates by log loss, a step at a time from one league rate to the full regression, with tables of the chances given against how often those players were available. Reads the working copy too |
 | `uv run swish backtest tune I1 --from 2022-10-18 --to 2025-04-13 --k 8,15,30` | Scores the baseline under each setting of one feature's numbers and lists them from the best. `--half-life` and `--set name=values` give the other numbers to try, and `--draw make` or another draw scores a draw of a chance in place of the baseline. Changes nothing |
+| `uv run swish backtest tendencies --from 2024-10-22 --to 2025-04-13` | Scores each team's pace on offense and on defense and how often it runs, built as known before each game, against the league's for every team: the seconds its possessions took by absolute error, and whether each possession won in play was in transition by log loss |
 | `uv run swish archive status` | Where the raw archive is, and the files for each source and endpoint. In dev it is the live archive, and `--scratch` shows dev's own |
 | `uv run swish archive ls` and `show` | Lists archive files, and prints one unzipped. `--scratch` in dev looks in dev's own archive |
 | `uv run swish archive sync` | Adds a manifest row for every archive file that lacks one. `--dry-run` changes nothing. In dev it fills dev's database from the live archive, and `--rebuild` first empties dev's list of files, which may still hold dev's own from before |

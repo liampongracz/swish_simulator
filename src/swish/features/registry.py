@@ -29,6 +29,7 @@ from swish.features import player_profile as player_profile
 from swish.features import queries
 from swish.features import shares as shares
 from swish.features import team_strength as team_strength
+from swish.features import tendencies as tendencies
 from swish.features.define import Definition, defined
 from swish.features.errors import FeatureError
 from swish.features.known import VIEWS
