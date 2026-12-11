@@ -4,16 +4,17 @@ Decided 2026-12-11, for simulator step S2: the possession loop, with real rotati
 every player at the league's rates. The code is `swish.simulator` (`loop`, `rates`, `rotation`,
 `league`, `queries`), and the commands are `swish simulate league` and `swish simulate speed`.
 
-**The loop is built and holds on a season it played itself. Step S2 isn't passed yet: its match
-against the real league and its speed are to be measured on the MacBook.** Two commands measure
-them, and their output goes under "On the MacBook" below.
+**Step S2 passes.** On the MacBook, on 2024-25:
 
-- Every run check passes in every simulated game, with players fouling out and without.
-- A season of 300 games played by the loop at known rates, written into a test database as the
-  parser writes a real one, gives those rates back when counted. Replayed at the counted rates it
-  matches itself on pace, scoring, the free throw rate and the rebound rate.
-- On one core of the cloud machine this was written on, 10,000 games of one matchup take 5 seconds.
-  The target is under a minute on the MacBook.
+- **Every run check passes** in all 123,000 simulated games: each of the season's 1,230 games
+  replayed 100 times on its own rotation.
+- **The league's pace, scoring, free throw rate and rebound rate are matched**, each within half of
+  what was allowed, and so are the eight other figures printed with them.
+- **10,000 games of one matchup take 5.2 seconds on one core**, against a target of a minute.
+
+The numbers are under "On the MacBook" below. Before that the loop was held to a season it played
+itself: 300 games at known rates, written into a test database as the parser writes a real one,
+give those rates back when counted and match themselves when replayed. That is still the test.
 
 ## What the design asks for
 
@@ -58,10 +59,15 @@ them, and their output goes under "On the MacBook" below.
   cuts is longer on average than the stretch a real period ends with. So every length is multiplied
   by one number, worked out once from the lengths, with which twelve minutes hold the league's
   count. It is the same kind of number as the scale reconciliation sets for each team at step S5.
-  The check prints it. Far from 1, the lengths and the count don't describe the same games.
+  The check prints it. On 2024-25 it is 1.088, which is more than the horn alone accounts for:
+  a chance averages 11.72 seconds and a quarter holds 56.14, which is 658 of its 720 seconds. The
+  parser ends a chance at the shot and starts the next at the rebound, so the time a missed shot
+  is in the air and loose belongs to no chance. How much of the 62 seconds that is hasn't been
+  measured. The scale puts it back, spread over every chance.
 - **`leftover`.** In the league's share of periods a chance is left unfinished at the horn. In the
   rest the period ended on a play, and the possession that play would have started is taken back.
-  Without it about one period in fourteen would have a possession too many.
+  On 2024-25 a chance is left unfinished in 82 periods of a hundred. Without this the other 18
+  would each have a possession too many.
 - **A replay charges nobody a sixth foul.** At the league's rates every player fouls as often as
   the next, so a starter playing 36 minutes draws six fouls far more often than real starters do:
   on a made-up rotation, half the simulated games had somebody foul out. A sixth foul would take a
@@ -90,26 +96,74 @@ them, and their output goes under "On the MacBook" below.
 
 ## What it shows about the league's rates alone
 
-These come from made-up rates of about the league's size, on a made-up rotation. They are what
-steps S3 and S4 are there to change, and nothing in step S2 is asked to match them.
+Nothing in step S2 is asked to match these, and steps S3 and S4 are there to change them.
 
-- **The margin is spread about 17 points and the total about 21.** Both are wider than real games
-  fall from a good projection: I1's `margin_spread` says how far real margins do. Two teams
-  playing possessions that know nothing of each other or of the score is a wide game, and the two
-  scores barely move together. Garbage time, the pace of a night and each team's own night are
-  what change that. `swish simulate league` prints both spreads beside the real season's.
-- **About 2.5 percent of games go to overtime**, against 6 in the league. Nobody plays for the
-  tie at the end of regulation here.
+- **The simulated margin is spread 16.8 points and the real one 15.9. The simulated total is spread
+  20.2 and the real one 19.8.** The real figures are of the season's scores as they stand, with
+  good teams and bad ones and fast ones and slow ones in them. The simulated games have none of
+  that, since every player is the league's, and are wider all the same. Two teams playing
+  possessions that know nothing of each other or of the score is a wide game. Garbage time, the
+  pace of a night and each team's own night are what change that.
+- **About 2.5 percent of games go to overtime** on the made-up matchup, against about 6 in the
+  league. Nobody plays for the tie at the end of regulation here.
+- **Substitutions on the half minute cost little.** A player's replayed time on the floor is 14.5
+  seconds from his real time, on average.
 
 ## On the MacBook
 
-To be filled in from these, run from `~/projects/NBA_SIM/swish_sim` on the dev database:
+Run by Liam on 2026-12-10 from `~/projects/NBA_SIM/swish_sim`, on this step's branch and the dev
+database.
+
+`uv run swish simulate league --season 2024-25`:
 
 ```
-uv run swish db copy
-uv run swish simulate league --season 2024-25
-uv run swish simulate speed
+The league's rates, counted from the 1,230 regular games of the season starting in 2024:
+  A chance takes 11.72 seconds and a quarter holds 56.14. The lengths are scaled by 1.0880 to fit them.
+  A player ends 99.29% of chances, and turns 12.0% of his over. 1.8% of the rest send him to the line with no shot.
+  restricted area 29.2% of shots at 64.4%, paint 21.8% of shots at 42.2%, midrange 9.8% of shots at 40.9%, corner three 10.1% of shots at 38.6%, above break three 29.1% of shots at 34.9%.
+  Free throws go in 77.9% of the time. 81.6% of periods end with a chance unfinished.
+Replayed 1,230 games 100 times each: 123,000 simulated games in 272 seconds.
+                                  real  simulated    apart
+ *pace                          99.477     99.264   -0.214  matched
+ *scoring                      113.806    114.043   +0.237  matched
+ *free throw rate                0.243      0.243   -0.000  matched
+ *offensive rebound rate         0.252      0.251   -0.001  matched
+  three rate                     0.421      0.421   -0.000  matched
+  turnover rate                 13.501     13.544   +0.043  matched
+  free throw made                0.780      0.780   -0.000  matched
+  field goal made                0.467      0.467   +0.000  matched
+  assists                       26.406     26.375   -0.032  matched
+  steals                         8.161      8.174   +0.013  matched
+  blocks                         4.850      4.851   +0.002  matched
+  fouls                         18.496     18.465   -0.030  matched
+  * the four step S2 names: pace, scoring, the free throw rate and the rebound rate.
+  Run check minutes: passed.
+  Run check scoring: passed.
+  Run check counts: passed.
+  Run check possessions: passed.
+  Run check players: passed.
+  Run check result: passed.
+  A player's replayed time on the floor is 14.5 seconds from his real time, on average: substitutions are moved to the half minute.
+  The margin is spread 16.8 points in the simulated games and 15.9 in the real ones. Nothing is asked of this at league rates.
+  The total is spread 20.2 points in the simulated games and 19.8 in the real ones. Nothing is asked of this at league rates.
+Step S2's check passes.
 ```
 
-The first replays every game of the season 100 times, which takes a few minutes. `--games 200`
-replays 200 of them for a quicker look.
+`uv run swish simulate speed`:
+
+```
+10,000 games in 5.2 seconds on one core, and 0.0 more to check them.
+  The target is 10,000 games in under 60 seconds: met.
+  Team 1 at home 119.6 points, team 2 119.7.
+  Margin -0.0, spread 17.4. Total 239.3, spread 20.6. The home team wins 50.0% of them.
+  2.4% go to overtime.
+  Every run check passed.
+```
+
+**The two gaps are one, and it isn't noise.** Pace times scoring is points a team for each 48
+minutes: 113.21 in the real season and 113.20 in the simulated one. So the simulated teams score
+what the real ones do, and the loop counts 0.21 fewer possessions a team to do it in, which is all
+of both gaps. With 123,000 simulated games the simulated side is steady to a few hundredths, so
+this is how the loop counts a possession and not chance. It is inside the half possession allowed
+and hasn't been traced. The place to look is where a possession starts with no chance the loop
+plays: the ends of periods, and the possessions the parser opens around jump balls and fouls.

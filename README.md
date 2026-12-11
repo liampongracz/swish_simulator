@@ -128,8 +128,9 @@ and blocks, and stage 1 draws the baseline's scores and each player's line into 
 loop plays a game chance by chance on the half-minute grid, on a rotation it is handed, with every
 player at the league's rates, and six rules are checked in every simulated game.
 `swish simulate league` counts a season's rates, replays its rotations and sets the simulated league
-against the real one, and `swish simulate speed` times 10,000 games. Step S2 passes on what those two
-show on the MacBook. See `src/swish/simulator/README.md`.
+against the real one, and `swish simulate speed` times 10,000 games. On 2024-25 the simulated league
+matches the real one on pace, scoring, the free throw rate and the rebound rate, and 10,000 games take
+5 seconds on one core. See `src/swish/simulator/README.md`.
 
 The daily update is built (step FB5): `swish features update` builds the features of the day's
 games and keeps the week's fits on disk, so that a live run reads them and gives the context a
