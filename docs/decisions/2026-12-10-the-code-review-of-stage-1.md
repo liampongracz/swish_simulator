@@ -376,9 +376,31 @@ Run on 2026-12-10 from `swish_sim` on `main` at `cab69fd`, feature set `fs_1c81d
   hold 46.8 percent of their points in the 50 percent range, from 46.9: still just past the 3.
 - **The starters' scores are the same**, and the misses now say who was on no list of the team's:
   43 of the players last game's five named, and 1 of the baseline's.
-- **The pre-tip ladder says nothing of the posted lineup yet.** The steps before the last are
-  without the lineup now, and the last step came out the same as the one before it for every
-  player: 4.630. That is what the walk gives when no lineup was known at the cutoff, which is the
-  case where the dev database has no confirmed five recovered from the box scores of 2024-25.
-  `swish parse status` says how many games have one. With them loaded, by `swish parse lineups`
-  and `swish db copy`, the run is made again and its ladder goes here.
+- **At the pre-tip run the posted lineup is worth 0.041 of a minute.** The first run's last step
+  came out the same as the one before it for every player, because the dev database had no
+  confirmed five recovered from a box score: `swish parse status` said 0 games. With them loaded
+  by `swish parse lineups` and `swish db copy`, the ladder is the first on record with the lineup
+  in its last step alone:
+
+  | Step | Every player | Teams missing a regular |
+  | --- | --- | --- |
+  | Last five games | 5.136 | 5.272 |
+  | Scaled minutes | 5.007 | 5.175 |
+  | With the shifts | 4.726 | 4.913 |
+  | With the ramp | 4.712 | 4.897 |
+  | With listings | 4.712 | 4.897 |
+  | With entry | 4.633 | 4.797 |
+  | With blowouts | 4.630 | 4.794 |
+  | The baseline, with the lineup | 4.589 | 4.743 |
+
+  The lineup's step is better than the one before it in every resample, by 0.041 (0.031 to 0.051)
+  for every player and by 0.052 for the teams missing a regular, so step 1.2's test for A5 passes
+  on 2024-25. The bias of the minutes goes from +0.520 to +0.021.
+- **Two things in that run to look at again.** With the lineup the players in their first five
+  games back are better in 88.6 percent of resamples, short of 95, and their bias goes from -0.037
+  to -0.510. The 175 listed players who played are worse by 0.094, though with so few of them the
+  difference could as well be none (-0.048 to +0.236), and their bias goes from +0.003 to -0.389. The lineup takes
+  about half a minute off everyone who played, which sets the whole right and leaves these two
+  groups short: the ramp and the share through a listing were judged without it. Nothing is
+  changed for it here. The recovered lineup is also the one played, so a live pre-tip run knows a
+  little less than this one did.

@@ -98,6 +98,11 @@ that the lineup reaches all three models, and what knowing who plays is worth to
 a third of a minute for each player, and more where a regular is out. The made-up league has far
 more players out than a real one, so a real season's gain will be smaller.
 
+On 2024-25, with the confirmed fives recovered from the box scores, it was: the pre-tip minutes went
+from 4.630 without the posted lineup to 4.589 with it, and from 4.794 to 4.743 for the teams missing
+a regular, each better in every resample. The ladder, and two groups of players to look at again,
+are in [the code review of stage 1](2026-12-10-the-code-review-of-stage-1.md).
+
 ## What is left out for now
 
 - **A late change to a confirmed five.** Two of 102 confirmed fives were changed at the tip. The
