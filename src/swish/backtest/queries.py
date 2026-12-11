@@ -259,15 +259,19 @@ NIGHTS_PLAYED = f"""
 # five on defense, and then CHANCE_COLUMNS of the chance itself: who ended it, how, the kind of
 # turnover, the zone, whether the shot went in, whether it drew a shooting foul, whether the chance
 # was in transition, what the shot was worth, and the free throws taken and made. After them is who
-# was credited beside a shooter: who assisted, who blocked, the type of rebound and who got it.
+# was credited beside a shooter, CREDIT_COLUMNS of them: who assisted, who blocked, the type of
+# rebound and who got it. Last are the two defenders credited against the player with the ball:
+# who stole it and who was charged with the foul.
 # The parameters are the games, and the margin and the seconds of the garbage-time rule.
 CHANCE_COLUMNS = 10
+CREDIT_COLUMNS = 4
 CHANCES_PLAYED = f"""
     SELECT
         chance.game_id, chance.offense_player_ids, chance.defense_player_ids, chance.player_id,
         chance.end_type, chance.turnover_type, chance.zone, chance.is_made, chance.is_shooting_foul,
         {IN_TRANSITION}, chance.shot_value, chance.fta, chance.ftm,
-        chance.assist_player_id, chance.block_player_id, chance.rebound_type, chance.rebound_player_id
+        chance.assist_player_id, chance.block_player_id, chance.rebound_type, chance.rebound_player_id,
+        chance.steal_player_id, chance.foul_player_id
     FROM known_chances AS chance
     WHERE chance.game_id IN (SELECT unnest($1))
         AND {ENDED_BY_SOMEBODY}

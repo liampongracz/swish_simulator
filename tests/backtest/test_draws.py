@@ -302,16 +302,20 @@ def test_the_draws_command_gives_each_draws_log_loss_and_what_was_expected(paths
     # player sent on has the league's for both of his.
     players = ((1 + 30 * 0.7) / 32 + 2 * 0.7) / 3
     assert lines[thrown + 2].split() == ["every", "one", "3", "70.0%", f"{players:.1%}", "66.7%"]
-    assert lines[-2] == (
+    assert lines[-3] == (
         "0 games had no league rate to draw from and 0 had no chance loaded. 1 chances were ended by a "
         "player who wasn't one of the five on the floor and 0 had other than five on it, and are left "
         "out of who ends it."
     )
-    assert lines[-1] == (
+    assert lines[-2] == (
         "1 games had no league share to draw the assist, the block and the rebound from. 0 makes and "
         "misses had a shooter or a player credited who wasn't among the five of his side, and are left "
         "out of those three."
     )
+    # Nobody was credited with a steal or charged with a foul before tonight.
+    assert lines[-1].startswith("1 games had no league rate for a defender. 0 chances had other than five")
+    assert "  who steals it   nothing to score." in lines
+    assert "  shooting foul against the five  nothing to score." in lines
     refused = run("backtest", "draws", "--from", "2026-01-20", "--to", "2026-01-20", code=1)
     assert "the season held back" in refused
 

@@ -228,7 +228,7 @@ def test_the_draws_command_shows_the_three_draws_beside_the_shooter(paths: Paths
     ]
     assert lines[went + 5].split()[:6] == ["the", "defense", "as", "a", "team", "3"]
     assert " rebound, by the chance a player on the floor was given of it:" in lines
-    assert lines[-1] == (
+    assert lines[-2] == (
         "0 games had no league share to draw the assist, the block and the rebound from. 1 makes and "
         "misses had a shooter or a player credited who wasn't among the five of his side, and are left "
         "out of those three."

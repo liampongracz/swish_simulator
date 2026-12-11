@@ -122,7 +122,11 @@ scores the ten draws they start, by log loss on the chances of past games agains
 rates. On 2024-25 the players' rates beat the league's on each of step 2.2a's four draws. Step 2.3a
 adds each team's pace on offense and on defense (E1) and how often it runs (E2), from which a
 chance's length is scaled for the two teams on the floor, and `swish backtest tendencies` scores
-them against the league's. Steps 2.2b, 2.2c and 2.3a haven't been run on real seasons yet.
+them against the league's. Step 2.4a is the first of the five on defense: each defender's steals
+(D4) and the shooting fouls he commits (D7), which say who stole the ball and who was charged, and
+move the chance of a steal and of a shooting foul for the five on the floor. `swish backtest draws`
+scores them after its ten draws. Steps 2.2b, 2.2c, 2.3a and 2.4a haven't been run on real seasons
+yet.
 
 The backtest has its first slice (step FB4): it walks past dates one at a time, each projected from what
 was known at the cutoff, scores the naive references, and compares two versions by resampling game

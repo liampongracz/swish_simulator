@@ -1,5 +1,5 @@
-"""Assisted share (C4), assist rate (C9), offensive rebounding (C10), blocks (D3) and defensive
-rebounding (D6), counted from field goal attempts planted by hand."""
+"""Assisted share (C4), assist rate (C9), offensive rebounding (C10), blocks (D3), forced turnovers
+(D4), defensive rebounding (D6) and fouls committed (D7), counted from chances planted by hand."""
 
 from datetime import date, datetime
 from pathlib import Path
@@ -62,6 +62,8 @@ def build(paths: Paths, cutoff: datetime = AFTERNOON, **changes: dict[str, float
         "C10": dict(ALIKE),
         "D6": dict(ALIKE),
         "D3": {"half_life_games": None, "offseason_games": 0} | {k_of(zone): ZONE_K for zone in BLOCK_ZONES},
+        "D4": {"half_life_games": None, "offseason_games": 0, "k": K},
+        "D7": dict(ALIKE),
     }
     for feature_id, change in changes.items():
         numbers[feature_id] = numbers[feature_id] | change
@@ -200,12 +202,79 @@ def test_a_block_rate_is_a_players_blocks_over_the_misses_from_a_zone_on_the_flo
     assert len(context.of("D3")) == 4 * 4
 
 
+def with_the_ball_lost(game: Planted) -> None:
+    """Beside a game's shots: the Lakers lose the ball four times, twice to Nikola, once to
+    another Nugget and once out of bounds, and Denver once, to LeBron. LeBron is fouled on a shot
+    he misses, by Nikola, and Nikola on one he makes, by Austin."""
+    game.add(LEBRON, "turnover", 2, turnover_type="live", steal=NIKOLA)
+    game.add(AUSTIN, "turnover", turnover_type="live", steal=OTHER_NUGGET)
+    game.add(LEBRON, "turnover", turnover_type="dead")
+    game.add(NIKOLA, "turnover", turnover_type="live", steal=LEBRON)
+    game.add(LEBRON, "free_throws", is_shooting_foul=True, fouler=NIKOLA, fta=2, ftm=1)
+    game.add(NIKOLA, "made_fg", zone=PAINT, is_shooting_foul=True, fouler=AUSTIN, fta=1, ftm=1)
+
+
+def test_a_steal_rate_is_a_players_steals_over_the_chances_the_opponents_ended(paths: Paths) -> None:
+    with_the_ball_lost(this_season(paths))
+    context = build(paths, D4={"lineup_weight": 0.5})
+    # The Lakers ended 24 chances: 19 shots, 4 turnovers and the fouled miss. Denver ended 7. Four
+    # of the 31 had a steal, with five defenders on the floor for each.
+    league = 4 / (5 * 31)
+    assert context.number("D4", "league_steal_rate") == pytest.approx(league, abs=1e-6)
+    assert context.number("D4", "lineup_weight") == 0.5
+    assert of(context, "D4", "steal_rate", NIKOLA) == pytest.approx((2 + K * league) / (24 + K), abs=1e-6)
+    assert sample(context, "D4", "steal_rate", NIKOLA) == pytest.approx(24 + K)
+    assert of(context, "D4", "steal_rate") == pytest.approx((1 + K * league) / (7 + K), abs=1e-6)
+    assert of(context, "D4", "steal_rate", AUSTIN) == pytest.approx(K * league / (7 + K), abs=1e-6)
+    assert of(context, "D4", "steal_rate", NEW) == pytest.approx(league, abs=1e-6)
+    assert len(context.of("D4")) == 4 + 2
+    # It reads three seasons as one tally, an offseason counted as more games.
+    older = Planted(paths, "0022300900", date(2024, 3, 3), season=2023)
+    older.add(LEBRON, "turnover", 4, turnover_type="live", steal=NIKOLA)
+    aged = build(paths, D4={"half_life_games": 5, "offseason_games": 3})
+    weight, newest = 0.5 ** ((1 + 2 * 3) / 5), 1.0
+    league = 8 / (5 * 35)
+    rate = (weight * 4 + newest * 2 + K * league) / (weight * 4 + newest * 24 + K)
+    assert of(aged, "D4", "steal_rate", NIKOLA) == pytest.approx(rate, abs=1e-6)
+
+
+def test_a_shooting_foul_rate_is_the_fouls_a_player_is_charged_with_over_the_opponents_tries(
+    paths: Paths,
+) -> None:
+    with_the_ball_lost(this_season(paths))
+    context = build(paths, D7={"lineup_weight": 0.25})
+    # The Lakers tried 20 times, the fouled miss among them, and Denver 6. Two drew a shooting foul.
+    league = 2 / (5 * 26)
+    assert context.number("D7", "league_shooting_foul_rate") == pytest.approx(league, abs=1e-6)
+    assert context.number("D7", "lineup_weight") == 0.25
+    name = "shooting_foul_rate"
+    assert of(context, "D7", name, NIKOLA) == pytest.approx((1 + K * league) / (20 + K), abs=1e-6)
+    assert sample(context, "D7", name, NIKOLA) == pytest.approx(20 + K)
+    assert of(context, "D7", name, AUSTIN) == pytest.approx((1 + K * league) / (6 + K), abs=1e-6)
+    assert of(context, "D7", name) == pytest.approx(K * league / (6 + K), abs=1e-6)
+    assert of(context, "D7", name, NEW) == pytest.approx(league, abs=1e-6)
+    assert len(context.of("D7")) == 4 + 2
+    # Last season's rate is the prior, itself pulled toward the league's.
+    last = Planted(paths, "0022400900", date(2025, 3, 3), season=2024)
+    last.add(LEBRON, "free_throws", 5, is_shooting_foul=True, fouler=NIKOLA, fta=2, ftm=2)
+    again = build(paths)
+    league = 7 / (5 * 31)
+    before = (5 + PRIOR_K * league) / (5 + PRIOR_K)
+    assert of(again, "D7", name, NIKOLA) == pytest.approx((1 + K * before) / (20 + K), abs=1e-6)
+
+
 def test_before_the_league_has_taken_a_shot_every_share_is_missing(paths: Paths) -> None:
     context = build(paths)
-    built = ("C4", "C9", "C10", "D3", "D6")
-    assert all(value.number is None for feature_id in built for value in context.of(feature_id))
+    built = ("C4", "C9", "C10", "D3", "D4", "D6", "D7")
+    # The weight the model gives a lineup is a setting, and is there from the start.
+    assert all(
+        value.number is None
+        for feature_id in built
+        for value in context.of(feature_id)
+        if value.name != "lineup_weight"
+    )
     assert context.table("C4", AssistedShares) is None and context.table("D3", BlockRates) is None
-    assert [len(context.of(feature_id)) for feature_id in built] == [20, 5, 6, 16, 6]
+    assert [len(context.of(feature_id)) for feature_id in built] == [20, 5, 6, 16, 6, 6, 6]
 
 
 def test_last_seasons_share_is_the_prior_and_is_itself_pulled_toward_the_leagues(paths: Paths) -> None:
@@ -268,10 +337,21 @@ def test_heaves_garbage_time_and_the_preseason_are_left_out(paths: Paths) -> Non
     game.add(
         AUSTIN, "missed_fg", zone=ABOVE, is_heave=True, block=NIKOLA, rebound="defensive", rebounder=NIKOLA
     )
+    game.add(LEBRON, "turnover", 2, turnover_type="live", steal=NIKOLA, start_margin=25, start_seconds=2500.0)
+    game.add(
+        LEBRON,
+        "free_throws",
+        is_shooting_foul=True,
+        fouler=NIKOLA,
+        fta=2,
+        start_margin=25,
+        start_seconds=2500.0,
+    )
     preseason = Planted(paths, "0012500010", date(2025, 10, 10), season_type="preseason")
     preseason.add(AUSTIN, "made_fg", 3, zone=ABOVE, assist=LEBRON)
+    preseason.add(LEBRON, "turnover", turnover_type="live", steal=NIKOLA)
     again = build(paths)
-    for feature_id in ("C4", "C9", "C10", "D3", "D6"):
+    for feature_id in ("C4", "C9", "C10", "D3", "D4", "D6", "D7"):
         assert [value.number for value in again.of(feature_id)] == [
             value.number for value in context.of(feature_id)
         ], feature_id

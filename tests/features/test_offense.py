@@ -123,7 +123,11 @@ FAST = {"start_type": "live_turnover", "seconds": 5.0}
 
 
 def this_season(
-    paths: Paths, game_id: str = "0022500540", day: date = date(2026, 1, 8), season_type: str = "regular"
+    paths: Paths,
+    game_id: str = "0022500540",
+    day: date = date(2026, 1, 8),
+    season_type: str = "regular",
+    season: int = 2025,
 ) -> Planted:
     """One game of January.
 
@@ -135,7 +139,7 @@ def this_season(
 
     By the box score LeBron made 6 of 8 free throws and Nikola 1 of 2.
     """
-    game = Planted(paths, game_id, day, season_type=season_type)
+    game = Planted(paths, game_id, day, season=season, season_type=season_type)
     game.shots(LEBRON, MID, 1, 3)
     game.shots(LEBRON, RIM, 2, 1)
     game.shots(LEBRON, RIM, 2, 0, **FAST)

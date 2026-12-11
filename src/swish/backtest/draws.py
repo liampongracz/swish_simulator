@@ -1,4 +1,5 @@
-"""Scoring the draws of a chance: steps 2.2a to 2.2c of the possession model, on chances held out.
+"""Scoring the draws of a chance: steps 2.2a to 2.2c and 2.4a of the possession model, on chances
+held out.
 
 The design is in the Possession model tab, under "Build steps and tests", and in the Backtest and
 scoring tab: a draw is scored by log loss, the penalty for the chance given to what happened. Each
@@ -30,6 +31,16 @@ The first seven are drawn from ``swish.models.draws`` and the last three from
 ``swish.models.shares``, and a game is scored on each set where its context has the league's
 numbers for it.
 
+**The five on defense**, from ``swish.models.against``, are scored on four more:
+
+- ``STEALER``: which of the five defenders stole the ball, on a turnover with a steal, and
+  ``FOULER``: which was charged with a shooting foul. Each is scored as the ten above are: with
+  every defender given the league's rates, so each of the five as likely as another, and with each
+  given his own.
+- ``TURNOVER_AGAINST`` and ``FOUL_AGAINST``: the turnover and the shooting foul again, with the
+  five defenders' rates in. These two aren't scored against the league. The reference is the
+  player's own rate alone, which is what the defenders have to add to.
+
 The five on the floor are the five who were: this scores the rates with the rotation known, which
 is the design's "actual rotation" run. Heaves and garbage time are left out, as the rates leave
 them out.
@@ -56,7 +67,8 @@ from swish.common.clock import EASTERN
 from swish.features import Registry, context_from, read_registry
 from swish.features.arithmetic import GARBAGE_TIME_MARGIN, GARBAGE_TIME_SECONDS_LEFT, REGULATION_SECONDS
 from swish.features.known import Known
-from swish.models import shares
+from swish.models import against, shares
+from swish.models.against import Defense
 from swish.models.draws import (
     VALUES,
     ZONES,
@@ -80,17 +92,31 @@ DRAWS = (WHO, TURNOVER, ZONE, FOUL, MAKE, THROUGH, FREE_THROW, ASSIST, BLOCK, RE
 # What is set against what happened beside the draws' own: each teammate's chance of the assist
 # and each player's of the rebound.
 PASSER, REBOUNDER = "the passer", "the rebounder"
-# The features the draws read: those the first seven read between them, and those the last three
-# do. No other is built.
+# The four of the five on defense: who stole the ball and who was charged with the shooting foul,
+# and the turnover and the shooting foul with the five defenders' rates in.
+STEALER, FOULER = "who steals it", "who is charged"
+TURNOVER_AGAINST, FOUL_AGAINST = "turnover against the five", "shooting foul against the five"
+DEFENDED = (STEALER, FOULER, TURNOVER_AGAINST, FOUL_AGAINST)
+# The two of them scored against the player's own rate alone, and not against the league's.
+AGAINST = (TURNOVER_AGAINST, FOUL_AGAINST)
+# The features the draws read: those the first seven read between them, those the last three do,
+# and those of the five on defense. No other is built.
 RATE_FEATURES = ("C1", "C2", "C3", "C5", "C7", "C8")
 SHARE_FEATURES = ("C4", "C9", "C10", "D3", "D6")
-FEATURES = ("C1", "C2", "C3", "C4", "C5", "C7", "C8", "C9", "C10", "D3", "D6")
+DEFENSE_FEATURES = ("D4", "D7")
+FEATURES = ("C1", "C2", "C3", "C4", "C5", "C7", "C8", "C9", "C10", "D3", "D4", "D6", "D7")
 # What a try was worth, in words, for the draws shown by it, and the one line of free throws.
 WORTH = {2: "twos", 3: "threes"}
 EVERY = "every one"
 # The features behind each draw. A draw is scored only where the league's numbers of all of them
 # are known, so they are built together.
-READ_BY = {draw: SHARE_FEATURES if draw in (ASSIST, BLOCK, REBOUND) else RATE_FEATURES for draw in DRAWS}
+READ_BY = {
+    **{draw: SHARE_FEATURES if draw in (ASSIST, BLOCK, REBOUND) else RATE_FEATURES for draw in DRAWS},
+    STEALER: DEFENSE_FEATURES,
+    FOULER: DEFENSE_FEATURES,
+    TURNOVER_AGAINST: (*RATE_FEATURES, *DEFENSE_FEATURES),
+    FOUL_AGAINST: (*RATE_FEATURES, *DEFENSE_FEATURES),
+}
 # The stage those features enter at.
 STAGE = 2
 # What a chance a player ended was, for the turnover draw.
@@ -99,6 +125,9 @@ WITH_A_STEAL, WITHOUT_ONE, NEITHER = "with a steal", "without one", "no turnover
 WHO_BANDS = (0.0, 0.10, 0.15, 0.20, 0.25, 0.30)
 # The bands a teammate's chance of the assist and a player's of the rebound are shown by.
 CREDIT_BANDS = (0.0, 0.05, 0.10, 0.15, 0.20, 0.30)
+# The bands a five on defense is shown by: how often it steals the ball, or is charged with a
+# shooting foul, as a multiple of what five average defenders do.
+FIVE_BANDS = (0.0, 0.85, 0.95, 1.05, 1.15)
 # Who a rebound went to, in words: a player of a side, or the side as a team.
 REBOUNDS = {
     (OFFENSIVE, True): "a player on offense",
@@ -209,12 +238,23 @@ class Drawn:
     ``WHO``. ``uncredited`` counts the assists, blocks and rebounds that couldn't be scored: the
     shooter or the player credited wasn't among the five of his side, or a side had other than
     five.
+
+    For the five on defense, ``by`` has under ``STEALER`` and ``FOULER`` each defender's chance of
+    being the one, by the band of ``WHO_BANDS`` it was in, and under ``TURNOVER_AGAINST`` and
+    ``FOUL_AGAINST`` how often a steal and a shooting foul were expected, by the band of
+    ``FIVE_BANDS`` the five defenders were in. For those two, ``league`` holds what the player's
+    own rate alone gave and ``players`` what it gave with the five in. ``without_defense`` counts
+    the games with no league rate for a defender, ``undefended`` the chances whose defense had
+    other than five on the floor, which are left out of the four, and ``uncharged`` the steals and
+    the shooting fouls credited to a player who wasn't among the five.
     """
 
     run: str
-    draws: dict[str, Draw] = field(default_factory=lambda: {draw: Draw() for draw in DRAWS})
+    draws: dict[str, Draw] = field(default_factory=lambda: {draw: Draw() for draw in (*DRAWS, *DEFENDED)})
     by: dict[str, defaultdict[str, Expected]] = field(
-        default_factory=lambda: {draw: defaultdict(Expected) for draw in (*DRAWS, PASSER, REBOUNDER)}
+        default_factory=lambda: {
+            draw: defaultdict(Expected) for draw in (*DRAWS, PASSER, REBOUNDER, *DEFENDED)
+        }
     )
     games: int = 0
     dates: int = 0
@@ -224,6 +264,9 @@ class Drawn:
     unplaced: int = 0
     short_handed: int = 0
     uncredited: int = 0
+    without_defense: int = 0
+    undefended: int = 0
+    uncharged: int = 0
 
 
 def band_of(chance: float, bands: Sequence[float] = WHO_BANDS) -> str:
@@ -233,6 +276,17 @@ def band_of(chance: float, bands: Sequence[float] = WHO_BANDS) -> str:
     if place == len(bands) - 1:
         return f"{low:.0%} or more"
     return f"{low:.0%} to {bands[place + 1]:.0%}"
+
+
+def five_band(times: float) -> str:
+    """The band of ``FIVE_BANDS`` a five on defense falls in, in words."""
+    low = max(edge for edge in FIVE_BANDS if edge <= times)
+    place = FIVE_BANDS.index(low)
+    if place == 0:
+        return f"under {FIVE_BANDS[1]:g} times"
+    if place == len(FIVE_BANDS) - 1:
+        return f"{low:g} times or more"
+    return f"{low:g} to {FIVE_BANDS[place + 1]:g} times"
 
 
 def score_chance(
@@ -377,6 +431,68 @@ def score_credits(
             drawn.by[REBOUNDER][band_of(chance, CREDIT_BANDS)].add(chance, even[who], who == got)
 
 
+def _score_defender(
+    drawn: Drawn, day: date, draw: str, mine: dict[int, float], usual: dict[int, float], credited: int
+) -> None:
+    """Score which of the five defenders was credited, under their own rates and the league's."""
+    if credited not in mine:
+        drawn.uncharged += 1
+        return
+    drawn.draws[draw].add(day, mine[credited], usual[credited])
+    for defender, chance in mine.items():
+        drawn.by[draw][band_of(chance)].add(chance, usual[defender], defender == credited)
+
+
+def score_defense(
+    drawn: Drawn,
+    day: date,
+    rates: Offense | None,
+    given: Defense,
+    defenders: Sequence[int],
+    player_id: int | None,
+    end_type: str,
+    turnover_type: str | None,
+    is_shooting_foul: bool,
+    shot_value: int | None = None,
+    steal_player_id: int | None = None,
+    foul_player_id: int | None = None,
+) -> None:
+    """Score the five on defense on one chance: who stole the ball and who was charged, under the
+    defenders' own rates and under the league's, and, where the context has the offense's rates,
+    the turnover and the shooting foul with the five's rates in against the player's own alone."""
+    if player_id is None:
+        return
+    if not _is_a_five(defenders):
+        drawn.undefended += 1
+        return
+    usual = against.of_the_league(given)
+    lost = end_type == "turnover"
+    stolen = lost and turnover_type == "live"
+    if stolen and steal_player_id is not None:
+        mine, even = against.stealer(given, defenders), against.stealer(usual, defenders)
+        _score_defender(drawn, day, STEALER, mine, even, steal_player_id)
+    if not lost and is_shooting_foul and foul_player_id is not None:
+        mine, even = against.fouler(given, defenders), against.fouler(usual, defenders)
+        _score_defender(drawn, day, FOULER, mine, even, foul_player_id)
+    if rates is None:
+        return
+    alone = turnover(rates, player_id)
+    moved = against.turnover(rates, given, player_id, defenders)
+    place = 2 if not lost else 0 if stolen else 1
+    drawn.draws[TURNOVER_AGAINST].add(day, (*moved, 1 - sum(moved))[place], (*alone, 1 - sum(alone))[place])
+    band = five_band(against.steals_against(given, defenders))
+    drawn.by[TURNOVER_AGAINST][band].add(moved[0], alone[0], stolen)
+    if lost or shot_value not in VALUES:
+        return
+    plain = fouled_on(rates, player_id, shot_value)
+    fouls = against.fouled_on(rates, given, player_id, shot_value, defenders)
+    drawn.draws[FOUL_AGAINST].add(
+        day, fouls if is_shooting_foul else 1 - fouls, plain if is_shooting_foul else 1 - plain
+    )
+    band = five_band(against.fouls_against(given, defenders))
+    drawn.by[FOUL_AGAINST][band].add(fouls, plain, is_shooting_foul)
+
+
 def walk_draws_each(
     db: duckdb.DuckDBPyConnection,
     first: date,
@@ -413,13 +529,19 @@ def walk_draws_each(
     fits: dict[Hashable, Any] = {}
     garbage_time = (GARBAGE_TIME_MARGIN, REGULATION_SECONDS - GARBAGE_TIME_SECONDS_LEFT)
     for game_date in sorted(by_date):
-        rates: list[dict[str, tuple[Offense | None, Shares | None]]] = [{} for _ in registries]
+        rates: list[dict[str, tuple[Offense | None, Shares | None, Defense | None]]] = [
+            {} for _ in registries
+        ]
         for cutoff, game_ids in sorted(by_date[game_date].items()):
             with Known(db, cutoff, fits) as known:
                 for game_id in game_ids:
                     for under, registry in zip(rates, registries, strict=True):
                         context = context_from(known, registry, game_id, stage=STAGE)
-                        under[game_id] = (offense(context), shares.shares(context))
+                        under[game_id] = (
+                            offense(context),
+                            shares.shares(context),
+                            against.defense(context),
+                        )
         # Only now is the date's truth read.
         games = sorted(game_id for game_ids in by_date[game_date].values() for game_id in game_ids)
         after = datetime.combine(game_date + timedelta(days=1), _READ_AT, tzinfo=EASTERN)
@@ -428,19 +550,36 @@ def walk_draws_each(
         seen = {game_id for game_id, *_ in played}
         for drawn, under in zip(every, rates, strict=True):
             for game_id, five, defense, *chance in played:
-                mine, given = under[game_id]
+                mine, given, defended = under[game_id]
+                credits = queries.CHANCE_COLUMNS + queries.CREDIT_COLUMNS
                 if mine is not None:
                     score_chance(drawn, game_date, mine, five, *chance[: queries.CHANCE_COLUMNS])
                 if given is not None:
                     player_id, end_type, _, zone = chance[:4]
-                    credited = chance[queries.CHANCE_COLUMNS :]
+                    credited = chance[queries.CHANCE_COLUMNS : credits]
                     score_credits(
                         drawn, game_date, given, five, defense, player_id, end_type, zone, *credited
                     )
+                if defended is not None:
+                    player_id, end_type, turnover_type, _, _, is_shooting_foul, _, shot_value = chance[:8]
+                    score_defense(
+                        drawn,
+                        game_date,
+                        mine,
+                        defended,
+                        defense,
+                        player_id,
+                        end_type,
+                        turnover_type,
+                        is_shooting_foul,
+                        shot_value,
+                        *chance[credits:],
+                    )
             drawn.games += len(games)
             drawn.dates += 1
-            drawn.without_rates += sum(mine is None for mine, _ in under.values())
-            drawn.without_shares += sum(given is None for _, given in under.values())
+            drawn.without_rates += sum(mine is None for mine, _, _ in under.values())
+            drawn.without_shares += sum(given is None for _, given, _ in under.values())
+            drawn.without_defense += sum(defended is None for _, _, defended in under.values())
             drawn.without_chances += len(set(games) - seen)
     return every
 

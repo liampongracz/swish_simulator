@@ -157,8 +157,8 @@ def test_a_context_for_a_stage_holds_the_features_that_have_entered_by_then(
     # A3, A4, A6, B1, B3, B4, B12, C12 and P1 to P5 give a value only for a team with a player on
     # its roster, and this game's teams have none.
     # I3 gives none before a stint is loaded. B5 is dropped and isn't built. C1 to C5, C7 to C10, D3,
-    # D6, E1 and E2 enter at stage 2, where C1, C5, C7, C8, C9, C10, D6, E1 and E2 give the league's
-    # numbers for the game, missing as they are.
+    # D4, D6, D7, E1 and E2 enter at stage 2, where C1, C5, C7, C8, C9, C10, D4, D6, D7, E1 and E2
+    # give the league's numbers for the game, missing as they are.
     first = set(repo_registry().features) - {
         "C1",
         "C2",
@@ -170,7 +170,9 @@ def test_a_context_for_a_stage_holds_the_features_that_have_entered_by_then(
         "C9",
         "C10",
         "D3",
+        "D4",
         "D6",
+        "D7",
         "E1",
         "E2",
         "A3",
@@ -189,7 +191,7 @@ def test_a_context_for_a_stage_holds_the_features_that_have_entered_by_then(
         "P4",
         "P5",
     }
-    second = first | {"A9", "C1", "C5", "C7", "C8", "C9", "C10", "D6", "E1", "E2"}
+    second = first | {"A9", "C1", "C5", "C7", "C8", "C9", "C10", "D4", "D6", "D7", "E1", "E2"}
     for stage, features in ((1, first), (2, second), (3, second | {"H1"})):
         context = build(paths, settings, stage=stage)
         assert {value.feature for value in context.values} == features and context.stage == stage

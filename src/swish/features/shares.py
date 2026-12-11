@@ -1,11 +1,13 @@
-"""Who is credited beside the shooter: C4, assisted share; C9, assist rate; C10, offensive
-rebounding; D3, blocks; and D6, defensive rebounding. They enter at stage 2.
+"""Who is credited beside the player who ended a chance: C4, assisted share; C9, assist rate; C10,
+offensive rebounding; D3, blocks; D4, forced turnovers; D6, defensive rebounding; and D7, fouls
+committed. They enter at stage 2.
 
 The design is in the Features tab, under "C. Offense" and "D. Defense", and in the Possession model
 tab, under "The draws". The choices it left open are in
-docs/decisions/2026-12-11-assists-blocks-and-rebounds.md.
+docs/decisions/2026-12-11-assists-blocks-and-rebounds.md and, for D4 and D7,
+docs/decisions/2026-12-11-steals-and-fouls-committed.md.
 
-A field goal attempt can credit a second player, and the possession model draws who:
+A chance can credit a second player, and the possession model draws who:
 
 - **An assist** on a make. Whether it was assisted starts from the shooter's assisted share in
   the zone (C4), and who of his four teammates passed from their assist rates (C9).
@@ -14,17 +16,24 @@ A field goal attempt can credit a second player, and the possession model draws 
 - **A rebound** of a miss. Who of the ten gets it, or which team, starts from the offensive
   rebounding shares of the five on offense (C10) and the defensive ones of the five on defense
   (D6).
+- **A steal** on a turnover. Who of the five defenders stole the ball starts from their steal
+  rates (D4), and the five's rates together move how often the offense loses it that way.
+- **A shooting foul** on a try. Who of the five defenders is charged starts from the shooting
+  fouls each commits (D7), and the five's together move how often a try draws one.
 
 **A share is for each opportunity on the floor.** C9 is a player's assists over his teammates'
 makes while he was on the floor, C10 and D6 his rebounds over the rebounded misses while he was on
-the floor on that side, and D3 his blocks over the opponents' misses from a zone while he was on
-it. The five on the floor are the ones at the shot. A chance is one of five when a player's share
+the floor on that side, D3 his blocks over the opponents' misses from a zone while he was on it,
+D4 his steals over the chances the opponents ended while he was on it, and D7 the shooting fouls
+he was charged with over the opponents' tries. The five on the floor are the ones at the action
+that ended the chance. A chance is one of five when a player's share
 is the league's, so the model takes each as a strength: his chance of the credit is his share over
 the sum of those it is drawn among.
 
-**What is counted** is field goal attempts. Heaves are left out, and so is garbage time by the
-design's rule. The preseason is left out and the playoffs are counted with the regular season. A
-rebound is of a missed field goal: one after a missed free throw is its own case, and isn't here.
+**What is counted** is field goal attempts, and for D4 and D7 the chances somebody ended and the
+tries among them. Heaves are left out, and so is garbage time by the design's rule. The preseason
+is left out and the playoffs are counted with the regular season. A rebound is of a missed field
+goal: one after a missed free throw is its own case, and isn't here.
 
 Each is a tally of a player's games, pulled toward a prior with ``swish.features.arithmetic``.
 The league's rates are as of the latest Monday.
@@ -77,7 +86,8 @@ class _Night:
     field goals and how many were assisted. On offense: his teammates' makes while he was on the
     floor and the ones he assisted, and the rebounded misses and the ones he rebounded. On defense:
     the rebounded misses and the ones he rebounded, and for each of ``BLOCK_ZONES`` the opponents'
-    misses from it and the ones he blocked."""
+    misses from it and the ones he blocked, the chances the opponents ended and the ones he stole
+    the ball in, and the opponents' tries and the ones he was charged with a shooting foul on."""
 
     season: int
     made: tuple[tuple[int, int], ...]
@@ -88,6 +98,10 @@ class _Night:
     defensive_chances: int
     defensive_rebounds: int
     blocks: tuple[tuple[int, int], ...]
+    defended: int
+    steals: int
+    tries_against: int
+    fouls: int
 
 
 def _pairs(counts: Sequence[int]) -> tuple[tuple[int, int], ...]:
@@ -100,7 +114,8 @@ def _night(season: int, counts: Sequence[int | None]) -> _Night:
     numbers = [int(count or 0) for count in counts]
     shooter, rest = numbers[: queries.SHOOTER_COUNTS], numbers[queries.SHOOTER_COUNTS :]
     teammates_made, assists, offensive_chances, offensive_rebounds = rest[: queries.OFFENSE_COUNTS]
-    defensive_chances, defensive_rebounds, *blocked = rest[queries.OFFENSE_COUNTS :]
+    defensive_chances, defensive_rebounds, *blocked = rest[queries.OFFENSE_COUNTS : -4]
+    defended, steals, tries_against, fouls = rest[-4:]
     return _Night(
         season,
         _pairs(shooter),
@@ -111,6 +126,10 @@ def _night(season: int, counts: Sequence[int | None]) -> _Night:
         defensive_chances,
         defensive_rebounds,
         _pairs(blocked),
+        defended,
+        steals,
+        tries_against,
+        fouls,
     )
 
 
@@ -139,7 +158,9 @@ class _League:
     """What the league's field goal attempts credited over some seasons, as of a Monday: for each
     zone the makes and how many were assisted, the misses that were rebounded and how many of them
     went to a player of the offense, to the offense as a team, to a player of the defense and to
-    the defense as a team, and for each of ``BLOCK_ZONES`` the misses and how many were blocked."""
+    the defense as a team, for each of ``BLOCK_ZONES`` the misses and how many were blocked, the
+    chances somebody ended and how many had a steal, and the tries and how many drew a shooting
+    foul a defender was charged with."""
 
     made: tuple[tuple[int, int], ...]
     rebounded: int
@@ -148,6 +169,10 @@ class _League:
     defensive: int
     team_defensive: int
     blocks: tuple[tuple[int, int], ...]
+    chances: int
+    steals: int
+    tries: int
+    fouls: int
 
 
 def _league(asked: Asked, seasons: int) -> _League:
@@ -162,9 +187,16 @@ def _league(asked: Asked, seasons: int) -> _League:
         )
         numbers = [int(count or 0) for count in counts]
         shooter, rest = numbers[: queries.SHOOTER_COUNTS], numbers[queries.SHOOTER_COUNTS :]
-        rebounded, offensive, team_offensive, defensive, team_defensive, *blocked = rest
+        rebounded, offensive, team_offensive, defensive, team_defensive, *blocked = rest[:-4]
         return _League(
-            _pairs(shooter), rebounded, offensive, team_offensive, defensive, team_defensive, _pairs(blocked)
+            _pairs(shooter),
+            rebounded,
+            offensive,
+            team_offensive,
+            defensive,
+            team_defensive,
+            _pairs(blocked),
+            *rest[-4:],
         )
 
     return asked.known.weekly(("league share totals", season, seasons), read)
@@ -391,3 +423,66 @@ def blocks(asked: Asked) -> Iterator[Value | Given]:
             prior = league.get(zone)
             rate: Estimate | None = shrink(counted, prior, ks[place]) if prior is not None else None
             yield given_rate(asked, block_rate_of(zone), rate, team_id, player_id)
+
+
+# D4 and D7: what a defender does to the player with the ball.
+
+# How much of the five defenders' rates, set against the league's, moves the offense's own chance:
+# 0 is none of it and 1 all of it. It is the model's number, given with the feature that it weighs.
+LINEUP_WEIGHT = "lineup_weight"
+
+
+@feature("D4", tuned=(OFFSEASON_GAMES, LINEUP_WEIGHT))
+def forced_turnovers(asked: Asked) -> Iterator[Value]:
+    """Forced turnovers (D4): how often a player steals the ball while he is on the floor.
+
+    ``steal_rate`` is given for every player on either roster: his steals over the chances the
+    opponents ended while he was on the floor, in the games he played of this season and the two
+    before, the newest counting most and each offseason since counted as ``offseason_games`` more
+    games. It is pulled toward the league's rate by k chances. The sample is the chances behind
+    it, the prior's among them.
+
+    The game has ``league_steal_rate``, the league's steals over five times its chances, as five
+    defenders were on the floor for each, and ``lineup_weight``, how much of the five defenders'
+    rates against the league's the possession model moves a live-ball turnover's chance by. The
+    rate is missing before the league has ended a chance.
+
+    The catalog's charges drawn aren't here: a chance doesn't say who drew an offensive foul.
+    """
+    season, k = asked.game.season, fits.penalty_of(asked)
+    totals = _league(asked, ACCURACY_SEASONS)
+    league = over(totals.steals, ON_THE_FLOOR * totals.chances)
+    yield asked.value("league_steal_rate", _rounded(league))
+    yield asked.value(LINEUP_WEIGHT, asked.tuned(LINEUP_WEIGHT))
+    players = _nights_of_the_day(asked).get(asked.game.game_id, {})
+    for (team_id, player_id), nights in sorted(players.items()):
+        ages = games_ago([night.season for night in nights], season, asked.tuned(OFFSEASON_GAMES))
+        weights = recency_weights(ages, asked.settings.half_life_games)
+        counted = tally([night.steals for night in nights], [night.defended for night in nights], weights)
+        rate: Estimate | None = shrink(counted, league, k) if league is not None else None
+        yield given_rate(asked, "steal_rate", rate, team_id, player_id)
+
+
+@feature("D7", tuned=(PRIOR_K, LINEUP_WEIGHT))
+def fouls_committed(asked: Asked) -> Iterator[Value]:
+    """Fouls committed (D7), the shooting fouls: how often a player is charged with a shooting
+    foul on an opponent's try while he is on the floor.
+
+    ``shooting_foul_rate`` is given for every player on either roster: the shooting fouls he was
+    charged with over the opponents' tries while he was on the floor, a try being a field goal
+    attempt or a fouled miss, in this season's games, the newest counting most, pulled toward his
+    rate last season by k tries. Last season's is pulled toward the league's by ``prior_k``. The
+    sample is the tries behind it, the priors' among them.
+
+    The game has ``league_shooting_foul_rate``, the league's shooting fouls charged to a defender
+    over this season and last, over five times its tries, and ``lineup_weight``, how much of the
+    five defenders' rates against the league's the possession model moves a shooting foul's
+    chance by. The rate is missing before the league has had a try.
+
+    The catalog's other half, the fouls that aren't on a shot, comes with the step that draws them.
+    """
+    totals = _league(asked, SEASONS)
+    league = over(totals.fouls, ON_THE_FLOOR * totals.tries)
+    yield asked.value("league_shooting_foul_rate", _rounded(league))
+    yield asked.value(LINEUP_WEIGHT, asked.tuned(LINEUP_WEIGHT))
+    yield from _share_on_the_floor(asked, "shooting_foul_rate", league, ("fouls", "tries_against"))
