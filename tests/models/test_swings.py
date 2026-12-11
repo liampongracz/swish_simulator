@@ -6,9 +6,18 @@ import numpy as np
 import pytest
 
 from swish.features import Context, Value
+from swish.features.offense import ZONES, accuracy_of
 from swish.models.errors import ModelError
 from swish.models.laid_out import of as laid_out_of
-from swish.models.swings import nights, of_the_league, on_the_night, swings_of
+from swish.models.swings import (
+    MOST_UNSURE,
+    nights,
+    of_the_league,
+    on_the_night,
+    swings_of,
+    true_rates,
+    unsure_of,
+)
 from tests.features.helpers import LAKERS
 from tests.models.test_baseline import context as context_with
 from tests.models.test_laid_out import ORDER, made_up_models
@@ -69,3 +78,57 @@ def test_the_rates_of_a_night_move_only_the_strength_and_the_accuracy() -> None:
     assert all(np.array_equal(getattr(back, name), getattr(laid, name)) for name in vars(laid))
     with pytest.raises(ModelError, match="one of each for each player"):
         on_the_night(laid, np.ones(2), np.zeros(3))
+
+
+def test_a_rate_is_as_unsure_as_its_sample_is_thin() -> None:
+    rim, three = accuracy_of(ZONES[0]), accuracy_of(ZONES[-1])
+    held = context_with(
+        # A strength of 0.25 from 400 chances is 100 chances ended, and a tenth unsure in its log.
+        Value("C1", "strength", team_id=LAKERS, player_id=7, number=0.25, sample=400.0),
+        # Half of 100 attempts made: 25 behind the log odds, a fifth unsure.
+        Value("C3", rim, team_id=LAKERS, player_id=7, number=0.5, sample=100.0),
+        # A sample of next to nothing is held to the most a rate is taken to be unsure by.
+        Value("C3", three, team_id=LAKERS, player_id=7, number=0.4, sample=0.5),
+        # A value with no sample, and a chance that can't move, say nothing.
+        Value("C1", "strength", team_id=LAKERS, player_id=8, number=0.2),
+        Value("C3", rim, team_id=LAKERS, player_id=8, number=1.0, sample=50.0),
+    )
+    unsure = unsure_of(held, [7, 8, 9])
+    assert unsure.usage == pytest.approx([0.1, 0.0, 0.0])
+    assert unsure.accuracy.shape == (3, len(ZONES))
+    assert unsure.accuracy[0] == pytest.approx([0.2, *[0.0] * (len(ZONES) - 2), MOST_UNSURE])
+    assert not unsure.accuracy[1:].any()
+
+
+def test_a_players_true_rates_are_drawn_from_how_unsure_each_is() -> None:
+    rim = accuracy_of(ZONES[0])
+    unsure = unsure_of(
+        context_with(
+            Value("C1", "strength", team_id=LAKERS, player_id=7, number=0.25, sample=400.0),
+            Value("C3", rim, team_id=LAKERS, player_id=7, number=0.5, sample=100.0),
+        ),
+        [7, 8],
+    )
+    normals = np.zeros((2, 1 + len(ZONES)))
+    normals[0, 0], normals[0, 1], normals[1, 0] = 2.0, -1.0, 3.0
+    times, shifts = true_rates(unsure, normals)
+    assert times == pytest.approx([np.exp(0.2 - 0.005), 1.0])
+    assert shifts.shape == (2, len(ZONES))
+    assert shifts[0, 0] == pytest.approx(-0.2) and not shifts[0, 1:].any() and not shifts[1].any()
+    many = np.random.default_rng(3).standard_normal((100_000, 2, 1 + len(ZONES)))
+    times, shifts = true_rates(unsure, many)
+    assert times.shape == (100_000, 2) and shifts.shape == (100_000, 2, len(ZONES))
+    assert times[:, 0].mean() == pytest.approx(1.0, abs=0.002)
+    with pytest.raises(ModelError, match="a row for each of the 2 players"):
+        true_rates(unsure, np.zeros((2, 2)))
+
+
+def test_a_night_takes_a_shift_for_each_zone_too() -> None:
+    laid = laid_out_of(*made_up_models(), ORDER[:2])
+    shifts = np.zeros((2, len(ZONES)))
+    shifts[0, 1] = 0.3
+    tonight = on_the_night(laid, np.ones(2), shifts)
+    odds, moved = laid.accuracy / (1 - laid.accuracy), tonight.accuracy / (1 - tonight.accuracy)
+    assert moved[0, 1] == pytest.approx(odds[0, 1] * np.exp(0.3))
+    moved[0, 1] = odds[0, 1]
+    assert moved == pytest.approx(odds)

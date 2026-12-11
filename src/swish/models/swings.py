@@ -22,8 +22,18 @@ For each simulated game the simulator draws two standard normal numbers for each
 A player with more of the ball one night leaves less for his teammates, which the draw of who
 ends a chance does by itself, as the strengths are shared out among the five on the floor.
 
+**The second layer, the uncertainty of a rate,** is here too, for the same two rates. A strength
+or an accuracy is an estimate from a sample, and the design has each player's true rates "drawn
+once for each simulated game" from "the estimate's effective sample size, so thin samples give
+wide ranges". ``unsure_of`` reads how unsure each is from the sample beside its value: a rate
+counted from n events is unsure in its log by about one over the root of n, and a chance p counted
+from n tries in its log odds by one over the root of n times p times (1 - p). ``true_rates`` turns
+one standard normal number for the strength and one for each zone into a multiplier and a shift
+for each zone, which ``on_the_night`` takes as it takes a night's. The two layers are drawn apart
+and both applied: the multipliers multiply and the shifts add.
+
 A swing of s widens a count whose binomial spread is v by about s squared times v squared, which
-is how C13 is measured and how ``swish.backtest.swings`` scores it.
+is how C13 is measured and how ``swish.backtest.swings`` scores both layers.
 
 The shift of the log odds moves the average accuracy by a hair, since a chance isn't a straight
 line in its log odds: under a thousandth for the swings the league has.
@@ -35,11 +45,25 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from swish.features import Context
+from swish.features.offense import ZONES, accuracy_of
 from swish.features.swings import ACCURACY_SWING, USAGE_SWING
 from swish.models.errors import ModelError
 from swish.models.laid_out import LaidOut, shifted
 
-__all__ = ["Swings", "nights", "of_the_league", "on_the_night", "swings_of"]
+__all__ = [
+    "Swings",
+    "Unsure",
+    "nights",
+    "of_the_league",
+    "on_the_night",
+    "swings_of",
+    "true_rates",
+    "unsure_of",
+]
+
+# No rate is taken to be more unsure than this, in its log or its log odds: a sample of next to
+# nothing would otherwise give a night of nonsense.
+MOST_UNSURE = 1.0
 
 
 @dataclass(frozen=True)
@@ -106,14 +130,78 @@ def nights(given: Swings, normals: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 def on_the_night(laid: LaidOut, times: np.ndarray, shifts: np.ndarray) -> LaidOut:
     """The laid-out rates of one night: each player's strength multiplied by his number of
-    ``times``, and his accuracy from every zone moved by his shift of the log odds.
+    ``times``, and his accuracy moved by his shift of the log odds. ``shifts`` has one number for
+    each player, for every zone alike, or a row for each player with one for each zone.
 
-    Raises ModelError if either hasn't one number for each player laid out.
+    Raises ModelError if either hasn't its numbers for each player laid out.
     """
     many = len(laid.player_ids)
-    if times.shape != (many,) or shifts.shape != (many,):
+    if times.shape != (many,) or shifts.shape not in ((many,), (many, len(ZONES))):
         raise ModelError(
             f"on_the_night was handed {times.shape} multipliers and {shifts.shape} shifts for {many} "
-            "players. It takes one of each for each player, for one night."
+            "players. It takes one of each for each player, or a shift for each zone, for one night."
         )
-    return replace(laid, strength=laid.strength * times, accuracy=shifted(laid.accuracy, shifts[:, None]))
+    by_zone = shifts[:, None] if shifts.ndim == 1 else shifts
+    return replace(laid, strength=laid.strength * times, accuracy=shifted(laid.accuracy, by_zone))
+
+
+@dataclass(frozen=True)
+class Unsure:
+    """How unsure some players' rates are, by place, each as a standard deviation: ``usage`` of
+    the log of each player's strength, and ``accuracy``, a row for each player, of the log odds of
+    his make from each zone in the order of ``ZONES``."""
+
+    player_ids: tuple[int, ...]
+    usage: np.ndarray
+    accuracy: np.ndarray
+
+
+def unsure_of(context: Context, player_ids: Sequence[int]) -> Unsure:
+    """How unsure the context's strengths (C1) and accuracies (C3) are for these players, by
+    place, from the sample beside each value. A rate with no sample, as a player's the context
+    says nothing of, is taken as sure: there is nothing to size its range from."""
+    usage: dict[int, float] = {}
+    accuracy: dict[tuple[int, str], float] = {}
+    for value in context.of("C1"):
+        if value.player_id is not None and value.name == "strength" and value.number and value.sample:
+            usage[value.player_id] = (value.sample * value.number) ** -0.5
+    names = {accuracy_of(zone): zone for zone in ZONES}
+    for value in context.of("C3"):
+        if value.player_id is None or value.name not in names or value.number is None or not value.sample:
+            continue
+        behind = value.sample * value.number * (1.0 - value.number)
+        if behind > 0:
+            accuracy[value.player_id, names[value.name]] = behind**-0.5
+    ids = tuple(int(player_id) for player_id in player_ids)
+    return Unsure(
+        ids,
+        np.minimum([usage.get(player_id, 0.0) for player_id in ids], MOST_UNSURE),
+        np.minimum(
+            np.array([[accuracy.get((player_id, zone), 0.0) for zone in ZONES] for player_id in ids]).reshape(
+                len(ids), len(ZONES)
+            ),
+            MOST_UNSURE,
+        ),
+    )
+
+
+def true_rates(unsure: Unsure, normals: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Each player's true rates for one simulated game, from standard normal numbers: what his
+    strength is multiplied by, whose average is 1, and what is added to the log odds of his make
+    from each zone.
+
+    ``normals`` ends in a row for each player and a column for the strength and then one for each
+    zone, and may have any shape before that. The multipliers have its shape without the columns,
+    and the shifts have a column for each zone.
+
+    Raises ModelError if it hasn't a row for each player and those columns.
+    """
+    columns = 1 + len(ZONES)
+    if normals.ndim < 2 or normals.shape[-2:] != (len(unsure.player_ids), columns):
+        raise ModelError(
+            f"true_rates was handed numbers of shape {normals.shape}. It takes a row for each of the "
+            f"{len(unsure.player_ids)} players and {columns} columns."
+        )
+    times: np.ndarray = np.exp(unsure.usage * normals[..., 0] - unsure.usage**2 / 2)
+    shifts: np.ndarray = unsure.accuracy * normals[..., 1:]
+    return times, shifts

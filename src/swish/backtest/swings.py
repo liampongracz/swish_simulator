@@ -53,9 +53,9 @@ from swish.common import FeaturesSettings
 from swish.common.clock import EASTERN
 from swish.features import Context, Registry, context_from
 from swish.features.known import Known
-from swish.features.offense import ON_THE_FLOOR, ZONES, accuracy_of, garbage_time_rule
+from swish.features.offense import ON_THE_FLOOR, ZONES, garbage_time_rule
 from swish.models import draws
-from swish.models.swings import swings_of
+from swish.models.swings import swings_of, unsure_of
 
 USAGE, ACCURACY = "usage", "accuracy"
 COUNTS = (USAGE, ACCURACY)
@@ -151,15 +151,6 @@ class Swung:
             )
 
 
-def _samples(context: Context, feature_id: str) -> dict[tuple[int, str], float]:
-    """The sample behind each player's value of one feature, by the player and the value's name."""
-    return {
-        (value.player_id, value.name): value.sample
-        for value in context.of(feature_id)
-        if value.player_id is not None and value.sample is not None
-    }
-
-
 def score_game(
     swung: Swung, day: date, context: Context, ended: Sequence[Ended], shots: Sequence[Shots]
 ) -> None:
@@ -172,6 +163,7 @@ def score_game(
         swung.without_rates += 1
         return
     place_of = {player_id: place for place, player_id in enumerate(player_ids)}
+    unsure = unsure_of(context, player_ids)
 
     # Usage: each player's count, what was expected and its binomial spread over the fives.
     counted: defaultdict[tuple[int, ...], dict[int, int]] = defaultdict(dict)
@@ -192,37 +184,31 @@ def score_game(
             got[player_id] += counts.get(player_id, 0)
             expected[player_id] += chances * share
             spread[player_id] += chances * share * (1 - share)
-    behind = _samples(context, "C1")
     for player_id in sorted(expected):
         if player_id not in place_of:
             continue
-        place, strength = place_of[player_id], rates.of(player_id).strength
-        # The log of a rate counted from n events is unsure by about one over n, squared.
-        sample = behind.get((player_id, "strength"), 0.0) * strength
-        unsure = 1.0 / sample if sample > 0 else 0.0
-        # A swing of the log of his strength moves the count by its binomial spread times it.
+        place = place_of[player_id]
+        # A swing of the log of his strength moves the count by its binomial spread times it, and
+        # so does how unsure the strength is.
         wider = [
-            (unsure + swing**2) * spread[player_id] ** 2
+            (float(unsure.usage[place]) ** 2 + swing**2) * spread[player_id] ** 2
             for swing in (0.0, given.league_usage, float(given.usage[place]))
         ]
         swung.add(USAGE, day, got[player_id] - expected[player_id], spread[player_id], wider)
 
     # Accuracy: each player's makes, against his accuracy from each zone he shot from.
-    behind = _samples(context, "C3")
     for player_id, by_zone in shots:
         if player_id not in place_of:
             continue
         place, accuracy = place_of[player_id], rates.of(player_id).accuracy
         tried, made = by_zone[0::2], by_zone[1::2]
+        spreads = [tried[at] * accuracy[at] * (1 - accuracy[at]) for at in range(len(ZONES))]
         missed = sum(made[at] - tried[at] * accuracy[at] for at in range(len(ZONES)))
-        binomial = sum(tried[at] * accuracy[at] * (1 - accuracy[at]) for at in range(len(ZONES)))
-        unsure = 0.0
-        for at, zone in enumerate(ZONES):
-            sample = behind.get((player_id, accuracy_of(zone)), 0.0)
-            if sample > 0:
-                unsure += tried[at] ** 2 * accuracy[at] * (1 - accuracy[at]) / sample
+        binomial = sum(spreads)
+        # Each zone's accuracy is unsure by itself, and the swing moves every zone together.
+        unsure_of_it = sum((float(unsure.accuracy[place, at]) * spreads[at]) ** 2 for at in range(len(ZONES)))
         wider = [
-            unsure + (swing * binomial) ** 2
+            unsure_of_it + (swing * binomial) ** 2
             for swing in (0.0, given.league_accuracy, float(given.accuracy[place]))
         ]
         swung.add(ACCURACY, day, missed, binomial, wider)

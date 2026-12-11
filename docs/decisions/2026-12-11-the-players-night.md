@@ -48,6 +48,16 @@ squared miss over the one expected, which is 1 for the right width, and how ofte
 and 80 percent of the range held the count. Then the log loss with the league's swing against
 none, and with his own against the league's.
 
+**The second layer, the uncertainty of a rate, for the same two rates.** The design has each
+player's true rates "drawn once for each simulated game" from "the estimate's effective sample
+size, so thin samples give wide ranges". `unsure_of` reads how unsure a strength (C1) and an
+accuracy from each zone (C3) are from the sample beside the value: a rate counted from n events
+is unsure in its log by one over the root of n, and a chance p counted from n tries in its log
+odds by one over the root of n times p times (1 - p). `true_rates` turns standard normal numbers
+into a multiplier of the strength and a shift for each zone, and `on_the_night` applies them as it
+applies a night's. No rate is taken to be more unsure than 1, and a rate with no sample is taken
+as sure. The backtest's second width is this layer.
+
 ## What the design left open, and what was chosen
 
 - **The units are the model's.** The possession model shares chances out by strength and moves a
@@ -83,8 +93,8 @@ a chance isn't a straight line in its log odds.
 
 ## Still to come
 
-- The second layer, the uncertainty of each rate. The backtest counts it from each value's
-  sample, but nothing draws a player's true rate for a simulated game yet.
+- The second layer for the rates other than usage and accuracy: turnovers, fouls drawn, the shot
+  mix and the shares beside the shooter.
 - The team's night and the game's pace, the fourth and fifth layers. Each is sized from what
   simulated games leave unexplained, so they wait for the simulator's loop.
 - The coverage of whole lines, margins and totals, which the design holds the ranges to.
