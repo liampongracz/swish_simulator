@@ -179,6 +179,15 @@ def add_player_game(
         )  # fmt: skip
 
 
+def set_free_throws(paths: Paths, game_id: str, player_id: int, made: int, taken: int) -> None:
+    """Give one player's line in a game's box score its free throws made and taken."""
+    with visit(paths) as db:
+        db.execute(
+            "UPDATE core.player_games SET ftm = ?, fta = ? WHERE game_id = ? AND player_id = ?",
+            [made, taken, game_id, player_id],
+        )
+
+
 def add_box_line(
     paths: Paths,
     game_id: str,
@@ -330,12 +339,17 @@ def add_chance(
     start_seconds: float = 0.0,
     seconds: float = 15.0,
     start_margin: int = 0,
+    shot_value: int | None = None,
+    fta: int = 0,
+    ftm: int = 0,
 ) -> None:
     """Put one possession of one chance in the database, as the possession builder would: who ended
     it and how. ``stint`` is the ``seq`` of the stint on the floor, which ``add_stint`` puts there. A
-    shot is worth three from a zone whose name ends in three, and two from any other."""
+    shot is worth three from a zone whose name ends in three, and two from any other, unless
+    ``shot_value`` says what it was worth, as it must for a fouled three that missed and has no
+    zone. ``fta`` and ``ftm`` are the free throws taken and made."""
     is_shot = end_type in ("made_fg", "missed_fg")
-    is_three = zone is not None and zone.endswith("three")
+    is_three = shot_value == 3 if shot_value is not None else zone is not None and zone.endswith("three")
     shot_value = (3 if is_three else 2) if is_shot or is_shooting_foul else None
     possession = f"{game_id}-{seq:03d}"
     with visit(paths) as db:
@@ -360,13 +374,13 @@ def add_chance(
                 end_type, player_id, zone, shot_value, is_made, is_shooting_foul, turnover_type,
                 other_foul_actions, fta, ftm, is_sub_during_fts, is_heave, source, source_file_id,
                 parser_version, loaded_at
-            ) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, [], 0, 0, FALSE, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, [], ?, ?, FALSE, ?, ?, ?, ?, ?)
             """,
             [
                 f"{possession}-1", possession, game_id, f"{game_id}-{stint:03d}", start_seconds,
                 start_seconds + seconds, start_type, end_type, player_id, zone, shot_value,
-                (end_type == "made_fg") if is_shot else None, is_shooting_foul, turnover_type, is_heave,
-                *_FROM,
+                (end_type == "made_fg") if is_shot else None, is_shooting_foul, turnover_type, fta, ftm,
+                is_heave, *_FROM,
             ],
         )  # fmt: skip
 

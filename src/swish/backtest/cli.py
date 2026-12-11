@@ -31,12 +31,17 @@ from swish.backtest.baseline import (
 )
 from swish.backtest.draws import (
     DRAWS,
+    EVERY,
+    FOUL,
+    FREE_THROW,
     MAKE,
+    THROUGH,
     TURNOVER,
     WHO,
     WHO_BANDS,
     WITH_A_STEAL,
     WITHOUT_ONE,
+    WORTH,
     ZONE,
     Expected,
     band_of,
@@ -1150,18 +1155,21 @@ def draws_command(
 ) -> None:
     """Score the draws of a chance from the players' own rates, on chances held out.
 
-    This is step 2.2a of the possession model. For each finished regular season game from --from
-    to --to, the players' rates are built from what was known at the run's cutoff: usage (C1), shot
-    mix (C2), accuracy by zone (C3) and turnovers (C8). Each chance of the game is then scored on
-    four draws: who of the five on offense ended it, whether it was a turnover, which zone the shot
-    came from, and whether a shot that drew no foul went in. Each draw is scored by log loss, twice:
-    with every player given the league's rates, and with each given his own. A step is kept where
-    the players' rates are better on its draw in 95 percent of resamples of the game dates.
+    This is steps 2.2a and 2.2b of the possession model. For each finished regular season game
+    from --from to --to, the players' rates are built from what was known at the run's cutoff:
+    usage (C1), shot mix (C2), accuracy by zone (C3), shooting fouls drawn (C5), free-throw
+    accuracy (C7) and turnovers (C8). Each chance of the game is then scored on seven draws: who of
+    the five on offense ended it, whether it was a turnover, which zone the shot came from, whether
+    it drew a shooting foul, whether it went in with no foul and through one, and whether each free
+    throw went in. Each draw is scored by log loss, twice: with every player given the league's
+    rates, and with each given his own. A step is kept where the players' rates are better on its
+    draw in 95 percent of resamples of the game dates.
 
     The five on the floor are the five who were, so this scores the rates and not the rotation.
     Heaves and garbage time are left out. A second table sets how often each thing was expected
     against how often it happened: for who ends a chance by the chance a player on the floor was
-    given, and for the other draws by the kind of turnover and by the zone.
+    given, and for the other draws by the kind of turnover, by the zone and by what the shot was
+    worth.
 
     It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
     Dates in the season held back are refused without --holdout.
@@ -1182,10 +1190,10 @@ def draws_command(
     for draw in DRAWS:
         compared = drawn.draws[draw].compared()
         if compared is None:
-            typer.echo(f"  {draw:<14}nothing to score.")
+            typer.echo(f"  {draw:<16}nothing to score.")
             continue
         typer.echo(
-            f"  {draw:<14}{compared.rows:>9,} scored. League {compared.old:.4f}, players "
+            f"  {draw:<16}{compared.rows:>9,} scored. League {compared.old:.4f}, players "
             f"{compared.new:.4f}: {compared.difference:+.4f} ({compared.low:+.4f} to {compared.high:+.4f} "
             f"in 90% of resamples of the dates). Better in {compared.wins:.1%} of them."
         )
@@ -1205,6 +1213,17 @@ def draws_command(
         typer.echo(f"  {'':<20}{heading}")
         for zone in ZONES:
             typer.echo(_expected(zone.replace("_", " "), drawn.by[draw][zone]))
+    for draw, words in (
+        (FOUL, "the share of tries that drew one, a fouled miss counted as a try"),
+        (THROUGH, "the share of fouled tries that went in"),
+    ):
+        typer.echo(f" {draw}, {words}:")
+        typer.echo(f"  {'':<20}{heading}")
+        for worth in WORTH.values():
+            typer.echo(_expected(worth, drawn.by[draw][worth]))
+    typer.echo(f" {FREE_THROW}, the share made on the trips from a shooting foul:")
+    typer.echo(f"  {'':<20}{heading}")
+    typer.echo(_expected(EVERY, drawn.by[FREE_THROW][EVERY]))
     typer.echo(
         f"{drawn.without_rates:,} games had no league rate to draw from and {drawn.without_chances:,} "
         f"had no chance loaded. {drawn.unplaced:,} chances were ended by a player who wasn't one of the "

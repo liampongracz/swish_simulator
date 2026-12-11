@@ -1,5 +1,5 @@
 """Group C of the catalog at stage 2: what a player does with a chance. So far C1, usage; C2, shot
-mix; C3, accuracy by zone; and C8, turnovers.
+mix; C3, accuracy by zone; C5, shooting fouls drawn; C7, free-throw accuracy; and C8, turnovers.
 
 The design is in the Features tab, under "C. Offense" and "How every feature is built", and in the
 Possession model tab, under "The draws". The choices it left open are in
@@ -11,14 +11,23 @@ feature here is the player's own rate for one of them:
 - **Who ends it** starts from usage (C1): a player's strength at ending his team's chances.
 - **Whether it is a turnover** starts from his turnovers for each chance he ends (C8).
 - **Where the shot is from** starts from his shot mix (C2).
-- **Whether it goes in** starts from his accuracy in that zone (C3).
+- **Whether it draws a shooting foul** starts from the fouls he draws for each try (C5).
+- **Whether it goes in** starts from his accuracy in that zone (C3), or through a foul from the
+  share of his fouled tries that go in (C5).
+- **Whether each free throw goes in** starts from his free-throw accuracy (C7).
 
 **What is counted.** A chance is ended by a field goal attempt, a trip to the line from a shooting
 foul, or a turnover. Heaves are left out, and so is garbage time by the design's rule. The preseason
 is left out and the playoffs are counted with the regular season.
 
-**C2, C3 and C8 are tallies** of the chances a player ended, game by game, pulled toward a prior
-with ``swish.features.arithmetic``. The league's rates are as of the latest Monday.
+**A try** is a field goal attempt or a fouled miss. The box score counts no attempt for a shot
+that drew a foul and missed, and the simulator draws the foul after the shot is on its way, so the
+fouls a player draws are counted for each try.
+
+**C2, C3, C5, C7 and C8 are tallies** of the chances a player ended, game by game, pulled toward a
+prior with ``swish.features.arithmetic``. C7 is of his free throws by the box score, which has the
+ones a chance doesn't: those in the penalty and after a technical. The league's rates are as of the
+latest Monday.
 
 **C1 is fitted**, each Monday, across the league. A player's share of his team's chances depends on
 who else is on the floor: a reserve ends more of them beside other reserves than beside the
@@ -58,6 +67,8 @@ ZONES = queries.SHOT_ZONES
 # most about the others of its kind.
 TWOS = ("restricted_area", "paint", "midrange")
 THREES = ("corner_three", "above_break_three")
+# The zone at the rim, where a try draws a shooting foul most often.
+RIM = queries.RIM
 # The two kinds of turnover a chance holds: with a steal, and without one.
 LIVE, DEAD = "live", "dead"
 TURNOVERS = (LIVE, DEAD)
@@ -80,6 +91,17 @@ TRANSITION_K = "transition_k"
 OFFSEASON_GAMES = "offseason_games"
 NEARBY = "nearby"
 NEARBY_K = "nearby_k"
+# The values a shot has, in the order the statements give their counts, and each in a value's name.
+VALUES = queries.SHOT_VALUES
+_WORDS = {2: "two", 3: "three"}
+# The numbers in C5's entry: what a player's fouls drawn on threes are pulled toward their prior
+# by, in tries, and what the share of his fouled twos that go in is pulled toward the league's by,
+# in fouled tries.
+THREE_K = "three_k"
+AND_ONE_K = "and_one_k"
+# The league's fouls at the rim are set against its fouls on other twos only with this many fouled
+# misses the feed gave a zone. Under it there is no ratio, and a foul is as likely on any two.
+LABELLED_MISSES = 200
 # A prior of a chance is held this far from none and from sure.
 _LEAST_PRIOR = 1e-6
 # A fit of strengths stops when no strength moved by this much, or after this many rounds.
@@ -108,6 +130,17 @@ def turnover_rate_of(kind: str) -> str:
     return f"{kind}_turnover_rate"
 
 
+def foul_rate_of(value: int) -> str:
+    """The name of the value that gives the shooting fouls a player draws for each try worth
+    ``value``."""
+    return f"{_WORDS[value]}_foul_rate"
+
+
+def and_one_share_of(value: int) -> str:
+    """The name of the value that gives the share of fouled tries worth ``value`` that go in."""
+    return f"{_WORDS[value]}_and_one_share"
+
+
 def k_of(zone: str) -> str:
     """The name of the number in C3's entry that accuracy from one zone is pulled toward its prior
     by, in attempts."""
@@ -118,7 +151,10 @@ def k_of(zone: str) -> str:
 class _Night:
     """What a player did with the chances he ended in one game he played. ``attempts`` has for each
     zone his field goal attempts in the half court and in transition, and ``clean`` his attempts
-    that drew no foul and how many went in."""
+    that drew no foul and how many went in. ``fouls`` has, for twos and then for threes, his tries,
+    the tries that drew a shooting foul and the fouled tries that went in. ``at_rim`` is his made
+    shots at the rim that drew a foul, and his fouled misses the feed put at the rim and in the
+    other two-point zones. ``free_throws`` is the free throws he made and took by the box score."""
 
     season: int
     ended: int
@@ -126,16 +162,21 @@ class _Night:
     dead: int
     attempts: tuple[tuple[int, int], ...]
     clean: tuple[tuple[int, int], ...]
+    fouls: tuple[tuple[int, int, int], ...]
+    at_rim: tuple[int, int, int]
+    free_throws: tuple[int, int] = (0, 0)
 
     def turnovers(self, kind: str) -> int:
         return self.live if kind == LIVE else self.dead
 
 
-def _night(season: int, counts: Sequence[int | None]) -> _Night:
+def _night(season: int, counts: Sequence[int | None], free_throws: tuple[int, int] = (0, 0)) -> _Night:
     """One game's counts, in the order ``queries.CHANCE_COUNTS_OF_ROSTERS`` gives them. A game with
     no counts is one in which he ended no chance."""
-    ended, live, dead, *zones = (int(count or 0) for count in counts)
+    ended, live, dead, *rest = (int(count or 0) for count in counts)
     many = len(ZONES)
+    zones, fouls = rest[: 4 * many], rest[4 * many :]
+    rim, missed_at_rim, missed_elsewhere = fouls[3 * len(VALUES) :]
     return _Night(
         season,
         ended,
@@ -143,6 +184,9 @@ def _night(season: int, counts: Sequence[int | None]) -> _Night:
         dead,
         tuple((zones[2 * place], zones[2 * place + 1]) for place in range(many)),
         tuple((zones[2 * (many + place)], zones[2 * (many + place) + 1]) for place in range(many)),
+        tuple((fouls[3 * place], fouls[3 * place + 1], fouls[3 * place + 2]) for place in range(len(VALUES))),
+        (rim, missed_at_rim, missed_elsewhere),
+        free_throws,
     )
 
 
@@ -155,18 +199,18 @@ def _garbage_time() -> tuple[int, int]:
 def _nights_of_the_day(asked: Asked) -> dict[str, dict[tuple[int, int], list[_Night]]]:
     """Every rostered player of each game of tonight's date with the games he played, oldest first,
     by game and then by team and player. One statement answers for every game of the date and for
-    each of the three features that read it."""
+    each of the features that read it."""
     day = asked.game.game_date
 
     def read() -> dict[str, dict[tuple[int, int], list[_Night]]]:
         tonight = [game_id for (game_id,) in asked.known.rows(queries.GAMES_ON, [day])]
         found: defaultdict[str, dict[tuple[int, int], list[_Night]]] = defaultdict(dict)
-        for game_id, team_id, player_id, season, *counts in asked.known.rows(
+        for game_id, team_id, player_id, season, made, taken, *counts in asked.known.rows(
             queries.CHANCE_COUNTS_OF_ROSTERS, [tonight, *_garbage_time()]
         ):
             mine = found[game_id].setdefault((team_id, player_id), [])
             if season is not None:
-                mine.append(_night(season, counts))
+                mine.append(_night(season, counts, (int(made or 0), int(taken or 0))))
         return dict(found)
 
     return asked.known.once(("chance counts of rosters", day), read)
@@ -439,6 +483,145 @@ def accuracy(asked: Asked) -> Iterator[Value | Given]:
                 prior = min(max(prior * multiple, _LEAST_PRIOR), 1 - _LEAST_PRIOR)
             rate = shrink(counted[place], prior, ks[place]) if prior is not None else None
             yield _given(asked, accuracy_of(zone), rate, team_id, player_id)
+
+
+# C5: shooting fouls drawn.
+
+
+def rim_foul_ratio(league: _Night) -> float | None:
+    """How many times likelier a try at the rim is to draw a shooting foul than another two-point
+    try, across the league.
+
+    A made shot that drew a foul has its zone. A fouled miss has the zone the feed gave it, which
+    it does in some seasons and not in others, so the fouled misses with no zone are shared
+    between the rim and the rest as those with one are. None with fewer than ``LABELLED_MISSES``
+    of those, or where either rate would be nothing.
+    """
+    _, fouled, made = league.fouls[VALUES.index(2)]
+    made_at_rim, missed_at_rim, missed_elsewhere = league.at_rim
+    labelled = missed_at_rim + missed_elsewhere
+    if labelled < LABELLED_MISSES:
+        return None
+    each = (fouled - made) / labelled
+    rates = []
+    for zones, made_here, missed_here in (
+        ((RIM,), made_at_rim, missed_at_rim * each),
+        (queries.OTHER_TWOS, made - made_at_rim, missed_elsewhere * each),
+    ):
+        attempts = sum(sum(league.attempts[ZONES.index(zone)]) for zone in zones)
+        if attempts + missed_here <= 0 or made_here + missed_here <= 0:
+            return None
+        rates.append((made_here + missed_here) / (attempts + missed_here))
+    return rates[0] / rates[1]
+
+
+@feature("C5", tuned=(PRIOR_K, THREE_K, AND_ONE_K))
+def shooting_fouls(asked: Asked) -> Iterator[Value]:
+    """Shooting fouls drawn (C5): how often a player's try draws a shooting foul, for twos and for
+    threes, and how often his fouled two goes in.
+
+    A try is a field goal attempt or a fouled miss. For every player on either roster,
+    ``two_foul_rate`` and ``three_foul_rate`` are the tries of that value that drew a shooting foul
+    over his tries of it in this season's games, the newest counting most, pulled toward his rate
+    last season. Last season's is pulled toward the league's. Twos are pulled by k tries and by
+    ``prior_k``, and threes by ``three_k`` for both, as a foul on a three is rare and a player's
+    own rate takes far longer to show. The sample is the tries behind the rate, the priors' among
+    them.
+
+    ``two_and_one_share`` is the share of his fouled twos that went in, over both seasons' games,
+    the newest counting most, pulled toward the league's by ``and_one_k`` fouled tries.
+
+    The game has the league's rates over this season and last as of the latest Monday:
+    ``league_two_foul_rate``, ``league_three_foul_rate``, ``league_two_and_one_share`` and
+    ``league_three_and_one_share``, which is every player's for a fouled three. It also has
+    ``league_rim_foul_ratio``: how many times likelier a try at the rim is to draw a foul than
+    another two, which the possession model splits each player's rate on twos by. It is missing
+    where the feed gave too few fouled misses a zone to say.
+    """
+    season, half_life = asked.game.season, asked.settings.half_life_games
+    prior_k, three_k, and_one_k = asked.tuned(PRIOR_K), asked.tuned(THREE_K), asked.tuned(AND_ONE_K)
+    ks = {2: (prior_k, fits.penalty_of(asked)), 3: (three_k, three_k)}
+    league = _league(asked, SEASONS)
+    drawn: dict[int, float | None] = {}
+    through: dict[int, float | None] = {}
+    for place, value in enumerate(VALUES):
+        tried, fouled, made = (0, 0, 0) if league is None else league.players.fouls[place]
+        drawn[value], through[value] = _share(fouled, tried), _share(made, fouled)
+    ratio = None if league is None else rim_foul_ratio(league.players)
+    for name, number in (
+        *((f"league_{foul_rate_of(value)}", drawn[value]) for value in VALUES),
+        *((f"league_{and_one_share_of(value)}", through[value]) for value in VALUES),
+        ("league_rim_foul_ratio", ratio),
+    ):
+        yield asked.value(name, None if number is None else round(number, fits.DECIMALS))
+    players = _nights_of_the_day(asked).get(asked.game.game_id, {})
+    for (team_id, player_id), nights in sorted(players.items()):
+        nights = [night for night in nights if night.season > season - SEASONS]
+        before = [night for night in nights if night.season < season]
+        now = [night for night in nights if night.season == season]
+        weights = recency_weights(games_ago([night.season for night in now], season), half_life)
+        both = recency_weights(games_ago([night.season for night in nights], season), half_life)
+        for place, value in enumerate(VALUES):
+            last = tally(
+                [night.fouls[place][1] for night in before], [night.fouls[place][0] for night in before]
+            )
+            this = tally(
+                [night.fouls[place][1] for night in now], [night.fouls[place][0] for night in now], weights
+            )
+            rate = layered(drawn[value], [(last, ks[value][0]), (this, ks[value][1])])
+            yield _given(asked, foul_rate_of(value), rate, team_id, player_id)
+        at = VALUES.index(2)
+        went_in = tally(
+            [night.fouls[at][2] for night in nights], [night.fouls[at][1] for night in nights], both
+        )
+        share = shrink(went_in, through[2], and_one_k) if through[2] is not None else None
+        yield _given(asked, and_one_share_of(2), share, team_id, player_id)
+
+
+# C7: free-throw accuracy.
+
+
+def _league_free_throws(asked: Asked) -> float | None:
+    """The share of its free throws the league made over this season and the two before, by the
+    box scores, as of the latest Monday. None before it has taken one."""
+    season = asked.game.season
+
+    def read() -> float | None:
+        ((made, taken),) = asked.known.rows(
+            queries.LEAGUE_FREE_THROWS, [season - ACCURACY_SEASONS + 1, season, refit_day(asked.cutoff)]
+        )
+        return _share(int(made or 0), int(taken or 0))
+
+    return asked.known.weekly(("league free throws", season), read)
+
+
+@feature("C7", tuned=(OFFSEASON_GAMES,))
+def free_throws(asked: Asked) -> Iterator[Value]:
+    """Free-throw accuracy (C7): how often a player's free throw goes in.
+
+    For every player on either roster, ``free_throw_accuracy`` is the free throws he made over
+    those he took, by the box score, in the games he played of this season and the two before, the
+    newest counting most and each offseason since counted as ``offseason_games`` more games, pulled
+    toward the league's by k free throws. The sample is the free throws behind it, the prior's
+    among them.
+
+    The box score has every free throw: those of a shooting foul, of a foul in the penalty and of
+    a technical. The game has ``league_free_throw_accuracy``, the league's over the same seasons as
+    of the latest Monday. Both are missing before the league has taken a free throw.
+    """
+    season, half_life, k = asked.game.season, asked.settings.half_life_games, fits.penalty_of(asked)
+    league = _league_free_throws(asked)
+    yield asked.value("league_free_throw_accuracy", None if league is None else round(league, fits.DECIMALS))
+    players = _nights_of_the_day(asked).get(asked.game.game_id, {})
+    for (team_id, player_id), nights in sorted(players.items()):
+        ages = games_ago([night.season for night in nights], season, asked.tuned(OFFSEASON_GAMES))
+        made = tally(
+            [night.free_throws[0] for night in nights],
+            [night.free_throws[1] for night in nights],
+            recency_weights(ages, half_life),
+        )
+        rate = shrink(made, league, k) if league is not None else None
+        yield _given(asked, "free_throw_accuracy", rate, team_id, player_id)
 
 
 # C1: usage.

@@ -1,5 +1,5 @@
-"""Usage (C1), shot mix (C2), accuracy by zone (C3) and turnovers (C8), counted from chances planted
-by hand."""
+"""Usage (C1), shot mix (C2), accuracy by zone (C3), shooting fouls drawn (C5), free-throw accuracy
+(C7) and turnovers (C8), counted from chances planted by hand."""
 
 from datetime import date, datetime
 from pathlib import Path
@@ -13,15 +13,20 @@ from swish.features import Context, build_context, read_registry
 from swish.features.leaks import check
 from swish.features.offense import (
     EVEN,
+    LABELLED_MISSES,
     ZONES,
     ShotMix,
     ZoneAccuracy,
     _ages,
+    _night,
     accuracy_of,
+    and_one_share_of,
     beside_league,
     fit_strengths,
+    foul_rate_of,
     k_of,
     moved_to_transition,
+    rim_foul_ratio,
     share_of,
     transition_share_of,
     turnover_rate_of,
@@ -36,6 +41,7 @@ from tests.features.helpers import (
     add_stint,
     database,
     eastern,
+    set_free_throws,
 )
 from tests.features.test_team_strength import settings
 
@@ -46,6 +52,7 @@ LAKERS_FIVE, NUGGETS_FIVE = (11, 12, 13, 14, 15), (21, 22, 23, 24, 25)
 GAME, GAME_DAY = "0022500615", date(2026, 1, 20)
 AFTERNOON = eastern(GAME_DAY, 17)
 K, PRIOR_K, TRANSITION_K, ZONE_K = 20.0, 40.0, 10.0, 30.0
+THREE_K, AND_ONE_K = 50.0, 6.0
 ALIKE = {"half_life_games": None, "prior_k": PRIOR_K}
 
 
@@ -65,6 +72,8 @@ def build(paths: Paths, cutoff: datetime = AFTERNOON, **changes: dict[str, float
         "C1": ALIKE | {"k": K},
         "C2": ALIKE | {"k": K, "transition_k": TRANSITION_K},
         "C3": {"half_life_games": None, "nearby": 0} | {k_of(zone): ZONE_K for zone in ZONES},
+        "C5": ALIKE | {"k": K, "three_k": THREE_K, "and_one_k": AND_ONE_K},
+        "C7": {"half_life_games": None, "k": K, "offseason_games": 0},
         "C8": ALIKE | {"k": K},
     }
     for feature_id, change in changes.items():
@@ -123,6 +132,8 @@ def this_season(
     a steal and one without. Austin ends 10: 2 of 5 from above the break and 3 of 5 from the corner.
     Nikola ends 12: 6 of 10 in the paint, and in transition a miss in the paint and a make from
     above the break. Denver has one turnover charged to the team.
+
+    By the box score LeBron made 6 of 8 free throws and Nikola 1 of 2.
     """
     game = Planted(paths, game_id, day, season_type=season_type)
     game.shots(LEBRON, MID, 1, 3)
@@ -138,6 +149,8 @@ def this_season(
     game.shots(NIKOLA, PAINT, 0, 1, start_type="defensive_rebound", seconds=6.0)
     game.shots(NIKOLA, ABOVE, 1, 0, start_type="defensive_rebound", seconds=8.0)
     game.add(None, "turnover", turnover_type="dead")
+    set_free_throws(paths, game_id, LEBRON, 6, 8)
+    set_free_throws(paths, game_id, NIKOLA, 1, 2)
     return game
 
 
@@ -173,7 +186,9 @@ def test_a_turnover_rate_is_a_players_turnovers_over_the_chances_he_ended(paths:
 
 def test_before_the_league_has_ended_a_chance_every_rate_is_missing(paths: Paths) -> None:
     context = build(paths)
-    assert all(value.number is None for feature_id in ("C2", "C3", "C8") for value in context.of(feature_id))
+    built = ("C2", "C3", "C5", "C7", "C8")
+    assert all(value.number is None for feature_id in built for value in context.of(feature_id))
+    assert len(context.of("C5")) == 3 * 4 + 5 and len(context.of("C7")) == 4 + 1
     assert len(context.of("C8")) == 10 and len(context.of("C2")) == 40 and len(context.of("C3")) == 20
     assert context.table("C2", ShotMix) is None and context.table("C3", ZoneAccuracy) is None
     assert context.number("C1", "league_team_share") is None
@@ -356,6 +371,145 @@ def test_an_offseason_counts_as_more_games_for_accuracy(paths: Paths) -> None:
     weight = 0.5 ** ((1 + 9) / 10)
     rate = (1 + weight * 4 + ZONE_K * 5 / 8) / (4 + weight * 4 + ZONE_K)
     assert of(context, "C3", accuracy_of(MID)) == pytest.approx(rate, abs=1e-6)
+
+
+# C5.
+
+
+def test_a_foul_rate_is_a_players_fouled_tries_over_his_tries(paths: Paths) -> None:
+    this_season(paths)
+    context = build(paths)
+    two, three = foul_rate_of(2), foul_rate_of(3)
+    # A try is an attempt or a fouled miss. The league's twos: LeBron's 10 attempts and his fouled
+    # miss, and Nikola's 11 attempts. Two of the 22 drew a foul and one of those went in.
+    assert context.number("C5", f"league_{two}") == pytest.approx(2 / 22, abs=1e-6)
+    assert context.number("C5", f"league_{and_one_share_of(2)}") == pytest.approx(1 / 2, abs=1e-6)
+    # Austin's 10 threes and Nikola's one drew none, so no fouled three says how often one goes in.
+    assert context.number("C5", f"league_{three}") == 0
+    assert context.number("C5", f"league_{and_one_share_of(3)}") is None
+    # No fouled miss has a zone, so nothing says how much likelier a foul is at the rim.
+    assert context.number("C5", "league_rim_foul_ratio") is None
+    assert of(context, "C5", two) == pytest.approx((2 + K * 2 / 22) / (11 + K), abs=1e-6)
+    assert sample(context, "C5", two) == pytest.approx(11 + K)
+    assert of(context, "C5", two, NIKOLA) == pytest.approx((K * 2 / 22) / (11 + K), abs=1e-6)
+    # Threes are pulled by their own k, and a player with no try has the league's rate.
+    assert of(context, "C5", three, AUSTIN) == 0 and sample(context, "C5", three, AUSTIN) == 10 + THREE_K
+    assert of(context, "C5", two, NEW) == pytest.approx(2 / 22, abs=1e-6)
+    assert sample(context, "C5", two, NEW) == pytest.approx(K)
+    # One of LeBron's two fouled twos went in, which is the league's share.
+    assert of(context, "C5", and_one_share_of(2)) == pytest.approx(1 / 2, abs=1e-6)
+    assert sample(context, "C5", and_one_share_of(2)) == pytest.approx(2 + AND_ONE_K)
+    assert of(context, "C5", and_one_share_of(2), NIKOLA) == pytest.approx(1 / 2, abs=1e-6)
+    # Three values for each of four players, and the league's five.
+    assert len(context.of("C5")) == 3 * 4 + 5
+
+
+def test_a_fouled_three_and_a_fouled_two_that_goes_in_are_each_pulled_by_their_own_k(paths: Paths) -> None:
+    this_season(paths)
+    later = Planted(paths, "0022500550", date(2026, 1, 10))
+    # A fouled three that missed has no zone: the free throws say what it was worth.
+    later.add(AUSTIN, "free_throws", 2, is_shooting_foul=True, shot_value=3)
+    later.add(AUSTIN, "made_fg", zone=ABOVE, is_shooting_foul=True)
+    later.shots(AUSTIN, CORNER, 0, 3)
+    later.add(NIKOLA, "free_throws", 2, is_shooting_foul=True)
+    context = build(paths)
+    # The league's threes: 11 on the 8th and 6 on the 10th, 3 of them fouled and one of those made.
+    assert context.number("C5", f"league_{foul_rate_of(3)}") == pytest.approx(3 / 17, abs=1e-6)
+    assert context.number("C5", f"league_{and_one_share_of(3)}") == pytest.approx(1 / 3, abs=1e-6)
+    rate = (3 + THREE_K * 3 / 17) / (16 + THREE_K)
+    assert of(context, "C5", foul_rate_of(3), AUSTIN) == pytest.approx(rate, abs=1e-6)
+    # The league's fouled twos: LeBron's two and Nikola's two, of which one went in.
+    assert context.number("C5", f"league_{and_one_share_of(2)}") == pytest.approx(1 / 4, abs=1e-6)
+    share = and_one_share_of(2)
+    assert of(context, "C5", share) == pytest.approx((1 + AND_ONE_K / 4) / (2 + AND_ONE_K), abs=1e-6)
+    assert of(context, "C5", share, NIKOLA) == pytest.approx((AND_ONE_K / 4) / (2 + AND_ONE_K), abs=1e-6)
+    # Only a player's fouled twos have a share of his own.
+    assert all(value.name != and_one_share_of(3) for value in context.of("C5") if value.player_id)
+
+
+def test_last_seasons_foul_rate_is_the_prior_of_this_seasons(paths: Paths) -> None:
+    this_season(paths)
+    last = Planted(paths, "0022400900", date(2025, 3, 3), season=2024)
+    last.add(LEBRON, "free_throws", 4, is_shooting_foul=True)
+    last.shots(LEBRON, MID, 0, 6)
+    context = build(paths)
+    # The league's rate is over both seasons: 6 fouled of 32 tries.
+    league = 6 / 32
+    before = (4 + PRIOR_K * league) / (10 + PRIOR_K)
+    assert of(context, "C5", foul_rate_of(2)) == pytest.approx((2 + K * before) / (11 + K), abs=1e-6)
+    # The share of his fouled twos that went in is over both seasons at once: 1 of 6.
+    share = (1 + AND_ONE_K / 6) / (6 + AND_ONE_K)
+    assert of(context, "C5", and_one_share_of(2)) == pytest.approx(share, abs=1e-6)
+
+
+def league_night(labelled: tuple[int, int]) -> list[int]:
+    """The league's counts with 1,000 attempts at the rim and 1,000 from the other twos, 400 fouled
+    twos of which 100 went in, 80 of those at the rim, and of the 300 fouled misses the number the
+    feed put at the rim and elsewhere."""
+    counts = [0] * 32
+    counts[0] = 2400
+    counts[3:9] = [900, 100, 500, 0, 500, 0]
+    counts[23:26] = [2300, 400, 100]
+    counts[29:32] = [80, *labelled]
+    return counts
+
+
+def test_the_rims_fouls_are_set_against_the_other_twos() -> None:
+    # 200 of the 300 fouled misses have a zone, 150 at the rim. The other 100 are shared as they
+    # are: 225 at the rim and 75 elsewhere.
+    ratio = rim_foul_ratio(_night(2025, league_night((150, 50))))
+    assert ratio == pytest.approx(((80 + 225) / (1000 + 225)) / ((20 + 75) / (1000 + 75)))
+    # With every miss given a zone the ratio is of the counts as they are.
+    whole = rim_foul_ratio(_night(2025, league_night((225, 75))))
+    assert whole == pytest.approx(ratio)
+    # Too few with a zone, and there is no ratio.
+    assert LABELLED_MISSES == 200
+    assert rim_foul_ratio(_night(2025, league_night((150, 49)))) is None
+    # Nor where no foul was drawn away from the rim.
+    nothing = league_night((200, 0))
+    nothing[25], nothing[29] = 100, 100
+    assert rim_foul_ratio(_night(2025, nothing)) is None
+
+
+# C7.
+
+
+def test_free_throw_accuracy_is_a_players_makes_by_the_box_score(paths: Paths) -> None:
+    this_season(paths)
+    context = build(paths)
+    # The league made 7 of 10: LeBron 6 of 8 and Nikola 1 of 2.
+    assert context.number("C7", "league_free_throw_accuracy") == pytest.approx(0.7, abs=1e-6)
+    assert of(context, "C7", "free_throw_accuracy") == pytest.approx((6 + K * 0.7) / (8 + K), abs=1e-6)
+    assert sample(context, "C7", "free_throw_accuracy") == pytest.approx(8 + K)
+    assert of(context, "C7", "free_throw_accuracy", NIKOLA) == pytest.approx(
+        (1 + K * 0.7) / (2 + K), abs=1e-6
+    )
+    # A player who took none, and one with no game, have the league's.
+    assert of(context, "C7", "free_throw_accuracy", AUSTIN) == pytest.approx(0.7, abs=1e-6)
+    assert of(context, "C7", "free_throw_accuracy", NEW) == pytest.approx(0.7, abs=1e-6)
+    assert len(context.of("C7")) == 4 + 1
+
+
+def test_free_throws_of_three_seasons_count_with_the_newest_counting_most(paths: Paths) -> None:
+    this_season(paths)
+    for game_id, day, season in (
+        ("0022400900", date(2025, 3, 3), 2024),
+        ("0022300900", date(2024, 3, 3), 2023),
+    ):
+        Planted(paths, game_id, day, season=season)
+        set_free_throws(paths, game_id, LEBRON, 0, 10)
+    # A game of a fourth season back isn't read.
+    Planted(paths, "0022200900", date(2023, 3, 3), season=2022)
+    set_free_throws(paths, "0022200900", LEBRON, 10, 10)
+    context = build(paths)
+    league = 7 / 30
+    assert context.number("C7", "league_free_throw_accuracy") == pytest.approx(league, abs=1e-6)
+    assert of(context, "C7", "free_throw_accuracy") == pytest.approx((6 + K * league) / (28 + K), abs=1e-6)
+    # With a half-life of one game and an offseason of two, last season's game is three games back
+    # and the one before it six.
+    aged = build(paths, C7={"half_life_games": 1, "offseason_games": 2})
+    taken = 8 + 10 / 8 + 10 / 64
+    assert of(aged, "C7", "free_throw_accuracy") == pytest.approx((6 + K * league) / (taken + K), abs=1e-6)
 
 
 # C1.

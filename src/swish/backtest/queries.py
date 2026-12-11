@@ -249,14 +249,14 @@ NIGHTS_PLAYED = f"""
 # chance is and what is left out are then said once, in swish.features.queries, for the rates and
 # for what they are scored on. It gives every chance of the games named that somebody ended, heaves
 # and garbage time left out, in the order they were played: the game, the five on offense, who ended
-# it, how, the kind of turnover, the zone, whether the shot went in, whether it drew a shooting foul
-# and whether the chance was in transition. The parameters are the games, and the margin and the
-# seconds of the garbage-time rule.
+# it, how, the kind of turnover, the zone, whether the shot went in, whether it drew a shooting foul,
+# whether the chance was in transition, what the shot was worth, and the free throws taken and made.
+# The parameters are the games, and the margin and the seconds of the garbage-time rule.
 CHANCES_PLAYED = f"""
     SELECT
         chance.game_id, chance.offense_player_ids, chance.player_id, chance.end_type,
         chance.turnover_type, chance.zone, chance.is_made, chance.is_shooting_foul,
-        {IN_TRANSITION}
+        {IN_TRANSITION}, chance.shot_value, chance.fta, chance.ftm
     FROM known_chances AS chance
     WHERE chance.game_id IN (SELECT unnest($1))
         AND {ENDED_BY_SOMEBODY}

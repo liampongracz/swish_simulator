@@ -1043,7 +1043,7 @@ LEAGUE_MAKES = """
         AND line.ftm + line.fgm + line.fg3m IS NOT NULL
 """
 
-# C1, C2, C3 and C8: what a player does with a chance. The five shot zones, as in ref.codes, in the
+# C1, C2, C3, C5 and C8: what a player does with a chance. The five shot zones, as in ref.codes, in the
 # order the statements below give their counts.
 SHOT_ZONES = ("restricted_area", "paint", "midrange", "corner_three", "above_break_three")
 # A chance that began with the defense's rebound or a live turnover and ended within this many
@@ -1067,12 +1067,26 @@ def counted(margin: str, seconds: str) -> str:
             AND NOT (abs(chance.start_margin) >= {margin} AND chance.possession_start_seconds > {seconds})"""
 
 
+# A trip to the line from a shooting foul on a shot that missed. It is no field goal attempt, and it
+# has a shot value from the number of free throws.
+A_FOULED_MISS = "(chance.end_type = 'free_throws' AND chance.is_shooting_foul)"
+# The values a shot has, and the two-point zones away from the rim.
+SHOT_VALUES = (2, 3)
+RIM = "restricted_area"
+OTHER_TWOS = ("paint", "midrange")
+
+
 def _chance_counts() -> str:
     """The counts of some chances, as columns: the chances ended, the turnovers with a steal and the
     turnovers without one. Then for each zone the field goal attempts from it in the half court and
     in transition, a made shot that drew a foul among them. Then for each zone the attempts that
     drew no foul and how many of them went in. A fouled miss is in none of the zones' counts: it is
-    no attempt, and most seasons' feeds give it no zone."""
+    no attempt, and most seasons' feeds give it no zone.
+
+    Then the shooting fouls, for twos and then for threes: every try of that value, a fouled miss
+    among them, the tries that drew a shooting foul, and the fouled tries that went in. Last, what
+    says how much likelier a foul is at the rim than on another two: the made shots at the rim that
+    drew a foul, and the fouled misses the feed puts at the rim and in the other two-point zones."""
     counts = [
         "count(*)",
         "count(*) FILTER (chance.end_type = 'turnover' AND chance.turnover_type = 'live')",
@@ -1086,18 +1100,30 @@ def _chance_counts() -> str:
         clean = f"{A_SHOT} AND chance.zone = '{zone}' AND NOT chance.is_shooting_foul"
         counts.append(f"count(*) FILTER ({clean})")
         counts.append(f"count(*) FILTER ({clean} AND chance.is_made)")
+    for value in SHOT_VALUES:
+        tried = f"({A_SHOT} OR {A_FOULED_MISS}) AND chance.shot_value = {value}"
+        counts.append(f"count(*) FILTER ({tried})")
+        counts.append(f"count(*) FILTER ({tried} AND chance.is_shooting_foul)")
+        counts.append(
+            f"count(*) FILTER ({tried} AND chance.is_shooting_foul AND {A_SHOT} AND chance.is_made)"
+        )
+    others = ", ".join(f"'{zone}'" for zone in OTHER_TWOS)
+    missed = f"{A_FOULED_MISS} AND chance.shot_value = 2"
+    counts.append(f"count(*) FILTER ({A_SHOT} AND chance.is_shooting_foul AND chance.zone = '{RIM}')")
+    counts.append(f"count(*) FILTER ({missed} AND chance.zone = '{RIM}')")
+    counts.append(f"count(*) FILTER ({missed} AND chance.zone IN ({others}))")
     return ",\n            ".join(counts)
 
 
 # How many columns _chance_counts gives.
-CHANCE_COUNTS = 3 + 4 * len(SHOT_ZONES)
+CHANCE_COUNTS = 3 + 4 * len(SHOT_ZONES) + 3 * len(SHOT_VALUES) + 3
 
-# C2, C3 and C8. For each player on a roster of the games named: every game he played of the games'
-# season and the two before, the preseason's left out, oldest first, with its season and what he did
-# with the chances he ended in it, as _chance_counts has them. A game in which he ended none, or
-# whose play-by-play isn't loaded, has no counts. A player with no such game has one row, with no
-# season in it. The parameters are the games, and the margin and the seconds of the garbage-time
-# rule.
+# C2, C3, C5, C7 and C8. For each player on a roster of the games named: every game he played of the
+# games' season and the two before, the preseason's left out, oldest first, with its season, the
+# free throws he made and took in it by the box score, and what he did with the chances he ended in
+# it, as _chance_counts has them. A game in which he ended none, or whose play-by-play isn't loaded,
+# has no counts. A player with no such game has one row, with no season in it. The parameters are
+# the games, and the margin and the seconds of the garbage-time rule.
 CHANCE_COUNTS_OF_ROSTERS = f"""
     WITH tonight AS (
         SELECT game.game_id, game.season, roster.team_id, roster.player_id
@@ -1117,7 +1143,7 @@ CHANCE_COUNTS_OF_ROSTERS = f"""
         GROUP BY chance.game_id, chance.player_id
     )
     SELECT
-        tonight.game_id, tonight.team_id, tonight.player_id, line.season,
+        tonight.game_id, tonight.team_id, tonight.player_id, line.season, line.ftm, line.fta,
         counted.* EXCLUDE (game_id, player_id)
     FROM tonight
     LEFT JOIN known_player_games AS line
@@ -1129,7 +1155,7 @@ CHANCE_COUNTS_OF_ROSTERS = f"""
     ORDER BY tonight.game_id, tonight.team_id, tonight.player_id, line.game_date, line.game_id
 """
 
-# C1, C2, C3 and C8. The league's chances over the games of some seasons before a day, the
+# C1, C2, C3, C5 and C8. The league's chances over the games of some seasons before a day, the
 # preseason's left out: the turnovers charged to a team and no player, and then what the players did
 # with the chances they ended, as _chance_counts has them. The parameters are the first and last
 # season, the day, and the margin and the seconds of the garbage-time rule.
@@ -1156,6 +1182,16 @@ LEAGUE_CHANCE_TOTALS = f"""
         FROM ended AS chance
         WHERE chance.player_id IS NOT NULL
     ) AS players
+"""
+
+# C7. The free throws the league made and took, by the box scores, over the games of some seasons
+# before a day, the preseason's left out. The parameters are the first and last season and the day.
+LEAGUE_FREE_THROWS = """
+    SELECT sum(line.ftm), sum(line.fta)
+    FROM known_player_games AS line
+    WHERE line.season BETWEEN $1 AND $2
+        AND line.season_type <> 'preseason'
+        AND line.game_date < $3
 """
 
 # C1. How many chances each player ended with each five he was on the floor in, game by game, over

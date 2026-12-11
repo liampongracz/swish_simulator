@@ -8,8 +8,12 @@ import pytest
 
 from swish.backtest.draws import (
     DRAWS,
+    EVERY,
     FEATURES,
+    FOUL,
+    FREE_THROW,
     MAKE,
+    THROUGH,
     TURNOVER,
     WHO,
     WITH_A_STEAL,
@@ -21,10 +25,22 @@ from swish.backtest.draws import (
     walk_draws,
 )
 from swish.backtest.errors import BacktestError
+from swish.backtest.scoring import PROBABILITY_FLOOR
 from swish.common import Paths
 from swish.db import visit
 from swish.features import build_context
-from swish.models.draws import Offense, makes, of_the_league, offense, turnover, who_ends, zones
+from swish.models.draws import (
+    Offense,
+    fouled_on,
+    free_throw,
+    makes,
+    makes_through,
+    of_the_league,
+    offense,
+    turnover,
+    who_ends,
+    zones,
+)
 from tests.backtest.test_baseline import run
 from tests.features.helpers import LAKERS, NUGGETS, add_roster_spell, database, eastern, repo_registry
 from tests.features.test_offense import (
@@ -50,7 +66,8 @@ UNLISTED, SENT_ON = 13, 99
 @pytest.fixture
 def paths(home: Path) -> Paths:
     """The game of 8 January that the players' rates are counted from, and a game on the 20th with
-    eight chances to score."""
+    eight chances to score. Nikola's made shot through a foul has a free throw, which he made, and
+    the fouled miss of the player sent on has two, of which he made one."""
     paths = database(home)
     for player, team in ((LEBRON, LAKERS), (AUSTIN, LAKERS), (NEW, LAKERS), (NIKOLA, NUGGETS)):
         add_roster_spell(paths, player, team, eastern(date(2025, 10, 1), 12))
@@ -59,11 +76,11 @@ def paths(home: Path) -> Paths:
     game.shots(LEBRON, MID, 1, 0)
     game.add(LEBRON, "turnover", turnover_type="live")
     game.shots(AUSTIN, ABOVE, 0, 1, start_type="live_turnover", seconds=4.0)
-    game.add(NIKOLA, "made_fg", zone=PAINT, is_shooting_foul=True)
+    game.add(NIKOLA, "made_fg", zone=PAINT, is_shooting_foul=True, fta=1, ftm=1)
     game.add(None, "turnover", turnover_type="dead")
     game.shots(UNLISTED, RIM, 0, 1)
     game.add(LEBRON, "missed_fg", zone=ABOVE, is_heave=True)
-    game.add(SENT_ON, "free_throws", is_shooting_foul=True)
+    game.add(SENT_ON, "free_throws", is_shooting_foul=True, fta=2, ftm=1)
     return paths
 
 
@@ -92,9 +109,10 @@ def test_each_draw_is_scored_on_the_chances_it_has_something_to_say_of(paths: Pa
     assert (drawn.unplaced, drawn.short_handed) == (1, 0)
     rows = {draw: sum(drawn.draws[draw].rows.values()) for draw in DRAWS}
     # Who ended it: every chance but the heave and the trip of the player sent on. Whether it was a
-    # turnover: every one a player ended. The zone: the four attempts. Make or miss: the three of
-    # them that drew no foul.
-    assert rows == {WHO: 6, TURNOVER: 6, ZONE: 4, MAKE: 3}
+    # turnover: every one a player ended. The zone: the four attempts. Whether it drew a foul: the
+    # four attempts and the fouled miss. Make or miss: the three attempts that drew no foul.
+    # Through a foul: the two that drew one. And the three free throws.
+    assert rows == {WHO: 6, TURNOVER: 6, ZONE: 4, FOUL: 5, MAKE: 3, THROUGH: 2, FREE_THROW: 3}
 
     rates = rates_tonight(paths)
     league = of_the_league(rates)
@@ -123,8 +141,31 @@ def test_each_draw_is_scored_on_the_chances_it_has_something_to_say_of(paths: Pa
             1 - makes(version, AUSTIN, ABOVE),
             1 - makes(version, UNLISTED, RIM),
         ]
-        chances = {WHO: ended, TURNOVER: lost, ZONE: shot, MAKE: made}
-        return {draw: math.fsum(-math.log(chance) for chance in chances[draw]) for draw in DRAWS}
+        drew = [
+            1 - fouled_on(version, LEBRON, 2),
+            1 - fouled_on(version, AUSTIN, 3),
+            fouled_on(version, NIKOLA, 2),
+            1 - fouled_on(version, UNLISTED, 2),
+            fouled_on(version, SENT_ON, 2),
+        ]
+        through = [makes_through(version, NIKOLA, 2), 1 - makes_through(version, SENT_ON, 2)]
+        thrown = [free_throw(version, NIKOLA), free_throw(version, SENT_ON), 1 - free_throw(version, SENT_ON)]
+        chances = {
+            WHO: ended,
+            TURNOVER: lost,
+            ZONE: shot,
+            FOUL: drew,
+            MAKE: made,
+            THROUGH: through,
+            FREE_THROW: thrown,
+        }
+        # A chance of nothing or of everything is held a little off it, as the score holds it: no
+        # three had drawn a foul, so Austin's was sure not to.
+        held = {
+            draw: [min(max(chance, PROBABILITY_FLOOR), 1 - PROBABILITY_FLOOR) for chance in chances[draw]]
+            for draw in DRAWS
+        }
+        return {draw: math.fsum(-math.log(chance) for chance in held[draw]) for draw in DRAWS}
 
     for draw in DRAWS:
         assert drawn.draws[draw].players[DAY] == pytest.approx(losses(rates)[draw]), draw
@@ -171,6 +212,18 @@ def test_what_was_expected_is_set_against_what_happened(paths: Paths) -> None:
         ABOVE: (1, 0),
         RIM: (1, 0),
     }
+    # Two of the four tries worth two drew a foul, and one of those went in. Austin's three drew none.
+    assert {worth: (one.rows, one.happened) for worth, one in drawn.by[FOUL].items()} == {
+        "twos": (4, 2),
+        "threes": (1, 0),
+    }
+    assert {worth: (one.rows, one.happened) for worth, one in drawn.by[THROUGH].items()} == {"twos": (2, 1)}
+    thrown = drawn.by[FREE_THROW][EVERY]
+    assert (thrown.rows, thrown.happened) == (3, 2)
+    # LeBron made 6 of 8 on the 8th and Nikola 1 of 2, so Nikola's free throw was less likely to go
+    # in than the league's, and the player nobody has a line for has the league's.
+    assert free_throw(rates, NIKOLA) < free_throw(rates, SENT_ON) == pytest.approx(0.7, abs=1e-6)
+    assert thrown.league == pytest.approx(3 * 0.7, abs=1e-5)
 
 
 def test_a_game_with_no_league_rate_behind_it_or_no_chance_is_counted_and_not_scored(paths: Paths) -> None:
@@ -197,18 +250,21 @@ def test_the_draws_command_gives_each_draws_log_loss_and_what_was_expected(paths
         "pre_tip run and with the five on the floor known."
     )
     assert lines[1].startswith("Log loss on each draw, with every player given the league's rates")
-    scored = [line.split()[: line.split().index("scored.")] for line in lines[2:6]]
+    scored = [line.split()[: line.split().index("scored.")] for line in lines[2:9]]
     assert scored == [
         ["who", "ends", "it", "6"],
         ["turnover", "6"],
         ["shot", "zone", "4"],
+        ["shooting", "foul", "5"],
         ["make", "or", "miss", "3"],
+        ["through", "a", "foul", "2"],
+        ["free", "throw", "3"],
     ]
-    assert all("in 90% of resamples of the dates). Better in" in line for line in lines[2:6])
-    assert lines[6] == "How often each thing was expected under each, and how often it happened:"
-    assert lines[7] == " who ends it, by the chance a player on the floor was given:"
-    assert lines[8].split() == ["rows", "league", "players", "happened"]
-    assert [line.strip().split("  ")[0] for line in lines[9:15]] == [
+    assert all("in 90% of resamples of the dates). Better in" in line for line in lines[2:9])
+    assert lines[9] == "How often each thing was expected under each, and how often it happened:"
+    assert lines[10] == " who ends it, by the chance a player on the floor was given:"
+    assert lines[11].split() == ["rows", "league", "players", "happened"]
+    assert [line.strip().split("  ")[0] for line in lines[12:18]] == [
         "0% to 10%",
         "10% to 15%",
         "15% to 20%",
@@ -218,6 +274,13 @@ def test_the_draws_command_gives_each_draws_log_loss_and_what_was_expected(paths
     ]
     assert " turnover, by its kind:" in lines and " make or miss, the share made, by zone:" in lines
     assert any(line.split()[:3] == ["above", "break", "three"] for line in lines)
+    assert " shooting foul, the share of tries that drew one, a fouled miss counted as a try:" in lines
+    assert " through a foul, the share of fouled tries that went in:" in lines
+    assert lines[-4] == " free throw, the share made on the trips from a shooting foul:"
+    # The league made 7 of 10. Nikola's 1 of 2 is pulled toward that by the registry's 30, and the
+    # player sent on has the league's for both of his.
+    players = ((1 + 30 * 0.7) / 32 + 2 * 0.7) / 3
+    assert lines[-2].split() == ["every", "one", "3", "70.0%", f"{players:.1%}", "66.7%"]
     assert lines[-1] == (
         "0 games had no league rate to draw from and 0 had no chance loaded. 1 chances were ended by a "
         "player who wasn't one of the five on the floor and 0 had other than five on it, and are left "

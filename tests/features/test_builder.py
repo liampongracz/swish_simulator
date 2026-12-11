@@ -156,12 +156,15 @@ def test_a_context_for_a_stage_holds_the_features_that_have_entered_by_then(
     settings = registry_with({"A9": entry(stage=2), "H1": entry(stage=3)})
     # A3, A4, A6, B1, B3, B4, B12, C12 and P1 to P5 give a value only for a team with a player on
     # its roster, and this game's teams have none.
-    # I3 gives none before a stint is loaded. B5 is dropped and isn't built. C1, C2, C3 and C8 enter
-    # at stage 2, where C1 and C8 give the league's numbers for the game, missing as they are.
+    # I3 gives none before a stint is loaded. B5 is dropped and isn't built. C1, C2, C3, C5, C7 and
+    # C8 enter at stage 2, where C1, C5, C7 and C8 give the league's numbers for the game, missing
+    # as they are.
     first = set(repo_registry().features) - {
         "C1",
         "C2",
         "C3",
+        "C5",
+        "C7",
         "C8",
         "A3",
         "A4",
@@ -179,7 +182,7 @@ def test_a_context_for_a_stage_holds_the_features_that_have_entered_by_then(
         "P4",
         "P5",
     }
-    second = first | {"A9", "C1", "C8"}
+    second = first | {"A9", "C1", "C5", "C7", "C8"}
     for stage, features in ((1, first), (2, second), (3, second | {"H1"})):
         context = build(paths, settings, stage=stage)
         assert {value.feature for value in context.values} == features and context.stage == stage

@@ -113,9 +113,11 @@ Stage 2 has begun. What a feature fits across the league is given whole, as a ta
 `swish backtest templates` counts how often a team has enough rotations of its own that fit a game.
 Step 2.2a, player offense, is built: a player's usage strength, fitted across the league so that it
 doesn't depend on whom he played beside (C1), his turnovers for each chance he ends (C8), his shot
-mix by zone (C2) and his accuracy by zone (C3). `swish backtest draws` scores the four draws they
-start, by log loss on the chances of past games against the league's rates. It hasn't been run on
-real seasons yet.
+mix by zone (C2) and his accuracy by zone (C3). Step 2.2b adds the shooting fouls he draws and how
+often his fouled shot goes in (C5), and his free-throw accuracy (C7). `swish backtest draws` scores
+the seven draws they start, by log loss on the chances of past games against the league's rates. On
+2024-25 the players' rates beat the league's on each of step 2.2a's four draws. Step 2.2b hasn't
+been run on real seasons yet.
 
 The backtest has its first slice (step FB4): it walks past dates one at a time, each projected from what
 was known at the cutoff, scores the naive references, and compares two versions by resampling game

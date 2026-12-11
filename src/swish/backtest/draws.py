@@ -1,4 +1,4 @@
-"""Scoring the draws of a chance: step 2.2a of the possession model, on chances held out.
+"""Scoring the draws of a chance: steps 2.2a and 2.2b of the possession model, on chances held out.
 
 The design is in the Possession model tab, under "Build steps and tests", and in the Backtest and
 scoring tab: a draw is scored by log loss, the penalty for the chance given to what happened. Each
@@ -6,14 +6,20 @@ game's context is built from what was known at the run's cutoff, and the game's 
 then read and each draw of each chance is scored twice: with every player given the league's rates,
 and with each player given his own. The first is the reference a model has to beat.
 
-**The four draws**, each over the chances it has something to say of:
+**The draws**, each over the chances it has something to say of:
 
 1. ``WHO``: which of the five on offense ended the chance, or the team, over the chances ended by
    a field goal attempt, a trip to the line from a shooting foul or a turnover.
 2. ``TURNOVER``: whether a chance a player ended was a turnover with a steal, one without, or
    neither.
 3. ``ZONE``: which zone a field goal attempt came from.
-4. ``MAKE``: whether an attempt that drew no foul went in.
+4. ``FOUL``: whether a try, a field goal attempt or a fouled miss, drew a shooting foul. It is
+   scored by what the shot was worth and not by its zone, as a fouled miss has a zone in some
+   seasons only.
+5. ``MAKE``: whether an attempt that drew no foul went in.
+6. ``THROUGH``: whether a try that drew a shooting foul went in. A fouled three goes in at the
+   league's rate for every player, so only the twos can tell the two versions apart.
+7. ``FREE_THROW``: whether each free throw of those chances went in.
 
 The five on the floor are the five who were: this scores the rates with the rotation known, which
 is the design's "actual rotation" run. Heaves and garbage time are left out, as the rates leave
@@ -41,12 +47,29 @@ from swish.common.clock import EASTERN
 from swish.features import Registry, context_from, read_registry
 from swish.features.arithmetic import GARBAGE_TIME_MARGIN, GARBAGE_TIME_SECONDS_LEFT, REGULATION_SECONDS
 from swish.features.known import Known
-from swish.models.draws import ZONES, Offense, makes, of_the_league, offense, turnover, who_ends, zones
+from swish.models.draws import (
+    VALUES,
+    ZONES,
+    Offense,
+    fouled_on,
+    free_throw,
+    makes,
+    makes_through,
+    of_the_league,
+    offense,
+    turnover,
+    who_ends,
+    zones,
+)
 
 WHO, TURNOVER, ZONE, MAKE = "who ends it", "turnover", "shot zone", "make or miss"
-DRAWS = (WHO, TURNOVER, ZONE, MAKE)
-# The features the four draws read. No other is built.
-FEATURES = ("C1", "C2", "C3", "C8")
+FOUL, THROUGH, FREE_THROW = "shooting foul", "through a foul", "free throw"
+DRAWS = (WHO, TURNOVER, ZONE, FOUL, MAKE, THROUGH, FREE_THROW)
+# The features the draws read. No other is built.
+FEATURES = ("C1", "C2", "C3", "C5", "C7", "C8")
+# What a try was worth, in words, for the draws shown by it, and the one line of free throws.
+WORTH = {2: "twos", 3: "threes"}
+EVERY = "every one"
 # The stage those features enter at.
 STAGE = 2
 # What a chance a player ended was, for the turnover draw.
@@ -125,7 +148,8 @@ class Drawn:
 
     ``draws`` has each draw's scores. ``by`` has, for each draw, how often each thing was expected
     and how often it happened: for ``WHO`` by the band of the chance a player was given, for
-    ``TURNOVER`` by its kind, and for ``ZONE`` and ``MAKE`` by the zone.
+    ``TURNOVER`` by its kind, for ``ZONE`` and ``MAKE`` by the zone, for ``FOUL`` and ``THROUGH``
+    by what the try was worth, and for ``FREE_THROW`` in one line.
 
     ``games`` counts the games walked, ``without_rates`` those whose context had no league rate to
     draw from, and ``without_chances`` those with no chance loaded. ``unplaced`` counts the chances
@@ -168,6 +192,9 @@ def score_chance(
     is_made: bool | None,
     is_shooting_foul: bool,
     in_transition: bool,
+    shot_value: int | None = None,
+    fta: int = 0,
+    ftm: int = 0,
 ) -> None:
     """Score each draw one chance has something to say of, under the players' rates and under the
     league's."""
@@ -183,6 +210,14 @@ def score_chance(
             drawn.by[WHO][band_of(mine[on_floor])].add(mine[on_floor], usual[on_floor], on_floor == player_id)
     if player_id is None:
         return
+
+    def score(draw: str, shown: str, chance: float, chance_usual: float, happened: bool) -> None:
+        """One draw of two outcomes: the chance each version gave to the one that happened."""
+        drawn.draws[draw].add(
+            day, chance if happened else 1 - chance, chance_usual if happened else 1 - chance_usual
+        )
+        drawn.by[draw][shown].add(chance, chance_usual, happened)
+
     lost = {WITH_A_STEAL: turnover(rates, player_id)[0], WITHOUT_ONE: turnover(rates, player_id)[1]}
     lost_usual = {WITH_A_STEAL: turnover(league, player_id)[0], WITHOUT_ONE: turnover(league, player_id)[1]}
     lost[NEITHER], lost_usual[NEITHER] = (
@@ -193,7 +228,24 @@ def score_chance(
     drawn.draws[TURNOVER].add(day, lost[what], lost_usual[what])
     for kind in (WITH_A_STEAL, WITHOUT_ONE):
         drawn.by[TURNOVER][kind].add(lost[kind], lost_usual[kind], kind == what)
-    if end_type not in ("made_fg", "missed_fg") or zone not in ZONES:
+    if end_type == "turnover":
+        return
+    for went_in in [True] * ftm + [False] * (fta - ftm):
+        score(FREE_THROW, EVERY, free_throw(rates, player_id), free_throw(league, player_id), went_in)
+    is_shot = end_type in ("made_fg", "missed_fg")
+    if shot_value in VALUES:
+        worth = WORTH[shot_value]
+        score(
+            FOUL,
+            worth,
+            fouled_on(rates, player_id, shot_value),
+            fouled_on(league, player_id, shot_value),
+            is_shooting_foul,
+        )
+        if is_shooting_foul:
+            through = makes_through(rates, player_id, shot_value)
+            score(THROUGH, worth, through, makes_through(league, player_id, shot_value), is_shot)
+    if not is_shot or zone not in ZONES:
         return
     mix = zones(rates, player_id, in_transition=in_transition)
     mix_usual = zones(league, player_id, in_transition=in_transition)
@@ -201,12 +253,8 @@ def score_chance(
     drawn.draws[ZONE].add(day, mix[place], mix_usual[place])
     for at, other in enumerate(ZONES):
         drawn.by[ZONE][other].add(mix[at], mix_usual[at], other == zone)
-    if is_shooting_foul:
-        return
-    goes_in, goes_in_usual = makes(rates, player_id, zone), makes(league, player_id, zone)
-    made = bool(is_made)
-    drawn.draws[MAKE].add(day, goes_in if made else 1 - goes_in, goes_in_usual if made else 1 - goes_in_usual)
-    drawn.by[MAKE][zone].add(goes_in, goes_in_usual, made)
+    if not is_shooting_foul:
+        score(MAKE, zone, makes(rates, player_id, zone), makes(league, player_id, zone), bool(is_made))
 
 
 def walk_draws(
@@ -219,7 +267,7 @@ def walk_draws(
     season_types: Sequence[str] = REGULAR_SEASON,
     holdout: bool = False,
 ) -> Drawn:
-    """Score the four draws on every chance of the finished games from ``first`` to ``last``, date
+    """Score the draws on every chance of the finished games from ``first`` to ``last``, date
     by date, each game from its context at the run's cutoff.
 
     ``db`` is a connection from ``swish.db.read_copy``. ``registry`` is one from ``registry_of``,
