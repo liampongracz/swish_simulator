@@ -1,9 +1,10 @@
 """Group F of the catalog at stage 2: how the five on offense move what a player does with a
-chance. So far F1, the usage load, and F2, spacing.
+chance. So far F1, the usage load, F2, spacing, and F3, creation.
 
 The design is in the Features tab, under "F. Lineup interactions", and in the Possession model
 tab, under "How an adjustment is fitted" and "Lineup effects". The choices it left open are in
-docs/decisions/2026-12-11-the-five-on-offense.md.
+docs/decisions/2026-12-11-the-five-on-offense.md, and for F3 in
+docs/decisions/2026-12-11-creation.md.
 
 A player's rates are earned beside the teammates he usually plays with. Beside others they move:
 with shooters around him the lane is open, and with four players who seldom shoot he has to
@@ -15,6 +16,9 @@ in his usual lineup gets no adjustment.
   ends more chances than he is used to.
 - **F2, spacing**: for a player, the made threes for each field goal attempt of his four
   teammates, added up, which is each one's three-point attempt rate times his accuracy.
+- **F3, creation**: for a player, the assist rates of his four teammates, added up: how much
+  passing he has around him. It moves whether a chance he ended was a turnover, and whether a
+  shot he made was assisted.
 
 **What each moves** is fitted across the league, once a week: the log odds of what a player did
 with a chance are those of his own rate, plus a slope times the feature's distance from his
@@ -56,13 +60,19 @@ from swish.features.shares import LINEUP_WEIGHT
 # This season's chances and last season's.
 SEASONS = 2
 THREE, RIM, RIM_MAKE, OTHER_MAKE, TURNOVER = "three", "rim", "rim_make", "other_make", "turnover"
+ASSISTED = "assisted"
 # What a slope is fitted for, and the ones spacing has: the design gives it no part in turnovers.
 OUTCOMES = (THREE, RIM, RIM_MAKE, OTHER_MAKE, TURNOVER)
 SPACED = (THREE, RIM, RIM_MAKE, OTHER_MAKE)
+# What creation has a slope for: the turnover, and whether a make was assisted, which the load
+# and spacing have none for.
+CREATED = (TURNOVER, ASSISTED)
 # A player's own rate of a season is pulled toward the league's by this many tries, and his made
 # threes for each attempt by this many attempts: next to nothing, as each is his own average.
 _OWN_K = 10.0
 _SPACING_K = 50.0
+# And his assist rate of a season by this many makes of his teammates, as C9's k has it.
+_CREATION_K = 60.0
 # A season's strengths, for the load, are pulled toward an average player's by this many chances
 # and fitted until none moves by this much, as C13's are.
 _STRENGTH_K = 1.0
@@ -76,6 +86,11 @@ def load_effect_on(outcome: str) -> str:
     return f"load_effect_on_{outcome}"
 
 
+def creation_effect_on(outcome: str) -> str:
+    """The name of creation's slope for one of ``CREATED``."""
+    return f"creation_effect_on_{outcome}"
+
+
 def spacing_effect_on(outcome: str) -> str:
     """The name of the value that gives spacing's slope for one outcome."""
     return f"spacing_effect_on_{outcome}"
@@ -86,7 +101,8 @@ class Rows:
     """What each player did beside each four teammates in a season, a row for each: the place of
     the player's season among ``own``, which has each player and season once, the five by their
     places in ``own`` (a teammate with no row of his own in the season is at -1), and the counts
-    as ``queries.SHOTS_BY_FIVES`` has them, ``clean`` and ``made`` with a column for each zone."""
+    as ``queries.SHOTS_BY_FIVES`` has them, ``clean`` and ``made`` with a column for each zone,
+    and ``makes`` and ``assisted`` the same of his made field goals and the ones assisted."""
 
     own: np.ndarray
     shooter: np.ndarray
@@ -98,6 +114,8 @@ class Rows:
     at_rim: np.ndarray
     clean: np.ndarray
     made: np.ndarray
+    makes: np.ndarray
+    assisted: np.ndarray
 
 
 def rows_of(asked: Asked) -> Rows | None:
@@ -120,7 +138,9 @@ def rows_of(asked: Asked) -> Rows | None:
         five_at = np.searchsorted(own, played[:, None] * span + five)
         inside = np.minimum(five_at, len(own) - 1)
         five_at = np.where(own[inside] == played[:, None] * span + five, inside, -1)
-        zones = counted[:, 12:].reshape(len(rows), len(ZONES), 2).astype(np.float64)
+        width = 2 * len(ZONES)
+        zones = counted[:, 12 : 12 + width].reshape(len(rows), len(ZONES), 2).astype(np.float64)
+        credits = counted[:, 12 + width :].reshape(len(rows), len(ZONES), 2).astype(np.float64)
         ended, turnovers, attempts, threes, at_rim = (
             counted[:, place].astype(np.float64) for place in range(7, 12)
         )
@@ -135,6 +155,8 @@ def rows_of(asked: Asked) -> Rows | None:
             at_rim,
             zones[:, :, 0],
             zones[:, :, 1],
+            credits[:, :, 0],
+            credits[:, :, 1],
         )
 
     return asked.known.once(("shots by fives", season), read)
@@ -166,13 +188,18 @@ class Tried:
 def tried_for(rows: Rows, outcome: str) -> Tried:
     """The tries and successes of one outcome, with each player's own rate of his season."""
     many, every = len(rows.own), np.arange(len(rows.shooter))
-    if outcome == OTHER_MAKE:
-        # Each zone away from the rim has a rate of its own, and its rows are laid end to end.
+    if outcome in (OTHER_MAKE, ASSISTED):
+        # Each zone has a rate of its own, and its rows are laid end to end: for a make, each
+        # zone away from the rim, and for the assist, every zone.
         parts = []
         for place in range(len(ZONES)):
-            if place != _RIM_AT:
+            if outcome == ASSISTED:
+                won, tried = rows.assisted[:, place], rows.makes[:, place]
+            elif place != _RIM_AT:
                 won, tried = rows.made[:, place], rows.clean[:, place]
-                parts.append((rows.shooter, won, tried, _own_rate(rows.shooter, won, tried, many), every))
+            else:
+                continue
+            parts.append((rows.shooter, won, tried, _own_rate(rows.shooter, won, tried, many), every))
         own, won, tried, odds, at = (np.concatenate(columns) for columns in zip(*parts, strict=True))
         return Tried(own, won, tried, odds, at)
     won, tried = {
@@ -245,9 +272,9 @@ def spacing_of(rows: Rows) -> Spacing:
     return Spacing(mine / (np.bincount(rows.shooter, attempts, many) + _SPACING_K), league)
 
 
-def around(rows: Rows, spacing: Spacing) -> np.ndarray:
-    """The spacing around each row's player: his four teammates' added up. A teammate with no row
-    of his own in the season has the league's."""
+def around(rows: Rows, spacing: "Spacing | Creation") -> np.ndarray:
+    """The spacing around each row's player, or the creation: his four teammates' added up. A
+    teammate with no row of his own in the season has the league's."""
     each = np.where(rows.five >= 0, spacing.of[np.maximum(rows.five, 0)], spacing.league)
     summed: np.ndarray = each.sum(axis=1) - spacing.of[rows.shooter]
     return summed
@@ -385,6 +412,136 @@ def spacing(asked: Asked) -> Iterator[Value]:
         usual = fitted.usual.get(player_id)
         yield asked.value(
             "usual_spacing",
+            None if usual is None else round(usual, fits.DECIMALS),
+            team_id=team_id,
+            player_id=player_id,
+        )
+
+
+# F3: creation.
+
+
+@dataclass(frozen=True)
+class Creation:
+    """Each player's assist rate in each of his seasons, in the order of ``Rows.own``, and the
+    league's."""
+
+    of: np.ndarray
+    league: float
+
+
+def creation_of(asked: Asked, rows: Rows) -> Creation:
+    """What each player gives his teammates in passing: the share of their makes he assisted
+    while he was on the floor, over his season, pulled toward the league's by a few makes."""
+    season = asked.game.season
+    read = asked.known.rows(
+        queries.ASSISTS_BY_SEASON,
+        [season - SEASONS + 1, season, refit_day(asked.cutoff), *garbage_time_rule()],
+    )
+    made = sum(int(teammates) for _, _, teammates, _ in read)
+    league = sum(int(assists) for *_, assists in read) / made if made else 0.0
+    counted = {
+        (int(player), int(played)): (int(teammates), int(assists))
+        for played, player, teammates, assists in read
+    }
+    rates = np.full(len(rows.own), league)
+    for place, (player, played) in enumerate(rows.own.tolist()):
+        teammates, assists = counted.get((player, played), (0, 0))
+        rates[place] = (assists + _CREATION_K * league) / (teammates + _CREATION_K)
+    return Creation(rates, league)
+
+
+@dataclass(frozen=True)
+class Created:
+    """What creation's fit gives: its slopes, each player's assist rate this season and the
+    creation he usually has around him, by player, and the league's."""
+
+    slopes: Slopes
+    creation: dict[int, float]
+    usual: dict[int, float]
+    league: float | None
+
+
+_NOT_CREATED = Created(_NO_SLOPES, {}, {}, None)
+
+
+def _fit_creation(asked: Asked, load: float) -> Created:
+    rows = rows_of(asked)
+    if rows is None:
+        return _NOT_CREATED
+    passing = creation_of(asked, rows)
+    apart, usual = _from_usual(rows, around(rows, passing))
+    loaded, _ = _from_usual(rows, load_of(asked, rows))
+    k = fits.penalty_of(asked)
+    slopes, tries = {}, {}
+    for outcome in CREATED:
+        tried = tried_for(rows, outcome)
+        # The load's part of the turnover is already in. It has none of the assist.
+        odds = tried.odds + (load * loaded[tried.at] if outcome == TURNOVER else 0.0)
+        slopes[outcome] = fits.slope(apart[tried.at], tried.won, tried.tried, odds, k)
+        tries[outcome] = int(tried.tried.sum())
+    now = np.flatnonzero(rows.own[:, 1] == asked.game.season)
+    ended = np.bincount(rows.shooter, rows.ended, len(rows.own))
+    return Created(
+        Slopes(slopes, tries),
+        {int(rows.own[place, 0]): float(passing.of[place]) for place in now},
+        {int(rows.own[place, 0]): float(usual[place]) for place in now if ended[place] > 0},
+        passing.league,
+    )
+
+
+@feature("F3", needs=("F1",), tuned=(LINEUP_WEIGHT,))
+def creation(asked: Asked) -> Iterator[Value]:
+    """Creation (F3): the passing a player's four teammates give him, and what it does to his
+    turnovers and to how many of his makes are assisted.
+
+    ``creation`` is given for every player on either roster: the share of his teammates' makes he
+    assisted while he was on the floor this season, pulled toward the league's by a few makes. A
+    player with no chance this season has the league's, ``league_creation``. ``usual_creation``
+    is what his four teammates' added up to over the chances he ended this season: the passing
+    his rates were earned in. It is missing for a player who ended none.
+
+    For each of ``CREATED``, ``creation_effect_on_`` and its name is how far the log odds move
+    for each 1 the creation around him is above his usual: whether a chance he ended was a
+    turnover, and whether a shot he made was assisted. Each is fitted across the league on this
+    season and last as of the latest Monday, on top of each player's own rate of a season, with
+    the usage load's part of the turnover (F1) already in, and pulled toward nothing by k tries.
+    The sample is the tries it was read from.
+
+    The game has ``lineup_weight``, how much of the slopes the possession model uses. Everything
+    but the weight is missing before the league has a chance.
+    """
+    load = next(
+        (
+            value.number
+            for value in asked.built.get("F1", ())
+            if value.name == load_effect_on(TURNOVER) and value.number is not None
+        ),
+        0.0,
+    )
+    key = ("fit", asked.feature_id, asked.game.season, tuning_of(asked.settings), load)
+    fitted = asked.known.weekly(key, lambda: _fit_creation(asked, load))
+    yield asked.value(LINEUP_WEIGHT, asked.tuned(LINEUP_WEIGHT))
+    league = fitted.league
+    yield asked.value("league_creation", None if league is None else round(league, fits.DECIMALS))
+    for outcome in CREATED:
+        yield asked.value(
+            creation_effect_on(outcome),
+            fitted.slopes.of.get(outcome),
+            sample=fitted.slopes.tries.get(outcome),
+        )
+    if league is None:
+        return
+    for team_id, player_id in asked.known.rows(queries.ROSTERS_OF, [asked.game.game_id]):
+        yield asked.value(
+            "creation",
+            round(fitted.creation.get(player_id, league), fits.DECIMALS),
+            team_id=team_id,
+            player_id=player_id,
+        )
+        usual = fitted.usual.get(player_id)
+        yield asked.value(
+            "usual_creation",
             None if usual is None else round(usual, fits.DECIMALS),
             team_id=team_id,
             player_id=player_id,

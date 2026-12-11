@@ -1315,14 +1315,26 @@ CLEAN_SHOTS_BY_GAME = f"""
     ORDER BY chance.player_id, chance.season, chance.game_id
 """
 
+
+def _shooter_counts() -> str:
+    """For some made field goals, by zone: how many there were and how many were assisted."""
+    counts = []
+    for zone in SHOT_ZONES:
+        made = f"chance.end_type = 'made_fg' AND chance.zone = '{zone}'"
+        counts.append(f"count(*) FILTER ({made})")
+        counts.append(f"count(*) FILTER ({made} AND chance.assist_player_id IS NOT NULL)")
+    return ",\n            ".join(counts)
+
+
 # F1 and F2. What each player did with the chances he ended beside each four teammates, over the
 # games of some seasons before a day, the preseason's left out: the season, the five on offense
 # from the lowest id up, the player, the chances he ended and how many were turnovers, his field
 # goal attempts in the half court, how many of those were threes and how many at the rim, and for
-# each zone his attempts that drew no foul and how many went in. A chance with other than five on
-# offense, or ended by a player not among them, is left out, with heaves and garbage time. The
-# parameters are the first and last season, the day, and the margin and the seconds of the
-# garbage-time rule.
+# each zone his attempts that drew no foul and how many went in. Then, for F3, for each zone his
+# made field goals and how many of them were assisted, as C4 counts them. A chance with other
+# than five on offense, or ended by a player not among them, is left out, with heaves and garbage
+# time. The parameters are the first and last season, the day, and the margin and the seconds of
+# the garbage-time rule.
 _ZONES_IN = ", ".join(f"'{zone}'" for zone in SHOT_ZONES)
 _A_SLOW_SHOT = f"{A_SHOT} AND chance.zone IN ({_ZONES_IN}) AND NOT {IN_TRANSITION}"
 SHOTS_BY_FIVES = f"""
@@ -1346,8 +1358,28 @@ SHOTS_BY_FIVES = f"""
         count(*) FILTER ({_A_SLOW_SHOT}),
         count(*) FILTER ({_A_SLOW_SHOT} AND chance.shot_value = 3),
         count(*) FILTER ({_A_SLOW_SHOT} AND chance.zone = '{RIM}'),
-        {clean_by_zone(f"{A_SHOT} AND NOT chance.is_shooting_foul AND ")}
+        {clean_by_zone(f"{A_SHOT} AND NOT chance.is_shooting_foul AND ")},
+        {_shooter_counts()}
     FROM ended AS chance
+    GROUP BY ALL
+    ORDER BY ALL
+"""
+
+# F3. What each player did for his teammates in each of some seasons before a day, the preseason's
+# left out: the season, the player, his teammates' made field goals while he was on the floor and
+# how many of them he assisted, as C9 counts them. Heaves and garbage time are left out. The
+# parameters are those of SHOTS_BY_FIVES.
+ASSISTS_BY_SEASON = f"""
+    SELECT
+        chance.season, on_floor.player_id,
+        count(*) FILTER (chance.player_id IS DISTINCT FROM on_floor.player_id),
+        count(*) FILTER (chance.assist_player_id = on_floor.player_id)
+    FROM known_chances AS chance, unnest(chance.offense_player_ids) AS on_floor(player_id)
+    WHERE chance.season BETWEEN $1 AND $2
+        AND chance.season_type <> 'preseason'
+        AND chance.game_date < $3
+        AND chance.end_type = 'made_fg'
+        AND {counted("$4", "$5")}
     GROUP BY ALL
     ORDER BY ALL
 """
@@ -1368,16 +1400,6 @@ A_REBOUND = "(chance.end_type = 'missed_fg' AND chance.rebound_type IS NOT NULL)
 
 def _in(zones: tuple[str, ...]) -> str:
     return "chance.zone IN (" + ", ".join(f"'{zone}'" for zone in zones) + ")"
-
-
-def _shooter_counts() -> str:
-    """For some made field goals, by zone: how many there were and how many were assisted."""
-    counts = []
-    for zone in SHOT_ZONES:
-        made = f"chance.end_type = 'made_fg' AND chance.zone = '{zone}'"
-        counts.append(f"count(*) FILTER ({made})")
-        counts.append(f"count(*) FILTER ({made} AND chance.assist_player_id IS NOT NULL)")
-    return ",\n            ".join(counts)
 
 
 def _offense_counts(player: str) -> str:

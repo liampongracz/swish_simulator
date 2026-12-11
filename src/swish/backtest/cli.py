@@ -34,6 +34,8 @@ from swish.backtest.closing import walk_closings
 from swish.backtest.crashing import BANDS as CRASHING_BANDS
 from swish.backtest.crashing import CRASHING, Crashed, crashing_registry, walk_crashing, walk_crashing_each
 from swish.backtest.crashing import FEATURES as CRASHING_FEATURES
+from swish.backtest.creation import WORDS as CREATION_WORDS
+from swish.backtest.creation import creation_registry, walk_creation
 from swish.backtest.draws import (
     AGAINST,
     ASSIST,
@@ -2394,6 +2396,76 @@ def swings_command(
     typer.echo(
         f"{swung.without_rates:,} games had no rate or no swing yet and {swung.without_chances:,} no "
         "chance loaded."
+    )
+
+
+@app.command("creation")
+def creation_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score creation: does the passing around a player move his turnovers and his assisted makes?
+
+    This is part of step 2.5 of the possession model. For each finished regular season game from
+    --from to --to, the players' own rates, the shares beside the shooter, the defenders' steals,
+    the usage load (F1) and creation (F3) are built from what was known at the run's cutoff, and
+    the game's own chances are then read.
+
+    Two things are scored, by log loss: whether a chance a player ended was a turnover, from his
+    own rate with the five defenders and the usage load in, and whether a shot he made was
+    assisted, from his own share for the zone. Each is then scored with creation in as well. It
+    is kept only where it lowers the log loss. The same scores are given once more for the fives
+    that had seldom played together.
+
+    Under each is how often the thing was expected and how often it happened, by how far the
+    passing around the player was from what he usually has.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    registry = creation_registry(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        scored = walk_creation(db, start, end, _run(run), registry, holdout=holdout)
+    typer.echo(
+        f"Scored creation on the chances of {scored.games:,} games on {scored.dates:,} dates, {start} to "
+        f"{end}, each as known at the {scored.run} run."
+    )
+    if scored.sloped:
+        typer.echo(
+            f"The slopes the possession model used, averaged over {scored.sloped:,} games: what is added "
+            "to the log odds for each 1 the passing around the player is above his usual."
+        )
+        for place, outcome in enumerate(CREATION_WORDS):
+            typer.echo(f"  {CREATION_WORDS[outcome]:<54}{scored.slopes[place] / scored.sloped:>+10.3f}")
+    heading = f"{'rows':>10}{'without':>10}{'with it':>10}{'happened':>10}"
+    for outcome, words in CREATION_WORDS.items():
+        compared = scored.draws[outcome].compared()
+        if compared is None:
+            continue
+        typer.echo(
+            f"Whether it was {words}, over {compared.rows:,} of them. Log loss, lower is better, "
+            f"{compared.old:.5f} without creation:"
+        )
+        typer.echo(_with_the_five("creation", compared))
+        new = scored.seldom[outcome].compared()
+        if new is not None:
+            typer.echo(
+                f" on the fives with fewer than {NEW_TOGETHER} earlier chances together, over {new.rows:,} "
+                f"of them, {new.old:.5f} without creation:"
+            )
+            typer.echo(_with_the_five("creation", new))
+        typer.echo(" by how far the passing around the player was from his usual:")
+        typer.echo(f"  {'':<24}{heading}")
+        for name in far_bands():
+            typer.echo(_expected(name, scored.by[outcome][name], 24))
+    typer.echo(
+        f"{scored.without_rates:,} games had no rate for the offense and {scored.without_chances:,} no "
+        f"chance loaded. {scored.unplaced:,} chances were left out for who was on the floor."
     )
 
 

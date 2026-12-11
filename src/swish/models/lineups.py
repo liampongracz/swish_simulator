@@ -22,6 +22,12 @@ the last.
 what is added to each of the five log odds, a column for each in the order of ``OUTCOMES``, and
 the draws of ``swish.models.laid_out`` take it as their last argument.
 
+**Creation** (F3) is a third number: his four teammates' assist rates, added up, less what he
+usually has around him. It moves the log odds that a chance he ends is a turnover, and that a
+shot he makes is assisted. ``created_of`` reads it, ``creation_shifts`` gives its part of the
+turnover in the shape ``shifts`` has, to be added to it, and ``assisted_shift`` gives what
+``swish.models.laid_out.assist`` takes as its last argument.
+
 Nothing is moved where it can't be sized. A player with no usual sum or no usual spacing, as one
 who hasn't played this season, has no shift from it. A teammate the context says nothing of has
 an average player's strength and the league's spacing. A context built without F1 or F2 has no
@@ -34,12 +40,31 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from swish.features import Context
-from swish.features.lineups import OUTCOMES, load_effect_on, spacing_effect_on
+from swish.features.lineups import (
+    ASSISTED,
+    OUTCOMES,
+    TURNOVER,
+    creation_effect_on,
+    load_effect_on,
+    spacing_effect_on,
+)
 from swish.features.offense import EVEN
 from swish.features.shares import LINEUP_WEIGHT
 from swish.models.errors import ModelError
 
-__all__ = ["Lineups", "apart", "lineups_of", "load_alone", "shifts", "spacing_alone"]
+__all__ = [
+    "Created",
+    "Lineups",
+    "apart",
+    "assisted_shift",
+    "created_of",
+    "creation_apart",
+    "creation_shifts",
+    "lineups_of",
+    "load_alone",
+    "shifts",
+    "spacing_alone",
+]
 
 
 @dataclass(frozen=True)
@@ -133,4 +158,73 @@ def shifts(given: Lineups, shooter: np.ndarray, five: np.ndarray) -> np.ndarray:
     ``OUTCOMES``. ``shooter`` and ``five`` are as ``apart`` takes them."""
     load, room = apart(given, shooter, five)
     moved: np.ndarray = load[:, None] * given.load + room[:, None] * given.room
+    return moved
+
+
+# Creation (F3): the passing around a player.
+
+
+@dataclass(frozen=True)
+class Created:
+    """What the passing around a player moves, for some players, by place. ``creation`` is each
+    player's assist rate and ``usual_creation`` what his four teammates' usually add up to, which
+    is not a number where the context hasn't it. ``turnover`` and ``assisted`` are how far the log
+    odds of each move for each 1 the creation around him is above his usual, with the feature's
+    weight already in."""
+
+    player_ids: tuple[int, ...]
+    creation: np.ndarray
+    usual_creation: np.ndarray
+    turnover: float
+    assisted: float
+
+
+def created_of(context: Context, player_ids: Sequence[int]) -> Created:
+    """What the context says of these players' passing and of creation's slopes, by place. A
+    context without F3, or one with no league rate to give a teammate it hasn't, gives slopes of
+    0."""
+    ids = tuple(int(player_id) for player_id in player_ids)
+    passing, around = _by_player(context, "F3", "creation"), _by_player(context, "F3", "usual_creation")
+    league = context.number("F3", "league_creation")
+    weight = (context.number("F3", LINEUP_WEIGHT) or 0.0) if league is not None else 0.0
+    return Created(
+        ids,
+        np.array([passing.get(player_id, league or 0.0) for player_id in ids], dtype=float),
+        np.array([around.get(player_id, np.nan) for player_id in ids], dtype=float),
+        weight * (context.number("F3", creation_effect_on(TURNOVER)) or 0.0),
+        weight * (context.number("F3", creation_effect_on(ASSISTED)) or 0.0),
+    )
+
+
+def creation_apart(given: Created, shooter: np.ndarray, five: np.ndarray) -> np.ndarray:
+    """How far the passing around each chance's player is from what he usually has: his four
+    teammates' assist rates added up, less his usual, and 0 where he has no usual. ``shooter``
+    and ``five`` are as ``apart`` takes them.
+
+    Raises ModelError if a chance's player isn't one of its five.
+    """
+    shooter, five = np.asarray(shooter), np.asarray(five)
+    if five.ndim != 2 or five.shape != (len(shooter), 5) or not (five == shooter[:, None]).any(axis=1).all():
+        raise ModelError(
+            f"creation_apart was handed fives of shape {five.shape} for {len(shooter)} chances. It takes "
+            "five places for each chance, the player with the ball among them."
+        )
+    around = given.creation[five].sum(axis=1) - given.creation[shooter] - given.usual_creation[shooter]
+    far: np.ndarray = np.nan_to_num(around)
+    return far
+
+
+def creation_shifts(given: Created, shooter: np.ndarray, five: np.ndarray) -> np.ndarray:
+    """What the passing around a player adds to each of a chance's log odds: n by 5, in the order
+    of ``OUTCOMES``, with a number for the turnover alone. It is added to what ``shifts`` gives
+    and handed to the draws with it."""
+    moved = np.zeros((len(np.asarray(shooter)), len(OUTCOMES)))
+    moved[:, OUTCOMES.index(TURNOVER)] = given.turnover * creation_apart(given, shooter, five)
+    return moved
+
+
+def assisted_shift(given: Created, shooter: np.ndarray, five: np.ndarray) -> np.ndarray:
+    """What the passing around a shooter adds to the log odds that his make is assisted, for each
+    of n makes. ``swish.models.laid_out.assist`` takes it as its last argument."""
+    moved: np.ndarray = given.assisted * creation_apart(given, shooter, five)
     return moved

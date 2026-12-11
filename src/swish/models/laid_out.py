@@ -376,10 +376,23 @@ def makes(
     return made
 
 
-def assist(laid: LaidOut, shooter: np.ndarray, teammates: np.ndarray, zone: np.ndarray) -> np.ndarray:
+def assist(
+    laid: LaidOut,
+    shooter: np.ndarray,
+    teammates: np.ndarray,
+    zone: np.ndarray,
+    more_assisted: np.ndarray | None = None,
+) -> np.ndarray:
     """The chance that each of the shooter's four teammates assisted his make from a zone, and in
-    the last column that nobody did: n by 5."""
+    the last column that nobody did: n by 5.
+
+    ``more_assisted`` is what the passing around the shooter adds to the log odds that the make
+    is assisted, one for each make, as ``swish.models.lineups.assisted_shift`` gives it. Without
+    it his own share stands alone. Which teammate it was is by their assist rates either way.
+    """
     assisted = laid.assisted[shooter, zone]
+    if more_assisted is not None:
+        assisted = shifted(assisted, np.asarray(more_assisted, dtype=float))
     return np.column_stack([assisted[:, None] * _among(laid.assists[teammates]), 1 - assisted])
 
 

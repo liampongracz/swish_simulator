@@ -57,7 +57,7 @@ def paths(home: Path) -> Paths:
 
 
 def build(paths: Paths, cutoff: datetime = AFTERNOON, **changes: dict[str, float | None]) -> Context:
-    numbers: dict[str, dict[str, float | None]] = {"F1": {"k": K}, "F2": {"k": K}}
+    numbers: dict[str, dict[str, float | None]] = {"F1": {"k": K}, "F2": {"k": K}, "F3": {"k": K}}
     for feature_id, change in changes.items():
         numbers[feature_id] = numbers[feature_id] | change
     with visit(paths) as db:
