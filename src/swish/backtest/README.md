@@ -22,8 +22,10 @@ against the market's probabilities are still to come. The choices made are in
 [the team anchors](../../../docs/decisions/2026-12-05-the-team-anchors.md),
 [who plays](../../../docs/decisions/2026-12-05-who-plays.md),
 [player statistics](../../../docs/decisions/2026-12-08-player-statistics.md),
-[the range of a line](../../../docs/decisions/2026-12-08-the-range-of-a-line.md) and
-[player offense rates](../../../docs/decisions/2026-12-11-player-offense-rates.md).
+[the range of a line](../../../docs/decisions/2026-12-08-the-range-of-a-line.md),
+[player offense rates](../../../docs/decisions/2026-12-11-player-offense-rates.md) and
+[template coverage](../../../docs/decisions/2026-12-11-template-coverage.md), which has the count
+on 2024-25.
 
 ## How it works
 
