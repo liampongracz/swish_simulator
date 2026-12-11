@@ -495,6 +495,22 @@ FIVES_PLAYED = f"""
     ORDER BY 1
 """
 
+# Ball handling. Run through the feature builder's reader, opened the day after the games: how
+# many chances each player ended with each five he was on offense in, in the games named, counted
+# as FIVES_PLAYED counts them: the game, the five as it is listed, the player and the count. The
+# parameters are the games, and the margin and the seconds of the garbage-time rule.
+ENDED_BY_FIVES_PLAYED = f"""
+    SELECT chance.game_id, chance.offense_player_ids, chance.player_id, count(*)
+    FROM known_chances AS chance
+    WHERE chance.game_id IN (SELECT unnest($1))
+        AND len(chance.offense_player_ids) = 5
+        AND chance.player_id IS NOT NULL
+        AND {ENDED_BY_SOMEBODY}
+        AND {counted("$2", "$3")}
+    GROUP BY ALL
+    ORDER BY ALL
+"""
+
 # The team's foul tendency. Run through the feature builder's reader, opened the day after the
 # games. The tries of the games named, by who took them against whom: the game, the team on
 # defense, its five from the lowest id up, the shooter and what the try was worth, how many such

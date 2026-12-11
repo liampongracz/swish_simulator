@@ -32,6 +32,7 @@ from tests.features.helpers import (
     add_player,
     add_player_game,
     add_player_season,
+    add_player_stat,
     add_referee,
     add_roster_spell,
     add_stint,
@@ -90,6 +91,9 @@ def paths(home: Path) -> Paths:
     for game_id in ("0022500610", GAME, "0022500630"):
         add_player_game(paths, game_id, STAYS, LAKERS)
     add_player_game(paths, "0022500610", LEAVES, LAKERS)
+    # What the cameras counted of the game the night before, and of the game itself.
+    add_player_stat(paths, "0022500610", STAYS, "touches", 60.0)
+    add_player_stat(paths, GAME, STAYS, "touches", 75.0)
     # A stint of the game the night before, and two of the game itself.
     add_stint(paths, "0022500610", 1, (1, 2, 3, 4, STAYS), (11, 12, 13, 14, 15))
     add_stint(paths, GAME, 1, (1, 2, 3, 4, STAYS), (21, 22, 23, 24, 25))
@@ -216,6 +220,7 @@ def test_the_check_forgets_what_was_learned_after_the_cutoff_table_by_table(path
         # the schedule, and is there however little was learned after the cutoff.
         Forgotten("core.team_games", gone=0, emptied=8),
         Forgotten("core.player_games", gone=3, emptied=0),
+        Forgotten("core.player_game_stats", gone=1, emptied=0),
         Forgotten("core.stints", gone=2, emptied=0),
         Forgotten("core.possessions", gone=2, emptied=0),
         Forgotten("core.chances", gone=2, emptied=0),
@@ -238,6 +243,7 @@ def test_forgetting_takes_nothing_that_was_known_and_everything_that_was_not(pat
     for view in (
         "known_games",
         "known_player_games",
+        "known_player_stats",
         "known_stints",
         "known_chances",
         "known_injury_reports",
@@ -332,7 +338,7 @@ def test_with_no_games_named_the_check_takes_the_days_games_still_to_tip(paths: 
 def test_a_cutoff_after_everything_in_the_database_leaves_nothing_to_forget(paths: Paths) -> None:
     found = check(paths, read_registry(repo_registry()), MUCH_LATER, [])
     assert found.rows_forgotten == 0
-    assert checked(paths).rows_forgotten == 32
+    assert checked(paths).rows_forgotten == 33
 
 
 # Every table the reader reads has a rule.
@@ -413,6 +419,7 @@ LEAKY_VIEWS = [
     # The rest the parser stored, worked out knowing which later games were postponed.
     ("core.team_games", "SELECT game_id FROM core.team_games WHERE rest_days IS NOT NULL"),
     ("core.player_games", "SELECT game_id FROM core.player_games"),
+    ("core.player_game_stats", "SELECT game_id FROM core.player_game_stats"),
     ("core.stints", "SELECT game_id FROM core.stints"),
     ("core.possessions", "SELECT game_id FROM core.possessions"),
     ("core.chances", "SELECT game_id FROM core.chances"),

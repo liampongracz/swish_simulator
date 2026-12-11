@@ -26,6 +26,7 @@ from swish.features.fits import (
     own_effects,
     ridge,
     sample,
+    tilt,
     weights_by_game,
 )
 from swish.features.known import Known, refit_day
@@ -417,3 +418,47 @@ def test_the_wide_fit_of_a_number_refuses_what_cannot_be_one() -> None:
         linear_wide(np.array([[1]]), np.array([1.0]), np.array([1.0]), np.array([1.0]))
     with pytest.raises(FeatureError, match="a penalty that is not above 0"):
         linear_wide(one, np.array([1.0]), np.array([1.0]), np.array([0.0]))
+
+
+def test_a_tilt_finds_how_a_choice_among_a_few_leans_with_a_number() -> None:
+    made_up = np.random.default_rng(11)
+    # Two thousand groups of five with shares of their own, a number for each, and 40 choices in
+    # each group made with a lean of 0.8.
+    shares = made_up.uniform(0.5, 2.0, (2000, 5))
+    along = made_up.normal(0.0, 0.5, (2000, 5))
+    leaning = shares * np.exp(0.8 * along)
+    counts = np.array([made_up.multinomial(40, row / row.sum()) for row in leaning], dtype=float)
+    assert tilt(shares, along, counts, 1.0) == pytest.approx(0.8, abs=0.03)
+    # The same number for every one of a row leans nothing, whatever was chosen.
+    assert tilt(shares, np.ones((2000, 5)), counts, 1.0) == 0.0
+    # Choices made by the shares alone have no lean.
+    plain = np.array([made_up.multinomial(40, row / row.sum()) for row in shares], dtype=float)
+    assert tilt(shares, along, plain, 1.0) == pytest.approx(0.0, abs=0.03)
+    # The order of the rows and of the columns changes nothing.
+    rows, columns = made_up.permutation(2000), made_up.permutation(5)
+    mixed = tilt(shares[rows][:, columns], along[rows][:, columns], counts[rows][:, columns], 1.0)
+    assert mixed == pytest.approx(tilt(shares, along, counts, 1.0), abs=1e-6)
+
+
+def test_a_tilt_keeps_about_n_over_n_and_k_of_what_its_choices_say() -> None:
+    made_up = np.random.default_rng(12)
+    shares = np.ones((500, 5))
+    along = made_up.normal(0.0, 0.3, (500, 5))
+    leaning = np.exp(0.5 * along)
+    counts = np.array([made_up.multinomial(20, row / row.sum()) for row in leaning], dtype=float)
+    free = tilt(shares, along, counts, 1e-6)
+    # Ten thousand choices pulled by ten thousand keep about half, and no choice leaves nothing.
+    assert tilt(shares, along, counts, 10_000.0) == pytest.approx(free / 2, rel=0.05)
+    assert tilt(shares, along, np.zeros((500, 5)), 5.0) == 0.0
+
+
+def test_a_tilt_refuses_what_cannot_be_one() -> None:
+    one = np.ones((2, 5))
+    with pytest.raises(FeatureError, match="a row for each group and a column for each choice"):
+        tilt(one, np.ones((2, 4)), one, 5.0)
+    with pytest.raises(FeatureError, match="a share that isn't above 0"):
+        tilt(np.zeros((2, 5)), one, one, 5.0)
+    with pytest.raises(FeatureError, match="a count below 0"):
+        tilt(one, one, -one, 5.0)
+    with pytest.raises(FeatureError, match="a k of 0"):
+        tilt(one, one, one, 0.0)

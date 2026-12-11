@@ -226,6 +226,23 @@ def add_box_line(
         )  # fmt: skip
 
 
+def add_player_stat(
+    paths: Paths, game_id: str, player_id: int, name: str, value: float, group: str = "tracking"
+) -> None:
+    """Put one number of a player's tracking or hustle box score in the database, such as his
+    touches in a game."""
+    with visit(paths) as db:
+        db.execute(
+            """
+            INSERT INTO core.player_game_stats (
+                game_id, player_id, stat_group, stat_name, value, source, source_file_id,
+                parser_version, loaded_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [game_id, player_id, group, name, value, *_FROM],
+        )
+
+
 def add_player(
     paths: Paths,
     player_id: int,

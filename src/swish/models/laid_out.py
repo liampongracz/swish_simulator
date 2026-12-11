@@ -213,10 +213,16 @@ def _among(rates: np.ndarray) -> np.ndarray:
     return shared
 
 
-def who_ends(laid: LaidOut, five: np.ndarray) -> np.ndarray:
+def who_ends(laid: LaidOut, five: np.ndarray, leans: np.ndarray | None = None) -> np.ndarray:
     """The chance that each of the five on offense ends the chance, and in the last column that it
-    is a turnover charged to the team: n by 6."""
+    is a turnover charged to the team: n by 6.
+
+    ``leans`` is what is added to the log of each player's strength, n by 5 in the order of
+    ``five``, as ``swish.models.handling.leans`` gives it. Without it the strengths stand alone.
+    """
     strengths = laid.strength[five]
+    if leans is not None:
+        strengths = strengths * np.exp(leans)
     players = (1 - laid.team_share) * strengths / strengths.sum(axis=1, keepdims=True)
     return np.column_stack([players, np.full(len(five), laid.team_share)])
 

@@ -220,28 +220,39 @@ def _from_usual(rows: Rows, around: np.ndarray) -> tuple[np.ndarray, np.ndarray]
     return around - usual[rows.shooter], usual
 
 
+def strengths_by_season(asked: Asked) -> dict[tuple[int, int], float]:
+    """Each player's usage strength of each of his seasons, by the player and the season: fitted
+    for the season with every game alike, as of the refit day. It is worked out once for the
+    week, for every feature that sets a five against its players' strengths."""
+
+    def fit() -> dict[tuple[int, int], float]:
+        read: EndedByFives | None = ended_by_fives(asked)
+        of: dict[tuple[int, int], float] = {}
+        if read is None:
+            return of
+        chances = read.ended.sum(axis=1)
+        for season in np.unique(read.season):
+            mine = (read.season == season) & (chances > 0)
+            if not mine.any():
+                continue
+            players, places = np.unique(read.fives[mine], return_inverse=True)
+            places = places.reshape(-1, ON_THE_FLOOR)
+            prior = np.full(len(players), EVEN)
+            fitted = fit_strengths(
+                places, read.ended[mine], np.ones(places.shape), prior, _STRENGTH_K, _SETTLED
+            ).strength
+            for player, strength in zip(players.tolist(), fitted.tolist(), strict=True):
+                of[int(player), int(season)] = float(strength)
+        return of
+
+    return asked.known.weekly(("usage strengths of seasons", asked.game.season), fit)
+
+
 def season_strengths(asked: Asked, rows: Rows) -> np.ndarray:
     """Each player's usage strength of each of his seasons, in the order of ``rows.own``: fitted
     for the season with every game alike. ``EVEN`` for a player the fit of his season hasn't."""
-    read: EndedByFives | None = ended_by_fives(asked)
-    strengths = np.full(len(rows.own), EVEN)
-    if read is None:
-        return strengths
-    chances = read.ended.sum(axis=1)
-    for season in np.unique(read.season):
-        mine = (read.season == season) & (chances > 0)
-        if not mine.any():
-            continue
-        players, places = np.unique(read.fives[mine], return_inverse=True)
-        places = places.reshape(-1, ON_THE_FLOOR)
-        prior = np.full(len(players), EVEN)
-        fitted = fit_strengths(
-            places, read.ended[mine], np.ones(places.shape), prior, _STRENGTH_K, _SETTLED
-        ).strength
-        of = dict(zip(players.tolist(), fitted.tolist(), strict=True))
-        for place in np.flatnonzero(rows.own[:, 1] == season):
-            strengths[place] = of.get(int(rows.own[place, 0]), EVEN)
-    return strengths
+    of = strengths_by_season(asked)
+    return np.array([of.get((int(player), int(season)), EVEN) for player, season in rows.own], dtype=float)
 
 
 def load_of(asked: Asked, rows: Rows) -> np.ndarray:

@@ -32,6 +32,7 @@ from tests.features.helpers import (
     add_lineup_row,
     add_override,
     add_player_game,
+    add_player_stat,
     add_referee,
     add_roster_spell,
     add_stint,
@@ -127,6 +128,26 @@ def test_a_crew_known_at_the_cutoff_is_read_and_one_a_second_later_is_not(paths:
     assert known_rows(paths, cutoff, sql) == [(48, "crew_chief", False)]
     assert known_rows(paths, cutoff + SECOND, sql) == [(48, "crew_chief", False), (23, "crew_chief", False)]
     assert known_rows(paths, cutoff - SECOND, sql) == []
+
+
+def test_a_tracking_number_is_read_once_its_games_result_is_known(paths: Paths) -> None:
+    add_game(paths, "0022500610", date(2026, 1, 19), LAKERS, CELTICS)
+    add_game(paths, "0022500620", GAME_DAY, KNICKS, CELTICS, tip_hour=13)
+    add_player_stat(paths, "0022500610", 2544, "touches", 81.0)
+    add_player_stat(paths, "0022500610", 2544, "deflections", 3.0, group="hustle")
+    add_player_stat(paths, "0022500620", 1628369, "touches", 70.0)
+    sql = """
+        SELECT game_id, season, game_date, player_id, stat_group, stat_name, value
+        FROM known_player_stats ORDER BY game_id, stat_name
+    """
+    night_before = [
+        ("0022500610", 2025, date(2026, 1, 19), 2544, "hustle", "deflections", 3.0),
+        ("0022500610", 2025, date(2026, 1, 19), 2544, "tracking", "touches", 81.0),
+    ]
+    # At 5:00 PM on the 20th the afternoon's game is played, and its result isn't known until the
+    # day after.
+    assert known_rows(paths, eastern(GAME_DAY, 17), sql) == night_before
+    assert len(known_rows(paths, eastern(date(2026, 1, 21), 9), sql)) == 3
 
 
 def test_a_stint_is_read_once_its_games_result_is_known(paths: Paths) -> None:

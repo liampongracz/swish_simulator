@@ -133,7 +133,10 @@ heights add to the players' own shares of a rebound, which `swish backtest sizes
 2.3 also has lineup pace (F8): what the five on offense add to how long a chance takes, beyond
 their team's pace, which `swish backtest lineup-pace` scores. Step 2.6a also has the referee
 crew (G5): what tonight's officials add to the shooting fouls and to the fouls not on a shot,
-beyond what the teams and the players would draw, which `swish backtest referees` scores. Step 2.4a is the first of the five on defense: each defender's steals
+beyond what the teams and the players would draw, which `swish backtest referees` scores. Step
+2.5 also has ball handling (C11): each player's touches from the tracking box scores, and how far
+the chances lean to the ball handlers of a five that is short of its usual touches, which `swish
+backtest handling` scores. Step 2.4a is the first of the five on defense: each defender's steals
 (D4) and the shooting fouls he commits (D7), which say who stole the ball and who was charged, and
 move the chance of a steal and of a shooting foul for the five on the floor. Step 2.4b adds what
 a defender does to where the opponents shoot from and to their shots at the rim: rim deterrence
@@ -450,6 +453,7 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish backtest sizes --from 2024-10-22 --to 2025-04-13` | Scores rebounding size (F5): whether each rebounded miss went to the offense, with the ten players' rebounding shares alone and with what the two fives' combined rebounding and heights add, over every miss and over the fives that have seldom played together |
 | `uv run swish backtest lineup-pace --from 2024-10-22 --to 2025-04-13` | Scores lineup pace (F8): how many seconds each first chance took, with the two teams' pace alone and with what the five on offense adds, over every first chance and over the fives that have seldom played together |
 | `uv run swish backtest referees --from 2024-10-22 --to 2025-04-13` | Scores the referee crew (G5): whether each try drew a shooting foul, by log loss, and how many fouls not on a shot each team drew, with the players and the defending team alone and with what the game's officials add |
+| `uv run swish backtest handling --from 2024-10-22 --to 2025-04-13` | Scores ball handling (C11): which of the five ended each chance, by log loss, with the five's usage strengths alone and with the lean toward its ball handlers, over every chance and over the fives that have seldom played together |
 | `uv run swish backtest stage-2 --from 2024-10-22 --to 2025-04-13` | Runs every backtest of stage 2 in turn, each as its own command would, and prints each one's output under its name. One that stops says why and the rest still run. `--only` names some of them |
 | `uv run swish archive status` | Where the raw archive is, and the files for each source and endpoint. In dev it is the live archive, and `--scratch` shows dev's own |
 | `uv run swish archive ls` and `show` | Lists archive files, and prints one unzipped. `--scratch` in dev looks in dev's own archive |

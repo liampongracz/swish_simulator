@@ -26,6 +26,7 @@ from swish.features import closing as closing
 from swish.features import defenders as defenders
 from swish.features import fouls as fouls
 from swish.features import game_context as game_context
+from swish.features import handling as handling
 from swish.features import lineup_pace as lineup_pace
 from swish.features import lineups as lineups
 from swish.features import minutes as minutes

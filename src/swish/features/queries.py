@@ -179,6 +179,21 @@ _PLAYER_GAMES = KnownView(
     """,
 )
 
+_PLAYER_STATS = KnownView(
+    "known_player_stats",
+    "What the tracking and hustle box scores measured of each player in each game in known_games: one "
+    "row for each statistic, such as touches or passes, for a player who played. A statistic that "
+    "wasn't measured has no row.",
+    """
+    CREATE OR REPLACE TEMP VIEW known_player_stats AS
+    SELECT
+        stats.game_id, games.season, games.season_type, games.game_date, stats.player_id,
+        stats.stat_group, stats.stat_name, stats.value
+    FROM core.player_game_stats AS stats
+    JOIN known_games AS games ON games.game_id = stats.game_id
+    """,
+)
+
 _STINTS = KnownView(
     "known_stints",
     "Each stretch of a game in known_games with the same ten players on the floor: the two fives, and "
@@ -394,6 +409,7 @@ KNOWN_VIEWS: tuple[KnownView, ...] = (
     _GAMES,
     _TEAM_GAMES,
     _PLAYER_GAMES,
+    _PLAYER_STATS,
     _STINTS,
     _CHANCES,
     _FOULS,
@@ -2160,6 +2176,53 @@ LEAGUE_OTHER_FOULS = f"""
         AND {fouls_counted("$4", "$5")}
 """
 
+# C11. A player's touches and passes in each game the cameras counted them in.
+_TOUCHED = """
+    SELECT
+        game_id, player_id,
+        max(value) FILTER (WHERE stat_name = 'touches') AS touches,
+        max(value) FILTER (WHERE stat_name = 'passes') AS passes
+    FROM known_player_stats
+    WHERE stat_group = 'tracking' AND stat_name IN ('touches', 'passes')
+    GROUP BY game_id, player_id
+"""
+
+# C11. What the cameras counted of each player of a game's two rosters in each game he played of
+# some seasons, the preseason's left out, oldest first: his team tonight, the season, his seconds,
+# his touches and his passes. A game with no count of his touches is left out. The parameters are
+# the game, and the first and last season.
+TOUCHES_OF_ROSTERS = f"""
+    SELECT roster.team_id, roster.player_id, line.season, line.seconds, touched.touches, touched.passes
+    FROM known_schedule AS game
+    JOIN known_rosters AS roster ON roster.team_id IN (game.home_team_id, game.away_team_id)
+    JOIN known_player_games AS line ON line.player_id = roster.player_id
+    JOIN ({_TOUCHED}) AS touched ON touched.game_id = line.game_id AND touched.player_id = line.player_id
+    WHERE game.game_id = ?
+        AND line.season BETWEEN ? AND ?
+        AND line.season_type <> 'preseason'
+        AND line.seconds > 0
+        AND touched.touches IS NOT NULL
+    ORDER BY roster.team_id, roster.player_id, line.game_date, line.game_id
+"""
+
+# C11. The same of every player over each of some seasons before a day, added up: the player, the
+# season, his seconds, his touches and his passes. The parameters are the first and last season
+# and the day.
+TOUCH_TOTALS = f"""
+    SELECT
+        line.player_id, line.season, sum(line.seconds), sum(touched.touches),
+        sum(coalesce(touched.passes, 0))
+    FROM known_player_games AS line
+    JOIN ({_TOUCHED}) AS touched ON touched.game_id = line.game_id AND touched.player_id = line.player_id
+    WHERE line.season BETWEEN ? AND ?
+        AND line.season_type <> 'preseason'
+        AND line.game_date < ?
+        AND line.seconds > 0
+        AND touched.touches IS NOT NULL
+    GROUP BY line.player_id, line.season
+    ORDER BY line.player_id, line.season
+"""
+
 # The players on the two rosters of a game, as they were known at the cutoff.
 ROSTERS_OF = """
     SELECT roster.team_id, roster.player_id
@@ -2404,6 +2467,11 @@ FORGET: tuple[Forget, ...] = (
         worked_out=("rest_days", "is_back_to_back", "travel_miles", "tz_shift_hours"),
     ),
     Forget("core.player_games", "No player has a line in such a game.", gone=_OF_A_LATER_GAME),
+    Forget(
+        "core.player_game_stats",
+        "No player has a tracking or hustle number in such a game.",
+        gone=_OF_A_LATER_GAME,
+    ),
     Forget("core.stints", "No stint of such a game was played yet.", gone=_OF_A_LATER_GAME),
     Forget("core.possessions", "No possession of such a game was played yet.", gone=_OF_A_LATER_GAME),
     Forget("core.chances", "No chance of such a game was played yet.", gone=_OF_A_LATER_GAME),

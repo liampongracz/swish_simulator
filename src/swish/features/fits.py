@@ -595,6 +595,64 @@ def slope(
     return round(fitted, DECIMALS) + 0.0
 
 
+def tilt(shares: np.ndarray, along: np.ndarray, counts: np.ndarray, k: float) -> float:
+    """Fit how a choice among a few leans with one number: in each row one of several is chosen,
+    each with a share to start from, and the chance of each is its share times e to the power of
+    a slope times its own number of ``along``, over the sum of that across the row. The slope is
+    pulled toward zero about as hard as ``k`` more choices saying it is zero.
+
+    ``shares``, ``along`` and ``counts`` each have a row for each group of choices alike and a
+    column for each thing that can be chosen: its share, its number, and how many times it was.
+    A row's shares needn't add to 1. The penalty is k times the mean, over the choices, of how far
+    the numbers in a row are spread under its shares, so a slope read from n choices keeps about n
+    over n + k of itself. The slope comes back kept to ``DECIMALS`` places, and is 0 where the
+    numbers don't vary within any row.
+
+    Raises FeatureError if the arrays differ in shape, a share isn't above 0, a count is below 0,
+    or k isn't above 0.
+    """
+    start, x, chosen = (np.asarray(rows, dtype=float) for rows in (shares, along, counts))
+    if not start.shape == x.shape == chosen.shape or start.ndim != 2:
+        raise FeatureError(
+            f"tilt was handed shares of shape {start.shape}, numbers of shape {x.shape} and counts of "
+            f"shape {chosen.shape}. It takes a row for each group and a column for each choice in all "
+            "three."
+        )
+    if np.any(start <= 0) or np.any(chosen < 0):
+        raise FeatureError("tilt was handed a share that isn't above 0, or a count below 0.")
+    if not k > 0:
+        raise FeatureError(f"tilt was handed a k of {k:g}. It is above 0.")
+    each = chosen.sum(axis=1)
+    total = float(each.sum())
+    if total <= 0:
+        return 0.0
+    logged = np.log(start)
+    happened = float((chosen * x).sum())
+
+    def lean_at(fitted: float) -> tuple[float, float]:
+        scores = logged + fitted * x
+        chance = np.exp(scores - scores.max(axis=1, keepdims=True))
+        chance /= chance.sum(axis=1, keepdims=True)
+        mean = (chance * x).sum(axis=1)
+        spread = (chance * x * x).sum(axis=1) - mean * mean
+        return float((each * mean).sum()), float((each * spread).sum())
+
+    _, flat = lean_at(0.0)
+    if flat <= 0:
+        return 0.0
+    pull = k * flat / total
+    fitted = 0.0
+    for _ in range(_NEWTON_STEPS):
+        expected, bend = lean_at(fitted)
+        step = (happened - expected - pull * fitted) / (bend + pull)
+        # The likelihood bends one way only, so a step held to a fixed size can't run away.
+        step = min(max(step, -_MOST_STEP), _MOST_STEP)
+        fitted += step
+        if abs(step) < 1e-10:
+            break
+    return round(fitted, DECIMALS) + 0.0
+
+
 def sample(weights: Sequence[float], k: float) -> float:
     """The effective number of observations behind one column's effect: those of its own rows, by
     their weights, with the penalty counted as ``k`` more of weight 1. It is ``shrink``'s sample."""

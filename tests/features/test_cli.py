@@ -137,6 +137,7 @@ def test_the_leaks_command_says_what_it_took_out_and_that_no_feature_changed(pat
         "  core.games                    1 emptied",
         "  core.team_games               2 emptied",
         "  core.player_games             nothing later",
+        "  core.player_game_stats        nothing later",
         "  core.stints                   nothing later",
         "  core.possessions              nothing later",
         "  core.chances                  nothing later",
