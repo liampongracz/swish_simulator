@@ -129,7 +129,11 @@ a defender does to where the opponents shoot from and to their shots at the rim:
 (D1), rim accuracy allowed (D2) and three-point deterrence (D5), each his effect in one regression
 of the league's shots on the shooter and the five defenders. The five's effects add up and move the
 shooter's own zone and his make at the rim. `swish backtest draws` scores the five on defense after
-its ten draws. Steps 2.2b, 2.2c, 2.3a and 2.4 haven't been run on real seasons yet.
+its ten draws. Step 2.1a has its first part, the rotation templates: each team's past rotations
+on the half-minute grid and who comes on for whom (B13), weighed, edited for who is in uniform
+and fitted to each player's minutes, which `swish backtest rotation` scores on who is on the floor
+at each half minute. Steps 2.2b, 2.2c, 2.3a and 2.4 haven't been run on real seasons yet, and nor
+has 2.1a.
 
 The backtest has its first slice (step FB4): it walks past dates one at a time, each projected from what
 was known at the cutoff, scores the naive references, and compares two versions by resampling game
@@ -403,6 +407,7 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish backtest availability --from 2024-10-22 --to 2025-04-13` | Scores each rostered player's chance of playing over those dates by log loss, a step at a time from one league rate to the full regression, with tables of the chances given against how often those players were available. Reads the working copy too |
 | `uv run swish backtest tune I1 --from 2022-10-18 --to 2025-04-13 --k 8,15,30` | Scores the baseline under each setting of one feature's numbers and lists them from the best. `--half-life` and `--set name=values` give the other numbers to try, and `--draw make` or another draw scores a draw of a chance in place of the baseline. Changes nothing |
 | `uv run swish backtest tendencies --from 2024-10-22 --to 2025-04-13` | Scores each team's pace on offense and on defense and how often it runs, built as known before each game, against the league's for every team: the seconds its possessions took by absolute error, and whether each possession won in play was in transition by log loss |
+| `uv run swish backtest rotation --from 2024-10-22 --to 2025-04-13` | Scores who is on the floor at each half minute from each team's rotation templates, built as known before each game for the players who were in uniform, against every step alike and against the same rotations as they were played, with the realism checks and how far the templates' minutes are from stage 1's |
 | `uv run swish archive status` | Where the raw archive is, and the files for each source and endpoint. In dev it is the live archive, and `--scratch` shows dev's own |
 | `uv run swish archive ls` and `show` | Lists archive files, and prints one unzipped. `--scratch` in dev looks in dev's own archive |
 | `uv run swish archive sync` | Adds a manifest row for every archive file that lacks one. `--dry-run` changes nothing. In dev it fills dev's database from the live archive, and `--rebuild` first empties dev's list of files, which may still hold dev's own from before |

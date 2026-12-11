@@ -28,6 +28,7 @@ from swish.features import minutes as minutes
 from swish.features import offense as offense
 from swish.features import player_profile as player_profile
 from swish.features import queries
+from swish.features import rotations as rotations
 from swish.features import shares as shares
 from swish.features import team_strength as team_strength
 from swish.features import tendencies as tendencies

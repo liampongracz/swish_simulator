@@ -1716,6 +1716,36 @@ DRAFTS_OF_ROSTERS = """
     ORDER BY roster.team_id, roster.player_id
 """
 
+# B13. Every stint of the regulation of two teams' finished games of some seasons, the preseason's
+# left out, in the order they were played: the game, its season and day, the home team and the
+# visitor, how far apart it ended, when the stint started and ended in seconds from the tip, and
+# the two fives. The parameters are the first and last season, the two teams, and the seconds of
+# regulation.
+ROTATION_STINTS = """
+    SELECT
+        stints.game_id, stints.season, stints.game_date, games.home_team_id, games.away_team_id,
+        abs(games.home_score - games.away_score) AS margin, stints.start_seconds, stints.end_seconds,
+        stints.home_player_ids, stints.away_player_ids
+    FROM known_stints AS stints
+    JOIN known_games AS games ON games.game_id = stints.game_id
+    WHERE stints.season BETWEEN $1 AND $2
+        AND stints.season_type <> 'preseason'
+        AND (games.home_team_id IN ($3, $4) OR games.away_team_id IN ($3, $4))
+        AND stints.start_seconds < $5
+    ORDER BY stints.game_date, stints.game_id, stints.seq
+"""
+
+# B13. Who was available in each of the same games: the game, the team and the player.
+ROTATION_AVAILABLE = f"""
+    SELECT line.game_id, line.team_id, line.player_id
+    FROM known_player_games AS line
+    WHERE line.season BETWEEN $1 AND $2
+        AND line.season_type <> 'preseason'
+        AND line.team_id IN ($3, $4)
+        AND {was_available("line")}
+    ORDER BY line.game_id, line.team_id, line.player_id
+"""
+
 # The players on the two rosters of a game, as they were known at the cutoff.
 ROSTERS_OF = """
     SELECT roster.team_id, roster.player_id

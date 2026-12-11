@@ -251,6 +251,21 @@ NIGHTS_PLAYED = f"""
     ORDER BY game.game_date, game.tip_at, game.game_id, line.team_id, line.player_id
 """
 
+# The rotations that were played. This statement is run through the feature builder's reader, opened
+# the day after the games, as the draws' is. It gives every stint of the regulation of the games
+# named, in the order they were played: the game, the home team and the visitor, when the stint
+# started and ended in seconds from the tip, and the two fives. The parameters are the games and the
+# seconds of regulation.
+ROTATIONS_PLAYED = """
+    SELECT
+        stints.game_id, games.home_team_id, games.away_team_id, stints.start_seconds, stints.end_seconds,
+        stints.home_player_ids, stints.away_player_ids
+    FROM known_stints AS stints
+    JOIN known_games AS games ON games.game_id = stints.game_id
+    WHERE stints.game_id IN (SELECT unnest($1)) AND stints.start_seconds < $2
+    ORDER BY stints.game_id, stints.seq
+"""
+
 # The draws of a chance. This one statement is run through the feature builder's reader, opened the
 # day after the games, and names its view of the chances: who ended a chance, what a transition
 # chance is and what is left out are then said once, in swish.features.queries, for the rates and

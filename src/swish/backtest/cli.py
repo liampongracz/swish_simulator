@@ -88,6 +88,16 @@ from swish.backtest.ranges import (
     minutes_played,
     thirds,
 )
+from swish.backtest.rotation import (
+    AS_PLAYED,
+    CHECKS,
+    FLAT,
+    FLOOR,
+    PLAYED,
+    STAGE_1,
+    rotation_registry,
+    walk_rotations,
+)
 from swish.backtest.scoring import (
     Compared,
     Scored,
@@ -1583,6 +1593,96 @@ def _tune_by_draw(
             f"The best of {len(settings):,} settings looks better than it is. Change the registry only for "
             "one that is better in nearly every resample and whose neighbours in the list agree with it."
         )
+
+
+@app.command("rotation")
+def rotation_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score who is on the floor at each half minute, from each team's rotation templates.
+
+    This is step 2.1a of the minutes and rotation model. For each team of each finished regular
+    season game from --from to --to, its past rotations (B13) are weighed, edited for the players
+    who were in uniform and fitted to their minutes, from what was known at the run's cutoff. Each
+    player in uniform then has a chance of being on the floor at each half-minute step of
+    regulation, and it is scored by log loss against whether he was, beside two references: every
+    step alike, which knows a player's minutes and nothing of when he plays them, and the same
+    rotations as they were played, with nobody replaced and no minutes fitted.
+
+    The players in uniform are those who were available in the box score, so this scores the
+    rotation and not the roster. Nothing answers the game yet: a blowout, foul trouble and a close
+    finish are later steps, and overtime isn't scored.
+
+    The realism checks follow: how long the starting five played together, how long each pair of
+    teammates shared the floor, how often a player came on and how long a spell lasted, in the
+    templates and in what was played. Last is how far each player's minutes in the templates are
+    from stage 1's, which the two stages must agree on, and from what he played.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    registry = rotation_registry(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        rotated = walk_rotations(db, start, end, _run(run), registry, holdout=holdout)
+    typer.echo(
+        f"Scored the rotations of {rotated.teams:,} teams in {rotated.games:,} games on {rotated.dates:,} "
+        f"dates, {start} to {end}, each as known at the {rotated.run} run and with who was in uniform known."
+    )
+    typer.echo(
+        "Log loss on whether each player in uniform was on the floor at each half minute of regulation, "
+        f"each chance held {FLOOR:.0%} from none and from certain. The edited templates are set against "
+        "two references. Lower is better:"
+    )
+    for group, losses in rotated.losses.items():
+        typer.echo(f" {'Every team-game' if group == 'all' else 'Where ' + group}:")
+        for other in (FLAT, AS_PLAYED):
+            compared = losses[other].compared()
+            if compared is None:
+                typer.echo(f"  {other:<26}nothing to score.")
+                continue
+            typer.echo(
+                f"  {other:<26}{compared.rows:>11,} scored. Reference {compared.old:.4f}, templates "
+                f"{compared.new:.4f}: {compared.difference:+.4f} ({compared.low:+.4f} to "
+                f"{compared.high:+.4f} in 90% of resamples of the dates). Better in {compared.wins:.1%} "
+                "of them."
+            )
+    typer.echo(f" By quarter, against {FLAT}:")
+    for quarter, draw in enumerate(rotated.by_quarter, start=1):
+        compared = draw.compared()
+        if compared is not None:
+            typer.echo(
+                f"  quarter {quarter}  reference {compared.old:.4f}, templates {compared.new:.4f}: "
+                f"{compared.difference:+.4f}. Better in {compared.wins:.1%} of resamples."
+            )
+    typer.echo("The realism checks, for each team-game on average:")
+    typer.echo(f"  {'':<44}{'templates':>10}{'played':>10}{'apart':>10}")
+    for check in CHECKS:
+        measure = rotated.checks[check]
+        if measure.rows:
+            rows = measure.rows
+            typer.echo(
+                f"  {check:<44}{measure.templates / rows:>10.2f}{measure.played / rows:>10.2f}"
+                f"{measure.apart / rows:>10.2f}"
+            )
+    typer.echo("A player's minutes in regulation, and how far apart the two are for a player on average:")
+    for ours, theirs, name in (
+        ("the templates", STAGE_1, STAGE_1),
+        ("the templates", PLAYED, PLAYED),
+        ("stage 1's minutes", PLAYED, FLAT),
+    ):
+        measure = rotated.minutes[name]
+        if measure.rows:
+            typer.echo(f"  {ours} and {theirs}: {measure.apart / measure.rows:.2f} minutes apart.")
+    typer.echo(
+        f"{rotated.without_stints:,} teams' games had no whole rotation loaded, and "
+        f"{rotated.without_library:,} had no rotation of their own to start from. Neither is scored."
+    )
 
 
 @app.command("tune")
