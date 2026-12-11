@@ -346,6 +346,7 @@ def test_every_statement_a_feature_runs_names_only_the_readers_views() -> None:
     parts = {"_EXACT_LEVELS", "A_FOULED_MISS", "A_REBOUND", "A_SHOT", "ENDED_BY_SOMEBODY", "IN_TRANSITION"}
     parts |= {"RIM", "A_FIRST_CHANCE", "WON_IN_PLAY", "A_TRY", "A_FOUL_CHARGED", "AN_OTHER_FOUL"}
     parts |= {"AN_OFFENSIVE_FOUL", "A_DEAD_TURNOVER"}
+    parts |= {"_A_SLOW_SHOT", "_ZONES_IN"}
     statements = {
         name: value
         for name, value in vars(queries).items()

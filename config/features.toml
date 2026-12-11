@@ -24,7 +24,7 @@
 # only words does not. `swish features registry` shows the ID this file makes.
 
 # What changed from the registry before. It is written beside the feature set in model.feature_sets.
-description = "Step 2.6a added, at stage 2: other fouls drawn (C6), each player's fouls not on a shot drawn over his team's chances while he was on the floor, with the league's such fouls for each chance, the share of chances that end at the line with no shooting foul and the share that end with the offense's own foul. D7 gained its other half, the fouls not on a shot a player is charged with, which raised it to version 2, and then the share of a player's turnovers nobody stole that were his own offensive foul, which raises it to version 3. Step 2.6b's first part added, at stage 2: the game-to-game swing (C13), how far apart a player's nights are in usage and in accuracy beyond what chance alone produces, with the league's. Nothing else changed."
+description = "Step 2.6a added, at stage 2: other fouls drawn (C6), each player's fouls not on a shot drawn over his team's chances while he was on the floor, with the league's such fouls for each chance, the share of chances that end at the line with no shooting foul and the share that end with the offense's own foul. D7 gained its other half, the fouls not on a shot a player is charged with, which raised it to version 2, and then the share of a player's turnovers nobody stole that were his own offensive foul, which raises it to version 3. Step 2.6b's first part added, at stage 2: the game-to-game swing (C13), how far apart a player's nights are in usage and in accuracy beyond what chance alone produces, with the league's. Step 2.5's first part added, at stage 2: the usage sum (F1), what the sum of a five's usage strengths does to a player's shot zone, his makes and his turnovers for each 1 it is above the sum he usually plays in, and spacing (F2), each player's made threes for each attempt, what his four teammates' usually add up to, and what the spacing around him does to his shot zone and his makes. Nothing else changed."
 
 [features.A1]
 name = "Injury status"
@@ -1313,6 +1313,62 @@ models = ["minutes"]
 [features.E6.tuned]
 # A player benched in the fourth quarter comes back with this many minutes left. A starting value.
 late_minutes = 5
+
+[features.F1]
+name = "Usage sum"
+stage = 2
+definition = """
+What the sum of a five's usage strengths (C1) does to the player who ends a chance: for each of \
+five things, how far the log odds move for each 1 the five's sum is above the sum the player \
+usually plays in. The five are whether his attempt in the half court is a three, whether his two \
+is at the rim, whether his attempt at the rim that draws no foul goes in, whether one from \
+elsewhere does, and whether the chance he ends is a turnover. Each is one slope fitted across the \
+league on this season and last as of the latest Monday, on top of each player's own rate of a \
+season, from how he did beside different teammates within it, and pulled toward nothing. With \
+them is the weight the possession model gives the slopes. The sum itself is worked out by the \
+model for the five on the floor. Heaves, garbage time and the preseason are left out."""
+purpose = """
+Beside four players who seldom shoot, a player has to end more chances than he is used to. A role \
+player asked to create when a star sits should be less accurate and lose the ball more, and the \
+slopes say by how much."""
+sources = ["known_chances"]
+window = "This season and the one before, every chance alike"
+prior = "No effect."
+# A slope is pulled toward nothing by this many tries. A starting value.
+k = 5000
+models = ["possession"]
+
+[features.F1.tuned]
+# How much of the slopes the possession model uses: 0 is none of them and 1 all. A starting value.
+lineup_weight = 1.0
+
+[features.F2]
+name = "Spacing"
+stage = 2
+definition = """
+For each player on either team's roster: the threes he made for each field goal attempt that drew \
+no foul this season, which is his three-point attempt rate times his accuracy, pulled toward the \
+league's, and the sum of that over his four teammates, averaged over the chances he ended this \
+season: the room his rates were earned in. With them, for each of four things, how far the log \
+odds move for each 1 the room around him is above his usual: whether his attempt in the half \
+court is a three, whether his two is at the rim, whether his attempt at the rim that draws no \
+foul goes in, and whether one from elsewhere does. Each is one slope fitted across the league on \
+this season and last as of the latest Monday, on top of each player's own rate of a season and of \
+the usage load's part (F1), and pulled toward nothing. With them is the weight the possession \
+model gives the slopes. Heaves, garbage time and the preseason are left out."""
+purpose = """
+With shooters around him the lane is open: a player should get to the rim more and finish better \
+there. Beside four who can't shoot, the defense can sit in the paint."""
+sources = ["known_schedule", "known_rosters", "known_chances"]
+window = "This season and the one before, every chance alike"
+prior = "No effect."
+# A slope is pulled toward nothing by this many tries. A starting value.
+k = 5000
+models = ["possession"]
+
+[features.F2.tuned]
+# How much of the slopes the possession model uses: 0 is none of them and 1 all. A starting value.
+lineup_weight = 1.0
 
 [features.G1]
 name = "Rest"

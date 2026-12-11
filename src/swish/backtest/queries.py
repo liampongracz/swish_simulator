@@ -371,6 +371,24 @@ CLEAN_SHOTS_PLAYED = f"""
     ORDER BY chance.game_id, chance.player_id
 """
 
+# The five on offense. Through the feature builder's reader, opened at a walk's first cutoff: how
+# many chances each five had ended together on offense before the walk's first date, in the seasons
+# named, counted as CHANCES_PLAYED counts them. The five is sorted. The parameters are the first
+# season and the last, the walk's first date, and the margin and the seconds of the garbage-time
+# rule.
+FIVES_TOGETHER = f"""
+    SELECT list_sort(chance.offense_player_ids), count(*)
+    FROM known_chances AS chance
+    WHERE chance.season BETWEEN $1 AND $2
+        AND chance.season_type <> 'preseason'
+        AND chance.game_date < $3
+        AND len(chance.offense_player_ids) = 5
+        AND {ENDED_BY_SOMEBODY}
+        AND {counted("$4", "$5")}
+    GROUP BY 1
+    ORDER BY 1
+"""
+
 # The draws of a chance. This one statement is run through the feature builder's reader, opened the
 # day after the games, and names its view of the chances: who ended a chance, what a transition
 # chance is and what is left out are then said once, in swish.features.queries, for the rates and

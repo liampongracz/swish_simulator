@@ -1265,13 +1265,14 @@ CHANCES_ENDED_BY_FIVES = f"""
 """
 
 
-def clean_by_zone() -> str:
+def clean_by_zone(where: str = "") -> str:
     """For some field goal attempts that drew no foul, by zone: how many there were and how many
-    went in."""
+    went in. ``where`` is a test put before each zone's, ending in AND, for a statement whose rows
+    aren't all such attempts."""
     counts = []
     for zone in SHOT_ZONES:
-        counts.append(f"count(*) FILTER (chance.zone = '{zone}')")
-        counts.append(f"count(*) FILTER (chance.zone = '{zone}' AND chance.is_made)")
+        counts.append(f"count(*) FILTER ({where}chance.zone = '{zone}')")
+        counts.append(f"count(*) FILTER ({where}chance.zone = '{zone}' AND chance.is_made)")
     return ",\n        ".join(counts)
 
 
@@ -1294,6 +1295,43 @@ CLEAN_SHOTS_BY_GAME = f"""
         AND {counted("$4", "$5")}
     GROUP BY chance.player_id, chance.season, chance.game_id
     ORDER BY chance.player_id, chance.season, chance.game_id
+"""
+
+# F1 and F2. What each player did with the chances he ended beside each four teammates, over the
+# games of some seasons before a day, the preseason's left out: the season, the five on offense
+# from the lowest id up, the player, the chances he ended and how many were turnovers, his field
+# goal attempts in the half court, how many of those were threes and how many at the rim, and for
+# each zone his attempts that drew no foul and how many went in. A chance with other than five on
+# offense, or ended by a player not among them, is left out, with heaves and garbage time. The
+# parameters are the first and last season, the day, and the margin and the seconds of the
+# garbage-time rule.
+_ZONES_IN = ", ".join(f"'{zone}'" for zone in SHOT_ZONES)
+_A_SLOW_SHOT = f"{A_SHOT} AND chance.zone IN ({_ZONES_IN}) AND NOT {IN_TRANSITION}"
+SHOTS_BY_FIVES = f"""
+    WITH ended AS (
+        SELECT chance.*, list_sort(chance.offense_player_ids) AS five
+        FROM known_chances AS chance
+        WHERE chance.season BETWEEN $1 AND $2
+            AND chance.season_type <> 'preseason'
+            AND chance.game_date < $3
+            AND {ENDED_BY_SOMEBODY}
+            AND chance.player_id IS NOT NULL
+            AND len(list_distinct(chance.offense_player_ids)) = 5
+            AND list_contains(chance.offense_player_ids, chance.player_id)
+            AND {counted("$4", "$5")}
+    )
+    SELECT
+        chance.season, chance.five[1], chance.five[2], chance.five[3], chance.five[4], chance.five[5],
+        chance.player_id,
+        count(*),
+        count(*) FILTER (chance.end_type = 'turnover'),
+        count(*) FILTER ({_A_SLOW_SHOT}),
+        count(*) FILTER ({_A_SLOW_SHOT} AND chance.shot_value = 3),
+        count(*) FILTER ({_A_SLOW_SHOT} AND chance.zone = '{RIM}'),
+        {clean_by_zone(f"{A_SHOT} AND NOT chance.is_shooting_foul AND ")}
+    FROM ended AS chance
+    GROUP BY ALL
+    ORDER BY ALL
 """
 
 # C4, C9, C10, D3, D4, D6 and D7: who is credited beside the player who ended a chance. The zones a

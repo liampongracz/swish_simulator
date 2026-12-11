@@ -81,6 +81,12 @@ from swish.backtest.entry import (
     moved_for_blowouts,
 )
 from swish.backtest.errors import BacktestError
+from swish.backtest.lineups import BOTH as BOTH_PARTS
+from swish.backtest.lineups import LOAD as USAGE_LOAD
+from swish.backtest.lineups import NEW_TOGETHER, far_bands, lineups_registry, walk_lineups
+from swish.backtest.lineups import SPACING as SPACING_AROUND
+from swish.backtest.lineups import VERSIONS as LINEUP_VERSIONS
+from swish.backtest.lineups import WORDS as LINEUP_WORDS
 from swish.backtest.market import closing_lines, scored_lines
 from swish.backtest.other_fouls import BANDS as OTHER_FOUL_BANDS
 from swish.backtest.other_fouls import CHARGED as WHO_IS_CHARGED
@@ -182,6 +188,7 @@ from swish.db import read_copy
 from swish.features import read_registry
 from swish.features.box_rates import AT_A_TIME
 from swish.features.game_context import EFFECTS
+from swish.features.lineups import OUTCOMES as LINEUP_OUTCOMES
 from swish.features.minutes import REGULAR_MINUTES
 from swish.features.rotations import MARGIN_BANDS, MINUTES_LEFT_BANDS, SIDES
 from swish.models import Made
@@ -2220,4 +2227,99 @@ def swings_command(
     typer.echo(
         f"{swung.without_rates:,} games had no rate or no swing yet and {swung.without_chances:,} no "
         "chance loaded."
+    )
+
+
+def _with_the_five(version: str, compared: Compared) -> str:
+    """One line of a score with a part of the five on offense in, against the score without."""
+    return (
+        f"  with {version}: {compared.new:.5f}: {compared.difference:+.5f} ({compared.low:+.5f} to "
+        f"{compared.high:+.5f} in 90% of resamples of the dates). Better in {compared.wins:.1%} of them."
+    )
+
+
+@app.command("lineups")
+def lineups_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score the five on offense: do a player's teammates on the floor move what he does?
+
+    This is the first part of step 2.5 of the possession model. For each finished regular season
+    game from --from to --to, the players' own rates, the defenders' and the two lineup features,
+    the usage load (F1) and spacing (F2), are built from what was known at the run's cutoff, and
+    the game's own chances are then read.
+
+    Five things are scored: whether an attempt in the half court was a three, whether a two was
+    at the rim, whether a shot at the rim that drew no foul went in, whether one from elsewhere
+    did, and whether a chance a player ended was a turnover. Each is scored from the player's own
+    rate with the five defenders in, and then with the usage load in as well, with spacing in,
+    and with both. An adjustment is kept only where it lowers the log loss. The same scores are
+    given once more for the fives that had seldom played together, which is where a player is
+    furthest from what he is used to.
+
+    Under each is how often the thing was expected and how often it happened, by how far the five
+    was from what the player usually has. An adjustment that works brings what was expected
+    closer to what happened in the lines far from the usual.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    registry = lineups_registry(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        scored = walk_lineups(db, start, end, _run(run), registry, holdout=holdout)
+    typer.echo(
+        f"Scored the five on offense on the chances of {scored.games:,} games on {scored.dates:,} dates, "
+        f"{start} to {end}, each as known at the {scored.run} run."
+    )
+    if scored.sloped:
+        typer.echo(
+            f"The slopes the possession model used, averaged over {scored.sloped:,} games: what is added "
+            "to the log odds for each 1 the five is above the player's usual."
+        )
+        typer.echo(f"  {'':<54}{USAGE_LOAD:>16}{SPACING_AROUND:>10}")
+        for place, outcome in enumerate(LINEUP_OUTCOMES):
+            typer.echo(
+                f"  {LINEUP_WORDS[outcome]:<54}{scored.load_slopes[place] / scored.sloped:>+16.3f}"
+                f"{scored.room_slopes[place] / scored.sloped:>+10.3f}"
+            )
+    heading = f"{'rows':>10}{'without':>10}{'with it':>10}{'happened':>10}"
+    for outcome in LINEUP_OUTCOMES:
+        compared = {version: scored.draws[outcome, version].compared() for version in LINEUP_VERSIONS}
+        both = compared[BOTH_PARTS]
+        if both is None:
+            continue
+        typer.echo(
+            f"Whether it was {LINEUP_WORDS[outcome]}, over {both.rows:,} of them. Log loss, lower is "
+            f"better, {both.old:.5f} from the player's own rate with the defenders in:"
+        )
+        for version, one in compared.items():
+            if one is not None:
+                typer.echo(_with_the_five(version, one))
+        seldom = {version: scored.seldom[outcome, version].compared() for version in LINEUP_VERSIONS}
+        new = seldom[BOTH_PARTS]
+        if new is not None:
+            typer.echo(
+                f" on the fives with fewer than {NEW_TOGETHER} earlier chances together, over {new.rows:,} "
+                f"of them, {new.old:.5f} from the player's own rate:"
+            )
+            for version, one in seldom.items():
+                if one is not None:
+                    typer.echo(_with_the_five(version, one))
+        for part in (USAGE_LOAD, SPACING_AROUND):
+            by = scored.by[outcome, part]
+            if not any(cell.rows for cell in by.values()):
+                continue
+            typer.echo(f" by how far {part} was from the player's usual:")
+            typer.echo(f"  {'':<24}{heading}")
+            for name in far_bands():
+                typer.echo(_expected(name, by[name], 24))
+    typer.echo(
+        f"{scored.without_rates:,} games had no rate for the offense and {scored.without_chances:,} no "
+        f"chance loaded. {scored.unplaced:,} chances were left out for who was on the floor."
     )

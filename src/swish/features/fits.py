@@ -497,6 +497,56 @@ def own_effects(
     return {name: round(float(effect), DECIMALS) + 0.0 for name, effect in zip(names, effects, strict=True)}
 
 
+def slope(
+    along: np.ndarray, successes: np.ndarray, trials: np.ndarray, offsets: np.ndarray, k: float
+) -> float:
+    """Fit how the log odds of a success move with one number: the log odds in a row are the row's
+    offset plus a slope times the row's number of ``along``, and the slope is pulled toward zero
+    about as hard as ``k`` more trials saying it is zero.
+
+    A row is a group of ``trials`` alike in the offset and the number, of which ``successes``
+    succeeded. The penalty is k times the mean of p x (1 - p) x the number squared over the trials
+    at their offsets, so a slope read from n trials keeps about n over n + k of itself. The slope
+    comes back kept to ``DECIMALS`` places, and is 0 where the number doesn't vary.
+
+    Raises FeatureError if the arrays differ in length, a row has more successes than trials or
+    fewer than none, or k isn't above 0.
+    """
+    x, won, tried = (np.asarray(rows, dtype=float) for rows in (along, successes, trials))
+    offset = np.asarray(offsets, dtype=float)
+    if not len(x) == len(won) == len(tried) == len(offset):
+        raise FeatureError(
+            f"slope was handed {len(x)} numbers, {len(won)} successes, {len(tried)} trials and "
+            f"{len(offset)} offsets. It takes one of each for each row."
+        )
+    if np.any(won < 0) or np.any(won > tried):
+        raise FeatureError("slope was handed a row with more successes than trials, or fewer than none.")
+    if not k > 0:
+        raise FeatureError(f"slope was handed a k of {k:g}. It is above 0.")
+    total = float(tried.sum())
+    if total <= 0:
+        return 0.0
+
+    def bend_at(fitted: float) -> tuple[np.ndarray, float]:
+        chance = np.exp(-np.logaddexp(0.0, -(offset + fitted * x)))
+        return chance, float(np.sum(tried * chance * (1.0 - chance) * x * x))
+
+    _, flat = bend_at(0.0)
+    if flat <= 0:
+        return 0.0
+    pull = k * flat / total
+    fitted = 0.0
+    for _ in range(_NEWTON_STEPS):
+        chance, bend = bend_at(fitted)
+        step = (float(np.sum((won - tried * chance) * x)) - pull * fitted) / (bend + pull)
+        # The likelihood bends one way only, so a step held to a fixed size can't run away.
+        step = min(max(step, -_MOST_STEP), _MOST_STEP)
+        fitted += step
+        if abs(step) < 1e-10:
+            break
+    return round(fitted, DECIMALS) + 0.0
+
+
 def sample(weights: Sequence[float], k: float) -> float:
     """The effective number of observations behind one column's effect: those of its own rows, by
     their weights, with the penalty counted as ``k`` more of weight 1. It is ``shrink``'s sample."""
