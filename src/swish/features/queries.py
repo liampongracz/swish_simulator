@@ -1235,6 +1235,24 @@ LEAGUE_CHANCE_TOTALS = f"""
     ) AS players
 """
 
+# C2, C5 and C8, for the role prior. The same chances by the player who ended each: the player, and
+# what he did with them, as _chance_counts has them. The parameters are those of
+# LEAGUE_CHANCE_TOTALS.
+CHANCE_TOTALS_BY_PLAYER = f"""
+    SELECT
+        chance.player_id,
+        {_chance_counts()}
+    FROM known_chances AS chance
+    WHERE chance.season BETWEEN $1 AND $2
+        AND chance.season_type <> 'preseason'
+        AND chance.game_date < $3
+        AND chance.player_id IS NOT NULL
+        AND {ENDED_BY_SOMEBODY}
+        AND {counted("$4", "$5")}
+    GROUP BY chance.player_id
+    ORDER BY chance.player_id
+"""
+
 # C7. The free throws the league made and took, by the box scores, over the games of some seasons
 # before a day, the preseason's left out. The parameters are the first and last season and the day.
 LEAGUE_FREE_THROWS = """
@@ -1505,6 +1523,60 @@ LEAGUE_SHARE_TOTALS = f"""
         AND chance.game_date < $3
         AND {ENDED_BY_SOMEBODY}
         AND {counted("$4", "$5")}
+"""
+
+# C4, C9, C10, D3, D4 and D6, for the role prior. The same chances by player: each player with the
+# three sets of counts SHARE_COUNTS_OF_ROSTERS gives, over all of them: of the shots he made, of the
+# chances he was on the floor for on offense, and of those he was on the floor for on defense. The
+# parameters are those of LEAGUE_SHARE_TOTALS.
+SHARE_TOTALS_BY_PLAYER = f"""
+    WITH ended AS (
+        SELECT chance.*
+        FROM known_chances AS chance
+        WHERE chance.season BETWEEN $1 AND $2
+            AND chance.season_type <> 'preseason'
+            AND chance.game_date < $3
+            AND {ENDED_BY_SOMEBODY}
+            AND {counted("$4", "$5")}
+    ),
+    shooter AS (
+        SELECT
+            chance.player_id,
+            {_shooter_counts()}
+        FROM ended AS chance
+        WHERE chance.player_id IS NOT NULL
+        GROUP BY chance.player_id
+    ),
+    offense AS (
+        SELECT
+            on_floor.player_id,
+            {_offense_counts("on_floor.player_id")}
+        FROM ended AS chance, unnest(chance.offense_player_ids) AS on_floor(player_id)
+        GROUP BY on_floor.player_id
+    ),
+    defense AS (
+        SELECT
+            on_floor.player_id,
+            {_defense_counts("on_floor.player_id")}
+        FROM ended AS chance, unnest(chance.defense_player_ids) AS on_floor(player_id)
+        GROUP BY on_floor.player_id
+    )
+    SELECT
+        everyone.player_id,
+        shooter.* EXCLUDE (player_id),
+        offense.* EXCLUDE (player_id),
+        defense.* EXCLUDE (player_id)
+    FROM (
+        SELECT player_id FROM shooter
+        UNION
+        SELECT player_id FROM offense
+        UNION
+        SELECT player_id FROM defense
+    ) AS everyone
+    LEFT JOIN shooter ON shooter.player_id = everyone.player_id
+    LEFT JOIN offense ON offense.player_id = everyone.player_id
+    LEFT JOIN defense ON defense.player_id = everyone.player_id
+    ORDER BY everyone.player_id
 """
 
 # The field goal attempts the defenders' effects are fitted on (D1, D2, D5), counted for each season,

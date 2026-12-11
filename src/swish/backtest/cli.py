@@ -36,6 +36,7 @@ from swish.backtest.draws import (
     ASSIST,
     BLOCK,
     CREDIT_BANDS,
+    DEFENDED,
     DRAWS,
     EVERY,
     FIVE_BANDS,
@@ -51,6 +52,7 @@ from swish.backtest.draws import (
     REBOUNDER,
     REBOUNDS,
     RIM_AGAINST,
+    ROLE_PRIORS,
     STEALER,
     THREES_AGAINST,
     THROUGH,
@@ -72,6 +74,7 @@ from swish.backtest.draws import (
     registry_of,
     walk_draws,
     walk_draws_each,
+    with_role_priors,
 )
 from swish.backtest.entry import (
     ALWAYS,
@@ -2227,6 +2230,59 @@ def swings_command(
     typer.echo(
         f"{swung.without_rates:,} games had no rate or no swing yet and {swung.without_chances:,} no "
         "chance loaded."
+    )
+
+
+@app.command("role-priors")
+def role_priors_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score the role prior: should a player with little behind him start from his role's rates?
+
+    Ten of the rates of a chance have a switch, role_prior: the shot mix, turnovers, shooting
+    fouls drawn, the assisted share, assists, both rebounding shares, blocks, steals and shooting
+    fouls committed. With it on, the oldest layer of a player's rate is pulled toward what the
+    guards, the wings and the bigs do, by how far he is each, in place of the league's rate.
+
+    This walks the finished regular season games from --from to --to once and scores every draw
+    of a chance twice, with the switch off in all ten and with it on in all ten, each player
+    given his own rates as known at the run's cutoff. For each draw it prints the log loss
+    without and with, and the difference with the dates resampled. Most chances are ended by
+    players with a season behind them, whom the switch hardly moves, so a small gain is the most
+    there is to see.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    features = runtime.settings.features
+    registries = [registry_of(with_role_priors(features, on)) for on in (False, True)]
+    with read_copy(runtime.paths) as db:
+        without, with_them = walk_draws_each(db, start, end, _run(run), registries, holdout=holdout)
+    typer.echo(
+        f"Scored the draws of {without.games:,} games on {without.dates:,} dates, {start} to {end}, each "
+        f"as known at the {without.run} run, with the role prior off and on in {', '.join(ROLE_PRIORS)}."
+    )
+    typer.echo("Log loss with each player given his own rates. Lower is better:")
+    for draw in (*DRAWS, *DEFENDED):
+        compared = compare_sums(
+            with_them.draws[draw].players, without.draws[draw].players, with_them.draws[draw].rows
+        )
+        if compared is None:
+            continue
+        typer.echo(
+            f"  {draw}, over {compared.rows:,}: {compared.old:.5f} without, {compared.new:.5f} with: "
+            f"{compared.difference:+.5f} ({compared.low:+.5f} to {compared.high:+.5f} in 90% of resamples "
+            f"of the dates). Better in {compared.wins:.1%} of them."
+        )
+    typer.echo(
+        f"{without.without_rates:,} games had no rate yet, {without.without_shares:,} no share and "
+        f"{without.without_defense:,} no defender's rate."
     )
 
 

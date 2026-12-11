@@ -13,6 +13,7 @@ from swish.backtest.draws import (
     FOUL,
     FREE_THROW,
     MAKE,
+    ROLE_PRIORS,
     THROUGH,
     TURNOVER,
     WHO,
@@ -25,6 +26,7 @@ from swish.backtest.draws import (
     registry_of,
     walk_draws,
     walk_draws_each,
+    with_role_priors,
 )
 from swish.backtest.errors import BacktestError
 from swish.backtest.scoring import PROBABILITY_FLOOR
@@ -390,6 +392,33 @@ def test_the_tune_command_lists_a_features_settings_by_a_draw(earlier: Paths) ->
         run(*asked, "--draw", "turnover", "--k", "1000").splitlines()[-1]
         == "The registry's setting is the best."
     )
+
+
+def test_the_role_prior_is_a_setting_the_tune_command_can_try(earlier: Paths) -> None:
+    run("db", "copy")
+    asked = ("backtest", "tune", "C2", "--from", "2025-01-20", "--to", "2025-01-20")
+    lines = run(*asked, "--draw", "zone", "--set", "role_prior=0,1").splitlines()
+    assert lines[0] == (
+        "Tried 2 settings of C2 over 2025-01-20 to 2025-01-20 at the pre-tip cutoff: 1 games on 1 dates."
+    )
+    assert lines[2].split() == ["role_prior", "log", "loss"]
+    assert sorted(line.split()[0] for line in lines[3:5]) == ["0", "1"]
+
+
+def test_the_role_priors_command_scores_every_draw_with_the_switch_off_and_on(earlier: Paths) -> None:
+    run("db", "copy")
+    lines = run("backtest", "role-priors", "--from", "2025-01-20", "--to", "2025-01-20").splitlines()
+    assert lines[0].startswith("Scored the draws of 1 games on 1 dates, 2025-01-20 to 2025-01-20")
+    assert lines[0].endswith("with the role prior off and on in C2, C4, C5, C8, C9, C10, D3, D4, D6, D7.")
+    assert lines[1] == "Log loss with each player given his own rates. Lower is better:"
+    # No box score says what anybody is, so no role has a rate and the two are one.
+    scored = {line.strip().split(",")[0]: line for line in lines[2:-1]}
+    assert {"who ends it", "turnover", "shot zone", "make or miss"} <= set(scored)
+    assert ": +0.00000 (" in scored["shot zone"]
+    assert lines[-1].startswith("0 games had no rate yet")
+    switched = with_role_priors(repo_registry())
+    assert {switched.features[feature].tuned["role_prior"] for feature in ROLE_PRIORS} == {1.0}
+    assert with_role_priors(switched, on=False).features["C2"].tuned["role_prior"] == 0.0
 
 
 def test_tuning_by_a_draw_says_plainly_what_it_cannot_do(earlier: Paths) -> None:

@@ -31,6 +31,10 @@ built, and 52 features run through them, 26 at stage 1 and 26 more at stage 2:
   rebounding; D3, blocks; D6, defensive rebounding.
 - **The five on defense, at stage 2.** D1, rim deterrence; D2, rim accuracy allowed; D4, forced
   turnovers, the steals; D5, three-point deterrence; D7, fouls committed, the shooting fouls.
+- **The role prior, at stage 2.** Ten of these rates (C2, C4, C5, C8, C9, C10, D3, D4, D6, D7) have a
+  switch, `role_prior`, off until it is scored: with it on, a player's oldest layer is pulled toward
+  what the players of his roles do (P3, P4) in place of the league's rate. The choices are in
+  [the role prior of a chance](../../../docs/decisions/2026-12-11-the-role-prior-of-a-chance.md).
 - **The five on offense, at stage 2.** F1, the usage load of a five; F2, the spacing around a
   player.
 - **A team's tendencies, at stage 2.** E1, pace on offense and on defense; E2, transition

@@ -53,12 +53,15 @@ from swish.features.offense import (
     OFFSEASON_GAMES,
     ON_THE_FLOOR,
     PRIOR_K,
+    ROLE_PRIOR,
     SEASONS,
     ZONES,
+    first_prior,
     garbage_time_rule,
     given_rate,
     k_of,
     over,
+    role_totals,
 )
 from swish.features.tables import Given, Table
 
@@ -202,6 +205,25 @@ def _league(asked: Asked, seasons: int) -> _League:
     return asked.known.weekly(("league share totals", season, seasons), read)
 
 
+def _roles(asked: Asked, seasons: int) -> tuple[_Night, ...] | None:
+    """What the league's players of each role were credited with, over the seasons ``_league``
+    reads and as of the same Monday: one ``_Night`` for the guards, the wings and the bigs, from
+    ``swish.features.offense.role_totals``. None where the entry's ``role_prior`` is off."""
+    if asked.tuned(ROLE_PRIOR) == 0:
+        return None
+    season = asked.game.season
+
+    def read() -> tuple[_Night, ...]:
+        rows = asked.known.rows(
+            queries.SHARE_TOTALS_BY_PLAYER,
+            [season - seasons + 1, season, refit_day(asked.cutoff), *garbage_time_rule()],
+        )
+        width = queries.SHOOTER_COUNTS + queries.OFFENSE_COUNTS + queries.DEFENSE_COUNTS
+        return tuple(_night(season, counts) for counts in role_totals(asked, rows, width))
+
+    return asked.known.weekly(("role share totals", season, seasons), read)
+
+
 def _layers(asked: Asked, nights: Sequence[_Night]) -> tuple[list[_Night], list[_Night], list[float]]:
     """A player's games of last season, those of this one, and this season's recency weights."""
     season = asked.game.season
@@ -231,7 +253,7 @@ class AssistedShares(Table):
     makes: tuple[int, ...]
 
 
-@feature("C4", tuned=(PRIOR_K,))
+@feature("C4", tuned=(PRIOR_K, ROLE_PRIOR))
 def assisted_share(asked: Asked) -> Iterator[Value | Given]:
     """Assisted share (C4): the share of a player's made field goals from each zone that were
     assisted.
@@ -244,9 +266,13 @@ def assisted_share(asked: Asked) -> Iterator[Value | Given]:
 
     The league's shares are the table ``AssistedShares``. A value is missing where the league has
     no make from the zone.
+
+    With ``role_prior`` on, last season's share is pulled toward that of the players of his
+    roles in place of the league's: ``swish.features.offense.first_prior``.
     """
     prior_k, k = asked.tuned(PRIOR_K), fits.penalty_of(asked)
     totals = _league(asked, SEASONS)
+    roles = _roles(asked, SEASONS)
     league = {
         zone: assisted / made for zone, (made, assisted) in zip(ZONES, totals.made, strict=True) if made
     }
@@ -267,7 +293,11 @@ def assisted_share(asked: Asked) -> Iterator[Value | Given]:
             this = tally(
                 [night.made[place][1] for night in now], [night.made[place][0] for night in now], weights
             )
-            rate = layered(league.get(zone), [(last, prior_k), (this, k)])
+            by_role = (
+                None if roles is None else [over(role.made[place][1], role.made[place][0]) for role in roles]
+            )
+            first = first_prior(asked, player_id, league.get(zone), by_role)
+            rate = layered(first, [(last, prior_k), (this, k)])
             yield given_rate(asked, assisted_share_of(zone), rate, team_id, player_id)
 
 
@@ -280,9 +310,14 @@ def _share_on_the_floor(
     """One share for every player on either roster: what he was credited with over his chances on
     the floor in this season's games, the newest counting most, pulled toward his share last
     season by k chances, which is pulled toward the league's by ``prior_k``. ``counts`` names the
-    two counts of a night: his credits and his chances."""
+    two counts of a night: his credits and his chances. With the entry's ``role_prior`` on, last
+    season's is pulled toward the share of the players of his roles in place of the league's."""
     prior_k, k = asked.tuned(PRIOR_K), fits.penalty_of(asked)
     credited, chances = counts
+    roles = _roles(asked, SEASONS)
+    by_role = (
+        None if roles is None else [over(getattr(role, credited), getattr(role, chances)) for role in roles]
+    )
     players = _nights_of_the_day(asked).get(asked.game.game_id, {})
     for (team_id, player_id), nights in sorted(players.items()):
         before, now, weights = _layers(asked, nights)
@@ -292,10 +327,11 @@ def _share_on_the_floor(
         this = tally(
             [getattr(night, credited) for night in now], [getattr(night, chances) for night in now], weights
         )
-        yield given_rate(asked, name, layered(league, [(last, prior_k), (this, k)]), team_id, player_id)
+        first = first_prior(asked, player_id, league, by_role)
+        yield given_rate(asked, name, layered(first, [(last, prior_k), (this, k)]), team_id, player_id)
 
 
-@feature("C9", tuned=(PRIOR_K,))
+@feature("C9", tuned=(PRIOR_K, ROLE_PRIOR))
 def assist_rate(asked: Asked) -> Iterator[Value]:
     """Assist rate (C9): the share of his teammates' made field goals a player assisted while he
     was on the floor.
@@ -316,7 +352,7 @@ def assist_rate(asked: Asked) -> Iterator[Value]:
     yield from _share_on_the_floor(asked, "assist_rate", league, ("assists", "teammates_made"))
 
 
-@feature("C10", tuned=(PRIOR_K,))
+@feature("C10", tuned=(PRIOR_K, ROLE_PRIOR))
 def offensive_rebounding(asked: Asked) -> Iterator[Value]:
     """Offensive rebounding (C10): the share of his team's rebounded misses a player rebounded
     while he was on the floor.
@@ -340,7 +376,7 @@ def offensive_rebounding(asked: Asked) -> Iterator[Value]:
     yield from _share_on_the_floor(asked, "offensive_rebound_share", league, counts)
 
 
-@feature("D6", tuned=(PRIOR_K,))
+@feature("D6", tuned=(PRIOR_K, ROLE_PRIOR))
 def defensive_rebounding(asked: Asked) -> Iterator[Value]:
     """Defensive rebounding (D6): the share of the opponents' rebounded misses a player rebounded
     while he was on the floor.
@@ -379,7 +415,7 @@ class BlockRates(Table):
     misses: tuple[int, ...]
 
 
-@feature("D3", tuned=(*(k_of(zone) for zone in BLOCK_ZONES), OFFSEASON_GAMES))
+@feature("D3", tuned=(*(k_of(zone) for zone in BLOCK_ZONES), OFFSEASON_GAMES, ROLE_PRIOR))
 def blocks(asked: Asked) -> Iterator[Value | Given]:
     """Blocks (D3): how often a player blocks an opponent's missed field goal from each zone while
     he is on the floor.
@@ -394,10 +430,15 @@ def blocks(asked: Asked) -> Iterator[Value | Given]:
     It is for each miss and not for each attempt, as the catalog has it: the possession model
     draws the make first, and then whether the miss was blocked. The league's rates are the table
     ``BlockRates``. A value is missing where the league has no miss from the zone.
+
+    With ``role_prior`` on, it is pulled toward the rate of the players of his roles in place of
+    the league's: ``swish.features.offense.first_prior``. A big blocks several times the shots a
+    guard does.
     """
     season, half_life = asked.game.season, asked.settings.half_life_games
     ks = [asked.tuned(k_of(zone)) for zone in BLOCK_ZONES]
     totals = _league(asked, ACCURACY_SEASONS)
+    roles = _roles(asked, ACCURACY_SEASONS)
     league = {
         zone: blocked / (ON_THE_FLOOR * missed)
         for zone, (missed, blocked) in zip(BLOCK_ZONES, totals.blocks, strict=True)
@@ -420,7 +461,12 @@ def blocks(asked: Asked) -> Iterator[Value | Given]:
                 [night.blocks[place][0] for night in nights],
                 weights,
             )
-            prior = league.get(zone)
+            by_role = (
+                None
+                if roles is None
+                else [over(role.blocks[place][1], role.blocks[place][0]) for role in roles]
+            )
+            prior = first_prior(asked, player_id, league.get(zone), by_role)
             rate: Estimate | None = shrink(counted, prior, ks[place]) if prior is not None else None
             yield given_rate(asked, block_rate_of(zone), rate, team_id, player_id)
 
@@ -432,7 +478,7 @@ def blocks(asked: Asked) -> Iterator[Value | Given]:
 LINEUP_WEIGHT = "lineup_weight"
 
 
-@feature("D4", tuned=(OFFSEASON_GAMES, LINEUP_WEIGHT))
+@feature("D4", tuned=(OFFSEASON_GAMES, LINEUP_WEIGHT, ROLE_PRIOR))
 def forced_turnovers(asked: Asked) -> Iterator[Value]:
     """Forced turnovers (D4): how often a player steals the ball while he is on the floor.
 
@@ -448,9 +494,14 @@ def forced_turnovers(asked: Asked) -> Iterator[Value]:
     rate is missing before the league has ended a chance.
 
     The catalog's charges drawn aren't here: a chance doesn't say who drew an offensive foul.
+
+    With ``role_prior`` on, the rate is pulled toward that of the players of his roles in place
+    of the league's: ``swish.features.offense.first_prior``.
     """
     season, k = asked.game.season, fits.penalty_of(asked)
     totals = _league(asked, ACCURACY_SEASONS)
+    roles = _roles(asked, ACCURACY_SEASONS)
+    by_role = None if roles is None else [over(role.steals, role.defended) for role in roles]
     league = over(totals.steals, ON_THE_FLOOR * totals.chances)
     yield asked.value("league_steal_rate", _rounded(league))
     yield asked.value(LINEUP_WEIGHT, asked.tuned(LINEUP_WEIGHT))
@@ -459,7 +510,8 @@ def forced_turnovers(asked: Asked) -> Iterator[Value]:
         ages = games_ago([night.season for night in nights], season, asked.tuned(OFFSEASON_GAMES))
         weights = recency_weights(ages, asked.settings.half_life_games)
         counted = tally([night.steals for night in nights], [night.defended for night in nights], weights)
-        rate: Estimate | None = shrink(counted, league, k) if league is not None else None
+        prior = first_prior(asked, player_id, league, by_role)
+        rate: Estimate | None = shrink(counted, prior, k) if prior is not None else None
         yield given_rate(asked, "steal_rate", rate, team_id, player_id)
 
 
@@ -472,7 +524,10 @@ OTHER_PRIOR_K = "other_prior_k"
 OFFENSIVE_K = "offensive_k"
 
 
-@feature("D7", tuned=(PRIOR_K, LINEUP_WEIGHT, OTHER_K, OTHER_PRIOR_K, OTHER_LINEUP_WEIGHT, OFFENSIVE_K))
+@feature(
+    "D7",
+    tuned=(PRIOR_K, LINEUP_WEIGHT, OTHER_K, OTHER_PRIOR_K, OTHER_LINEUP_WEIGHT, OFFENSIVE_K, ROLE_PRIOR),
+)
 def fouls_committed(asked: Asked) -> Iterator[Value]:
     """Fouls committed (D7): how often a player is charged with a shooting foul on an opponent's
     try while he is on the floor, and how often with a foul that isn't on a shot.
@@ -480,8 +535,9 @@ def fouls_committed(asked: Asked) -> Iterator[Value]:
     ``shooting_foul_rate`` is given for every player on either roster: the shooting fouls he was
     charged with over the opponents' tries while he was on the floor, a try being a field goal
     attempt or a fouled miss, in this season's games, the newest counting most, pulled toward his
-    rate last season by k tries. Last season's is pulled toward the league's by ``prior_k``. The
-    sample is the tries behind it, the priors' among them.
+    rate last season by k tries. Last season's is pulled toward the league's by ``prior_k``, or
+    with ``role_prior`` on toward the rate of the players of his roles. The sample is the tries
+    behind it, the priors' among them.
 
     The game has ``league_shooting_foul_rate``, the league's shooting fouls charged to a defender
     over this season and last, over five times its tries, and ``lineup_weight``, how much of the

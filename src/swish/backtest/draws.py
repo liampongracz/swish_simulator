@@ -70,7 +70,7 @@ from swish.common.clock import EASTERN
 from swish.features import Registry, context_from, read_registry
 from swish.features.arithmetic import GARBAGE_TIME_MARGIN, GARBAGE_TIME_SECONDS_LEFT, REGULATION_SECONDS
 from swish.features.known import Known
-from swish.features.offense import RIM
+from swish.features.offense import RIM, ROLE_PRIOR
 from swish.models import against, shares
 from swish.models.against import Defense
 from swish.models.draws import (
@@ -118,6 +118,8 @@ FEATURES = (
     *("C1", "C2", "C3", "C4", "C5", "C7", "C8", "C9", "C10"),
     *("D1", "D2", "D3", "D4", "D5", "D6", "D7"),
 )
+# The features with a role prior to switch: docs/decisions/2026-12-11-the-role-prior-of-a-chance.md.
+ROLE_PRIORS = ("C2", "C4", "C5", "C8", "C9", "C10", "D3", "D4", "D6", "D7")
 # What a try was worth, in words, for the draws shown by it, and the one line of free throws.
 WORTH = {2: "twos", 3: "threes"}
 EVERY = "every one"
@@ -171,6 +173,19 @@ def only(features: FeaturesSettings, keep: Sequence[str] = FEATURES) -> Features
         for feature_id, entry in features.features.items()
     }
     return features.model_copy(update={"features": kept})
+
+
+def with_role_priors(features: FeaturesSettings, on: bool = True) -> FeaturesSettings:
+    """The registry's settings with the role prior switched on, or off, in every feature of
+    ``ROLE_PRIORS``: what a player with little behind him starts from, the players of his roles
+    or the league."""
+    changed = {
+        feature_id: features.features[feature_id].model_copy(
+            update={"tuned": features.features[feature_id].tuned | {ROLE_PRIOR: 1.0 if on else 0.0}}
+        )
+        for feature_id in ROLE_PRIORS
+    }
+    return features.model_copy(update={"features": features.features | changed})
 
 
 def registry_of(features: FeaturesSettings, keep: Sequence[str] = FEATURES) -> Registry:

@@ -24,7 +24,7 @@
 # only words does not. `swish features registry` shows the ID this file makes.
 
 # What changed from the registry before. It is written beside the feature set in model.feature_sets.
-description = "Step 2.6a added, at stage 2: other fouls drawn (C6), each player's fouls not on a shot drawn over his team's chances while he was on the floor, with the league's such fouls for each chance, the share of chances that end at the line with no shooting foul and the share that end with the offense's own foul. D7 gained its other half, the fouls not on a shot a player is charged with, which raised it to version 2, and then the share of a player's turnovers nobody stole that were his own offensive foul, which raises it to version 3. Step 2.6b's first part added, at stage 2: the game-to-game swing (C13), how far apart a player's nights are in usage and in accuracy beyond what chance alone produces, with the league's. Step 2.5's first part added, at stage 2: the usage sum (F1), what the sum of a five's usage strengths does to a player's shot zone, his makes and his turnovers for each 1 it is above the sum he usually plays in, and spacing (F2), each player's made threes for each attempt, what his four teammates' usually add up to, and what the spacing around him does to his shot zone and his makes. Nothing else changed."
+description = "Step 2.6a added, at stage 2: other fouls drawn (C6), each player's fouls not on a shot drawn over his team's chances while he was on the floor, with the league's such fouls for each chance, the share of chances that end at the line with no shooting foul and the share that end with the offense's own foul. D7 gained its other half, the fouls not on a shot a player is charged with, which raised it to version 2, and then the share of a player's turnovers nobody stole that were his own offensive foul, which raises it to version 3. Step 2.6b's first part added, at stage 2: the game-to-game swing (C13), how far apart a player's nights are in usage and in accuracy beyond what chance alone produces, with the league's. Step 2.5's first part added, at stage 2: the usage sum (F1), what the sum of a five's usage strengths does to a player's shot zone, his makes and his turnovers for each 1 it is above the sum he usually plays in, and spacing (F2), each player's made threes for each attempt, what his four teammates' usually add up to, and what the spacing around him does to his shot zone and his makes. A switch added to C2, C4, C5, C8, C9, C10, D3, D4, D6 and D7, role_prior, off in each: with it on, the oldest layer of a player's rate is pulled toward what the players of his roles do in place of the league's rate. With it off every value is what it was, so no version is raised. Nothing else changed."
 
 [features.A1]
 name = "Injury status"
@@ -619,7 +619,7 @@ and the preseason are left out."""
 purpose = """
 Picks the zone once the player shoots. A player who has been taking more of his shots from three \
 should be given more threes, and every player should get to the rim more in transition."""
-sources = ["known_schedule", "known_rosters", "known_player_games", "known_chances"]
+sources = ["known_schedule", "known_rosters", "known_players", "known_player_games", "known_chances"]
 window = "This season and the one before"
 half_life_games = 25
 prior = "His mix last season, pulled toward the league's. For transition, his mix of the half court."
@@ -634,6 +634,10 @@ status = "kept"
 [features.C2.tuned]
 # Last season's mix is pulled toward the league's by this many attempts. A starting value.
 prior_k = 60
+# Whether last season's mix is pulled toward what the players of his roles do (P4) in place of
+# the league's: 1 for yes, 0 for no. Off until it has been scored on a season:
+# docs/decisions/2026-12-11-the-role-prior-of-a-chance.md.
+role_prior = 0
 # The mix in transition is pulled toward the mix of the half court by this many attempts in
 # transition. A starting value.
 transition_k = 40
@@ -692,7 +696,7 @@ purpose = """
 Whether a make is assisted. A player who creates his own shots should be given fewer assisted \
 makes than one who finishes what others set up, and so should keep more of his accuracy when the \
 lineup has fewer passers."""
-sources = ["known_schedule", "known_rosters", "known_player_games", "known_chances"]
+sources = ["known_schedule", "known_rosters", "known_players", "known_player_games", "known_chances"]
 window = "This season and the one before"
 prior = "His share last season, pulled toward the league's for the zone."
 # A share this season is pulled toward the prior by this many makes from the zone. A starting value.
@@ -700,6 +704,10 @@ k = 30
 models = ["possession"]
 
 [features.C4.tuned]
+# Whether last season's share is pulled toward what the players of his roles do (P4) in place of the league's:
+# 1 for yes, 0 for no. Off until it has been scored on a season:
+# docs/decisions/2026-12-11-the-role-prior-of-a-chance.md.
+role_prior = 0
 # Last season's share is pulled toward the league's by this many makes from the zone. A starting
 # value.
 prior_k = 30
@@ -720,7 +728,7 @@ purpose = """
 Whether an attempt turns into free throws, and how often a make adds one. A player who has been \
 drawing more fouls for each try should be given more trips to the line, and a fouled shot should go \
 in far less often than one left alone."""
-sources = ["known_schedule", "known_rosters", "known_player_games", "known_chances"]
+sources = ["known_schedule", "known_rosters", "known_players", "known_player_games", "known_chances"]
 window = "This season and the one before"
 half_life_games = 30
 prior = "His rate last season, pulled toward the league's."
@@ -731,6 +739,10 @@ models = ["possession"]
 [features.C5.tuned]
 # Last season's rate on twos is pulled toward the league's by this many tries. A starting value.
 prior_k = 150
+# Whether last season's rate is pulled toward what the players of his roles do (P4) in place of
+# the league's: 1 for yes, 0 for no. Off until it has been scored on a season:
+# docs/decisions/2026-12-11-the-role-prior-of-a-chance.md.
+role_prior = 0
 # The rate on threes, this season's and last season's, is pulled by this many tries: a foul on a
 # three is rare, and a player's own rate takes far longer to show. A starting value.
 three_k = 1000
@@ -812,7 +824,7 @@ were one, so it is among those without a steal. Heaves, garbage time and the pre
 purpose = """
 Ends the chance, and a live turnover starts the opponent's possession in transition. A player who \
 has been turning the ball over more for each chance he ends should be given more turnovers."""
-sources = ["known_schedule", "known_rosters", "known_player_games", "known_chances"]
+sources = ["known_schedule", "known_rosters", "known_players", "known_player_games", "known_chances"]
 window = "This season and the one before"
 half_life_games = 20
 prior = "His rate last season, pulled toward the league's."
@@ -827,6 +839,10 @@ status = "kept"
 [features.C8.tuned]
 # Last season's rate is pulled toward the league's by this many chances ended. A starting value.
 prior_k = 150
+# Whether last season's rate is pulled toward what the players of his roles do (P4) in place of
+# the league's: 1 for yes, 0 for no. Off until it has been scored on a season:
+# docs/decisions/2026-12-11-the-role-prior-of-a-chance.md.
+role_prior = 0
 
 [features.C9]
 name = "Assist rate"
@@ -841,7 +857,7 @@ purpose = """
 Chooses the passer when a make is assisted: a player's chance is his rate over the sum of the four \
 teammates' on the floor. A player who has been assisting more of his teammates' makes should be \
 given more of the assists."""
-sources = ["known_schedule", "known_rosters", "known_player_games", "known_chances"]
+sources = ["known_schedule", "known_rosters", "known_players", "known_player_games", "known_chances"]
 window = "This season and the one before"
 half_life_games = 20
 prior = "His rate last season, pulled toward the league's."
@@ -851,6 +867,10 @@ k = 60
 models = ["possession"]
 
 [features.C9.tuned]
+# Whether last season's rate is pulled toward what the players of his roles do (P4) in place of the league's:
+# 1 for yes, 0 for no. Off until it has been scored on a season:
+# docs/decisions/2026-12-11-the-role-prior-of-a-chance.md.
+role_prior = 0
 # Last season's rate is pulled toward the league's by this many makes. A starting value.
 prior_k = 60
 
@@ -868,7 +888,7 @@ catalog's prior by size and role, and its candidate for a player's own misses, a
 purpose = """
 Who gets an offensive rebound, and with the defenders' shares how often the offense gets one. A \
 player who has been getting more of his team's misses should be given more offensive rebounds."""
-sources = ["known_schedule", "known_rosters", "known_player_games", "known_chances"]
+sources = ["known_schedule", "known_rosters", "known_players", "known_player_games", "known_chances"]
 window = "This season and the one before"
 half_life_games = 25
 prior = "His share last season, pulled toward the league's."
@@ -878,6 +898,10 @@ k = 80
 models = ["possession"]
 
 [features.C10.tuned]
+# Whether last season's share is pulled toward what the players of his roles do (P4) in place of the league's:
+# 1 for yes, 0 for no. Off until it has been scored on a season:
+# docs/decisions/2026-12-11-the-role-prior-of-a-chance.md.
+role_prior = 0
 # Last season's share is pulled toward the league's by this many rebounded misses. A starting value.
 prior_k = 80
 
@@ -1080,13 +1104,17 @@ out. The catalog's prior by height and wingspan isn't built yet."""
 purpose = """
 Whether a miss was blocked and by whom. A defender who has been blocking more of the misses he was \
 on the floor for should be given more blocks, most of all at the rim."""
-sources = ["known_schedule", "known_rosters", "known_player_games", "known_chances"]
+sources = ["known_schedule", "known_rosters", "known_players", "known_player_games", "known_chances"]
 window = "This season and the two before"
 half_life_games = 80
 prior = "The league's rate for one defender in the zone."
 models = ["possession"]
 
 [features.D3.tuned]
+# Whether a player's rate is pulled toward what the players of his roles do (P4) in place of the league's:
+# 1 for yes, 0 for no. Off until it has been scored on a season:
+# docs/decisions/2026-12-11-the-role-prior-of-a-chance.md.
+role_prior = 0
 # The rate in each zone is pulled toward the league's by this many misses from it while he was on
 # the floor. Starting values, larger for the threes, as the design has it.
 restricted_area_k = 150
@@ -1111,7 +1139,7 @@ Chooses who of the five defenders has the steal of a live-ball turnover: a playe
 rate over the five's sum. The five's rates together, against five of the league's, raise or lower \
 the chance that the player with the ball loses it to a steal. A lineup of ball thieves should force \
 more live-ball turnovers."""
-sources = ["known_schedule", "known_rosters", "known_player_games", "known_chances"]
+sources = ["known_schedule", "known_rosters", "known_players", "known_player_games", "known_chances"]
 window = "Three seasons, recency-weighted"
 half_life_games = 80
 prior = "The league's rate."
@@ -1121,6 +1149,10 @@ k = 1000
 models = ["possession"]
 
 [features.D4.tuned]
+# Whether a player's rate is pulled toward what the players of his roles do (P4) in place of the league's:
+# 1 for yes, 0 for no. Off until it has been scored on a season:
+# docs/decisions/2026-12-11-the-role-prior-of-a-chance.md.
+role_prior = 0
 offseason_games = 20
 # How much of the five defenders' rates, set against the league's, moves the chance that a chance
 # ends in a steal: 0 is none of it and 1 all of it. A starting value.
@@ -1169,7 +1201,7 @@ catalog's prior by size isn't built yet."""
 purpose = """
 Who gets a defensive rebound, and with the offense's shares how often the defense secures one. A \
 player who has been getting more of the opponents' misses should be given more defensive rebounds."""
-sources = ["known_schedule", "known_rosters", "known_player_games", "known_chances"]
+sources = ["known_schedule", "known_rosters", "known_players", "known_player_games", "known_chances"]
 window = "This season and the one before"
 half_life_games = 25
 prior = "His share last season, pulled toward the league's."
@@ -1179,6 +1211,10 @@ k = 80
 models = ["possession"]
 
 [features.D6.tuned]
+# Whether last season's share is pulled toward what the players of his roles do (P4) in place of the league's:
+# 1 for yes, 0 for no. Off until it has been scored on a season:
+# docs/decisions/2026-12-11-the-role-prior-of-a-chance.md.
+role_prior = 0
 # Last season's share is pulled toward the league's by this many rebounded misses. A starting value.
 prior_k = 80
 
@@ -1204,7 +1240,7 @@ chance that a try draws one. A lineup that fouls shooters should send its oppone
 more. The other half chooses who is charged with a foul that isn't on a shot and, with the fouls the \
 offense draws (C6), how often a chance has one. The share of offensive fouls says which of a \
 player's turnovers without a steal are also a personal foul for him, which foul trouble counts."""
-sources = ["known_schedule", "known_rosters", "known_player_games", "known_chances", "known_fouls"]
+sources = ["known_schedule", "known_rosters", "known_players", "known_player_games", "known_chances", "known_fouls"]
 window = "This season and the one before"
 half_life_games = 30
 prior = "His rate last season, pulled toward the league's."
@@ -1217,6 +1253,10 @@ models = ["possession"]
 version = 3
 
 [features.D7.tuned]
+# Whether last season's rate of shooting fouls is pulled toward what the players of his roles do
+# (P4) in place of the league's: 1 for yes, 0 for no. Off until it has been scored on a season:
+# docs/decisions/2026-12-11-the-role-prior-of-a-chance.md.
+role_prior = 0
 # Last season's rate is pulled toward the league's by this many tries. A starting value.
 prior_k = 800
 # How much of the five defenders' rates, set against the league's, moves the chance that a try

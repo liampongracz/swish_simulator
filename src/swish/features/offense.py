@@ -36,6 +36,7 @@ the sum of the five strengths on the floor. The fit finds the strengths at which
 as many chances as that says he would, over all the fives he played in. ``fit_strengths`` has how.
 """
 
+import math
 from collections import defaultdict
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -59,6 +60,7 @@ from swish.features.arithmetic import (
 from swish.features.context import Value
 from swish.features.define import Asked, feature
 from swish.features.known import refit_day
+from swish.features.player_profile import POSITIONS, listed_scores, positions, role_shares
 from swish.features.tables import Given, Table
 
 # The five shot zones, in the order the statements give their counts.
@@ -82,6 +84,11 @@ SEASONS = 2
 ACCURACY_SEASONS = 3
 # The number in an entry that last season's rate is pulled toward the league's by.
 PRIOR_K = "prior_k"
+# The number in an entry for whether a player's oldest layer is pulled toward what the players of
+# his roles do (P4) in place of the league's: 1 for yes, 0 for no, as C12 has it.
+ROLE_PRIOR = "role_prior"
+# A position score is counted in this many parts, so that a role's counts are whole numbers.
+_SCORE_UNITS = 1_000_000
 # The number in C2's entry a player's mix in transition is pulled toward his mix in the half court
 # by, in attempts.
 TRANSITION_K = "transition_k"
@@ -241,6 +248,77 @@ def _league(asked: Asked, seasons: int) -> _League | None:
     return asked.known.weekly(("league chance totals", season, seasons), read)
 
 
+def role_totals(asked: Asked, rows: Sequence[Sequence[int | None]], width: int) -> list[list[int]]:
+    """Some counts of the league's players, added up for each role: a row of ``width`` counts for
+    the guards, the wings and the bigs, in the order of ``POSITIONS``. Each of ``rows`` is a
+    player and his counts, and they count toward a role by his position score for it (P3), in
+    millionths, so a role's counts are whole numbers that only make sense over each other. A
+    player with no scores is left out."""
+    scores = positions(asked)
+    totals = [[0] * width for _ in POSITIONS]
+    for player_id, *counts in rows:
+        mine = None if player_id is None else scores.get(int(player_id))
+        if mine is None:
+            continue
+        for role, score in enumerate(mine.scores):
+            units = round(score * _SCORE_UNITS)
+            for place, count in enumerate(counts):
+                totals[role][place] += units * int(count or 0)
+    return totals
+
+
+def _roles(asked: Asked, seasons: int) -> tuple[_Night, ...] | None:
+    """What the league's players of each role did with the chances they ended, over the seasons
+    ``_league`` reads and as of the same Monday: one ``_Night`` for each role, from
+    ``role_totals``. None before each role has ended a chance."""
+    season = asked.game.season
+
+    def read() -> tuple[_Night, ...] | None:
+        rows = asked.known.rows(
+            queries.CHANCE_TOTALS_BY_PLAYER,
+            [season - seasons + 1, season, refit_day(asked.cutoff), *garbage_time_rule()],
+        )
+        roles = tuple(_night(season, counts) for counts in role_totals(asked, rows, queries.CHANCE_COUNTS))
+        return roles if all(role.ended for role in roles) else None
+
+    return asked.known.weekly(("role chance totals", season, seasons), read)
+
+
+def _role_shares(asked: Asked) -> dict[int, tuple[float, ...]]:
+    """How far each player on tonight's rosters belongs to each role, as P4 has it: his position
+    scores where he has played, his listed position where he hasn't, and some of each with few
+    minutes. A player with neither isn't in it."""
+
+    def read() -> dict[int, tuple[float, ...]]:
+        scores = positions(asked)
+        found = {}
+        for _, player_id, position in asked.known.rows(
+            queries.LISTED_POSITIONS_OF_ROSTERS, [asked.game.game_id]
+        ):
+            shares = role_shares(scores.get(player_id), listed_scores(position))
+            if shares is not None:
+                found[int(player_id)] = shares
+        return found
+
+    return asked.known.once(("role shares", asked.game.game_id), read)
+
+
+def first_prior(
+    asked: Asked, player_id: int, league: float | None, by_role: Sequence[float | None] | None
+) -> float | None:
+    """What the oldest layer of one player's rate is pulled toward: the league's rate, or with
+    the entry's ``role_prior`` on, what the players of his roles do, each role's rate counted by
+    how far he belongs to it. It is the league's where the switch is off, where the roles have no
+    rate, and for a player with no role."""
+    if league is None or by_role is None or asked.tuned(ROLE_PRIOR) == 0:
+        return league
+    shares = _role_shares(asked).get(player_id)
+    rates = [rate for rate in by_role if rate is not None]
+    if shares is None or len(rates) < len(by_role):
+        return league
+    return math.fsum(share * rate for share, rate in zip(shares, rates, strict=True))
+
+
 def given_rate(asked: Asked, name: str, estimate: Estimate | None, team_id: int, player_id: int) -> Value:
     """One player's rate as a value, with the sample behind it. Missing where there is none."""
     return asked.value(
@@ -259,7 +337,7 @@ def over(count: float, of: float) -> float | None:
 # C8: turnovers.
 
 
-@feature("C8", tuned=(PRIOR_K,))
+@feature("C8", tuned=(PRIOR_K, ROLE_PRIOR))
 def turnovers(asked: Asked) -> Iterator[Value]:
     """Turnovers for each chance ended (C8): how often the chance a player ends is a turnover, with
     a steal and without one.
@@ -272,10 +350,14 @@ def turnovers(asked: Asked) -> Iterator[Value]:
     The game has ``league_live_turnover_rate`` and ``league_dead_turnover_rate``, the league's over
     this season and last as of the latest Monday. Every value is missing before the league has
     ended a chance.
+
+    With ``role_prior`` on, last season's rate is pulled toward what the players of his roles do
+    in place of the league's: ``first_prior``.
     """
     season, half_life = asked.game.season, asked.settings.half_life_games
     prior_k, k = asked.tuned(PRIOR_K), fits.penalty_of(asked)
     league = _league(asked, SEASONS)
+    roles = _roles(asked, SEASONS) if asked.tuned(ROLE_PRIOR) != 0 else None
     firsts: dict[str, float | None] = {
         kind: None if league is None else over(league.players.turnovers(kind), league.players.ended)
         for kind in TURNOVERS
@@ -293,7 +375,9 @@ def turnovers(asked: Asked) -> Iterator[Value]:
         for kind in TURNOVERS:
             last = tally([night.turnovers(kind) for night in before], [night.ended for night in before])
             this = tally([night.turnovers(kind) for night in now], [night.ended for night in now], weights)
-            rate = layered(firsts[kind], [(last, prior_k), (this, k)])
+            by_role = None if roles is None else [over(role.turnovers(kind), role.ended) for role in roles]
+            first = first_prior(asked, player_id, firsts[kind], by_role)
+            rate = layered(first, [(last, prior_k), (this, k)])
             yield given_rate(asked, turnover_rate_of(kind), rate, team_id, player_id)
 
 
@@ -342,7 +426,7 @@ def moved_to_transition(half_court: Sequence[float], league: ShotMix) -> list[fl
     return [share / total for share in moved] if total > 0 else list(half_court)
 
 
-@feature("C2", tuned=(PRIOR_K, TRANSITION_K))
+@feature("C2", tuned=(PRIOR_K, TRANSITION_K, ROLE_PRIOR))
 def shot_mix(asked: Asked) -> Iterator[Value | Given]:
     """Shot mix (C2): the share of a player's field goal attempts from each zone, in the half court
     and in transition.
@@ -360,11 +444,17 @@ def shot_mix(asked: Asked) -> Iterator[Value | Given]:
 
     The league's two mixes are the table ``ShotMix``. Everything is missing before the league has
     an attempt of each kind.
+
+    With ``role_prior`` on, last season's mix in the half court is pulled toward the mix of the
+    players of his roles in place of the league's: ``first_prior``. A guard with nothing behind
+    him then starts from the guards' mix and a big from the bigs'.
     """
     season, half_life = asked.game.season, asked.settings.half_life_games
     prior_k, transition_k, k = asked.tuned(PRIOR_K), asked.tuned(TRANSITION_K), fits.penalty_of(asked)
     totals = _league(asked, SEASONS)
     league = None if totals is None else _league_mix(totals)
+    roles = _roles(asked, SEASONS) if asked.tuned(ROLE_PRIOR) != 0 else None
+    mixes = None if roles is None else [_league_mix(_League(0, role)) for role in roles]
     if league is not None:
         yield asked.table(league)
     players = _nights_of_the_day(asked).get(asked.game.game_id, {})
@@ -382,7 +472,12 @@ def shot_mix(asked: Asked) -> Iterator[Value | Given]:
         for place, zone in enumerate(ZONES):
             last = tally([night.attempts[place][0] for night in before], taken(before, 0))
             this = tally([night.attempts[place][0] for night in now], taken(now, 0), weights)
-            first = None if league is None else league.half_court[zone]
+            by_role = (
+                None if mixes is None else [None if mix is None else mix.half_court[zone] for mix in mixes]
+            )
+            first = first_prior(
+                asked, player_id, None if league is None else league.half_court[zone], by_role
+            )
             slow.append(layered(first, [(last, prior_k), (this, k)]))
             yield given_rate(asked, share_of(zone), slow[-1], team_id, player_id)
         priors: list[float] | list[None] = [None] * len(ZONES)
@@ -515,7 +610,7 @@ def rim_foul_ratio(league: _Night) -> float | None:
     return rates[0] / rates[1]
 
 
-@feature("C5", tuned=(PRIOR_K, THREE_K, AND_ONE_K))
+@feature("C5", tuned=(PRIOR_K, THREE_K, AND_ONE_K, ROLE_PRIOR))
 def shooting_fouls(asked: Asked) -> Iterator[Value]:
     """Shooting fouls drawn (C5): how often a player's try draws a shooting foul, for twos and for
     threes, and how often his fouled two goes in.
@@ -537,6 +632,9 @@ def shooting_fouls(asked: Asked) -> Iterator[Value]:
     ``league_rim_foul_ratio``: how many times likelier a try at the rim is to draw a foul than
     another two, which the possession model splits each player's rate on twos by. It is missing
     where the feed gave too few fouled misses a zone to say.
+
+    With ``role_prior`` on, last season's foul rates are pulled toward what the players of his
+    roles draw in place of the league's: ``first_prior``.
     """
     season, half_life = asked.game.season, asked.settings.half_life_games
     prior_k, three_k, and_one_k = asked.tuned(PRIOR_K), asked.tuned(THREE_K), asked.tuned(AND_ONE_K)
@@ -548,6 +646,7 @@ def shooting_fouls(asked: Asked) -> Iterator[Value]:
         tried, fouled, made = (0, 0, 0) if league is None else league.players.fouls[place]
         drawn[value], through[value] = over(fouled, tried), over(made, fouled)
     ratio = None if league is None else rim_foul_ratio(league.players)
+    roles = _roles(asked, SEASONS) if asked.tuned(ROLE_PRIOR) != 0 else None
     for name, number in (
         *((f"league_{foul_rate_of(value)}", drawn[value]) for value in VALUES),
         *((f"league_{and_one_share_of(value)}", through[value]) for value in VALUES),
@@ -568,7 +667,13 @@ def shooting_fouls(asked: Asked) -> Iterator[Value]:
             this = tally(
                 [night.fouls[place][1] for night in now], [night.fouls[place][0] for night in now], weights
             )
-            rate = layered(drawn[value], [(last, ks[value][0]), (this, ks[value][1])])
+            by_role = (
+                None
+                if roles is None
+                else [over(role.fouls[place][1], role.fouls[place][0]) for role in roles]
+            )
+            first = first_prior(asked, player_id, drawn[value], by_role)
+            rate = layered(first, [(last, ks[value][0]), (this, ks[value][1])])
             yield given_rate(asked, foul_rate_of(value), rate, team_id, player_id)
         at = VALUES.index(2)
         went_in = tally(

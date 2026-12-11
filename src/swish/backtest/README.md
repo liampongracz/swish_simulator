@@ -7,7 +7,7 @@ The harness, scoring, reports and the residual audit.
 
 **Status:** a thin slice, built as step FB4 of the feature builder so the baseline's steps can be
 tested as they land. It walks past dates one at a time, scores the naive references and the baseline,
-and compares two versions by resampling game dates. Nineteen commands read it, listed below. A game's
+and compares two versions by resampling game dates. Twenty commands read it, listed below. A game's
 margin and total are set against the closing line (`baseline`), each player's chance of playing
 against who was available (`availability`), each player's minutes and box score line against what he
 did (`minutes`, `stats`) and their ranges against how often they held it (`ranges`), each team's
@@ -17,8 +17,8 @@ under other settings of one feature's numbers. Three commands are stage 2's: `te
 often a team has enough rotations of its own that fit a game, `draws` scores the draws of a
 chance from the players' own rates against the league's, by log loss on the chances of past games,
 with the five on defense after them, and `tendencies` scores each team's pace and how often it runs
-against the league's. Seven more of stage 2's are in the table: `rotation`, `benching`, `fouls`,
-`closing`, `other-fouls`, `swings` and `lineups`.
+against the league's. Eight more of stage 2's are in the table: `rotation`, `benching`, `fouls`,
+`closing`, `other-fouls`, `swings`, `lineups` and `role-priors`.
 It writes nothing: the tables, the saved scores, the experiment log and the scores
 against the market's probabilities are still to come. The choices made are in
 [the scoring slice](../../../docs/decisions/2026-12-05-the-scoring-slice.md),
@@ -112,6 +112,7 @@ compared.wins  # the share of 2,000 resamples of the dates in which it was
 | `swish backtest other-fouls --from 2024-10-22 --to 2025-04-13` | Scores the fouls that aren't on a shot, which is step 2.6a of the possession model. Only C6 and D7 are built, each game from what was known at the run's cutoff, and the game's chances and fouls are read the day after. Prints the mean absolute error on the fouls each team drew in a game, the players' own rates against the league's rate for every chance, with the dates resampled, and what was expected and drawn by how far from the league's a team was expected to be. Then log loss on which of the five defenders was charged and on which of the five on offense drew it, against one chance in five, and the chances that ended at the line with no shooting foul beside what the league's share gives. The last line but one counts every personal foul of the games by kind: shooting, not on a shot, offensive, double, and the rest |
 | `swish backtest swings --from 2024-10-22 --to 2025-04-13` | Scores the player's night, which is the first part of step 2.6b. The players' own rates and the swing (C13) are built for each game from what was known at the run's cutoff, and the game's chances are read the day after. Two counts are scored, the chances a player ended given the fives he was on the floor with and the shots he made given his attempts from each zone, each against four widths: chance alone, with the uncertainty of his rate, with the league's swing, and with his own. Prints for each the squared miss over the one expected, 1 being the right width, and how often the middle 50 and 80 percent of the range held the count. Then the log loss with the league's swing against none and with his own against the league's, with the dates resampled |
 | `swish backtest lineups --from 2024-10-22 --to 2025-04-13` | Scores the five on offense, which is the first part of step 2.5. The offense's rates, the defenders' and the two lineup features (F1, F2) are built for each game from what was known at the run's cutoff, and the game's chances are read the day after. Prints the slopes the model used, averaged over the games. Then, for each of five things, whether an attempt in the half court was a three, whether a two was at the rim, whether a shot at the rim that drew no foul went in, whether one from elsewhere did, and whether a chance a player ended was a turnover: the log loss from the player's own rate with the defenders in, and with the usage load, with spacing and with both in as well, with the dates resampled. The same for the fives that had ended fewer than 50 chances together before the game. Under each is what was expected without and with each feature and what happened, by how far the five was from the player's usual |
+| `swish backtest role-priors --from 2024-10-22 --to 2025-04-13` | Scores the role prior of the rates of a chance. Ten features have a switch, `role_prior`, that pulls a player's oldest layer toward what the players of his roles do in place of the league's rate. The dates are walked once and every draw of `draws` is scored twice, with the switch off in all ten and on in all ten, each player given his own rates. Prints for each draw the log loss without and with, and the difference with the dates resampled |
 
 ## The modules
 
