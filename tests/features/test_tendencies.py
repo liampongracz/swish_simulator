@@ -1,5 +1,5 @@
-"""Pace (E1), transition frequency (E2) and crashing the glass (E3), fitted on made-up games with
-the answer planted in them."""
+"""Pace (E1), transition frequency (E2), crashing the glass (E3) and the team's foul tendency (E5),
+fitted on made-up games with the answer planted in them."""
 
 from datetime import date, datetime
 from pathlib import Path
@@ -15,6 +15,7 @@ from tests.features.helpers import (
     LAKERS,
     NUGGETS,
     add_chance,
+    add_foul,
     add_game,
     add_stint,
     database,
@@ -77,7 +78,7 @@ def build(
     paths: Paths, game_id: str = GAME, cutoff: datetime = AFTERNOON, **changes: dict[str, float | None]
 ) -> Context:
     """A game's context for stage 2, with every game counting alike unless a change says otherwise."""
-    numbers: dict[str, dict[str, float | None]] = {"E1": dict(ALIKE), "E2": dict(ALIKE), "E3": dict(ALIKE)}
+    numbers: dict[str, dict[str, float | None]] = {name: dict(ALIKE) for name in ("E1", "E2", "E3", "E5")}
     for feature_id, change in changes.items():
         numbers[feature_id] = numbers[feature_id] | change
     registry = read_registry(settings(**numbers))
@@ -311,3 +312,79 @@ def test_before_the_league_has_rebounded_a_miss_only_the_weight_is_known(paths: 
     given = {value.name: value.number for value in build(paths).of("E3")}
     assert given.pop("weight") == 1.0
     assert set(given.values()) == {None}
+
+
+# E5: the team's foul tendency. What is planted: a fifth of the league's tries draw a shooting
+# foul and a fifth of its chances have a foul not on a shot, and each team's defense is charged
+# with more or fewer of each. Every foul is charged to the defense's first player.
+FOULED = 0.2
+HACKING = {LAKERS: 0.1, NUGGETS: 0.0, CELTICS: -0.1}
+REACHING = {LAKERS: -0.1, NUGGETS: 0.1, CELTICS: 0.0}
+TRIES = 20
+PAIRS = ((LAKERS, NUGGETS), (NUGGETS, CELTICS), (CELTICS, LAKERS))
+
+
+def fouls_planted(paths: Paths) -> None:
+    """Three games, each team with 20 tries against each of the others. A team's defense is charged
+    with a shooting foul on its share of them, and with a foul not on a shot in its own share of
+    the chances."""
+    for place, (away, home) in enumerate(PAIRS):
+        game = Played(paths, f"002250050{place}", date(2026, 1, 6 + 2 * place), away, home)
+        number = 0
+        for team, opponent in ((away, home), (home, away)):
+            fouler = FIVES[opponent][0]
+            shooting = round(TRIES * (FOULED + HACKING[opponent]))
+            others = round(TRIES * (FOULED + REACHING[opponent]))
+            for chance in range(TRIES):
+                if chance < shooting:
+                    game.add(team, end_type="made_fg", is_shooting_foul=True, fouler=fouler)
+                else:
+                    game.add(team)
+                if chance < others:
+                    number += 1
+                    add_foul(
+                        paths, game.game_id, number, opponent, fouler, 30.0 * number,
+                        possession=game.seq, stint=1,
+                    )  # fmt: skip
+
+
+def left_over(extra: dict[int, float], team: int) -> float:
+    """What a team's defenders' rates leave over, in log odds at the league's rate. Its first
+    player was charged with every foul of its 40 tries, or chances, on defense, and each
+    defender's rate is pulled toward a fifth of the league's by 800 of them."""
+    charged = 2 * TRIES * (FOULED + extra[team])
+    of_the_five = (charged + 5 * 800 * FOULED / 5) / (2 * TRIES + 800)
+    return (FOULED + extra[team] - of_the_five) / (FOULED * (1 - FOULED))
+
+
+def test_the_foul_tendency_is_what_each_defense_is_charged_with_beyond_its_defenders(paths: Paths) -> None:
+    fouls_planted(paths)
+    context = build(paths, E5={"k": BARELY})
+    assert context.number("E5", "weight") == 1.0
+    for name, extra in (("shooting_fouls_beyond", HACKING), ("other_fouls_beyond", REACHING)):
+        for team in (LAKERS, NUGGETS):
+            given = context.number("E5", name, team_id=team)
+            assert given == pytest.approx(left_over(extra, team), abs=2e-3), (name, team)
+    # The defenders' own rates take a little of it: the Lakers' defense was charged on a tenth
+    # more of the tries, which is 0.625 in log odds at a fifth, and a little less is left.
+    hacking = context.number("E5", "shooting_fouls_beyond", team_id=LAKERS)
+    assert hacking is not None and 0.5 < hacking < 0.1 / (FOULED * (1 - FOULED))
+    assert context.number("E5", "league_shooting_fouls_beyond") == pytest.approx(
+        sum(left_over(HACKING, team) for team in HACKING) / 3, abs=2e-3
+    )
+    # Only a team's defense has a number: what the team with the ball adds is its players'.
+    assert {value.name for value in context.of("E5") if value.team_id is not None} == {
+        "shooting_fouls_beyond",
+        "other_fouls_beyond",
+    }
+    # Pulled hard toward nothing, every team is at the league's.
+    held = build(paths, E5={"k": 1e9})
+    assert held.number("E5", "shooting_fouls_beyond", team_id=LAKERS) == pytest.approx(
+        held.number("E5", "league_shooting_fouls_beyond"), abs=1e-3
+    )
+
+
+def test_before_the_league_has_had_a_foul_only_the_weight_is_known(paths: Paths) -> None:
+    given = {(value.name, value.team_id): value.number for value in build(paths).of("E5")}
+    assert given.pop(("weight", None)) == 1.0
+    assert len(given) == 6 and set(given.values()) == {None}

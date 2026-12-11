@@ -312,15 +312,29 @@ def zones(
     return unmoved
 
 
-def fouled(laid: LaidOut, shooter: np.ndarray, defenders: np.ndarray) -> np.ndarray:
+def fouled(
+    laid: LaidOut,
+    shooter: np.ndarray,
+    defenders: np.ndarray,
+    more_fouls: np.ndarray | float | None = None,
+) -> np.ndarray:
     """The chance that each player's try from each zone draws a shooting foul, against these
-    defenders: n by 5."""
+    defenders: n by 5.
+
+    ``more_fouls`` is what the defending team adds to the log odds of one beyond its defenders'
+    rates, one number or one for each try, as ``swish.models.team_fouls.more_shooting_fouls``
+    gives it. Without it the players' rates stand alone.
+    """
     alone = laid.fouled[shooter]
     log_ratio, some = _log_ratio(laid.fouls_committed, defenders, laid.league_fouls)
     moved: np.ndarray = np.where(
         some[:, None], shifted(alone, (laid.foul_weight * log_ratio)[:, None]), alone
     )
-    return moved
+    if more_fouls is None:
+        return moved
+    more = np.broadcast_to(np.asarray(more_fouls, dtype=float), (len(moved),))
+    with_the_team: np.ndarray = shifted(moved, more[:, None])
+    return with_the_team
 
 
 def tries(
@@ -329,12 +343,14 @@ def tries(
     defenders: np.ndarray,
     in_transition: np.ndarray,
     beside: np.ndarray | None = None,
+    more_fouls: np.ndarray | float | None = None,
 ) -> np.ndarray:
     """The chance that each player's try comes from each zone, against these defenders: his
     attempts against them with the fouled misses put back. n by 5. The five on offense, where
-    given, are in as they are in ``zones``."""
+    given, are in as they are in ``zones``, and the defending team's fouls beyond its defenders
+    as they are in ``fouled``."""
     mix = zones(laid, shooter, defenders, in_transition, beside)
-    back = mix / (1 - fouled(laid, shooter, defenders) * (1 - laid.through[shooter]))
+    back = mix / (1 - fouled(laid, shooter, defenders, more_fouls) * (1 - laid.through[shooter]))
     total = back.sum(axis=1, keepdims=True)
     whole: np.ndarray = np.where(total > 0, back / np.where(total > 0, total, 1.0), mix)
     return whole

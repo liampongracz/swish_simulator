@@ -13,6 +13,7 @@ from swish.features.queries import (
     A_FIRST_CHANCE,
     A_REBOUND,
     A_SHOT,
+    A_TRY,
     AN_OFFENSIVE_FOUL,
     AN_OTHER_FOUL,
     ENDED_BY_SOMEBODY,
@@ -456,6 +457,59 @@ REBOUNDS_PLAYED = f"""
         AND len(chance.offense_player_ids) = 5
         AND len(chance.defense_player_ids) = 5
         AND {counted("$2", "$3")}
+    GROUP BY ALL
+    ORDER BY ALL
+"""
+
+# The team's foul tendency. Run through the feature builder's reader, opened the day after the
+# games. The tries of the games named, by who took them against whom: the game, the team on
+# defense, its five from the lowest id up, the shooter and what the try was worth, how many such
+# tries there were and how many drew a shooting foul. A try with other than five listed on defense
+# is left out, with heaves and garbage time. The parameters are the games, and the margin and the
+# seconds of the garbage-time rule.
+TRIES_PLAYED = f"""
+    SELECT
+        chance.game_id, chance.defense_team_id, list_sort(chance.defense_player_ids),
+        chance.player_id, chance.shot_value,
+        count(*),
+        count(*) FILTER (chance.is_shooting_foul)
+    FROM known_chances AS chance
+    WHERE chance.game_id IN (SELECT unnest($1))
+        AND {A_TRY}
+        AND chance.player_id IS NOT NULL
+        AND chance.shot_value IN (2, 3)
+        AND len(chance.defense_player_ids) = 5
+        AND {counted("$2", "$3")}
+    GROUP BY ALL
+    ORDER BY ALL
+"""
+
+# And every chance of the same games, whoever ended it or nobody, by the two fives on the floor:
+# the game, the team with the ball and the team on defense, the five on offense and the five on
+# defense, and how many chances they played. A chance with other than five listed on a side is left
+# out. The parameters are the same.
+CHANCES_BY_FIVES_PLAYED = f"""
+    SELECT
+        chance.game_id, chance.offense_team_id, chance.defense_team_id,
+        list_sort(chance.offense_player_ids), list_sort(chance.defense_player_ids),
+        count(*)
+    FROM known_chances AS chance
+    WHERE chance.game_id IN (SELECT unnest($1))
+        AND len(chance.offense_player_ids) = 5
+        AND len(chance.defense_player_ids) = 5
+        AND {counted("$2", "$3")}
+    GROUP BY ALL
+    ORDER BY ALL
+"""
+
+# And how many fouls not on a shot each team drew in each of the same games, garbage time left
+# out: the game, the team with the ball and the count. The parameters are the same.
+OTHER_FOULS_DRAWN_PLAYED = f"""
+    SELECT foul.game_id, foul.offense_team_id, count(*)
+    FROM known_fouls AS foul
+    WHERE foul.game_id IN (SELECT unnest($1))
+        AND {AN_OTHER_FOUL}
+        AND {fouls_counted("$2", "$3")}
     GROUP BY ALL
     ORDER BY ALL
 """

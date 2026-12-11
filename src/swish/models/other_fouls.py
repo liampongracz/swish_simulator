@@ -160,14 +160,26 @@ def _log_ratio(rates: np.ndarray, five: np.ndarray, league: float) -> np.ndarray
     return logged
 
 
-def foul_chance(given: OtherFouls, offense: np.ndarray, defense: np.ndarray) -> np.ndarray:
+def foul_chance(
+    given: OtherFouls,
+    offense: np.ndarray,
+    defense: np.ndarray,
+    more_fouls: np.ndarray | float | None = None,
+) -> np.ndarray:
     """The chance that each chance has a foul not on a shot. ``offense`` and ``defense`` are n by
-    5, the places of the five on each side."""
+    5, the places of the five on each side.
+
+    ``more_fouls`` is what the defending team adds to the log odds of one beyond its defenders'
+    rates, one number or one for each chance, as ``swish.models.team_fouls.more_other_fouls``
+    gives it. Without it the players' rates stand alone.
+    """
     league = min(max(given.fouls, 0.0), 1.0)
     if not 0 < league < 1:
         return np.full(len(offense), league)
     shift = given.drawn_weight * _log_ratio(given.drawn, offense, given.league_drawn)
     shift = shift + given.committed_weight * _log_ratio(given.committed, defense, given.league_committed)
+    if more_fouls is not None:
+        shift = shift + np.asarray(more_fouls, dtype=float)
     times = np.exp(shift)
     moved: np.ndarray = league * times / (1 - league + league * times)
     return moved

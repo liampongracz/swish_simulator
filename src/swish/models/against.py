@@ -233,18 +233,35 @@ def turnover(rates: Offense, given: Defense, player_id: int, defenders: Sequence
     return stolen, dead * (1 - stolen) / (1 - live) if live < 1 else 0.0
 
 
-def fouled(rates: Offense, given: Defense, player_id: int, zone: str, defenders: Sequence[int]) -> float:
+def fouled(
+    rates: Offense,
+    given: Defense,
+    player_id: int,
+    zone: str,
+    defenders: Sequence[int],
+    more_fouls: float = 0.0,
+) -> float:
     """The chance that this player's try from one zone draws a shooting foul, against these
-    defenders."""
-    return _moved(draws.fouled(rates, player_id, zone), fouls_against(given, defenders), given.foul_weight)
+    defenders. ``more_fouls`` is what the defending team adds to its log odds beyond its
+    defenders' rates, as ``swish.models.team_fouls.more_shooting_fouls`` gives it."""
+    alone = _moved(draws.fouled(rates, player_id, zone), fouls_against(given, defenders), given.foul_weight)
+    return _shifted(alone, more_fouls) if more_fouls else alone
 
 
-def fouled_on(rates: Offense, given: Defense, player_id: int, value: int, defenders: Sequence[int]) -> float:
+def fouled_on(
+    rates: Offense,
+    given: Defense,
+    player_id: int,
+    value: int,
+    defenders: Sequence[int],
+    more_fouls: float = 0.0,
+) -> float:
     """The chance that this player's try worth ``value`` draws a shooting foul, whatever its zone,
-    against these defenders."""
-    return _moved(
+    against these defenders, with ``more_fouls`` as ``fouled`` has it."""
+    alone = _moved(
         draws.fouled_on(rates, player_id, value), fouls_against(given, defenders), given.foul_weight
     )
+    return _shifted(alone, more_fouls) if more_fouls else alone
 
 
 def zones(

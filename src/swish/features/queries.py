@@ -2538,3 +2538,81 @@ REBOUNDS_BY_FIVES = f"""
     GROUP BY ALL
     ORDER BY ALL
 """
+
+# E5. The chances of some seasons before a day, the preseason's left out, by who defended them: the
+# game, the team with the ball, the five on defense from the lowest id up, how many chances they
+# defended, how many of those were tries, how many of the tries drew a shooting foul charged to one
+# of the five, and how many fouls not on a shot one of the five was charged with. Heaves and
+# garbage time are left out, and a chance with other than five listed on defense. The parameters
+# are the first and last season, the day, and the margin and the seconds of the garbage-time rule.
+FOULS_BY_DEFENSE_FIVES = f"""
+    WITH defended AS (
+        SELECT
+            chance.game_id, chance.offense_team_id, list_sort(chance.defense_player_ids) AS five,
+            count(*) AS chances,
+            count(*) FILTER ({A_TRY}) AS tries,
+            count(*) FILTER (
+                {A_TRY} AND {A_FOUL_CHARGED}
+                AND list_contains(chance.defense_player_ids, chance.foul_player_id)
+            ) AS shooting
+        FROM known_chances AS chance
+        WHERE chance.season BETWEEN $1 AND $2
+            AND chance.season_type <> 'preseason'
+            AND chance.game_date < $3
+            AND len(chance.defense_player_ids) = 5
+            AND {counted("$4", "$5")}
+        GROUP BY ALL
+    ),
+    charged AS (
+        SELECT
+            foul.game_id, foul.offense_team_id, list_sort(foul.defense_player_ids) AS five,
+            count(*) AS others
+        FROM known_fouls AS foul
+        WHERE foul.season BETWEEN $1 AND $2
+            AND foul.season_type <> 'preseason'
+            AND foul.game_date < $3
+            AND {AN_OTHER_FOUL}
+            AND list_contains(foul.defense_player_ids, foul.player_id)
+            AND {fouls_counted("$4", "$5")}
+        GROUP BY ALL
+    )
+    SELECT
+        defended.game_id, defended.offense_team_id, defended.five, defended.chances, defended.tries,
+        defended.shooting, coalesce(charged.others, 0)
+    FROM defended
+    LEFT JOIN charged
+        ON charged.game_id = defended.game_id
+        AND charged.offense_team_id = defended.offense_team_id
+        AND charged.five = defended.five
+    ORDER BY ALL
+"""
+
+# E5. Over the same chances, each player who defended one: how many chances the opponents had
+# while he was on the floor, and how many fouls not on a shot he was charged with in them. The
+# parameters are the same.
+OTHER_FOUL_TOTALS_BY_PLAYER = f"""
+    WITH defended AS (
+        SELECT on_floor.player_id, count(*) AS chances
+        FROM known_chances AS chance, unnest(chance.defense_player_ids) AS on_floor(player_id)
+        WHERE chance.season BETWEEN $1 AND $2
+            AND chance.season_type <> 'preseason'
+            AND chance.game_date < $3
+            AND {counted("$4", "$5")}
+        GROUP BY on_floor.player_id
+    ),
+    charged AS (
+        SELECT foul.player_id, count(*) AS fouls
+        FROM known_fouls AS foul
+        WHERE foul.season BETWEEN $1 AND $2
+            AND foul.season_type <> 'preseason'
+            AND foul.game_date < $3
+            AND {AN_OTHER_FOUL}
+            AND list_contains(foul.defense_player_ids, foul.player_id)
+            AND {fouls_counted("$4", "$5")}
+        GROUP BY foul.player_id
+    )
+    SELECT defended.player_id, defended.chances, coalesce(charged.fouls, 0)
+    FROM defended
+    LEFT JOIN charged ON charged.player_id = defended.player_id
+    ORDER BY defended.player_id
+"""

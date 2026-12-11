@@ -8,7 +8,7 @@ a time, ``starters`` the five each team is projected to start, ``entry`` the cha
 available player enters, and ``stats`` the baseline's box score lines.
 """
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from datetime import date
 from typing import Annotated
@@ -146,6 +146,12 @@ from swish.backtest.swings import COMPARED as SWING_COMPARISONS
 from swish.backtest.swings import RANGES as SWING_RANGES
 from swish.backtest.swings import USAGE as CHANCES_ENDED
 from swish.backtest.swings import swings_registry, walk_swings
+from swish.backtest.team_fouls import FEATURES as TEAM_FOUL_FEATURES
+from swish.backtest.team_fouls import OTHER as TEAM_OTHER_FOULS
+from swish.backtest.team_fouls import OTHER_BANDS as TEAM_OTHER_BANDS
+from swish.backtest.team_fouls import SHOOTING as TEAM_SHOOTING_FOULS
+from swish.backtest.team_fouls import SHOOTING_BANDS as TEAM_SHOOTING_BANDS
+from swish.backtest.team_fouls import TeamFouled, team_fouls_registry, walk_team_fouls, walk_team_fouls_each
 from swish.backtest.templates import (
     BLOWOUT,
     ENOUGH,
@@ -1569,6 +1575,78 @@ def crashing_command(
     )
 
 
+@app.command("team-fouls")
+def team_fouls_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score the team's foul tendency: does a defense foul more than its defenders' rates give?
+
+    This is step 2.3b of the possession model for the fouls. For each finished regular season
+    game from --from to --to, the rates of a chance, the fouls (C6, D7) and the team's foul
+    tendency (E5) are built from what was known at the run's cutoff. The game is then scored
+    twice: with the players' rates alone, and with what the defending team adds to them.
+
+    Shooting fouls are whether each try drew one, by log loss. Fouls not on a shot are how many
+    each team drew in the game, against the chance of one summed over its chances, by the loss of
+    a count: what was expected, less what happened times its natural log. The feature is kept
+    where the teams' numbers are better in 95 percent of resamples of the game dates.
+
+    A second table sets what was expected against what happened, by how far the defending team
+    was expected to move it. A try or a chance with other than five listed on a side is left
+    out, with heaves and garbage time.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    registry = team_fouls_registry(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        scored = walk_team_fouls(db, start, end, _run(run), registry, holdout=holdout)
+    typer.echo(
+        f"Scored the team foul tendency in {scored.games:,} games on {scored.dates:,} dates, {start} to "
+        f"{end}, each game as known at the {scored.run} run."
+    )
+    typer.echo(
+        f"{TEAM_SHOOTING_FOULS} is whether each try drew a shooting foul, by log loss. {TEAM_OTHER_FOULS} "
+        "is how many a team drew in a game, by the loss of a count. With the players' rates alone and "
+        "with what the defending team adds to them. Lower is better:"
+    )
+    for name in (TEAM_SHOOTING_FOULS, TEAM_OTHER_FOULS):
+        compared = scored.draws[name].compared()
+        if compared is None:
+            typer.echo(f"  {name:<26}nothing to score.")
+            continue
+        typer.echo(
+            f"  {name:<26}{compared.rows:>9,} scored. Players alone {compared.old:.4f}, with the teams "
+            f"{compared.new:.4f}: {compared.difference:+.4f} ({compared.low:+.4f} to {compared.high:+.4f} "
+            f"in 90% of resamples of the dates). Better in {compared.wins:.1%} of them."
+        )
+    typer.echo(
+        "What was expected under each and what happened, by how far the defending team was expected to "
+        "move it:"
+    )
+    heading = f"{'rows':>10}{'players':>10}{'teams':>10}{'happened':>10}"
+    typer.echo(f" {TEAM_SHOOTING_FOULS}, the share of tries that drew one, a row a try:")
+    typer.echo(f"  {'':<26}{heading}")
+    for place in range(len(TEAM_SHOOTING_BANDS) + 1):
+        words = _apart(TEAM_SHOOTING_BANDS, place, "points", "below", "above", 100.0)
+        typer.echo(_against(words, scored.by[TEAM_SHOOTING_FOULS][place], ".1%"))
+    typer.echo(f" {TEAM_OTHER_FOULS}, the fouls a team drew, a row a team in a game:")
+    typer.echo(f"  {'':<26}{heading}")
+    for place in range(len(TEAM_OTHER_BANDS) + 1):
+        words = _apart(TEAM_OTHER_BANDS, place, "fouls", "fewer", "more")
+        typer.echo(_against(words, scored.by[TEAM_OTHER_FOULS][place], ".2f"))
+    typer.echo(
+        f"{scored.without_numbers:,} games had no league number to start from and "
+        f"{scored.without_chances:,} had no chance loaded."
+    )
+
+
 def _grid(half_life: str | None, k: str | None, tuned: list[str] | None) -> dict[str, list[float | None]]:
     """The values to try for each of a feature's numbers, from the tune command's options."""
     grid: dict[str, list[float | None]] = {}
@@ -1605,15 +1683,28 @@ DRAW_NAMES = {
     "length": LENGTH,
     "transition": TRANSITION,
     "crashing": CRASHING,
+    "team-shooting-fouls": TEAM_SHOOTING_FOULS,
+    "team-other-fouls": TEAM_OTHER_FOULS,
 }
 # What each of a team's tendencies is scored by, for the tune command's heading.
 _TENDENCY_SCORES = {
     LENGTH: f"Absolute error in seconds on {LENGTH} with each team given its own numbers",
     TRANSITION: f"Log loss on {TRANSITION} with each team given its own numbers",
     CRASHING: "Log loss on whether a rebounded miss went to the offense, with what the two teams add",
+    TEAM_SHOOTING_FOULS: "Log loss on whether a try drew a shooting foul, with what the defending team adds",
+    TEAM_OTHER_FOULS: "The loss of a count on the fouls not on a shot a team drew, with what the "
+    "defending team adds",
 }
-# The features crashing the glass is scored from that its tuning is for.
-_CRASHING_READ_BY = ("E3",)
+# The draws scored with a team's own tendency in: the feature each is tuned for, what is built to
+# score it, and what walks it.
+_WITH_THE_TEAMS: dict[
+    str,
+    tuple[tuple[str, ...], tuple[str, ...], Callable[..., Sequence[Drawn | Tended | Crashed | TeamFouled]]],
+] = {
+    CRASHING: (("E3",), CRASHING_FEATURES, walk_crashing_each),
+    TEAM_SHOOTING_FOULS: (("E5",), TEAM_FOUL_FEATURES, walk_team_fouls_each),
+    TEAM_OTHER_FOULS: (("E5",), TEAM_FOUL_FEATURES, walk_team_fouls_each),
+}
 
 
 def _tune_by_draw(
@@ -1629,21 +1720,21 @@ def _tune_by_draw(
     if draw not in DRAW_NAMES:
         raise BacktestError(f"There is no draw called {draw}. The draws are {', '.join(DRAW_NAMES)}.")
     name = DRAW_NAMES[draw]
-    of_a_team, of_the_glass = name in TENDENCY_READ_BY, name == CRASHING
-    read = _CRASHING_READ_BY if of_the_glass else TENDENCY_READ_BY[name] if of_a_team else READ_BY[name]
+    of_a_team, with_the_teams = name in TENDENCY_READ_BY, _WITH_THE_TEAMS.get(name)
+    read = with_the_teams[0] if with_the_teams else TENDENCY_READ_BY[name] if of_a_team else READ_BY[name]
     if feature_id not in read:
         raise BacktestError(
             f"The draw of {name} is scored from {', '.join(read)}, and {feature_id} isn't one of them, so "
             "no setting of it would change the score."
         )
     # A team's tendencies are read together, so both are built whichever is tuned.
-    built = CRASHING_FEATURES if of_the_glass else TENDENCIES if of_a_team else read
+    built = with_the_teams[1] if with_the_teams else TENDENCIES if of_a_team else read
     settings = settings_to_try(only(runtime.settings.features, built), feature_id, grid)
     registries = [setting.registry for setting in settings]
-    walked: Sequence[Drawn | Tended | Crashed]
+    walked: Sequence[Drawn | Tended | Crashed | TeamFouled]
     with read_copy(runtime.paths) as db:
-        if of_the_glass:
-            walked = walk_crashing_each(db, start, end, run, registries)
+        if with_the_teams:
+            walked = with_the_teams[2](db, start, end, run, registries)
         elif of_a_team:
             walked = walk_tendencies_each(db, start, end, run, registries)
         else:
@@ -1665,7 +1756,7 @@ def _tune_by_draw(
     rows = totals[order[0]][1]
     scored_by = _TENDENCY_SCORES.get(name, f"Log loss on {name} with each player given his own rates")
     typer.echo(f"{scored_by}, on {rows:,} scored under each, the best first:")
-    loss = "error" if name == LENGTH else "log loss"
+    loss = "error" if name == LENGTH else "loss" if name == TEAM_OTHER_FOULS else "log loss"
     typer.echo("  " + "".join(f"{one:>18}" for one in [*(one for one, _ in settings[0].numbers), loss]))
     for place in order:
         numbers = "".join(f"{_shown(value):>18}" for _, value in settings[place].numbers)
@@ -2120,7 +2211,8 @@ def tune_command(
         typer.Option(
             help="Score one draw of a chance in place of the baseline: who, turnover, zone, foul, make, "
             "through, free-throw, assist, block, rebound, stealer, fouler, turnover-against, "
-            "foul-against, zone-against, make-against, length, transition or crashing."
+            "foul-against, zone-against, make-against, length, transition, crashing, team-shooting-fouls "
+            "or team-other-fouls."
         ),
     ] = None,
     run: Annotated[
@@ -2151,8 +2243,9 @@ def tune_command(
     make, through a foul, free-throw, assist, block or rebound, and of the five on defense stealer,
     fouler, turnover-against, foul-against, zone-against and make-against. length and transition
     score a team's tendencies as `swish backtest tendencies` does, and crashing its rebounding
-    beyond its players as `swish backtest crashing` does. It is for the features the draw is scored
-    from, and --by is then left aside.
+    beyond its players as `swish backtest crashing` does. team-shooting-fouls and team-other-fouls
+    score its fouls beyond its defenders as `swish backtest team-fouls` does. It is for the
+    features the draw is scored from, and --by is then left aside.
 
     Nothing is changed: a better setting goes into config/features.toml by hand. It reads the working
     copy of the database, so run `swish db copy` first. The season held back is always refused, since
