@@ -30,6 +30,7 @@ from swish.backtest.baseline import (
     score_steps,
 )
 from swish.backtest.benching import left_of, margin_of, walk_benches
+from swish.backtest.closing import walk_closings
 from swish.backtest.draws import (
     AGAINST,
     ASSIST,
@@ -175,6 +176,7 @@ from swish.features.minutes import REGULAR_MINUTES
 from swish.features.rotations import MARGIN_BANDS, MINUTES_LEFT_BANDS, SIDES
 from swish.models import Made
 from swish.models.draws import ZONES
+from swish.models.rotation import STEPS_A_MINUTE
 from swish.models.shares import BLOCK_ZONES
 
 app = typer.Typer(
@@ -1858,6 +1860,65 @@ def fouls_command(
         f"{troubled.without_stints:,} teams' games had no whole rotation loaded, "
         f"{troubled.without_table:,} had no table of foul trouble yet, and {troubled.without_library:,} "
         "had no rotation of their own to start from, which leaves them out of the minutes only."
+    )
+
+
+@app.command("closing")
+def closing_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score who a team has on the floor at the end of a close game.
+
+    This is step 2.1d of the minutes and rotation model. For each team of each finished regular
+    season game from --from to --to, the game is followed along the margin it was played with,
+    from what was known at the run's cutoff. A team is scored from the first half-minute step
+    inside the last five minutes at which it was within the close margin (B8) to the end of
+    regulation.
+
+    First is the share of that time played by a five's own players: the rotation templates' at
+    each step, the team's closing fives by their weights, which is what the simulator plays, the
+    likeliest closing five alone, and the five in uniform with the most minutes.
+
+    Then log loss on whether each player in uniform was on the floor at each of those steps: the
+    chance that he is one of the closing five against the chance the templates alone give him.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    registry = rotation_registry(runtime.settings.features, also=("B8",))
+    with read_copy(runtime.paths) as db:
+        closed = walk_closings(db, start, end, _run(run), registry, holdout=holdout)
+    typer.echo(
+        f"Scored the close finishes of {closed.teams:,} teams in {closed.games:,} games on "
+        f"{closed.dates:,} dates, {start} to {end}, each as known at the {closed.run} run and along the "
+        "margin its game was played with."
+    )
+    if closed.steps:
+        typer.echo(
+            f"The share of {closed.steps / STEPS_A_MINUTE:,.0f} player-minutes of late, close-game time "
+            "played by each five's own players. Higher is better:"
+        )
+        for version, played in closed.played.items():
+            typer.echo(f"  {version:<34}{played / closed.steps:>8.1%}")
+    compared = closed.on.compared()
+    if compared is not None:
+        typer.echo(
+            f"Log loss on whether each player in uniform was on the floor at each of {compared.rows:,} "
+            f"half-minute steps of it. Lower is better: the templates alone {compared.old:.4f}, the "
+            f"closing fives {compared.new:.4f}: {compared.difference:+.4f} ({compared.low:+.4f} to "
+            f"{compared.high:+.4f} in 90% of resamples of the dates). Better in {compared.wins:.1%} of them."
+        )
+    typer.echo(
+        f"{closed.not_close:,} teams' games were never close in the last five minutes, "
+        f"{closed.without_stints:,} had no whole rotation or no possession loaded, and "
+        f"{closed.without_library:,} had no rotation of their own to start from. {closed.without_fives:,} "
+        "of the teams scored had no close finish of their own to take a closing five from."
     )
 
 

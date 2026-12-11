@@ -64,6 +64,8 @@ from swish.features.tables import Given, Table
 STEP_SECONDS = 30
 STEPS = REGULATION_SECONDS // STEP_SECONDS
 ON_THE_FLOOR = 5
+# The last five minutes of regulation, which a close game is closed in (B8).
+CLOSING_STEPS = 10
 # The library holds this season's games and last season's, and of them a team's newest this many.
 SEASONS = 2
 LIBRARY_GAMES = 82
@@ -90,7 +92,9 @@ class Rotation:
     """One team's regulation of one game it played: each player's spells in the order of the step
     they began at and then the player, who was available that night, and how far apart the game
     ended. ``emptied`` is the step the team emptied its bench at, as B9 marks it, where it did:
-    from there on the game was decided and the rotation isn't the team's usual one."""
+    from there on the game was decided and the rotation isn't the team's usual one.
+    ``late_margin`` is the team's own margin with ``CLOSING_STEPS`` steps left, as the stint on the
+    floor then began: B8 calls a finish close by it."""
 
     game_id: str
     game_date: date
@@ -99,6 +103,7 @@ class Rotation:
     spells: tuple[Spell, ...]
     available: tuple[int, ...]
     emptied: int | None = None
+    late_margin: int | None = None
 
     def fives(self) -> list[list[int]]:
         """Who was on the floor at each step, in the order of the players' IDs."""
@@ -168,6 +173,12 @@ def on_the_grid(stints: Sequence[tuple[float, float, Sequence[int]]]) -> list[li
     return fives
 
 
+def library_of(asked: Asked) -> dict[int, tuple[Rotation, ...]]:
+    """The rotations of tonight's two teams, by team and oldest first. They are read once for a
+    game, whichever feature asks first."""
+    return asked.known.once(("the rotations of", asked.game.game_id), lambda: _library(asked))
+
+
 def _library(asked: Asked) -> dict[int, tuple[Rotation, ...]]:
     game = asked.game
     teams = (game.home_team_id, game.away_team_id)
@@ -195,6 +206,7 @@ def _library(asked: Asked) -> dict[int, tuple[Rotation, ...]]:
             continue
         season, day, margin = facts[game_id]
         emptied = decided_at(fives, margins[game_id, team_id], regulars.of(team_id, fives))
+        late = margin_as(margins[game_id, team_id], STEPS - CLOSING_STEPS)
         regulars.add(team_id, fives)
         found[team_id].append(
             Rotation(
@@ -205,9 +217,17 @@ def _library(asked: Asked) -> dict[int, tuple[Rotation, ...]]:
                 spells_of(fives),
                 tuple(sorted(available[game_id, team_id])),
                 emptied,
+                late,
             )
         )
     return {team_id: tuple(found[team_id][-LIBRARY_GAMES:]) for team_id in sorted(teams)}
+
+
+def margin_as(margins: Sequence[tuple[float, int]], step: int) -> int:
+    """A team's margin as the stint on the floor at a step began, from when each of the game's
+    stints started, in seconds from the tip, and the team's own margin then."""
+    middle = step * STEP_SECONDS + STEP_SECONDS / 2
+    return next((margin for start, margin in sorted(margins, reverse=True) if start <= middle), 0)
 
 
 def decided_at(
@@ -221,9 +241,7 @@ def decided_at(
     step = emptied_at(fives, regulars)
     if step is None or step < FIRST_STEP:
         return None
-    middle = step * STEP_SECONDS + STEP_SECONDS / 2
-    margin = next((margin for start, margin in sorted(margins, reverse=True) if start <= middle), 0)
-    return step if abs(margin) >= LEAST_MARGIN else None
+    return step if abs(margin_as(margins, step)) >= LEAST_MARGIN else None
 
 
 def pairs_of(
@@ -272,7 +290,7 @@ def substitution_pairs(asked: Asked) -> Iterator[Value | Given]:
     """
     for name in MODEL_NUMBERS:
         yield asked.value(name, asked.tuned(name))
-    library = _library(asked)
+    library = library_of(asked)
     if not any(library.values()):
         return
     came_on, left = {}, {}
@@ -383,16 +401,21 @@ class Regulars:
     def of(self, team_id: int, fives: Sequence[Sequence[int]]) -> tuple[int, ...]:
         """The team's regulars in one game, from the games added before it. With none added they
         are the five who started."""
+        order = self.ranked(team_id, fives)
+        return tuple(sorted(order[:REGULARS])) if order else tuple(sorted(fives[0]))
+
+    def ranked(self, team_id: int, fives: Sequence[Sequence[int]]) -> list[int]:
+        """The players who played in one game, the one with the most minutes a game over the
+        games added before it first. Empty with none added."""
         played: defaultdict[int, list[int]] = defaultdict(list)
         for game in self._games[team_id]:
             for player_id, steps in game.items():
                 played[player_id].append(steps)
-        active = sorted({player_id for five in fives for player_id in five})
         if not played:
-            return tuple(sorted(fives[0]))
+            return []
+        active = sorted({player_id for five in fives for player_id in five})
         usual = {player_id: sum(played[player_id]) / len(played[player_id]) for player_id in played}
-        order = sorted(active, key=lambda player_id: (-usual.get(player_id, 0.0), player_id))
-        return tuple(sorted(order[:REGULARS]))
+        return sorted(active, key=lambda player_id: (-usual.get(player_id, 0.0), player_id))
 
     def add(self, team_id: int, fives: Sequence[Sequence[int]]) -> None:
         steps: defaultdict[int, int] = defaultdict(int)
@@ -431,9 +454,11 @@ def emptied_table(counted: dict[tuple[str, int, int], tuple[int, int]], k: float
     return BenchEmptied(LEAST_MARGIN, FIRST_STEP, MARGIN_BANDS, MINUTES_LEFT_BANDS, chances, steps, overall)
 
 
-def _count_emptied(asked: Asked) -> dict[tuple[str, int, int], tuple[int, int]]:
-    """The league's steps at risk in the games a fit reads, and at how many the bench was emptied,
-    by the cell."""
+def league_games(asked: Asked) -> Iterator[tuple[int, list[list[int]], list[int] | None]]:
+    """Each team's regulation of the league's games a fit reads, those of this season and last
+    played before the latest Monday, in the order they were played: the team, its five at each
+    step, and its own margin as each step began, None where the game has no possession loaded. A
+    game with a step that hasn't five players is left out."""
     season = asked.game.season
     parameters = [season - SEASONS + 1, season, refit_day(asked.cutoff), REGULATION_SECONDS]
     scores: defaultdict[str, list[tuple[float, int]]] = defaultdict(list)
@@ -449,22 +474,27 @@ def _count_emptied(asked: Asked) -> dict[tuple[str, int, int], tuple[int, int]]:
         game = stints.setdefault(game_id, (int(home), int(away), [], []))
         game[2].append((float(start), float(end), home_five))
         game[3].append((float(start), float(end), away_five))
-    regulars = Regulars()
-    counted: defaultdict[tuple[str, int, int], list[int]] = defaultdict(lambda: [0, 0])
     # The statement gives the games in the order they were played, and a dictionary keeps it.
     for game_id, (home, away, home_stints, away_stints) in stints.items():
         margins = margins_on_the_grid(scores.get(game_id, []))
         for team_id, played, sign in ((home, home_stints, 1), (away, away_stints, -1)):
             fives = on_the_grid(played)
-            if fives is None:
-                continue
-            if game_id in scores:
-                mine = [sign * margin for margin in margins]
-                for step, margin, emptied in at_risk(fives, mine, regulars.of(team_id, fives)):
-                    cell = counted[cell_of(step, margin)]
-                    cell[0] += 1
-                    cell[1] += emptied
-            regulars.add(team_id, fives)
+            if fives is not None:
+                yield team_id, fives, [sign * margin for margin in margins] if game_id in scores else None
+
+
+def _count_emptied(asked: Asked) -> dict[tuple[str, int, int], tuple[int, int]]:
+    """The league's steps at risk in the games a fit reads, and at how many the bench was emptied,
+    by the cell."""
+    regulars = Regulars()
+    counted: defaultdict[tuple[str, int, int], list[int]] = defaultdict(lambda: [0, 0])
+    for team_id, fives, margins in league_games(asked):
+        if margins is not None:
+            for step, margin, emptied in at_risk(fives, margins, regulars.of(team_id, fives)):
+                cell = counted[cell_of(step, margin)]
+                cell[0] += 1
+                cell[1] += emptied
+        regulars.add(team_id, fives)
     return {cell: (rows, emptied) for cell, (rows, emptied) in sorted(counted.items())}
 
 

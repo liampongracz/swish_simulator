@@ -180,6 +180,7 @@ def test_the_library_is_each_teams_rotations_as_they_were_known(paths: Paths) ->
         12,
         ((11, 0, 96), (12, 0, 96), (13, 0, 96), (14, 0, 96), (15, 0, 12), (16, 12, 48), (15, 48, 96)),
         (11, 12, 13, 14, 15, 16, 17, 18),
+        late_margin=0,
     )
     assert lakers[0].starters == STARTERS and lakers[1].starters == (11, 12, 13, 14, 16)
     assert lakers[0].steps_of() == {11: 96, 12: 96, 13: 96, 14: 96, 15: 60, 16: 36}

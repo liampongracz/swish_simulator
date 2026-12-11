@@ -8,9 +8,9 @@ The feature builder, with one module for each feature group of the catalog.
 
 **Status:** every step of stage 1 is built: FB1 to FB5 and steps 1.1 to 1.6, as the table of build
 steps below has them, and stage 2 has steps 2.2a to 2.2c, 2.3a, 2.4a and 2.4b, the first part
-of 2.1a, 2.1b and 2.1c. The
+of 2.1a, and 2.1b to 2.1d. The
 entry point, the reader that applies the cutoff, the registry, the feature sets and the cache are
-built, and 47 features run through them, 26 at stage 1 and 21 more at stage 2:
+built, and 48 features run through them, 26 at stage 1 and 22 more at stage 2:
 
 - **Who plays.** A1, injury status and its history, with the share of his minutes a player plays
   through a listing; A2, the chance of playing; A3, return from absence; A4, rest on back-to-backs;
@@ -21,7 +21,9 @@ built, and 47 features run through them, 26 at stage 1 and 21 more at stage 2:
 - **Box score.** C12, per-minute box rates.
 - **The rotation, at stage 2.** B13, substitution pairs, with each team's past rotations on the
   half-minute grid; B9, blowout benching, the league's table of when a team empties its bench; E6,
-  foul-trouble policy, the league's table of how often a player sits after a foul.
+  foul-trouble policy, the league's table of how often a player sits after a foul; B8, closing
+  role, each player's share of the end of his team's close games and the fives it closed them
+  with.
 - **A chance, at stage 2.** C1, usage; C2, shot mix; C3, accuracy by zone; C5, shooting fouls drawn;
   C7, free-throw accuracy; C8, turnovers.
 - **Beside the shooter, at stage 2.** C4, assisted share; C9, assist rate; C10, offensive
@@ -213,6 +215,7 @@ dataclasses. A table with nothing in it isn't given.
 | `tendencies.py` | Group E of the catalog at stage 2: what a team does whoever is on the floor. E1, pace: the seconds a team's possessions take to the end of their first chance, on offense and on defense, from one ridge regression of each team's average in a game on its own offense and its opponent's defense, as the team ratings are fitted. E2, transition frequency: of the possessions begun with the ball won in play, the share whose first chance ended within 8 seconds, fitted the same way. A chance the horn cut or that ended in a heave is left out, and garbage time is in. |
 | `rotations.py` | B13 and B9 at stage 2. B13 is substitution pairs, with the rotations they are counted from. The table `Rotations` has, for each of tonight's two teams, the rotations of its games of this season and last known at the cutoff, its newest 82, each a `Rotation`: every player's spells in regulation on the half-minute grid, who was available and how far apart the game ended. `on_the_grid` moves a game's substitutions to the half minute and `spells_of` makes the spells. With them is how often each teammate came on as each player left the floor, a game counting by its age. The library is read fresh for each game and not as of the latest Monday. The numbers the rotation model is tuned by are in B13's entry and handed on as values. A `Rotation` also says the step its team emptied its bench at (`decided_at`), and no substitution from there on is counted in the pairs. B9 is blowout benching: the table `BenchEmptied`, the league's as of the latest Monday from this season and last. A team's regulars in a game are the five who played with the most minutes a game over its last 10 (`Regulars`), it emptied its bench at the step from which none of them was on the floor again (`emptied_at`), and `at_risk` gives the steps of the second half, 15 points or more apart, at which it could have. The table is the share of those steps at which it did, for a team leading and one trailing, by the margin and the minutes left, a cell pulled toward its margin's share by k steps (`emptied_table`). `margins_on_the_grid` gives the margin at each step from the possessions. With the table is `margin_closes`, under which the regulars come back |
 | `fouls.py` | E6 at stage 2: foul-trouble policy. The table `FoulTrouble`, the league's as of the latest Monday from this season and last: of the personal fouls charged to a player on the floor, his first to his fifth, the share after which he was off the floor two steps later, by which of his fouls it was, the period and the minutes left in it (`fouls_counted`, `cell_of`, `trouble_table`). It reads the fouls from `known_fouls`. With the table is `late_minutes`, how long before the end a player benched in the fourth quarter comes back. `FOULS_OUT` is the six that put a player out |
+| `closing.py` | B8 at stage 2: closing role. From the library's rotations (`library_of`), a close finish is one the team was within `close_margin` in with five minutes left (`is_close`). `closers_of` counts each player's share of their last ten steps and the five the team closed each with (`closing_five`), a game by its age. The table `ClosingFives` has each team's fives with their weights and the league's share by a player's place in his team's minutes, as of the latest Monday (`_count_ranks`, over `league_games`). The values are each player's `closing_share` with its games, and `close_margin`, `member_out` and `prior_games` for the model |
 
 ## The build steps
 
@@ -242,3 +245,4 @@ next begins. A step's test on real data runs in dev as the step lands.
 | 2.1a | Rotation templates and replacements: B13, with B6 and B7 for the step-by-step model | Log loss on who is on the floor by game minute, and the realism checks. Built so far: B13 with each team's past rotations, the edited templates in `swish.models.rotation`, and `swish backtest rotation`. Not run on a real season yet. The step-by-step model is still to come |
 | 2.1b | Blowouts: B9 (H1 and H2 are the simulator's margin and time) | Fourth-quarter minutes by margin, and when the bench empties. Built: B9, `swish.models.benching`, the templates and their minutes restated without garbage time in `swish.models.rotation`, and `swish backtest benching`. Not run on a real season yet |
 | 2.1c | Foul trouble and fouling out: E6 (H4 is the simulator's count of fouls) | Minutes after early fouls against actual. Built: the view `known_fouls`, E6, `swish.models.foul_trouble` and `swish backtest fouls`. Not run on a real season yet |
+| 2.1d | Close finishes and overtime: B8 (H8 is the simulator's own) | Share of late, close-game time played by the predicted closing five. Built: a rotation's margin with five minutes left (B13), B8, `swish.models.closing` and `swish backtest closing`. Not run on a real season yet |

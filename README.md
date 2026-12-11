@@ -138,8 +138,11 @@ with each team's rotations and minutes restated without garbage time so that it 
 twice. `swish backtest benching` scores it. Step 2.1c is foul trouble: the league's table of how
 often a player sits after each of his fouls, by period and time left (E6), from which the
 simulator benches a player until the next period and names his replacement. `swish backtest
-fouls` scores it. Steps 2.2b, 2.2c, 2.3a and 2.4 haven't been run on real seasons yet, and nor
-have 2.1a to 2.1c.
+fouls` scores it. Step 2.1d is the closing five: the fives each team has closed its close finishes
+with and each player's share of them (B8), from which the simulator draws the five a team plays
+once a game is within five points inside the last five minutes, and in overtime. `swish backtest
+closing` scores it. Steps 2.2b, 2.2c, 2.3a and 2.4 haven't been run on real seasons yet, and nor
+have 2.1a to 2.1d.
 
 The backtest has its first slice (step FB4): it walks past dates one at a time, each projected from what
 was known at the cutoff, scores the naive references, and compares two versions by resampling game
@@ -416,6 +419,7 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish backtest rotation --from 2024-10-22 --to 2025-04-13` | Scores who is on the floor at each half minute from each team's rotation templates, built as known before each game for the players who were in uniform, against every step alike and against the same rotations as they were played, with the realism checks and how far the templates' minutes are from stage 1's |
 | `uv run swish backtest benching --from 2024-10-22 --to 2025-04-13` | Scores when a team empties its bench, each game followed along the margin it was played to: the table's chance at each half-minute step at which a team could have against one chance for every step, with the expected and the emptied counts by margin and by minutes left, and then the fourth quarter, who is on the floor and the regulars' minutes, from the templates alone and with the bench emptied |
 | `uv run swish backtest fouls --from 2024-10-22 --to 2025-04-13` | Scores what a coach does with a player who fouls, each game followed along the fouls that were called: whether a player was off the floor a minute after his second to fifth foul, from the league's table against one share for every foul, and the player's minutes in the rest of the period after a foul that runs ahead of it, from the templates alone and with the benching played |
+| `uv run swish backtest closing --from 2024-10-22 --to 2025-04-13` | Scores who a team has on the floor at the end of a close game, each game followed along the margin it was played with: from the first half-minute step inside the last five minutes at which a team was within five points, the share of the time played by the rotation templates' fives, by the team's closing fives (B8), by the likeliest of them and by the five with the most minutes, and log loss on who was on the floor, the closing fives against the templates alone |
 | `uv run swish archive status` | Where the raw archive is, and the files for each source and endpoint. In dev it is the live archive, and `--scratch` shows dev's own |
 | `uv run swish archive ls` and `show` | Lists archive files, and prints one unzipped. `--scratch` in dev looks in dev's own archive |
 | `uv run swish archive sync` | Adds a manifest row for every archive file that lacks one. `--dry-run` changes nothing. In dev it fills dev's database from the live archive, and `--rebuild` first empties dev's list of files, which may still hold dev's own from before |

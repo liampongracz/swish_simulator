@@ -24,7 +24,7 @@
 # only words does not. `swish features registry` shows the ID this file makes.
 
 # What changed from the registry before. It is written beside the feature set in model.feature_sets.
-description = "Step 2.1c added, at stage 2: foul-trouble policy (E6), the league's table of how often a player is off the floor a minute after each of his first five fouls, by period and minutes left, as of the latest Monday, with how long before the end a player benched in the fourth quarter comes back. Nothing else changed."
+description = "Step 2.1d added, at stage 2: closing role (B8), each player's share of the last five minutes of his team's close finishes, the fives each team closed them with, and the league's share by a player's place in his team's minutes, as of the latest Monday. A rotation of B13 now says its team's margin with five minutes left, which raises B13 to version 3. Nothing else changed."
 
 [features.A1]
 name = "Injury status"
@@ -462,6 +462,40 @@ sources = ["known_schedule", "known_rosters", "known_overrides"]
 window = "Current: the minutes overrides in force at the cutoff"
 models = ["minutes"]
 
+[features.B8]
+name = "Closing role"
+stage = 2
+definition = """
+For each player of tonight's two teams: the share of the last five minutes of his team's close \
+finishes that he was on the floor for, over those he was available in, from the team's rotations of \
+this season and last (B13). A close finish is a game the team was within `close_margin` points in \
+with five minutes of regulation left. A game counts by its age in the team's games and each \
+offseason since as extra games. With it is a table: for each team the fives it closed those games \
+with, each the five who played most of the last five minutes, and how often; and the league's share \
+of those minutes by a player's place in his team's minutes a game over its last 10 games, as of the \
+latest Monday."""
+purpose = """
+In a close game the coach puts his closing five on with about five minutes left and keeps them on, \
+which is where each possession matters most. The simulator draws one of the team's closing fives for \
+each game, with the players who are out replaced by those with the largest closing share, and plays \
+it from the first step inside the last five minutes at which the game is close, and in overtime. A \
+player with a larger share should be on the floor more at the end of close games."""
+sources = ["known_games", "known_stints", "known_player_games", "known_chances"]
+window = "This season and last, a team's newest 82 games, recency-weighted"
+half_life_games = 30
+prior = "The league's share for the player's place in his team's minutes, which the model adds."
+# A player's share is pulled toward the prior by this many close finishes. A starting value.
+k = 5
+models = ["minutes"]
+
+[features.B8.tuned]
+offseason_games = 20
+# A finish is close within this many points with five minutes left. A starting value.
+close_margin = 5
+# A closing five's weight is multiplied by this for each of its players who isn't in uniform
+# tonight. A starting value.
+member_out = 0.5
+
 [features.B9]
 name = "Blowout benching"
 stage = 2
@@ -503,7 +537,8 @@ same step, a game counting by its age in the team's games and each offseason sin
 Where several come on at once each counts in equal parts. A game with a step that hasn't five \
 players is left out. The rotations are read fresh for each game and not as of the latest Monday. A \
 rotation also says the step its team emptied its bench at, as B9 marks it, and no substitution from \
-that step on is counted."""
+that step on is counted, and the team's margin with five minutes left, as the stint on the floor \
+then began, which B8 calls a finish close by."""
 purpose = """
 The rotations are the templates the rotation timeline starts from: tonight's rotation is one the \
 team has played, edited for who is in uniform and for each player's minutes. The pairs decide who \
@@ -516,8 +551,8 @@ half_life_games = 20
 prior = "How alike the two players' positions are, which the rotation model adds."
 models = ["minutes"]
 # Version 2 added the step a rotation's team emptied its bench at, and left the substitutions from
-# that step on out of the pairs.
-version = 2
+# that step on out of the pairs. Version 3 added a rotation's margin with five minutes left.
+version = 3
 
 [features.B13.tuned]
 offseason_games = 20

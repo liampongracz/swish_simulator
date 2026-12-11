@@ -43,10 +43,11 @@ one for each game it plays.
 A substitution is one player for another in one of five **seats**. Where several players change at
 once the play-by-play doesn't say who came on for whom, and they are paired by B13.
 
-A blowout is answered by ``swish.models.benching`` (step 2.1b). Foul trouble, a close finish and
-overtime are steps 2.1c and 2.1d, and the step-by-step model for a team with too few rotations of
-its own is still to come. Until then a team's templates are the best it has, however few fit, and
-the backtest says how they do where few do.
+A blowout is answered by ``swish.models.benching`` (step 2.1b), foul trouble by
+``swish.models.foul_trouble`` (2.1c), and a close finish and overtime by ``swish.models.closing``
+(2.1d). The step-by-step model for a team with too few rotations of its own is still to come.
+Until then a team's templates are the best it has, however few fit, and the backtest says how they
+do where few do.
 """
 
 import hashlib
