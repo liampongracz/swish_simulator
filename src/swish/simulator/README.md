@@ -5,3 +5,82 @@ The run steps, the three stages, run files and the run checks.
 - Design: [Simulator](https://docs.google.com/document/d/1dSMqilE7oqz1ozIgC_x8L93159iwZ1p5DiAaTuVWcJY/edit?tab=t.42cjmqjnnfer)
 - May import from: common, db, features, models and overrides.
 - Reads nothing from the market schema, and no view or macro built on it. The models never see betting lines, and `tests/test_market_wall.py` holds that.
+
+**Status:** build steps S1 and S2 of the Simulator tab, with two things still open. A run has its
+inputs, its outputs, its record, its seeds and its blocks, and stage 1 draws the baseline's scores
+and each player's line into them. The loop plays a game chance by chance on the half-minute grid, on
+a rotation it is handed, with every player at the league's rates. Six rules are checked in every
+simulated game. `swish simulate league` counts a season's rates, replays its rotations and sets the
+simulated league against the real one, and `swish simulate speed` times the loop.
+
+- **Open for S1:** "the pricer runs end to end" waits for the pricer, which isn't built.
+- **Open for S2:** the match against the real league and the speed are measured on the MacBook, by
+  the two commands below. Here the loop has only been held to a season it played itself.
+
+Not built: the rotation drawn inside the loop and garbage time (S3), each player's own rates, the
+lineup tables and the swings of a night (S4), reconciliation and the layers (S5), and stage 3. The
+choices made are in [the simulator's shell](../../../docs/decisions/2026-12-11-the-simulators-shell.md)
+and [the loop at league rates](../../../docs/decisions/2026-12-11-the-loop-at-league-rates.md).
+
+## How it works
+
+```python
+from swish.simulator import RunSettings, keep, simulate
+
+run = simulate(context, RunSettings(stage=1), runtime.settings.simulator)
+run.simulations.stat("points")  # by simulated game, team and place
+run.simulations.margin  # the home team's points less the visitor's, by game
+run.record.checks_passed  # a run that fails a check is never priced
+keep(runtime.paths, run.simulations, run.record)  # data/<env>/runs/<game>/<run>/
+```
+
+- **One function runs every kind of run.** `simulate` takes a game's context, the run's settings and
+  `config/simulator.toml`. Live runs, backtests and what-if runs differ only in what they hand it.
+- **Stage 1 plays no game.** It draws the two scores around the baseline's, and each player's line
+  by himself: whether he is in uniform, his minutes, then each statistic as the count the baseline's
+  ranges are made of. A statistic the context has no rate for is -1, not zero.
+- **Stage 2 is the loop, and so far it replays.** It is asked for with the roster mode
+  `actual_rotation`, the league's rates and a real game's stints. Each half-minute step is given
+  the ten who were on the floor for most of it.
+- **A chance is drawn in the Possession model tab's order:** how long it takes, who ends it,
+  a turnover, a trip to the line, the shot's zone, a foul on it, whether it goes in, an assist or a
+  block, the free throws, the rebound, and the fouls that didn't end it.
+- **All the games of a block advance together** as arrays, 2,000 to a block. Each block has random
+  numbers of its own from the run's seed and its number, with a stream for each kind of draw, so a
+  2,000 run is the first block of a 10,000 run and the same seed gives the same games.
+- **A game's seed** comes from `base_seed` in `config/simulator.toml` and the game's ID, so every
+  run of a game shares it.
+- **The checks** count the simulated games that break a rule: minutes, scoring, counts, possessions,
+  players and result. A failure is always a bug. Stage 1 is asked only the last two, since its
+  lines are drawn one player at a time and don't add up to the drawn score.
+- **A kept run** is a folder with `players.parquet`, `teams.parquet`, `on_floor.parquet` where a
+  game was played, and `run.json`, the run's record. It reads back number for number.
+- **The league's rates are counted, not fitted:** every one is a count over another, from a
+  season's chances and box scores. The loop is handed those rates, so a gap between the simulated
+  league and the real one is a fault in the loop and not in a model.
+
+## Modules
+
+| Module | What it holds |
+| --- | --- |
+| `run.py` | `simulate`: the run's steps, from the context to the simulated games and the record |
+| `record.py` | `RunSettings` and `RunRecord`, whose fields are the columns of `output.projection_runs` |
+| `seeds.py` | A game's seed, a block's streams, and how a run splits into blocks |
+| `stage1.py` | Stage 1's drawn scores and lines |
+| `rates.py` | `LeagueRates`, the same laid out for the loop with a place for each player, and the scale on chance lengths |
+| `rotation.py` | `Roster`, `Plan`, a plan from a real game's stints, and a made-up plan for tests and timing |
+| `loop.py` | One block of games played chance by chance, with the trace of the games asked for |
+| `output.py` | `Simulations`: the arrays every stage hands over, and how blocks are joined |
+| `checks.py` | The six rules checked in every simulated game |
+| `files.py` | Keeping a run in its folder and reading it back. The pricer and the UI import only this |
+| `league.py` | Step S2's check: counting a season's rates, replaying its games, and the comparison |
+| `queries.py` | Every SQL statement of the simulator |
+| `cli.py` | The `swish simulate` commands |
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `uv run swish simulate league --season 2024-25` | Step S2's check. Counts the league's rates from the season, replays each game's rotation 100 times at them, and prints each figure for the real league and the simulated one. It passes when every run check passes and pace, scoring, the free throw rate and the rebound rate match. `--games 200` replays that many games, spread over the season, and `--sims` sets how many times each. It reads the working copy, so run `swish db copy` first |
+| `uv run swish simulate speed` | Times 10,000 games of a made-up matchup on one core against the target of a minute, and checks them |
+| `uv run swish simulate game 0022600315 --at '2026-12-05 17:00'` | Builds the game's context at the cutoff and runs stage 1 from it. `--keep` keeps the run in its folder |

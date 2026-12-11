@@ -1,0 +1,22 @@
+# The simulator's settings. The design is in the Simulator tab, sections "How many simulations" and
+# "Random numbers and repeating a run".
+
+# A run's seed is worked out from this number and the game's ID. The morning, afternoon and pre-tip
+# runs of a game, every model version and every what-if run then share one seed, so a change in the
+# output comes from a change in the inputs. Changing it changes every run from then on.
+base_seed = 20261211
+
+# Simulations run in blocks of this many, each with random numbers of its own, made from the run's
+# seed and the block's number. A 2,000 run is then exactly the first block of a 10,000 run.
+block_size = 2000
+
+# How many games a run simulates: a live run at one of the three cutoffs and a sign-off backtest,
+# and a screening backtest.
+sims = 10000
+screening_sims = 2000
+
+# Stage 1 plays no game: it draws a game's margin around what the team anchors say, as wide as the
+# league's margins fall from them (I1's margin_spread), and its total as wide as this many points
+# where the game's context gives no spread for the total. No feature gives one yet, so this is a
+# starting value: the design's table of sampling errors takes a total to be spread about 19 points.
+total_spread = 18.5
