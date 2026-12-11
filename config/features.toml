@@ -24,7 +24,7 @@
 # only words does not. `swish features registry` shows the ID this file makes.
 
 # What changed from the registry before. It is written beside the feature set in model.feature_sets.
-description = "Step 2.6a added, at stage 2: other fouls drawn (C6), each player's fouls not on a shot drawn over his team's chances while he was on the floor, with the league's such fouls for each chance, the share of chances that end at the line with no shooting foul and the share that end with the offense's own foul. D7 gained its other half, the fouls not on a shot a player is charged with, which raised it to version 2, and then the share of a player's turnovers nobody stole that were his own offensive foul, which raises it to version 3. Step 2.6b's first part added, at stage 2: the game-to-game swing (C13), how far apart a player's nights are in usage and in accuracy beyond what chance alone produces, with the league's. Step 2.5's first part added, at stage 2: the usage sum (F1), what the sum of a five's usage strengths does to a player's shot zone, his makes and his turnovers for each 1 it is above the sum he usually plays in, and spacing (F2), each player's made threes for each attempt, what his four teammates' usually add up to, and what the spacing around him does to his shot zone and his makes. A switch added to C2, C4, C5, C8, C9, C10, D3, D4, D6 and D7, role_prior, off in each: with it on, the oldest layer of a player's rate is pulled toward what the players of his roles do in place of the league's rate. With it off every value is what it was, so no version is raised. Step 2.3b's first part added, at stage 2: crashing the glass (E3), what each team adds to the log odds that a rebounded miss goes to the offense, on its own misses and on its opponents', beyond what the ten players' rebounding shares give, with the weight the rebound draw uses of it, and the team foul tendency (E5), what each team's defense adds to the log odds of a shooting foul on a try and of a foul not on a shot in a chance, beyond what its five defenders' rates give, with the weight the foul draws use of it. Step 2.5 added, at stage 2: creation (F3), each player's assists for each of his teammates' makes this season, what his four teammates' usually add up to, and what the passing around him does to his turnovers and to whether his makes are assisted. Nothing else changed."
+description = "Step 2.6a added, at stage 2: other fouls drawn (C6), each player's fouls not on a shot drawn over his team's chances while he was on the floor, with the league's such fouls for each chance, the share of chances that end at the line with no shooting foul and the share that end with the offense's own foul. D7 gained its other half, the fouls not on a shot a player is charged with, which raised it to version 2, and then the share of a player's turnovers nobody stole that were his own offensive foul, which raises it to version 3. Step 2.6b's first part added, at stage 2: the game-to-game swing (C13), how far apart a player's nights are in usage and in accuracy beyond what chance alone produces, with the league's. Step 2.5's first part added, at stage 2: the usage sum (F1), what the sum of a five's usage strengths does to a player's shot zone, his makes and his turnovers for each 1 it is above the sum he usually plays in, and spacing (F2), each player's made threes for each attempt, what his four teammates' usually add up to, and what the spacing around him does to his shot zone and his makes. A switch added to C2, C4, C5, C8, C9, C10, D3, D4, D6 and D7, role_prior, off in each: with it on, the oldest layer of a player's rate is pulled toward what the players of his roles do in place of the league's rate. With it off every value is what it was, so no version is raised. Step 2.3b's first part added, at stage 2: crashing the glass (E3), what each team adds to the log odds that a rebounded miss goes to the offense, on its own misses and on its opponents', beyond what the ten players' rebounding shares give, with the weight the rebound draw uses of it, and the team foul tendency (E5), what each team's defense adds to the log odds of a shooting foul on a try and of a foul not on a shot in a chance, beyond what its five defenders' rates give, with the weight the foul draws use of it. Step 2.5 added, at stage 2: creation (F3), each player's assists for each of his teammates' makes this season, what his four teammates' usually add up to, and what the passing around him does to his turnovers and to whether his makes are assisted, and rebounding size (F5), three slopes for what the two fives' combined rebounding and their heights add to the log odds that a rebounded miss goes to the offense, with each roster player's height. Nothing else changed."
 
 [features.A1]
 name = "Injury status"
@@ -1495,6 +1495,36 @@ k = 5000
 models = ["possession"]
 
 [features.F3.tuned]
+# How much of the slopes the possession model uses: 0 is none of them and 1 all. A starting value.
+lineup_weight = 1.0
+
+[features.F5]
+name = "Rebounding size"
+stage = 2
+definition = """
+Three slopes on the log odds that a rebounded miss goes to the offense, on top of what the ten \
+players' own rebounding shares give (C10, D6): for each 1 the log of the offense's combined \
+strength, its five players' shares and the team's, is above the league's usual; the same of the \
+defense's; and for each inch the offense's five is taller than the defense's on average. Each is \
+fitted across the league on the rebounded misses of this season and last as of the latest Monday, \
+by which fives were on the floor, the three one after another with the ones before already in, and \
+pulled toward nothing. With them are the league's usual combined strength on each side, each roster \
+player's height in inches where one is on file, the league's height for a player without one, and \
+the weight the possession model gives the slopes. Heaves, garbage time and the preseason are left \
+out. The catalog's candidate, each player's effect on his team's rebound rate from a regression, \
+isn't built."""
+purpose = """
+A player's rebounding share was earned beside his usual teammates. Five strong rebounders together \
+compete for the same misses, so they should get less than their shares add up to, and a small \
+lineup should give up more on the glass than its players' shares say."""
+sources = ["known_schedule", "known_rosters", "known_chances", "known_players"]
+window = "This season and the one before, every rebounded miss alike"
+prior = "No effect."
+# A slope is pulled toward nothing by this many rebounded misses. A starting value.
+k = 5000
+models = ["possession"]
+
+[features.F5.tuned]
 # How much of the slopes the possession model uses: 0 is none of them and 1 all. A starting value.
 lineup_weight = 1.0
 

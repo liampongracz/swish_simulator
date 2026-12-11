@@ -133,6 +133,9 @@ from swish.backtest.scoring import (
     signed_error,
     squared_error,
 )
+from swish.backtest.sizes import BANDS as SIZE_BANDS
+from swish.backtest.sizes import FEATURES as SIZE_FEATURES
+from swish.backtest.sizes import SIZES, Rebounded, sizes_registry, walk_sizes, walk_sizes_each
 from swish.backtest.starters import (
     FIVE,
     fives,
@@ -1685,6 +1688,7 @@ DRAW_NAMES = {
     "length": LENGTH,
     "transition": TRANSITION,
     "crashing": CRASHING,
+    "sizes": SIZES,
     "team-shooting-fouls": TEAM_SHOOTING_FOULS,
     "team-other-fouls": TEAM_OTHER_FOULS,
 }
@@ -1693,6 +1697,7 @@ _TENDENCY_SCORES = {
     LENGTH: f"Absolute error in seconds on {LENGTH} with each team given its own numbers",
     TRANSITION: f"Log loss on {TRANSITION} with each team given its own numbers",
     CRASHING: "Log loss on whether a rebounded miss went to the offense, with what the two teams add",
+    SIZES: "Log loss on whether a rebounded miss went to the offense, with what the two fives' sizes add",
     TEAM_SHOOTING_FOULS: "Log loss on whether a try drew a shooting foul, with what the defending team adds",
     TEAM_OTHER_FOULS: "The loss of a count on the fouls not on a shot a team drew, with what the "
     "defending team adds",
@@ -1701,9 +1706,14 @@ _TENDENCY_SCORES = {
 # score it, and what walks it.
 _WITH_THE_TEAMS: dict[
     str,
-    tuple[tuple[str, ...], tuple[str, ...], Callable[..., Sequence[Drawn | Tended | Crashed | TeamFouled]]],
+    tuple[
+        tuple[str, ...],
+        tuple[str, ...],
+        Callable[..., Sequence[Drawn | Tended | Crashed | TeamFouled | Rebounded]],
+    ],
 ] = {
     CRASHING: (("E3",), CRASHING_FEATURES, walk_crashing_each),
+    SIZES: (("F5",), SIZE_FEATURES, walk_sizes_each),
     TEAM_SHOOTING_FOULS: (("E5",), TEAM_FOUL_FEATURES, walk_team_fouls_each),
     TEAM_OTHER_FOULS: (("E5",), TEAM_FOUL_FEATURES, walk_team_fouls_each),
 }
@@ -1733,7 +1743,7 @@ def _tune_by_draw(
     built = with_the_teams[1] if with_the_teams else TENDENCIES if of_a_team else read
     settings = settings_to_try(only(runtime.settings.features, built), feature_id, grid)
     registries = [setting.registry for setting in settings]
-    walked: Sequence[Drawn | Tended | Crashed | TeamFouled]
+    walked: Sequence[Drawn | Tended | Crashed | TeamFouled | Rebounded]
     with read_copy(runtime.paths) as db:
         if with_the_teams:
             walked = with_the_teams[2](db, start, end, run, registries)
@@ -1747,7 +1757,7 @@ def _tune_by_draw(
         f"Tried {len(settings):,} settings of {feature_id} over {start} to {end} at the "
         f"{run.replace('_', '-')} cutoff: {walked[0].games:,} games on {walked[0].dates:,} dates."
     )
-    scores = [one.draw if isinstance(one, Crashed) else one.draws[name] for one in walked]
+    scores = [one.draw if isinstance(one, (Crashed, Rebounded)) else one.draws[name] for one in walked]
     totals = [(sum(one.players.values()), sum(one.rows.values())) for one in scores]
     if any(not rows for _, rows in totals):
         raise BacktestError(
@@ -2213,8 +2223,8 @@ def tune_command(
         typer.Option(
             help="Score one draw of a chance in place of the baseline: who, turnover, zone, foul, make, "
             "through, free-throw, assist, block, rebound, stealer, fouler, turnover-against, "
-            "foul-against, zone-against, make-against, length, transition, crashing, team-shooting-fouls "
-            "or team-other-fouls."
+            "foul-against, zone-against, make-against, length, transition, crashing, sizes, "
+            "team-shooting-fouls or team-other-fouls."
         ),
     ] = None,
     run: Annotated[
@@ -2246,7 +2256,8 @@ def tune_command(
     fouler, turnover-against, foul-against, zone-against and make-against. length and transition
     score a team's tendencies as `swish backtest tendencies` does, and crashing its rebounding
     beyond its players as `swish backtest crashing` does. team-shooting-fouls and team-other-fouls
-    score its fouls beyond its defenders as `swish backtest team-fouls` does. It is for the
+    score its fouls beyond its defenders as `swish backtest team-fouls` does, and sizes the two
+    fives' rebounding size as `swish backtest sizes` does. It is for the
     features the draw is scored from, and --by is then left aside.
 
     Nothing is changed: a better setting goes into config/features.toml by hand. It reads the working
@@ -2466,6 +2477,86 @@ def creation_command(
     typer.echo(
         f"{scored.without_rates:,} games had no rate for the offense and {scored.without_chances:,} no "
         f"chance loaded. {scored.unplaced:,} chances were left out for who was on the floor."
+    )
+
+
+# What each slope of rebounding size is for, in the order of swish.features.sizes.SIZED.
+_SIZE_WORDS = (
+    "for each 1 the log of the offense's combined strength is above usual",
+    "for each 1 the log of the defense's combined strength is above usual",
+    "for each inch the offense's five is taller than the defense's",
+)
+
+
+@app.command("sizes")
+def sizes_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score rebounding size: do the two fives' combined rebounding and height move a rebound?
+
+    This is part of step 2.5 of the possession model. For each finished regular season game from
+    --from to --to, the players' rebounding shares (C10, D6) and rebounding size (F5) are built
+    from what was known at the run's cutoff. The game's own rebounded misses are then set against
+    them twice: with the ten players' shares alone, and with what the two fives' sizes add to
+    them. What is scored is whether each rebounded miss went to the offense, by log loss, over
+    every miss and once more over the fives on offense with fewer than 50 earlier chances
+    together, which is the design's test for this step. The feature is kept where it is better in
+    95 percent of resamples of the game dates.
+
+    A table sets what was expected against what happened, by how far the sizes were expected to
+    move the offense's share. A miss with other than five listed on a side is left out, with
+    heaves and garbage time.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    registry = sizes_registry(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        scored = walk_sizes(db, start, end, _run(run), registry, holdout=holdout)
+    typer.echo(
+        f"Scored rebounding size in {scored.games:,} games on {scored.dates:,} dates, {start} to {end}, "
+        f"each game as known at the {scored.run} run."
+    )
+    if scored.sloped:
+        typer.echo(
+            f"The slopes the possession model used, averaged over {scored.sloped:,} games: what is added "
+            "to the log odds that a rebounded miss goes to the offense."
+        )
+        for place, words in enumerate(_SIZE_WORDS):
+            typer.echo(f"  {words:<64}{scored.slopes[place] / scored.sloped:>+10.3f}")
+    compared = scored.draw.compared()
+    if compared is None:
+        typer.echo("Nothing to score.")
+    else:
+        typer.echo(
+            f"Whether each rebounded miss went to the offense, over {compared.rows:,} of them. Log loss, "
+            f"lower is better, {compared.old:.5f} with the ten players' shares alone:"
+        )
+        typer.echo(_with_the_five("the sizes", compared))
+        new = scored.seldom.compared()
+        if new is not None:
+            typer.echo(
+                f" on the fives with fewer than {NEW_TOGETHER} earlier chances together, over {new.rows:,} "
+                f"of them, {new.old:.5f} with the players' shares alone:"
+            )
+            typer.echo(_with_the_five("the sizes", new))
+        typer.echo(
+            "The offense's share of the rebounds expected under each and what happened, by how far the "
+            "sizes were expected to move it:"
+        )
+        typer.echo(f"  {'':<26}{'rows':>10}{'players':>10}{'sizes':>10}{'happened':>10}")
+        for place in range(len(SIZE_BANDS) + 1):
+            words = _apart(SIZE_BANDS, place, "points", "below", "above", 100.0)
+            typer.echo(_against(words, scored.by[place], ".1%"))
+    typer.echo(
+        f"{scored.without_numbers:,} games had no league number to start from and "
+        f"{scored.without_rebounds:,} had no rebounded miss loaded."
     )
 
 

@@ -461,6 +461,21 @@ REBOUNDS_PLAYED = f"""
     ORDER BY ALL
 """
 
+# Rebounding size. Run through the feature builder's reader, opened the day after the games: how
+# many chances each five ended together on offense in the games named, counted as FIVES_TOGETHER
+# counts them, so that a walk can keep that count up as it goes. The five is sorted. The parameters
+# are the games, and the margin and the seconds of the garbage-time rule.
+FIVES_PLAYED = f"""
+    SELECT list_sort(chance.offense_player_ids), count(*)
+    FROM known_chances AS chance
+    WHERE chance.game_id IN (SELECT unnest($1))
+        AND len(chance.offense_player_ids) = 5
+        AND {ENDED_BY_SOMEBODY}
+        AND {counted("$2", "$3")}
+    GROUP BY 1
+    ORDER BY 1
+"""
+
 # The team's foul tendency. Run through the feature builder's reader, opened the day after the
 # games. The tries of the games named, by who took them against whom: the game, the team on
 # defense, its five from the lowest id up, the shooter and what the try was worth, how many such

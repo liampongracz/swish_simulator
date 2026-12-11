@@ -128,7 +128,8 @@ defense, which moves the rebound draw and which `swish backtest crashing` scores
 team foul tendency (E5): how much more often a defense is charged with a shooting foul and with
 a foul not on a shot than its defenders' rates give, which `swish backtest team-fouls` scores. Step 2.5 has creation (F3) beside the usage load and spacing: what the passing around a
 player does to his turnovers and to whether his makes are assisted, which `swish backtest
-creation` scores. Step 2.4a is the first of the five on defense: each defender's steals
+creation` scores, and rebounding size (F5): what the two fives' combined rebounding and their
+heights add to the players' own shares of a rebound, which `swish backtest sizes` scores. Step 2.4a is the first of the five on defense: each defender's steals
 (D4) and the shooting fouls he commits (D7), which say who stole the ball and who was charged, and
 move the chance of a steal and of a shooting foul for the five on the floor. Step 2.4b adds what
 a defender does to where the opponents shoot from and to their shots at the rim: rim deterrence
@@ -442,6 +443,7 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish backtest crashing --from 2024-10-22 --to 2025-04-13` | Scores crashing the glass (E3): whether each rebounded miss went to the offense, with the ten players' rebounding shares alone and with what the two teams add to them, by log loss with the dates resampled, and the offense's share expected against what happened by how far the teams were expected to move it |
 | `uv run swish backtest team-fouls --from 2024-10-22 --to 2025-04-13` | Scores the team foul tendency (E5): whether each try drew a shooting foul, by log loss, and how many fouls not on a shot each team drew in a game, by the loss of a count, each with the players' rates alone and with what the defending team adds to them, with the dates resampled |
 | `uv run swish backtest creation --from 2024-10-22 --to 2025-04-13` | Scores creation (F3): whether a chance a player ended was a turnover and whether a shot he made was assisted, each without and with what the passing around him adds, by log loss with the dates resampled, over every chance and over the fives that had seldom played together |
+| `uv run swish backtest sizes --from 2024-10-22 --to 2025-04-13` | Scores rebounding size (F5): whether each rebounded miss went to the offense, with the ten players' rebounding shares alone and with what the two fives' combined rebounding and heights add, over every miss and over the fives that have seldom played together |
 | `uv run swish archive status` | Where the raw archive is, and the files for each source and endpoint. In dev it is the live archive, and `--scratch` shows dev's own |
 | `uv run swish archive ls` and `show` | Lists archive files, and prints one unzipped. `--scratch` in dev looks in dev's own archive |
 | `uv run swish archive sync` | Adds a manifest row for every archive file that lacks one. `--dry-run` changes nothing. In dev it fills dev's database from the live archive, and `--rebuild` first empties dev's list of files, which may still hold dev's own from before |

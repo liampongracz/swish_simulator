@@ -2561,6 +2561,14 @@ REBOUNDS_BY_FIVES = f"""
     ORDER BY ALL
 """
 
+# F5. Each player's height in inches, where one is on file.
+HEIGHTS = """
+    SELECT player.player_id, player.height_in
+    FROM known_players AS player
+    WHERE player.height_in IS NOT NULL
+    ORDER BY player.player_id
+"""
+
 # E5. The chances of some seasons before a day, the preseason's left out, by who defended them: the
 # game, the team with the ball, the five on defense from the lowest id up, how many chances they
 # defended, how many of those were tries, how many of the tries drew a shooting foul charged to one

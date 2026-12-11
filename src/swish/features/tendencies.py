@@ -38,6 +38,8 @@ from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 
+import numpy as np
+
 from swish.features import fits, other_fouls, queries, shares
 from swish.features.context import Value
 from swish.features.define import Asked, feature
@@ -232,21 +234,37 @@ def transition(asked: Asked) -> Iterator[Value]:
 # E3: crashing the glass.
 
 
-def _rebounds_beyond(asked: Asked) -> dict[tuple[str, int], tuple[float, int]] | None:
-    """For each team in each game the fit reads, by the game and the team: how far the log odds
-    that one of its rebounded misses went to the offense were from what the players on the floor
-    give, added up over those misses, and how many they were. None before the league has
-    rebounded a miss.
+@dataclass(frozen=True)
+class ReboundRows:
+    """The rebounded misses a fit reads, a row for each game, team with the ball and pair of fives
+    on the floor, in the order of ``queries.REBOUNDS_BY_FIVES``: the game and the team, the five
+    on offense and the five on defense, ``mine`` and ``theirs``, the combined strength of each
+    side as the possession model's rule has it, how many misses were rebounded and how many of
+    them the offense got. ``to_offense`` is the league's share that went to the offense."""
+
+    games: tuple[str, ...]
+    teams: np.ndarray
+    offense: np.ndarray
+    defense: np.ndarray
+    mine: np.ndarray
+    theirs: np.ndarray
+    rebounded: np.ndarray
+    got: np.ndarray
+    to_offense: float
+
+
+def rebounds_by_fives(asked: Asked) -> ReboundRows | None:
+    """The rebounded misses of this season and last as of the latest Monday, by who was on the
+    floor, with what the players on the floor give. None before the league has rebounded a miss.
 
     What the players give is the possession model's rule: each player's share of the rebounds on
     his side is a strength, with the league's share for each side as a team, and the offense's
     chance is its strengths over all twelve. A player's share is his own over this season and
-    last, pulled toward the league's by ``_OWN_K`` misses. The offense's rebounds beyond that are
-    turned into log odds at the league's rate.
+    last, pulled toward the league's by ``_OWN_K`` misses.
     """
     season = asked.game.season
 
-    def read() -> dict[tuple[str, int], tuple[float, int]] | None:
+    def read() -> ReboundRows | None:
         league = shares.league_totals(asked, SEASONS)
         if not league.rebounded or not league.offensive + league.team_offensive:
             return None
@@ -274,22 +292,61 @@ def _rebounds_beyond(asked: Asked) -> dict[tuple[str, int], tuple[float, int]] |
                 strengths[side, player_id] = (got + _OWN_K * usual[side]) / (of + _OWN_K)
             return strengths[side, player_id]
 
-        to_offense = (league.offensive + league.team_offensive) / league.rebounded
-        per_rebound = 1.0 / (to_offense * (1.0 - to_offense)) if 0 < to_offense < 1 else 0.0
-        beyond: defaultdict[tuple[str, int], list[float]] = defaultdict(lambda: [0.0, 0.0])
-        for game_id, team_id, offense, defense, rebounded, got in asked.known.rows(
+        rows = asked.known.rows(
             queries.REBOUNDS_BY_FIVES,
             [season - SEASONS + 1, season, refit_day(asked.cutoff), *garbage_time_rule()],
-        ):
-            mine = sum(strength(OFFENSE, int(player)) for player in offense) + as_a_team[OFFENSE]
-            theirs = sum(strength(DEFENSE, int(player)) for player in defense) + as_a_team[DEFENSE]
-            expected = mine / (mine + theirs)
-            total = beyond[game_id, int(team_id)]
-            total[0] += (int(got) - int(rebounded) * expected) * per_rebound
-            total[1] += int(rebounded)
-        return {key: (total, int(over)) for key, (total, over) in beyond.items()}
+        )
+        if not rows:
+            return None
+        fives = np.array([[*offense, *defense] for _, _, offense, defense, _, _ in rows], dtype=np.int64)
+        return ReboundRows(
+            tuple(game_id for game_id, *_ in rows),
+            np.array([team_id for _, team_id, *_ in rows], dtype=np.int64),
+            fives[:, :ON_THE_FLOOR],
+            fives[:, ON_THE_FLOOR:],
+            np.array(
+                [
+                    sum(strength(OFFENSE, int(player)) for player in offense) + as_a_team[OFFENSE]
+                    for _, _, offense, *_ in rows
+                ]
+            ),
+            np.array(
+                [
+                    sum(strength(DEFENSE, int(player)) for player in defense) + as_a_team[DEFENSE]
+                    for _, _, _, defense, *_ in rows
+                ]
+            ),
+            np.array([rebounded for *_, rebounded, _ in rows], dtype=np.int64),
+            np.array([got for *_, got in rows], dtype=np.int64),
+            (league.offensive + league.team_offensive) / league.rebounded,
+        )
 
-    return asked.known.weekly(("rebounds beyond the players", season), read)
+    return asked.known.weekly(("rebounds by fives", season), read)
+
+
+def _rebounds_beyond(asked: Asked) -> dict[tuple[str, int], tuple[float, int]] | None:
+    """For each team in each game the fit reads, by the game and the team: how far the log odds
+    that one of its rebounded misses went to the offense were from what the players on the floor
+    give, added up over those misses, and how many they were. None before the league has
+    rebounded a miss.
+
+    What the players give is in ``rebounds_by_fives``. The offense's rebounds beyond that are
+    turned into log odds at the league's rate.
+    """
+    rows = rebounds_by_fives(asked)
+    if rows is None:
+        return None
+    to_offense = rows.to_offense
+    per_rebound = 1.0 / (to_offense * (1.0 - to_offense)) if 0 < to_offense < 1 else 0.0
+    beyond: defaultdict[tuple[str, int], list[float]] = defaultdict(lambda: [0.0, 0.0])
+    left_over = (rows.got - rows.rebounded * (rows.mine / (rows.mine + rows.theirs))) * per_rebound
+    for game_id, team_id, more, rebounded in zip(
+        rows.games, rows.teams, left_over, rows.rebounded, strict=True
+    ):
+        total = beyond[game_id, int(team_id)]
+        total[0] += float(more)
+        total[1] += int(rebounded)
+    return {key: (total, int(over)) for key, (total, over) in beyond.items()}
 
 
 def _fit_crashing(asked: Asked) -> _Fitted:
