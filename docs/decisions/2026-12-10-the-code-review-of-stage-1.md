@@ -6,8 +6,9 @@ findings: four high, ten medium and six low. This note says what was done about 
 own numbering, and what was decided against. Nineteen are fixed here. The fourteenth is about how
 stage 2 is laid out, and is left for its design with a proposal.
 
-Nothing here was measured on real seasons. Each fix is held by a test on a made-up database. The
-fixes that can move a number on record are marked, and the commands that check them are at the end.
+Each fix is held by a test on a made-up database. The fixes that can move a number on record are
+marked, and the commands that check them are at the end, with what they showed on 2024-25 once the
+fixes were merged.
 
 ## The high findings
 
@@ -328,8 +329,8 @@ B4 2, B10 4, C12 10, G1 3, G2 2, I1 3, P1 2, P2 2, P3 2 and P5 2. No setting cha
 
 ## What to run
 
-From `swish_sim`, on the branch or on `main` once the fixes are merged. Each reads the dev copy and
-writes nothing but the feature cache, which the new feature set fills again.
+From `swish_sim`, on the branch or on `main` once the fixes are merged. `swish db copy` replaces the
+working copy, and the rest read it and write nothing.
 
 ```
 uv run swish db copy
@@ -346,3 +347,60 @@ hundredth of the 10.845 and 14.533 on record: the fixes reach them only through 
 the roster adjustment. The minutes should stand within a hundredth of the 4.675 on record, and the pre-tip run gives the ladder as it should
 have been. The ranges should each still hold within 3 points of 50 and of 80 percent of the games.
 The starters' scores can move a little, as a five is now scored for the team it was named for.
+
+## What the runs showed
+
+Run on 2026-12-10 from `swish_sim` on `main` at `cab69fd`, feature set `fs_1c81d067bd8b`, over
+2024-10-22 to 2025-04-13: 1,230 games on 163 dates.
+
+- **The leak check found nothing.** No feature changed: 30,076 values came out the same all three
+  times, with 4,766 rows of `core.team_games` emptied of their rest and travel.
+- **Nothing on record moved by more than a few thousandths.**
+
+  | What is scored | On record | After the fixes |
+  | --- | --- | --- |
+  | Margin, the baseline | 10.845 | 10.846 |
+  | Total, the baseline | 14.533 | 14.536 |
+  | Minutes, with entry | 4.677 | 4.677 |
+  | Minutes, the baseline | 4.675 | 4.674 |
+  | Minutes, in games expected 8 apart or more | 4.713 | 4.713 |
+  | Starters, of the five | 4.457 | 4.457 |
+  | Starters, the whole five right | 55.5% | 55.5% |
+
+  So the bound on a shift's prior (2) and the spread of the margin with each game left out (15)
+  change little on a real season, as was hoped. The baseline's margin is still better than the team
+  anchors' in 99.5 percent of resamples.
+- **The ranges all pass.** The minutes hold 49.3 and 79.1 percent, from 50.0 and 79.6, which is
+  what reading them off the minutes the counts are drawn over (6) cost. Points hold 47.7 and 78.0,
+  as on record, and the other six are within 1 point. The players in their first five games back
+  hold 46.8 percent of their points in the 50 percent range, from 46.9: still just past the 3.
+- **The starters' scores are the same**, and the misses now say who was on no list of the team's:
+  43 of the players last game's five named, and 1 of the baseline's.
+- **At the pre-tip run the posted lineup is worth 0.041 of a minute.** The first run's last step
+  came out the same as the one before it for every player, because the dev database had no
+  confirmed five recovered from a box score: `swish parse status` said 0 games. With them loaded
+  by `swish parse lineups` and `swish db copy`, the ladder is the first on record with the lineup
+  in its last step alone:
+
+  | Step | Every player | Teams missing a regular |
+  | --- | --- | --- |
+  | Last five games | 5.136 | 5.272 |
+  | Scaled minutes | 5.007 | 5.175 |
+  | With the shifts | 4.726 | 4.913 |
+  | With the ramp | 4.712 | 4.897 |
+  | With listings | 4.712 | 4.897 |
+  | With entry | 4.633 | 4.797 |
+  | With blowouts | 4.630 | 4.794 |
+  | The baseline, with the lineup | 4.589 | 4.743 |
+
+  The lineup's step is better than the one before it in every resample, by 0.041 (0.031 to 0.051)
+  for every player and by 0.052 for the teams missing a regular, so step 1.2's test for A5 passes
+  on 2024-25. The bias of the minutes goes from +0.520 to +0.021.
+- **Two things in that run to look at again.** With the lineup the players in their first five
+  games back are better in 88.6 percent of resamples, short of 95, and their bias goes from -0.037
+  to -0.510. The 175 listed players who played are worse by 0.094, though with so few of them the
+  difference could as well be none (-0.048 to +0.236), and their bias goes from +0.003 to -0.389. The lineup takes
+  about half a minute off everyone who played, which sets the whole right and leaves these two
+  groups short: the ramp and the share through a listing were judged without it. Nothing is
+  changed for it here. The recovered lineup is also the one played, so a live pre-tip run knows a
+  little less than this one did.
