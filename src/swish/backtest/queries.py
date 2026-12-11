@@ -23,6 +23,7 @@ from swish.features.queries import (
     clean_by_zone,
     counted,
     fouls_counted,
+    one_of,
     was_available,
 )
 
@@ -367,7 +368,7 @@ CLEAN_SHOTS_PLAYED = f"""
         AND {A_SHOT}
         AND NOT chance.is_shooting_foul
         AND chance.player_id IS NOT NULL
-        AND chance.zone IN ({", ".join(f"'{zone}'" for zone in SHOT_ZONES)})
+        AND {one_of("chance.zone", SHOT_ZONES)}
         AND {counted("$2", "$3")}
     GROUP BY chance.game_id, chance.player_id
     ORDER BY chance.game_id, chance.player_id

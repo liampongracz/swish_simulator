@@ -32,6 +32,20 @@ CLEAR_RESULTS_THROUGH = "RESET VARIABLE known_results_through"
 OPEN_CUTOFF = "SELECT getvariable('known_cutoff')"
 
 
+# DuckDB 2.0 turns a list of five or more constants after IN that it can't push into a table's scan
+# into a join against the list, and in some plans it then loses that join and stops with "Failed to
+# bind column reference "IN (...)"". A list that may end up above a join is spelled out instead, one
+# comparison for each code, which DuckDB leaves alone and still pushes into a scan where it can.
+def one_of(column: str, codes: Sequence[str]) -> str:
+    """``column IN (codes)``, spelled out."""
+    return "(" + " OR ".join(f"{column} = '{code}'" for code in codes) + ")"
+
+
+def none_of(column: str, codes: Sequence[str]) -> str:
+    """``column NOT IN (codes)``, spelled out."""
+    return "(" + " AND ".join(f"{column} <> '{code}'" for code in codes) + ")"
+
+
 @dataclass(frozen=True)
 class KnownView:
     """One view of the reader: its name, what it holds, and the statement that makes it."""
@@ -285,7 +299,7 @@ _FOULS = KnownView(
     LEFT JOIN core.possessions AS possessions ON possessions.possession_id = events.possession_id
     LEFT JOIN core.stints AS stints ON stints.stint_id = events.stint_id
     WHERE events.action_type = 'foul'
-        AND events.sub_type IN ({", ".join(f"'{code}'" for code in PERSONAL_FOULS)})
+        AND {one_of("events.sub_type", PERSONAL_FOULS)}
         AND events.player_id IS NOT NULL
         AND events.team_id IS NOT NULL
     """,
@@ -1341,7 +1355,7 @@ CLEAN_SHOTS_BY_GAME = f"""
         AND {A_SHOT}
         AND NOT chance.is_shooting_foul
         AND chance.player_id IS NOT NULL
-        AND chance.zone IN ({", ".join(f"'{zone}'" for zone in SHOT_ZONES)})
+        AND {one_of("chance.zone", SHOT_ZONES)}
         AND {counted("$4", "$5")}
     GROUP BY chance.player_id, chance.season, chance.game_id
     ORDER BY chance.player_id, chance.season, chance.game_id
@@ -1367,8 +1381,7 @@ def _shooter_counts() -> str:
 # than five on offense, or ended by a player not among them, is left out, with heaves and garbage
 # time. The parameters are the first and last season, the day, and the margin and the seconds of
 # the garbage-time rule.
-_ZONES_IN = ", ".join(f"'{zone}'" for zone in SHOT_ZONES)
-_A_SLOW_SHOT = f"{A_SHOT} AND chance.zone IN ({_ZONES_IN}) AND NOT {IN_TRANSITION}"
+_A_SLOW_SHOT = f"{A_SHOT} AND {one_of('chance.zone', SHOT_ZONES)} AND NOT {IN_TRANSITION}"
 SHOTS_BY_FIVES = f"""
     WITH ended AS (
         SELECT chance.*, list_sort(chance.offense_player_ids) AS five
@@ -1649,7 +1662,7 @@ SHOTS_DEFENDED = f"""
             AND chance.game_date < $3
             AND {A_SHOT}
             AND chance.player_id IS NOT NULL
-            AND chance.zone IN ({", ".join(f"'{zone}'" for zone in SHOT_ZONES)})
+            AND {one_of("chance.zone", SHOT_ZONES)}
             AND len(list_distinct(chance.defense_player_ids)) = 5
             AND {counted("$4", "$5")}
     )
@@ -2042,9 +2055,10 @@ BENCH_MARGINS = """
 # C6 and D7. A foul that isn't on a shot: a personal foul of the team without the ball that the feed
 # doesn't call a shooting foul. An offensive foul is the offense's own, and a double foul is charged
 # to both sides and gives nobody the ball or the line.
-AN_OTHER_FOUL = """(foul.team_id <> foul.offense_team_id
-            AND foul.sub_type NOT IN ('shooting', 'double_personal', 'offensive', 'charge',
-                'offensive_off_the_ball'))"""
+_NOT_OTHER_FOULS = ("shooting", "double_personal", "offensive", "charge", "offensive_off_the_ball")
+AN_OTHER_FOUL = f"""(foul.team_id <> foul.offense_team_id
+            AND {none_of("foul.sub_type", _NOT_OTHER_FOULS)})"""
+
 # D7. An offensive foul, which the scorer charges as a turnover to the player who committed it, and
 # the turnover it is among: one without a steal that a player was charged with.
 AN_OFFENSIVE_FOUL = "foul.sub_type IN ('offensive', 'charge', 'offensive_off_the_ball')"
@@ -2068,28 +2082,38 @@ def fouls_counted(margin: str, seconds: str) -> str:
 OTHER_FOULS_OF_ROSTERS = f"""
     WITH tonight AS (
         SELECT game.game_id, game.season, roster.team_id, roster.player_id
-        FROM known_schedule AS game
-        JOIN known_rosters AS roster ON roster.team_id IN (game.home_team_id, game.away_team_id)
-        WHERE game.game_id IN (SELECT unnest($1))
+        FROM (SELECT DISTINCT unnest($1) AS game_id) AS asked
+        JOIN known_schedule AS game ON game.game_id = asked.game_id
+        JOIN known_rosters AS roster
+            ON roster.team_id = game.home_team_id OR roster.team_id = game.away_team_id
+    ),
+    span AS (
+        SELECT min(season) - 1 AS first_season, max(season) AS last_season
+        FROM tonight
+    ),
+    players AS (
+        SELECT DISTINCT player_id
+        FROM tonight
     ),
     chances AS (
         SELECT chance.*
         FROM known_chances AS chance
-        WHERE chance.season >= (SELECT min(season) - 1 FROM tonight)
-            AND chance.season <= (SELECT max(season) FROM tonight)
-            AND chance.season_type <> 'preseason'
+        JOIN span ON chance.season BETWEEN span.first_season AND span.last_season
+        WHERE chance.season_type <> 'preseason'
             AND {counted("$2", "$3")}
     ),
     on_offense AS (
         SELECT chance.game_id, on_floor.player_id, count(*) AS chances
-        FROM chances AS chance, unnest(chance.offense_player_ids) AS on_floor(player_id)
-        WHERE on_floor.player_id IN (SELECT player_id FROM tonight)
+        FROM chances AS chance
+        CROSS JOIN unnest(chance.offense_player_ids) AS on_floor(player_id)
+        JOIN players ON players.player_id = on_floor.player_id
         GROUP BY chance.game_id, on_floor.player_id
     ),
     on_defense AS (
         SELECT chance.game_id, on_floor.player_id, count(*) AS chances
-        FROM chances AS chance, unnest(chance.defense_player_ids) AS on_floor(player_id)
-        WHERE on_floor.player_id IN (SELECT player_id FROM tonight)
+        FROM chances AS chance
+        CROSS JOIN unnest(chance.defense_player_ids) AS on_floor(player_id)
+        JOIN players ON players.player_id = on_floor.player_id
         GROUP BY chance.game_id, on_floor.player_id
     ),
     lost AS (
@@ -2101,9 +2125,8 @@ OTHER_FOULS_OF_ROSTERS = f"""
     fouls AS (
         SELECT foul.*
         FROM known_fouls AS foul
-        WHERE foul.season >= (SELECT min(season) - 1 FROM tonight)
-            AND foul.season <= (SELECT max(season) FROM tonight)
-            AND foul.season_type <> 'preseason'
+        JOIN span ON foul.season BETWEEN span.first_season AND span.last_season
+        WHERE foul.season_type <> 'preseason'
             AND {fouls_counted("$2", "$3")}
     ),
     drawn AS (
