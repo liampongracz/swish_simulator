@@ -31,6 +31,9 @@ from swish.backtest.baseline import (
 )
 from swish.backtest.benching import left_of, margin_of, walk_benches
 from swish.backtest.closing import walk_closings
+from swish.backtest.crashing import BANDS as CRASHING_BANDS
+from swish.backtest.crashing import CRASHING, Crashed, crashing_registry, walk_crashing, walk_crashing_each
+from swish.backtest.crashing import FEATURES as CRASHING_FEATURES
 from swish.backtest.draws import (
     AGAINST,
     ASSIST,
@@ -1505,6 +1508,67 @@ def tendencies_command(
     )
 
 
+@app.command("crashing")
+def crashing_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score crashing the glass: does a team get more rebounds than its players' shares give?
+
+    This is the first part of step 2.3b of the possession model. For each finished regular season
+    game from --from to --to, the players' rebounding shares (C10, D6) and crashing the glass (E3)
+    are built from what was known at the run's cutoff. The game's own rebounded misses are then
+    set against them twice: with the ten players' shares alone, and with what the two teams add to
+    them. What is scored is whether each rebounded miss went to the offense, by log loss. The
+    feature is kept where the teams' numbers are better in 95 percent of resamples of the game
+    dates.
+
+    A second table sets what was expected against what happened, by how far the two teams were
+    expected to move the offense's share. A miss with other than five listed on a side is left
+    out, with heaves and garbage time.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    registry = crashing_registry(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        crashed = walk_crashing(db, start, end, _run(run), registry, holdout=holdout)
+    typer.echo(
+        f"Scored crashing the glass in {crashed.games:,} games on {crashed.dates:,} dates, {start} to "
+        f"{end}, each game as known at the {crashed.run} run."
+    )
+    typer.echo(
+        "Whether each rebounded miss went to the offense, by log loss. With the ten players' rebounding "
+        "shares alone and with what the two teams add to them. Lower is better:"
+    )
+    compared = crashed.draw.compared()
+    if compared is None:
+        typer.echo("  Nothing to score.")
+    else:
+        typer.echo(
+            f"  {compared.rows:,} scored. Players alone {compared.old:.4f}, with the teams "
+            f"{compared.new:.4f}: {compared.difference:+.4f} ({compared.low:+.4f} to {compared.high:+.4f} "
+            f"in 90% of resamples of the dates). Better in {compared.wins:.1%} of them."
+        )
+        typer.echo(
+            "The offense's share of the rebounds expected under each and what happened, by how far the "
+            "two teams were expected to move it:"
+        )
+        typer.echo(f"  {'':<26}{'rows':>10}{'players':>10}{'teams':>10}{'happened':>10}")
+        for place in range(len(CRASHING_BANDS) + 1):
+            words = _apart(CRASHING_BANDS, place, "points", "below", "above", 100.0)
+            typer.echo(_against(words, crashed.by[place], ".1%"))
+    typer.echo(
+        f"{crashed.without_numbers:,} games had no league number to start from and "
+        f"{crashed.without_rebounds:,} had no rebounded miss loaded."
+    )
+
+
 def _grid(half_life: str | None, k: str | None, tuned: list[str] | None) -> dict[str, list[float | None]]:
     """The values to try for each of a feature's numbers, from the tune command's options."""
     grid: dict[str, list[float | None]] = {}
@@ -1540,12 +1604,16 @@ DRAW_NAMES = {
     "make-against": MAKE_AGAINST,
     "length": LENGTH,
     "transition": TRANSITION,
+    "crashing": CRASHING,
 }
 # What each of a team's tendencies is scored by, for the tune command's heading.
 _TENDENCY_SCORES = {
     LENGTH: f"Absolute error in seconds on {LENGTH} with each team given its own numbers",
     TRANSITION: f"Log loss on {TRANSITION} with each team given its own numbers",
+    CRASHING: "Log loss on whether a rebounded miss went to the offense, with what the two teams add",
 }
+# The features crashing the glass is scored from that its tuning is for.
+_CRASHING_READ_BY = ("E3",)
 
 
 def _tune_by_draw(
@@ -1561,20 +1629,22 @@ def _tune_by_draw(
     if draw not in DRAW_NAMES:
         raise BacktestError(f"There is no draw called {draw}. The draws are {', '.join(DRAW_NAMES)}.")
     name = DRAW_NAMES[draw]
-    of_a_team = name in TENDENCY_READ_BY
-    read = TENDENCY_READ_BY[name] if of_a_team else READ_BY[name]
+    of_a_team, of_the_glass = name in TENDENCY_READ_BY, name == CRASHING
+    read = _CRASHING_READ_BY if of_the_glass else TENDENCY_READ_BY[name] if of_a_team else READ_BY[name]
     if feature_id not in read:
         raise BacktestError(
             f"The draw of {name} is scored from {', '.join(read)}, and {feature_id} isn't one of them, so "
             "no setting of it would change the score."
         )
     # A team's tendencies are read together, so both are built whichever is tuned.
-    built = TENDENCIES if of_a_team else read
+    built = CRASHING_FEATURES if of_the_glass else TENDENCIES if of_a_team else read
     settings = settings_to_try(only(runtime.settings.features, built), feature_id, grid)
     registries = [setting.registry for setting in settings]
-    walked: Sequence[Drawn | Tended]
+    walked: Sequence[Drawn | Tended | Crashed]
     with read_copy(runtime.paths) as db:
-        if of_a_team:
+        if of_the_glass:
+            walked = walk_crashing_each(db, start, end, run, registries)
+        elif of_a_team:
             walked = walk_tendencies_each(db, start, end, run, registries)
         else:
             walked = walk_draws_each(db, start, end, run, registries)
@@ -1584,7 +1654,8 @@ def _tune_by_draw(
         f"Tried {len(settings):,} settings of {feature_id} over {start} to {end} at the "
         f"{run.replace('_', '-')} cutoff: {walked[0].games:,} games on {walked[0].dates:,} dates."
     )
-    totals = [(sum(one.draws[name].players.values()), sum(one.draws[name].rows.values())) for one in walked]
+    scores = [one.draw if isinstance(one, Crashed) else one.draws[name] for one in walked]
+    totals = [(sum(one.players.values()), sum(one.rows.values())) for one in scores]
     if any(not rows for _, rows in totals):
         raise BacktestError(
             f"No chance was scored on {name} under one of the settings, so there is none to list."
@@ -1609,7 +1680,7 @@ def _tune_by_draw(
     if best == registered:
         typer.echo("The registry's setting is the best.")
     else:
-        mine, its = walked[best].draws[name], walked[registered].draws[name]
+        mine, its = scores[best], scores[registered]
         compared = compare_sums(mine.players, its.players, mine.rows)
         typer.echo(f"The best is {_named(settings[best])}.")
         typer.echo(_compared("it", "the registry's", compared, 5).replace("both projected", "both scored"))
@@ -2049,7 +2120,7 @@ def tune_command(
         typer.Option(
             help="Score one draw of a chance in place of the baseline: who, turnover, zone, foul, make, "
             "through, free-throw, assist, block, rebound, stealer, fouler, turnover-against, "
-            "foul-against, zone-against, make-against, length or transition."
+            "foul-against, zone-against, make-against, length, transition or crashing."
         ),
     ] = None,
     run: Annotated[
@@ -2079,9 +2150,9 @@ def tune_command(
     his own rates, as `swish backtest draws` scores it: who ended the chance, turnover, zone, foul,
     make, through a foul, free-throw, assist, block or rebound, and of the five on defense stealer,
     fouler, turnover-against, foul-against, zone-against and make-against. length and transition
-    score a team's tendencies as
-    `swish backtest tendencies` does. It is for the features the draw is scored from, and --by is
-    then left aside.
+    score a team's tendencies as `swish backtest tendencies` does, and crashing its rebounding
+    beyond its players as `swish backtest crashing` does. It is for the features the draw is scored
+    from, and --by is then left aside.
 
     Nothing is changed: a better setting goes into config/features.toml by hand. It reads the working
     copy of the database, so run `swish db copy` first. The season held back is always refused, since

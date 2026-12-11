@@ -205,6 +205,28 @@ def _league(asked: Asked, seasons: int) -> _League:
     return asked.known.weekly(("league share totals", season, seasons), read)
 
 
+def league_totals(asked: Asked, seasons: int) -> _League:
+    """The league's counts, as the features here read them, for a feature elsewhere that sets a
+    team against what its players' shares give."""
+    return _league(asked, seasons)
+
+
+def totals_by_player(asked: Asked, seasons: int) -> dict[int, _Night]:
+    """What each of the league's players was credited with over this season and the
+    ``seasons - 1`` before it, as of the latest Monday, by player: his counts of all those games
+    as one ``_Night``."""
+    season = asked.game.season
+
+    def read() -> dict[int, _Night]:
+        rows = asked.known.rows(
+            queries.SHARE_TOTALS_BY_PLAYER,
+            [season - seasons + 1, season, refit_day(asked.cutoff), *garbage_time_rule()],
+        )
+        return {int(player_id): _night(season, counts) for player_id, *counts in rows}
+
+    return asked.known.weekly(("share totals by player", season, seasons), read)
+
+
 def _roles(asked: Asked, seasons: int) -> tuple[_Night, ...] | None:
     """What the league's players of each role were credited with, over the seasons ``_league``
     reads and as of the same Monday: one ``_Night`` for the guards, the wings and the bigs, from

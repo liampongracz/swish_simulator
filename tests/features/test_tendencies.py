@@ -1,4 +1,5 @@
-"""Pace (E1) and transition frequency (E2), fitted on made-up games with the answer planted in them."""
+"""Pace (E1), transition frequency (E2) and crashing the glass (E3), fitted on made-up games with
+the answer planted in them."""
 
 from datetime import date, datetime
 from pathlib import Path
@@ -76,7 +77,7 @@ def build(
     paths: Paths, game_id: str = GAME, cutoff: datetime = AFTERNOON, **changes: dict[str, float | None]
 ) -> Context:
     """A game's context for stage 2, with every game counting alike unless a change says otherwise."""
-    numbers: dict[str, dict[str, float | None]] = {"E1": dict(ALIKE), "E2": dict(ALIKE)}
+    numbers: dict[str, dict[str, float | None]] = {"E1": dict(ALIKE), "E2": dict(ALIKE), "E3": dict(ALIKE)}
     for feature_id, change in changes.items():
         numbers[feature_id] = numbers[feature_id] | change
     registry = read_registry(settings(**numbers))
@@ -244,3 +245,69 @@ def test_before_the_league_has_a_game_nothing_is_known(paths: Paths) -> None:
     assert known.number("E1", "offense_seconds", team_id=LAKERS) == known.number("E1", "league_seconds")
     samples = {(value.name, value.team_id): value.sample for value in known.of("E1")}
     assert samples["offense_seconds", LAKERS] == fits.sample([], 1.0)
+
+
+# E3: crashing the glass. What is planted: three tenths of the league's rebounded misses go to the
+# offense, and each team's offense gets more or fewer, and its defense allows more or fewer.
+TO_OFFENSE = 0.3
+CRASHING = {LAKERS: 0.1, NUGGETS: 0.0, CELTICS: -0.1}
+GIVING_UP = {LAKERS: 0.0, NUGGETS: 0.1, CELTICS: -0.1}
+# A tenth more of the rebounds, in log odds at the league's rate.
+A_TENTH = 0.1 / (TO_OFFENSE * (1 - TO_OFFENSE))
+
+
+def test_crashing_finds_what_each_team_gets_beyond_its_players(paths: Paths) -> None:
+    # Every rebound goes to a team and no player, so the players' shares say the same of every
+    # five, and what each team got beyond the league's rate is all its own.
+    pairs = ((LAKERS, NUGGETS), (NUGGETS, CELTICS), (CELTICS, LAKERS))
+    for place, (away, home) in enumerate(pairs):
+        game = Played(paths, f"002250050{place}", date(2026, 1, 6 + 2 * place), away, home)
+        for team, opponent in ((away, home), (home, away)):
+            got = round(10 * (TO_OFFENSE + CRASHING[team] + GIVING_UP[opponent]))
+            game.add(team, got, rebound="team_offensive")
+            game.add(team, 10 - got, rebound="team_defensive")
+    context = build(paths, E3={"k": BARELY})
+    assert context.number("E3", "weight") == 1.0
+    assert context.number("E3", "league_rebounds_beyond") == pytest.approx(0.0, abs=1e-3)
+    for team in (LAKERS, NUGGETS):
+        offense = context.number("E3", "offense_rebounds_beyond", team_id=team)
+        defense = context.number("E3", "defense_rebounds_beyond", team_id=team)
+        assert offense == pytest.approx(10 * CRASHING[team] * A_TENTH, abs=1e-3)
+        assert defense == pytest.approx(10 * GIVING_UP[team] * A_TENTH, abs=1e-3)
+    # Pulled hard toward nothing, every team is at the league's.
+    held = build(paths, E3={"k": 1e9})
+    assert held.number("E3", "offense_rebounds_beyond", team_id=LAKERS) == pytest.approx(0.0, abs=1e-3)
+
+
+def test_what_the_players_shares_give_is_taken_out_first(paths: Paths) -> None:
+    # One game. The Lakers miss 10: their first player gets 4 and Denver's first player 6. Denver
+    # misses 10: its first player gets 2 and the Lakers' first player 8.
+    game = Played(paths, "0022500500", date(2026, 1, 6), LAKERS, NUGGETS)
+    lakers, nuggets = FIVES[LAKERS][0], FIVES[NUGGETS][0]
+    game.add(LAKERS, 4, rebound="offensive", rebounder=lakers)
+    game.add(LAKERS, 6, rebound="defensive", rebounder=nuggets)
+    game.add(NUGGETS, 2, rebound="offensive", rebounder=nuggets)
+    game.add(NUGGETS, 8, rebound="defensive", rebounder=lakers)
+    # The league's player gets 6 of 100 on offense and 14 of 100 on defense, and each player's own
+    # share is pulled toward that by 80 misses.
+    his, others = (4 + 80 * 0.06) / 90, 4 * (80 * 0.06) / 90
+    theirs = (6 + 80 * 0.14) / 90 + 4 * (80 * 0.14) / 90
+    expected = (his + others) / (his + others + theirs)
+    # The Lakers got 4 where their players' shares gave ten times that. With one game there is
+    # nothing to tell their offense from Denver's defense, so each has half of what is left over.
+    left_over = (4 - 10 * expected) / 10 / (0.3 * 0.7)
+    context = build(paths, E3={"k": BARELY})
+    assert context.number("E3", "offense_rebounds_beyond", team_id=LAKERS) == pytest.approx(
+        left_over / 2, abs=1e-3
+    )
+    assert context.number("E3", "defense_rebounds_beyond", team_id=NUGGETS) == pytest.approx(
+        left_over / 2, abs=1e-3
+    )
+    # Far less than the tenth of the rebounds the Lakers got beyond the league's rate.
+    assert 0 < left_over < A_TENTH
+
+
+def test_before_the_league_has_rebounded_a_miss_only_the_weight_is_known(paths: Paths) -> None:
+    given = {value.name: value.number for value in build(paths).of("E3")}
+    assert given.pop("weight") == 1.0
+    assert set(given.values()) == {None}

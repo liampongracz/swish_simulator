@@ -376,9 +376,20 @@ def block(laid: LaidOut, defenders: np.ndarray, zone: np.ndarray) -> np.ndarray:
     return np.column_stack([scale * rates, 1 - scale * total])
 
 
-def rebound(laid: LaidOut, offense: np.ndarray, defense: np.ndarray) -> np.ndarray:
+def rebound(
+    laid: LaidOut,
+    offense: np.ndarray,
+    defense: np.ndarray,
+    more_offensive: np.ndarray | float | None = None,
+) -> np.ndarray:
     """The chance that each of the ten on the floor gets a rebounded miss, or a team: n by 12, the
-    five on offense, the five on defense, the offense as a team and then the defense as a team."""
+    five on offense, the five on defense, the offense as a team and then the defense as a team.
+
+    ``more_offensive`` is what the two teams add to the log odds that the miss goes to the offense,
+    one number or one for each miss, as ``swish.models.crashing.more_offensive`` gives it. The
+    chances of the offense's six are scaled together to it and the defense's six to the rest.
+    Without it the players' shares stand alone.
+    """
     strengths = np.column_stack(
         [
             laid.offensive[offense],
@@ -388,4 +399,16 @@ def rebound(laid: LaidOut, offense: np.ndarray, defense: np.ndarray) -> np.ndarr
         ]
     )
     shared: np.ndarray = strengths / strengths.sum(axis=1, keepdims=True)
-    return shared
+    if more_offensive is None:
+        return shared
+    theirs = np.zeros(shared.shape[1], dtype=bool)
+    theirs[: offense.shape[1]] = True
+    theirs[-2] = True
+    alone = shared[:, theirs].sum(axis=1)
+    inside = (alone > 0) & (alone < 1)
+    held = np.where(inside, alone, 0.5)
+    moved = np.where(inside, 1.0 / (1.0 + (1.0 - held) / held * np.exp(-np.asarray(more_offensive))), alone)
+    up = np.where(inside, moved / held, 1.0)
+    down = np.where(inside, (1.0 - moved) / (1.0 - held), 1.0)
+    scaled: np.ndarray = shared * np.where(theirs[None, :], up[:, None], down[:, None])
+    return scaled

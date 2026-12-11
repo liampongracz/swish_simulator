@@ -122,7 +122,9 @@ scores the ten draws they start, by log loss on the chances of past games agains
 rates. On 2024-25 the players' rates beat the league's on each of step 2.2a's four draws. Step 2.3a
 adds each team's pace on offense and on defense (E1) and how often it runs (E2), from which a
 chance's length is scaled for the two teams on the floor, and `swish backtest tendencies` scores
-them against the league's. Step 2.4a is the first of the five on defense: each defender's steals
+them against the league's. Step 2.3b has its first part, crashing the glass (E3): how much more
+often a team gets a rebounded miss than its players' rebounding shares give, on offense and on
+defense, which moves the rebound draw and which `swish backtest crashing` scores. Step 2.4a is the first of the five on defense: each defender's steals
 (D4) and the shooting fouls he commits (D7), which say who stole the ball and who was charged, and
 move the chance of a steal and of a shooting foul for the five on the floor. Step 2.4b adds what
 a defender does to where the opponents shoot from and to their shots at the rim: rim deterrence
@@ -433,6 +435,7 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish backtest swings --from 2024-10-22 --to 2025-04-13` | Scores the player's night (C13): the chances a player ended, given the fives he was on the floor with, and the shots he made, given his attempts, each against a range from chance alone, with the uncertainty of his rate, with the league's swing and with his own. Prints the squared miss over the one expected and how often the middle 50 and 80 percent held the count, then the log loss with the swing against without |
 | `uv run swish backtest lineups --from 2024-10-22 --to 2025-04-13` | Scores the five on offense (F1, F2): whether an attempt in the half court was a three, whether a two was at the rim, whether a shot at the rim and one from elsewhere went in, and whether a chance was a turnover, each from the player's own rate with the defenders in and then with the usage load, with spacing and with both, by log loss, once over every chance and once over the fives with fewer than 50 earlier chances together, with what was expected and what happened by how far the five was from the player's usual |
 | `uv run swish backtest role-priors --from 2024-10-22 --to 2025-04-13` | Scores the role prior of the rates of a chance: every draw of a chance twice in one walk, with the switch `role_prior` off and on in the ten features that have it, each player given his own rates, by log loss with the dates resampled |
+| `uv run swish backtest crashing --from 2024-10-22 --to 2025-04-13` | Scores crashing the glass (E3): whether each rebounded miss went to the offense, with the ten players' rebounding shares alone and with what the two teams add to them, by log loss with the dates resampled, and the offense's share expected against what happened by how far the teams were expected to move it |
 | `uv run swish archive status` | Where the raw archive is, and the files for each source and endpoint. In dev it is the live archive, and `--scratch` shows dev's own |
 | `uv run swish archive ls` and `show` | Lists archive files, and prints one unzipped. `--scratch` in dev looks in dev's own archive |
 | `uv run swish archive sync` | Adds a manifest row for every archive file that lacks one. `--dry-run` changes nothing. In dev it fills dev's database from the live archive, and `--rebuild` first empties dev's list of files, which may still hold dev's own from before |

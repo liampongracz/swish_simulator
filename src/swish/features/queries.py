@@ -2514,3 +2514,27 @@ FIRST_CHANCES_OF_GAMES = f"""
     GROUP BY chance.game_id, chance.offense_team_id
     ORDER BY chance.game_id, chance.offense_team_id
 """
+
+# E3. The rebounded misses of some seasons before a day, the preseason's left out, by who was on
+# the floor: the game, the team on offense, the five on offense and the five on defense, each from
+# the lowest id up, how many misses were rebounded and how many of them went to the offense, to a
+# player or to the team. A miss with other than five listed on a side is left out, with heaves and
+# garbage time, as the rebounding shares leave them out. The parameters are the first and last
+# season, the day, and the margin and the seconds of the garbage-time rule.
+REBOUNDS_BY_FIVES = f"""
+    SELECT
+        chance.game_id, chance.offense_team_id,
+        list_sort(chance.offense_player_ids), list_sort(chance.defense_player_ids),
+        count(*),
+        count(*) FILTER (chance.rebound_type IN ('offensive', 'team_offensive'))
+    FROM known_chances AS chance
+    WHERE chance.season BETWEEN $1 AND $2
+        AND chance.season_type <> 'preseason'
+        AND chance.game_date < $3
+        AND {A_REBOUND}
+        AND len(chance.offense_player_ids) = 5
+        AND len(chance.defense_player_ids) = 5
+        AND {counted("$4", "$5")}
+    GROUP BY ALL
+    ORDER BY ALL
+"""

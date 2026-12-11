@@ -11,6 +11,7 @@ come out the same whatever order DuckDB's threads finish in, and the Python that
 
 from swish.features.queries import (
     A_FIRST_CHANCE,
+    A_REBOUND,
     A_SHOT,
     AN_OFFENSIVE_FOUL,
     AN_OTHER_FOUL,
@@ -434,4 +435,27 @@ FIRST_CHANCES_PLAYED = f"""
         AND {A_FIRST_CHANCE}
     GROUP BY chance.game_id, chance.offense_team_id, chance.defense_team_id
     ORDER BY chance.game_id, chance.offense_team_id
+"""
+
+# Crashing the glass. Run through the feature builder's reader, opened the day after the games, as
+# CHANCES_PLAYED is. The rebounded misses of the games named, by who was on the floor: the game,
+# the team on offense and the team on defense, the five on offense and the five on defense, each
+# from the lowest id up, how many misses were rebounded and how many of them went to the offense,
+# to a player or to the team. A miss with other than five listed on a side is left out, with heaves
+# and garbage time. The parameters are the games, and the margin and the seconds of the
+# garbage-time rule.
+REBOUNDS_PLAYED = f"""
+    SELECT
+        chance.game_id, chance.offense_team_id, chance.defense_team_id,
+        list_sort(chance.offense_player_ids), list_sort(chance.defense_player_ids),
+        count(*),
+        count(*) FILTER (chance.rebound_type IN ('offensive', 'team_offensive'))
+    FROM known_chances AS chance
+    WHERE chance.game_id IN (SELECT unnest($1))
+        AND {A_REBOUND}
+        AND len(chance.offense_player_ids) = 5
+        AND len(chance.defense_player_ids) = 5
+        AND {counted("$2", "$3")}
+    GROUP BY ALL
+    ORDER BY ALL
 """

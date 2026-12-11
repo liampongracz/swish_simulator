@@ -24,6 +24,7 @@ nothing of for one share, has the league's for it, and ``of_the_league`` gives e
 league's: the reference the players' own are scored against.
 """
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
@@ -177,12 +178,17 @@ def block(given: Shares, defenders: Sequence[int], zone: str) -> dict[int | None
 
 
 def rebound(
-    given: Shares, offense: Sequence[int], defense: Sequence[int]
+    given: Shares, offense: Sequence[int], defense: Sequence[int], more_offensive: float = 0.0
 ) -> dict[tuple[str, int | None], float]:
     """The chance that each of the ten on the floor gets a rebounded miss, by ``OFFENSIVE`` or
     ``DEFENSIVE`` and the player, and under a side and None that it is credited to that side's
     team. Each player's rebounding share on his side, and the league's share for each team, is a
-    strength, and a chance is a strength over the sum of the twelve."""
+    strength, and a chance is a strength over the sum of the twelve.
+
+    ``more_offensive`` is what the two teams add to the log odds that the miss goes to the offense,
+    as ``swish.models.crashing.more_offensive`` gives it: the offense's chances are scaled together
+    to it, and the defense's to the rest.
+    """
     strengths: dict[tuple[str, int | None], float] = {
         (OFFENSIVE, None): given.team_offensive,
         (DEFENSIVE, None): given.team_defensive,
@@ -192,4 +198,10 @@ def rebound(
     for player_id in defense:
         strengths[DEFENSIVE, player_id] = given.of(player_id).defensive
     total = sum(strengths.values())
-    return {who: strength / total for who, strength in strengths.items()}
+    chances = {who: strength / total for who, strength in strengths.items()}
+    alone = sum(chance for (side, _), chance in chances.items() if side == OFFENSIVE)
+    if not more_offensive or not 0.0 < alone < 1.0:
+        return chances
+    moved = 1.0 / (1.0 + (1.0 - alone) / alone * math.exp(-more_offensive))
+    scale = {OFFENSIVE: moved / alone, DEFENSIVE: (1.0 - moved) / (1.0 - alone)}
+    return {(side, who): chance * scale[side] for (side, who), chance in chances.items()}

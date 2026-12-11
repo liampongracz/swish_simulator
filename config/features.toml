@@ -24,7 +24,7 @@
 # only words does not. `swish features registry` shows the ID this file makes.
 
 # What changed from the registry before. It is written beside the feature set in model.feature_sets.
-description = "Step 2.6a added, at stage 2: other fouls drawn (C6), each player's fouls not on a shot drawn over his team's chances while he was on the floor, with the league's such fouls for each chance, the share of chances that end at the line with no shooting foul and the share that end with the offense's own foul. D7 gained its other half, the fouls not on a shot a player is charged with, which raised it to version 2, and then the share of a player's turnovers nobody stole that were his own offensive foul, which raises it to version 3. Step 2.6b's first part added, at stage 2: the game-to-game swing (C13), how far apart a player's nights are in usage and in accuracy beyond what chance alone produces, with the league's. Step 2.5's first part added, at stage 2: the usage sum (F1), what the sum of a five's usage strengths does to a player's shot zone, his makes and his turnovers for each 1 it is above the sum he usually plays in, and spacing (F2), each player's made threes for each attempt, what his four teammates' usually add up to, and what the spacing around him does to his shot zone and his makes. A switch added to C2, C4, C5, C8, C9, C10, D3, D4, D6 and D7, role_prior, off in each: with it on, the oldest layer of a player's rate is pulled toward what the players of his roles do in place of the league's rate. With it off every value is what it was, so no version is raised. Nothing else changed."
+description = "Step 2.6a added, at stage 2: other fouls drawn (C6), each player's fouls not on a shot drawn over his team's chances while he was on the floor, with the league's such fouls for each chance, the share of chances that end at the line with no shooting foul and the share that end with the offense's own foul. D7 gained its other half, the fouls not on a shot a player is charged with, which raised it to version 2, and then the share of a player's turnovers nobody stole that were his own offensive foul, which raises it to version 3. Step 2.6b's first part added, at stage 2: the game-to-game swing (C13), how far apart a player's nights are in usage and in accuracy beyond what chance alone produces, with the league's. Step 2.5's first part added, at stage 2: the usage sum (F1), what the sum of a five's usage strengths does to a player's shot zone, his makes and his turnovers for each 1 it is above the sum he usually plays in, and spacing (F2), each player's made threes for each attempt, what his four teammates' usually add up to, and what the spacing around him does to his shot zone and his makes. A switch added to C2, C4, C5, C8, C9, C10, D3, D4, D6 and D7, role_prior, off in each: with it on, the oldest layer of a player's rate is pulled toward what the players of his roles do in place of the league's rate. With it off every value is what it was, so no version is raised. Step 2.3b's first part added, at stage 2: crashing the glass (E3), what each team adds to the log odds that a rebounded miss goes to the offense, on its own misses and on its opponents', beyond what the ten players' rebounding shares give, with the weight the rebound draw uses of it. Nothing else changed."
 
 [features.A1]
 name = "Injury status"
@@ -1324,6 +1324,36 @@ models = ["possession"]
 
 [features.E2.tuned]
 offseason_games = 12
+
+[features.E3]
+name = "Crashing the glass"
+stage = 2
+definition = """
+How much more often each team's offense gets a rebounded miss than its players' own rebounding \
+shares give, and how much more often its defense lets the other team get one, against an average \
+opponent, in log odds, with the league's beside them. What the players give is the possession \
+model's rule: each player's share on his side is a strength, with the league's share for each \
+side as a team, each player's share his own over this season and last. What that leaves over in \
+each game goes into one ridge regression on that team's offense and its opponent's defense. \
+Heaves and garbage time are left out, as the rebounding shares leave them out. Play-in and \
+playoff games carry a league-wide shift of their own. It is refitted each Monday on the games \
+before it. With them is the weight the possession model gives a team's effect."""
+purpose = """
+Separates a team that sends players to the offensive glass, or keeps them back, from who its \
+players are. A team that crashes should get more offensive rebounds than its players' shares \
+give, and a team that boxes out should allow fewer."""
+sources = ["known_games", "known_team_games", "known_chances"]
+window = "This season and the one before"
+half_life_games = 30
+prior = "No effect beyond the players. Last season's games stay in, with the offseason counted as extra games."
+# A team's effect on each side is pulled toward none by this many games. A starting value.
+k = 20
+models = ["possession"]
+
+[features.E3.tuned]
+offseason_games = 12
+# How much of a team's effect the possession model uses: 0 is none of it and 1 all of it.
+weight = 1.0
 
 [features.E6]
 name = "Foul-trouble policy"
