@@ -5,6 +5,7 @@ code whoever asks, from what was known at the cutoff and nothing later.
 """
 
 from collections.abc import Hashable, MutableMapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
 from typing import Any
@@ -12,22 +13,32 @@ from typing import Any
 import duckdb
 
 from swish.common import Paths
-from swish.features import cache
+from swish.features import cache, tables
 from swish.features.context import Context, Game, Value, checked
 from swish.features.define import Asked, tuning_of
 from swish.features.errors import FeatureError
 from swish.features.kept import KeptFits
 from swish.features.known import Known
 from swish.features.registry import Declared, Registry
+from swish.features.tables import Given
 
 STAGES = (1, 2, 3)
 
 
-def _build_one(declared: Declared, asked: Asked) -> tuple[Value, ...]:
-    """One feature's values, checked: they are its own, and it read only what it declares."""
+@dataclass(frozen=True)
+class _Built:
+    """What one feature gave for one game: the game's own values, and the tables it fitted across
+    the league."""
+
+    values: tuple[Value, ...]
+    tables: tuple[Given, ...]
+
+
+def _build_one(declared: Declared, asked: Asked) -> _Built:
+    """What one feature gives, checked: it is its own, and it read only what it declares."""
     asked.known.read.clear()
-    values = tuple(declared.definition.build(asked))
-    strays = sorted({value.feature for value in values} - {declared.feature_id})
+    gave = tuple(declared.definition.build(asked))
+    strays = sorted({one.feature for one in gave} - {declared.feature_id})
     if strays:
         raise FeatureError(f"The code of {declared.feature_id} gave values of {', '.join(strays)}.")
     undeclared = sorted(asked.known.read - set(declared.settings.sources))
@@ -36,7 +47,10 @@ def _build_one(declared: Declared, asked: Asked) -> tuple[Value, ...]:
             f"{declared.feature_id} read {', '.join(undeclared)}, which its entry in the registry doesn't "
             "list as a source. Add it there, so the registry says everything the feature reads."
         )
-    return values
+    return _Built(
+        tuple(one for one in gave if isinstance(one, Value)),
+        tables.checked(one for one in gave if isinstance(one, Given)),
+    )
 
 
 def _game_before_its_tip(known: Known, game_id: str) -> Game:
@@ -52,24 +66,29 @@ def _game_before_its_tip(known: Known, game_id: str) -> Game:
 
 def _work_out(known: Known, registry: Registry, game: Game, stage: int) -> Context:
     """Every feature of one stage, each after the ones it needs."""
-    built: dict[str, tuple[Value, ...]] = {}
+    built: dict[str, _Built] = {}
     for declared in registry.at_stage(stage):
+        needs = declared.definition.needs
         asked = Asked(
             feature_id=declared.feature_id,
             game=game,
             cutoff=known.cutoff,
             known=known,
             settings=declared.settings,
-            built={needed: built[needed] for needed in declared.definition.needs},
+            built={needed: built[needed].values for needed in needs},
+            tables={needed: built[needed].tables for needed in needs},
         )
         # Through one reader, the same feature of the same game under the same tuning gives the same
         # values, so they are worked out once. A backtest that tries several registries on one night
         # builds only what differs between them.
-        before = tuple(built[needed] for needed in declared.definition.needs)
+        before = tuple(
+            (built[needed].values, tuple(given.digest for given in built[needed].tables)) for needed in needs
+        )
         key = ("values", declared.feature_id, game.game_id, tuning_of(declared.settings), before)
         built[declared.feature_id] = known.once(key, partial(_build_one, declared, asked))
-    values = checked(value for values in built.values() for value in values)
-    return Context(game, known.cutoff, registry.feature_set_id, stage, values)
+    values = checked(value for one in built.values() for value in one.values)
+    given = tables.checked(table for one in built.values() for table in one.tables)
+    return Context(game, known.cutoff, registry.feature_set_id, stage, values, given)
 
 
 def _checked_stage(stage: int) -> None:

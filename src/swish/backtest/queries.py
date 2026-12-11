@@ -9,7 +9,7 @@ Fractions are kept out of the statements, as in the feature builder: each return
 come out the same whatever order DuckDB's threads finish in, and the Python that reads them divides.
 """
 
-from swish.features.queries import was_available
+from swish.features.queries import ENDED_BY_SOMEBODY, IN_TRANSITION, counted, was_available
 
 # The harness.
 
@@ -207,4 +207,59 @@ LEAGUE_TOTALS = """
     WHERE game.game_id IN (SELECT unnest(?))
     GROUP BY game.game_id
     ORDER BY game.game_id
+"""
+
+# The template coverage check.
+
+# The seasons that have a finished regular season game in a stretch of dates.
+SEASONS_OF_GAMES = """
+    SELECT DISTINCT season
+    FROM core.games
+    WHERE game_date BETWEEN ? AND ? AND status = 'final' AND season_type = 'regular'
+    ORDER BY season
+"""
+
+# One row for each player who was available in each finished regular season game of some seasons
+# through a day, in the order the games were played: the game, how far apart it ended, the coach in
+# charge of his team that day, whether he started and his time on the floor in seconds. A game belongs
+# to the coach whose spell holds its date. The parameters are the first and last season and the day.
+NIGHTS_PLAYED = f"""
+    SELECT
+        game.game_date, game.game_id, game.season, line.team_id,
+        abs(game.home_score - game.away_score) AS margin,
+        spell.coach,
+        line.player_id,
+        coalesce(line.is_starter, FALSE) AND coalesce(line.seconds, 0) > 0 AS started,
+        coalesce(line.seconds, 0) AS seconds
+    FROM core.games AS game
+    JOIN core.player_games AS line USING (game_id)
+    LEFT JOIN ref.coach_spells AS spell
+        ON spell.team_id = line.team_id
+        AND game.game_date BETWEEN spell.from_date AND coalesce(spell.to_date, DATE '9999-12-31')
+    WHERE game.season BETWEEN ? AND ?
+      AND game.game_date <= ?
+      AND game.status = 'final'
+      AND game.season_type = 'regular'
+      AND {was_available("line")}
+    ORDER BY game.game_date, game.tip_at, game.game_id, line.team_id, line.player_id
+"""
+
+# The draws of a chance. This one statement is run through the feature builder's reader, opened the
+# day after the games, and names its view of the chances: who ended a chance, what a transition
+# chance is and what is left out are then said once, in swish.features.queries, for the rates and
+# for what they are scored on. It gives every chance of the games named that somebody ended, heaves
+# and garbage time left out, in the order they were played: the game, the five on offense, who ended
+# it, how, the kind of turnover, the zone, whether the shot went in, whether it drew a shooting foul
+# and whether the chance was in transition. The parameters are the games, and the margin and the
+# seconds of the garbage-time rule.
+CHANCES_PLAYED = f"""
+    SELECT
+        chance.game_id, chance.offense_player_ids, chance.player_id, chance.end_type,
+        chance.turnover_type, chance.zone, chance.is_made, chance.is_shooting_foul,
+        {IN_TRANSITION}
+    FROM known_chances AS chance
+    WHERE chance.game_id IN (SELECT unnest($1))
+        AND {ENDED_BY_SOMEBODY}
+        AND {counted("$2", "$3")}
+    ORDER BY chance.chance_id
 """

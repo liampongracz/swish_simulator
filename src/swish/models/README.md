@@ -19,6 +19,11 @@ since, and an override replaces a player's chance of playing (A6) or caps or fix
 Each player's box score line is his minutes times what he does for each minute, and each statistic
 has a 50 and an 80 percent range around it.
 
+The possession model of stage 2 has its first step, 2.2a: the chances of four draws of a chance from
+the players' own rates, in `draws.py`. Nothing moves them yet for the defense, the lineup or the
+game. The choices made are in
+[player offense rates](../../../docs/decisions/2026-12-11-player-offense-rates.md).
+
 Five parts are built and switched off in `config/features.toml`, as none helped on 2024-25: the
 effects of rest, travel and altitude on the scores (`effects` on G1 to G3), the share of a player's
 minutes on a heavy night and by the expected margin (`workload_minutes` and `margin_minutes` on
@@ -26,6 +31,12 @@ B10), position in the prior of a shift (`position_weight` on B4), and a starter'
 projected five (`projected_role` on B2). The team's usual minutes by position (B5) is dropped, so no
 context has it and the baseline doesn't hold the minutes to it.
 Nothing is fitted here yet: the anchors and the chance of playing are fitted in `swish.features`.
+What a feature fits across the league comes to a model whole, as a table asked for by its class:
+`context.table("B1", EntryChances)` is the league's chance of entering, and None where the registry
+has it switched off. A game's minutes, its scores, the chances of playing and the confirmed fives
+are each worked out once for a context, whichever of the scores, the lines and the ranges asks
+first. Both are in
+[tables for what the league fits](../../../docs/decisions/2026-12-11-tables-for-what-the-league-fits.md).
 The choices made are in [the team anchors](../../../docs/decisions/2026-12-05-the-team-anchors.md),
 [minutes](../../../docs/decisions/2026-12-06-minutes.md),
 [who starts](../../../docs/decisions/2026-12-07-who-starts.md),
@@ -63,3 +74,4 @@ for player in projected_starters(context):
 | `conditions.py` | `condition_shifts`: how far each team's offense and defense move tonight for what it comes into the game with: for each condition of rest (G1), travel (G2) and altitude (G3) the context has an effect for, the effect times how far the team's condition tonight is from what is usual for a team at home or away. A team at a neutral site is away. |
 | `lines.py` | `player_lines`: each player's box score line if he plays: his minutes from `player_minutes` times his points, rebounds, assists, threes, steals, blocks and turnovers for each minute (C12), with his chance of entering beside it. A statistic the context has no rate for is left out. |
 | `ranges.py` | `player_ranges`: what each player's line may be if he plays. `drawn_minutes` gives a hundred numbers of minutes he may play, each as likely as the next, from how far minutes fall from what was expected (B1). `count_chances` gives the chance of every whole count of a statistic over the counts expected at those minutes, from the statistic's spread (C12), and for points from the shares of the league's makes worth one, two and three. `Made` is what one statistic's chances are made of besides the minutes, and gives the count expected at any minutes, which grows faster or slower than they do by the statistic's lift (C12). `PlayerRanges.middle` is the middle share of them, the 50 or the 80 percent range, with ends that fall between whole counts. For minutes it is `minutes_between`, read off the same hundred numbers of minutes. Nothing is drawn at random. |
+| `draws.py` | Step 2.2a of the possession model: the draws of a chance from the players' own rates, with no adjustment yet. `offense` reads a stage 2 context's rates once. `who_ends` gives the chance that each of the five on offense ends a chance, his usage strength (C1) over the five's sum, and the team's share. `turnover` gives the chance that a chance a player ends is a turnover with a steal and without one (C8), `zones` the chance of each zone for his shot in the half court or in transition (C2), and `makes` the chance that an attempt from a zone goes in where it drew no foul (C3). A player the context says nothing of has the league's rates, and `of_the_league` gives them to everybody, which is the reference. |

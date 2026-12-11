@@ -109,6 +109,14 @@ team's rating by them, counted from what is usual, and `swish backtest baseline`
 step of its own. On 2024-25 none of the three made the margin or the total better by the rule, so
 all three effects are switched off in the registry. The conditions are still given.
 
+Stage 2 has begun. What a feature fits across the league is given whole, as a table, and
+`swish backtest templates` counts how often a team has enough rotations of its own that fit a game.
+Step 2.2a, player offense, is built: a player's usage strength, fitted across the league so that it
+doesn't depend on whom he played beside (C1), his turnovers for each chance he ends (C8), his shot
+mix by zone (C2) and his accuracy by zone (C3). `swish backtest draws` scores the four draws they
+start, by log loss on the chances of past games against the league's rates. It hasn't been run on
+real seasons yet.
+
 The backtest has its first slice (step FB4): it walks past dates one at a time, each projected from what
 was known at the cutoff, scores the naive references, and compares two versions by resampling game
 dates. `swish backtest references` runs the references over real dates. See `src/swish/backtest/README.md`.

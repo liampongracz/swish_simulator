@@ -17,6 +17,7 @@ import pytest
 from swish.common import FeaturesSettings, Paths
 from swish.db import transaction, visit
 from swish.features import Context, read_registry
+from swish.features.game_context import CONDITIONS, ConditionEffects, Effect
 from swish.features.leaks import check
 from tests.features.helpers import (
     BULLS,
@@ -35,7 +36,6 @@ from tests.features.test_team_strength import (
     GAME,
     GAME_DAY,
     numbers,
-    samples,
     settings,
 )
 from tests.features.test_team_strength import build as build_with
@@ -50,7 +50,6 @@ SIX = (LAKERS, NUGGETS, BULLS, ROCKETS, KNICKS, HEAT)
 # than the visitor, before any condition.
 LEAGUE, EDGE = 110, 4
 REST, TRAVEL, ALTITUDE = "G1", "G2", "G3"
-SIDES, WAYS = ("scored", "allowed"), ("east", "west")
 
 
 def with_effects(**changes: Mapping[str, object]) -> FeaturesSettings:
@@ -202,7 +201,7 @@ def test_travel_is_how_far_a_team_came_and_across_how_many_hours_of_clock(paths:
     # A team with no game before this one has come from nowhere.
     assert numbers(context, TRAVEL, NUGGETS) == {"thousand_miles": 0.0, "hours_east": 0.0, "hours_west": 0.0}
     # No game has been played to its end with its possessions counted, so there is no effect to give.
-    assert len(context.of(TRAVEL)) == 6 and numbers(context, TRAVEL) == {}
+    assert len(context.of(TRAVEL)) == 6 and context.table(TRAVEL, ConditionEffects) is None
 
 
 def test_a_team_that_came_east_has_its_hours_as_hours_east(paths: Paths) -> None:
@@ -271,26 +270,34 @@ def test_a_team_whose_own_arena_the_schedule_does_not_show_has_gained_nothing(pa
 BACK_TO_BACK = {"is_back_to_back": (-3.0, 2.0)}
 
 
-def effects(paths: Paths, feature: str, **changes: object) -> dict[str, float | None]:
-    """One feature's effects: the league's values that aren't what is usual."""
+def table(context: Context, feature: str) -> ConditionEffects:
+    """One feature's table of effects, which the context must have."""
+    found = context.table(feature, ConditionEffects)
+    assert found is not None
+    return found
+
+
+def effects(paths: Paths, feature: str, **changes: object) -> dict[str, tuple[float, float]]:
+    """One feature's effects: what each of its conditions adds to the points a team scores and to
+    the points it allows, by the condition."""
     context = build(paths, with_effects(**{feature: changes}))
     return {
-        name: number for name, number in numbers(context, feature).items() if not name.startswith("usual")
+        state: (effect.scored, effect.allowed)
+        for state, effect in table(context, feature).by_condition.items()
     }
 
 
 def test_with_nothing_planted_no_condition_has_an_effect(home: Path, season: Season) -> None:
     paths = planted(home, season, {})
     context = build(paths)
-    for feature, names in (
-        (REST, ("on_back_to_back", "on_three_in_four")),
-        (TRAVEL, ("per_thousand_miles", "per_hour_east", "per_hour_west")),
-        (ALTITUDE, ("per_thousand_feet_gained",)),
-    ):
-        found = {name: number for name, number in numbers(context, feature).items() if name[:5] != "usual"}
-        assert found == {f"{side}_{name}": 0.0 for name in names for side in ("scored", "allowed")}
+    for feature in (REST, TRAVEL, ALTITUDE):
+        found = table(context, feature)
+        assert list(found.by_condition) == list(CONDITIONS[feature])
+        assert all((effect.scored, effect.allowed) == (0.0, 0.0) for effect in found.by_condition.values())
         # Each is from every game of the season so far.
-        assert set(samples(context, feature).values()) == {len(season.games)}
+        assert found.games == len(season.games)
+        # A feature's effects are in its table, and its values are each a team's.
+        assert numbers(context, feature) == {}
 
 
 def test_what_is_usual_of_a_condition_is_its_average_at_home_and_away(home: Path, season: Season) -> None:
@@ -300,15 +307,16 @@ def test_what_is_usual_of_a_condition_is_its_average_at_home_and_away(home: Path
         (TRAVEL, ("thousand_miles", "hours_east", "hours_west")),
         (ALTITUDE, ("thousand_feet_gained",)),
     ):
-        found = numbers(context, feature)
+        found = table(context, feature).by_condition
         for state in states:
             at_home = [game.states[game.home][state] for game in season.games]
             away = [game.states[game.away][state] for game in season.games]
-            assert found[f"usual_{state}_at_home"] == pytest.approx(sum(at_home) / len(at_home), abs=1e-6)
-            assert found[f"usual_{state}_away"] == pytest.approx(sum(away) / len(away), abs=1e-6)
+            assert found[state].usual_at_home == pytest.approx(sum(at_home) / len(at_home), abs=1e-6)
+            assert found[state].usual_away == pytest.approx(sum(away) / len(away), abs=1e-6)
     # A team at home has gained no height, and visitors have.
-    assert numbers(context, ALTITUDE)["usual_thousand_feet_gained_at_home"] == 0.0
-    assert (numbers(context, ALTITUDE)["usual_thousand_feet_gained_away"] or 0.0) > 0.3
+    gained = table(context, ALTITUDE).by_condition["thousand_feet_gained"]
+    assert gained.usual(at_home=True) == 0.0 and gained.usual(at_home=False) > 0.3
+    assert Effect(-1.0, 0.5, 0.1, 0.6).usual(at_home=False) == 0.6
 
 
 def test_a_planted_effect_of_a_back_to_back_is_found(home: Path, season: Season) -> None:
@@ -316,24 +324,18 @@ def test_a_planted_effect_of_a_back_to_back_is_found(home: Path, season: Season)
     found = effects(paths, REST, k=BARELY)
     # Nearly all of it. The rest is in the ratings of the teams that had more such nights, which is
     # where the baseline has it too.
-    assert found == {
-        "scored_on_back_to_back": pytest.approx(-3.0, abs=0.3),
-        "allowed_on_back_to_back": pytest.approx(2.0, abs=0.3),
-        "scored_on_three_in_four": pytest.approx(0.0, abs=0.3),
-        "allowed_on_three_in_four": pytest.approx(0.0, abs=0.3),
-    }
+    assert set(found) == {"is_back_to_back", "is_three_in_four"}
+    assert found["is_back_to_back"] == pytest.approx((-3.0, 2.0), abs=0.3)
+    assert found["is_three_in_four"] == pytest.approx((0.0, 0.0), abs=0.3)
 
 
 def test_a_planted_effect_of_miles_or_of_hours_is_found_as_that_one(home: Path, season: Season) -> None:
     miles = effects(planted(home / "miles", season, {"thousand_miles": (-1.0, 0.5)}), TRAVEL, k=BARELY)
-    assert miles["scored_per_thousand_miles"] == pytest.approx(-1.0, abs=0.2)
-    assert miles["allowed_per_thousand_miles"] == pytest.approx(0.5, abs=0.2)
-    assert all(abs(miles[f"{side}_per_hour_{way}"] or 0.0) < 0.2 for side in SIDES for way in WAYS)
+    assert miles["thousand_miles"] == pytest.approx((-1.0, 0.5), abs=0.2)
+    assert all(abs(one) < 0.2 for way in ("hours_east", "hours_west") for one in miles[way])
     east = effects(planted(home / "east", season, {"hours_east": (-1.0, 0.5)}), TRAVEL, k=BARELY)
-    assert east["scored_per_hour_east"] == pytest.approx(-1.0, abs=0.2)
-    assert east["allowed_per_hour_east"] == pytest.approx(0.5, abs=0.2)
-    assert all(abs(east[f"{side}_per_hour_west"] or 0.0) < 0.2 for side in SIDES)
-    assert all(abs(east[f"{side}_per_thousand_miles"] or 0.0) < 0.2 for side in SIDES)
+    assert east["hours_east"] == pytest.approx((-1.0, 0.5), abs=0.2)
+    assert all(abs(one) < 0.2 for other in ("hours_west", "thousand_miles") for one in east[other])
 
 
 def test_altitude_is_what_height_explains_beyond_the_arena_and_its_team(home: Path, season: Season) -> None:
@@ -341,21 +343,23 @@ def test_altitude_is_what_height_explains_beyond_the_arena_and_its_team(home: Pa
     found = effects(paths, ALTITUDE, k=BARELY)
     # Only Denver is high here, so much of what its visitors lose is taken first as Denver's own
     # defense and offense and its arena's edge. Height is given what those leave, which is over half.
-    assert -0.6 < (found["scored_per_thousand_feet_gained"] or 0.0) < -0.3
-    assert 0.2 < (found["allowed_per_thousand_feet_gained"] or 0.0) < 0.4
+    scored, allowed = found["thousand_feet_gained"]
+    assert -0.6 < scored < -0.3
+    assert 0.2 < allowed < 0.4
 
 
 def test_k_pulls_a_features_own_effects_toward_none(home: Path, season: Season) -> None:
     paths = planted(home, season, BACK_TO_BACK)
     barely, registered, held = (effects(paths, REST, k=k) for k in (BARELY, 100.0, 1e9))
-    for name in ("scored_on_back_to_back", "allowed_on_back_to_back"):
-        assert 0 < abs(registered[name] or 0.0) < 0.5 * abs(barely[name] or 0.0)
-        assert (registered[name] or 0.0) * (barely[name] or 0.0) > 0
-    assert held == dict.fromkeys(held, pytest.approx(0.0, abs=1e-4))
+    for pulled, free in zip(registered["is_back_to_back"], barely["is_back_to_back"], strict=True):
+        assert 0 < abs(pulled) < 0.5 * abs(free)
+        assert pulled * free > 0
+    assert held and all(effect == pytest.approx((0.0, 0.0), abs=1e-4) for effect in held.values())
     # Travel's k is travel's own: the effects of rest are the same whatever it is.
     with_travel_held = build(paths, with_effects(G1={"k": BARELY}, G2={"k": 1e9}))
     assert {
-        name: number for name, number in numbers(with_travel_held, REST).items() if name in barely
+        state: (effect.scored, effect.allowed)
+        for state, effect in table(with_travel_held, REST).by_condition.items()
     } == barely
 
 
@@ -364,12 +368,12 @@ def test_with_effects_off_a_feature_gives_each_teams_condition_and_no_more(
 ) -> None:
     paths = planted(home, season, BACK_TO_BACK)
     on, off = build(paths), build(paths, with_effects(G1={"effects": 0.0}, G3={"effects": 0.0}))
-    assert numbers(off, REST) == {} and numbers(off, ALTITUDE) == {}
+    assert off.table(REST, ConditionEffects) is None and off.table(ALTITUDE, ConditionEffects) is None
     for team in (LAKERS, NUGGETS):
         assert numbers(off, REST, team) == numbers(on, REST, team)
         assert numbers(off, ALTITUDE, team) == numbers(on, ALTITUDE, team)
     # Travel's are still fitted, with rest's and altitude's conditions in the fit as before.
-    assert numbers(off, TRAVEL) == numbers(on, TRAVEL) and len(numbers(on, TRAVEL)) == 12
+    assert table(off, TRAVEL) == table(on, TRAVEL) and len(table(on, TRAVEL).by_condition) == 3
 
 
 def test_the_effects_are_fitted_on_three_seasons_and_no_more(home: Path, season: Season) -> None:
@@ -388,8 +392,7 @@ def test_the_effects_are_fitted_on_three_seasons_and_no_more(home: Path, season:
     )
     after = build(paths)
     for feature in (REST, TRAVEL, ALTITUDE):
-        assert numbers(after, feature) == numbers(before, feature)
-        assert samples(after, feature) == samples(before, feature)
+        assert table(after, feature) == table(before, feature)
     # One of 2023-24 is.
     add_game(
         paths,
@@ -401,7 +404,7 @@ def test_the_effects_are_fitted_on_three_seasons_and_no_more(home: Path, season:
         score=(60, 160),
         possessions=(100, 100),
     )
-    assert set(samples(build(paths), REST).values()) == {len(season.games) + 1}
+    assert table(build(paths), REST).games == len(season.games) + 1
 
 
 def test_the_effects_are_those_of_the_weeks_monday(home: Path, season: Season) -> None:
@@ -411,8 +414,7 @@ def test_the_effects_are_those_of_the_weeks_monday(home: Path, season: Season) -
     add_game(paths, "0022500610", date(2026, 1, 19), HEAT, KNICKS, score=(60, 160), possessions=(100, 100))
     after = build(paths)
     for feature in (REST, TRAVEL, ALTITUDE):
-        assert numbers(after, feature) == numbers(before, feature)
-        assert samples(after, feature) == samples(before, feature)
+        assert table(after, feature) == table(before, feature)
 
 
 def test_the_conditions_and_their_effects_read_nothing_past_the_cutoff(home: Path, season: Season) -> None:
@@ -424,4 +426,4 @@ def test_the_conditions_and_their_effects_read_nothing_past_the_cutoff(home: Pat
     add_game(paths, "0022500620", date(2026, 1, 21), LAKERS, HEAT, score=(90, 150), possessions=(90, 90))
     found = check(paths, read_registry(with_effects()), AFTERNOON)
     assert found.leaks == () and found.forgot("core.games") == 2
-    assert numbers(build(paths), REST)["scored_on_back_to_back"] is not None
+    assert "is_back_to_back" in table(build(paths), REST).by_condition

@@ -20,6 +20,7 @@ from tests.features.helpers import (
     NUGGETS,
     add_game,
     add_odds_snapshot,
+    add_player_game,
     eastern,
     entry,
     plant,
@@ -60,7 +61,7 @@ def test_the_registry_command_lists_each_feature_and_names_the_feature_set(paths
     lines = run("registry").splitlines()
     assert lines[0] == f"Feature set {registry.feature_set_id}: {registry.description}"
     assert (
-        "  G1  Rest                        stage 1  candidate  version 3  Current, and three seasons for "
+        "  G1  Rest                        stage 1  candidate  version 4  Current, and three seasons for "
         "the effects, k 100, effects 0"
     ) in lines
     # The registry has dropped one feature, B5, which is listed and not built.
@@ -128,7 +129,7 @@ def test_the_leaks_command_says_what_it_took_out_and_that_no_feature_changed(pat
         ).fetchall()
     assert run("leaks", "--at", "2026-01-20 17:00").splitlines() == [
         "Leak check as known at 2026-01-20 17:00:00 Eastern: 1 game and "
-        f"{len(registry.features)} features of feature set {registry.feature_set_id}, stage 1.",
+        f"{len(registry.at_stage(1))} features of feature set {registry.feature_set_id}, stage 1.",
         "It ran on a scratch copy of the test database, which is deleted. The database itself wasn't "
         "changed.",
         f"Emptied the odds tables: {market_rows} rows.",
@@ -137,6 +138,8 @@ def test_the_leaks_command_says_what_it_took_out_and_that_no_feature_changed(pat
         "  core.team_games           2 emptied",
         "  core.player_games         nothing later",
         "  core.stints               nothing later",
+        "  core.possessions          nothing later",
+        "  core.chances              nothing later",
         "  pregame.injury_reports    nothing later",
         "  pregame.lineups           nothing later",
         "  ref.rosters               nothing later",
@@ -190,3 +193,14 @@ def test_the_leaks_command_says_when_no_game_is_left_to_check(paths: Paths) -> N
     assert "No game of that day was still to tip at 2026-01-20 21:00:00 Eastern." in run(
         "leaks", "--at", "2026-01-20 21:00", code=1
     )
+
+
+def test_the_build_command_says_which_features_gave_a_table_and_prints_its_entries(paths: Paths) -> None:
+    # A Laker played Saturday's game, so the league has a chance of entering by rank as of Monday.
+    add_player_game(paths, "0022500601", 2544, LAKERS, seconds=1800)
+    output = run("build", GAME, "--at", "2026-01-20 17:00", "--values")
+    [recent] = [line for line in output.splitlines() if line.startswith("  B1  Recent minutes")]
+    assert recent.endswith(", 1 table")
+    assert '  B1 EntryChances by_rank[[1,"new"]].rate: ' in output
+    # A feature with no table says nothing of tables.
+    assert "  G1  Rest                        8 values, 2 missing\n" in output

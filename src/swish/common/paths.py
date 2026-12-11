@@ -250,6 +250,11 @@ class Paths:
         name = f"{stamp}Z.stage{stage}.parquet"
         return self.feature_set_folder(feature_set_id) / str(season) / game_id / name
 
+    def table_file(self, feature_set_id: str, feature: str, name: str, digest: str) -> Path:
+        """One table a feature fitted across the league, which the games of its week share. The
+        folder is beside the seasons' and the file is named by what the table holds."""
+        return self.feature_set_folder(feature_set_id) / "tables" / f"{feature}.{name}.{digest[:32]}.pickle"
+
     @property
     def contexts(self) -> Path:
         return self.data / "contexts"

@@ -39,7 +39,12 @@ UNSURE = 0.05
 def chances_of_playing(context: Context) -> dict[int, float]:
     """Each player's chance of being available tonight, by player: the feature builder's, replaced
     for a player his team's posted lineup names, and then for one the user has an override in force
-    for. A player with none of them isn't in it."""
+    for. A player with none of them isn't in it. They are worked out once for a context, and each
+    caller is handed a dictionary of its own."""
+    return dict(context.once("chances of playing", lambda: _worked_chances(context)))
+
+
+def _worked_chances(context: Context) -> dict[int, float]:
     found: dict[int, float] = {}
     for value in context.of("A2"):
         if value.name == "chance" and value.number is not None and value.player_id is not None:

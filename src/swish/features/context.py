@@ -2,20 +2,25 @@
 
 It is what the feature builder hands over. The models take their training rows from it, and the
 simulator plays a game from it.
+
+A context holds the game's own values, and with them the tables its features fitted across the
+league as of the latest Monday (``swish.features.tables``). A table is the same for every game of
+its week, so a saved context names it and doesn't hold it.
 """
 
 import hashlib
 import json
 import math
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Callable, Hashable, Iterable
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from functools import cached_property
 from itertools import pairwise
 from numbers import Integral, Real
-from typing import SupportsFloat, SupportsIndex
+from typing import Any, SupportsFloat, SupportsIndex
 
 from swish.features.errors import FeatureError
+from swish.features.tables import Given, Table
 
 
 @dataclass(frozen=True)
@@ -131,18 +136,23 @@ def checked(values: Iterable[Value]) -> tuple[Value, ...]:
 
 @dataclass(frozen=True)
 class Context:
-    """One game's features at one cutoff, from one feature set, for one stage."""
+    """One game's features at one cutoff, from one feature set, for one stage: the game's own
+    values, and the tables its features fitted across the league."""
 
     game: Game
     cutoff: datetime
     feature_set_id: str
     stage: int
     values: tuple[Value, ...]
+    tables: tuple[Given, ...] = ()
+    # What has been worked out from this context and is asked for again, by ``once``. It is no part
+    # of the context: two contexts with the same values and tables are the same context.
+    _worked_out: dict[Hashable, Any] = field(default_factory=dict, init=False, compare=False, repr=False)
 
     @cached_property
     def hash(self) -> str:
         """A name for exactly this context. Two contexts have the same one only if they are for the
-        same game and cutoff and every value in them is the same.
+        same game and cutoff and every value and every table in them is the same.
 
         A run records the hash of the context it read, and the saved context file is named by it.
         """
@@ -165,6 +175,7 @@ class Context:
             "values": [
                 [v.feature, v.name, v.team_id, v.player_id, v.number, v.text, v.sample] for v in self.values
             ],
+            "tables": [[given.feature, given.name, given.digest] for given in self.tables],
         }
         # json writes a float as the shortest text that reads back as the same float, so the same
         # numbers always give the same text.
@@ -181,3 +192,25 @@ class Context:
         """One value's number, or None if the context lacks the value or the value is missing."""
         subject = (feature, name, team_id or 0, player_id or 0)
         return next((value.number for value in self.values if value.subject == subject), None)
+
+    def table[Kind: Table](self, feature: str, kind: type[Kind]) -> Kind | None:
+        """One table a feature fitted across the league, by the feature and the table's class. None
+        if the context has no such table, as where the registry has the fit switched off or the
+        league has no game yet."""
+        for given in self.tables:
+            if given.feature == feature and type(given.table) is kind:
+                return given.table
+        return None
+
+    def once[Worked](self, key: Hashable, work: Callable[[], Worked]) -> Worked:
+        """What ``work`` gives, worked out the first time it is asked for under ``key`` and
+        remembered with this context.
+
+        It is for what several readers make of one context, such as a game's minutes, which the
+        scores, the lines and the ranges all start from. The key names everything the work depends
+        on besides the context, and the work must give something that is never changed afterwards.
+        """
+        if key not in self._worked_out:
+            self._worked_out[key] = work()
+        worked: Worked = self._worked_out[key]
+        return worked
