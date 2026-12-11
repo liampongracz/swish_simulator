@@ -9,7 +9,7 @@ Three things are read from a season's games that are final and have their play-b
 
 - ``count_rates``: the league's rates, counted from the season's chances (``core.chances``) and
   its box scores. This is counting, not fitting: every rate is one count over another.
-- ``replays``: each game's roster and plan, from its stints.
+- ``games_of``: each game with its stints, from which its roster and plan are made.
 - ``box_scores``: each team's line in each game, which the simulated games are set against.
 
 ``compare`` then plays each game's rotation at those rates and sets what the simulated teams did
