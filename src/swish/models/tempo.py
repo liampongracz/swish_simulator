@@ -2,8 +2,9 @@
 2.3a of the possession model.
 
 The design is in the Possession model tab, under "The draws": the first draw of a chance is how
-long it takes, and it starts from both teams' pace (E1). Nothing here moves it yet for the lineup
-(F8), the margin or the time left.
+long it takes, and it starts from both teams' pace (E1). The lineup (F8) moves it through an
+optional last argument, from ``swish.models.lineup_pace``. Nothing here moves it yet for the
+margin or the time left.
 
 - ``first_chance_seconds``: how long a possession of one team against another takes to the end of
   its first chance. It is the league's seconds, plus what the offense adds to them, plus what the
@@ -81,19 +82,28 @@ def of_the_league(given: Tempo) -> Tempo:
     return replace(given, seconds={}, transition={})
 
 
-def first_chance_seconds(given: Tempo, offense_team_id: int, defense_team_id: int) -> float:
+def first_chance_seconds(
+    given: Tempo, offense_team_id: int, defense_team_id: int, more_seconds: float = 0.0
+) -> float:
     """How many seconds a possession of one team against the other takes to the end of its first
-    chance, on average: the league's, plus what the offense adds and what the defense does."""
+    chance, on average: the league's, plus what the offense adds and what the defense does.
+
+    ``more_seconds`` is what the five on offense add beyond their team's pace, as
+    ``swish.models.lineup_pace.more_seconds`` gives it. Without it the two teams' pace stands
+    alone."""
     league = given.league_seconds
     fast = given.seconds.get((OFFENSE, offense_team_id), league) - league
     allowed = given.seconds.get((DEFENSE, defense_team_id), league) - league
-    return league + min(max(fast + allowed, -_MOST * league), _MOST * league)
+    return league + min(max(fast + allowed + more_seconds, -_MOST * league), _MOST * league)
 
 
-def length_scale(given: Tempo, offense_team_id: int, defense_team_id: int) -> float:
+def length_scale(
+    given: Tempo, offense_team_id: int, defense_team_id: int, more_seconds: float = 0.0
+) -> float:
     """What a chance's length drawn from the league's is multiplied by for one team's offense
-    against the other's defense: 1 for two average teams, and under it for a fast pair."""
-    return first_chance_seconds(given, offense_team_id, defense_team_id) / given.league_seconds
+    against the other's defense: 1 for two average teams, and under it for a fast pair.
+    ``more_seconds`` is as ``first_chance_seconds`` takes it."""
+    return first_chance_seconds(given, offense_team_id, defense_team_id, more_seconds) / given.league_seconds
 
 
 def runs(given: Tempo, offense_team_id: int, defense_team_id: int) -> float:

@@ -6,6 +6,7 @@ import random
 from datetime import date
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from swish.common import Paths
@@ -19,6 +20,7 @@ from swish.features.fits import (
     chance_of,
     games_before,
     left_out,
+    linear_wide,
     log_odds,
     logistic,
     own_effects,
@@ -363,3 +365,55 @@ def test_the_effects_of_owners_refuse_what_cannot_be_a_fit() -> None:
         own_effects([1], [4], [3], [0.0], 50.0)
     with pytest.raises(FeatureError, match="a k of 0"):
         own_effects([1], [1], [3], [0.0], 0.0)
+
+
+def dense_ridge(places: np.ndarray, values: np.ndarray, weights: np.ndarray, pull: np.ndarray) -> np.ndarray:
+    """The same fit with every term laid out, for rows few enough to lay out."""
+    laid = np.zeros((len(places), len(pull)))
+    for row, terms in enumerate(places):
+        laid[row, terms[terms >= 0]] = 1.0
+    return np.asarray(
+        np.linalg.solve(laid.T @ (laid * weights[:, None]) + np.diag(pull), laid.T @ (weights * values))
+    )
+
+
+def test_the_wide_fit_of_a_number_is_the_fit_with_every_term_laid_out() -> None:
+    made_up = np.random.default_rng(5)
+    # Forty rows, each with one of three teams and two of six players, or one where the second
+    # place is no term.
+    team = made_up.integers(0, 3, 40)
+    pair = np.array([made_up.permutation(6)[:2] for _ in range(40)]) + 3
+    pair[::7, 1] = -1
+    places = np.column_stack([team, pair])
+    values, weights = made_up.normal(14.0, 3.0, 40), made_up.integers(1, 9, 40).astype(float)
+    pull = np.concatenate([np.full(3, 1e-6), np.full(6, 5.0)])
+    wide = linear_wide(places, values, weights, pull)
+    assert wide == pytest.approx(dense_ridge(places, values, weights, pull), abs=1e-6)
+    # The order of the rows changes nothing.
+    order = made_up.permutation(40)
+    assert linear_wide(places[order], values[order], weights[order], pull) == pytest.approx(wide, abs=1e-6)
+
+
+def test_a_term_of_the_wide_fit_keeps_n_over_n_and_its_penalty_of_what_its_rows_say() -> None:
+    # One term alone in every row: 30 rows' weight at 2.0, pulled by 10.
+    places = np.zeros((3, 1), dtype=np.int64)
+    values, weights = np.array([2.0, 2.0, 2.0]), np.array([5.0, 10.0, 15.0])
+    assert linear_wide(places, values, weights, np.array([10.0])) == pytest.approx([2.0 * 30 / 40])
+    # Hardly pulled, it is the weighted mean of its rows.
+    free = linear_wide(places, np.array([1.0, 2.0, 4.0]), weights, np.array([1e-9]))
+    assert free == pytest.approx([(5 + 20 + 60) / 30], abs=1e-6)
+    # No row at all leaves every term at nothing.
+    none = linear_wide(np.zeros((0, 2), dtype=np.int64), np.zeros(0), np.zeros(0), np.ones(3))
+    assert none == pytest.approx(np.zeros(3))
+
+
+def test_the_wide_fit_of_a_number_refuses_what_cannot_be_one() -> None:
+    one = np.array([[0]])
+    with pytest.raises(FeatureError, match="one of each for each row"):
+        linear_wide(one, np.array([1.0, 2.0]), np.array([1.0]), np.array([1.0]))
+    with pytest.raises(FeatureError, match="a weight below 0"):
+        linear_wide(one, np.array([1.0]), np.array([-1.0]), np.array([1.0]))
+    with pytest.raises(FeatureError, match="a place past its terms"):
+        linear_wide(np.array([[1]]), np.array([1.0]), np.array([1.0]), np.array([1.0]))
+    with pytest.raises(FeatureError, match="a penalty that is not above 0"):
+        linear_wide(one, np.array([1.0]), np.array([1.0]), np.array([0.0]))

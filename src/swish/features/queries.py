@@ -2537,6 +2537,27 @@ FIRST_CHANCES_OF_GAMES = f"""
     ORDER BY chance.game_id, chance.offense_team_id
 """
 
+# F8. The first chances of some seasons before a day, the preseason's left out, by who had the
+# ball: the season, the team on offense and the team on defense, the five on offense from the
+# lowest id up, how many first chances they had, as A_FIRST_CHANCE has them, and the seconds those
+# took between them. Garbage time is in, as it is for pace, and a chance with other than five
+# listed on offense is left out. The parameters are the first and last season and the day.
+FIRST_CHANCES_BY_FIVES = f"""
+    SELECT
+        chance.season, chance.offense_team_id, chance.defense_team_id,
+        list_sort(chance.offense_player_ids),
+        count(*),
+        sum(chance.end_seconds - chance.start_seconds)
+    FROM known_chances AS chance
+    WHERE chance.season BETWEEN $1 AND $2
+        AND chance.season_type <> 'preseason'
+        AND chance.game_date < $3
+        AND {A_FIRST_CHANCE}
+        AND len(chance.offense_player_ids) = 5
+    GROUP BY ALL
+    ORDER BY ALL
+"""
+
 # E3. The rebounded misses of some seasons before a day, the preseason's left out, by who was on
 # the floor: the game, the team on offense, the five on offense and the five on defense, each from
 # the lowest id up, how many misses were rebounded and how many of them went to the offense, to a

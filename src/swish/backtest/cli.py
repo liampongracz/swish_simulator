@@ -89,6 +89,15 @@ from swish.backtest.entry import (
     moved_for_blowouts,
 )
 from swish.backtest.errors import BacktestError
+from swish.backtest.lineup_pace import BANDS as LINEUP_PACE_BANDS
+from swish.backtest.lineup_pace import FEATURES as LINEUP_PACE_FEATURES
+from swish.backtest.lineup_pace import (
+    LINEUP_PACE,
+    Paced,
+    lineup_pace_registry,
+    walk_lineup_pace,
+    walk_lineup_pace_each,
+)
 from swish.backtest.lineups import BOTH as BOTH_PARTS
 from swish.backtest.lineups import LOAD as USAGE_LOAD
 from swish.backtest.lineups import NEW_TOGETHER, far_bands, lineups_registry, walk_lineups
@@ -1689,6 +1698,7 @@ DRAW_NAMES = {
     "transition": TRANSITION,
     "crashing": CRASHING,
     "sizes": SIZES,
+    "lineup-pace": LINEUP_PACE,
     "team-shooting-fouls": TEAM_SHOOTING_FOULS,
     "team-other-fouls": TEAM_OTHER_FOULS,
 }
@@ -1698,6 +1708,8 @@ _TENDENCY_SCORES = {
     TRANSITION: f"Log loss on {TRANSITION} with each team given its own numbers",
     CRASHING: "Log loss on whether a rebounded miss went to the offense, with what the two teams add",
     SIZES: "Log loss on whether a rebounded miss went to the offense, with what the two fives' sizes add",
+    LINEUP_PACE: "Squared error in seconds on how long a first chance took, with what the five on offense "
+    "adds",
     TEAM_SHOOTING_FOULS: "Log loss on whether a try drew a shooting foul, with what the defending team adds",
     TEAM_OTHER_FOULS: "The loss of a count on the fouls not on a shot a team drew, with what the "
     "defending team adds",
@@ -1709,11 +1721,12 @@ _WITH_THE_TEAMS: dict[
     tuple[
         tuple[str, ...],
         tuple[str, ...],
-        Callable[..., Sequence[Drawn | Tended | Crashed | TeamFouled | Rebounded]],
+        Callable[..., Sequence[Drawn | Tended | Crashed | TeamFouled | Rebounded | Paced]],
     ],
 ] = {
     CRASHING: (("E3",), CRASHING_FEATURES, walk_crashing_each),
     SIZES: (("F5",), SIZE_FEATURES, walk_sizes_each),
+    LINEUP_PACE: (("F8",), LINEUP_PACE_FEATURES, walk_lineup_pace_each),
     TEAM_SHOOTING_FOULS: (("E5",), TEAM_FOUL_FEATURES, walk_team_fouls_each),
     TEAM_OTHER_FOULS: (("E5",), TEAM_FOUL_FEATURES, walk_team_fouls_each),
 }
@@ -1743,7 +1756,7 @@ def _tune_by_draw(
     built = with_the_teams[1] if with_the_teams else TENDENCIES if of_a_team else read
     settings = settings_to_try(only(runtime.settings.features, built), feature_id, grid)
     registries = [setting.registry for setting in settings]
-    walked: Sequence[Drawn | Tended | Crashed | TeamFouled | Rebounded]
+    walked: Sequence[Drawn | Tended | Crashed | TeamFouled | Rebounded | Paced]
     with read_copy(runtime.paths) as db:
         if with_the_teams:
             walked = with_the_teams[2](db, start, end, run, registries)
@@ -1757,7 +1770,7 @@ def _tune_by_draw(
         f"Tried {len(settings):,} settings of {feature_id} over {start} to {end} at the "
         f"{run.replace('_', '-')} cutoff: {walked[0].games:,} games on {walked[0].dates:,} dates."
     )
-    scores = [one.draw if isinstance(one, (Crashed, Rebounded)) else one.draws[name] for one in walked]
+    scores = [one.draw if isinstance(one, (Crashed, Rebounded, Paced)) else one.draws[name] for one in walked]
     totals = [(sum(one.players.values()), sum(one.rows.values())) for one in scores]
     if any(not rows for _, rows in totals):
         raise BacktestError(
@@ -1768,7 +1781,15 @@ def _tune_by_draw(
     rows = totals[order[0]][1]
     scored_by = _TENDENCY_SCORES.get(name, f"Log loss on {name} with each player given his own rates")
     typer.echo(f"{scored_by}, on {rows:,} scored under each, the best first:")
-    loss = "error" if name == LENGTH else "loss" if name == TEAM_OTHER_FOULS else "log loss"
+    loss = (
+        "error"
+        if name == LENGTH
+        else "squared error"
+        if name == LINEUP_PACE
+        else "loss"
+        if name == TEAM_OTHER_FOULS
+        else "log loss"
+    )
     typer.echo("  " + "".join(f"{one:>18}" for one in [*(one for one, _ in settings[0].numbers), loss]))
     for place in order:
         numbers = "".join(f"{_shown(value):>18}" for _, value in settings[place].numbers)
@@ -2224,7 +2245,7 @@ def tune_command(
             help="Score one draw of a chance in place of the baseline: who, turnover, zone, foul, make, "
             "through, free-throw, assist, block, rebound, stealer, fouler, turnover-against, "
             "foul-against, zone-against, make-against, length, transition, crashing, sizes, "
-            "team-shooting-fouls or team-other-fouls."
+            "lineup-pace, team-shooting-fouls or team-other-fouls."
         ),
     ] = None,
     run: Annotated[
@@ -2256,8 +2277,9 @@ def tune_command(
     fouler, turnover-against, foul-against, zone-against and make-against. length and transition
     score a team's tendencies as `swish backtest tendencies` does, and crashing its rebounding
     beyond its players as `swish backtest crashing` does. team-shooting-fouls and team-other-fouls
-    score its fouls beyond its defenders as `swish backtest team-fouls` does, and sizes the two
-    fives' rebounding size as `swish backtest sizes` does. It is for the
+    score its fouls beyond its defenders as `swish backtest team-fouls` does, sizes the two fives'
+    rebounding size as `swish backtest sizes` does, and lineup-pace what the five on offense adds
+    to a chance's length as `swish backtest lineup-pace` does, by squared error. It is for the
     features the draw is scored from, and --by is then left aside.
 
     Nothing is changed: a better setting goes into config/features.toml by hand. It reads the working
@@ -2557,6 +2579,69 @@ def sizes_command(
     typer.echo(
         f"{scored.without_numbers:,} games had no league number to start from and "
         f"{scored.without_rebounds:,} had no rebounded miss loaded."
+    )
+
+
+@app.command("lineup-pace")
+def lineup_pace_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score lineup pace: does the five on offense play faster or slower than its team does?
+
+    This is part of step 2.3 of the possession model. For each finished regular season game from
+    --from to --to, the teams' pace (E1) and lineup pace (F8) are built from what was known at
+    the run's cutoff. The game's own first chances are then set against them twice, by the five
+    on offense: with the two teams' pace alone, and with what the five adds to it. What is scored
+    is how many seconds each first chance took, by squared error, over every first chance and
+    once more over the fives with fewer than 50 earlier chances together. The feature is kept
+    where it is better in 95 percent of resamples of the game dates.
+
+    A table sets the seconds expected against what they were, by how many the five was expected
+    to add. A chance with other than five listed on offense is left out.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    registry = lineup_pace_registry(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        scored = walk_lineup_pace(db, start, end, _run(run), registry, holdout=holdout)
+    typer.echo(
+        f"Scored lineup pace in {scored.games:,} games on {scored.dates:,} dates, {start} to {end}, each "
+        f"game as known at the {scored.run} run."
+    )
+    compared = scored.draw.compared()
+    if compared is None:
+        typer.echo("Nothing to score.")
+    else:
+        typer.echo(
+            f"How many seconds each first chance took, over {compared.rows:,} of them. Squared error, "
+            f"lower is better, {compared.old:.5f} with the two teams' pace alone:"
+        )
+        typer.echo(_with_the_five("the five", compared))
+        new = scored.seldom.compared()
+        if new is not None:
+            typer.echo(
+                f" on the fives with fewer than {NEW_TOGETHER} earlier chances together, over {new.rows:,} "
+                f"of them, {new.old:.5f} with the teams' pace alone:"
+            )
+            typer.echo(_with_the_five("the five", new))
+        typer.echo(
+            "The seconds expected under each and what a first chance took, by how many the five was "
+            "expected to add:"
+        )
+        typer.echo(f"  {'':<26}{'rows':>10}{'teams':>10}{'the five':>10}{'took':>10}")
+        for place in range(len(LINEUP_PACE_BANDS) + 1):
+            words = _apart(LINEUP_PACE_BANDS, place, "seconds", "faster", "slower")
+            typer.echo(_against(words, scored.by[place], ".2f"))
+    typer.echo(
+        f"{scored.without_numbers:,} games had no league number to start from and "
+        f"{scored.without_chances:,} had no first chance loaded."
     )
 
 

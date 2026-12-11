@@ -441,6 +441,54 @@ def logistic_wide(
     return rounded
 
 
+def linear_wide(places: np.ndarray, values: np.ndarray, weights: np.ndarray, pull: np.ndarray) -> np.ndarray:
+    """Fit a number to weighted rows where the rows are many and each has only a few of the terms,
+    as ``logistic_wide`` fits a chance: a row's number is the sum of the effects of the terms it
+    has, each pulled toward zero by its penalty, and the squared misses are weighed by the rows'
+    weights.
+
+    ``places`` has a row for each observation and, across it, the places of the terms the row has
+    among ``pull``, the penalty of each term. A place below 0 is no term. A row has no term twice.
+    A term's penalty is in the weight's own unit: an effect read from rows of weight n, with
+    nothing else to explain them, keeps n over n + its penalty of itself. The effects come back in
+    the order of ``pull``, kept to ``DECIMALS`` places.
+
+    Raises FeatureError if the rows differ in number, a weight is below 0, a place is past the
+    terms, or a penalty is not above 0.
+    """
+    y, weight = np.asarray(values, dtype=float), np.asarray(weights, dtype=float)
+    pull = np.asarray(pull, dtype=float)
+    if places.ndim != 2 or not len(places) == len(y) == len(weight):
+        raise FeatureError(
+            f"linear_wide was handed {len(places)} rows of places, {len(y)} values and {len(weight)} "
+            "weights. It takes one of each for each row."
+        )
+    if np.any(weight < 0):
+        raise FeatureError("linear_wide was handed a row with a weight below 0.")
+    terms = len(pull)
+    if np.any(pull <= 0) or (places.size and int(places.max()) >= terms):
+        raise FeatureError(
+            "linear_wide was handed a penalty that is not above 0, or a place past its terms. Every "
+            "term has a penalty."
+        )
+    if not terms:
+        return np.zeros(0)
+    has = places >= 0
+    at = np.where(has, places, 0)
+    # The normal equations, added up a pair of a row's terms at a time.
+    crossed, summed = np.zeros(terms * terms), np.zeros(terms)
+    for one in range(places.shape[1]):
+        mine = np.where(has[:, one], weight, 0.0)
+        summed += np.bincount(at[:, one], weights=mine * y, minlength=terms)
+        for other in range(places.shape[1]):
+            both = np.where(has[:, other], mine, 0.0)
+            crossed += np.bincount(at[:, one] * terms + at[:, other], weights=both, minlength=terms * terms)
+    square = crossed.reshape(terms, terms)
+    square[np.diag_indices(terms)] += pull
+    effects: np.ndarray = np.round(np.linalg.solve(square, summed), DECIMALS)
+    return effects
+
+
 def own_effects(
     owners: Sequence[int],
     successes: Sequence[float],

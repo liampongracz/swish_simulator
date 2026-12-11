@@ -461,6 +461,25 @@ REBOUNDS_PLAYED = f"""
     ORDER BY ALL
 """
 
+# Lineup pace. Run through the feature builder's reader, opened the day after the games, as
+# FIRST_CHANCES_PLAYED is. The first chances of the games named, by who had the ball: the game, the
+# team on offense and the team on defense, the five on offense from the lowest id up, how many
+# first chances they had and the seconds those took between them. A chance with other than five
+# listed on offense is left out. The parameter is the games.
+FIRST_CHANCES_BY_FIVES_PLAYED = f"""
+    SELECT
+        chance.game_id, chance.offense_team_id, chance.defense_team_id,
+        list_sort(chance.offense_player_ids),
+        count(*),
+        sum(chance.end_seconds - chance.start_seconds)
+    FROM known_chances AS chance
+    WHERE chance.game_id IN (SELECT unnest($1))
+        AND {A_FIRST_CHANCE}
+        AND len(chance.offense_player_ids) = 5
+    GROUP BY ALL
+    ORDER BY ALL
+"""
+
 # Rebounding size. Run through the feature builder's reader, opened the day after the games: how
 # many chances each five ended together on offense in the games named, counted as FIVES_TOGETHER
 # counts them, so that a walk can keep that count up as it goes. The five is sorted. The parameters
