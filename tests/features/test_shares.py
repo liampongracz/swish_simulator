@@ -253,9 +253,9 @@ def test_a_shooting_foul_rate_is_the_fouls_a_player_is_charged_with_over_the_opp
     assert of(context, "D7", name, AUSTIN) == pytest.approx((1 + K * league) / (6 + K), abs=1e-6)
     assert of(context, "D7", name) == pytest.approx(K * league / (6 + K), abs=1e-6)
     assert of(context, "D7", name, NEW) == pytest.approx(league, abs=1e-6)
-    # Each of the four rostered players has the two rates, and the game the two league rates and
-    # the two weights.
-    assert len(context.of("D7")) == 2 * 4 + 4
+    # Each of the four rostered players has the two rates and the share of offensive fouls, and
+    # the game the league's three and the two weights.
+    assert len(context.of("D7")) == 3 * 4 + 5
     # Last season's rate is the prior, itself pulled toward the league's.
     last = Planted(paths, "0022400900", date(2025, 3, 3), season=2024)
     last.add(LEBRON, "free_throws", 5, is_shooting_foul=True, fouler=NIKOLA, fta=2, ftm=2)
@@ -276,7 +276,7 @@ def test_before_the_league_has_taken_a_shot_every_share_is_missing(paths: Paths)
         if not value.name.endswith("lineup_weight")
     )
     assert context.table("C4", AssistedShares) is None and context.table("D3", BlockRates) is None
-    assert [len(context.of(feature_id)) for feature_id in built] == [20, 5, 6, 16, 6, 6, 12]
+    assert [len(context.of(feature_id)) for feature_id in built] == [20, 5, 6, 16, 6, 6, 17]
 
 
 def test_last_seasons_share_is_the_prior_and_is_itself_pulled_toward_the_leagues(paths: Paths) -> None:

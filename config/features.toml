@@ -24,7 +24,7 @@
 # only words does not. `swish features registry` shows the ID this file makes.
 
 # What changed from the registry before. It is written beside the feature set in model.feature_sets.
-description = "Step 2.6a added, at stage 2: other fouls drawn (C6), each player's fouls not on a shot drawn over his team's chances while he was on the floor, with the league's such fouls for each chance, the share of chances that end at the line with no shooting foul and the share that end with the offense's own foul. D7 gained its other half, the fouls not on a shot a player is charged with, which raises it to version 2. Nothing else changed."
+description = "Step 2.6a added, at stage 2: other fouls drawn (C6), each player's fouls not on a shot drawn over his team's chances while he was on the floor, with the league's such fouls for each chance, the share of chances that end at the line with no shooting foul and the share that end with the offense's own foul. D7 gained its other half, the fouls not on a shot a player is charged with, which raised it to version 2, and then the share of a player's turnovers nobody stole that were his own offensive foul, which raises it to version 3. Nothing else changed."
 
 [features.A1]
 name = "Injury status"
@@ -1162,13 +1162,16 @@ charged to a defender over five times its tries. Heaves, garbage time and the pr
 out. With it is the weight the possession model gives the five defenders' rates. And the other \
 half: the fouls not on a shot he was charged with over the chances the opponents had while he was on \
 the floor, as C6 counts them, pulled toward last season's and that toward the league's, with the \
-league's for one defender and a weight of its own."""
+league's for one defender and a weight of its own. And the share of the turnovers without a steal \
+he was charged with that were his offensive fouls, counted from the fouls themselves and pulled \
+toward the league's share."""
 purpose = """
 Chooses who of the five defenders is charged with a shooting foul: a player's chance is his rate \
 over the five's sum. The five's rates together, against five of the league's, raise or lower the \
 chance that a try draws one. A lineup that fouls shooters should send its opponents to the line \
 more. The other half chooses who is charged with a foul that isn't on a shot and, with the fouls the \
-offense draws (C6), how often a chance has one."""
+offense draws (C6), how often a chance has one. The share of offensive fouls says which of a \
+player's turnovers without a steal are also a personal foul for him, which foul trouble counts."""
 sources = ["known_schedule", "known_rosters", "known_player_games", "known_chances", "known_fouls"]
 window = "This season and the one before"
 half_life_games = 30
@@ -1177,8 +1180,9 @@ prior = "His rate last season, pulled toward the league's."
 # the floor. A starting value.
 k = 800
 models = ["possession"]
-# Version 2 added the fouls that aren't on a shot.
-version = 2
+# Version 2 added the fouls that aren't on a shot, and version 3 the offensive fouls among a
+# player's turnovers.
+version = 3
 
 [features.D7.tuned]
 # Last season's rate is pulled toward the league's by this many tries. A starting value.
@@ -1194,6 +1198,9 @@ other_prior_k = 1500
 # How much of the five defenders' rates of fouls not on a shot, set against the league's, moves the
 # chance that a chance has one. A starting value.
 other_lineup_weight = 1.0
+# The share of a player's turnovers without a steal that are his offensive fouls is pulled toward
+# last season's, and that toward the league's, by this many such turnovers. A starting value.
+offensive_k = 30
 
 [features.E1]
 name = "Pace"

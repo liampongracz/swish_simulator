@@ -42,7 +42,7 @@ def paths(home: Path) -> Paths:
 def build(paths: Paths, cutoff: datetime = AFTERNOON, **changes: dict[str, float | None]) -> Context:
     numbers: dict[str, dict[str, float | None]] = {
         "C6": dict(ALIKE),
-        "D7": dict(ALIKE) | {"other_k": K, "other_prior_k": PRIOR_K},
+        "D7": dict(ALIKE) | {"other_k": K, "other_prior_k": PRIOR_K, "offensive_k": 4.0},
     }
     for feature_id, change in changes.items():
         numbers[feature_id] = numbers[feature_id] | change
@@ -73,9 +73,9 @@ def this_season(
 
     On the Lakers' chances Nikola is charged with three fouls not on a shot, two drawn by LeBron
     and one by Austin, another Nugget with one that LeBron drew, and Nikola with a shooting foul.
-    LeBron is charged with an offensive foul. On Denver's, Austin is charged with one that Nikola
-    drew and LeBron with one the feed names nobody for, one chance ends at the line with no
-    shooting foul, and one with Denver's own foul.
+    LeBron loses the ball to a charge and Austin out of bounds. On Denver's, Austin is charged
+    with one that Nikola drew and LeBron with one the feed names nobody for, one chance ends at
+    the line with no shooting foul, and one with Denver's own foul.
     """
     game = Fouled(paths, game_id, day, season=season)
     game.add(LEBRON, "made_fg", 16, zone=RIM)
@@ -86,8 +86,9 @@ def this_season(
     game.add(LEBRON, "free_throws", is_shooting_foul=True, fouler=NIKOLA, fta=2, ftm=1)
     game.foul(NUGGETS, NIKOLA, LEBRON, kind="shooting")
     game.add(None, "free_throws", fta=2, ftm=2)
-    game.add(LEBRON, "turnover", 2, turnover_type="dead")
+    game.add(LEBRON, "turnover", turnover_type="dead")
     game.foul(LAKERS, LEBRON, NIKOLA, kind="charge")
+    game.add(AUSTIN, "turnover", turnover_type="dead")
     game.add(NIKOLA, "made_fg", 9, zone=RIM)
     game.foul(LAKERS, AUSTIN, NIKOLA)
     game.foul(LAKERS, LEBRON)
@@ -141,6 +142,12 @@ def test_a_rate_is_the_fouls_not_on_a_shot_over_the_chances_on_the_floor(paths: 
     assert of(context, "D7", name, LEBRON) == pytest.approx((1 + K * charged) / (11 + K), abs=1e-6)
     assert of(context, "D7", name, AUSTIN) == pytest.approx((1 + K * charged) / (11 + K), abs=1e-6)
     assert of(context, "D7", name, NEW) == pytest.approx(charged, abs=1e-6)
+    # The third part: one of the two turnovers without a steal was an offensive foul, LeBron's.
+    assert context.number("D7", "league_offensive_foul_share") == pytest.approx(0.5)
+    name = "offensive_foul_share"
+    assert of(context, "D7", name, LEBRON) == pytest.approx((1 + 4 * 0.5) / (1 + 4), abs=1e-6)
+    assert of(context, "D7", name, AUSTIN) == pytest.approx((0 + 4 * 0.5) / (1 + 4), abs=1e-6)
+    assert of(context, "D7", name, NIKOLA) == pytest.approx(0.5, abs=1e-6)
 
 
 def test_last_seasons_rate_is_the_prior_and_garbage_time_is_left_out(paths: Paths) -> None:
@@ -171,3 +178,5 @@ def test_before_the_league_has_had_a_chance_every_rate_is_missing(paths: Paths) 
     assert context.number("C6", "league_other_fouls") is None
     assert of(context, "C6", "other_foul_drawn_rate", LEBRON) is None
     assert of(context, "D7", "other_foul_rate", NIKOLA) is None
+    assert context.number("D7", "league_offensive_foul_share") is None
+    assert of(context, "D7", "offensive_foul_share", LEBRON) is None

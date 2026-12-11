@@ -24,6 +24,10 @@ a row for each chance.
   charged, a loose-ball foul by the team with the ball or a flagrant. It is the league's, and
   the simulator charges one of the five on offense, each as likely as another.
 
+- ``offensive_foul``: the chance that a turnover without a steal is the player's own offensive
+  foul, a charge among them, which is a personal foul for him. It is his own share of such
+  turnovers (D7), counted from the fouls themselves.
+
 A chance that has a foul and doesn't end at the line goes on as it would have: the draws of who
 ends it and how are for the chances somebody ended. With every player given the league's rates
 both ratios are 1 and the chance is the league's. A player the context has no rate for has the
@@ -36,7 +40,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from swish.features import Context
-from swish.features.other_fouls import CHARGED_RATE, DRAWN_RATE, LINEUP_WEIGHT
+from swish.features.other_fouls import CHARGED_RATE, DRAWN_RATE, LINEUP_WEIGHT, OFFENSIVE_SHARE
 from swish.features.shares import OTHER_LINEUP_WEIGHT
 
 __all__ = [
@@ -46,6 +50,7 @@ __all__ = [
     "drawer",
     "foul_chance",
     "of_the_league",
+    "offensive_foul",
     "other_fouls_of",
     "own_foul",
     "to_the_line",
@@ -63,11 +68,15 @@ class OtherFouls:
     ``league_drawn`` and ``league_committed`` are the league's for one player of five. ``fouls``
     is the league's such fouls for each chance, ``at_the_line`` the share of chances that end at
     the line with no shooting foul, and ``own_fouls`` the share that end with the offense's own
-    foul. The weights are how much of each five's ratio moves the chance."""
+    foul. The weights are how much of each five's ratio moves the chance. ``offensive`` is, by
+    place, the share of a player's turnovers without a steal that are his offensive fouls, and
+    ``league_offensive`` the league's."""
 
     player_ids: tuple[int, ...]
     drawn: np.ndarray
     committed: np.ndarray
+    offensive: np.ndarray
+    league_offensive: float
     league_drawn: float
     league_committed: float
     fouls: float
@@ -98,12 +107,20 @@ def other_fouls_of(context: Context, player_ids: Sequence[int]) -> OtherFouls | 
         for value in context.of("D7")
         if value.name == CHARGED_RATE and value.number is not None
     }
+    offensive = {
+        value.player_id: value.number
+        for value in context.of("D7")
+        if value.name == OFFENSIVE_SHARE and value.number is not None
+    }
+    league_offensive = context.number("D7", "league_offensive_foul_share") or 0.0
     drawn_weight = context.number("C6", LINEUP_WEIGHT)
     committed_weight = context.number("D7", OTHER_LINEUP_WEIGHT)
     return OtherFouls(
         tuple(int(player_id) for player_id in player_ids),
         np.array([drawn.get(int(player_id), league_drawn) for player_id in player_ids], dtype=float),
         np.array([committed.get(int(player_id), league_committed) for player_id in player_ids], dtype=float),
+        np.clip([offensive.get(int(player_id), league_offensive) for player_id in player_ids], 0.0, 1.0),
+        league_offensive,
         league_drawn,
         league_committed,
         fouls,
@@ -121,6 +138,8 @@ def of_the_league(given: OtherFouls) -> OtherFouls:
         given.player_ids,
         np.full(len(given.player_ids), given.league_drawn),
         np.full(len(given.player_ids), given.league_committed),
+        np.full(len(given.player_ids), given.league_offensive),
+        given.league_offensive,
         given.league_drawn,
         given.league_committed,
         given.fouls,
@@ -181,3 +200,9 @@ def to_the_line(given: OtherFouls) -> float:
 def own_foul(given: OtherFouls) -> float:
     """The chance that a chance ends with the offense's own foul and no turnover charged."""
     return min(max(given.own_fouls, 0.0), 1.0)
+
+
+def offensive_foul(given: OtherFouls, player: np.ndarray) -> np.ndarray:
+    """The chance that a turnover without a steal is the player's own offensive foul, for each of
+    many turnovers: ``player`` is the place of who was charged with each."""
+    return np.asarray(given.offensive[player])

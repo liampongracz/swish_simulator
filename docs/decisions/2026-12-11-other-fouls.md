@@ -59,6 +59,23 @@ defenders was charged with each foul and which of the five on offense drew it, b
 against one chance in five. The chances that ended at the line with no shooting foul are shown
 beside what the league's share gives.
 
+**The offensive fouls among a player's turnovers (D7, version 3).** The turnover draw says only
+whether the ball was stolen, so a charge wasn't told apart from a pass out of bounds, and it is a
+personal foul that foul trouble has to count. D7 now gives `offensive_foul_share`: of a player's
+turnovers that nobody stole, the share that were his own offensive foul (the feed's offensive
+foul, charge, or offensive foul off the ball), this season's and last's pulled toward the league's
+share by `offensive_k` turnovers (30 to start), with `league_offensive_foul_share`. In
+`swish.models.other_fouls`, `offensive_foul(given, player)` is that share for the player who lost
+the ball, so a simulated dead-ball turnover is a personal foul on him with that chance. It is
+counted from the events, so that with the offense's own fouls of `own_foul` no foul is counted
+twice.
+
+**The fouls by kind.** `swish backtest other-fouls` ends with every personal foul of the games it
+walked by its kind: shooting fouls, fouls not on a shot, offensive fouls, double fouls, and the
+rest, which are the offense's own that aren't offensive fouls or are in no possession. The kinds
+the possession model draws should come to the box scores' personal fouls, and this line says how
+many are outside them.
+
 ## What the design left open, and what was chosen
 
 - **For each chance, and every chance.** The catalog has C6 "per possession on the floor" and D7
@@ -93,9 +110,6 @@ beside what the league's share gives.
 - The team's own tendency (E5) and the referees (G5). The view now has the official who called
   each foul, which is what G5 needs.
 - The penalty (H3) at stage 3, and a defender's own foul count (H4) as a candidate.
-- The offensive fouls among a player's turnovers. The turnover draw says only whether the ball was
-  stolen, so a charge isn't yet told apart from a pass out of bounds, and it is a personal foul
-  that foul trouble should count.
 - The draw isn't in `swish.models.laid_out`'s `LaidOut`: it has its own arrays, read the same way.
 - Nothing has been run on a real season. The ks and the two weights are starting values.
 

@@ -9,6 +9,7 @@ from swish.models.other_fouls import (
     drawer,
     foul_chance,
     of_the_league,
+    offensive_foul,
     other_fouls_of,
     own_foul,
     to_the_line,
@@ -34,6 +35,8 @@ def values(drawn_weight: float = 1.0, committed_weight: float = 1.0) -> list[Val
         Value("D7", "league_other_foul_rate", number=0.02),
         Value("D7", "other_lineup_weight", number=committed_weight),
         Value("D7", "other_foul_rate", team_id=NUGGETS, player_id=6, number=0.06),
+        Value("D7", "league_offensive_foul_share", number=0.3),
+        Value("D7", "offensive_foul_share", team_id=LAKERS, player_id=2, number=0.6),
     ]
 
 
@@ -75,3 +78,10 @@ def test_who_is_charged_and_who_drew_it_are_by_each_players_own_rate() -> None:
     assert charged(given, many).shape == (3, 5) and charged(given, many).sum(
         axis=1
     ).tolist() == pytest.approx([1.0] * 3)
+
+
+def test_a_turnover_without_a_steal_is_an_offensive_foul_by_the_players_own_share() -> None:
+    given = other_fouls_of(context(*values()), IDS)
+    assert given is not None
+    assert offensive_foul(given, np.array([1, 0, 9])).tolist() == pytest.approx([0.6, 0.3, 0.3])
+    assert offensive_foul(of_the_league(given), np.array([1])).tolist() == pytest.approx([0.3])

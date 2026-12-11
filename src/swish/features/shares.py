@@ -467,9 +467,12 @@ def forced_turnovers(asked: Asked) -> Iterator[Value]:
 OTHER_LINEUP_WEIGHT = "other_lineup_weight"
 OTHER_K = "other_k"
 OTHER_PRIOR_K = "other_prior_k"
+# The share of a player's turnovers without a steal that are his offensive fouls is pulled toward
+# last season's, and that toward the league's, by this many such turnovers.
+OFFENSIVE_K = "offensive_k"
 
 
-@feature("D7", tuned=(PRIOR_K, LINEUP_WEIGHT, OTHER_K, OTHER_PRIOR_K, OTHER_LINEUP_WEIGHT))
+@feature("D7", tuned=(PRIOR_K, LINEUP_WEIGHT, OTHER_K, OTHER_PRIOR_K, OTHER_LINEUP_WEIGHT, OFFENSIVE_K))
 def fouls_committed(asked: Asked) -> Iterator[Value]:
     """Fouls committed (D7): how often a player is charged with a shooting foul on an opponent's
     try while he is on the floor, and how often with a foul that isn't on a shot.
@@ -490,6 +493,11 @@ def fouls_committed(asked: Asked) -> Iterator[Value]:
     them, pulled toward last season's by ``other_k`` chances and that toward the league's by
     ``other_prior_k``. With it are ``league_other_foul_rate``, the league's such fouls charged to
     a defender over five times its chances, and ``other_lineup_weight``.
+
+    ``offensive_foul_share`` is the third part: of the turnovers without a steal he was charged
+    with, the share that were his offensive fouls, a charge among them, counted from the fouls
+    themselves. It is pulled toward last season's and that toward the league's by ``offensive_k``
+    turnovers each, and ``league_offensive_foul_share`` is the league's.
     """
     totals = _league(asked, SEASONS)
     league = over(totals.fouls, ON_THE_FLOOR * totals.tries)
@@ -506,4 +514,14 @@ def fouls_committed(asked: Asked) -> Iterator[Value]:
         other_league,
         ("charged", "defense"),
         (asked.tuned(OTHER_PRIOR_K), asked.tuned(OTHER_K)),
+    )
+    share = over(others.offensive, others.dead_turnovers)
+    share = None if share is None else min(share, 1.0)
+    yield asked.value("league_offensive_foul_share", _rounded(share))
+    yield from other_fouls.rates_on_the_floor(
+        asked,
+        other_fouls.OFFENSIVE_SHARE,
+        share,
+        ("offensive", "lost"),
+        (asked.tuned(OFFENSIVE_K), asked.tuned(OFFENSIVE_K)),
     )

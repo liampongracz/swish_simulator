@@ -1849,6 +1849,11 @@ BENCH_MARGINS = """
 AN_OTHER_FOUL = """(foul.team_id <> foul.offense_team_id
             AND foul.sub_type NOT IN ('shooting', 'double_personal', 'offensive', 'charge',
                 'offensive_off_the_ball'))"""
+# D7. An offensive foul, which the scorer charges as a turnover to the player who committed it, and
+# the turnover it is among: one without a steal that a player was charged with.
+AN_OFFENSIVE_FOUL = "foul.sub_type IN ('offensive', 'charge', 'offensive_off_the_ball')"
+A_DEAD_TURNOVER = """(chance.end_type = 'turnover' AND chance.turnover_type = 'dead'
+            AND chance.player_id IS NOT NULL)"""
 
 
 def fouls_counted(margin: str, seconds: str) -> str:
@@ -1859,11 +1864,11 @@ def fouls_counted(margin: str, seconds: str) -> str:
 
 # C6 and D7. For each player on the rosters of some games and each game he played of his game's
 # season and the one before, the preseason's left out, oldest first: the chances his team had while
-# he was on the floor and the fouls not on a shot he drew in them, and the chances the opponents had
-# while he was on the floor and the fouls not on a shot he was charged with in them. A chance is any
-# but a heave or one in garbage time, whoever ended it or nobody. A player with no game has one row
-# with no season. The parameters are the games, and the margin and the seconds of the garbage-time
-# rule.
+# he was on the floor and the fouls not on a shot he drew in them, the chances the opponents had
+# while he was on the floor and the fouls not on a shot he was charged with in them, and the
+# turnovers without a steal he was charged with and his offensive fouls. A chance is any but a heave
+# or one in garbage time, whoever ended it or nobody. A player with no game has one row with no
+# season. The parameters are the games, and the margin and the seconds of the garbage-time rule.
 OTHER_FOULS_OF_ROSTERS = f"""
     WITH tonight AS (
         SELECT game.game_id, game.season, roster.team_id, roster.player_id
@@ -1872,7 +1877,7 @@ OTHER_FOULS_OF_ROSTERS = f"""
         WHERE game.game_id IN (SELECT unnest($1))
     ),
     chances AS (
-        SELECT chance.game_id, chance.offense_player_ids, chance.defense_player_ids
+        SELECT chance.*
         FROM known_chances AS chance
         WHERE chance.season >= (SELECT min(season) - 1 FROM tonight)
             AND chance.season <= (SELECT max(season) FROM tonight)
@@ -1891,30 +1896,41 @@ OTHER_FOULS_OF_ROSTERS = f"""
         WHERE on_floor.player_id IN (SELECT player_id FROM tonight)
         GROUP BY chance.game_id, on_floor.player_id
     ),
+    lost AS (
+        SELECT chance.game_id, chance.player_id, count(*) AS turnovers
+        FROM chances AS chance
+        WHERE {A_DEAD_TURNOVER}
+        GROUP BY chance.game_id, chance.player_id
+    ),
     fouls AS (
         SELECT foul.*
         FROM known_fouls AS foul
         WHERE foul.season >= (SELECT min(season) - 1 FROM tonight)
             AND foul.season <= (SELECT max(season) FROM tonight)
             AND foul.season_type <> 'preseason'
-            AND {AN_OTHER_FOUL}
             AND {fouls_counted("$2", "$3")}
     ),
     drawn AS (
         SELECT foul.game_id, foul.drawn_player_id AS player_id, count(*) AS fouls
         FROM fouls AS foul
-        WHERE list_contains(foul.offense_player_ids, foul.drawn_player_id)
+        WHERE {AN_OTHER_FOUL} AND list_contains(foul.offense_player_ids, foul.drawn_player_id)
         GROUP BY foul.game_id, foul.drawn_player_id
     ),
     charged AS (
         SELECT foul.game_id, foul.player_id, count(*) AS fouls
         FROM fouls AS foul
-        WHERE list_contains(foul.defense_player_ids, foul.player_id)
+        WHERE {AN_OTHER_FOUL} AND list_contains(foul.defense_player_ids, foul.player_id)
+        GROUP BY foul.game_id, foul.player_id
+    ),
+    offensive AS (
+        SELECT foul.game_id, foul.player_id, count(*) AS fouls
+        FROM fouls AS foul
+        WHERE {AN_OFFENSIVE_FOUL}
         GROUP BY foul.game_id, foul.player_id
     )
     SELECT
         tonight.game_id, tonight.team_id, tonight.player_id, line.season,
-        on_offense.chances, drawn.fouls, on_defense.chances, charged.fouls
+        on_offense.chances, drawn.fouls, on_defense.chances, charged.fouls, lost.turnovers, offensive.fouls
     FROM tonight
     LEFT JOIN known_player_games AS line
         ON line.player_id = tonight.player_id
@@ -1925,18 +1941,22 @@ OTHER_FOULS_OF_ROSTERS = f"""
     LEFT JOIN on_defense ON on_defense.game_id = line.game_id AND on_defense.player_id = line.player_id
     LEFT JOIN drawn ON drawn.game_id = line.game_id AND drawn.player_id = line.player_id
     LEFT JOIN charged ON charged.game_id = line.game_id AND charged.player_id = line.player_id
+    LEFT JOIN lost ON lost.game_id = line.game_id AND lost.player_id = line.player_id
+    LEFT JOIN offensive ON offensive.game_id = line.game_id AND offensive.player_id = line.player_id
     ORDER BY tonight.game_id, tonight.team_id, tonight.player_id, line.game_date, line.game_id
 """
 
 # C6 and D7. The league's chances over the games of some seasons before a day, the preseason's,
 # heaves and garbage time left out: how many there were, how many ended at the line with no
-# shooting foul, as in the penalty, and how many ended with the offense's own foul. The parameters
-# are the first and last season, the day, and the margin and the seconds of the garbage-time rule.
+# shooting foul, as in the penalty, how many ended with the offense's own foul, and how many were
+# turnovers without a steal charged to a player. The parameters are the first and last season, the
+# day, and the margin and the seconds of the garbage-time rule.
 LEAGUE_OTHER_CHANCES = f"""
     SELECT
         count(*),
         count(*) FILTER (chance.end_type = 'free_throws' AND NOT chance.is_shooting_foul),
-        count(*) FILTER (chance.end_type = 'foul')
+        count(*) FILTER (chance.end_type = 'foul'),
+        count(*) FILTER ({A_DEAD_TURNOVER})
     FROM known_chances AS chance
     WHERE chance.season BETWEEN $1 AND $2
         AND chance.season_type <> 'preseason'
@@ -1944,19 +1964,19 @@ LEAGUE_OTHER_CHANCES = f"""
         AND {counted("$4", "$5")}
 """
 
-# C6 and D7. The league's fouls not on a shot over the same games: how many there were, how many the
-# feed names a player of the five on offense as drawing, and how many were charged to one of the
-# five on defense. The parameters are the same.
+# C6 and D7. The league's fouls over the same games: how many weren't on a shot, how many of those
+# the feed names a player of the five on offense as drawing and how many were charged to one of the
+# five on defense, and how many offensive fouls there were. The parameters are the same.
 LEAGUE_OTHER_FOULS = f"""
     SELECT
-        count(*),
-        count(*) FILTER (list_contains(foul.offense_player_ids, foul.drawn_player_id)),
-        count(*) FILTER (list_contains(foul.defense_player_ids, foul.player_id))
+        count(*) FILTER ({AN_OTHER_FOUL}),
+        count(*) FILTER ({AN_OTHER_FOUL} AND list_contains(foul.offense_player_ids, foul.drawn_player_id)),
+        count(*) FILTER ({AN_OTHER_FOUL} AND list_contains(foul.defense_player_ids, foul.player_id)),
+        count(*) FILTER ({AN_OFFENSIVE_FOUL})
     FROM known_fouls AS foul
     WHERE foul.season BETWEEN $1 AND $2
         AND foul.season_type <> 'preseason'
         AND foul.game_date < $3
-        AND {AN_OTHER_FOUL}
         AND {fouls_counted("$4", "$5")}
 """
 

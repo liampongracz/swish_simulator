@@ -17,6 +17,11 @@ was chosen is in docs/decisions/2026-12-11-other-fouls.md.
   the chance of a foul times the league's share of them that do. It is shown and not scored: the
   penalty is stage 3's.
 
+- ``KINDS``: every personal foul of the games walked by its kind, so that the kinds the
+  possession model draws can be seen to add up to the box scores' personal fouls: shooting fouls,
+  fouls not on a shot, offensive fouls, double fouls, and the rest, which are the offense's own
+  that aren't offensive fouls or are in no possession.
+
 A chance that was a heave or in garbage time is left out, as the features leave it out, and so is
 a foul in garbage time. Only C6 and D7 are built, so a season takes a few minutes.
 """
@@ -50,6 +55,8 @@ STAGE = 2
 # How far from the league's a team was expected to be, in fouls drawn in a game, in the bands what
 # was expected is shown by.
 BANDS = (-1.0, -0.4, 0.4, 1.0)
+# Every personal foul is one of these, the first being all of them.
+KINDS = ("personal fouls", "shooting fouls", "fouls not on a shot", "offensive fouls", "double fouls")
 _READ_AT = time(12)
 
 # A chance as it was played: the team with the ball, the five on offense and the five on defense,
@@ -81,13 +88,15 @@ class Fouled:
     ``teams`` counts the team-games scored, ``without_rates`` the games whose context had no
     league rate, and ``without_chances`` those with no chance loaded. ``unplaced`` counts the
     fouls whose player charged wasn't among the five on defense, and ``undrawn`` those the feed
-    names no player of the five on offense for.
+    names no player of the five on offense for. ``kinds`` has how many personal fouls the games
+    had, by ``KINDS``.
     """
 
     run: str
     draws: dict[str, Draw] = field(default_factory=lambda: {name: Draw() for name in SCORED})
     by: list[Against] = field(default_factory=lambda: [Against() for _ in range(len(BANDS) + 1)])
     at_the_line: Against = field(default_factory=Against)
+    kinds: dict[str, int] = field(default_factory=lambda: dict.fromkeys(KINDS, 0))
     games: int = 0
     dates: int = 0
     teams: int = 0
@@ -206,6 +215,9 @@ def walk_other_fouls(
                 queries.OTHER_FOULS_PLAYED, [games, *garbage_time_rule()]
             ):
                 fouls[game_id].append((int(team_id), offense or (), defense or (), int(charged_id), drawn_id))
+            ((*counts,),) = known.rows(queries.FOUL_KINDS_PLAYED, [games])
+            for kind, count in zip(KINDS, counts, strict=True):
+                fouled.kinds[kind] += int(count or 0)
         for game_id in games:
             if game_id in chances:
                 score_game(fouled, game_date, contexts[game_id], chances[game_id], fouls[game_id])

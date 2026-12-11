@@ -1994,6 +1994,12 @@ def other_fouls_command(
             f"{line.teams / teams:.2f} expected, {line.league / teams:.2f} with the league's rates, "
             f"{line.happened / teams:.2f} played."
         )
+    total, *kinds = fouled.kinds.values()
+    typer.echo(
+        f"Of the {total:,} personal fouls of these games, garbage time and all: {kinds[0]:,} shooting fouls, "
+        f"{kinds[1]:,} not on a shot, {kinds[2]:,} offensive fouls, {kinds[3]:,} double fouls, and "
+        f"{total - sum(kinds):,} others, which are the offense's own or in no possession."
+    )
     typer.echo(
         f"{fouled.without_rates:,} games had no league rate yet and {fouled.without_chances:,} no chance "
         f"loaded. {fouled.unplaced:,} fouls were charged to a player not among the five on defense, and "

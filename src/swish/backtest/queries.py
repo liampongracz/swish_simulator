@@ -11,6 +11,7 @@ come out the same whatever order DuckDB's threads finish in, and the Python that
 
 from swish.features.queries import (
     A_FIRST_CHANCE,
+    AN_OFFENSIVE_FOUL,
     AN_OTHER_FOUL,
     ENDED_BY_SOMEBODY,
     IN_TRANSITION,
@@ -317,6 +318,21 @@ OTHER_FOULS_PLAYED = f"""
         AND {AN_OTHER_FOUL}
         AND {fouls_counted("$2", "$3")}
     ORDER BY foul.game_id, foul.order_number, foul.action_number
+"""
+
+# And every personal foul of the same games by its kind, garbage time and all: how many there
+# were, and how many were shooting fouls, fouls not on a shot, offensive fouls and double fouls. The
+# rest are the offense's own that aren't offensive fouls, or in no possession. The parameter is the
+# games.
+FOUL_KINDS_PLAYED = f"""
+    SELECT
+        count(*),
+        count(*) FILTER (foul.sub_type = 'shooting'),
+        count(*) FILTER ({AN_OTHER_FOUL}),
+        count(*) FILTER ({AN_OFFENSIVE_FOUL}),
+        count(*) FILTER (foul.sub_type = 'double_personal')
+    FROM known_fouls AS foul
+    WHERE foul.game_id IN (SELECT unnest($1))
 """
 
 # The draws of a chance. This one statement is run through the feature builder's reader, opened the

@@ -345,6 +345,7 @@ def test_every_statement_a_feature_runs_names_only_the_readers_views() -> None:
     # transition is, which name columns, and the name of the zone at the rim.
     parts = {"_EXACT_LEVELS", "A_FOULED_MISS", "A_REBOUND", "A_SHOT", "ENDED_BY_SOMEBODY", "IN_TRANSITION"}
     parts |= {"RIM", "A_FIRST_CHANCE", "WON_IN_PLAY", "A_TRY", "A_FOUL_CHARGED", "AN_OTHER_FOUL"}
+    parts |= {"AN_OFFENSIVE_FOUL", "A_DEAD_TURNOVER"}
     statements = {
         name: value
         for name, value in vars(queries).items()

@@ -58,6 +58,8 @@ def test_a_games_fouls_are_scored_against_what_its_fives_were_expected_to_draw(p
     # Nobody's chance ended at the line tonight, and one in thirty has.
     assert fouled.at_the_line.happened == 0 and fouled.at_the_line.rows == 15
     assert fouled.at_the_line.league == pytest.approx(15 / 30, abs=1e-4)
+    # Tonight's two fouls, by their kind.
+    assert list(fouled.kinds.values()) == [2, 0, 2, 0, 0]
 
 
 def test_the_command_prints_the_three_scores(paths: Paths) -> None:
@@ -69,4 +71,5 @@ def test_the_command_prints_the_three_scores(paths: Paths) -> None:
     assert lines[2].startswith("Log loss on which of the five defenders was charged, over 2 fouls")
     assert lines[3].startswith("Log loss on which of the five on offense drew it, over 1 fouls")
     assert any(line.startswith("Chances that ended at the line with no shooting foul") for line in lines)
+    assert lines[-2].startswith("Of the 2 personal fouls of these games, garbage time and all: 0 shooting")
     assert lines[-1].startswith("0 games had no league rate yet and 0 no chance loaded. 0 fouls were charged")

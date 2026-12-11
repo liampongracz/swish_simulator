@@ -17,6 +17,10 @@ chances the opponents had. A chance is any but a heave or one in garbage time, w
 or nobody: a foul in the penalty ends one at the line. Each is this season's, the newest game
 counting most, pulled toward last season's, which is pulled toward the league's for one of five.
 
+**An offensive foul** is a turnover without a steal for the player who committed it, and a
+personal foul. D7's third part is the share of a player's turnovers without a steal that were his
+offensive fouls, counted from the fouls themselves and pulled toward the league's share.
+
 **The league's numbers**, as of the latest Monday over this season and last, are given with C6 for
 the model (``swish.models.other_fouls``): how often a chance has such a foul, how often a chance
 ends at the line with no shooting foul, as in the penalty, and how often it ends with the
@@ -39,19 +43,22 @@ from swish.features.offense import ON_THE_FLOOR, PRIOR_K, SEASONS, garbage_time_
 LINEUP_WEIGHT = "lineup_weight"
 DRAWN_RATE = "other_foul_drawn_rate"
 CHARGED_RATE = "other_foul_rate"
+OFFENSIVE_SHARE = "offensive_foul_share"
 
 
 @dataclass(frozen=True)
 class FoulNight:
     """One game a player played: the chances his team had while he was on the floor and the fouls
-    not on a shot he drew in them, and the chances the opponents had and those he was charged
-    with."""
+    not on a shot he drew in them, the chances the opponents had and those he was charged with,
+    and the turnovers without a steal he was charged with and his offensive fouls."""
 
     season: int
     offense: int
     drawn: int
     defense: int
     charged: int
+    lost: int
+    offensive: int
 
 
 def nights_of_the_day(asked: Asked) -> dict[str, dict[tuple[int, int], list[FoulNight]]]:
@@ -76,18 +83,21 @@ def nights_of_the_day(asked: Asked) -> dict[str, dict[tuple[int, int], list[Foul
 
 @dataclass(frozen=True)
 class LeagueFouls:
-    """The league's chances over this season and last, as of a Monday, and the fouls not on a shot
-    in them: how many chances there were, how many ended at the line with no shooting foul and how
-    many with the offense's own foul, and how many such fouls there were, how many have a player
-    of the offense named as drawing them and how many were charged to one of the five on defense.
-    """
+    """The league's chances over this season and last, as of a Monday, and the fouls in them: how
+    many chances there were, how many ended at the line with no shooting foul, how many with the
+    offense's own foul, and how many were turnovers without a steal charged to a player. Then how
+    many fouls not on a shot there were, how many have a player of the offense named as drawing
+    them and how many were charged to one of the five on defense, and how many offensive fouls
+    there were."""
 
     chances: int
     at_the_line: int
     own_fouls: int
+    dead_turnovers: int
     fouls: int
     drawn: int
     charged: int
+    offensive: int
 
 
 def league_fouls(asked: Asked) -> LeagueFouls:
