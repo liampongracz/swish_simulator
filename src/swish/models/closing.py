@@ -8,16 +8,16 @@ In a close finish the closing five come on and stay on. ``closing_for`` gives a 
 fives for one set of players in uniform, each with a weight, and the simulator draws one for each
 game it plays, as it draws a template.
 
-- **The five** is the five in uniform with the largest closing shares, where ``from_history`` is
-  off, as it is since 2024-25: there the fives the team had closed with, drawn by how often, kept
-  the closers on the floor for 71.7% of the late, close-game time, the likeliest of them alone for
-  76.0%, and the five with the most minutes for 77.6%.
-- **The fives**, where ``from_history`` is on, are those the team has closed its close finishes
-  with (B8), each weighed by how often and how lately. A five with a player who isn't in uniform
-  tonight has him replaced by the player in uniform, not already in it, with the largest closing
-  share, and its weight is multiplied by ``member_out`` for each one replaced. Fives that come to
-  the same five players are one. A team with no close finish closes with the five with the
-  largest shares.
+- **The fives**, where ``from_history`` is on, as it is since 2024-25, are those the team has
+  closed its close finishes with (B8), each weighed by how often and how lately. A five with a
+  player who isn't in uniform tonight has him replaced by the player in uniform, not already in
+  it, with the largest closing share, and its weight is multiplied by ``member_out`` for each one
+  replaced. Fives that come to the same five players are one. A team with no close finish closes
+  with the five with the largest shares.
+- **The five**, where ``from_history`` is off, is the five in uniform with the largest closing
+  shares. On 2024-25 that one five kept its players on the floor for more of the late, close-game
+  time than the fives drawn by how often, 78.2% against 71.7%, but the draw scored better on who
+  was on the floor at every share held but the whole, and a simulator draws.
 - **How much it holds.** Even the best five played a little over three quarters of that time: a
   coach still makes changes late, for offense and defense, fouls and rest. A team closes with its
   closing five in a share ``hold`` of its close finishes, drawn for each game, and in the rest its

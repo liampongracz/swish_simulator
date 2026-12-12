@@ -113,12 +113,12 @@ def test_a_close_finish_is_scored_along_the_game(paths: Paths) -> None:
     # The five with the most minutes has the fourth or the fifth starter in it, who doesn't close.
     assert closed.played[MOST_MINUTES] <= 80.0
     assert closed.on.rows[DAY] == closed.cells == 2 * 7 * 10
-    # The registry's model: the five with the largest shares, held for half the finishes.
-    assert (closed.model, closed.hold) == (SHARES, 0.5)
+    # The registry's model: the fives the team has closed with, held for half the finishes.
+    assert (closed.model, closed.hold) == (HISTORY, 0.5)
     compared = closed.on.compared()
     assert compared is not None and compared.new <= compared.old
-    # The model's loss is the one of its five and its share in the table beside it.
-    assert closed.held[SHARES, 0.5] / closed.cells == pytest.approx(compared.new)
+    # The model's loss is the one of its fives and its share in the table beside it.
+    assert closed.held[HISTORY, 0.5] / closed.cells == pytest.approx(compared.new)
     # The five that closed, held for more of the finishes, does better each time.
     losses = [closed.held[SHARES, hold] for hold in HOLDS]
     assert losses == sorted(losses, reverse=True) and set(closed.held) == {
@@ -144,21 +144,11 @@ def test_the_command_prints_the_share_played_and_the_log_loss(paths: Paths) -> N
     lines = run("backtest", "closing", "--from", str(DAY), "--to", str(DAY), "--holdout").splitlines()
     assert lines[0].startswith("Scored the close finishes of 2 teams in 1 games on 1 dates")
     assert lines[1].startswith("The share of 50 player-minutes of late, close-game time")
-    assert lines[3].split() == ["the", "fives", "it", "has", "closed", "with", "100.0%"]
+    assert lines[3].split() == ["the", "fives", "it", "has", "closed", "with", "100.0%", "(the", "model's)"]
     assert lines[4].split() == ["the", "five", "it", "has", "closed", "with", "most", "100.0%"]
-    assert lines[5].split() == [
-        "the",
-        "five",
-        "with",
-        "the",
-        "largest",
-        "shares",
-        "100.0%",
-        "(the",
-        "model's)",
-    ]
+    assert lines[5].split() == ["the", "five", "with", "the", "largest", "shares", "100.0%"]
     assert lines[7].startswith("Log loss on whether each player in uniform was on the floor at each of 140")
-    assert "the five with the largest shares held for 50% of the finishes" in lines[7]
+    assert "the fives it has closed with held for 50% of the finishes" in lines[7]
     assert lines[8].startswith("The same with each five held for a share of the finishes")
     assert lines[9].split() == ["25%", "50%", "75%", "100%"]
     assert [line.split()[-5] for line in lines[10:14]] == ["with", "most", "shares", "minutes"]

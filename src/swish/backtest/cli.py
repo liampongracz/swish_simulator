@@ -1915,9 +1915,10 @@ def rotation_command(
     rotation and not the roster. Nothing answers the game yet: a blowout, foul trouble and a close
     finish are later steps, and overtime isn't scored.
 
-    The realism checks follow: how long the starting five played together, how long each pair of
-    teammates shared the floor, how often a player came on and how long a spell lasted, in the
-    templates and in what was played. Last is how far each player's minutes in the templates are
+    The realism checks follow: how long the starting five played together, in each quarter too
+    and in the templates before they were edited, how long each pair of teammates shared the
+    floor, how often a player came on and how long a spell lasted, in the templates and in what
+    was played. Last is how far each player's minutes in the templates are
     from stage 1's, which the two stages must agree on, and from what he played.
 
     It reads the working copy of the database, so run `swish db copy` first. Nothing is written.

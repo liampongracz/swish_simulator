@@ -15,10 +15,12 @@ from swish.backtest.rotation import (
     FLOOR,
     PAIRS,
     PLAYED,
+    QUARTERS_TOGETHER,
     SHORT,
     SPELL,
     STAGE_1,
     TOGETHER,
+    UNEDITED,
     _losses,
     rotation_registry,
     walk_rotations,
@@ -134,6 +136,12 @@ def test_the_realism_checks_set_the_templates_beside_what_was_played(paths: Path
     assert (together.rows, together.played) == (2, 2 * 28.0)
     assert together.templates == pytest.approx(2 * 24.0)
     assert together.apart == pytest.approx(8.0)
+    # A quarter of it in each quarter, and the same before the templates were edited.
+    for check in QUARTERS_TOGETHER:
+        by_quarter = rotated.checks[check]
+        assert by_quarter.templates == pytest.approx(2 * 6.0) and by_quarter.played == 2 * 7.0
+    unedited = rotated.checks[UNEDITED]
+    assert unedited.templates == pytest.approx(2 * 24.0) and unedited.played == 2 * 28.0
     # Seven players make 21 pairs a team.
     assert pairs.rows == 42 and pairs.apart > 0
     # Two reserves come on four times a game and two starters come back three times.
@@ -168,6 +176,8 @@ def test_the_command_prints_the_losses_the_checks_and_the_minutes(paths: Paths) 
     assert sum("nothing to score." in line for line in lines) == 2
     assert any(line.strip().startswith("quarter 4") for line in lines)
     assert any("minutes the starting five played together" in line and "24.00" in line for line in lines)
+    assert sum(line.split()[:2] == ["in", "quarter"] and "6.00" in line for line in lines) == 4
+    assert any("before the templates were edited" in line and "24.00" in line for line in lines)
     assert (
         "the templates and stage 1's minutes" in shown and "stage 1's minutes and the minutes played" in shown
     )

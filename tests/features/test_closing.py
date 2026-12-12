@@ -111,7 +111,7 @@ def test_closing_role_is_each_players_share_of_his_teams_close_finishes(paths: P
     context = build(paths, feature="B8", half_life_games=None, k=7)
     assert context.number("B8", "close_margin") == 5.0
     assert context.number("B8", "member_out") == 0.5
-    assert (context.number("B8", "from_history"), context.number("B8", "hold")) == (0.0, 0.5)
+    assert (context.number("B8", "from_history"), context.number("B8", "hold")) == (1.0, 0.5)
     assert context.number("B8", "prior_games") == 7.0
     # The Lakers closed three of their four close finishes with the sixth man.
     assert context.number("B8", "closing_share", team_id=LAKERS, player_id=SIXTH) == pytest.approx(0.75)

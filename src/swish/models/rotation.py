@@ -34,12 +34,14 @@ one for each game it plays.
    of the template who isn't playing tonight hands his to a player who wasn't in it. Who takes
    whose is by how often the one has come on for the other (B13), pulled toward how alike their
    positions are, and by how close the minutes are. A player still without a spell takes part of
-   one from the teammate he most often comes on for.
+   one from the teammate he most often comes on for, never of a half's opening stint.
 6. **Fitting the budget.** Spells are lengthened and shortened a half minute at a time, at their
    ends, where coaches make their changes: at a substitution the player over his budget gives a
    step to the player under it, the widest gap first, until no substitution has two players a
-   minute apart. The spells of a player nobody replaced shrink to nothing this way. The opening
-   stint of each half is changed last, only where nothing else can be: coaches seldom cut it.
+   minute apart. The spells of a player nobody replaced shrink to nothing this way. Coaches open
+   each half with their starters and seldom cut that stint short, so each half's opening stint is
+   left as the template had it, up to its first substitution, and a substitution that ends a
+   stint begun as a half opened is moved only where nothing else can be.
 
 A substitution is one player for another in one of five **seats**. Where several players change at
 once the play-by-play doesn't say who came on for whom, and they are paired by B13.
@@ -110,9 +112,13 @@ _WIDEST = 2.0
 _APART = 2
 # How many substitutions are made for one template, at most, where none is left to move.
 _CARVES = 24
-# The steps each half opens at. A spell that starts at one is the opening stint's, which a coach
-# seldom cuts short, so a budget is fitted elsewhere first: on 2024-25, fitted with no preference,
-# the starting five played together 8.40 minutes a game in the templates against 12.79 as played.
+# The steps each half opens at. Coaches open a half with their starters and seldom cut that stint
+# short, so the fit leaves each half's opening stint, from the step it opens at to its first
+# substitution, as the template had it, and moves the end of a stint begun as a half opened last. On
+# 2024-25 the starting five played together 8.40 minutes a game in the templates fitted with no
+# preference, and 8.78 with those spells only moved last, against 12.79 as played: the fit still
+# opened a third of second halves with another five on made-up games, and a player new to a template
+# was given the end of a starter's opening stint.
 _OPENINGS = (0, STEPS // 2)
 
 Scores = tuple[float, ...]
@@ -398,14 +404,34 @@ def _merged(seat: Seat) -> None:
 
 
 def _opening(spell: Sequence[int]) -> bool:
-    """Whether a spell is one of a half's opening stint: it starts as the half does."""
-    return spell[1] in _OPENINGS
+    """Whether a spell is one of a half's opening stint: its player is on as the half opens."""
+    return any(spell[1] <= step < spell[2] for step in _OPENINGS)
 
 
-def _moved(seats: list[Seat], over: dict[int, int], floor: list[set[int]]) -> None:
+def _kept(seats: Sequence[Seat]) -> list[bool]:
+    """The steps the fit leaves as they are: each half's opening stint, from the step it opens at
+    to its first substitution, where the five it opens with all play tonight."""
+    fives: list[set[int]] = [set() for _ in range(STEPS)]
+    for seat in seats:
+        for player_id, start, stop in seat:
+            for step in range(start, stop):
+                fives[step].add(player_id)
+    kept = [False] * STEPS
+    for opens in _OPENINGS:
+        if any(player_id < 0 for player_id in fives[opens]):
+            continue
+        step = opens
+        while step < opens + STEPS // 2 and fives[step] == fives[opens]:
+            kept[step] = True
+            step += 1
+    return kept
+
+
+def _moved(seats: list[Seat], over: dict[int, int], floor: list[set[int]], kept: Sequence[bool]) -> None:
     """Move the substitutions a step at a time, the widest gap first, until none has two players
-    ``_APART`` steps apart or more. A substitution that ends a half's opening stint, or is made as
-    a half opens, is moved only where no other can be."""
+    ``_APART`` steps apart or more. No step of a half's opening stint (``kept``) changes hands,
+    and a substitution that ends a spell begun as a half opened, or is made as a half opens, is
+    moved only where no other can be."""
     while True:
         best: tuple[bool, int, int, int] | None = None
         move: tuple[Seat, int, bool] | None = None
@@ -414,12 +440,12 @@ def _moved(seats: list[Seat], over: dict[int, int], floor: list[set[int]]) -> No
                 first, second = seat[place], seat[place + 1]
                 edge = first[2]
                 gap = over[first[0]] - over[second[0]]
-                elsewhere = not _opening(first) and not _opening(second)
+                elsewhere = first[1] not in _OPENINGS and edge not in _OPENINGS
                 # The first is further over, and the second comes on a step sooner. Or the second
                 # is, and the first stays a step longer. Neither can be in two seats at once.
-                if gap >= _APART and second[0] not in floor[edge - 1]:
+                if gap >= _APART and second[0] not in floor[edge - 1] and not kept[edge - 1]:
                     found = (elsewhere, gap, first[2] - first[1], -edge)
-                elif -gap >= _APART and first[0] not in floor[edge]:
+                elif -gap >= _APART and first[0] not in floor[edge] and not kept[edge]:
                     found = (elsewhere, -gap, second[2] - second[1], -edge)
                 else:
                     continue
@@ -441,12 +467,20 @@ def _moved(seats: list[Seat], over: dict[int, int], floor: list[set[int]]) -> No
         _merged(seat)
 
 
-def _carved(seats: list[Seat], over: dict[int, int], floor: list[set[int]], giver: int, taker: int) -> bool:
+def _carved(
+    seats: list[Seat],
+    over: dict[int, int],
+    floor: list[set[int]],
+    kept: Sequence[bool],
+    giver: int,
+    taker: int,
+) -> bool:
     """Make a substitution where there is none to move: the taker comes on for the giver for part
     of one of the giver's spells, half the gap between them at most. It is the end of a spell
     that doesn't end the game, or else the start of one that doesn't start it, or else its
-    middle, the giver's longest spell first and those of a half's opening stint last, wherever the
-    taker is off the floor throughout. Whether one was made."""
+    middle, the giver's longest spell first and those on the floor as a half opens last, wherever
+    the taker is off the floor throughout and no half's opening stint is cut. Whether one was
+    made."""
     spells = sorted(
         ((seat, spell) for seat in seats for spell in seat if spell[0] == giver and spell[2] - spell[1] > 1),
         key=lambda found: (_opening(found[1]), -(found[1][2] - found[1][1]), found[1][1]),
@@ -464,7 +498,7 @@ def _carved(seats: list[Seat], over: dict[int, int], floor: list[set[int]], give
                 middle,
             ]
             for first in windows:
-                if any(taker in floor[step] for step in range(first, first + length)):
+                if any(kept[step] or taker in floor[step] for step in range(first, first + length)):
                     continue
                 place = seat.index(spell)
                 seat[place : place + 1] = [
@@ -483,10 +517,11 @@ def _carved(seats: list[Seat], over: dict[int, int], floor: list[set[int]], give
     return False
 
 
-def _fitted(seats: list[Seat], budget: Mapping[int, int]) -> None:
+def _fitted(seats: list[Seat], budget: Mapping[int, int], kept: Sequence[bool]) -> None:
     """Lengthen and shorten the spells until each player is on the floor for his budget of steps,
-    as near as can be. A player with no budget is to play none. Where no substitution is left to
-    move and two players are still apart, one is made between them."""
+    as near as can be, leaving the ``kept`` steps as they are. A player with no budget is to play
+    none. Where no substitution is left to move and two players are still apart, one is made
+    between them."""
     played = _steps(seats)
     over = {
         player_id: played.get(player_id, 0) - budget.get(player_id, 0) for player_id in {*played, *budget}
@@ -497,7 +532,7 @@ def _fitted(seats: list[Seat], budget: Mapping[int, int]) -> None:
             for step in range(start, stop):
                 floor[step].add(player_id)
     for _ in range(_CARVES):
-        _moved(seats, over, floor)
+        _moved(seats, over, floor, kept)
         givers = sorted(over, key=lambda p: (-over[p], p))
         takers = sorted(budget, key=lambda p: (over[p], p))
         made = next(
@@ -507,7 +542,7 @@ def _fitted(seats: list[Seat], budget: Mapping[int, int]) -> None:
                 for taker in takers
                 if over[giver] - over[taker] >= _APART
                 and giver != taker
-                and _carved(seats, over, floor, giver, taker)
+                and _carved(seats, over, floor, kept, giver, taker)
             ),
             False,
         )
@@ -515,10 +550,22 @@ def _fitted(seats: list[Seat], budget: Mapping[int, int]) -> None:
             return
 
 
-def _given_a_spell(seats: list[Seat], player_id: int, budget: Mapping[int, int], pairs: _Pairs) -> None:
+def _free_end(spell: Sequence[int], kept: Sequence[bool]) -> int:
+    """How many steps can be cut from the end of a spell: those after the last that is ``kept``,
+    and never the whole of it."""
+    free = 0
+    while spell[2] - free - 1 > spell[1] and not kept[spell[2] - free - 1]:
+        free += 1
+    return free
+
+
+def _given_a_spell(
+    seats: list[Seat], player_id: int, budget: Mapping[int, int], pairs: _Pairs, kept: Sequence[bool]
+) -> None:
     """Give a player who has no spell part of one: of the teammate he most readily comes on for,
-    the longest spell that doesn't end the game, from its end. Where every spell of that teammate
-    ends the game, the end of his longest all the same."""
+    the longest spell that is neither on the floor as a half opens nor ends the game, from its
+    end. Where every spell of that teammate is one or the other, the end of his longest all the
+    same, short of a half's opening stint (``kept``)."""
     played = _steps(seats)
     donors = sorted(
         (other for other in played if other in budget),
@@ -526,14 +573,23 @@ def _given_a_spell(seats: list[Seat], player_id: int, budget: Mapping[int, int],
     )
     for donor in donors:
         spells = [
-            (seat, spell) for seat in seats for spell in seat if spell[0] == donor and spell[2] - spell[1] > 1
+            (seat, spell)
+            for seat in seats
+            for spell in seat
+            if spell[0] == donor and _free_end(spell, kept) > 0
         ]
         if not spells:
             continue
         seat, spell = max(
-            spells, key=lambda found: (found[1][2] < STEPS, found[1][2] - found[1][1], -found[1][1])
+            spells,
+            key=lambda found: (
+                not _opening(found[1]),
+                found[1][2] < STEPS,
+                found[1][2] - found[1][1],
+                -found[1][1],
+            ),
         )
-        length = min(max(budget[player_id], 1), (spell[2] - spell[1]) // 2)
+        length = min(max(budget[player_id], 1), (spell[2] - spell[1]) // 2, _free_end(spell, kept))
         stop = spell[2]
         spell[2] = stop - length
         seat.insert(seat.index(spell) + 1, [player_id, stop - length, stop])
@@ -610,9 +666,10 @@ def edited(
     _renamed(seats, {-(10**9) - place: name for place, name in enumerate(names.values())})
     for seat in seats:
         _merged(seat)
+    kept = _kept(seats)
     for player_id in sorted(spare, key=lambda p: -budget[p]):
-        _given_a_spell(seats, player_id, budget, pairs)
-    _fitted(seats, budget)
+        _given_a_spell(seats, player_id, budget, pairs, kept)
+    _fitted(seats, budget, kept)
     fives: list[list[int]] = [[] for _ in range(STEPS)]
     for seat in seats:
         for player_id, start, stop in seat:

@@ -25,7 +25,9 @@ certain, the same for the three.
 
 **The realism checks** set the templates beside what was played on four things a loss can miss:
 how long the five who started were on the floor together, how long each pair of teammates were,
-how many times a player came on, and how long a spell lasts. And each player's minutes in the
+how many times a player came on, and how long a spell lasts. The first is also given by quarter,
+and for the templates as they were played before they were edited for tonight, which says how
+much of what the edits lose is theirs. And each player's minutes in the
 templates are set beside what stage 1 gave him, which the stages must agree on, and beside what
 he played.
 """
@@ -109,7 +111,9 @@ TOGETHER, PAIRS, ENTRIES, SPELL, SPELL_SPREAD = (
     "length of a spell, in minutes",
     "spread of a spell's length, in minutes",
 )
-CHECKS = (TOGETHER, PAIRS, ENTRIES, SPELL, SPELL_SPREAD)
+QUARTERS_TOGETHER = tuple(f"  in quarter {quarter}" for quarter in range(1, 5))
+UNEDITED = "  before the templates were edited"
+CHECKS = (TOGETHER, *QUARTERS_TOGETHER, UNEDITED, PAIRS, ENTRIES, SPELL, SPELL_SPREAD)
 STAGE_1, PLAYED = "stage 1's minutes", "the minutes played"
 
 
@@ -218,7 +222,8 @@ def score_team(
         draw.add_losses(
             day, float(lost[:, steps].sum()), float(_losses(flat, on)[:, steps].sum()), int(on[:, steps].size)
         )
-    _check(rotated, templates, on, np.array(played))
+    unedited = np.array([by_game[game_id].fives() for game_id in templates.game_ids])
+    _check(rotated, templates, on, np.array(played), unedited)
     in_templates = edited.sum(axis=1) / STEPS_A_MINUTE
     actual = on.sum(axis=1) / STEPS_A_MINUTE
     stage_1 = share * REGULATION_MINUTES
@@ -234,16 +239,34 @@ def score_team(
     rotated.teams += 1
 
 
-def _check(rotated: Rotated, templates: Templates, on: np.ndarray, played: np.ndarray) -> None:
+def _together(fives: np.ndarray) -> np.ndarray:
+    """At each step of each rotation, whether the five on the floor is the five that started."""
+    ordered = np.sort(fives, axis=-1)
+    together: np.ndarray = (ordered == ordered[..., :1, :]).all(axis=-1)
+    return together
+
+
+def _check(
+    rotated: Rotated, templates: Templates, on: np.ndarray, played: np.ndarray, unedited: np.ndarray
+) -> None:
     """The realism checks of one team's game: each thing in the templates, by their weights, and
-    in what was played."""
+    in what was played. ``unedited`` are the templates' fives as they were played."""
     weights = templates.weights
-    ordered = np.sort(templates.fives, axis=2)
-    together = (ordered == ordered[:, :1, :]).all(axis=2).sum(axis=1)
-    actual = np.sort(played, axis=1)
+    together = _together(templates.fives)
+    actual = _together(played)
     rotated.checks[TOGETHER].add(
-        float(weights @ together) / STEPS_A_MINUTE,
-        float((actual == actual[0]).all(axis=1).sum()) / STEPS_A_MINUTE,
+        float(weights @ together.sum(axis=1)) / STEPS_A_MINUTE, float(actual.sum()) / STEPS_A_MINUTE
+    )
+    quarter = STEPS // 4
+    for place, check in enumerate(QUARTERS_TOGETHER):
+        steps = slice(place * quarter, (place + 1) * quarter)
+        rotated.checks[check].add(
+            float(weights @ together[:, steps].sum(axis=1)) / STEPS_A_MINUTE,
+            float(actual[steps].sum()) / STEPS_A_MINUTE,
+        )
+    rotated.checks[UNEDITED].add(
+        float(weights @ _together(unedited).sum(axis=1)) / STEPS_A_MINUTE,
+        float(actual.sum()) / STEPS_A_MINUTE,
     )
     players = on.shape[0]
     shared = np.zeros((players, players))

@@ -313,6 +313,36 @@ def test_garbage_time_is_taken_out_of_a_templates_budget() -> None:
     assert (templates.steps[:, 0] > 60).all() and (templates.steps[:, 7] < 40).all()
 
 
+def test_a_half_opens_with_its_five_and_keeps_them_to_its_first_substitution_whatever_the_budget() -> None:
+    # A night in which a reserve plays the end of the first half and a starter takes his seat as
+    # the second opens, and the five play together for seven minutes of each half.
+    s1, s2, s3, s4, s5, b1, b2, b3 = 1, 2, 3, 4, 5, 6, 7, 8
+    half = (
+        [[s1, s2, s3, s4, s5]] * 14
+        + [[s1, s2, s3, b1, b2]] * 10
+        + [[s2, s3, b1, b2, b3]] * 14
+        + [[s1, s2, s4, s5, b1]] * 10
+    )
+    fives = [sorted(five) for five in half + half]
+    played = Rotation("h", date(2026, 1, 10), 2025, 5, spells_of(fives), tuple(range(1, 9)))
+    generator = np.random.default_rng(3)
+    for _ in range(40):
+        # Each player's budget is moved up to four minutes either way, and one who wasn't in that
+        # game plays three to six minutes of it.
+        budget = {
+            player_id: max(steps + int(generator.integers(-8, 9)), 2)
+            for player_id, steps in played.steps_of().items()
+        }
+        budget[NEW] = int(generator.integers(6, 13))
+        while sum(budget.values()) != 5 * STEPS:
+            player_id = int(generator.integers(1, 9))
+            budget[player_id] += 1 if sum(budget.values()) < 5 * STEPS else -1 if budget[player_id] > 2 else 0
+        got = edited(played, STARTERS, budget, NO_PAIRS)
+        for opening in (0, 48):
+            assert all(sorted(got[step]) == list(STARTERS) for step in range(opening, opening + 14))
+        assert NEW in {player_id for five in got for player_id in five}
+
+
 def test_a_budget_is_fitted_away_from_the_opening_stint_of_each_half() -> None:
     played = rotation()
     # The two starters who sit at six minutes of each quarter are to play two minutes more, and

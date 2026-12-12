@@ -114,5 +114,7 @@ uv run swish backtest closing --from 2024-10-22 --to 2025-04-13
 The first run fell short of the bar, and the model was reworked: it closes with the five in
 uniform with the largest closing shares, held for a share `hold` of a team's close finishes, with
 the template playing on in the rest. The fives the team has closed with are kept behind the switch
-`from_history`. The numbers and the reasons are in
-[stage 2 on 2024-25](2026-12-12-stage-2-on-2024-25.md).
+`from_history`. A second run scored each five held for a quarter, half, three quarters and all of
+the finishes, and the fives the team has closed with, drawn by how often and held for half, did
+best: 0.4070 against 0.4379 for the templates alone. `from_history` is on and B8 is kept. The
+numbers and the reasons are in [stage 2 on 2024-25](2026-12-12-stage-2-on-2024-25.md).
