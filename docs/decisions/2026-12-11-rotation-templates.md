@@ -110,5 +110,6 @@ the budgets are reached.
 The templates beat both references, and kept the starting five together for too little of the
 game: 8.40 minutes against 12.79 as played. Moving the substitutions of a half's opening stint last
 raised it only to 8.78, and the fit now leaves each half's opening stint as the template had it, up
-to its first substitution. The numbers and the reasons are in
+to its first substitution, which raised it to 11.86 and the templates' score to 0.4583 against
+0.4671. The numbers and the reasons are in
 [stage 2 on 2024-25](2026-12-12-stage-2-on-2024-25.md).

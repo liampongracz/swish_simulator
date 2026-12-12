@@ -118,7 +118,7 @@ _CARVES = 24
 # 2024-25 the starting five played together 8.40 minutes a game in the templates fitted with no
 # preference, and 8.78 with those spells only moved last, against 12.79 as played: the fit still
 # opened a third of second halves with another five on made-up games, and a player new to a template
-# was given the end of a starter's opening stint.
+# was given the end of a starter's opening stint. With the opening stints kept, 11.86.
 _OPENINGS = (0, STEPS // 2)
 
 Scores = tuple[float, ...]
