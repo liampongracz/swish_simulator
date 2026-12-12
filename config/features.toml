@@ -24,7 +24,7 @@
 # only words does not. `swish features registry` shows the ID this file makes.
 
 # What changed from the registry before. It is written beside the feature set in model.feature_sets.
-description = "Step 2.6a added, at stage 2: other fouls drawn (C6), each player's fouls not on a shot drawn over his team's chances while he was on the floor, with the league's such fouls for each chance, the share of chances that end at the line with no shooting foul and the share that end with the offense's own foul. D7 gained its other half, the fouls not on a shot a player is charged with, which raised it to version 2, and then the share of a player's turnovers nobody stole that were his own offensive foul, which raises it to version 3. Step 2.6b's first part added, at stage 2: the game-to-game swing (C13), how far apart a player's nights are in usage and in accuracy beyond what chance alone produces, with the league's. Step 2.5's first part added, at stage 2: the usage sum (F1), what the sum of a five's usage strengths does to a player's shot zone, his makes and his turnovers for each 1 it is above the sum he usually plays in, and spacing (F2), each player's made threes for each attempt, what his four teammates' usually add up to, and what the spacing around him does to his shot zone and his makes. A switch added to C2, C4, C5, C8, C9, C10, D3, D4, D6 and D7, role_prior, off in each: with it on, the oldest layer of a player's rate is pulled toward what the players of his roles do in place of the league's rate. With it off every value is what it was, so no version is raised. Step 2.3b's first part added, at stage 2: crashing the glass (E3), what each team adds to the log odds that a rebounded miss goes to the offense, on its own misses and on its opponents', beyond what the ten players' rebounding shares give, with the weight the rebound draw uses of it, and the team foul tendency (E5), what each team's defense adds to the log odds of a shooting foul on a try and of a foul not on a shot in a chance, beyond what its five defenders' rates give, with the weight the foul draws use of it. Step 2.5 added, at stage 2: creation (F3), each player's assists for each of his teammates' makes this season, what his four teammates' usually add up to, and what the passing around him does to his turnovers and to whether his makes are assisted, and rebounding size (F5), three slopes for what the two fives' combined rebounding and their heights add to the log odds that a rebounded miss goes to the offense, with each roster player's height. Step 2.3 added, at stage 2: lineup pace (F8), each player's effect on the seconds a possession takes to the end of its first chance, beyond his team's pace, and each team's usual sum of the five's effects. Step 2.6a added, at stage 2: the referee crew (G5), what the game's officials add to the log odds of a shooting foul on a try and of a foul not on a shot in a chance, beyond what the teams and the players on the floor would draw, with how many officials the crew has and the weight the foul draws use of it. Step 2.5 added, at stage 2: ball handling (C11), each player's touches and passes for each minute he plays, from the tracking box scores, the sum of touches of the fives he usually plays in, and the slope that who ends a chance leans by toward the ball handlers of a five short of its usual touches. Nothing else changed."
+description = "Step 2.6a added, at stage 2: other fouls drawn (C6), each player's fouls not on a shot drawn over his team's chances while he was on the floor, with the league's such fouls for each chance, the share of chances that end at the line with no shooting foul and the share that end with the offense's own foul. D7 gained its other half, the fouls not on a shot a player is charged with, which raised it to version 2, and then the share of a player's turnovers nobody stole that were his own offensive foul, which raises it to version 3. Step 2.6b's first part added, at stage 2: the game-to-game swing (C13), how far apart a player's nights are in usage and in accuracy beyond what chance alone produces, with the league's. Step 2.5's first part added, at stage 2: the usage sum (F1), what the sum of a five's usage strengths does to a player's shot zone, his makes and his turnovers for each 1 it is above the sum he usually plays in, and spacing (F2), each player's made threes for each attempt, what his four teammates' usually add up to, and what the spacing around him does to his shot zone and his makes. A switch added to C2, C4, C5, C8, C9, C10, D3, D4, D6 and D7, role_prior, off in each: with it on, the oldest layer of a player's rate is pulled toward what the players of his roles do in place of the league's rate. With it off every value is what it was, so no version is raised. Step 2.3b's first part added, at stage 2: crashing the glass (E3), what each team adds to the log odds that a rebounded miss goes to the offense, on its own misses and on its opponents', beyond what the ten players' rebounding shares give, with the weight the rebound draw uses of it, and the team foul tendency (E5), what each team's defense adds to the log odds of a shooting foul on a try and of a foul not on a shot in a chance, beyond what its five defenders' rates give, with the weight the foul draws use of it. Step 2.5 added, at stage 2: creation (F3), each player's assists for each of his teammates' makes this season, what his four teammates' usually add up to, and what the passing around him does to his turnovers and to whether his makes are assisted, and rebounding size (F5), three slopes for what the two fives' combined rebounding and their heights add to the log odds that a rebounded miss goes to the offense, with each roster player's height. Step 2.3 added, at stage 2: lineup pace (F8), each player's effect on the seconds a possession takes to the end of its first chance, beyond his team's pace, and each team's usual sum of the five's effects. Step 2.6a added, at stage 2: the referee crew (G5), what the game's officials add to the log odds of a shooting foul on a try and of a foul not on a shot in a chance, beyond what the teams and the players on the floor would draw, with how many officials the crew has and the weight the foul draws use of it. Step 2.5 added, at stage 2: ball handling (C11), each player's touches and passes for each minute he plays, from the tracking box scores, the sum of touches of the fives he usually plays in, and the slope that who ends a chance leans by toward the ball handlers of a five short of its usual touches. Scored on 2024-25: the role prior was switched on in C2, C4, C5, C8, C9, C10, D3, D4, D6 and D7, the team foul tendency's (E5) weight was set to 0, and ball handling (C11), the game-to-game swing (C13) and rebounding size (F5) were dropped. Nothing else changed."
 
 [features.A1]
 name = "Injury status"
@@ -487,14 +487,26 @@ prior = "The league's share for the player's place in his team's minutes, which 
 # A player's share is pulled toward the prior by this many close finishes. A starting value.
 k = 5
 models = ["minutes"]
+# Version 2 gives from_history and hold, the model's new numbers, beside the others.
+version = 2
 
 [features.B8.tuned]
 offseason_games = 20
 # A finish is close within this many points with five minutes left. A starting value.
 close_margin = 5
+# Whether the closing fives are those the team has closed with, drawn by how often (1), or the five
+# in uniform with the largest closing shares (0). 0 since 2024-25, where the fives drawn by how
+# often kept the closers on for 71.7% of the late, close-game time, the likeliest of them for
+# 76.0% and the five with the most minutes for 77.6%: docs/decisions/2026-12-12-stage-2-on-2024-25.md.
+from_history = 0
 # A closing five's weight is multiplied by this for each of its players who isn't in uniform
-# tonight. A starting value.
+# tonight, where the fives are the team's own. A starting value.
 member_out = 0.5
+# The share of its close finishes a team closes with its closing five. In the rest its template
+# plays on. A starting value: on 2024-25 a five held for the whole of every close finish scored
+# worse than the templates alone, 0.4802 against 0.4334, and `swish backtest closing` shows how
+# each share would have done.
+hold = 0.5
 
 [features.B9]
 name = "Blowout benching"
@@ -520,6 +532,10 @@ prior = "The side's share at that margin over every time left, and before that t
 # A cell's share is pulled toward its margin's by this many steps at risk. A starting value.
 k = 50
 models = ["minutes"]
+# Kept on 2024-25: the table beat one chance for every step on when a bench is emptied (0.0688 against
+# 0.0935), and the fourth quarter's loss fell with the bench emptied in every band of margin:
+# docs/decisions/2026-12-12-stage-2-on-2024-25.md.
+status = "kept"
 
 [features.B9.tuned]
 # The regulars come back where the margin falls under this many points. A starting value.
@@ -553,6 +569,9 @@ models = ["minutes"]
 # Version 2 added the step a rotation's team emptied its bench at, and left the substitutions from
 # that step on out of the pairs. Version 3 added a rotation's margin with five minutes left.
 version = 3
+# Kept on 2024-25: the edited templates beat every step alike (0.4704 against 0.5430) and the rotations as
+# played (0.4854), better in 100% of resamples: docs/decisions/2026-12-12-stage-2-on-2024-25.md.
+status = "kept"
 
 [features.B13.tuned]
 offseason_games = 20
@@ -635,9 +654,9 @@ status = "kept"
 # Last season's mix is pulled toward the league's by this many attempts. A starting value.
 prior_k = 60
 # Whether last season's mix is pulled toward what the players of his roles do (P4) in place of
-# the league's: 1 for yes, 0 for no. Off until it has been scored on a season:
+# the league's: 1 for yes, 0 for no. On since it was scored on 2024-25:
 # docs/decisions/2026-12-11-the-role-prior-of-a-chance.md.
-role_prior = 0
+role_prior = 1
 # The mix in transition is pulled toward the mix of the half court by this many attempts in
 # transition. A starting value.
 transition_k = 40
@@ -702,12 +721,15 @@ prior = "His share last season, pulled toward the league's for the zone."
 # A share this season is pulled toward the prior by this many makes from the zone. A starting value.
 k = 30
 models = ["possession"]
+# Kept on 2024-25: with the assist rate (C9), the assist 1.3559 against the league's 1.4807, better in 100% of
+# resamples: docs/decisions/2026-12-12-stage-2-on-2024-25.md.
+status = "kept"
 
 [features.C4.tuned]
 # Whether last season's share is pulled toward what the players of his roles do (P4) in place of the league's:
-# 1 for yes, 0 for no. Off until it has been scored on a season:
+# 1 for yes, 0 for no. On since it was scored on 2024-25:
 # docs/decisions/2026-12-11-the-role-prior-of-a-chance.md.
-role_prior = 0
+role_prior = 1
 # Last season's share is pulled toward the league's by this many makes from the zone. A starting
 # value.
 prior_k = 30
@@ -735,14 +757,17 @@ prior = "His rate last season, pulled toward the league's."
 # The rate on twos this season is pulled toward the prior by this many tries. A starting value.
 k = 150
 models = ["possession"]
+# Kept on 2024-25: the shooting foul 0.2866 against the league's 0.2908, better in 100% of resamples:
+# docs/decisions/2026-12-12-stage-2-on-2024-25.md.
+status = "kept"
 
 [features.C5.tuned]
 # Last season's rate on twos is pulled toward the league's by this many tries. A starting value.
 prior_k = 150
 # Whether last season's rate is pulled toward what the players of his roles do (P4) in place of
-# the league's: 1 for yes, 0 for no. Off until it has been scored on a season:
+# the league's: 1 for yes, 0 for no. On since it was scored on 2024-25:
 # docs/decisions/2026-12-11-the-role-prior-of-a-chance.md.
-role_prior = 0
+role_prior = 1
 # The rate on threes, this season's and last season's, is pulled by this many tries: a foul on a
 # three is rare, and a player's own rate takes far longer to show. A starting value.
 three_k = 1000
@@ -776,6 +801,10 @@ prior = "His rate last season, pulled toward the league's."
 # floor. A starting value.
 k = 1500
 models = ["possession"]
+# Kept on 2024-25: the fouls not on a shot a team drew, mean absolute error 2.2305 against the league's
+# 2.3595, and who drew one 1.5028 against 1.6094, each better in 100% of resamples:
+# docs/decisions/2026-12-12-stage-2-on-2024-25.md.
+status = "kept"
 
 [features.C6.tuned]
 # Last season's rate is pulled toward the league's by this many chances. A starting value.
@@ -806,6 +835,9 @@ prior = "The league's accuracy."
 # Pulled toward the league's accuracy by this many free throws. A starting value.
 k = 30
 models = ["possession"]
+# Kept on 2024-25: the free throw 0.5122 against the league's 0.5275, better in 100% of resamples:
+# docs/decisions/2026-12-12-stage-2-on-2024-25.md.
+status = "kept"
 
 [features.C7.tuned]
 # Each offseason since a game counts as this many more of the player's own games. A starting value.
@@ -840,9 +872,9 @@ status = "kept"
 # Last season's rate is pulled toward the league's by this many chances ended. A starting value.
 prior_k = 150
 # Whether last season's rate is pulled toward what the players of his roles do (P4) in place of
-# the league's: 1 for yes, 0 for no. Off until it has been scored on a season:
+# the league's: 1 for yes, 0 for no. On since it was scored on 2024-25:
 # docs/decisions/2026-12-11-the-role-prior-of-a-chance.md.
-role_prior = 0
+role_prior = 1
 
 [features.C9]
 name = "Assist rate"
@@ -865,12 +897,15 @@ prior = "His rate last season, pulled toward the league's."
 # on the floor. A starting value.
 k = 60
 models = ["possession"]
+# Kept on 2024-25: with the assisted share (C4), the assist 1.3559 against the league's 1.4807, better in 100%
+# of resamples: docs/decisions/2026-12-12-stage-2-on-2024-25.md.
+status = "kept"
 
 [features.C9.tuned]
 # Whether last season's rate is pulled toward what the players of his roles do (P4) in place of the league's:
-# 1 for yes, 0 for no. Off until it has been scored on a season:
+# 1 for yes, 0 for no. On since it was scored on 2024-25:
 # docs/decisions/2026-12-11-the-role-prior-of-a-chance.md.
-role_prior = 0
+role_prior = 1
 # Last season's rate is pulled toward the league's by this many makes. A starting value.
 prior_k = 60
 
@@ -896,12 +931,15 @@ prior = "His share last season, pulled toward the league's."
 # floor. A starting value.
 k = 80
 models = ["possession"]
+# Kept on 2024-25: with defensive rebounding (D6), the rebound 2.2783 against the league's 2.3659, better in
+# 100% of resamples: docs/decisions/2026-12-12-stage-2-on-2024-25.md.
+status = "kept"
 
 [features.C10.tuned]
 # Whether last season's share is pulled toward what the players of his roles do (P4) in place of the league's:
-# 1 for yes, 0 for no. Off until it has been scored on a season:
+# 1 for yes, 0 for no. On since it was scored on 2024-25:
 # docs/decisions/2026-12-11-the-role-prior-of-a-chance.md.
-role_prior = 0
+role_prior = 1
 # Last season's share is pulled toward the league's by this many rebounded misses. A starting value.
 prior_k = 80
 
@@ -930,6 +968,10 @@ prior = "The league's touches and passes a minute, for a player. No lean, for th
 # The slope is pulled toward nothing by this many chances. A starting value.
 k = 5000
 models = ["possession"]
+# Dropped on 2024-25: the lean was the right way (+0.253) and moved too little to show: who ends a chance was
+# better in 78.0% of resamples, and in 18.1% on the fives seldom together:
+# docs/decisions/2026-12-12-stage-2-on-2024-25.md.
+status = "dropped"
 
 [features.C11.tuned]
 # A player's touches and passes a minute are pulled toward the league's by this many minutes. A
@@ -1057,6 +1099,10 @@ prior = "The league's swing."
 # value: one player's nights say little about his spread.
 k = 100
 models = ["possession"]
+# Dropped on 2024-25: the league's swing added nothing to the rate's uncertainty, a player's own was better in
+# 92.8% of resamples on chances ended and worse on makes, and chance alone already held the count in 49.8% and
+# 79.9% of nights with the middle 50 and 80: docs/decisions/2026-12-12-stage-2-on-2024-25.md.
+status = "dropped"
 
 [features.C13.tuned]
 # His accuracy swing is pulled toward the league's by this many games. A starting value, larger
@@ -1085,6 +1131,9 @@ prior = "No effect: an average defender."
 # starting value.
 k = 2000
 models = ["possession"]
+# Kept on 2024-25: with three-point deterrence (D5), the shot zone against the five 1.3649 against 1.3674 from
+# the shooter alone, better in 100% of resamples: docs/decisions/2026-12-12-stage-2-on-2024-25.md.
+status = "kept"
 
 [features.D1.tuned]
 # How much an attempt of last season counts beside one of this season. A starting value.
@@ -1114,6 +1163,9 @@ prior = "No effect: an average defender."
 # starting value.
 k = 2000
 models = ["possession"]
+# Kept on 2024-25: the make at the rim against the five 0.6475 against 0.6480 from the shooter alone, better
+# in 100% of resamples: docs/decisions/2026-12-12-stage-2-on-2024-25.md.
+status = "kept"
 
 [features.D2.tuned]
 # How much an attempt of last season counts beside one of this season. A starting value.
@@ -1142,12 +1194,15 @@ window = "This season and the two before"
 half_life_games = 80
 prior = "The league's rate for one defender in the zone."
 models = ["possession"]
+# Kept on 2024-25: the block 0.4100 against the league's 0.4311, better in 100% of resamples:
+# docs/decisions/2026-12-12-stage-2-on-2024-25.md.
+status = "kept"
 
 [features.D3.tuned]
 # Whether a player's rate is pulled toward what the players of his roles do (P4) in place of the league's:
-# 1 for yes, 0 for no. Off until it has been scored on a season:
+# 1 for yes, 0 for no. On since it was scored on 2024-25:
 # docs/decisions/2026-12-11-the-role-prior-of-a-chance.md.
-role_prior = 0
+role_prior = 1
 # The rate in each zone is pulled toward the league's by this many misses from it while he was on
 # the floor. Starting values, larger for the threes, as the design has it.
 restricted_area_k = 150
@@ -1180,12 +1235,15 @@ prior = "The league's rate."
 # on the floor. A starting value.
 k = 1000
 models = ["possession"]
+# Kept on 2024-25: who steals it 1.5835 against 1.6094, and the turnover against the five 0.4496 against
+# 0.4503, each better in 100% of resamples: docs/decisions/2026-12-12-stage-2-on-2024-25.md.
+status = "kept"
 
 [features.D4.tuned]
 # Whether a player's rate is pulled toward what the players of his roles do (P4) in place of the league's:
-# 1 for yes, 0 for no. Off until it has been scored on a season:
+# 1 for yes, 0 for no. On since it was scored on 2024-25:
 # docs/decisions/2026-12-11-the-role-prior-of-a-chance.md.
-role_prior = 0
+role_prior = 1
 offseason_games = 20
 # How much of the five defenders' rates, set against the league's, moves the chance that a chance
 # ends in a steal: 0 is none of it and 1 all of it. A starting value.
@@ -1212,6 +1270,9 @@ prior = "No effect: an average defender."
 # starting value.
 k = 3000
 models = ["possession"]
+# Kept on 2024-25: with rim deterrence (D1), the shot zone against the five 1.3649 against 1.3674 from the
+# shooter alone, better in 100% of resamples: docs/decisions/2026-12-12-stage-2-on-2024-25.md.
+status = "kept"
 
 [features.D5.tuned]
 # How much an attempt of last season counts beside one of this season. A starting value.
@@ -1242,12 +1303,15 @@ prior = "His share last season, pulled toward the league's."
 # floor. A starting value.
 k = 80
 models = ["possession"]
+# Kept on 2024-25: with offensive rebounding (C10), the rebound 2.2783 against the league's 2.3659, better in
+# 100% of resamples: docs/decisions/2026-12-12-stage-2-on-2024-25.md.
+status = "kept"
 
 [features.D6.tuned]
 # Whether last season's share is pulled toward what the players of his roles do (P4) in place of the league's:
-# 1 for yes, 0 for no. Off until it has been scored on a season:
+# 1 for yes, 0 for no. On since it was scored on 2024-25:
 # docs/decisions/2026-12-11-the-role-prior-of-a-chance.md.
-role_prior = 0
+role_prior = 1
 # Last season's share is pulled toward the league's by this many rebounded misses. A starting value.
 prior_k = 80
 
@@ -1284,12 +1348,16 @@ models = ["possession"]
 # Version 2 added the fouls that aren't on a shot, and version 3 the offensive fouls among a
 # player's turnovers.
 version = 3
+# Kept on 2024-25: who is charged 1.5672 against 1.6094, the shooting foul against the five better in 99.8% of
+# resamples, and who is charged with a foul not on a shot 1.5767 against 1.6094:
+# docs/decisions/2026-12-12-stage-2-on-2024-25.md.
+status = "kept"
 
 [features.D7.tuned]
 # Whether last season's rate of shooting fouls is pulled toward what the players of his roles do
-# (P4) in place of the league's: 1 for yes, 0 for no. Off until it has been scored on a season:
+# (P4) in place of the league's: 1 for yes, 0 for no. On since it was scored on 2024-25:
 # docs/decisions/2026-12-11-the-role-prior-of-a-chance.md.
-role_prior = 0
+role_prior = 1
 # Last season's rate is pulled toward the league's by this many tries. A starting value.
 prior_k = 800
 # How much of the five defenders' rates, set against the league's, moves the chance that a try
@@ -1329,6 +1397,9 @@ prior = "The league's average. Last season's games stay in, with the offseason c
 # A team's effect on each side is pulled toward the league's by this many games. A starting value.
 k = 5
 models = ["possession"]
+# Kept on 2024-25: a team's first-chance length, mean absolute error 0.6508 seconds against the league's
+# 0.8192, better in 100% of resamples: docs/decisions/2026-12-12-stage-2-on-2024-25.md.
+status = "kept"
 
 [features.E1.tuned]
 offseason_games = 12
@@ -1354,6 +1425,9 @@ prior = "The league's share. Last season's games stay in, with the offseason cou
 # A team's effect on each side is pulled toward the league's by this many games. A starting value.
 k = 10
 models = ["possession"]
+# Kept on 2024-25: transition 0.6845 against the league's 0.6876, better in 100% of resamples:
+# docs/decisions/2026-12-12-stage-2-on-2024-25.md.
+status = "kept"
 
 [features.E2.tuned]
 offseason_games = 12
@@ -1382,6 +1456,9 @@ prior = "No effect beyond the players. Last season's games stay in, with the off
 # A team's effect on each side is pulled toward none by this many games. A starting value.
 k = 20
 models = ["possession"]
+# Kept on 2024-25: the offensive rebound 0.6051 against 0.6053 from the players' shares alone, better in 96.2%
+# of resamples: docs/decisions/2026-12-12-stage-2-on-2024-25.md.
+status = "kept"
 
 [features.E3.tuned]
 offseason_games = 12
@@ -1415,8 +1492,12 @@ models = ["possession"]
 
 [features.E5.tuned]
 offseason_games = 12
-# How much of a team's effect the possession model uses: 0 is none of it and 1 all of it.
-weight = 1.0
+# How much of a team's effect the possession model uses: 0 is none of it and 1 all of it. 0 since
+# 2024-25, where a team's effect scored no better than its defenders' rates alone (better in 28.7% of
+# resamples on the shooting foul and 56.5% on the fouls not on a shot) and was the wrong way where it
+# moved most. It is still built: the referee crew is fitted on what it leaves over, and scored beside it.
+# docs/decisions/2026-12-12-stage-2-on-2024-25.md.
+weight = 0.0
 
 [features.E6]
 name = "Foul-trouble policy"
@@ -1442,6 +1523,9 @@ prior = "The share for that foul and period over every time left, and before tha
 # A cell's share is pulled toward its foul's and period's by this many fouls. A starting value.
 k = 50
 models = ["minutes"]
+# Kept on 2024-25: the table beat one share for every foul on who sits after one (0.4919 against 0.5672), and
+# the minutes after a foul came nearer what was played: docs/decisions/2026-12-12-stage-2-on-2024-25.md.
+status = "kept"
 
 [features.E6.tuned]
 # A player benched in the fourth quarter comes back with this many minutes left. A starting value.
@@ -1470,6 +1554,9 @@ prior = "No effect."
 # A slope is pulled toward nothing by this many tries. A starting value.
 k = 5000
 models = ["possession"]
+# Kept on 2024-25: at the rim, of the twos in the half court, 0.62938 against 0.63102, and a three 0.60484
+# against 0.60510, each better in 99% of resamples or more: docs/decisions/2026-12-12-stage-2-on-2024-25.md.
+status = "kept"
 
 [features.F1.tuned]
 # How much of the slopes the possession model uses: 0 is none of them and 1 all. A starting value.
@@ -1498,6 +1585,9 @@ prior = "No effect."
 # A slope is pulled toward nothing by this many tries. A starting value.
 k = 5000
 models = ["possession"]
+# Kept on 2024-25: a three 0.60496 against 0.60510 and at the rim 0.63048 against 0.63102, each better in 100%
+# of resamples. It does nothing for a make: docs/decisions/2026-12-12-stage-2-on-2024-25.md.
+status = "kept"
 
 [features.F2.tuned]
 # How much of the slopes the possession model uses: 0 is none of them and 1 all. A starting value.
@@ -1526,6 +1616,9 @@ prior = "No effect."
 # A slope is pulled toward nothing by this many tries. A starting value.
 k = 5000
 models = ["possession"]
+# Kept on 2024-25: assisted 0.54249 against 0.54554 and the turnover 0.36784 against 0.36799, each better in
+# 100% of resamples: docs/decisions/2026-12-12-stage-2-on-2024-25.md.
+status = "kept"
 
 [features.F3.tuned]
 # How much of the slopes the possession model uses: 0 is none of them and 1 all. A starting value.
@@ -1556,6 +1649,10 @@ prior = "No effect."
 # A slope is pulled toward nothing by this many rebounded misses. A starting value.
 k = 5000
 models = ["possession"]
+# Dropped on 2024-25: the slopes came out the other way from the purpose (the offense's +0.276, the defense's
+# -0.173), and the rebound was worse with the sizes, better in 22.6% of resamples:
+# docs/decisions/2026-12-12-stage-2-on-2024-25.md.
+status = "dropped"
 
 [features.F5.tuned]
 # How much of the slopes the possession model uses: 0 is none of them and 1 all. A starting value.
@@ -1584,6 +1681,9 @@ prior = "No effect."
 # A player's effect is pulled toward nothing by this many first chances. A starting value.
 k = 2000
 models = ["possession"]
+# Kept on 2024-25: a first chance's length, squared error 6.43994 against 6.55151 from the teams' pace alone,
+# better in 100% of resamples: docs/decisions/2026-12-12-stage-2-on-2024-25.md.
+status = "kept"
 
 [features.F8.tuned]
 # How much of a five's seconds the possession model uses: 0 is none of them and 1 all. A starting
@@ -1727,6 +1827,10 @@ prior = "No effect: the crew calls what the teams and the players would draw."
 # works. A starting value.
 k = 150
 models = ["possession"]
+# Kept on 2024-25: the fouls not on a shot a team drew, by the loss of a count, -7.0216 against -7.0136
+# without the crew, better in 100% of resamples. On the shooting foul it helps by little, in 99.2%:
+# docs/decisions/2026-12-12-stage-2-on-2024-25.md.
+status = "kept"
 
 [features.G5.tuned]
 # How much of the crew's value the possession model uses: 0 is none of it and 1 all of it. A

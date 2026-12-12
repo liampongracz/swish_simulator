@@ -161,7 +161,8 @@ _READ_AT = time(12)
 
 def only(features: FeaturesSettings, keep: Sequence[str] = FEATURES) -> FeaturesSettings:
     """The registry's settings with only some features built: every other is marked dropped, which
-    is how a registry says a feature isn't built.
+    is how a registry says a feature isn't built. One it keeps is built even where the registry has
+    dropped it, so that a dropped feature can still be scored.
 
     Raises BacktestError for a feature the registry doesn't have.
     """
@@ -169,7 +170,11 @@ def only(features: FeaturesSettings, keep: Sequence[str] = FEATURES) -> Features
     if unknown:
         raise BacktestError(f"The registry has no {', '.join(unknown)} to score the draws with.")
     kept = {
-        feature_id: entry if feature_id in keep else entry.model_copy(update={"status": "dropped"})
+        feature_id: (
+            (entry.model_copy(update={"status": "candidate"}) if entry.status == "dropped" else entry)
+            if feature_id in keep
+            else entry.model_copy(update={"status": "dropped"})
+        )
         for feature_id, entry in features.features.items()
     }
     return features.model_copy(update={"features": kept})

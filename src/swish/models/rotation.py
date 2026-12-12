@@ -38,7 +38,8 @@ one for each game it plays.
 6. **Fitting the budget.** Spells are lengthened and shortened a half minute at a time, at their
    ends, where coaches make their changes: at a substitution the player over his budget gives a
    step to the player under it, the widest gap first, until no substitution has two players a
-   minute apart. The spells of a player nobody replaced shrink to nothing this way.
+   minute apart. The spells of a player nobody replaced shrink to nothing this way. The opening
+   stint of each half is changed last, only where nothing else can be: coaches seldom cut it.
 
 A substitution is one player for another in one of five **seats**. Where several players change at
 once the play-by-play doesn't say who came on for whom, and they are paired by B13.
@@ -109,6 +110,10 @@ _WIDEST = 2.0
 _APART = 2
 # How many substitutions are made for one template, at most, where none is left to move.
 _CARVES = 24
+# The steps each half opens at. A spell that starts at one is the opening stint's, which a coach
+# seldom cuts short, so a budget is fitted elsewhere first: on 2024-25, fitted with no preference,
+# the starting five played together 8.40 minutes a game in the templates against 12.79 as played.
+_OPENINGS = (0, STEPS // 2)
 
 Scores = tuple[float, ...]
 # A seat's spells: the player, the step he took the seat at, and the step he left it at.
@@ -392,23 +397,30 @@ def _merged(seat: Seat) -> None:
     seat[:] = kept
 
 
+def _opening(spell: Sequence[int]) -> bool:
+    """Whether a spell is one of a half's opening stint: it starts as the half does."""
+    return spell[1] in _OPENINGS
+
+
 def _moved(seats: list[Seat], over: dict[int, int], floor: list[set[int]]) -> None:
     """Move the substitutions a step at a time, the widest gap first, until none has two players
-    ``_APART`` steps apart or more."""
+    ``_APART`` steps apart or more. A substitution that ends a half's opening stint, or is made as
+    a half opens, is moved only where no other can be."""
     while True:
-        best: tuple[int, int, int] | None = None
+        best: tuple[bool, int, int, int] | None = None
         move: tuple[Seat, int, bool] | None = None
         for seat in seats:
             for place in range(len(seat) - 1):
                 first, second = seat[place], seat[place + 1]
                 edge = first[2]
                 gap = over[first[0]] - over[second[0]]
+                elsewhere = not _opening(first) and not _opening(second)
                 # The first is further over, and the second comes on a step sooner. Or the second
                 # is, and the first stays a step longer. Neither can be in two seats at once.
                 if gap >= _APART and second[0] not in floor[edge - 1]:
-                    found = (gap, first[2] - first[1], -edge)
+                    found = (elsewhere, gap, first[2] - first[1], -edge)
                 elif -gap >= _APART and first[0] not in floor[edge]:
-                    found = (-gap, second[2] - second[1], -edge)
+                    found = (elsewhere, -gap, second[2] - second[1], -edge)
                 else:
                     continue
                 if best is None or found > best:
@@ -433,11 +445,11 @@ def _carved(seats: list[Seat], over: dict[int, int], floor: list[set[int]], give
     """Make a substitution where there is none to move: the taker comes on for the giver for part
     of one of the giver's spells, half the gap between them at most. It is the end of a spell
     that doesn't end the game, or else the start of one that doesn't start it, or else its
-    middle, the giver's longest spell first, wherever the taker is off the floor throughout.
-    Whether one was made."""
+    middle, the giver's longest spell first and those of a half's opening stint last, wherever the
+    taker is off the floor throughout. Whether one was made."""
     spells = sorted(
         ((seat, spell) for seat in seats for spell in seat if spell[0] == giver and spell[2] - spell[1] > 1),
-        key=lambda found: (-(found[1][2] - found[1][1]), found[1][1]),
+        key=lambda found: (_opening(found[1]), -(found[1][2] - found[1][1]), found[1][1]),
     )
     length = (over[giver] - over[taker]) // 2
     while length >= 1:

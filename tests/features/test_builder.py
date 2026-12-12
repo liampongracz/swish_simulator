@@ -156,13 +156,12 @@ def test_a_context_for_a_stage_holds_the_features_that_have_entered_by_then(
     settings = registry_with({"A9": entry(stage=2), "H1": entry(stage=3)})
     # A3, A4, A6, B1, B3, B4, B12, C12 and P1 to P5 give a value only for a team with a player on
     # its roster, and this game's teams have none.
-    # I3 gives none before a stint is loaded. B5 is dropped and isn't built. C1 to C10, D1
-    # to D7, E1 and E2 enter at stage 2, where C1, C5 to C10, D4, D6, D7, E1 and E2 give
+    # I3 gives none before a stint is loaded. B5, C11, C13 and F5 are dropped and aren't built. C1
+    # to C10, D1 to D7, E1 and E2 enter at stage 2, where C1, C5 to C10, D4, D6, D7, E1 and E2 give
     # the league's numbers for the game, missing as they are, and D1, D2 and D5 the weight the
     # model gives a five's effects. B13, B8, B9 and E6 enter at stage 2 too, and give the rotation
-    # model's numbers. C13 enters at stage 2 with the league's swings, missing as they are, and
-    # F1, F2, F3, F5 and F8 with the weight the model gives them, as E3 and E5 do with the
-    # weight the draws use of them.
+    # model's numbers, and F1, F2, F3 and F8 with the weight the model gives them, as E3 and E5 do
+    # with the weight the draws use of them.
     first = set(repo_registry().features) - {
         "B8",
         "B9",
@@ -225,8 +224,6 @@ def test_a_context_for_a_stage_holds_the_features_that_have_entered_by_then(
         "C8",
         "C9",
         "C10",
-        "C11",
-        "C13",
         "D1",
         "D2",
         "D4",
@@ -241,7 +238,6 @@ def test_a_context_for_a_stage_holds_the_features_that_have_entered_by_then(
         "F1",
         "F2",
         "F3",
-        "F5",
         "F8",
         "G5",
     }

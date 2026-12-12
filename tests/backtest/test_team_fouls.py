@@ -21,7 +21,7 @@ from swish.backtest.team_fouls import (
 )
 from swish.backtest.tendencies import _loss, band_of
 from swish.backtest.tune import settings_to_try
-from swish.common import Paths
+from swish.common import FeaturesSettings, Paths
 from swish.db import transaction, visit
 from swish.features import Context, build_context
 from swish.models import against
@@ -73,8 +73,17 @@ def paths(home: Path) -> Paths:
     return paths
 
 
+def weighed() -> FeaturesSettings:
+    """The repository's registry with all of a team's effect used. Its own weight is 0 since
+    2024-25."""
+    features = repo_registry()
+    entry = features.features["E5"]
+    changed = entry.model_copy(update={"tuned": entry.tuned | {"weight": 1.0}})
+    return features.model_copy(update={"features": features.features | {"E5": changed}})
+
+
 def tonight(paths: Paths) -> Context:
-    registry = team_fouls_registry(repo_registry())
+    registry = team_fouls_registry(weighed())
     with visit(paths) as db:
         return build_context(db, paths, registry, TONIGHT, eastern(DAY, 19, 15), stage=2, cached=False)
 
@@ -86,7 +95,7 @@ def test_only_what_the_fouls_read_is_built() -> None:
 
 
 def test_each_try_and_each_teams_game_is_scored_with_the_team_in_and_without(paths: Paths) -> None:
-    registry = team_fouls_registry(repo_registry())
+    registry = team_fouls_registry(weighed())
     with visit(paths) as db:
         scored = walk_team_fouls(db, DAY, DAY, "pre_tip", registry, holdout=True)
         with pytest.raises(BacktestError, match="the season held back"):
@@ -156,7 +165,7 @@ def test_a_count_is_scored_lowest_where_what_was_expected_is_what_happens() -> N
 
 
 def test_several_registries_are_scored_in_one_walk_as_each_is_alone(paths: Paths) -> None:
-    settings = settings_to_try(only(repo_registry(), FEATURES), "E5", {"weight": [0.0]})
+    settings = settings_to_try(only(repo_registry(), FEATURES), "E5", {"weight": [1.0]})
     assert [dict(setting.numbers)["weight"] for setting in settings] == [0.0, 1.0]
     registries = [one.registry for one in settings]
     with visit(paths) as db:
@@ -211,7 +220,7 @@ def test_the_tune_command_scores_the_team_foul_tendency(home: Path) -> None:
     planted(database(home), 2024)
     run("db", "copy")
     asked = ("backtest", "tune", "E5", "--from", "2025-01-20", "--to", "2025-01-20")
-    lines = run(*asked, "--draw", "team-shooting-fouls", "--set", "weight=0,0.5").splitlines()
+    lines = run(*asked, "--draw", "team-shooting-fouls", "--set", "weight=0.5,1").splitlines()
     assert lines[0] == (
         "Tried 3 settings of E5 over 2025-01-20 to 2025-01-20 at the pre-tip cutoff: 1 games on 1 dates."
     )

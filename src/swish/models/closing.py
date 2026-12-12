@@ -8,11 +8,21 @@ In a close finish the closing five come on and stay on. ``closing_for`` gives a 
 fives for one set of players in uniform, each with a weight, and the simulator draws one for each
 game it plays, as it draws a template.
 
-- **The fives** are those the team has closed its close finishes with (B8), each weighed by how
-  often and how lately. A five with a player who isn't in uniform tonight has him replaced by the
-  player in uniform, not already in it, with the largest closing share, and its weight is
-  multiplied by ``member_out`` for each one replaced. Fives that come to the same five players
-  are one. A team with no close finish closes with the five with the largest shares.
+- **The five** is the five in uniform with the largest closing shares, where ``from_history`` is
+  off, as it is since 2024-25: there the fives the team had closed with, drawn by how often, kept
+  the closers on the floor for 71.7% of the late, close-game time, the likeliest of them alone for
+  76.0%, and the five with the most minutes for 77.6%.
+- **The fives**, where ``from_history`` is on, are those the team has closed its close finishes
+  with (B8), each weighed by how often and how lately. A five with a player who isn't in uniform
+  tonight has him replaced by the player in uniform, not already in it, with the largest closing
+  share, and its weight is multiplied by ``member_out`` for each one replaced. Fives that come to
+  the same five players are one. A team with no close finish closes with the five with the
+  largest shares.
+- **How much it holds.** Even the best five played a little over three quarters of that time: a
+  coach still makes changes late, for offense and defense, fouls and rest. A team closes with its
+  closing five in a share ``hold`` of its close finishes, drawn for each game, and in the rest its
+  template plays on. ``closing_on`` gives the chance this leaves each player of being on the floor,
+  which is what the backtest scores.
 - **A player's closing share** is his own (B8) pulled toward the league's share for his place in
   tonight's minutes by ``prior_games`` close finishes. Where the context has no league share it is
   pulled toward his minutes as a share of the game.
@@ -36,12 +46,21 @@ from dataclasses import dataclass
 import numpy as np
 
 from swish.features import Context
-from swish.features.closing import CLOSE_MARGIN, FIRST_STEP, MEMBER_OUT, PRIOR_GAMES, SHARE, ClosingFives
+from swish.features.closing import (
+    CLOSE_MARGIN,
+    FIRST_STEP,
+    FROM_HISTORY,
+    HOLD,
+    MEMBER_OUT,
+    PRIOR_GAMES,
+    SHARE,
+    ClosingFives,
+)
 from swish.features.rotations import ON_THE_FLOOR
 from swish.models.baseline import REGULATION_MINUTES
 from swish.models.rotation import Night, tonight
 
-__all__ = ["UNITS", "Closing", "closes", "closing_chances", "closing_for", "closing_shares"]
+__all__ = ["UNITS", "Closing", "closes", "closing_chances", "closing_for", "closing_on", "closing_shares"]
 
 # How many closing fives a team is given for one set of players in uniform, at most.
 UNITS = 10
@@ -53,13 +72,15 @@ _NEVER = -1.0
 class Closing:
     """A team's closing fives for one set of players in uniform. ``fives`` is by five and seat:
     the place in ``player_ids`` of each of its players, in the order of the places. ``weights``
-    add up to 1. A finish is close within ``close_margin`` points from ``first_step`` on."""
+    add up to 1. A finish is close within ``close_margin`` points from ``first_step`` on, and the
+    team closes it with a closing five in a share ``hold`` of its close finishes."""
 
     player_ids: tuple[int, ...]
     fives: np.ndarray
     weights: np.ndarray
     close_margin: float
     first_step: int
+    hold: float = 1.0
 
 
 def closing_shares(context: Context, night: Night) -> dict[int, float]:
@@ -92,10 +113,13 @@ def closing_for(
     in_uniform: Sequence[bool],
     *,
     most: int = UNITS,
+    from_history: bool | None = None,
 ) -> Closing:
     """A team's closing fives for tonight with some of its players in uniform: ``in_uniform`` says
     which of ``player_ids``, in their order, and the fives name each player by his place in them,
-    as ``templates_for``'s do.
+    as ``templates_for``'s do. ``from_history`` is the context's where it isn't given: the fives
+    the team has closed with where it is on, and the five with the largest closing shares where it
+    is off or the context doesn't say.
 
     Raises RotationError where fewer than five are in uniform.
     """
@@ -106,8 +130,10 @@ def closing_for(
     order = sorted(shares, key=lambda player_id: (-shares[player_id], -night.minutes[player_id], player_id))
     table = context.table("B8", ClosingFives)
     member_out = context.number("B8", MEMBER_OUT)
+    if from_history is None:
+        from_history = bool(context.number("B8", FROM_HISTORY))
     weighed: defaultdict[tuple[int, ...], float] = defaultdict(float)
-    if table is not None:
+    if table is not None and from_history:
         for five, weight in zip(table.fives.get(team_id, ()), table.weights.get(team_id, ()), strict=True):
             here = [player_id for player_id in five if player_id in shares]
             gone = ON_THE_FLOOR - len(here)
@@ -119,12 +145,14 @@ def closing_for(
     place_of = {int(player_id): place for place, player_id in enumerate(player_ids)}
     weights = np.array([weighed[five] for five in kept], dtype=float)
     close_margin = context.number("B8", CLOSE_MARGIN)
+    hold = context.number("B8", HOLD)
     return Closing(
         tuple(int(player_id) for player_id in player_ids),
         np.array([sorted(place_of[player_id] for player_id in five) for five in kept], dtype=np.int64),
         weights / weights.sum(),
         _NEVER if close_margin is None else close_margin,
         table.first_step if table is not None else FIRST_STEP,
+        1.0 if hold is None else min(max(hold, 0.0), 1.0),
     )
 
 
@@ -143,4 +171,14 @@ def closing_chances(closing: Closing) -> np.ndarray:
     chance = np.zeros(len(closing.player_ids))
     for five, weight in zip(closing.fives, closing.weights, strict=True):
         chance[five] += weight
+    return chance
+
+
+def closing_on(closing: Closing, templates: np.ndarray) -> np.ndarray:
+    """The chance that each player is on the floor at each step of a close finish, by place and
+    step: one of the closing five in a share ``hold`` of the finishes, and in the rest whatever
+    ``templates`` give him at the step, as ``swish.models.rotation.on_the_floor`` does."""
+    chance: np.ndarray = closing.hold * closing_chances(closing)[:, None] + (1.0 - closing.hold) * np.asarray(
+        templates, dtype=float
+    )
     return chance

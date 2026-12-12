@@ -104,3 +104,10 @@ The step is kept if the edited templates beat every step alike, and the rotation
 first if they aren't: the starting five's minutes together and the count of entries say whether
 fitting the minutes breaks up what the coach did, and the minutes against stage 1's say whether
 the budgets are reached.
+
+## On 2024-25
+
+The templates beat both references, and kept the starting five together for too little of the
+game: 8.40 minutes against 12.79 as played. Fitting a template to the night's minutes now moves the
+substitutions of a half's opening stint last. The numbers and the reasons are in
+[stage 2 on 2024-25](2026-12-12-stage-2-on-2024-25.md).

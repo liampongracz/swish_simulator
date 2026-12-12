@@ -48,14 +48,16 @@ NEAR = 1e-4
 
 def settings(**changes: Mapping[str, object]) -> FeaturesSettings:
     """The repository's registry with some features' numbers changed: I1={"k": 1.0}. A name the
-    entry doesn't have is one of its tuned numbers."""
+    entry doesn't have is one of its tuned numbers. A feature the registry has dropped is built
+    where a test changes it, so that its own tests still run."""
     kept = repo_registry().features
     changed = {}
     for feature_id, change in changes.items():
         entry = kept[feature_id]
         fields = {name: value for name, value in change.items() if name in type(entry).model_fields}
         tuned = {name: value for name, value in change.items() if name not in fields}
-        changed[feature_id] = entry.model_copy(update=fields | {"tuned": entry.tuned | tuned})
+        revived = {"status": "candidate"} if entry.status == "dropped" else {}
+        changed[feature_id] = entry.model_copy(update=revived | fields | {"tuned": entry.tuned | tuned})
     return registry_with(changed)
 
 

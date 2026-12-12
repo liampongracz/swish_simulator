@@ -7,7 +7,7 @@ import pytest
 
 from swish.features import Context, Value, tables
 from swish.features.closing import ClosingFives
-from swish.models.closing import closes, closing_chances, closing_for, closing_shares
+from swish.models.closing import closes, closing_chances, closing_for, closing_on, closing_shares
 from swish.models.errors import RotationError
 from swish.models.rotation import tonight
 from tests.features.helpers import LAKERS
@@ -24,13 +24,18 @@ def game(
     shares: dict[int, tuple[float, float]] | None = None,
     *,
     table: bool = True,
+    history: float = 1.0,
+    hold: float | None = None,
 ) -> Context:
     """A context with eight Lakers, the fives they have closed with and each player's own share
-    with its games."""
+    with its games. The model closes with the fives they have closed with, unless ``history`` is
+    0."""
     base = held(minutes=USUAL)
     values = [
         Value("B8", "close_margin", number=5.0),
+        Value("B8", "from_history", number=history),
         Value("B8", "member_out", number=0.5),
+        *(() if hold is None else (Value("B8", "hold", number=hold),)),
         Value("B8", "prior_games", number=4.0),
         *(
             Value("B8", "closing_share", team_id=LAKERS, player_id=player_id, number=share, sample=games)
@@ -102,3 +107,29 @@ def test_a_team_closes_from_the_first_close_step_of_the_last_five_minutes_and_st
     assert on.tolist() == [True, True, True, False]
     # The margin opens in the first game and closes in the last.
     assert closes(closing, on, np.array([12, 5, -5, -4]), 90).tolist() == [True, True, True, True]
+
+
+def test_without_its_history_a_team_closes_with_the_five_with_the_largest_shares() -> None:
+    fives = ((1, 2, 3, 4, 6), (1, 2, 3, 4, 5))
+    shares = {7: (1.0, 20.0), 5: (0.0, 20.0)}
+    closing = closing_for(game(fives, (3.0, 1.0), shares, history=0.0), LAKERS, EIGHT, ALL)
+    # 7 has closed whenever he could and 5 never, whatever fives the team has closed with.
+    assert closing.fives.tolist() == [[0, 1, 2, 3, 6]] and closing.weights.tolist() == [1.0]
+    # Asked for, the fives it has closed with are still given.
+    history = closing_for(game(fives, (3.0, 1.0), shares, history=0.0), LAKERS, EIGHT, ALL, from_history=True)
+    assert history.fives.tolist() == [[0, 1, 2, 3, 5], [0, 1, 2, 3, 4]]
+    # A context that doesn't say closes with the shares too.
+    assert closing_for(held(minutes=USUAL), LAKERS, EIGHT, ALL).fives.tolist() == [[0, 1, 2, 3, 4]]
+
+
+def test_a_team_holds_its_closing_five_for_a_share_of_its_finishes() -> None:
+    assert closing_for(game(), LAKERS, EIGHT, ALL).hold == 1.0
+    closing = closing_for(game(((1, 2, 3, 4, 5),), (1.0,), hold=0.25), LAKERS, EIGHT, ALL)
+    assert closing.hold == 0.25
+    assert closing_for(game(hold=1.5), LAKERS, EIGHT, ALL).hold == 1.0
+    # The template has the first five on at the first step and the last five at the second.
+    templates = np.zeros((8, 2))
+    templates[:5, 0], templates[3:, 1] = 1.0, 1.0
+    on = closing_on(closing, templates)
+    assert on[:, 0].tolist() == pytest.approx([1, 1, 1, 1, 1, 0, 0, 0])
+    assert on[:, 1].tolist() == pytest.approx([0.25, 0.25, 0.25, 1, 1, 0.75, 0.75, 0.75])

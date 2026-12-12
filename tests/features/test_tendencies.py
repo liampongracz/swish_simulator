@@ -360,7 +360,8 @@ def left_over(extra: dict[int, float], team: int) -> float:
 def test_the_foul_tendency_is_what_each_defense_is_charged_with_beyond_its_defenders(paths: Paths) -> None:
     fouls_planted(paths)
     context = build(paths, E5={"k": BARELY})
-    assert context.number("E5", "weight") == 1.0
+    # The registry's weight: 0 since 2024-25, and the effects are given all the same.
+    assert context.number("E5", "weight") == 0.0
     for name, extra in (("shooting_fouls_beyond", HACKING), ("other_fouls_beyond", REACHING)):
         for team in (LAKERS, NUGGETS):
             given = context.number("E5", name, team_id=team)
@@ -386,5 +387,5 @@ def test_the_foul_tendency_is_what_each_defense_is_charged_with_beyond_its_defen
 
 def test_before_the_league_has_had_a_foul_only_the_weight_is_known(paths: Paths) -> None:
     given = {(value.name, value.team_id): value.number for value in build(paths).of("E5")}
-    assert given.pop(("weight", None)) == 1.0
+    assert given.pop(("weight", None)) == 0.0
     assert len(given) == 6 and set(given.values()) == {None}

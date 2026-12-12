@@ -33,6 +33,8 @@ from swish.backtest.baseline import (
     score_steps,
 )
 from swish.backtest.benching import left_of, margin_of, walk_benches
+from swish.backtest.closing import FIVES as CLOSING_FIVES
+from swish.backtest.closing import HOLDS as CLOSING_HOLDS
 from swish.backtest.closing import walk_closings
 from swish.backtest.crashing import BANDS as CRASHING_BANDS
 from swish.backtest.crashing import CRASHING, Crashed, crashing_registry, walk_crashing, walk_crashing_each
@@ -2171,11 +2173,14 @@ def closing_command(
     regulation.
 
     First is the share of that time played by a five's own players: the rotation templates' at
-    each step, the team's closing fives by their weights, which is what the simulator plays, the
-    likeliest closing five alone, and the five in uniform with the most minutes.
+    each step, the fives the team has closed with by their weights, the likeliest of them alone,
+    the five with the largest closing shares, and the five in uniform with the most minutes. The
+    model closes with the second or the fourth, as B8's from_history says.
 
     Then log loss on whether each player in uniform was on the floor at each of those steps: the
-    chance that he is one of the closing five against the chance the templates alone give him.
+    chance the model gives him, with its closing five held for a share of the finishes (B8's hold)
+    and the templates playing on in the rest, against the chance the templates alone give him.
+    Last is the same for each five held for each of four shares, to choose the two by.
 
     It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
     Dates in the season held back are refused without --holdout.
@@ -2196,15 +2201,25 @@ def closing_command(
             "played by each five's own players. Higher is better:"
         )
         for version, played in closed.played.items():
-            typer.echo(f"  {version:<34}{played / closed.steps:>8.1%}")
+            model = "  (the model's)" if version == closed.model else ""
+            typer.echo(f"  {version:<34}{played / closed.steps:>8.1%}{model}")
     compared = closed.on.compared()
     if compared is not None:
         typer.echo(
             f"Log loss on whether each player in uniform was on the floor at each of {compared.rows:,} "
-            f"half-minute steps of it. Lower is better: the templates alone {compared.old:.4f}, the "
-            f"closing fives {compared.new:.4f}: {compared.difference:+.4f} ({compared.low:+.4f} to "
-            f"{compared.high:+.4f} in 90% of resamples of the dates). Better in {compared.wins:.1%} of them."
+            f"half-minute steps of it. Lower is better: the templates alone {compared.old:.4f}, "
+            f"{closed.model} held for {closed.hold:.0%} of the finishes {compared.new:.4f}: "
+            f"{compared.difference:+.4f} ({compared.low:+.4f} to {compared.high:+.4f} in 90% of resamples "
+            f"of the dates). Better in {compared.wins:.1%} of them."
         )
+        typer.echo(
+            f"The same with each five held for a share of the finishes and the templates playing on in "
+            f"the rest, against {compared.old:.4f} for the templates alone:"
+        )
+        typer.echo(f"  {'':<34}" + "".join(f"{f'{hold:.0%}':>9}" for hold in CLOSING_HOLDS))
+        for five in CLOSING_FIVES:
+            losses = "".join(f"{closed.held[five, hold] / closed.cells:>9.4f}" for hold in CLOSING_HOLDS)
+            typer.echo(f"  {five:<34}{losses}")
     typer.echo(
         f"{closed.not_close:,} teams' games were never close in the last five minutes, "
         f"{closed.without_stints:,} had no whole rotation or no possession loaded, and "
@@ -2938,7 +2953,9 @@ def lineups_command(
     )
 
 
-# Every backtest of stage 2, in the order `swish backtest stage-2` runs them.
+# Every backtest of stage 2, in the order `swish backtest stage-2` runs them. Those of the features
+# dropped or switched off on 2024-25 are left out: the game-to-game swing (swings), the team foul
+# tendency (team-fouls), rebounding size (sizes) and ball handling (handling). Each still runs alone.
 _STAGE_2: tuple[tuple[str, Callable[..., None]], ...] = (
     ("draws", draws_command),
     ("tendencies", tendencies_command),
@@ -2947,16 +2964,12 @@ _STAGE_2: tuple[tuple[str, Callable[..., None]], ...] = (
     ("fouls", fouls_command),
     ("closing", closing_command),
     ("other-fouls", other_fouls_command),
-    ("swings", swings_command),
     ("lineups", lineups_command),
     ("role-priors", role_priors_command),
     ("crashing", crashing_command),
-    ("team-fouls", team_fouls_command),
     ("creation", creation_command),
-    ("sizes", sizes_command),
     ("lineup-pace", lineup_pace_command),
     ("referees", referees_command),
-    ("handling", handling_command),
 )
 
 
@@ -2969,14 +2982,14 @@ def stage_2_command(
     holdout: Annotated[bool, _HOLDOUT] = False,
     only: Annotated[
         str | None,
-        typer.Option(help="Run only these, by name and separated by commas, such as crashing,sizes."),
+        typer.Option(help="Run only these, by name and separated by commas, such as crashing,lineup-pace."),
     ] = None,
 ) -> None:
     """Run every backtest of stage 2, one after another, each as its own command would.
 
-    They are draws, tendencies, rotation, benching, fouls, closing, other-fouls, swings, lineups,
-    role-priors, crashing, team-fouls, creation, sizes and lineup-pace, in that order and each
-    over --from to --to. Each one's output is printed under a line with its name, with the
+    They are draws, tendencies, rotation, benching, fouls, closing, other-fouls, lineups,
+    role-priors, crashing, creation, lineup-pace and referees, in that order and each over --from
+    to --to. Each one's output is printed under a line with its name, with the
     minutes it took. One that stops says why, and the rest still run, so one start gives the
     whole of stage 2 to read. The last line says how many ran to the end.
 

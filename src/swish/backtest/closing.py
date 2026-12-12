@@ -14,13 +14,17 @@ to the end of regulation: the first step inside the last five minutes with the t
 isn't scored. Overtime isn't scored: a rotation on the grid is regulation's.
 
 **The share played** is, of the player-steps of that time, how many were played by a five's own
-players. It is given for four fives: the templates' at each step, each template by its weight;
-the closing fives (``swish.models.closing``), each by its weight, which is what the simulator
-plays; the likeliest of them alone; and the five in uniform with the most minutes by stage 1,
-which is the least a closing five should beat.
+players. It is given for five fives: the templates' at each step, each template by its weight;
+the fives the team has closed with (``swish.models.closing`` with ``from_history`` on), each by its
+weight; the likeliest of them alone; the five with the largest closing shares, which the model
+closes with where ``from_history`` is off; and the five in uniform with the most minutes by stage
+1, which is the least a closing five should beat.
 
 **Log loss** is on whether each player in uniform was on the floor at each of those steps: the
-chance that he is one of the closing five against the chance the templates alone give him.
+chance the model gives him (``closing_on``), with its closing five held for a share ``hold`` of
+the finishes and the templates playing on in the rest, against the chance the templates alone give
+him. Beside it is the same for each five of the share played, held for each share of ``HOLDS``,
+which is what the model's two numbers are chosen by.
 """
 
 from collections.abc import Sequence
@@ -34,18 +38,23 @@ from swish.backtest.draws import Draw
 from swish.backtest.rotation import TeamGame, _losses, walked
 from swish.backtest.walk import REGULAR_SEASON
 from swish.features import Registry
-from swish.features.closing import ClosingFives
+from swish.features.closing import FROM_HISTORY, ClosingFives
 from swish.features.rotations import STEPS
 from swish.models.benching import regulars_of
-from swish.models.closing import Closing, closing_chances, closing_for
+from swish.models.closing import Closing, closing_chances, closing_for, closing_on
 from swish.models.errors import RotationError
 from swish.models.rotation import Templates, on_the_floor, templates_for, tonight
 
 TEMPLATES_ALONE = "the templates alone"
-CLOSING = "the closing fives"
-LIKELIEST = "the likeliest closing five"
+HISTORY = "the fives it has closed with"
+LIKELIEST = "the five it has closed with most"
+SHARES = "the five with the largest shares"
 MOST_MINUTES = "the five with the most minutes"
-VERSIONS = (TEMPLATES_ALONE, CLOSING, LIKELIEST, MOST_MINUTES)
+VERSIONS = (TEMPLATES_ALONE, HISTORY, LIKELIEST, SHARES, MOST_MINUTES)
+# The fives a closing five can be, and the shares of the close finishes each is held for in the
+# log loss beside the model's.
+FIVES = (HISTORY, LIKELIEST, SHARES, MOST_MINUTES)
+HOLDS = (0.25, 0.5, 0.75, 1.0)
 
 
 @dataclass
@@ -54,8 +63,9 @@ class Closed:
 
     ``steps`` counts the player-steps of late, close-game time, and ``played`` how many of them
     each of ``VERSIONS`` had the right player on the floor for. ``on`` has the log loss on who
-    was on the floor then, with the closing fives as a ``Draw``'s players and the templates alone
-    as its league.
+    was on the floor then, with the model's chances as a ``Draw``'s players and the templates alone
+    as its league. ``held`` has the sum of the same losses for each of ``FIVES`` held for each of
+    ``HOLDS``, over ``cells`` player-steps, and ``model`` names the five the model closes with.
 
     ``teams`` counts the team-games scored, ``not_close`` those that were never close in the last
     five minutes, ``without_stints`` those with no whole rotation or no possession loaded, and
@@ -66,6 +76,12 @@ class Closed:
     run: str
     on: Draw = field(default_factory=Draw)
     played: dict[str, float] = field(default_factory=lambda: dict.fromkeys(VERSIONS, 0.0))
+    held: dict[tuple[str, float], float] = field(
+        default_factory=lambda: {(five, hold): 0.0 for five in FIVES for hold in HOLDS}
+    )
+    model: str = SHARES
+    hold: float = 1.0
+    cells: int = 0
     steps: int = 0
     games: int = 0
     dates: int = 0
@@ -89,19 +105,35 @@ def close_from(closing: Closing, margins: Sequence[int]) -> int | None:
     )
 
 
+def chances_of(history: Closing, shares: Closing, most_minutes: Sequence[int]) -> dict[str, np.ndarray]:
+    """The chance each of ``FIVES`` gives each player, by place, of being one of the closing five:
+    the team's own fives by their weights and the likeliest of them, from ``history``; the five
+    with the largest shares, from ``shares``; and the five at the places ``most_minutes``."""
+
+    def one(places: Sequence[int]) -> np.ndarray:
+        chance = np.zeros(len(history.player_ids))
+        chance[list(places)] = 1.0
+        return chance
+
+    return {
+        HISTORY: closing_chances(history),
+        LIKELIEST: one(history.fives[0]),
+        SHARES: closing_chances(shares),
+        MOST_MINUTES: one(most_minutes),
+    }
+
+
 def shares_played(
-    templates: Templates, closing: Closing, most_minutes: Sequence[int], on: np.ndarray, start: int
+    templates: Templates, chances: dict[str, np.ndarray], on: np.ndarray, start: int
 ) -> dict[str, float]:
     """How many of the player-steps from a step to the end of regulation each version's five had
-    the right player on the floor for. ``on`` is who was, by place and step, and ``most_minutes``
-    the places of the five with the most minutes."""
+    the right player on the floor for. ``on`` is who was, by place and step, and ``chances`` each
+    five's, as ``chances_of`` gives them."""
     late = on[:, start:]
     alone = on_the_floor(templates)[:, start:]
     return {
         TEMPLATES_ALONE: float((alone * late).sum()),
-        CLOSING: float((closing_chances(closing)[:, None] * late).sum()),
-        LIKELIEST: float(late[closing.fives[0]].sum()),
-        MOST_MINUTES: float(late[list(most_minutes)].sum()),
+        **{five: float((chance[:, None] * late).sum()) for five, chance in chances.items()},
     }
 
 
@@ -112,6 +144,7 @@ def score_team(closed: Closed, one: TeamGame) -> None:
     everyone = [True] * len(player_ids)
     # The five on the floor are among them, so there are five in uniform.
     closing = closing_for(one.context, one.team_id, player_ids, everyone)
+    closed.model, closed.hold = (HISTORY if closing_is_history(one) else SHARES), closing.hold
     start = close_from(closing, one.margins)
     if start is None:
         closed.not_close += 1
@@ -127,20 +160,34 @@ def score_team(closed: Closed, one: TeamGame) -> None:
         on[[place_of[player_id] for player_id in five], step] = True
     night = tonight(one.context, one.team_id, dict.fromkeys(player_ids, True))
     most = [place_of[player_id] for player_id in regulars_of(night)]
-    for version, played in shares_played(templates, closing, most, on, start).items():
+    history = closing_for(one.context, one.team_id, player_ids, everyone, from_history=True)
+    shares = closing_for(one.context, one.team_id, player_ids, everyone, from_history=False)
+    chances = chances_of(history, shares, most)
+    for version, played in shares_played(templates, chances, on, start).items():
         closed.played[version] += played
     late = on[:, start:]
-    chances = np.repeat(closing_chances(closing)[:, None], late.shape[1], axis=1)
+    alone = on_the_floor(templates)[:, start:]
     closed.on.add_losses(
         one.day,
-        float(_losses(chances, late).sum()),
-        float(_losses(on_the_floor(templates)[:, start:], late).sum()),
+        float(_losses(closing_on(closing, alone), late).sum()),
+        float(_losses(alone, late).sum()),
         int(late.size),
     )
+    for version, chance in chances.items():
+        for hold in HOLDS:
+            mixed = hold * chance[:, None] + (1.0 - hold) * alone
+            closed.held[version, hold] += float(_losses(mixed, late).sum())
+    closed.cells += int(late.size)
     closed.steps += int(late.sum())
     closed.teams += 1
     table = one.context.table("B8", ClosingFives)
     closed.without_fives += table is None or not table.fives.get(one.team_id)
+
+
+def closing_is_history(one: TeamGame) -> bool:
+    """Whether the model closes the team's game with the fives it has closed with, as its context
+    says, and not with the five with the largest shares."""
+    return bool(one.context.number("B8", FROM_HISTORY))
 
 
 def walk_closings(

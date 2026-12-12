@@ -56,10 +56,16 @@ ATTEMPTS = {
 ENDED = {LEBRON: (14, 2), AUSTIN: (10, 0), NIKOLA: (12, 0)}
 TWOS = {LEBRON: (11, 2), AUSTIN: (0, 0), NIKOLA: (11, 0)}
 SWITCHED: dict[str, float | None] = {ROLE_PRIOR: 1}
+# The switch off, as the registry had it until 2024-25 was scored. It is on there since.
+OFF: dict[str, float | None] = {ROLE_PRIOR: 0}
 
 
 def with_the_roles(paths: Paths) -> Context:
     return build(paths, C2=SWITCHED, C5=SWITCHED, C8=SWITCHED)
+
+
+def without_the_roles(paths: Paths) -> Context:
+    return build(paths, C2=OFF, C5=OFF, C8=OFF)
 
 
 @pytest.fixture
@@ -117,7 +123,7 @@ def by_role(context: Context, counts: dict[int, float], of_them: dict[int, float
 
 
 def test_a_new_guard_starts_from_the_guards_mix(played: Paths) -> None:
-    off, on = build(played), with_the_roles(played)
+    off, on = without_the_roles(played), with_the_roles(played)
     taken = {player: float(sum(zones.values())) for player, zones in ATTEMPTS.items()}
     guards = {}
     for zone in ZONES:
@@ -139,7 +145,7 @@ def test_a_new_guard_starts_from_the_guards_mix(played: Paths) -> None:
 
 
 def test_his_turnovers_and_fouls_start_from_the_guards_too(played: Paths) -> None:
-    off, on = build(played), with_the_roles(played)
+    off, on = without_the_roles(played), with_the_roles(played)
     ended = {player: float(chances) for player, (chances, _) in ENDED.items()}
     stolen = {player: float(lost) for player, (_, lost) in ENDED.items()}
     guards = by_role(on, stolen, ended)[POSITIONS.index("guard")]
@@ -159,7 +165,7 @@ def test_his_turnovers_and_fouls_start_from_the_guards_too(played: Paths) -> Non
 def test_without_a_box_score_no_role_has_a_rate_and_the_leagues_stands(paths: Paths) -> None:
     this_season(paths)
     add_player(paths, NEW, position="G")
-    off, on = build(paths), with_the_roles(paths)
+    off, on = without_the_roles(paths), with_the_roles(paths)
     for zone in ZONES:
         assert of(on, "C2", share_of(zone), NEW) == of(off, "C2", share_of(zone), NEW)
     assert of(on, "C8", turnover_rate_of("live"), NEW) == of(off, "C8", turnover_rate_of("live"), NEW)
@@ -192,7 +198,7 @@ def test_a_new_guards_shares_start_from_the_guards(paths: Paths) -> None:
     a_night_of_credits(paths)
     box_scores(paths)
     add_player(paths, NEW, position="G")
-    off = build_shares(paths)
+    off = build_shares(paths, C4=OFF, C9=OFF, C10=OFF, D6=OFF, D3=OFF, D4=OFF, D7=OFF)
     on = build_shares(
         paths, C4=SWITCHED, C9=SWITCHED, C10=SWITCHED, D6=SWITCHED, D3=SWITCHED, D4=SWITCHED, D7=SWITCHED
     )

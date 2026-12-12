@@ -108,3 +108,11 @@ of the closing five against the chance the templates alone give him.
 uv run swish db copy
 uv run swish backtest closing --from 2024-10-22 --to 2025-04-13
 ```
+
+## On 2024-25
+
+The first run fell short of the bar, and the model was reworked: it closes with the five in
+uniform with the largest closing shares, held for a share `hold` of a team's close finishes, with
+the template playing on in the rest. The fives the team has closed with are kept behind the switch
+`from_history`. The numbers and the reasons are in
+[stage 2 on 2024-25](2026-12-12-stage-2-on-2024-25.md).

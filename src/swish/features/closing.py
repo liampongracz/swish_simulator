@@ -21,8 +21,10 @@ docs/decisions/2026-12-11-the-closing-five.md.
   pulls a player's share toward it by ``prior_games``, the entry's k: it knows his place tonight.
 
 The rotations are the library's own, read once for a game. With the table are the numbers the
-model (``swish.models.closing``) is tuned by: ``close_margin``, and ``member_out``, which a closing
-five's weight is multiplied by for each of its players who isn't in uniform tonight.
+model (``swish.models.closing``) is tuned by: ``close_margin``; ``from_history``, whether the closing
+fives are those the team has closed with or the five with the largest closing shares; ``member_out``,
+which a closing five of the team's is multiplied by for each of its players who isn't in uniform
+tonight; and ``hold``, the share of its close finishes a team closes with its closing five.
 """
 
 from collections import defaultdict
@@ -43,6 +45,8 @@ RANKS = 10
 SHARE = "closing_share"
 # The numbers the model is handed with the table.
 CLOSE_MARGIN = "close_margin"
+FROM_HISTORY = "from_history"
+HOLD = "hold"
 MEMBER_OUT = "member_out"
 PRIOR_GAMES = "prior_games"
 
@@ -125,7 +129,7 @@ def _count_ranks(asked: Asked, close_margin: float) -> tuple[tuple[int, int], ..
     return tuple((steps, games) for steps, games in counted)
 
 
-@feature("B8", tuned=(OFFSEASON_GAMES, CLOSE_MARGIN, MEMBER_OUT))
+@feature("B8", tuned=(OFFSEASON_GAMES, CLOSE_MARGIN, FROM_HISTORY, MEMBER_OUT, HOLD))
 def closing_role(asked: Asked) -> Iterator[Value | Given]:
     """Closing role (B8): who plays the last five minutes of a close game.
 
@@ -134,12 +138,14 @@ def closing_role(asked: Asked) -> Iterator[Value | Given]:
     was on the floor for, a game counted by its age, with the games as its sample. And the table
     ``ClosingFives``: the fives each team closed them with and how often, and the league's share
     by a player's place in his team's minutes, as of the latest Monday, which is the prior. With
-    them are ``close_margin`` and ``member_out``, as the registry has them, and ``prior_games``,
-    the entry's k.
+    them are ``close_margin``, ``from_history``, ``member_out`` and ``hold``, as the registry has
+    them, and ``prior_games``, the entry's k.
     """
     close_margin = asked.tuned(CLOSE_MARGIN)
     yield asked.value(CLOSE_MARGIN, close_margin)
+    yield asked.value(FROM_HISTORY, asked.tuned(FROM_HISTORY))
     yield asked.value(MEMBER_OUT, asked.tuned(MEMBER_OUT))
+    yield asked.value(HOLD, asked.tuned(HOLD))
     yield asked.value(PRIOR_GAMES, fits.penalty_of(asked))
     fives: dict[int, tuple[tuple[int, ...], ...]] = {}
     weights: dict[int, tuple[float, ...]] = {}

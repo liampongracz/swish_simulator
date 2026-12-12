@@ -17,16 +17,12 @@ NAMES = (
     "fouls",
     "closing",
     "other-fouls",
-    "swings",
     "lineups",
     "role-priors",
     "crashing",
-    "team-fouls",
     "creation",
-    "sizes",
     "lineup-pace",
     "referees",
-    "handling",
 )
 ON_THE_20TH = ("--from", "2026-01-20", "--to", "2026-01-20")
 
@@ -44,14 +40,14 @@ def headings(output: str) -> list[str]:
 
 
 def test_each_backtest_of_stage_2_runs_in_turn_under_its_name(paths: Paths) -> None:
-    output = run("backtest", "stage-2", *ON_THE_20TH, "--holdout", "--only", "crashing,sizes")
-    assert headings(output) == ["=== swish backtest crashing ===", "=== swish backtest sizes ==="]
+    output = run("backtest", "stage-2", *ON_THE_20TH, "--holdout", "--only", "crashing,lineup-pace")
+    assert headings(output) == ["=== swish backtest crashing ===", "=== swish backtest lineup-pace ==="]
     lines = output.splitlines()
     # Each one's own output follows its name, as its own command gives it, and then its minutes.
     alone = run("backtest", "crashing", *ON_THE_20TH, "--holdout").splitlines()
     assert lines[1 : 1 + len(alone)] == alone
     assert lines[1 + len(alone)].endswith(" minutes)") and lines[2 + len(alone)] == ""
-    assert "Scored rebounding size in 1 games on 1 dates" in output
+    assert "Scored lineup pace in 1 games on 1 dates" in output
     assert lines[-1] == "2 of 2 ran to the end."
     # Without --only every one of them runs, in the order they are listed.
     whole = run("backtest", "stage-2", *ON_THE_20TH, "--holdout")
