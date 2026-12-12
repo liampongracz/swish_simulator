@@ -11,7 +11,7 @@ import pytest
 from swish.common import Paths
 from swish.db import visit
 from swish.features import Context, build_context, fits, read_registry
-from swish.features.defenders import SHOOTER_K
+from swish.features.defenders import REST_WEIGHT, SHOOTER_K, explained
 from swish.features.errors import FeatureError
 from tests.features.helpers import add_stint
 from tests.features.test_offense import (
@@ -202,8 +202,11 @@ def test_a_defenders_effect_is_what_the_opponents_did_with_him_on_the_floor(path
         assert of(context, feature_id, name, NEW) == 0.0
         assert sample(context, feature_id, name, NEW) == K
         assert context.number(feature_id, "lineup_weight") == 1.0
-        # The weight, and an effect for each of the four on a roster.
-        assert len(context.of(feature_id)) == 1 + 4
+        # The weight, at the rim how much each protector after the strongest counts (F4), and an
+        # effect for each of the four on a roster.
+        at_the_rim = feature_id in ("D1", "D2")
+        assert context.number(feature_id, REST_WEIGHT) == (1.0 if at_the_rim else None)
+        assert len(context.of(feature_id)) == 1 + at_the_rim + 4
     # The sample is the attempts he defended: 17 twos, 6 shots at the rim and 20 attempts.
     assert sample(context, "D1", NAMES["D1"], NIKOLA) == 17 + K
     assert sample(context, "D2", NAMES["D2"], NIKOLA) == 6 + K
@@ -259,11 +262,12 @@ def test_last_seasons_shots_count_for_less_and_older_ones_not_at_all(paths: Path
     )
 
 
-def test_before_the_league_has_taken_a_shot_there_is_only_the_weight(paths: Paths) -> None:  # noqa: F811
+def test_before_the_league_has_taken_a_shot_there_are_only_the_weights(paths: Paths) -> None:  # noqa: F811
     context = build(paths)
     for feature_id in NAMES:
-        [only] = context.of(feature_id)
-        assert (only.name, only.number) == ("lineup_weight", 1.0)
+        weights = {value.name: value.number for value in context.of(feature_id)}
+        rest = {REST_WEIGHT: 1.0} if feature_id in ("D1", "D2") else {}
+        assert weights == {"lineup_weight": 1.0, **rest}
     # A heave, garbage time and the preseason aren't read, nor a chance with four defenders listed.
     game = Planted(paths, "0022500540", date(2026, 1, 8))
     game.add(LEBRON, "missed_fg", zone=ABOVE, is_heave=True)
@@ -271,4 +275,39 @@ def test_before_the_league_has_taken_a_shot_there_is_only_the_weight(paths: Path
     add_stint(paths, "0022500540", 2, WITH_NIKOLA[:4], LAKERS_FIVE)
     game.add(LEBRON, "made_fg", zone=RIM, stint=2)
     Planted(paths, "0012500010", date(2025, 10, 8), season_type="preseason").add(LEBRON, "made_fg", zone=RIM)
-    assert all(len(build(paths).of(feature_id)) == 1 for feature_id in NAMES)
+    later = build(paths)
+    assert all(len(later.of(feature_id)) == len(context.of(feature_id)) for feature_id in NAMES)
+
+
+def test_the_whole_of_a_fit_gives_each_attempt_its_odds() -> None:
+    """E4 reads what the shooter and the five give each attempt from the whole of one fit."""
+    made_up = np.random.default_rng(3)
+    rows = 400
+    five = np.array([made_up.choice(np.arange(10, 30), 5, replace=False) for _ in range(rows)])
+    shooter = made_up.integers(1, 6, rows)
+    in_transition = made_up.random(rows) < 0.2
+    tried = made_up.integers(1, 4, rows)
+    won = made_up.binomial(tried, 0.4)
+    seasons = np.where(made_up.random(rows) < 0.5, 2025, 2024)
+    whole = explained(2025, seasons, five, shooter, in_transition, tried, won, k=50.0, last_season_weight=0.5)
+    assert whole is not None
+    assert whole.attempts == int(tried.sum())
+    assert list(whole.shooters) == [1, 2, 3, 4, 5] and len(whole.defenders) == 20
+    odds = whole.odds(five[:2], shooter[:2], in_transition[:2])
+    for row in range(2):
+        by_hand = (
+            whole.base[int(in_transition[row])]
+            + whole.shooter_effects[list(whole.shooters).index(shooter[row])]
+            + sum(whole.defender_effects[list(whole.defenders).index(player)] for player in five[row])
+        )
+        assert odds[row] == pytest.approx(by_hand)
+    # A player the fit didn't see has no effect.
+    unseen = whole.odds(np.array([[90, 91, 92, 93, 94]]), np.array([99]), np.array([False]))
+    assert unseen[0] == pytest.approx(whole.base[0])
+    # With nothing tried there is no fit.
+    assert (
+        explained(
+            2025, seasons, five, shooter, in_transition, tried * 0, won * 0, k=50.0, last_season_weight=0.5
+        )
+        is None
+    )

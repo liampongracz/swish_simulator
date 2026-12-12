@@ -24,7 +24,7 @@
 # only words does not. `swish features registry` shows the ID this file makes.
 
 # What changed from the registry before. It is written beside the feature set in model.feature_sets.
-description = "Step 2.6a added, at stage 2: other fouls drawn (C6), each player's fouls not on a shot drawn over his team's chances while he was on the floor, with the league's such fouls for each chance, the share of chances that end at the line with no shooting foul and the share that end with the offense's own foul. D7 gained its other half, the fouls not on a shot a player is charged with, which raised it to version 2, and then the share of a player's turnovers nobody stole that were his own offensive foul, which raises it to version 3. Step 2.6b's first part added, at stage 2: the game-to-game swing (C13), how far apart a player's nights are in usage and in accuracy beyond what chance alone produces, with the league's. Step 2.5's first part added, at stage 2: the usage sum (F1), what the sum of a five's usage strengths does to a player's shot zone, his makes and his turnovers for each 1 it is above the sum he usually plays in, and spacing (F2), each player's made threes for each attempt, what his four teammates' usually add up to, and what the spacing around him does to his shot zone and his makes. A switch added to C2, C4, C5, C8, C9, C10, D3, D4, D6 and D7, role_prior, off in each: with it on, the oldest layer of a player's rate is pulled toward what the players of his roles do in place of the league's rate. With it off every value is what it was, so no version is raised. Step 2.3b's first part added, at stage 2: crashing the glass (E3), what each team adds to the log odds that a rebounded miss goes to the offense, on its own misses and on its opponents', beyond what the ten players' rebounding shares give, with the weight the rebound draw uses of it, and the team foul tendency (E5), what each team's defense adds to the log odds of a shooting foul on a try and of a foul not on a shot in a chance, beyond what its five defenders' rates give, with the weight the foul draws use of it. Step 2.5 added, at stage 2: creation (F3), each player's assists for each of his teammates' makes this season, what his four teammates' usually add up to, and what the passing around him does to his turnovers and to whether his makes are assisted, and rebounding size (F5), three slopes for what the two fives' combined rebounding and their heights add to the log odds that a rebounded miss goes to the offense, with each roster player's height. Step 2.3 added, at stage 2: lineup pace (F8), each player's effect on the seconds a possession takes to the end of its first chance, beyond his team's pace, and each team's usual sum of the five's effects. Step 2.6a added, at stage 2: the referee crew (G5), what the game's officials add to the log odds of a shooting foul on a try and of a foul not on a shot in a chance, beyond what the teams and the players on the floor would draw, with how many officials the crew has and the weight the foul draws use of it. Step 2.5 added, at stage 2: ball handling (C11), each player's touches and passes for each minute he plays, from the tracking box scores, the sum of touches of the fives he usually plays in, and the slope that who ends a chance leans by toward the ball handlers of a five short of its usual touches. Scored on 2024-25: the role prior was switched on in C2, C4, C5, C8, C9, C10, D3, D4, D6 and D7, the team foul tendency's (E5) weight was set to 0, and ball handling (C11), the game-to-game swing (C13) and rebounding size (F5) were dropped. A second run of the closing five set the closing role (B8) to close with the fives the team has closed with, held for half its close finishes. Nothing else changed."
+description = "Step 2.6a added, at stage 2: other fouls drawn (C6), each player's fouls not on a shot drawn over his team's chances while he was on the floor, with the league's such fouls for each chance, the share of chances that end at the line with no shooting foul and the share that end with the offense's own foul. D7 gained its other half, the fouls not on a shot a player is charged with, which raised it to version 2, and then the share of a player's turnovers nobody stole that were his own offensive foul, which raises it to version 3. Step 2.6b's first part added, at stage 2: the game-to-game swing (C13), how far apart a player's nights are in usage and in accuracy beyond what chance alone produces, with the league's. Step 2.5's first part added, at stage 2: the usage sum (F1), what the sum of a five's usage strengths does to a player's shot zone, his makes and his turnovers for each 1 it is above the sum he usually plays in, and spacing (F2), each player's made threes for each attempt, what his four teammates' usually add up to, and what the spacing around him does to his shot zone and his makes. A switch added to C2, C4, C5, C8, C9, C10, D3, D4, D6 and D7, role_prior, off in each: with it on, the oldest layer of a player's rate is pulled toward what the players of his roles do in place of the league's rate. With it off every value is what it was, so no version is raised. Step 2.3b's first part added, at stage 2: crashing the glass (E3), what each team adds to the log odds that a rebounded miss goes to the offense, on its own misses and on its opponents', beyond what the ten players' rebounding shares give, with the weight the rebound draw uses of it, and the team foul tendency (E5), what each team's defense adds to the log odds of a shooting foul on a try and of a foul not on a shot in a chance, beyond what its five defenders' rates give, with the weight the foul draws use of it. Step 2.5 added, at stage 2: creation (F3), each player's assists for each of his teammates' makes this season, what his four teammates' usually add up to, and what the passing around him does to his turnovers and to whether his makes are assisted, and rebounding size (F5), three slopes for what the two fives' combined rebounding and their heights add to the log odds that a rebounded miss goes to the offense, with each roster player's height. Step 2.3 added, at stage 2: lineup pace (F8), each player's effect on the seconds a possession takes to the end of its first chance, beyond his team's pace, and each team's usual sum of the five's effects. Step 2.6a added, at stage 2: the referee crew (G5), what the game's officials add to the log odds of a shooting foul on a try and of a foul not on a shot in a chance, beyond what the teams and the players on the floor would draw, with how many officials the crew has and the weight the foul draws use of it. Step 2.5 added, at stage 2: ball handling (C11), each player's touches and passes for each minute he plays, from the tracking box scores, the sum of touches of the fives he usually plays in, and the slope that who ends a chance leans by toward the ball handlers of a five short of its usual touches. Scored on 2024-25: the role prior was switched on in C2, C4, C5, C8, C9, C10, D3, D4, D6 and D7, the team foul tendency's (E5) weight was set to 0, and ball handling (C11), the game-to-game swing (C13) and rebounding size (F5) were dropped. A second run of the closing five set the closing role (B8) to close with the fives the team has closed with, held for half its close finishes. Rim protection (F4) added to D1 and D2: rest_weight, how much each rim protector of a five after the strongest counts, at 1 to start, which leaves every draw as it was and raises both to version 2. Step 2.3b's last part added, at stage 2: the shot profile allowed (E4), what each team's defense adds to the log odds that an attempt against it is a three and that a two against it is at the rim, beyond what the shooter and the five defenders give, with the weight the zone draw uses of it. Nothing else changed."
 
 [features.A1]
 name = "Injury status"
@@ -1138,6 +1138,8 @@ prior = "No effect: an average defender."
 # starting value.
 k = 2000
 models = ["possession"]
+# Version 2 gives rest_weight, rim protection's number (F4), beside the others.
+version = 2
 # Kept on 2024-25: with three-point deterrence (D5), the shot zone against the five 1.3649 against 1.3674 from
 # the shooter alone, better in 100% of resamples: docs/decisions/2026-12-12-stage-2-on-2024-25.md.
 status = "kept"
@@ -1145,6 +1147,10 @@ status = "kept"
 [features.D1.tuned]
 # How much an attempt of last season counts beside one of this season. A starting value.
 last_season_weight = 0.5
+# Rim protection (F4): how much each defender of a five who keeps shots away from the rim counts after the
+# strongest, who counts in full. 1 is the five's effects added up as they are fitted. A starting value, for
+# `swish backtest rim-protection` to choose.
+rest_weight = 1.0
 # How much of the five defenders' effects, added up, moves the chance that a two is at the rim: 0 is none of it and 1
 # all of it. A starting value.
 lineup_weight = 1.0
@@ -1170,6 +1176,8 @@ prior = "No effect: an average defender."
 # starting value.
 k = 2000
 models = ["possession"]
+# Version 2 gives rest_weight, rim protection's number (F4), beside the others.
+version = 2
 # Kept on 2024-25: the make at the rim against the five 0.6475 against 0.6480 from the shooter alone, better
 # in 100% of resamples: docs/decisions/2026-12-12-stage-2-on-2024-25.md.
 status = "kept"
@@ -1180,6 +1188,10 @@ last_season_weight = 0.5
 # How much of the five defenders' effects, added up, moves the chance that a shot at the rim goes in: 0 is none of it and 1
 # all of it. A starting value.
 lineup_weight = 1.0
+# Rim protection (F4): how much each defender of a five the opponents miss more with at the rim counts after
+# the strongest, who counts in full. 1 is the five's effects added up as they are fitted. A starting value,
+# for `swish backtest rim-protection` to choose.
+rest_weight = 1.0
 
 [features.D3]
 name = "Blocks"
@@ -1470,6 +1482,38 @@ status = "kept"
 [features.E3.tuned]
 offseason_games = 12
 # How much of a team's effect the possession model uses: 0 is none of it and 1 all of it.
+weight = 1.0
+
+[features.E4]
+name = "Shot profile allowed"
+stage = 2
+definition = """
+How much more often the field goal attempts against each team's defense are threes, and the twos \
+against it are at the rim, than the shooters and the five defenders on the floor give, against an \
+average opponent, in log odds, with the league's beside them. What the players give is one \
+regression for each, as three-point deterrence's (D5) and rim deterrence's (D1) are: the shooter's \
+effect, the five defenders' and one for a chance in transition, over this season's attempts and \
+last season's. What that leaves over in each game goes into one ridge regression on the defense \
+and on the team with the ball, whose effect is fitted and not given. Heaves and garbage time are \
+left out, as the defenders' effects leave them out. Play-in and playoff games carry a league-wide \
+shift of their own. It is refitted each Monday on the games before it. With them is the weight the \
+possession model gives a team's effect."""
+purpose = """
+Separates a team that runs shooters off the line, or packs the paint, by scheme from who its \
+defenders are. A defense that allows fewer threes than its players' effects give should see fewer \
+threes taken against it, and one that walls off the rim fewer twos at the rim."""
+sources = ["known_games", "known_team_games", "known_chances"]
+window = "This season and the one before"
+half_life_games = 30
+prior = "No effect beyond the players. Last season's games stay in, with the offseason counted as extra games."
+# A team's effect is pulled toward none by this many games. A starting value.
+k = 20
+models = ["possession"]
+
+[features.E4.tuned]
+offseason_games = 12
+# How much of a team's effect the possession model uses: 0 is none of it and 1 all of it. A
+# starting value, for `swish backtest shot-profile` to judge.
 weight = 1.0
 
 [features.E5]

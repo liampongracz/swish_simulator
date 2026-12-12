@@ -11,12 +11,14 @@ from swish.backtest.draws import (
     AGAINST,
     DEFENDED,
     DEFENSE_FEATURES,
+    DRAWS,
     FIVE_BANDS,
     FOUL_AGAINST,
     FOULER,
     MAKE_AGAINST,
     RATE_FEATURES,
     READ_BY,
+    RESTS,
     RIM_AGAINST,
     STEALER,
     THREES_AGAINST,
@@ -27,7 +29,10 @@ from swish.backtest.draws import (
     five_band,
     registry_of,
     walk_draws,
+    walk_draws_each,
+    with_rest,
 )
+from swish.backtest.errors import BacktestError
 from swish.common import Paths
 from swish.db import visit
 from swish.features import Context, build_context
@@ -230,6 +235,35 @@ def test_the_five_on_defense_are_scored_on_the_steals_and_the_fouls_of_the_night
     assert (held.rows, held.happened) == (2, 1) and held.players < held.league
 
 
+def test_rim_protection_is_scored_at_each_weight_in_one_walk(paths: Paths) -> None:
+    registry = registry_of(repo_registry())
+    with visit(paths) as db:
+        alone = walk_draws(db, DAY, DAY, "pre_tip", registry, holdout=True)
+        every = walk_draws_each(
+            db, DAY, DAY, "pre_tip", [registry], holdout=True, defenses=[with_rest(rest) for rest in RESTS]
+        )
+        with pytest.raises(BacktestError, match="under one registry"):
+            walk_draws_each(db, DAY, DAY, "pre_tip", [registry] * 2, holdout=True, defenses=[with_rest(1.0)])
+    added = every[0]
+    assert [one.games for one in every] == [1] * len(RESTS) and RESTS[0] == 1.0
+    # Every protector counted in full is the five's effects added up, as the walk has them alone,
+    # and only the five on defense are scored.
+    for draw in DEFENDED:
+        assert added.draws[draw].players == pytest.approx(alone.draws[draw].players), draw
+    assert not any(added.draws[draw].rows for draw in DRAWS)
+    # The weight moves the zone and the make at the rim, and nothing else.
+    context = tonight(paths)
+    rates, given = offense(context), defense(context)
+    assert rates is not None and given is not None
+    for rest, changed in zip(RESTS, every, strict=True):
+        for draw in (STEALER, FOULER, TURNOVER_AGAINST, FOUL_AGAINST):
+            assert changed.draws[draw].players == added.draws[draw].players, draw
+        version = with_rest(rest)(given)
+        assert (version.rim_rest, version.rim_make_rest) == (rest, rest)
+        made = against.makes(rates, version, LEBRON, RIM, NUGGETS_FIVE)
+        assert changed.draws[MAKE_AGAINST].players[DAY] == pytest.approx(-math.log(made) - math.log(1 - made))
+
+
 def test_a_fives_effects_are_shown_by_how_far_they_move_the_log_odds() -> None:
     assert effect_bands() == (
         "lowered by 0.06 or more",
@@ -252,6 +286,24 @@ def test_a_five_is_shown_by_how_it_stands_against_five_average_defenders() -> No
         "1.15 times or more",
     ]
     assert five_band(0.9499) == "0.85 to 0.95 times" and five_band(3.0) == "1.15 times or more"
+
+
+def test_the_rim_protection_command_scores_each_weight_against_the_effects_added_up(paths: Paths) -> None:
+    run("db", "copy")
+    shown = run("backtest", "rim-protection", "--from", "2026-01-20", "--to", "2026-01-20", "--holdout")
+    lines = shown.splitlines()
+    assert lines[0].startswith("Scored the five on defense in 1 games on 1 dates, 2026-01-20 to 2026-01-20")
+    assert lines[0].endswith("counted 1, 0.75, 0.5, 0.25 and 0 times.")
+    assert lines[1] == "Log loss with the five in, against their effects added up (1). Lower is better:"
+    assert lines[2] == "  shot zone against the five, over 5, D1's rest_weight:"
+    assert [line.split()[0] for line in lines[3:7]] == ["0.75", "0.5", "0.25", "0"]
+    assert lines[7] == "  make at the rim against the five, over 2, D2's rest_weight:"
+    assert [line.split()[0] for line in lines[8:12]] == ["0.75", "0.5", "0.25", "0"]
+    assert all("in 90% of resamples of the dates" in line for line in (*lines[3:7], *lines[8:12]))
+    assert lines[-1] == "0 games had no defender's rate."
+    assert "the season held back" in run(
+        "backtest", "rim-protection", "--from", "2026-01-20", "--to", "2026-01-20", code=1
+    )
 
 
 def test_the_draws_command_shows_the_five_on_defense(paths: Paths) -> None:

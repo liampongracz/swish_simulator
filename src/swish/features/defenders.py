@@ -20,6 +20,12 @@ A defender's effect is in log odds, against an average defender: -0.03 on D1 is 
 whom on the floor the odds that an opponent's two is at the rim are 3 percent lower. The five's
 effects add up, and the possession model moves the shooter's own chance by their sum.
 
+**Rim protection (F4)** is how the five's effects at the rim add up: the strongest rim protector
+counts in full and each other one's protection by ``rest_weight``, since a second protector helps
+less than the first. A defender who lets more through counts in full. D1 and D2 each give their
+own ``rest_weight``; at 1 the five's effects add up as they are fitted. The choices are in
+docs/decisions/2026-12-12-rim-protection.md.
+
 **The three fit the draw as it is made.** The model draws a three or a two first and then, for a
 two, the rim or not, so D1 is the rim's share of the twos, where the catalog has its share of every
 attempt. A defender who turns shots at the rim into threes shows in D5.
@@ -46,6 +52,8 @@ from swish.features.shares import LINEUP_WEIGHT
 SEASONS = 2
 # How much an attempt of last season counts beside one of this season.
 LAST_SEASON_WEIGHT = "last_season_weight"
+# How much each rim protector of a five after the strongest counts, for D1 and D2 (F4).
+REST_WEIGHT = "rest_weight"
 # A shooter's own effect is pulled toward nothing by this many attempts: lightly, as it is there
 # to take the shooter's habits out of the defenders' effects and is otherwise thrown away.
 SHOOTER_K = 10.0
@@ -105,30 +113,80 @@ class Effects:
 _NO_EFFECTS = Effects({}, {}, 0)
 
 
-def _fit(asked: Asked, counts: Callable[[_Shots], tuple[np.ndarray, np.ndarray]]) -> Effects:
-    """Fit the defenders' effects on one thing an attempt can be. ``counts`` gives, for each row of
-    the shots, how many attempts it was and how many of them were that thing."""
-    shots, k = _shots(asked), fits.penalty_of(asked)
-    tried, won = counts(shots)
+@dataclass(frozen=True)
+class Explained:
+    """The whole of one fit: the log odds of an attempt in the half court and in transition, each
+    shooter's effect and each defender's, by the players from the lowest id up, the attempts behind
+    each defender and the league's chance over the fit, last season's attempts counted for less in
+    both, and how many attempts the fit read. A fit on top of the players' effects (E4) reads what
+    they give each attempt from it."""
+
+    base: np.ndarray
+    shooters: np.ndarray
+    shooter_effects: np.ndarray
+    defenders: np.ndarray
+    defender_effects: np.ndarray
+    defended: np.ndarray
+    chance: float
+    attempts: int
+
+    def odds(self, five: np.ndarray, shooter: np.ndarray, in_transition: np.ndarray) -> np.ndarray:
+        """The log odds the fit gives each row: its base, its shooter's effect and its five
+        defenders'. A player the fit didn't see has no effect."""
+        transition = np.asarray(in_transition).astype(bool)
+        summed: np.ndarray = (
+            np.where(transition, self.base[_IN_TRANSITION], self.base[_HALF_COURT])
+            + _looked_up(self.shooters, self.shooter_effects, np.asarray(shooter))
+            + _looked_up(self.defenders, self.defender_effects, np.asarray(five)).sum(axis=1)
+        )
+        return summed
+
+
+def _looked_up(players: np.ndarray, effects: np.ndarray, wanted: np.ndarray) -> np.ndarray:
+    """Each wanted player's effect, from players sorted by id, and 0 for one who isn't there."""
+    if not len(players):
+        return np.zeros(wanted.shape)
+    at = np.minimum(np.searchsorted(players, wanted), len(players) - 1)
+    found: np.ndarray = np.where(players[at] == wanted, effects[at], 0.0)
+    return found
+
+
+def explained(
+    season: int,
+    seasons: np.ndarray,
+    five: np.ndarray,
+    shooter: np.ndarray,
+    in_transition: np.ndarray,
+    tried: np.ndarray,
+    won: np.ndarray,
+    *,
+    k: float,
+    last_season_weight: float,
+) -> Explained | None:
+    """Fit the shooter's and the five defenders' effects on one thing an attempt can be, for a game
+    of ``season``. Each row is some attempts of one season by one shooter against one five, in
+    transition or not: ``tried`` of them, of which ``won`` were that thing. A row of last season
+    counts ``last_season_weight`` of one of this season. A defender is pulled toward nothing by
+    ``k`` attempts and a shooter by ``SHOOTER_K``. None with no attempt to fit."""
     rows = tried > 0
     if not rows.any():
-        return _NO_EFFECTS
-    weight = np.where(shots.season[rows] == asked.game.season, 1.0, asked.tuned(LAST_SEASON_WEIGHT))
-    tried, won = tried[rows] * weight, won[rows] * weight
-    if tried.sum() <= 0:
-        return _NO_EFFECTS
-    shooters, shooter_at = np.unique(shots.shooter[rows], return_inverse=True)
-    defenders, defender_at = np.unique(shots.five[rows], return_inverse=True)
+        return None
+    weight = np.where(seasons[rows] == season, 1.0, last_season_weight)
+    weighed, made = tried[rows] * weight, won[rows] * weight
+    if weighed.sum() <= 0:
+        return None
+    shooters, shooter_at = np.unique(shooter[rows], return_inverse=True)
+    defenders, defender_at = np.unique(five[rows], return_inverse=True)
     first_shooter, first_defender = 2, 2 + len(shooters)
     places = np.column_stack(
         [
-            np.where(shots.in_transition[rows], _IN_TRANSITION, _HALF_COURT),
+            np.where(in_transition[rows], _IN_TRANSITION, _HALF_COURT),
             first_shooter + shooter_at,
             first_defender + defender_at.reshape(-1, 5),
         ]
     )
     # A penalty of k x p x (1 - p) pulls about as hard as k attempts at the league's chance.
-    chance = float(won.sum() / tried.sum())
+    chance = float(made.sum() / weighed.sum())
     spread = max(chance * (1.0 - chance), _FREE)
     pull = np.concatenate(
         [
@@ -137,12 +195,42 @@ def _fit(asked: Asked, counts: Callable[[_Shots], tuple[np.ndarray, np.ndarray]]
             np.full(len(defenders), max(k, _FREE) * spread),
         ]
     )
-    effects = fits.logistic_wide(places, won, tried, pull)
-    defended = np.bincount(defender_at.ravel(), weights=np.repeat(tried, 5), minlength=len(defenders))
+    effects = fits.logistic_wide(places, made, weighed, pull)
+    defended = np.bincount(defender_at.ravel(), weights=np.repeat(weighed, 5), minlength=len(defenders))
+    return Explained(
+        effects[:2],
+        shooters,
+        effects[first_shooter:first_defender],
+        defenders,
+        effects[first_defender:],
+        defended,
+        chance,
+        int(tried.sum()),
+    )
+
+
+def _fit(asked: Asked, counts: Callable[[_Shots], tuple[np.ndarray, np.ndarray]]) -> Effects:
+    """Fit the defenders' effects on one thing an attempt can be. ``counts`` gives, for each row of
+    the shots, how many attempts it was and how many of them were that thing."""
+    shots = _shots(asked)
+    tried, won = counts(shots)
+    whole = explained(
+        asked.game.season,
+        shots.season,
+        shots.five,
+        shots.shooter,
+        shots.in_transition,
+        tried,
+        won,
+        k=fits.penalty_of(asked),
+        last_season_weight=asked.tuned(LAST_SEASON_WEIGHT),
+    )
+    if whole is None:
+        return _NO_EFFECTS
     return Effects(
-        {int(player): float(effects[first_defender + at]) for at, player in enumerate(defenders)},
-        {int(player): float(defended[at]) for at, player in enumerate(defenders)},
-        int(counts(shots)[0].sum()),
+        {int(player): float(whole.defender_effects[at]) for at, player in enumerate(whole.defenders)},
+        {int(player): float(whole.defended[at]) for at, player in enumerate(whole.defenders)},
+        whole.attempts,
     )
 
 
@@ -154,11 +242,14 @@ def _fitted(asked: Asked, counts: Callable[[_Shots], tuple[np.ndarray, np.ndarra
     return asked.known.weekly((*key, asked.tuned(LAST_SEASON_WEIGHT)), lambda: _fit(asked, counts))
 
 
-def _given(asked: Asked, name: str, fitted: Effects) -> Iterator[Value]:
-    """The weight the model gives the five's effects, and the effect of every player on either
-    roster. A player the fit didn't see has none: 0, with a sample of the penalty alone."""
+def _given(asked: Asked, name: str, fitted: Effects, *, at_the_rim: bool = False) -> Iterator[Value]:
+    """The weight the model gives the five's effects, at the rim how much each protector after the
+    strongest counts, and the effect of every player on either roster. A player the fit didn't see
+    has none: 0, with a sample of the penalty alone."""
     k = fits.penalty_of(asked)
     yield asked.value(LINEUP_WEIGHT, asked.tuned(LINEUP_WEIGHT))
+    if at_the_rim:
+        yield asked.value(REST_WEIGHT, asked.tuned(REST_WEIGHT))
     if not fitted.attempts:
         return
     for team_id, player_id in asked.known.rows(queries.ROSTERS_OF, [asked.game.game_id]):
@@ -183,7 +274,7 @@ def _makes_at_the_rim(shots: _Shots) -> tuple[np.ndarray, np.ndarray]:
     return shots.clean_at_rim, shots.made_at_rim
 
 
-@feature("D1", tuned=(LAST_SEASON_WEIGHT, LINEUP_WEIGHT))
+@feature("D1", tuned=(LAST_SEASON_WEIGHT, LINEUP_WEIGHT, REST_WEIGHT))
 def rim_deterrence(asked: Asked) -> Iterator[Value]:
     """Rim deterrence (D1): what a defender on the floor does to the share of the opponents'
     two-point attempts that are at the rim.
@@ -195,13 +286,14 @@ def rim_deterrence(asked: Asked) -> Iterator[Value]:
     defended, last season's counted for less, and k.
 
     The game has ``lineup_weight``, how much of the five defenders' effects, added up, the
-    possession model moves the shooter's own chance by. An effect is missing before the league has
-    taken a two.
+    possession model moves the shooter's own chance by, and ``rest_weight``, how much each rim
+    protector after the strongest counts in that sum (F4). An effect is missing before the league
+    has taken a two.
     """
-    yield from _given(asked, "rim_deterrence", _fitted(asked, _twos_at_the_rim))
+    yield from _given(asked, "rim_deterrence", _fitted(asked, _twos_at_the_rim), at_the_rim=True)
 
 
-@feature("D2", tuned=(LAST_SEASON_WEIGHT, LINEUP_WEIGHT))
+@feature("D2", tuned=(LAST_SEASON_WEIGHT, LINEUP_WEIGHT, REST_WEIGHT))
 def rim_accuracy_allowed(asked: Asked) -> Iterator[Value]:
     """Rim accuracy allowed (D2): what a defender on the floor does to the opponents' accuracy at
     the rim.
@@ -212,10 +304,10 @@ def rim_accuracy_allowed(asked: Asked) -> Iterator[Value]:
     shooter and the five defenders, pulled toward nothing by k attempts. The sample is the
     attempts at the rim he defended, last season's counted for less, and k.
 
-    The game has ``lineup_weight``, as D1 has. An effect is missing before the league has taken a
-    shot at the rim.
+    The game has ``lineup_weight`` and ``rest_weight``, as D1 has. An effect is missing before the
+    league has taken a shot at the rim.
     """
-    yield from _given(asked, "rim_accuracy_allowed", _fitted(asked, _makes_at_the_rim))
+    yield from _given(asked, "rim_accuracy_allowed", _fitted(asked, _makes_at_the_rim), at_the_rim=True)
 
 
 @feature("D5", tuned=(LAST_SEASON_WEIGHT, LINEUP_WEIGHT))

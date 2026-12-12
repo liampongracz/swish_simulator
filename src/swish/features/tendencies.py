@@ -1,10 +1,12 @@
-"""Group E of the catalog at stage 2: what a team does whoever is on the floor. So far E1, pace,
-E2, transition frequency, E3, crashing the glass, and E5, the team's foul tendency.
+"""Group E of the catalog at stage 2: what a team does whoever is on the floor. E1, pace, E2,
+transition frequency, E3, crashing the glass, E4, the shot profile a defense allows, and E5, the
+team's foul tendency.
 
 The design is in the Features tab, under "E. Team tendencies", and in the Possession model tab,
 where the first draw of a chance is how long it takes. The choices it left open are in
 docs/decisions/2026-12-11-pace-and-transition.md, for E3 in
-docs/decisions/2026-12-11-crashing-the-glass.md and for E5 in
+docs/decisions/2026-12-11-crashing-the-glass.md, for E4 in
+docs/decisions/2026-12-12-the-shot-profile-allowed.md and for E5 in
 docs/decisions/2026-12-11-the-team-foul-tendency.md.
 
 - **E1, pace**: how many seconds a team's possessions take from their start to the end of their
@@ -24,6 +26,9 @@ count. They are refitted each Monday on the games before it.
 - **E3, crashing the glass**: how much more often a team's offense gets a rebounded miss than
   its players' own rebounding shares give, and how much more often its defense lets the other
   team get one. It is fitted the same way on what the players' shares leave over in each game.
+- **E4, the shot profile a defense allows**: how much more often the attempts against a team's
+  defense are threes, and the twos against it at the rim, than the shooters' own effects and the
+  five defenders' give. Fitted the same way on what the players leave over in each game.
 - **E5, the team's foul tendency**: how much more often a team's defense is charged with a
   shooting foul on a try, and with a foul that isn't on a shot in a chance, than its defenders'
   own rates give. Fitted the same way on what the defenders' rates leave over in each game.
@@ -40,7 +45,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from swish.features import fits, other_fouls, queries, shares
+from swish.features import defenders, fits, other_fouls, queries, shares
 from swish.features.context import Value
 from swish.features.define import Asked, feature
 from swish.features.known import refit_day
@@ -68,6 +73,16 @@ A_GAME_OF_ALL_CHANCES = 110.0
 # For E5 a defender's rate of fouls over the window is pulled toward the league's by this many
 # tries, or chances, of the opponents while he was on the floor, as D7's k has it.
 _OWN_FOUL_K = 800.0
+# How many field goal attempts a team takes in a usual game, garbage time left out, and how many of
+# them are twos.
+A_GAME_OF_ATTEMPTS = 85.0
+A_GAME_OF_TWOS = 50.0
+# For E4 what the players explain is one fit for each, as D5's and D1's are: a defender pulled
+# toward nothing by the attempts, or twos, that those start from, and last season's attempts
+# counted for half.
+_THREES_K = 3000.0
+_RIM_K = 2000.0
+_LAST_SEASON_SHOTS = 0.5
 
 
 @dataclass(frozen=True)
@@ -379,9 +394,115 @@ def crashing(asked: Asked) -> Iterator[Value]:
     yield from _given(asked, fitted, "league_rebounds_beyond", names)
 
 
-# E5: the team's foul tendency.
-
 Beyond = dict[tuple[str, int], tuple[float, int]]
+
+
+# E4: the shot profile a defense allows.
+
+
+def _shots_beyond_of(
+    season: int,
+    games: list[str],
+    teams: np.ndarray,
+    seasons: np.ndarray,
+    five: np.ndarray,
+    shooter: np.ndarray,
+    in_transition: np.ndarray,
+    tried: np.ndarray,
+    won: np.ndarray,
+    k: float,
+) -> Beyond | None:
+    """How far one kind of attempt was from what the shooter and the five defenders give, added up
+    for each game and team with the ball, in log odds at the league's rate, and what it is over."""
+    whole = defenders.explained(
+        season, seasons, five, shooter, in_transition, tried, won, k=k, last_season_weight=_LAST_SEASON_SHOTS
+    )
+    if whole is None or not 0 < whole.chance < 1:
+        return None
+    chance = 1.0 / (1.0 + np.exp(-whole.odds(five, shooter, in_transition)))
+    left = (won - tried * chance) / (whole.chance * (1.0 - whole.chance))
+    total: defaultdict[tuple[str, int], list[float]] = defaultdict(lambda: [0.0, 0.0])
+    for game_id, team_id, beyond, over in zip(
+        games, teams.tolist(), left.tolist(), tried.tolist(), strict=True
+    ):
+        if over:
+            total[game_id, int(team_id)][0] += beyond
+            total[game_id, int(team_id)][1] += over
+    return {key: (beyond, int(over)) for key, (beyond, over) in total.items()} or None
+
+
+def shots_beyond(asked: Asked) -> tuple[Beyond | None, Beyond | None]:
+    """For each team's field goal attempts in each game the fit reads, by the game and that team:
+    how far the log odds that an attempt was a three were from what the shooter and the five
+    defenders on the floor give, added up, and how many attempts they were added up over. Then the
+    same for whether a two was at the rim, over the twos. Either is None before the league has had
+    one.
+
+    What the players give is one regression for each, as D5's and D1's are: the shooter's effect,
+    the five defenders' and one for a chance in transition, over this season's attempts and last
+    season's, these counted for half. A defender is pulled toward nothing by the attempts D5 and D1
+    start from. What is left over is turned into log odds at the league's rate.
+    """
+    season = asked.game.season
+
+    def read() -> tuple[Beyond | None, Beyond | None]:
+        rows = asked.known.rows(
+            queries.SHOTS_DEFENDED_BY_GAME,
+            [season - SEASONS + 1, season, refit_day(asked.cutoff), *garbage_time_rule()],
+        )
+        if not rows:
+            return None, None
+        games = [str(row[1]) for row in rows]
+        counted = np.array([(row[0], *row[2:]) for row in rows], dtype=np.int64).reshape(len(rows), 12)
+        seasons, teams, five, shooter = counted[:, 0], counted[:, 1], counted[:, 2:7], counted[:, 7]
+        in_transition = counted[:, 8].astype(bool)
+        attempts, threes, at_rim = counted[:, 9], counted[:, 10], counted[:, 11]
+        shared = (season, games, teams, seasons, five, shooter, in_transition)
+        return (
+            _shots_beyond_of(*shared, attempts, threes, _THREES_K),
+            _shots_beyond_of(*shared, attempts - threes, at_rim, _RIM_K),
+        )
+
+    return asked.known.weekly(("shots beyond the players", season), read)
+
+
+def _fit_shots(asked: Asked) -> tuple[_Fitted, _Fitted]:
+    threes, rim = shots_beyond(asked)
+    return (
+        _Fitted({}, 0) if threes is None else _fit_counted(asked, threes, A_GAME_OF_ATTEMPTS),
+        _Fitted({}, 0) if rim is None else _fit_counted(asked, rim, A_GAME_OF_TWOS),
+    )
+
+
+@feature("E4", tuned=(OFFSEASON_GAMES, WEIGHT))
+def shot_profile(asked: Asked) -> Iterator[Value]:
+    """The shot profile a defense allows (E4): how much more often the attempts against a team's
+    defense are threes, and its opponents' twos at the rim, than the shooters and the five
+    defenders on the floor give, against an average opponent.
+
+    Each team has ``threes_beyond``, what it adds to the log odds that an attempt against it is a
+    three, and ``rim_beyond``, what it adds to the log odds that a two against it is at the rim.
+    Each is on top of what the shooter's own mix and the five defenders' effects give (D5, D1).
+    One regression for each over every team's games gives them, as pace's does: what the players
+    left over in a game is the league's, plus the defense's effect, plus one for the team with the
+    ball, the effects pulled toward zero by k games. The effect of the team with the ball is fitted
+    so that a defense isn't charged with the shot profile of the offenses it met, and isn't given:
+    the shooters' own mixes have it.
+
+    A game counts by its recency and by its attempts, 85 of them as one game, or by its twos, 50
+    as one. Each team's number has the league's in it, and the game has ``league_threes_beyond``
+    and ``league_rim_beyond``, which are what the players leave over across the league and are
+    near 0. The game also has ``weight``, how much of a team's effect the possession model uses. A
+    team with no game in the window is at the league's, and everything but the weight is missing
+    before the league has taken a shot.
+    """
+    threes, rim = fits.fitted_once(asked, _fit_shots)
+    yield asked.value(WEIGHT, asked.tuned(WEIGHT))
+    yield from _of_the_defense(asked, threes, "league_threes_beyond", "threes_beyond")
+    yield from _of_the_defense(asked, rim, "league_rim_beyond", "rim_beyond")
+
+
+# E5: the team's foul tendency.
 
 
 def fouls_beyond(asked: Asked) -> tuple[Beyond | None, Beyond | None]:

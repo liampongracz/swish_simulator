@@ -6,6 +6,7 @@ import pytest
 
 from swish.features import Context, Value
 from swish.features.context import make_value
+from swish.features.defenders import REST_WEIGHT
 from swish.features.offense import turnover_rate_of
 from swish.features.shares import LINEUP_WEIGHT
 from swish.features.tables import Given
@@ -175,6 +176,45 @@ def test_the_five_move_where_a_shot_comes_from_and_whether_it_goes_in_at_the_rim
     )
     assert against.tries(rates, usual, 1, FIVE) == pytest.approx(draws.tries(rates, 1))
     assert against.makes(rates, usual, 1, RIM, FIVE) == pytest.approx(0.65)
+
+
+def test_rim_protection_counts_the_strongest_in_full_and_the_rest_by_its_weight() -> None:
+    # Two who keep shots away from the rim, one who lets them in, and two with no effect.
+    effects = (-0.1, 0.05, -0.3, 0.0, -0.2)
+    assert against.protection(effects, 1.0) == pytest.approx(-0.55)
+    assert against.protection(effects, 0.5) == pytest.approx(-0.3 + 0.5 * (-0.2 - 0.1) + 0.05)
+    assert against.protection(effects, 0.0) == pytest.approx(-0.25)
+    # With nobody who protects the rim, the effects add up whatever the weight.
+    assert against.protection((0.1, 0.0, 0.2, 0.0, 0.0), 0.3) == pytest.approx(0.3)
+    # Each weight is read from the context, D1's for the rim and D2's for the make there, and held
+    # to 0 to 1.
+    held = context(
+        *EFFECTS,
+        make_value("D1", REST_WEIGHT, number=0.5),
+        make_value("D2", REST_WEIGHT, number=1.5),
+        defender(6, "D1", "rim_deterrence", -0.3),
+        defender(7, "D1", "rim_deterrence", -0.2),
+        defender(8, "D1", "rim_deterrence", 0.1),
+        defender(6, "D2", "rim_accuracy_allowed", -0.25),
+        defender(7, "D2", "rim_accuracy_allowed", -0.05),
+    )
+    rates, given = offense(held), defense(held)
+    assert rates is not None and given is not None
+    assert (given.rim_rest, given.rim_make_rest) == (0.5, 1.0)
+    assert against.rim_deterrence(given, FIVE) == pytest.approx(-0.3 - 0.1 + 0.1)
+    assert against.rim_accuracy_allowed(given, FIVE) == pytest.approx(-0.3)
+    alone = draws.zones(rates, 1)
+    moved = against.zones(rates, given, 1, FIVE)
+    twos, twos_alone = moved[0] + moved[1] + moved[2], alone[0] + alone[1] + alone[2]
+    assert log_odds(moved[0] / twos) == pytest.approx(log_odds(alone[0] / twos_alone) - 0.3)
+    # Without the weights in the context, the effects add up.
+    without = defense(
+        context(
+            *EFFECTS, defender(6, "D1", "rim_deterrence", -0.3), defender(7, "D1", "rim_deterrence", -0.2)
+        )
+    )
+    assert without is not None and (without.rim_rest, without.rim_make_rest) == (1.0, 1.0)
+    assert against.rim_deterrence(without, FIVE) == pytest.approx(-0.5)
 
 
 def test_a_context_without_an_effect_leaves_its_draw_alone() -> None:

@@ -61,6 +61,7 @@ from swish.backtest.draws import (
     REBOUND,
     REBOUNDER,
     REBOUNDS,
+    RESTS,
     RIM_AGAINST,
     ROLE_PRIORS,
     STEALER,
@@ -84,6 +85,7 @@ from swish.backtest.draws import (
     registry_of,
     walk_draws,
     walk_draws_each,
+    with_rest,
     with_role_priors,
 )
 from swish.backtest.entry import (
@@ -154,6 +156,10 @@ from swish.backtest.scoring import (
     signed_error,
     squared_error,
 )
+from swish.backtest.shot_profile import FEATURES as SHOT_PROFILE_FEATURES
+from swish.backtest.shot_profile import RIM_OF_TWOS as TEAM_RIM
+from swish.backtest.shot_profile import THREES as TEAM_THREES
+from swish.backtest.shot_profile import shot_profile_registry, walk_shot_profile, walk_shot_profile_each
 from swish.backtest.sizes import BANDS as SIZE_BANDS
 from swish.backtest.sizes import FEATURES as SIZE_FEATURES
 from swish.backtest.sizes import SIZES, Rebounded, sizes_registry, walk_sizes, walk_sizes_each
@@ -1678,6 +1684,83 @@ def _fouls_scored(
         typer.echo(_against(words, scored.by[other][place], ".2f"))
 
 
+@app.command("shot-profile")
+def shot_profile_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score the shot profile a defense allows: does a team keep shooters off the line, or away
+    from the rim, more than its defenders give?
+
+    This is step 2.3b of the possession model for the shot zone. For each finished regular season
+    game from --from to --to, the rates of a chance, the defenders' three-point and rim deterrence
+    (D5, D1) and the shot profile allowed (E4) are built from what was known at the run's cutoff.
+    The game is then scored twice: with the shooter's own mix moved by the five defenders alone,
+    and with what the defending team adds to them.
+
+    Threes allowed is whether each attempt was a three, and twos at the rim allowed whether each
+    two was at the rim, each by log loss. The feature is kept where the teams' numbers are better
+    in 95 percent of resamples of the game dates.
+
+    A second table sets what was expected against what happened, by how far the defending team
+    was expected to move it. An attempt with other than five listed on defense is left out, with
+    heaves and garbage time.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    registry = shot_profile_registry(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        scored = walk_shot_profile(db, start, end, _run(run), registry, holdout=holdout)
+    typer.echo(
+        f"Scored the shot profile allowed in {scored.games:,} games on {scored.dates:,} dates, {start} to "
+        f"{end}, each game as known at the {scored.run} run."
+    )
+    typer.echo(
+        f"{TEAM_THREES} is whether each attempt was a three, and {TEAM_RIM} whether each two was at the "
+        "rim, by log loss. With the five defenders alone and with what the defending team adds to them. "
+        "Lower is better:"
+    )
+    for name in scored.names:
+        compared = scored.draws[name].compared()
+        if compared is None:
+            typer.echo(f"  {name:<26}nothing to score.")
+            continue
+        typer.echo(
+            f"  {name:<26}{compared.rows:>9,} scored. Players alone {compared.old:.4f}, with the teams "
+            f"{compared.new:.4f}: {compared.difference:+.4f} ({compared.low:+.4f} to {compared.high:+.4f} "
+            f"in 90% of resamples of the dates). Better in {compared.wins:.1%} of them."
+        )
+    typer.echo(
+        "What was expected under each and what happened, by how far the defending team was expected to "
+        "move it:"
+    )
+    heading = f"{'rows':>10}{'players':>10}{'teams':>10}{'happened':>10}"
+    for name, what, bands in zip(
+        scored.names,
+        (
+            "the share of attempts that were threes, a row an attempt",
+            "the share of twos at the rim, a row a two",
+        ),
+        scored.bands,
+        strict=True,
+    ):
+        typer.echo(f" {name}, {what}:")
+        typer.echo(f"  {'':<26}{heading}")
+        for place in range(len(bands) + 1):
+            words = _apart(bands, place, "points", "below", "above", 100.0)
+            typer.echo(_against(words, scored.by[name][place], ".1%"))
+    typer.echo(
+        f"{scored.without_numbers:,} games had no league number to start from and "
+        f"{scored.without_chances:,} had no attempt loaded."
+    )
+
+
 @app.command("referees")
 def referees_command(
     context: typer.Context,
@@ -1768,6 +1851,8 @@ DRAW_NAMES = {
     "handling": HANDLING,
     "team-shooting-fouls": TEAM_SHOOTING_FOULS,
     "team-other-fouls": TEAM_OTHER_FOULS,
+    "team-threes": TEAM_THREES,
+    "team-rim": TEAM_RIM,
     "crew-shooting-fouls": CREW_SHOOTING_FOULS,
     "crew-other-fouls": CREW_OTHER_FOULS,
 }
@@ -1783,6 +1868,8 @@ _TENDENCY_SCORES = {
     TEAM_SHOOTING_FOULS: "Log loss on whether a try drew a shooting foul, with what the defending team adds",
     TEAM_OTHER_FOULS: "The loss of a count on the fouls not on a shot a team drew, with what the "
     "defending team adds",
+    TEAM_THREES: "Log loss on whether an attempt was a three, with what the defending team adds",
+    TEAM_RIM: "Log loss on whether a two was at the rim, with what the defending team adds",
     CREW_SHOOTING_FOULS: "Log loss on whether a try drew a shooting foul, with what the crew adds",
     CREW_OTHER_FOULS: "The loss of a count on the fouls not on a shot a team drew, with what the crew adds",
 }
@@ -1802,6 +1889,8 @@ _WITH_THE_TEAMS: dict[
     HANDLING: (("C11",), HANDLING_FEATURES, walk_handling_each),
     TEAM_SHOOTING_FOULS: (("E5",), TEAM_FOUL_FEATURES, walk_team_fouls_each),
     TEAM_OTHER_FOULS: (("E5",), TEAM_FOUL_FEATURES, walk_team_fouls_each),
+    TEAM_THREES: (("E4",), SHOT_PROFILE_FEATURES, walk_shot_profile_each),
+    TEAM_RIM: (("E4",), SHOT_PROFILE_FEATURES, walk_shot_profile_each),
     CREW_SHOOTING_FOULS: (("G5",), REFEREE_FEATURES, walk_referees_each),
     CREW_OTHER_FOULS: (("G5",), REFEREE_FEATURES, walk_referees_each),
 }
@@ -2859,6 +2948,65 @@ def role_priors_command(
     )
 
 
+@app.command("rim-protection")
+def rim_protection_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score rim protection (F4): does a second rim protector help less than the first?
+
+    The five defenders' effects at the rim (D1 on whether a two is at the rim, D2 on whether a
+    shot there goes in) are fitted as adding up. With diminishing returns the strongest protector
+    of a five counts in full and each other one by a weight below 1, D1's and D2's rest_weight.
+
+    This walks the finished regular season games from --from to --to once, each player given his
+    own rates as known at the run's cutoff, and scores the shot zone and the make at the rim
+    against the five with each rest weight of 1, 0.75, 0.5, 0.25 and 0. For each it prints the
+    log loss against the effects added up, which is 1, and the difference with the dates
+    resampled. A weight is kept only where it lowers the log loss in 95% of resamples; the best of
+    each draw is D1's and D2's rest_weight.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    registry = registry_of(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        every = walk_draws_each(
+            db,
+            start,
+            end,
+            _run(run),
+            [registry],
+            holdout=holdout,
+            defenses=[with_rest(rest) for rest in RESTS],
+        )
+    added, *others = every
+    typer.echo(
+        f"Scored the five on defense in {added.games:,} games on {added.dates:,} dates, {start} to {end}, "
+        f"each as known at the {added.run} run, with each rim protector after the strongest counted "
+        f"{', '.join(f'{rest:g}' for rest in RESTS[:-1])} and {RESTS[-1]:g} times."
+    )
+    typer.echo("Log loss with the five in, against their effects added up (1). Lower is better:")
+    for draw, read_by in ((ZONE_AGAINST, "D1"), (MAKE_AGAINST, "D2")):
+        rows = added.draws[draw].rows
+        typer.echo(f"  {draw}, over {sum(rows.values()):,}, {read_by}'s rest_weight:")
+        for rest, changed in zip(RESTS[1:], others, strict=True):
+            compared = compare_sums(changed.draws[draw].players, added.draws[draw].players, rows)
+            if compared is None:
+                continue
+            typer.echo(
+                f"    {rest:<5g} {compared.new:.5f} against {compared.old:.5f}: {compared.difference:+.5f} "
+                f"({compared.low:+.5f} to {compared.high:+.5f} in 90% of resamples of the dates). "
+                f"Better in {compared.wins:.1%} of them."
+            )
+    typer.echo(f"{added.without_defense:,} games had no defender's rate.")
+
+
 def _with_the_five(version: str, compared: Compared) -> str:
     """One line of a score with a part of the five on offense in, against the score without."""
     return (
@@ -2967,7 +3115,9 @@ _STAGE_2: tuple[tuple[str, Callable[..., None]], ...] = (
     ("other-fouls", other_fouls_command),
     ("lineups", lineups_command),
     ("role-priors", role_priors_command),
+    ("rim-protection", rim_protection_command),
     ("crashing", crashing_command),
+    ("shot-profile", shot_profile_command),
     ("creation", creation_command),
     ("lineup-pace", lineup_pace_command),
     ("referees", referees_command),
@@ -2989,9 +3139,9 @@ def stage_2_command(
     """Run every backtest of stage 2, one after another, each as its own command would.
 
     They are draws, tendencies, rotation, benching, fouls, closing, other-fouls, lineups,
-    role-priors, crashing, creation, lineup-pace and referees, in that order and each over --from
-    to --to. Each one's output is printed under a line with its name, with the
-    minutes it took. One that stops says why, and the rest still run, so one start gives the
+    role-priors, rim-protection, crashing, shot-profile, creation, lineup-pace and referees, in
+    that order and each over --from to --to. Each one's output is printed under a line with its
+    name, with the minutes it took. One that stops says why, and the rest still run, so one start gives the
     whole of stage 2 to read. The last line says how many ran to the end.
 
     To keep the output, send it to a file as well as the screen:
