@@ -79,6 +79,8 @@ def made_up_models(seed: int = 7) -> tuple[Offense, Shares, Defense]:
         rim_weight=0.9,
         rim_make_weight=0.7,
         three_weight=0.5,
+        rim_rest=0.4,
+        rim_make_rest=0.6,
     )
     return rates, given, defended
 

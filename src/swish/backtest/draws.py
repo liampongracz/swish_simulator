@@ -54,8 +54,8 @@ context would.
 
 import math
 from collections import defaultdict
-from collections.abc import Hashable, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Hashable, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
@@ -120,6 +120,9 @@ FEATURES = (
 )
 # The features with a role prior to switch: docs/decisions/2026-12-11-the-role-prior-of-a-chance.md.
 ROLE_PRIORS = ("C2", "C4", "C5", "C8", "C9", "C10", "D3", "D4", "D6", "D7")
+# How much each rim protector after the strongest counts (F4), as `swish backtest rim-protection`
+# scores it: 1 is the five's effects added up.
+RESTS = (1.0, 0.75, 0.5, 0.25, 0.0)
 # What a try was worth, in words, for the draws shown by it, and the one line of free throws.
 WORTH = {2: "twos", 3: "threes"}
 EVERY = "every one"
@@ -191,6 +194,16 @@ def with_role_priors(features: FeaturesSettings, on: bool = True) -> FeaturesSet
         for feature_id in ROLE_PRIORS
     }
     return features.model_copy(update={"features": features.features | changed})
+
+
+def with_rest(rest: float) -> Callable[[Defense], Defense]:
+    """What a five's rates become with each rim protector after the strongest counted ``rest`` times,
+    at the rim and for the make there (F4)."""
+
+    def changed(given: Defense) -> Defense:
+        return replace(given, rim_rest=rest, rim_make_rest=rest)
+
+    return changed
 
 
 def registry_of(features: FeaturesSettings, keep: Sequence[str] = FEATURES) -> Registry:
@@ -594,9 +607,12 @@ def walk_draws_each(
     *,
     season_types: Sequence[str] = REGULAR_SEASON,
     holdout: bool = False,
+    defenses: Sequence[Callable[[Defense], Defense]] = (),
 ) -> list[Drawn]:
     """Score the draws on every chance of the finished games from ``first`` to ``last``, date by
-    date, each game from its context at the run's cutoff, once under each registry.
+    date, each game from its context at the run's cutoff, once under each registry. With
+    ``defenses``, under one registry, only the five on defense are scored, once with the
+    defenders' rates changed by each of them.
 
     ``db`` is a connection from ``swish.db.read_copy``. Each registry is one from ``registry_of``,
     or any that builds the features the draws read. The registries share one reader, so what
@@ -617,7 +633,9 @@ def walk_draws_each(
         if tip_at is not None:
             by_date[game_date][cutoff_of(run, game_date, tip_at)].append(game_id)
 
-    every = [Drawn(run) for _ in registries]
+    if defenses and len(registries) != 1:
+        raise BacktestError("The five on defense are changed under one registry, not several.")
+    every = [Drawn(run) for _ in (defenses or registries)]
     fits: dict[Hashable, Any] = {}
     garbage_time = (GARBAGE_TIME_MARGIN, REGULATION_SECONDS - GARBAGE_TIME_SECONDS_LEFT)
     for game_date in sorted(by_date):
@@ -640,20 +658,33 @@ def walk_draws_each(
         with Known(db, after) as known:
             played = known.rows(queries.CHANCES_PLAYED, [games, *garbage_time])
         seen = {game_id for game_id, *_ in played}
-        for drawn, under in zip(every, rates, strict=True):
-            for game_id, five, defense, *chance in played:
-                mine, given, defended = under[game_id]
-                credits = queries.CHANCE_COLUMNS + queries.CREDIT_COLUMNS
-                if mine is not None:
-                    score_chance(drawn, game_date, mine, five, *chance[: queries.CHANCE_COLUMNS])
-                if given is not None:
-                    player_id, end_type, _, zone = chance[:4]
-                    credited = chance[queries.CHANCE_COLUMNS : credits]
-                    score_credits(
-                        drawn, game_date, given, five, defense, player_id, end_type, zone, *credited
-                    )
-                if defended is not None:
-                    score_defense(drawn, game_date, mine, defended, defense, *chance[:8], *chance[credits:])
+        credits = queries.CHANCE_COLUMNS + queries.CREDIT_COLUMNS
+        if defenses:
+            [under] = rates
+            for drawn, changed in zip(every, defenses, strict=True):
+                for game_id, _, defense, *chance in played:
+                    mine, _, defended = under[game_id]
+                    if defended is not None:
+                        score_defense(
+                            drawn, game_date, mine, changed(defended), defense, *chance[:8], *chance[credits:]
+                        )
+        else:
+            for drawn, under in zip(every, rates, strict=True):
+                for game_id, five, defense, *chance in played:
+                    mine, given, defended = under[game_id]
+                    if mine is not None:
+                        score_chance(drawn, game_date, mine, five, *chance[: queries.CHANCE_COLUMNS])
+                    if given is not None:
+                        player_id, end_type, _, zone = chance[:4]
+                        credited = chance[queries.CHANCE_COLUMNS : credits]
+                        score_credits(
+                            drawn, game_date, given, five, defense, player_id, end_type, zone, *credited
+                        )
+                    if defended is not None:
+                        score_defense(
+                            drawn, game_date, mine, defended, defense, *chance[:8], *chance[credits:]
+                        )
+        for drawn, under in zip(every, rates * len(every) if defenses else rates, strict=True):
             drawn.games += len(games)
             drawn.dates += 1
             drawn.without_rates += sum(mine is None for mine, _, _ in under.values())

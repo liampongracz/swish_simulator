@@ -18,6 +18,7 @@ from swish.features.queries import (
     AN_OTHER_FOUL,
     ENDED_BY_SOMEBODY,
     IN_TRANSITION,
+    RIM,
     SHOT_ZONES,
     WON_IN_PLAY,
     clean_by_zone,
@@ -530,6 +531,31 @@ TRIES_PLAYED = f"""
         AND chance.player_id IS NOT NULL
         AND chance.shot_value IN (2, 3)
         AND len(chance.defense_player_ids) = 5
+        AND {counted("$2", "$3")}
+    GROUP BY ALL
+    ORDER BY ALL
+"""
+
+# The shot profile a defense allows. Run through the feature builder's reader, opened the day after
+# the games, as CHANCES_PLAYED is. The field goal attempts of the games named, by who took them and
+# who defended: the game, the team on defense, the five defenders from the lowest id up, the
+# shooter, whether the chance was in transition, the attempts, how many were threes and how many
+# were at the rim. A chance with other than five listed on defense is left out, with heaves and
+# garbage time, as E4 leaves them out. The parameters are the games, and the margin and the seconds
+# of the garbage-time rule.
+SHOTS_PLAYED = f"""
+    SELECT
+        chance.game_id, chance.defense_team_id, list_sort(chance.defense_player_ids),
+        chance.player_id, {IN_TRANSITION},
+        count(*),
+        count(*) FILTER (chance.shot_value = 3),
+        count(*) FILTER (chance.zone = '{RIM}')
+    FROM known_chances AS chance
+    WHERE chance.game_id IN (SELECT unnest($1))
+        AND {A_SHOT}
+        AND chance.player_id IS NOT NULL
+        AND {one_of("chance.zone", SHOT_ZONES)}
+        AND len(list_distinct(chance.defense_player_ids)) = 5
         AND {counted("$2", "$3")}
     GROUP BY ALL
     ORDER BY ALL
