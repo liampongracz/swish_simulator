@@ -5,8 +5,9 @@ shot is from and whether it goes in, each from the player's own rate. These are 
 design left open. The code is in `swish.features.offense`, `swish.models.draws` and
 `swish.backtest.draws`.
 
-**Nothing here has been run on real seasons yet.** Every k and half-life is a starting value. What
-to run is at the end.
+**On 2024-25 the players' rates beat the league's on all four draws**, each in every resample, so
+the four features are kept. Every k and half-life is still a starting value. The numbers, and what
+they say to tune, are at the end.
 
 ## What is built
 
@@ -39,8 +40,11 @@ then. The leak check has a rule for `core.possessions` and `core.chances`, as it
 - **A made shot through a foul is an attempt for the mix and not for accuracy.** The simulator
   draws the zone before the foul, so the mix is of every attempt that has a zone. It then draws
   the make of a fouled shot from its own rate (C5, step 2.2b), so C3 is of the attempts left alone.
-- **A fouled miss is in no zone.** The feed gives it a zone in four seasons of six, and this one
-  doesn't have it. The design counts shooting fouls by the shot's value for that reason, in C5.
+- **A fouled miss is in no zone's count.** The feed gives it a zone in some seasons and not in
+  others, so the mix and the accuracy leave it out in all of them. The design counts shooting
+  fouls by the shot's value for that reason, in C5, and step 2.2b puts the fouled misses back into
+  the zones a simulated shot is drawn from:
+  [shooting fouls and free throws](2026-12-11-shooting-fouls-and-free-throws.md).
 - **Transition** is a chance that began with the defense's rebound or a live turnover and ended
   within 8 seconds, as E2 has it.
 
@@ -145,11 +149,63 @@ uv run swish backtest draws --from 2024-10-22 --to 2025-04-13
 ```
 
 The leak check should say no feature changed, with rows of `core.possessions` and `core.chances`
-among what it took out. The backtest should show the players' rates below the league's on all four
-draws. Usage and shot mix should win by the most, since players differ most in them, and accuracy
-by the least. If the make draw is no better than the league's, the k of the zones is the first thing
-to try.
+among what it took out. The backtest should show the players' rates below the league's on the four
+draws of this step. Usage and shot mix should win by the most, since players differ most in them,
+and accuracy by the least. If the make draw is no better than the league's, the k of the zones is
+the first thing to try.
 
-Still to do in step 2.2a: tune each half-life and k by this score on 2022-23 to 2024-25, which needs
-`swish backtest tune` to score a draw, and score points against stage 1 once the simulator reads
+## On 2024-25
+
+Run 2026-12-10 at the pre-tip cutoff on 1,230 games, with feature set `fs_c9e23d00ad7b`. The leak
+check at stage 2 found no leak: 39,016 values came out the same all three times, with 475,945 rows
+of `core.possessions` and 547,835 of `core.chances` among what it took out.
+
+| Draw | Scored | League | Players | Difference, with 90% of resamples | Better in |
+| --- | --- | --- | --- | --- | --- |
+| Who ends it | 262,892 | 1.6391 | 1.5962 | -0.0429 (-0.0442 to -0.0416) | 100.0% |
+| Turnover | 261,111 | 0.4542 | 0.4503 | -0.0040 (-0.0044 to -0.0036) | 100.0% |
+| Shot zone | 211,278 | 1.5042 | 1.3674 | -0.1368 (-0.1390 to -0.1346) | 100.0% |
+| Make or miss | 205,977 | 0.6611 | 0.6589 | -0.0023 (-0.0025 to -0.0020) | 100.0% |
+
+Every game had its rates and its chances, and no chance was left out of who ended it.
+
+**Kept: C1, C2, C3 and C8.** Each is better on its draw in 95 percent of resamples, which is the
+design's bar. Shot mix wins by the most and accuracy by the least, as expected.
+
+What was expected against what happened says where the starting values are off:
+
+- **Usage is close in every band and a little short at the ends.** Players given 30 percent or
+  more averaged 32.8 and ended 33.5, and those given under 10 percent averaged 9.0 and ended 9.6.
+  Between them no band is off by more than 0.3 points. A slightly smaller k is the first thing to
+  try.
+- **Shot mix lags the league's drift.** The players' mix gave the rim 28.5 percent and it took
+  28.0, and midrange 10.5 against 9.9, with the paint and the threes under by the same amount
+  between them.
+  The league's own mix over two seasons is further off the same way. A shorter half-life, or a
+  smaller `prior_k`, is what to try.
+- **Turnovers with a steal came in above both**: 7.4 percent, against 7.2 from the players' rates
+  and 7.0 from the league's.
+- **Accuracy runs high above the break**: 35.9 percent given and 35.3 made, where the league's
+  rate gave 35.5. The other four zones are within 0.5 points. The zone's k, and whether the other
+  zones of its kind should move its prior, are what to try.
+
+## Tuning
+
+`swish backtest tune` scores one draw under each setting of one feature's numbers with `--draw`,
+by the players' log loss, and compares the best with the registry's by resampling the dates. The
+settings share one walk, so what doesn't depend on the numbers is read once. These are the first
+to try, on the three development seasons, each for what the table above says:
+
+```
+uv run swish backtest tune C3 --from 2022-10-18 --to 2025-04-13 --draw make --set above_break_three_k=300,1200 --set nearby=0,1
+uv run swish backtest tune C2 --from 2022-10-18 --to 2025-04-13 --draw zone --half-life 15,40 --k 30,120
+uv run swish backtest tune C1 --from 2022-10-18 --to 2025-04-13 --draw who --k 100,400
+uv run swish backtest tune C8 --from 2022-10-18 --to 2025-04-13 --draw turnover --k 75,300
+```
+
+Each setting costs about what `swish backtest draws` does for the same dates, and usage costs the
+most, as each k is a fit across the league every week. A setting is changed in the registry only
+where it is better in nearly every resample and its neighbours agree with it.
+
+Still to do in step 2.2a: run these, and score points against stage 1 once the simulator reads
 these rates.

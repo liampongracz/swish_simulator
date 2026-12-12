@@ -9,7 +9,23 @@ Fractions are kept out of the statements, as in the feature builder: each return
 come out the same whatever order DuckDB's threads finish in, and the Python that reads them divides.
 """
 
-from swish.features.queries import ENDED_BY_SOMEBODY, IN_TRANSITION, counted, was_available
+from swish.features.queries import (
+    A_FIRST_CHANCE,
+    A_REBOUND,
+    A_SHOT,
+    A_TRY,
+    AN_OFFENSIVE_FOUL,
+    AN_OTHER_FOUL,
+    ENDED_BY_SOMEBODY,
+    IN_TRANSITION,
+    SHOT_ZONES,
+    WON_IN_PLAY,
+    clean_by_zone,
+    counted,
+    fouls_counted,
+    one_of,
+    was_available,
+)
 
 # The harness.
 
@@ -244,22 +260,307 @@ NIGHTS_PLAYED = f"""
     ORDER BY game.game_date, game.tip_at, game.game_id, line.team_id, line.player_id
 """
 
+# The rotations that were played. This statement is run through the feature builder's reader, opened
+# the day after the games, as the draws' is. It gives every stint of the regulation of the games
+# named, in the order they were played: the game, the home team and the visitor, when the stint
+# started and ended in seconds from the tip, and the two fives. The parameters are the games and the
+# seconds of regulation.
+ROTATIONS_PLAYED = """
+    SELECT
+        stints.game_id, games.home_team_id, games.away_team_id, stints.start_seconds, stints.end_seconds,
+        stints.home_player_ids, stints.away_player_ids
+    FROM known_stints AS stints
+    JOIN known_games AS games ON games.game_id = stints.game_id
+    WHERE stints.game_id IN (SELECT unnest($1)) AND stints.start_seconds < $2
+    ORDER BY stints.game_id, stints.seq
+"""
+
+# The score as those games were played, through the same reader: when each possession of regulation
+# began, in seconds from the tip, and the home team's margin then. The parameters are the same.
+MARGINS_PLAYED = """
+    SELECT DISTINCT
+        game_id, possession_start_seconds,
+        CASE WHEN is_home_offense THEN start_margin ELSE -start_margin END AS home_margin
+    FROM known_chances
+    WHERE game_id IN (SELECT unnest($1)) AND possession_start_seconds < $2
+    ORDER BY game_id, possession_start_seconds, home_margin
+"""
+
+# The personal fouls of those games' regulation, through the same reader, in the order they were
+# called: the game, the team and the player charged, the period, and the seconds from the tip. The
+# parameters are the same.
+FOULS_PLAYED = """
+    SELECT game_id, team_id, player_id, period, elapsed_seconds
+    FROM known_fouls
+    WHERE game_id IN (SELECT unnest($1)) AND elapsed_seconds <= $2 AND period <= 4
+    ORDER BY game_id, order_number, action_number
+"""
+
+# The fouls that aren't on a shot. Through the same reader, opened the day after the games, so that
+# what such a foul is and what is left out are said once, in swish.features.queries. Every chance of
+# the games named, heaves and garbage time left out, whoever ended it or nobody, in the order they
+# were played: the game, the team with the ball, the five on offense and the five on defense, and
+# whether it ended at the line with no shooting foul. The parameters are the games, and the margin
+# and the seconds of the garbage-time rule.
+OTHER_CHANCES_PLAYED = f"""
+    SELECT
+        chance.game_id, chance.offense_team_id, chance.offense_player_ids, chance.defense_player_ids,
+        chance.end_type = 'free_throws' AND NOT chance.is_shooting_foul
+    FROM known_chances AS chance
+    WHERE chance.game_id IN (SELECT unnest($1))
+        AND {counted("$2", "$3")}
+    ORDER BY chance.chance_id
+"""
+
+# And the fouls not on a shot of the same games, garbage time left out, in the order they were
+# called: the game, the team with the ball, the two fives, who was charged and who drew it. The
+# parameters are the same.
+OTHER_FOULS_PLAYED = f"""
+    SELECT
+        foul.game_id, foul.offense_team_id, foul.offense_player_ids, foul.defense_player_ids,
+        foul.player_id, foul.drawn_player_id
+    FROM known_fouls AS foul
+    WHERE foul.game_id IN (SELECT unnest($1))
+        AND {AN_OTHER_FOUL}
+        AND {fouls_counted("$2", "$3")}
+    ORDER BY foul.game_id, foul.order_number, foul.action_number
+"""
+
+# And every personal foul of the same games by its kind, garbage time and all: how many there
+# were, and how many were shooting fouls, fouls not on a shot, offensive fouls and double fouls. The
+# rest are the offense's own that aren't offensive fouls, or in no possession. The parameter is the
+# games.
+FOUL_KINDS_PLAYED = f"""
+    SELECT
+        count(*),
+        count(*) FILTER (foul.sub_type = 'shooting'),
+        count(*) FILTER ({AN_OTHER_FOUL}),
+        count(*) FILTER ({AN_OFFENSIVE_FOUL}),
+        count(*) FILTER (foul.sub_type = 'double_personal')
+    FROM known_fouls AS foul
+    WHERE foul.game_id IN (SELECT unnest($1))
+"""
+
+# The player's night. Through the same reader, opened the day after the games. How many chances each
+# player ended with each five he was on the floor in, in the games named, as the usage fit counts
+# them: the game, the five on offense, the player and the count. The parameters are the games, and
+# the margin and the seconds of the garbage-time rule.
+ENDED_BY_FIVES_PLAYED = f"""
+    SELECT chance.game_id, chance.offense_player_ids, chance.player_id, count(*)
+    FROM known_chances AS chance
+    WHERE chance.game_id IN (SELECT unnest($1))
+        AND len(chance.offense_player_ids) = 5
+        AND chance.player_id IS NOT NULL
+        AND {ENDED_BY_SOMEBODY}
+        AND {counted("$2", "$3")}
+    GROUP BY chance.game_id, chance.offense_player_ids, chance.player_id
+    ORDER BY chance.game_id, chance.offense_player_ids, chance.player_id
+"""
+
+# And each player's field goal attempts that drew no foul in the same games: the game, the player,
+# and for each zone his attempts and how many went in. The parameters are the same.
+CLEAN_SHOTS_PLAYED = f"""
+    SELECT
+        chance.game_id, chance.player_id,
+        {clean_by_zone()}
+    FROM known_chances AS chance
+    WHERE chance.game_id IN (SELECT unnest($1))
+        AND {A_SHOT}
+        AND NOT chance.is_shooting_foul
+        AND chance.player_id IS NOT NULL
+        AND {one_of("chance.zone", SHOT_ZONES)}
+        AND {counted("$2", "$3")}
+    GROUP BY chance.game_id, chance.player_id
+    ORDER BY chance.game_id, chance.player_id
+"""
+
+# The five on offense. Through the feature builder's reader, opened at a walk's first cutoff: how
+# many chances each five had ended together on offense before the walk's first date, in the seasons
+# named, counted as CHANCES_PLAYED counts them. The five is sorted. The parameters are the first
+# season and the last, the walk's first date, and the margin and the seconds of the garbage-time
+# rule.
+FIVES_TOGETHER = f"""
+    SELECT list_sort(chance.offense_player_ids), count(*)
+    FROM known_chances AS chance
+    WHERE chance.season BETWEEN $1 AND $2
+        AND chance.season_type <> 'preseason'
+        AND chance.game_date < $3
+        AND len(chance.offense_player_ids) = 5
+        AND {ENDED_BY_SOMEBODY}
+        AND {counted("$4", "$5")}
+    GROUP BY 1
+    ORDER BY 1
+"""
+
 # The draws of a chance. This one statement is run through the feature builder's reader, opened the
 # day after the games, and names its view of the chances: who ended a chance, what a transition
 # chance is and what is left out are then said once, in swish.features.queries, for the rates and
 # for what they are scored on. It gives every chance of the games named that somebody ended, heaves
-# and garbage time left out, in the order they were played: the game, the five on offense, who ended
-# it, how, the kind of turnover, the zone, whether the shot went in, whether it drew a shooting foul
-# and whether the chance was in transition. The parameters are the games, and the margin and the
-# seconds of the garbage-time rule.
+# and garbage time left out, in the order they were played: the game, the five on offense and the
+# five on defense, and then CHANCE_COLUMNS of the chance itself: who ended it, how, the kind of
+# turnover, the zone, whether the shot went in, whether it drew a shooting foul, whether the chance
+# was in transition, what the shot was worth, and the free throws taken and made. After them is who
+# was credited beside a shooter, CREDIT_COLUMNS of them: who assisted, who blocked, the type of
+# rebound and who got it. Last are the two defenders credited against the player with the ball:
+# who stole it and who was charged with the foul.
+# The parameters are the games, and the margin and the seconds of the garbage-time rule.
+CHANCE_COLUMNS = 10
+CREDIT_COLUMNS = 4
 CHANCES_PLAYED = f"""
     SELECT
-        chance.game_id, chance.offense_player_ids, chance.player_id, chance.end_type,
-        chance.turnover_type, chance.zone, chance.is_made, chance.is_shooting_foul,
-        {IN_TRANSITION}
+        chance.game_id, chance.offense_player_ids, chance.defense_player_ids, chance.player_id,
+        chance.end_type, chance.turnover_type, chance.zone, chance.is_made, chance.is_shooting_foul,
+        {IN_TRANSITION}, chance.shot_value, chance.fta, chance.ftm,
+        chance.assist_player_id, chance.block_player_id, chance.rebound_type, chance.rebound_player_id,
+        chance.steal_player_id, chance.foul_player_id
     FROM known_chances AS chance
     WHERE chance.game_id IN (SELECT unnest($1))
         AND {ENDED_BY_SOMEBODY}
         AND {counted("$2", "$3")}
     ORDER BY chance.chance_id
+"""
+
+# The tendencies of a team. Run through the feature builder's reader, opened the day after the games,
+# as CHANCES_PLAYED is, so that what a first chance is and what transition is are said once. For
+# each team in each game named: the team it played, the first chances of its possessions, the
+# seconds they took between them, how many began with the ball won in play, and how many of those
+# were in transition. The parameter is the games.
+FIRST_CHANCES_PLAYED = f"""
+    SELECT
+        chance.game_id, chance.offense_team_id, chance.defense_team_id,
+        count(*),
+        sum(chance.end_seconds - chance.start_seconds),
+        count(*) FILTER ({WON_IN_PLAY}),
+        count(*) FILTER ({IN_TRANSITION})
+    FROM known_chances AS chance
+    WHERE chance.game_id IN (SELECT unnest($1))
+        AND {A_FIRST_CHANCE}
+    GROUP BY chance.game_id, chance.offense_team_id, chance.defense_team_id
+    ORDER BY chance.game_id, chance.offense_team_id
+"""
+
+# Crashing the glass. Run through the feature builder's reader, opened the day after the games, as
+# CHANCES_PLAYED is. The rebounded misses of the games named, by who was on the floor: the game,
+# the team on offense and the team on defense, the five on offense and the five on defense, each
+# from the lowest id up, how many misses were rebounded and how many of them went to the offense,
+# to a player or to the team. A miss with other than five listed on a side is left out, with heaves
+# and garbage time. The parameters are the games, and the margin and the seconds of the
+# garbage-time rule.
+REBOUNDS_PLAYED = f"""
+    SELECT
+        chance.game_id, chance.offense_team_id, chance.defense_team_id,
+        list_sort(chance.offense_player_ids), list_sort(chance.defense_player_ids),
+        count(*),
+        count(*) FILTER (chance.rebound_type IN ('offensive', 'team_offensive'))
+    FROM known_chances AS chance
+    WHERE chance.game_id IN (SELECT unnest($1))
+        AND {A_REBOUND}
+        AND len(chance.offense_player_ids) = 5
+        AND len(chance.defense_player_ids) = 5
+        AND {counted("$2", "$3")}
+    GROUP BY ALL
+    ORDER BY ALL
+"""
+
+# Lineup pace. Run through the feature builder's reader, opened the day after the games, as
+# FIRST_CHANCES_PLAYED is. The first chances of the games named, by who had the ball: the game, the
+# team on offense and the team on defense, the five on offense from the lowest id up, how many
+# first chances they had and the seconds those took between them. A chance with other than five
+# listed on offense is left out. The parameter is the games.
+FIRST_CHANCES_BY_FIVES_PLAYED = f"""
+    SELECT
+        chance.game_id, chance.offense_team_id, chance.defense_team_id,
+        list_sort(chance.offense_player_ids),
+        count(*),
+        sum(chance.end_seconds - chance.start_seconds)
+    FROM known_chances AS chance
+    WHERE chance.game_id IN (SELECT unnest($1))
+        AND {A_FIRST_CHANCE}
+        AND len(chance.offense_player_ids) = 5
+    GROUP BY ALL
+    ORDER BY ALL
+"""
+
+# Rebounding size. Run through the feature builder's reader, opened the day after the games: how
+# many chances each five ended together on offense in the games named, counted as FIVES_TOGETHER
+# counts them, so that a walk can keep that count up as it goes. The five is sorted. The parameters
+# are the games, and the margin and the seconds of the garbage-time rule.
+FIVES_PLAYED = f"""
+    SELECT list_sort(chance.offense_player_ids), count(*)
+    FROM known_chances AS chance
+    WHERE chance.game_id IN (SELECT unnest($1))
+        AND len(chance.offense_player_ids) = 5
+        AND {ENDED_BY_SOMEBODY}
+        AND {counted("$2", "$3")}
+    GROUP BY 1
+    ORDER BY 1
+"""
+
+# Ball handling. Run through the feature builder's reader, opened the day after the games: how
+# many chances each player ended with each five he was on offense in, in the games named, counted
+# as FIVES_PLAYED counts them: the game, the five as it is listed, the player and the count. The
+# parameters are the games, and the margin and the seconds of the garbage-time rule.
+ENDED_BY_FIVES_PLAYED = f"""
+    SELECT chance.game_id, chance.offense_player_ids, chance.player_id, count(*)
+    FROM known_chances AS chance
+    WHERE chance.game_id IN (SELECT unnest($1))
+        AND len(chance.offense_player_ids) = 5
+        AND chance.player_id IS NOT NULL
+        AND {ENDED_BY_SOMEBODY}
+        AND {counted("$2", "$3")}
+    GROUP BY ALL
+    ORDER BY ALL
+"""
+
+# The team's foul tendency. Run through the feature builder's reader, opened the day after the
+# games. The tries of the games named, by who took them against whom: the game, the team on
+# defense, its five from the lowest id up, the shooter and what the try was worth, how many such
+# tries there were and how many drew a shooting foul. A try with other than five listed on defense
+# is left out, with heaves and garbage time. The parameters are the games, and the margin and the
+# seconds of the garbage-time rule.
+TRIES_PLAYED = f"""
+    SELECT
+        chance.game_id, chance.defense_team_id, list_sort(chance.defense_player_ids),
+        chance.player_id, chance.shot_value,
+        count(*),
+        count(*) FILTER (chance.is_shooting_foul)
+    FROM known_chances AS chance
+    WHERE chance.game_id IN (SELECT unnest($1))
+        AND {A_TRY}
+        AND chance.player_id IS NOT NULL
+        AND chance.shot_value IN (2, 3)
+        AND len(chance.defense_player_ids) = 5
+        AND {counted("$2", "$3")}
+    GROUP BY ALL
+    ORDER BY ALL
+"""
+
+# And every chance of the same games, whoever ended it or nobody, by the two fives on the floor:
+# the game, the team with the ball and the team on defense, the five on offense and the five on
+# defense, and how many chances they played. A chance with other than five listed on a side is left
+# out. The parameters are the same.
+CHANCES_BY_FIVES_PLAYED = f"""
+    SELECT
+        chance.game_id, chance.offense_team_id, chance.defense_team_id,
+        list_sort(chance.offense_player_ids), list_sort(chance.defense_player_ids),
+        count(*)
+    FROM known_chances AS chance
+    WHERE chance.game_id IN (SELECT unnest($1))
+        AND len(chance.offense_player_ids) = 5
+        AND len(chance.defense_player_ids) = 5
+        AND {counted("$2", "$3")}
+    GROUP BY ALL
+    ORDER BY ALL
+"""
+
+# And how many fouls not on a shot each team drew in each of the same games, garbage time left
+# out: the game, the team with the ball and the count. The parameters are the same.
+OTHER_FOULS_DRAWN_PLAYED = f"""
+    SELECT foul.game_id, foul.offense_team_id, count(*)
+    FROM known_fouls AS foul
+    WHERE foul.game_id IN (SELECT unnest($1))
+        AND {AN_OTHER_FOUL}
+        AND {fouls_counted("$2", "$3")}
+    GROUP BY ALL
+    ORDER BY ALL
 """

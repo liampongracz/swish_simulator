@@ -360,6 +360,135 @@ def logistic(
     return {term: round(float(effect), DECIMALS) + 0.0 for term, effect in zip(terms, effects, strict=True)}
 
 
+# How many rows of a wide fit are added to its curvature at a time. It bounds the memory used.
+_WIDE_CHUNK = 50_000
+
+
+def logistic_wide(
+    places: np.ndarray, successes: np.ndarray, trials: np.ndarray, pull: np.ndarray
+) -> np.ndarray:
+    """Fit a chance to counted rows, as ``logistic`` does, where the rows are many and each has
+    only a few of the terms: the log odds of a success in a row are the sum of the effects of the
+    terms it has, each pulled toward zero by its penalty.
+
+    ``places`` has a row for each observation and, across it, the places of the terms the row has
+    among ``pull``, the penalty of each term. A place below 0 is no term. A row has no term twice.
+    The rows are never laid out as a matrix of every term, so two seasons of shots, each with a
+    shooter and five defenders among a thousand players, fit in memory. The effects come back in
+    the order of ``pull``, kept to ``DECIMALS`` places.
+
+    Raises FeatureError if the rows differ in number, a row has more successes than trials or
+    fewer than none, a place is past the terms, or a penalty is not above 0.
+    """
+    won, tried = np.asarray(successes, dtype=float), np.asarray(trials, dtype=float)
+    pull = np.asarray(pull, dtype=float)
+    if places.ndim != 2 or not len(places) == len(won) == len(tried):
+        raise FeatureError(
+            f"logistic_wide was handed {len(places)} rows of places, {len(won)} successes and "
+            f"{len(tried)} trials. It takes one of each for each row."
+        )
+    if np.any(won < 0) or np.any(won > tried):
+        raise FeatureError(
+            "logistic_wide was handed a row with more successes than trials, or fewer than none."
+        )
+    terms = len(pull)
+    if np.any(pull <= 0) or (places.size and int(places.max()) >= terms):
+        raise FeatureError(
+            "logistic_wide was handed a penalty that is not above 0, or a place past its terms. Every "
+            "term has a penalty."
+        )
+    if not terms:
+        return np.zeros(0)
+    has = places >= 0
+    at = np.where(has, places, 0)
+
+    def odds_at(effects: np.ndarray) -> np.ndarray:
+        summed: np.ndarray = np.where(has, effects[at], 0.0).sum(axis=1)
+        return summed
+
+    def likelihood(effects: np.ndarray) -> float:
+        odds = odds_at(effects)
+        return float(np.sum(won * odds - tried * np.logaddexp(0.0, odds)) - 0.5 * np.sum(pull * effects**2))
+
+    effects = np.zeros(terms)
+    for _ in range(_NEWTON_STEPS):
+        chance = np.exp(-np.logaddexp(0.0, -odds_at(effects)))
+        missed = (won - tried * chance)[:, None] * has
+        slope = np.bincount(at.ravel(), weights=missed.ravel(), minlength=terms) - pull * effects
+        weight = tried * chance * (1.0 - chance)
+        curve = np.zeros(terms * terms)
+        for start in range(0, len(at), _WIDE_CHUNK):
+            some, there = at[start : start + _WIDE_CHUNK], has[start : start + _WIDE_CHUNK]
+            pairs = some[:, :, None] * terms + some[:, None, :]
+            both = (there[:, :, None] & there[:, None, :]) * weight[start : start + _WIDE_CHUNK, None, None]
+            curve += np.bincount(pairs.ravel(), weights=both.ravel(), minlength=terms * terms)
+        # Every term is pulled, so the curvature can be solved outright, which is far quicker for
+        # a thousand players than the smallest numbers that fit.
+        curved = curve.reshape(terms, terms) + np.diag(pull)
+        try:
+            step = np.linalg.solve(curved, slope)
+        except np.linalg.LinAlgError:
+            step = np.linalg.lstsq(curved, slope, rcond=None)[0]
+        # A full step can overshoot where a term never succeeded, so it is halved until it gains.
+        size, here = 1.0, likelihood(effects)
+        while likelihood(effects + size * step) < here and size > 1e-6:
+            size /= 2
+        moved = np.clip(effects + size * step, -_MOST_ODDS, _MOST_ODDS)
+        change, effects = float(np.max(np.abs(moved - effects))), moved
+        if change < 1e-10:
+            break
+    rounded: np.ndarray = np.round(effects, DECIMALS) + 0.0
+    return rounded
+
+
+def linear_wide(places: np.ndarray, values: np.ndarray, weights: np.ndarray, pull: np.ndarray) -> np.ndarray:
+    """Fit a number to weighted rows where the rows are many and each has only a few of the terms,
+    as ``logistic_wide`` fits a chance: a row's number is the sum of the effects of the terms it
+    has, each pulled toward zero by its penalty, and the squared misses are weighed by the rows'
+    weights.
+
+    ``places`` has a row for each observation and, across it, the places of the terms the row has
+    among ``pull``, the penalty of each term. A place below 0 is no term. A row has no term twice.
+    A term's penalty is in the weight's own unit: an effect read from rows of weight n, with
+    nothing else to explain them, keeps n over n + its penalty of itself. The effects come back in
+    the order of ``pull``, kept to ``DECIMALS`` places.
+
+    Raises FeatureError if the rows differ in number, a weight is below 0, a place is past the
+    terms, or a penalty is not above 0.
+    """
+    y, weight = np.asarray(values, dtype=float), np.asarray(weights, dtype=float)
+    pull = np.asarray(pull, dtype=float)
+    if places.ndim != 2 or not len(places) == len(y) == len(weight):
+        raise FeatureError(
+            f"linear_wide was handed {len(places)} rows of places, {len(y)} values and {len(weight)} "
+            "weights. It takes one of each for each row."
+        )
+    if np.any(weight < 0):
+        raise FeatureError("linear_wide was handed a row with a weight below 0.")
+    terms = len(pull)
+    if np.any(pull <= 0) or (places.size and int(places.max()) >= terms):
+        raise FeatureError(
+            "linear_wide was handed a penalty that is not above 0, or a place past its terms. Every "
+            "term has a penalty."
+        )
+    if not terms:
+        return np.zeros(0)
+    has = places >= 0
+    at = np.where(has, places, 0)
+    # The normal equations, added up a pair of a row's terms at a time.
+    crossed, summed = np.zeros(terms * terms), np.zeros(terms)
+    for one in range(places.shape[1]):
+        mine = np.where(has[:, one], weight, 0.0)
+        summed += np.bincount(at[:, one], weights=mine * y, minlength=terms)
+        for other in range(places.shape[1]):
+            both = np.where(has[:, other], mine, 0.0)
+            crossed += np.bincount(at[:, one] * terms + at[:, other], weights=both, minlength=terms * terms)
+    square = crossed.reshape(terms, terms)
+    square[np.diag_indices(terms)] += pull
+    effects: np.ndarray = np.round(np.linalg.solve(square, summed), DECIMALS)
+    return effects
+
+
 def own_effects(
     owners: Sequence[int],
     successes: Sequence[float],
@@ -414,6 +543,114 @@ def own_effects(
         if float(np.max(np.abs(step))) < 1e-10:
             break
     return {name: round(float(effect), DECIMALS) + 0.0 for name, effect in zip(names, effects, strict=True)}
+
+
+def slope(
+    along: np.ndarray, successes: np.ndarray, trials: np.ndarray, offsets: np.ndarray, k: float
+) -> float:
+    """Fit how the log odds of a success move with one number: the log odds in a row are the row's
+    offset plus a slope times the row's number of ``along``, and the slope is pulled toward zero
+    about as hard as ``k`` more trials saying it is zero.
+
+    A row is a group of ``trials`` alike in the offset and the number, of which ``successes``
+    succeeded. The penalty is k times the mean of p x (1 - p) x the number squared over the trials
+    at their offsets, so a slope read from n trials keeps about n over n + k of itself. The slope
+    comes back kept to ``DECIMALS`` places, and is 0 where the number doesn't vary.
+
+    Raises FeatureError if the arrays differ in length, a row has more successes than trials or
+    fewer than none, or k isn't above 0.
+    """
+    x, won, tried = (np.asarray(rows, dtype=float) for rows in (along, successes, trials))
+    offset = np.asarray(offsets, dtype=float)
+    if not len(x) == len(won) == len(tried) == len(offset):
+        raise FeatureError(
+            f"slope was handed {len(x)} numbers, {len(won)} successes, {len(tried)} trials and "
+            f"{len(offset)} offsets. It takes one of each for each row."
+        )
+    if np.any(won < 0) or np.any(won > tried):
+        raise FeatureError("slope was handed a row with more successes than trials, or fewer than none.")
+    if not k > 0:
+        raise FeatureError(f"slope was handed a k of {k:g}. It is above 0.")
+    total = float(tried.sum())
+    if total <= 0:
+        return 0.0
+
+    def bend_at(fitted: float) -> tuple[np.ndarray, float]:
+        chance = np.exp(-np.logaddexp(0.0, -(offset + fitted * x)))
+        return chance, float(np.sum(tried * chance * (1.0 - chance) * x * x))
+
+    _, flat = bend_at(0.0)
+    if flat <= 0:
+        return 0.0
+    pull = k * flat / total
+    fitted = 0.0
+    for _ in range(_NEWTON_STEPS):
+        chance, bend = bend_at(fitted)
+        step = (float(np.sum((won - tried * chance) * x)) - pull * fitted) / (bend + pull)
+        # The likelihood bends one way only, so a step held to a fixed size can't run away.
+        step = min(max(step, -_MOST_STEP), _MOST_STEP)
+        fitted += step
+        if abs(step) < 1e-10:
+            break
+    return round(fitted, DECIMALS) + 0.0
+
+
+def tilt(shares: np.ndarray, along: np.ndarray, counts: np.ndarray, k: float) -> float:
+    """Fit how a choice among a few leans with one number: in each row one of several is chosen,
+    each with a share to start from, and the chance of each is its share times e to the power of
+    a slope times its own number of ``along``, over the sum of that across the row. The slope is
+    pulled toward zero about as hard as ``k`` more choices saying it is zero.
+
+    ``shares``, ``along`` and ``counts`` each have a row for each group of choices alike and a
+    column for each thing that can be chosen: its share, its number, and how many times it was.
+    A row's shares needn't add to 1. The penalty is k times the mean, over the choices, of how far
+    the numbers in a row are spread under its shares, so a slope read from n choices keeps about n
+    over n + k of itself. The slope comes back kept to ``DECIMALS`` places, and is 0 where the
+    numbers don't vary within any row.
+
+    Raises FeatureError if the arrays differ in shape, a share isn't above 0, a count is below 0,
+    or k isn't above 0.
+    """
+    start, x, chosen = (np.asarray(rows, dtype=float) for rows in (shares, along, counts))
+    if not start.shape == x.shape == chosen.shape or start.ndim != 2:
+        raise FeatureError(
+            f"tilt was handed shares of shape {start.shape}, numbers of shape {x.shape} and counts of "
+            f"shape {chosen.shape}. It takes a row for each group and a column for each choice in all "
+            "three."
+        )
+    if np.any(start <= 0) or np.any(chosen < 0):
+        raise FeatureError("tilt was handed a share that isn't above 0, or a count below 0.")
+    if not k > 0:
+        raise FeatureError(f"tilt was handed a k of {k:g}. It is above 0.")
+    each = chosen.sum(axis=1)
+    total = float(each.sum())
+    if total <= 0:
+        return 0.0
+    logged = np.log(start)
+    happened = float((chosen * x).sum())
+
+    def lean_at(fitted: float) -> tuple[float, float]:
+        scores = logged + fitted * x
+        chance = np.exp(scores - scores.max(axis=1, keepdims=True))
+        chance /= chance.sum(axis=1, keepdims=True)
+        mean = (chance * x).sum(axis=1)
+        spread = (chance * x * x).sum(axis=1) - mean * mean
+        return float((each * mean).sum()), float((each * spread).sum())
+
+    _, flat = lean_at(0.0)
+    if flat <= 0:
+        return 0.0
+    pull = k * flat / total
+    fitted = 0.0
+    for _ in range(_NEWTON_STEPS):
+        expected, bend = lean_at(fitted)
+        step = (happened - expected - pull * fitted) / (bend + pull)
+        # The likelihood bends one way only, so a step held to a fixed size can't run away.
+        step = min(max(step, -_MOST_STEP), _MOST_STEP)
+        fitted += step
+        if abs(step) < 1e-10:
+            break
+    return round(fitted, DECIMALS) + 0.0
 
 
 def sample(weights: Sequence[float], k: float) -> float:

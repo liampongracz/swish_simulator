@@ -6,6 +6,7 @@ import random
 from datetime import date
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from swish.common import Paths
@@ -19,11 +20,13 @@ from swish.features.fits import (
     chance_of,
     games_before,
     left_out,
+    linear_wide,
     log_odds,
     logistic,
     own_effects,
     ridge,
     sample,
+    tilt,
     weights_by_game,
 )
 from swish.features.known import Known, refit_day
@@ -363,3 +366,99 @@ def test_the_effects_of_owners_refuse_what_cannot_be_a_fit() -> None:
         own_effects([1], [4], [3], [0.0], 50.0)
     with pytest.raises(FeatureError, match="a k of 0"):
         own_effects([1], [1], [3], [0.0], 0.0)
+
+
+def dense_ridge(places: np.ndarray, values: np.ndarray, weights: np.ndarray, pull: np.ndarray) -> np.ndarray:
+    """The same fit with every term laid out, for rows few enough to lay out."""
+    laid = np.zeros((len(places), len(pull)))
+    for row, terms in enumerate(places):
+        laid[row, terms[terms >= 0]] = 1.0
+    return np.asarray(
+        np.linalg.solve(laid.T @ (laid * weights[:, None]) + np.diag(pull), laid.T @ (weights * values))
+    )
+
+
+def test_the_wide_fit_of_a_number_is_the_fit_with_every_term_laid_out() -> None:
+    made_up = np.random.default_rng(5)
+    # Forty rows, each with one of three teams and two of six players, or one where the second
+    # place is no term.
+    team = made_up.integers(0, 3, 40)
+    pair = np.array([made_up.permutation(6)[:2] for _ in range(40)]) + 3
+    pair[::7, 1] = -1
+    places = np.column_stack([team, pair])
+    values, weights = made_up.normal(14.0, 3.0, 40), made_up.integers(1, 9, 40).astype(float)
+    pull = np.concatenate([np.full(3, 1e-6), np.full(6, 5.0)])
+    wide = linear_wide(places, values, weights, pull)
+    assert wide == pytest.approx(dense_ridge(places, values, weights, pull), abs=1e-6)
+    # The order of the rows changes nothing.
+    order = made_up.permutation(40)
+    assert linear_wide(places[order], values[order], weights[order], pull) == pytest.approx(wide, abs=1e-6)
+
+
+def test_a_term_of_the_wide_fit_keeps_n_over_n_and_its_penalty_of_what_its_rows_say() -> None:
+    # One term alone in every row: 30 rows' weight at 2.0, pulled by 10.
+    places = np.zeros((3, 1), dtype=np.int64)
+    values, weights = np.array([2.0, 2.0, 2.0]), np.array([5.0, 10.0, 15.0])
+    assert linear_wide(places, values, weights, np.array([10.0])) == pytest.approx([2.0 * 30 / 40])
+    # Hardly pulled, it is the weighted mean of its rows.
+    free = linear_wide(places, np.array([1.0, 2.0, 4.0]), weights, np.array([1e-9]))
+    assert free == pytest.approx([(5 + 20 + 60) / 30], abs=1e-6)
+    # No row at all leaves every term at nothing.
+    none = linear_wide(np.zeros((0, 2), dtype=np.int64), np.zeros(0), np.zeros(0), np.ones(3))
+    assert none == pytest.approx(np.zeros(3))
+
+
+def test_the_wide_fit_of_a_number_refuses_what_cannot_be_one() -> None:
+    one = np.array([[0]])
+    with pytest.raises(FeatureError, match="one of each for each row"):
+        linear_wide(one, np.array([1.0, 2.0]), np.array([1.0]), np.array([1.0]))
+    with pytest.raises(FeatureError, match="a weight below 0"):
+        linear_wide(one, np.array([1.0]), np.array([-1.0]), np.array([1.0]))
+    with pytest.raises(FeatureError, match="a place past its terms"):
+        linear_wide(np.array([[1]]), np.array([1.0]), np.array([1.0]), np.array([1.0]))
+    with pytest.raises(FeatureError, match="a penalty that is not above 0"):
+        linear_wide(one, np.array([1.0]), np.array([1.0]), np.array([0.0]))
+
+
+def test_a_tilt_finds_how_a_choice_among_a_few_leans_with_a_number() -> None:
+    made_up = np.random.default_rng(11)
+    # Two thousand groups of five with shares of their own, a number for each, and 40 choices in
+    # each group made with a lean of 0.8.
+    shares = made_up.uniform(0.5, 2.0, (2000, 5))
+    along = made_up.normal(0.0, 0.5, (2000, 5))
+    leaning = shares * np.exp(0.8 * along)
+    counts = np.array([made_up.multinomial(40, row / row.sum()) for row in leaning], dtype=float)
+    assert tilt(shares, along, counts, 1.0) == pytest.approx(0.8, abs=0.03)
+    # The same number for every one of a row leans nothing, whatever was chosen.
+    assert tilt(shares, np.ones((2000, 5)), counts, 1.0) == 0.0
+    # Choices made by the shares alone have no lean.
+    plain = np.array([made_up.multinomial(40, row / row.sum()) for row in shares], dtype=float)
+    assert tilt(shares, along, plain, 1.0) == pytest.approx(0.0, abs=0.03)
+    # The order of the rows and of the columns changes nothing.
+    rows, columns = made_up.permutation(2000), made_up.permutation(5)
+    mixed = tilt(shares[rows][:, columns], along[rows][:, columns], counts[rows][:, columns], 1.0)
+    assert mixed == pytest.approx(tilt(shares, along, counts, 1.0), abs=1e-6)
+
+
+def test_a_tilt_keeps_about_n_over_n_and_k_of_what_its_choices_say() -> None:
+    made_up = np.random.default_rng(12)
+    shares = np.ones((500, 5))
+    along = made_up.normal(0.0, 0.3, (500, 5))
+    leaning = np.exp(0.5 * along)
+    counts = np.array([made_up.multinomial(20, row / row.sum()) for row in leaning], dtype=float)
+    free = tilt(shares, along, counts, 1e-6)
+    # Ten thousand choices pulled by ten thousand keep about half, and no choice leaves nothing.
+    assert tilt(shares, along, counts, 10_000.0) == pytest.approx(free / 2, rel=0.05)
+    assert tilt(shares, along, np.zeros((500, 5)), 5.0) == 0.0
+
+
+def test_a_tilt_refuses_what_cannot_be_one() -> None:
+    one = np.ones((2, 5))
+    with pytest.raises(FeatureError, match="a row for each group and a column for each choice"):
+        tilt(one, np.ones((2, 4)), one, 5.0)
+    with pytest.raises(FeatureError, match="a share that isn't above 0"):
+        tilt(np.zeros((2, 5)), one, one, 5.0)
+    with pytest.raises(FeatureError, match="a count below 0"):
+        tilt(one, one, -one, 5.0)
+    with pytest.raises(FeatureError, match="a k of 0"):
+        tilt(one, one, one, 0.0)

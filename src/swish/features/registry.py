@@ -22,12 +22,25 @@ import duckdb
 from swish.common import FeatureSettings, FeaturesSettings, Paths
 from swish.features import availability as availability  # Each group's module marks its features.
 from swish.features import box_rates as box_rates
+from swish.features import closing as closing
+from swish.features import defenders as defenders
+from swish.features import fouls as fouls
 from swish.features import game_context as game_context
+from swish.features import handling as handling
+from swish.features import lineup_pace as lineup_pace
+from swish.features import lineups as lineups
 from swish.features import minutes as minutes
 from swish.features import offense as offense
+from swish.features import other_fouls as other_fouls
 from swish.features import player_profile as player_profile
 from swish.features import queries
+from swish.features import referees as referees
+from swish.features import rotations as rotations
+from swish.features import shares as shares
+from swish.features import sizes as sizes
+from swish.features import swings as swings
 from swish.features import team_strength as team_strength
+from swish.features import tendencies as tendencies
 from swish.features.define import Definition, defined
 from swish.features.errors import FeatureError
 from swish.features.known import VIEWS

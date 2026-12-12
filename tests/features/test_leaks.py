@@ -23,6 +23,7 @@ from tests.features.helpers import (
     LAKERS,
     NUGGETS,
     add_chance,
+    add_foul,
     add_game,
     add_injury_row,
     add_lineup_row,
@@ -31,6 +32,8 @@ from tests.features.helpers import (
     add_player,
     add_player_game,
     add_player_season,
+    add_player_stat,
+    add_referee,
     add_roster_spell,
     add_stint,
     database,
@@ -88,6 +91,9 @@ def paths(home: Path) -> Paths:
     for game_id in ("0022500610", GAME, "0022500630"):
         add_player_game(paths, game_id, STAYS, LAKERS)
     add_player_game(paths, "0022500610", LEAVES, LAKERS)
+    # What the cameras counted of the game the night before, and of the game itself.
+    add_player_stat(paths, "0022500610", STAYS, "touches", 60.0)
+    add_player_stat(paths, GAME, STAYS, "touches", 75.0)
     # A stint of the game the night before, and two of the game itself.
     add_stint(paths, "0022500610", 1, (1, 2, 3, 4, STAYS), (11, 12, 13, 14, 15))
     add_stint(paths, GAME, 1, (1, 2, 3, 4, STAYS), (21, 22, 23, 24, 25))
@@ -97,12 +103,18 @@ def paths(home: Path) -> Paths:
     add_chance(paths, GAME, 1, LAKERS, NUGGETS, STAYS, "made_fg", zone="midrange")
     add_chance(paths, GAME, 2, LAKERS, NUGGETS, STAYS, "turnover", turnover_type="live", stint=2)
     add_player_game(paths, "0022500630", ARRIVES, LAKERS)
+    # A foul of the game the night before, and one of the game itself.
+    add_foul(paths, "0022500610", 1, LAKERS, STAYS, 100.0)
+    add_foul(paths, GAME, 1, LAKERS, STAYS, 100.0)
 
     add_injury_row(paths, CUTOFF - timedelta(minutes=30), GAME, LAKERS, "James, LeBron", "questionable")
     add_injury_row(paths, CUTOFF, GAME, LAKERS, "James, LeBron", "probable")
     add_injury_row(paths, CUTOFF + SECOND, GAME, LAKERS, "James, LeBron", "out")
     add_lineup_row(paths, CUTOFF - timedelta(hours=1), GAME, LAKERS, STAYS)
     add_lineup_row(paths, CUTOFF + timedelta(hours=2), GAME, LAKERS, STAYS, "confirmed")
+    # The crew as the morning's page had it, and a change to it posted after the cutoff.
+    add_referee(paths, CUTOFF - timedelta(hours=8), GAME, 48, "crew_chief")
+    add_referee(paths, CUTOFF + timedelta(hours=1), GAME, 23, "crew_chief")
 
     new_year = eastern(date(2026, 1, 1), 9)
     add_roster_spell(paths, STAYS, LAKERS, new_year)
@@ -208,11 +220,15 @@ def test_the_check_forgets_what_was_learned_after_the_cutoff_table_by_table(path
         # the schedule, and is there however little was learned after the cutoff.
         Forgotten("core.team_games", gone=0, emptied=8),
         Forgotten("core.player_games", gone=3, emptied=0),
+        Forgotten("core.player_game_stats", gone=1, emptied=0),
         Forgotten("core.stints", gone=2, emptied=0),
         Forgotten("core.possessions", gone=2, emptied=0),
         Forgotten("core.chances", gone=2, emptied=0),
+        # The game's own foul.
+        Forgotten("core.events", gone=1, emptied=0),
         Forgotten("pregame.injury_reports", gone=1, emptied=0),
         Forgotten("pregame.lineups", gone=1, emptied=0),
+        Forgotten("pregame.referee_assignments", gone=1, emptied=0),
         Forgotten("ref.rosters", gone=1, emptied=1),
         Forgotten("model.overrides", gone=1, emptied=1),
         # The two lines of 2025-26, which had months to run.
@@ -227,10 +243,12 @@ def test_forgetting_takes_nothing_that_was_known_and_everything_that_was_not(pat
     for view in (
         "known_games",
         "known_player_games",
+        "known_player_stats",
         "known_stints",
         "known_chances",
         "known_injury_reports",
         "known_lineups",
+        "known_referees",
         "known_player_seasons",
     ):
         assert len(seen_later[view]) > len(known_then[view]), view
@@ -320,7 +338,7 @@ def test_with_no_games_named_the_check_takes_the_days_games_still_to_tip(paths: 
 def test_a_cutoff_after_everything_in_the_database_leaves_nothing_to_forget(paths: Paths) -> None:
     found = check(paths, read_registry(repo_registry()), MUCH_LATER, [])
     assert found.rows_forgotten == 0
-    assert checked(paths).rows_forgotten == 30
+    assert checked(paths).rows_forgotten == 33
 
 
 # Every table the reader reads has a rule.
@@ -341,10 +359,10 @@ def test_every_table_a_view_of_the_reader_reads_has_a_rule_or_a_reason(paths: Pa
 def test_a_view_of_a_table_with_no_rule_stops_the_check(
     paths: Paths, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    plant_view(monkeypatch, "known_events", "SELECT game_id FROM core.events")
+    plant_view(monkeypatch, "known_spells", "SELECT game_id FROM core.player_spells")
     with pytest.raises(
         FeatureError,
-        match=r"known_events reads core\.events, and the leak check has no rule for that table",
+        match=r"known_spells reads core\.player_spells, and the leak check has no rule for that table",
     ):
         checked(paths)
 
@@ -401,11 +419,14 @@ LEAKY_VIEWS = [
     # The rest the parser stored, worked out knowing which later games were postponed.
     ("core.team_games", "SELECT game_id FROM core.team_games WHERE rest_days IS NOT NULL"),
     ("core.player_games", "SELECT game_id FROM core.player_games"),
+    ("core.player_game_stats", "SELECT game_id FROM core.player_game_stats"),
     ("core.stints", "SELECT game_id FROM core.stints"),
     ("core.possessions", "SELECT game_id FROM core.possessions"),
     ("core.chances", "SELECT game_id FROM core.chances"),
+    ("core.events", "SELECT game_id FROM core.events"),
     ("pregame.injury_reports", "SELECT game_id FROM pregame.injury_reports"),
     ("pregame.lineups", "SELECT game_id FROM pregame.lineups"),
+    ("pregame.referee_assignments", "SELECT game_id FROM pregame.referee_assignments"),
     # A player whose arrival wasn't known yet, and one whose leaving wasn't.
     ("ref.rosters", "SELECT player_id FROM ref.rosters"),
     ("ref.rosters", "SELECT player_id FROM ref.rosters WHERE end_date IS NOT NULL"),

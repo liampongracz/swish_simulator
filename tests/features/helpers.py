@@ -2,6 +2,7 @@
 feature that exists only for one test."""
 
 import json
+import math
 import tomllib
 from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime, time, timedelta
@@ -179,6 +180,15 @@ def add_player_game(
         )  # fmt: skip
 
 
+def set_free_throws(paths: Paths, game_id: str, player_id: int, made: int, taken: int) -> None:
+    """Give one player's line in a game's box score its free throws made and taken."""
+    with visit(paths) as db:
+        db.execute(
+            "UPDATE core.player_games SET ftm = ?, fta = ? WHERE game_id = ? AND player_id = ?",
+            [made, taken, game_id, player_id],
+        )
+
+
 def add_box_line(
     paths: Paths,
     game_id: str,
@@ -214,6 +224,23 @@ def add_box_line(
                 threes, steals, blocks, turnovers, field_goals, free_throws, *_FROM,
             ],
         )  # fmt: skip
+
+
+def add_player_stat(
+    paths: Paths, game_id: str, player_id: int, name: str, value: float, group: str = "tracking"
+) -> None:
+    """Put one number of a player's tracking or hustle box score in the database, such as his
+    touches in a game."""
+    with visit(paths) as db:
+        db.execute(
+            """
+            INSERT INTO core.player_game_stats (
+                game_id, player_id, stat_group, stat_name, value, source, source_file_id,
+                parser_version, loaded_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [game_id, player_id, group, name, value, *_FROM],
+        )
 
 
 def add_player(
@@ -330,12 +357,28 @@ def add_chance(
     start_seconds: float = 0.0,
     seconds: float = 15.0,
     start_margin: int = 0,
+    shot_value: int | None = None,
+    fta: int = 0,
+    ftm: int = 0,
+    assist: int | None = None,
+    block: int | None = None,
+    rebound: str | None = None,
+    rebounder: int | None = None,
+    place: int = 1,
+    steal: int | None = None,
+    fouler: int | None = None,
 ) -> None:
     """Put one possession of one chance in the database, as the possession builder would: who ended
     it and how. ``stint`` is the ``seq`` of the stint on the floor, which ``add_stint`` puts there. A
-    shot is worth three from a zone whose name ends in three, and two from any other."""
+    shot is worth three from a zone whose name ends in three, and two from any other, unless
+    ``shot_value`` says what it was worth, as it must for a fouled three that missed and has no
+    zone. ``fta`` and ``ftm`` are the free throws taken and made. ``assist`` and ``block`` are who assisted
+    a make and who blocked a miss, ``rebound`` the type of rebound that followed and ``rebounder``
+    who got it, where a player did. ``place`` is the chance's place in its possession, which is past
+    1 for a chance after an offensive rebound. ``steal`` is who stole the ball of a turnover, and
+    ``fouler`` the defender charged with a shooting foul."""
     is_shot = end_type in ("made_fg", "missed_fg")
-    is_three = zone is not None and zone.endswith("three")
+    is_three = shot_value == 3 if shot_value is not None else zone is not None and zone.endswith("three")
     shot_value = (3 if is_three else 2) if is_shot or is_shooting_foul else None
     possession = f"{game_id}-{seq:03d}"
     with visit(paths) as db:
@@ -358,15 +401,56 @@ def add_chance(
             INSERT INTO core.chances (
                 chance_id, possession_id, game_id, stint_id, seq, start_seconds, end_seconds, start_type,
                 end_type, player_id, zone, shot_value, is_made, is_shooting_foul, turnover_type,
-                other_foul_actions, fta, ftm, is_sub_during_fts, is_heave, source, source_file_id,
-                parser_version, loaded_at
-            ) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, [], 0, 0, FALSE, ?, ?, ?, ?, ?)
+                other_foul_actions, fta, ftm, is_sub_during_fts, is_heave, assist_player_id,
+                block_player_id, rebound_type, rebound_player_id, steal_player_id, foul_player_id,
+                source, source_file_id, parser_version, loaded_at
+            ) VALUES (
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, [], ?, ?, FALSE, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                ?, ?
+            )
             """,
             [
-                f"{possession}-1", possession, game_id, f"{game_id}-{stint:03d}", start_seconds,
+                f"{possession}-{place}", possession, game_id, f"{game_id}-{stint:03d}", place, start_seconds,
                 start_seconds + seconds, start_type, end_type, player_id, zone, shot_value,
-                (end_type == "made_fg") if is_shot else None, is_shooting_foul, turnover_type, is_heave,
-                *_FROM,
+                (end_type == "made_fg") if is_shot else None, is_shooting_foul, turnover_type, fta, ftm,
+                is_heave, assist, block, rebound, rebounder, steal, fouler, *_FROM,
+            ],
+        )  # fmt: skip
+
+
+def add_foul(
+    paths: Paths,
+    game_id: str,
+    number: int,
+    team_id: int,
+    player_id: int | None,
+    elapsed_seconds: float,
+    *,
+    kind: str = "personal",
+    drawn: int | None = None,
+    possession: int | None = None,
+    stint: int | None = None,
+) -> None:
+    """Put one foul of a game in the database, as the event parser would: the action's number in
+    the game, who was charged and for which team, how long after the tip, and the kind of foul.
+    The period is the quarter that second is in, the last second of a quarter belonging to it.
+    ``drawn`` is who drew it. ``possession`` is the ``seq`` of the possession it was called in, as
+    ``add_chance`` numbers them, and ``stint`` the ``seq`` of the stint on the floor."""
+    period = min(max(math.ceil(elapsed_seconds / 720.0), 1), 4)
+    with visit(paths) as db:
+        db.execute(
+            """
+            INSERT INTO core.events (
+                game_id, action_number, order_number, period, clock_seconds, elapsed_seconds, team_id,
+                action_type, sub_type, qualifiers, player_id, foul_drawn_player_id, home_score,
+                away_score, possession_id, stint_id, source, source_file_id, parser_version, loaded_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'foul', ?, [], ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                game_id, number, number * 10, period, period * 720.0 - elapsed_seconds, elapsed_seconds,
+                team_id, kind, player_id, drawn,
+                None if possession is None else f"{game_id}-{possession:03d}",
+                None if stint is None else f"{game_id}-{stint:03d}", *_FROM,
             ],
         )  # fmt: skip
 
@@ -453,6 +537,31 @@ def add_lineup_row(
             ) VALUES (?, ?, ?, ?, ?, ?, ?, FALSE, ?, ?, ?, ?)
             """,
             [game_id, team_id, player_id, lineup_type, starter, active, known_at, *_FROM],
+        )
+
+
+def add_referee(
+    paths: Paths,
+    known_at: datetime,
+    game_id: str,
+    official_id: int | None,
+    role: str | None = "referee",
+    *,
+    name: str | None = None,
+    backfill: bool = False,
+) -> None:
+    """Put one official of one version of a game's crew in the database, as the referee page had
+    him. One the page named before his first game has no ID, and a crew copied from the box score
+    is ``backfill`` and has no roles."""
+    with visit(paths) as db:
+        db.execute(
+            """
+            INSERT INTO pregame.referee_assignments (
+                game_id, official_id, official_name_raw, jersey_num, role, known_at, is_backfill,
+                source, source_file_id, parser_version, loaded_at
+            ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [game_id, official_id, name or f"Official {official_id}", role, known_at, backfill, *_FROM],
         )
 
 

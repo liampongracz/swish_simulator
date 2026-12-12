@@ -113,9 +113,59 @@ Stage 2 has begun. What a feature fits across the league is given whole, as a ta
 `swish backtest templates` counts how often a team has enough rotations of its own that fit a game.
 Step 2.2a, player offense, is built: a player's usage strength, fitted across the league so that it
 doesn't depend on whom he played beside (C1), his turnovers for each chance he ends (C8), his shot
-mix by zone (C2) and his accuracy by zone (C3). `swish backtest draws` scores the four draws they
-start, by log loss on the chances of past games against the league's rates. It hasn't been run on
-real seasons yet.
+mix by zone (C2) and his accuracy by zone (C3). Step 2.2b adds the shooting fouls he draws and how
+often his fouled shot goes in (C5), and his free-throw accuracy (C7). Step 2.2c adds who is credited
+beside the shooter: how often a player's makes are assisted (C4), his assists for each make of a
+teammate (C9), his rebounds for each rebounded miss on offense (C10) and on defense (D6), and his
+blocks for each miss (D3), each counted over what he was on the floor for. `swish backtest draws`
+scores the ten draws they start, by log loss on the chances of past games against the league's
+rates. On 2024-25 the players' rates beat the league's on each of step 2.2a's four draws. Step 2.3a
+adds each team's pace on offense and on defense (E1) and how often it runs (E2), from which a
+chance's length is scaled for the two teams on the floor, and `swish backtest tendencies` scores
+them against the league's. Step 2.3b has its first part, crashing the glass (E3): how much more
+often a team gets a rebounded miss than its players' rebounding shares give, on offense and on
+defense, which moves the rebound draw and which `swish backtest crashing` scores, and its second, the
+team foul tendency (E5): how much more often a defense is charged with a shooting foul and with
+a foul not on a shot than its defenders' rates give, which `swish backtest team-fouls` scores. Step 2.5 has creation (F3) beside the usage load and spacing: what the passing around a
+player does to his turnovers and to whether his makes are assisted, which `swish backtest
+creation` scores, and rebounding size (F5): what the two fives' combined rebounding and their
+heights add to the players' own shares of a rebound, which `swish backtest sizes` scores. Step
+2.3 also has lineup pace (F8): what the five on offense add to how long a chance takes, beyond
+their team's pace, which `swish backtest lineup-pace` scores. Step 2.6a also has the referee
+crew (G5): what tonight's officials add to the shooting fouls and to the fouls not on a shot,
+beyond what the teams and the players would draw, which `swish backtest referees` scores. Step
+2.5 also has ball handling (C11): each player's touches from the tracking box scores, and how far
+the chances lean to the ball handlers of a five that is short of its usual touches, which `swish
+backtest handling` scores. Step 2.4a is the first of the five on defense: each defender's steals
+(D4) and the shooting fouls he commits (D7), which say who stole the ball and who was charged, and
+move the chance of a steal and of a shooting foul for the five on the floor. Step 2.4b adds what
+a defender does to where the opponents shoot from and to their shots at the rim: rim deterrence
+(D1), rim accuracy allowed (D2) and three-point deterrence (D5), each his effect in one regression
+of the league's shots on the shooter and the five defenders. The five's effects add up and move the
+shooter's own zone and his make at the rim. `swish backtest draws` scores the five on defense after
+its ten draws. Step 2.1a has its first part, the rotation templates: each team's past rotations
+on the half-minute grid and who comes on for whom (B13), weighed, edited for who is in uniform
+and fitted to each player's minutes, which `swish backtest rotation` scores on who is on the floor
+at each half minute. Step 2.1b is the blowouts: the league's table of when a team empties its
+bench, by side, margin and minutes left (B9), which the simulator reads at each half-minute step,
+with each team's rotations and minutes restated without garbage time so that it isn't counted
+twice. `swish backtest benching` scores it. Step 2.1c is foul trouble: the league's table of how
+often a player sits after each of his fouls, by period and time left (E6), from which the
+simulator benches a player until the next period and names his replacement. `swish backtest
+fouls` scores it. Step 2.1d is the closing five: the fives each team has closed its close finishes
+with and each player's share of them (B8), from which the simulator draws the five a team plays
+once a game is within five points inside the last five minutes, and in overtime. `swish backtest
+closing` scores it. Step 2.6a is the fouls that aren't on a shot: how often each player draws one
+(C6) and is charged with one (D7), from which the possession model draws whether a chance has one,
+who is charged and who drew it, so that foul trouble counts every personal foul. `swish backtest
+other-fouls` scores it. The first part of step 2.6b is the player's night: how far apart a
+player's nights are in usage and in accuracy beyond what chance alone produces (C13), from which
+the simulator gives each player one swing for a whole simulated game. `swish backtest swings`
+scores it. The first part of step 2.5 is the five on offense: what the usage load of a five (F1)
+and the spacing around a player (F2) do to his shot's zone, his makes and his turnovers, each
+set against what he usually has beside him. `swish backtest lineups` scores it. Steps 2.2b, 2.2c,
+2.3a, 2.4, 2.6a and the first parts of 2.5 and 2.6b haven't been run on real seasons yet, and nor
+have 2.1a to 2.1d.
 
 The backtest has its first slice (step FB4): it walks past dates one at a time, each projected from what
 was known at the cutoff, scores the naive references, and compares two versions by resampling game
@@ -396,7 +446,24 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish backtest references --from 2024-10-22 --to 2025-04-13` | Scores the naive references over those dates: each player's season average and last five games, and the league's average margin and total. Reads the working copy, so run `uv run swish db copy` first |
 | `uv run swish backtest baseline --from 2024-10-22 --to 2025-04-13` | Scores the baseline over those dates: so far each game's margin and total, a step at a time from the team anchors through the roster adjustment to rest, travel and altitude, against what happened, the league's average and the closing line. Reads the working copy too |
 | `uv run swish backtest availability --from 2024-10-22 --to 2025-04-13` | Scores each rostered player's chance of playing over those dates by log loss, a step at a time from one league rate to the full regression, with tables of the chances given against how often those players were available. Reads the working copy too |
-| `uv run swish backtest tune I1 --from 2022-10-18 --to 2025-04-13 --k 8,15,30` | Scores the baseline under each setting of one feature's numbers and lists them from the best. `--half-life` and `--set name=values` give the other numbers to try. Changes nothing |
+| `uv run swish backtest tune I1 --from 2022-10-18 --to 2025-04-13 --k 8,15,30` | Scores the baseline under each setting of one feature's numbers and lists them from the best. `--half-life` and `--set name=values` give the other numbers to try, and `--draw make` or another draw scores a draw of a chance in place of the baseline. Changes nothing |
+| `uv run swish backtest tendencies --from 2024-10-22 --to 2025-04-13` | Scores each team's pace on offense and on defense and how often it runs, built as known before each game, against the league's for every team: the seconds its possessions took by absolute error, and whether each possession won in play was in transition by log loss |
+| `uv run swish backtest rotation --from 2024-10-22 --to 2025-04-13` | Scores who is on the floor at each half minute from each team's rotation templates, built as known before each game for the players who were in uniform, against every step alike and against the same rotations as they were played, with the realism checks and how far the templates' minutes are from stage 1's |
+| `uv run swish backtest benching --from 2024-10-22 --to 2025-04-13` | Scores when a team empties its bench, each game followed along the margin it was played to: the table's chance at each half-minute step at which a team could have against one chance for every step, with the expected and the emptied counts by margin and by minutes left, and then the fourth quarter, who is on the floor and the regulars' minutes, from the templates alone and with the bench emptied |
+| `uv run swish backtest fouls --from 2024-10-22 --to 2025-04-13` | Scores what a coach does with a player who fouls, each game followed along the fouls that were called: whether a player was off the floor a minute after his second to fifth foul, from the league's table against one share for every foul, and the player's minutes in the rest of the period after a foul that runs ahead of it, from the templates alone and with the benching played |
+| `uv run swish backtest closing --from 2024-10-22 --to 2025-04-13` | Scores who a team has on the floor at the end of a close game, each game followed along the margin it was played with: from the first half-minute step inside the last five minutes at which a team was within five points, the share of the time played by the rotation templates' fives, by the team's closing fives (B8), by the likeliest of them and by the five with the most minutes, and log loss on who was on the floor, the closing fives against the templates alone |
+| `uv run swish backtest other-fouls --from 2024-10-22 --to 2025-04-13` | Scores the fouls that aren't on a shot: how many each team drew in a game against the chance of one summed over its chances with the fives that were on the floor, the players' own rates (C6, D7) against the league's by absolute error, then which of the five defenders was charged and which of the five on offense drew it, by log loss against one chance in five |
+| `uv run swish backtest swings --from 2024-10-22 --to 2025-04-13` | Scores the player's night (C13): the chances a player ended, given the fives he was on the floor with, and the shots he made, given his attempts, each against a range from chance alone, with the uncertainty of his rate, with the league's swing and with his own. Prints the squared miss over the one expected and how often the middle 50 and 80 percent held the count, then the log loss with the swing against without |
+| `uv run swish backtest lineups --from 2024-10-22 --to 2025-04-13` | Scores the five on offense (F1, F2): whether an attempt in the half court was a three, whether a two was at the rim, whether a shot at the rim and one from elsewhere went in, and whether a chance was a turnover, each from the player's own rate with the defenders in and then with the usage load, with spacing and with both, by log loss, once over every chance and once over the fives with fewer than 50 earlier chances together, with what was expected and what happened by how far the five was from the player's usual |
+| `uv run swish backtest role-priors --from 2024-10-22 --to 2025-04-13` | Scores the role prior of the rates of a chance: every draw of a chance twice in one walk, with the switch `role_prior` off and on in the ten features that have it, each player given his own rates, by log loss with the dates resampled |
+| `uv run swish backtest crashing --from 2024-10-22 --to 2025-04-13` | Scores crashing the glass (E3): whether each rebounded miss went to the offense, with the ten players' rebounding shares alone and with what the two teams add to them, by log loss with the dates resampled, and the offense's share expected against what happened by how far the teams were expected to move it |
+| `uv run swish backtest team-fouls --from 2024-10-22 --to 2025-04-13` | Scores the team foul tendency (E5): whether each try drew a shooting foul, by log loss, and how many fouls not on a shot each team drew in a game, by the loss of a count, each with the players' rates alone and with what the defending team adds to them, with the dates resampled |
+| `uv run swish backtest creation --from 2024-10-22 --to 2025-04-13` | Scores creation (F3): whether a chance a player ended was a turnover and whether a shot he made was assisted, each without and with what the passing around him adds, by log loss with the dates resampled, over every chance and over the fives that had seldom played together |
+| `uv run swish backtest sizes --from 2024-10-22 --to 2025-04-13` | Scores rebounding size (F5): whether each rebounded miss went to the offense, with the ten players' rebounding shares alone and with what the two fives' combined rebounding and heights add, over every miss and over the fives that have seldom played together |
+| `uv run swish backtest lineup-pace --from 2024-10-22 --to 2025-04-13` | Scores lineup pace (F8): how many seconds each first chance took, with the two teams' pace alone and with what the five on offense adds, over every first chance and over the fives that have seldom played together |
+| `uv run swish backtest referees --from 2024-10-22 --to 2025-04-13` | Scores the referee crew (G5): whether each try drew a shooting foul, by log loss, and how many fouls not on a shot each team drew, with the players and the defending team alone and with what the game's officials add |
+| `uv run swish backtest handling --from 2024-10-22 --to 2025-04-13` | Scores ball handling (C11): which of the five ended each chance, by log loss, with the five's usage strengths alone and with the lean toward its ball handlers, over every chance and over the fives that have seldom played together |
+| `uv run swish backtest stage-2 --from 2024-10-22 --to 2025-04-13` | Runs every backtest of stage 2 in turn, each as its own command would, and prints each one's output under its name. One that stops says why and the rest still run. `--only` names some of them |
 | `uv run swish simulate league --season 2024-25` | Checks the loop against the league: counts the season's rates, replays each game's rotation at them, and prints each figure for the real league and the simulated one. `--games 200` replays that many. It reads the working copy, so run `swish db copy` first |
 | `uv run swish simulate speed` | Times 10,000 simulated games of a made-up matchup on one core, against the target of a minute |
 | `uv run swish simulate game 0022600315 --at '2026-12-05 17:00'` | Runs stage 1 for one game from what was known at the cutoff. `--keep` keeps the run in its folder |

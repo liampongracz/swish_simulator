@@ -17,6 +17,7 @@ from swish.features.known import VIEWS, Known, results_through, views_named
 from swish.parsers.builders import schedule_context
 from swish.parsers.builders.schedule_context import miles_between
 from swish.parsers.seeds import venues
+from swish.parsers.sources import events
 from tests.features.helpers import (
     CELTICS,
     HEAT,
@@ -25,11 +26,14 @@ from tests.features.helpers import (
     LAKERS,
     NUGGETS,
     add_chance,
+    add_foul,
     add_game,
     add_injury_row,
     add_lineup_row,
     add_override,
     add_player_game,
+    add_player_stat,
+    add_referee,
     add_roster_spell,
     add_stint,
     database,
@@ -112,6 +116,38 @@ def test_a_lineup_known_at_the_cutoff_is_read_and_one_a_second_later_is_not(path
     assert known_rows(paths, cutoff, sql) == [("expected",)]
     assert known_rows(paths, cutoff + SECOND, sql) == [("expected",), ("confirmed",)]
     assert known_rows(paths, cutoff - SECOND, sql) == []
+
+
+def test_a_crew_known_at_the_cutoff_is_read_and_one_a_second_later_is_not(paths: Paths) -> None:
+    add_game(paths, "0022500615", GAME_DAY, LAKERS, NUGGETS, status="scheduled")
+    cutoff = eastern(GAME_DAY, 9)
+    add_referee(paths, cutoff, "0022500615", 48, "crew_chief")
+    add_referee(paths, cutoff + SECOND, "0022500615", 23, "crew_chief")
+
+    sql = "SELECT official_id, role, is_backfill FROM known_referees ORDER BY known_at"
+    assert known_rows(paths, cutoff, sql) == [(48, "crew_chief", False)]
+    assert known_rows(paths, cutoff + SECOND, sql) == [(48, "crew_chief", False), (23, "crew_chief", False)]
+    assert known_rows(paths, cutoff - SECOND, sql) == []
+
+
+def test_a_tracking_number_is_read_once_its_games_result_is_known(paths: Paths) -> None:
+    add_game(paths, "0022500610", date(2026, 1, 19), LAKERS, CELTICS)
+    add_game(paths, "0022500620", GAME_DAY, KNICKS, CELTICS, tip_hour=13)
+    add_player_stat(paths, "0022500610", 2544, "touches", 81.0)
+    add_player_stat(paths, "0022500610", 2544, "deflections", 3.0, group="hustle")
+    add_player_stat(paths, "0022500620", 1628369, "touches", 70.0)
+    sql = """
+        SELECT game_id, season, game_date, player_id, stat_group, stat_name, value
+        FROM known_player_stats ORDER BY game_id, stat_name
+    """
+    night_before = [
+        ("0022500610", 2025, date(2026, 1, 19), 2544, "hustle", "deflections", 3.0),
+        ("0022500610", 2025, date(2026, 1, 19), 2544, "tracking", "touches", 81.0),
+    ]
+    # At 5:00 PM on the 20th the afternoon's game is played, and its result isn't known until the
+    # day after.
+    assert known_rows(paths, eastern(GAME_DAY, 17), sql) == night_before
+    assert len(known_rows(paths, eastern(date(2026, 1, 21), 9), sql)) == 3
 
 
 def test_a_stint_is_read_once_its_games_result_is_known(paths: Paths) -> None:
@@ -339,8 +375,12 @@ def test_every_statement_a_feature_runs_names_only_the_readers_views() -> None:
     leak_check |= {"COLUMNS_OF", "ODDS_TABLES", "_LEARNED_LATER", "_RESULT_NOT_KNOWN", "_OF_A_LATER_GAME"}
     leak_check |= {"_SEASON_NOT_OVER"}
     # A part of other statements that names no table: how the levels behind a share are added up.
-    # And what a chance is ended by, what a shot is and what transition is, which name columns.
-    parts = {"_EXACT_LEVELS", "A_SHOT", "ENDED_BY_SOMEBODY", "IN_TRANSITION"}
+    # And what a chance is ended by, what a shot, a fouled miss and a rebounded miss are and what
+    # transition is, which name columns, and the name of the zone at the rim.
+    parts = {"_EXACT_LEVELS", "A_FOULED_MISS", "A_REBOUND", "A_SHOT", "ENDED_BY_SOMEBODY", "IN_TRANSITION"}
+    parts |= {"RIM", "A_FIRST_CHANCE", "WON_IN_PLAY", "A_TRY", "A_FOUL_CHARGED", "AN_OTHER_FOUL"}
+    parts |= {"AN_OFFENSIVE_FOUL", "A_DEAD_TURNOVER"}
+    parts |= {"_A_SLOW_SHOT", "_ZONES_IN"}
     statements = {
         name: value
         for name, value in vars(queries).items()
@@ -465,3 +505,28 @@ def test_the_reader_works_on_a_copy_opened_only_for_reading(paths: Paths) -> Non
         assert known.game("0022500615").home_team_id == NUGGETS
     with read_copy(paths) as db, Known(db, eastern(GAME_DAY, 10)) as known, pytest.raises(FeatureError):
         known.game("0029999999")
+
+
+def test_a_personal_foul_is_read_once_its_games_result_is_known(paths: Paths) -> None:
+    add_game(paths, "0022500610", date(2026, 1, 19), LAKERS, CELTICS)
+    add_game(paths, "0022500620", GAME_DAY, KNICKS, CELTICS, tip_hour=13)
+    add_foul(paths, "0022500610", 7, LAKERS, 3, 95.0)
+    add_foul(paths, "0022500610", 9, CELTICS, 11, 720.0, kind="charge")
+    # A technical foul isn't a personal foul, and a foul charged to the bench has no player.
+    add_foul(paths, "0022500610", 12, LAKERS, 3, 800.0, kind="technical")
+    add_foul(paths, "0022500610", 14, LAKERS, None, 900.0)
+    add_foul(paths, "0022500620", 5, KNICKS, 21, 60.0, kind="shooting")
+    sql = """
+        SELECT game_id, season, period, elapsed_seconds, team_id, player_id, sub_type
+        FROM known_fouls ORDER BY game_id, order_number
+    """
+    # At 5:00 PM on the 20th the afternoon game has been played and its result isn't known yet.
+    assert known_rows(paths, eastern(GAME_DAY, 17), sql) == [
+        ("0022500610", 2025, 1, 95.0, LAKERS, 3, "personal"),
+        ("0022500610", 2025, 1, 720.0, CELTICS, 11, "charge"),
+    ]
+    assert len(known_rows(paths, eastern(date(2026, 1, 21), 17), sql)) == 3
+
+
+def test_the_readers_personal_fouls_are_the_parsers() -> None:
+    assert set(queries.PERSONAL_FOULS) == events.PERSONAL_FOULS

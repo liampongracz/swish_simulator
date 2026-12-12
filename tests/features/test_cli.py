@@ -64,8 +64,8 @@ def test_the_registry_command_lists_each_feature_and_names_the_feature_set(paths
         "  G1  Rest                        stage 1  candidate  version 4  Current, and three seasons for "
         "the effects, k 100, effects 0"
     ) in lines
-    # The registry has dropped one feature, B5, which is listed and not built.
-    assert lines[-1] == f"{len(registry.features)} built, 1 dropped."
+    # The registry has dropped four features, B5, C11, C13 and F5, which are listed and not built.
+    assert lines[-1] == f"{len(registry.features)} built, 4 dropped."
 
 
 def test_the_build_command_says_what_it_built_and_writes_the_feature_set_down(paths: Paths) -> None:
@@ -134,17 +134,20 @@ def test_the_leaks_command_says_what_it_took_out_and_that_no_feature_changed(pat
         "changed.",
         f"Emptied the odds tables: {market_rows} rows.",
         "Took out what was learned after the cutoff: 3 rows.",
-        "  core.games                1 emptied",
-        "  core.team_games           2 emptied",
-        "  core.player_games         nothing later",
-        "  core.stints               nothing later",
-        "  core.possessions          nothing later",
-        "  core.chances              nothing later",
-        "  pregame.injury_reports    nothing later",
-        "  pregame.lineups           nothing later",
-        "  ref.rosters               nothing later",
-        "  model.overrides           nothing later",
-        "  ref.player_seasons        nothing later",
+        "  core.games                    1 emptied",
+        "  core.team_games               2 emptied",
+        "  core.player_games             nothing later",
+        "  core.player_game_stats        nothing later",
+        "  core.stints                   nothing later",
+        "  core.possessions              nothing later",
+        "  core.chances                  nothing later",
+        "  core.events                   nothing later",
+        "  pregame.injury_reports        nothing later",
+        "  pregame.lineups               nothing later",
+        "  pregame.referee_assignments   nothing later",
+        "  ref.rosters                   nothing later",
+        "  model.overrides               nothing later",
+        "  ref.player_seasons            nothing later",
         # G1 gives 8 values, G2 6, G3 2, G4 3, I1 5, I2 4 and I4 1. With nobody on a roster, A1, A2
         # and A5 give 1 each, A6 gives none and B2 gives 2. B10 gives 2 for each team. B5 is dropped
         # and gives none.

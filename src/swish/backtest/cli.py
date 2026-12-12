@@ -5,10 +5,13 @@ baseline step has to beat. ``baseline`` scores the baseline over the same kind o
 against them. ``tune`` scores the baseline under each setting of one feature's numbers.
 ``availability`` scores the chance that each player plays, ``minutes`` the baseline's minutes a step at
 a time, ``starters`` the five each team is projected to start, ``entry`` the chance that each
-available player enters, and ``stats`` the baseline's box score lines.
+available player enters, and ``stats`` the baseline's box score lines. ``stage-2`` runs every
+backtest of stage 2 in turn.
 """
 
-from collections.abc import Iterator, Sequence
+import time
+import traceback
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from datetime import date
 from typing import Annotated
@@ -29,19 +32,59 @@ from swish.backtest.baseline import (
     minutes_steps,
     score_steps,
 )
+from swish.backtest.benching import left_of, margin_of, walk_benches
+from swish.backtest.closing import FIVES as CLOSING_FIVES
+from swish.backtest.closing import HOLDS as CLOSING_HOLDS
+from swish.backtest.closing import walk_closings
+from swish.backtest.crashing import BANDS as CRASHING_BANDS
+from swish.backtest.crashing import CRASHING, Crashed, crashing_registry, walk_crashing, walk_crashing_each
+from swish.backtest.crashing import FEATURES as CRASHING_FEATURES
+from swish.backtest.creation import WORDS as CREATION_WORDS
+from swish.backtest.creation import creation_registry, walk_creation
 from swish.backtest.draws import (
+    AGAINST,
+    ASSIST,
+    BLOCK,
+    CREDIT_BANDS,
+    DEFENDED,
     DRAWS,
+    EVERY,
+    FIVE_BANDS,
+    FOUL,
+    FOUL_AGAINST,
+    FOULER,
+    FREE_THROW,
     MAKE,
+    MAKE_AGAINST,
+    PASSER,
+    READ_BY,
+    REBOUND,
+    REBOUNDER,
+    REBOUNDS,
+    RIM_AGAINST,
+    ROLE_PRIORS,
+    STEALER,
+    THREES_AGAINST,
+    THROUGH,
     TURNOVER,
+    TURNOVER_AGAINST,
     WHO,
     WHO_BANDS,
     WITH_A_STEAL,
     WITHOUT_ONE,
+    WORTH,
     ZONE,
+    ZONE_AGAINST,
+    Drawn,
     Expected,
     band_of,
+    effect_bands,
+    five_band,
+    only,
     registry_of,
     walk_draws,
+    walk_draws_each,
+    with_role_priors,
 )
 from swish.backtest.entry import (
     ALWAYS,
@@ -51,7 +94,30 @@ from swish.backtest.entry import (
     moved_for_blowouts,
 )
 from swish.backtest.errors import BacktestError
+from swish.backtest.handling import BANDS as HANDLING_BANDS
+from swish.backtest.handling import FEATURES as HANDLING_FEATURES
+from swish.backtest.handling import HANDLING, Handled, handling_registry, walk_handling, walk_handling_each
+from swish.backtest.lineup_pace import BANDS as LINEUP_PACE_BANDS
+from swish.backtest.lineup_pace import FEATURES as LINEUP_PACE_FEATURES
+from swish.backtest.lineup_pace import (
+    LINEUP_PACE,
+    Paced,
+    lineup_pace_registry,
+    walk_lineup_pace,
+    walk_lineup_pace_each,
+)
+from swish.backtest.lineups import BOTH as BOTH_PARTS
+from swish.backtest.lineups import LOAD as USAGE_LOAD
+from swish.backtest.lineups import NEW_TOGETHER, far_bands, lineups_registry, walk_lineups
+from swish.backtest.lineups import SPACING as SPACING_AROUND
+from swish.backtest.lineups import VERSIONS as LINEUP_VERSIONS
+from swish.backtest.lineups import WORDS as LINEUP_WORDS
 from swish.backtest.market import closing_lines, scored_lines
+from swish.backtest.other_fouls import BANDS as OTHER_FOUL_BANDS
+from swish.backtest.other_fouls import CHARGED as WHO_IS_CHARGED
+from swish.backtest.other_fouls import DRAWER as WHO_DREW_IT
+from swish.backtest.other_fouls import FOULS as FOULS_DRAWN
+from swish.backtest.other_fouls import other_fouls_registry, walk_other_fouls
 from swish.backtest.ranges import (
     coverage,
     end_names,
@@ -60,6 +126,20 @@ from swish.backtest.ranges import (
     minutes_played,
     thirds,
 )
+from swish.backtest.referees import FEATURES as REFEREE_FEATURES
+from swish.backtest.referees import OTHER as CREW_OTHER_FOULS
+from swish.backtest.referees import SHOOTING as CREW_SHOOTING_FOULS
+from swish.backtest.referees import referees_registry, walk_referees, walk_referees_each
+from swish.backtest.rotation import (
+    AS_PLAYED,
+    CHECKS,
+    FLAT,
+    FLOOR,
+    PLAYED,
+    STAGE_1,
+    rotation_registry,
+    walk_rotations,
+)
 from swish.backtest.scoring import (
     Compared,
     Scored,
@@ -67,12 +147,16 @@ from swish.backtest.scoring import (
     calibration,
     calibration_by_group,
     compare_by_date,
+    compare_sums,
     counts_missing,
     log_loss,
     mean,
     signed_error,
     squared_error,
 )
+from swish.backtest.sizes import BANDS as SIZE_BANDS
+from swish.backtest.sizes import FEATURES as SIZE_FEATURES
+from swish.backtest.sizes import SIZES, Rebounded, sizes_registry, walk_sizes, walk_sizes_each
 from swish.backtest.starters import (
     FIVE,
     fives,
@@ -83,6 +167,15 @@ from swish.backtest.starters import (
     projected_five,
 )
 from swish.backtest.stats import STAT_TARGETS, baseline_lines, line_steps, new_players
+from swish.backtest.swings import ACCURACY as SHOTS_MADE
+from swish.backtest.swings import COMPARED as SWING_COMPARISONS
+from swish.backtest.swings import RANGES as SWING_RANGES
+from swish.backtest.swings import USAGE as CHANCES_ENDED
+from swish.backtest.swings import swings_registry, walk_swings
+from swish.backtest.team_fouls import FEATURES as TEAM_FOUL_FEATURES
+from swish.backtest.team_fouls import OTHER as TEAM_OTHER_FOULS
+from swish.backtest.team_fouls import SHOOTING as TEAM_SHOOTING_FOULS
+from swish.backtest.team_fouls import TeamFouled, team_fouls_registry, walk_team_fouls, walk_team_fouls_each
 from swish.backtest.templates import (
     BLOWOUT,
     ENOUGH,
@@ -94,6 +187,20 @@ from swish.backtest.templates import (
     nights_through,
     share_covered,
 )
+from swish.backtest.tendencies import FEATURES as TENDENCIES
+from swish.backtest.tendencies import (
+    LENGTH,
+    LENGTH_BANDS,
+    TRANSITION,
+    TRANSITION_BANDS,
+    Against,
+    Tended,
+    tendencies_registry,
+    walk_tendencies,
+    walk_tendencies_each,
+)
+from swish.backtest.tendencies import READ_BY as TENDENCY_READ_BY
+from swish.backtest.trouble import walk_fouls
 from swish.backtest.tune import HALF_LIFE, K, Setting, settings_to_try
 from swish.backtest.walk import (
     AFTERNOON,
@@ -112,14 +219,18 @@ from swish.backtest.walk import (
     walk,
     walk_each,
 )
-from swish.common import Runtime
+from swish.common import Runtime, SwishError
 from swish.db import read_copy
 from swish.features import read_registry
 from swish.features.box_rates import AT_A_TIME
 from swish.features.game_context import EFFECTS
+from swish.features.lineups import OUTCOMES as LINEUP_OUTCOMES
 from swish.features.minutes import REGULAR_MINUTES
+from swish.features.rotations import MARGIN_BANDS, MINUTES_LEFT_BANDS, SIDES
 from swish.models import Made
 from swish.models.draws import ZONES
+from swish.models.rotation import STEPS_A_MINUTE
+from swish.models.shares import BLOCK_ZONES
 
 app = typer.Typer(
     help="The backtest: past dates projected one at a time, each from what was known then, and scored.",
@@ -1130,14 +1241,73 @@ def templates_command(
     )
 
 
-def _expected(name: str, expected: Expected) -> str:
+def _expected(name: str, expected: Expected, width: int = 20) -> str:
     """One line of how often a thing was expected under each version and how often it happened."""
     if not expected.rows:
-        return f"  {name:<20}{0:>10,}"
+        return f"  {name:<{width}}{0:>10,}"
     return (
-        f"  {name:<20}{expected.rows:>10,}{expected.league / expected.rows:>10.1%}"
+        f"  {name:<{width}}{expected.rows:>10,}{expected.league / expected.rows:>10.1%}"
         f"{expected.players / expected.rows:>10.1%}{expected.happened / expected.rows:>10.1%}"
     )
+
+
+def _defended(drawn: Drawn) -> None:
+    """Print the scores of the five on defense: who stole the ball and who was charged, and the
+    turnover, the shooting foul, the shot zone and the make at the rim with the five in."""
+    typer.echo(
+        "The five on defense. Log loss on which of them was credited, with every defender given the "
+        "league's rates and with each given his own:"
+    )
+    for draw in (STEALER, FOULER):
+        compared = drawn.draws[draw].compared()
+        if compared is None:
+            typer.echo(f"  {draw:<16}nothing to score.")
+            continue
+        typer.echo(
+            f"  {draw:<16}{compared.rows:>9,} scored. League {compared.old:.4f}, players "
+            f"{compared.new:.4f}: {compared.difference:+.4f} ({compared.low:+.4f} to {compared.high:+.4f} "
+            f"in 90% of resamples of the dates). Better in {compared.wins:.1%} of them."
+        )
+    typer.echo(
+        f"Log loss on the {TURNOVER}, the {FOUL}, the {ZONE} and the make at the rim from the player's "
+        "own rates alone, and with the five defenders in:"
+    )
+    for draw in AGAINST:
+        compared = drawn.draws[draw].compared()
+        if compared is None:
+            typer.echo(f"  {draw:<34}nothing to score.")
+            continue
+        typer.echo(
+            f"  {draw:<34}{compared.rows:>9,} scored. Alone {compared.old:.4f}, with the five "
+            f"{compared.new:.4f}: {compared.difference:+.5f} ({compared.low:+.5f} to {compared.high:+.5f} "
+            f"in 90% of resamples of the dates). Better in {compared.wins:.1%} of them."
+        )
+    heading = f"{'rows':>10}{'league':>10}{'players':>10}{'happened':>10}"
+    for draw, words in ((STEALER, "of having stolen it"), (FOULER, "of being the one")):
+        typer.echo(f" {draw}, by the chance a defender on the floor was given {words}:")
+        typer.echo(f"  {'':<20}{heading}")
+        for low in WHO_BANDS:
+            name = band_of(low)
+            typer.echo(_expected(name, drawn.by[draw][name]))
+    heading = f"{'rows':>10}{'alone':>10}{'with five':>10}{'happened':>10}"
+    for draw, words in (
+        (TURNOVER_AGAINST, "the share of chances lost to a steal, by how often the five steal"),
+        (FOUL_AGAINST, "the share of tries that drew a shooting foul, by how often the five are charged"),
+    ):
+        typer.echo(f" {draw}, {words} against five average defenders:")
+        typer.echo(f"  {'':<20}{heading}")
+        for low in FIVE_BANDS:
+            name = five_band(low)
+            typer.echo(_expected(name, drawn.by[draw][name]))
+    for draw, shown, words in (
+        (ZONE_AGAINST, THREES_AGAINST, "the share of attempts that were threes"),
+        (ZONE_AGAINST, RIM_AGAINST, "the share of twos that were at the rim"),
+        (MAKE_AGAINST, MAKE_AGAINST, "the share that went in"),
+    ):
+        typer.echo(f" {draw}, {words}, by what the five do to its log odds:")
+        typer.echo(f"  {'':<24}{heading}")
+        for name in effect_bands():
+            typer.echo(_expected(name, drawn.by[shown][name], 24))
 
 
 @app.command("draws")
@@ -1150,18 +1320,31 @@ def draws_command(
 ) -> None:
     """Score the draws of a chance from the players' own rates, on chances held out.
 
-    This is step 2.2a of the possession model. For each finished regular season game from --from
-    to --to, the players' rates are built from what was known at the run's cutoff: usage (C1), shot
-    mix (C2), accuracy by zone (C3) and turnovers (C8). Each chance of the game is then scored on
-    four draws: who of the five on offense ended it, whether it was a turnover, which zone the shot
-    came from, and whether a shot that drew no foul went in. Each draw is scored by log loss, twice:
-    with every player given the league's rates, and with each given his own. A step is kept where
-    the players' rates are better on its draw in 95 percent of resamples of the game dates.
+    This is steps 2.2a to 2.2c and 2.4 of the possession model. For each finished regular season game
+    from --from to --to, the players' rates are built from what was known at the run's cutoff:
+    usage (C1), shot mix (C2), accuracy by zone (C3), assisted share (C4), shooting fouls drawn
+    (C5), free-throw accuracy (C7), turnovers (C8), assist rate (C9), rebounding on offense (C10)
+    and on defense (D6), and blocks (D3). Each chance of the game is then scored on ten draws: who
+    of the five on offense ended it, whether it was a turnover, which zone the shot came from,
+    whether it drew a shooting foul, whether it went in with no foul and through one, whether each
+    free throw went in, whether a make was assisted and by whom, whether a miss was blocked and by
+    whom, and who got the rebound of a miss. Each draw is scored by log loss, twice: with every
+    player given the league's rates, and with each given his own. A step is kept where the
+    players' rates are better on its draw in 95 percent of resamples of the game dates.
 
-    The five on the floor are the five who were, so this scores the rates and not the rotation.
+    The five on defense are scored after them, from each defender's steals (D4) and the shooting
+    fouls he commits (D7): which of the five stole the ball on a turnover with a steal and which
+    was charged with a shooting foul, each against the five being as likely as one another, and
+    then the turnover and the shooting foul again with the five's rates in. The shot zone is
+    scored again with the five's three-point deterrence (D5) and rim deterrence (D1) in, and the
+    make at the rim with their rim accuracy allowed (D2). Those four are set against the player's
+    own rates alone, as that is what the defenders have to add to.
+
+    The fives on the floor are the fives who were, so this scores the rates and not the rotation.
     Heaves and garbage time are left out. A second table sets how often each thing was expected
     against how often it happened: for who ends a chance by the chance a player on the floor was
-    given, and for the other draws by the kind of turnover and by the zone.
+    given, for the passer and the rebounder the same, and for the other draws by the kind of
+    turnover, by the zone, by what the shot was worth and by who the rebound went to.
 
     It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
     Dates in the season held back are refused without --holdout.
@@ -1182,10 +1365,10 @@ def draws_command(
     for draw in DRAWS:
         compared = drawn.draws[draw].compared()
         if compared is None:
-            typer.echo(f"  {draw:<14}nothing to score.")
+            typer.echo(f"  {draw:<16}nothing to score.")
             continue
         typer.echo(
-            f"  {draw:<14}{compared.rows:>9,} scored. League {compared.old:.4f}, players "
+            f"  {draw:<16}{compared.rows:>9,} scored. League {compared.old:.4f}, players "
             f"{compared.new:.4f}: {compared.difference:+.4f} ({compared.low:+.4f} to {compared.high:+.4f} "
             f"in 90% of resamples of the dates). Better in {compared.wins:.1%} of them."
         )
@@ -1205,11 +1388,924 @@ def draws_command(
         typer.echo(f"  {'':<20}{heading}")
         for zone in ZONES:
             typer.echo(_expected(zone.replace("_", " "), drawn.by[draw][zone]))
+    for draw, words in (
+        (FOUL, "the share of tries that drew one, a fouled miss counted as a try"),
+        (THROUGH, "the share of fouled tries that went in"),
+    ):
+        typer.echo(f" {draw}, {words}:")
+        typer.echo(f"  {'':<20}{heading}")
+        for worth in WORTH.values():
+            typer.echo(_expected(worth, drawn.by[draw][worth]))
+    typer.echo(f" {FREE_THROW}, the share made on the trips from a shooting foul:")
+    typer.echo(f"  {'':<20}{heading}")
+    typer.echo(_expected(EVERY, drawn.by[FREE_THROW][EVERY]))
+    typer.echo(f" {ASSIST}, the share of makes that were assisted, by zone:")
+    typer.echo(f"  {'':<20}{heading}")
+    for zone in ZONES:
+        typer.echo(_expected(zone.replace("_", " "), drawn.by[ASSIST][zone]))
+    typer.echo(f" {ASSIST}, by the chance a teammate of the shooter was given of it:")
+    typer.echo(f"  {'':<20}{heading}")
+    for low in CREDIT_BANDS:
+        name = band_of(low, CREDIT_BANDS)
+        typer.echo(_expected(name, drawn.by[PASSER][name]))
+    typer.echo(f" {BLOCK}, the share of misses that were blocked, by zone:")
+    typer.echo(f"  {'':<20}{heading}")
+    for zone in BLOCK_ZONES:
+        typer.echo(_expected(zone.replace("_", " "), drawn.by[BLOCK][zone]))
+    typer.echo(f" {REBOUND}, the share of rebounded misses that went to each:")
+    typer.echo(f"  {'':<24}{heading}")
+    for words in REBOUNDS.values():
+        typer.echo(_expected(words, drawn.by[REBOUND][words], 24))
+    typer.echo(f" {REBOUND}, by the chance a player on the floor was given of it:")
+    typer.echo(f"  {'':<20}{heading}")
+    for low in CREDIT_BANDS:
+        name = band_of(low, CREDIT_BANDS)
+        typer.echo(_expected(name, drawn.by[REBOUNDER][name]))
+    _defended(drawn)
     typer.echo(
         f"{drawn.without_rates:,} games had no league rate to draw from and {drawn.without_chances:,} "
         f"had no chance loaded. {drawn.unplaced:,} chances were ended by a player who wasn't one of the "
         f"five on the floor and {drawn.short_handed:,} had other than five on it, and are left out of "
         f"{WHO}."
+    )
+    typer.echo(
+        f"{drawn.without_shares:,} games had no league share to draw the {ASSIST}, the {BLOCK} and the "
+        f"{REBOUND} from. {drawn.uncredited:,} makes and misses had a shooter or a player credited who "
+        "wasn't among the five of his side, and are left out of those three."
+    )
+    typer.echo(
+        f"{drawn.without_defense:,} games had no league rate for a defender. {drawn.undefended:,} chances "
+        f"had other than five on defense, and {drawn.uncharged:,} steals and shooting fouls were credited "
+        "to a player who wasn't among the five, and are left out of the defenders' scores."
+    )
+
+
+def _apart(bands: Sequence[float], place: int, unit: str, under: str, over: str, scale: float = 1.0) -> str:
+    """The band a team was expected to be in against the league's, in words."""
+
+    def shown(edge: float) -> str:
+        return f"{abs(edge) * scale:g}"
+
+    if place == 0:
+        return f"{shown(bands[0])} {unit} or more {under}"
+    if place == len(bands):
+        return f"{shown(bands[-1])} {unit} or more {over}"
+    low, high = bands[place - 1], bands[place]
+    if low < 0 < high:
+        return f"within {shown(high)} {unit}"
+    near, far = sorted((abs(low), abs(high)))
+    return f"{near * scale:g} to {far * scale:g} {unit} {under if high <= 0 else over}"
+
+
+def _against(name: str, one: Against, shown: str) -> str:
+    """One line of what was expected under each version and what happened, as averages."""
+    if not one.rows:
+        return f"  {name:<26}{0:>10,}"
+    league, teams, happened = (
+        format(number / one.rows, shown) for number in (one.league, one.teams, one.happened)
+    )
+    return f"  {name:<26}{one.rows:>10,}{league:>10}{teams:>10}{happened:>10}"
+
+
+@app.command("tendencies")
+def tendencies_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score each team's pace and how often it runs, on games held out.
+
+    This is step 2.3a of the possession model. For each finished regular season game from --from to
+    --to, pace (E1) and transition frequency (E2) are built from what was known at the run's
+    cutoff. The game's own possessions are then set against them twice: with each team given its
+    own numbers, and with every team given the league's. Chance length is the seconds a team's
+    possessions took to the end of their first chance, on average over the game, scored by
+    absolute error for each team in each game. Transition is whether each possession begun with
+    the ball won in play, after a defensive rebound or a steal, ended within 8 seconds, scored by
+    log loss. A feature is kept where the teams' numbers are better in 95 percent of resamples of
+    the game dates.
+
+    A second table sets what was expected against what happened, by how far from the league's a
+    team was expected to be. A chance the horn cut or that ended in a heave is left out.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    registry = tendencies_registry(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        tended = walk_tendencies(db, start, end, _run(run), registry, holdout=holdout)
+    typer.echo(
+        f"Scored the tendencies of {tended.games:,} games on {tended.dates:,} dates, {start} to {end}, "
+        f"each game as known at the {tended.run} run."
+    )
+    typer.echo(
+        f"{LENGTH} is the seconds a team's possessions took to the end of their first chance, by "
+        f"absolute error for each team in each game. {TRANSITION} is whether a possession won in play "
+        "ended within 8 seconds, by log loss. With every team given the league's numbers and with each "
+        "given its own. Lower is better:"
+    )
+    for name in (LENGTH, TRANSITION):
+        compared = tended.draws[name].compared()
+        if compared is None:
+            typer.echo(f"  {name:<16}nothing to score.")
+            continue
+        typer.echo(
+            f"  {name:<16}{compared.rows:>9,} scored. League {compared.old:.4f}, teams "
+            f"{compared.new:.4f}: {compared.difference:+.4f} ({compared.low:+.4f} to {compared.high:+.4f} "
+            f"in 90% of resamples of the dates). Better in {compared.wins:.1%} of them."
+        )
+    typer.echo(
+        "What was expected under each and what happened, by how far from the league's a team was expected:"
+    )
+    heading = f"{'rows':>10}{'league':>10}{'teams':>10}{'happened':>10}"
+    typer.echo(f" {LENGTH}, in seconds, a row a team in a game:")
+    typer.echo(f"  {'':<26}{heading}")
+    for place in range(len(LENGTH_BANDS) + 1):
+        words = _apart(LENGTH_BANDS, place, "seconds", "faster", "slower")
+        typer.echo(_against(words, tended.by[LENGTH][place], ".2f"))
+    typer.echo(f" {TRANSITION}, the share in transition, a row a possession won in play:")
+    typer.echo(f"  {'':<26}{heading}")
+    for place in range(len(TRANSITION_BANDS) + 1):
+        words = _apart(TRANSITION_BANDS, place, "points", "below", "above", 100.0)
+        typer.echo(_against(words, tended.by[TRANSITION][place], ".1%"))
+    typer.echo(
+        f"{tended.without_numbers:,} games had no league number to start from and "
+        f"{tended.without_chances:,} had no chance loaded."
+    )
+
+
+@app.command("crashing")
+def crashing_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score crashing the glass: does a team get more rebounds than its players' shares give?
+
+    This is the first part of step 2.3b of the possession model. For each finished regular season
+    game from --from to --to, the players' rebounding shares (C10, D6) and crashing the glass (E3)
+    are built from what was known at the run's cutoff. The game's own rebounded misses are then
+    set against them twice: with the ten players' shares alone, and with what the two teams add to
+    them. What is scored is whether each rebounded miss went to the offense, by log loss. The
+    feature is kept where the teams' numbers are better in 95 percent of resamples of the game
+    dates.
+
+    A second table sets what was expected against what happened, by how far the two teams were
+    expected to move the offense's share. A miss with other than five listed on a side is left
+    out, with heaves and garbage time.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    registry = crashing_registry(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        crashed = walk_crashing(db, start, end, _run(run), registry, holdout=holdout)
+    typer.echo(
+        f"Scored crashing the glass in {crashed.games:,} games on {crashed.dates:,} dates, {start} to "
+        f"{end}, each game as known at the {crashed.run} run."
+    )
+    typer.echo(
+        "Whether each rebounded miss went to the offense, by log loss. With the ten players' rebounding "
+        "shares alone and with what the two teams add to them. Lower is better:"
+    )
+    compared = crashed.draw.compared()
+    if compared is None:
+        typer.echo("  Nothing to score.")
+    else:
+        typer.echo(
+            f"  {compared.rows:,} scored. Players alone {compared.old:.4f}, with the teams "
+            f"{compared.new:.4f}: {compared.difference:+.4f} ({compared.low:+.4f} to {compared.high:+.4f} "
+            f"in 90% of resamples of the dates). Better in {compared.wins:.1%} of them."
+        )
+        typer.echo(
+            "The offense's share of the rebounds expected under each and what happened, by how far the "
+            "two teams were expected to move it:"
+        )
+        typer.echo(f"  {'':<26}{'rows':>10}{'players':>10}{'teams':>10}{'happened':>10}")
+        for place in range(len(CRASHING_BANDS) + 1):
+            words = _apart(CRASHING_BANDS, place, "points", "below", "above", 100.0)
+            typer.echo(_against(words, crashed.by[place], ".1%"))
+    typer.echo(
+        f"{crashed.without_numbers:,} games had no league number to start from and "
+        f"{crashed.without_rebounds:,} had no rebounded miss loaded."
+    )
+
+
+@app.command("team-fouls")
+def team_fouls_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score the team's foul tendency: does a defense foul more than its defenders' rates give?
+
+    This is step 2.3b of the possession model for the fouls. For each finished regular season
+    game from --from to --to, the rates of a chance, the fouls (C6, D7) and the team's foul
+    tendency (E5) are built from what was known at the run's cutoff. The game is then scored
+    twice: with the players' rates alone, and with what the defending team adds to them.
+
+    Shooting fouls are whether each try drew one, by log loss. Fouls not on a shot are how many
+    each team drew in the game, against the chance of one summed over its chances, by the loss of
+    a count: what was expected, less what happened times its natural log. The feature is kept
+    where the teams' numbers are better in 95 percent of resamples of the game dates.
+
+    A second table sets what was expected against what happened, by how far the defending team
+    was expected to move it. A try or a chance with other than five listed on a side is left
+    out, with heaves and garbage time.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    registry = team_fouls_registry(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        scored = walk_team_fouls(db, start, end, _run(run), registry, holdout=holdout)
+    typer.echo(
+        f"Scored the team foul tendency in {scored.games:,} games on {scored.dates:,} dates, {start} to "
+        f"{end}, each game as known at the {scored.run} run."
+    )
+    typer.echo(
+        f"{TEAM_SHOOTING_FOULS} is whether each try drew a shooting foul, by log loss. {TEAM_OTHER_FOULS} "
+        "is how many a team drew in a game, by the loss of a count. With the players' rates alone and "
+        "with what the defending team adds to them. Lower is better:"
+    )
+    _fouls_scored(scored, "Players alone", "with the teams", "the defending team", ("players", "teams"))
+    typer.echo(
+        f"{scored.without_numbers:,} games had no league number to start from and "
+        f"{scored.without_chances:,} had no chance loaded."
+    )
+
+
+def _fouls_scored(
+    scored: TeamFouled, reference: str, with_it: str, mover: str, columns: tuple[str, str]
+) -> None:
+    """Print a walk's two scores of the fouls, and what was expected against what happened by how
+    far ``mover`` was expected to move it. ``reference`` and ``with_it`` name the two things
+    scored, and ``columns`` head them in the second table, the reference first."""
+    shooting, other = scored.names
+    for name in scored.names:
+        compared = scored.draws[name].compared()
+        if compared is None:
+            typer.echo(f"  {name:<26}nothing to score.")
+            continue
+        typer.echo(
+            f"  {name:<26}{compared.rows:>9,} scored. {reference} {compared.old:.4f}, {with_it} "
+            f"{compared.new:.4f}: {compared.difference:+.4f} ({compared.low:+.4f} to {compared.high:+.4f} "
+            f"in 90% of resamples of the dates). Better in {compared.wins:.1%} of them."
+        )
+    typer.echo(f"What was expected under each and what happened, by how far {mover} was expected to move it:")
+    heading = f"{'rows':>10}{columns[0]:>10}{columns[1]:>10}{'happened':>10}"
+    typer.echo(f" {shooting}, the share of tries that drew one, a row a try:")
+    typer.echo(f"  {'':<26}{heading}")
+    for place in range(len(scored.bands[0]) + 1):
+        words = _apart(scored.bands[0], place, "points", "below", "above", 100.0)
+        typer.echo(_against(words, scored.by[shooting][place], ".1%"))
+    typer.echo(f" {other}, the fouls a team drew, a row a team in a game:")
+    typer.echo(f"  {'':<26}{heading}")
+    for place in range(len(scored.bands[1]) + 1):
+        words = _apart(scored.bands[1], place, "fouls", "fewer", "more")
+        typer.echo(_against(words, scored.by[other][place], ".2f"))
+
+
+@app.command("referees")
+def referees_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score the referee crew: are more fouls called under a crew whose officials call more?
+
+    This is step 2.6a of the possession model for the referees. For each finished regular season
+    game from --from to --to, the rates of a chance, the fouls (C6, D7), the team's foul tendency
+    (E5) and the referee crew (G5) are built from what was known at the run's cutoff. The game is
+    then scored twice: with what the players' rates and the defending team give, and with what
+    the crew adds to that.
+
+    Shooting fouls are whether each try drew one, by log loss. Fouls not on a shot are how many
+    each team drew in the game, against the chance of one summed over its chances, by the loss of
+    a count: what was expected, less what happened times its natural log. The feature is kept
+    where the crews' numbers are better in 95 percent of resamples of the game dates.
+
+    A second table sets what was expected against what happened, by how far the crew was expected
+    to move it. A game whose crew wasn't known at the cutoff isn't scored. A try or a chance with
+    other than five listed on a side is left out, with heaves and garbage time.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    registry = referees_registry(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        scored = walk_referees(db, start, end, _run(run), registry, holdout=holdout)
+    typer.echo(
+        f"Scored the referee crew in {scored.games:,} games on {scored.dates:,} dates, {start} to "
+        f"{end}, each game as known at the {scored.run} run."
+    )
+    typer.echo(
+        f"{CREW_SHOOTING_FOULS} is whether each try drew a shooting foul, by log loss. {CREW_OTHER_FOULS} "
+        "is how many a team drew in a game, by the loss of a count. With the players' rates and the "
+        "defending team alone, and with what the crew adds to them. Lower is better:"
+    )
+    _fouls_scored(scored, "Without the crew", "with it", "the crew", ("without", "with"))
+    typer.echo(
+        f"{scored.without_numbers:,} games had no crew known or no league number to start from and "
+        f"{scored.without_chances:,} had no chance loaded."
+    )
+
+
+def _grid(half_life: str | None, k: str | None, tuned: list[str] | None) -> dict[str, list[float | None]]:
+    """The values to try for each of a feature's numbers, from the tune command's options."""
+    grid: dict[str, list[float | None]] = {}
+    if half_life is not None:
+        grid[HALF_LIFE] = _values(half_life, "--half-life", none=True)
+    if k is not None:
+        grid[K] = _values(k, "--k")
+    for given in tuned or []:
+        name, equals, values = given.partition("=")
+        if not equals:
+            raise BacktestError(f'"{given}" names no values. Write --set like offseason_games=6,12,24.')
+        grid[name.strip()] = _values(values, "--set")
+    return grid
+
+
+# The draws a feature's numbers can be tuned by, as --draw names them.
+DRAW_NAMES = {
+    "who": WHO,
+    "turnover": TURNOVER,
+    "zone": ZONE,
+    "foul": FOUL,
+    "make": MAKE,
+    "through": THROUGH,
+    "free-throw": FREE_THROW,
+    "assist": ASSIST,
+    "block": BLOCK,
+    "rebound": REBOUND,
+    "stealer": STEALER,
+    "fouler": FOULER,
+    "turnover-against": TURNOVER_AGAINST,
+    "foul-against": FOUL_AGAINST,
+    "zone-against": ZONE_AGAINST,
+    "make-against": MAKE_AGAINST,
+    "length": LENGTH,
+    "transition": TRANSITION,
+    "crashing": CRASHING,
+    "sizes": SIZES,
+    "lineup-pace": LINEUP_PACE,
+    "handling": HANDLING,
+    "team-shooting-fouls": TEAM_SHOOTING_FOULS,
+    "team-other-fouls": TEAM_OTHER_FOULS,
+    "crew-shooting-fouls": CREW_SHOOTING_FOULS,
+    "crew-other-fouls": CREW_OTHER_FOULS,
+}
+# What each of a team's tendencies is scored by, for the tune command's heading.
+_TENDENCY_SCORES = {
+    LENGTH: f"Absolute error in seconds on {LENGTH} with each team given its own numbers",
+    TRANSITION: f"Log loss on {TRANSITION} with each team given its own numbers",
+    CRASHING: "Log loss on whether a rebounded miss went to the offense, with what the two teams add",
+    SIZES: "Log loss on whether a rebounded miss went to the offense, with what the two fives' sizes add",
+    HANDLING: "Log loss on which of the five ended a chance, with the lean toward the five's ball handlers",
+    LINEUP_PACE: "Squared error in seconds on how long a first chance took, with what the five on offense "
+    "adds",
+    TEAM_SHOOTING_FOULS: "Log loss on whether a try drew a shooting foul, with what the defending team adds",
+    TEAM_OTHER_FOULS: "The loss of a count on the fouls not on a shot a team drew, with what the "
+    "defending team adds",
+    CREW_SHOOTING_FOULS: "Log loss on whether a try drew a shooting foul, with what the crew adds",
+    CREW_OTHER_FOULS: "The loss of a count on the fouls not on a shot a team drew, with what the crew adds",
+}
+# The draws scored with a team's own tendency in: the feature each is tuned for, what is built to
+# score it, and what walks it.
+_WITH_THE_TEAMS: dict[
+    str,
+    tuple[
+        tuple[str, ...],
+        tuple[str, ...],
+        Callable[..., Sequence[Drawn | Tended | Crashed | TeamFouled | Rebounded | Paced | Handled]],
+    ],
+] = {
+    CRASHING: (("E3",), CRASHING_FEATURES, walk_crashing_each),
+    SIZES: (("F5",), SIZE_FEATURES, walk_sizes_each),
+    LINEUP_PACE: (("F8",), LINEUP_PACE_FEATURES, walk_lineup_pace_each),
+    HANDLING: (("C11",), HANDLING_FEATURES, walk_handling_each),
+    TEAM_SHOOTING_FOULS: (("E5",), TEAM_FOUL_FEATURES, walk_team_fouls_each),
+    TEAM_OTHER_FOULS: (("E5",), TEAM_FOUL_FEATURES, walk_team_fouls_each),
+    CREW_SHOOTING_FOULS: (("G5",), REFEREE_FEATURES, walk_referees_each),
+    CREW_OTHER_FOULS: (("G5",), REFEREE_FEATURES, walk_referees_each),
+}
+
+
+def _tune_by_draw(
+    runtime: Runtime,
+    feature_id: str,
+    start: date,
+    end: date,
+    run: str,
+    draw: str,
+    grid: dict[str, list[float | None]],
+) -> None:
+    """Score one draw of a chance under each setting of one feature's numbers, and list them."""
+    if draw not in DRAW_NAMES:
+        raise BacktestError(f"There is no draw called {draw}. The draws are {', '.join(DRAW_NAMES)}.")
+    name = DRAW_NAMES[draw]
+    of_a_team, with_the_teams = name in TENDENCY_READ_BY, _WITH_THE_TEAMS.get(name)
+    read = with_the_teams[0] if with_the_teams else TENDENCY_READ_BY[name] if of_a_team else READ_BY[name]
+    if feature_id not in read:
+        raise BacktestError(
+            f"The draw of {name} is scored from {', '.join(read)}, and {feature_id} isn't one of them, so "
+            "no setting of it would change the score."
+        )
+    # A team's tendencies are read together, so both are built whichever is tuned.
+    built = with_the_teams[1] if with_the_teams else TENDENCIES if of_a_team else read
+    settings = settings_to_try(only(runtime.settings.features, built), feature_id, grid)
+    registries = [setting.registry for setting in settings]
+    walked: Sequence[Drawn | Tended | Crashed | TeamFouled | Rebounded | Paced | Handled]
+    with read_copy(runtime.paths) as db:
+        if with_the_teams:
+            walked = with_the_teams[2](db, start, end, run, registries)
+        elif of_a_team:
+            walked = walk_tendencies_each(db, start, end, run, registries)
+        else:
+            walked = walk_draws_each(db, start, end, run, registries)
+    if not walked[0].games:
+        raise BacktestError(f"No finished regular season game from {start} to {end} is in the database.")
+    typer.echo(
+        f"Tried {len(settings):,} settings of {feature_id} over {start} to {end} at the "
+        f"{run.replace('_', '-')} cutoff: {walked[0].games:,} games on {walked[0].dates:,} dates."
+    )
+    scores = [
+        one.draw if isinstance(one, (Crashed, Rebounded, Paced, Handled)) else one.draws[name]
+        for one in walked
+    ]
+    totals = [(sum(one.players.values()), sum(one.rows.values())) for one in scores]
+    if any(not rows for _, rows in totals):
+        raise BacktestError(
+            f"No chance was scored on {name} under one of the settings, so there is none to list."
+        )
+    losses = [loss / rows for loss, rows in totals]
+    order = sorted(range(len(settings)), key=lambda place: (losses[place], place))
+    rows = totals[order[0]][1]
+    scored_by = _TENDENCY_SCORES.get(name, f"Log loss on {name} with each player given his own rates")
+    typer.echo(f"{scored_by}, on {rows:,} scored under each, the best first:")
+    loss = (
+        "error"
+        if name == LENGTH
+        else "squared error"
+        if name == LINEUP_PACE
+        else "loss"
+        if name in (TEAM_OTHER_FOULS, CREW_OTHER_FOULS)
+        else "log loss"
+    )
+    typer.echo("  " + "".join(f"{one:>18}" for one in [*(one for one, _ in settings[0].numbers), loss]))
+    for place in order:
+        numbers = "".join(f"{_shown(value):>18}" for _, value in settings[place].numbers)
+        typer.echo(
+            "  "
+            + numbers
+            + f"{losses[place]:>18.5f}"
+            + ("   the registry's" if settings[place].is_registered else "")
+        )
+    [registered] = [place for place, setting in enumerate(settings) if setting.is_registered]
+    best = order[0]
+    if best == registered:
+        typer.echo("The registry's setting is the best.")
+    else:
+        mine, its = scores[best], scores[registered]
+        compared = compare_sums(mine.players, its.players, mine.rows)
+        typer.echo(f"The best is {_named(settings[best])}.")
+        typer.echo(_compared("it", "the registry's", compared, 5).replace("both projected", "both scored"))
+    if len(settings) > 2:
+        typer.echo(
+            f"The best of {len(settings):,} settings looks better than it is. Change the registry only for "
+            "one that is better in nearly every resample and whose neighbours in the list agree with it."
+        )
+
+
+@app.command("rotation")
+def rotation_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score who is on the floor at each half minute, from each team's rotation templates.
+
+    This is step 2.1a of the minutes and rotation model. For each team of each finished regular
+    season game from --from to --to, its past rotations (B13) are weighed, edited for the players
+    who were in uniform and fitted to their minutes, from what was known at the run's cutoff. Each
+    player in uniform then has a chance of being on the floor at each half-minute step of
+    regulation, and it is scored by log loss against whether he was, beside two references: every
+    step alike, which knows a player's minutes and nothing of when he plays them, and the same
+    rotations as they were played, with nobody replaced and no minutes fitted.
+
+    The players in uniform are those who were available in the box score, so this scores the
+    rotation and not the roster. Nothing answers the game yet: a blowout, foul trouble and a close
+    finish are later steps, and overtime isn't scored.
+
+    The realism checks follow: how long the starting five played together, in each quarter too
+    and in the templates before they were edited, how long each pair of teammates shared the
+    floor, how often a player came on and how long a spell lasted, in the templates and in what
+    was played. Last is how far each player's minutes in the templates are
+    from stage 1's, which the two stages must agree on, and from what he played.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    registry = rotation_registry(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        rotated = walk_rotations(db, start, end, _run(run), registry, holdout=holdout)
+    typer.echo(
+        f"Scored the rotations of {rotated.teams:,} teams in {rotated.games:,} games on {rotated.dates:,} "
+        f"dates, {start} to {end}, each as known at the {rotated.run} run and with who was in uniform known."
+    )
+    typer.echo(
+        "Log loss on whether each player in uniform was on the floor at each half minute of regulation, "
+        f"each chance held {FLOOR:.0%} from none and from certain. The edited templates are set against "
+        "two references. Lower is better:"
+    )
+    for group, losses in rotated.losses.items():
+        typer.echo(f" {'Every team-game' if group == 'all' else 'Where ' + group}:")
+        for other in (FLAT, AS_PLAYED):
+            compared = losses[other].compared()
+            if compared is None:
+                typer.echo(f"  {other:<26}nothing to score.")
+                continue
+            typer.echo(
+                f"  {other:<26}{compared.rows:>11,} scored. Reference {compared.old:.4f}, templates "
+                f"{compared.new:.4f}: {compared.difference:+.4f} ({compared.low:+.4f} to "
+                f"{compared.high:+.4f} in 90% of resamples of the dates). Better in {compared.wins:.1%} "
+                "of them."
+            )
+    typer.echo(f" By quarter, against {FLAT}:")
+    for quarter, draw in enumerate(rotated.by_quarter, start=1):
+        compared = draw.compared()
+        if compared is not None:
+            typer.echo(
+                f"  quarter {quarter}  reference {compared.old:.4f}, templates {compared.new:.4f}: "
+                f"{compared.difference:+.4f}. Better in {compared.wins:.1%} of resamples."
+            )
+    typer.echo("The realism checks, for each team-game on average:")
+    typer.echo(f"  {'':<44}{'templates':>10}{'played':>10}{'apart':>10}")
+    for check in CHECKS:
+        measure = rotated.checks[check]
+        if measure.rows:
+            rows = measure.rows
+            typer.echo(
+                f"  {check:<44}{measure.templates / rows:>10.2f}{measure.played / rows:>10.2f}"
+                f"{measure.apart / rows:>10.2f}"
+            )
+    typer.echo("A player's minutes in regulation, and how far apart the two are for a player on average:")
+    for ours, theirs, name in (
+        ("the templates", STAGE_1, STAGE_1),
+        ("the templates", PLAYED, PLAYED),
+        ("stage 1's minutes", PLAYED, FLAT),
+    ):
+        measure = rotated.minutes[name]
+        if measure.rows:
+            typer.echo(f"  {ours} and {theirs}: {measure.apart / measure.rows:.2f} minutes apart.")
+    typer.echo(
+        f"{rotated.without_stints:,} teams' games had no whole rotation loaded, and "
+        f"{rotated.without_library:,} had no rotation of their own to start from. Neither is scored."
+    )
+
+
+@app.command("benching")
+def benching_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score when a team empties its bench, and what that does to the fourth quarter.
+
+    This is step 2.1b of the minutes and rotation model. For each team of each finished regular
+    season game from --from to --to, the game is followed along the margin it was played to, from
+    what was known at the run's cutoff. A team's regulars are the five in uniform with the most
+    minutes by stage 1.
+
+    First is the chance, at each half-minute step of the second half with a team 15 points or more
+    ahead or behind and a regular still to come, that it takes the last of them off for good: the
+    league's table by side, margin and minutes left (B9), scored by log loss against one chance
+    for every step, with how often a bench was expected to be emptied and how often it was.
+
+    Then the fourth quarter: log loss on whether each player in uniform was on the floor at each
+    half minute, from the rotation templates alone and from the templates with the bench emptied
+    along the game's margin, and the regulars' minutes in the quarter under each beside what they
+    played, by how far apart the teams were as the quarter began.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    registry = rotation_registry(runtime.settings.features, also=("B9",))
+    with read_copy(runtime.paths) as db:
+        benched = walk_benches(db, start, end, _run(run), registry, holdout=holdout)
+    typer.echo(
+        f"Scored the benches of {benched.teams:,} teams in {benched.games:,} games on {benched.dates:,} "
+        f"dates, {start} to {end}, each as known at the {benched.run} run and along the margin its game "
+        "was played to."
+    )
+    compared = benched.when.compared()
+    if compared is None:
+        typer.echo("No team had a step at which it could have emptied its bench.")
+    else:
+        typer.echo(
+            f"A bench was emptied {benched.emptied:,} times. Log loss on whether a team emptied its bench "
+            f"at each of {compared.rows:,} half-minute steps at which it could have. Lower is better: "
+            f"one chance for every step {compared.old:.4f}, the table {compared.new:.4f}: "
+            f"{compared.difference:+.4f} ({compared.low:+.4f} to {compared.high:+.4f} in 90% of resamples "
+            f"of the dates). Better in {compared.wins:.1%} of them."
+        )
+        typer.echo("How often a bench was emptied at a step, and how often the table expected it:")
+        typer.echo(f"  {'':<30}{'steps':>10}{'emptied':>10}{'expected':>10}")
+        for by, names in (
+            (
+                benched.by_margin,
+                [margin_of(side, band) for side in SIDES for band in range(len(MARGIN_BANDS))],
+            ),
+            (benched.by_time, [left_of(band) for band in reversed(range(len(MINUTES_LEFT_BANDS)))]),
+        ):
+            for name in names:
+                if name in by:
+                    cell = by[name]
+                    typer.echo(f"  {name:<30}{cell.rows:>10,}{cell.happened:>10,}{cell.players:>10.1f}")
+    typer.echo(
+        "The fourth quarter. Log loss on whether each player in uniform was on the floor at each half "
+        f"minute, each chance held {FLOOR:.0%} from none and from certain, by how far apart the teams "
+        "were as it began. Lower is better:"
+    )
+    for group, draw in benched.fourth.items():
+        scored = draw.compared()
+        if scored is None:
+            typer.echo(f"  {group:<20}nothing to score.")
+            continue
+        typer.echo(
+            f"  {group:<20}{scored.rows:>10,} scored. Templates alone {scored.old:.4f}, with the bench "
+            f"emptied {scored.new:.4f}: {scored.difference:+.4f} ({scored.low:+.4f} to {scored.high:+.4f}). "
+            f"Better in {scored.wins:.1%} of resamples."
+        )
+    typer.echo(
+        "The five regulars' minutes in the fourth quarter, of 60, for a team on average, and how far "
+        "each version was from what they played:"
+    )
+    typer.echo(
+        f"  {'':<20}{'teams':>8}{'played':>9}{'templates':>11}{'apart':>8}{'with bench':>12}{'apart':>8}"
+    )
+    for group, minutes in benched.regulars.items():
+        if minutes.rows:
+            rows = minutes.rows
+            typer.echo(
+                f"  {group:<20}{rows:>8,}{minutes.played / rows:>9.2f}{minutes.templates / rows:>11.2f}"
+                f"{minutes.templates_apart / rows:>8.2f}{minutes.benched / rows:>12.2f}"
+                f"{minutes.benched_apart / rows:>8.2f}"
+            )
+    typer.echo(
+        f"{benched.without_stints:,} teams' games had no whole rotation or no possession loaded, "
+        f"{benched.without_table:,} had no table of when benches are emptied yet, and "
+        f"{benched.without_library:,} had no rotation of their own to start from, which leaves them out "
+        "of the fourth quarter only."
+    )
+
+
+@app.command("fouls")
+def fouls_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score what a coach does with a player who fouls, and the minutes it costs him.
+
+    This is step 2.1c of the minutes and rotation model. For each team of each finished regular
+    season game from --from to --to, the game is followed along the fouls that were called, from
+    what was known at the run's cutoff.
+
+    First is whether a player sat: for his second to his fifth personal foul, the league's share
+    of such fouls after which the player was off the floor a minute later (E6), by which foul it
+    was, the period and the minutes left in it, scored by log loss against one share for every
+    foul, with how often a player sat and how often it was expected.
+
+    Then the minutes after a foul that runs ahead of the period, such as a second in the first
+    quarter: the player's minutes in the rest of the period, from the rotation templates alone and
+    with the benching played, beside what he played.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    registry = rotation_registry(runtime.settings.features, also=("E6",))
+    with read_copy(runtime.paths) as db:
+        troubled = walk_fouls(db, start, end, _run(run), registry, holdout=holdout)
+    typer.echo(
+        f"Scored the fouls of {troubled.teams:,} teams in {troubled.games:,} games on {troubled.dates:,} "
+        f"dates, {start} to {end}, each as known at the {troubled.run} run and along the fouls its game "
+        "was played with."
+    )
+    compared = troubled.sat.compared()
+    if compared is None:
+        typer.echo("No player on the floor was charged with a second foul.")
+    else:
+        typer.echo(
+            f"Log loss on whether a player was off the floor a minute after each of {compared.rows:,} "
+            f"fouls, his second to his fifth. Lower is better: one share for every foul {compared.old:.4f}, "
+            f"the table {compared.new:.4f}: {compared.difference:+.4f} ({compared.low:+.4f} to "
+            f"{compared.high:+.4f} in 90% of resamples of the dates). Better in {compared.wins:.1%} of them."
+        )
+        typer.echo("How often a player sat after a foul, and how often the table expected it:")
+        typer.echo(f"  {'':<36}{'fouls':>9}{'sat':>9}{'expected':>10}")
+        for name, cell in troubled.by_foul.items():
+            if cell.rows:
+                typer.echo(f"  {name:<36}{cell.rows:>9,}{cell.happened:>9,}{cell.players:>10.1f}")
+    typer.echo(
+        "A player's minutes in the rest of the period after a foul that runs ahead of it, on average, and "
+        "how far each version was from what he played:"
+    )
+    typer.echo(
+        f"  {'':<36}{'fouls':>8}{'played':>9}{'templates':>11}{'apart':>8}{'with bench':>12}{'apart':>8}"
+    )
+    for name, minutes in troubled.after.items():
+        if minutes.rows:
+            rows = minutes.rows
+            typer.echo(
+                f"  {name:<36}{rows:>8,}{minutes.played / rows:>9.2f}{minutes.templates / rows:>11.2f}"
+                f"{minutes.templates_apart / rows:>8.2f}{minutes.benched / rows:>12.2f}"
+                f"{minutes.benched_apart / rows:>8.2f}"
+            )
+    typer.echo(
+        f"{troubled.without_stints:,} teams' games had no whole rotation loaded, "
+        f"{troubled.without_table:,} had no table of foul trouble yet, and {troubled.without_library:,} "
+        "had no rotation of their own to start from, which leaves them out of the minutes only."
+    )
+
+
+@app.command("closing")
+def closing_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score who a team has on the floor at the end of a close game.
+
+    This is step 2.1d of the minutes and rotation model. For each team of each finished regular
+    season game from --from to --to, the game is followed along the margin it was played with,
+    from what was known at the run's cutoff. A team is scored from the first half-minute step
+    inside the last five minutes at which it was within the close margin (B8) to the end of
+    regulation.
+
+    First is the share of that time played by a five's own players: the rotation templates' at
+    each step, the fives the team has closed with by their weights, the likeliest of them alone,
+    the five with the largest closing shares, and the five in uniform with the most minutes. The
+    model closes with the second or the fourth, as B8's from_history says.
+
+    Then log loss on whether each player in uniform was on the floor at each of those steps: the
+    chance the model gives him, with its closing five held for a share of the finishes (B8's hold)
+    and the templates playing on in the rest, against the chance the templates alone give him.
+    Last is the same for each five held for each of four shares, to choose the two by.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    registry = rotation_registry(runtime.settings.features, also=("B8",))
+    with read_copy(runtime.paths) as db:
+        closed = walk_closings(db, start, end, _run(run), registry, holdout=holdout)
+    typer.echo(
+        f"Scored the close finishes of {closed.teams:,} teams in {closed.games:,} games on "
+        f"{closed.dates:,} dates, {start} to {end}, each as known at the {closed.run} run and along the "
+        "margin its game was played with."
+    )
+    if closed.steps:
+        typer.echo(
+            f"The share of {closed.steps / STEPS_A_MINUTE:,.0f} player-minutes of late, close-game time "
+            "played by each five's own players. Higher is better:"
+        )
+        for version, played in closed.played.items():
+            model = "  (the model's)" if version == closed.model else ""
+            typer.echo(f"  {version:<34}{played / closed.steps:>8.1%}{model}")
+    compared = closed.on.compared()
+    if compared is not None:
+        typer.echo(
+            f"Log loss on whether each player in uniform was on the floor at each of {compared.rows:,} "
+            f"half-minute steps of it. Lower is better: the templates alone {compared.old:.4f}, "
+            f"{closed.model} held for {closed.hold:.0%} of the finishes {compared.new:.4f}: "
+            f"{compared.difference:+.4f} ({compared.low:+.4f} to {compared.high:+.4f} in 90% of resamples "
+            f"of the dates). Better in {compared.wins:.1%} of them."
+        )
+        typer.echo(
+            f"The same with each five held for a share of the finishes and the templates playing on in "
+            f"the rest, against {compared.old:.4f} for the templates alone:"
+        )
+        typer.echo(f"  {'':<34}" + "".join(f"{f'{hold:.0%}':>9}" for hold in CLOSING_HOLDS))
+        for five in CLOSING_FIVES:
+            losses = "".join(f"{closed.held[five, hold] / closed.cells:>9.4f}" for hold in CLOSING_HOLDS)
+            typer.echo(f"  {five:<34}{losses}")
+    typer.echo(
+        f"{closed.not_close:,} teams' games were never close in the last five minutes, "
+        f"{closed.without_stints:,} had no whole rotation or no possession loaded, and "
+        f"{closed.without_library:,} had no rotation of their own to start from. {closed.without_fives:,} "
+        "of the teams scored had no close finish of their own to take a closing five from."
+    )
+
+
+@app.command("other-fouls")
+def other_fouls_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score the fouls that aren't on a shot: how many a team draws, who is charged and who drew it.
+
+    This is step 2.6a of the possession model. For each finished regular season game from --from
+    to --to, the fouls drawn (C6) and committed (D7) are built from what was known at the run's
+    cutoff, and the game's own chances and fouls are then read.
+
+    First is how many such fouls each team drew in a game, against the chance of one summed over
+    its chances with the fives that were on the floor: the players' own rates against the
+    league's rate for every chance, by absolute error, with what was expected and drawn by how
+    far from the league's a team was expected to be.
+
+    Then which of the five defenders was charged with each, and which of the five on offense drew
+    it, by log loss against one chance in five. Last, shown and not scored, the chances that ended
+    at the line with no shooting foul against what the league's share gives.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    registry = other_fouls_registry(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        fouled = walk_other_fouls(db, start, end, _run(run), registry, holdout=holdout)
+    typer.echo(
+        f"Scored the fouls not on a shot of {fouled.teams:,} teams in {fouled.games:,} games on "
+        f"{fouled.dates:,} dates, {start} to {end}, each as known at the {fouled.run} run."
+    )
+    words = {
+        FOULS_DRAWN: ("Mean absolute error on the fouls not on a shot a team drew in a game", "team-games"),
+        WHO_IS_CHARGED: ("Log loss on which of the five defenders was charged", "fouls"),
+        WHO_DREW_IT: ("Log loss on which of the five on offense drew it", "fouls"),
+    }
+    for name, (scored, rows) in words.items():
+        compared = fouled.draws[name].compared()
+        if compared is None:
+            continue
+        typer.echo(
+            f"{scored}, over {compared.rows:,} {rows}. Lower is better: the league's {compared.old:.4f}, "
+            f"the players' {compared.new:.4f}: {compared.difference:+.4f} ({compared.low:+.4f} to "
+            f"{compared.high:+.4f} in 90% of resamples of the dates). Better in {compared.wins:.1%} of them."
+        )
+    if fouled.teams:
+        typer.echo(
+            "The fouls a team drew in a game, on average, by how far from the league's it was expected to be:"
+        )
+        typer.echo(f"  {'':<26}{'team-games':>12}{'league':>9}{'expected':>10}{'drawn':>8}")
+        for place, cell in enumerate(fouled.by):
+            if cell.rows:
+                band = _apart(OTHER_FOUL_BANDS, place, "fouls", "fewer", "more")
+                typer.echo(
+                    f"  {band:<26}{cell.rows:>12,}{cell.league / cell.rows:>9.2f}"
+                    f"{cell.teams / cell.rows:>10.2f}{cell.happened / cell.rows:>8.2f}"
+                )
+        line, teams = fouled.at_the_line, fouled.teams
+        typer.echo(
+            "Chances that ended at the line with no shooting foul, a team-game: "
+            f"{line.teams / teams:.2f} expected, {line.league / teams:.2f} with the league's rates, "
+            f"{line.happened / teams:.2f} played."
+        )
+    total, *kinds = fouled.kinds.values()
+    typer.echo(
+        f"Of the {total:,} personal fouls of these games, garbage time and all: {kinds[0]:,} shooting fouls, "
+        f"{kinds[1]:,} not on a shot, {kinds[2]:,} offensive fouls, {kinds[3]:,} double fouls, and "
+        f"{total - sum(kinds):,} others, which are the offense's own or in no possession."
+    )
+    typer.echo(
+        f"{fouled.without_rates:,} games had no league rate yet and {fouled.without_chances:,} no chance "
+        f"loaded. {fouled.unplaced:,} fouls were charged to a player not among the five on defense, and "
+        f"{fouled.undrawn:,} name no player of the five on offense as drawing them."
     )
 
 
@@ -1235,7 +2331,22 @@ def tune_command(
             "box score statistic such as points."
         ),
     ] = MARGIN,
-    run: Annotated[str, _RUN] = AFTERNOON,
+    draw: Annotated[
+        str | None,
+        typer.Option(
+            help="Score one draw of a chance in place of the baseline: who, turnover, zone, foul, make, "
+            "through, free-throw, assist, block, rebound, stealer, fouler, turnover-against, "
+            "foul-against, zone-against, make-against, length, transition, crashing, sizes, "
+            "lineup-pace, team-shooting-fouls or team-other-fouls."
+        ),
+    ] = None,
+    run: Annotated[
+        str | None,
+        typer.Option(
+            help="The run whose cutoff is used: morning, afternoon or pre_tip. Afternoon unless it is "
+            "given, and pre_tip with --draw."
+        ),
+    ] = None,
 ) -> None:
     """Score the baseline under each setting of one feature's numbers, over a stretch of past dates.
 
@@ -1252,12 +2363,27 @@ def tune_command(
     available player's chance of entering, by log loss. points, rebounds, assists, threes, steals,
     blocks and turnovers score the baseline's box score lines together, by absolute error.
 
+    --draw scores one draw of a chance in place of the baseline, by log loss with each player given
+    his own rates, as `swish backtest draws` scores it: who ended the chance, turnover, zone, foul,
+    make, through a foul, free-throw, assist, block or rebound, and of the five on defense stealer,
+    fouler, turnover-against, foul-against, zone-against and make-against. length and transition
+    score a team's tendencies as `swish backtest tendencies` does, and crashing its rebounding
+    beyond its players as `swish backtest crashing` does. team-shooting-fouls and team-other-fouls
+    score its fouls beyond its defenders as `swish backtest team-fouls` does, sizes the two fives'
+    rebounding size as `swish backtest sizes` does, and lineup-pace what the five on offense adds
+    to a chance's length as `swish backtest lineup-pace` does, by squared error. It is for the
+    features the draw is scored from, and --by is then left aside.
+
     Nothing is changed: a better setting goes into config/features.toml by hand. It reads the working
     copy of the database, so run `swish db copy` first. The season held back is always refused, since
     it is never used to tune.
     """
     runtime: Runtime = context.obj
-    start, end, run = _day(first, "--from"), _day(last, "--to"), _run(run)
+    start, end = _day(first, "--from"), _day(last, "--to")
+    run = _run(run if run is not None else AFTERNOON if draw is None else PRE_TIP)
+    if draw is not None:
+        _tune_by_draw(runtime, feature_id, start, end, run, draw, _grid(half_life, k, tuned))
+        return
     if by not in (*GAME_TARGETS, MINUTES, AVAILABLE, STARTED, ENTERED, FIVE, *STAT_TARGETS):
         raise BacktestError(
             f"The settings are listed by {MARGIN} or by {TOTAL}, by {MINUTES}, by {AVAILABLE}, by "
@@ -1282,17 +2408,7 @@ def tune_command(
             (baseline_lines, STAT_TARGETS, absolute_error, 3, "The baseline's mean absolute error"),
         ),
     }.get(by, (baseline, GAME_TARGETS, absolute_error, 3, "The baseline's mean absolute error"))
-    grid: dict[str, list[float | None]] = {}
-    if half_life is not None:
-        grid[HALF_LIFE] = _values(half_life, "--half-life", none=True)
-    if k is not None:
-        grid[K] = _values(k, "--k")
-    for given in tuned or []:
-        name, equals, values = given.partition("=")
-        if not equals:
-            raise BacktestError(f'"{given}" names no values. Write --set like offseason_games=6,12,24.')
-        grid[name.strip()] = _values(values, "--set")
-    settings = settings_to_try(runtime.settings.features, feature_id, grid)
+    settings = settings_to_try(runtime.settings.features, feature_id, _grid(half_life, k, tuned))
     with read_copy(runtime.paths) as db:
         projectors = [project(setting.registry) for setting in settings]
         # The projected five are scored as one row for each team, made of the rows for its players.
@@ -1335,3 +2451,583 @@ def tune_command(
             f"The best of {len(settings):,} settings looks better than it is. Change the registry only for "
             "one that is better in nearly every resample and whose neighbours in the list agree with it."
         )
+
+
+@app.command("swings")
+def swings_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score the player's night: are a player's nights as far apart as the ranges say?
+
+    This is the first part of step 2.6b of the possession model. For each finished regular season
+    game from --from to --to, the players' own rates and the game-to-game swing (C13) are built
+    from what was known at the run's cutoff, and the game's own chances are then read.
+
+    Two counts are scored: the chances a player ended, given the fives he was on the floor with,
+    and the shots he made, given his attempts from each zone. Each is set against four widths,
+    each adding to the one before: chance alone, the uncertainty of his rate, the league's swing,
+    and his own swing in place of the league's.
+
+    For each width: the squared miss over the one expected, which is 1 for the right width and
+    above 1 for a range too narrow, and how often the middle 50 and 80 percent of the range held
+    the count. Then the log loss with the league's swing against none, and with his own against
+    the league's, with the dates resampled.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    registry = swings_registry(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        swung = walk_swings(db, start, end, _run(run), registry, holdout=holdout)
+    typer.echo(
+        f"Scored the players' nights of {swung.games:,} games on {swung.dates:,} dates, {start} to {end}, "
+        f"each as known at the {swung.run} run."
+    )
+    words = {CHANCES_ENDED: "Chances ended", SHOTS_MADE: "Shots made"}
+    for count, shown in words.items():
+        widths = swung.widths[count]
+        nights = next(iter(widths.values())).nights
+        if not nights:
+            continue
+        typer.echo(
+            f"{shown}, over {nights:,} player-games. The squared miss over the one expected, which is 1 "
+            "for the right width, and how often the middle of the range held the count:"
+        )
+        ranges = "".join(f"{f'{share:.0%}':>9}" for share in SWING_RANGES)
+        typer.echo(f"  {'':<30}{'ratio':>8}{ranges}")
+        for place, (width, cell) in enumerate(widths.items()):
+            held = "".join(
+                f"{cell.held[at] / cell.ranged:>9.1%}" if cell.ranged else f"{'':>9}"
+                for at in range(len(SWING_RANGES))
+            )
+            name = width if not place else f"and {width}"
+            typer.echo(f"  {name:<30}{cell.ratio / cell.nights:>8.3f}{held}")
+        for new, old in SWING_COMPARISONS:
+            compared = swung.draws[count][new, old].compared()
+            if compared is None:
+                continue
+            typer.echo(
+                f"Log loss with {new} against {old}, over {compared.rows:,} player-games. Lower is "
+                f"better: {compared.old:.4f} without it, {compared.new:.4f} with it: "
+                f"{compared.difference:+.4f} ({compared.low:+.4f} to {compared.high:+.4f} in 90% of "
+                f"resamples of the dates). Better in {compared.wins:.1%} of them."
+            )
+    typer.echo(
+        f"{swung.without_rates:,} games had no rate or no swing yet and {swung.without_chances:,} no "
+        "chance loaded."
+    )
+
+
+@app.command("creation")
+def creation_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score creation: does the passing around a player move his turnovers and his assisted makes?
+
+    This is part of step 2.5 of the possession model. For each finished regular season game from
+    --from to --to, the players' own rates, the shares beside the shooter, the defenders' steals,
+    the usage load (F1) and creation (F3) are built from what was known at the run's cutoff, and
+    the game's own chances are then read.
+
+    Two things are scored, by log loss: whether a chance a player ended was a turnover, from his
+    own rate with the five defenders and the usage load in, and whether a shot he made was
+    assisted, from his own share for the zone. Each is then scored with creation in as well. It
+    is kept only where it lowers the log loss. The same scores are given once more for the fives
+    that had seldom played together.
+
+    Under each is how often the thing was expected and how often it happened, by how far the
+    passing around the player was from what he usually has.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    registry = creation_registry(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        scored = walk_creation(db, start, end, _run(run), registry, holdout=holdout)
+    typer.echo(
+        f"Scored creation on the chances of {scored.games:,} games on {scored.dates:,} dates, {start} to "
+        f"{end}, each as known at the {scored.run} run."
+    )
+    if scored.sloped:
+        typer.echo(
+            f"The slopes the possession model used, averaged over {scored.sloped:,} games: what is added "
+            "to the log odds for each 1 the passing around the player is above his usual."
+        )
+        for place, outcome in enumerate(CREATION_WORDS):
+            typer.echo(f"  {CREATION_WORDS[outcome]:<54}{scored.slopes[place] / scored.sloped:>+10.3f}")
+    heading = f"{'rows':>10}{'without':>10}{'with it':>10}{'happened':>10}"
+    for outcome, words in CREATION_WORDS.items():
+        compared = scored.draws[outcome].compared()
+        if compared is None:
+            continue
+        typer.echo(
+            f"Whether it was {words}, over {compared.rows:,} of them. Log loss, lower is better, "
+            f"{compared.old:.5f} without creation:"
+        )
+        typer.echo(_with_the_five("creation", compared))
+        new = scored.seldom[outcome].compared()
+        if new is not None:
+            typer.echo(
+                f" on the fives with fewer than {NEW_TOGETHER} earlier chances together, over {new.rows:,} "
+                f"of them, {new.old:.5f} without creation:"
+            )
+            typer.echo(_with_the_five("creation", new))
+        typer.echo(" by how far the passing around the player was from his usual:")
+        typer.echo(f"  {'':<24}{heading}")
+        for name in far_bands():
+            typer.echo(_expected(name, scored.by[outcome][name], 24))
+    typer.echo(
+        f"{scored.without_rates:,} games had no rate for the offense and {scored.without_chances:,} no "
+        f"chance loaded. {scored.unplaced:,} chances were left out for who was on the floor."
+    )
+
+
+# What each slope of rebounding size is for, in the order of swish.features.sizes.SIZED.
+_SIZE_WORDS = (
+    "for each 1 the log of the offense's combined strength is above usual",
+    "for each 1 the log of the defense's combined strength is above usual",
+    "for each inch the offense's five is taller than the defense's",
+)
+
+
+@app.command("sizes")
+def sizes_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score rebounding size: do the two fives' combined rebounding and height move a rebound?
+
+    This is part of step 2.5 of the possession model. For each finished regular season game from
+    --from to --to, the players' rebounding shares (C10, D6) and rebounding size (F5) are built
+    from what was known at the run's cutoff. The game's own rebounded misses are then set against
+    them twice: with the ten players' shares alone, and with what the two fives' sizes add to
+    them. What is scored is whether each rebounded miss went to the offense, by log loss, over
+    every miss and once more over the fives on offense with fewer than 50 earlier chances
+    together, which is the design's test for this step. The feature is kept where it is better in
+    95 percent of resamples of the game dates.
+
+    A table sets what was expected against what happened, by how far the sizes were expected to
+    move the offense's share. A miss with other than five listed on a side is left out, with
+    heaves and garbage time.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    registry = sizes_registry(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        scored = walk_sizes(db, start, end, _run(run), registry, holdout=holdout)
+    typer.echo(
+        f"Scored rebounding size in {scored.games:,} games on {scored.dates:,} dates, {start} to {end}, "
+        f"each game as known at the {scored.run} run."
+    )
+    if scored.sloped:
+        typer.echo(
+            f"The slopes the possession model used, averaged over {scored.sloped:,} games: what is added "
+            "to the log odds that a rebounded miss goes to the offense."
+        )
+        for place, words in enumerate(_SIZE_WORDS):
+            typer.echo(f"  {words:<64}{scored.slopes[place] / scored.sloped:>+10.3f}")
+    compared = scored.draw.compared()
+    if compared is None:
+        typer.echo("Nothing to score.")
+    else:
+        typer.echo(
+            f"Whether each rebounded miss went to the offense, over {compared.rows:,} of them. Log loss, "
+            f"lower is better, {compared.old:.5f} with the ten players' shares alone:"
+        )
+        typer.echo(_with_the_five("the sizes", compared))
+        new = scored.seldom.compared()
+        if new is not None:
+            typer.echo(
+                f" on the fives with fewer than {NEW_TOGETHER} earlier chances together, over {new.rows:,} "
+                f"of them, {new.old:.5f} with the players' shares alone:"
+            )
+            typer.echo(_with_the_five("the sizes", new))
+        typer.echo(
+            "The offense's share of the rebounds expected under each and what happened, by how far the "
+            "sizes were expected to move it:"
+        )
+        typer.echo(f"  {'':<26}{'rows':>10}{'players':>10}{'sizes':>10}{'happened':>10}")
+        for place in range(len(SIZE_BANDS) + 1):
+            words = _apart(SIZE_BANDS, place, "points", "below", "above", 100.0)
+            typer.echo(_against(words, scored.by[place], ".1%"))
+    typer.echo(
+        f"{scored.without_numbers:,} games had no league number to start from and "
+        f"{scored.without_rebounds:,} had no rebounded miss loaded."
+    )
+
+
+@app.command("lineup-pace")
+def lineup_pace_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score lineup pace: does the five on offense play faster or slower than its team does?
+
+    This is part of step 2.3 of the possession model. For each finished regular season game from
+    --from to --to, the teams' pace (E1) and lineup pace (F8) are built from what was known at
+    the run's cutoff. The game's own first chances are then set against them twice, by the five
+    on offense: with the two teams' pace alone, and with what the five adds to it. What is scored
+    is how many seconds each first chance took, by squared error, over every first chance and
+    once more over the fives with fewer than 50 earlier chances together. The feature is kept
+    where it is better in 95 percent of resamples of the game dates.
+
+    A table sets the seconds expected against what they were, by how many the five was expected
+    to add. A chance with other than five listed on offense is left out.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    registry = lineup_pace_registry(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        scored = walk_lineup_pace(db, start, end, _run(run), registry, holdout=holdout)
+    typer.echo(
+        f"Scored lineup pace in {scored.games:,} games on {scored.dates:,} dates, {start} to {end}, each "
+        f"game as known at the {scored.run} run."
+    )
+    compared = scored.draw.compared()
+    if compared is None:
+        typer.echo("Nothing to score.")
+    else:
+        typer.echo(
+            f"How many seconds each first chance took, over {compared.rows:,} of them. Squared error, "
+            f"lower is better, {compared.old:.5f} with the two teams' pace alone:"
+        )
+        typer.echo(_with_the_five("the five", compared))
+        new = scored.seldom.compared()
+        if new is not None:
+            typer.echo(
+                f" on the fives with fewer than {NEW_TOGETHER} earlier chances together, over {new.rows:,} "
+                f"of them, {new.old:.5f} with the teams' pace alone:"
+            )
+            typer.echo(_with_the_five("the five", new))
+        typer.echo(
+            "The seconds expected under each and what a first chance took, by how many the five was "
+            "expected to add:"
+        )
+        typer.echo(f"  {'':<26}{'rows':>10}{'teams':>10}{'the five':>10}{'took':>10}")
+        for place in range(len(LINEUP_PACE_BANDS) + 1):
+            words = _apart(LINEUP_PACE_BANDS, place, "seconds", "faster", "slower")
+            typer.echo(_against(words, scored.by[place], ".2f"))
+    typer.echo(
+        f"{scored.without_numbers:,} games had no league number to start from and "
+        f"{scored.without_chances:,} had no first chance loaded."
+    )
+
+
+@app.command("handling")
+def handling_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score ball handling: does a five short of its usual touches lean on its ball handlers?
+
+    This is part of step 2.5 of the possession model. For each finished regular season game from
+    --from to --to, the rates of a chance and ball handling (C11) are built from what was known
+    at the run's cutoff. The chances the players ended in the game are then set against them
+    twice, by the five on offense: with the five's usage strengths alone, and with the lean
+    toward its ball handlers. What is scored is which of the five ended each chance, by log loss,
+    over every chance and once more over the fives with fewer than 50 earlier chances together.
+    The feature is kept where it is better in 95 percent of resamples of the game dates.
+
+    A table sets the share of a five's chances each player was expected to end against the share
+    he ended, by how far his share was expected to move. A chance charged to the team is left
+    out, with heaves and garbage time.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    registry = handling_registry(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        scored = walk_handling(db, start, end, _run(run), registry, holdout=holdout)
+    typer.echo(
+        f"Scored ball handling in {scored.games:,} games on {scored.dates:,} dates, {start} to {end}, "
+        f"each game as known at the {scored.run} run."
+    )
+    if scored.sloped:
+        typer.echo(
+            f"The slope the chances lean by was {scored.slope / scored.sloped:+.4f} on average over the "
+            f"{scored.sloped:,} games that had one."
+        )
+    compared = scored.draw.compared()
+    if compared is None:
+        typer.echo("Nothing to score.")
+    else:
+        typer.echo(
+            f"Which of the five ended each chance, over {compared.rows:,} of them. Log loss, lower is "
+            f"better, {compared.old:.5f} with the five's usage strengths alone:"
+        )
+        typer.echo(_with_the_five("the lean", compared))
+        new = scored.seldom.compared()
+        if new is not None:
+            typer.echo(
+                f" on the fives with fewer than {NEW_TOGETHER} earlier chances together, over {new.rows:,} "
+                f"of them, {new.old:.5f} with the strengths alone:"
+            )
+            typer.echo(_with_the_five("the lean", new))
+        typer.echo(
+            "The share of a five's chances a player was expected to end under each and the share he "
+            "ended, by how far his share was expected to move, a row a player in a chance:"
+        )
+        typer.echo(f"  {'':<26}{'rows':>10}{'alone':>10}{'leaned':>10}{'ended':>10}")
+        for place in range(len(HANDLING_BANDS) + 1):
+            words = _apart(HANDLING_BANDS, place, "points", "below", "above", 100.0)
+            typer.echo(_against(words, scored.by[place], ".1%"))
+    typer.echo(
+        f"{scored.without_numbers:,} games had no rate to start from and "
+        f"{scored.without_chances:,} had no chance loaded."
+    )
+
+
+@app.command("role-priors")
+def role_priors_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score the role prior: should a player with little behind him start from his role's rates?
+
+    Ten of the rates of a chance have a switch, role_prior: the shot mix, turnovers, shooting
+    fouls drawn, the assisted share, assists, both rebounding shares, blocks, steals and shooting
+    fouls committed. With it on, the oldest layer of a player's rate is pulled toward what the
+    guards, the wings and the bigs do, by how far he is each, in place of the league's rate.
+
+    This walks the finished regular season games from --from to --to once and scores every draw
+    of a chance twice, with the switch off in all ten and with it on in all ten, each player
+    given his own rates as known at the run's cutoff. For each draw it prints the log loss
+    without and with, and the difference with the dates resampled. Most chances are ended by
+    players with a season behind them, whom the switch hardly moves, so a small gain is the most
+    there is to see.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    features = runtime.settings.features
+    registries = [registry_of(with_role_priors(features, on)) for on in (False, True)]
+    with read_copy(runtime.paths) as db:
+        without, with_them = walk_draws_each(db, start, end, _run(run), registries, holdout=holdout)
+    typer.echo(
+        f"Scored the draws of {without.games:,} games on {without.dates:,} dates, {start} to {end}, each "
+        f"as known at the {without.run} run, with the role prior off and on in {', '.join(ROLE_PRIORS)}."
+    )
+    typer.echo("Log loss with each player given his own rates. Lower is better:")
+    for draw in (*DRAWS, *DEFENDED):
+        compared = compare_sums(
+            with_them.draws[draw].players, without.draws[draw].players, with_them.draws[draw].rows
+        )
+        if compared is None:
+            continue
+        typer.echo(
+            f"  {draw}, over {compared.rows:,}: {compared.old:.5f} without, {compared.new:.5f} with: "
+            f"{compared.difference:+.5f} ({compared.low:+.5f} to {compared.high:+.5f} in 90% of resamples "
+            f"of the dates). Better in {compared.wins:.1%} of them."
+        )
+    typer.echo(
+        f"{without.without_rates:,} games had no rate yet, {without.without_shares:,} no share and "
+        f"{without.without_defense:,} no defender's rate."
+    )
+
+
+def _with_the_five(version: str, compared: Compared) -> str:
+    """One line of a score with a part of the five on offense in, against the score without."""
+    return (
+        f"  with {version}: {compared.new:.5f}: {compared.difference:+.5f} ({compared.low:+.5f} to "
+        f"{compared.high:+.5f} in 90% of resamples of the dates). Better in {compared.wins:.1%} of them."
+    )
+
+
+@app.command("lineups")
+def lineups_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score the five on offense: do a player's teammates on the floor move what he does?
+
+    This is the first part of step 2.5 of the possession model. For each finished regular season
+    game from --from to --to, the players' own rates, the defenders' and the two lineup features,
+    the usage load (F1) and spacing (F2), are built from what was known at the run's cutoff, and
+    the game's own chances are then read.
+
+    Five things are scored: whether an attempt in the half court was a three, whether a two was
+    at the rim, whether a shot at the rim that drew no foul went in, whether one from elsewhere
+    did, and whether a chance a player ended was a turnover. Each is scored from the player's own
+    rate with the five defenders in, and then with the usage load in as well, with spacing in,
+    and with both. An adjustment is kept only where it lowers the log loss. The same scores are
+    given once more for the fives that had seldom played together, which is where a player is
+    furthest from what he is used to.
+
+    Under each is how often the thing was expected and how often it happened, by how far the five
+    was from what the player usually has. An adjustment that works brings what was expected
+    closer to what happened in the lines far from the usual.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    registry = lineups_registry(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        scored = walk_lineups(db, start, end, _run(run), registry, holdout=holdout)
+    typer.echo(
+        f"Scored the five on offense on the chances of {scored.games:,} games on {scored.dates:,} dates, "
+        f"{start} to {end}, each as known at the {scored.run} run."
+    )
+    if scored.sloped:
+        typer.echo(
+            f"The slopes the possession model used, averaged over {scored.sloped:,} games: what is added "
+            "to the log odds for each 1 the five is above the player's usual."
+        )
+        typer.echo(f"  {'':<54}{USAGE_LOAD:>16}{SPACING_AROUND:>10}")
+        for place, outcome in enumerate(LINEUP_OUTCOMES):
+            typer.echo(
+                f"  {LINEUP_WORDS[outcome]:<54}{scored.load_slopes[place] / scored.sloped:>+16.3f}"
+                f"{scored.room_slopes[place] / scored.sloped:>+10.3f}"
+            )
+    heading = f"{'rows':>10}{'without':>10}{'with it':>10}{'happened':>10}"
+    for outcome in LINEUP_OUTCOMES:
+        compared = {version: scored.draws[outcome, version].compared() for version in LINEUP_VERSIONS}
+        both = compared[BOTH_PARTS]
+        if both is None:
+            continue
+        typer.echo(
+            f"Whether it was {LINEUP_WORDS[outcome]}, over {both.rows:,} of them. Log loss, lower is "
+            f"better, {both.old:.5f} from the player's own rate with the defenders in:"
+        )
+        for version, one in compared.items():
+            if one is not None:
+                typer.echo(_with_the_five(version, one))
+        seldom = {version: scored.seldom[outcome, version].compared() for version in LINEUP_VERSIONS}
+        new = seldom[BOTH_PARTS]
+        if new is not None:
+            typer.echo(
+                f" on the fives with fewer than {NEW_TOGETHER} earlier chances together, over {new.rows:,} "
+                f"of them, {new.old:.5f} from the player's own rate:"
+            )
+            for version, one in seldom.items():
+                if one is not None:
+                    typer.echo(_with_the_five(version, one))
+        for part in (USAGE_LOAD, SPACING_AROUND):
+            by = scored.by[outcome, part]
+            if not any(cell.rows for cell in by.values()):
+                continue
+            typer.echo(f" by how far {part} was from the player's usual:")
+            typer.echo(f"  {'':<24}{heading}")
+            for name in far_bands():
+                typer.echo(_expected(name, by[name], 24))
+    typer.echo(
+        f"{scored.without_rates:,} games had no rate for the offense and {scored.without_chances:,} no "
+        f"chance loaded. {scored.unplaced:,} chances were left out for who was on the floor."
+    )
+
+
+# Every backtest of stage 2, in the order `swish backtest stage-2` runs them. Those of the features
+# dropped or switched off on 2024-25 are left out: the game-to-game swing (swings), the team foul
+# tendency (team-fouls), rebounding size (sizes) and ball handling (handling). Each still runs alone.
+_STAGE_2: tuple[tuple[str, Callable[..., None]], ...] = (
+    ("draws", draws_command),
+    ("tendencies", tendencies_command),
+    ("rotation", rotation_command),
+    ("benching", benching_command),
+    ("fouls", fouls_command),
+    ("closing", closing_command),
+    ("other-fouls", other_fouls_command),
+    ("lineups", lineups_command),
+    ("role-priors", role_priors_command),
+    ("crashing", crashing_command),
+    ("creation", creation_command),
+    ("lineup-pace", lineup_pace_command),
+    ("referees", referees_command),
+)
+
+
+@app.command("stage-2")
+def stage_2_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+    only: Annotated[
+        str | None,
+        typer.Option(help="Run only these, by name and separated by commas, such as crashing,lineup-pace."),
+    ] = None,
+) -> None:
+    """Run every backtest of stage 2, one after another, each as its own command would.
+
+    They are draws, tendencies, rotation, benching, fouls, closing, other-fouls, lineups,
+    role-priors, crashing, creation, lineup-pace and referees, in that order and each over --from
+    to --to. Each one's output is printed under a line with its name, with the
+    minutes it took. One that stops says why, and the rest still run, so one start gives the
+    whole of stage 2 to read. The last line says how many ran to the end.
+
+    To keep the output, send it to a file as well as the screen:
+    `swish backtest stage-2 --from 2024-10-22 --to 2025-04-13 | tee stage-2.txt`.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    names = [name for name, _ in _STAGE_2]
+    asked = names if only is None else [name.strip() for name in only.split(",") if name.strip()]
+    unknown = [name for name in asked if name not in names]
+    if unknown or not asked:
+        raise BacktestError(
+            f"--only takes the names of stage 2's backtests, and {', '.join(unknown) or 'none'} was given. "
+            f"They are {', '.join(names)}."
+        )
+    stopped = []
+    for name, command in _STAGE_2:
+        if name not in asked:
+            continue
+        typer.echo(f"=== swish backtest {name} ===")
+        began = time.monotonic()
+        try:
+            command(context, first, last, run, holdout)
+        except SwishError as error:
+            stopped.append(name)
+            typer.echo(f"Stopped: {error}")
+        except Exception:  # One that breaks is shown whole, and the rest still run.
+            stopped.append(name)
+            typer.echo("Stopped by an error nobody raised on purpose:")
+            typer.echo(traceback.format_exc().rstrip())
+        typer.echo(f"({(time.monotonic() - began) / 60:.1f} minutes)")
+        typer.echo("")
+    typer.echo(
+        f"{len(asked) - len(stopped)} of {len(asked)} ran to the end."
+        + (f" Stopped: {', '.join(stopped)}." if stopped else "")
+    )
+    if stopped:
+        raise typer.Exit(1)
