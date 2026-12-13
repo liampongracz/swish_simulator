@@ -60,7 +60,13 @@ Only a player on five fouls is careful, and by 13 percent. On three and four he 
 little more than his rate, which is the lean above: the nights a player reaches three or four are
 his foul-prone nights. The true caution is stronger than this measures, by how much this can't say.
 
-CAUTION
+**What it does to foul-outs: nothing yet.** Every 41st game of 2024-25 (30 games) was played 400
+times with the caution as E6 has it and again with every number 1, on the same seeds: players
+fouled out 0.239 times a team-game either way (a difference of -0.000, with a standard error of
+0.005). A player on five fouls is charged less, and one on three or four a little more, and the two
+cancel. The caution is kept, as the design's H4 and as the place a better measure goes: one that
+sets a player's fouls holding each number against his own rate that same night, which the lean
+above calls for, would say how careful a player really is.
 
 The season check on a tenth of 2024-25 (124 games in three stretches of dates, 100 runs each, as in
 [the reconciliation](2026-12-13-the-reconciliation.md)): players fouled out 0.224 a team-game

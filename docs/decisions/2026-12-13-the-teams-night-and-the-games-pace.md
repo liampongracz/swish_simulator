@@ -50,7 +50,26 @@ Every third game of 2023-24 played 200 times, reconciled with the weights of
   simulated games already spread them 12.0. Nothing is left for a team's night: its size is 0.
 - The two teams' misses moved together by +0.25, and their simulated points by +0.43.
 
-NIGHTS
+And on 2024-25:
+
+- Every game played 200 times, reconciled the same way: a team's points missed by 11.4, and the
+  simulated games spread them 12.1. The misses moved together by +0.25, the simulated points by
+  +0.38. The margin of the simulated games spread 13.5 where the reconciled average margin missed
+  by 13.9, and the total 20.1 where the total missed by 18.0.
+- The season check on a tenth (124 games, 248 team-games, as in
+  [the reconciliation](2026-12-13-the-reconciliation.md)), sized on points: a team's points missed
+  by 11.5 and spread 12.1, so a team's night of 0; possessions missed by 5.0% and spread 5.0%, so a
+  game's pace of 0. The margin held 45% and 75% in its middle 50 and 80 percent, and the total 47%
+  and 84%.
+
+**Points, not ratings.** The season check first sized the team's night on a team's points for each
+100 possessions. On the three stretches of the tenth that asked for 5.66, 0 and 1.62, where their
+points asked for 3.03, 0 and 0. In the real games a team's rating and its possessions miss in
+opposite directions (a correlation of -0.21, -0.21 and -0.11 between the two misses on the three),
+as a possession more or fewer moves the rating the other way, and in the simulated games they
+hardly do; so the rating alone looks too narrow while the points it makes are wide enough. The
+design names "the spread of team scoring", and it is the points that the margin and the total are
+made of, so the check now sizes the night on them.
 
 ## Why both stay 0
 
