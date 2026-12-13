@@ -45,5 +45,7 @@ jobs:
       - name: Types
         run: uv run --locked mypy
 
+      # One worker for each of the runner's cores (two on a private repository's runner). worksteal
+      # hands an idle worker tests from a busy one, since a few files take far longer than the rest.
       - name: Fast tests and the import rules
-        run: uv run --locked pytest
+        run: uv run --locked pytest -n auto --dist worksteal

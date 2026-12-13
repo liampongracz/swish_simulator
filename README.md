@@ -472,7 +472,7 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish archive sync` | Adds a manifest row for every archive file that lacks one. `--dry-run` changes nothing. In dev it fills dev's database from the live archive, and `--rebuild` first empties dev's list of files, which may still hold dev's own from before |
 | `uv run swish archive check` | Checks that files have their companions and match their hashes |
 | `uv run swish live archive import --from dev` | Copies the dev archive's files into the live archive, each with a new file ID, and checks each copy against its hash. Dev's archive is only read. `--dry-run` prints the files and sizes and writes nothing. `--source`, `--endpoint` and `--season` narrow it. Stopped and run again, it carries on and copies nothing twice |
-| `uv run pytest` | The fast tests, which include the import rules. `uv run pytest -m slow` runs the slow ones |
+| `uv run pytest` | The fast tests, which include the import rules. `uv run pytest -m slow` runs the slow ones. Add `-n auto` to run them on every core at once, as the checks on GitHub do |
 | `uv run ruff check` and `uv run ruff format` | Lint and format |
 | `uv run mypy` | Types |
 | `uv run lint-imports` | The table of allowed imports from `src/swish/README.md`, with details |

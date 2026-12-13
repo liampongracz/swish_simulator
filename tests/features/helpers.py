@@ -12,14 +12,14 @@ from typing import Any
 import pytest
 
 from swish.common import EASTERN, FeatureSettings, FeaturesSettings, Paths
-from swish.db import load_seeds, migrate, transaction, visit
+from swish.db import transaction, visit
 from swish.features import Context, Game, Value, define, known, queries
 from swish.features import registry as registry_module
 from swish.features.define import Asked, Build, Definition
 from swish.features.queries import KnownView
 from swish.features.tables import Given
 from swish.parsers.builders import schedule_context
-from tests.helpers import REPO_ROOT, repo_paths
+from tests.helpers import REPO_ROOT, seeded_database
 
 LAKERS, NUGGETS, KNICKS, CELTICS = 1610612747, 1610612743, 1610612752, 1610612738
 # Three more for the tests of travel, which need arenas north and south of each other.
@@ -52,10 +52,7 @@ def eastern(day: date, hour: int, minute: int = 0, second: int = 0) -> datetime:
 
 def database(home: Path) -> Paths:
     """A database with every migration applied and every seed file loaded, and no games."""
-    paths = repo_paths(home)
-    migrate(paths)
-    load_seeds(paths)
-    return paths
+    return seeded_database(home)
 
 
 def repo_registry() -> FeaturesSettings:
