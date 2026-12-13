@@ -15,14 +15,19 @@ one for each game it plays.
 1. **Tonight's minutes.** The players in uniform are taken as sure to be available and the rest as
    out, and stage 1's models are asked again: who starts (``swish.models.starters``) and each
    player's minutes and chance of entering (``swish.models.baseline``). So a starter drawn out
-   gives his minutes to the teammates who absorb them and his start to his stand-in.
+   gives his minutes to the teammates who absorb them and his start to his stand-in. The minutes
+   are then moved for the kind of game and what the season has at stake (``swish.models.depth``):
+   toward the top of the rotation in the postseason, and away from it for a team with nothing
+   left to play for.
 2. **Garbage time out.** A rotation in which the team emptied its bench is restated as a game
    still to be won: it is its own up to that step, and from there on the nearest of the team's
    games in which it didn't. Tonight's blowout is ``swish.models.benching``'s to play.
 3. **Choosing.** Each rotation of the team's library (B13) has a weight: it halves with every
    ``template_half_life`` of the team's games since, and is multiplied by ``starter_out`` for each
    of its starters who doesn't start tonight and by ``reserve_out`` for each of its three
-   most-played reserves who isn't in uniform. The heaviest are kept.
+   most-played reserves who isn't in uniform. Where the context has coach tenure (E9), one played
+   before tonight's coach took over is multiplied by its ``previous_coach`` too. The heaviest are
+   kept.
 4. **A night's budget.** Each template is given a night of its own: every player in uniform who
    doesn't start enters by his chance of entering, and each who plays is given his minutes plus a
    draw from his night-to-night spread (B1). They are scaled to regulation's 240, each held to
@@ -58,10 +63,12 @@ import math
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from datetime import date
 
 import numpy as np
 
 from swish.features import Context
+from swish.features.coaches import PREVIOUS_COACH
 from swish.features.context import checked, make_value
 from swish.features.player_profile import NO_POSITION, POSITIONS
 from swish.features.rotations import (
@@ -77,6 +84,7 @@ from swish.features.rotations import (
     spells_of,
 )
 from swish.models.baseline import LEAST_MINUTES, REGULATION_MINUTES, player_minutes, scale_to
+from swish.models.depth import power_of, reshaped
 from swish.models.errors import RotationError
 from swish.models.starters import projected_starters
 
@@ -214,15 +222,16 @@ def _worked_night(context: Context, team_id: int, in_uniform: Mapping[int, bool]
         (player_id for player_id in dressed if player_id not in projected), key=lambda p: (-minutes[p], p)
     )
     starters = tuple(sorted([*projected, *rest][:ON_THE_FLOOR]))
+    chances = {player_id: stage_1[player_id].chance if player_id in stage_1 else 0.0 for player_id in dressed}
     return Night(
         team_id,
         starters,
-        minutes,
+        reshaped(minutes, chances, power_of(context, team_id)),
         {
             player_id: stage_1[player_id].ceiling if player_id in stage_1 else float(REGULATION_MINUTES)
             for player_id in dressed
         },
-        {player_id: stage_1[player_id].chance if player_id in stage_1 else 0.0 for player_id in dressed},
+        chances,
         {player_id: spread.get(player_id) or 0.0 for player_id in dressed},
     )
 
@@ -327,6 +336,25 @@ def weights_of(
         gone = len(set(_reserves(rotation)) - set(in_uniform))
         found.append(0.5 ** (age / half_life) * starter_out**missing * reserve_out**gone)
     return found[::-1]
+
+
+def _under_the_coach(
+    context: Context, team_id: int, rotations: Sequence[Rotation], weights: Sequence[float]
+) -> list[float]:
+    """The rotations' weights with those played before tonight's coach took over multiplied by the
+    discount coach tenure (E9) gives, where the context has it."""
+    tenure = context.of("E9")
+    discount = next(
+        (value.number for value in tenure if value.name == PREVIOUS_COACH and value.team_id is None), None
+    )
+    since = next((value.text for value in tenure if value.name == "since" and value.team_id == team_id), None)
+    if discount is None or since is None or discount == 1.0:
+        return list(weights)
+    day = date.fromisoformat(since)
+    return [
+        weight * (discount if rotation.game_date < day else 1.0)
+        for weight, rotation in zip(weights, rotations, strict=True)
+    ]
 
 
 class _Pairs:
@@ -845,6 +873,7 @@ def choices_for(
         _number(number, STARTER_OUT, 1.0),
         _number(number, RESERVE_OUT, 1.0),
     )
+    weights = _under_the_coach(context, team_id, rotations, weights)
     order = sorted(range(len(rotations)), key=lambda place: (-weights[place], -place))[:most]
     half_life = _number(number, TEMPLATE_HALF_LIFE, float(TEMPLATES))
     kept = np.array([weights[place] for place in order], dtype=float)

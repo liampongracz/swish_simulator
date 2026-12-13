@@ -8,10 +8,10 @@ The feature builder, with one module for each feature group of the catalog.
 
 **Status:** every step of stage 1 is built: FB1 to FB5 and steps 1.1 to 1.6, as the table of build
 steps below has them, and stage 2 has steps 2.2a to 2.2c, 2.3a, 2.4a and 2.4b, the first part
-of 2.1a, 2.1b to 2.1d, 2.6a with the referee crew, lineup pace of 2.3, and the first parts of
+of 2.1a, 2.1b to 2.1e, 2.6a with the referee crew, lineup pace of 2.3, and the first parts of
 2.3b, 2.5 with ball handling, and 2.6b. The
 entry point, the reader that applies the cutoff, the registry, the feature sets and the cache are
-built, and 57 features run through them, 26 at stage 1 and 31 more at stage 2:
+built, and 61 features run through them, 26 at stage 1 and 35 more at stage 2:
 
 - **Who plays.** A1, injury status and its history, with the share of his minutes a player plays
   through a listing; A2, the chance of playing; A3, return from absence; A4, rest on back-to-backs;
@@ -24,7 +24,8 @@ built, and 57 features run through them, 26 at stage 1 and 31 more at stage 2:
   half-minute grid; B9, blowout benching, the league's table of when a team empties its bench; E6,
   foul-trouble policy, the league's table of how often a player sits after a foul; B8, closing
   role, each player's share of the end of his team's close games and the fives it closed them
-  with.
+  with; B11, rotation depth, each team's top eight's share of its minutes and how far a team
+  tightens its rotation in the postseason.
 - **A chance, at stage 2.** C1, usage; C2, shot mix; C3, accuracy by zone; C5, shooting fouls drawn;
   C6, the fouls not on a shot a player draws; C7, free-throw accuracy; C8, turnovers.
 - **Beside the shooter, at stage 2.** C4, assisted share; C9, assist rate; C10, offensive
@@ -44,7 +45,8 @@ built, and 57 features run through them, 26 at stage 1 and 31 more at stage 2:
   frequency; E3, crashing the glass; E4, the shot profile a defense allows; E5, the team foul
   tendency, whose weight is 0 since 2024-25.
 - **The game.** G1, rest; G2, travel; G3, altitude; G4, home court; and at stage 2 G5, the
-  referee crew.
+  referee crew, G6, season phase, which says whether a team has anything left to play for, and
+  G7, game type, with the series so far in the playoffs.
 - **The game state, at stage 2.** H1, with H2 in it: how many more points for each 100
   possessions a team scores for each point it leads by, beyond what its ten players give, in four
   bands of the clock. Kept on 2024-25: [the game state](../../../docs/decisions/2026-12-13-the-game-state.md).
@@ -53,10 +55,12 @@ built, and 57 features run through them, 26 at stage 1 and 31 more at stage 2:
 - **Players.** P1, age and experience; P2, size; P3, position scores; P4, the role cluster; P5, the
   draft slot.
 
-Four more are declared and have their code, and are dropped: the builder doesn't build them. B5,
+Five more are declared and have their code, and are dropped: the builder doesn't build them. B5,
 the positional minutes pool, was dropped on 2024-25 at stage 1, and C11, ball handling, C13, the
 game-to-game swing, and F5, rebounding size, on 2024-25 at stage 2. What each scored is in
-[stage 2 on 2024-25](../../../docs/decisions/2026-12-12-stage-2-on-2024-25.md).
+[stage 2 on 2024-25](../../../docs/decisions/2026-12-12-stage-2-on-2024-25.md). E9, coach tenure,
+was dropped on the coaching changes of 2021-22 to 2024-25: discounting the previous coach's
+rotations made the templates worse ([the kind of game](../../../docs/decisions/2026-12-13-the-kind-of-game.md)).
 
 Whatever is fitted across the league is fitted as of each Monday: the regressions of I1, I2, I3 and
 G4, A2's, the effects of G1 to G3 where they are on, the league's tables behind A1, A3, A5, B1, B2,
@@ -65,8 +69,10 @@ the usage strengths of C1, the league's rates behind C2, C3, C5, C7 and C8, its 
 C4, C9, C10, D3 and D6, and the regressions of E1, E2, E3, E4, E5, G5 and H1. The reader also
 has each team's roster as it was known at the cutoff, `known_rosters`, from the table
 `swish parse rosters` builds in `swish.parsers`, each game's crew as the referee assignments
-had it by the cutoff, `known_referees`, and what the tracking and hustle box scores counted of
-each player in the games whose result was known, `known_player_stats`. Every feature the registry builds is checked for
+had it by the cutoff, `known_referees`, what the tracking and hustle box scores counted of
+each player in the games whose result was known, `known_player_stats`, each team's conference,
+`known_teams`, and who coached each team from the hand-kept list, each spell that had begun by the
+cutoff's date with its end only where that day had passed, `known_coaches`. Every feature the registry builds is checked for
 leaks, in the tests and by `swish features leaks` on real games. The baseline in `swish.models`
 reads a context and gives a game's margin and total, and each player's minutes, line and ranges.
 
@@ -253,6 +259,9 @@ dataclasses. A table with nothing in it isn't given.
 | `rotations.py` | B13 and B9 at stage 2. B13 is substitution pairs, with the rotations they are counted from. The table `Rotations` has, for each of tonight's two teams, the rotations of its games of this season and last known at the cutoff, its newest 82, each a `Rotation`: every player's spells in regulation on the half-minute grid, who was available and how far apart the game ended. `on_the_grid` moves a game's substitutions to the half minute and `spells_of` makes the spells. With them is how often each teammate came on as each player left the floor, a game counting by its age. The library is read fresh for each game and not as of the latest Monday. The numbers the rotation model is tuned by are in B13's entry and handed on as values. A `Rotation` also says the step its team emptied its bench at (`decided_at`), and no substitution from there on is counted in the pairs. B9 is blowout benching: the table `BenchEmptied`, the league's as of the latest Monday from this season and last. A team's regulars in a game are the five who played with the most minutes a game over its last 10 (`Regulars`), it emptied its bench at the step from which none of them was on the floor again (`emptied_at`), and `at_risk` gives the steps of the second half, 15 points or more apart, at which it could have. The table is the share of those steps at which it did, for a team leading and one trailing, by the margin and the minutes left, a cell pulled toward its margin's share by k steps (`emptied_table`). `margins_on_the_grid` gives the margin at each step from the possessions. With the table is `margin_closes`, under which the regulars come back |
 | `fouls.py` | E6 at stage 2: foul-trouble policy. The table `FoulTrouble`, the league's as of the latest Monday from this season and last: of the personal fouls charged to a player on the floor, his first to his fifth, the share after which he was off the floor two steps later, by which of his fouls it was, the period and the minutes left in it (`fouls_counted`, `cell_of`, `trouble_table`). It reads the fouls from `known_fouls`. With the table is `late_minutes`, how long before the end a player benched in the fourth quarter comes back. `FOULS_OUT` is the six that put a player out |
 | `closing.py` | B8 at stage 2: closing role. From the library's rotations (`library_of`), a close finish is one the team was within `close_margin` in with five minutes left (`is_close`). `closers_of` counts each player's share of their last ten steps and the five the team closed each with (`closing_five`), a game by its age. The table `ClosingFives` has each team's fives with their weights and the league's share by a player's place in his team's minutes, as of the latest Monday (`_count_ranks`, over `league_games`). The values are each player's `closing_share` with its games, and `close_margin`, `member_out` and `prior_games` for the model |
+| `depth.py` | B11 at stage 2: rotation depth. For each team, `top_eight_share`, the share of its minutes in a game that its eight players with the most of them had (`top_share`), over this season's regular season games, a game by its age, and `postseason_top_eight_share` over its play-in and playoff games, each alike. With them are `tight_power` and `tight_half_life`, which `swish.models.depth` tightens a team's minutes by in a postseason game. |
+| `game_type.py` | G6 and G7 at stage 2. G7 is game type: `playoffs`, `play_in` and `cup`, and for each team its games of this season's postseason before tonight (`postseason_games`) and, in the playoffs, its wins and losses in tonight's series. G6 is season phase: for each team `days_in`, and in a regular season game `games_left`, `out`, `settled` and `behind`, from the standings by wins and losses known before tonight (`STANDINGS`, with each team's conference from `known_teams`). With them are `ease_power` and `ease_behind`, which `swish.models.depth` eases a team's minutes by. |
+| `coaches.py` | E9 at stage 2, dropped: coach tenure. For each team the coach in charge on the game's date, from `known_coaches`, the day his spell began and the team's games under him, with `previous_coach`, what `swish.models.rotation` multiplies the weight of a template played before that day by. |
 
 ## The build steps
 
@@ -288,3 +297,4 @@ next begins. A step's test on real data runs in dev as the step lands.
 | 2.1b | Blowouts: B9 (H1 and H2, the margin and the time left, are since the game state, a feature of their own that moves a team's makes) | Fourth-quarter minutes by margin, and when the bench empties. Built: B9, `swish.models.benching`, the templates and their minutes restated without garbage time in `swish.models.rotation`, and `swish backtest benching`. On 2024-25 the table passed in every resample, 0.0688 against 0.0935, and with the bench emptied the fourth quarter was better in every band of margin, and B9 is kept. It expects a bench emptied too early, which is still to look at. |
 | 2.1c | Foul trouble and fouling out: E6 (H4 is the simulator's count of fouls) | Minutes after early fouls against actual. Built: the view `known_fouls`, E6, `swish.models.foul_trouble` and `swish backtest fouls`. On 2024-25 the table passed in every resample, 0.4919 against 0.5672, and the minutes after a foul came nearer what was played, and E6 is kept. E6 version 2 adds how often a player holding each number of fouls is charged with another against his own rate, which the simulator uses to make a player in foul trouble careful; simulated players still foul out 0.22 times a team-game against 0.085 ([caution in foul trouble](../../../docs/decisions/2026-12-13-caution-in-foul-trouble.md)). |
 | 2.1d | Close finishes and overtime: B8 (H8 is the simulator's own) | Share of late, close-game time played by the predicted closing five. Built: a rotation's margin with five minutes left (B13), B8, `swish.models.closing` and `swish backtest closing`. On 2024-25 it fell short: the fives a team had closed with kept their players on for 71.7% of the time against 77.6% for the five with the most minutes, and held for the whole finish scored 0.4802 against 0.4334 for the templates. The model was reworked to hold a closing five for a share `hold` of the finishes, and on a second run the fives the team has closed with, held for half, scored best of sixteen, 0.4070 against 0.4379 for the templates, and B8 is kept with them. |
+| 2.1e | Rotation depth, coach tenure, season phase and game type: B11, E9, G6, G7 | Minutes error in the playoffs, late in the season and after coaching changes. Built: the reader's views `known_teams` and `known_coaches`, the four features, `swish.models.depth`, which raises a team's minutes to a power for the kind of game and the season's phase before its templates are fitted to them, the discount of the previous coach's rotations in `swish.models.rotation`, `swish backtest depth` and `swish backtest coaches`. On the playoffs and last three weeks of 2022-23 to 2024-25 the minutes moved beat stage 1's in the postseason every season (5.039 against 4.846 on 2024-25, held out of the fit) and for the teams with nothing to play for in two seasons of three, and B11, G6 and G7 are kept. Discounting the previous coach's rotations was worse at every discount, and E9 is dropped ([the kind of game](../../../docs/decisions/2026-12-13-the-kind-of-game.md)). |

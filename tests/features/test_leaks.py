@@ -231,6 +231,9 @@ def test_the_check_forgets_what_was_learned_after_the_cutoff_table_by_table(path
         Forgotten("pregame.referee_assignments", gone=1, emptied=0),
         Forgotten("ref.rosters", gone=1, emptied=1),
         Forgotten("model.overrides", gone=1, emptied=1),
+        # The hand-kept list of coaches: the six spells that began after the 20th, and the six that
+        # were running then and ended later.
+        Forgotten("ref.coach_spells", gone=6, emptied=6),
         # The two lines of 2025-26, which had months to run.
         Forgotten("ref.player_seasons", gone=2, emptied=0),
     )
@@ -338,7 +341,7 @@ def test_with_no_games_named_the_check_takes_the_days_games_still_to_tip(paths: 
 def test_a_cutoff_after_everything_in_the_database_leaves_nothing_to_forget(paths: Paths) -> None:
     found = check(paths, read_registry(repo_registry()), MUCH_LATER, [])
     assert found.rows_forgotten == 0
-    assert checked(paths).rows_forgotten == 33
+    assert checked(paths).rows_forgotten == 45
 
 
 # Every table the reader reads has a rule.
@@ -433,6 +436,9 @@ LEAKY_VIEWS = [
     # An override that hadn't been entered yet, and one that hadn't been withdrawn.
     ("model.overrides", "SELECT override_id FROM model.overrides"),
     ("model.overrides", "SELECT override_id FROM model.overrides WHERE NOT is_active"),
+    # A coach who hadn't taken over yet, and the end of a spell that was still running.
+    ("ref.coach_spells", "SELECT team_id FROM ref.coach_spells"),
+    ("ref.coach_spells", "SELECT team_id FROM ref.coach_spells WHERE to_date IS NOT NULL"),
     # A season's totals before the season was over.
     ("ref.player_seasons", "SELECT player_id FROM ref.player_seasons"),
 ]

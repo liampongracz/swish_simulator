@@ -416,6 +416,34 @@ _PLAYER_SEASONS = KnownView(
     """,
 )
 
+_TEAMS = KnownView(
+    "known_teams",
+    "Each team's conference and division, which no game changes.",
+    """
+    CREATE OR REPLACE TEMP VIEW known_teams AS
+    SELECT team_id, conference, division
+    FROM ref.teams
+    """,
+)
+
+_COACHES = KnownView(
+    "known_coaches",
+    "Who has coached each team, from the hand-kept list: each spell that had begun by the cutoff's "
+    "Eastern date, and the day it ended where that day had passed. A spell still running at the "
+    "cutoff has no end, whatever came after.",
+    """
+    CREATE OR REPLACE TEMP VIEW known_coaches AS
+    SELECT
+        team_id, coach, from_date,
+        CASE
+            WHEN to_date < CAST(timezone('America/New_York', getvariable('known_cutoff')) AS DATE)
+            THEN to_date
+        END AS to_date
+    FROM ref.coach_spells
+    WHERE from_date <= CAST(timezone('America/New_York', getvariable('known_cutoff')) AS DATE)
+    """,
+)
+
 # In the order they are made: a view that reads another comes after it.
 KNOWN_VIEWS: tuple[KnownView, ...] = (
     _SCHEDULE,
@@ -434,6 +462,8 @@ KNOWN_VIEWS: tuple[KnownView, ...] = (
     _OVERRIDES,
     _PLAYERS,
     _PLAYER_SEASONS,
+    _TEAMS,
+    _COACHES,
 )
 
 # The feature sets.
@@ -2455,6 +2485,8 @@ SET_FORGET_AFTER = "SET VARIABLE forget_after = CAST(? AS TIMESTAMPTZ)"
 SET_FORGET_RESULTS_AFTER = "SET VARIABLE forget_results_after = CAST(? AS DATE)"
 
 _LEARNED_LATER = "> getvariable('forget_after')"
+# The cutoff's Eastern date, as the leak check has the cutoff.
+_CUTOFF_DAY = "CAST(timezone('America/New_York', getvariable('forget_after')) AS DATE)"
 _RESULT_NOT_KNOWN = "game_date > getvariable('forget_results_after')"
 _OF_A_LATER_GAME = f"game_id IN (SELECT game_id FROM core.games WHERE {_RESULT_NOT_KNOWN})"
 _SEASON_NOT_OVER = (
@@ -2586,6 +2618,14 @@ FORGET: tuple[Forget, ...] = (
         put_back=(("is_active", "TRUE"),),
     ),
     Forget(
+        "ref.coach_spells",
+        "A coach whose spell began after the cutoff's Eastern date hadn't taken over yet, and one whose "
+        "spell ended on or after it was still in charge.",
+        gone=f"from_date > {_CUTOFF_DAY}",
+        emptied=f"to_date >= {_CUTOFF_DAY}",
+        kept=("team_id", "team", "coach", "from_date", "is_interim", "note", "checked_on"),
+    ),
+    Forget(
         "ref.player_seasons",
         "A season's totals weren't there before the season was over: before 1 July of its second year, "
         "or while one of its regular season games had no result.",
@@ -2597,6 +2637,7 @@ FORGET: tuple[Forget, ...] = (
 TIMELESS: dict[str, str] = {
     "ref.venues": "An arena, and where it stands.",
     "ref.players": "A player's birth date, his size and his draft, none of which a game changes.",
+    "ref.teams": "A team's conference and division, which no game changes.",
 }
 
 # Every view of the database with the statement that made it, the reader's own among them.
@@ -2879,4 +2920,111 @@ STATE_SHOOTING = """
         AND fgm IS NOT NULL
         AND fg3m IS NOT NULL
         AND possessions > 0
+"""
+
+# G7. Each of a game's two teams' games of the season's play-in and playoffs before it whose results
+# were known, and in the playoffs how many of those against tonight's opponent it won and lost: the
+# series so far. The parameters are the season, the game's date and the two teams.
+POSTSEASON_SO_FAR = """
+    WITH sides AS (
+        SELECT
+            game_id, season, season_type, game_date, home_team_id AS team_id,
+            away_team_id AS opponent_team_id, home_score > away_score AS won
+        FROM known_games
+        UNION ALL
+        SELECT
+            game_id, season, season_type, game_date, away_team_id AS team_id,
+            home_team_id AS opponent_team_id, away_score > home_score AS won
+        FROM known_games
+    )
+    SELECT
+        team_id,
+        count(*) AS games,
+        count(*) FILTER (WHERE in_series AND won) AS wins,
+        count(*) FILTER (WHERE in_series AND NOT won) AS losses
+    FROM (
+        SELECT *, season_type = 'playoffs' AND opponent_team_id IN ($3, $4) AS in_series
+        FROM sides
+    )
+    WHERE season = $1
+        AND season_type IN ('play_in', 'playoffs')
+        AND game_date < $2
+        AND team_id IN ($3, $4)
+    GROUP BY team_id
+"""
+
+# G7. Whether a game is one of the NBA Cup's, from the schedule. The parameter is the game.
+IS_CUP = """
+    SELECT is_cup FROM known_schedule WHERE game_id = ?
+"""
+
+# G6. Every team's regular season of a season as of a day: its conference, the regular season games
+# it has on the schedule that weren't postponed, and of them those before the day whose results were
+# known and how many it won. With them is the day the season's regular season began. The parameters
+# are the season and the day.
+STANDINGS = """
+    WITH scheduled AS (
+        SELECT game_id, game_date, home_team_id AS team_id FROM known_schedule
+        WHERE season = $1 AND season_type = 'regular' AND NOT is_postponed
+        UNION ALL
+        SELECT game_id, game_date, away_team_id AS team_id FROM known_schedule
+        WHERE season = $1 AND season_type = 'regular' AND NOT is_postponed
+    ),
+    results AS (
+        SELECT home_team_id AS team_id, home_score > away_score AS won FROM known_games
+        WHERE season = $1 AND season_type = 'regular' AND game_date < $2
+        UNION ALL
+        SELECT away_team_id AS team_id, away_score > home_score AS won FROM known_games
+        WHERE season = $1 AND season_type = 'regular' AND game_date < $2
+    ),
+    played AS (
+        SELECT team_id, count(*) AS games, count(*) FILTER (WHERE won) AS wins
+        FROM results
+        GROUP BY team_id
+    )
+    SELECT
+        scheduled.team_id, teams.conference, count(*) AS scheduled,
+        coalesce(any_value(played.games), 0) AS played, coalesce(any_value(played.wins), 0) AS wins,
+        (SELECT min(game_date) FROM scheduled) AS opened
+    FROM scheduled
+    JOIN known_teams AS teams ON teams.team_id = scheduled.team_id
+    LEFT JOIN played ON played.team_id = scheduled.team_id
+    GROUP BY scheduled.team_id, teams.conference
+    ORDER BY scheduled.team_id
+"""
+
+# E9. The coach in charge of each of a game's two teams on its date, with the day his spell began,
+# and the team's games of any kind but the preseason from that day to before the game whose results
+# were known. The parameters are the game's date and the two teams.
+COACH_TENURE = """
+    SELECT
+        spell.team_id, spell.coach, spell.from_date,
+        (
+            SELECT count(*)
+            FROM known_games AS games
+            WHERE games.season_type <> 'preseason'
+                AND spell.team_id IN (games.home_team_id, games.away_team_id)
+                AND games.game_date >= spell.from_date
+                AND games.game_date < $1
+        ) AS games
+    FROM known_coaches AS spell
+    WHERE spell.team_id IN ($2, $3)
+        AND spell.from_date <= $1
+        AND (spell.to_date IS NULL OR spell.to_date >= $1)
+    ORDER BY spell.team_id, spell.from_date
+"""
+
+# B11. The seconds each player of a game's two teams played in each of the team's games of a season
+# before a day whose results were known, the preseason's left out, newest first: the game, its kind,
+# the team, the player and his seconds. A player who didn't play has none. The parameters are the
+# season, the day and the two teams.
+DEPTH_SECONDS = """
+    SELECT line.game_id, line.season_type, line.team_id, line.player_id, line.seconds
+    FROM known_player_games AS line
+    WHERE line.season = $1
+        AND line.season_type <> 'preseason'
+        AND line.game_date < $2
+        AND line.team_id IN ($3, $4)
+        AND line.seconds > 0
+    ORDER BY line.game_date DESC, line.game_id, line.team_id, line.player_id
 """

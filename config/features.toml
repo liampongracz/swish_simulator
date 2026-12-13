@@ -446,6 +446,36 @@ workload_minutes = 0.0
 # (+0.000, better in 50.0% of resamples), and over all it was better in 91.2%, short of 95.
 margin_minutes = 0
 
+[features.B11]
+name = "Rotation depth"
+stage = 2
+definition = """
+For each of tonight's two teams: the share of its minutes in a game that went to its eight players \
+with the most of them, over its regular season games of this season known at the cutoff, a game \
+counting by its age in the team's games, and apart from them over its play-in and playoff games of \
+this season, each alike. With them is how far a team tightens its rotation in the postseason: what \
+its minutes are raised to in its first postseason game, and the number of its postseason games \
+that halves what that adds."""
+purpose = """
+Coaches shorten their rotations in the playoffs and the play-in: fewer players are used and the top \
+of the rotation plays more. Stage 1's minutes are the players' recent nights, mostly of the regular \
+season, and take a few postseason games to show it. In a postseason game tonight's minutes are \
+raised to the power and scaled back to the team's total, so the top three's minutes should rise \
+and the ninth and tenth men's fall, most in a team's first games of the postseason."""
+sources = ["known_player_games"]
+window = "This season: its regular season, recency-weighted, and its postseason apart"
+half_life_games = 20
+models = ["minutes"]
+status = "kept"
+
+[features.B11.tuned]
+# What a team's minutes are raised to in its first game of the postseason, and the number of its
+# postseason games that halves what the power adds, as its recent nights take in the postseason.
+# Fitted on the playoffs of 2022-23 and 2023-24 and held out on 2024-25:
+# docs/decisions/2026-12-13-the-kind-of-game.md.
+tight_power = 1.4
+tight_half_life = 5
+
 [features.B12]
 name = "Manual minutes"
 stage = 1
@@ -1594,6 +1624,33 @@ version = 2
 # A player benched in the fourth quarter comes back with this many minutes left. A starting value.
 late_minutes = 5
 
+[features.E9]
+name = "Coach tenure"
+stage = 2
+definition = """
+For each of tonight's two teams: the coach in charge on the game's date, from the hand-kept list of \
+who coached each team when, the day his spell began, and the team's games other than the \
+preseason's from that day to before tonight whose results were known. With it is what the weight of \
+a template played before that day is multiplied by."""
+purpose = """
+A new coach brings his own rotation, so the design discounts the games under the previous coach and \
+takes their rotations out of the template library. The templates in a new coach's first games \
+should then be closer to what he plays."""
+sources = ["known_coaches", "known_games"]
+window = "Current"
+models = ["minutes"]
+# Dropped on the first 20 games of each of the 29 coaching changes of 2021-22 to 2024-25: with the
+# previous coach's rotations at 0.2 of their weight, the templates' loss on who is on the floor was
+# 0.517 against 0.496 at full weight, and 0.537 at 0.05. Worse at every discount after the new
+# coach's first game: a team's players and their roles carry over a change of coach, and the new
+# coach's own games are too few: docs/decisions/2026-12-13-the-kind-of-game.md.
+status = "dropped"
+
+[features.E9.tuned]
+# What the weight of a template played before tonight's coach took over is multiplied by. 1 is no
+# discount, and it is above 0, so a new coach's first game still has templates.
+previous_coach = 0.2
+
 [features.F1]
 name = "Usage sum"
 stage = 2
@@ -1899,6 +1956,53 @@ status = "kept"
 # How much of the crew's value the possession model uses: 0 is none of it and 1 all of it. A
 # starting value.
 weight = 1.0
+
+[features.G6]
+name = "Season phase"
+stage = 2
+definition = """
+For each of tonight's two teams: the days since its season's regular season opened, and in a \
+regular season game its regular season games left, whether it is out of contention, whether its \
+seed is settled, and the wins it is behind the tenth seed of its conference for each game left. \
+Each is from the results known at the cutoff, by wins and losses alone with tiebreaks ignored. A \
+team is out when ten teams of its conference already have more wins than it can reach, and its seed \
+is settled when no team of its conference can still pass it or be passed by it. With them is what \
+a team's minutes are raised to when it has nothing left to play for, and how far behind the tenth \
+seed counts as that."""
+purpose = """
+A team with nothing left to play for rests its regulars and plays its young players. In a regular \
+season game of a team that is out, settled, or far behind the tenth seed for the games it has left, \
+tonight's minutes are raised to a power under 1 and scaled back to the team's total, so its top \
+three's minutes should fall and the rest's rise."""
+sources = ["known_schedule", "known_games", "known_teams"]
+window = "Current"
+models = ["minutes"]
+status = "kept"
+
+[features.G6.tuned]
+# What a team's minutes are raised to when it has nothing left to play for, and the wins behind the
+# tenth seed for each game left that count as that for a team not yet out. Chosen on the last three
+# weeks of 2022-23, 2023-24 and 2024-25: docs/decisions/2026-12-13-the-kind-of-game.md.
+ease_power = 0.85
+ease_behind = 0.3
+
+[features.G7]
+name = "Game type"
+stage = 2
+definition = """
+Whether tonight's game is a playoff, play-in or NBA Cup game, from the schedule, and for each team \
+its games of this season's play-in and playoffs before tonight whose results were known, and in a \
+playoff game its wins and losses in the series: its games of this postseason against tonight's \
+opponent."""
+purpose = """
+Coaches shorten their rotations in the postseason, which rotation depth (B11) says how far, and \
+the count of a team's postseason games says how much of that its players' recent nights already \
+hold. The series state is for elimination games, which the design expects to lengthen starters' \
+minutes."""
+sources = ["known_schedule", "known_games"]
+window = "Current"
+models = ["minutes"]
+status = "kept"
 
 [features.H1]
 name = "Game state"

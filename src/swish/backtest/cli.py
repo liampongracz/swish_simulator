@@ -11,6 +11,7 @@ backtest of stage 2 in turn.
 
 import time
 import traceback
+from collections import defaultdict
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from datetime import date
@@ -37,11 +38,19 @@ from swish.backtest.benching import left_of, margin_of, walk_benches
 from swish.backtest.closing import FIVES as CLOSING_FIVES
 from swish.backtest.closing import HOLDS as CLOSING_HOLDS
 from swish.backtest.closing import walk_closings
+from swish.backtest.coaches import STRETCHES, coach_registry, overall, walk_coaches
 from swish.backtest.crashing import BANDS as CRASHING_BANDS
 from swish.backtest.crashing import CRASHING, Crashed, crashing_registry, walk_crashing, walk_crashing_each
 from swish.backtest.crashing import FEATURES as CRASHING_FEATURES
 from swish.backtest.creation import WORDS as CREATION_WORDS
 from swish.backtest.creation import creation_registry, walk_creation
+from swish.backtest.depth import (
+    AS_THEY_WERE,
+    NOTHING_TO_PLAY_FOR,
+    POSTSEASON,
+    depth_registry,
+    tonight_minutes,
+)
 from swish.backtest.draws import (
     AGAINST,
     ASSIST,
@@ -2165,6 +2174,142 @@ def rotation_command(
         f"{rotated.without_stints:,} teams' games had no whole rotation loaded, and "
         f"{rotated.without_library:,} had no rotation of their own to start from. Neither is scored."
     )
+
+
+@app.command("coaches")
+def coaches_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = AFTERNOON,
+    games: Annotated[
+        int, typer.Option("--games", help="How many of a new coach's first games to score.")
+    ] = 20,
+    discounts: Annotated[
+        str,
+        typer.Option("--discounts", help="The discounts to try, such as 0.2,0.05: each above 0, at most 1."),
+    ] = "0.2,0.05",
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score discounting the previous coach's rotations in a new coach's first games: coach tenure.
+
+    This is coach tenure (E9) of step 2.1e. For each coaching change whose new coach took over from
+    --from to --to, the team's first --games regular season games under him are walked. In each the
+    templates are made for the players who were in uniform with the previous coach's rotations at
+    full weight and at each discount, and each is scored by log loss on who was on the floor at
+    each half-minute step, as `swish backtest rotation` scores them. Each discount is set against
+    none, over every game and for the new coach's first game, his second to fifth and the rest. A
+    difference below zero means the discount's templates did better.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end, run = _day(first, "--from"), _day(last, "--to"), _run(run)
+    tried = [number for number in _values(discounts, "--discounts") if number is not None]
+    registry = coach_registry(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        coached = walk_coaches(db, start, end, run, registry, games=games, discounts=tried, holdout=holdout)
+    typer.echo(
+        f"Walked the first {games} games of {coached.changes} coaching changes from {start} to {end} at the "
+        f"{run.replace('_', '-')} cutoff: {coached.teams:,} team-games, with feature set "
+        f"{registry.feature_set_id}. {coached.without_stints:,} had no whole rotation loaded, and "
+        f"{coached.without_library:,} had no rotation of the team's to start from."
+    )
+    for discount in coached.discounts:
+        typer.echo(f"The previous coach's rotations at {discount:g} of their weight, against at full weight:")
+        typer.echo(_compared("the discount", "none", overall(coached, discount).compared(), places=4))
+        for name, _, _ in STRETCHES:
+            typer.echo(f"  In {name}:")
+            typer.echo("  " + _compared("the discount", "none", coached.losses[discount][name].compared(), 4))
+
+
+@app.command("depth")
+def depth_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = AFTERNOON,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score tonight's minutes moved for the kind of game and the season's phase, against stage 1's.
+
+    This is step 2.1e of the minutes and rotation model. For each finished regular season, play-in
+    and playoff game from --from to --to, every player on either team's roster as it was known at
+    the run's cutoff is given his minutes if he plays twice: stage 1's, and stage 1's raised to the
+    power that the kind of game (B11, G7) and the season's phase (G6) give his team, which are what
+    its templates are fitted to. Each is set against the minutes of those who played.
+
+    The scores are given for the playoff and play-in games, where the minutes tighten, for the
+    regular season games of a team with nothing left to play for, where they ease, and for the rest,
+    where nothing moves. For each are the average miss of the two and the moved minutes against stage
+    1's on the same rows, and what each misses the top three players by stage 1's minutes and the
+    ninth man on by, on average: above zero the minutes ran high.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end, run = _day(first, "--from"), _day(last, "--to"), _run(run)
+    registry = depth_registry(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        moved, kept = walk_each(
+            db,
+            start,
+            end,
+            run,
+            [tonight_minutes(registry), tonight_minutes(registry, moved=False)],
+            [MINUTES],
+            season_types=("regular", "play_in", "playoffs"),
+            holdout=holdout,
+        )
+    if not moved.games:
+        raise BacktestError(f"No finished game from {start} to {end} is in the database.")
+    typer.echo(
+        f"Walked {start} to {end} at the {run.replace('_', '-')} cutoff: {moved.games:,} games on "
+        f"{moved.dates:,} dates, with feature set {registry.feature_set_id}."
+    )
+    ranks = _ranks(kept.of(MINUTES))
+    for group, words in (
+        (POSTSEASON, "playoff and play-in games, where the minutes tighten"),
+        (NOTHING_TO_PLAY_FOR, "games of a team with nothing left to play for, where they ease"),
+        (AS_THEY_WERE, "every other game, where nothing moves"),
+    ):
+        ours = [row for row in moved.of(MINUTES) if row.group == group]
+        theirs = [row for row in kept.of(MINUTES) if row.group == group]
+        teams = len({(row.game_id, row.team_id) for row in ours})
+        typer.echo(f"Minutes for each player who played, in {words}: {teams:,} team-games.")
+        if not ours:
+            typer.echo("  None in these games.")
+            continue
+        for name, rows in (("stage 1's minutes", theirs), ("the minutes moved", ours)):
+            top = mean([row for row in rows if ranks[row.subject] <= _TOP_THREE], signed_error) or 0.0
+            deep = mean([row for row in rows if ranks[row.subject] >= _NINTH], signed_error) or 0.0
+            typer.echo(
+                f"  {name.capitalize():<20}average miss {mean(rows, absolute_error) or 0.0:.3f} min, "
+                f"top three {top:+.2f}, ninth on {deep:+.2f}"
+            )
+        if group != AS_THEY_WERE:
+            compared = compare_by_date(ours, theirs, absolute_error)
+            typer.echo(_compared("the minutes moved", "stage 1's", compared))
+
+
+# The top three of a team's players by stage 1's minutes, and its ninth man on, as the depth
+# backtest shows each.
+_TOP_THREE, _NINTH = 3, 9
+
+
+def _ranks(rows: Sequence[Scored]) -> dict[tuple[str, str, int, int], int]:
+    """Each row's place in its team's game by its projected minutes, 1 for the most."""
+    by_team: defaultdict[tuple[str, int | None], list[Scored]] = defaultdict(list)
+    for row in rows:
+        by_team[row.game_id, row.team_id].append(row)
+    ranks = {}
+    for team_rows in by_team.values():
+        ordered = sorted(team_rows, key=lambda row: (-row.projected, row.player_id or 0))
+        for place, row in enumerate(ordered, start=1):
+            ranks[row.subject] = place
+    return ranks
 
 
 @app.command("benching")
