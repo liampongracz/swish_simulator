@@ -23,8 +23,10 @@ team rating says. The two are separate forecasts of the same game, and the run b
   of the run. A player's share of his team's outcomes is left alone.
 
 The make's number is the rate's gap over what moving every attempt's log odds by 1 adds to a
-possession, ``reconcile_points_per_log_odds``. The pace's scale is the pilot's possessions over the
-target's, the same for both teams, since the anchors give one pace for a game.
+possession, ``reconcile_points_per_log_odds``. The pace's scale is the pilot's possessions, with what
+the makes' numbers add to them (``reconcile_possessions_per_log_odds``), over the target's, the same
+for both teams, since the anchors give one pace for a game. Both conversions were measured on
+2024-25 by playing games again with every make moved, on the same random numbers.
 
 After the run, ``gap`` says how far the simulated rates and pace landed from the target: the design
 flags a run more than half a point for each 100 possessions from it.
@@ -132,11 +134,19 @@ def blend(bottom: Figures, top: Figures, rate_weight: float, pace_weight: float)
     )
 
 
-def levers(bottom: Figures, target: Figures, points_per_log_odds: float) -> tuple[np.ndarray, np.ndarray]:
+def levers(
+    bottom: Figures, target: Figures, points_per_log_odds: float, possessions_per_log_odds: float = 0.0
+) -> tuple[np.ndarray, np.ndarray]:
     """What moves a run from the bottom-up figures to the target: by team, what is added to the log
-    odds of its attempts going in, and what the length of its chances is multiplied by."""
+    odds of its attempts going in, and what the length of its chances is multiplied by.
+
+    ``points_per_log_odds`` is what moving every attempt's log odds by 1 adds to a team's points
+    for each possession, and ``possessions_per_log_odds`` what moving both teams' by 1 adds to a
+    team's possessions: more makes leave fewer second chances, so a possession ends sooner. The
+    length's scale is set against the pace the makes leave."""
     more_makes = np.array([target.home - bottom.home, target.away - bottom.away]) / 100 / points_per_log_odds
-    longer = np.full(2, bottom.pace / target.pace if target.pace > 0 else 1.0)
+    paced = bottom.pace + possessions_per_log_odds * float(more_makes.mean())
+    longer = np.full(2, paced / target.pace if target.pace > 0 else 1.0)
     return more_makes, longer
 
 

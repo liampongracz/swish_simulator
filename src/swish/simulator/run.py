@@ -131,7 +131,9 @@ def _reconciled(
     pilot = stage2.draw(prepared, config.reconcile_sims, seed, 0)
     bottom = reconcile.bottom_up(pilot)
     target = reconcile.blend(bottom, top, config.rate_weight, config.pace_weight)
-    more_makes, longer = reconcile.levers(bottom, target, config.reconcile_points_per_log_odds)
+    more_makes, longer = reconcile.levers(
+        bottom, target, config.reconcile_points_per_log_odds, config.reconcile_possessions_per_log_odds
+    )
     moved = replace(prepared, players=replace(players, more_makes=more_makes, longer=longer))
     return moved, reconcile.Reconciled(
         bottom_up=bottom,

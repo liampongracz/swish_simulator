@@ -46,8 +46,11 @@ GAME_STATE = "game_state"
 # The reconciliation (S5): each team's makes and the length of its chances moved, the same in every
 # game of a run, so that the run's scoring and pace land on a blend of its own and the team anchors'.
 RECONCILIATION = "reconciliation"
+# Step 2.6b's draws for each simulated game: the team's night, shared by a team's players, and the
+# game's pace, shared by both teams.
+NIGHTS = "nights"
 # What the backtest switches off one at a time, to see what each does.
-SWITCHES = (RECONCILIATION, GAME_STATE, *EVENTS)
+SWITCHES = (RECONCILIATION, NIGHTS, GAME_STATE, *EVENTS)
 LAYERS = (PLAYERS, *SWITCHES)
 
 

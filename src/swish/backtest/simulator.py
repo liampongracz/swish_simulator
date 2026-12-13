@@ -63,10 +63,11 @@ from swish.simulator.record import (
     CLOSING,
     FOUL_TROUBLE,
     GAME_STATE,
+    NIGHTS,
     RECONCILIATION,
     SWITCHES,
 )
-from swish.simulator.rotation import FOULS_OUT, REGULATION_STEPS, STEP_SECONDS, replayed
+from swish.simulator.rotation import AWAY, FOULS_OUT, HOME, REGULATION_STEPS, STEP_SECONDS, replayed
 
 # The statistics whose ranges are covered, by their names in the simulated lines and in the real
 # results' order after the seconds.
@@ -85,6 +86,7 @@ def event_words(config: SimulatorSettings) -> dict[str, str]:
     fouls = "No fouls" if config.foul_trouble_from < FOULS_OUT else "All fouls"
     return {
         RECONCILIATION: "No reconcile",
+        NIGHTS: "No nights",
         GAME_STATE: "No state",
         CLOSING: "No closing",
         BENCHING: "No benching",
@@ -238,7 +240,7 @@ def reconciled_row(game_date: date, written: dict[str, Any], box: Sequence[tuple
     row: dict[str, Any] = {"date": game_date}
     for name in FORECASTS:
         figures = written.get(name)
-        if not isinstance(figures, dict):
+        if not isinstance(figures, dict) or not {"home", "away", "pace"} <= set(figures):
             return None
         row.update({f"{name}_{key}": float(figures[key]) for key in ("home", "away", "pace")})
     (home, home_possessions), (away, away_possessions) = real[True], real[False]
@@ -304,6 +306,64 @@ def weights_asked(
         low, high = np.quantile(drawn[name], [0.05, 0.95])
         asked[name] = Asked(_weight(real, bottom, top), float(low), float(high), len(real))
     return asked
+
+
+@dataclass(frozen=True)
+class NightsAsked:
+    """Step 2.6b's sizes the team-games of a walk ask for, with what they are made of. In points for
+    each 100 possessions: ``missed``, the root of the mean square of each team's real rating less its
+    simulated average, and ``within``, the root of the simulated games' own variance. In shares of a
+    team's possessions: ``pace_missed`` and ``pace_within`` the same of the possessions. ``team_night``
+    and ``game_pace`` are the spreads the settings should hold for the two to be equal, from what the
+    run's settings held. ``link`` is how the two teams' real ratings fall from their simulated
+    averages together, as a correlation, and ``simulated_link`` how their simulated points do."""
+
+    missed: float
+    within: float
+    team_night: float
+    pace_missed: float
+    pace_within: float
+    game_pace: float
+    link: float
+    simulated_link: float
+    team_games: int
+
+
+def nights_asked(team_games: Sequence[dict[str, Any]], night: float, pace: float) -> NightsAsked | None:
+    """The team's night and the game's pace a walk's team-games ask for, given the spreads the run's
+    settings held, ``night`` in points for each 100 possessions and ``pace`` as a share.
+
+    A spread is sized so that the simulated games vary as much as the real results miss their
+    averages: what is missed beyond the simulated games' own variance is the layer's. None where
+    the team-games have no possessions to rate them by.
+    """
+    rows = [row for row in team_games if row["possessions"] > 0 and row["possessions_mean"] > 0]
+    if not rows:
+        return None
+    rating = np.array([100 * row["points"] / row["possessions"] for row in rows])
+    mean = np.array([row["rating_mean"] for row in rows])
+    variance = np.array([row["rating_var"] for row in rows])
+    missed, within = float(np.mean(np.square(rating - mean))), float(np.mean(variance))
+    shares = np.log(np.array([row["possessions"] / row["possessions_mean"] for row in rows]))
+    pace_within = float(np.mean([row["possessions_var"] / row["possessions_mean"] ** 2 for row in rows]))
+    pace_missed = float(np.mean(np.square(shares)))
+    by_game: defaultdict[str, dict[bool, float]] = defaultdict(dict)
+    for row, apart in zip(rows, rating - mean, strict=True):
+        by_game[row["game_id"]][bool(row["is_home"])] = float(apart)
+    pairs = np.array([(both[True], both[False]) for both in by_game.values() if len(both) == 2])
+    link = float(np.corrcoef(pairs.T)[0, 1]) if len(pairs) > 2 else float("nan")
+    simulated = [row["points_link"] for row in rows if "points_link" in row and row["is_home"]]
+    return NightsAsked(
+        missed=float(np.sqrt(missed)),
+        within=float(np.sqrt(within)),
+        team_night=float(np.sqrt(max(night**2 + missed - within, 0.0))),
+        pace_missed=float(np.sqrt(pace_missed)),
+        pace_within=float(np.sqrt(pace_within)),
+        game_pace=float(np.sqrt(max(pace**2 + pace_missed - pace_within, 0.0))),
+        link=link,
+        simulated_link=float(np.nanmean(simulated)) if simulated else float("nan"),
+        team_games=len(rows),
+    )
 
 
 def realism_of(fives: np.ndarray) -> dict[str, float]:
@@ -507,6 +567,9 @@ def score_game(
                 "possessions_var": float(possessions[:, team].var()),
                 "rating_mean": float(rating[:, team].mean()),
                 "rating_var": float(rating[:, team].var()),
+                "points_link": float(np.corrcoef(points[:, HOME], points[:, AWAY])[0, 1])
+                if points[:, HOME].std() > 0 and points[:, AWAY].std() > 0
+                else 0.0,
             }
         )
 

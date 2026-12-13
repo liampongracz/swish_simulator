@@ -41,6 +41,9 @@ def test_the_levers_are_a_make_shift_for_each_team_and_one_scale_on_the_length_o
     assert longer == pytest.approx([0.98, 0.98])
     still, same = reconcile.levers(bottom, bottom, 0.4)
     assert not still.any() and (same == 1.0).all()
+    # Makes up by 0.0125 on average add a possession at 80 a log odds, which the length takes back.
+    _, paced = reconcile.levers(bottom, target, 0.4, 80.0)
+    assert paced == pytest.approx([99.0 / 100.0] * 2)
 
 
 def test_the_bottom_up_figures_are_a_runs_points_over_its_possessions() -> None:

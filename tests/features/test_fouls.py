@@ -6,7 +6,17 @@ from pathlib import Path
 import pytest
 
 from swish.common import Paths
-from swish.features.fouls import FoulTrouble, cell_of, fouls_counted, step_of, trouble_table
+from swish.features.fouls import (
+    CAUTION_K,
+    FoulTrouble,
+    caution_of,
+    cell_of,
+    charged_name,
+    fouls_counted,
+    held_counted,
+    step_of,
+    trouble_table,
+)
 from tests.features.helpers import CELTICS, LAKERS, NUGGETS, add_foul, add_game, database
 from tests.features.test_rotations import (
     BOSTON,
@@ -62,6 +72,47 @@ def test_a_foul_is_counted_with_whether_the_player_sat() -> None:
     ]
 
 
+def test_a_players_steps_and_fouls_are_counted_by_how_many_he_held() -> None:
+    # The game of the test before: 15 sits from step 4 to the second quarter.
+    on = [list(STARTERS)] * 4 + [sorted(without(STARTERS, 15, SIXTH))] * 20 + [list(STARTERS)] * 72
+    fouls = [
+        (1, 40.0, 15),  # step 1: charged holding none
+        (1, 95.0, 15),  # step 3: holding one
+        (1, 100.0, 11),  # step 3: 11 holding none
+        (1, 300.0, 15),  # step 12, on the bench: his third, charged to nobody on the floor
+        (1, 700.0, 11),  # step 23: 11 holding one
+        (2, 800.0, 15),  # step 26: holding three
+        (2, 900.0, 15),  # step 30: holding four
+        (2, 1000.0, 15),  # step 33: his sixth, charged holding five
+        (5, 2900.0, 12),  # overtime isn't counted
+    ]
+    counted = held_counted(on, fouls)
+    # A step counts for the fouls held as it began: 15 holds none at steps 0 and 1, one at 2 and 3,
+    # three from 24 to 26, four from 27 to 30 and five from 31 to 33. After his sixth he holds no
+    # count that can be charged again.
+    assert counted[15] == ([2, 2, 0, 3, 4, 3], [1, 1, 0, 1, 1, 1])
+    assert counted[11] == ([4, 20, 72, 0, 0, 0], [1, 1, 0, 0, 0, 0])
+    assert counted[12] == ([96, 0, 0, 0, 0, 0], [0] * 6)
+    assert counted[SIXTH] == ([20, 0, 0, 0, 0, 0], [0] * 6)
+
+
+def test_caution_sets_the_fouls_of_players_holding_each_count_against_their_own_rates() -> None:
+    by_player = {
+        # 12 fouls in 200 steps: 0.06 a step, so 6 expected holding none and 6 holding one.
+        1: ([100, 100, 0, 0, 0, 0], [10, 2, 0, 0, 0, 0]),
+        # 0.02 a step: 1 and 1.
+        2: ([50, 50, 0, 0, 0, 0], [1, 1, 0, 0, 0, 0]),
+        # Never on the floor: nothing.
+        3: ([0] * 6, [0] * 6),
+    }
+    caution = caution_of(by_player)
+    assert caution[0] == pytest.approx(((11 + CAUTION_K) / (7 + CAUTION_K), 7.0))
+    assert caution[1] == pytest.approx(((3 + CAUTION_K) / (7 + CAUTION_K), 7.0))
+    # A count nobody held is 1, with nothing behind it.
+    assert caution[4] == (1.0, 0.0)
+    assert charged_name(4) == "charged_holding_4"
+
+
 def test_a_cell_is_pulled_toward_its_fouls_and_periods_share() -> None:
     counted = {(0, 0, 2): (90, 9), (1, 0, 2): (30, 24), (1, 0, 1): (10, 4), (1, 1, 2): (60, 12)}
     table = trouble_table(counted, 10)
@@ -107,6 +158,11 @@ def test_foul_trouble_is_the_leagues_as_of_monday(paths: Paths) -> None:
     assert table.fouls[0][2] == (0, 0, 1)
     assert sum(count for by_period in table.fouls for bands in by_period for count in bands) == 4
     assert table.overall == 1.0
+    # With it, how often a player holding each count is charged with another against his own rate.
+    for held in range(6):
+        assert context.number("E6", charged_name(held)) is not None
+    # 15 was charged with his first holding none on the floor, and his second holding one.
+    assert context.number("E6", charged_name(0)) != 1.0
 
 
 def test_with_no_foul_loaded_only_the_late_minutes_are_given(paths: Paths) -> None:

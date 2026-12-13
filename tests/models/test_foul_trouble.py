@@ -76,6 +76,12 @@ def test_a_context_gives_what_a_foul_does() -> None:
     trouble = trouble_of(late)
     assert trouble is not None and trouble.back[72] == 88
     assert chance_of_sitting(trouble, 2, 3) == pytest.approx(0.8)
+    # Without the caution a player in foul trouble is charged at his own rate.
+    assert (trouble.caution == 1.0).all() and trouble.caution.shape == (FOULS_OUT + 1,)
+    careful = trouble_of(replace(late, values=(*late.values, Value("E6", "charged_holding_4", number=0.6))))
+    assert careful is not None and careful.caution == pytest.approx([1, 1, 1, 1, 0.6, 1, 1])
+    # Sitting nobody before a later foul keeps the caution.
+    assert from_foul(careful, 5).caution == pytest.approx(careful.caution)
 
 
 def test_a_players_stand_ins_are_who_has_come_on_for_him() -> None:

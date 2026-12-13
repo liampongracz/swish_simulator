@@ -174,6 +174,7 @@ from swish.backtest.simulator import (
     event_words,
     figures_of,
     in_middle,
+    nights_asked,
     walk_simulator,
     weights_asked,
     write_team_games,
@@ -3328,7 +3329,6 @@ def _margins_and_totals(walked: Simulated, words_of: dict[str, str]) -> None:
     )
 
 
-@app.command("simulator")
 def _reconciliation(walked: Simulated, config: SimulatorSettings) -> None:
     """Step S5's figures: how far each forecast of the scoring rates, the pace, the margin and the
     total is from what happened, where the runs landed against their targets, and the weights the
@@ -3406,6 +3406,7 @@ def _reconciliation(walked: Simulated, config: SimulatorSettings) -> None:
         )
 
 
+@app.command("simulator")
 def simulator_command(
     context: typer.Context,
     first: Annotated[str, _FROM],
@@ -3651,6 +3652,20 @@ def simulator_command(
         typer.echo(f"  {name:<14}{_inside(fifty, of):>11}{_inside(eighty, of):>11}{of:>10,}")
     assert set(walked.coverage) == set(COVERED)
 
+    asked = nights_asked(walked.team_games, config_used.team_night_spread, config_used.game_pace_spread)
+    if asked is not None:
+        typer.echo("")
+        typer.echo(
+            f"Step 2.6b, the team's night and the game's pace, from {asked.team_games:,} team-games, with "
+            f"the spreads {config_used.team_night_spread:.2f} and {config_used.game_pace_spread:.3f}:\n"
+            f"  a team's points for each 100 possessions miss their simulated average by {asked.missed:.2f}, "
+            f"and the simulated games vary {asked.within:.2f}\n"
+            f"  around it, which asks for a team's night of {asked.team_night:.2f}. A team's possessions "
+            f"miss by {asked.pace_missed:.1%} and vary {asked.pace_within:.1%},\n"
+            f"  which asks for a game's pace of {asked.game_pace:.3f}. The two teams' misses of their "
+            f"ratings move together by {asked.link:+.2f},\n"
+            f"  and their simulated points by {asked.simulated_link:+.2f}."
+        )
     file = runtime.paths.backtests / "simulator" / f"team-games-{start}-to-{end}-{walked.run}.csv"
     write_team_games(walked, file)
     typer.echo("")

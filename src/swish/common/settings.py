@@ -543,8 +543,8 @@ class FeaturesSettings(SettingsModel):
 class SimulatorSettings(SettingsModel):
     """``config/simulator.toml``: the seed every run's own seed is made from, how many games a run
     simulates and in what blocks, stage 1's starting value for the spread of a total, how many
-    rosters stage 2 draws for a run, whether it sits a player for his fouls, and the
-    reconciliation's pilot, weights and conversion."""
+    rosters stage 2 draws for a run, whether it sits a player for his fouls, the reconciliation's
+    pilot, weights and conversions, and the spreads of the team's night and the game's pace."""
 
     # A run's seed is worked out from this and the game's ID, so every run of a game shares it.
     base_seed: Annotated[int, Field(ge=0)] = 20261211
@@ -565,11 +565,18 @@ class SimulatorSettings(SettingsModel):
     foul_trouble_from: Annotated[int, Field(ge=2, le=6)] = 5
     # The reconciliation (S5): how many games the pilot plays to say what the run's own scoring and
     # pace are, how far the target is moved from them toward the team anchors' for the scoring rates
-    # and for the pace, and what moving every attempt's log odds by 1 adds to a possession.
+    # and for the pace, and what moving every attempt's log odds by 1 adds to a team's points for
+    # each possession and, for both teams, to a team's possessions.
     reconcile_sims: Annotated[int, Field(ge=1)] = 1000
     rate_weight: Annotated[float, Field(ge=0, le=1)] = 0.5
     pace_weight: Annotated[float, Field(ge=0, le=1)] = 0.5
-    reconcile_points_per_log_odds: Annotated[float, Field(gt=0)] = 0.4
+    reconcile_points_per_log_odds: Annotated[float, Field(gt=0)] = 0.44
+    reconcile_possessions_per_log_odds: float = 5.0
+    # Step 2.6b, drawn once for each simulated game: how far a team's night moves its scoring, in
+    # points for each 100 possessions (one standard deviation), drawn for each team by itself, and
+    # how far the game's pace moves the length of every chance, as a share. 0 draws none.
+    team_night_spread: Annotated[float, Field(ge=0)] = 0.0
+    game_pace_spread: Annotated[float, Field(ge=0, le=0.5)] = 0.0
 
 
 class Settings(SettingsModel):

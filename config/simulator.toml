@@ -41,3 +41,23 @@ roster_scenarios = 64
 # foul trouble who stays on is now careful as well (E6's caution), whatever this says. Fouling out
 # is a rule of the game and is played either way.
 foul_trouble_from = 5
+
+# The reconciliation (S5, step 2.7). A stage 2 run first plays a pilot of this many games, which say
+# what the run's own scoring rates and pace are (the bottom-up figures), and moves each team's makes
+# and the length of every chance so that the run lands on a blend of those and the team anchors'
+# (the top-down figures, as stage 1 has them). A backtest's pilot is set by its --pilot.
+reconcile_sims = 1000
+
+# How far the blend moves from the bottom-up figures toward the top-down ones: 0 leaves the run as
+# it plays, and 1 takes it all the way to the anchors. One weight for the two teams' points for each
+# 100 possessions, and one for the pace. Fitted on 2023-24 (see
+# docs/decisions/2026-12-13-the-reconciliation.md).
+rate_weight = 0.5
+pace_weight = 0.5
+
+# What moving the log odds of every attempt of a team by 1 adds to its points for each possession,
+# and what moving both teams' by 1 adds to each team's possessions, as more makes leave fewer second
+# chances. Measured on six games of 2025-01-15 played 1,500 times again with every make moved by 0.2,
+# on the same random numbers: 0.42 to 0.47 points and 3.6 to 6.8 possessions.
+reconcile_points_per_log_odds = 0.44
+reconcile_possessions_per_log_odds = 5.0

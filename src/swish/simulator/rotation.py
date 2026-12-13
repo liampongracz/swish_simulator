@@ -170,13 +170,19 @@ class Nights:
     ``trouble`` what a foul does to a player's night: None where the game's context doesn't say,
     and then no bench is emptied and nobody sits for a foul short of his sixth. ``empties`` is a
     number between 0 and 1 for each game, team and step of regulation, which the emptying of a
-    bench is drawn with."""
+    bench is drawn with.
+
+    ``makes`` and ``paces`` are step 2.6b's draws: by game and team, what the team's night adds to
+    the log odds of each of its attempts going in, and by game, what the game's pace multiplies the
+    length of every chance by. None where a run draws neither, and then they move nothing."""
 
     active: np.ndarray
     teams: tuple[TeamNights, TeamNights]
     benching: Benching | None = None
     trouble: Trouble | None = None
     empties: np.ndarray | None = None
+    makes: np.ndarray | None = None
+    paces: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         if self.active.ndim != 3 or self.active.shape[1] != 2:
@@ -196,6 +202,10 @@ class Nights:
             self.empties is None or self.empties.shape != (games, 2, REGULATION_STEPS)
         ):
             raise SimulatorError("Emptying a bench needs a draw for each game, team and step of regulation.")
+        if self.makes is not None and self.makes.shape != (games, 2):
+            raise SimulatorError("A team's night is drawn for each game and team.")
+        if self.paces is not None and self.paces.shape != (games,):
+            raise SimulatorError("A game's pace is drawn for each game.")
 
     @property
     def games(self) -> int:
