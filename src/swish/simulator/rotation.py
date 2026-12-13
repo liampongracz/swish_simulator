@@ -174,7 +174,11 @@ class Nights:
 
     ``makes`` and ``paces`` are step 2.6b's draws: by game and team, what the team's night adds to
     the log odds of each of its attempts going in, and by game, what the game's pace multiplies the
-    length of every chance by. None where a run draws neither, and then they move nothing."""
+    length of every chance by. None where a run draws neither, and then they move nothing.
+
+    ``caps`` is, by team and place, the most seconds a player may play, from a minutes cap entered
+    by hand (B12): once he has played them he is done for the night. Infinite for a player with no
+    cap, and None where nobody has one."""
 
     active: np.ndarray
     teams: tuple[TeamNights, TeamNights]
@@ -183,6 +187,7 @@ class Nights:
     empties: np.ndarray | None = None
     makes: np.ndarray | None = None
     paces: np.ndarray | None = None
+    caps: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         if self.active.ndim != 3 or self.active.shape[1] != 2:
@@ -206,6 +211,8 @@ class Nights:
             raise SimulatorError("A team's night is drawn for each game and team.")
         if self.paces is not None and self.paces.shape != (games,):
             raise SimulatorError("A game's pace is drawn for each game.")
+        if self.caps is not None and self.caps.shape != self.active.shape[1:]:
+            raise SimulatorError("A minutes cap is by team and place.")
 
     @property
     def games(self) -> int:

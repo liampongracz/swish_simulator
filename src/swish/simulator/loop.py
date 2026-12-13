@@ -399,7 +399,11 @@ class _Block:
         step is its period's first, whose first chance starts with it."""
         self.at = step
         on_floor = np.zeros((2, self.roster.places))
+        caps = self.nights.caps if self.nights is not None else None
         for team in (HOME, AWAY):
+            if caps is not None:
+                # A player who has played his cap is done for the night, as one who has fouled out.
+                self.done[alive, team] |= self.box[alive, team, :, _SEC] >= caps[team]
             self.lineup[alive, team] = self._planned(alive, team, step)
             self._replace(alive, team, step)
             five = self.lineup[alive, team]

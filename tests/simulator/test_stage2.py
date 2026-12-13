@@ -115,6 +115,20 @@ def test_a_player_out_never_plays_and_one_in_doubt_plays_when_he_is_in_uniform()
     assert (seconds[~dressed, place_of[8]] == 0).all() and (seconds[dressed, place_of[8]] > 0).mean() > 0.9
 
 
+def test_a_minutes_cap_entered_by_hand_holds_in_every_game() -> None:
+    sims = run(Value("B12", "cap", team_id=LAKERS, player_id=1, number=12.0))
+    lakers = sims.roster.team_ids.index(LAKERS)
+    place_of = {int(player_id): place for place, player_id in enumerate(sims.roster.player_ids[lakers])}
+    seconds = sims.stat("seconds")[:, lakers]
+    assert seconds[:, place_of[1]].max() == 720
+    assert seconds[:, place_of[2]].max() > 720
+    caps = stage2.caps_of(
+        stage_2_context(Value("B12", "cap", team_id=LAKERS, player_id=1, number=12.0)), sims.roster
+    )
+    assert caps is not None and np.isfinite(caps).sum() == 1
+    assert stage2.caps_of(stage_2_context(), sims.roster) is None
+
+
 def test_a_runs_rosters_give_each_player_his_chance_and_its_templates_dont_grow_with_its_games() -> None:
     # Three of eight in doubt, so no roster is ever short of five and drawn again.
     chances = {6: 0.9, 7: 0.97, 8: 0.5}
@@ -209,6 +223,7 @@ def nights(
     benching: Benching | None = None,
     trouble: Trouble | None = None,
     stand_ins: np.ndarray | None = None,
+    caps: np.ndarray | None = None,
 ) -> Nights:
     """Both teams playing the made-up plan as their one template, everyone in uniform."""
     places = 10
@@ -222,7 +237,9 @@ def nights(
         stand_ins=stand_ins,
     )
     empties = np.random.default_rng(3).random((games, 2, REGULATION_STEPS))
-    return Nights(np.ones((games, 2, places), dtype=bool), (team, team), benching, trouble, empties)
+    return Nights(
+        np.ones((games, 2, places), dtype=bool), (team, team), benching, trouble, empties, caps=caps
+    )
 
 
 def played(rotation: Plan | Nights, games: int, **how: Any) -> Simulations:
@@ -259,6 +276,23 @@ def test_overtime_is_the_closing_fives_and_a_close_finish_is_held_by_them() -> N
     # Where a game doesn't hold its closing five, the template plays on.
     loose = played(nights(50, closing=late, rule=rule, holds=False), 50, traced=50, fouls_out=False)
     assert (np.sort(loose.trace.fives[86:], axis=3) == TEMPLATE[86:, None, None]).all()  # type: ignore[attr-defined]
+
+
+def test_a_player_with_a_minutes_cap_is_done_once_he_has_played_it() -> None:
+    caps = np.full((2, 10), np.inf)
+    # The home team's first starter may play 10 minutes, and the visitors' second 20.
+    caps[HOME, 0], caps[AWAY, 1] = 600.0, 1200.0
+    sims = played(nights(100, caps=caps), 100, fouls_out=False)
+    assert all_passed(check(sims))
+    seconds = sims.stat("seconds")
+    assert (seconds[:, HOME, 0] == 600).all() and (seconds[:, AWAY, 1] == 1200).all()
+    # Nobody else is held, and the team still plays five at every step.
+    planned = made_up(10).seconds(10)
+    regulation = sims.overtimes == 0
+    assert (seconds[regulation][:, HOME, 0] < planned[HOME, 0]).all()
+    assert (seconds[regulation].sum(axis=2) == 5 * 48 * 60).all()
+    with pytest.raises(SimulatorError, match="by team and place"):
+        nights(2, caps=np.full((2, 9), np.inf))
 
 
 def test_a_bench_emptied_plays_its_bench_five_until_the_margin_closes() -> None:

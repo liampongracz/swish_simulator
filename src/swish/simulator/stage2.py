@@ -26,7 +26,8 @@ who comes on for whom. ``draw`` then plays one block of simulated games:
    game's pace multiplies the length of every chance by, each from a normal draw as wide as
    ``team_night_spread`` and ``game_pace_spread`` in ``config/simulator.toml`` say.
 4. **Play.** The loop (``swish.simulator.loop``) plays the block from those nights, with the
-   players' own rates.
+   players' own rates. A player with a minutes cap entered by hand (B12) is done for the night once
+   he has played it, and the teammate who would come on for him takes his place.
 
 **Why the rosters are drawn once.** Editing a template is most of a run's time before the tip. A
 player who is all but sure to play still sits now and then, so ten thousand games drawn one by one
@@ -80,6 +81,7 @@ from swish.simulator.rotation import (
     TeamNights,
 )
 
+SECONDS_A_MINUTE = 60
 # How many times a roster is drawn again for a team left with fewer than five, at most.
 REDRAWS = 100
 # The templates the least common set of players in uniform is given. The most common is given
@@ -114,6 +116,9 @@ class Prepared:
     # as the log of what the length of every chance is multiplied by. 0 draws none.
     night_spread: float = 0.0
     pace_spread: float = 0.0
+    # The most seconds each player may play, by team and place, from a minutes cap entered by hand
+    # (B12): infinite with none, and None where nobody has one.
+    caps: np.ndarray | None = None
     # What a set of players in uniform gives a team, worked out once for the run: its templates'
     # choices, its closing fives and its bench five, by team and set.
     choices: dict[tuple[int, tuple[bool, ...]], Choices] = field(default_factory=dict, compare=False)
@@ -192,7 +197,27 @@ def prepare(
         if NIGHTS in off or not players
         else config.team_night_spread / 100 / config.reconcile_points_per_log_odds,
         pace_spread=0.0 if NIGHTS in off or not players else config.game_pace_spread,
+        caps=caps_of(context, roster),
     )
+
+
+def caps_of(context: Context, roster: Roster) -> np.ndarray | None:
+    """By team and place, the most seconds each player may play: his minutes cap entered by hand
+    (B12), and infinite for a player with none. None where nobody has one."""
+    caps = {
+        (value.team_id, value.player_id): value.number
+        for value in context.of("B12")
+        if value.name == "cap" and value.number is not None
+    }
+    if not caps:
+        return None
+    seconds = np.full(roster.player_ids.shape, np.inf)
+    for team in (HOME, AWAY):
+        for place, player_id in enumerate(roster.player_ids[team]):
+            cap = caps.get((roster.team_ids[team], int(player_id)))
+            if player_id and cap is not None:
+                seconds[team, place] = SECONDS_A_MINUTE * cap
+    return seconds
 
 
 def _trouble(context: Context, first: int) -> Trouble | None:
@@ -408,7 +433,7 @@ def nights_of(prepared: Prepared, games: int, seed: int, block: int) -> Nights:
         nightly, paced = drawn.standard_normal((games, 2)), drawn.standard_normal(games)
         makes = nightly * prepared.night_spread if prepared.night_spread > 0 else None
         paces = np.exp(paced * prepared.pace_spread) if prepared.pace_spread > 0 else None
-    return Nights(active, teams, prepared.benching, prepared.trouble, empties, makes, paces)
+    return Nights(active, teams, prepared.benching, prepared.trouble, empties, makes, paces, prepared.caps)
 
 
 def draw(prepared: Prepared, games: int, seed: int, block: int, *, traced: int = 0) -> Simulations:
