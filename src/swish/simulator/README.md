@@ -39,11 +39,15 @@ season at stage 2.
   seed repeats a run and a 2,000 run is the first block of a 10,000 run.
 
 Step 2.6b's team's night and game's pace are built and sized at 0, as the simulated games are
-already as wide as the real misses. Not built: garbage time's league adjustment and
+already as wide as the real misses. Garbage time's league adjustment, early exits and the minutes
+cap are built, and the stage 2 gate runs at the end of `swish backtest simulator`. Not built:
 stage 3. The choices made are in [the simulator's shell](../../../docs/decisions/2026-12-11-the-simulators-shell.md),
 [the loop at league rates](../../../docs/decisions/2026-12-11-the-loop-at-league-rates.md),
 [stage 2 in the loop](../../../docs/decisions/2026-12-13-stage-2-in-the-loop.md),
 [the game state](../../../docs/decisions/2026-12-13-the-game-state.md),
+[garbage time](../../../docs/decisions/2026-12-13-garbage-time.md),
+[fatigue and early exits](../../../docs/decisions/2026-12-13-fatigue-and-early-exits.md),
+[the stage 2 gate](../../../docs/decisions/2026-12-13-the-stage-2-gate.md),
 [the reconciliation](../../../docs/decisions/2026-12-13-the-reconciliation.md) and
 [the team's night and the game's pace](../../../docs/decisions/2026-12-13-the-teams-night-and-the-games-pace.md).
 
@@ -66,8 +70,10 @@ keep(runtime.paths, run.simulations, run.record)  # data/<env>/runs/<game>/<run>
   ranges are made of. A statistic the context has no rate for is -1, not zero.
 - **Stage 2 is the loop.** With the roster mode `drawn` it plays a game from its context: who is
   in uniform by each player's chance, a rotation template for each team, a closing five, and the
-  bench emptied and players sat for fouls as the game goes. Each of those three events is a layer
-  a run can switch off (`closing`, `benching`, `foul_trouble`). A player is sat for his fouls only
+  bench emptied, players sat for fouls and players who leave early (B14) as the game goes. Each of
+  those four events is a layer a run can switch off (`closing`, `benching`, `foul_trouble`,
+  `early_exits`). A player with a minutes cap entered by hand (B12) is done for the night once he
+  has played it, as one who has left early or fouled out, and his first stand-in takes his place. A player is sat for his fouls only
   from his fifth (`foul_trouble_from` in `config/simulator.toml`) until the templates hold no foul
   trouble of their own, as they hold the earlier fouls' sits already. With `actual_rotation` it
   replays a real game's stints, each half-minute step given the ten who were on the floor for most
@@ -80,6 +86,10 @@ keep(runtime.paths, run.simulations, run.record)  # data/<env>/runs/<game>/<run>
   the team with the ball goes in, by its margin and the time left: a team with a lead scores a
   little less than its players give, and a team behind a little more, so leads shrink as real
   ones do. It is the layer `game_state`, which a run can switch off.
+- **Garbage time.** Once both teams have emptied their benches, the league's adjustment for those
+  stretches (H1's garbage time) is added to the log odds of every attempt going in and multiplies
+  the length of every chance, until either team's regulars come back. It is the layer
+  `garbage_time`, which a run can switch off.
 - **A team with no rotation of its own** in this season and last is given a stock one (its
   starters spelled by the next five), fitted to its players' minutes, and the run's record names it.
 - **A chance is drawn in the Possession model tab's order:** how long it takes, who ends it,

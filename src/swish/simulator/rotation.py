@@ -178,7 +178,9 @@ class Nights:
 
     ``caps`` is, by team and place, the most seconds a player may play, from a minutes cap entered
     by hand (B12): once he has played them he is done for the night. Infinite for a player with no
-    cap, and None where nobody has one."""
+    cap, and None where nobody has one. ``exits`` is the same by game, team and place, drawn before
+    the tip from the league's chance each minute of leaving early (B14): the seconds on the floor
+    after which a player leaves the game for good. None where no exit is drawn."""
 
     active: np.ndarray
     teams: tuple[TeamNights, TeamNights]
@@ -188,6 +190,7 @@ class Nights:
     makes: np.ndarray | None = None
     paces: np.ndarray | None = None
     caps: np.ndarray | None = None
+    exits: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         if self.active.ndim != 3 or self.active.shape[1] != 2:
@@ -213,6 +216,8 @@ class Nights:
             raise SimulatorError("A game's pace is drawn for each game.")
         if self.caps is not None and self.caps.shape != self.active.shape[1:]:
             raise SimulatorError("A minutes cap is by team and place.")
+        if self.exits is not None and self.exits.shape != self.active.shape:
+            raise SimulatorError("An early exit is drawn for each game, team and place.")
 
     @property
     def games(self) -> int:

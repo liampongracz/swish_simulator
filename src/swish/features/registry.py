@@ -26,6 +26,7 @@ from swish.features import closing as closing
 from swish.features import coaches as coaches
 from swish.features import defenders as defenders
 from swish.features import depth as depth
+from swish.features import exits as exits
 from swish.features import fouls as fouls
 from swish.features import game_context as game_context
 from swish.features import game_state as game_state

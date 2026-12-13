@@ -161,7 +161,9 @@ def test_a_context_for_a_stage_holds_the_features_that_have_entered_by_then(
     # the league's numbers for the game, missing as they are, and D1, D2 and D5 the weight the
     # model gives a five's effects. B13, B8, B9 and E6 enter at stage 2 too, and give the rotation
     # model's numbers, and F1, F2, F3 and F8 with the weight the model gives them, as E3, E4 and E5 do
-    # with the weight the draws use of them, and H1 with the weight the make draw uses of it.
+    # with the weight the draws use of them, and H1 with the weight the make draw uses of it. B11, G6
+    # and G7 enter at stage 2 and give their values for any game. B14 enters at stage 2 and gives
+    # nothing before a stint is loaded. E9 is dropped.
     first = set(repo_registry().features) - {
         "H1",
         "B8",
@@ -198,6 +200,11 @@ def test_a_context_for_a_stage_holds_the_features_that_have_entered_by_then(
         "F5",
         "F8",
         "G5",
+        "B11",
+        "B14",
+        "E9",
+        "G6",
+        "G7",
         "A3",
         "A4",
         "A6",
@@ -243,6 +250,9 @@ def test_a_context_for_a_stage_holds_the_features_that_have_entered_by_then(
         "F3",
         "F8",
         "G5",
+        "G6",
+        "G7",
+        "B11",
         "H1",
     }
     for stage, features in ((1, first), (2, second), (3, second | {"H9"})):

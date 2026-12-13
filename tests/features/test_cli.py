@@ -64,8 +64,8 @@ def test_the_registry_command_lists_each_feature_and_names_the_feature_set(paths
         "  G1  Rest                        stage 1  candidate  version 4  Current, and three seasons for "
         "the effects, k 100, effects 0"
     ) in lines
-    # The registry has dropped four features, B5, C11, C13 and F5, which are listed and not built.
-    assert lines[-1] == f"{len(registry.features)} built, 4 dropped."
+    # The registry has dropped five features, B5, C11, C13, E9 and F5, which are listed and not built.
+    assert lines[-1] == f"{len(registry.features)} built, 5 dropped."
 
 
 def test_the_build_command_says_what_it_built_and_writes_the_feature_set_down(paths: Paths) -> None:
@@ -133,7 +133,9 @@ def test_the_leaks_command_says_what_it_took_out_and_that_no_feature_changed(pat
         "It ran on a scratch copy of the test database, which is deleted. The database itself wasn't "
         "changed.",
         f"Emptied the odds tables: {market_rows} rows.",
-        "Took out what was learned after the cutoff: 3 rows.",
+        # The two lines of the game of the 22nd, and of the hand-kept list of coaches the six spells
+        # that began after the 20th and the six that were running then and ended later.
+        "Took out what was learned after the cutoff: 15 rows.",
         "  core.games                    1 emptied",
         "  core.team_games               2 emptied",
         "  core.player_games             nothing later",
@@ -147,6 +149,7 @@ def test_the_leaks_command_says_what_it_took_out_and_that_no_feature_changed(pat
         "  pregame.referee_assignments   nothing later",
         "  ref.rosters                   nothing later",
         "  model.overrides               nothing later",
+        "  ref.coach_spells              6 gone, 6 emptied",
         "  ref.player_seasons            nothing later",
         # G1 gives 8 values, G2 6, G3 2, G4 3, I1 5, I2 4 and I4 1. With nobody on a roster, A1, A2
         # and A5 give 1 each, A6 gives none and B2 gives 2. B10 gives 2 for each team. B5 is dropped
@@ -180,6 +183,9 @@ def test_the_leaks_command_names_each_value_that_changed_and_fails(
 
 
 def test_the_leaks_command_says_when_it_had_nothing_later_to_take_out(paths: Paths) -> None:
+    # The hand-kept list of coaches runs past any day of the seed, so it goes too.
+    with visit(paths) as db:
+        db.execute("DELETE FROM ref.coach_spells")
     lines = run("leaks", "--at", "2026-01-20 17:00").splitlines()
     assert lines[3] == "Took out what was learned after the cutoff: 0 rows."
     assert lines[-2:] == [

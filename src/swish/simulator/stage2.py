@@ -25,9 +25,13 @@ who comes on for whom. ``draw`` then plays one block of simulated games:
    ``nights`` stream: what each team's night adds to the log odds of its makes, and what the
    game's pace multiplies the length of every chance by, each from a normal draw as wide as
    ``team_night_spread`` and ``game_pace_spread`` in ``config/simulator.toml`` say.
+   **Early exits** (B14): from the block's ``exits`` stream, for each player of each game, how long
+   he may be on the floor before he leaves the game for good, an exponential draw at the league's
+   chance each minute (``swish.models.exits``).
 4. **Play.** The loop (``swish.simulator.loop``) plays the block from those nights, with the
    players' own rates. A player with a minutes cap entered by hand (B12) is done for the night once
-   he has played it, and the teammate who would come on for him takes his place.
+   he has played it, as is one who reaches his early exit, and the teammate who would come on for
+   him takes his place.
 
 **Why the rosters are drawn once.** Editing a template is most of a run's time before the tip. A
 player who is all but sure to play still sits now and then, so ten thousand games drawn one by one
@@ -62,6 +66,7 @@ from swish.models import player_minutes
 from swish.models.benching import Benching, bench_five, benching_of
 from swish.models.closing import Closing, closing_for
 from swish.models.errors import RotationError
+from swish.models.exits import exit_rate
 from swish.models.foul_trouble import Trouble, from_foul, stand_ins, trouble_of
 from swish.models.rotation import TEMPLATES, Choices, choices_for, template_of, tonight
 from swish.simulator import loop, seeds, stage1
@@ -69,7 +74,15 @@ from swish.simulator.errors import SimulatorError
 from swish.simulator.output import Simulations
 from swish.simulator.players import Players, players_of
 from swish.simulator.rates import LeagueRates, Rates, at_league_rates
-from swish.simulator.record import BENCHING, CLOSING, FOUL_TROUBLE, GAME_STATE, NIGHTS
+from swish.simulator.record import (
+    BENCHING,
+    CLOSING,
+    EARLY_EXITS,
+    FOUL_TROUBLE,
+    GAME_STATE,
+    GARBAGE_TIME,
+    NIGHTS,
+)
 from swish.simulator.rotation import (
     AWAY,
     HOME,
@@ -119,6 +132,9 @@ class Prepared:
     # The most seconds each player may play, by team and place, from a minutes cap entered by hand
     # (B12): infinite with none, and None where nobody has one.
     caps: np.ndarray | None = None
+    # The league's chance each second on the floor that a player leaves the game for good (B14). 0
+    # draws no exit.
+    exit_rate: float = 0.0
     # What a set of players in uniform gives a team, worked out once for the run: its templates'
     # choices, its closing fives and its bench five, by team and set.
     choices: dict[tuple[int, tuple[bool, ...]], Choices] = field(default_factory=dict, compare=False)
@@ -187,7 +203,11 @@ def prepare(
         roster=roster,
         playing=first.playing,
         rates=at_league_rates(league, roster.places),
-        players=players_of(context, roster, state=GAME_STATE not in off) if players else None,
+        players=(
+            players_of(context, roster, state=GAME_STATE not in off, garbage=GARBAGE_TIME not in off)
+            if players
+            else None
+        ),
         benching=None if BENCHING in off else benching_of(context),
         trouble=_trouble(context, config.foul_trouble_from) if FOUL_TROUBLE not in off else None,
         closes=CLOSING not in off,
@@ -198,6 +218,7 @@ def prepare(
         else config.team_night_spread / 100 / config.reconcile_points_per_log_odds,
         pace_spread=0.0 if NIGHTS in off or not players else config.game_pace_spread,
         caps=caps_of(context, roster),
+        exit_rate=0.0 if EARLY_EXITS in off else exit_rate(context),
     )
 
 
@@ -433,7 +454,13 @@ def nights_of(prepared: Prepared, games: int, seed: int, block: int) -> Nights:
         nightly, paced = drawn.standard_normal((games, 2)), drawn.standard_normal(games)
         makes = nightly * prepared.night_spread if prepared.night_spread > 0 else None
         paces = np.exp(paced * prepared.pace_spread) if prepared.pace_spread > 0 else None
-    return Nights(active, teams, prepared.benching, prepared.trouble, empties, makes, paces, prepared.caps)
+    exits = None
+    if prepared.exit_rate > 0:
+        drawn_exits = seeds.stream(seed, block, seeds.EXITS)
+        exits = drawn_exits.exponential(1 / prepared.exit_rate, active.shape)
+    return Nights(
+        active, teams, prepared.benching, prepared.trouble, empties, makes, paces, prepared.caps, exits
+    )
 
 
 def draw(prepared: Prepared, games: int, seed: int, block: int, *, traced: int = 0) -> Simulations:

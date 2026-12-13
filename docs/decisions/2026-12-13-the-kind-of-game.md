@@ -138,6 +138,11 @@ team-game's loss:
 | sixteenth to twentieth | 0.478    | 0.482  | 0.484   | 0.484     |
 | all 552             | 0.496       | 0.517  | 0.537   | 0.599     |
 
+`swish backtest coaches --games 20 --discounts 0.2,0.05` gives the same, by each projected
+player-step's log loss with the dates resampled: at 0.2 the loss is +0.0215 against full weight
+(+0.0175 to +0.0257 in 90% of resamples, better in none), +0.0000 in his first game, +0.0667 in his
+second to fifth and +0.0100 after; at 0.05 it is +0.0419, and +0.1411 in his second to fifth.
+
 Taken out, a new coach's first game has no rotation of his own and plays the stock rotation, and
 his next few are drawn from one or two. In his first game, where every rotation is the previous
 coach's, a discount changes nothing, and it is worse in every stretch after: the players and their

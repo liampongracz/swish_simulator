@@ -16,6 +16,13 @@ on average, and the possession that comes back adds them to the team behind.
 ``game_state`` reads a context's numbers once, and ``more_makes`` gives what is added to the log
 odds of the makes of each chance, from the margin of the team with the ball and the seconds from
 the tip. A band the feature gave no slope for moves nothing.
+
+**Garbage time.** Once both benches are emptied, the design's league adjustment for those
+stretches applies to every chance: ``garbage_time`` reads what H1 measured there, the points for
+each 100 possessions beyond the ten players and the margin, as a number added to the log odds of
+every attempt going in, over the same conversion, and the seconds for each possession over every
+stint's, which multiplies the length of every chance. What was chosen is in
+docs/decisions/2026-12-13-garbage-time.md.
 """
 
 from dataclasses import dataclass
@@ -25,7 +32,7 @@ import numpy as np
 from swish.features import Context
 from swish.features.game_state import BANDS, per_point_name
 
-__all__ = ["GameState", "game_state", "more_makes"]
+__all__ = ["GameState", "GarbageTime", "game_state", "garbage_time", "more_makes"]
 
 
 @dataclass(frozen=True)
@@ -65,3 +72,28 @@ def more_makes(given: GameState, margins: np.ndarray, seconds: np.ndarray | floa
     band = np.clip(np.searchsorted(given.starts, seconds, side="right") - 1, 0, given.starts.size - 1)
     moved: np.ndarray = given.per_point[band] * np.clip(margins, -given.cap, given.cap)
     return moved
+
+
+@dataclass(frozen=True)
+class GarbageTime:
+    """What a context says of garbage time: what is added to the log odds of every attempt going in
+    once both benches are emptied, and what the length of every chance is multiplied by."""
+
+    makes: float
+    pace: float
+
+
+def _read_garbage(context: Context) -> GarbageTime | None:
+    points = context.number("H1", "garbage_time_points")
+    pace = context.number("H1", "garbage_time_pace")
+    conversion = context.number("H1", "points_per_log_odds")
+    if points is None or pace is None or conversion is None or conversion <= 0 or pace <= 0:
+        return None
+    return GarbageTime(points / 100 / conversion, pace)
+
+
+def garbage_time(context: Context) -> GarbageTime | None:
+    """What a game's context has of garbage time, read once for the context. None where it has
+    nothing: a context built for stage 1 or without H1, or one for a game before the league has
+    enough garbage time behind it."""
+    return context.once("garbage time", lambda: _read_garbage(context))

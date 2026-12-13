@@ -47,6 +47,7 @@ from swish.simulator.record import (
     ACTUAL_ROTATION,
     DRAWN,
     GAME_STATE,
+    GARBAGE_TIME,
     PLAYERS,
     RECONCILIATION,
     STAGE_NAMES,
@@ -97,7 +98,12 @@ def _blocks_of_a_replay(
     players = (
         None
         if PLAYERS in settings.layers_off
-        else players_of(context, roster, state=GAME_STATE not in settings.layers_off)
+        else players_of(
+            context,
+            roster,
+            state=GAME_STATE not in settings.layers_off,
+            garbage=GARBAGE_TIME not in settings.layers_off,
+        )
     )
     return [
         loop.play(

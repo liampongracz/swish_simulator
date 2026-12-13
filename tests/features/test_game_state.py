@@ -19,13 +19,17 @@ from swish.db import visit
 from swish.features import Context, build_context, read_registry
 from swish.features.game_state import (
     BANDS,
+    GARBAGE_LEAST,
     MARGIN_CAP,
     Observed,
     band_of,
+    both_emptied,
     conversion_of,
     fit_state,
+    garbage_of,
     per_point_name,
 )
+from swish.features.team_strength import Impact
 from tests.features.helpers import LAKERS, NUGGETS, add_game, add_player_game, add_stint, database
 from tests.features.test_player_impact import (
     AFTERNOON,
@@ -108,6 +112,66 @@ def test_the_conversion_from_log_odds_to_points() -> None:
     assert conversion_of(88, 38, 41, 14, 100) == pytest.approx(expected, abs=1e-6)
     assert conversion_of(0, 0, 0, 0, 100) is None
     assert conversion_of(88, 38, 41, 14, 0) is None
+
+
+# Garbage time, on made-up stints in EVERY_STINT's form.
+
+HOME_STARTERS, HOME_BENCH = [1, 2, 3, 4, 5], [6, 7, 8, 9, 10]
+AWAY_STARTERS, AWAY_BENCH = [11, 12, 13, 14, 15], [16, 17, 18, 19, 20]
+
+
+def stint(
+    game_id: str,
+    start: float,
+    end: float,
+    margin: int,
+    home_five: list[int],
+    away_five: list[int],
+    points: tuple[int, int] = (110, 110),
+) -> tuple[object, ...]:
+    """One stint of EVERY_STINT, with 100 possessions a side, the home team 10 and the visitor 20."""
+    return (
+        game_id, False, start, margin, home_five, away_five, 100, points[0], 100, points[1], end, 10, 20,
+    )  # fmt: skip
+
+
+def blowout(
+    game_id: str, away_empties: bool = True, points: tuple[int, int] = (110, 110)
+) -> list[tuple[object, ...]]:
+    """A game the home team leads by 20 and more from 25 minutes in: it takes its regulars off
+    from 2,000 seconds, and the visitor from 2,400 where it empties its bench at all."""
+    away_late = AWAY_BENCH if away_empties else AWAY_STARTERS
+    return [
+        stint(game_id, 0.0, 1500.0, 0, HOME_STARTERS, AWAY_STARTERS),
+        stint(game_id, 1500.0, 2000.0, 20, HOME_STARTERS, AWAY_STARTERS),
+        stint(game_id, 2000.0, 2400.0, 22, HOME_BENCH, AWAY_STARTERS),
+        stint(game_id, 2400.0, 2880.0, 25, HOME_BENCH, away_late, points),
+    ]
+
+
+def test_garbage_time_starts_where_the_second_bench_is_emptied() -> None:
+    # The home team's last regular is on the floor at step 66 (1,980 to 2,010 seconds, its middle
+    # 1,995), the visitor's at step 79: garbage time is from the middle of step 80.
+    found = both_emptied(blowout("first") + blowout("second", away_empties=False))
+    assert found == {"first": 80 * 30 + 15}
+
+
+def test_garbage_time_is_what_is_left_over_beyond_the_players_and_the_margin() -> None:
+    nobody = Impact({}, {}, {}, (0.0, 0.0), 1)
+    rows = [one for at in range(12) for one in blowout(f"game{at}", points=(100, 90))]
+    slopes = (None, None, -0.2, -0.5)
+    garbage = garbage_of(nobody, rows, 105.0, 3.0, slopes)
+    assert garbage is not None
+    # The home team leads by 25 in the last stint, held to 20, in the last band: it is expected to
+    # score 105 + 1.5 - 10 for each 100 possessions, and the visitor 105 - 1.5 + 10.
+    expected = ((100 - 96.5) + (90 - 113.5)) / 2
+    assert garbage.points == pytest.approx(expected, abs=NEAR)
+    assert garbage.behind == pytest.approx(12 * 2.0)
+    # 480 seconds for 200 possessions in garbage time, against 2,880 for 800.
+    assert garbage.pace == pytest.approx((480 / 200) / (2880 / 800), abs=NEAR)
+    # Too little behind it gives nothing.
+    few = int(GARBAGE_LEAST // 2) - 1
+    assert garbage_of(nobody, rows[: 4 * few], 105.0, 3.0, slopes) is None
 
 
 # The whole feature, on planted games.

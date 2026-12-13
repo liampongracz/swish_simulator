@@ -42,7 +42,7 @@ from swish.models import (
     team_fouls,
     tempo,
 )
-from swish.models.game_state import GameState
+from swish.models.game_state import GameState, GarbageTime
 from swish.models.laid_out import LaidOut
 from swish.models.lineup_pace import LineupPace
 from swish.models.lineups import Created, Lineups
@@ -75,8 +75,9 @@ class Players:
     by the offense, and the chance that a possession it wins in play is in transition.
     ``more_shots`` is by the team with the ball too, two to a team: what the team defending adds to
     the log odds that an attempt is a three and that a two is at the rim (E4). ``state`` is the
-    game state (H1, H2), which the loop asks what the margin adds to the log odds of a make. A part
-    that is None moves nothing.
+    game state (H1, H2), which the loop asks what the margin adds to the log odds of a make, and
+    ``garbage`` garbage time's adjustment to the makes and the lengths once both benches are
+    emptied. A part that is None moves nothing.
 
     ``more_makes`` and ``longer`` are the reconciliation's (S5, ``swish.simulator.reconcile``), by
     the team with the ball: what is added to the log odds of each of its attempts going in, and
@@ -98,6 +99,7 @@ class Players:
     runs: np.ndarray = field(default_factory=_nothing)
     more_shots: np.ndarray = field(default_factory=_no_shots)
     state: GameState | None = None
+    garbage: GarbageTime | None = None
     more_makes: np.ndarray = field(default_factory=_nothing)
     longer: np.ndarray = field(default_factory=_as_long)
 
@@ -123,8 +125,9 @@ def ids_of(roster: Roster) -> tuple[int, ...]:
     return tuple(int(player_id) for player_id in roster.player_ids.ravel())
 
 
-def players_of(context: Context, roster: Roster, *, state: bool = True) -> Players:
-    """Read a game's context for the loop. Without ``state`` the margin moves no make.
+def players_of(context: Context, roster: Roster, *, state: bool = True, garbage: bool = True) -> Players:
+    """Read a game's context for the loop. Without ``state`` the margin moves no make, and without
+    ``garbage`` garbage time moves nothing.
 
     Raises SimulatorError where the context has no rate for the offense or no share to draw the
     credits from, as one built for stage 1 hasn't.
@@ -178,4 +181,5 @@ def players_of(context: Context, roster: Roster, *, state: bool = True) -> Playe
         runs=runs,
         more_shots=shots,
         state=game_state.game_state(context) if state else None,
+        garbage=game_state.garbage_time(context) if garbage else None,
     )

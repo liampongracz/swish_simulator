@@ -2905,6 +2905,41 @@ STATE_STINTS = """
     ORDER BY stints.game_date, stints.game_id, stints.seq
 """
 
+# H1, garbage time. Every stint of the regulation of the same games, garbage time in, in the order
+# they were played, to find where both benches were emptied: the game, whether it was on a neutral
+# floor, when the stint started and ended in seconds from the tip, the home team's margin as it
+# started, the two fives, each team's possessions and points in it, and the home team and the
+# visitor. A stint with other than five on a side is in, for the step it covers. The parameters are
+# the first and last season, the day, and the seconds of regulation.
+EVERY_STINT = """
+    SELECT
+        stints.game_id, games.is_neutral_site, stints.start_seconds, stints.start_margin,
+        stints.home_player_ids, stints.away_player_ids, stints.home_possessions, stints.home_points,
+        stints.away_possessions, stints.away_points, stints.end_seconds, games.home_team_id,
+        games.away_team_id
+    FROM known_stints AS stints
+    JOIN known_games AS games ON games.game_id = stints.game_id
+    WHERE stints.season BETWEEN $1 AND $2
+        AND stints.season_type <> 'preseason'
+        AND stints.game_date < $3
+        AND stints.start_seconds < $4
+    ORDER BY stints.game_date, stints.game_id, stints.seq
+"""
+
+# B14. Every player's line of the league's finished games of some seasons played before a day, the
+# preseason's left out, in the order they were played: the game, the player, his seconds and his
+# fouls. The parameters are the first and last season and the day.
+EXIT_LINES = """
+    SELECT line.game_id, line.player_id, line.seconds, line.pf
+    FROM known_player_games AS line
+    JOIN known_games AS games ON games.game_id = line.game_id
+    WHERE line.season BETWEEN $1 AND $2
+        AND line.season_type <> 'preseason'
+        AND line.game_date < $3
+        AND line.seconds > 0
+    ORDER BY line.game_date, games.tip_at, line.game_id, line.player_id
+"""
+
 # H1. The league's field goals over the team box scores of some seasons before a day, the
 # preseason's left out, and the possessions they came in: attempts, threes attempted, makes and
 # threes made. A line without its counts is left out. The parameters are the first and last season

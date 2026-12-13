@@ -107,6 +107,7 @@ from swish.backtest.entry import (
 )
 from swish.backtest.errors import BacktestError
 from swish.backtest.game_state import CLOCKS, MARGIN_WORDS, game_state_registry, walk_game_state
+from swish.backtest.gate import gate_of
 from swish.backtest.handling import BANDS as HANDLING_BANDS
 from swish.backtest.handling import FEATURES as HANDLING_FEATURES
 from swish.backtest.handling import HANDLING, Handled, handling_registry, walk_handling, walk_handling_each
@@ -1809,7 +1810,9 @@ def game_state_command(
     percent of resamples of the game dates.
 
     A second table sets what was expected against what happened, by the margin, before the fourth
-    quarter and in it. Garbage time is left out, as the feature leaves it out.
+    quarter and in it. Garbage time is left out, as the feature leaves it out of the slopes, and
+    scored apart: the stints from where both benches were emptied, set against the game state
+    alone and with garbage time's points, and their pace beside the feature's.
 
     It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
     Dates in the season held back are refused without --holdout.
@@ -1858,6 +1861,24 @@ def game_state_command(
                 continue
             league, teams, happened = (number / one.rows for number in (one.league, one.teams, one.happened))
             typer.echo(f"  {margin:<26}{one.rows:>12,}{league:>10.2f}{teams:>10.2f}{happened:>10.2f}")
+    garbage = scored.garbage.compared()
+    if garbage is None or scored.garbage_now is None:
+        typer.echo("No garbage time to score.")
+    else:
+        points, pace = scored.garbage_now
+        seconds, possessions, all_seconds, all_possessions = scored.garbage_seconds
+        played = (seconds / possessions) / (all_seconds / all_possessions)
+        typer.echo(
+            f"Garbage time, once both benches were emptied, in {scored.garbage_games:,} games: as of the "
+            f"last date it takes {-points:.2f} points from each 100 possessions and plays at {pace:.3f} of "
+            f"the\n  seconds of a possession. These games played it at {played:.3f}. Each team's points for "
+            "each 100 possessions in each of its stints, by the squared miss:"
+        )
+        typer.echo(
+            f"  {garbage.rows:,} rows. The game state alone {garbage.old:.2f}, with garbage time "
+            f"{garbage.new:.2f}: {garbage.difference:+.3f} ({garbage.low:+.3f} to {garbage.high:+.3f} in 90% "
+            f"of resamples of the dates). Better in {garbage.wins:.1%} of them."
+        )
     typer.echo(
         f"{scored.without_numbers:,} games had no game state to start from and {scored.without_stints:,} "
         "had no stint loaded."
@@ -3423,6 +3444,41 @@ def stage_2_command(
         raise typer.Exit(1)
 
 
+def _gate(walked: Simulated) -> None:
+    """The stage 2 gate, and the double-doubles and triple-doubles."""
+    coverage = {"minutes": tuple(walked.minutes_coverage)} | {
+        stat: tuple(counts) for stat, counts in walked.coverage.items()
+    }
+    gate = gate_of(walked.gate, {name: (one[0], one[1], one[2]) for name, one in coverage.items()})
+    typer.echo("")
+    typer.echo(
+        "The stage 2 gate: stage 2 beats stage 1 on each absolute miss in 95% of resamples of the dates,\n"
+        "its ranges hold within 3 points of 50% and 80%, and its margins and totals are no worse than\n"
+        "stage 1's (worse in under 95% of resamples). Lower is better."
+    )
+    for verdict in gate.verdicts:
+        mark = {True: "pass", False: "FAIL", None: "--"}[verdict.passed]
+        typer.echo(f"  {mark:<6}{verdict.what:<42}{verdict.shown}")
+    typer.echo(f"  The gate {'passes' if gate.passed else 'does not pass'} on these games.")
+    for name, scored in gate.milestones.items():
+        words = name.replace("_", "-")
+        typer.echo("")
+        if scored.compared is None:
+            typer.echo(f"No {words} to score.")
+            continue
+        compared = scored.compared
+        typer.echo(
+            f"The {words} chance of each player who played, over the simulated games he entered, by log "
+            "loss\n"
+            f"  against his own rate before, pulled toward the league's: {scored.rows:,} player-games, "
+            f"{compared.new:.4f} against {compared.old:.4f}, {compared.difference:+.4f} "
+            f"({compared.low:+.4f} to {compared.high:+.4f}), better in {compared.wins:.1%}."
+        )
+        typer.echo(f"  {'chance from':>13}{'players':>10}{'expected':>10}{'happened':>10}")
+        for low, rows, expected, happened in scored.bands:
+            typer.echo(f"  {low:>13.0%}{rows:>10,}{expected:>10.1%}{happened:>10.1%}")
+
+
 def _inside(inside: int, of: int) -> str:
     return f"{inside / of:.1%}" if of else "none"
 
@@ -3797,6 +3853,13 @@ def simulator_command(
     for name, (fifty, eighty, of) in (("minutes", walked.minutes_coverage), *walked.coverage.items()):
         typer.echo(f"  {name:<14}{_inside(fifty, of):>11}{_inside(eighty, of):>11}{of:>10,}")
     assert set(walked.coverage) == set(COVERED)
+    below, above = walked.minutes_tails
+    of = walked.minutes_coverage[2]
+    typer.echo(
+        f"  Of the minutes, {_inside(below, of)} fell below the middle 80 and {_inside(above, of)} above "
+        "it, where a calibrated range has 10% each."
+    )
+    _gate(walked)
 
     asked = nights_asked(walked.team_games, config_used.team_night_spread, config_used.game_pace_spread)
     if asked is not None:

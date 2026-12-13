@@ -634,6 +634,22 @@ STINTS_PLAYED = """
     ORDER BY stints.game_id, stints.seq
 """
 
+# Every stint of the regulation of the games named, garbage time in, in the order they were played,
+# in the form of the feature builder's EVERY_STINT, to find where both benches were emptied. The
+# parameters are the games and the seconds of regulation.
+EVERY_STINT_PLAYED = """
+    SELECT
+        stints.game_id, games.is_neutral_site, stints.start_seconds, stints.start_margin,
+        stints.home_player_ids, stints.away_player_ids, stints.home_possessions, stints.home_points,
+        stints.away_possessions, stints.away_points, stints.end_seconds, games.home_team_id,
+        games.away_team_id
+    FROM known_stints AS stints
+    JOIN known_games AS games ON games.game_id = stints.game_id
+    WHERE stints.game_id IN (SELECT unnest($1))
+        AND stints.start_seconds < $2
+    ORDER BY stints.game_date, games.tip_at, stints.game_id, stints.seq
+"""
+
 # Every coaching change whose new coach took over in a stretch of dates: the team, the new coach and
 # the day his spell began, for each spell that has another of the same team's before it. The
 # parameters are the first and last day.
