@@ -33,7 +33,9 @@ rule over the one before it:
   until the margin closes.
 - *Foul trouble.* A player charged with a foul sits with the chance ``swish.models.foul_trouble``
   gives for which of his fouls it is and the step, from the next step until the step it says he
-  may be back. Nobody is sat for a foul while his team's bench is emptied.
+  may be back. Nobody is sat for a foul while his team's bench is emptied. One who stays on in
+  foul trouble is charged with the five's fouls less often, by its ``caution`` for the fouls he
+  holds, and his teammates more.
 - *Fouled out.* A player with six fouls is done.
 
 A player who sits or is done has his place taken by the first of his stand-ins who is in uniform,
@@ -509,6 +511,10 @@ class _Block:
         still be charged one. It gives the place charged, or ``NOBODY`` where none of the five
         could be."""
         strengths = strengths * ~self.closed[games[:, None], team[:, None], five]
+        trouble = self.nights.trouble if self.nights is not None else None
+        if trouble is not None:
+            held = self.box[games[:, None], team[:, None], five, _PF]
+            strengths = strengths * trouble.caution[np.clip(held, 0, FOULS_OUT)]
         charged = strengths.sum(axis=1) > 0
         place = five[np.arange(games.size), _pick(strengths, drawn)]
         self._foul(games[charged], team[charged], place[charged], None if sits is None else sits[charged])

@@ -560,7 +560,8 @@ class SimulatorSettings(SettingsModel):
     roster_scenarios: Annotated[int, Field(ge=1)] = 64
     # The personal foul from which stage 2 may sit a player for his fouls (E6): 2 is the whole of
     # E6, 5 only his fifth, and 6 none, as a sixth puts him out. The templates, real rotations, hold
-    # their own sits for earlier fouls, which a sit drawn in the game would count twice.
+    # their own sits for earlier fouls, which a sit drawn in the game would count twice. A player
+    # in foul trouble who stays on is careful whatever this says.
     foul_trouble_from: Annotated[int, Field(ge=2, le=6)] = 5
     # The reconciliation (S5): how many games the pilot plays to say what the run's own scoring and
     # pace are, how far the target is moved from them toward the team anchors' for the scoring rates

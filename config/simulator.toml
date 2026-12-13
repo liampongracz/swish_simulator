@@ -37,5 +37,7 @@ roster_scenarios = 64
 # With none, players fouled out three times as often as real ones, 0.27 a team-game against 0.09,
 # as a player on five fouls played on wherever his template had him. A template rarely holds a
 # fifth foul's sit, so from the fifth until the templates are made from stretches with no foul
-# trouble, as the design has them. Fouling out is a rule of the game and is played either way.
+# trouble, as the design has them. On its own that took foul-outs only to 0.23, and a player in
+# foul trouble who stays on is now careful as well (E6's caution), whatever this says. Fouling out
+# is a rule of the game and is played either way.
 foul_trouble_from = 5
