@@ -1,9 +1,7 @@
 """Helpers the tests share. Fixtures are in conftest.py."""
 
-import atexit
 import shutil
 import subprocess
-import tempfile
 from datetime import UTC, datetime, timedelta
 from functools import cache
 from pathlib import Path
@@ -64,14 +62,17 @@ def repo_paths(home: Path, environment: Environment = Environment.TEST) -> Paths
     return paths
 
 
+# Where the database that tests copy is built: a folder of pytest's own temporary folder for the run,
+# which conftest.py sets and pytest removes in time. With pytest-xdist each worker has its own.
+seeded_database_folder: Path | None = None
+
+
 @cache
 def _built_database() -> Path:
-    """The file of a database with every migration applied and every seed file loaded. It is built
-    the first time a test asks, in a folder of its own that is removed when the tests end. With
-    pytest-xdist each worker is its own program and builds its own."""
-    folder = Path(tempfile.mkdtemp(prefix="swish-test-database-"))
-    atexit.register(shutil.rmtree, folder, ignore_errors=True)
-    paths = repo_paths(folder)
+    """The file of a database with every migration applied and every seed file loaded, built the
+    first time a test asks."""
+    assert seeded_database_folder is not None, "conftest.py sets the folder before any test runs."
+    paths = repo_paths(seeded_database_folder)
     migrate(paths)
     load_seeds(paths)
     return paths.database_file
