@@ -215,9 +215,14 @@ by stage 1's, and the realism figures):
   together without it, 10.87 with it, 11.92 in the templates and 13.25 as played), adds a
   substitution a game, and takes 0.37 minutes from each starter. The templates are real rotations
   that hold their own sits for fouls, and the design makes them "from competitive stretches with
-  no foul trouble" for this reason. So `foul_trouble` in `config/simulator.toml` is false until the
-  templates are made that way (step 2.1a), and fouling out is still played. The season check plays
-  each game with it on as well, under "With fouls", so the step can be switched back once it pays.
+  no foul trouble" for this reason. So foul trouble was switched off until the templates are made
+  that way (step 2.1a), with fouling out still played. The fourth run showed what that costs:
+  players fouled out three times as often as real ones, 0.27 a team-game against 0.09, as a player
+  on five fouls played on wherever his template had him, and a template rarely holds a fifth
+  foul's sit. So a player is now sat from his fifth foul only, by E6's chances for it
+  (`foul_trouble_from = 5` in `config/simulator.toml`; 2 is the whole of E6 and 6 none). The season
+  check plays each game with nobody sat as well, under "No fouls", and prints the players fouled
+  out and the benches emptied under each switch.
 - **The benches are emptied about twice as often as the templates allow for.** Garbage time took
   0.43 minutes from the deepest players' templates and 0.69 from the next, and benches emptied in
   the game give them back 1.26 and 0.77, taking 0.87 from each starter where the templates gave him

@@ -98,6 +98,67 @@ The game state is kept if the first passes in 95 percent of resamples of the dat
 moves the margin's spread toward its misses and its ranges toward 50% and 80%. A run can switch it
 off as the layer `game_state`.
 
+## On 2024-25: kept
+
+`swish backtest game-state` over the whole of 2024-25, 1,230 games and 66,742 rows: with the game
+state 142.74 against 142.97 for the players alone, -0.228 (-0.301 to -0.156 in 90% of resamples),
+better in 100% of them. The slopes as of the last date, in points for each 100 possessions for each
+point of margin: -0.193 in the first half, -0.171 in the third quarter, -0.248 in the fourth to its
+last four minutes, and -0.829 in those four minutes. Through three quarters that is close to the
+0.3 the arithmetic above asked for, and late it is far more.
+
+What was expected and what happened beyond the players, in points for each 100 possessions:
+
+| Margin of the team with the ball | Players | State | Happened | Players, 4th | State, 4th | Happened, 4th |
+| --- | --- | --- | --- | --- | --- | --- |
+| 11 or more behind | 113.74 | 116.51 | 118.05 | 113.70 | 119.33 | 121.52 |
+| 4 to 10 behind | 113.83 | 115.04 | 115.53 | 113.88 | 116.53 | 117.91 |
+| within 3 | 113.89 | 113.89 | 113.09 | 113.90 | 113.91 | 112.66 |
+| 4 to 10 ahead | 113.96 | 112.75 | 112.64 | 113.91 | 111.26 | 112.00 |
+| 11 or more ahead | 114.05 | 111.28 | 112.74 | 114.09 | 108.42 | 110.50 |
+
+The straight line gets the direction and most of the size. What it misses is that the team behind
+gains more than the team ahead loses: 11 or more behind in the fourth quarter scores 8.9 more than a
+close game, and 11 or more ahead 2.2 less, where the line has them 5.4 either way. For the margin
+only the difference counts, which the line has about right. For the total it would add a little in
+lopsided fourth quarters, and the totals are already calibrated, so a slope for each side waits
+until a check asks for it.
+
+`swish backtest simulator --every 10`, 123 games played 100 times each (the fourth run of
+[stage 2 in the loop](2026-12-13-stage-2-in-the-loop.md)):
+
+| | All in | No state |
+| --- | --- | --- |
+| margin: real from the simulated average | 14.7 | 14.5 |
+| margin: simulated spread, a game | 13.3 | 16.8 |
+| margin: inside the middle 50 | 44.7% | 54.5% |
+| margin: inside the middle 80 | 74.8% | 86.2% |
+| total: real from the simulated average | 18.9 | 19.3 |
+| total: simulated spread, a game | 19.9 | 19.8 |
+| total: inside the middle 50 | 47.2% | 46.3% |
+| total: inside the middle 80 | 82.9% | 84.6% |
+| decided by 20 or more, simulated (22.8% real) | 16.7% | 28.1% |
+| minutes apart from stage 1, either way | 1.33 | 1.40 |
+| minutes, stage 1 under 5 | 3.06 | 3.45 |
+
+- **The margin's ranges went from too wide to a little narrow.** Without the game state a game's
+  margin spread 16.8 points where the real ones missed by 14.5. With it, 13.3 against 14.7. Most of
+  what is left is the simulated average's own miss: it is 11.61 points from what happened on
+  average, where stage 1's projection is 10.49, and it has no home edge (-0.5 against stage 1's
+  +1.1). Those are the reconciliation's (S5) to fix. With stage 1's misses, about 13 points a game,
+  a spread of 13.3 would be calibrated, so the weight stays at 1.
+- **The totals didn't move**, and are calibrated: 47.2% and 82.9%, a spread of 19.9 against misses
+  of 18.9.
+- **Fewer blowouts now than real ones**, 16.7% against 22.8%. A real blowout is more often a
+  mismatch than a long run of possessions, and the simulated averages spread too little from game
+  to game: the margin's spread over all the simulated games is 14.3 against 16.3 real, so the
+  simulated averages vary by about 5 points from game to game, where real margins of 16.3 around
+  misses of about 13 leave closer to 10 for the matchups. That is the reconciliation's too.
+- **The minutes came closer to stage 1's,** 1.33 apart in place of 1.40, with the deepest players'
+  over-count cut from +0.87 to +0.47 minutes, as fewer benches are emptied (21.6% of team-games).
+
+H1 is kept on 2024-25, at weight 1.
+
 ## To run
 
 On the MacBook, from `~/projects/NBA_SIM/swish_sim`:

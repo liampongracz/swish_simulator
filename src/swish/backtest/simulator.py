@@ -54,7 +54,7 @@ from swish.simulator import RunSettings, Simulations, simulate
 from swish.simulator.league import FIGURES, box_scores, box_totals, count_rates, games_of, totals_of
 from swish.simulator.rates import LeagueRates
 from swish.simulator.record import BACKTEST, BENCHING, CLOSING, FOUL_TROUBLE, GAME_STATE, SWITCHES
-from swish.simulator.rotation import REGULATION_STEPS, STEP_SECONDS, replayed
+from swish.simulator.rotation import FOULS_OUT, REGULATION_STEPS, STEP_SECONDS, replayed
 
 # The statistics whose ranges are covered, by their names in the simulated lines and in the real
 # results' order after the seconds.
@@ -68,9 +68,9 @@ ALL_IN = "all_in"
 
 def event_words(config: SimulatorSettings) -> dict[str, str]:
     """The game state and the game's events as the season check names them when it plays the
-    games with each switched the other way: off, or for foul trouble, on where the settings have
-    it off."""
-    fouls = "No fouls" if config.foul_trouble else "With fouls"
+    games with each switched the other way: off, or for foul trouble, on for every foul where the
+    settings sit a player for none."""
+    fouls = "No fouls" if config.foul_trouble_from < FOULS_OUT else "All fouls"
     return {GAME_STATE: "No state", CLOSING: "No closing", BENCHING: "No benching", FOUL_TROUBLE: fouls}
 
 
@@ -78,8 +78,8 @@ def _flipped(
     event: str, settings: RunSettings, config: SimulatorSettings
 ) -> tuple[RunSettings, SimulatorSettings]:
     """A run's settings with the game state or one of the game's events switched the other way."""
-    if event == FOUL_TROUBLE:
-        return settings, config.model_copy(update={"foul_trouble": not config.foul_trouble})
+    if event == FOUL_TROUBLE and config.foul_trouble_from >= FOULS_OUT:
+        return settings, config.model_copy(update={"foul_trouble_from": 2})
     return replace(settings, layers_off=(event,)), config
 
 
@@ -169,6 +169,12 @@ class Simulated:
     without_realism: dict[str, dict[str, list[float]]] = field(
         default_factory=lambda: {event: {name: [] for name, _ in REALISM} for event in SWITCHES}
     )
+    # And for each team-game, the simulated players fouled out and the share of the simulated
+    # games with its bench emptied.
+    without_fouled_out: dict[str, list[float]] = field(
+        default_factory=lambda: {event: [] for event in SWITCHES}
+    )
+    without_emptied: dict[str, list[float]] = field(default_factory=lambda: {event: [] for event in SWITCHES})
     # The margin and the total of each game, with nothing switched under ALL_IN and with each
     # switch flipped under its name.
     ranged: dict[str, list[Ranged]] = field(
@@ -241,9 +247,16 @@ def score_without(
     expected: dict[tuple[int, int], float],
     real_plan: tuple[np.ndarray, list[int]] | None,
 ) -> None:
-    """Add one game's simulated games with one of the game's events switched off: each player's
-    minutes beside stage 1's, and the traced games' realism figures."""
+    """Add one game's simulated games with the game state or one of the game's events switched:
+    each player's minutes beside stage 1's, the traced games' realism figures, and each team's
+    players fouled out and how often its bench was emptied."""
     roster = sims.roster
+    for team in range(len(roster.team_ids)):
+        if sims.fouled_out_at is not None:
+            out = (sims.fouled_out_at[:, team] >= 0).sum(axis=1)
+            simulated.without_fouled_out[event].append(float(out.mean()))
+        if sims.emptied_at is not None:
+            simulated.without_emptied[event].append(float((sims.emptied_at[:, team] >= 0).mean()))
     seconds = sims.stat("seconds").astype(float)
     for team, team_id in enumerate(roster.team_ids):
         for place, player_id in enumerate(roster.player_ids[team]):

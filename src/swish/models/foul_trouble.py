@@ -40,6 +40,7 @@ __all__ = [
     "by_step",
     "chance_of_sitting",
     "chances_of_sitting",
+    "from_foul",
     "stand_ins",
     "trouble_of",
 ]
@@ -84,6 +85,13 @@ def trouble_of(context: Context) -> Trouble | None:
         return None
     late = context.number("E6", LATE_MINUTES)
     return by_step(table, 0.0 if late is None else late)
+
+
+def from_foul(trouble: Trouble, first: int) -> Trouble:
+    """The same with no player sat for a foul before his ``first``: the earlier fouls' chances are
+    0."""
+    kept = np.arange(FOULS_OUT + 1)[:, None] >= first
+    return Trouble(np.where(kept, trouble.chances, 0.0), trouble.back)
 
 
 def chances_of_sitting(trouble: Trouble, fouls: np.ndarray, step: int) -> np.ndarray:

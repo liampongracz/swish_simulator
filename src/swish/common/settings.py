@@ -557,9 +557,10 @@ class SimulatorSettings(SettingsModel):
     total_spread: Annotated[float, Field(gt=0)] = 18.5
     # Stage 2 draws a run's rosters once, this many for each team, and each game plays one of them.
     roster_scenarios: Annotated[int, Field(ge=1)] = 64
-    # Whether stage 2 sits a player for his fouls (E6). Off while the templates, real rotations,
-    # still hold their own sits for fouls, which a sit drawn in the game would count twice.
-    foul_trouble: bool = False
+    # The personal foul from which stage 2 may sit a player for his fouls (E6): 2 is the whole of
+    # E6, 5 only his fifth, and 6 none, as a sixth puts him out. The templates, real rotations, hold
+    # their own sits for earlier fouls, which a sit drawn in the game would count twice.
+    foul_trouble_from: Annotated[int, Field(ge=2, le=6)] = 5
 
 
 class Settings(SettingsModel):

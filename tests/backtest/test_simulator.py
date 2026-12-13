@@ -133,6 +133,7 @@ def test_games_drawn_from_the_simulated_ones_land_in_their_ranges_as_often_as_th
     # The same games with an event switched off are kept beside them.
     score_without(walked, BENCHING, sims, expected, plan)
     assert len(walked.without_minutes[BENCHING]) == 16 and not walked.without_minutes[CLOSING]
+    assert len(walked.without_fouled_out[BENCHING]) == 2 and len(walked.without_emptied[BENCHING]) == 2
     assert all(len(walked.without_realism[BENCHING][name]) == 8 for name, _ in REALISM)
 
 
@@ -171,15 +172,21 @@ def test_a_walk_of_dates_with_no_game_plays_none(paths: Paths) -> None:
 
 def test_each_event_is_switched_the_other_way_from_the_settings() -> None:
     settings = RunSettings(stage=2)
-    assert event_words(CONFIG)[FOUL_TROUBLE] == "With fouls"
+    # A player is sat from his fifth foul, and the check plays the games with nobody sat.
+    assert CONFIG.foul_trouble_from == 5 and event_words(CONFIG)[FOUL_TROUBLE] == "No fouls"
     flipped, config = _flipped(FOUL_TROUBLE, settings, CONFIG)
-    assert flipped == settings and config.foul_trouble and event_words(config)[FOUL_TROUBLE] == "No fouls"
+    assert flipped.layers_off == (FOUL_TROUBLE,) and config == CONFIG
+    # Where nobody is sat, it plays them with every foul's sits.
+    none = CONFIG.model_copy(update={"foul_trouble_from": 6})
+    assert event_words(none)[FOUL_TROUBLE] == "All fouls"
+    flipped, config = _flipped(FOUL_TROUBLE, settings, none)
+    assert flipped == settings and config.foul_trouble_from == 2
     flipped, config = _flipped(CLOSING, settings, CONFIG)
     assert flipped.layers_off == (CLOSING,) and config == CONFIG
     flipped, config = _flipped(GAME_STATE, settings, CONFIG)
     assert flipped.layers_off == (GAME_STATE,) and config == CONFIG
     assert event_words(CONFIG)[GAME_STATE] == "No state"
-    assert stage2.prepare(stage_2_context(), CONFIG, stand_in()).trouble is None
+    assert stage2.prepare(stage_2_context(), none, stand_in()).trouble is None
 
 
 def test_real_margins_and_totals_drawn_like_the_simulated_land_in_their_ranges() -> None:

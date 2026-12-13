@@ -47,7 +47,7 @@ built, and 57 features run through them, 26 at stage 1 and 31 more at stage 2:
   referee crew.
 - **The game state, at stage 2.** H1, with H2 in it: how many more points for each 100
   possessions a team scores for each point it leads by, beyond what its ten players give, in four
-  bands of the clock. A candidate, until the simulator's backtest has scored it.
+  bands of the clock. Kept on 2024-25: [the game state](../../../docs/decisions/2026-12-13-the-game-state.md).
 - **Teams and impact.** I1, team offense and defense; I2, team pace; I3, player impact; I4, the
   roster-adjusted rating.
 - **Players.** P1, age and experience; P2, size; P3, position scores; P4, the role cluster; P5, the

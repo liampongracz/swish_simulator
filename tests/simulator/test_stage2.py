@@ -8,8 +8,9 @@ from typing import Any
 import numpy as np
 import pytest
 
-from swish.features import Value
+from swish.features import Value, tables
 from swish.features.context import make_value
+from swish.features.fouls import trouble_table
 from swish.models import laid_out
 from swish.models.benching import Benching
 from swish.models.closing import Closing
@@ -22,7 +23,7 @@ from swish.simulator.errors import SimulatorError
 from swish.simulator.output import Simulations
 from swish.simulator.players import Players, ids_of, players_of
 from swish.simulator.rates import stand_in
-from swish.simulator.record import BENCHING, DRAWN, EVENTS, GAME_STATE, PLAYERS, RunSettings
+from swish.simulator.record import BENCHING, DRAWN, EVENTS, FOUL_TROUBLE, GAME_STATE, PLAYERS, RunSettings
 from swish.simulator.rotation import (
     AWAY,
     HOME,
@@ -450,3 +451,19 @@ def test_a_run_with_the_game_state_switched_off_plays_without_it() -> None:
     without = run(*GAME_STATE_VALUES, layers_off=(GAME_STATE,))
     assert whole.digest() != without.digest()
     assert without.digest() == run().digest()
+
+
+def test_a_player_is_sat_for_his_fouls_only_from_the_foul_the_settings_say() -> None:
+    # A second foul in the first quarter and a fifth in the fourth each sit a player most times.
+    counted = {(0, 0, 2): (100, 10), (1, 0, 2): (100, 82), (0, 3, 2): (100, 10), (4, 3, 2): (100, 91)}
+    context = stage_2_context(tables.given("E6", trouble_table(counted, 0)))
+    fifth = stage2.prepare(context, CONFIG, stand_in()).trouble
+    assert CONFIG.foul_trouble_from == 5 and fifth is not None
+    assert not fifth.chances[:5].any() and fifth.chances[5].any()
+    every = stage2.prepare(context, CONFIG.model_copy(update={"foul_trouble_from": 2}), stand_in()).trouble
+    assert every is not None and every.chances[2].any() and every.chances[5].any()
+    assert (
+        stage2.prepare(context, CONFIG.model_copy(update={"foul_trouble_from": 6}), stand_in()).trouble
+        is None
+    )
+    assert stage2.prepare(context, CONFIG, stand_in(), off=(FOUL_TROUBLE,)).trouble is None

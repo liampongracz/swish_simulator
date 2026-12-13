@@ -3477,6 +3477,21 @@ def simulator_command(
                     figures = walked.without_realism[event][name]
                     row += f"{np.mean(figures):>14.2f}" if figures else f"{'':>14}"
                 typer.echo(row)
+        for words, now, without, shown in (
+            (
+                "players fouled out, a team-game",
+                [simulated for _, simulated in walked.fouled_out],
+                walked.without_fouled_out,
+                ".3f",
+            ),
+            ("team-games with the bench emptied", walked.emptied, walked.without_emptied, ".1%"),
+        ):
+            if now:
+                row = f"  {words:<58}{format(float(np.mean(now)), shown):>9}"
+                for event in words_of:
+                    figures = without[event]
+                    row += f"{format(float(np.mean(figures)), shown):>14}" if figures else f"{'':>14}"
+                typer.echo(row)
 
     typer.echo("")
     typer.echo("Step S3, the game's facts, real and simulated.")

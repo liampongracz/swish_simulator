@@ -57,7 +57,7 @@ from swish.models import player_minutes
 from swish.models.benching import Benching, bench_five, benching_of
 from swish.models.closing import Closing, closing_for
 from swish.models.errors import RotationError
-from swish.models.foul_trouble import Trouble, stand_ins, trouble_of
+from swish.models.foul_trouble import FOULS_OUT, Trouble, from_foul, stand_ins, trouble_of
 from swish.models.rotation import TEMPLATES, Choices, choices_for, template_of, tonight
 from swish.simulator import loop, seeds, stage1
 from swish.simulator.errors import SimulatorError
@@ -153,8 +153,8 @@ def prepare(
     unfinished, a miss that goes dead and the technical fouls. Without ``players`` every chance is
     drawn at the league's rates, and only the rotation is the game's own. ``off`` names what is
     switched off, of ``record.SWITCHES``: the game state, which then moves no make, and the game's
-    events, which then don't change a team's rotation. Foul trouble is played only where
-    ``config.foul_trouble`` says so as well.
+    events, which then don't change a team's rotation. A player is sat for his fouls only from the
+    foul ``config.foul_trouble_from`` says.
 
     Raises SimulatorError where the context lacks what stage 1 or the players' rates need, or a
     team has fewer than five players who may play.
@@ -175,11 +175,20 @@ def prepare(
         rates=at_league_rates(league, roster.places),
         players=players_of(context, roster, state=GAME_STATE not in off) if players else None,
         benching=None if BENCHING in off else benching_of(context),
-        trouble=trouble_of(context) if config.foul_trouble and FOUL_TROUBLE not in off else None,
+        trouble=_trouble(context, config.foul_trouble_from) if FOUL_TROUBLE not in off else None,
         closes=CLOSING not in off,
         stand_ins=(_stand_ins(context, roster, HOME), _stand_ins(context, roster, AWAY)),
         roster_scenarios=config.roster_scenarios,
     )
+
+
+def _trouble(context: Context, first: int) -> Trouble | None:
+    """What a foul does, from a player's ``first`` foul on. None where no foul short of a sixth
+    sits a player."""
+    if first >= FOULS_OUT:
+        return None
+    whole = trouble_of(context)
+    return None if whole is None else from_foul(whole, first)
 
 
 @dataclass(frozen=True)
