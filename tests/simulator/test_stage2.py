@@ -213,7 +213,7 @@ def test_a_bench_emptied_plays_its_bench_five_until_the_margin_closes() -> None:
 
 
 def test_a_player_sat_for_a_foul_is_replaced_by_his_first_stand_in_until_he_may_be_back() -> None:
-    roster, plan, rates = matchup()
+    roster, _plan, rates = matchup()
     always = np.zeros((7, REGULATION_STEPS))
     always[2:6] = 1.0
     back = np.array([QUARTER_STEPS * (step // QUARTER_STEPS + 1) for step in range(REGULATION_STEPS)])

@@ -61,6 +61,9 @@ def test_a_count_is_placed_among_the_simulated_ones_at_random_within_its_step() 
     assert placed(0, drawn, 0.7) == 0.0 and placed(9, drawn, 0.3) == 1.0
 
 
+BOX_COLUMNS = ("fgm", "fga", "fg3m", "fg3a", "ftm", "fta", "oreb", "dreb", "ast", "stl", "blk", "tov", "pf")
+
+
 def real_of(sims: Simulations, game: int) -> tuple[list[tuple[Any, ...]], list[tuple[Any, ...]]]:
     """One simulated game written as if it had been played: its players' lines and its box score."""
     roster = sims.roster
@@ -79,8 +82,7 @@ def real_of(sims: Simulations, game: int) -> tuple[list[tuple[Any, ...]], list[t
         line = dict(zip(sims.stats, totals, strict=True))
         box.append(
             ("g", team_id, team == HOME, 4 + int(sims.overtimes[game]), int(sims.points[game, team]),
-             int(sims.possessions[game, team].sum()), *(line[name] for name in (
-                 "fgm", "fga", "fg3m", "fg3a", "ftm", "fta", "oreb", "dreb", "ast", "stl", "blk", "tov", "pf")))
+             int(sims.possessions[game, team].sum()), *(line[name] for name in BOX_COLUMNS))
         )  # fmt: skip
     return lines, box
 
@@ -142,7 +144,8 @@ def paths(home: Path) -> Paths:
 
 def test_a_walk_of_dates_with_no_game_plays_none(paths: Paths) -> None:
     with visit(paths) as db:
-        walked = walk_simulator(db, date(2024, 11, 1), date(2024, 11, 3), "pre_tip", read_registry(repo_registry()), CONFIG)
+        registry = read_registry(repo_registry())
+        walked = walk_simulator(db, date(2024, 11, 1), date(2024, 11, 3), "pre_tip", registry, CONFIG)
     assert (walked.games, walked.dates, walked.team_games) == (0, 0, [])
     run("db", "copy")
     shown = run("backtest", "simulator", "--from", "2024-11-01", "--to", "2024-11-03", code=1)
