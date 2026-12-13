@@ -15,7 +15,10 @@ Rules:
 
 - Fast tests run in seconds on every commit; slow ones (the recorded day, a full rebuild) run before a deploy.
   `uv run pytest` runs the fast ones. A slow test is marked `@pytest.mark.slow` and runs with
-  `uv run pytest -m slow`.
+  `uv run pytest -m slow`. `-n auto` runs either on every core at once, one worker for each, as the checks on
+  GitHub do.
+- A test that wants a database with every migration and seed file uses `seeded_database` in `helpers.py`,
+  or the `database` helper of its folder. The database is built once in each worker and copied for each test.
 - No test calls a real source. A collector is tested against saved responses.
 - Tests never touch live data. They run in their own environment, in a temporary folder removed afterwards.
 
