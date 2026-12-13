@@ -9,7 +9,11 @@ It goes through the design's steps as far as they are built:
 1. **Load.** The game's context, the settings and, for a replay, the league's rates and the real
    game's stints. A run that lacks something it needs is refused.
 2. **Prepare.** What the stage reads of its inputs is worked out once, before the first game.
-3. **Reconcile.** Not built: it comes with step S5.
+3. **Reconcile.** At stage 2, with the players' own rates and a context with the team anchors, a
+   pilot of the run's games says what its scoring and pace are, and each team's makes and chance
+   lengths are moved toward a blend of those and the anchors' (``swish.simulator.reconcile``). A
+   run can switch it off as the layer ``reconciliation``. A replay isn't reconciled: its rotation
+   is a real game's, and what it is for is the error of play on the floor alone.
 4. **Simulate.** The games are played in blocks, each with random numbers of its own, so a short
    run is the first blocks of a long one.
 5. **Check.** Every simulated game is held to the rules of ``swish.simulator.checks``.
@@ -29,11 +33,11 @@ It goes through the design's steps as far as they are built:
 
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from swish.common import Clock, SimulatorSettings, SystemClock
 from swish.features import Context
-from swish.simulator import loop, seeds, stage1, stage2
+from swish.simulator import loop, reconcile, seeds, stage1, stage2
 from swish.simulator.checks import all_passed, check
 from swish.simulator.errors import SimulatorError
 from swish.simulator.output import Simulations, join
@@ -44,6 +48,7 @@ from swish.simulator.record import (
     DRAWN,
     GAME_STATE,
     PLAYERS,
+    RECONCILIATION,
     STAGE_NAMES,
     RunRecord,
     RunSettings,
@@ -112,6 +117,34 @@ def _blocks_of_a_replay(
     ]
 
 
+def _reconciled(
+    prepared: stage2.Prepared, config: SimulatorSettings, seed: int
+) -> tuple[stage2.Prepared, reconcile.Reconciled | None]:
+    """The run's preparation with its makes and chance lengths moved toward the blend target, and
+    what the reconciliation worked out. The pilot is the run's first block, played short and with
+    nothing moved. None where there is nothing to reconcile: every player at the league's rates, or
+    a context without the team anchors."""
+    players = prepared.players
+    top = reconcile.top_down(prepared.context)
+    if players is None or top is None:
+        return prepared, None
+    pilot = stage2.draw(prepared, config.reconcile_sims, seed, 0)
+    bottom = reconcile.bottom_up(pilot)
+    target = reconcile.blend(bottom, top, config.rate_weight, config.pace_weight)
+    more_makes, longer = reconcile.levers(bottom, target, config.reconcile_points_per_log_odds)
+    moved = replace(prepared, players=replace(players, more_makes=more_makes, longer=longer))
+    return moved, reconcile.Reconciled(
+        bottom_up=bottom,
+        top_down=top,
+        rate_weight=config.rate_weight,
+        pace_weight=config.pace_weight,
+        target=target,
+        more_makes=(float(more_makes[0]), float(more_makes[1])),
+        longer=float(longer[0]),
+        pilot=pilot.games,
+    )
+
+
 def _blocks_of_stage_2(
     context: Context,
     settings: RunSettings,
@@ -119,7 +152,7 @@ def _blocks_of_stage_2(
     league: LeagueRates | None,
     sizes: Sequence[int],
     seed: int,
-) -> tuple[list[Simulations], stage2.Prepared]:
+) -> tuple[list[Simulations], stage2.Prepared, reconcile.Reconciled | None]:
     if league is None:
         raise SimulatorError(
             f"Stage 2 of game {context.game.game_id} needs the league's rates, for what no model of a "
@@ -130,13 +163,16 @@ def _blocks_of_stage_2(
         config,
         league,
         players=PLAYERS not in settings.layers_off,
-        off=[layer for layer in settings.layers_off if layer != PLAYERS],
+        off=[layer for layer in settings.layers_off if layer not in (PLAYERS, RECONCILIATION)],
     )
+    reconciled = None
+    if RECONCILIATION not in settings.layers_off:
+        prepared, reconciled = _reconciled(prepared, config, seed)
     blocks = [
         stage2.draw(prepared, games, seed, block, traced=settings.traced if block == 0 else 0)
         for block, games in enumerate(sizes)
     ]
-    return blocks, prepared
+    return blocks, prepared, reconciled
 
 
 def simulate(
@@ -164,13 +200,13 @@ def simulate(
     game = context.game
     seed = settings.seed if settings.seed is not None else seeds.run_seed(config.base_seed, game.game_id)
     sizes = seeds.block_sizes(settings.sims or config.sims, config.block_size)
-    prepared = None
+    prepared, reconciled = None, None
     if settings.stage == 1:
         blocks = _blocks_of_stage_1(context, config, sizes, seed)
     elif settings.stage == 2 and settings.roster_mode == ACTUAL_ROTATION:
         blocks = _blocks_of_a_replay(context, settings, league, actual, sizes, seed)
     elif settings.stage == 2 and settings.roster_mode == DRAWN:
-        blocks, prepared = _blocks_of_stage_2(context, settings, config, league, sizes, seed)
+        blocks, prepared, reconciled = _blocks_of_stage_2(context, settings, config, league, sizes, seed)
     elif settings.stage == 2:
         raise SimulatorError(
             f"Stage 2 plays a game drawn whole ({DRAWN}) or replays its rotation ({ACTUAL_ROTATION}). "
@@ -186,6 +222,8 @@ def simulate(
     if prepared is not None and prepared.stocked:
         # The teams with no rotation of their own, given the stock one.
         measured["stock_rotation"] = sorted(prepared.stocked)
+    if reconciled is not None:
+        measured["reconciliation"] = reconciled.written(reconcile.bottom_up(simulations))
     record = RunRecord(
         run_id=run_id_of(game.game_id, settings.stage, run_at, seed),
         game_id=game.game_id,

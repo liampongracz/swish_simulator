@@ -167,6 +167,7 @@ from swish.backtest.simulator import (
     COVERED,
     DECIDED_BY,
     MINUTE_BANDS,
+    REAL,
     REALISM,
     Ranged,
     Simulated,
@@ -174,6 +175,7 @@ from swish.backtest.simulator import (
     figures_of,
     in_middle,
     walk_simulator,
+    weights_asked,
     write_team_games,
 )
 from swish.backtest.sizes import BANDS as SIZE_BANDS
@@ -241,7 +243,7 @@ from swish.backtest.walk import (
     walk,
     walk_each,
 )
-from swish.common import Runtime, SwishError
+from swish.common import Runtime, SimulatorSettings, SwishError
 from swish.db import read_copy
 from swish.features import read_registry
 from swish.features.box_rates import AT_A_TIME
@@ -3327,6 +3329,83 @@ def _margins_and_totals(walked: Simulated, words_of: dict[str, str]) -> None:
 
 
 @app.command("simulator")
+def _reconciliation(walked: Simulated, config: SimulatorSettings) -> None:
+    """Step S5's figures: how far each forecast of the scoring rates, the pace, the margin and the
+    total is from what happened, where the runs landed against their targets, and the weights the
+    games ask for."""
+    rows = walked.reconciled
+    if not rows:
+        return
+    typer.echo("")
+    typer.echo(
+        f"Step S5, the reconciliation of {len(rows):,} games, with the weights {config.rate_weight:.2f} on "
+        f"the scoring rates and {config.pace_weight:.2f} on the pace,\n"
+        f"from pilots of {config.reconcile_sims:,} games. How far each forecast is from what happened "
+        "(the root of the mean square): each\n"
+        "team's points for each 100 possessions, a team's possessions, the margin and the total."
+    )
+    names = (
+        ("bottom_up", "Bottom-up"),
+        ("top_down", "Top-down"),
+        ("target", "Target"),
+        ("landed", "Landed"),
+    )
+    typer.echo(f"  {'':<30}" + "".join(f"{words:>11}" for _, words in names))
+
+    def column(name: str, key: str) -> np.ndarray:
+        return np.array([row[f"{name}_{key}"] for row in rows])
+
+    def scores(name: str) -> tuple[np.ndarray, np.ndarray]:
+        pace, home, away = column(name, "pace"), column(name, "home"), column(name, "away")
+        return pace * (home - away) / 100, pace * (home + away) / 100
+
+    real_margin, real_total = scores(REAL)
+    lines: list[tuple[str, Callable[[str], np.ndarray]]] = [
+        ("scoring rate", lambda name: np.concatenate([column(name, "home"), column(name, "away")])),
+        ("possessions", lambda name: column(name, "pace")),
+        ("margin", lambda name: scores(name)[0]),
+        ("total", lambda name: scores(name)[1]),
+    ]
+    reals = {
+        "scoring rate": np.concatenate([column(REAL, "home"), column(REAL, "away")]),
+        "possessions": column(REAL, "pace"),
+        "margin": real_margin,
+        "total": real_total,
+    }
+    for words, of in lines:
+        typer.echo(
+            f"  {words:<30}"
+            + "".join(f"{np.sqrt(np.mean(np.square(of(name) - reals[words]))):>11.2f}" for name, _ in names)
+        )
+    for words, of in lines[2:]:
+        typer.echo(
+            f"  {'spread of the ' + words + 's':<30}"
+            + "".join(f"{np.std(of(name)):>11.2f}" for name, _ in names)
+            + f"   ({np.std(reals[words]):.2f} real)"
+        )
+    home_edge = [float(np.mean(scores(name)[0])) for name, _ in names]
+    typer.echo(
+        f"  {'average margin':<30}"
+        + "".join(f"{edge:>+11.2f}" for edge in home_edge)
+        + f"   ({np.mean(real_margin):+.2f} real)"
+    )
+    rate_gap = np.concatenate([column("landed", key) - column("target", key) for key in ("home", "away")])
+    pace_gap = column("landed", "pace") - column("target", "pace")
+    typer.echo(
+        f"  Landed less target: the scoring rates {rate_gap.mean():+.2f} on average and "
+        f"{np.abs(rate_gap).mean():.2f} either way, the possessions {pace_gap.mean():+.2f} and "
+        f"{np.abs(pace_gap).mean():.2f}.\n"
+        f"  Each run's own games are few here, so either way is mostly their noise."
+    )
+    asked = weights_asked(rows, np.random.default_rng(config.base_seed))
+    for name, words in (("rate", "scoring rates"), ("pace", "pace")):
+        one = asked[name]
+        typer.echo(
+            f"  The weight these games ask for on the {words}: {one.weight:.2f} "
+            f"({one.low:.2f} to {one.high:.2f} in 90% of resamples of the dates, {one.count:,} forecasts)."
+        )
+
+
 def simulator_command(
     context: typer.Context,
     first: Annotated[str, _FROM],
@@ -3345,6 +3424,18 @@ def simulator_command(
             help="Play each game again with the game state and each of the game's events switched in turn.",
         ),
     ] = True,
+    pilot: Annotated[
+        int,
+        typer.Option(help="How many games each run's reconciliation pilot plays, in place of the settings'."),
+    ] = 200,
+    rate_weight: Annotated[
+        float | None,
+        typer.Option(help="The reconciliation's weight on the scoring rates, in place of the settings'."),
+    ] = None,
+    pace_weight: Annotated[
+        float | None,
+        typer.Option(help="The reconciliation's weight on the pace, in place of the settings'."),
+    ] = None,
 ) -> None:
     """Play each game at stage 2 and set the simulated games against the real ones.
 
@@ -3363,10 +3454,16 @@ def simulator_command(
     possessions beside the simulated mean and variance of each, which step 2.6b sizes the team's
     night and the game's pace from.
 
-    Each game is also played with the game state and each of the game's events switched the other
-    way in turn: the margin moving the makes of the team with the ball, the closing five in a close
-    finish, a bench emptied in a blowout, and a player sat for his fouls. The minutes, realism and
-    margin tables then say what each does. --no-events skips them, for a run a fifth as long.
+    Each game is also played with the reconciliation, the game state and each of the game's events
+    switched the other way in turn: each team's makes and pace moved toward the team anchors, the
+    margin moving the makes of the team with the ball, the closing five in a close finish, a bench
+    emptied in a blowout, and a player sat for his fouls. The minutes, realism and margin tables
+    then say what each does. --no-events skips them, for a run a sixth as long.
+
+    Each run is reconciled (step S5) from a pilot of --pilot games, fewer than a live run's, since a
+    backtest's own games are few. --rate-weight and --pace-weight replace the settings' weights. It
+    prints each forecast's miss of what happened, where the runs landed against their targets and
+    the weights the games ask for.
 
     The margin and the total of each game are set against the simulated ones: how far what
     happened fell from the simulated average, each game's own simulated spread, and the share of
@@ -3378,9 +3475,15 @@ def simulator_command(
     """
     runtime: Runtime = context.obj
     start, end = _day(first, "--from"), _day(last, "--to")
-    if sims < 1 or every < 1 or traced < 0:
-        raise BacktestError("--sims and --every are 1 or more, and --traced 0 or more.")
+    if sims < 1 or every < 1 or traced < 0 or pilot < 1:
+        raise BacktestError("--sims, --every and --pilot are 1 or more, and --traced 0 or more.")
     registry = read_registry(runtime.settings.features)
+    weights = {"rate_weight": rate_weight, "pace_weight": pace_weight}
+    if any(weight is not None and not 0 <= weight <= 1 for weight in weights.values()):
+        raise BacktestError("--rate-weight and --pace-weight are from 0 to 1.")
+    config_used = runtime.settings.simulator.model_copy(
+        update={"reconcile_sims": pilot, **{name: one for name, one in weights.items() if one is not None}}
+    )
 
     def progress(done: int, of: int) -> None:
         if done % 50 == 0 or done == of:
@@ -3388,7 +3491,7 @@ def simulator_command(
 
     with read_copy(runtime.paths) as db:
         walked = walk_simulator(
-            db, start, end, _run(run), registry, runtime.settings.simulator,
+            db, start, end, _run(run), registry, config_used,
             sims=sims, traced=min(traced, sims), every=every, holdout=holdout, events=events,
             progress=progress,
         )  # fmt: skip
@@ -3535,6 +3638,7 @@ def simulator_command(
             )
 
     _margins_and_totals(walked, words_of)
+    _reconciliation(walked, config_used)
 
     typer.echo("")
     typer.echo(

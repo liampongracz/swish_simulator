@@ -64,6 +64,10 @@ teammate.
 the makes of the team with the ball: by its margin as the chance ends and the half minute it is
 in, as ``swish.models.game_state`` gives it, on every attempt, fouled or not.
 
+**The reconciliation.** A reconciled run (S5, ``swish.simulator.reconcile``) adds one number for
+each team to the log odds of its every attempt going in, beside the game state's, and multiplies
+the length of each of its chances by another, the same in every game of the run.
+
 **What is left for later steps.** Nothing else depends on the clock within a period or on the
 score: the rest is stage 3. A minutes cap entered by hand (B12) is in the
 budgets the templates are fitted to and isn't enforced step by step.
@@ -343,16 +347,20 @@ class _Block:
     def lengths(self, games: np.ndarray) -> np.ndarray:
         """How long the chance starting in each of ``games`` takes, in seconds: one of the
         league's lengths, scaled to the league's count of chances and, with the players' own
-        rates, by the pace of the two teams and of the five with the ball."""
+        rates, by the reconciliation's scale for the team with the ball and the pace of the two
+        teams and of the five with the ball."""
         below = self.rates.lengths_below
         tenths = np.minimum(
             np.searchsorted(below, self.floor.random(games.size), side="right"), len(below) - 1
         )
         seconds: np.ndarray = tenths * (self.rates.scale / TENTHS)
         players = self.players
-        if players is None or players.tempo is None:
+        if players is None:
             return seconds
         offense = self.ball[games]
+        seconds *= players.longer[offense]
+        if players.tempo is None:
+            return seconds
         more = np.zeros(games.size)
         for side in (HOME, AWAY):
             rows = np.flatnonzero(offense == side)
@@ -708,11 +716,12 @@ class _Block:
         goes_in = np.where(
             fouled, laid.through[shooter, zone], laid_out.makes(laid, shooter, against, beside)[each, zone]
         )
+        more_makes = players.more_makes[offense]
         if players.state is not None:
             margins = self.score[games, offense] - self.score[games, defense]
-            goes_in = laid_out.shifted(
-                goes_in, game_state.more_makes(players.state, margins, self.at * STEP_SECONDS)
-            )
+            more_makes = more_makes + game_state.more_makes(players.state, margins, self.at * STEP_SECONDS)
+        if players.state is not None or players.more_makes.any():
+            goes_in = laid_out.shifted(goes_in, more_makes)
         made = shot & (drawn[:, _P_MAKE] < goes_in)
         missed = shot & ~fouled & ~made
 

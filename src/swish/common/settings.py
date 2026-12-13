@@ -543,7 +543,8 @@ class FeaturesSettings(SettingsModel):
 class SimulatorSettings(SettingsModel):
     """``config/simulator.toml``: the seed every run's own seed is made from, how many games a run
     simulates and in what blocks, stage 1's starting value for the spread of a total, how many
-    rosters stage 2 draws for a run, and whether it sits a player for his fouls."""
+    rosters stage 2 draws for a run, whether it sits a player for his fouls, and the
+    reconciliation's pilot, weights and conversion."""
 
     # A run's seed is worked out from this and the game's ID, so every run of a game shares it.
     base_seed: Annotated[int, Field(ge=0)] = 20261211
@@ -561,6 +562,13 @@ class SimulatorSettings(SettingsModel):
     # E6, 5 only his fifth, and 6 none, as a sixth puts him out. The templates, real rotations, hold
     # their own sits for earlier fouls, which a sit drawn in the game would count twice.
     foul_trouble_from: Annotated[int, Field(ge=2, le=6)] = 5
+    # The reconciliation (S5): how many games the pilot plays to say what the run's own scoring and
+    # pace are, how far the target is moved from them toward the team anchors' for the scoring rates
+    # and for the pace, and what moving every attempt's log odds by 1 adds to a possession.
+    reconcile_sims: Annotated[int, Field(ge=1)] = 1000
+    rate_weight: Annotated[float, Field(ge=0, le=1)] = 0.5
+    pace_weight: Annotated[float, Field(ge=0, le=1)] = 0.5
+    reconcile_points_per_log_odds: Annotated[float, Field(gt=0)] = 0.4
 
 
 class Settings(SettingsModel):

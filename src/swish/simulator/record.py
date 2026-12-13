@@ -43,8 +43,11 @@ CLOSING, BENCHING, FOUL_TROUBLE = "closing", "benching", "foul_trouble"
 EVENTS = (CLOSING, BENCHING, FOUL_TROUBLE)
 # The game state (H1, H2): the margin and the time left moving the makes of the team with the ball.
 GAME_STATE = "game_state"
+# The reconciliation (S5): each team's makes and the length of its chances moved, the same in every
+# game of a run, so that the run's scoring and pace land on a blend of its own and the team anchors'.
+RECONCILIATION = "reconciliation"
 # What the backtest switches off one at a time, to see what each does.
-SWITCHES = (GAME_STATE, *EVENTS)
+SWITCHES = (RECONCILIATION, GAME_STATE, *EVENTS)
 LAYERS = (PLAYERS, *SWITCHES)
 
 

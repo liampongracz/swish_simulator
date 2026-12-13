@@ -29,6 +29,10 @@ with the league's rates of the season before for what no model of a player gives
 - **The team-games.** For each team of each game, its real points and possessions beside the
   simulated mean and variance of each and of its points for each 100 possessions, which is what the
   team's night and the game's pace of step 2.6b are sized from.
+- **The reconciliation (S5).** For each game, the bottom-up, top-down, target and landed scoring
+  rates and pace its run recorded, beside what happened, and the weights those games ask for: what
+  the walk-forward regression of the design fits, of what happened less the bottom-up figure on the
+  top-down less the bottom-up.
 """
 
 import csv
@@ -53,7 +57,15 @@ from swish.models import player_minutes, team_scores
 from swish.simulator import RunSettings, Simulations, simulate
 from swish.simulator.league import FIGURES, box_scores, box_totals, count_rates, games_of, totals_of
 from swish.simulator.rates import LeagueRates
-from swish.simulator.record import BACKTEST, BENCHING, CLOSING, FOUL_TROUBLE, GAME_STATE, SWITCHES
+from swish.simulator.record import (
+    BACKTEST,
+    BENCHING,
+    CLOSING,
+    FOUL_TROUBLE,
+    GAME_STATE,
+    RECONCILIATION,
+    SWITCHES,
+)
 from swish.simulator.rotation import FOULS_OUT, REGULATION_STEPS, STEP_SECONDS, replayed
 
 # The statistics whose ranges are covered, by their names in the simulated lines and in the real
@@ -71,7 +83,13 @@ def event_words(config: SimulatorSettings) -> dict[str, str]:
     games with each switched the other way: off, or for foul trouble, on for every foul where the
     settings sit a player for none."""
     fouls = "No fouls" if config.foul_trouble_from < FOULS_OUT else "All fouls"
-    return {GAME_STATE: "No state", CLOSING: "No closing", BENCHING: "No benching", FOUL_TROUBLE: fouls}
+    return {
+        RECONCILIATION: "No reconcile",
+        GAME_STATE: "No state",
+        CLOSING: "No closing",
+        BENCHING: "No benching",
+        FOUL_TROUBLE: fouls,
+    }
 
 
 def _flipped(
@@ -180,6 +198,10 @@ class Simulated:
     ranged: dict[str, list[Ranged]] = field(
         default_factory=lambda: {variant: [] for variant in (ALL_IN, *SWITCHES)}
     )
+    # Each reconciled game's figures, as ``reconciled_row`` gives them: the date, and for each of the
+    # bottom-up, top-down, target, landed and real forecasts, the home and visiting teams' points
+    # for each 100 possessions and the possessions a team has.
+    reconciled: list[dict[str, Any]] = field(default_factory=list)
     stocked: int = 0
     skipped: Counter[str] = field(default_factory=Counter)
     first_skip: dict[str, str] = field(default_factory=dict)
@@ -199,6 +221,89 @@ def ranged_of(sims: Simulations, margin: float, total: float, random: np.random.
         total_at=placed(total, totals, float(random.random())),
         blowouts=float((np.abs(margins) >= DECIDED_BY).mean()),
     )
+
+
+# The forecasts of a reconciled game, in the record's words, and the real one.
+FORECASTS = ("bottom_up", "top_down", "target", "landed")
+REAL = "real"
+
+
+def reconciled_row(game_date: date, written: dict[str, Any], box: Sequence[tuple]) -> dict[str, Any] | None:
+    """One game's reconciliation, as the run record wrote it, beside what happened: each team's
+    points for each 100 possessions and the possessions a team had. None where the box score lacks
+    a team or its possessions."""
+    real = {bool(line[2]): (float(line[4] or 0), float(line[5] or 0)) for line in box}
+    if len(real) < 2 or not all(possessions > 0 for _, possessions in real.values()):
+        return None
+    row: dict[str, Any] = {"date": game_date}
+    for name in FORECASTS:
+        figures = written.get(name)
+        if not isinstance(figures, dict):
+            return None
+        row.update({f"{name}_{key}": float(figures[key]) for key in ("home", "away", "pace")})
+    (home, home_possessions), (away, away_possessions) = real[True], real[False]
+    row.update(
+        {
+            f"{REAL}_home": 100 * home / home_possessions,
+            f"{REAL}_away": 100 * away / away_possessions,
+            f"{REAL}_pace": (home_possessions + away_possessions) / 2,
+        }
+    )
+    return row
+
+
+@dataclass(frozen=True)
+class Asked:
+    """The weight a walk's games ask for, with the middle 90 percent of it over resamples of the
+    dates, and how many forecasts it is fitted on."""
+
+    weight: float
+    low: float
+    high: float
+    count: int
+
+
+def _weight(real: np.ndarray, bottom: np.ndarray, top: np.ndarray) -> float:
+    """The weight that puts a blend of the two forecasts nearest what happened, by squares: real
+    less bottom-up, regressed on top-down less bottom-up with no constant."""
+    apart = top - bottom
+    scale = float(apart @ apart)
+    return float(apart @ (real - bottom)) / scale if scale > 0 else 0.0
+
+
+def weights_asked(
+    rows: Sequence[dict[str, Any]], random: np.random.Generator, resamples: int = 1000
+) -> dict[str, Asked]:
+    """The weights the reconciled games ask for, by ``rate`` and ``pace``: of the scoring rates, the
+    two teams' of each game counted apart, and of the pace. The middle 90 percent is over the walk's
+    dates drawn again with replacement, ``resamples`` times."""
+    if not rows:
+        return {}
+    dates = np.array([row["date"] for row in rows])
+    unique, at = np.unique(dates, return_inverse=True)
+    by_date = [np.flatnonzero(at == one) for one in range(len(unique))]
+
+    def columns(chosen: np.ndarray) -> dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]]:
+        picked = [rows[int(one)] for one in chosen]
+        found: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+        for name, keys in (("rate", ("home", "away")), ("pace", ("pace",))):
+            found[name] = tuple(  # type: ignore[assignment]
+                np.array([row[f"{source}_{key}"] for row in picked for key in keys])
+                for source in (REAL, "bottom_up", "top_down")
+            )
+        return found
+
+    whole = columns(np.arange(len(rows)))
+    drawn: dict[str, list[float]] = {name: [] for name in whole}
+    for _ in range(resamples):
+        chosen = np.concatenate([by_date[int(one)] for one in random.integers(0, len(by_date), len(by_date))])
+        for name, (real, bottom, top) in columns(chosen).items():
+            drawn[name].append(_weight(real, bottom, top))
+    asked = {}
+    for name, (real, bottom, top) in whole.items():
+        low, high = np.quantile(drawn[name], [0.05, 0.95])
+        asked[name] = Asked(_weight(real, bottom, top), float(low), float(high), len(real))
+    return asked
 
 
 def realism_of(fives: np.ndarray) -> dict[str, float]:
@@ -510,6 +615,11 @@ def walk_simulator(
                         (scores.margin, scores.total) if scores is not None else None,
                         random,
                     )
+                    written = made.record.checks.get("reconciliation")
+                    if isinstance(written, dict):
+                        forecasts = reconciled_row(game_date, written, boxes.get(game_id, []))
+                        if forecasts is not None:
+                            simulated.reconciled.append(forecasts)
                     real = {bool(line[2]): float(line[4] or 0) for line in boxes.get(game_id, [])}
                     score_facts(
                         simulated,
