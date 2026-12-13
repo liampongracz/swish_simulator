@@ -79,6 +79,41 @@ up his fourth foul early plays on where his template has him. The fix is the des
 (`foul_trouble_from = 2`) once they are. That is the next step of 2.1c, and the caution stays, as
 the design's H4.
 
+## Templates without foul trouble, tried and not kept
+
+The design makes the templates "from competitive stretches with no foul trouble", with the game's
+own foul trouble drawn on top. It was built two ways and run on the same tenth of 2024-25 (124
+games, `--no-events`), with players sat from the second foul (`foul_trouble_from = 2`). A sit for
+foul trouble is one after a foul that put the player ahead of the period, as the design defines
+foul trouble, where he was off the floor a minute later; B13's library marked them (1.28 a
+team-game, 9.2 minutes sat).
+
+|                                        | as merged | (a) restated | (b) sits undone | (c) (b), ahead only | played |
+| -------------------------------------- | --------- | ------------ | --------------- | ------------------- | ------ |
+| players fouled out, a team-game        | 0.224     | 0.159        | 0.145           | 0.146               | 0.085  |
+| minutes apart from stage 1's           | 1.39      | 2.05         | 1.59            | 1.59                |        |
+| starting five together, minutes        | 11.56     | 10.19        | 10.43           | 10.57               | 12.91  |
+| spread of a spell's length, minutes    | 5.87      | 6.19         | 6.03            | 6.05                | 4.11   |
+| templates' log loss, two weeks         | 0.4673    | 0.5096       | 0.4755          | 0.4755              |        |
+
+- **(a)** restated a rotation from the step its first foul trouble began, as garbage time is, with
+  the rest from the nearest game with neither. 64 percent of team-games have foul trouble
+  somewhere, so most templates became a few clean games, which are the close games with long
+  starters' nights.
+- **(b)** put each sat player back on until he came back, in place of whoever took his seat, and
+  left the rest of the night as it was. What the sits cost each player was added to his budget, as
+  garbage time's is.
+- **(c)** is (b) with the game sitting a player only for a foul ahead of the period, the same sits
+  the templates were made without.
+
+Each takes a third of the foul-outs' gap away and moves the minutes away from stage 1's and the
+starting five apart, which are what S3 is judged on: the simulated starters lose 0.4 minutes more
+to the game's sits than their budgets gain from the templates'. So none is merged, and
+`foul_trouble_from` stays 5. (c) is kept as a patch, `handoffs/foul-trouble-templates.patch` in the
+project's files, with its tests. What would make it work is a budget that gives back exactly what
+the game's sits take, which wants the sits' minutes measured in the simulated games and not only
+in the templates.
+
 ## To run
 
 On the MacBook, from `~/projects/NBA_SIM/swish_sim`:
