@@ -28,6 +28,9 @@ share of what is left. ``fouls_against`` and the shooting foul work the same way
 against an average defender, and the five's add up. Their sum, times the feature's
 ``lineup_weight``, is added to the log odds of the shooter's own chance: first that his attempt is
 a three (D5), then that a two is at the rim (D1), which is the order the effects were fitted in.
+At the rim (D1 and D2) the five's protection has diminishing returns, rim protection (F4):
+``protection`` counts the strongest protector in full and each other one by the feature's
+``rest_weight``, and a defender who lets more through in full.
 The two kinds of three keep their shares of his threes, and the paint and midrange theirs of his
 twos away from the rim. A shot at the rim that draws no foul goes in with his own accuracy moved
 the same way (D2). Nothing is moved for accuracy elsewhere: what defenders do to it is mostly
@@ -47,6 +50,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
 from swish.features import Context
+from swish.features.defenders import REST_WEIGHT
 from swish.features.offense import RIM, ZONES
 from swish.features.shares import LINEUP_WEIGHT
 from swish.models import draws
@@ -62,6 +66,7 @@ __all__ = [
     "fouls_against",
     "makes",
     "of_the_league",
+    "protection",
     "rim_accuracy_allowed",
     "rim_deterrence",
     "stealer",
@@ -94,7 +99,9 @@ class Defense:
     player it says nothing of, and how much of a five's rates against the league's moves the
     chance of a steal and of a shooting foul. After them is how much of a five's effects, added
     up, moves the chance that a two is at the rim, that a shot at the rim goes in, and that an
-    attempt is a three: 0 where the context has no such effect."""
+    attempt is a three: 0 where the context has no such effect. Last is how much each rim
+    protector after the strongest counts, for the rim and for the make there (F4): 1, the effects
+    added up, where the context has no such number."""
 
     players: dict[int, Defender]
     league: Defender
@@ -103,6 +110,8 @@ class Defense:
     rim_weight: float = 0.0
     rim_make_weight: float = 0.0
     three_weight: float = 0.0
+    rim_rest: float = 1.0
+    rim_make_rest: float = 1.0
 
     def of(self, player_id: int) -> Defender:
         """One defender's rates: his own, or the league's."""
@@ -146,7 +155,15 @@ def _read(context: Context) -> Defense | None:
         context.number("D1", LINEUP_WEIGHT) or 0.0,
         context.number("D2", LINEUP_WEIGHT) or 0.0,
         context.number("D5", LINEUP_WEIGHT) or 0.0,
+        _rest(context.number("D1", REST_WEIGHT)),
+        _rest(context.number("D2", REST_WEIGHT)),
     )
+
+
+def _rest(number: float | None) -> float:
+    """How much each rim protector after the strongest counts: the context's, held to 0 to 1, or 1
+    where it has none."""
+    return 1.0 if number is None else min(max(number, 0.0), 1.0)
 
 
 def defense(context: Context) -> Defense | None:
@@ -193,16 +210,28 @@ def fouls_against(given: Defense, defenders: Sequence[int]) -> float:
     return sum(given.of(player_id).fouls for player_id in defenders) / (len(defenders) * given.league.fouls)
 
 
+def protection(effects: Sequence[float], rest: float) -> float:
+    """What a five's effects at the rim come to, with diminishing returns (F4): the strongest
+    protector, the most below 0, in full, each other one below 0 times ``rest``, and each above 0 in
+    full. With ``rest`` at 1 it is their sum."""
+    kept_out = sorted(effect for effect in effects if effect < 0)
+    let_in = math.fsum(effect for effect in effects if effect > 0)
+    if not kept_out:
+        return let_in
+    return let_in + kept_out[0] + rest * math.fsum(kept_out[1:])
+
+
 def rim_deterrence(given: Defense, defenders: Sequence[int]) -> float:
     """What the defenders on the floor do between them to the log odds that an opponent's two is
-    at the rim (D1): their effects added up. Below 0 for a five that keeps shots away from it."""
-    return math.fsum(given.of(player_id).rim_deterrence for player_id in defenders)
+    at the rim (D1): their effects with rim protection's diminishing returns (``protection``).
+    Below 0 for a five that keeps shots away from it."""
+    return protection([given.of(player_id).rim_deterrence for player_id in defenders], given.rim_rest)
 
 
 def rim_accuracy_allowed(given: Defense, defenders: Sequence[int]) -> float:
     """What the defenders on the floor do between them to the log odds that a shot at the rim goes
-    in (D2): their effects added up."""
-    return math.fsum(given.of(player_id).rim_accuracy for player_id in defenders)
+    in (D2): their effects with rim protection's diminishing returns (``protection``)."""
+    return protection([given.of(player_id).rim_accuracy for player_id in defenders], given.rim_make_rest)
 
 
 def three_point_deterrence(given: Defense, defenders: Sequence[int]) -> float:
@@ -265,12 +294,23 @@ def fouled_on(
 
 
 def zones(
-    rates: Offense, given: Defense, player_id: int, defenders: Sequence[int], *, in_transition: bool = False
+    rates: Offense,
+    given: Defense,
+    player_id: int,
+    defenders: Sequence[int],
+    *,
+    in_transition: bool = False,
+    more_threes: float = 0.0,
+    more_at_rim: float = 0.0,
 ) -> tuple[float, ...]:
     """The chance that this player's field goal attempt comes from each zone, in the order of
     ``ZONES``, against these defenders. The log odds that it is a three are moved by the
     defenders' three-point deterrence, and then the log odds that a two is at the rim by their rim
-    deterrence. Within the threes and within the twos away from the rim his own mix is kept."""
+    deterrence. Within the threes and within the twos away from the rim his own mix is kept.
+
+    ``more_threes`` and ``more_at_rim`` are what the defending team adds to each beyond its
+    defenders, as ``swish.models.shot_profile`` gives them. Without them the players stand alone.
+    """
     alone = draws.zones(rates, player_id, in_transition=in_transition)
     whole = math.fsum(alone)
     if whole <= 0:
@@ -280,9 +320,11 @@ def zones(
     at_rim = mix[ZONES.index(RIM)]
     twos = 1 - threes
     others = twos - at_rim
-    from_three = _shifted(threes, given.three_weight * three_point_deterrence(given, defenders))
+    from_three = _shifted(threes, given.three_weight * three_point_deterrence(given, defenders) + more_threes)
     rim_of_twos = (
-        _shifted(at_rim / twos, given.rim_weight * rim_deterrence(given, defenders)) if twos > 0 else 0.0
+        _shifted(at_rim / twos, given.rim_weight * rim_deterrence(given, defenders) + more_at_rim)
+        if twos > 0
+        else 0.0
     )
     moved = []
     for zone, share in zip(ZONES, mix, strict=True):
@@ -296,12 +338,28 @@ def zones(
 
 
 def tries(
-    rates: Offense, given: Defense, player_id: int, defenders: Sequence[int], *, in_transition: bool = False
+    rates: Offense,
+    given: Defense,
+    player_id: int,
+    defenders: Sequence[int],
+    *,
+    in_transition: bool = False,
+    more_threes: float = 0.0,
+    more_at_rim: float = 0.0,
 ) -> tuple[float, ...]:
     """The chance that this player's try comes from each zone, in the order of ``ZONES``, against
     these defenders: his mix of attempts against them with the fouled misses put back, as
-    ``swish.models.draws.tries`` puts them back, from the fouls these defenders commit."""
-    mix = zones(rates, given, player_id, defenders, in_transition=in_transition)
+    ``swish.models.draws.tries`` puts them back, from the fouls these defenders commit. The
+    defending team's shot profile, where given, is in as it is in ``zones``."""
+    mix = zones(
+        rates,
+        given,
+        player_id,
+        defenders,
+        in_transition=in_transition,
+        more_threes=more_threes,
+        more_at_rim=more_at_rim,
+    )
     shares = [
         share
         / (

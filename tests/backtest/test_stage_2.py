@@ -20,6 +20,7 @@ NAMES = (
     "lineups",
     "role-priors",
     "crashing",
+    "shot-profile",
     "creation",
     "lineup-pace",
     "referees",
