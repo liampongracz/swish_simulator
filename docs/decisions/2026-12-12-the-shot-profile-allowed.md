@@ -7,8 +7,8 @@ follows [crashing the glass](2026-12-11-crashing-the-glass.md) and [the team fou
 tendency](2026-12-11-the-team-foul-tendency.md), which are fitted the same way, and sits on top of
 [the defenders' effects](2026-12-11-the-defenders-effects.md).
 
-**Nothing here has been run on a real season yet.** Every number is a starting value. What to run
-is at the end.
+**On 2024-25 it passed on the twos at the rim, and E4 is kept.** k and the weight are still starting
+values. The numbers are at the end.
 
 ## What is built
 
@@ -121,5 +121,28 @@ other none, the weight is one number for both, so the next step would be a weigh
 The walk fits two regressions of every attempt each week on top of D1's and D5's, so it takes
 somewhat longer than `swish backtest team-fouls`.
 
-Still to do: tune k and the weight on 2022-23 to 2024-25, and the share of threes and of shots at
-the rim per game once the simulator reads these.
+## On 2024-25
+
+`swish backtest stage-2 --only rim-protection,shot-profile`, run 2026-12-12 on 1,230 games, after a
+leak check at 2025-01-15 17:00 that found no feature changed:
+
+| Score | Rows | Five defenders alone | With the teams | Better in |
+| --- | --- | --- | --- | --- |
+| Threes allowed | 211,278 attempts | 0.6034 | 0.6034 (-0.0000) | 88.7% |
+| Twos at the rim allowed | 122,938 twos | 0.6255 | 0.6252 (-0.0002) | 99.8% |
+
+- **Twos at the rim passed.** Better in 99.8% of resamples, and the second table moves the right
+  way in every band: where the defending team was expected to allow 0.5 to 2 points fewer at the
+  rim, the five alone gave 45.9%, the team 45.0%, and 44.1% happened; where 0.5 to 2 points more,
+  50.9%, 51.8% and 52.1%.
+- **Threes moved the right way and too little to tell.** Better in 88.7%. The defenses expected to
+  allow fewer threes allowed 44.7% against 45.2% from the five alone and 44.6% with the team, and
+  those expected to allow more 48.3% against 47.9% and 48.5%. The team's number is nearer what
+  happened in both, but most of a team's scheme on the line is already in its defenders' effects.
+- **E4 is kept with one weight, 1, for both.** The rim earns the feature its place, and the threes
+  part does no harm and points the right way, as the make through a foul did in step 2.2b. Were
+  the threes to be held to 95% on their own, the next step is a weight for each, the threes' at 0.
+
+Still to do: tune k and the weight on 2022-23 to 2024-25 (`swish backtest tune E4 --draw team-rim
+--k 10,20,40`), and the share of threes and of shots at the rim per game once the simulator reads
+these.

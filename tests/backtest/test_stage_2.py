@@ -19,7 +19,6 @@ NAMES = (
     "other-fouls",
     "lineups",
     "role-priors",
-    "rim-protection",
     "crashing",
     "shot-profile",
     "creation",

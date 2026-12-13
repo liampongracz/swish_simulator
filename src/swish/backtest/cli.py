@@ -3104,7 +3104,8 @@ def lineups_command(
 
 # Every backtest of stage 2, in the order `swish backtest stage-2` runs them. Those of the features
 # dropped or switched off on 2024-25 are left out: the game-to-game swing (swings), the team foul
-# tendency (team-fouls), rebounding size (sizes) and ball handling (handling). Each still runs alone.
+# tendency (team-fouls), rebounding size (sizes), ball handling (handling) and rim protection
+# (rim-protection), whose weight stays at 1. Each still runs alone.
 _STAGE_2: tuple[tuple[str, Callable[..., None]], ...] = (
     ("draws", draws_command),
     ("tendencies", tendencies_command),
@@ -3115,7 +3116,6 @@ _STAGE_2: tuple[tuple[str, Callable[..., None]], ...] = (
     ("other-fouls", other_fouls_command),
     ("lineups", lineups_command),
     ("role-priors", role_priors_command),
-    ("rim-protection", rim_protection_command),
     ("crashing", crashing_command),
     ("shot-profile", shot_profile_command),
     ("creation", creation_command),
@@ -3139,8 +3139,8 @@ def stage_2_command(
     """Run every backtest of stage 2, one after another, each as its own command would.
 
     They are draws, tendencies, rotation, benching, fouls, closing, other-fouls, lineups,
-    role-priors, rim-protection, crashing, shot-profile, creation, lineup-pace and referees, in
-    that order and each over --from to --to. Each one's output is printed under a line with its
+    role-priors, crashing, shot-profile, creation, lineup-pace and referees, in that order and
+    each over --from to --to. Each one's output is printed under a line with its
     name, with the minutes it took. One that stops says why, and the rest still run, so one start gives the
     whole of stage 2 to read. The last line says how many ran to the end.
 

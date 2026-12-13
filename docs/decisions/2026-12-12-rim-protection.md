@@ -7,8 +7,8 @@ diminishing returns at the rim. These are the choices the design left open. The 
 which has each defender's effect on whether a two is at the rim (D1) and whether a shot there goes
 in (D2), and where the five's effects add up.
 
-**Nothing here has been run on a real season yet.** The weight starts at 1, which leaves every
-draw as it was. What to run is at the end.
+**On 2024-25 no weight below 1 helped, and both stay at 1**, which is the five's effects added up
+as they were before. The numbers are at the end.
 
 ## What is built
 
@@ -58,3 +58,24 @@ uv run swish backtest rim-protection --from 2024-10-22 --to 2025-04-13 | tee rim
 
 For each draw the line with the lowest log loss, better than 1 in 95% of resamples or more, sets
 that feature's `rest_weight`. Where none is, the weight stays at 1 and the five add up.
+
+## On 2024-25
+
+`swish backtest stage-2 --only rim-protection,shot-profile`, run 2026-12-12 on 1,230 games, each
+weight against 1:
+
+| `rest_weight` | Shot zone against the five (D1), 211,278 attempts | Better in | Make at the rim (D2), 55,900 | Better in |
+| --- | --- | --- | --- | --- |
+| 0.75 | 1.36344 against 1.36334 | 0.0% | 0.64745 against 0.64746 | 65.0% |
+| 0.5 | 1.36357 | 0.0% | 0.64746 | 47.2% |
+| 0.25 | 1.36375 | 0.0% | 0.64749 | 29.2% |
+| 0 | 1.36396 | 0.0% | 0.64754 | 14.7% |
+
+- **On the shot zone every weight below 1 was worse, in every resample, and more so the lower it
+  went.** Whether a two is at the rim moves with every protector on the floor. A second one keeps
+  shots away as the fit says he does, not less.
+- **On the make at the rim the weight made no difference** that the resamples could tell, the best
+  of them 0.75 in 65.0%.
+- **Both `rest_weight` stay at 1**, and the draws are what they were before F4. The code and the
+  command stay, so a later season can ask again. The command is out of `swish backtest stage-2`,
+  as the commands of the other features not taken up are, and still runs alone.
