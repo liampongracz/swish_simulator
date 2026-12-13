@@ -57,7 +57,7 @@ from swish.models import player_minutes
 from swish.models.benching import Benching, bench_five, benching_of
 from swish.models.closing import Closing, closing_for
 from swish.models.errors import RotationError
-from swish.models.foul_trouble import FOULS_OUT, Trouble, from_foul, stand_ins, trouble_of
+from swish.models.foul_trouble import Trouble, from_foul, stand_ins, trouble_of
 from swish.models.rotation import TEMPLATES, Choices, choices_for, template_of, tonight
 from swish.simulator import loop, seeds, stage1
 from swish.simulator.errors import SimulatorError
@@ -183,10 +183,8 @@ def prepare(
 
 
 def _trouble(context: Context, first: int) -> Trouble | None:
-    """What a foul does, from a player's ``first`` foul on. None where no foul short of a sixth
-    sits a player."""
-    if first >= FOULS_OUT:
-        return None
+    """What a foul does, a player sat for one only from his ``first`` on, and a player in foul
+    trouble careful either way. None where the context has no table of E6."""
     whole = trouble_of(context)
     return None if whole is None else from_foul(whole, first)
 

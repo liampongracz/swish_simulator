@@ -18,18 +18,29 @@ which of his fouls it is and the step, and draws.
 - **His replacement**, and a fouled-out player's, is the first of his ``stand_ins`` who is in
   uniform, off the floor and free to play: the teammates in the order they have come on for him
   (B13), pulled toward how alike their positions are.
+- **Caution.** A player who stays on the floor in foul trouble fouls less. ``caution`` is, by the
+  fouls a player holds, what his strength at being charged with the next is multiplied by (E6's
+  ``charged_holding``), so a foul the five commit goes to a teammate more often. 1 where the
+  context says nothing.
 
 Lengthening a benched player's later spells toward his budget, as the design has it, is still to
 come: for now he plays what the template gives him once he is back.
 """
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
 from swish.features import Context
-from swish.features.fouls import FOULS_OUT, LATE_MINUTES, PERIOD_STEPS, PERIODS, FoulTrouble
+from swish.features.fouls import (
+    FOULS_OUT,
+    LATE_MINUTES,
+    PERIOD_STEPS,
+    PERIODS,
+    FoulTrouble,
+    charged_name,
+)
 from swish.features.fouls import cell_of as cell_of_foul
 from swish.features.rotations import STEPS
 from swish.models.rotation import STEPS_A_MINUTE, pairs_for
@@ -51,10 +62,13 @@ class Trouble:
     """What a foul does, laid out for the simulator's loop. ``chances`` is by how many personal
     fouls the player has with this one, 0 to ``FOULS_OUT``, and the step it is called at: the
     chance that he is benched for it. ``back`` is, by the step a player is benched at, the step
-    he may come back at, which is ``STEPS`` where he is done for the night."""
+    he may come back at, which is ``STEPS`` where he is done for the night. ``caution`` is, by how
+    many fouls a player holds, 0 to ``FOULS_OUT``, what his strength at being charged with another
+    is multiplied by."""
 
     chances: np.ndarray
     back: np.ndarray
+    caution: np.ndarray = field(default_factory=lambda: np.ones(FOULS_OUT + 1))
 
 
 def by_step(table: FoulTrouble, late_minutes: float) -> Trouble:
@@ -84,14 +98,20 @@ def trouble_of(context: Context) -> Trouble | None:
     if table is None:
         return None
     late = context.number("E6", LATE_MINUTES)
-    return by_step(table, 0.0 if late is None else late)
+    caution = np.ones(FOULS_OUT + 1)
+    for held in range(FOULS_OUT):
+        number = context.number("E6", charged_name(held))
+        if number is not None:
+            caution[held] = number
+    whole = by_step(table, 0.0 if late is None else late)
+    return Trouble(whole.chances, whole.back, caution)
 
 
 def from_foul(trouble: Trouble, first: int) -> Trouble:
     """The same with no player sat for a foul before his ``first``: the earlier fouls' chances are
     0."""
     kept = np.arange(FOULS_OUT + 1)[:, None] >= first
-    return Trouble(np.where(kept, trouble.chances, 0.0), trouble.back)
+    return Trouble(np.where(kept, trouble.chances, 0.0), trouble.back, trouble.caution)
 
 
 def chances_of_sitting(trouble: Trouble, fouls: np.ndarray, step: int) -> np.ndarray:

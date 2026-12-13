@@ -462,8 +462,7 @@ def test_a_player_is_sat_for_his_fouls_only_from_the_foul_the_settings_say() -> 
     assert not fifth.chances[:5].any() and fifth.chances[5].any()
     every = stage2.prepare(context, CONFIG.model_copy(update={"foul_trouble_from": 2}), stand_in()).trouble
     assert every is not None and every.chances[2].any() and every.chances[5].any()
-    assert (
-        stage2.prepare(context, CONFIG.model_copy(update={"foul_trouble_from": 6}), stand_in()).trouble
-        is None
-    )
+    # From the sixth, nobody is sat, and a player in foul trouble is still careful.
+    sixth = stage2.prepare(context, CONFIG.model_copy(update={"foul_trouble_from": 6}), stand_in()).trouble
+    assert sixth is not None and not sixth.chances.any()
     assert stage2.prepare(context, CONFIG, stand_in(), off=(FOUL_TROUBLE,)).trouble is None
