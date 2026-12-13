@@ -270,21 +270,21 @@ def test_the_team_night_and_the_game_pace_are_sized_from_what_the_simulated_game
     random = np.random.default_rng(3)
     team_games = []
     for game in range(400):
-        # Real ratings miss their averages by 12 and the simulated games vary by 10 around them, so
-        # a night of the root of 144 less 100 is asked for, on top of the run's 2.
+        # Real points miss their averages by 12 and the simulated games vary by 10 around them, so
+        # a night of the root of 144 less 100 is asked for, on top of the run's 2. With 100
+        # possessions a game, a point a game is a point for each 100 possessions.
         shared = random.normal(0, 0.03)
         for is_home in (True, False):
-            possessions = 100 * np.exp(shared + random.normal(0, 0.01))
             team_games.append(
                 {
                     "game_id": str(game),
                     "is_home": is_home,
-                    "points": (110 + random.normal(0, 12)) * possessions / 100,
-                    "possessions": possessions,
+                    "points": 110 + random.normal(0, 12),
+                    "points_mean": 110.0,
+                    "points_var": 100.0,
+                    "possessions": 100 * np.exp(shared + random.normal(0, 0.01)),
                     "possessions_mean": 100.0,
                     "possessions_var": 1.0,
-                    "rating_mean": 110.0,
-                    "rating_var": 100.0,
                     "points_link": 0.2,
                 }
             )
@@ -300,7 +300,11 @@ def test_the_team_night_and_the_game_pace_are_sized_from_what_the_simulated_game
 
 def test_the_reconciliation_and_the_nights_are_switched_off_by_the_check() -> None:
     settings = RunSettings(stage=2)
-    words = event_words(CONFIG)
+    # The nights are switched only where either is drawn.
+    assert NIGHTS not in event_words(
+        CONFIG.model_copy(update={"team_night_spread": 0.0, "game_pace_spread": 0.0})
+    )
+    words = event_words(CONFIG.model_copy(update={"game_pace_spread": 0.03}))
     assert words[RECONCILIATION] == "No reconcile" and words[NIGHTS] == "No nights"
     for switch in (RECONCILIATION, NIGHTS):
         flipped, config = _flipped(switch, settings, CONFIG)

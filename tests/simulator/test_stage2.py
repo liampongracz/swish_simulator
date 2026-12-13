@@ -328,7 +328,7 @@ def test_a_player_in_foul_trouble_is_charged_less_and_fouls_out_less() -> None:
     )
     assert all_passed(check(careful))
     assert careless.fouled_out_at is not None and careful.fouled_out_at is not None
-    out = [int((sims.fouled_out_at >= 0).sum()) for sims in (careless, careful)]
+    out = [int((np.asarray(sims.fouled_out_at) >= 0).sum()) for sims in (careless, careful)]
     assert out[1] < 0.6 * out[0]
     # The five's fouls are as many: those a careful player isn't charged with go to his teammates.
     fouls = [float(sims.stat("pf").sum()) for sims in (careless, careful)]
@@ -534,7 +534,7 @@ def test_a_teams_night_widens_its_scoring_and_the_games_pace_moves_both_teams_to
     assert totals[1] == pytest.approx(totals[0], rel=0.03)
     # The game's pace is shared: the two teams' possessions, and so their points, move together.
     assert calm.possessions is not None and quick.possessions is not None
-    possessions = [sims.possessions.sum(axis=2)[:, HOME].astype(float) for sims in (calm, quick)]
+    possessions = [np.asarray(sims.possessions).sum(axis=2)[:, HOME].astype(float) for sims in (calm, quick)]
     assert possessions[1].std() > 2 * possessions[0].std()
     link = [float(np.corrcoef(sims.points.T.astype(float))[0, 1]) for sims in (calm, quick)]
     assert link[1] > link[0] + 0.1

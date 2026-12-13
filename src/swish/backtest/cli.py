@@ -3458,8 +3458,9 @@ def simulator_command(
     Each game is also played with the reconciliation, the game state and each of the game's events
     switched the other way in turn: each team's makes and pace moved toward the team anchors, the
     margin moving the makes of the team with the ball, the closing five in a close finish, a bench
-    emptied in a blowout, and a player sat for his fouls. The minutes, realism and margin tables
-    then say what each does. --no-events skips them, for a run a sixth as long.
+    emptied in a blowout, a player sat for his fouls, and, where either is drawn, the team's night
+    and the game's pace. The minutes, realism and margin tables then say what each does.
+    --no-events skips them, for a run a sixth as long.
 
     Each run is reconciled (step S5) from a pilot of --pilot games, fewer than a live run's, since a
     backtest's own games are few. --rate-weight and --pace-weight replace the settings' weights. It
@@ -3658,13 +3659,14 @@ def simulator_command(
         typer.echo(
             f"Step 2.6b, the team's night and the game's pace, from {asked.team_games:,} team-games, with "
             f"the spreads {config_used.team_night_spread:.2f} and {config_used.game_pace_spread:.3f}:\n"
-            f"  a team's points for each 100 possessions miss their simulated average by {asked.missed:.2f}, "
-            f"and the simulated games vary {asked.within:.2f}\n"
-            f"  around it, which asks for a team's night of {asked.team_night:.2f}. A team's possessions "
-            f"miss by {asked.pace_missed:.1%} and vary {asked.pace_within:.1%},\n"
-            f"  which asks for a game's pace of {asked.game_pace:.3f}. The two teams' misses of their "
-            f"ratings move together by {asked.link:+.2f},\n"
-            f"  and their simulated points by {asked.simulated_link:+.2f}."
+            f"  a team's points miss their simulated average by {asked.missed:.2f} a game, and the "
+            f"simulated games vary {asked.within:.2f}\n"
+            f"  around it, which asks for a team's night of {asked.team_night:.2f} points for each 100 "
+            f"possessions. A team's possessions\n"
+            f"  miss by {asked.pace_missed:.1%} and vary {asked.pace_within:.1%}, which asks for a game's "
+            f"pace of {asked.game_pace:.3f}. The two teams' misses\n"
+            f"  of their points move together by {asked.link:+.2f}, and their simulated points by "
+            f"{asked.simulated_link:+.2f}."
         )
     file = runtime.paths.backtests / "simulator" / f"team-games-{start}-to-{end}-{walked.run}.csv"
     write_team_games(walked, file)

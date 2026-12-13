@@ -183,7 +183,10 @@ matches the real one on pace, scoring, the free throw rate and the rebound rate,
 5 seconds on one core. Steps S3 and S4 are built: at stage 2 the loop draws each team's rotation
 before the tip and changes it in the game for close finishes, blowouts and foul trouble, and draws
 every chance from the players' own rates. `swish backtest simulator` walks a season at stage 2 and
-prints what the two steps are judged on. It hasn't been run on a real season yet.
+prints what the two steps are judged on. Step S5 is built: a pilot of each stage 2 run sets one make
+shift and one chance-length scale for each team, so that the run lands on a blend of its own scoring
+and pace with the team anchors, weighted 0.7 and 0.8 from 2023-24. On a tenth of 2024-25 the
+reconciled average margin misses by 11.78 against stage 1's 11.60.
 See `src/swish/simulator/README.md`.
 
 The daily update is built (step FB5): `swish features update` builds the features of the day's
@@ -472,7 +475,7 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish simulate speed` | Times 10,000 simulated games of a made-up matchup on one core, against the target of a minute |
 | `uv run swish simulate game 0022600315 --at '2026-12-05 17:00'` | Runs stage 1 for one game from what was known at the cutoff. `--keep` keeps the run in its folder |
 | `uv run swish simulate game 0022600315 --at '2026-12-05 17:00' --stage 2` | Runs stage 2 for the same game, and prints each player's simulated minutes beside stage 1's |
-| `uv run swish backtest simulator --from 2024-10-22 --to 2025-04-13` | Steps S3 and S4's check: plays each game of the dates 100 times at stage 2 and prints minutes beside stage 1, the four realism checks, the league's figures and the 50 and 80 percent ranges. `--every 10` takes every tenth game. It writes the team-game table for 2.6b |
+| `uv run swish backtest simulator --from 2024-10-22 --to 2025-04-13` | Steps S3 to S5's check: plays each game of the dates 100 times at stage 2, reconciled from a pilot of `--pilot` games, and prints minutes beside stage 1, the four realism checks, the league's figures, the reconciliation's forecasts and weights, and the 50 and 80 percent ranges. `--every 10` takes every tenth game. It writes the team-game table and prints the sizes of 2.6b's team's night and game's pace |
 | `uv run swish archive status` | Where the raw archive is, and the files for each source and endpoint. In dev it is the live archive, and `--scratch` shows dev's own |
 | `uv run swish archive ls` and `show` | Lists archive files, and prints one unzipped. `--scratch` in dev looks in dev's own archive |
 | `uv run swish archive sync` | Adds a manifest row for every archive file that lacks one. `--dry-run` changes nothing. In dev it fills dev's database from the live archive, and `--rebuild` first empties dev's list of files, which may still hold dev's own from before |

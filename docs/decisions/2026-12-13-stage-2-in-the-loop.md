@@ -244,15 +244,12 @@ the simulated ones under every switch: [the game state](2026-12-13-the-game-stat
 
 ## Still to come
 
-- **2.6b, the team's night and the game's pace.** The season's check writes the table agreed with
-  the stage 2 thread: for each team of each game, its real points and possessions beside the
-  simulated mean and variance of each and of its points for each 100 possessions, with benching and
-  closing in. The two draws are sized from it and drawn once for each simulated game from the
-  `nights` stream.
-- **S5, the reconciliation pass.** Stage 2's scores are the sum of what happens on the floor, with
-  nothing yet holding them to the team anchors. The season's check prints how far each game's
-  simulated margin and total are from what happened, beside stage 1's, which is what S5 starts
-  from.
+- **2.6b, the team's night and the game's pace.** Built, and sized at 0: the simulated games
+  already spread a team's points more than the real ones miss. See
+  [the team's night and the game's pace](2026-12-13-the-teams-night-and-the-games-pace.md).
+- **S5, the reconciliation pass.** Built: a pilot of each run sets one make shift and one
+  chance-length scale for each team, toward a blend of its own scoring and pace with the team
+  anchors. See [the reconciliation](2026-12-13-the-reconciliation.md).
 - **Garbage time's league adjustment** to every draw once both benches are emptied, which the design
   names, isn't built.
 - **A minutes cap** entered by hand (B12) is in the budgets the templates are fitted to, and isn't
@@ -266,7 +263,7 @@ players in uniform and the template's number. So a 2,000 run plays the rosters a
 10,000 run, and a template is the same whichever block draws it first. A block draws which roster
 each game plays from its `roster` stream, and the template, the closing five, whether it is held
 and the draws of when a bench is emptied from `budgets`. Play is from `tip` and `floor` as at the
-league's rates. The `nights` stream is kept for 2.6b.
+league's rates. The `nights` stream draws 2.6b's team's night and game's pace.
 
 ## To run
 

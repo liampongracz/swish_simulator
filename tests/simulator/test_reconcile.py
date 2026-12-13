@@ -2,7 +2,6 @@
 
 from typing import Any
 
-import numpy as np
 import pytest
 
 from swish.simulator import reconcile
@@ -118,4 +117,4 @@ def test_the_record_flags_a_run_that_lands_more_than_half_a_point_from_its_targe
     near = figures.written(Figures(111.3, 104.6, 99.2))
     assert near["flagged"] is False and near["gap"] == pytest.approx({"home": 0.3, "away": -0.4, "pace": 0.2})
     assert figures.written(Figures(111.0, 105.6, 99.0))["flagged"] is True
-    assert "landed" not in figures.written() and np.isclose(figures.written()["longer"], 98 / 99)
+    assert "landed" not in figures.written() and figures.written()["longer"] == pytest.approx(98 / 99)
