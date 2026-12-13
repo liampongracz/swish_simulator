@@ -111,7 +111,8 @@ def test_games_drawn_from_the_simulated_ones_land_in_their_ranges_as_often_as_th
         fifty, eighty, of = walked.coverage[stat]
         assert of > 400 and abs(fifty / of - 0.5) < 0.08 and abs(eighty / of - 0.8) < 0.06, stat
     # Every player's average is about stage 1's, and the rotations were looked at.
-    assert len(walked.minutes_apart) == 40 * 16 and max(walked.minutes_apart) < 2.0
+    apart = [abs(simulated - mine) for mine, _, simulated in walked.minutes]
+    assert len(apart) == 40 * 16 and max(apart) < 2.0
     assert all(
         len(walked.realism[name][0]) == 80 and len(walked.realism[name][1]) == 320 for name, _ in REALISM
     )

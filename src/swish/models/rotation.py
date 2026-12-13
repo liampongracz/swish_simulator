@@ -83,9 +83,11 @@ from swish.models.starters import projected_starters
 __all__ = [
     "RESERVES",
     "TEMPLATES",
+    "Choices",
     "GarbageTime",
     "Night",
     "Templates",
+    "choices_for",
     "edited",
     "fits",
     "garbage_time",
@@ -93,6 +95,7 @@ __all__ = [
     "on_the_floor",
     "pairs_for",
     "seats_of",
+    "template_of",
     "templates_for",
     "tonight",
     "weights_of",
@@ -768,6 +771,90 @@ def pairs_for(context: Context, team_id: int) -> _Pairs:
     )
 
 
+@dataclass(frozen=True)
+class Choices:
+    """What a team's templates for one set of players in uniform are made from, before any is
+    edited: tonight's night, the rotations kept, heaviest first, with their weights, which add up
+    to 1, and what each edit reads. ``template_of`` makes one template from it."""
+
+    team_id: int
+    player_ids: tuple[int, ...]
+    night: Night
+    rotations: tuple[Rotation, ...]
+    weights: np.ndarray
+    pairs: _Pairs
+    scale: float
+    garbage: GarbageTime
+
+
+def choices_for(
+    context: Context,
+    team_id: int,
+    player_ids: Sequence[int],
+    in_uniform: Sequence[bool],
+    *,
+    most: int = TEMPLATES,
+    borrowed: Sequence[Rotation] | None = None,
+) -> Choices:
+    """Steps 1 to 3 of a team's templates for one set of players in uniform: tonight's minutes,
+    garbage time out and the rotations chosen and weighed. ``in_uniform`` says which of
+    ``player_ids``, in their order, and ``borrowed`` is as ``templates_for`` has it. Nothing is
+    edited yet, so asking costs little beside stage 1's night, which is kept for the context.
+
+    Raises RotationError as ``templates_for`` does.
+    """
+    playing = {int(player_id): bool(is_in) for player_id, is_in in zip(player_ids, in_uniform, strict=True)}
+    night = tonight(context, team_id, playing)
+    library = context.table("B13", Rotations)
+    played = library.by_team.get(team_id, ()) if library is not None else ()
+    if not played and borrowed:
+        played = tuple(borrowed)
+    if not played:
+        raise RotationError(f"The context has no rotation of team {team_id} to start tonight's from.")
+    rotations = context.once(("neutral rotations", team_id), lambda: neutral(played))
+    number = {value.name: value.number for value in context.of("B13") if value.player_id is None}
+    weights = weights_of(
+        rotations,
+        night.starters,
+        sorted(night.minutes),
+        _number(number, TEMPLATE_HALF_LIFE, float(TEMPLATES)),
+        _number(number, STARTER_OUT, 1.0),
+        _number(number, RESERVE_OUT, 1.0),
+    )
+    order = sorted(range(len(rotations)), key=lambda place: (-weights[place], -place))[:most]
+    half_life = _number(number, TEMPLATE_HALF_LIFE, float(TEMPLATES))
+    kept = np.array([weights[place] for place in order], dtype=float)
+    return Choices(
+        team_id,
+        tuple(int(player_id) for player_id in player_ids),
+        night,
+        tuple(rotations[place] for place in order),
+        kept / kept.sum(),
+        pairs_for(context, team_id),
+        _number(number, SPREAD_SCALE, 1.0),
+        context.once(("garbage time", team_id), lambda: garbage_time(played, rotations, half_life)),
+    )
+
+
+def template_of(choices: Choices, at: int, generator: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
+    """Steps 4 to 6 for one of the rotations chosen, the ``at``-th: a night's budget drawn from
+    ``generator``, and the rotation edited and fitted to it. Gives the template, by step and seat,
+    each the place of a player in the choices' ``player_ids``, and its budget in steps by place."""
+    place_of = {player_id: place for place, player_id in enumerate(choices.player_ids)}
+    budget = _budget(choices.night, choices.scale, generator, choices.garbage)
+    steps = np.zeros(len(place_of), dtype=np.int64)
+    for player_id, count in budget.items():
+        steps[place_of[player_id]] = count
+    fives = np.array(
+        [
+            [place_of[player_id] for player_id in five]
+            for five in edited(choices.rotations[at], choices.night.starters, budget, choices.pairs)
+        ],
+        dtype=np.int64,
+    ).reshape(STEPS, ON_THE_FLOOR)
+    return fives, steps
+
+
 def templates_for(
     context: Context,
     team_id: int,
@@ -780,6 +867,7 @@ def templates_for(
 ) -> Templates:
     """A team's templates for tonight with some of its players in uniform: ``in_uniform`` says
     which of ``player_ids``, in their order, and the fives name each player by his place in them.
+    It is ``choices_for`` and then ``template_of`` for each rotation chosen, in turn.
 
     Each template's night is drawn from ``generator``. Without one the draws are from a stream
     named by the game, the team and who is in uniform, so the same question has the same answer.
@@ -792,47 +880,15 @@ def templates_for(
     Raises RotationError where fewer than five are in uniform, or the context has no rotation of
     the team's to start from and none was borrowed.
     """
-    playing = {int(player_id): bool(is_in) for player_id, is_in in zip(player_ids, in_uniform, strict=True)}
-    night = tonight(context, team_id, playing)
-    library = context.table("B13", Rotations)
-    played = library.by_team.get(team_id, ()) if library is not None else ()
-    if not played and borrowed:
-        played = tuple(borrowed)
-    if not played:
-        raise RotationError(f"The context has no rotation of team {team_id} to start tonight's from.")
-    rotations = context.once(("neutral rotations", team_id), lambda: neutral(played))
-    number = {value.name: value.number for value in context.of("B13") if value.player_id is None}
-    dressed = sorted(night.minutes)
-    weights = weights_of(
-        rotations,
-        night.starters,
-        dressed,
-        _number(number, TEMPLATE_HALF_LIFE, float(TEMPLATES)),
-        _number(number, STARTER_OUT, 1.0),
-        _number(number, RESERVE_OUT, 1.0),
-    )
-    order = sorted(range(len(rotations)), key=lambda place: (-weights[place], -place))[:most]
-    pairs = pairs_for(context, team_id)
-    stream = generator if generator is not None else _stream(context, team_id, dressed)
-    place_of = {int(player_id): place for place, player_id in enumerate(player_ids)}
-    fives = np.zeros((len(order), STEPS, ON_THE_FLOOR), dtype=np.int64)
-    steps = np.zeros((len(order), len(place_of)), dtype=np.int64)
-    scale = _number(number, SPREAD_SCALE, 1.0)
-    half_life = _number(number, TEMPLATE_HALF_LIFE, float(TEMPLATES))
-    garbage = context.once(("garbage time", team_id), lambda: garbage_time(played, rotations, half_life))
-    for at, place in enumerate(order):
-        budget = _budget(night, scale, stream, garbage)
-        for player_id, count in budget.items():
-            steps[at, place_of[player_id]] = count
-        for step, five in enumerate(edited(rotations[place], night.starters, budget, pairs)):
-            fives[at, step] = [place_of[player_id] for player_id in five]
-    kept = np.array([weights[place] for place in order], dtype=float)
+    choices = choices_for(context, team_id, player_ids, in_uniform, most=most, borrowed=borrowed)
+    stream = generator if generator is not None else _stream(context, team_id, sorted(choices.night.minutes))
+    made = [template_of(choices, at, stream) for at in range(len(choices.rotations))]
     return Templates(
-        tuple(int(player_id) for player_id in player_ids),
-        fives,
-        kept / kept.sum(),
-        tuple(rotations[place].game_id for place in order),
-        steps,
+        choices.player_ids,
+        np.stack([fives for fives, _ in made]),
+        choices.weights,
+        tuple(rotation.game_id for rotation in choices.rotations),
+        np.stack([steps for _, steps in made]),
     )
 
 

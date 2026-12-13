@@ -161,7 +161,14 @@ from swish.backtest.shot_profile import FEATURES as SHOT_PROFILE_FEATURES
 from swish.backtest.shot_profile import RIM_OF_TWOS as TEAM_RIM
 from swish.backtest.shot_profile import THREES as TEAM_THREES
 from swish.backtest.shot_profile import shot_profile_registry, walk_shot_profile, walk_shot_profile_each
-from swish.backtest.simulator import COVERED, REALISM, figures_of, walk_simulator, write_team_games
+from swish.backtest.simulator import (
+    COVERED,
+    MINUTE_BANDS,
+    REALISM,
+    figures_of,
+    walk_simulator,
+    write_team_games,
+)
 from swish.backtest.sizes import BANDS as SIZE_BANDS
 from swish.backtest.sizes import FEATURES as SIZE_FEATURES
 from swish.backtest.sizes import SIZES, Rebounded, sizes_registry, walk_sizes, walk_sizes_each
@@ -3257,12 +3264,32 @@ def simulator_command(
 
     typer.echo("")
     typer.echo("Step S3, the stage match: each player's average simulated minutes beside stage 1's.")
-    apart = np.asarray(walked.minutes_apart)
+    held = np.asarray(walked.minutes, dtype=float).reshape(-1, 3)
+    apart = np.abs(held[:, 2] - held[:, 0])
     typer.echo(
         f"  {len(apart):,} players: {apart.mean():.2f} minutes apart on average, within one minute "
         f"for {np.mean(apart <= 1):.1%} and within two for {np.mean(apart <= 2):.1%}. "
         f"The most: {apart.max():.1f}."
     )
+    typer.echo(
+        "  By stage 1's minutes: the average of stage 1's, of the templates drawn (regulation, before\n"
+        "  a close finish, a blowout or fouls change them), and of the simulated games, and how far the\n"
+        "  simulated are from stage 1's, on average and either way.\n"
+    )
+    typer.echo(
+        f"  {'':<14}{'Players':>9}{'Stage 1':>9}{'Templates':>11}{'Simulated':>11}"
+        f"{'Apart':>8}{'Either way':>12}"
+    )
+    edges = [low for low, _ in MINUTE_BANDS]
+    band = np.searchsorted(edges, held[:, 0], side="right") - 1
+    for at, (_, words) in enumerate(MINUTE_BANDS):
+        mine = held[band == at]
+        if len(mine):
+            typer.echo(
+                f"  {words:<14}{len(mine):>9,}{mine[:, 0].mean():>9.2f}{np.nanmean(mine[:, 1]):>11.2f}"
+                f"{mine[:, 2].mean():>11.2f}{(mine[:, 2] - mine[:, 0]).mean():>+8.2f}"
+                f"{np.abs(mine[:, 2] - mine[:, 0]).mean():>12.2f}"
+            )
     typer.echo("")
     typer.echo("Step S3, realism: each team-game's rotation as played, and as simulated in traced games.")
     typer.echo(f"  {'':<58}{'Played':>9}{'Simulated':>11}")

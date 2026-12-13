@@ -201,6 +201,16 @@ class Nights:
     def games(self) -> int:
         return int(self.active.shape[0])
 
+    def planned(self) -> np.ndarray:
+        """By game, team and place: the seconds of regulation the template drawn for each game gave
+        each player, before the game's close finish, blowout and fouls changed it."""
+        places = self.active.shape[2]
+        planned = np.zeros(self.active.shape, dtype=np.int32)
+        for team, night in enumerate(self.teams):
+            each = np.stack([np.bincount(fives.ravel(), minlength=places) for fives in night.templates])
+            planned[:, team] = each[night.template] * STEP_SECONDS
+        return planned
+
 
 @dataclass(frozen=True)
 class Stint:

@@ -55,6 +55,8 @@ from swish.simulator.rotation import REGULATION_STEPS, STEP_SECONDS, replayed
 
 # The statistics whose ranges are covered, by their names in the simulated lines and in the real
 # results' order after the seconds.
+# The stage match is told by stage 1's expected minutes: bands with their lower ends.
+MINUTE_BANDS = ((0.0, "under 5"), (5.0, "5 to 15"), (15.0, "15 to 25"), (25.0, "25 or more"))
 COVERED = ("points", "rebounds", "assists", "threes", "steals", "blocks", "turnovers")
 _SIMULATED_OF = {
     "points": ("points",),
@@ -94,7 +96,8 @@ class Simulated:
     real: dict[str, float] = field(default_factory=lambda: defaultdict(float))
     simulated: dict[str, float] = field(default_factory=lambda: defaultdict(float))
     failed: Counter[str] = field(default_factory=Counter)
-    minutes_apart: list[float] = field(default_factory=list)
+    # Each player of each game: stage 1's expected minutes, his templates' and his simulated ones.
+    minutes: list[tuple[float, float, float]] = field(default_factory=list)
     realism: dict[str, list[list[float]]] = field(
         default_factory=lambda: {name: [[], []] for name, _ in REALISM}
     )
@@ -161,6 +164,7 @@ def score_game(
     lines, as ``box_scores`` gives them. ``baseline`` is stage 1's margin and total."""
     roster = sims.roster
     seconds = sims.stat("seconds").astype(float)
+    planned = sims.planned.astype(float) if sims.planned is not None else np.full(seconds.shape, np.nan)
     for team, team_id in enumerate(roster.team_ids):
         for place, player_id in enumerate(roster.player_ids[team]):
             if not player_id:
@@ -168,7 +172,9 @@ def score_game(
             mine = expected.get((team_id, int(player_id)), 0.0)
             average = float(seconds[:, team, place].mean())
             if mine > 0 or average > 0:
-                simulated.minutes_apart.append(abs(average - mine) / 60)
+                simulated.minutes.append(
+                    (mine / 60, float(planned[:, team, place].mean()) / 60, average / 60)
+                )
     # Realism: the traced games' rotations, and the real ones.
     trace = sims.trace
     if trace is not None and real_plan is not None:

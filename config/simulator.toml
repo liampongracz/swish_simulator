@@ -21,3 +21,10 @@ screening_sims = 2000
 # it has none. Nobody fitted this number: the design's table of sampling errors takes a total to be
 # spread about 19 points.
 total_spread = 18.5
+
+# Stage 2 draws who is in uniform once for a run: this many rosters for each team, each player in
+# uniform in his chance's share of them, and each game plays one. Every set of players in uniform
+# has its rotation templates edited for it, which is most of a run's time before the tip, so the
+# rosters are drawn once rather than for every game. Each player's share is his chance to within one
+# roster in this many.
+roster_scenarios = 64

@@ -20,11 +20,14 @@ players' rates laid out for the loop) and `swish.simulator.loop`, with the seaso
    draws of a chance read, laid out once by place for both teams (`swish.models.laid_out` and the
    modules beside it); when a bench is emptied (B9); what a foul does (E6); and who comes on for
    whom (B13's pairs, by `swish.models.foul_trouble.stand_ins`).
-2. **Before the tip, for each simulated game.** Who is in uniform, each player by his own chance. For
-   each set of players in uniform a team has in a block, its templates (`templates_for`, each with
-   a night's budget of its own), its closing fives and its bench five. Each game draws a template
-   and a closing five by their weights, and whether it holds that five through a close finish
-   (B8's `hold`).
+2. **Before the tip.** Once for the run, 64 rosters for each team (`roster_scenarios` in
+   `config/simulator.toml`), each player in uniform in his chance's share of them. For each set of
+   players in uniform among them, its templates' choices (`choices_for`), its closing fives and its
+   bench five. Each game plays one roster of each team, every roster as often as the others, and
+   draws one of its set's templates, a closing five by their weights, and whether it holds that
+   five through a close finish (B8's `hold`). A template is a rotation drawn by the choices'
+   weights, given a night's budget of its own and edited for it (`template_of`) when a game first
+   draws it.
 3. **Each step.** The template's five, then the game's events, each over the one before it: a
    close finish (the closing five, where the game holds it), a bench emptied (the bench five, by
    the margin and the step), foul trouble (a player sat until the step he may be back) and a
@@ -83,11 +86,25 @@ throw and the technical fouls.
 
 - **Who is in uniform is drawn, and a short team is drawn again.** The design's "roster floor"
   redraws a roster with fewer than eight. As at stage 1, that moves every player's chance of
-  playing, so only a team left with fewer than five in a game, which can't play, is drawn again.
-- **Templates are made for each set of players in uniform in a block,** with the block's own
-  stream for their budgets. A block of 2,000 games has a few such sets for each team, and a run
-  costs tens of milliseconds for each. The closing fives and the bench five of a set don't change
-  from block to block and are made once for the run.
+  playing, so only a roster that leaves a team fewer than five, which can't play, is drawn again.
+- **A run draws its rosters once.** The design draws who is in uniform for each simulated game.
+  Editing a template is most of a run's time before the tip, and every set of players in uniform
+  wants templates of its own. A player all but sure to play still sits now and then, so ten
+  thousand games drawn one by one turn up hundreds of sets: the first run of a real game took 1,196
+  seconds for 10,000 games on the MacBook, against the target of a minute. So a run draws 64
+  rosters for each team, each player in uniform in his chance's share of them to within one (the
+  whole number of rosters it comes to, and one more by what is left over), and in which ones drawn
+  by himself. Each game plays one roster of each team, every roster as often as the others within a
+  block. Each player's share of games in uniform is then his chance to within one roster in 64, a
+  few dozen sets have templates made at most, and the time no longer grows with the number of
+  games.
+- **Templates by how common the set is.** The rosters' most common set of players in uniform is
+  given 30 templates, as `templates_for` gives, and every other set its share of 30 by how many
+  rosters have it, no fewer than six. Each template is a rotation drawn by the choices' weights and
+  given its own night's budget, so a set given six is a fair draw of its thirty, and two templates of
+  one rotation have two budgets. A template is edited only when a game first draws it, and kept for
+  the run. On a test library of 40 rotations a team, 10,000 games edited 154 templates where drawing
+  templates for every set of every block edited 6,360.
 - **The precedence of the game's events.** A player fouled out never plays; a bench emptied beats
   the closing five, since a game decided isn't close; the closing five beats the template; and a
   player sat for a foul is replaced by his first free stand-in, whether he was the template's or a
@@ -122,9 +139,32 @@ names the teams given it, under `stock_rotation`.
 ## Speed
 
 10,000 games of a made-up matchup at stage 2 took 11.3 seconds on one core of the cloud machine,
-against 4.9 to 5.5 at the league's rates. A real game has more players in doubt, so more sets of
-players in uniform to make templates for, and the five on offense's shifts in every draw; the
-MacBook's time is the measure.
+against 4.9 to 5.5 at the league's rates. The first run of a real game (0022400500, at
+2025-01-01 17:00) took 1,196 seconds on the MacBook, nearly all of it editing templates for the
+hundreds of sets of players in uniform its 10,000 games drew, which is why a run now draws its
+rosters once.
+
+## The first run, on a tenth of 2024-25
+
+`swish backtest simulator --every 10` on 2024-25 played 123 games 100 times each, before the rosters
+were drawn once for a run, and every run check passed. Neither step passes yet.
+
+- **The stage match.** 3,064 players' simulated minutes were 1.75 minutes from stage 1's on average,
+  within one minute for 37.0% and within two for 65.7%. In the game timed, the deep reserves played
+  less than stage 1 gives them (3.3 minutes against 7.7, say) and the rotation players more. The
+  check now splits the gap by stage 1's minutes and shows what the templates gave before the game's
+  events changed them, to say whether the budgets or the events move the minutes.
+- **Realism.** The starting five played together 10.73 minutes against 13.25 as played, the spread
+  of a spell's length was 5.78 minutes against 4.11, the substitutions 23.81 against 22.37, and the
+  two teammates who play together most 29.12 against 29.95.
+- **The league.** Every figure within about 1% of the real one but pace, 98.8 possessions against
+  99.7, and scoring, 114.3 points for each 100 against 112.9.
+- **The ranges.** Each statistic's middle 50 and 80 percent held 44.9% to 51.0% and 74.6% to 80.8%
+  of the real counts: points and rebounds a little narrow, the rest calibrated.
+- **The score.** The simulated margin was 11.38 points from what happened on average, against
+  stage 1's 10.49, and its spread 17.9 against 16.3 real. The average simulated margin was -0.5,
+  against stage 1's 1.1 and 0.3 real: nothing in stage 2 yet gives the home team its edge. Both
+  wait on S5 and 2.6b.
 
 ## Still to come
 
@@ -144,11 +184,13 @@ MacBook's time is the measure.
 
 ## Draws and streams
 
-Who is in uniform is drawn from the block's `roster` stream, as at stage 1. Every other draw before
-the tip (the templates' budgets, the template, the closing five, whether it is held and the draws of
-when a bench is emptied) is from `budgets`, and play is from `tip` and `floor` as at the league's
-rates. The `nights` stream is kept for 2.6b. So a change to how templates are made moves the choice
-of template too, but never who is in uniform.
+The rosters, and each template's rotation and budget, are drawn from the run's own `scenarios`
+stream (`seeds.whole_run`), made from the run's seed alone and keyed by the team, the set of
+players in uniform and the template's number. So a 2,000 run plays the rosters and templates of a
+10,000 run, and a template is the same whichever block draws it first. A block draws which roster
+each game plays from its `roster` stream, and the template, the closing five, whether it is held
+and the draws of when a bench is emptied from `budgets`. Play is from `tip` and `floor` as at the
+league's rates. The `nights` stream is kept for 2.6b.
 
 ## To run
 

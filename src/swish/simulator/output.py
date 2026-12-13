@@ -78,6 +78,10 @@ class Simulations:
     # By game and team: the step of regulation it first emptied its bench at, or -1. None where
     # the rotation was a plan, which empties no bench.
     emptied_at: np.ndarray | None = None
+    # By game, team and place: the seconds of regulation the template drawn for the game gave him,
+    # before its events changed them, where the rotation was drawn. For the stage match's account of
+    # where minutes go, and not kept with a run.
+    planned: np.ndarray | None = field(default=None, compare=False)
     # The timeline of the games traced, where the run asked for one.
     trace: object | None = field(default=None, compare=False)
 
@@ -190,6 +194,7 @@ def join(blocks: Sequence[Simulations]) -> Simulations:
         fouled_out_at=_joined([block.fouled_out_at for block in blocks]),
         short_handed=_joined([block.short_handed for block in blocks]),
         emptied_at=_joined([block.emptied_at for block in blocks]),
+        planned=_joined([block.planned for block in blocks]),
         # A trace is of the first block's first games.
         trace=first.trace,
     )

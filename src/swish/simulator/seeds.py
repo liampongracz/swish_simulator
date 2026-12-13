@@ -13,6 +13,9 @@ simulations".
 - **Named streams.** Each kind of draw has a stream of its own within a block, so a change to one
   model leaves the other streams' draws as they were. A stream is known by its place in ``STREAMS``,
   so a new one is added at the end and none is ever moved.
+- **A whole run's streams.** What is drawn once for a run, as stage 2's rosters are, has streams
+  of its own, made from the run's seed alone (``whole_run``), so a 2,000 run still draws them as a
+  10,000 run does.
 """
 
 import hashlib
@@ -34,8 +37,12 @@ FLOOR = "floor"
 # Stage 1's drawn scores and its drawn lines, which later stages play out instead.
 SCORES = "scores"
 LINES = "lines"
+# Drawn once for a whole run, not for a block: stage 2's rosters and the templates they are given.
+SCENARIOS = "scenarios"
 # Never reorder: a stream is seeded by its place here.
-STREAMS = (ROSTER, BUDGETS, NIGHTS, TIP, FLOOR, SCORES, LINES)
+STREAMS = (ROSTER, BUDGETS, NIGHTS, TIP, FLOOR, SCORES, LINES, SCENARIOS)
+# What sets a whole run's streams apart from every block's: no run has this many blocks.
+_WHOLE_RUN = 2**32
 
 # A seed is a whole number that fits the BIGINT of output.projection_runs.
 _SEED_BITS = 63
@@ -56,6 +63,18 @@ def stream(seed: int, block: int, name: str) -> np.random.Generator:
     if seed < 0 or block < 0:
         raise SimulatorError(f"A seed and a block's number are zero or more: {seed} and {block} were given.")
     sequence = np.random.SeedSequence(entropy=seed, spawn_key=(block, STREAMS.index(name)))
+    return np.random.Generator(np.random.PCG64(sequence))
+
+
+def whole_run(seed: int, name: str, *keys: int) -> np.random.Generator:
+    """One kind of draw's random numbers for a whole run, the same whatever the run's size and
+    whatever order its blocks are played in. ``keys`` name one thing within the stream, such as one
+    team's template, so each has numbers of its own however many others are asked for first."""
+    if name not in STREAMS:
+        raise SimulatorError(f"There is no stream called {name}. The streams are {', '.join(STREAMS)}.")
+    if seed < 0 or any(key < 0 for key in keys):
+        raise SimulatorError(f"A seed and a stream's keys are zero or more: {seed} and {keys} were given.")
+    sequence = np.random.SeedSequence(entropy=seed, spawn_key=(_WHOLE_RUN, STREAMS.index(name), *keys))
     return np.random.Generator(np.random.PCG64(sequence))
 
 

@@ -14,6 +14,7 @@ from swish.models import laid_out
 from swish.models.benching import Benching
 from swish.models.closing import Closing
 from swish.models.foul_trouble import Trouble
+from swish.models.rotation import TEMPLATES
 from swish.simulator import files, loop, seeds, stage2
 from swish.simulator.checks import all_passed, check
 from swish.simulator.errors import SimulatorError
@@ -87,6 +88,8 @@ def test_the_players_minutes_come_to_stage_1s() -> None:
     assert stage2.expected_seconds(prepared) == pytest.approx(np.where(sims.roster.held, 1800.0, 0.0))
     assert np.abs(played - stage2.expected_seconds(prepared)).max() < 60
     assert (sims.stat("seconds")[regulation].sum(axis=2) == 14_400).all()
+    # Each game's template gave its players regulation's 240 minutes before the game changed them.
+    assert sims.planned is not None and (sims.planned.sum(axis=2) == 14_400).all()
 
 
 def test_a_player_out_never_plays_and_one_in_doubt_plays_when_he_is_in_uniform() -> None:
@@ -99,6 +102,38 @@ def test_a_player_out_never_plays_and_one_in_doubt_plays_when_he_is_in_uniform()
     dressed = sims.active[:, lakers, place_of[8]]
     assert 0.4 < dressed.mean() < 0.6
     assert (seconds[~dressed, place_of[8]] == 0).all() and (seconds[dressed, place_of[8]] > 0).mean() > 0.9
+
+
+def test_a_runs_rosters_give_each_player_his_chance_and_its_templates_dont_grow_with_its_games() -> None:
+    # Three of eight in doubt, so no roster is ever short of five and drawn again.
+    chances = {6: 0.9, 7: 0.97, 8: 0.5}
+    context = stage_2_context(*(Value("A2", "chance", team_id=LAKERS, player_id=player_id, number=chance)
+                                for player_id, chance in chances.items()))  # fmt: skip
+    prepared = stage2.prepare(context, SMALL, stand_in())
+    scenarios = stage2.scenarios_of(prepared, SEED)
+    lakers = prepared.roster.team_ids.index(LAKERS)
+    count = SMALL.roster_scenarios
+    assert scenarios.active.shape[0] == count and (scenarios.active.sum(axis=2) >= ON_THE_FLOOR).all()
+    # Each Laker is in uniform in his chance's share of the rosters, to within one of them.
+    shares = scenarios.active[:, lakers].mean(axis=0)
+    for place, player_id in enumerate(prepared.roster.player_ids[lakers]):
+        if player_id:
+            assert abs(shares[place] - chances.get(int(player_id), 1.0)) <= 1 / count
+    # The most common set is given every template it may have and the rest fewer.
+    slots = scenarios.slots[lakers]
+    assert slots.max() == TEMPLATES and slots.min() >= stage2.LEAST_SLOTS
+    # Every game plays one of the rosters, each as often as the others, and a template is edited
+    # once for the run, whichever block draws it first.
+    first = stage2.draw(prepared, 640, SEED, 1)
+    edited = len(prepared.templates)
+    assert edited <= sum(int(one.sum()) for one in scenarios.slots)
+    second = stage2.draw(prepared, 640, SEED, 0)
+    assert len(prepared.templates) <= sum(int(one.sum()) for one in scenarios.slots)
+    again = stage2.prepare(context, SMALL, stand_in())
+    assert stage2.draw(again, 640, SEED, 0).digest() == second.digest()
+    assert stage2.draw(again, 640, SEED, 1).digest() == first.digest()
+    played = np.unique(second.active[:, lakers], axis=0, return_counts=True)[1]
+    assert played.sum() == 640 and edited > 0
 
 
 def test_a_team_with_no_rotation_of_its_own_plays_the_stock_one_fitted_to_its_minutes() -> None:

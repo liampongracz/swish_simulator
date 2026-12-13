@@ -979,5 +979,6 @@ def play(
         fouled_out_at=block.fouled_out_at,
         short_handed=block.short_handed,
         emptied_at=block.emptied_at if block.nights is not None else None,
+        planned=block.nights.planned() if block.nights is not None else None,
         trace=block.trace,
     )
