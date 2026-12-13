@@ -113,9 +113,7 @@ def test_games_drawn_from_the_simulated_ones_land_in_their_ranges_as_often_as_th
     # Every player's average is about stage 1's, and the rotations were looked at.
     apart = [abs(simulated - mine) for mine, _, simulated in walked.minutes]
     assert len(apart) == 40 * 16 and max(apart) < 2.0
-    assert all(
-        len(walked.realism[name][0]) == 80 and len(walked.realism[name][1]) == 320 for name, _ in REALISM
-    )
+    assert all([len(one) for one in walked.realism[name]] == [80, 320, 320] for name, _ in REALISM)
     # The league's figures of the real games are the simulated ones', near enough.
     for name, _words, real_figure, drawn_figure, within in figures_of(walked):
         assert within is not None and abs(real_figure - drawn_figure) < 10 * within, name

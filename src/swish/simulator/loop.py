@@ -163,8 +163,8 @@ class Trace:
     ``swish.simulator.rates.REBOUND_OUTCOMES``, and ``NOBODY`` stands where there is none.
 
     ``fives`` is who was on the floor in each game traced, by step of regulation, game, team and
-    seat, and ``emptied`` and ``closing`` whether each team had its bench emptied and was closing
-    at each, by step, game and team."""
+    seat, and ``planned`` the same in the template each game drew, before its events changed it,
+    where the rotation was drawn."""
 
     columns: tuple[str, ...] = (
         "game", "period", "offense", "start_seconds", "end_seconds", "start_type", "end_type",
@@ -174,6 +174,7 @@ class Trace:
     )  # fmt: skip
     rows: dict[str, list[np.ndarray]] = field(default_factory=dict)
     steps: list[np.ndarray] = field(default_factory=list)
+    planned: np.ndarray | None = None
 
     def add(self, **columns: np.ndarray) -> None:
         for name in self.columns:
@@ -962,6 +963,11 @@ def play(
         possessions.append(block.possessions.copy())
         if period >= QUARTERS:
             alive = alive[block.score[alive, HOME] == block.score[alive, AWAY]]
+    if block.trace is not None and block.nights is not None:
+        nights = block.nights.teams
+        block.trace.planned = np.stack(
+            [night.templates[night.template[:traced]] for night in nights], axis=2
+        ).transpose(1, 0, 2, 3)
     return Simulations(
         game_id=game_id,
         stage=stage,

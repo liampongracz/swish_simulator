@@ -99,7 +99,7 @@ class Simulated:
     # Each player of each game: stage 1's expected minutes, his templates' and his simulated ones.
     minutes: list[tuple[float, float, float]] = field(default_factory=list)
     realism: dict[str, list[list[float]]] = field(
-        default_factory=lambda: {name: [[], []] for name, _ in REALISM}
+        default_factory=lambda: {name: [[], [], []] for name, _ in REALISM}
     )
     coverage: dict[str, list[int]] = field(default_factory=lambda: {stat: [0, 0, 0] for stat in COVERED})
     minutes_coverage: list[int] = field(default_factory=lambda: [0, 0, 0])
@@ -184,10 +184,15 @@ def score_game(
             if team_id not in real_teams:
                 continue
             as_played = realism_of(real_fives[:, real_teams.index(team_id)])
+            planned = trace.planned  # type: ignore[attr-defined]
             for game in range(fives.shape[1]):
                 drawn = realism_of(fives[:, game, team])
                 for name, _ in REALISM:
                     simulated.realism[name][1].append(drawn[name])
+                if planned is not None:
+                    alone = realism_of(planned[:, game, team])
+                    for name, _ in REALISM:
+                        simulated.realism[name][2].append(alone[name])
             for name, _ in REALISM:
                 simulated.realism[name][0].append(as_played[name])
     # The league's figures.

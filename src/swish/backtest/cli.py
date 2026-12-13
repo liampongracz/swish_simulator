@@ -3291,12 +3291,16 @@ def simulator_command(
                 f"{np.abs(mine[:, 2] - mine[:, 0]).mean():>12.2f}"
             )
     typer.echo("")
-    typer.echo("Step S3, realism: each team-game's rotation as played, and as simulated in traced games.")
-    typer.echo(f"  {'':<58}{'Played':>9}{'Simulated':>11}")
+    typer.echo(
+        "Step S3, realism: each team-game's rotation as played, and in traced games as simulated and\n"
+        "in the template each drew, before a close finish, a blowout or fouls changed it."
+    )
+    typer.echo(f"  {'':<58}{'Played':>9}{'Templates':>11}{'Simulated':>11}")
     for name, words in REALISM:
-        real, drawn = walked.realism[name]
+        real, drawn, alone = walked.realism[name]
         if real and drawn:
-            typer.echo(f"  {words:<58}{np.mean(real):>9.2f}{np.mean(drawn):>11.2f}")
+            templates = f"{np.mean(alone):>11.2f}" if alone else f"{'':>11}"
+            typer.echo(f"  {words:<58}{np.mean(real):>9.2f}{templates}{np.mean(drawn):>11.2f}")
 
     typer.echo("")
     typer.echo("The league: step S2's figures over these games, real and simulated.")
