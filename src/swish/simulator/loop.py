@@ -33,7 +33,9 @@ rule over the one before it:
   until the margin closes.
 - *Foul trouble.* A player charged with a foul sits with the chance ``swish.models.foul_trouble``
   gives for which of his fouls it is and the step, from the next step until the step it says he
-  may be back. Nobody is sat for a foul while his team's bench is emptied.
+  may be back. Nobody is sat for a foul while his team's bench is emptied. One who stays on in
+  foul trouble is charged with the five's fouls less often, by its ``caution`` for the fouls he
+  holds, and his teammates more.
 - *Fouled out.* A player with six fouls is done.
 
 A player who sits or is done has his place taken by the first of his stand-ins who is in uniform,
@@ -63,6 +65,14 @@ teammate.
 **The game state.** At stage 2 the score moves the rotation and, through the game state (H1, H2),
 the makes of the team with the ball: by its margin as the chance ends and the half minute it is
 in, as ``swish.models.game_state`` gives it, on every attempt, fouled or not.
+
+**The reconciliation.** A reconciled run (S5, ``swish.simulator.reconcile``) adds one number for
+each team to the log odds of its every attempt going in, beside the game state's, and multiplies
+the length of each of its chances by another, the same in every game of the run.
+
+**The team's night and the game's pace** (step 2.6b) are drawn before the tip, once for each
+simulated game: what each team's night adds to the log odds of its every attempt going in, and
+what the game's pace multiplies the length of every chance by, for both teams.
 
 **What is left for later steps.** Nothing else depends on the clock within a period or on the
 score: the rest is stage 3. A minutes cap entered by hand (B12) is in the
@@ -343,16 +353,22 @@ class _Block:
     def lengths(self, games: np.ndarray) -> np.ndarray:
         """How long the chance starting in each of ``games`` takes, in seconds: one of the
         league's lengths, scaled to the league's count of chances and, with the players' own
-        rates, by the pace of the two teams and of the five with the ball."""
+        rates, by the reconciliation's scale for the team with the ball, the game's pace drawn for
+        it, and the pace of the two teams and of the five with the ball."""
         below = self.rates.lengths_below
         tenths = np.minimum(
             np.searchsorted(below, self.floor.random(games.size), side="right"), len(below) - 1
         )
         seconds: np.ndarray = tenths * (self.rates.scale / TENTHS)
         players = self.players
-        if players is None or players.tempo is None:
+        if players is None:
             return seconds
         offense = self.ball[games]
+        seconds *= players.longer[offense]
+        if self.nights is not None and self.nights.paces is not None:
+            seconds *= self.nights.paces[games]
+        if players.tempo is None:
+            return seconds
         more = np.zeros(games.size)
         for side in (HOME, AWAY):
             rows = np.flatnonzero(offense == side)
@@ -501,6 +517,10 @@ class _Block:
         still be charged one. It gives the place charged, or ``NOBODY`` where none of the five
         could be."""
         strengths = strengths * ~self.closed[games[:, None], team[:, None], five]
+        trouble = self.nights.trouble if self.nights is not None else None
+        if trouble is not None:
+            held = self.box[games[:, None], team[:, None], five, _PF]
+            strengths = strengths * trouble.caution[np.clip(held, 0, FOULS_OUT)]
         charged = strengths.sum(axis=1) > 0
         place = five[np.arange(games.size), _pick(strengths, drawn)]
         self._foul(games[charged], team[charged], place[charged], None if sits is None else sits[charged])
@@ -708,11 +728,15 @@ class _Block:
         goes_in = np.where(
             fouled, laid.through[shooter, zone], laid_out.makes(laid, shooter, against, beside)[each, zone]
         )
+        more_makes = players.more_makes[offense]
+        nightly = self.nights.makes if self.nights is not None else None
+        if nightly is not None:
+            more_makes = more_makes + nightly[games, offense]
         if players.state is not None:
             margins = self.score[games, offense] - self.score[games, defense]
-            goes_in = laid_out.shifted(
-                goes_in, game_state.more_makes(players.state, margins, self.at * STEP_SECONDS)
-            )
+            more_makes = more_makes + game_state.more_makes(players.state, margins, self.at * STEP_SECONDS)
+        if players.state is not None or nightly is not None or players.more_makes.any():
+            goes_in = laid_out.shifted(goes_in, more_makes)
         made = shot & (drawn[:, _P_MAKE] < goes_in)
         missed = shot & ~fouled & ~made
 

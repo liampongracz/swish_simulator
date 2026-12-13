@@ -19,6 +19,14 @@ share against it.
 
 A player's sixth foul puts him out (H4), which is a rule and not a share. ``late_minutes``, as the
 registry has it, is how long before the end a player benched in the fourth quarter comes back.
+
+**Caution.** A player in foul trouble who stays on the floor fouls less. For each number of fouls a
+player can hold, 0 to 5, the feature counts the half-minute steps of regulation players were on the
+floor holding that many and the fouls charged to them then, and sets those fouls against what each
+player's own rate over all his steps would give: ``charged_holding_<n>``. Each is pulled toward 1
+by ``CAUTION_K`` fouls. Measured against the player's own rate, a foul-prone player isn't taken
+for a careful one, and a night on which he fouls more than his own rate leans the other way, so a
+number is if anything nearer 1 than the truth.
 """
 
 from collections import defaultdict
@@ -46,6 +54,10 @@ MINUTES_LEFT_BANDS = (0.0, 3.0, 6.0)
 # The number the model is handed with the table: a player benched in the fourth quarter comes back
 # with this many minutes left.
 LATE_MINUTES = "late_minutes"
+# How often a player holding some number of fouls is charged with another, against his own rate.
+CHARGED_HOLDING = "charged_holding"
+# Each is pulled toward 1 by this many fouls.
+CAUTION_K = 25.0
 
 # A foul's cell: which of the player's it was less one, the period less one, and the band of the
 # minutes left in the period.
@@ -107,6 +119,66 @@ def fouls_counted(
     return found
 
 
+def charged_name(held: int) -> str:
+    """The name of the value for a player holding ``held`` fouls."""
+    return f"{CHARGED_HOLDING}_{held}"
+
+
+def held_counted(
+    fives: Sequence[Sequence[int]], fouls: Sequence[tuple[int, float, int]]
+) -> dict[int, tuple[list[int], list[int]]]:
+    """One team's game, by player: the steps of regulation he was on the floor holding each number
+    of fouls, 0 to 5, and the fouls charged to him holding each. ``fouls`` are the team's personal
+    fouls in the order they were called, as ``fouls_counted`` takes them.
+
+    A step counts for the fouls he held as it began. A foul counts where he was on the floor at its
+    step or the one before, as ``fouls_counted`` has it, and overtime's aren't counted.
+    """
+    steps_of: defaultdict[int, list[int]] = defaultdict(list)
+    charged: defaultdict[int, list[int]] = defaultdict(lambda: [0] * FOULS_OUT)
+    so_far: defaultdict[int, int] = defaultdict(int)
+    for period, elapsed, player_id in fouls:
+        so_far[player_id] += 1
+        if not 1 <= period <= PERIODS or so_far[player_id] > FOULS_OUT:
+            continue
+        step = step_of(period, elapsed)
+        steps_of[player_id].append(step)
+        if player_id in fives[step] or (step > 0 and player_id in fives[step - 1]):
+            charged[player_id][so_far[player_id] - 1] += 1
+    found: dict[int, tuple[list[int], list[int]]] = {}
+    players = {player_id for five in fives for player_id in five}
+    for player_id in sorted(players):
+        on = [0] * FOULS_OUT
+        called = sorted(steps_of.get(player_id, []))
+        held = 0
+        for step, five in enumerate(fives):
+            while held < len(called) and called[held] < step:
+                held += 1
+            if player_id in five and held < FOULS_OUT:
+                on[held] += 1
+        found[player_id] = (on, charged.get(player_id, [0] * FOULS_OUT))
+    return found
+
+
+def caution_of(by_player: dict[int, tuple[list[int], list[int]]]) -> list[tuple[float, float]]:
+    """For each number of fouls held, 0 to 5: the fouls charged to players holding it over what
+    each player's own rate over all his steps gives, pulled toward 1 by ``CAUTION_K``, and what
+    was expected."""
+    expected, happened = [0.0] * FOULS_OUT, [0.0] * FOULS_OUT
+    for on, charged in by_player.values():
+        steps = sum(on)
+        if not steps:
+            continue
+        rate = sum(charged) / steps
+        for held in range(FOULS_OUT):
+            expected[held] += on[held] * rate
+            happened[held] += charged[held]
+    return [
+        (round((did + CAUTION_K) / (given + CAUTION_K), fits.DECIMALS), round(given, fits.DECIMALS))
+        for did, given in zip(happened, expected, strict=True)
+    ]
+
+
 def trouble_table(counted: dict[Cell, tuple[int, int]], k: float) -> FoulTrouble:
     """The table from what was counted in each cell: how many fouls, and after how many of them
     the player sat."""
@@ -136,8 +208,9 @@ def trouble_table(counted: dict[Cell, tuple[int, int]], k: float) -> FoulTrouble
     return FoulTrouble(WITHIN, MINUTES_LEFT_BANDS, tuple(sat), tuple(fouls), overall)
 
 
-def _count_fouls(asked: Asked) -> dict[Cell, tuple[int, int]]:
-    """The league's fouls in the games a fit reads, and after how many the player sat, by cell."""
+def _count_fouls(asked: Asked) -> tuple[dict[Cell, tuple[int, int]], list[tuple[float, float]]]:
+    """The league's fouls in the games a fit reads, and after how many the player sat, by cell,
+    with the caution of players holding each number of fouls."""
     season = asked.game.season
     parameters = [season - SEASONS + 1, season, refit_day(asked.cutoff), REGULATION_SECONDS]
     called: defaultdict[tuple[str, int], list[tuple[int, float, int]]] = defaultdict(list)
@@ -150,6 +223,9 @@ def _count_fouls(asked: Asked) -> dict[Cell, tuple[int, int]]:
         stints[game_id, int(home)].append((float(start), float(end), home_five))
         stints[game_id, int(away)].append((float(start), float(end), away_five))
     counted: defaultdict[Cell, list[int]] = defaultdict(lambda: [0, 0])
+    by_player: defaultdict[int, tuple[list[int], list[int]]] = defaultdict(
+        lambda: ([0] * FOULS_OUT, [0] * FOULS_OUT)
+    )
     for key, fouls in called.items():
         fives = on_the_grid(stints.get(key, []))
         if fives is None:
@@ -158,7 +234,13 @@ def _count_fouls(asked: Asked) -> dict[Cell, tuple[int, int]]:
             cell = counted[cell_of(number, step)]
             cell[0] += 1
             cell[1] += sat
-    return {cell: (fouls, sat) for cell, (fouls, sat) in sorted(counted.items())}
+        for player_id, (on, charged) in held_counted(fives, fouls).items():
+            kept = by_player[player_id]
+            for held in range(FOULS_OUT):
+                kept[0][held] += on[held]
+                kept[1][held] += charged[held]
+    table = {cell: (fouls, sat) for cell, (fouls, sat) in sorted(counted.items())}
+    return table, caution_of(dict(by_player))
 
 
 @feature("E6", tuned=(LATE_MINUTES,))
@@ -170,9 +252,17 @@ def foul_trouble_policy(asked: Asked) -> Iterator[Value | Given]:
     was, the period and the minutes left in it. No table is given before the league has a foul to
     count. With it is ``late_minutes``, as the registry has it: how long before the end a player
     benched in the fourth quarter comes back.
+
+    For a player holding each number of fouls, 0 to 5, ``charged_holding_<n>`` is how often he is
+    charged with another against his own rate, with what his own rate gave as its sample: below 1
+    where players in foul trouble foul less. They are given once the league has a foul counted.
     """
     yield asked.value(LATE_MINUTES, asked.tuned(LATE_MINUTES))
     k = fits.penalty_of(asked)
-    counted = asked.known.weekly(("foul trouble", asked.game.season), lambda: _count_fouls(asked))
+    counted, caution = asked.known.weekly(
+        ("foul trouble and caution", asked.game.season), lambda: _count_fouls(asked)
+    )
     if counted:
         yield asked.table(trouble_table(counted, k))
+        for held, (ratio, expected) in enumerate(caution):
+            yield asked.value(charged_name(held), ratio, sample=expected)

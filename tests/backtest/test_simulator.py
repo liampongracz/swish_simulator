@@ -17,13 +17,16 @@ from swish.backtest.simulator import (
     event_words,
     figures_of,
     in_middle,
+    nights_asked,
     placed,
     ranged_of,
     realism_of,
+    reconciled_row,
     score_facts,
     score_game,
     score_without,
     walk_simulator,
+    weights_asked,
     write_team_games,
 )
 from swish.cli import app
@@ -33,7 +36,15 @@ from swish.features import read_registry
 from swish.simulator import stage2
 from swish.simulator.output import Simulations
 from swish.simulator.rates import stand_in
-from swish.simulator.record import BENCHING, CLOSING, FOUL_TROUBLE, GAME_STATE, RunSettings
+from swish.simulator.record import (
+    BENCHING,
+    CLOSING,
+    FOUL_TROUBLE,
+    GAME_STATE,
+    NIGHTS,
+    RECONCILIATION,
+    RunSettings,
+)
 from swish.simulator.rotation import AWAY, HOME, REGULATION_STEPS
 from tests.backtest.test_baseline import run
 from tests.features.helpers import repo_registry
@@ -165,7 +176,7 @@ def test_a_walk_of_dates_with_no_game_plays_none(paths: Paths) -> None:
     run("db", "copy")
     shown = run("backtest", "simulator", "--from", "2024-11-01", "--to", "2024-11-03", code=1)
     assert shown.startswith("Played 0 games on 0 dates, 2024-11-01 to 2024-11-03, 100 times each at stage 2")
-    assert "--sims and --every are 1 or more" in run(
+    assert "--sims, --every and --pilot are 1 or more" in run(
         "backtest", "simulator", "--from", "2024-11-01", "--to", "2024-11-03", "--sims", "0", code=1
     )
 
@@ -207,3 +218,94 @@ def test_real_margins_and_totals_drawn_like_the_simulated_land_in_their_ranges()
         assert miss == pytest.approx(getattr(ranged[0], f"{name}_spread"), rel=0.25), name
     assert all(0.0 <= one.blowouts <= 1.0 for one in ranged)
     assert ranged[0].margin_spread == pytest.approx(float(np.std(sims.margin)))
+
+
+# The reconciliation (S5) and the team's night and the game's pace (2.6b).
+
+
+def written(bottom: float, top: float, pace: float = 98.0) -> dict[str, Any]:
+    """A run record's reconciliation, the home team rated ``bottom`` and ``top`` and the visitors 4
+    lower in each."""
+    figures = {
+        "bottom_up": {"home": bottom, "away": bottom - 4, "pace": pace},
+        "top_down": {"home": top, "away": top - 4, "pace": pace + 2},
+    }
+    return {**figures, "target": figures["bottom_up"], "landed": figures["bottom_up"]}
+
+
+def test_a_reconciled_games_forecasts_are_set_beside_what_happened() -> None:
+    # The home team scores 110 on 100 possessions, the visitors 99 on 98.
+    box = [("g", 1, True, 4, 110, 100.0), ("g", 2, False, 4, 99, 98.0)]
+    row = reconciled_row(date(2025, 1, 2), written(110.0, 114.0), box)
+    assert row is not None
+    assert row["real_home"] == pytest.approx(110.0) and row["real_away"] == pytest.approx(99 / 0.98)
+    assert row["real_pace"] == 99.0 and row["top_down_pace"] == 100.0 and row["bottom_up_away"] == 106.0
+    assert reconciled_row(date(2025, 1, 2), written(110.0, 114.0), box[:1]) is None
+    assert reconciled_row(date(2025, 1, 2), {"bottom_up": {}}, box) is None
+
+
+def test_the_weight_asked_for_puts_the_blend_nearest_what_happened() -> None:
+    random = np.random.default_rng(5)
+    rows = []
+    for day in range(60):
+        bottom, top = 110 + random.normal(0, 2), 110 + random.normal(0, 4)
+        # What happens is 70% of the way from the bottom-up figure to the top-down one, with noise.
+        real = bottom + 0.7 * (top - bottom) + random.normal(0, 1)
+        row = reconciled_row(
+            date(2025, 1, 1 + day % 28),
+            written(bottom, top),
+            [("g", 1, True, 4, real, 100.0), ("g", 2, False, 4, real - 4, 100.0)],
+        )
+        assert row is not None
+        rows.append(row)
+    asked = weights_asked(rows, np.random.default_rng(1), resamples=200)
+    assert asked["rate"].weight == pytest.approx(0.7, abs=0.05)
+    assert asked["rate"].low < asked["rate"].weight < asked["rate"].high and asked["rate"].count == 120
+    # The real pace is the top-down one every time, 100 possessions: a weight of 1.
+    assert asked["pace"].weight == pytest.approx(1.0)
+    assert weights_asked([], random) == {}
+
+
+def test_the_team_night_and_the_game_pace_are_sized_from_what_the_simulated_games_leave_over() -> None:
+    random = np.random.default_rng(3)
+    team_games = []
+    for game in range(400):
+        # Real points miss their averages by 12 and the simulated games vary by 10 around them, so
+        # a night of the root of 144 less 100 is asked for, on top of the run's 2. With 100
+        # possessions a game, a point a game is a point for each 100 possessions.
+        shared = random.normal(0, 0.03)
+        for is_home in (True, False):
+            team_games.append(
+                {
+                    "game_id": str(game),
+                    "is_home": is_home,
+                    "points": 110 + random.normal(0, 12),
+                    "points_mean": 110.0,
+                    "points_var": 100.0,
+                    "possessions": 100 * np.exp(shared + random.normal(0, 0.01)),
+                    "possessions_mean": 100.0,
+                    "possessions_var": 1.0,
+                    "points_link": 0.2,
+                }
+            )
+    asked = nights_asked(team_games, 2.0, 0.0)
+    assert asked is not None and asked.team_games == 800
+    assert asked.missed == pytest.approx(12, rel=0.08) and asked.within == pytest.approx(10.0)
+    assert asked.team_night == pytest.approx(np.sqrt(4 + asked.missed**2 - 100))
+    # Possessions miss by about 3.2% and vary 1%: a game's pace of about 3%.
+    assert asked.game_pace == pytest.approx(0.03, abs=0.005)
+    assert abs(asked.link) < 0.15 and asked.simulated_link == pytest.approx(0.2)
+    assert nights_asked([], 0.0, 0.0) is None
+
+
+def test_the_reconciliation_and_the_nights_are_switched_off_by_the_check() -> None:
+    settings = RunSettings(stage=2)
+    # The nights are switched only where either is drawn.
+    assert NIGHTS not in event_words(
+        CONFIG.model_copy(update={"team_night_spread": 0.0, "game_pace_spread": 0.0})
+    )
+    words = event_words(CONFIG.model_copy(update={"game_pace_spread": 0.03}))
+    assert words[RECONCILIATION] == "No reconcile" and words[NIGHTS] == "No nights"
+    for switch in (RECONCILIATION, NIGHTS):
+        flipped, config = _flipped(switch, settings, CONFIG)
+        assert flipped.layers_off == (switch,) and config == CONFIG

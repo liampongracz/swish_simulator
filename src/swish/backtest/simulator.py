@@ -29,6 +29,10 @@ with the league's rates of the season before for what no model of a player gives
 - **The team-games.** For each team of each game, its real points and possessions beside the
   simulated mean and variance of each and of its points for each 100 possessions, which is what the
   team's night and the game's pace of step 2.6b are sized from.
+- **The reconciliation (S5).** For each game, the bottom-up, top-down, target and landed scoring
+  rates and pace its run recorded, beside what happened, and the weights those games ask for: what
+  the walk-forward regression of the design fits, of what happened less the bottom-up figure on the
+  top-down less the bottom-up.
 """
 
 import csv
@@ -53,8 +57,17 @@ from swish.models import player_minutes, team_scores
 from swish.simulator import RunSettings, Simulations, simulate
 from swish.simulator.league import FIGURES, box_scores, box_totals, count_rates, games_of, totals_of
 from swish.simulator.rates import LeagueRates
-from swish.simulator.record import BACKTEST, BENCHING, CLOSING, FOUL_TROUBLE, GAME_STATE, SWITCHES
-from swish.simulator.rotation import FOULS_OUT, REGULATION_STEPS, STEP_SECONDS, replayed
+from swish.simulator.record import (
+    BACKTEST,
+    BENCHING,
+    CLOSING,
+    FOUL_TROUBLE,
+    GAME_STATE,
+    NIGHTS,
+    RECONCILIATION,
+    SWITCHES,
+)
+from swish.simulator.rotation import AWAY, FOULS_OUT, HOME, REGULATION_STEPS, STEP_SECONDS, replayed
 
 # The statistics whose ranges are covered, by their names in the simulated lines and in the real
 # results' order after the seconds.
@@ -67,11 +80,19 @@ ALL_IN = "all_in"
 
 
 def event_words(config: SimulatorSettings) -> dict[str, str]:
-    """The game state and the game's events as the season check names them when it plays the
-    games with each switched the other way: off, or for foul trouble, on for every foul where the
-    settings sit a player for none."""
+    """The switches the season check plays the games with, each switched the other way, and its
+    name for each: off, or for foul trouble, on for every foul where the settings sit a player for
+    none. The team's night and the game's pace are switched only where either is drawn."""
     fouls = "No fouls" if config.foul_trouble_from < FOULS_OUT else "All fouls"
-    return {GAME_STATE: "No state", CLOSING: "No closing", BENCHING: "No benching", FOUL_TROUBLE: fouls}
+    nights = {NIGHTS: "No nights"} if config.team_night_spread > 0 or config.game_pace_spread > 0 else {}
+    return {
+        RECONCILIATION: "No reconcile",
+        **nights,
+        GAME_STATE: "No state",
+        CLOSING: "No closing",
+        BENCHING: "No benching",
+        FOUL_TROUBLE: fouls,
+    }
 
 
 def _flipped(
@@ -180,6 +201,10 @@ class Simulated:
     ranged: dict[str, list[Ranged]] = field(
         default_factory=lambda: {variant: [] for variant in (ALL_IN, *SWITCHES)}
     )
+    # Each reconciled game's figures, as ``reconciled_row`` gives them: the date, and for each of the
+    # bottom-up, top-down, target, landed and real forecasts, the home and visiting teams' points
+    # for each 100 possessions and the possessions a team has.
+    reconciled: list[dict[str, Any]] = field(default_factory=list)
     stocked: int = 0
     skipped: Counter[str] = field(default_factory=Counter)
     first_skip: dict[str, str] = field(default_factory=dict)
@@ -198,6 +223,153 @@ def ranged_of(sims: Simulations, margin: float, total: float, random: np.random.
         total_spread=float(totals.std()),
         total_at=placed(total, totals, float(random.random())),
         blowouts=float((np.abs(margins) >= DECIDED_BY).mean()),
+    )
+
+
+# The forecasts of a reconciled game, in the record's words, and the real one.
+FORECASTS = ("bottom_up", "top_down", "target", "landed")
+REAL = "real"
+
+
+def reconciled_row(game_date: date, written: dict[str, Any], box: Sequence[tuple]) -> dict[str, Any] | None:
+    """One game's reconciliation, as the run record wrote it, beside what happened: each team's
+    points for each 100 possessions and the possessions a team had. None where the box score lacks
+    a team or its possessions."""
+    real = {bool(line[2]): (float(line[4] or 0), float(line[5] or 0)) for line in box}
+    if len(real) < 2 or not all(possessions > 0 for _, possessions in real.values()):
+        return None
+    row: dict[str, Any] = {"date": game_date}
+    for name in FORECASTS:
+        figures = written.get(name)
+        if not isinstance(figures, dict) or not {"home", "away", "pace"} <= set(figures):
+            return None
+        row.update({f"{name}_{key}": float(figures[key]) for key in ("home", "away", "pace")})
+    (home, home_possessions), (away, away_possessions) = real[True], real[False]
+    row.update(
+        {
+            f"{REAL}_home": 100 * home / home_possessions,
+            f"{REAL}_away": 100 * away / away_possessions,
+            f"{REAL}_pace": (home_possessions + away_possessions) / 2,
+        }
+    )
+    return row
+
+
+@dataclass(frozen=True)
+class Asked:
+    """The weight a walk's games ask for, with the middle 90 percent of it over resamples of the
+    dates, and how many forecasts it is fitted on."""
+
+    weight: float
+    low: float
+    high: float
+    count: int
+
+
+def _weight(real: np.ndarray, bottom: np.ndarray, top: np.ndarray) -> float:
+    """The weight that puts a blend of the two forecasts nearest what happened, by squares: real
+    less bottom-up, regressed on top-down less bottom-up with no constant."""
+    apart = top - bottom
+    scale = float(apart @ apart)
+    return float(apart @ (real - bottom)) / scale if scale > 0 else 0.0
+
+
+def weights_asked(
+    rows: Sequence[dict[str, Any]], random: np.random.Generator, resamples: int = 1000
+) -> dict[str, Asked]:
+    """The weights the reconciled games ask for, by ``rate`` and ``pace``: of the scoring rates, the
+    two teams' of each game counted apart, and of the pace. The middle 90 percent is over the walk's
+    dates drawn again with replacement, ``resamples`` times."""
+    if not rows:
+        return {}
+    dates = np.array([row["date"] for row in rows])
+    unique, at = np.unique(dates, return_inverse=True)
+    by_date = [np.flatnonzero(at == one) for one in range(len(unique))]
+
+    def columns(chosen: np.ndarray) -> dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]]:
+        picked = [rows[int(one)] for one in chosen]
+        found: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+        for name, keys in (("rate", ("home", "away")), ("pace", ("pace",))):
+            found[name] = tuple(  # type: ignore[assignment]
+                np.array([row[f"{source}_{key}"] for row in picked for key in keys])
+                for source in (REAL, "bottom_up", "top_down")
+            )
+        return found
+
+    whole = columns(np.arange(len(rows)))
+    drawn: dict[str, list[float]] = {name: [] for name in whole}
+    for _ in range(resamples):
+        chosen = np.concatenate([by_date[int(one)] for one in random.integers(0, len(by_date), len(by_date))])
+        for name, (real, bottom, top) in columns(chosen).items():
+            drawn[name].append(_weight(real, bottom, top))
+    asked = {}
+    for name, (real, bottom, top) in whole.items():
+        low, high = np.quantile(drawn[name], [0.05, 0.95])
+        asked[name] = Asked(_weight(real, bottom, top), float(low), float(high), len(real))
+    return asked
+
+
+@dataclass(frozen=True)
+class NightsAsked:
+    """Step 2.6b's sizes the team-games of a walk ask for, with what they are made of. In points a
+    game: ``missed``, the root of the mean square of each team's real points less its simulated
+    average, and ``within``, the root of the simulated games' own variance. In shares of a team's
+    possessions: ``pace_missed`` and ``pace_within`` the same of the possessions. ``team_night``, in
+    points for each 100 possessions, and ``game_pace``, as a share, are the spreads the settings
+    should hold for the two to be equal, from what the run's settings held. ``link`` is how the two
+    teams' real points fall from their simulated averages together, as a correlation, and
+    ``simulated_link`` how their simulated points move together."""
+
+    missed: float
+    within: float
+    team_night: float
+    pace_missed: float
+    pace_within: float
+    game_pace: float
+    link: float
+    simulated_link: float
+    team_games: int
+
+
+def nights_asked(team_games: Sequence[dict[str, Any]], night: float, pace: float) -> NightsAsked | None:
+    """The team's night and the game's pace a walk's team-games ask for, given the spreads the run's
+    settings held, ``night`` in points for each 100 possessions and ``pace`` as a share.
+
+    A spread is sized so that the simulated games vary as much as the real results miss their
+    averages: what is missed beyond the simulated games' own variance is the layer's. The team's
+    night is sized on a team's points, the scoring the design names and what the margin and the
+    total are made of, and not on its points for each 100 possessions: in the real games a team's
+    rating and its possessions miss in opposite directions, which the simulated games don't, so
+    the rating's miss asks for more than the points need. None where the team-games have no
+    possessions.
+    """
+    rows = [row for row in team_games if row["possessions"] > 0 and row["possessions_mean"] > 0]
+    if not rows:
+        return None
+    apart = np.array([row["points"] - row["points_mean"] for row in rows])
+    missed = float(np.mean(np.square(apart)))
+    within = float(np.mean([row["points_var"] for row in rows]))
+    per_100 = 100 / float(np.mean([row["possessions_mean"] for row in rows]))
+    drawn = night / per_100
+    shares = np.log(np.array([row["possessions"] / row["possessions_mean"] for row in rows]))
+    pace_within = float(np.mean([row["possessions_var"] / row["possessions_mean"] ** 2 for row in rows]))
+    pace_missed = float(np.mean(np.square(shares)))
+    by_game: defaultdict[str, dict[bool, float]] = defaultdict(dict)
+    for row, missed_by in zip(rows, apart, strict=True):
+        by_game[row["game_id"]][bool(row["is_home"])] = float(missed_by)
+    pairs = np.array([(both[True], both[False]) for both in by_game.values() if len(both) == 2])
+    link = float(np.corrcoef(pairs.T)[0, 1]) if len(pairs) > 2 else float("nan")
+    simulated = [row["points_link"] for row in rows if "points_link" in row and row["is_home"]]
+    return NightsAsked(
+        missed=float(np.sqrt(missed)),
+        within=float(np.sqrt(within)),
+        team_night=float(np.sqrt(max(drawn**2 + missed - within, 0.0))) * per_100,
+        pace_missed=float(np.sqrt(pace_missed)),
+        pace_within=float(np.sqrt(pace_within)),
+        game_pace=float(np.sqrt(max(pace**2 + pace_missed - pace_within, 0.0))),
+        link=link,
+        simulated_link=float(np.nanmean(simulated)) if simulated else float("nan"),
+        team_games=len(rows),
     )
 
 
@@ -402,6 +574,9 @@ def score_game(
                 "possessions_var": float(possessions[:, team].var()),
                 "rating_mean": float(rating[:, team].mean()),
                 "rating_var": float(rating[:, team].var()),
+                "points_link": float(np.corrcoef(points[:, HOME], points[:, AWAY])[0, 1])
+                if points[:, HOME].std() > 0 and points[:, AWAY].std() > 0
+                else 0.0,
             }
         )
 
@@ -510,6 +685,11 @@ def walk_simulator(
                         (scores.margin, scores.total) if scores is not None else None,
                         random,
                     )
+                    written = made.record.checks.get("reconciliation")
+                    if isinstance(written, dict):
+                        forecasts = reconciled_row(game_date, written, boxes.get(game_id, []))
+                        if forecasts is not None:
+                            simulated.reconciled.append(forecasts)
                     real = {bool(line[2]): float(line[4] or 0) for line in boxes.get(game_id, [])}
                     score_facts(
                         simulated,
@@ -521,7 +701,7 @@ def walk_simulator(
                     if both is not None:
                         simulated.ranged[ALL_IN].append(ranged_of(made.simulations, *both, random))
                     settings = RunSettings(stage=2, sims=sims, traced=traced, run_type=BACKTEST)
-                    for event in SWITCHES if events else ():
+                    for event in event_words(config) if events else ():
                         flipped, flipped_config = _flipped(event, settings, config)
                         without = simulate(context, flipped, flipped_config, league=leagues[season - 1])
                         score_without(simulated, event, without.simulations, expected, plans.get(game_id))

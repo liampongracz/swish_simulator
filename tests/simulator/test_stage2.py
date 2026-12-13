@@ -23,7 +23,16 @@ from swish.simulator.errors import SimulatorError
 from swish.simulator.output import Simulations
 from swish.simulator.players import Players, ids_of, players_of
 from swish.simulator.rates import stand_in
-from swish.simulator.record import BENCHING, DRAWN, EVENTS, FOUL_TROUBLE, GAME_STATE, PLAYERS, RunSettings
+from swish.simulator.record import (
+    BENCHING,
+    DRAWN,
+    EVENTS,
+    FOUL_TROUBLE,
+    GAME_STATE,
+    NIGHTS,
+    PLAYERS,
+    RunSettings,
+)
 from swish.simulator.rotation import (
     AWAY,
     HOME,
@@ -310,6 +319,22 @@ def test_foul_trouble_takes_minutes_from_the_players_who_foul() -> None:
     assert fouls.max() <= 6
 
 
+def test_a_player_in_foul_trouble_is_charged_less_and_fouls_out_less() -> None:
+    never = np.zeros((7, REGULATION_STEPS))
+    back = np.full(REGULATION_STEPS, REGULATION_STEPS)
+    careless = played(nights(400, trouble=Trouble(never, back)), 400)
+    careful = played(
+        nights(400, trouble=Trouble(never, back, np.array([1.0, 1.0, 1.0, 0.5, 0.2, 0.1, 1.0]))), 400
+    )
+    assert all_passed(check(careful))
+    assert careless.fouled_out_at is not None and careful.fouled_out_at is not None
+    out = [int((np.asarray(sims.fouled_out_at) >= 0).sum()) for sims in (careless, careful)]
+    assert out[1] < 0.6 * out[0]
+    # The five's fouls are as many: those a careful player isn't charged with go to his teammates.
+    fouls = [float(sims.stat("pf").sum()) for sims in (careless, careful)]
+    assert fouls[1] == pytest.approx(fouls[0], rel=0.03)
+
+
 def test_nights_that_dont_fit_the_block_are_refused() -> None:
     drawn = nights(10)
     with pytest.raises(SimulatorError, match="fewer than five"):
@@ -462,8 +487,56 @@ def test_a_player_is_sat_for_his_fouls_only_from_the_foul_the_settings_say() -> 
     assert not fifth.chances[:5].any() and fifth.chances[5].any()
     every = stage2.prepare(context, CONFIG.model_copy(update={"foul_trouble_from": 2}), stand_in()).trouble
     assert every is not None and every.chances[2].any() and every.chances[5].any()
-    assert (
-        stage2.prepare(context, CONFIG.model_copy(update={"foul_trouble_from": 6}), stand_in()).trouble
-        is None
-    )
+    # From the sixth, nobody is sat, and a player in foul trouble is still careful.
+    sixth = stage2.prepare(context, CONFIG.model_copy(update={"foul_trouble_from": 6}), stand_in()).trouble
+    assert sixth is not None and not sixth.chances.any()
     assert stage2.prepare(context, CONFIG, stand_in(), off=(FOUL_TROUBLE,)).trouble is None
+
+
+# The team's night and the game's pace (step 2.6b).
+
+
+def test_the_team_night_and_the_game_pace_are_drawn_for_each_game_when_the_settings_size_them() -> None:
+    context = stage_2_context()
+    plain = stage2.prepare(context, CONFIG, stand_in())
+    assert plain.night_spread == 0.0 and plain.pace_spread == 0.0
+    nothing = stage2.nights_of(plain, 50, SEED, 0)
+    assert nothing.makes is None and nothing.paces is None
+    sized = CONFIG.model_copy(update={"team_night_spread": 4.4, "game_pace_spread": 0.03})
+    prepared = stage2.prepare(context, sized, stand_in())
+    # 4.4 points for each 100 possessions at 0.44 points a possession for each 1 of log odds.
+    assert prepared.night_spread == pytest.approx(0.1) and prepared.pace_spread == 0.03
+    drawn = stage2.nights_of(prepared, 2000, SEED, 0)
+    assert drawn.makes is not None and drawn.paces is not None
+    assert drawn.makes.shape == (2000, 2) and drawn.paces.shape == (2000,)
+    assert float(drawn.makes.std()) == pytest.approx(0.1, rel=0.1)
+    assert float(np.log(drawn.paces).std()) == pytest.approx(0.03, rel=0.1)
+    # The two teams' nights are drawn by themselves.
+    assert abs(float(np.corrcoef(drawn.makes.T)[0, 1])) < 0.1
+    assert stage2.prepare(context, sized, stand_in(), off=(NIGHTS,)).night_spread == 0.0
+
+
+def test_a_teams_night_widens_its_scoring_and_the_games_pace_moves_both_teams_together() -> None:
+    wide = SMALL.model_copy(update={"team_night_spread": 12.0, "sims": 600, "reconcile_sims": 100})
+    paced = SMALL.model_copy(update={"game_pace_spread": 0.1, "sims": 600, "reconcile_sims": 100})
+    plain = SMALL.model_copy(update={"sims": 600, "reconcile_sims": 100})
+    context = stage_2_context()
+
+    def played_with(config: Any, **settings: Any) -> Simulations:
+        made = simulate(context, RunSettings(stage=2, **settings), config, league=stand_in())
+        assert made.record.checks_passed, made.record.checks
+        return made.simulations
+
+    calm, nightly, quick = played_with(plain), played_with(wide), played_with(paced)
+    spread = [float(sims.points[:, HOME].std()) for sims in (calm, nightly)]
+    assert spread[1] > 1.1 * spread[0]
+    totals = [float(sims.points.sum(axis=1).mean()) for sims in (calm, nightly)]
+    assert totals[1] == pytest.approx(totals[0], rel=0.03)
+    # The game's pace is shared: the two teams' possessions, and so their points, move together.
+    assert calm.possessions is not None and quick.possessions is not None
+    possessions = [np.asarray(sims.possessions).sum(axis=2)[:, HOME].astype(float) for sims in (calm, quick)]
+    assert possessions[1].std() > 2 * possessions[0].std()
+    link = [float(np.corrcoef(sims.points.T.astype(float))[0, 1]) for sims in (calm, quick)]
+    assert link[1] > link[0] + 0.1
+    # Switched off, a run draws neither.
+    assert played_with(wide, layers_off=(NIGHTS,)).digest() == calm.digest()

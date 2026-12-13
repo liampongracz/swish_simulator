@@ -121,7 +121,10 @@ _CARVES = 24
 # 2024-25 the starting five played together 8.40 minutes a game in the templates fitted with no
 # preference, and 8.78 with those spells only moved last, against 12.79 as played: the fit still
 # opened a third of second halves with another five on made-up games, and a player new to a template
-# was given the end of a starter's opening stint. With the opening stints kept, 11.86.
+# was given the end of a starter's opening stint. With the opening stints kept, 11.86. The starting
+# five's stretches together later in a half are moved last of all: on two weeks of 2024-25, 12.37
+# minutes a game against 11.95 without and 12.60 as played (docs/decisions, the starting five
+# together).
 _OPENINGS = (0, STEPS // 2)
 
 Scores = tuple[float, ...]
@@ -430,13 +433,32 @@ def _kept(seats: Sequence[Seat]) -> list[bool]:
     return kept
 
 
-def _moved(seats: list[Seat], over: dict[int, int], floor: list[set[int]], kept: Sequence[bool]) -> None:
+def _together(seats: Sequence[Seat]) -> list[bool]:
+    """The steps tonight's starting five are on the floor together, as late in the second and
+    fourth quarters: none where one of them is a role nobody plays tonight."""
+    fives: list[set[int]] = [set() for _ in range(STEPS)]
+    for seat in seats:
+        for player_id, start, stop in seat:
+            for step in range(start, stop):
+                fives[step].add(player_id)
+    if any(player_id < 0 for player_id in fives[0]):
+        return [False] * STEPS
+    return [five == fives[0] for five in fives]
+
+
+def _moved(
+    seats: list[Seat],
+    over: dict[int, int],
+    floor: list[set[int]],
+    kept: Sequence[bool],
+    together: Sequence[bool],
+) -> None:
     """Move the substitutions a step at a time, the widest gap first, until none has two players
-    ``_APART`` steps apart or more. No step of a half's opening stint (``kept``) changes hands,
-    and a substitution that ends a spell begun as a half opened, or is made as a half opens, is
-    moved only where no other can be."""
+    ``_APART`` steps apart or more. No step of a half's opening stint (``kept``) changes hands. A
+    step the starting five play together (``together``) changes hands only where no other can,
+    and then a substitution that ends a spell begun as a half opened, or is made as a half opens."""
     while True:
-        best: tuple[bool, int, int, int] | None = None
+        best: tuple[bool, bool, int, int, int] | None = None
         move: tuple[Seat, int, bool] | None = None
         for seat in seats:
             for place in range(len(seat) - 1):
@@ -447,9 +469,9 @@ def _moved(seats: list[Seat], over: dict[int, int], floor: list[set[int]], kept:
                 # The first is further over, and the second comes on a step sooner. Or the second
                 # is, and the first stays a step longer. Neither can be in two seats at once.
                 if gap >= _APART and second[0] not in floor[edge - 1] and not kept[edge - 1]:
-                    found = (elsewhere, gap, first[2] - first[1], -edge)
+                    found = (not together[edge - 1], elsewhere, gap, first[2] - first[1], -edge)
                 elif -gap >= _APART and first[0] not in floor[edge] and not kept[edge]:
-                    found = (elsewhere, -gap, second[2] - second[1], -edge)
+                    found = (not together[edge], elsewhere, -gap, second[2] - second[1], -edge)
                 else:
                     continue
                 if best is None or found > best:
@@ -522,7 +544,8 @@ def _carved(
 
 def _fitted(seats: list[Seat], budget: Mapping[int, int], kept: Sequence[bool]) -> None:
     """Lengthen and shorten the spells until each player is on the floor for his budget of steps,
-    as near as can be, leaving the ``kept`` steps as they are. A player with no budget is to play
+    as near as can be, leaving the ``kept`` steps as they are and the starting five's stretches
+    together as long as can be. A player with no budget is to play
     none. Where no substitution is left to move and two players are still apart, one is made
     between them."""
     played = _steps(seats)
@@ -534,8 +557,9 @@ def _fitted(seats: list[Seat], budget: Mapping[int, int], kept: Sequence[bool]) 
         for player_id, start, stop in seat:
             for step in range(start, stop):
                 floor[step].add(player_id)
+    together = _together(seats)
     for _ in range(_CARVES):
-        _moved(seats, over, floor, kept)
+        _moved(seats, over, floor, kept, together)
         givers = sorted(over, key=lambda p: (-over[p], p))
         takers = sorted(budget, key=lambda p: (over[p], p))
         made = next(

@@ -6,13 +6,15 @@ The run steps, the three stages, run files and the run checks.
 - May import from: common, db, features, models and overrides.
 - Reads nothing from the market schema, and no view or macro built on it. The models never see betting lines, and `tests/test_market_wall.py` holds that.
 
-**Status:** build steps S1 to S4 of the Simulator tab. A run has its inputs, its outputs, its
+**Status:** build steps S1 to S5 of the Simulator tab. A run has its inputs, its outputs, its
 record, its seeds and its blocks, and stage 1 draws the baseline's scores and each player's line
 into them. The loop plays a game chance by chance on the half-minute grid. At stage 2 it draws who
 is in uniform and each team's rotation before the tip (a template, a closing five, when the bench
 is emptied), changes the five in the game for close finishes, blowouts, foul trouble and fouls
 out, and draws every chance from the players' own rates with the five on defense, the lineup
-tables and the team effects. Six rules are checked in every simulated game.
+tables and the team effects. A pilot of the run then sets one make shift and one chance-length
+scale for each team, so that the run lands on a blend of its own scoring and pace with the team
+anchors (S5). Six rules are checked in every simulated game.
 `swish simulate league` counts a season's rates, replays its rotations and sets the simulated league
 against the real one, `swish simulate speed` times the loop, and `swish backtest simulator` walks a
 season at stage 2.
@@ -24,19 +26,26 @@ season at stage 2.
   both steps are judged on: each player's simulated minutes beside stage 1's, the four realism
   checks of the Minutes and rotation tab, the league's figures, and how often each player's line
   lands in its 50 and 80 percent ranges. Every run check passes and the ranges are close to
-  calibrated. Neither step passes yet: a player's minutes are 1.33 from stage 1's on average, and
-  the starting five play together 11.79 minutes against 13.25 as played. With the game state a
-  game's margin spreads 13.3 points against real misses of 14.7, most of the rest being the
-  simulated average's own miss, which reconciliation (S5) is for. 10,000 games of a real
-  game take 23 seconds on the MacBook.
+  calibrated. Neither step passes yet: a player's minutes are 1.39 from stage 1's on average, the
+  starting five play together 11.56 minutes against 12.91 as played, a spell's length spreads 5.9
+  minutes against 4.1, and players foul out 0.22 times a team-game against 0.085. 10,000 games of a
+  real game take 23 seconds on the MacBook, and a pilot of 1,000 adds a tenth.
+- **S5 passes.** The runs land on their targets, and the reconciled average margin misses what
+  happened by 11.78 points where stage 1's misses by 11.60, the total by 14.31 against 14.61. The
+  weights are near 1 (0.7 on the scoring rates, 0.8 on the pace): the possession model's own
+  scoring adds little to the anchors, because it has no home court and its defenses barely differ.
+  A game's margin spreads 13.5 points where the real misses are 14.8, so its ranges are narrow.
 - **Open for S1:** "the pricer runs end to end" waits for the pricer, which isn't built. The same
   seed repeats a run and a 2,000 run is the first block of a 10,000 run.
 
-Not built: the team's night and the game's pace (2.6b), garbage time's league adjustment,
-reconciliation and the layers (S5), and stage 3. The choices made are in [the simulator's shell](../../../docs/decisions/2026-12-11-the-simulators-shell.md),
+Step 2.6b's team's night and game's pace are built and sized at 0, as the simulated games are
+already as wide as the real misses. Not built: garbage time's league adjustment and
+stage 3. The choices made are in [the simulator's shell](../../../docs/decisions/2026-12-11-the-simulators-shell.md),
 [the loop at league rates](../../../docs/decisions/2026-12-11-the-loop-at-league-rates.md),
-[stage 2 in the loop](../../../docs/decisions/2026-12-13-stage-2-in-the-loop.md) and
-[the game state](../../../docs/decisions/2026-12-13-the-game-state.md).
+[stage 2 in the loop](../../../docs/decisions/2026-12-13-stage-2-in-the-loop.md),
+[the game state](../../../docs/decisions/2026-12-13-the-game-state.md),
+[the reconciliation](../../../docs/decisions/2026-12-13-the-reconciliation.md) and
+[the team's night and the game's pace](../../../docs/decisions/2026-12-13-the-teams-night-and-the-games-pace.md).
 
 ## How it works
 

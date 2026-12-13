@@ -21,7 +21,11 @@ who comes on for whom. ``draw`` then plays one block of simulated games:
    edited for it (``template_of``), with numbers of its own from the run's seed, and is edited only
    when a game first draws it. Each game draws one template of its set, one closing five by their
    weights, and whether it holds that five through a close finish.
-3. **Play.** The loop (``swish.simulator.loop``) plays the block from those nights, with the
+3. **The team's night and the game's pace** (step 2.6b). For each game, from the block's
+   ``nights`` stream: what each team's night adds to the log odds of its makes, and what the
+   game's pace multiplies the length of every chance by, each from a normal draw as wide as
+   ``team_night_spread`` and ``game_pace_spread`` in ``config/simulator.toml`` say.
+4. **Play.** The loop (``swish.simulator.loop``) plays the block from those nights, with the
    players' own rates.
 
 **Why the rosters are drawn once.** Editing a template is most of a run's time before the tip. A
@@ -57,14 +61,14 @@ from swish.models import player_minutes
 from swish.models.benching import Benching, bench_five, benching_of
 from swish.models.closing import Closing, closing_for
 from swish.models.errors import RotationError
-from swish.models.foul_trouble import FOULS_OUT, Trouble, from_foul, stand_ins, trouble_of
+from swish.models.foul_trouble import Trouble, from_foul, stand_ins, trouble_of
 from swish.models.rotation import TEMPLATES, Choices, choices_for, template_of, tonight
 from swish.simulator import loop, seeds, stage1
 from swish.simulator.errors import SimulatorError
 from swish.simulator.output import Simulations
 from swish.simulator.players import Players, players_of
 from swish.simulator.rates import LeagueRates, Rates, at_league_rates
-from swish.simulator.record import BENCHING, CLOSING, FOUL_TROUBLE, GAME_STATE
+from swish.simulator.record import BENCHING, CLOSING, FOUL_TROUBLE, GAME_STATE, NIGHTS
 from swish.simulator.rotation import (
     AWAY,
     HOME,
@@ -106,6 +110,10 @@ class Prepared:
     # closing five.
     roster_scenarios: int = 64
     closes: bool = True
+    # Step 2.6b's spreads: of a team's night, in the log odds of its makes, and of the game's pace,
+    # as the log of what the length of every chance is multiplied by. 0 draws none.
+    night_spread: float = 0.0
+    pace_spread: float = 0.0
     # What a set of players in uniform gives a team, worked out once for the run: its templates'
     # choices, its closing fives and its bench five, by team and set.
     choices: dict[tuple[int, tuple[bool, ...]], Choices] = field(default_factory=dict, compare=False)
@@ -152,8 +160,9 @@ def prepare(
     for what no model of a player gives: the lengths of a chance, the periods that end with one
     unfinished, a miss that goes dead and the technical fouls. Without ``players`` every chance is
     drawn at the league's rates, and only the rotation is the game's own. ``off`` names what is
-    switched off, of ``record.SWITCHES``: the game state, which then moves no make, and the game's
-    events, which then don't change a team's rotation. A player is sat for his fouls only from the
+    switched off, of ``record.SWITCHES``: the game state, which then moves no make, the game's
+    events, which then don't change a team's rotation, and the team's night and the game's pace,
+    which are then not drawn. A player is sat for his fouls only from the
     foul ``config.foul_trouble_from`` says.
 
     Raises SimulatorError where the context lacks what stage 1 or the players' rates need, or a
@@ -179,14 +188,16 @@ def prepare(
         closes=CLOSING not in off,
         stand_ins=(_stand_ins(context, roster, HOME), _stand_ins(context, roster, AWAY)),
         roster_scenarios=config.roster_scenarios,
+        night_spread=0.0
+        if NIGHTS in off or not players
+        else config.team_night_spread / 100 / config.reconcile_points_per_log_odds,
+        pace_spread=0.0 if NIGHTS in off or not players else config.game_pace_spread,
     )
 
 
 def _trouble(context: Context, first: int) -> Trouble | None:
-    """What a foul does, from a player's ``first`` foul on. None where no foul short of a sixth
-    sits a player."""
-    if first >= FOULS_OUT:
-        return None
+    """What a foul does, a player sat for one only from his ``first`` on, and a player in foul
+    trouble careful either way. None where the context has no table of E6."""
     whole = trouble_of(context)
     return None if whole is None else from_foul(whole, first)
 
@@ -391,7 +402,13 @@ def nights_of(prepared: Prepared, games: int, seed: int, block: int) -> Nights:
         _team_nights(prepared, seed, AWAY, scenarios, rosters[:, AWAY], budgets),
     )
     empties = budgets.random((games, 2, REGULATION_STEPS)) if prepared.benching is not None else None
-    return Nights(active, teams, prepared.benching, prepared.trouble, empties)
+    makes, paces = None, None
+    if prepared.night_spread > 0 or prepared.pace_spread > 0:
+        drawn = seeds.stream(seed, block, seeds.NIGHTS)
+        nightly, paced = drawn.standard_normal((games, 2)), drawn.standard_normal(games)
+        makes = nightly * prepared.night_spread if prepared.night_spread > 0 else None
+        paces = np.exp(paced * prepared.pace_spread) if prepared.pace_spread > 0 else None
+    return Nights(active, teams, prepared.benching, prepared.trouble, empties, makes, paces)
 
 
 def draw(prepared: Prepared, games: int, seed: int, block: int, *, traced: int = 0) -> Simulations:

@@ -37,5 +37,39 @@ roster_scenarios = 64
 # With none, players fouled out three times as often as real ones, 0.27 a team-game against 0.09,
 # as a player on five fouls played on wherever his template had him. A template rarely holds a
 # fifth foul's sit, so from the fifth until the templates are made from stretches with no foul
-# trouble, as the design has them. Fouling out is a rule of the game and is played either way.
+# trouble, as the design has them. On its own that took foul-outs only to 0.23, and a player in
+# foul trouble who stays on is now careful as well (E6's caution), whatever this says. Fouling out
+# is a rule of the game and is played either way.
 foul_trouble_from = 5
+
+# The reconciliation (S5, step 2.7). A stage 2 run first plays a pilot of this many games, which say
+# what the run's own scoring rates and pace are (the bottom-up figures), and moves each team's makes
+# and the length of every chance so that the run lands on a blend of those and the team anchors'
+# (the top-down figures, as stage 1 has them). A backtest's pilot is set by its --pilot.
+reconcile_sims = 1000
+
+# How far the blend moves from the bottom-up figures toward the top-down ones: 0 leaves the run as
+# it plays, and 1 takes it all the way to the anchors. One weight for the two teams' points for each
+# 100 possessions, and one for the pace. Fitted on 2023-24, every third game played 200 times: what
+# happened less the bottom-up figure, regressed on the top-down less the bottom-up, asked 0.72 for
+# the rates (0.50 to 0.92 over resamples of the dates) and 0.80 for the pace (0.57 to 1.05). See
+# docs/decisions/2026-12-13-the-reconciliation.md.
+rate_weight = 0.7
+pace_weight = 0.8
+
+# What moving the log odds of every attempt of a team by 1 adds to its points for each possession,
+# and what moving both teams' by 1 adds to each team's possessions, as more makes leave fewer second
+# chances. Measured on six games of 2025-01-15 played 1,500 times again with every make moved by 0.2,
+# on the same random numbers: 0.42 to 0.47 points and 3.6 to 6.8 possessions.
+reconcile_points_per_log_odds = 0.44
+reconcile_possessions_per_log_odds = 5.0
+
+# Step 2.6b: the spread of a team's night, in points for each 100 possessions, drawn once for each
+# team of each simulated game onto the log odds of its makes, and of the game's pace, as the log of
+# what every chance's length is multiplied by. Sized from what the real results miss by beyond the
+# simulated games' own spread, which on 2023-24 was nothing: a team's simulated points already
+# spread 12.0 a game where the real ones missed the reconciled averages by 11.1. Both stay 0, which
+# draws neither, as the design keeps a layer only where it improves coverage. `swish backtest
+# simulator` prints what a season asks for.
+team_night_spread = 0.0
+game_pace_spread = 0.0

@@ -365,3 +365,28 @@ def test_a_budget_is_fitted_away_from_the_opening_stint_of_each_half() -> None:
     for opening in (0, 48):
         assert all(sorted(fives[step]) == list(STARTERS) for step in range(opening, opening + 12))
         assert 4 not in fives[opening + 12] and 5 not in fives[opening + 12]
+
+
+def test_the_starting_five_stay_together_late_in_a_half_where_the_budget_can_be_fitted_elsewhere() -> None:
+    # The starters open each half, 5 sits for 6 at seven minutes and 4 for 7 at thirteen, and the
+    # five are back together for the last six minutes of the half.
+    half = (
+        [[1, 2, 3, 4, 5]] * 14
+        + [[1, 2, 3, 4, 6]] * 12
+        + [[1, 2, 3, 6, 7]] * 2
+        + [[1, 2, 3, 5, 7]] * 4
+        + [[1, 2, 3, 6, 7]] * 2
+        + [[1, 2, 3, 4, 6]] * 2
+        + [[1, 2, 3, 4, 5]] * 12
+    )
+    fives = [sorted(five) for five in half + half]
+    played = Rotation("t", date(2026, 1, 10), 2025, 5, spells_of(fives), tuple(range(1, 8)))
+    steps = played.steps_of()
+    # 6 is to play two minutes more and 5 two minutes less. The longest spell to take them from is
+    # the five's together at the end of each half, and the fit takes them from 5's short spell in
+    # the middle of it instead.
+    budget = steps | {5: steps[5] - 4, 6: steps[6] + 4}
+    got = edited(played, STARTERS, budget, NO_PAIRS)
+    assert steps_in(got) == budget
+    for late in (36, 84):
+        assert all(sorted(got[step]) == list(STARTERS) for step in range(late, late + 12))

@@ -60,6 +60,10 @@ def _no_shots() -> np.ndarray:
     return np.zeros((2, 2))
 
 
+def _as_long() -> np.ndarray:
+    return np.ones(2)
+
+
 @dataclass(frozen=True)
 class Players:
     """One game's players and teams as stage 2's models have them.
@@ -73,6 +77,11 @@ class Players:
     the log odds that an attempt is a three and that a two is at the rim (E4). ``state`` is the
     game state (H1, H2), which the loop asks what the margin adds to the log odds of a make. A part
     that is None moves nothing.
+
+    ``more_makes`` and ``longer`` are the reconciliation's (S5, ``swish.simulator.reconcile``), by
+    the team with the ball: what is added to the log odds of each of its attempts going in, and
+    what the length of each of its chances is multiplied by. They are 0 and 1 until a run
+    reconciles.
     """
 
     team_ids: tuple[int, int]
@@ -89,6 +98,8 @@ class Players:
     runs: np.ndarray = field(default_factory=_nothing)
     more_shots: np.ndarray = field(default_factory=_no_shots)
     state: GameState | None = None
+    more_makes: np.ndarray = field(default_factory=_nothing)
+    longer: np.ndarray = field(default_factory=_as_long)
 
     def __post_init__(self) -> None:
         if len(self.laid.player_ids) != 2 * self.places:
