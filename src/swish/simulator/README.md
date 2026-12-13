@@ -29,8 +29,7 @@ season at stage 2.
   seed repeats a run and a 2,000 run is the first block of a 10,000 run.
 
 Not built: the team's night and the game's pace (2.6b), garbage time's league adjustment,
-reconciliation and the layers (S5), the rim protection and shot profile of pull request 79, and
-stage 3. The choices made are in [the simulator's shell](../../../docs/decisions/2026-12-11-the-simulators-shell.md),
+reconciliation and the layers (S5), and stage 3. The choices made are in [the simulator's shell](../../../docs/decisions/2026-12-11-the-simulators-shell.md),
 [the loop at league rates](../../../docs/decisions/2026-12-11-the-loop-at-league-rates.md) and
 [stage 2 in the loop](../../../docs/decisions/2026-12-13-stage-2-in-the-loop.md).
 

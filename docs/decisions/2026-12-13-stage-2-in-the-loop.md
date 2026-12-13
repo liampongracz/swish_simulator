@@ -50,8 +50,9 @@ The other thread's suggested order, with what the league's rates still give:
 3. Who ends it (`who_ends`): one of the five, or the team with a turnover.
 4. A turnover (`turnover`, with the five on offense's shifts F1 to F3): stolen or not, who stole it,
    and whether a dead-ball turnover was his offensive foul (D7's `offensive_foul_share`).
-5. The zone of his try (`tries`, in transition or not), a shooting foul on it (`fouled`, with E5
-   and G5), and the make (`makes` with no foul, `through` with one).
+5. The zone of his try (`tries`, in transition or not, with the shot profile the defending team
+   allows, E4, and the five defenders' rim deterrence through rim protection, F4), a shooting foul
+   on it (`fouled`, with E5 and G5), and the make (`makes` with no foul, `through` with one).
 6. An assist (`assist`, with F3) on a make, a block on a clean miss.
 7. The free throws, at his own rate.
 8. The rebound of a clean miss: dead in the league's share of misses from its zone, and otherwise
@@ -140,9 +141,6 @@ MacBook's time is the measure.
   names, isn't built.
 - **A minutes cap** entered by hand (B12) is in the budgets the templates are fitted to, and isn't
   enforced step by step.
-- **Rim protection (F4) and the shot profile allowed (E4)** are in pull request 79, not yet merged.
-  Once they are, the zone draw takes E4's two numbers for the defending team, and F4 is in
-  `laid_out` already.
 
 ## Draws and streams
 

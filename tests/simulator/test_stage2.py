@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from swish.features import Value
+from swish.features.context import make_value
 from swish.models import laid_out
 from swish.models.benching import Benching
 from swish.models.closing import Closing
@@ -17,7 +18,7 @@ from swish.simulator import files, loop, seeds, stage2
 from swish.simulator.checks import all_passed, check
 from swish.simulator.errors import SimulatorError
 from swish.simulator.output import Simulations
-from swish.simulator.players import Players, ids_of
+from swish.simulator.players import Players, ids_of, players_of
 from swish.simulator.rates import stand_in
 from swish.simulator.record import DRAWN, PLAYERS, RunSettings
 from swish.simulator.rotation import (
@@ -271,9 +272,10 @@ def test_nights_that_dont_fit_the_block_are_refused() -> None:
 # Each chance from the players' own rates.
 
 
-def own(games: int) -> tuple[Simulations, Players]:
+def own(games: int, more_shots: np.ndarray | None = None) -> tuple[Simulations, Players]:
     """The made-up matchup with every chance drawn from made-up players' own rates, and the same
-    five of each team on the floor at every step."""
+    five of each team on the floor at every step. ``more_shots`` is the shot profile each defense
+    allows, by the team with the ball."""
     roster, _, rates = matchup()
     offense, credits, _ = made_up_models()
     ids = ids_of(roster)
@@ -281,6 +283,8 @@ def own(games: int) -> tuple[Simulations, Players]:
     laid = laid_out.of(offense, credits, None, [1 + place % 12 for place, _ in enumerate(ids)])
     laid = replace(laid, player_ids=ids)
     players = Players(roster.team_ids, roster.places, laid)
+    if more_shots is not None:
+        players = replace(players, more_shots=more_shots)
     same = Plan(np.tile(np.arange(5), (REGULATION_STEPS, 2, 1)))
     sims = loop.play(
         "made_up", rates, roster, same, games,
@@ -312,3 +316,39 @@ def test_each_chance_is_drawn_from_the_players_own_rates() -> None:
                 if tried.sum() > 400:
                     expected = laid.accuracy[team * players.places + place, where]
                     assert made[tried].mean() == pytest.approx(expected, abs=0.05)
+
+
+def test_the_shot_profile_a_defense_allows_is_read_for_the_team_with_the_ball() -> None:
+    context = stage_2_context(
+        make_value("E4", "weight", number=1.0),
+        make_value("E4", "league_threes_beyond", number=0.0),
+        make_value("E4", "league_rim_beyond", number=0.0),
+        make_value("E4", "threes_beyond", NUGGETS, None, 0.3),
+        make_value("E4", "rim_beyond", LAKERS, None, -0.2),
+    )
+    roster = stage2.prepare(context, CONFIG, stand_in()).roster
+    side = {team_id: at for at, team_id in enumerate(roster.team_ids)}
+    players = players_of(context, roster)
+    # Against the Nuggets' defense more of the Lakers' attempts are threes, and against the Lakers'
+    # fewer of the Nuggets' twos are at the rim.
+    assert players.more_shots[side[LAKERS]] == pytest.approx([0.3, 0.0])
+    assert players.more_shots[side[NUGGETS]] == pytest.approx([0.0, -0.2])
+    # A context without the shot profile moves nothing.
+    assert not players_of(stage_2_context(), roster).more_shots.any()
+
+
+def threes_of(sims: Simulations, team: int) -> float:
+    """The share of a team's attempts in the traced games that were threes."""
+    trace = sims.trace
+    assert trace is not None
+    offense, zone = trace.column("offense"), trace.column("zone")  # type: ignore[attr-defined]
+    tried = (offense == team) & (zone >= 0)
+    return float((zone[tried] >= 3).mean())
+
+
+def test_the_shot_profile_a_defense_allows_moves_the_attempts_against_it() -> None:
+    alone, _ = own(300)
+    moved, _ = own(300, more_shots=np.array([[1.0, 0.0], [0.0, 0.0]]))
+    assert all_passed(check(moved))
+    assert threes_of(moved, HOME) > threes_of(alone, HOME) + 0.1
+    assert threes_of(moved, AWAY) == pytest.approx(threes_of(alone, AWAY), abs=0.02)

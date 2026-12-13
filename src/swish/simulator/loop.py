@@ -682,7 +682,10 @@ class _Block:
         shot = his & ~turned
         more_fouls = players.more_shooting_fouls[offense]
         running = self.running[games]
-        zone = _choose(laid_out.tries(laid, shooter, against, running, beside, more_fouls), drawn[:, _P_ZONE])
+        more_shots = players.more_shots[offense]
+        zone = _choose(
+            laid_out.tries(laid, shooter, against, running, beside, more_fouls, more_shots), drawn[:, _P_ZONE]
+        )
         three = zone >= 3
         fouled = shot & (
             drawn[:, _P_FOULED] < laid_out.fouled(laid, shooter, against, more_fouls)[each, zone]
