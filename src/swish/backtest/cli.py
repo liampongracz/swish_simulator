@@ -163,6 +163,7 @@ from swish.backtest.shot_profile import THREES as TEAM_THREES
 from swish.backtest.shot_profile import shot_profile_registry, walk_shot_profile, walk_shot_profile_each
 from swish.backtest.simulator import (
     COVERED,
+    EVENT_WORDS,
     MINUTE_BANDS,
     REALISM,
     figures_of,
@@ -3208,6 +3209,13 @@ def simulator_command(
     traced: Annotated[
         int, typer.Option(help="How many of each game's simulated games the realism checks look at.")
     ] = 10,
+    events: Annotated[
+        bool,
+        typer.Option(
+            "--events/--no-events",
+            help="Play each game again with each of the game's events switched off in turn.",
+        ),
+    ] = True,
 ) -> None:
     """Play each game at stage 2 and set the simulated games against the real ones.
 
@@ -3226,6 +3234,10 @@ def simulator_command(
     possessions beside the simulated mean and variance of each, which step 2.6b sizes the team's
     night and the game's pace from.
 
+    Each game is also played with each of the game's events switched off in turn: the closing five
+    in a close finish, a bench emptied in a blowout, and a player sat for his fouls. The minutes and
+    realism tables then say what each does. --no-events skips them, for a run a quarter as long.
+
     It reads the working copy of the database, so run `swish db copy` first. The file is the only
     thing written, under the backtests folder. Dates in the season held back are refused without
     --holdout.
@@ -3243,7 +3255,8 @@ def simulator_command(
     with read_copy(runtime.paths) as db:
         walked = walk_simulator(
             db, start, end, _run(run), registry, runtime.settings.simulator,
-            sims=sims, traced=min(traced, sims), every=every, holdout=holdout, progress=progress,
+            sims=sims, traced=min(traced, sims), every=every, holdout=holdout, events=events,
+            progress=progress,
         )  # fmt: skip
     typer.echo(
         f"Played {walked.games:,} games on {walked.dates:,} dates, {start} to {end}, {walked.sims:,} times "
@@ -3301,6 +3314,34 @@ def simulator_command(
         if real and drawn:
             templates = f"{np.mean(alone):>11.2f}" if alone else f"{'':>11}"
             typer.echo(f"  {words:<58}{np.mean(real):>9.2f}{templates}{np.mean(drawn):>11.2f}")
+    if any(walked.without_minutes[event] for event in EVENT_WORDS):
+        typer.echo("")
+        typer.echo(
+            "Step S3, what each of the game's events does: the same games played with each switched\n"
+            "off in turn. Each player's simulated minutes by stage 1's, how far they are from stage 1's\n"
+            "either way, and the four realism figures."
+        )
+        typer.echo(f"  {'':<58}{'All in':>9}" + "".join(f"{EVENT_WORDS[event]:>14}" for event in EVENT_WORDS))
+        for at, (_, words) in enumerate(MINUTE_BANDS):
+            row = f"  {'minutes, stage 1 ' + words:<58}{held[band == at, 2].mean():>9.2f}"
+            for event in EVENT_WORDS:
+                one = np.asarray(walked.without_minutes[event], dtype=float).reshape(-1, 2)
+                mine = one[np.searchsorted(edges, one[:, 0], side="right") - 1 == at, 1]
+                row += f"{mine.mean():>14.2f}" if len(mine) else f"{'':>14}"
+            typer.echo(row)
+        row = f"  {'minutes apart from stage 1, either way':<58}{apart.mean():>9.2f}"
+        for event in EVENT_WORDS:
+            one = np.asarray(walked.without_minutes[event], dtype=float).reshape(-1, 2)
+            row += f"{np.abs(one[:, 1] - one[:, 0]).mean():>14.2f}" if len(one) else f"{'':>14}"
+        typer.echo(row)
+        for name, words in REALISM:
+            simulated_now = walked.realism[name][1]
+            if simulated_now:
+                row = f"  {words:<58}{np.mean(simulated_now):>9.2f}"
+                for event in EVENT_WORDS:
+                    figures = walked.without_realism[event][name]
+                    row += f"{np.mean(figures):>14.2f}" if figures else f"{'':>14}"
+                typer.echo(row)
 
     typer.echo("")
     typer.echo("The league: step S2's figures over these games, real and simulated.")

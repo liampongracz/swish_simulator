@@ -42,6 +42,7 @@ from swish.simulator.rates import LeagueRates, at_league_rates
 from swish.simulator.record import (
     ACTUAL_ROTATION,
     DRAWN,
+    EVENTS,
     PLAYERS,
     STAGE_NAMES,
     RunRecord,
@@ -120,7 +121,13 @@ def _blocks_of_stage_2(
             f"Stage 2 of game {context.game.game_id} needs the league's rates, for what no model of a "
             "player gives: the lengths of a chance and the misses that go dead."
         )
-    prepared = stage2.prepare(context, config, league, players=PLAYERS not in settings.layers_off)
+    prepared = stage2.prepare(
+        context,
+        config,
+        league,
+        players=PLAYERS not in settings.layers_off,
+        events_off=[layer for layer in settings.layers_off if layer in EVENTS],
+    )
     blocks = [
         stage2.draw(prepared, games, seed, block, traced=settings.traced if block == 0 else 0)
         for block, games in enumerate(sizes)

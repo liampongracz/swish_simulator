@@ -45,6 +45,7 @@ the rosters and templates of a 10,000 run. A block draws which roster each game 
 ``floor``, as at the league's rates.
 """
 
+from collections.abc import Collection
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -63,6 +64,7 @@ from swish.simulator.errors import SimulatorError
 from swish.simulator.output import Simulations
 from swish.simulator.players import Players, players_of
 from swish.simulator.rates import LeagueRates, Rates, at_league_rates
+from swish.simulator.record import BENCHING, CLOSING, FOUL_TROUBLE
 from swish.simulator.rotation import (
     AWAY,
     HOME,
@@ -100,8 +102,10 @@ class Prepared:
     benching: Benching | None
     trouble: Trouble | None
     stand_ins: tuple[np.ndarray, np.ndarray]
-    # How many rosters a run draws for each team.
+    # How many rosters a run draws for each team, and whether a close finish is played by the
+    # closing five.
     roster_scenarios: int = 64
+    closes: bool = True
     # What a set of players in uniform gives a team, worked out once for the run: its templates'
     # choices, its closing fives and its bench five, by team and set.
     choices: dict[tuple[int, tuple[bool, ...]], Choices] = field(default_factory=dict, compare=False)
@@ -137,12 +141,18 @@ def _stand_ins(context: Context, roster: Roster, team: int) -> np.ndarray:
 
 
 def prepare(
-    context: Context, config: SimulatorSettings, league: LeagueRates, *, players: bool = True
+    context: Context,
+    config: SimulatorSettings,
+    league: LeagueRates,
+    *,
+    players: bool = True,
+    events_off: Collection[str] = (),
 ) -> Prepared:
     """Read a game's context for stage 2. ``league`` is the league's rates, which the loop reads
     for what no model of a player gives: the lengths of a chance, the periods that end with one
     unfinished, a miss that goes dead and the technical fouls. Without ``players`` every chance is
-    drawn at the league's rates, and only the rotation is the game's own.
+    drawn at the league's rates, and only the rotation is the game's own. ``events_off`` names the
+    game's events, of ``record.EVENTS``, that are not to change a team's rotation.
 
     Raises SimulatorError where the context lacks what stage 1 or the players' rates need, or a
     team has fewer than five players who may play.
@@ -162,8 +172,9 @@ def prepare(
         playing=first.playing,
         rates=at_league_rates(league, roster.places),
         players=players_of(context, roster) if players else None,
-        benching=benching_of(context),
-        trouble=trouble_of(context),
+        benching=None if BENCHING in events_off else benching_of(context),
+        trouble=None if FOUL_TROUBLE in events_off else trouble_of(context),
+        closes=CLOSING not in events_off,
         stand_ins=(_stand_ins(context, roster, HOME), _stand_ins(context, roster, AWAY)),
         roster_scenarios=config.roster_scenarios,
     )
@@ -350,7 +361,7 @@ def _team_nights(
         closing=closing,
         bench=bench,
         holds=budgets.random(games) < hold,
-        rule=rule if rule is not None and rule.close_margin >= 0 else None,
+        rule=rule if prepared.closes and rule is not None and rule.close_margin >= 0 else None,
         stand_ins=prepared.stand_ins[team],
     )
 

@@ -17,6 +17,7 @@ from swish.backtest.simulator import (
     placed,
     realism_of,
     score_game,
+    score_without,
     walk_simulator,
     write_team_games,
 )
@@ -27,6 +28,7 @@ from swish.features import read_registry
 from swish.simulator import stage2
 from swish.simulator.output import Simulations
 from swish.simulator.rates import stand_in
+from swish.simulator.record import BENCHING, CLOSING
 from swish.simulator.rotation import AWAY, HOME, REGULATION_STEPS
 from tests.backtest.test_baseline import run
 from tests.features.helpers import repo_registry
@@ -119,6 +121,10 @@ def test_games_drawn_from_the_simulated_ones_land_in_their_ranges_as_often_as_th
         assert within is not None and abs(real_figure - drawn_figure) < 10 * within, name
     assert len(walked.margins) == 40 and len(walked.spreads["total"][1]) == 40 * 300
     assert len(walked.team_games) == 80
+    # The same games with an event switched off are kept beside them.
+    score_without(walked, BENCHING, sims, expected, plan)
+    assert len(walked.without_minutes[BENCHING]) == 16 and not walked.without_minutes[CLOSING]
+    assert all(len(walked.without_realism[BENCHING][name]) == 8 for name, _ in REALISM)
 
 
 def test_the_team_games_are_written_one_row_each(tmp_path: Path) -> None:

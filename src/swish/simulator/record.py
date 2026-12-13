@@ -36,7 +36,12 @@ ROSTER_MODES = (DRAWN, ACTUAL_ROSTER, ACTUAL_MINUTES, ACTUAL_ROTATION)
 # The layers of stage 2 a run can switch off. ``PLAYERS`` puts every player at the league's rates,
 # which is what step S2's replays play at.
 PLAYERS = "players"
-LAYERS = (PLAYERS,)
+# The game's events that change a team's rotation at stage 2, each of which a run can switch off: a
+# close finish played by the closing five, a bench emptied in a blowout, and a player sat for his
+# fouls. Fouling out is a rule of the game and is never switched off.
+CLOSING, BENCHING, FOUL_TROUBLE = "closing", "benching", "foul_trouble"
+EVENTS = (CLOSING, BENCHING, FOUL_TROUBLE)
+LAYERS = (PLAYERS, *EVENTS)
 
 
 @dataclass(frozen=True)

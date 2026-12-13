@@ -166,6 +166,33 @@ were drawn once for a run, and every run check passed. Neither step passes yet.
   against stage 1's 1.1 and 0.3 real: nothing in stage 2 yet gives the home team its edge. Both
   wait on S5 and 2.6b.
 
+## The second run: where the minutes go
+
+The same tenth of the season, with the rosters drawn once for a run and the check split by stage 1's
+minutes. 10,000 games of the game timed took 23.0 seconds, against 1,196. A player's simulated
+minutes were 1.53 from stage 1's on average, within one minute for 40.7%.
+
+| Stage 1's minutes | Players | Stage 1 | Templates | Simulated | Apart |
+| --- | --- | --- | --- | --- | --- |
+| under 5 | 521 | 2.58 | 2.15 | 3.50 | +0.92 |
+| 5 to 15 | 665 | 9.69 | 9.00 | 10.22 | +0.53 |
+| 15 to 25 | 700 | 20.38 | 20.41 | 20.51 | +0.12 |
+| 25 or more | 1,178 | 31.55 | 31.96 | 30.74 | -0.81 |
+
+The templates are as stage 1 less garbage time: the reserves short by about half a minute, which
+the starters' budgets take up. The game's events then move about 1.2 minutes from each starter to
+the bench, more than twice what garbage time took out, so the bench ends long and the starters
+short. Of the realism figures the templates alone give the starting five 11.92 minutes together
+(13.25 as played) and the spread of a spell's length 6.02 (4.11), and the events take the first to
+10.87 and add 1.5 substitutions a game. So the spread is the templates' (step 2.1a's, known since
+the rotation's runs), and the minutes and a third of the starting five's gap are the events'.
+
+Each of the three events is now a layer a run can switch off: `closing`, `benching` and
+`foul_trouble` (`record.EVENTS`). The check plays each game again with each off in turn, and prints
+the minutes and the realism figures for each, to say which event moves the minutes. Foul trouble is
+the likeliest: the templates are real rotations, which already hold their own players' sits for
+fouls, so a sit drawn by the loop on top counts it twice, as the foul trouble note warned.
+
 ## Still to come
 
 - **2.6b, the team's night and the game's pace.** The season's check writes the table agreed with

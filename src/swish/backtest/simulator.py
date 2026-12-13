@@ -50,11 +50,13 @@ from swish.models import player_minutes, team_scores
 from swish.simulator import RunSettings, Simulations, simulate
 from swish.simulator.league import FIGURES, box_scores, box_totals, count_rates, games_of, totals_of
 from swish.simulator.rates import LeagueRates
-from swish.simulator.record import BACKTEST
+from swish.simulator.record import BACKTEST, BENCHING, CLOSING, EVENTS, FOUL_TROUBLE
 from swish.simulator.rotation import REGULATION_STEPS, STEP_SECONDS, replayed
 
 # The statistics whose ranges are covered, by their names in the simulated lines and in the real
 # results' order after the seconds.
+# The game's events as the season check names them, when it plays the games with each off.
+EVENT_WORDS = {CLOSING: "No closing", BENCHING: "No benching", FOUL_TROUBLE: "No fouls"}
 # The stage match is told by stage 1's expected minutes: bands with their lower ends.
 MINUTE_BANDS = ((0.0, "under 5"), (5.0, "5 to 15"), (15.0, "15 to 25"), (25.0, "25 or more"))
 COVERED = ("points", "rebounds", "assists", "threes", "steals", "blocks", "turnovers")
@@ -109,6 +111,14 @@ class Simulated:
         default_factory=lambda: {"margin": ([], []), "total": ([], [])}
     )
     team_games: list[dict[str, Any]] = field(default_factory=list)
+    # The same games with each of the game's events switched off in turn, by event: each player's
+    # stage 1 and simulated minutes, and the realism figures of the traced games.
+    without_minutes: dict[str, list[tuple[float, float]]] = field(
+        default_factory=lambda: {event: [] for event in EVENTS}
+    )
+    without_realism: dict[str, dict[str, list[float]]] = field(
+        default_factory=lambda: {event: {name: [] for name, _ in REALISM} for event in EVENTS}
+    )
     stocked: int = 0
     skipped: Counter[str] = field(default_factory=Counter)
     first_skip: dict[str, str] = field(default_factory=dict)
@@ -134,6 +144,33 @@ def realism_of(fives: np.ndarray) -> dict[str, float]:
         "spell_spread": float(np.std(np.asarray(lengths) / _STEPS_A_MINUTE)) if lengths else 0.0,
         "top_pair": float(shared.max()) / _STEPS_A_MINUTE,
     }
+
+
+def score_without(
+    simulated: Simulated,
+    event: str,
+    sims: Simulations,
+    expected: dict[tuple[int, int], float],
+    real_plan: tuple[np.ndarray, list[int]] | None,
+) -> None:
+    """Add one game's simulated games with one of the game's events switched off: each player's
+    minutes beside stage 1's, and the traced games' realism figures."""
+    roster = sims.roster
+    seconds = sims.stat("seconds").astype(float)
+    for team, team_id in enumerate(roster.team_ids):
+        for place, player_id in enumerate(roster.player_ids[team]):
+            mine = expected.get((team_id, int(player_id)), 0.0) if player_id else 0.0
+            average = float(seconds[:, team, place].mean()) if player_id else 0.0
+            if mine > 0 or average > 0:
+                simulated.without_minutes[event].append((mine / 60, average / 60))
+    trace = sims.trace
+    if trace is not None and real_plan is not None:
+        fives = trace.fives  # type: ignore[attr-defined]
+        for team, team_id in enumerate(roster.team_ids):
+            if team_id in real_plan[1]:
+                for game in range(fives.shape[1]):
+                    for name, number in realism_of(fives[:, game, team]).items():
+                        simulated.without_realism[event][name].append(number)
 
 
 def placed(real: float, simulated: np.ndarray, uniform: float) -> float:
@@ -278,11 +315,14 @@ def walk_simulator(
     traced: int = 10,
     every: int = 1,
     holdout: bool = False,
+    events: bool = True,
     progress: Callable[[int, int], None] | None = None,
 ) -> Simulated:
     """Play every ``every``-th finished regular season game from ``first`` to ``last`` ``sims``
     times at stage 2, each from what was known at the run's cutoff, and set the simulated games
-    against the real ones. ``progress`` is told how many games are done, of how many.
+    against the real ones. With ``events`` each game is played again with each of the game's
+    events switched off in turn, to say what each does to the minutes and the rotations.
+    ``progress`` is told how many games are done, of how many.
 
     Raises BacktestError if the dates reach into the holdout season without ``holdout``, or the
     season before a game's has no games to count the league's rates from.
@@ -363,6 +403,16 @@ def walk_simulator(
                         (scores.margin, scores.total) if scores is not None else None,
                         random,
                     )
+                    for event in EVENTS if events else ():
+                        without = simulate(
+                            context,
+                            RunSettings(
+                                stage=2, sims=sims, traced=traced, run_type=BACKTEST, layers_off=(event,)
+                            ),
+                            config,
+                            league=leagues[season - 1],
+                        )
+                        score_without(simulated, event, without.simulations, expected, plans.get(game_id))
                     simulated.games += 1
                     done += 1
                     if progress is not None:

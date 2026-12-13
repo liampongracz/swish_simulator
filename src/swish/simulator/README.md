@@ -20,11 +20,13 @@ season at stage 2.
 - **S2 passes.** On 2024-25 every run check passes in 123,000 simulated games, pace, scoring, the
   free throw rate and the rebound rate match the league's, and 10,000 games take 5.2 seconds on one
   core of the MacBook.
-- **S3 and S4 are built and not yet run on a real season.** `swish backtest simulator` prints what
+- **S3 and S4 are built, and run on a tenth of 2024-25.** `swish backtest simulator` prints what
   both steps are judged on: each player's simulated minutes beside stage 1's, the four realism
   checks of the Minutes and rotation tab, the league's figures, and how often each player's line
-  lands in its 50 and 80 percent ranges. On a made-up matchup 10,000 games take 11.3 seconds on one cloud
-  core and every check passes.
+  lands in its 50 and 80 percent ranges. Every run check passes and the ranges are close to
+  calibrated. Neither step passes yet: a player's minutes are 1.53 from stage 1's on average, and
+  the starting five play together 10.87 minutes against 13.25 as played. 10,000 games of a real
+  game take 23 seconds on the MacBook.
 - **Open for S1:** "the pricer runs end to end" waits for the pricer, which isn't built. The same
   seed repeats a run and a 2,000 run is the first block of a 10,000 run.
 
@@ -52,7 +54,8 @@ keep(runtime.paths, run.simulations, run.record)  # data/<env>/runs/<game>/<run>
   ranges are made of. A statistic the context has no rate for is -1, not zero.
 - **Stage 2 is the loop.** With the roster mode `drawn` it plays a game from its context: who is
   in uniform by each player's chance, a rotation template for each team, a closing five, and the
-  bench emptied and players sat for fouls as the game goes. With `actual_rotation` it replays a
+  bench emptied and players sat for fouls as the game goes. Each of those three events is a layer
+  a run can switch off (`closing`, `benching`, `foul_trouble`). With `actual_rotation` it replays a
   real game's stints, each half-minute step given the ten who were on the floor for most of it.
 - **Every chance is the players' own** at stage 2, drawn by `swish.models` for the five on offense
   and the five on defense. The league's rates give only what no player's model does, such as the

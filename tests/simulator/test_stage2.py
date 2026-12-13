@@ -21,7 +21,7 @@ from swish.simulator.errors import SimulatorError
 from swish.simulator.output import Simulations
 from swish.simulator.players import Players, ids_of, players_of
 from swish.simulator.rates import stand_in
-from swish.simulator.record import DRAWN, PLAYERS, RunSettings
+from swish.simulator.record import BENCHING, DRAWN, EVENTS, PLAYERS, RunSettings
 from swish.simulator.rotation import (
     AWAY,
     HOME,
@@ -168,6 +168,22 @@ def test_a_run_of_stage_2_needs_a_context_built_for_it_and_the_leagues_rates() -
 def test_with_the_players_switched_off_only_the_rotation_is_the_games_own() -> None:
     sims = run(layers_off=(PLAYERS,), roster_mode=DRAWN)
     assert all_passed(check(sims)) and sims.digest() != run().digest()
+
+
+def test_each_of_the_games_events_can_be_switched_off() -> None:
+    whole = run()
+    assert whole.planned is not None
+    without = {event: run(layers_off=(event,)) for event in EVENTS}
+    # The templates are the same either way: only what the game does to them changes.
+    for event, sims in without.items():
+        assert sims.planned is not None and all_passed(check(sims)), event
+        assert np.array_equal(sims.planned, whole.planned), event
+    emptied = without[BENCHING].emptied_at
+    assert emptied is not None and bool(np.all(emptied < 0))
+    prepared = stage2.prepare(stage_2_context(), SMALL, stand_in(), events_off=EVENTS)
+    assert prepared.benching is None and prepared.trouble is None and not prepared.closes
+    nights = stage2.nights_of(prepared, 10, SEED, 0)
+    assert all(night.rule is None for night in nights.teams) and nights.empties is None
 
 
 # The rotation inside the loop, from nights made by hand.
