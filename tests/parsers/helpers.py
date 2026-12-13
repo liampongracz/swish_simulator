@@ -14,12 +14,12 @@ import pytest
 
 from swish.archive import Archive, Pull, Reply, Saved, load_pending
 from swish.common import Paths
-from swish.db import load_seeds, migrate, visit
+from swish.db import visit
 from swish.parsers import seeds
 from swish.parsers.names import TeamNames
 from swish.parsers.seeds import Venues
 from swish.parsers.sources.odds import KIND_OF_RULE, Catalog
-from tests.helpers import REPO_ROOT, FakeClock, repo_paths
+from tests.helpers import REPO_ROOT, FakeClock, seeded_database
 
 RAW = REPO_ROOT / "tests" / "fixtures" / "raw"
 
@@ -139,10 +139,7 @@ def changed(content: bytes, change: Callable[[Any], None]) -> bytes:
 
 def database(home: Path) -> Paths:
     """A database with every migration applied and every seed file loaded."""
-    paths = repo_paths(home)
-    migrate(paths)
-    load_seeds(paths)
-    return paths
+    return seeded_database(home)
 
 
 def team_names(paths: Paths) -> TeamNames:

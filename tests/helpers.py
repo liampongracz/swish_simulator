@@ -1,11 +1,14 @@
 """Helpers the tests share. Fixtures are in conftest.py."""
 
+import shutil
 import subprocess
 from datetime import UTC, datetime, timedelta
+from functools import cache
 from pathlib import Path
 
 from swish.common import Environment, Paths
 from swish.common.paths import WORKING_CLONE
+from swish.db import load_seeds, migrate
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -56,6 +59,37 @@ def repo_paths(home: Path, environment: Environment = Environment.TEST) -> Paths
     paths = Paths(environment=environment, home=home, checkout=REPO_ROOT)
     for folder in paths.data_folders:
         folder.mkdir(parents=True, exist_ok=True)
+    return paths
+
+
+# Where the database that tests copy is built: a folder of pytest's own temporary folder for the run,
+# which conftest.py sets and pytest removes in time. With pytest-xdist each worker has its own.
+seeded_database_folder: Path | None = None
+
+
+@cache
+def _built_database() -> Path:
+    """The file of a database with every migration applied and every seed file loaded, built the
+    first time a test asks."""
+    assert seeded_database_folder is not None, "conftest.py sets the folder before any test runs."
+    paths = repo_paths(seeded_database_folder)
+    migrate(paths)
+    load_seeds(paths)
+    return paths.database_file
+
+
+def seeded_database(home: Path) -> Paths:
+    """A database in ``home`` with every migration applied and every seed file loaded.
+
+    Building one takes about half a second, nearly all of it the seed files, and about a thousand
+    tests want one. So it is built once and each test gets a copy of the file, which takes a few
+    milliseconds. A home that already has a database is brought up to date where it is."""
+    paths = repo_paths(home)
+    if paths.database_file.exists():
+        migrate(paths)
+        load_seeds(paths)
+    else:
+        shutil.copyfile(_built_database(), paths.database_file)
     return paths
 
 

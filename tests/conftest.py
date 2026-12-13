@@ -7,7 +7,14 @@ import pytest
 import requests
 
 from swish.common.paths import LIVE_COPY
+from tests import helpers
 from tests.helpers import git
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _seeded_database_folder(tmp_path_factory: pytest.TempPathFactory) -> None:
+    """Give ``helpers.seeded_database`` a folder of this run's own to build its database in once."""
+    helpers.seeded_database_folder = tmp_path_factory.mktemp("seeded_database")
 
 
 @pytest.fixture(autouse=True)
