@@ -88,7 +88,8 @@ class LaidOut:
     Of a defender: ``steals`` and ``fouls_committed`` are his rates, with the league's for one
     defender beside them, and ``rim_deterrence``, ``rim_accuracy`` and ``three_deterrence`` his
     effects in log odds. The five weights say how much of a five's rates and effects moves each
-    draw.
+    draw, and ``rim_rest`` and ``rim_make_rest`` how much each rim protector after the strongest
+    counts (F4).
     """
 
     player_ids: tuple[int, ...]
@@ -119,6 +120,19 @@ class LaidOut:
     rim_weight: float
     rim_make_weight: float
     three_weight: float
+    rim_rest: float = 1.0
+    rim_make_rest: float = 1.0
+
+
+def protection(effects: np.ndarray, rest: float) -> np.ndarray:
+    """What each row of a five's effects at the rim comes to, as ``against.protection`` has it: the
+    strongest protector in full, each other one below 0 times ``rest``, and each above 0 in full."""
+    kept_out = np.minimum(effects, 0.0)
+    strongest = kept_out.min(axis=1)
+    let_in: np.ndarray = (
+        np.maximum(effects, 0.0).sum(axis=1) + strongest + rest * (kept_out.sum(axis=1) - strongest)
+    )
+    return let_in
 
 
 def lay_out(context: Context, player_ids: Sequence[int]) -> LaidOut | None:
@@ -181,9 +195,11 @@ def of(rates: Offense, given: Shares, defended: Defense | None, player_ids: Sequ
                 defended.rim_weight,
                 defended.rim_make_weight,
                 defended.three_weight,
+                defended.rim_rest,
+                defended.rim_make_rest,
             )
             if defended is not None
-            else (0.0,) * 5
+            else (0.0,) * 5 + (1.0,) * 2
         ),
     )
 
@@ -270,19 +286,41 @@ def fouler(laid: LaidOut, defenders: np.ndarray) -> np.ndarray:
     return _among(laid.fouls_committed[defenders])
 
 
+def _team_shots(more_shots: np.ndarray | tuple[float, float] | None, chances: int) -> np.ndarray:
+    """What the defending team adds to the threes and to the twos at the rim, n by 2: nothing
+    where it isn't given."""
+    if more_shots is None:
+        return np.zeros((chances, 2))
+    held = np.asarray(more_shots, dtype=float)
+    if held.shape not in ((2,), (chances, 2)):
+        raise ModelError(
+            f"A zone draw was handed a shot profile of shape {held.shape} for {chances} attempts. It takes "
+            "one pair, the threes and the twos at the rim, or a pair for each attempt."
+        )
+    return np.broadcast_to(held, (chances, 2))
+
+
 def zones(
     laid: LaidOut,
     shooter: np.ndarray,
     defenders: np.ndarray,
     in_transition: np.ndarray,
     beside: np.ndarray | None = None,
+    more_shots: np.ndarray | tuple[float, float] | None = None,
 ) -> np.ndarray:
     """The chance that each player's field goal attempt comes from each zone, against these
     defenders: n by 5, in the order of ``ZONES``. With the five on offense given, an attempt in
-    the half court is moved by them too."""
+    the half court is moved by them too.
+
+    ``more_shots`` is what the defending team adds beyond its defenders to the log odds that an
+    attempt is a three and that a two is at the rim, as ``swish.models.shot_profile`` gives them:
+    one pair, or a pair for each attempt, n by 2. It moves every attempt, in transition too.
+    Without it the players stand alone.
+    """
     slow = ~np.asarray(in_transition).astype(bool)
-    more_threes = slow * _beside(beside, THREE, len(slow))
-    more_at_rim = slow * _beside(beside, RIM_OF_TWOS, len(slow))
+    team = _team_shots(more_shots, len(slow))
+    more_threes = slow * _beside(beside, THREE, len(slow)) + team[:, 0]
+    more_at_rim = slow * _beside(beside, RIM_OF_TWOS, len(slow)) + team[:, 1]
     alone = laid.mix[shooter, np.asarray(in_transition).astype(int)]
     whole = alone.sum(axis=1, keepdims=True)
     mix = alone / np.where(whole > 0, whole, 1.0)
@@ -297,7 +335,7 @@ def zones(
         twos > 0,
         shifted(
             at_rim / np.where(twos > 0, twos, 1.0),
-            laid.rim_weight * laid.rim_deterrence[defenders].sum(axis=1) + more_at_rim,
+            laid.rim_weight * protection(laid.rim_deterrence[defenders], laid.rim_rest) + more_at_rim,
         ),
         0.0,
     )
@@ -350,12 +388,13 @@ def tries(
     in_transition: np.ndarray,
     beside: np.ndarray | None = None,
     more_fouls: np.ndarray | float | None = None,
+    more_shots: np.ndarray | tuple[float, float] | None = None,
 ) -> np.ndarray:
     """The chance that each player's try comes from each zone, against these defenders: his
     attempts against them with the fouled misses put back. n by 5. The five on offense, where
-    given, are in as they are in ``zones``, and the defending team's fouls beyond its defenders
-    as they are in ``fouled``."""
-    mix = zones(laid, shooter, defenders, in_transition, beside)
+    given, are in as they are in ``zones``, the defending team's fouls beyond its defenders as
+    they are in ``fouled``, and its shot profile as it is in ``zones``."""
+    mix = zones(laid, shooter, defenders, in_transition, beside, more_shots)
     back = mix / (1 - fouled(laid, shooter, defenders, more_fouls) * (1 - laid.through[shooter]))
     total = back.sum(axis=1, keepdims=True)
     whole: np.ndarray = np.where(total > 0, back / np.where(total > 0, total, 1.0), mix)
@@ -377,7 +416,8 @@ def makes(
     )
     made[:, _RIM] = shifted(
         laid.accuracy[shooter, _RIM],
-        laid.rim_make_weight * laid.rim_accuracy[defenders].sum(axis=1) + _beside(beside, RIM_MAKE, chances),
+        laid.rim_make_weight * protection(laid.rim_accuracy[defenders], laid.rim_make_rest)
+        + _beside(beside, RIM_MAKE, chances),
     )
     return made
 

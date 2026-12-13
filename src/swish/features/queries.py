@@ -1680,6 +1680,36 @@ SHOTS_DEFENDED = f"""
     ORDER BY ALL
 """
 
+# E4. The same field goal attempts, counted for each game and team with the ball as well: the
+# season, the game, the team with the ball, the five defenders from the lowest id up, the shooter,
+# whether it was in transition, the attempts, how many were threes and how many were at the rim.
+# The parameters are SHOTS_DEFENDED's.
+SHOTS_DEFENDED_BY_GAME = f"""
+    WITH shot AS (
+        SELECT chance.*, list_sort(chance.defense_player_ids) AS five
+        FROM known_chances AS chance
+        WHERE chance.season BETWEEN $1 AND $2
+            AND chance.season_type <> 'preseason'
+            AND chance.game_date < $3
+            AND {A_SHOT}
+            AND chance.player_id IS NOT NULL
+            AND {one_of("chance.zone", SHOT_ZONES)}
+            AND len(list_distinct(chance.defense_player_ids)) = 5
+            AND {counted("$4", "$5")}
+    )
+    SELECT
+        chance.season, chance.game_id, chance.offense_team_id,
+        chance.five[1], chance.five[2], chance.five[3], chance.five[4], chance.five[5],
+        chance.player_id,
+        {IN_TRANSITION} AS in_transition,
+        count(*),
+        count(*) FILTER (chance.shot_value = 3),
+        count(*) FILTER (chance.zone = '{RIM}')
+    FROM shot AS chance
+    GROUP BY ALL
+    ORDER BY ALL
+"""
+
 # B12. The minutes overrides that apply to each player on the two rosters of one game: a cap, a
 # target, or one of each. The parameters are the game and the most minutes an override may give.
 #

@@ -1,6 +1,7 @@
-"""Pace (E1), transition frequency (E2), crashing the glass (E3) and the team's foul tendency (E5),
-fitted on made-up games with the answer planted in them."""
+"""Pace (E1), transition frequency (E2), crashing the glass (E3), the shot profile a defense allows
+(E4) and the team's foul tendency (E5), fitted on made-up games with the answer planted in them."""
 
+import math
 from datetime import date, datetime
 from pathlib import Path
 
@@ -78,7 +79,9 @@ def build(
     paths: Paths, game_id: str = GAME, cutoff: datetime = AFTERNOON, **changes: dict[str, float | None]
 ) -> Context:
     """A game's context for stage 2, with every game counting alike unless a change says otherwise."""
-    numbers: dict[str, dict[str, float | None]] = {name: dict(ALIKE) for name in ("E1", "E2", "E3", "E5")}
+    numbers: dict[str, dict[str, float | None]] = {
+        name: dict(ALIKE) for name in ("E1", "E2", "E3", "E4", "E5")
+    }
     for feature_id, change in changes.items():
         numbers[feature_id] = numbers[feature_id] | change
     registry = read_registry(settings(**numbers))
@@ -388,4 +391,72 @@ def test_the_foul_tendency_is_what_each_defense_is_charged_with_beyond_its_defen
 def test_before_the_league_has_had_a_foul_only_the_weight_is_known(paths: Paths) -> None:
     given = {(value.name, value.team_id): value.number for value in build(paths).of("E5")}
     assert given.pop(("weight", None)) == 0.0
+    assert len(given) == 6 and set(given.values()) == {None}
+
+
+# E4. What is planted: the share of the attempts against an average defense that are threes, and of
+# the twos at the rim, and what each defense adds to each in log odds, adding to nothing over the
+# three teams.
+THREES, AT_RIM = 0.4, 0.5
+THREES_ALLOWED = {LAKERS: 0.5, NUGGETS: -0.5, CELTICS: 0.0}
+RIM_ALLOWED = {LAKERS: -0.5, NUGGETS: 0.5, CELTICS: 0.0}
+SHOTS = 60
+
+
+def _moved(chance: float, shift: float) -> float:
+    return 1.0 / (1.0 + math.exp(-(math.log(chance / (1.0 - chance)) + shift)))
+
+
+def shots_planted(paths: Paths) -> None:
+    """Three games, each team with 60 attempts against each of the others, all taken by its first
+    player. Of the attempts against a defense the planted share are threes, and of its twos the
+    planted share are at the rim."""
+    for place, (away, home) in enumerate(PAIRS):
+        game = Played(paths, f"002250050{place}", date(2026, 1, 6 + 2 * place), away, home)
+        for team, opponent in ((away, home), (home, away)):
+            threes = round(SHOTS * _moved(THREES, THREES_ALLOWED[opponent]))
+            at_rim = round((SHOTS - threes) * _moved(AT_RIM, RIM_ALLOWED[opponent]))
+            for shot in range(SHOTS):
+                zone = (
+                    "above_break_three"
+                    if shot < threes
+                    else "restricted_area"
+                    if shot < threes + at_rim
+                    else "midrange"
+                )
+                game.add(team, zone=zone)
+
+
+def test_the_shot_profile_is_what_each_defense_allows_beyond_the_shooters_and_its_defenders(
+    paths: Paths,
+) -> None:
+    shots_planted(paths)
+    context = build(paths, E4={"k": BARELY})
+    assert context.number("E4", "weight") == 1.0
+    for name, planted in (("threes_beyond", THREES_ALLOWED), ("rim_beyond", RIM_ALLOWED)):
+        league = context.number("E4", f"league_{name}")
+        lakers, nuggets = (context.number("E4", name, team_id=team) for team in (LAKERS, NUGGETS))
+        assert league is not None and lakers is not None and nuggets is not None
+        assert league == pytest.approx(0.0, abs=0.05), name
+        # Each shooter met both other defenses, so his own effect takes their average, and the team
+        # with the ball takes that back: what is left for a defense is about what was planted, a
+        # little less, as the five defenders' effects take a little of it.
+        for team, given in ((LAKERS, lakers), (NUGGETS, nuggets)):
+            assert abs(given - league) == pytest.approx(abs(planted[team]), abs=0.15), (name, team)
+            assert (given - league) * planted[team] > 0, (name, team)
+    # Only a team's defense has a number: what the team with the ball adds is its shooters'.
+    assert {value.name for value in context.of("E4") if value.team_id is not None} == {
+        "threes_beyond",
+        "rim_beyond",
+    }
+    # Pulled hard toward nothing, every team is at the league's.
+    held = build(paths, E4={"k": 1e9})
+    assert held.number("E4", "threes_beyond", team_id=LAKERS) == pytest.approx(
+        held.number("E4", "league_threes_beyond"), abs=1e-3
+    )
+
+
+def test_before_the_league_has_taken_a_shot_only_the_weight_is_known(paths: Paths) -> None:
+    given = {(value.name, value.team_id): value.number for value in build(paths).of("E4")}
+    assert given.pop(("weight", None)) == 1.0
     assert len(given) == 6 and set(given.values()) == {None}

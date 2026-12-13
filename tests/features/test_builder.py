@@ -160,7 +160,7 @@ def test_a_context_for_a_stage_holds_the_features_that_have_entered_by_then(
     # to C10, D1 to D7, E1 and E2 enter at stage 2, where C1, C5 to C10, D4, D6, D7, E1 and E2 give
     # the league's numbers for the game, missing as they are, and D1, D2 and D5 the weight the
     # model gives a five's effects. B13, B8, B9 and E6 enter at stage 2 too, and give the rotation
-    # model's numbers, and F1, F2, F3 and F8 with the weight the model gives them, as E3 and E5 do
+    # model's numbers, and F1, F2, F3 and F8 with the weight the model gives them, as E3, E4 and E5 do
     # with the weight the draws use of them.
     first = set(repo_registry().features) - {
         "B8",
@@ -188,6 +188,7 @@ def test_a_context_for_a_stage_holds_the_features_that_have_entered_by_then(
         "E1",
         "E2",
         "E3",
+        "E4",
         "E5",
         "E6",
         "F1",
@@ -233,6 +234,7 @@ def test_a_context_for_a_stage_holds_the_features_that_have_entered_by_then(
         "E1",
         "E2",
         "E3",
+        "E4",
         "E5",
         "E6",
         "F1",
