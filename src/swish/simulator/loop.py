@@ -60,8 +60,12 @@ rotation is the one a real game had, and a sixth foul would take a player off th
 game kept on it, so in a replay a player with five fouls is charged no more and the foul goes to a
 teammate.
 
-**What is left for later steps.** Nothing here depends on the clock within a period, and the score
-moves only the rotation: the rest is stage 3. A minutes cap entered by hand (B12) is in the
+**The game state.** At stage 2 the score moves the rotation and, through the game state (H1, H2),
+the makes of the team with the ball: by its margin as the chance ends and the half minute it is
+in, as ``swish.models.game_state`` gives it, on every attempt, fouled or not.
+
+**What is left for later steps.** Nothing else depends on the clock within a period or on the
+score: the rest is stage 3. A minutes cap entered by hand (B12) is in the
 budgets the templates are fitted to and isn't enforced step by step.
 """
 
@@ -69,7 +73,17 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from swish.models import benching, closing, foul_trouble, laid_out, lineup_pace, lineups, other_fouls, tempo
+from swish.models import (
+    benching,
+    closing,
+    foul_trouble,
+    game_state,
+    laid_out,
+    lineup_pace,
+    lineups,
+    other_fouls,
+    tempo,
+)
 from swish.models.other_fouls import PENALTY_FREE_THROWS
 from swish.simulator import output
 from swish.simulator.errors import SimulatorError
@@ -694,6 +708,11 @@ class _Block:
         goes_in = np.where(
             fouled, laid.through[shooter, zone], laid_out.makes(laid, shooter, against, beside)[each, zone]
         )
+        if players.state is not None:
+            margins = self.score[games, offense] - self.score[games, defense]
+            goes_in = laid_out.shifted(
+                goes_in, game_state.more_makes(players.state, margins, self.at * STEP_SECONDS)
+            )
         made = shot & (drawn[:, _P_MAKE] < goes_in)
         missed = shot & ~fouled & ~made
 

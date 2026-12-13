@@ -16,7 +16,9 @@ from swish.backtest.simulator import (
     _flipped,
     event_words,
     figures_of,
+    in_middle,
     placed,
+    ranged_of,
     realism_of,
     score_facts,
     score_game,
@@ -31,7 +33,7 @@ from swish.features import read_registry
 from swish.simulator import stage2
 from swish.simulator.output import Simulations
 from swish.simulator.rates import stand_in
-from swish.simulator.record import BENCHING, CLOSING, FOUL_TROUBLE, RunSettings
+from swish.simulator.record import BENCHING, CLOSING, FOUL_TROUBLE, GAME_STATE, RunSettings
 from swish.simulator.rotation import AWAY, HOME, REGULATION_STEPS
 from tests.backtest.test_baseline import run
 from tests.features.helpers import repo_registry
@@ -174,4 +176,27 @@ def test_each_event_is_switched_the_other_way_from_the_settings() -> None:
     assert flipped == settings and config.foul_trouble and event_words(config)[FOUL_TROUBLE] == "No fouls"
     flipped, config = _flipped(CLOSING, settings, CONFIG)
     assert flipped.layers_off == (CLOSING,) and config == CONFIG
+    flipped, config = _flipped(GAME_STATE, settings, CONFIG)
+    assert flipped.layers_off == (GAME_STATE,) and config == CONFIG
+    assert event_words(CONFIG)[GAME_STATE] == "No state"
     assert stage2.prepare(stage_2_context(), CONFIG, stand_in()).trouble is None
+
+
+def test_real_margins_and_totals_drawn_like_the_simulated_land_in_their_ranges() -> None:
+    prepared = stage2.prepare(stage_2_context(), CONFIG, stand_in())
+    sims = stage2.draw(prepared, 400, SEED, 0)
+    real = stage2.draw(prepared, 200, SEED, 1)
+    random = np.random.default_rng(2)
+    ranged = [
+        ranged_of(sims, float(margin), float(total), random)
+        for margin, total in zip(real.margin, real.total, strict=True)
+    ]
+    for name in ("margin", "total"):
+        places = [getattr(one, f"{name}_at") for one in ranged]
+        assert abs(np.mean([in_middle(at)[0] for at in places]) - 0.5) < 0.12, name
+        assert abs(np.mean([in_middle(at)[1] for at in places]) - 0.8) < 0.1, name
+        # What happened misses the simulated average by about the simulated spread.
+        miss = np.sqrt(np.mean([(getattr(one, name) - getattr(one, f"{name}_mean")) ** 2 for one in ranged]))
+        assert miss == pytest.approx(getattr(ranged[0], f"{name}_spread"), rel=0.25), name
+    assert all(0.0 <= one.blowouts <= 1.0 for one in ranged)
+    assert ranged[0].margin_spread == pytest.approx(float(np.std(sims.margin)))

@@ -32,8 +32,9 @@ season at stage 2.
 
 Not built: the team's night and the game's pace (2.6b), garbage time's league adjustment,
 reconciliation and the layers (S5), and stage 3. The choices made are in [the simulator's shell](../../../docs/decisions/2026-12-11-the-simulators-shell.md),
-[the loop at league rates](../../../docs/decisions/2026-12-11-the-loop-at-league-rates.md) and
-[stage 2 in the loop](../../../docs/decisions/2026-12-13-stage-2-in-the-loop.md).
+[the loop at league rates](../../../docs/decisions/2026-12-11-the-loop-at-league-rates.md),
+[stage 2 in the loop](../../../docs/decisions/2026-12-13-stage-2-in-the-loop.md) and
+[the game state](../../../docs/decisions/2026-12-13-the-game-state.md).
 
 ## How it works
 
@@ -62,6 +63,10 @@ keep(runtime.paths, run.simulations, run.record)  # data/<env>/runs/<game>/<run>
   and the five on defense. The league's rates give only what no player's model does, such as the
   length of a chance before the teams' pace. Switching off the layer `players` puts everybody at
   the league's rates, which is how step S2's check plays.
+- **The score moves the makes.** The game state (H1, H2) adds to the log odds that each attempt of
+  the team with the ball goes in, by its margin and the time left: a team with a lead scores a
+  little less than its players give, and a team behind a little more, so leads shrink as real
+  ones do. It is the layer `game_state`, which a run can switch off.
 - **A team with no rotation of its own** in this season and last is given a stock one (its
   starters spelled by the next five), fitted to its players' minutes, and the run's record names it.
 - **A chance is drawn in the Possession model tab's order:** how long it takes, who ends it,

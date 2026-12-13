@@ -64,7 +64,7 @@ from swish.simulator.errors import SimulatorError
 from swish.simulator.output import Simulations
 from swish.simulator.players import Players, players_of
 from swish.simulator.rates import LeagueRates, Rates, at_league_rates
-from swish.simulator.record import BENCHING, CLOSING, FOUL_TROUBLE
+from swish.simulator.record import BENCHING, CLOSING, FOUL_TROUBLE, GAME_STATE
 from swish.simulator.rotation import (
     AWAY,
     HOME,
@@ -146,14 +146,15 @@ def prepare(
     league: LeagueRates,
     *,
     players: bool = True,
-    events_off: Collection[str] = (),
+    off: Collection[str] = (),
 ) -> Prepared:
     """Read a game's context for stage 2. ``league`` is the league's rates, which the loop reads
     for what no model of a player gives: the lengths of a chance, the periods that end with one
     unfinished, a miss that goes dead and the technical fouls. Without ``players`` every chance is
-    drawn at the league's rates, and only the rotation is the game's own. ``events_off`` names the
-    game's events, of ``record.EVENTS``, that are not to change a team's rotation. Foul trouble is
-    played only where ``config.foul_trouble`` says so as well.
+    drawn at the league's rates, and only the rotation is the game's own. ``off`` names what is
+    switched off, of ``record.SWITCHES``: the game state, which then moves no make, and the game's
+    events, which then don't change a team's rotation. Foul trouble is played only where
+    ``config.foul_trouble`` says so as well.
 
     Raises SimulatorError where the context lacks what stage 1 or the players' rates need, or a
     team has fewer than five players who may play.
@@ -172,10 +173,10 @@ def prepare(
         roster=roster,
         playing=first.playing,
         rates=at_league_rates(league, roster.places),
-        players=players_of(context, roster) if players else None,
-        benching=None if BENCHING in events_off else benching_of(context),
-        trouble=trouble_of(context) if config.foul_trouble and FOUL_TROUBLE not in events_off else None,
-        closes=CLOSING not in events_off,
+        players=players_of(context, roster, state=GAME_STATE not in off) if players else None,
+        benching=None if BENCHING in off else benching_of(context),
+        trouble=trouble_of(context) if config.foul_trouble and FOUL_TROUBLE not in off else None,
+        closes=CLOSING not in off,
         stand_ins=(_stand_ins(context, roster, HOME), _stand_ins(context, roster, AWAY)),
         roster_scenarios=config.roster_scenarios,
     )

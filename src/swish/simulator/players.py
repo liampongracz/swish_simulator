@@ -18,10 +18,11 @@ the visitor's, so a player's place there is his team times the roster's places p
 **What is in, and what isn't.** In: each player's own rates (C1 to C10), the five on defense (D1
 to D7), the fouls not on a shot (C6, D7), the team's fouls (E5) and the crew's (G5), crashing the
 glass (E3), the shot profile a defense allows (E4), pace and transition (E1, E2), lineup pace (F8),
-rim protection (F4, inside the defenders' rim deterrence) and the five on offense: the usage
-load, spacing and creation (F1 to F3). Ball handling (C11), rebounding size (F5) and the game-to-game
-swing (C13) were dropped on 2024-25 and are not asked for. The team's night and the game's pace
-(2.6b) aren't sized yet.
+rim protection (F4, inside the defenders' rim deterrence), the five on offense: the usage
+load, spacing and creation (F1 to F3), and the game state (H1, H2), which moves the makes of the
+team with the ball by its margin and the time left. Ball handling (C11), rebounding size (F5)
+and the game-to-game swing (C13) were dropped on 2024-25 and are not asked for. The team's night
+and the game's pace (2.6b) aren't sized yet.
 """
 
 from dataclasses import dataclass, field
@@ -31,6 +32,7 @@ import numpy as np
 from swish.features import Context
 from swish.models import (
     crashing,
+    game_state,
     laid_out,
     lineup_pace,
     lineups,
@@ -40,6 +42,7 @@ from swish.models import (
     team_fouls,
     tempo,
 )
+from swish.models.game_state import GameState
 from swish.models.laid_out import LaidOut
 from swish.models.lineup_pace import LineupPace
 from swish.models.lineups import Created, Lineups
@@ -67,8 +70,9 @@ class Players:
     team defending and the crew, what the two teams add to the log odds that its miss is rebounded
     by the offense, and the chance that a possession it wins in play is in transition.
     ``more_shots`` is by the team with the ball too, two to a team: what the team defending adds to
-    the log odds that an attempt is a three and that a two is at the rim (E4). A part that is None
-    moves nothing.
+    the log odds that an attempt is a three and that a two is at the rim (E4). ``state`` is the
+    game state (H1, H2), which the loop asks what the margin adds to the log odds of a make. A part
+    that is None moves nothing.
     """
 
     team_ids: tuple[int, int]
@@ -84,6 +88,7 @@ class Players:
     more_offensive: np.ndarray = field(default_factory=_nothing)
     runs: np.ndarray = field(default_factory=_nothing)
     more_shots: np.ndarray = field(default_factory=_no_shots)
+    state: GameState | None = None
 
     def __post_init__(self) -> None:
         if len(self.laid.player_ids) != 2 * self.places:
@@ -107,8 +112,8 @@ def ids_of(roster: Roster) -> tuple[int, ...]:
     return tuple(int(player_id) for player_id in roster.player_ids.ravel())
 
 
-def players_of(context: Context, roster: Roster) -> Players:
-    """Read a game's context for the loop.
+def players_of(context: Context, roster: Roster, *, state: bool = True) -> Players:
+    """Read a game's context for the loop. Without ``state`` the margin moves no make.
 
     Raises SimulatorError where the context has no rate for the offense or no share to draw the
     credits from, as one built for stage 1 hasn't.
@@ -161,4 +166,5 @@ def players_of(context: Context, roster: Roster) -> Players:
         more_offensive=offensive,
         runs=runs,
         more_shots=shots,
+        state=game_state.game_state(context) if state else None,
     )

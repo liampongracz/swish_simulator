@@ -611,3 +611,25 @@ OTHER_FOULS_DRAWN_PLAYED = f"""
     GROUP BY ALL
     ORDER BY ALL
 """
+
+# The game state (H1). Through the feature builder's reader, opened after the games: every stint of
+# their regulation with five on each side and a possession in it, as the feature reads them. The game,
+# whether it was on a neutral floor, when the stint started in seconds from the tip, the home team's
+# margin then, the two fives, and each team's possessions and points in it. Garbage time is left out.
+# The parameters are the games, the margin and the seconds of the garbage-time rule, and the seconds
+# of regulation.
+STINTS_PLAYED = """
+    SELECT
+        stints.game_id, games.is_neutral_site, stints.start_seconds, stints.start_margin,
+        stints.home_player_ids, stints.away_player_ids, stints.home_possessions, stints.home_points,
+        stints.away_possessions, stints.away_points
+    FROM known_stints AS stints
+    JOIN known_games AS games ON games.game_id = stints.game_id
+    WHERE stints.game_id IN (SELECT unnest($1))
+        AND len(stints.home_player_ids) = 5
+        AND len(stints.away_player_ids) = 5
+        AND stints.home_possessions + stints.away_possessions > 0
+        AND NOT (abs(stints.start_margin) >= $2 AND stints.start_seconds > $3)
+        AND stints.start_seconds < $4
+    ORDER BY stints.game_id, stints.seq
+"""

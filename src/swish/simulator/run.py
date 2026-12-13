@@ -42,7 +42,7 @@ from swish.simulator.rates import LeagueRates, at_league_rates
 from swish.simulator.record import (
     ACTUAL_ROTATION,
     DRAWN,
-    EVENTS,
+    GAME_STATE,
     PLAYERS,
     STAGE_NAMES,
     RunRecord,
@@ -89,7 +89,11 @@ def _blocks_of_a_replay(
         )
     roster, plan = replayed(game.home_team_id, game.away_team_id, actual.stints)
     rates = at_league_rates(league, roster.places)
-    players = None if PLAYERS in settings.layers_off else players_of(context, roster)
+    players = (
+        None
+        if PLAYERS in settings.layers_off
+        else players_of(context, roster, state=GAME_STATE not in settings.layers_off)
+    )
     return [
         loop.play(
             game.game_id,
@@ -126,7 +130,7 @@ def _blocks_of_stage_2(
         config,
         league,
         players=PLAYERS not in settings.layers_off,
-        events_off=[layer for layer in settings.layers_off if layer in EVENTS],
+        off=[layer for layer in settings.layers_off if layer != PLAYERS],
     )
     blocks = [
         stage2.draw(prepared, games, seed, block, traced=settings.traced if block == 0 else 0)

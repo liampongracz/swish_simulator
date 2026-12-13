@@ -41,7 +41,11 @@ PLAYERS = "players"
 # fouls. Fouling out is a rule of the game and is never switched off.
 CLOSING, BENCHING, FOUL_TROUBLE = "closing", "benching", "foul_trouble"
 EVENTS = (CLOSING, BENCHING, FOUL_TROUBLE)
-LAYERS = (PLAYERS, *EVENTS)
+# The game state (H1, H2): the margin and the time left moving the makes of the team with the ball.
+GAME_STATE = "game_state"
+# What the backtest switches off one at a time, to see what each does.
+SWITCHES = (GAME_STATE, *EVENTS)
+LAYERS = (PLAYERS, *SWITCHES)
 
 
 @dataclass(frozen=True)

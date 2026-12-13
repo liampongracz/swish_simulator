@@ -19,6 +19,9 @@ with the league's rates of the season before for what no model of a player gives
   two teammates who play together most share. All on the half-minute grid of regulation.
 - **The league.** The figures of step S2 (``swish.simulator.league.FIGURES``) over the simulated
   games beside the real ones, and the spread of the margin and the total.
+- **The margin and the total.** For each game, what happened beside the simulated average and
+  spread, and where it fell among the simulated games: the share inside the middle 50 and 80
+  percent, as for the players. The same for the games played with each switch flipped.
 - **Coverage.** For each player who played, where his real count of each statistic falls among
   his simulated counts in the games he played in: the share inside the middle 50 and the middle 80
   percent. A count is a whole number, so where it lands on a step of the simulated counts it is
@@ -50,7 +53,7 @@ from swish.models import player_minutes, team_scores
 from swish.simulator import RunSettings, Simulations, simulate
 from swish.simulator.league import FIGURES, box_scores, box_totals, count_rates, games_of, totals_of
 from swish.simulator.rates import LeagueRates
-from swish.simulator.record import BACKTEST, BENCHING, CLOSING, EVENTS, FOUL_TROUBLE
+from swish.simulator.record import BACKTEST, BENCHING, CLOSING, FOUL_TROUBLE, GAME_STATE, SWITCHES
 from swish.simulator.rotation import REGULATION_STEPS, STEP_SECONDS, replayed
 
 # The statistics whose ranges are covered, by their names in the simulated lines and in the real
@@ -59,17 +62,22 @@ from swish.simulator.rotation import REGULATION_STEPS, STEP_SECONDS, replayed
 DECIDED_BY = 20
 
 
+# The games played with nothing switched, beside those with each of ``SWITCHES`` flipped.
+ALL_IN = "all_in"
+
+
 def event_words(config: SimulatorSettings) -> dict[str, str]:
-    """The game's events as the season check names them when it plays the games with each
-    switched the other way: off, or for foul trouble, on where the settings have it off."""
+    """The game state and the game's events as the season check names them when it plays the
+    games with each switched the other way: off, or for foul trouble, on where the settings have
+    it off."""
     fouls = "No fouls" if config.foul_trouble else "With fouls"
-    return {CLOSING: "No closing", BENCHING: "No benching", FOUL_TROUBLE: fouls}
+    return {GAME_STATE: "No state", CLOSING: "No closing", BENCHING: "No benching", FOUL_TROUBLE: fouls}
 
 
 def _flipped(
     event: str, settings: RunSettings, config: SimulatorSettings
 ) -> tuple[RunSettings, SimulatorSettings]:
-    """A run's settings with one of the game's events switched the other way."""
+    """A run's settings with the game state or one of the game's events switched the other way."""
     if event == FOUL_TROUBLE:
         return settings, config.model_copy(update={"foul_trouble": not config.foul_trouble})
     return replace(settings, layers_off=(event,)), config
@@ -99,6 +107,23 @@ REALISM = (
 _STEPS_A_MINUTE = 60 // STEP_SECONDS
 # The steps a quarter starts at: a change there is a coach's at the break.
 _QUARTER_STARTS = frozenset(range(0, REGULATION_STEPS, REGULATION_STEPS // 4))
+
+
+@dataclass(frozen=True)
+class Ranged:
+    """One game's margin and total, the home team's margin: what happened, the simulated average
+    and standard deviation, and where what happened fell among the simulated, between 0 and 1. With
+    them, the share of the simulated games decided by ``DECIDED_BY`` or more."""
+
+    margin: float
+    margin_mean: float
+    margin_spread: float
+    margin_at: float
+    total: float
+    total_mean: float
+    total_spread: float
+    total_at: float
+    blowouts: float
 
 
 @dataclass
@@ -135,17 +160,39 @@ class Simulated:
     blowouts: list[tuple[float, float]] = field(default_factory=list)
     fouled_out: list[tuple[float, float]] = field(default_factory=list)
     emptied: list[float] = field(default_factory=list)
-    # The same games with each of the game's events switched off in turn, by event: each player's
-    # stage 1 and simulated minutes, and the realism figures of the traced games.
+    # The same games with the game state and each of the game's events switched in turn, by the
+    # switch: each player's stage 1 and simulated minutes, and the realism figures of the traced
+    # games.
     without_minutes: dict[str, list[tuple[float, float]]] = field(
-        default_factory=lambda: {event: [] for event in EVENTS}
+        default_factory=lambda: {event: [] for event in SWITCHES}
     )
     without_realism: dict[str, dict[str, list[float]]] = field(
-        default_factory=lambda: {event: {name: [] for name, _ in REALISM} for event in EVENTS}
+        default_factory=lambda: {event: {name: [] for name, _ in REALISM} for event in SWITCHES}
+    )
+    # The margin and the total of each game, with nothing switched under ALL_IN and with each
+    # switch flipped under its name.
+    ranged: dict[str, list[Ranged]] = field(
+        default_factory=lambda: {variant: [] for variant in (ALL_IN, *SWITCHES)}
     )
     stocked: int = 0
     skipped: Counter[str] = field(default_factory=Counter)
     first_skip: dict[str, str] = field(default_factory=dict)
+
+
+def ranged_of(sims: Simulations, margin: float, total: float, random: np.random.Generator) -> Ranged:
+    """Where one game's real margin and total fall among its simulated ones."""
+    margins, totals = sims.margin.astype(float), sims.total.astype(float)
+    return Ranged(
+        margin=margin,
+        margin_mean=float(margins.mean()),
+        margin_spread=float(margins.std()),
+        margin_at=placed(margin, margins, float(random.random())),
+        total=total,
+        total_mean=float(totals.mean()),
+        total_spread=float(totals.std()),
+        total_at=placed(total, totals, float(random.random())),
+        blowouts=float((np.abs(margins) >= DECIDED_BY).mean()),
+    )
 
 
 def realism_of(fives: np.ndarray) -> dict[str, float]:
@@ -222,7 +269,9 @@ def placed(real: float, simulated: np.ndarray, uniform: float) -> float:
     return below + uniform * level
 
 
-def _inside(where: float) -> tuple[bool, bool]:
+def in_middle(where: float) -> tuple[bool, bool]:
+    """Whether a place among simulated games, as ``placed`` gives it, is inside the middle 50 and
+    the middle 80 percent."""
     return 0.25 <= where < 0.75, 0.1 <= where < 0.9
 
 
@@ -294,7 +343,7 @@ def score_game(
         if entered.sum() < LEAST_GAMES:
             continue
         where = placed(float(played), seconds[entered, team, place], float(random.random()))
-        inside = _inside(where)
+        inside = in_middle(where)
         held = simulated.minutes_coverage
         held[0], held[1], held[2] = held[0] + inside[0], held[1] + inside[1], held[2] + 1
         for stat, count in zip(COVERED, counts, strict=True):
@@ -303,7 +352,7 @@ def score_game(
             drawn = sum(
                 sims.stat(name)[entered, team, place].astype(np.int64) for name in _SIMULATED_OF[stat]
             )
-            inside = _inside(placed(float(count), np.asarray(drawn), float(random.random())))
+            inside = in_middle(placed(float(count), np.asarray(drawn), float(random.random())))
             kept = simulated.coverage[stat]
             kept[0], kept[1], kept[2] = kept[0] + inside[0], kept[1] + inside[1], kept[2] + 1
     # The margin and the total, and the team-games.
@@ -455,11 +504,16 @@ def walk_simulator(
                         real[True] - real[False] if len(real) == 2 else None,
                         fouled_out.get(game_id, {}),
                     )
+                    both = (real[True] - real[False], real[True] + real[False]) if len(real) == 2 else None
+                    if both is not None:
+                        simulated.ranged[ALL_IN].append(ranged_of(made.simulations, *both, random))
                     settings = RunSettings(stage=2, sims=sims, traced=traced, run_type=BACKTEST)
-                    for event in EVENTS if events else ():
+                    for event in SWITCHES if events else ():
                         flipped, flipped_config = _flipped(event, settings, config)
                         without = simulate(context, flipped, flipped_config, league=leagues[season - 1])
                         score_without(simulated, event, without.simulations, expected, plans.get(game_id))
+                        if both is not None:
+                            simulated.ranged[event].append(ranged_of(without.simulations, *both, random))
                     simulated.games += 1
                     done += 1
                     if progress is not None:

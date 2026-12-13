@@ -254,7 +254,7 @@ def _solved(normal: np.ndarray, target: np.ndarray) -> np.ndarray:
         return np.linalg.lstsq(normal, target, rcond=None)[0]
 
 
-def _fit_impact(asked: Asked) -> Impact:
+def fit_impact(asked: Asked) -> Impact:
     """Fit every player's impact, as of the refit day.
 
     Each stint gives two observations: the home team's points per 100 possessions in it and the
@@ -409,7 +409,7 @@ def player_impact(asked: Asked) -> Iterator[Value]:
     sample of k.
     """
     k = fits.penalty_of(asked)
-    fitted = fits.fitted_once(asked, _fit_impact)
+    fitted = fits.fitted_once(asked, fit_impact)
     if not fitted.stints:
         return
     for team_id, player_id in _players_of(asked, SEASONS):

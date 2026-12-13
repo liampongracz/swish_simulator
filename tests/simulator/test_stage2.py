@@ -14,6 +14,7 @@ from swish.models import laid_out
 from swish.models.benching import Benching
 from swish.models.closing import Closing
 from swish.models.foul_trouble import Trouble
+from swish.models.game_state import GameState
 from swish.models.rotation import TEMPLATES
 from swish.simulator import files, loop, seeds, stage2
 from swish.simulator.checks import all_passed, check
@@ -21,7 +22,7 @@ from swish.simulator.errors import SimulatorError
 from swish.simulator.output import Simulations
 from swish.simulator.players import Players, ids_of, players_of
 from swish.simulator.rates import stand_in
-from swish.simulator.record import BENCHING, DRAWN, EVENTS, PLAYERS, RunSettings
+from swish.simulator.record import BENCHING, DRAWN, EVENTS, GAME_STATE, PLAYERS, RunSettings
 from swish.simulator.rotation import (
     AWAY,
     HOME,
@@ -180,7 +181,7 @@ def test_each_of_the_games_events_can_be_switched_off() -> None:
         assert np.array_equal(sims.planned, whole.planned), event
     emptied = without[BENCHING].emptied_at
     assert emptied is not None and bool(np.all(emptied < 0))
-    prepared = stage2.prepare(stage_2_context(), SMALL, stand_in(), events_off=EVENTS)
+    prepared = stage2.prepare(stage_2_context(), SMALL, stand_in(), off=EVENTS)
     assert prepared.benching is None and prepared.trouble is None and not prepared.closes
     nights = stage2.nights_of(prepared, 10, SEED, 0)
     assert all(night.rule is None for night in nights.teams) and nights.empties is None
@@ -323,10 +324,12 @@ def test_nights_that_dont_fit_the_block_are_refused() -> None:
 # Each chance from the players' own rates.
 
 
-def own(games: int, more_shots: np.ndarray | None = None) -> tuple[Simulations, Players]:
+def own(
+    games: int, more_shots: np.ndarray | None = None, state: GameState | None = None
+) -> tuple[Simulations, Players]:
     """The made-up matchup with every chance drawn from made-up players' own rates, and the same
     five of each team on the floor at every step. ``more_shots`` is the shot profile each defense
-    allows, by the team with the ball."""
+    allows, by the team with the ball, and ``state`` the game state."""
     roster, _, rates = matchup()
     offense, credits, _ = made_up_models()
     ids = ids_of(roster)
@@ -336,6 +339,8 @@ def own(games: int, more_shots: np.ndarray | None = None) -> tuple[Simulations, 
     players = Players(roster.team_ids, roster.places, laid)
     if more_shots is not None:
         players = replace(players, more_shots=more_shots)
+    if state is not None:
+        players = replace(players, state=state)
     same = Plan(np.tile(np.arange(5), (REGULATION_STEPS, 2, 1)))
     sims = loop.play(
         "made_up", rates, roster, same, games,
@@ -403,3 +408,45 @@ def test_the_shot_profile_a_defense_allows_moves_the_attempts_against_it() -> No
     assert all_passed(check(moved))
     assert threes_of(moved, HOME) > threes_of(alone, HOME) + 0.1
     assert threes_of(moved, AWAY) == pytest.approx(threes_of(alone, AWAY), abs=0.02)
+
+
+GAME_STATE_VALUES = (
+    make_value("H1", "weight", number=1.0),
+    make_value("H1", "margin_cap", number=20),
+    make_value("H1", "points_per_log_odds", number=0.5),
+    make_value("H1", "per_point_first_half", number=-0.2),
+    make_value("H1", "per_point_last_four_minutes", number=-0.6),
+)
+
+
+def test_the_game_state_is_read_from_the_context_and_can_be_switched_off() -> None:
+    context = stage_2_context(*GAME_STATE_VALUES)
+    prepared = stage2.prepare(context, CONFIG, stand_in())
+    assert prepared.players is not None and prepared.players.state is not None
+    assert prepared.players.state.per_point == pytest.approx([-0.004, 0.0, 0.0, -0.012])
+    off = stage2.prepare(context, CONFIG, stand_in(), off=(GAME_STATE,))
+    assert off.players is not None and off.players.state is None
+    # A context without it moves nothing.
+    plain = stage2.prepare(stage_2_context(), CONFIG, stand_in())
+    assert plain.players is not None and plain.players.state is None
+
+
+def test_the_game_state_brings_the_margins_in() -> None:
+    alone, _ = own(600)
+    # A lead of 10 takes 0.2 off the log odds of each of the leader's attempts: far more than the
+    # league's, to be seen in a few hundred games.
+    state = GameState(np.array([0.0]), np.array([-0.02]), 20.0)
+    held, _ = own(600, state=state)
+    assert all_passed(check(held))
+    apart = [float(np.std(sims.points[:, HOME] - sims.points[:, AWAY])) for sims in (alone, held)]
+    assert apart[1] < 0.8 * apart[0]
+    # Both teams' scoring is moved only by the margin, so the total stays near where it was.
+    totals = [float(sims.points.sum(axis=1).mean()) for sims in (alone, held)]
+    assert totals[1] == pytest.approx(totals[0], rel=0.03)
+
+
+def test_a_run_with_the_game_state_switched_off_plays_without_it() -> None:
+    whole = run(*GAME_STATE_VALUES)
+    without = run(*GAME_STATE_VALUES, layers_off=(GAME_STATE,))
+    assert whole.digest() != without.digest()
+    assert without.digest() == run().digest()

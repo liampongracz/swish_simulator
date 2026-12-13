@@ -233,8 +233,9 @@ by stage 1's, and the realism figures):
 
 What pulls a margin back is the design's game state (H1 and H2 in the Features tab: "trailing teams
 speed up and shoot more threes late; leading teams slow down") and garbage time's league
-adjustment, with the ranges of 2.6b and the reconciliation of 2.7 on top. Which of those comes first
-is a choice for the plan, not this step's.
+adjustment, with the ranges of 2.6b and the reconciliation of 2.7 on top. Liam chose the game state
+first, applied in every chance. It is built, with a table of each game's margin and total against
+the simulated ones under every switch: [the game state](2026-12-13-the-game-state.md).
 
 ## Still to come
 
@@ -268,11 +269,12 @@ On the MacBook, from `~/projects/NBA_SIM/swish_sim`:
 
 ```
 uv run swish db copy
+uv run swish backtest game-state --from 2024-10-22 --to 2025-04-13
 uv run swish backtest simulator --from 2024-10-22 --to 2025-04-13 --every 10
 uv run swish backtest simulator --from 2024-10-22 --to 2025-04-13
 uv run swish simulate game 0022400500 --at '2025-01-01 17:00' --stage 2 --sims 10000
 ```
 
-The first is a tenth of the season, for a quick look. The second is the whole season, which builds
-each game's context for stage 2 as the backtests do and plays it 100 times. The third times 10,000
-games of one real game against the target of a minute.
+The first scores the game state on its own. The second is a tenth of the season, for a quick look.
+The third is the whole season, which builds each game's context for stage 2 as the backtests do and
+plays it 100 times. The fourth times 10,000 games of one real game against the target of a minute.
