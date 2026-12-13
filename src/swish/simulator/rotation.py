@@ -4,10 +4,16 @@ The design is in the Simulator tab, under "One simulated game" and "Inputs". Wha
 is in docs/decisions/2026-12-11-the-loop-at-league-rates.md.
 
 The clock moves in half-minute steps, 96 in regulation and 10 in each overtime, and the ten players
-are fixed within a step. At step S2 the rotation isn't modeled: a ``Plan`` says who is out at each
-step, and every simulated game follows it. ``replayed`` makes the plan of a game that was played,
-from its stints, with each substitution moved to the half minute. ``made_up`` makes one for the
-tests and the timing run. The rotation model of step S3 takes the plan's place inside the loop.
+are fixed within a step. Who they are comes to the loop in one of two forms:
+
+- A ``Plan`` says who is out at each step, and every simulated game follows it. ``replayed`` makes
+  the plan of a game that was played, from its stints, with each substitution moved to the half
+  minute. ``made_up`` makes one for the tests and the timing run.
+- ``Nights`` is step S3's: what was drawn before the tip for each simulated game of a block. Who is
+  in uniform, the template each team's rotation is played from, the five it closes a close game
+  with and whether it holds them, and the five it plays once its bench is emptied. The loop starts
+  each step from the template and lets the game's events change it, as ``swish.simulator.loop``
+  says. ``swish.simulator.stage2`` draws them from a game's context.
 
 A team's players each have a **place**, a whole number from zero, and every array of the loop is by
 team and place. The home team is team 0 and the visitor team 1.
@@ -18,6 +24,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from swish.models.benching import Benching
+from swish.models.closing import Closing
+from swish.models.foul_trouble import Trouble
 from swish.simulator.errors import SimulatorError
 
 HOME, AWAY = 0, 1
@@ -117,6 +126,80 @@ def fits(plan: Plan, roster: Roster) -> None:
             raise SimulatorError(
                 f"The plan puts a place of team {roster.team_ids[team]} on the floor that nobody has."
             )
+
+
+@dataclass(frozen=True)
+class TeamNights:
+    """One team's rotation in each simulated game of a block, as drawn before the tip.
+
+    ``templates`` are the templates any of the games is played from, by template, step of
+    regulation and seat, and ``template`` says which one each game has. ``closing`` and ``bench``
+    are, by game, the five it closes a close game with and the five it plays once its bench is
+    emptied. ``holds`` says whether, in this game, it holds its closing five through a close finish
+    or lets the template play on. ``rule`` says when a finish is close, and None that none is.
+    ``stand_ins`` is, by the place of a player taken off, the places of his teammates in the order
+    they would come on for him: None where nothing says, and then whoever has played most does.
+    """
+
+    templates: np.ndarray
+    template: np.ndarray
+    closing: np.ndarray
+    bench: np.ndarray
+    holds: np.ndarray
+    rule: Closing | None = None
+    stand_ins: np.ndarray | None = None
+
+    def __post_init__(self) -> None:
+        games = len(self.template)
+        if self.templates.ndim != 3 or self.templates.shape[1:] != (REGULATION_STEPS, ON_THE_FLOOR):
+            raise SimulatorError("A team's templates are five places for every step of regulation.")
+        if games and not 0 <= int(self.template.min()) <= int(self.template.max()) < len(self.templates):
+            raise SimulatorError("A game was given a template its team doesn't have.")
+        if (
+            self.closing.shape != (games, ON_THE_FLOOR)
+            or self.bench.shape != (games, ON_THE_FLOOR)
+            or self.holds.shape != (games,)
+        ):
+            raise SimulatorError("A team's closing five, bench five and hold are one for each game.")
+
+
+@dataclass(frozen=True)
+class Nights:
+    """What was drawn before the tip for each simulated game of a block: who is in uniform, by
+    game, team and place, and each team's rotation. ``benching`` says when a bench is emptied and
+    ``trouble`` what a foul does to a player's night: None where the game's context doesn't say,
+    and then no bench is emptied and nobody sits for a foul short of his sixth. ``empties`` is a
+    number between 0 and 1 for each game, team and step of regulation, which the emptying of a
+    bench is drawn with."""
+
+    active: np.ndarray
+    teams: tuple[TeamNights, TeamNights]
+    benching: Benching | None = None
+    trouble: Trouble | None = None
+    empties: np.ndarray | None = None
+
+    def __post_init__(self) -> None:
+        if self.active.ndim != 3 or self.active.shape[1] != 2:
+            raise SimulatorError("Who is in uniform is by game, team and place.")
+        games = self.active.shape[0]
+        for team in (HOME, AWAY):
+            night = self.teams[team]
+            if len(night.template) != games:
+                raise SimulatorError("Each team has a rotation for every game of the block.")
+            if (self.active.sum(axis=2)[:, team] < ON_THE_FLOOR).any():
+                raise SimulatorError("A team has fewer than five players in uniform in a game.")
+            each = np.arange(games)[:, None]
+            fives = (night.templates[night.template, 0], night.closing, night.bench)
+            if not all(self.active[each, team, five].all() for five in fives):
+                raise SimulatorError("A game's rotation has a player on the floor who isn't in uniform.")
+        if self.benching is not None and (
+            self.empties is None or self.empties.shape != (games, 2, REGULATION_STEPS)
+        ):
+            raise SimulatorError("Emptying a bench needs a draw for each game, team and step of regulation.")
+
+    @property
+    def games(self) -> int:
+        return int(self.active.shape[0])
 
 
 @dataclass(frozen=True)

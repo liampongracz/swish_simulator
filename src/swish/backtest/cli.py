@@ -16,6 +16,7 @@ from dataclasses import replace
 from datetime import date
 from typing import Annotated
 
+import numpy as np
 import typer
 
 from swish.backtest import references
@@ -154,6 +155,7 @@ from swish.backtest.scoring import (
     signed_error,
     squared_error,
 )
+from swish.backtest.simulator import COVERED, REALISM, figures_of, walk_simulator, write_team_games
 from swish.backtest.sizes import BANDS as SIZE_BANDS
 from swish.backtest.sizes import FEATURES as SIZE_FEATURES
 from swish.backtest.sizes import SIZES, Rebounded, sizes_registry, walk_sizes, walk_sizes_each
@@ -3031,3 +3033,131 @@ def stage_2_command(
     )
     if stopped:
         raise typer.Exit(1)
+
+
+def _inside(inside: int, of: int) -> str:
+    return f"{inside / of:.1%}" if of else "none"
+
+
+@app.command("simulator")
+def simulator_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+    sims: Annotated[int, typer.Option(help="How many times each game is played.")] = 100,
+    every: Annotated[int, typer.Option(help="Play every this-many-th game, for a quicker look.")] = 1,
+    traced: Annotated[
+        int, typer.Option(help="How many of each game's simulated games the realism checks look at.")
+    ] = 10,
+) -> None:
+    """Play each game at stage 2 and set the simulated games against the real ones.
+
+    These are the checks of the simulator's steps S3 and S4. For each finished regular season game
+    from --from to --to with its play-by-play loaded, the game's context at the run's cutoff is
+    built for stage 2 and the game is played --sims times with everything drawn: who is in
+    uniform, the rotation and every chance, from the players' own rates. What no model of a
+    player gives, such as the lengths of a chance, is the league's of the season before.
+
+    It prints the run checks over every simulated game; each player's average simulated minutes
+    beside stage 1's; the four realism checks of the rotation, as played and simulated; step S2's
+    figures of the league, real and simulated, with the spread of the margin and the total and
+    how far each game's average is from what happened beside stage 1's; and, for each player who
+    played, the share of his real counts inside the middle 50 and 80 percent of his simulated
+    ones. Last it writes a file with one row for each team of each game, its real points and
+    possessions beside the simulated mean and variance of each, which step 2.6b sizes the team's
+    night and the game's pace from.
+
+    It reads the working copy of the database, so run `swish db copy` first. The file is the only
+    thing written, under the backtests folder. Dates in the season held back are refused without
+    --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    if sims < 1 or every < 1 or traced < 0:
+        raise BacktestError("--sims and --every are 1 or more, and --traced 0 or more.")
+    registry = read_registry(runtime.settings.features)
+
+    def progress(done: int, of: int) -> None:
+        if done % 50 == 0 or done == of:
+            typer.echo(f"  {done:,} of {of:,} games played")
+
+    with read_copy(runtime.paths) as db:
+        walked = walk_simulator(
+            db, start, end, _run(run), registry, runtime.settings.simulator,
+            sims=sims, traced=min(traced, sims), every=every, holdout=holdout, progress=progress,
+        )  # fmt: skip
+    typer.echo(
+        f"Played {walked.games:,} games on {walked.dates:,} dates, {start} to {end}, {walked.sims:,} times "
+        f"each at stage 2, from what was known at the {walked.run} run, in {walked.seconds / 60:.1f} minutes."
+    )
+    for reason, count in walked.skipped.items():
+        typer.echo(f"  {count:,} couldn't be played ({reason}). The first: {walked.first_skip[reason]}")
+    if not walked.games:
+        raise typer.Exit(1)
+    failed = {name: count for name, count in walked.failed.items() if count}
+    typer.echo(
+        "Every run check passed."
+        if not failed
+        else "Run checks failed: " + ", ".join(f"{name} in {count:,} games" for name, count in failed.items())
+    )
+    if walked.stocked:
+        typer.echo(f"{walked.stocked:,} team-games had no rotation of their own and played the stock one.")
+
+    typer.echo("")
+    typer.echo("Step S3, the stage match: each player's average simulated minutes beside stage 1's.")
+    apart = np.asarray(walked.minutes_apart)
+    typer.echo(
+        f"  {len(apart):,} players: {apart.mean():.2f} minutes apart on average, within one minute "
+        f"for {np.mean(apart <= 1):.1%} and within two for {np.mean(apart <= 2):.1%}. "
+        f"The most: {apart.max():.1f}."
+    )
+    typer.echo("")
+    typer.echo("Step S3, realism: each team-game's rotation as played, and as simulated in traced games.")
+    typer.echo(f"  {'':<58}{'Played':>9}{'Simulated':>11}")
+    for name, words in REALISM:
+        real, drawn = walked.realism[name]
+        if real and drawn:
+            typer.echo(f"  {words:<58}{np.mean(real):>9.2f}{np.mean(drawn):>11.2f}")
+
+    typer.echo("")
+    typer.echo("The league: step S2's figures over these games, real and simulated.")
+    typer.echo(f"  {'':<52}{'Real':>9}{'Simulated':>11}{'Apart':>9}")
+    for _name, words, real_figure, drawn_figure, _within in figures_of(walked):
+        typer.echo(
+            f"  {words:<52}{real_figure:>9.3f}{drawn_figure:>11.3f}{drawn_figure - real_figure:>+9.3f}"
+        )
+    for name in ("margin", "total"):
+        real_spread, drawn_spread = walked.spreads[name]
+        if len(real_spread) > 1:
+            typer.echo(
+                f"  The {name}'s spread: {np.std(real_spread):.1f} real, "
+                f"{np.std(drawn_spread):.1f} simulated."
+            )
+    for name, rows in (("margin", walked.margins), ("total", walked.totals)):
+        if rows:
+            held = np.asarray(rows)
+            simulated_off = np.abs(held[:, 1] - held[:, 0]).mean()
+            baseline_off = np.abs(held[:, 2] - held[:, 0]).mean()
+            typer.echo(
+                f"  The {name}: each game's simulated average is {simulated_off:.2f} from what happened "
+                f"on average, and stage 1's {baseline_off:.2f}. Simulated {held[:, 1].mean():.1f} "
+                f"against stage 1's {held[:, 2].mean():.1f} and {held[:, 0].mean():.1f} real."
+            )
+
+    typer.echo("")
+    typer.echo(
+        "Step S4, the ranges: of each player who played, the share of his real counts inside the middle "
+        "50 and 80 percent of his simulated ones, in the games he played in. A calibrated range holds "
+        "50% and 80%."
+    )
+    typer.echo(f"  {'':<14}{'Middle 50':>11}{'Middle 80':>11}{'Players':>10}")
+    for name, (fifty, eighty, of) in (("minutes", walked.minutes_coverage), *walked.coverage.items()):
+        typer.echo(f"  {name:<14}{_inside(fifty, of):>11}{_inside(eighty, of):>11}{of:>10,}")
+    assert set(walked.coverage) == set(COVERED)
+
+    file = runtime.paths.backtests / "simulator" / f"team-games-{start}-to-{end}-{walked.run}.csv"
+    write_team_games(walked, file)
+    typer.echo("")
+    typer.echo(f"Each team-game's real and simulated points and possessions are in {file}")

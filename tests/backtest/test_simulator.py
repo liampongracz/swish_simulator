@@ -1,0 +1,152 @@
+"""Stage 2's simulated games against the real ones: the checks of the simulator's steps S3 and S4."""
+
+import csv
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+from typer.testing import CliRunner
+
+from swish.backtest.simulator import (
+    COVERED,
+    REALISM,
+    Simulated,
+    figures_of,
+    placed,
+    realism_of,
+    score_game,
+    walk_simulator,
+    write_team_games,
+)
+from swish.cli import app
+from swish.common import Paths
+from swish.db import visit
+from swish.features import read_registry
+from swish.simulator import stage2
+from swish.simulator.output import Simulations
+from swish.simulator.rates import stand_in
+from swish.simulator.rotation import AWAY, HOME, REGULATION_STEPS
+from tests.backtest.test_baseline import run
+from tests.features.helpers import repo_registry
+from tests.helpers import repo_paths
+from tests.simulator.helpers import CONFIG, SEED, stage_2_context
+
+
+def grid() -> np.ndarray:
+    """A team's regulation: its five starters to step 50 and from step 70, and the bench between."""
+    fives = np.tile(np.arange(5), (REGULATION_STEPS, 1))
+    fives[50:70] += 5
+    return fives
+
+
+def test_the_realism_of_a_rotation() -> None:
+    found = realism_of(grid())
+    # The starters are together 38 minutes; five come on at step 50 and five at 70; each starter
+    # plays spells of 25 and 13 minutes and each reserve one of 10; and any two starters share 38.
+    assert found["starting_five"] == 38.0 and found["substitutions"] == 10.0
+    assert found["spell_spread"] == pytest.approx(np.std([25.0] * 5 + [13.0] * 5 + [10.0] * 5))
+    assert found["top_pair"] == 38.0
+    # A change at a quarter's start is the coach's at the break, and isn't counted.
+    at_the_break = np.tile(np.arange(5), (REGULATION_STEPS, 1))
+    at_the_break[48:72] += 5
+    assert realism_of(at_the_break)["substitutions"] == 0.0
+
+
+def test_a_count_is_placed_among_the_simulated_ones_at_random_within_its_step() -> None:
+    drawn = np.array([1, 2, 3, 3, 4])
+    assert placed(3, drawn, 0.5) == pytest.approx(0.6)
+    assert placed(3, drawn, 0.0) == pytest.approx(0.4) and placed(3, drawn, 1.0) == pytest.approx(0.8)
+    assert placed(0, drawn, 0.7) == 0.0 and placed(9, drawn, 0.3) == 1.0
+
+
+def real_of(sims: Simulations, game: int) -> tuple[list[tuple[Any, ...]], list[tuple[Any, ...]]]:
+    """One simulated game written as if it had been played: its players' lines and its box score."""
+    roster = sims.roster
+    lines, box = [], []
+    for team, team_id in enumerate(roster.team_ids):
+        for place, player_id in enumerate(roster.player_ids[team]):
+            seconds = int(sims.stat("seconds")[game, team, place])
+            if player_id and seconds:
+                stat = {name: int(sims.stat(name)[game, team, place]) for name in sims.stats}
+                lines.append(
+                    ("g", team_id, int(player_id), seconds, stat["points"], stat["oreb"] + stat["dreb"],
+                     stat["ast"], stat["fg3m"], stat["stl"], stat["blk"], stat["tov"])
+                )  # fmt: skip
+        assert sims.possessions is not None
+        totals = sims.lines[game, team].astype(int).sum(axis=0)
+        line = dict(zip(sims.stats, totals, strict=True))
+        box.append(
+            ("g", team_id, team == HOME, 4 + int(sims.overtimes[game]), int(sims.points[game, team]),
+             int(sims.possessions[game, team].sum()), *(line[name] for name in (
+                 "fgm", "fga", "fg3m", "fg3a", "ftm", "fta", "oreb", "dreb", "ast", "stl", "blk", "tov", "pf")))
+        )  # fmt: skip
+    return lines, box
+
+
+def test_games_drawn_from_the_simulated_ones_land_in_their_ranges_as_often_as_the_ranges_say() -> None:
+    prepared = stage2.prepare(stage_2_context(), CONFIG, stand_in())
+    sims = stage2.draw(prepared, 300, SEED, 0, traced=4)
+    real = stage2.draw(prepared, 40, SEED, 1)
+    walked = Simulated("pre_tip", sims=300)
+    expected = {
+        (team_id, int(player_id)): float(stage2.expected_seconds(prepared)[team, place])
+        for team, team_id in enumerate(sims.roster.team_ids)
+        for place, player_id in enumerate(sims.roster.player_ids[team])
+    }
+    plan = (np.stack([sims.trace.fives[:, 0, HOME], sims.trace.fives[:, 0, AWAY]], axis=1),  # type: ignore[attr-defined]
+            list(sims.roster.team_ids))  # fmt: skip
+    random = np.random.default_rng(1)
+    for game in range(real.games):
+        lines, box = real_of(real, game)
+        score_game(walked, sims, expected, plan, lines, box, (0.0, 230.0), random)
+    # Each real game was one more draw of the same, so its counts fall in the middle 50 and 80
+    # percent about as often as those say.
+    fifty, eighty, of = walked.minutes_coverage
+    assert of > 400 and abs(fifty / of - 0.5) < 0.08 and abs(eighty / of - 0.8) < 0.06
+    for stat in COVERED:
+        fifty, eighty, of = walked.coverage[stat]
+        assert of > 400 and abs(fifty / of - 0.5) < 0.08 and abs(eighty / of - 0.8) < 0.06, stat
+    # Every player's average is about stage 1's, and the rotations were looked at.
+    assert len(walked.minutes_apart) == 40 * 16 and max(walked.minutes_apart) < 2.0
+    assert all(
+        len(walked.realism[name][0]) == 80 and len(walked.realism[name][1]) == 320 for name, _ in REALISM
+    )
+    # The league's figures of the real games are the simulated ones', near enough.
+    for name, _words, real_figure, drawn_figure, within in figures_of(walked):
+        assert within is not None and abs(real_figure - drawn_figure) < 10 * within, name
+    assert len(walked.margins) == 40 and len(walked.spreads["total"][1]) == 40 * 300
+    assert len(walked.team_games) == 80
+
+
+def test_the_team_games_are_written_one_row_each(tmp_path: Path) -> None:
+    walked = Simulated("pre_tip")
+    walked.team_games = [
+        {"game_id": "a", "team_id": 1, "points": 100.0},
+        {"game_id": "a", "team_id": 2, "points": 98.0},
+    ]
+    file = tmp_path / "simulator" / "team-games.csv"
+    write_team_games(walked, file)
+    with file.open() as written:
+        rows = list(csv.DictReader(written))
+    assert [row["team_id"] for row in rows] == ["1", "2"] and rows[0]["points"] == "100.0"
+
+
+@pytest.fixture
+def paths(home: Path) -> Paths:
+    for command in (["doctor"], ["db", "migrate"], ["db", "seed"]):
+        assert CliRunner().invoke(app, command).exit_code == 0
+    return repo_paths(home)
+
+
+def test_a_walk_of_dates_with_no_game_plays_none(paths: Paths) -> None:
+    with visit(paths) as db:
+        walked = walk_simulator(db, date(2024, 11, 1), date(2024, 11, 3), "pre_tip", read_registry(repo_registry()), CONFIG)
+    assert (walked.games, walked.dates, walked.team_games) == (0, 0, [])
+    run("db", "copy")
+    shown = run("backtest", "simulator", "--from", "2024-11-01", "--to", "2024-11-03", code=1)
+    assert shown.startswith("Played 0 games on 0 dates, 2024-11-01 to 2024-11-03, 100 times each at stage 2")
+    assert "--sims and --every are 1 or more" in run(
+        "backtest", "simulator", "--from", "2024-11-01", "--to", "2024-11-03", "--sims", "0", code=1
+    )

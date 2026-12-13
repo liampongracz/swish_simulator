@@ -414,7 +414,7 @@ class Compared:
         return all(one.passed for one in self.checks) and all(gap.matched for gap in named)
 
 
-def _totals_of(sims: Simulations) -> dict[str, float]:
+def totals_of(sims: Simulations) -> dict[str, float]:
     """What the simulated teams of one game did, summed over its simulated games and both teams."""
     assert sims.possessions is not None
     minutes = REGULATION_MINUTES + sims.overtimes.astype(float) * OVERTIME_STEPS * STEP_SECONDS / 60
@@ -426,6 +426,18 @@ def _totals_of(sims: Simulations) -> dict[str, float]:
     totals["possessions"] = float(sims.possessions.astype(np.int64).sum())
     totals["team_48s"] = float(2 * (minutes / REGULATION_MINUTES).sum())
     return totals
+
+
+def box_totals(box: Sequence[tuple]) -> dict[str, float]:
+    """What the real teams did, summed over the team lines given, as ``box_scores`` gives them,
+    in the form ``totals_of`` gives the simulated ones."""
+    actual: defaultdict[str, float] = defaultdict(float)
+    for _game_id, _team_id, _is_home, periods, *line in box:
+        for name, number in zip(BOX_STATS, line, strict=True):
+            actual[name] += float(number or 0)
+        minutes = REGULATION_MINUTES + max(int(periods) - QUARTERS, 0) * OVERTIME_STEPS * STEP_SECONDS / 60
+        actual["team_48s"] += minutes / REGULATION_MINUTES
+    return dict(actual)
 
 
 def replay(
@@ -470,13 +482,9 @@ def compare(
     """
     timer = timer or time.perf_counter
     began = timer()
-    actual: defaultdict[str, float] = defaultdict(float)
+    actual = box_totals(box)
     scores: dict[str, dict[bool, float]] = defaultdict(dict)
-    for game_id, _team_id, is_home, periods, *line in box:
-        for name, number in zip(BOX_STATS, line, strict=True):
-            actual[name] += float(number or 0)
-        minutes = REGULATION_MINUTES + max(int(periods) - QUARTERS, 0) * OVERTIME_STEPS * STEP_SECONDS / 60
-        actual["team_48s"] += minutes / REGULATION_MINUTES
+    for game_id, _team_id, is_home, _periods, *line in box:
         scores[game_id][bool(is_home)] = float(line[0] or 0)
     simulated: defaultdict[str, float] = defaultdict(float)
     failed: defaultdict[str, int] = defaultdict(int)
@@ -488,7 +496,7 @@ def compare(
             sims, roster, plan = replay(game, league, sims_each, seeds.run_seed(base_seed, game.game_id))
         except SimulatorError as error:
             raise SimulatorError(f"Game {game.game_id} can't be replayed. {error}") from None
-        for name, number in _totals_of(sims).items():
+        for name, number in totals_of(sims).items():
             simulated[name] += number
         for one in check(sims):
             failed[one.name] += one.failed

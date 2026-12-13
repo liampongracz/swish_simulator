@@ -33,6 +33,11 @@ DRAWN, ACTUAL_ROSTER, ACTUAL_MINUTES, ACTUAL_ROTATION = (
 )  # fmt: skip
 ROSTER_MODES = (DRAWN, ACTUAL_ROSTER, ACTUAL_MINUTES, ACTUAL_ROTATION)
 
+# The layers of stage 2 a run can switch off. ``PLAYERS`` puts every player at the league's rates,
+# which is what step S2's replays play at.
+PLAYERS = "players"
+LAYERS = (PLAYERS,)
+
 
 @dataclass(frozen=True)
 class RunSettings:
@@ -60,6 +65,11 @@ class RunSettings:
         if self.roster_mode not in ROSTER_MODES:
             raise SimulatorError(
                 f"There is no roster mode {self.roster_mode}. They are {', '.join(ROSTER_MODES)}."
+            )
+        unknown = [layer for layer in self.layers_off if layer not in LAYERS]
+        if unknown:
+            raise SimulatorError(
+                f"There is no layer {', '.join(unknown)} to switch off. The layers are {', '.join(LAYERS)}."
             )
         if self.run_type not in RUN_TYPES:
             raise SimulatorError(f"There is no {self.run_type} run. A run is {', '.join(RUN_TYPES)}.")

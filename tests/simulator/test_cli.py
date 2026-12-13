@@ -12,7 +12,7 @@ from swish.simulator import cli, files
 from swish.simulator.rates import stand_in
 from tests.helpers import repo_paths
 from tests.models.test_baseline import GAME, context
-from tests.simulator.helpers import SEED, season, stage_1_context
+from tests.simulator.helpers import SEED, season, stage_1_context, stage_2_context
 
 
 @pytest.fixture
@@ -92,8 +92,11 @@ def test_the_game_command_draws_stage_1_from_the_games_context(
 ) -> None:
     asked: list[tuple[str, str]] = []
 
-    def built(db: object, paths: object, registry: object, game_id: str, cutoff: object) -> object:
+    def built(
+        db: object, paths: object, registry: object, game_id: str, cutoff: object, stage: int
+    ) -> object:
         asked.append((game_id, str(cutoff)))
+        assert stage == 1
         return stage_1_context()
 
     monkeypatch.setattr(cli, "build_context", built)
@@ -112,10 +115,34 @@ def test_the_game_command_draws_stage_1_from_the_games_context(
     assert files.read_simulations(folder).games == 400 and files.read_record(folder).run_type == "what_if"
 
 
+def test_the_game_command_plays_stage_2_with_the_leagues_rates_of_the_season_before(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seasons: list[int] = []
+
+    def counted(db: object, season: int) -> object:
+        seasons.append(season)
+        return stand_in()
+
+    monkeypatch.setattr(cli, "build_context", lambda *asked, stage: stage_2_context())
+    monkeypatch.setattr(cli, "count_rates", counted)
+    lines = run(
+        "simulate", "game", GAME.game_id, "--at", "2026-01-20 17:00", "--sims", "200", "--stage", "2"
+    ).splitlines()
+    assert seasons == [GAME.season - 1]
+    assert lines[0].startswith(f"Game {GAME.game_id} at stage 2: 200 simulated games in ")
+    assert "  Each player's average minutes, simulated and by stage 1:" in lines
+    assert sum(line.startswith("    team ") for line in lines) == 16
+    assert lines[-1] == "  Every run check passed."
+    assert "at stage 1 or 2" in run(
+        "simulate", "game", GAME.game_id, "--at", "2026-01-20 17:00", "--stage", "3", code=1
+    )
+
+
 def test_the_game_command_says_why_a_game_cant_be_simulated(
     paths: Paths, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(cli, "build_context", lambda *asked: context())
+    monkeypatch.setattr(cli, "build_context", lambda *asked, stage: context())
     said = run("simulate", "game", GAME.game_id, "--at", "2026-01-20 17:00", code=1)
     assert f"The context of game {GAME.game_id} lacks the team anchors" in said
     assert "isn't a time swish can read" in run("simulate", "game", GAME.game_id, "--at", "teatime", code=1)

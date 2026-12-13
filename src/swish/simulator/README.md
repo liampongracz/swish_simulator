@@ -6,23 +6,33 @@ The run steps, the three stages, run files and the run checks.
 - May import from: common, db, features, models and overrides.
 - Reads nothing from the market schema, and no view or macro built on it. The models never see betting lines, and `tests/test_market_wall.py` holds that.
 
-**Status:** build steps S1 and S2 of the Simulator tab. A run has its inputs, its outputs, its
+**Status:** build steps S1 to S4 of the Simulator tab. A run has its inputs, its outputs, its
 record, its seeds and its blocks, and stage 1 draws the baseline's scores and each player's line
-into them. The loop plays a game chance by chance on the half-minute grid, on a rotation it is
-handed, with every player at the league's rates. Six rules are checked in every simulated game.
+into them. The loop plays a game chance by chance on the half-minute grid. At stage 2 it draws who
+is in uniform and each team's rotation before the tip (a template, a closing five, when the bench
+is emptied), changes the five in the game for close finishes, blowouts, foul trouble and fouls
+out, and draws every chance from the players' own rates with the five on defense, the lineup
+tables and the team effects. Six rules are checked in every simulated game.
 `swish simulate league` counts a season's rates, replays its rotations and sets the simulated league
-against the real one, and `swish simulate speed` times the loop.
+against the real one, `swish simulate speed` times the loop, and `swish backtest simulator` walks a
+season at stage 2.
 
 - **S2 passes.** On 2024-25 every run check passes in 123,000 simulated games, pace, scoring, the
   free throw rate and the rebound rate match the league's, and 10,000 games take 5.2 seconds on one
   core of the MacBook.
+- **S3 and S4 are built and not yet run on a real season.** `swish backtest simulator` prints what
+  both steps are judged on: each player's simulated minutes beside stage 1's, the four realism
+  checks of the Minutes and rotation tab, the league's figures, and how often each player's line
+  lands in its 50 and 80 percent ranges. On a made-up matchup 10,000 games take 11.3 seconds on one cloud
+  core and every check passes.
 - **Open for S1:** "the pricer runs end to end" waits for the pricer, which isn't built. The same
   seed repeats a run and a 2,000 run is the first block of a 10,000 run.
 
-Not built: the rotation drawn inside the loop and garbage time (S3), each player's own rates, the
-lineup tables and the swings of a night (S4), reconciliation and the layers (S5), and stage 3. The
-choices made are in [the simulator's shell](../../../docs/decisions/2026-12-11-the-simulators-shell.md)
-and [the loop at league rates](../../../docs/decisions/2026-12-11-the-loop-at-league-rates.md).
+Not built: the team's night and the game's pace (2.6b), garbage time's league adjustment,
+reconciliation and the layers (S5), the rim protection and shot profile of pull request 79, and
+stage 3. The choices made are in [the simulator's shell](../../../docs/decisions/2026-12-11-the-simulators-shell.md),
+[the loop at league rates](../../../docs/decisions/2026-12-11-the-loop-at-league-rates.md) and
+[stage 2 in the loop](../../../docs/decisions/2026-12-13-stage-2-in-the-loop.md).
 
 ## How it works
 
@@ -41,9 +51,16 @@ keep(runtime.paths, run.simulations, run.record)  # data/<env>/runs/<game>/<run>
 - **Stage 1 plays no game.** It draws the two scores around the baseline's, and each player's line
   by himself: whether he is in uniform, his minutes, then each statistic as the count the baseline's
   ranges are made of. A statistic the context has no rate for is -1, not zero.
-- **Stage 2 is the loop, and so far it replays.** It is asked for with the roster mode
-  `actual_rotation`, the league's rates and a real game's stints. Each half-minute step is given
-  the ten who were on the floor for most of it.
+- **Stage 2 is the loop.** With the roster mode `drawn` it plays a game from its context: who is
+  in uniform by each player's chance, a rotation template for each team, a closing five, and the
+  bench emptied and players sat for fouls as the game goes. With `actual_rotation` it replays a
+  real game's stints, each half-minute step given the ten who were on the floor for most of it.
+- **Every chance is the players' own** at stage 2, drawn by `swish.models` for the five on offense
+  and the five on defense. The league's rates give only what no player's model does, such as the
+  length of a chance before the teams' pace. Switching off the layer `players` puts everybody at
+  the league's rates, which is how step S2's check plays.
+- **A team with no rotation of its own** in this season and last is given a stock one (its
+  starters spelled by the next five), fitted to its players' minutes, and the run's record names it.
 - **A chance is drawn in the Possession model tab's order:** how long it takes, who ends it,
   a turnover, a trip to the line, the shot's zone, a foul on it, whether it goes in, an assist or a
   block, the free throws, the rebound, and the fouls that didn't end it.
@@ -70,7 +87,9 @@ keep(runtime.paths, run.simulations, run.record)  # data/<env>/runs/<game>/<run>
 | `seeds.py` | A game's seed, a block's streams, and how a run splits into blocks |
 | `stage1.py` | Stage 1's drawn scores and lines |
 | `rates.py` | `LeagueRates`, the same laid out for the loop with a place for each player, and the scale on chance lengths |
-| `rotation.py` | `Roster`, `Plan`, a plan from a real game's stints, and a made-up plan for tests and timing |
+| `rotation.py` | `Roster`, `Plan`, a plan from a real game's stints, a made-up plan for tests and timing, and `Nights`, the rotations drawn before the tip |
+| `players.py` | `Players`: every number the players' draws of a chance read, laid out by place for both teams |
+| `stage2.py` | Stage 2 from a game's context: who is in uniform, the templates, closing fives and benches, and the stock rotation |
 | `loop.py` | One block of games played chance by chance, with the trace of the games asked for |
 | `output.py` | `Simulations`: the arrays every stage hands over, and how blocks are joined |
 | `checks.py` | The six rules checked in every simulated game |
@@ -86,3 +105,4 @@ keep(runtime.paths, run.simulations, run.record)  # data/<env>/runs/<game>/<run>
 | `uv run swish simulate league --season 2024-25` | Step S2's check. Counts the league's rates from the season, replays each game's rotation 100 times at them, and prints each figure for the real league and the simulated one. It passes when every run check passes and pace, scoring, the free throw rate and the rebound rate match. `--games 200` replays that many games, spread over the season, and `--sims` sets how many times each. It reads the working copy, so run `swish db copy` first |
 | `uv run swish simulate speed` | Times 10,000 games of a made-up matchup on one core against the target of a minute, and checks them |
 | `uv run swish simulate game 0022600315 --at '2026-12-05 17:00'` | Builds the game's context at the cutoff and runs stage 1 from it. `--keep` keeps the run in its folder |
+| `uv run swish simulate game 0022600315 --at '2026-12-05 17:00' --stage 2 --sims 10000` | The same at stage 2, with the league's rates of the season before. It prints each player's simulated minutes beside stage 1's and the time the run took |

@@ -7,7 +7,7 @@ The harness, scoring, reports and the residual audit.
 
 **Status:** a thin slice, built as step FB4 of the feature builder so the baseline's steps can be
 tested as they land. It walks past dates one at a time, scores the naive references and the baseline,
-and compares two versions by resampling game dates. Twenty-eight commands read it, listed below. A game's
+and compares two versions by resampling game dates. Twenty-nine commands read it, listed below. A game's
 margin and total are set against the closing line (`baseline`), each player's chance of playing
 against who was available (`availability`), each player's minutes and box score line against what he
 did (`minutes`, `stats`) and their ranges against how often they held it (`ranges`), each team's
@@ -21,6 +21,7 @@ against the league's. Fifteen more of stage 2's are in the table: `rotation`, `b
 `closing`, `other-fouls`, `swings`, `lineups`, `role-priors`, `crashing`, `team-fouls`,
 `creation`, `sizes`, `lineup-pace`, `referees` and `handling`,
 and `stage-2`, which runs them in turn, all but the four of features dropped or switched off.
+`simulator` scores the simulator at stage 2 over real games (steps S3 and S4).
 It writes nothing: the tables, the saved scores, the experiment log and the scores
 against the market's probabilities are still to come. The choices made are in
 [the scoring slice](../../../docs/decisions/2026-12-05-the-scoring-slice.md),
@@ -123,6 +124,7 @@ compared.wins  # the share of 2,000 resamples of the dates in which it was
 | `swish backtest referees --from 2024-10-22 --to 2025-04-13` | Scores the referee crew (G5), part of step 2.6a. For each game the rates of a chance, C6, D4, D7, E5 and G5 are built from what was known at the run's cutoff. Whether each try drew a shooting foul is scored by log loss, and how many fouls not on a shot each team drew by the loss of a count, with what the players' rates and the defending team give and with what the crew adds to that, with the dates resampled. Under them is what was expected each way and what happened, by how far the crew was expected to move it. A game whose crew wasn't known at the cutoff isn't scored |
 | `swish backtest handling --from 2024-10-22 --to 2025-04-13` | Scores ball handling (C11), part of step 2.5. For each game the rates of a chance and C11 are built from what was known at the run's cutoff. Which of the five ended each chance is scored by log loss, by the five on offense, with the five's usage strengths alone and with the lean toward its ball handlers, with the dates resampled, over every chance and once more over the fives with fewer than 50 earlier chances together. Under it are the share of a five's chances each player was expected to end each way and the share he ended, by how far his share was expected to move |
 | `swish backtest stage-2 --from 2024-10-22 --to 2025-04-13` | Runs every backtest of stage 2, one after another and each as its own command would: `draws`, `tendencies`, `rotation`, `benching`, `fouls`, `closing`, `other-fouls`, `lineups`, `role-priors`, `crashing`, `creation`, `lineup-pace` and `referees`. Those of the features dropped or switched off on 2024-25 (`swings`, `team-fouls`, `sizes` and `handling`) are left out, and each still runs alone. Each one's output is printed under a line with its name and followed by the minutes it took. One that stops says why and the rest still run, and the last line says how many ran to the end. `--only crashing,lineup-pace` runs some of them. Add `| tee stage-2.txt` to keep the output |
+| `swish backtest simulator --from 2024-10-22 --to 2025-04-13` | Steps S3 and S4 of the simulator scored. Each game's context is built for stage 2 from what was known at the run's cutoff, with the league's rates of the season before, and the game is simulated 100 times. Prints the run checks, the teams given a stock rotation, each player's simulated minutes against stage 1's, the four realism checks of the Minutes and rotation tab on the traced games against the real games', the league's figures simulated and real, the spread of the margin and the total, how far the simulated mean margin and total were from what happened beside stage 1's, and how often each player's points, rebounds, assists, threes, steals, blocks and turnovers landed in their 50 and 80 percent ranges. Writes the team-game table step 2.6b is sized from to `backtests/simulator/`. `--every 10` takes every tenth game, `--sims` and `--traced` set how many runs and traces each |
 
 ## The modules
 

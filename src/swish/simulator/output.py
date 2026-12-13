@@ -16,7 +16,8 @@ stage played it. ``Simulations`` holds one block of simulated games or a whole r
   what is counted for a team and for none of its players, named by ``TEAM_STATS``.
 - **Game facts.** ``overtimes`` is how many overtimes each simulated game went to.
 - **Rotation summary.** ``on_floor`` is each player's share of the simulated games in which he was
-  on the floor at each half-minute step.
+  on the floor at each half-minute step, and ``emptied_at`` the step each team emptied its bench
+  at in each game, where the rotation was drawn.
 
 The home team is team 0 and the visitor team 1, and a player's place is his in the roster.
 """
@@ -74,6 +75,9 @@ class Simulations:
     # a team was left without a sixth man to send on for one who had.
     fouled_out_at: np.ndarray | None = None
     short_handed: np.ndarray | None = None
+    # By game and team: the step of regulation it first emptied its bench at, or -1. None where
+    # the rotation was a plan, which empties no bench.
+    emptied_at: np.ndarray | None = None
     # The timeline of the games traced, where the run asked for one.
     trace: object | None = field(default=None, compare=False)
 
@@ -185,6 +189,7 @@ def join(blocks: Sequence[Simulations]) -> Simulations:
         on_floor=on_floor,
         fouled_out_at=_joined([block.fouled_out_at for block in blocks]),
         short_handed=_joined([block.short_handed for block in blocks]),
+        emptied_at=_joined([block.emptied_at for block in blocks]),
         # A trace is of the first block's first games.
         trace=first.trace,
     )

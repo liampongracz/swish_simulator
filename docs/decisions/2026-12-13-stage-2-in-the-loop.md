@@ -1,0 +1,168 @@
+# Stage 2 in the loop
+
+Decided 2026-12-13, for the simulator's steps S3 and S4. The design is in the Simulator tab: S3 is
+"rotation inside the loop (2.1)" and passes when "average simulated minutes match stage 1, and
+traced games pass the realism checks in the Minutes and rotation tab"; S4 is "player rates, lineup
+tables and the nightly draws (2.2 to 2.6)" and passes on "the scores for those steps, and coverage
+of the 50 and 80 percent ranges". Stage 2's models were built and run on 2024-25 first
+([stage 2 on 2024-25](2026-12-12-stage-2-on-2024-25.md)), and this note says how the loop now reads
+them, what the design left open, and what is still to come.
+
+The code is `swish.simulator.stage2` (the draws before the tip), `swish.simulator.players` (the
+players' rates laid out for the loop) and `swish.simulator.loop`, with the season's check in
+`swish backtest simulator`.
+
+## What a stage 2 run does
+
+`simulate` at stage 2 with the roster mode `drawn` plays a game from its context:
+
+1. **Prepare.** Stage 1's roster and each player's chance of being in uniform; every number the
+   draws of a chance read, laid out once by place for both teams (`swish.models.laid_out` and the
+   modules beside it); when a bench is emptied (B9); what a foul does (E6); and who comes on for
+   whom (B13's pairs, by `swish.models.foul_trouble.stand_ins`).
+2. **Before the tip, for each simulated game.** Who is in uniform, each player by his own chance. For
+   each set of players in uniform a team has in a block, its templates (`templates_for`, each with
+   a night's budget of its own), its closing fives and its bench five. Each game draws a template
+   and a closing five by their weights, and whether it holds that five through a close finish
+   (B8's `hold`).
+3. **Each step.** The template's five, then the game's events, each over the one before it: a
+   close finish (the closing five, where the game holds it), a bench emptied (the bench five, by
+   the margin and the step), foul trouble (a player sat until the step he may be back) and a
+   player fouled out. A player who sits or is done is replaced by the first of his stand-ins who is
+   in uniform, off the floor and free. Overtime is the closing five's.
+4. **Each chance.** From the players' own rates, as `swish.models` gives each draw for the five on
+   offense and the five on defense. The loop holds no rule of the possession model.
+
+A replay (`actual_rotation`) plays the real stints with the same draws of a chance. Switching off
+the layer `players` puts every player at the league's rates, which is what step S2's check plays.
+Step S2's replays at the league's rates come out number for number as they did.
+
+## The order of a chance
+
+The other thread's suggested order, with what the league's rates still give:
+
+1. The offense's own foul with no turnover (C6's `own_fouls`, charged to one of the five evenly),
+   or the ball lost with nothing charged. Both are the league's: the second is S2's `lost`, which
+   holds the first.
+2. A foul by the defense that isn't on a shot (`foul_chance`, with E5 and G5 added): who is charged
+   and who drew it, and whether it ends the chance at the line with two free throws for him
+   (`to_the_line`). One that doesn't goes on as the chance would have.
+3. Who ends it (`who_ends`): one of the five, or the team with a turnover.
+4. A turnover (`turnover`, with the five on offense's shifts F1 to F3): stolen or not, who stole it,
+   and whether a dead-ball turnover was his offensive foul (D7's `offensive_foul_share`).
+5. The zone of his try (`tries`, in transition or not), a shooting foul on it (`fouled`, with E5
+   and G5), and the make (`makes` with no foul, `through` with one).
+6. An assist (`assist`, with F3) on a make, a block on a clean miss.
+7. The free throws, at his own rate.
+8. The rebound of a clean miss: dead in the league's share of misses from its zone, and otherwise
+   one of the ten's or a team's (`rebound`, with E3). A missed last free throw falls to a side as
+   the league's do, and to one of its five by his share.
+9. A technical foul's free throw, at the league's rate.
+
+**Fouls are counted once.** A personal foul is the shooting foul (the fouler's), the foul not on a
+shot (the one charged), the offense's own foul and the offensive foul among the turnovers. S2's
+residual of the box score's fouls, charged as offensive-foul turnovers, isn't used: D7 counts the
+offensive fouls from the events.
+
+**Transition.** A possession won with a defensive rebound or a steal is in transition by the two
+teams' chance (E2), and its first chance draws its zone from the transition mix. A possession that
+starts another way, and a second chance, is in the half court.
+
+**The length of a chance** is the league's, scaled as at S2 so that a period holds the league's
+count of chances, then by the two teams' pace and what the five on offense add (E1, F8):
+`tempo.length_scales` gives it for many chances at once.
+
+**The league's rates** come from the season before the game's (`count_rates`), so that a backtest
+reads nothing of the season it walks. They give only what no model of a player gives: the lengths,
+the periods that end with a chance unfinished, the ball lost with nothing charged, the share of
+trips after which the offense keeps the ball, the misses that go dead, the rebound of a missed free
+throw and the technical fouls.
+
+## What the design left open, and what was chosen
+
+- **Who is in uniform is drawn, and a short team is drawn again.** The design's "roster floor"
+  redraws a roster with fewer than eight. As at stage 1, that moves every player's chance of
+  playing, so only a team left with fewer than five in a game, which can't play, is drawn again.
+- **Templates are made for each set of players in uniform in a block,** with the block's own
+  stream for their budgets. A block of 2,000 games has a few such sets for each team, and a run
+  costs tens of milliseconds for each. The closing fives and the bench five of a set don't change
+  from block to block and are made once for the run.
+- **The precedence of the game's events.** A player fouled out never plays; a bench emptied beats
+  the closing five, since a game decided isn't close; the closing five beats the template; and a
+  player sat for a foul is replaced by his first free stand-in, whether he was the template's or a
+  closer. Nobody is sat for a foul while his team's bench is emptied, or in overtime.
+- **A player sat for a foul plays on where nobody is free** to replace him. A team short of a
+  player who has fouled out plays on short-handed and the game is marked, as at S2.
+- **Overtime is the closing five's**, with the drawn five, whether or not regulation's finish was
+  called close (H8 in `swish.models.closing`). A bench emptied is cleared at the end of regulation.
+- **Who starts** is each game's five on the floor at the tip: the template's first five, which is
+  tonight's starting five for that set of players.
+- **When each bench was emptied** is kept with each simulated game, as the design's game facts have
+  it, and written to the run's `teams.parquet`.
+
+## A team with no rotation of its own
+
+`templates_for` raises a RotationError where a team has no rotation to start from. The coordinator
+passed on the suggestion of [the step-by-step model waits](2026-12-12-the-step-by-step-model-waits.md):
+the team's rotations under its last coach, and failing that every step alike. Reading the library
+(`swish.features.rotations`) shows it isn't kept by coach: it holds every game the team played this
+season and last, whoever coached. So the error comes only for a team with no game in either, such as
+a new team, or a season with nothing loaded before it, and "its last coach's rotations" is what the
+library already gives a team after a coaching change.
+
+For that rare case the team is given one **stock rotation**: tonight's five starters play two thirds
+of each quarter, each spelled for the last third by one of the next five by minutes at a time of his
+own, staggered three steps apart. It is passed to `templates_for` as a borrowed rotation (a new
+argument, `borrowed`), which edits it for who is in uniform and fits it to each player's budget as it
+would one of the team's own. So the minutes are the team's own and only the shape is made up, which
+is better than every step alike, whose substitutions would come every half minute. The run's record
+names the teams given it, under `stock_rotation`.
+
+## Speed
+
+10,000 games of a made-up matchup at stage 2 took 11.3 seconds on one core of the cloud machine,
+against 4.9 to 5.5 at the league's rates. A real game has more players in doubt, so more sets of
+players in uniform to make templates for, and the five on offense's shifts in every draw; the
+MacBook's time is the measure.
+
+## Still to come
+
+- **2.6b, the team's night and the game's pace.** The season's check writes the table agreed with
+  the stage 2 thread: for each team of each game, its real points and possessions beside the
+  simulated mean and variance of each and of its points for each 100 possessions, with benching and
+  closing in. The two draws are sized from it and drawn once for each simulated game from the
+  `nights` stream.
+- **S5, the reconciliation pass.** Stage 2's scores are the sum of what happens on the floor, with
+  nothing yet holding them to the team anchors. The season's check prints how far each game's
+  simulated margin and total are from what happened, beside stage 1's, which is what S5 starts
+  from.
+- **Garbage time's league adjustment** to every draw once both benches are emptied, which the design
+  names, isn't built.
+- **A minutes cap** entered by hand (B12) is in the budgets the templates are fitted to, and isn't
+  enforced step by step.
+- **Rim protection (F4) and the shot profile allowed (E4)** are in pull request 79, not yet merged.
+  Once they are, the zone draw takes E4's two numbers for the defending team, and F4 is in
+  `laid_out` already.
+
+## Draws and streams
+
+Who is in uniform is drawn from the block's `roster` stream, as at stage 1. Every other draw before
+the tip (the templates' budgets, the template, the closing five, whether it is held and the draws of
+when a bench is emptied) is from `budgets`, and play is from `tip` and `floor` as at the league's
+rates. The `nights` stream is kept for 2.6b. So a change to how templates are made moves the choice
+of template too, but never who is in uniform.
+
+## To run
+
+On the MacBook, from `~/projects/NBA_SIM/swish_sim`:
+
+```
+uv run swish db copy
+uv run swish backtest simulator --from 2024-10-22 --to 2025-04-13 --every 10
+uv run swish backtest simulator --from 2024-10-22 --to 2025-04-13
+uv run swish simulate game 0022400500 --at '2025-01-01 17:00' --stage 2 --sims 10000
+```
+
+The first is a tenth of the season, for a quick look. The second is the whole season, which builds
+each game's context for stage 2 as the backtests do and plays it 100 times. The third times 10,000
+games of one real game against the target of a minute.

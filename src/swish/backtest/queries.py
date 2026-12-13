@@ -39,6 +39,19 @@ GAMES_TO_WALK = """
     ORDER BY game_date, tip_at, game_id
 """
 
+# The games stage 2's simulated games are set against: the finished regular season games of a stretch
+# of dates with their play-by-play loaded, so that each has its stints and its possessions.
+SIMULATED_GAMES = """
+    SELECT game_date, game_id, tip_at, season
+    FROM core.games
+    WHERE game_date BETWEEN ? AND ?
+      AND status = 'final'
+      AND season_type = 'regular'
+      AND load_status = 'full'
+      AND tip_at IS NOT NULL
+    ORDER BY game_date, tip_at, game_id
+"""
+
 # What each player who played did, in the games named.
 PLAYER_RESULTS = """
     SELECT game_id, team_id, player_id, seconds, points, oreb + dreb, ast, fg3m, stl, blk, tov

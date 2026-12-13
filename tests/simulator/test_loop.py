@@ -253,7 +253,7 @@ def test_the_teammate_off_the_floor_who_has_played_the_most_takes_the_place() ->
     block.box[:, HOME, 5:, 0] = [600, 0, 900, 300, 300]
     # In the first game the players at places 1 and 3 are out. In the second nobody is.
     block.done[0, HOME, [1, 3]] = True
-    block._replace(alive, HOME)
+    block._replace(alive, HOME, 0)
     assert block.lineup[0, HOME].tolist() == [0, 7, 2, 5, 4] and block.lineup[1, HOME].tolist() == [
         0,
         1,
@@ -265,7 +265,7 @@ def test_the_teammate_off_the_floor_who_has_played_the_most_takes_the_place() ->
     # With everybody off the floor out too, he stays and the game is marked.
     block.lineup[0, HOME] = [0, 1, 2, 3, 4]
     block.done[0, HOME, 5:] = True
-    block._replace(alive, HOME)
+    block._replace(alive, HOME, 0)
     assert block.lineup[0, HOME].tolist() == [0, 1, 2, 3, 4] and block.short_handed.tolist() == [True, False]
 
 

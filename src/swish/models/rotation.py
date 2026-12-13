@@ -776,6 +776,7 @@ def templates_for(
     generator: np.random.Generator | None = None,
     *,
     most: int = TEMPLATES,
+    borrowed: Sequence[Rotation] | None = None,
 ) -> Templates:
     """A team's templates for tonight with some of its players in uniform: ``in_uniform`` says
     which of ``player_ids``, in their order, and the fives name each player by his place in them.
@@ -783,14 +784,21 @@ def templates_for(
     Each template's night is drawn from ``generator``. Without one the draws are from a stream
     named by the game, the team and who is in uniform, so the same question has the same answer.
 
+    ``borrowed`` are rotations to start from where the context has none of the team's own, as in a
+    coach's first game: another team's, say. Each is edited as the team's own would be, so every
+    spell in it passes to one of tonight's players. A team with rotations of its own never reads
+    them.
+
     Raises RotationError where fewer than five are in uniform, or the context has no rotation of
-    the team's to start from.
+    the team's to start from and none was borrowed.
     """
     playing = {int(player_id): bool(is_in) for player_id, is_in in zip(player_ids, in_uniform, strict=True)}
     night = tonight(context, team_id, playing)
     library = context.table("B13", Rotations)
     played = library.by_team.get(team_id, ()) if library is not None else ()
-    if library is None or not played:
+    if not played and borrowed:
+        played = tuple(borrowed)
+    if not played:
         raise RotationError(f"The context has no rotation of team {team_id} to start tonight's from.")
     rotations = context.once(("neutral rotations", team_id), lambda: neutral(played))
     number = {value.name: value.number for value in context.of("B13") if value.player_id is None}

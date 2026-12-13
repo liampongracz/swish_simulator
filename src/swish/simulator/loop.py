@@ -2,47 +2,82 @@
 
 The design is in the Simulator tab, under "One simulated game", "The state it carries" and "Speed",
 and the draws are the Possession model tab's. What was chosen here is in
-docs/decisions/2026-12-11-the-loop-at-league-rates.md.
+docs/decisions/2026-12-11-the-loop-at-league-rates.md and
+docs/decisions/2026-12-13-stage-2-in-the-loop.md.
 
 Every simulated game of a block is at the same step at the same moment, so each operation below
 advances all of them. A period goes like this:
 
 1. **The ball.** The first quarter starts with the team that won the tip, the second and third
    with the other, the fourth with the first again, and each overtime with a tip of its own.
-2. **A step.** The plan sets the ten players for the half minute, anyone who has fouled out is
-   replaced, and each of the ten is given the half minute. Then every game draws chances one
-   after another until its next chance ends past the step. A chance is credited to the players on
-   the floor when it ends, so one still running when a step ends finishes in the next.
-3. **A chance.** Its length is drawn when it starts. When it ends, the draws of
-   ``swish.simulator.rates`` say what happened, the box score and the score are added to, and the
-   ball changes hands or stays after an offensive rebound.
+2. **A step.** The rotation sets the ten players for the half minute, and each of the ten is given
+   the half minute. Then every game draws chances one after another until its next chance ends
+   past the step. A chance is credited to the players on the floor when it ends, so one still
+   running when a step ends finishes in the next.
+3. **A chance.** Its length is drawn when it starts. When it ends, the draws say what happened, the
+   box score and the score are added to, and the ball changes hands or stays after an offensive
+   rebound.
 4. **The horn.** The chance still running when the period ends counts for nothing, as in the
    play-by-play, where the chance the horn ends has no shot in it. Games tied after the fourth
    quarter play an overtime, and only those keep running.
 
-**Fouls.** A foul is charged to a defender by the foul strengths, and the offense's own foul to the
-player who lost the ball with it. His sixth is his last: he is charged no more, and from the next
-step the teammate off the floor who has played the most takes his place. A team with nobody left to
-send on keeps him out there, as the rule has it, and the game is marked short-handed. A replay is
-the exception. Its rotation is the one a real game had, and a sixth foul would take a player off the
-floor whom that game kept on it, so in a replay a player with five fouls is charged no more and the
-foul goes to a teammate.
+**The rotation** is a ``Plan``, the same in every game, or the ``Nights`` drawn for the block (step
+S3). With nights, each team's five at a step of regulation is its template's, and then, each
+rule over the one before it:
 
-**What step S2 leaves for later steps.** The plan is the same in every simulated game: the rotation
-model, game events and garbage time come at step S3. Every player's rates are the league's: his own,
-the lineup tables and the swings of a night come at step S4. Nothing here depends on the score or
-the clock within a period: that is stage 3.
+- *A close finish.* From the first step of the last five minutes at which the team is within the
+  closing margin (``swish.models.closing.closes``), a team that holds its closing five in this game
+  plays them, to the end of regulation.
+- *A bench emptied.* A team far ahead or behind in the second half takes its regulars off with the
+  chance ``swish.models.benching`` gives for the margin and the step, and plays its bench five
+  until the margin closes.
+- *Foul trouble.* A player charged with a foul sits with the chance ``swish.models.foul_trouble``
+  gives for which of his fouls it is and the step, from the next step until the step it says he
+  may be back. Nobody is sat for a foul while his team's bench is emptied.
+- *Fouled out.* A player with six fouls is done.
+
+A player who sits or is done has his place taken by the first of his stand-ins who is in uniform,
+off the floor and free to play. In overtime each team plays its closing five, and a player sat for
+foul trouble late in the fourth quarter is back.
+
+**A chance** is drawn from one of two sets of numbers:
+
+- *The league's rates* (``swish.simulator.rates``), the same for every player: step S2's, which the
+  replays of a season are played at.
+- *The players' own* (``swish.simulator.players``, step S4): each draw is asked of
+  ``swish.models``, for the five on offense and the five on defense. In the order they are drawn:
+  the offense's own foul; a foul by the defense that isn't on a shot, who is charged and who drew
+  it, and whether it ends the chance at the line; who ends the chance; a turnover, and whether it
+  was stolen or his offensive foul; the zone of his try, in transition or not; a shooting foul;
+  the make; the assist or the block; the free throws; and the rebound. What no model has is the
+  league's: the lengths, the periods that end with a chance unfinished, a ball lost with nothing
+  charged, a miss that goes dead, the rebound of a missed free throw and the technical fouls.
+
+**Fouls.** A foul is charged to one of those who can still be charged one. A player's sixth is his
+last: from the next step a teammate has his place. A team with nobody left to send on keeps him out
+there, as the rule has it, and the game is marked short-handed. A replay is the exception. Its
+rotation is the one a real game had, and a sixth foul would take a player off the floor whom that
+game kept on it, so in a replay a player with five fouls is charged no more and the foul goes to a
+teammate.
+
+**What is left for later steps.** Nothing here depends on the clock within a period, and the score
+moves only the rotation: the rest is stage 3. A minutes cap entered by hand (B12) is in the
+budgets the templates are fitted to and isn't enforced step by step.
 """
 
 from dataclasses import dataclass, field
 
 import numpy as np
 
+from swish.models import benching, closing, foul_trouble, laid_out, lineup_pace, lineups, other_fouls, tempo
+from swish.models.other_fouls import PENALTY_FREE_THROWS
 from swish.simulator import output
 from swish.simulator.errors import SimulatorError
 from swish.simulator.output import COUNT, LOOP_STATS, TEAM_STATS, Simulations
+from swish.simulator.players import Players
 from swish.simulator.rates import (
     DEAD_KEPT,
+    DEAD_LOST,
     DEFENSIVE,
     FREE_THROW_CASE,
     OFFENSIVE,
@@ -59,7 +94,9 @@ from swish.simulator.rotation import (
     OVERTIME_STEPS,
     QUARTER_STEPS,
     QUARTERS,
+    REGULATION_STEPS,
     STEP_SECONDS,
+    Nights,
     Plan,
     Roster,
     fits,
@@ -70,13 +107,24 @@ _SEC, _PTS, _FGM, _FGA, _FG3M, _FG3A, _FTM, _FTA, _OREB, _DREB, _AST, _STL, _BLK
 )
 _TEAM_OREB, _TEAM_DREB, _TEAM_TOV, _IN_PLAY = range(len(TEAM_STATS))
 
-# The random numbers one chance uses, by their place among those drawn for it.
+# The random numbers one chance uses, by their place among those drawn for it. At the league's
+# rates:
 (
     _U_TEAM, _U_WHO, _U_TURNOVER, _U_LIVE, _U_OWN_FOUL, _U_STEALER, _U_TRIP, _U_TRIP_SHOTS, _U_KEEPS,
     _U_ZONE, _U_FOULED, _U_MAKE, _U_HELPED, _U_HELPER, _U_FIRST_SHOT, _, _, _U_REBOUND, _U_REBOUNDER,
     _U_FOULER, _U_OTHER_FOUL, _U_OTHER_FOULER, _U_TECHNICAL, _U_TECHNICAL_SHOOTER, _U_TECHNICAL_MADE,
 ) = range(25)  # fmt: skip
+# And from the players' own, which has other draws and the same three for a technical foul:
+(
+    _P_NOBODY, _P_OWN_FOULER, _P_OTHER_FOUL, _P_CHARGED, _P_DRAWER, _P_TRIP, _P_KEEPS, _P_WHO,
+    _P_TURNOVER, _P_OFFENSIVE_FOUL, _P_STEALER, _P_ZONE, _P_FOULED, _P_MAKE, _P_HELPER, _P_FIRST_SHOT,
+    _, _, _P_REBOUND, _P_REBOUNDER, _P_FOULER, _P_RUNS,
+) = range(22)  # fmt: skip
 _DRAWS = 25
+# With a rotation drawn for each game, three more say whether a player sits for a foul: one on a
+# shot or one that sent a player to the line, another by the defense, and the offense's own.
+_U_SITS = _DRAWS
+_WITH_SITS = _DRAWS + 3
 
 # How a chance starts and ends, as ref.codes has them, for the trace.
 START_TYPES = (
@@ -89,6 +137,8 @@ NOBODY = -1
 # No game has gone past six overtimes. A block still playing after this many was handed rates under
 # which nobody scores, and is stopped.
 MOST_OVERTIMES = 20
+# By the seat of a player among his five, the seats of his four teammates.
+_OTHERS = np.array([[seat for seat in range(ON_THE_FLOOR) if seat != mine] for mine in range(ON_THE_FLOOR)])
 
 
 def _pick(strengths: np.ndarray, drawn: np.ndarray) -> np.ndarray:
@@ -98,12 +148,23 @@ def _pick(strengths: np.ndarray, drawn: np.ndarray) -> np.ndarray:
     return np.minimum((drawn[:, None] * below[:, -1:] >= below).sum(axis=1), ON_THE_FLOOR - 1)
 
 
+def _choose(chances: np.ndarray, drawn: np.ndarray) -> np.ndarray:
+    """One of a row's options for each row, by their chances, which add up to 1: its place."""
+    below = np.cumsum(chances[:, :-1], axis=1)
+    found: np.ndarray = (drawn[:, None] >= below).sum(axis=1)
+    return found
+
+
 @dataclass
 class Trace:
     """The chances of the games traced, in the order they ended: one row for each, in the columns
     of core.chances, with a place where the table has a player and whole numbers where it has
     words. ``START_TYPES`` and ``END_TYPES`` name the two kinds, a rebound is one of
-    ``swish.simulator.rates.REBOUND_OUTCOMES``, and ``NOBODY`` stands where there is none."""
+    ``swish.simulator.rates.REBOUND_OUTCOMES``, and ``NOBODY`` stands where there is none.
+
+    ``fives`` is who was on the floor in each game traced, by step of regulation, game, team and
+    seat, and ``emptied`` and ``closing`` whether each team had its bench emptied and was closing
+    at each, by step, game and team."""
 
     columns: tuple[str, ...] = (
         "game", "period", "offense", "start_seconds", "end_seconds", "start_type", "end_type",
@@ -112,6 +173,7 @@ class Trace:
         "other_fouls", "fta", "ftm", "rebound", "rebound_player", "home_five", "away_five",
     )  # fmt: skip
     rows: dict[str, list[np.ndarray]] = field(default_factory=dict)
+    steps: list[np.ndarray] = field(default_factory=list)
 
     def add(self, **columns: np.ndarray) -> None:
         for name in self.columns:
@@ -122,8 +184,64 @@ class Trace:
         parts = self.rows.get(name, [])
         return np.concatenate(parts) if parts else np.zeros(0)
 
+    @property
+    def fives(self) -> np.ndarray:
+        """Who was on the floor: by step of regulation, game traced, team and seat."""
+        return np.stack(self.steps) if self.steps else np.zeros((0, 0, 2, ON_THE_FLOOR), dtype=np.intp)
+
     def __len__(self) -> int:
         return sum(len(part) for part in self.rows.get("game", []))
+
+
+@dataclass
+class _Chance:
+    """What happened in the chance that just ended in each of some games, however it was drawn. An
+    array has a row for each game. A player is his place on his team."""
+
+    offense: np.ndarray
+    defense: np.ndarray
+    attackers: np.ndarray
+    defenders: np.ndarray
+    # Whether a player ended it, and who: the one who lost the ball, shot, or was sent to the line.
+    his: np.ndarray
+    who: np.ndarray
+    team_turnover: np.ndarray
+    turned: np.ndarray
+    stolen: np.ndarray
+    stealer: np.ndarray
+    # Sent to the line by a foul that wasn't on a shot.
+    trip: np.ndarray
+    # A try: its zone, whether it was fouled and made, and whether the box score counts it.
+    shot: np.ndarray
+    zone: np.ndarray
+    fouled: np.ndarray
+    made: np.ndarray
+    assisted: np.ndarray
+    assister: np.ndarray
+    blocked: np.ndarray
+    blocker: np.ndarray
+    # Free throws: how many, how many went in, and whether the last one missed.
+    shots: np.ndarray
+    free_throws_made: np.ndarray
+    last_missed: np.ndarray
+    # A miss that came loose: how it fell, one of ``swish.simulator.rates.REBOUND_OUTCOMES``, and
+    # who got it. And whether the offense keeps the ball.
+    loose: np.ndarray
+    fell: np.ndarray
+    rebounder: np.ndarray
+    kept: np.ndarray
+    # The fouls. The first is the one on the shot or the one that sent a player to the line, and
+    # the second another by the defense: whether there was one, and the strength with which each
+    # of the five defenders is charged with it. The third is the offense's own: whether, and whose.
+    whistled: np.ndarray
+    whistled_on: np.ndarray
+    another: np.ndarray
+    another_on: np.ndarray
+    own: np.ndarray
+    own_fouler: np.ndarray
+    # The three random numbers of a technical foul, and the one that charges each foul.
+    technical: np.ndarray
+    charges: np.ndarray
 
 
 class _Block:
@@ -133,21 +251,29 @@ class _Block:
         self,
         rates: Rates,
         roster: Roster,
-        plan: Plan,
+        rotation: Plan | Nights,
         games: int,
         tip: np.random.Generator,
         floor: np.random.Generator,
         traced: int,
         fouls_out: bool,
+        players: Players | None = None,
     ) -> None:
         places = roster.places
-        self.rates, self.roster, self.plan, self.games = rates, roster, plan, games
+        self.rates, self.roster, self.games, self.players = rates, roster, games, players
+        self.plan = rotation if isinstance(rotation, Plan) else None
+        self.nights = rotation if isinstance(rotation, Nights) else None
         self.tip, self.floor = tip, floor
         # The box score so far, by game, team, place and statistic. A player's seconds and fouls
         # are in it.
         self.box = np.zeros((games, 2, places, len(LOOP_STATS)), dtype=COUNT)
         self.team_lines = np.zeros((games, 2, len(TEAM_STATS)), dtype=COUNT)
-        # On the floor, by game and team, and who is done for the night.
+        # In uniform and on the floor, by game and team, and who is done for the night.
+        self.active = (
+            self.nights.active
+            if self.nights is not None
+            else np.broadcast_to(roster.held, (games, 2, places))
+        )
         self.lineup = np.zeros((games, 2, ON_THE_FLOOR), dtype=np.intp)
         self.done = np.zeros((games, 2, places), dtype=bool)
         # Who can be charged no further foul: with his sixth, or in a replay with his fifth.
@@ -156,28 +282,74 @@ class _Block:
         self.closed = np.zeros((games, 2, places), dtype=bool)
         self.fouled_out_at = np.full((games, 2, places), -1, dtype=COUNT)
         self.short_handed = np.zeros(games, dtype=bool)
+        # The events in force, with a rotation drawn for each game: the step each player sat for a
+        # foul may be back at, whether each team is closing and has its bench emptied, and the step
+        # it first emptied it at.
+        self.sits_until = np.zeros((games, 2, places), dtype=np.int16)
+        self.closing = np.zeros((games, 2), dtype=bool)
+        self.emptied = np.zeros((games, 2), dtype=bool)
+        self.emptied_at = np.full((games, 2), -1, dtype=np.int16)
+        self.ranks = [self._ranks(team) for team in (HOME, AWAY)]
         # The possession: who has the ball, when the chance in play started and ends, in seconds
-        # of the period, and whether it is the first chance of its possession.
+        # of the period, whether it is the first chance of its possession, how it began and
+        # whether it is in transition.
         self.ball = np.zeros(games, dtype=np.intp)
         self.starts = np.zeros(games)
         self.ends = np.zeros(games)
         self.fresh = np.ones(games, dtype=bool)
         self.began = np.zeros(games, dtype=np.int8)
-        # The period's points and possessions so far, by game and team.
+        self.running = np.zeros(games, dtype=bool)
+        # The score, and the period's points and possessions so far, by game and team.
+        self.score = np.zeros((games, 2), dtype=np.int64)
         self.points = np.zeros((games, 2), dtype=COUNT)
         self.possessions = np.zeros((games, 2), dtype=COUNT)
         self.on_floor: list[np.ndarray] = []
         self.traced = min(traced, games)
         self.trace = Trace() if self.traced else None
         self.period = 0
+        self.at = 0
+        self.width = _DRAWS if self.nights is None else _WITH_SITS
+        # The league's shares of the misses from each zone that go dead with the offense keeping
+        # the ball, and with the defense given it.
+        self.dead = np.asarray(rates.league.rebounds, dtype=float)[:, DEAD_KEPT:]
+
+    def _ranks(self, team: int) -> np.ndarray | None:
+        """By the place of a player taken off and a teammate's, how far down his stand-ins the
+        teammate is."""
+        order = self.nights.teams[team].stand_ins if self.nights is not None else None
+        if order is None:
+            return None
+        ranks = np.empty_like(order)
+        np.put_along_axis(ranks, order, np.arange(order.shape[1])[None, :], axis=1)
+        return ranks
 
     # --- the clock
 
-    def lengths(self, count: int) -> np.ndarray:
-        """How long each of ``count`` new chances takes, in seconds."""
+    def lengths(self, games: np.ndarray) -> np.ndarray:
+        """How long the chance starting in each of ``games`` takes, in seconds: one of the
+        league's lengths, scaled to the league's count of chances and, with the players' own
+        rates, by the pace of the two teams and of the five with the ball."""
         below = self.rates.lengths_below
-        tenths = np.minimum(np.searchsorted(below, self.floor.random(count), side="right"), len(below) - 1)
-        return tenths * (self.rates.scale / TENTHS)
+        tenths = np.minimum(
+            np.searchsorted(below, self.floor.random(games.size), side="right"), len(below) - 1
+        )
+        seconds: np.ndarray = tenths * (self.rates.scale / TENTHS)
+        players = self.players
+        if players is None or players.tempo is None:
+            return seconds
+        offense = self.ball[games]
+        more = np.zeros(games.size)
+        for side in (HOME, AWAY):
+            rows = np.flatnonzero(offense == side)
+            if not rows.size:
+                continue
+            if players.paced is not None:
+                five = players.places_of(offense[rows], self.lineup[games[rows], side])
+                more[rows] = lineup_pace.more_seconds(players.paced, players.team_ids[side], five)
+            seconds[rows] *= tempo.length_scales(
+                players.tempo, players.team_ids[side], players.team_ids[1 - side], more[rows]
+            )
+        return seconds
 
     def start_period(self, alive: np.ndarray, starts_with: np.ndarray) -> None:
         self.period += 1
@@ -187,26 +359,31 @@ class _Block:
         self.possessions[alive, self.ball[alive]] += 1
         self.fresh[alive] = True
         self.began[alive] = _PERIOD_START
+        self.running[alive] = False
         self.starts[alive] = 0.0
-        self.ends[alive] = self.lengths(alive.size)
 
-    def step(self, alive: np.ndarray, step: int, horn: float) -> None:
+    def step(self, alive: np.ndarray, step: int, horn: float, opens: bool = False) -> None:
         """One half minute of every game still running: the ten players, then the chances that end
-        before ``horn``, which is the step's end in seconds of the period."""
-        fives = self.plan.at(step)
+        before ``horn``, which is the step's end in seconds of the period. ``opens`` says that the
+        step is its period's first, whose first chance starts with it."""
+        self.at = step
         on_floor = np.zeros((2, self.roster.places))
         for team in (HOME, AWAY):
-            self.lineup[alive, team] = fives[team]
-            self._replace(alive, team)
+            self.lineup[alive, team] = self._planned(alive, team, step)
+            self._replace(alive, team, step)
             five = self.lineup[alive, team]
             self.box[alive[:, None], team, five, _SEC] += STEP_SECONDS
             on_floor[team] = np.bincount(five.ravel(), minlength=self.roster.places) / self.games
         self.on_floor.append(on_floor)
+        if self.trace is not None and step < REGULATION_STEPS:
+            self.trace.steps.append(self.lineup[: self.traced].copy())
+        if opens:
+            self.ends[alive] = self.lengths(alive)
         ending = alive[self.ends[alive] <= horn]
         while ending.size:
             self._chance(ending)
             self.starts[ending] = self.ends[ending]
-            self.ends[ending] += self.lengths(ending.size)
+            self.ends[ending] += self.lengths(ending)
             ending = ending[self.ends[ending] <= horn]
 
     def end_period(self, alive: np.ndarray, seconds: float) -> None:
@@ -235,46 +412,96 @@ class _Block:
 
     # --- the rotation
 
-    def _replace(self, alive: np.ndarray, team: int) -> None:
-        """Give the place on the floor of anyone who has fouled out to the teammate off the floor
-        who has played the most."""
+    def _planned(self, alive: np.ndarray, team: int, step: int) -> np.ndarray:
+        """The five a team means to have on the floor at a step in each game still running: its
+        plan's, or its template's as the game's events have changed it."""
+        if self.plan is not None:
+            return np.broadcast_to(self.plan.at(step)[team], (alive.size, ON_THE_FLOOR))
+        assert self.nights is not None
+        night = self.nights.teams[team]
+        if step >= REGULATION_STEPS:
+            # Overtime is the closing five's, and a game level after regulation has no bench emptied.
+            self.emptied[alive, team] = False
+            return night.closing[alive]
+        five = night.templates[night.template[alive], step]
+        margins = self.score[alive, team] - self.score[alive, 1 - team]
+        if night.rule is not None:
+            self.closing[alive, team] = closing.closes(night.rule, self.closing[alive, team], margins, step)
+            closes = self.closing[alive, team] & night.holds[alive]
+            five = np.where(closes[:, None], night.closing[alive], five)
+        if self.nights.benching is not None and self.nights.empties is not None:
+            emptied = benching.stepped(
+                self.nights.benching, self.emptied[alive, team], margins, step,
+                self.nights.empties[alive, team, step],
+            )  # fmt: skip
+            first = emptied & (self.emptied_at[alive, team] < 0)
+            self.emptied_at[alive[first], team] = step
+            self.emptied[alive, team] = emptied
+            five = np.where(emptied[:, None], night.bench[alive], five)
+        return five
+
+    def _replace(self, alive: np.ndarray, team: int, step: int) -> None:
+        """Give the place on the floor of anyone who has fouled out, or is sat for a foul, to a
+        teammate in uniform who is off the floor and free to play: the first of his stand-ins,
+        or with nothing to say who that is, whoever has played the most."""
         five = self.lineup[alive, team]
-        out = self.done[alive[:, None], team, five]
+        sat = self.sits_until[alive, team] > step
+        gone = self.done[alive, team]
+        each_alive = np.arange(alive.size)[:, None]
+        out = gone[each_alive, five] | sat[each_alive, five]
         rows = np.flatnonzero(out.any(axis=1))
         if not rows.size:
             return
         games = alive[rows]
-        five, out = five[rows], out[rows]
+        five, out, sat, gone = five[rows], out[rows], sat[rows], gone[rows]
         each = np.arange(rows.size)
-        free = (
-            np.broadcast_to(self.roster.held[team], (rows.size, self.roster.places)) & ~self.done[games, team]
-        )
+        free = self.active[games, team] & ~gone & ~sat
         free[each[:, None], five] = False
+        ranks = self.ranks[team]
         seconds = self.box[games, team, :, _SEC].astype(np.int64)
         for spot in range(ON_THE_FLOOR):
-            # Whoever has played the most, and the lowest place among those level.
-            order = np.where(free, seconds, -1)
+            # The first of his stand-ins, or whoever has played the most, and the lowest place
+            # among those level.
+            wanted = seconds if ranks is None else self.roster.places - ranks[five[:, spot]]
+            order = np.where(free, wanted, -1)
             best = order.argmax(axis=1)
             found = out[:, spot] & (order[each, best] >= 0)
+            # A player who has fouled out and has nobody to come on for him stays, and one who
+            # is only sat plays on.
+            self.short_handed[games[out[:, spot] & ~found & gone[each, five[:, spot]]]] = True
             five[found, spot] = best[found]
             free[each[found], best[found]] = False
-            self.short_handed[games[out[:, spot] & ~found]] = True
         self.lineup[games, team] = five
 
-    def _charge(self, games: np.ndarray, team: np.ndarray, five: np.ndarray, drawn: np.ndarray) -> np.ndarray:
-        """Charge a foul to one of each row's five, by the foul strengths of those who can still be
-        charged one. It gives the place charged, or ``NOBODY`` where none of the five could be."""
-        strengths = (
-            self.rates.fouling[team[:, None], five] * ~self.closed[games[:, None], team[:, None], five]
-        )
+    def _charge(
+        self,
+        games: np.ndarray,
+        team: np.ndarray,
+        five: np.ndarray,
+        strengths: np.ndarray,
+        drawn: np.ndarray,
+        sits: np.ndarray | None,
+    ) -> np.ndarray:
+        """Charge a foul to one of each row's five, by the strengths given, among those who can
+        still be charged one. It gives the place charged, or ``NOBODY`` where none of the five
+        could be."""
+        strengths = strengths * ~self.closed[games[:, None], team[:, None], five]
         charged = strengths.sum(axis=1) > 0
         place = five[np.arange(games.size), _pick(strengths, drawn)]
-        self._foul(games[charged], team[charged], place[charged])
+        self._foul(games[charged], team[charged], place[charged], None if sits is None else sits[charged])
         return np.where(charged, place, NOBODY)
 
-    def _foul(self, games: np.ndarray, team: np.ndarray, place: np.ndarray) -> None:
+    def _foul(self, games: np.ndarray, team: np.ndarray, place: np.ndarray, sits: np.ndarray | None) -> None:
+        """A personal foul for each of some players, each in a game of his own. His last closes
+        him, and short of it his coach may sit him: ``sits`` has the draw that says."""
         self.box[games, team, place, _PF] += 1
-        last = self.box[games, team, place, _PF] >= self.most_fouls
+        fouls = self.box[games, team, place, _PF]
+        last = fouls >= self.most_fouls
+        trouble = self.nights.trouble if self.nights is not None else None
+        if trouble is not None and sits is not None and self.at < REGULATION_STEPS and self.fouls_out:
+            chances = foul_trouble.chances_of_sitting(trouble, fouls, self.at)
+            sat = ~last & ~self.emptied[games, team] & (sits < chances)
+            self.sits_until[games[sat], team[sat], place[sat]] = trouble.back[self.at]
         games, team, place = games[last], team[last], place[last]
         self.closed[games, team, place] = True
         if self.fouls_out:
@@ -285,11 +512,19 @@ class _Block:
 
     def _chance(self, games: np.ndarray) -> None:
         """What happened in the chance that just ended in each of ``games``."""
+        drawn = self.floor.random((games.size, self.width))
+        offense = self.ball[games]
+        if self.players is None:
+            chance = self._at_league_rates(games, offense, drawn)
+        else:
+            chance = self._of_the_players(self.players, games, offense, drawn)
+        self._book(games, chance, drawn)
+
+    def _at_league_rates(self, games: np.ndarray, offense: np.ndarray, drawn: np.ndarray) -> _Chance:
+        """A chance at the league's rates, the same for every player."""
         rates, league = self.rates, self.rates.league
         count = games.size
         each = np.arange(count)
-        drawn = self.floor.random((count, _DRAWS))
-        offense = self.ball[games]
         defense = 1 - offense
         attackers = self.lineup[games, offense]
         defenders = self.lineup[games, defense]
@@ -332,9 +567,7 @@ class _Block:
             fouled, rates.make_fouled[offense, who, three.astype(np.intp)], rates.make[offense, who, zone]
         )
         made = shot & (drawn[:, _U_MAKE] < goes_in)
-        # A fouled attempt that misses is no field goal attempt.
-        attempt = shot & ~(fouled & ~made)
-        missed = attempt & ~made
+        missed = shot & ~fouled & ~made
 
         # An assist on a make, a block on a clean miss.
         assisted = made & (drawn[:, _U_HELPED] < rates.assisted[offense, who, zone])
@@ -359,66 +592,254 @@ class _Block:
             ),
             rates.rebounds_below.shape[-1] - 1,
         )
-        offensive, defensive = loose & (fell == OFFENSIVE), loose & (fell == DEFENSIVE)
-        team_offensive, team_defensive = loose & (fell == TEAM_OFFENSIVE), loose & (fell == TEAM_DEFENSIVE)
         rebounder = np.where(
             fell == OFFENSIVE,
             attackers[each, _pick(rates.offensive_rebounding[of_offense, attackers], drawn[:, _U_REBOUNDER])],
             defenders[each, _pick(rates.defensive_rebounding[of_defense, defenders], drawn[:, _U_REBOUNDER])],
         )
-        kept = keeps | offensive | team_offensive | (loose & (fell == DEAD_KEPT))
+        kept = keeps | (loose & ((fell == OFFENSIVE) | (fell == TEAM_OFFENSIVE) | (fell == DEAD_KEPT)))
+        fouling = rates.fouling[of_defense, defenders]
+        return _Chance(
+            offense=offense, defense=defense, attackers=attackers, defenders=defenders, his=his, who=who,
+            team_turnover=team_turnover, turned=turned, stolen=stolen, stealer=stealer, trip=trip,
+            shot=shot, zone=zone, fouled=fouled, made=made, assisted=assisted, assister=assister,
+            blocked=blocked, blocker=blocker, shots=shots, free_throws_made=free_throws_made,
+            last_missed=last_missed, loose=loose, fell=fell, rebounder=rebounder, kept=kept,
+            whistled=fouled | trip, whistled_on=fouling,
+            another=drawn[:, _U_OTHER_FOUL] < league.other_fouls, another_on=fouling,
+            own=own_foul, own_fouler=who,
+            technical=drawn[:, _U_TECHNICAL : _U_TECHNICAL + 3],
+            charges=drawn[:, (_U_FOULER, _U_OTHER_FOULER)],
+        )  # fmt: skip
+
+    def _of_the_players(
+        self, players: Players, games: np.ndarray, offense: np.ndarray, drawn: np.ndarray
+    ) -> _Chance:
+        """A chance from the players' own rates: each draw as ``swish.models`` gives it for the
+        five on offense and the five on defense."""
+        league, laid, other = self.rates.league, players.laid, players.other
+        count = games.size
+        each = np.arange(count)
+        defense = 1 - offense
+        attackers = self.lineup[games, offense]
+        defenders = self.lineup[games, defense]
+        # The same players by their places in the models' one list.
+        five, against = players.places_of(offense, attackers), players.places_of(defense, defenders)
+
+        # Ended by nobody: the offense's own foul with no turnover charged, or the ball lost with
+        # nothing charged, a jump ball among them. The league's count of the second holds the first.
+        own_fouls = other_fouls.own_foul(other) if other is not None else 0.0
+        own = drawn[:, _P_NOBODY] < own_fouls
+        lost = ~own & (drawn[:, _P_NOBODY] < max(league.lost, own_fouls))
+        still = ~(own | lost)
+        open_to_a_foul = ~self.closed[games[:, None], offense[:, None], attackers]
+        own_fouler = attackers[each, _pick(open_to_a_foul.astype(float), drawn[:, _P_OWN_FOULER])]
+        own &= open_to_a_foul.any(axis=1)
+
+        # A foul by the defense that isn't on a shot. In the league's share of them it ends the
+        # chance at the line, for the player who drew it. Otherwise the chance goes on.
+        another = np.zeros(count, dtype=bool)
+        another_on = np.ones((count, ON_THE_FLOOR))
+        trip = np.zeros(count, dtype=bool)
+        drawer = np.zeros(count, dtype=np.intp)
+        if other is not None:
+            has_one = other_fouls.foul_chance(other, five, against, players.more_other_fouls[offense])
+            another = still & (drawn[:, _P_OTHER_FOUL] < has_one)
+            another_on = other_fouls.charged(other, against)
+            trip = another & (drawn[:, _P_TRIP] < other_fouls.to_the_line(other))
+            drawer = _pick(other_fouls.drawer(other, five), drawn[:, _P_DRAWER])
+        keeps = trip & (drawn[:, _P_KEEPS] < league.trip_keeps)
+
+        # Who ends it: one of the five, or the team with a turnover.
+        ender = _choose(laid_out.who_ends(laid, five), drawn[:, _P_WHO])
+        played = still & ~trip
+        team_turnover = played & (ender == ON_THE_FLOOR)
+        seat = np.where(trip, drawer, np.minimum(ender, ON_THE_FLOOR - 1))
+        who = attackers[each, seat]
+        shooter = five[each, seat]
+        his = played & ~team_turnover
+
+        # What his teammates add to his chances.
+        beside = None
+        if players.lineups is not None:
+            beside = lineups.shifts(players.lineups, shooter, five)
+        if players.created is not None:
+            creation = lineups.creation_shifts(players.created, shooter, five)
+            beside = creation if beside is None else beside + creation
+
+        # A turnover, and how: stolen, his own offensive foul, or another dead ball.
+        loses = laid_out.turnover(laid, shooter, against, beside)
+        stolen = his & (drawn[:, _P_TURNOVER] < loses[:, 0])
+        turned = his & (drawn[:, _P_TURNOVER] < loses[:, 0] + loses[:, 1])
+        stealer = defenders[each, _pick(laid_out.stealer(laid, against), drawn[:, _P_STEALER])]
+        # His own offensive foul, from his share of his dead-ball turnovers, or the league's.
+        charge = other_fouls.offensive_foul(other, shooter) if other is not None else league.offensive_foul
+        offensive_foul = (
+            turned & ~stolen & (drawn[:, _P_OFFENSIVE_FOUL] < charge) & ~self.closed[games, offense, who]
+        )
+
+        # A try: its zone, a foul on it, and whether it goes in.
+        shot = his & ~turned
+        more_fouls = players.more_shooting_fouls[offense]
+        running = self.running[games]
+        zone = _choose(laid_out.tries(laid, shooter, against, running, beside, more_fouls), drawn[:, _P_ZONE])
+        three = zone >= 3
+        fouled = shot & (
+            drawn[:, _P_FOULED] < laid_out.fouled(laid, shooter, against, more_fouls)[each, zone]
+        )
+        goes_in = np.where(
+            fouled, laid.through[shooter, zone], laid_out.makes(laid, shooter, against, beside)[each, zone]
+        )
+        made = shot & (drawn[:, _P_MAKE] < goes_in)
+        missed = shot & ~fouled & ~made
+
+        # An assist on a make, by one of his four teammates, and a block on a clean miss.
+        teammates = _OTHERS[seat]
+        more_assisted = None
+        if players.created is not None:
+            more_assisted = lineups.assisted_shift(players.created, shooter, five)
+        passer = _choose(
+            laid_out.assist(laid, shooter, five[each[:, None], teammates], zone, more_assisted),
+            drawn[:, _P_HELPER],
+        )
+        assisted = made & (passer < ON_THE_FLOOR - 1)
+        assister = attackers[each, teammates[each, np.minimum(passer, ON_THE_FLOOR - 2)]]
+        swatter = _choose(laid_out.block(laid, against, zone), drawn[:, _P_HELPER])
+        blocked = missed & (swatter < ON_THE_FLOOR)
+        blocker = defenders[each, np.minimum(swatter, ON_THE_FLOOR - 1)]
+
+        # Free throws: two or three for a foul on a miss, one after a make, and two for a foul
+        # that wasn't on a shot.
+        shots = np.where(
+            fouled, np.where(made, 1, np.where(three, 3, 2)), np.where(trip, PENALTY_FREE_THROWS, 0)
+        )
+        good = drawn[:, _P_FIRST_SHOT : _P_FIRST_SHOT + 3] < laid.free_throws[shooter][:, None]
+        free_throws_made = (good & (np.arange(3)[None, :] < shots[:, None])).sum(axis=1)
+        last_missed = (shots > 0) & ~good[each, np.maximum(shots, 1) - 1]
+
+        # The rebound. A miss from the field goes dead in the league's share of them, and is
+        # otherwise one of the ten's or a team's by the models' shares. A missed last free throw
+        # falls to a side as the league's do, and to one of its five by his share.
+        from_the_line = last_missed & ~keeps
+        loose = missed | from_the_line
+        shares = laid_out.rebound(laid, five, against, players.more_offensive[offense])
+        got = _choose(shares, drawn[:, _P_REBOUNDER])
+        dead = self.dead[zone]
+        fell = np.select(
+            [
+                drawn[:, _P_REBOUND] < dead[:, 0],
+                drawn[:, _P_REBOUND] < dead[:, 0] + dead[:, 1],
+                got < ON_THE_FLOOR,
+                got < 2 * ON_THE_FLOOR,
+                got == 2 * ON_THE_FLOOR,
+            ],
+            [DEAD_KEPT, DEAD_LOST, OFFENSIVE, DEFENSIVE, TEAM_OFFENSIVE],
+            default=TEAM_DEFENSIVE,
+        )
+        rebounder = np.where(
+            got < ON_THE_FLOOR,
+            attackers[each, np.minimum(got, ON_THE_FLOOR - 1)],
+            defenders[each, np.clip(got - ON_THE_FLOOR, 0, ON_THE_FLOOR - 1)],
+        )
+        if from_the_line.any():
+            rows = np.flatnonzero(from_the_line)
+            below = self.rates.rebounds_below[FREE_THROW_CASE]
+            fell[rows] = np.minimum((drawn[rows, _P_REBOUND, None] >= below).sum(axis=1), len(below) - 1)
+            mine = _pick(laid.offensive[five[rows]], drawn[rows, _P_REBOUNDER])
+            theirs = _pick(laid.defensive[against[rows]], drawn[rows, _P_REBOUNDER])
+            rebounder[rows] = np.where(
+                fell[rows] == OFFENSIVE, attackers[rows, mine], defenders[rows, theirs]
+            )
+        kept = keeps | (loose & ((fell == OFFENSIVE) | (fell == TEAM_OFFENSIVE) | (fell == DEAD_KEPT)))
+        return _Chance(
+            offense=offense, defense=defense, attackers=attackers, defenders=defenders, his=his | trip,
+            who=who, team_turnover=team_turnover, turned=turned, stolen=stolen, stealer=stealer, trip=trip,
+            shot=shot, zone=zone, fouled=fouled, made=made, assisted=assisted, assister=assister,
+            blocked=blocked, blocker=blocker, shots=shots, free_throws_made=free_throws_made,
+            last_missed=last_missed, loose=loose, fell=fell, rebounder=rebounder, kept=kept,
+            whistled=fouled, whistled_on=laid_out.fouler(laid, against),
+            another=another, another_on=another_on,
+            own=own | offensive_foul, own_fouler=np.where(own, own_fouler, who),
+            technical=drawn[:, _U_TECHNICAL : _U_TECHNICAL + 3],
+            charges=drawn[:, (_P_FOULER, _P_CHARGED)],
+        )  # fmt: skip
+
+    def _book(self, games: np.ndarray, chance: _Chance, drawn: np.ndarray) -> None:
+        """Add a chance to the box score and the score, charge its fouls, and give the ball to
+        whoever has it next."""
+        league = self.rates.league
+        count = games.size
+        offense, defense, who, zone = chance.offense, chance.defense, chance.who, chance.zone
+        made, fouled, shot, loose, fell = chance.made, chance.fouled, chance.shot, chance.loose, chance.fell
+        three = zone >= 3
+        # A fouled attempt that misses is no field goal attempt.
+        attempt = shot & ~(fouled & ~made)
+        missed = attempt & ~made
+        offensive, defensive = loose & (fell == OFFENSIVE), loose & (fell == DEFENSIVE)
+        team_offensive, team_defensive = loose & (fell == TEAM_OFFENSIVE), loose & (fell == TEAM_DEFENSIVE)
 
         # The box score.
         box = self.box
-        points = np.where(made, np.where(three, 3, 2), 0) + free_throws_made
+        points = np.where(made, np.where(three, 3, 2), 0) + chance.free_throws_made
         box[games, offense, who, _FGA] += attempt
         box[games, offense, who, _FGM] += made
         box[games, offense, who, _FG3A] += attempt & three
         box[games, offense, who, _FG3M] += made & three
-        box[games, offense, who, _FTA] += shots
-        box[games, offense, who, _FTM] += free_throws_made
-        box[games, offense, who, _TOV] += turned
+        box[games, offense, who, _FTA] += chance.shots
+        box[games, offense, who, _FTM] += chance.free_throws_made
+        box[games, offense, who, _TOV] += chance.turned
         box[games, offense, who, _PTS] += points
-        box[games, offense, assister, _AST] += assisted
-        box[games, defense, blocker, _BLK] += blocked
-        box[games, defense, stealer, _STL] += stolen
-        box[games, offense, rebounder, _OREB] += offensive
-        box[games, defense, rebounder, _DREB] += defensive
+        box[games, offense, chance.assister, _AST] += chance.assisted
+        box[games, defense, chance.blocker, _BLK] += chance.blocked
+        box[games, defense, chance.stealer, _STL] += chance.stolen
+        box[games, offense, chance.rebounder, _OREB] += offensive
+        box[games, defense, chance.rebounder, _DREB] += defensive
         self.points[games, offense] += points
-        self.team_lines[games, offense, _TEAM_TOV] += team_turnover
+        self.score[games, offense] += points
+        self.team_lines[games, offense, _TEAM_TOV] += chance.team_turnover
         self.team_lines[games, offense, _TEAM_OREB] += team_offensive
         self.team_lines[games, defense, _TEAM_DREB] += team_defensive
         self.team_lines[games, offense, _IN_PLAY] += loose & (fell < DEAD_KEPT)
 
-        # Fouls: the one that sent him to the line, the defense's others, and his own.
+        # Fouls: the one that sent him to the line, the defense's others, and the offense's own.
+        sits = drawn[:, _U_SITS : _U_SITS + 3] if self.width > _U_SITS else None
         fouler = np.full(count, NOBODY)
-        whistled = np.flatnonzero(fouled | trip)
-        if whistled.size:
-            fouler[whistled] = self._charge(
-                games[whistled], defense[whistled], defenders[whistled], drawn[whistled, _U_FOULER]
-            )
-        others = np.flatnonzero(drawn[:, _U_OTHER_FOUL] < league.other_fouls)
-        if others.size:
-            self._charge(games[others], defense[others], defenders[others], drawn[others, _U_OTHER_FOULER])
-        self._foul(games[own_foul], offense[own_foul], who[own_foul])
+        fouls = ((chance.whistled, chance.whistled_on), (chance.another, chance.another_on))
+        for which, (called, strengths) in enumerate(fouls):
+            rows = np.flatnonzero(called)
+            if rows.size:
+                charged = self._charge(
+                    games[rows], defense[rows], chance.defenders[rows], strengths[rows],
+                    chance.charges[rows, which], None if sits is None else sits[rows, which],
+                )  # fmt: skip
+                if which == 0:
+                    fouler[rows] = charged
+                else:
+                    # Where the foul that sent a player to the line with no shot is this one, it
+                    # is the trace's foul.
+                    sent = chance.trip[rows] & ~chance.whistled[rows]
+                    fouler[rows] = np.where(sent, charged, fouler[rows])
+        own = chance.own
+        self._foul(games[own], offense[own], chance.own_fouler[own], None if sits is None else sits[own, 2])
 
         # A technical foul's free throw, for either team with even odds and any of its five.
-        technical = np.flatnonzero(drawn[:, _U_TECHNICAL] < league.technicals)
+        technical = np.flatnonzero(chance.technical[:, 0] < league.technicals)
         if technical.size:
-            tenth = (drawn[technical, _U_TECHNICAL_SHOOTER] * 2 * ON_THE_FLOOR).astype(np.intp)
+            tenth = (chance.technical[technical, 1] * 2 * ON_THE_FLOOR).astype(np.intp)
             side = np.where(tenth < ON_THE_FLOOR, offense[technical], defense[technical])
             shooter = self.lineup[games[technical], side, tenth % ON_THE_FLOOR]
-            went_in = drawn[technical, _U_TECHNICAL_MADE] < league.technical_made
+            went_in = chance.technical[technical, 2] < league.technical_made
             box[games[technical], side, shooter, _FTA] += 1
             box[games[technical], side, shooter, _FTM] += went_in
             box[games[technical], side, shooter, _PTS] += went_in
             self.points[games[technical], side] += went_in
+            self.score[games[technical], side] += went_in
 
         if self.trace is not None:
             rows = np.flatnonzero(games < self.traced)
             if rows.size:
                 end_type = np.select(
-                    [made, missed, turned | team_turnover, trip | (fouled & ~made)],
+                    [made, missed, chance.turned | chance.team_turnover, chance.trip | (fouled & ~made)],
                     [_MADE_FG, _MISSED_FG, _TURNOVER, _FREE_THROWS],
                     default=_JUMP_BALL,
                 )
@@ -428,70 +849,89 @@ class _Block:
                     start_seconds=self.starts[games[rows]], end_seconds=self.ends[games[rows]],
                     start_type=self.began[games[rows]], end_type=end_type[rows],
                     starts_possession=self.fresh[games[rows]],
-                    player=np.where(his, who, NOBODY)[rows], zone=np.where(shot, zone, NOBODY)[rows],
+                    player=np.where(chance.his, who, NOBODY)[rows], zone=np.where(shot, zone, NOBODY)[rows],
                     shot_value=np.where(shot, np.where(three, 3, 2), 0)[rows], is_made=made[rows],
-                    is_shooting_foul=fouled[rows], is_live_turnover=stolen[rows],
-                    assist_player=np.where(assisted, assister, NOBODY)[rows],
-                    block_player=np.where(blocked, blocker, NOBODY)[rows],
-                    steal_player=np.where(stolen, stealer, NOBODY)[rows], foul_player=fouler[rows],
-                    other_fouls=(drawn[:, _U_OTHER_FOUL] < league.other_fouls)[rows].astype(np.int64),
-                    fta=shots[rows], ftm=free_throws_made[rows],
+                    is_shooting_foul=fouled[rows], is_live_turnover=chance.stolen[rows],
+                    assist_player=np.where(chance.assisted, chance.assister, NOBODY)[rows],
+                    block_player=np.where(chance.blocked, chance.blocker, NOBODY)[rows],
+                    steal_player=np.where(chance.stolen, chance.stealer, NOBODY)[rows],
+                    foul_player=fouler[rows],
+                    other_fouls=chance.another[rows].astype(np.int64),
+                    fta=chance.shots[rows], ftm=chance.free_throws_made[rows],
                     rebound=np.where(credited, fell, NOBODY)[rows],
-                    rebound_player=np.where(offensive | defensive, rebounder, NOBODY)[rows],
+                    rebound_player=np.where(offensive | defensive, chance.rebounder, NOBODY)[rows],
                     home_five=self.lineup[games[rows], HOME], away_five=self.lineup[games[rows], AWAY],
                 )  # fmt: skip
-            self.began[games] = np.select(
-                [
-                    offensive | team_offensive,
-                    kept,
-                    made | ((shots > 0) & ~last_missed),
-                    defensive,
-                    stolen,
-                ],
-                [_OFFENSIVE_REBOUND, _DEAD_BALL, _MADE_SHOT, _DEFENSIVE_REBOUND, _LIVE_TURNOVER],
-                default=_DEAD_BALL,
-            )
 
-        # The ball stays with the offense or changes hands, which starts the other team's possession.
+        # The ball stays with the offense or changes hands, which starts the other team's
+        # possession: in transition, by the two teams' chance, where it was won in play.
+        kept = chance.kept
         passed = ~kept
+        self.began[games] = np.select(
+            [
+                offensive | team_offensive,
+                kept,
+                made | ((chance.shots > 0) & ~chance.last_missed),
+                defensive,
+                chance.stolen,
+            ],
+            [_OFFENSIVE_REBOUND, _DEAD_BALL, _MADE_SHOT, _DEFENSIVE_REBOUND, _LIVE_TURNOVER],
+            default=_DEAD_BALL,
+        )
         self.ball[games] = np.where(kept, offense, defense)
         self.fresh[games] = passed
         self.possessions[games[passed], defense[passed]] += 1
+        if self.players is not None:
+            self.running[games] = (
+                passed & (defensive | chance.stolen) & (drawn[:, _P_RUNS] < self.players.runs[defense])
+            )
 
 
 def play(
     game_id: str,
     rates: Rates,
     roster: Roster,
-    plan: Plan,
+    rotation: Plan | Nights,
     games: int,
     tip: np.random.Generator,
     floor: np.random.Generator,
     *,
+    players: Players | None = None,
     stage: int = 2,
     traced: int = 0,
     fouls_out: bool = True,
 ) -> Simulations:
-    """One block of simulated games of a matchup, every one following the plan.
+    """One block of simulated games of a matchup.
 
-    ``tip`` and ``floor`` are the block's streams of those names (``swish.simulator.seeds``).
-    ``traced`` is how many of the block's first games have every chance written to a trace. With
-    ``fouls_out`` off the plan is a real game's and is kept to: nobody is charged a sixth foul.
+    ``rotation`` is a plan every game follows, or the nights drawn for the block's games. With
+    ``players`` each chance is drawn from the players' own rates, and without them from the
+    league's, which ``rates`` holds either way. ``tip`` and ``floor`` are the block's streams of
+    those names (``swish.simulator.seeds``). ``traced`` is how many of the block's first games have
+    every chance written to a trace. With ``fouls_out`` off the plan is a real game's and is kept
+    to: nobody is charged a sixth foul.
 
-    Raises SimulatorError where the plan, the roster and the rates don't fit each other.
+    Raises SimulatorError where the rotation, the roster, the rates and the players don't fit each
+    other.
     """
     if games < 1:
         raise SimulatorError(f"A block has at least one game, and {games} were asked for.")
-    fits(plan, roster)
+    if isinstance(rotation, Plan):
+        fits(rotation, roster)
+    elif rotation.games != games or rotation.active.shape[2] != roster.places:
+        raise SimulatorError("The nights drawn aren't for this block's games and this roster's places.")
+    elif (rotation.active & ~roster.held).any():
+        raise SimulatorError("A place nobody has is in uniform in a game.")
     if rates.usage.shape != (2, roster.places):
         raise SimulatorError("The rates have a different number of places than the roster.")
-    block = _Block(rates, roster, plan, games, tip, floor, traced, fouls_out)
+    if players is not None and (players.places != roster.places or players.team_ids != roster.team_ids):
+        raise SimulatorError("The players were laid out for another roster.")
+    block = _Block(rates, roster, rotation, games, tip, floor, traced, fouls_out, players)
     alive = np.arange(games)
     won_tip = tip.integers(0, 2, games)
-    score = np.zeros((games, 2), dtype=np.int64)
     points: list[np.ndarray] = []
     possessions: list[np.ndarray] = []
     overtimes = np.zeros(games, dtype=np.int8)
+    started = np.zeros((games, 2, roster.places), dtype=bool)
     step = 0
     while alive.size:
         period = len(points) + 1
@@ -509,26 +949,25 @@ def play(
         steps = QUARTER_STEPS if period <= QUARTERS else OVERTIME_STEPS
         block.start_period(alive, starts_with)
         for within in range(steps):
-            block.step(alive, step, float((within + 1) * STEP_SECONDS))
+            block.step(alive, step, float((within + 1) * STEP_SECONDS), opens=within == 0)
+            if step == 0:
+                for team in (HOME, AWAY):
+                    started[np.arange(games)[:, None], team, block.lineup[:, team]] = True
             step += 1
         block.end_period(alive, float(steps * STEP_SECONDS))
         points.append(block.points.copy())
         possessions.append(block.possessions.copy())
-        score += block.points
         if period >= QUARTERS:
-            alive = alive[score[alive, HOME] == score[alive, AWAY]]
-    started = np.zeros((2, roster.places), dtype=bool)
-    for team in (HOME, AWAY):
-        started[team, plan.at(0)[team]] = True
+            alive = alive[block.score[alive, HOME] == block.score[alive, AWAY]]
     return Simulations(
         game_id=game_id,
         stage=stage,
         roster=roster,
         stats=LOOP_STATS,
         lines=block.box,
-        active=np.broadcast_to(roster.held, (games, 2, roster.places)).copy(),
-        started=np.broadcast_to(started, (games, 2, roster.places)).copy(),
-        points=score.astype(output.COUNT),
+        active=np.array(block.active, dtype=bool),
+        started=started,
+        points=block.score.astype(output.COUNT),
         overtimes=overtimes,
         periods=np.stack(points, axis=2),
         possessions=np.stack(possessions, axis=2),
@@ -536,5 +975,6 @@ def play(
         on_floor=np.stack(block.on_floor, axis=2),
         fouled_out_at=block.fouled_out_at,
         short_handed=block.short_handed,
+        emptied_at=block.emptied_at if block.nights is not None else None,
         trace=block.trace,
     )

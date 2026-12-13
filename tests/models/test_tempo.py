@@ -1,10 +1,11 @@
 """How long a chance takes and how often it is in transition, from the two teams' tendencies."""
 
+import numpy as np
 import pytest
 
 from swish.features import Context, Value
 from swish.features.context import make_value
-from swish.models.tempo import first_chance_seconds, length_scale, of_the_league, runs, tempo
+from swish.models.tempo import first_chance_seconds, length_scale, length_scales, of_the_league, runs, tempo
 from tests.features.helpers import CELTICS, LAKERS, NUGGETS, context_of, eastern
 from tests.models.test_baseline import GAME
 
@@ -52,6 +53,16 @@ def test_no_pair_of_teams_is_taken_to_be_out_of_all_measure() -> None:
     assert given is not None
     assert length_scale(given, LAKERS, CELTICS) == pytest.approx(0.5)
     assert length_scale(given, CELTICS, NUGGETS) == pytest.approx(1.5)
+
+
+def test_the_scale_of_many_chances_at_once_is_each_ones_scale() -> None:
+    given = tempo(
+        context(team(LAKERS, "E1", "offense_seconds", 13.0), team(NUGGETS, "E1", "defense_seconds", 13.6))
+    )
+    assert given is not None
+    more = np.array([-20.0, -1.5, 0.0, 0.7, 2.0, 30.0])
+    each = [length_scale(given, LAKERS, NUGGETS, float(one)) for one in more]
+    assert length_scales(given, LAKERS, NUGGETS, more) == pytest.approx(each)
 
 
 def test_a_possession_won_in_play_runs_by_the_leagues_share_and_each_teams_effect() -> None:
