@@ -235,6 +235,17 @@ def test_a_teams_templates_are_its_rotations_edited_for_who_is_in_uniform() -> N
     assert np.array_equal(again.fives, templates.fives)
     with pytest.raises(RotationError, match="no rotation"):
         templates_for(held(minutes=usual), LAKERS, order, in_uniform)
+    # A team with none of its own starts from rotations it is lent, edited for its players; one with
+    # its own never reads them.
+    lent = templates_for(held(minutes=usual), LAKERS, order, in_uniform, borrowed=[rotation("x")])
+    assert (
+        lent.game_ids == ("x",)
+        and np.abs(np.bincount(lent.fives[0].ravel(), minlength=9) - lent.steps[0]).max() <= 1
+    )
+    assert templates_for(game, LAKERS, order, in_uniform, most=2, borrowed=[rotation("x")]).game_ids == (
+        "c",
+        "a",
+    )
 
 
 def test_each_template_is_given_a_night_of_its_own() -> None:

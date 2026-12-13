@@ -152,8 +152,8 @@ def test_a_context_for_a_stage_holds_the_features_that_have_entered_by_then(
     paths: Paths, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     plant(monkeypatch, "A9", one_value())
-    plant(monkeypatch, "H1", one_value())
-    settings = registry_with({"A9": entry(stage=2), "H1": entry(stage=3)})
+    plant(monkeypatch, "H9", one_value())
+    settings = registry_with({"A9": entry(stage=2), "H9": entry(stage=3)})
     # A3, A4, A6, B1, B3, B4, B12, C12 and P1 to P5 give a value only for a team with a player on
     # its roster, and this game's teams have none.
     # I3 gives none before a stint is loaded. B5, C11, C13 and F5 are dropped and aren't built. C1
@@ -161,8 +161,9 @@ def test_a_context_for_a_stage_holds_the_features_that_have_entered_by_then(
     # the league's numbers for the game, missing as they are, and D1, D2 and D5 the weight the
     # model gives a five's effects. B13, B8, B9 and E6 enter at stage 2 too, and give the rotation
     # model's numbers, and F1, F2, F3 and F8 with the weight the model gives them, as E3, E4 and E5 do
-    # with the weight the draws use of them.
+    # with the weight the draws use of them, and H1 with the weight the make draw uses of it.
     first = set(repo_registry().features) - {
+        "H1",
         "B8",
         "B9",
         "B13",
@@ -242,8 +243,9 @@ def test_a_context_for_a_stage_holds_the_features_that_have_entered_by_then(
         "F3",
         "F8",
         "G5",
+        "H1",
     }
-    for stage, features in ((1, first), (2, second), (3, second | {"H1"})):
+    for stage, features in ((1, first), (2, second), (3, second | {"H9"})):
         context = build(paths, settings, stage=stage)
         assert {value.feature for value in context.values} == features and context.stage == stage
     with pytest.raises(FeatureError, match="There is no stage 4"):

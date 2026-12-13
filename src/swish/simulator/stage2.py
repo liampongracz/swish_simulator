@@ -1,0 +1,422 @@
+"""Stage 2: a game played chance by chance, with its rotation drawn for each simulated game.
+
+The design is in the Simulator tab, under "A run from start to finish", "What is drawn before the
+tip" and "One simulated game", and steps S3 and S4. What was chosen here is in
+docs/decisions/2026-12-13-stage-2-in-the-loop.md.
+
+``prepare`` reads a game's context once (the design's step 2): its roster and each player's
+chance of being in uniform from stage 1, the players' own rates of a chance
+(``swish.simulator.players``), when a bench is emptied, what a foul does to a player's night, and
+who comes on for whom. ``draw`` then plays one block of simulated games:
+
+1. **Who is in uniform.** A run draws its rosters once, ``roster_scenarios`` of them for each
+   team in ``config/simulator.toml``: each player is in uniform in his chance's share of them, to
+   within one, and in which ones is drawn by himself. A roster with fewer than five is drawn again.
+   Each game of a block plays one of each team's rosters, every roster as often as the others.
+2. **The rotation.** Each set of players in uniform the rosters have is given its templates' choices
+   (``swish.models.rotation.choices_for``), its closing fives (``swish.models.closing``) and its
+   bench five (``swish.models.benching``), once for the run. It is given ``TEMPLATES`` templates if
+   it is the rosters' most common set, and fewer, down to ``LEAST_SLOTS``, as it is less common. Each
+   template is a rotation drawn by the choices' weights, given a night's budget of its own and
+   edited for it (``template_of``), with numbers of its own from the run's seed, and is edited only
+   when a game first draws it. Each game draws one template of its set, one closing five by their
+   weights, and whether it holds that five through a close finish.
+3. **Play.** The loop (``swish.simulator.loop``) plays the block from those nights, with the
+   players' own rates.
+
+**Why the rosters are drawn once.** Editing a template is most of a run's time before the tip. A
+player who is all but sure to play still sits now and then, so ten thousand games drawn one by one
+turn up hundreds of sets of players in uniform, each wanting its own templates: the first stage 2
+run of a real game took twenty minutes for 10,000 games. Sixty-four rosters a team give a few dozen
+sets at most, each player's share of games in uniform is his chance to within one roster in 64,
+and the time no longer grows with the number of games.
+
+**A team with no rotation of its own.** ``templates_for`` starts from the team's rotations of this
+season and last (B13), and a team with none, as in the first games of a new team, has nothing to
+start from. It is given one **stock rotation**: tonight's five starters play two thirds of each
+quarter, each spelled by one of the next five by minutes at a time of his own, as a coach's first
+rotation might be. The template is edited for who is in uniform and fitted to each player's
+budget, as the team's own would be, so the minutes are its players' own. Where the design's
+step-by-step model would answer this, the decision note says why it isn't built.
+
+The rosters and each template are drawn from the run's ``scenarios`` stream, so a 2,000 run plays
+the rosters and templates of a 10,000 run. A block draws which roster each game plays from its
+``roster`` stream, and its template, closing five and hold from ``budgets``. Play is from ``tip`` and
+``floor``, as at the league's rates.
+"""
+
+from collections.abc import Collection
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from swish.common import SimulatorSettings
+from swish.features import Context
+from swish.features.rotations import STEPS, Rotation, spells_of
+from swish.models import player_minutes
+from swish.models.benching import Benching, bench_five, benching_of
+from swish.models.closing import Closing, closing_for
+from swish.models.errors import RotationError
+from swish.models.foul_trouble import FOULS_OUT, Trouble, from_foul, stand_ins, trouble_of
+from swish.models.rotation import TEMPLATES, Choices, choices_for, template_of, tonight
+from swish.simulator import loop, seeds, stage1
+from swish.simulator.errors import SimulatorError
+from swish.simulator.output import Simulations
+from swish.simulator.players import Players, players_of
+from swish.simulator.rates import LeagueRates, Rates, at_league_rates
+from swish.simulator.record import BENCHING, CLOSING, FOUL_TROUBLE, GAME_STATE
+from swish.simulator.rotation import (
+    AWAY,
+    HOME,
+    ON_THE_FLOOR,
+    QUARTER_STEPS,
+    REGULATION_STEPS,
+    Nights,
+    Roster,
+    TeamNights,
+)
+
+# How many times a roster is drawn again for a team left with fewer than five, at most.
+REDRAWS = 100
+# The templates the least common set of players in uniform is given. The most common is given
+# TEMPLATES, and every other set its share of them by how many rosters have it, no fewer than this.
+LEAST_SLOTS = 6
+# The stock rotation: each starter is spelled for a third of each quarter, the first at its end
+# and each after him this many steps earlier.
+_SPELL = QUARTER_STEPS // 3
+_STAGGER = 3
+STOCK = "stock"
+
+
+@dataclass(frozen=True)
+class Prepared:
+    """What stage 2 reads of a context, worked out once before the first game is played.
+    ``playing`` is by team and place, a player's chance of being in uniform. ``stand_ins`` is, by
+    team, the order each player's teammates come on for him, as ``TeamNights`` takes it."""
+
+    context: Context
+    roster: Roster
+    playing: np.ndarray
+    rates: Rates
+    players: Players | None
+    benching: Benching | None
+    trouble: Trouble | None
+    stand_ins: tuple[np.ndarray, np.ndarray]
+    # How many rosters a run draws for each team, and whether a close finish is played by the
+    # closing five.
+    roster_scenarios: int = 64
+    closes: bool = True
+    # What a set of players in uniform gives a team, worked out once for the run: its templates'
+    # choices, its closing fives and its bench five, by team and set.
+    choices: dict[tuple[int, tuple[bool, ...]], Choices] = field(default_factory=dict, compare=False)
+    closings: dict[tuple[int, tuple[bool, ...]], Closing] = field(default_factory=dict, compare=False)
+    benches: dict[tuple[int, tuple[bool, ...]], np.ndarray] = field(default_factory=dict, compare=False)
+    # A run's rosters, by its seed, and each template edited so far, by the seed, the team, the set
+    # of players in uniform among the rosters' and the template's number.
+    scenarios: dict[int, "Scenarios"] = field(default_factory=dict, compare=False)
+    templates: dict[tuple[int, int, int, int], np.ndarray] = field(default_factory=dict, compare=False)
+    # The teams given the stock rotation, for the run record.
+    stocked: set[int] = field(default_factory=set, compare=False)
+
+    @property
+    def game_id(self) -> str:
+        return self.context.game.game_id
+
+
+def _held(roster: Roster, team: int) -> tuple[int, ...]:
+    """A team's players, who hold its first places."""
+    return tuple(int(player_id) for player_id in roster.player_ids[team] if player_id)
+
+
+def _stand_ins(context: Context, roster: Roster, team: int) -> np.ndarray:
+    """The order each of a team's places is replaced in, over all its places: the models' order
+    among its players, and the empty places after them, never used."""
+    ids = _held(roster, team)
+    order = stand_ins(context, roster.team_ids[team], ids)
+    places = roster.places
+    whole = np.tile(np.arange(places), (places, 1))
+    for place in range(len(ids)):
+        whole[place] = [*order[place], *range(len(ids), places)]
+    return whole
+
+
+def prepare(
+    context: Context,
+    config: SimulatorSettings,
+    league: LeagueRates,
+    *,
+    players: bool = True,
+    off: Collection[str] = (),
+) -> Prepared:
+    """Read a game's context for stage 2. ``league`` is the league's rates, which the loop reads
+    for what no model of a player gives: the lengths of a chance, the periods that end with one
+    unfinished, a miss that goes dead and the technical fouls. Without ``players`` every chance is
+    drawn at the league's rates, and only the rotation is the game's own. ``off`` names what is
+    switched off, of ``record.SWITCHES``: the game state, which then moves no make, and the game's
+    events, which then don't change a team's rotation. A player is sat for his fouls only from the
+    foul ``config.foul_trouble_from`` says.
+
+    Raises SimulatorError where the context lacks what stage 1 or the players' rates need, or a
+    team has fewer than five players who may play.
+    """
+    first = stage1.prepare(context, config)
+    roster = first.roster
+    may_play = ((first.playing > 0) & roster.held).sum(axis=1)
+    for team in (HOME, AWAY):
+        if may_play[team] < ON_THE_FLOOR:
+            raise SimulatorError(
+                f"Team {roster.team_ids[team]} has {may_play[team]} players who may play in game "
+                f"{context.game.game_id}, and a team plays five."
+            )
+    return Prepared(
+        context=context,
+        roster=roster,
+        playing=first.playing,
+        rates=at_league_rates(league, roster.places),
+        players=players_of(context, roster, state=GAME_STATE not in off) if players else None,
+        benching=None if BENCHING in off else benching_of(context),
+        trouble=_trouble(context, config.foul_trouble_from) if FOUL_TROUBLE not in off else None,
+        closes=CLOSING not in off,
+        stand_ins=(_stand_ins(context, roster, HOME), _stand_ins(context, roster, AWAY)),
+        roster_scenarios=config.roster_scenarios,
+    )
+
+
+def _trouble(context: Context, first: int) -> Trouble | None:
+    """What a foul does, from a player's ``first`` foul on. None where no foul short of a sixth
+    sits a player."""
+    if first >= FOULS_OUT:
+        return None
+    whole = trouble_of(context)
+    return None if whole is None else from_foul(whole, first)
+
+
+@dataclass(frozen=True)
+class Scenarios:
+    """A run's rosters, drawn once for the run. ``active`` is by roster, team and place: who is in
+    uniform. ``sets`` is by team, each set of its players in uniform the rosters have, by set and
+    player, and ``which`` by roster and team the set it is. ``slots`` is by team and set, how many
+    templates the set is given."""
+
+    active: np.ndarray
+    sets: tuple[np.ndarray, np.ndarray]
+    which: np.ndarray
+    slots: tuple[np.ndarray, np.ndarray]
+
+
+def _stratified(playing: np.ndarray, held: np.ndarray, count: int, random: np.random.Generator) -> np.ndarray:
+    """``count`` rosters of one team, by roster and place: each player in uniform in his chance's
+    share of them, the whole number of rosters it comes to and one more by what is left over, and
+    in which drawn by himself."""
+    active = np.zeros((count, len(playing)), dtype=bool)
+    for place in np.flatnonzero(held):
+        exact = count * float(playing[place])
+        times = int(exact) + int(random.random() < exact - int(exact))
+        active[random.permutation(count)[:times], place] = True
+    return active
+
+
+def _filled(prepared: Prepared, active: np.ndarray, random: np.random.Generator) -> np.ndarray:
+    """The rosters with each one that leaves a team fewer than five drawn again, each player by his
+    chance.
+
+    Raises SimulatorError where a roster still falls short after ``REDRAWS`` draws.
+    """
+    held = prepared.roster.held
+    for _ in range(REDRAWS):
+        short = active.sum(axis=2) < ON_THE_FLOOR
+        if not short.any():
+            return active
+        for roster, team in zip(*np.nonzero(short), strict=True):
+            active[roster, team] = (random.random(held.shape[1]) < prepared.playing[team]) & held[team]
+    raise SimulatorError(
+        f"Game {prepared.game_id} keeps drawing a team with fewer than five players in uniform: its "
+        "players' chances of playing are too low to play it."
+    )
+
+
+def scenarios_of(prepared: Prepared, seed: int) -> Scenarios:
+    """A run's rosters, drawn once for the run from its seed and kept.
+
+    Raises SimulatorError where a team can't be drawn five players in uniform.
+    """
+    found = prepared.scenarios.get(seed)
+    if found is not None:
+        return found
+    random = seeds.whole_run(seed, seeds.SCENARIOS)
+    count, held = prepared.roster_scenarios, prepared.roster.held
+    active = _filled(
+        prepared,
+        np.stack(
+            [_stratified(prepared.playing[team], held[team], count, random) for team in (HOME, AWAY)], axis=1
+        ),
+        random,
+    )
+    sets, which, slots = [], [], []
+    for team in (HOME, AWAY):
+        players = len(_held(prepared.roster, team))
+        unique, inverse, counts = np.unique(
+            active[:, team, :players], axis=0, return_inverse=True, return_counts=True
+        )
+        sets.append(unique)
+        which.append(np.asarray(inverse).reshape(count))
+        slots.append(
+            np.clip(np.ceil(TEMPLATES * counts / counts.max()), LEAST_SLOTS, TEMPLATES).astype(np.int64)
+        )
+    found = Scenarios(active, (sets[HOME], sets[AWAY]), np.stack(which, axis=1), (slots[HOME], slots[AWAY]))
+    prepared.scenarios[seed] = found
+    return found
+
+
+def stock_rotation(context: Context, team_id: int, in_uniform: dict[int, bool]) -> Rotation:
+    """A rotation for a team that has none of its own: tonight's starters for two thirds of each
+    quarter, each spelled by one of the next five by minutes, the first at the quarter's end and
+    each after him a little earlier. ``templates_for`` edits it as it would one of the team's.
+
+    Raises RotationError where fewer than five are in uniform.
+    """
+    night = tonight(context, team_id, in_uniform)
+    by_minutes = sorted(night.minutes, key=lambda player_id: (-night.minutes[player_id], player_id))
+    starters = sorted(night.starters, key=by_minutes.index)
+    rest = [player_id for player_id in by_minutes if player_id not in night.starters][:ON_THE_FLOOR]
+    fives = []
+    for step in range(STEPS):
+        within = step % QUARTER_STEPS
+        five = [
+            rest[spot]
+            if spot < len(rest) and (within + _STAGGER * spot) % QUARTER_STEPS >= QUARTER_STEPS - _SPELL
+            else starter
+            for spot, starter in enumerate(starters)
+        ]
+        fives.append(sorted(five))
+    game = context.game
+    return Rotation(STOCK, game.game_date, game.season, 0, spells_of(fives), tuple(sorted(night.minutes)))
+
+
+def _choices(prepared: Prepared, team: int, in_uniform: tuple[bool, ...]) -> Choices:
+    """What a team's templates for one set of players in uniform are made from, with its closing
+    fives and its bench five, worked out once for the run."""
+    key = (team, in_uniform)
+    found = prepared.choices.get(key)
+    if found is not None:
+        return found
+    context, team_id = prepared.context, prepared.roster.team_ids[team]
+    ids = _held(prepared.roster, team)
+    try:
+        found = choices_for(context, team_id, ids, in_uniform, most=TEMPLATES)
+    except RotationError:
+        # A team with no rotation of its own is given the stock one, edited as its own would be.
+        stock = stock_rotation(context, team_id, dict(zip(ids, in_uniform, strict=True)))
+        found = choices_for(context, team_id, ids, in_uniform, most=TEMPLATES, borrowed=[stock])
+        prepared.stocked.add(team_id)
+    prepared.choices[key] = found
+    prepared.closings[key] = closing_for(context, team_id, ids, in_uniform)
+    prepared.benches[key] = bench_five(context, team_id, ids, in_uniform)
+    return found
+
+
+def _template(
+    prepared: Prepared, seed: int, team: int, scenarios: Scenarios, at: int, slot: int
+) -> np.ndarray:
+    """One template of a team's set of players in uniform, the ``at``-th of the rosters', by step
+    and seat: a rotation drawn by the choices' weights, edited for a night's budget of its own.
+    Each is drawn from numbers of its own, so it is the same whichever block asks first."""
+    key = (seed, team, at, slot)
+    found = prepared.templates.get(key)
+    if found is None:
+        choices = _choices(prepared, team, tuple(bool(one) for one in scenarios.sets[team][at]))
+        random = seeds.whole_run(seed, seeds.SCENARIOS, team, at, slot)
+        drawn = int(np.searchsorted(np.cumsum(choices.weights), random.random(), side="right"))
+        found, _ = template_of(choices, min(drawn, len(choices.weights) - 1), random)
+        prepared.templates[key] = found
+    return found
+
+
+def _team_nights(
+    prepared: Prepared,
+    seed: int,
+    team: int,
+    scenarios: Scenarios,
+    rosters: np.ndarray,
+    budgets: np.random.Generator,
+) -> TeamNights:
+    """One team's rotation in each game of a block, from the roster each plays: by game."""
+    games = len(rosters)
+    sets = scenarios.which[rosters, team]
+    slots = np.minimum((budgets.random(games) * scenarios.slots[team][sets]).astype(np.int64), TEMPLATES - 1)
+    used, template = np.unique(sets * TEMPLATES + slots, return_inverse=True)
+    templates = np.stack(
+        [
+            _template(prepared, seed, team, scenarios, int(one // TEMPLATES), int(one % TEMPLATES))
+            for one in used
+        ]
+    )
+    closing = np.zeros((games, ON_THE_FLOOR), dtype=np.int64)
+    bench = np.zeros((games, ON_THE_FLOOR), dtype=np.int64)
+    rule: Closing | None = None
+    for at in np.unique(sets):
+        key = (team, tuple(bool(one) for one in scenarios.sets[team][at]))
+        _choices(prepared, team, key[1])
+        closes = rule = prepared.closings[key]
+        rows = np.flatnonzero(sets == at)
+        chosen = np.minimum(
+            np.searchsorted(np.cumsum(closes.weights), budgets.random(rows.size), side="right"),
+            len(closes.weights) - 1,
+        )
+        closing[rows] = closes.fives[chosen]
+        bench[rows] = prepared.benches[key]
+    hold = rule.hold if rule is not None else 0.0
+    return TeamNights(
+        templates=templates,
+        template=np.asarray(template).reshape(games),
+        closing=closing,
+        bench=bench,
+        holds=budgets.random(games) < hold,
+        rule=rule if prepared.closes and rule is not None and rule.close_margin >= 0 else None,
+        stand_ins=prepared.stand_ins[team],
+    )
+
+
+def nights_of(prepared: Prepared, games: int, seed: int, block: int) -> Nights:
+    """What is drawn before the tip for each game of a block: which of the run's rosters each team
+    plays, every roster as often as the others, and the rotation each roster is given."""
+    scenarios = scenarios_of(prepared, seed)
+    random = seeds.stream(seed, block, seeds.ROSTER)
+    count = len(scenarios.active)
+    rosters = np.stack([random.permutation(np.arange(games) % count) for _ in (HOME, AWAY)], axis=1)
+    active = np.stack([scenarios.active[rosters[:, team], team] for team in (HOME, AWAY)], axis=1)
+    budgets = seeds.stream(seed, block, seeds.BUDGETS)
+    teams = (
+        _team_nights(prepared, seed, HOME, scenarios, rosters[:, HOME], budgets),
+        _team_nights(prepared, seed, AWAY, scenarios, rosters[:, AWAY], budgets),
+    )
+    empties = budgets.random((games, 2, REGULATION_STEPS)) if prepared.benching is not None else None
+    return Nights(active, teams, prepared.benching, prepared.trouble, empties)
+
+
+def draw(prepared: Prepared, games: int, seed: int, block: int, *, traced: int = 0) -> Simulations:
+    """One block of stage 2's simulated games."""
+    return loop.play(
+        prepared.game_id,
+        prepared.rates,
+        prepared.roster,
+        nights_of(prepared, games, seed, block),
+        games,
+        seeds.stream(seed, block, seeds.TIP),
+        seeds.stream(seed, block, seeds.FLOOR),
+        players=prepared.players,
+        traced=traced,
+    )
+
+
+def expected_seconds(prepared: Prepared) -> np.ndarray:
+    """By team and place, the seconds stage 1 expects each player to play: his minutes if he plays
+    times his chance of entering, which is what the stage match holds stage 2's average to."""
+    expected = np.zeros(prepared.roster.player_ids.shape)
+    minutes = {
+        (one.team_id, one.player_id): one.minutes * one.chance for one in player_minutes(prepared.context)
+    }
+    for team in (HOME, AWAY):
+        for place, player_id in enumerate(prepared.roster.player_ids[team]):
+            expected[team, place] = 60 * minutes.get((prepared.roster.team_ids[team], int(player_id)), 0.0)
+    return expected

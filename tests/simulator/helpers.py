@@ -1,5 +1,5 @@
-"""What the simulator's tests share: a matchup nobody played, a context for stage 1, and a season
-written into a database from the loop's own trace."""
+"""What the simulator's tests share: a matchup nobody played, contexts for stages 1 and 2, and a
+season written into a database from the loop's own trace."""
 
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
@@ -9,8 +9,9 @@ import numpy as np
 
 from swish.common import Paths, SimulatorSettings
 from swish.db import transaction, visit
-from swish.features import Context, Value
+from swish.features import Context, Value, tables
 from swish.features.box_rates import rate_of
+from swish.features.rotations import Rotation, Rotations, spells_of
 from swish.features.tables import Given
 from swish.simulator import loop, output, seeds
 from swish.simulator.loop import END_TYPES, NOBODY, START_TYPES, Trace
@@ -29,8 +30,13 @@ from swish.simulator.rotation import (
     roster_of,
 )
 from tests.features.helpers import HOME_OF, LAKERS, NUGGETS
+from tests.models.test_against import DEFENDERS
 from tests.models.test_baseline import ANCHORS, GAME, context, roster
+from tests.models.test_draws import LEAGUE as OFFENSE
+from tests.models.test_draws import THROUGH_A_THREE
 from tests.models.test_ranges import EVEN, league
+from tests.models.test_rotation import night
+from tests.models.test_shares import LEAGUE as CREDITS
 
 SEED = 20261211
 CONFIG = SimulatorSettings()
@@ -386,3 +392,37 @@ def season(paths: Paths, games: int, *, rates: LeagueRates | None = None, seed: 
     )
     write_season(paths, sims, plan)
     return sims
+
+
+# Stage 2.
+
+
+def library_rotation(game_id: str, team_id: int, offset: int = 0) -> Rotation:
+    """A game a team played: its first five start each quarter, and three of its reserves come on
+    in turn, as ``tests.models.test_rotation.night`` has it."""
+    starters = tuple(player + offset for player in (1, 2, 3, 4, 5))
+    bench = tuple(player + offset for player in (6, 7, 8))
+    return Rotation(
+        game_id, date(2026, 1, 10), SEASON, 5, spells_of(night(starters, bench)), (*starters, *bench)
+    )
+
+
+def library(*, lakers: bool = True, nuggets: bool = True) -> Given:
+    """Each team's rotations: two of the Lakers' and one of the Nuggets', or none for a team left
+    out."""
+    teams: dict[int, tuple[Rotation, ...]] = {
+        LAKERS: (library_rotation("a", LAKERS), library_rotation("b", LAKERS)) if lakers else (),
+        NUGGETS: (library_rotation("c", NUGGETS, 100),) if nuggets else (),
+    }
+    return tables.given("B13", Rotations(teams, {LAKERS: {}, NUGGETS: {}}, {LAKERS: {}, NUGGETS: {}}))
+
+
+def stage_2_context(
+    *more: Value | Given, chances: dict[int, float] | None = None, rotations: Given | None = None
+) -> Context:
+    """Stage 1's context with the league's rates of a chance, its shares and its defenders, as the
+    models' own tests have them, and each team's rotations: a context stage 2 can play."""
+    held = stage_1_context(
+        *OFFENSE, THROUGH_A_THREE, *CREDITS, *DEFENDERS, rotations or library(), *more, chances=chances
+    )
+    return replace(held, stage=2)

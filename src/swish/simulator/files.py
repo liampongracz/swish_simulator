@@ -88,6 +88,8 @@ def _team_rows(sims: Simulations) -> dict[str, np.ndarray]:
             rows[stat] = sims.team_lines[game, team, column]
     if sims.short_handed is not None:
         rows["short_handed"] = sims.short_handed[game]
+    if sims.emptied_at is not None:
+        rows["emptied_at"] = sims.emptied_at[game, team]
     return rows
 
 
@@ -203,4 +205,5 @@ def read_simulations(folder: Path) -> Simulations:
         on_floor=on_floor,
         fouled_out_at=fouled_out_at,
         short_handed=by_team("short_handed")[:, 0].astype(bool) if "short_handed" in teams else None,
+        emptied_at=by_team("emptied_at") if "emptied_at" in teams else None,
     )

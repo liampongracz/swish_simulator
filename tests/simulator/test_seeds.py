@@ -31,10 +31,34 @@ def test_a_stream_repeats_and_is_its_own_for_each_block_and_each_kind_of_draw() 
         seeds.stream(7, -1, seeds.FLOOR)
 
 
+def test_a_whole_runs_stream_is_its_own_for_each_key_and_never_a_blocks() -> None:
+    drawn = seeds.whole_run(7, seeds.SCENARIOS, 1, 2).random(5).tolist()
+    assert drawn == seeds.whole_run(7, seeds.SCENARIOS, 1, 2).random(5).tolist()
+    others = [
+        seeds.whole_run(7, seeds.SCENARIOS, 2, 1),
+        seeds.whole_run(7, seeds.SCENARIOS),
+        seeds.whole_run(8, seeds.SCENARIOS, 1, 2),
+        # A block's stream is keyed by the block and the stream's place, and never collides.
+        seeds.stream(7, seeds.STREAMS.index(seeds.SCENARIOS), seeds.SCENARIOS),
+    ]
+    assert all(other.random(5).tolist() != drawn for other in others)
+    with pytest.raises(SimulatorError, match="zero or more"):
+        seeds.whole_run(7, seeds.SCENARIOS, -1)
+
+
 def test_the_streams_keep_their_places() -> None:
     # A stream is seeded by its place in this list. Moving one changes every run ever kept, so a
     # new stream goes at the end.
-    assert seeds.STREAMS[:7] == ("roster", "budgets", "nights", "tip", "floor", "scores", "lines")
+    assert seeds.STREAMS[:8] == (
+        "roster",
+        "budgets",
+        "nights",
+        "tip",
+        "floor",
+        "scores",
+        "lines",
+        "scenarios",
+    )
 
 
 def test_a_run_is_whole_blocks_and_what_is_left() -> None:

@@ -11,6 +11,8 @@ margin or the time left.
   defense does, which is how pace (E1) is fitted.
 - ``length_scale``: the same over the league's. The simulator draws a chance's length from the
   league's lengths, and this is what it multiplies one by for the two teams on the floor.
+- ``length_scales``: the same for many chances at once of one team against another, each with
+  what its own five adds, which is how the simulator's loop asks.
 - ``runs``: the chance that a possession begun with the ball won in play, after a defensive rebound
   or a steal, is in transition (E2): the league's share, plus the offense's and the defense's
   effects on it.
@@ -22,6 +24,8 @@ against.
 
 from dataclasses import dataclass, replace
 
+import numpy as np
+
 from swish.features import Context
 from swish.features.tendencies import DEFENSE, OFFENSE
 
@@ -29,6 +33,7 @@ __all__ = [
     "Tempo",
     "first_chance_seconds",
     "length_scale",
+    "length_scales",
     "of_the_league",
     "runs",
     "tempo",
@@ -104,6 +109,20 @@ def length_scale(
     against the other's defense: 1 for two average teams, and under it for a fast pair.
     ``more_seconds`` is as ``first_chance_seconds`` takes it."""
     return first_chance_seconds(given, offense_team_id, defense_team_id, more_seconds) / given.league_seconds
+
+
+def length_scales(
+    given: Tempo, offense_team_id: int, defense_team_id: int, more_seconds: np.ndarray
+) -> np.ndarray:
+    """``length_scale`` for many chances of one team against the other at once: ``more_seconds``
+    has what the five on offense adds for each, and a scale comes back for each. It gives what
+    ``length_scale`` gives one at a time, and a test holds it to that."""
+    league = given.league_seconds
+    fast = given.seconds.get((OFFENSE, offense_team_id), league) - league
+    allowed = given.seconds.get((DEFENSE, defense_team_id), league) - league
+    apart = np.clip(fast + allowed + np.asarray(more_seconds, dtype=float), -_MOST * league, _MOST * league)
+    scales: np.ndarray = (league + apart) / league
+    return scales
 
 
 def runs(given: Tempo, offense_team_id: int, defense_team_id: int) -> float:

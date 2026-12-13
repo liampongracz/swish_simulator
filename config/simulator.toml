@@ -21,3 +21,21 @@ screening_sims = 2000
 # it has none. Nobody fitted this number: the design's table of sampling errors takes a total to be
 # spread about 19 points.
 total_spread = 18.5
+
+# Stage 2 draws who is in uniform once for a run: this many rosters for each team, each player in
+# uniform in his chance's share of them, and each game plays one. Every set of players in uniform
+# has its rotation templates edited for it, which is most of a run's time before the tip, so the
+# rosters are drawn once rather than for every game. Each player's share is his chance to within one
+# roster in this many.
+roster_scenarios = 64
+
+# The personal foul from which stage 2 may sit a player for his fouls (E6, step 2.1c): 2 is the whole
+# of E6, 5 only his fifth, and 6 none, as a sixth puts him out. The templates are real rotations,
+# which hold their own players' sits for fouls, so a sit drawn in the game for any foul counts foul
+# trouble twice: on a tenth of 2024-25 it took the starting five's time together from 11.73 minutes
+# to 10.87 (13.25 as played), added a substitution a game and took 0.37 minutes from each starter.
+# With none, players fouled out three times as often as real ones, 0.27 a team-game against 0.09,
+# as a player on five fouls played on wherever his template had him. A template rarely holds a
+# fifth foul's sit, so from the fifth until the templates are made from stretches with no foul
+# trouble, as the design has them. Fouling out is a rule of the game and is played either way.
+foul_trouble_from = 5

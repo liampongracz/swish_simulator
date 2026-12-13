@@ -1,0 +1,469 @@
+"""Stage 2: the rotation drawn inside the loop (step S3) and each chance from the players' own rates
+(step S4)."""
+
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+from swish.features import Value, tables
+from swish.features.context import make_value
+from swish.features.fouls import trouble_table
+from swish.models import laid_out
+from swish.models.benching import Benching
+from swish.models.closing import Closing
+from swish.models.foul_trouble import Trouble
+from swish.models.game_state import GameState
+from swish.models.rotation import TEMPLATES
+from swish.simulator import files, loop, seeds, stage2
+from swish.simulator.checks import all_passed, check
+from swish.simulator.errors import SimulatorError
+from swish.simulator.output import Simulations
+from swish.simulator.players import Players, ids_of, players_of
+from swish.simulator.rates import stand_in
+from swish.simulator.record import BENCHING, DRAWN, EVENTS, FOUL_TROUBLE, GAME_STATE, PLAYERS, RunSettings
+from swish.simulator.rotation import (
+    AWAY,
+    HOME,
+    ON_THE_FLOOR,
+    QUARTER_STEPS,
+    REGULATION_STEPS,
+    Nights,
+    Plan,
+    TeamNights,
+    made_up,
+)
+from swish.simulator.run import simulate
+from tests.features.helpers import LAKERS, NUGGETS
+from tests.helpers import repo_paths
+from tests.models.test_laid_out import made_up_models
+from tests.simulator.helpers import CONFIG, SEED, library, matchup, stage_1_context, stage_2_context
+
+SMALL = CONFIG.model_copy(update={"block_size": 100, "sims": 300})
+# The made-up plan as one template: by step and seat.
+TEMPLATE = np.sort(made_up(10).fives[:REGULATION_STEPS, HOME], axis=1)
+STARTERS = np.arange(ON_THE_FLOOR)
+
+
+def run(*more: Value, **settings: Any) -> Simulations:
+    context = stage_2_context(*more, rotations=settings.pop("rotations", None))
+    made = simulate(context, RunSettings(stage=2, **settings), SMALL, league=stand_in())
+    assert made.record.checks_passed, made.record.checks
+    return made.simulations
+
+
+# The run, from a game's context.
+
+
+def test_a_game_is_played_from_its_context_and_repeats_on_its_seed() -> None:
+    sims = run()
+    assert sims.stage == 2 and sims.games == 300 and all_passed(check(sims))
+    assert sims.emptied_at is not None and sims.emptied_at.shape == (300, 2)
+    # Who starts is each team's five who start in its templates: the first five of each.
+    assert (sims.started.sum(axis=2) == ON_THE_FLOOR).all()
+    assert sims.started[:, :, :5].all()
+    again, short = run(), run(sims=100)
+    assert again.digest() == sims.digest()
+    assert (short.lines == sims.lines[:100]).all() and (short.points == sims.points[:100]).all()
+    assert run(seed=5).digest() != sims.digest()
+
+
+def test_a_kept_game_of_stage_2_reads_back_with_when_each_bench_was_emptied(home: Path) -> None:
+    sims = run(sims=100)
+    made = simulate(stage_2_context(), RunSettings(stage=2, sims=100), SMALL, league=stand_in())
+    folder = files.keep(repo_paths(home), made.simulations, made.record)
+    back = files.read_simulations(folder)
+    assert back.digest() == sims.digest() and back.emptied_at is not None
+    assert (back.emptied_at == made.simulations.emptied_at).all()
+
+
+def test_the_players_minutes_come_to_stage_1s() -> None:
+    context = stage_2_context()
+    prepared = stage2.prepare(context, SMALL, stand_in())
+    sims = stage2.draw(prepared, 400, SEED, 0)
+    regulation = sims.overtimes == 0
+    played = sims.stat("seconds")[regulation].mean(axis=0)
+    # Every player of both teams is expected to play 30 minutes, and each team's 240 are shared out
+    # to the second, a template's budget less a step or two of rounding.
+    assert stage2.expected_seconds(prepared) == pytest.approx(np.where(sims.roster.held, 1800.0, 0.0))
+    assert np.abs(played - stage2.expected_seconds(prepared)).max() < 60
+    assert (sims.stat("seconds")[regulation].sum(axis=2) == 14_400).all()
+    # Each game's template gave its players regulation's 240 minutes before the game changed them.
+    assert sims.planned is not None and (sims.planned.sum(axis=2) == 14_400).all()
+
+
+def test_a_player_out_never_plays_and_one_in_doubt_plays_when_he_is_in_uniform() -> None:
+    sims = run(Value("A2", "chance", team_id=LAKERS, player_id=8, number=0.5),
+               Value("A2", "chance", team_id=LAKERS, player_id=7, number=0.0))  # fmt: skip
+    lakers = sims.roster.team_ids.index(LAKERS)
+    place_of = {int(player_id): place for place, player_id in enumerate(sims.roster.player_ids[lakers])}
+    seconds = sims.stat("seconds")[:, lakers]
+    assert not sims.active[:, lakers, place_of[7]].any() and (seconds[:, place_of[7]] == 0).all()
+    dressed = sims.active[:, lakers, place_of[8]]
+    assert 0.4 < dressed.mean() < 0.6
+    assert (seconds[~dressed, place_of[8]] == 0).all() and (seconds[dressed, place_of[8]] > 0).mean() > 0.9
+
+
+def test_a_runs_rosters_give_each_player_his_chance_and_its_templates_dont_grow_with_its_games() -> None:
+    # Three of eight in doubt, so no roster is ever short of five and drawn again.
+    chances = {6: 0.9, 7: 0.97, 8: 0.5}
+    context = stage_2_context(*(Value("A2", "chance", team_id=LAKERS, player_id=player_id, number=chance)
+                                for player_id, chance in chances.items()))  # fmt: skip
+    prepared = stage2.prepare(context, SMALL, stand_in())
+    scenarios = stage2.scenarios_of(prepared, SEED)
+    lakers = prepared.roster.team_ids.index(LAKERS)
+    count = SMALL.roster_scenarios
+    assert scenarios.active.shape[0] == count and (scenarios.active.sum(axis=2) >= ON_THE_FLOOR).all()
+    # Each Laker is in uniform in his chance's share of the rosters, to within one of them.
+    shares = scenarios.active[:, lakers].mean(axis=0)
+    for place, player_id in enumerate(prepared.roster.player_ids[lakers]):
+        if player_id:
+            assert abs(shares[place] - chances.get(int(player_id), 1.0)) <= 1 / count
+    # The most common set is given every template it may have and the rest fewer.
+    slots = scenarios.slots[lakers]
+    assert slots.max() == TEMPLATES and slots.min() >= stage2.LEAST_SLOTS
+    # Every game plays one of the rosters, each as often as the others, and a template is edited
+    # once for the run, whichever block draws it first.
+    first = stage2.draw(prepared, 640, SEED, 1)
+    edited = len(prepared.templates)
+    assert edited <= sum(int(one.sum()) for one in scenarios.slots)
+    second = stage2.draw(prepared, 640, SEED, 0)
+    assert len(prepared.templates) <= sum(int(one.sum()) for one in scenarios.slots)
+    again = stage2.prepare(context, SMALL, stand_in())
+    assert stage2.draw(again, 640, SEED, 0).digest() == second.digest()
+    assert stage2.draw(again, 640, SEED, 1).digest() == first.digest()
+    played = np.unique(second.active[:, lakers], axis=0, return_counts=True)[1]
+    assert played.sum() == 640 and edited > 0
+
+
+def test_a_team_with_no_rotation_of_its_own_plays_the_stock_one_fitted_to_its_minutes() -> None:
+    context = stage_2_context(rotations=library(nuggets=False))
+    made = simulate(context, RunSettings(stage=2), SMALL, league=stand_in())
+    assert made.record.checks_passed and made.record.checks["stock_rotation"] == [NUGGETS]
+    sims = made.simulations
+    nuggets = sims.roster.team_ids.index(NUGGETS)
+    regulation = sims.overtimes == 0
+    played = sims.stat("seconds")[regulation, nuggets].mean(axis=0) / 60
+    assert np.abs(played - 30.0).max() < 1.5
+    # The stock rotation starts each half with its five starters.
+    stock = stage2.stock_rotation(context, NUGGETS, dict.fromkeys(range(101, 109), True))
+    fives = stock.fives()
+    assert fives[0] == fives[REGULATION_STEPS // 2] == [101, 102, 103, 104, 105]
+    assert all(len(set(five)) == ON_THE_FLOOR for five in fives)
+
+
+def test_a_run_of_stage_2_needs_a_context_built_for_it_and_the_leagues_rates() -> None:
+    with pytest.raises(SimulatorError, match="no rates of a chance"):
+        simulate(stage_1_context(), RunSettings(stage=2), SMALL, league=stand_in())
+    with pytest.raises(SimulatorError, match="needs the league's rates"):
+        simulate(stage_2_context(), RunSettings(stage=2), SMALL)
+    with pytest.raises(SimulatorError, match="actual_roster isn't built"):
+        simulate(
+            stage_2_context(), RunSettings(stage=2, roster_mode="actual_roster"), SMALL, league=stand_in()
+        )
+    with pytest.raises(SimulatorError, match="no layer lineups"):
+        RunSettings(stage=2, layers_off=("lineups",))
+
+
+def test_with_the_players_switched_off_only_the_rotation_is_the_games_own() -> None:
+    sims = run(layers_off=(PLAYERS,), roster_mode=DRAWN)
+    assert all_passed(check(sims)) and sims.digest() != run().digest()
+
+
+def test_each_of_the_games_events_can_be_switched_off() -> None:
+    whole = run()
+    assert whole.planned is not None
+    without = {event: run(layers_off=(event,)) for event in EVENTS}
+    # The templates are the same either way: only what the game does to them changes.
+    for event, sims in without.items():
+        assert sims.planned is not None and all_passed(check(sims)), event
+        assert np.array_equal(sims.planned, whole.planned), event
+    emptied = without[BENCHING].emptied_at
+    assert emptied is not None and bool(np.all(emptied < 0))
+    prepared = stage2.prepare(stage_2_context(), SMALL, stand_in(), off=EVENTS)
+    assert prepared.benching is None and prepared.trouble is None and not prepared.closes
+    nights = stage2.nights_of(prepared, 10, SEED, 0)
+    assert all(night.rule is None for night in nights.teams) and nights.empties is None
+
+
+# The rotation inside the loop, from nights made by hand.
+
+
+def nights(
+    games: int,
+    *,
+    closing: np.ndarray | None = None,
+    holds: bool = True,
+    rule: Closing | None = None,
+    benching: Benching | None = None,
+    trouble: Trouble | None = None,
+    stand_ins: np.ndarray | None = None,
+) -> Nights:
+    """Both teams playing the made-up plan as their one template, everyone in uniform."""
+    places = 10
+    team = TeamNights(
+        templates=TEMPLATE[None],
+        template=np.zeros(games, dtype=np.int64),
+        closing=np.tile(STARTERS if closing is None else closing, (games, 1)),
+        bench=np.tile(np.arange(5, 10), (games, 1)),
+        holds=np.full(games, holds),
+        rule=rule,
+        stand_ins=stand_ins,
+    )
+    empties = np.random.default_rng(3).random((games, 2, REGULATION_STEPS))
+    return Nights(np.ones((games, 2, places), dtype=bool), (team, team), benching, trouble, empties)
+
+
+def played(rotation: Plan | Nights, games: int, **how: Any) -> Simulations:
+    roster, _, rates = matchup()
+    return loop.play(
+        "made_up", rates, roster, rotation, games,
+        seeds.stream(SEED, 0, seeds.TIP), seeds.stream(SEED, 0, seeds.FLOOR), **how,
+    )  # fmt: skip
+
+
+def test_the_nights_of_one_template_play_as_its_plan_does() -> None:
+    by_nights = played(nights(200), 200, fouls_out=False)
+    assert all_passed(check(by_nights))
+    regulation = by_nights.overtimes == 0
+    planned = made_up(10).seconds(10)
+    assert (by_nights.stat("seconds")[regulation] == planned).all()
+    assert by_nights.emptied_at is not None and (by_nights.emptied_at == -1).all()
+
+
+def test_overtime_is_the_closing_fives_and_a_close_finish_is_held_by_them() -> None:
+    late = np.array([5, 6, 7, 8, 9])
+    rule = Closing((), late[None], np.ones(1), 1000.0, 86, 1.0)
+    sims = played(nights(200, closing=late, rule=rule), 200, traced=200, fouls_out=False)
+    assert all_passed(check(sims)) and sims.trace is not None
+    fives = sims.trace.fives  # type: ignore[attr-defined]
+    # Every finish is close at this margin: from step 86 the closing five is on in every game.
+    assert (np.sort(fives[86:], axis=3) == late).all()
+    assert (np.sort(fives[:86], axis=3) == TEMPLATE[:86, None, None]).all()
+    # In overtime they play every step.
+    went = sims.overtimes > 0
+    assert went.any()
+    overtime = sims.on_floor[:, :, REGULATION_STEPS:]  # type: ignore[index]
+    assert overtime[:, :5].sum() == 0 and (overtime[:, 5:] > 0).all()
+    # Where a game doesn't hold its closing five, the template plays on.
+    loose = played(nights(50, closing=late, rule=rule, holds=False), 50, traced=50, fouls_out=False)
+    assert (np.sort(loose.trace.fives[86:], axis=3) == TEMPLATE[86:, None, None]).all()  # type: ignore[attr-defined]
+
+
+def test_a_bench_emptied_plays_its_bench_five_until_the_margin_closes() -> None:
+    chances = np.zeros((2, 1, REGULATION_STEPS))
+    chances[:, :, 60:] = 1.0
+    always = Benching(chances, np.array([0]), 0.0)
+    sims = played(nights(100, benching=always), 100, traced=100, fouls_out=False)
+    assert all_passed(check(sims)) and sims.emptied_at is not None
+    assert (sims.emptied_at == 60).all()
+    fives = np.sort(sims.trace.fives, axis=3)  # type: ignore[attr-defined]
+    assert (fives[60:] == np.arange(5, 10)).all() and (fives[:60] == TEMPLATE[:60, None, None]).all()
+    # With the regulars back under a margin of 100, a bench is never left emptied.
+    closes = played(nights(100, benching=Benching(chances, np.array([0]), 100.0)), 100, fouls_out=False)
+    assert closes.emptied_at is not None and (closes.emptied_at == -1).all()
+
+
+def test_a_player_sat_for_a_foul_is_replaced_by_his_first_stand_in_until_he_may_be_back() -> None:
+    roster, _plan, rates = matchup()
+    always = np.zeros((7, REGULATION_STEPS))
+    always[2:6] = 1.0
+    back = np.array([QUARTER_STEPS * (step // QUARTER_STEPS + 1) for step in range(REGULATION_STEPS)])
+    order = np.array([[*[other for other in (9, 8, 7, 6, 5, 4, 3, 2, 1, 0) if other != place], place]
+                      for place in range(10)])  # fmt: skip
+    drawn = nights(2, trouble=Trouble(always, back), stand_ins=order)
+    tip, floor = seeds.stream(1, 0, seeds.TIP), seeds.stream(1, 0, seeds.FLOOR)
+    block = loop._Block(rates, roster, drawn, 2, tip, floor, traced=0, fouls_out=True)
+    alive = np.arange(2)
+    block.at = 10
+    # His first foul sits nobody. His second, at step 10, sits him until the second quarter.
+    block._foul(np.array([0, 1]), np.array([HOME, HOME]), np.array([1, 1]), np.array([0.0, 0.0]))
+    assert (block.sits_until[:, HOME, 1] == 0).all()
+    block._foul(np.array([0]), np.array([HOME]), np.array([1]), np.array([0.0]))
+    assert block.sits_until[0, HOME, 1] == QUARTER_STEPS
+    block.lineup[alive, HOME] = block._planned(alive, HOME, 11)
+    block._replace(alive, HOME, 11)
+    # Of his stand-ins, 9, 8 and 7 are on the floor at step 11, and 6 is the first who isn't. Nobody
+    # has played yet, so whoever had played most would have been 2.
+    assert block.lineup[0, HOME].tolist() == [0, 6, 7, 8, 9]
+    assert 1 in block.lineup[1, HOME]
+    block.lineup[alive, HOME] = block._planned(alive, HOME, QUARTER_STEPS)
+    block._replace(alive, HOME, QUARTER_STEPS)
+    assert 1 in block.lineup[0, HOME]
+    # While a team's bench is emptied nobody is sat for a foul.
+    block.emptied[1, HOME] = True
+    block._foul(np.array([1]), np.array([HOME]), np.array([2]), np.array([0.0]))
+    block._foul(np.array([1]), np.array([HOME]), np.array([2]), np.array([0.0]))
+    assert block.sits_until[1, HOME, 2] == 0
+
+
+def test_foul_trouble_takes_minutes_from_the_players_who_foul() -> None:
+    always = np.zeros((7, REGULATION_STEPS))
+    always[2:6] = 1.0
+    back = np.array([QUARTER_STEPS * (step // QUARTER_STEPS + 1) for step in range(REGULATION_STEPS)])
+    calm, troubled = played(nights(200), 200), played(nights(200, trouble=Trouble(always, back)), 200)
+    assert all_passed(check(troubled))
+    fouls = troubled.stat("pf")
+    assert (calm.stat("seconds")[:, :, :5].mean() - troubled.stat("seconds")[:, :, :5].mean()) > 60
+    assert fouls.max() <= 6
+
+
+def test_nights_that_dont_fit_the_block_are_refused() -> None:
+    drawn = nights(10)
+    with pytest.raises(SimulatorError, match="fewer than five"):
+        Nights(np.zeros((10, 2, 10), dtype=bool), drawn.teams)
+    with pytest.raises(SimulatorError, match="isn't in uniform"):
+        active = np.ones((10, 2, 10), dtype=bool)
+        active[:, :, 0] = False
+        Nights(active, drawn.teams)
+    with pytest.raises(SimulatorError, match="this block's games"):
+        played(drawn, 11)
+
+
+# Each chance from the players' own rates.
+
+
+def own(
+    games: int, more_shots: np.ndarray | None = None, state: GameState | None = None
+) -> tuple[Simulations, Players]:
+    """The made-up matchup with every chance drawn from made-up players' own rates, and the same
+    five of each team on the floor at every step. ``more_shots`` is the shot profile each defense
+    allows, by the team with the ball, and ``state`` the game state."""
+    roster, _, rates = matchup()
+    offense, credits, _ = made_up_models()
+    ids = ids_of(roster)
+    # Twelve made-up players: the first ten places of each team are some of them.
+    laid = laid_out.of(offense, credits, None, [1 + place % 12 for place, _ in enumerate(ids)])
+    laid = replace(laid, player_ids=ids)
+    players = Players(roster.team_ids, roster.places, laid)
+    if more_shots is not None:
+        players = replace(players, more_shots=more_shots)
+    if state is not None:
+        players = replace(players, state=state)
+    same = Plan(np.tile(np.arange(5), (REGULATION_STEPS, 2, 1)))
+    sims = loop.play(
+        "made_up", rates, roster, same, games,
+        seeds.stream(SEED, 0, seeds.TIP), seeds.stream(SEED, 0, seeds.FLOOR),
+        players=players, traced=games,
+    )  # fmt: skip
+    return sims, players
+
+
+def test_each_chance_is_drawn_from_the_players_own_rates() -> None:
+    sims, players = own(300)
+    assert all_passed(check(sims))
+    trace = sims.trace
+    assert trace is not None
+    offense, player = trace.column("offense"), trace.column("player")  # type: ignore[attr-defined]
+    zone, made = trace.column("zone"), trace.column("is_made")  # type: ignore[attr-defined]
+    fouled = trace.column("is_shooting_foul")  # type: ignore[attr-defined]
+    laid = players.laid
+    for team in (HOME, AWAY):
+        ended = np.bincount(player[(offense == team) & (player >= 0)], minlength=5)[:5]
+        strengths = laid.strength[team * players.places + np.arange(5)]
+        # Who ends a chance, the trips to the line aside, is each one's strength over the five's.
+        assert ended / ended.sum() == pytest.approx(strengths / strengths.sum(), abs=0.03)
+        # And his attempts that draw no foul go in at his own accuracy.
+        for place in range(5):
+            mine = (offense == team) & (player == place) & (zone >= 0) & ~fouled
+            for where in range(5):
+                tried = mine & (zone == where)
+                if tried.sum() > 400:
+                    expected = laid.accuracy[team * players.places + place, where]
+                    assert made[tried].mean() == pytest.approx(expected, abs=0.05)
+
+
+def test_the_shot_profile_a_defense_allows_is_read_for_the_team_with_the_ball() -> None:
+    context = stage_2_context(
+        make_value("E4", "weight", number=1.0),
+        make_value("E4", "league_threes_beyond", number=0.0),
+        make_value("E4", "league_rim_beyond", number=0.0),
+        make_value("E4", "threes_beyond", NUGGETS, None, 0.3),
+        make_value("E4", "rim_beyond", LAKERS, None, -0.2),
+    )
+    roster = stage2.prepare(context, CONFIG, stand_in()).roster
+    side = {team_id: at for at, team_id in enumerate(roster.team_ids)}
+    players = players_of(context, roster)
+    # Against the Nuggets' defense more of the Lakers' attempts are threes, and against the Lakers'
+    # fewer of the Nuggets' twos are at the rim.
+    assert players.more_shots[side[LAKERS]] == pytest.approx([0.3, 0.0])
+    assert players.more_shots[side[NUGGETS]] == pytest.approx([0.0, -0.2])
+    # A context without the shot profile moves nothing.
+    assert not players_of(stage_2_context(), roster).more_shots.any()
+
+
+def threes_of(sims: Simulations, team: int) -> float:
+    """The share of a team's attempts in the traced games that were threes."""
+    trace = sims.trace
+    assert trace is not None
+    offense, zone = trace.column("offense"), trace.column("zone")  # type: ignore[attr-defined]
+    tried = (offense == team) & (zone >= 0)
+    return float((zone[tried] >= 3).mean())
+
+
+def test_the_shot_profile_a_defense_allows_moves_the_attempts_against_it() -> None:
+    alone, _ = own(300)
+    moved, _ = own(300, more_shots=np.array([[1.0, 0.0], [0.0, 0.0]]))
+    assert all_passed(check(moved))
+    assert threes_of(moved, HOME) > threes_of(alone, HOME) + 0.1
+    assert threes_of(moved, AWAY) == pytest.approx(threes_of(alone, AWAY), abs=0.02)
+
+
+GAME_STATE_VALUES = (
+    make_value("H1", "weight", number=1.0),
+    make_value("H1", "margin_cap", number=20),
+    make_value("H1", "points_per_log_odds", number=0.5),
+    make_value("H1", "per_point_first_half", number=-0.2),
+    make_value("H1", "per_point_last_four_minutes", number=-0.6),
+)
+
+
+def test_the_game_state_is_read_from_the_context_and_can_be_switched_off() -> None:
+    context = stage_2_context(*GAME_STATE_VALUES)
+    prepared = stage2.prepare(context, CONFIG, stand_in())
+    assert prepared.players is not None and prepared.players.state is not None
+    assert prepared.players.state.per_point == pytest.approx([-0.004, 0.0, 0.0, -0.012])
+    off = stage2.prepare(context, CONFIG, stand_in(), off=(GAME_STATE,))
+    assert off.players is not None and off.players.state is None
+    # A context without it moves nothing.
+    plain = stage2.prepare(stage_2_context(), CONFIG, stand_in())
+    assert plain.players is not None and plain.players.state is None
+
+
+def test_the_game_state_brings_the_margins_in() -> None:
+    alone, _ = own(600)
+    # A lead of 10 takes 0.2 off the log odds of each of the leader's attempts: far more than the
+    # league's, to be seen in a few hundred games.
+    state = GameState(np.array([0.0]), np.array([-0.02]), 20.0)
+    held, _ = own(600, state=state)
+    assert all_passed(check(held))
+    apart = [float(np.std(sims.points[:, HOME] - sims.points[:, AWAY])) for sims in (alone, held)]
+    assert apart[1] < 0.8 * apart[0]
+    # Both teams' scoring is moved only by the margin, so the total stays near where it was.
+    totals = [float(sims.points.sum(axis=1).mean()) for sims in (alone, held)]
+    assert totals[1] == pytest.approx(totals[0], rel=0.03)
+
+
+def test_a_run_with_the_game_state_switched_off_plays_without_it() -> None:
+    whole = run(*GAME_STATE_VALUES)
+    without = run(*GAME_STATE_VALUES, layers_off=(GAME_STATE,))
+    assert whole.digest() != without.digest()
+    assert without.digest() == run().digest()
+
+
+def test_a_player_is_sat_for_his_fouls_only_from_the_foul_the_settings_say() -> None:
+    # A second foul in the first quarter and a fifth in the fourth each sit a player most times.
+    counted = {(0, 0, 2): (100, 10), (1, 0, 2): (100, 82), (0, 3, 2): (100, 10), (4, 3, 2): (100, 91)}
+    context = stage_2_context(tables.given("E6", trouble_table(counted, 0)))
+    fifth = stage2.prepare(context, CONFIG, stand_in()).trouble
+    assert CONFIG.foul_trouble_from == 5 and fifth is not None
+    assert not fifth.chances[:5].any() and fifth.chances[5].any()
+    every = stage2.prepare(context, CONFIG.model_copy(update={"foul_trouble_from": 2}), stand_in()).trouble
+    assert every is not None and every.chances[2].any() and every.chances[5].any()
+    assert (
+        stage2.prepare(context, CONFIG.model_copy(update={"foul_trouble_from": 6}), stand_in()).trouble
+        is None
+    )
+    assert stage2.prepare(context, CONFIG, stand_in(), off=(FOUL_TROUBLE,)).trouble is None

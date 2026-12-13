@@ -16,7 +16,8 @@ import typer
 
 from swish.common import EASTERN, Runtime
 from swish.db import read_copy, visit
-from swish.features import build_context, read_registry
+from swish.features import Context, build_context, read_registry
+from swish.models import player_minutes
 from swish.simulator import files, loop, seeds
 from swish.simulator.checks import check
 from swish.simulator.errors import SimulatorError
@@ -89,32 +90,45 @@ def game_command(
         ),
     ],
     sims: Annotated[int | None, typer.Option(help="How many games to simulate.")] = None,
+    stage: Annotated[int, typer.Option(help="The stage to simulate at: 1 or 2.")] = 1,
     keep: Annotated[
         bool, typer.Option("--keep", help="Keep the simulated games in the run's folder.")
     ] = False,
 ) -> None:
-    """Simulate one game at stage 1 from what was known at a cutoff, and say what came out.
+    """Simulate one game from what was known at a cutoff, and say what came out.
 
-    The game's features are built as `swish features build` builds them, and stage 1 draws its
-    scores and each player's line from them. Nothing is written without --keep.
+    The game's features are built as `swish features build` builds them. Stage 1 draws its scores
+    and each player's line from them. Stage 2 plays the game chance by chance, with who is in
+    uniform, the rotation and every chance drawn, and the league's rates of the season before for
+    what no model of a player gives; it shows each player's average minutes beside stage 1's.
+    Nothing is written without --keep.
     """
     runtime: Runtime = context.obj
+    if stage not in (1, 2):
+        raise SimulatorError(f"The game command simulates at stage 1 or 2, and {stage} was asked for.")
     registry = read_registry(runtime.settings.features)
+    league = None
     with visit(runtime.paths) as db:
-        built = build_context(db, runtime.paths, registry, game_id, _cutoff(at))
+        built = build_context(db, runtime.paths, registry, game_id, _cutoff(at), stage=stage)
+        if stage == 2:
+            league = count_rates(db, built.game.season - 1)
     run = simulate(
         built,
-        RunSettings(stage=1, sims=sims, run_type="what_if"),
+        RunSettings(stage=stage, sims=sims, run_type="what_if"),
         runtime.settings.simulator,
+        league=league,
         code_commit=runtime.checkout.commit,
     )
     record, simulations = run.record, run.simulations
     typer.echo(
-        f"Game {game_id} at stage 1: {record.n_sims:,} simulated games in {record.runtime_seconds:.1f} "
-        f"seconds, seed {record.seed}."
+        f"Game {game_id} at stage {stage}: {record.n_sims:,} simulated games in "
+        f"{record.runtime_seconds:.1f} seconds, seed {record.seed}."
     )
     for line in _summary(simulations):
         typer.echo(line)
+    if stage == 2:
+        for line in _minutes_lines(built, simulations):
+            typer.echo(line)
     broken = ", ".join(
         f"{name} in {failed:,}"
         for name, failed in record.checks.items()
@@ -125,6 +139,23 @@ def game_command(
         typer.echo(f"  Kept at {files.keep(runtime.paths, simulations, record)}")
     if not record.checks_passed:
         raise typer.Exit(1)
+
+
+def _minutes_lines(built: Context, sims: Simulations) -> list[str]:
+    """Each player's average simulated minutes beside stage 1's, most first."""
+    expected = {(one.team_id, one.player_id): one.minutes * one.chance for one in player_minutes(built)}
+    seconds = sims.stat("seconds").astype(float).mean(axis=0) / 60
+    lines = ["  Each player's average minutes, simulated and by stage 1:"]
+    for team, team_id in enumerate(sims.roster.team_ids):
+        rows = [
+            (float(seconds[team, place]), expected.get((team_id, int(player_id)), 0.0), int(player_id))
+            for place, player_id in enumerate(sims.roster.player_ids[team])
+            if player_id
+        ]
+        for drawn, by_stage_1, player_id in sorted(rows, reverse=True):
+            if drawn >= 0.5 or by_stage_1 >= 0.5:
+                lines.append(f"    team {team_id} player {player_id}: {drawn:5.1f} and {by_stage_1:5.1f}")
+    return lines
 
 
 def _rates_lines(league: LeagueRates) -> list[str]:

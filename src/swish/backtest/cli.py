@@ -16,6 +16,7 @@ from dataclasses import replace
 from datetime import date
 from typing import Annotated
 
+import numpy as np
 import typer
 
 from swish.backtest import references
@@ -96,6 +97,7 @@ from swish.backtest.entry import (
     moved_for_blowouts,
 )
 from swish.backtest.errors import BacktestError
+from swish.backtest.game_state import CLOCKS, MARGIN_WORDS, game_state_registry, walk_game_state
 from swish.backtest.handling import BANDS as HANDLING_BANDS
 from swish.backtest.handling import FEATURES as HANDLING_FEATURES
 from swish.backtest.handling import HANDLING, Handled, handling_registry, walk_handling, walk_handling_each
@@ -160,6 +162,20 @@ from swish.backtest.shot_profile import FEATURES as SHOT_PROFILE_FEATURES
 from swish.backtest.shot_profile import RIM_OF_TWOS as TEAM_RIM
 from swish.backtest.shot_profile import THREES as TEAM_THREES
 from swish.backtest.shot_profile import shot_profile_registry, walk_shot_profile, walk_shot_profile_each
+from swish.backtest.simulator import (
+    ALL_IN,
+    COVERED,
+    DECIDED_BY,
+    MINUTE_BANDS,
+    REALISM,
+    Ranged,
+    Simulated,
+    event_words,
+    figures_of,
+    in_middle,
+    walk_simulator,
+    write_team_games,
+)
 from swish.backtest.sizes import BANDS as SIZE_BANDS
 from swish.backtest.sizes import FEATURES as SIZE_FEATURES
 from swish.backtest.sizes import SIZES, Rebounded, sizes_registry, walk_sizes, walk_sizes_each
@@ -1761,6 +1777,81 @@ def shot_profile_command(
     )
 
 
+@app.command("game-state")
+def game_state_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score the game state: does a team with a lead score less than its ten players give, and a team
+    behind more, by the time left?
+
+    This is H1 and H2 of the catalog. For each finished regular season game from --from to --to,
+    player impact (I3) and the game state (H1) are built from what was known at the run's cutoff.
+    Each stint of the game's regulation then gives each team's points for each 100 possessions,
+    set against the ten players' impacts alone and with the game state's slope for the band of the
+    clock times the margin the team with the ball had as the stint started. Each is scored by its
+    squared miss, counted by its possessions. The game state is kept where it is better in 95
+    percent of resamples of the game dates.
+
+    A second table sets what was expected against what happened, by the margin, before the fourth
+    quarter and in it. Garbage time is left out, as the feature leaves it out.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    registry = game_state_registry(runtime.settings.features)
+    with read_copy(runtime.paths) as db:
+        scored = walk_game_state(db, start, end, _run(run), registry, holdout=holdout)
+    typer.echo(
+        f"Scored the game state in {scored.games:,} games on {scored.dates:,} dates, {start} to {end}, each "
+        f"game as known at the {scored.run} run."
+    )
+    if scored.slopes:
+        typer.echo(
+            "The slopes as of the last date, in points for each 100 possessions for each point the team "
+            "with the ball leads by: "
+            + ", ".join(f"{band.replace('_', ' ')} {slope:+.3f}" for band, slope in scored.slopes.items())
+            + "."
+        )
+    compared = scored.draw.compared()
+    if compared is None:
+        typer.echo("Nothing to score.")
+    else:
+        typer.echo(
+            "Each team's points for each 100 possessions in each stint, by the squared miss counted by its "
+            "possessions. Lower is better:"
+        )
+        typer.echo(
+            f"  {compared.rows:,} rows. Players alone {compared.old:.2f}, with the game state "
+            f"{compared.new:.2f}: {compared.difference:+.3f} ({compared.low:+.3f} to {compared.high:+.3f} "
+            f"in 90% of resamples of the dates). Better in {compared.wins:.1%} of them."
+        )
+    typer.echo(
+        "What was expected under each and what happened, in points for each 100 possessions beyond the "
+        "ten players, by the margin of the team with the ball as the stint started:"
+    )
+    heading = f"{'possessions':>12}{'players':>10}{'state':>10}{'happened':>10}"
+    for clock, words in enumerate(CLOCKS):
+        typer.echo(f" {words[0].upper() + words[1:]}:")
+        typer.echo(f"  {'':<26}{heading}")
+        for place, margin in enumerate(MARGIN_WORDS):
+            one = scored.by[(clock, place)]
+            if not one.rows:
+                typer.echo(f"  {margin:<26}{0:>12,}")
+                continue
+            league, teams, happened = (number / one.rows for number in (one.league, one.teams, one.happened))
+            typer.echo(f"  {margin:<26}{one.rows:>12,}{league:>10.2f}{teams:>10.2f}{happened:>10.2f}")
+    typer.echo(
+        f"{scored.without_numbers:,} games had no game state to start from and {scored.without_stints:,} "
+        "had no stint loaded."
+    )
+
+
 @app.command("referees")
 def referees_command(
     context: typer.Context,
@@ -3121,6 +3212,7 @@ _STAGE_2: tuple[tuple[str, Callable[..., None]], ...] = (
     ("creation", creation_command),
     ("lineup-pace", lineup_pace_command),
     ("referees", referees_command),
+    ("game-state", game_state_command),
 )
 
 
@@ -3181,3 +3273,281 @@ def stage_2_command(
     )
     if stopped:
         raise typer.Exit(1)
+
+
+def _inside(inside: int, of: int) -> str:
+    return f"{inside / of:.1%}" if of else "none"
+
+
+def _margins_and_totals(walked: Simulated, words_of: dict[str, str]) -> None:
+    """Step S4's table of each game's margin and total, with nothing switched and with each switch
+    flipped."""
+    variants = [ALL_IN] + [event for event in words_of if walked.ranged[event]]
+    if not walked.ranged[ALL_IN]:
+        return
+    typer.echo("")
+    typer.echo(
+        "Step S4, the margin and the total of each game: how far what happened fell from the simulated\n"
+        "average (the root of the mean square), each game's own simulated spread on average, and the\n"
+        "share of what happened inside the middle 50 and 80 percent of the simulated games. A\n"
+        "calibrated range holds 50% and 80%, and its spread is near the misses."
+    )
+    names = {ALL_IN: "All in", **words_of}
+    typer.echo(f"  {'':<44}" + "".join(f"{names[variant]:>13}" for variant in variants))
+    held = {variant: walked.ranged[variant] for variant in variants}
+
+    def row(words: str, figure: Callable[[list[Ranged]], float], shown: str) -> None:
+        typer.echo(f"  {words:<44}" + "".join(f"{format(figure(held[v]), shown):>13}" for v in variants))
+
+    for name in ("margin", "total"):
+
+        def miss(rows: list[Ranged], name: str = name) -> float:
+            apart = [getattr(one, name) - getattr(one, f"{name}_mean") for one in rows]
+            return float(np.sqrt(np.mean(np.square(apart))))
+
+        def spread(rows: list[Ranged], name: str = name) -> float:
+            return float(np.mean([getattr(one, f"{name}_spread") for one in rows]))
+
+        def fifty(rows: list[Ranged], name: str = name) -> float:
+            return float(np.mean([in_middle(getattr(one, f"{name}_at"))[0] for one in rows]))
+
+        def eighty(rows: list[Ranged], name: str = name) -> float:
+            return float(np.mean([in_middle(getattr(one, f"{name}_at"))[1] for one in rows]))
+
+        row(f"{name}: real from the simulated average", miss, ".1f")
+        row(f"{name}: simulated spread, a game", spread, ".1f")
+        row(f"{name}: inside the middle 50", fifty, ".1%")
+        row(f"{name}: inside the middle 80", eighty, ".1%")
+    real = float(np.mean([abs(one.margin) >= DECIDED_BY for one in held[ALL_IN]]))
+    row(
+        f"decided by {DECIDED_BY} or more, simulated ({real:.1%} real)",
+        lambda rows: float(np.mean([one.blowouts for one in rows])),
+        ".1%",
+    )
+
+
+@app.command("simulator")
+def simulator_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+    sims: Annotated[int, typer.Option(help="How many times each game is played.")] = 100,
+    every: Annotated[int, typer.Option(help="Play every this-many-th game, for a quicker look.")] = 1,
+    traced: Annotated[
+        int, typer.Option(help="How many of each game's simulated games the realism checks look at.")
+    ] = 10,
+    events: Annotated[
+        bool,
+        typer.Option(
+            "--events/--no-events",
+            help="Play each game again with the game state and each of the game's events switched in turn.",
+        ),
+    ] = True,
+) -> None:
+    """Play each game at stage 2 and set the simulated games against the real ones.
+
+    These are the checks of the simulator's steps S3 and S4. For each finished regular season game
+    from --from to --to with its play-by-play loaded, the game's context at the run's cutoff is
+    built for stage 2 and the game is played --sims times with everything drawn: who is in
+    uniform, the rotation and every chance, from the players' own rates. What no model of a
+    player gives, such as the lengths of a chance, is the league's of the season before.
+
+    It prints the run checks over every simulated game; each player's average simulated minutes
+    beside stage 1's; the four realism checks of the rotation, as played and simulated; step S2's
+    figures of the league, real and simulated, with the spread of the margin and the total and
+    how far each game's average is from what happened beside stage 1's; and, for each player who
+    played, the share of his real counts inside the middle 50 and 80 percent of his simulated
+    ones. Last it writes a file with one row for each team of each game, its real points and
+    possessions beside the simulated mean and variance of each, which step 2.6b sizes the team's
+    night and the game's pace from.
+
+    Each game is also played with the game state and each of the game's events switched the other
+    way in turn: the margin moving the makes of the team with the ball, the closing five in a close
+    finish, a bench emptied in a blowout, and a player sat for his fouls. The minutes, realism and
+    margin tables then say what each does. --no-events skips them, for a run a fifth as long.
+
+    The margin and the total of each game are set against the simulated ones: how far what
+    happened fell from the simulated average, each game's own simulated spread, and the share of
+    what happened inside the middle 50 and 80 percent of the simulated games.
+
+    It reads the working copy of the database, so run `swish db copy` first. The file is the only
+    thing written, under the backtests folder. Dates in the season held back are refused without
+    --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    if sims < 1 or every < 1 or traced < 0:
+        raise BacktestError("--sims and --every are 1 or more, and --traced 0 or more.")
+    registry = read_registry(runtime.settings.features)
+
+    def progress(done: int, of: int) -> None:
+        if done % 50 == 0 or done == of:
+            typer.echo(f"  {done:,} of {of:,} games played")
+
+    with read_copy(runtime.paths) as db:
+        walked = walk_simulator(
+            db, start, end, _run(run), registry, runtime.settings.simulator,
+            sims=sims, traced=min(traced, sims), every=every, holdout=holdout, events=events,
+            progress=progress,
+        )  # fmt: skip
+    typer.echo(
+        f"Played {walked.games:,} games on {walked.dates:,} dates, {start} to {end}, {walked.sims:,} times "
+        f"each at stage 2, from what was known at the {walked.run} run, in {walked.seconds / 60:.1f} minutes."
+    )
+    for reason, count in walked.skipped.items():
+        typer.echo(f"  {count:,} couldn't be played ({reason}). The first: {walked.first_skip[reason]}")
+    if not walked.games:
+        raise typer.Exit(1)
+    failed = {name: count for name, count in walked.failed.items() if count}
+    typer.echo(
+        "Every run check passed."
+        if not failed
+        else "Run checks failed: " + ", ".join(f"{name} in {count:,} games" for name, count in failed.items())
+    )
+    if walked.stocked:
+        typer.echo(f"{walked.stocked:,} team-games had no rotation of their own and played the stock one.")
+
+    typer.echo("")
+    typer.echo("Step S3, the stage match: each player's average simulated minutes beside stage 1's.")
+    held = np.asarray(walked.minutes, dtype=float).reshape(-1, 3)
+    apart = np.abs(held[:, 2] - held[:, 0])
+    typer.echo(
+        f"  {len(apart):,} players: {apart.mean():.2f} minutes apart on average, within one minute "
+        f"for {np.mean(apart <= 1):.1%} and within two for {np.mean(apart <= 2):.1%}. "
+        f"The most: {apart.max():.1f}."
+    )
+    typer.echo(
+        "  By stage 1's minutes: the average of stage 1's, of the templates drawn (regulation, before\n"
+        "  a close finish, a blowout or fouls change them), and of the simulated games, and how far the\n"
+        "  simulated are from stage 1's, on average and either way.\n"
+    )
+    typer.echo(
+        f"  {'':<14}{'Players':>9}{'Stage 1':>9}{'Templates':>11}{'Simulated':>11}"
+        f"{'Apart':>8}{'Either way':>12}"
+    )
+    edges = [low for low, _ in MINUTE_BANDS]
+    band = np.searchsorted(edges, held[:, 0], side="right") - 1
+    for at, (_, words) in enumerate(MINUTE_BANDS):
+        mine = held[band == at]
+        if len(mine):
+            typer.echo(
+                f"  {words:<14}{len(mine):>9,}{mine[:, 0].mean():>9.2f}{np.nanmean(mine[:, 1]):>11.2f}"
+                f"{mine[:, 2].mean():>11.2f}{(mine[:, 2] - mine[:, 0]).mean():>+8.2f}"
+                f"{np.abs(mine[:, 2] - mine[:, 0]).mean():>12.2f}"
+            )
+    typer.echo("")
+    typer.echo(
+        "Step S3, realism: each team-game's rotation as played, and in traced games as simulated and\n"
+        "in the template each drew, before a close finish, a blowout or fouls changed it."
+    )
+    typer.echo(f"  {'':<58}{'Played':>9}{'Templates':>11}{'Simulated':>11}")
+    for name, words in REALISM:
+        real, drawn, alone = walked.realism[name]
+        if real and drawn:
+            templates = f"{np.mean(alone):>11.2f}" if alone else f"{'':>11}"
+            typer.echo(f"  {words:<58}{np.mean(real):>9.2f}{templates}{np.mean(drawn):>11.2f}")
+    words_of = event_words(runtime.settings.simulator)
+    if any(walked.without_minutes[event] for event in words_of):
+        typer.echo("")
+        typer.echo(
+            "Step S3, what the game state and each of the game's events do: the same games played with\n"
+            "each switched the other way in turn. Each player's simulated minutes by stage 1's, how far\n"
+            "they are from stage 1's either way, and the four realism figures."
+        )
+        typer.echo(f"  {'':<58}{'All in':>9}" + "".join(f"{words_of[event]:>14}" for event in words_of))
+        for at, (_, words) in enumerate(MINUTE_BANDS):
+            row = f"  {'minutes, stage 1 ' + words:<58}{held[band == at, 2].mean():>9.2f}"
+            for event in words_of:
+                one = np.asarray(walked.without_minutes[event], dtype=float).reshape(-1, 2)
+                mine = one[np.searchsorted(edges, one[:, 0], side="right") - 1 == at, 1]
+                row += f"{mine.mean():>14.2f}" if len(mine) else f"{'':>14}"
+            typer.echo(row)
+        row = f"  {'minutes apart from stage 1, either way':<58}{apart.mean():>9.2f}"
+        for event in words_of:
+            one = np.asarray(walked.without_minutes[event], dtype=float).reshape(-1, 2)
+            row += f"{np.abs(one[:, 1] - one[:, 0]).mean():>14.2f}" if len(one) else f"{'':>14}"
+        typer.echo(row)
+        for name, words in REALISM:
+            simulated_now = walked.realism[name][1]
+            if simulated_now:
+                row = f"  {words:<58}{np.mean(simulated_now):>9.2f}"
+                for event in words_of:
+                    figures = walked.without_realism[event][name]
+                    row += f"{np.mean(figures):>14.2f}" if figures else f"{'':>14}"
+                typer.echo(row)
+        for words, now, without, shown in (
+            (
+                "players fouled out, a team-game",
+                [simulated for _, simulated in walked.fouled_out],
+                walked.without_fouled_out,
+                ".3f",
+            ),
+            ("team-games with the bench emptied", walked.emptied, walked.without_emptied, ".1%"),
+        ):
+            if now:
+                row = f"  {words:<58}{format(float(np.mean(now)), shown):>9}"
+                for event in words_of:
+                    figures = without[event]
+                    row += f"{format(float(np.mean(figures)), shown):>14}" if figures else f"{'':>14}"
+                typer.echo(row)
+
+    typer.echo("")
+    typer.echo("Step S3, the game's facts, real and simulated.")
+    if walked.blowouts:
+        blown = np.asarray(walked.blowouts)
+        typer.echo(
+            f"  games decided by {DECIDED_BY} or more: {blown[:, 0].mean():.1%} real, "
+            f"{blown[:, 1].mean():.1%} simulated"
+        )
+    if walked.fouled_out:
+        out = np.asarray(walked.fouled_out)
+        typer.echo(
+            f"  players fouled out, a team-game: {out[:, 0].mean():.3f} real, "
+            f"{out[:, 1].mean():.3f} simulated"
+        )
+    if walked.emptied:
+        typer.echo(f"  team-games with the bench emptied, simulated: {np.mean(walked.emptied):.1%}")
+    typer.echo("")
+    typer.echo("The league: step S2's figures over these games, real and simulated.")
+    typer.echo(f"  {'':<52}{'Real':>9}{'Simulated':>11}{'Apart':>9}")
+    for _name, words, real_figure, drawn_figure, _within in figures_of(walked):
+        typer.echo(
+            f"  {words:<52}{real_figure:>9.3f}{drawn_figure:>11.3f}{drawn_figure - real_figure:>+9.3f}"
+        )
+    for name in ("margin", "total"):
+        real_spread, drawn_spread = walked.spreads[name]
+        if len(real_spread) > 1:
+            typer.echo(
+                f"  The {name}'s spread: {np.std(real_spread):.1f} real, "
+                f"{np.std(drawn_spread):.1f} simulated."
+            )
+    for name, rows in (("margin", walked.margins), ("total", walked.totals)):
+        if rows:
+            held = np.asarray(rows)
+            simulated_off = np.abs(held[:, 1] - held[:, 0]).mean()
+            baseline_off = np.abs(held[:, 2] - held[:, 0]).mean()
+            typer.echo(
+                f"  The {name}: each game's simulated average is {simulated_off:.2f} from what happened "
+                f"on average, and stage 1's {baseline_off:.2f}. Simulated {held[:, 1].mean():.1f} "
+                f"against stage 1's {held[:, 2].mean():.1f} and {held[:, 0].mean():.1f} real."
+            )
+
+    _margins_and_totals(walked, words_of)
+
+    typer.echo("")
+    typer.echo(
+        "Step S4, the ranges: of each player who played, the share of his real counts inside the middle "
+        "50 and 80 percent of his simulated ones, in the games he played in. A calibrated range holds "
+        "50% and 80%."
+    )
+    typer.echo(f"  {'':<14}{'Middle 50':>11}{'Middle 80':>11}{'Players':>10}")
+    for name, (fifty, eighty, of) in (("minutes", walked.minutes_coverage), *walked.coverage.items()):
+        typer.echo(f"  {name:<14}{_inside(fifty, of):>11}{_inside(eighty, of):>11}{of:>10,}")
+    assert set(walked.coverage) == set(COVERED)
+
+    file = runtime.paths.backtests / "simulator" / f"team-games-{start}-to-{end}-{walked.run}.csv"
+    write_team_games(walked, file)
+    typer.echo("")
+    typer.echo(f"Each team-game's real and simulated points and possessions are in {file}")

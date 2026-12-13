@@ -18,9 +18,12 @@ It goes through the design's steps as far as they are built:
 **What each stage runs on today:**
 
 - Stage 1 draws the baseline's scores and lines from the context (``swish.simulator.stage1``).
-- Stage 2 is the loop, and so far it replays: the rotation is a real game's and every player is at
-  the league's rates. It is asked for with the roster mode ``actual_rotation``. The rotation drawn
-  inside the loop comes with step S3 and each player's own rates with step S4.
+- Stage 2 is the loop. With the roster mode ``drawn`` it plays the game from its context: who is in
+  uniform, the rotation and every chance are drawn (``swish.simulator.stage2``). With
+  ``actual_rotation`` it replays a real game's stints, and only play on the floor is drawn. Either
+  way each chance is drawn from the players' own rates, unless the layer ``players`` is switched
+  off, which puts every player at the league's. The league's rates are read for what no model of a
+  player gives.
 - Stage 3 isn't built.
 """
 
@@ -30,12 +33,22 @@ from dataclasses import dataclass
 
 from swish.common import Clock, SimulatorSettings, SystemClock
 from swish.features import Context
-from swish.simulator import loop, seeds, stage1
+from swish.simulator import loop, seeds, stage1, stage2
 from swish.simulator.checks import all_passed, check
 from swish.simulator.errors import SimulatorError
 from swish.simulator.output import Simulations, join
+from swish.simulator.players import players_of
 from swish.simulator.rates import LeagueRates, at_league_rates
-from swish.simulator.record import ACTUAL_ROTATION, STAGE_NAMES, RunRecord, RunSettings, run_id_of
+from swish.simulator.record import (
+    ACTUAL_ROTATION,
+    DRAWN,
+    GAME_STATE,
+    PLAYERS,
+    STAGE_NAMES,
+    RunRecord,
+    RunSettings,
+    run_id_of,
+)
 from swish.simulator.rotation import Stint, replayed
 
 
@@ -70,17 +83,17 @@ def _blocks_of_a_replay(
     seed: int,
 ) -> list[Simulations]:
     game = context.game
-    if settings.roster_mode != ACTUAL_ROTATION:
-        raise SimulatorError(
-            f"Stage {settings.stage} can so far only replay a real game's rotation: ask for the roster "
-            f"mode {ACTUAL_ROTATION}. The rotation drawn inside the loop comes with step S3."
-        )
     if league is None or actual is None:
         raise SimulatorError(
             f"A replay of game {game.game_id} needs the league's rates and the game's stints."
         )
     roster, plan = replayed(game.home_team_id, game.away_team_id, actual.stints)
     rates = at_league_rates(league, roster.places)
+    players = (
+        None
+        if PLAYERS in settings.layers_off
+        else players_of(context, roster, state=GAME_STATE not in settings.layers_off)
+    )
     return [
         loop.play(
             game.game_id,
@@ -90,12 +103,40 @@ def _blocks_of_a_replay(
             games,
             seeds.stream(seed, block, seeds.TIP),
             seeds.stream(seed, block, seeds.FLOOR),
+            players=players,
             stage=settings.stage,
             traced=settings.traced if block == 0 else 0,
             fouls_out=False,
         )
         for block, games in enumerate(sizes)
     ]
+
+
+def _blocks_of_stage_2(
+    context: Context,
+    settings: RunSettings,
+    config: SimulatorSettings,
+    league: LeagueRates | None,
+    sizes: Sequence[int],
+    seed: int,
+) -> tuple[list[Simulations], stage2.Prepared]:
+    if league is None:
+        raise SimulatorError(
+            f"Stage 2 of game {context.game.game_id} needs the league's rates, for what no model of a "
+            "player gives: the lengths of a chance and the misses that go dead."
+        )
+    prepared = stage2.prepare(
+        context,
+        config,
+        league,
+        players=PLAYERS not in settings.layers_off,
+        off=[layer for layer in settings.layers_off if layer != PLAYERS],
+    )
+    blocks = [
+        stage2.draw(prepared, games, seed, block, traced=settings.traced if block == 0 else 0)
+        for block, games in enumerate(sizes)
+    ]
+    return blocks, prepared
 
 
 def simulate(
@@ -123,10 +164,18 @@ def simulate(
     game = context.game
     seed = settings.seed if settings.seed is not None else seeds.run_seed(config.base_seed, game.game_id)
     sizes = seeds.block_sizes(settings.sims or config.sims, config.block_size)
+    prepared = None
     if settings.stage == 1:
         blocks = _blocks_of_stage_1(context, config, sizes, seed)
-    elif settings.stage == 2:
+    elif settings.stage == 2 and settings.roster_mode == ACTUAL_ROTATION:
         blocks = _blocks_of_a_replay(context, settings, league, actual, sizes, seed)
+    elif settings.stage == 2 and settings.roster_mode == DRAWN:
+        blocks, prepared = _blocks_of_stage_2(context, settings, config, league, sizes, seed)
+    elif settings.stage == 2:
+        raise SimulatorError(
+            f"Stage 2 plays a game drawn whole ({DRAWN}) or replays its rotation ({ACTUAL_ROTATION}). "
+            f"The roster mode {settings.roster_mode} isn't built yet."
+        )
     else:
         raise SimulatorError(f"Stage {settings.stage} isn't built yet. Stages 1 and 2 are.")
     simulations = join(blocks)
@@ -134,6 +183,9 @@ def simulate(
     measured: dict[str, object] = {one.name: one.failed for one in checks}
     if league is not None and settings.stage > 1:
         measured["rates"] = league.source
+    if prepared is not None and prepared.stocked:
+        # The teams with no rotation of their own, given the stock one.
+        measured["stock_rotation"] = sorted(prepared.stocked)
     record = RunRecord(
         run_id=run_id_of(game.game_id, settings.stage, run_at, seed),
         game_id=game.game_id,

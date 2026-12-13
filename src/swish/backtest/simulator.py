@@ -1,0 +1,571 @@
+"""Stage 2's simulated games against the real ones: the checks of the simulator's steps S3 and S4.
+
+The design is in the Simulator tab, under "Build steps and tests": step S3 passes when "average
+simulated minutes match stage 1, and traced games pass the realism checks in the Minutes and
+rotation tab", and step S4 when the possession model's steps have their scores, which their own
+backtests give, and "coverage of the 50 and 80 percent ranges". What was chosen is in
+docs/decisions/2026-12-13-stage-2-in-the-loop.md.
+
+``walk_simulator`` walks the dates as every backtest does. Each game is played ``sims`` times by
+``swish.simulator.simulate`` at stage 2 from its context at the run's cutoff, everything drawn,
+with the league's rates of the season before for what no model of a player gives. Then:
+
+- **The stage match.** Each player's average simulated minutes, over the games he is in uniform
+  for and those he isn't, beside stage 1's expected minutes: his minutes if he plays times his
+  chance of entering.
+- **Realism.** The rotations of the first ``traced`` simulated games of each, beside the rotation
+  each team really played, on the four things the Minutes and rotation tab names: how long the
+  starting five play together, the substitutions, the spread of a spell's length and the time the
+  two teammates who play together most share. All on the half-minute grid of regulation.
+- **The league.** The figures of step S2 (``swish.simulator.league.FIGURES``) over the simulated
+  games beside the real ones, and the spread of the margin and the total.
+- **The margin and the total.** For each game, what happened beside the simulated average and
+  spread, and where it fell among the simulated games: the share inside the middle 50 and 80
+  percent, as for the players. The same for the games played with each switch flipped.
+- **Coverage.** For each player who played, where his real count of each statistic falls among
+  his simulated counts in the games he played in: the share inside the middle 50 and the middle 80
+  percent. A count is a whole number, so where it lands on a step of the simulated counts it is
+  placed at random within the step, which makes a calibrated range hold exactly its share.
+- **The team-games.** For each team of each game, its real points and possessions beside the
+  simulated mean and variance of each and of its points for each 100 possessions, which is what the
+  team's night and the game's pace of step 2.6b are sized from.
+"""
+
+import csv
+import time
+from collections import Counter, defaultdict
+from collections.abc import Callable, Hashable, Sequence
+from dataclasses import dataclass, field, replace
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+import duckdb
+import numpy as np
+
+from swish.backtest import queries
+from swish.backtest.errors import BacktestError
+from swish.backtest.walk import HOLDOUT_SEASON, cutoff_of
+from swish.common import SimulatorSettings, SwishError
+from swish.features import Registry, context_from
+from swish.features.known import Known
+from swish.models import player_minutes, team_scores
+from swish.simulator import RunSettings, Simulations, simulate
+from swish.simulator.league import FIGURES, box_scores, box_totals, count_rates, games_of, totals_of
+from swish.simulator.rates import LeagueRates
+from swish.simulator.record import BACKTEST, BENCHING, CLOSING, FOUL_TROUBLE, GAME_STATE, SWITCHES
+from swish.simulator.rotation import FOULS_OUT, REGULATION_STEPS, STEP_SECONDS, replayed
+
+# The statistics whose ranges are covered, by their names in the simulated lines and in the real
+# results' order after the seconds.
+# A game decided by this many points or more is a blowout, for the count of them.
+DECIDED_BY = 20
+
+
+# The games played with nothing switched, beside those with each of ``SWITCHES`` flipped.
+ALL_IN = "all_in"
+
+
+def event_words(config: SimulatorSettings) -> dict[str, str]:
+    """The game state and the game's events as the season check names them when it plays the
+    games with each switched the other way: off, or for foul trouble, on for every foul where the
+    settings sit a player for none."""
+    fouls = "No fouls" if config.foul_trouble_from < FOULS_OUT else "All fouls"
+    return {GAME_STATE: "No state", CLOSING: "No closing", BENCHING: "No benching", FOUL_TROUBLE: fouls}
+
+
+def _flipped(
+    event: str, settings: RunSettings, config: SimulatorSettings
+) -> tuple[RunSettings, SimulatorSettings]:
+    """A run's settings with the game state or one of the game's events switched the other way."""
+    if event == FOUL_TROUBLE and config.foul_trouble_from >= FOULS_OUT:
+        return settings, config.model_copy(update={"foul_trouble_from": 2})
+    return replace(settings, layers_off=(event,)), config
+
+
+# The stage match is told by stage 1's expected minutes: bands with their lower ends.
+MINUTE_BANDS = ((0.0, "under 5"), (5.0, "5 to 15"), (15.0, "15 to 25"), (25.0, "25 or more"))
+COVERED = ("points", "rebounds", "assists", "threes", "steals", "blocks", "turnovers")
+_SIMULATED_OF = {
+    "points": ("points",),
+    "rebounds": ("oreb", "dreb"),
+    "assists": ("ast",),
+    "threes": ("fg3m",),
+    "steals": ("stl",),
+    "blocks": ("blk",),
+    "turnovers": ("tov",),
+}
+# A player's range is drawn only from this many simulated games he played in or more.
+LEAST_GAMES = 20
+# The four realism checks.
+REALISM = (
+    ("starting_five", "minutes the starting five play together"),
+    ("substitutions", "players subbed on, a team-game"),
+    ("spell_spread", "spread of a spell's length, in minutes"),
+    ("top_pair", "minutes the two teammates who play together most share"),
+)
+_STEPS_A_MINUTE = 60 // STEP_SECONDS
+# The steps a quarter starts at: a change there is a coach's at the break.
+_QUARTER_STARTS = frozenset(range(0, REGULATION_STEPS, REGULATION_STEPS // 4))
+
+
+@dataclass(frozen=True)
+class Ranged:
+    """One game's margin and total, the home team's margin: what happened, the simulated average
+    and standard deviation, and where what happened fell among the simulated, between 0 and 1. With
+    them, the share of the simulated games decided by ``DECIDED_BY`` or more."""
+
+    margin: float
+    margin_mean: float
+    margin_spread: float
+    margin_at: float
+    total: float
+    total_mean: float
+    total_spread: float
+    total_at: float
+    blowouts: float
+
+
+@dataclass
+class Simulated:
+    """What a walk of stage 2's simulated games gives. ``realism`` and ``spreads`` are each a pair:
+    real, then simulated. ``coverage`` is, by statistic, the counts inside the middle 50 and 80
+    percent and how many were placed. ``team_games`` are the rows of the table for 2.6b.
+    ``skipped`` counts the games that couldn't be played, by the reason, with the first of each."""
+
+    run: str
+    sims: int = 0
+    games: int = 0
+    dates: int = 0
+    seconds: float = 0.0
+    real: dict[str, float] = field(default_factory=lambda: defaultdict(float))
+    simulated: dict[str, float] = field(default_factory=lambda: defaultdict(float))
+    failed: Counter[str] = field(default_factory=Counter)
+    # Each player of each game: stage 1's expected minutes, his templates' and his simulated ones.
+    minutes: list[tuple[float, float, float]] = field(default_factory=list)
+    realism: dict[str, list[list[float]]] = field(
+        default_factory=lambda: {name: [[], [], []] for name, _ in REALISM}
+    )
+    coverage: dict[str, list[int]] = field(default_factory=lambda: {stat: [0, 0, 0] for stat in COVERED})
+    minutes_coverage: list[int] = field(default_factory=lambda: [0, 0, 0])
+    margins: list[tuple[float, float, float]] = field(default_factory=list)
+    totals: list[tuple[float, float, float]] = field(default_factory=list)
+    spreads: dict[str, tuple[list[float], list[float]]] = field(
+        default_factory=lambda: {"margin": ([], []), "total": ([], [])}
+    )
+    team_games: list[dict[str, Any]] = field(default_factory=list)
+    # Facts of each game: whether it was decided by DECIDED_BY or more and the share of the simulated
+    # ones that were, and for each team-game, the players who fouled out and the simulated average,
+    # and the share of the simulated games in which its bench was emptied.
+    blowouts: list[tuple[float, float]] = field(default_factory=list)
+    fouled_out: list[tuple[float, float]] = field(default_factory=list)
+    emptied: list[float] = field(default_factory=list)
+    # The same games with the game state and each of the game's events switched in turn, by the
+    # switch: each player's stage 1 and simulated minutes, and the realism figures of the traced
+    # games.
+    without_minutes: dict[str, list[tuple[float, float]]] = field(
+        default_factory=lambda: {event: [] for event in SWITCHES}
+    )
+    without_realism: dict[str, dict[str, list[float]]] = field(
+        default_factory=lambda: {event: {name: [] for name, _ in REALISM} for event in SWITCHES}
+    )
+    # And for each team-game, the simulated players fouled out and the share of the simulated
+    # games with its bench emptied.
+    without_fouled_out: dict[str, list[float]] = field(
+        default_factory=lambda: {event: [] for event in SWITCHES}
+    )
+    without_emptied: dict[str, list[float]] = field(default_factory=lambda: {event: [] for event in SWITCHES})
+    # The margin and the total of each game, with nothing switched under ALL_IN and with each
+    # switch flipped under its name.
+    ranged: dict[str, list[Ranged]] = field(
+        default_factory=lambda: {variant: [] for variant in (ALL_IN, *SWITCHES)}
+    )
+    stocked: int = 0
+    skipped: Counter[str] = field(default_factory=Counter)
+    first_skip: dict[str, str] = field(default_factory=dict)
+
+
+def ranged_of(sims: Simulations, margin: float, total: float, random: np.random.Generator) -> Ranged:
+    """Where one game's real margin and total fall among its simulated ones."""
+    margins, totals = sims.margin.astype(float), sims.total.astype(float)
+    return Ranged(
+        margin=margin,
+        margin_mean=float(margins.mean()),
+        margin_spread=float(margins.std()),
+        margin_at=placed(margin, margins, float(random.random())),
+        total=total,
+        total_mean=float(totals.mean()),
+        total_spread=float(totals.std()),
+        total_at=placed(total, totals, float(random.random())),
+        blowouts=float((np.abs(margins) >= DECIDED_BY).mean()),
+    )
+
+
+def realism_of(fives: np.ndarray) -> dict[str, float]:
+    """The four realism figures of one team's regulation, from its five places at each step."""
+    on = np.zeros((fives.shape[0], int(fives.max()) + 1), dtype=bool)
+    on[np.arange(fives.shape[0])[:, None], fives] = True
+    starting = on[0]
+    together = float((on[:, starting].all(axis=1)).sum()) / _STEPS_A_MINUTE
+    came_on = np.clip(on[1:].astype(np.int8) - on[:-1].astype(np.int8), 0, None).sum(axis=1)
+    subs = float(sum(count for step, count in enumerate(came_on, start=1) if step not in _QUARTER_STARTS))
+    lengths: list[int] = []
+    for player in range(on.shape[1]):
+        edges = np.diff(np.concatenate([[0], on[:, player].astype(np.int8), [0]]))
+        lengths += list(np.flatnonzero(edges == -1) - np.flatnonzero(edges == 1))
+    shared = on.T.astype(np.int64) @ on.astype(np.int64)
+    np.fill_diagonal(shared, 0)
+    return {
+        "starting_five": together,
+        "substitutions": subs,
+        "spell_spread": float(np.std(np.asarray(lengths) / _STEPS_A_MINUTE)) if lengths else 0.0,
+        "top_pair": float(shared.max()) / _STEPS_A_MINUTE,
+    }
+
+
+def score_facts(
+    simulated: Simulated, sims: Simulations, real_margin: float | None, fouled_out: dict[int, int]
+) -> None:
+    """Add one game's facts: blowouts, players fouled out and benches emptied. ``fouled_out`` has
+    the players who fouled out of the real game, by team."""
+    if real_margin is not None:
+        simulated.blowouts.append(
+            (float(abs(real_margin) >= DECIDED_BY), float((np.abs(sims.margin) >= DECIDED_BY).mean()))
+        )
+    for team, team_id in enumerate(sims.roster.team_ids):
+        if sims.fouled_out_at is not None and team_id in fouled_out:
+            out = (sims.fouled_out_at[:, team] >= 0).sum(axis=1)
+            simulated.fouled_out.append((float(fouled_out[team_id]), float(out.mean())))
+        if sims.emptied_at is not None:
+            simulated.emptied.append(float((sims.emptied_at[:, team] >= 0).mean()))
+
+
+def score_without(
+    simulated: Simulated,
+    event: str,
+    sims: Simulations,
+    expected: dict[tuple[int, int], float],
+    real_plan: tuple[np.ndarray, list[int]] | None,
+) -> None:
+    """Add one game's simulated games with the game state or one of the game's events switched:
+    each player's minutes beside stage 1's, the traced games' realism figures, and each team's
+    players fouled out and how often its bench was emptied."""
+    roster = sims.roster
+    for team in range(len(roster.team_ids)):
+        if sims.fouled_out_at is not None:
+            out = (sims.fouled_out_at[:, team] >= 0).sum(axis=1)
+            simulated.without_fouled_out[event].append(float(out.mean()))
+        if sims.emptied_at is not None:
+            simulated.without_emptied[event].append(float((sims.emptied_at[:, team] >= 0).mean()))
+    seconds = sims.stat("seconds").astype(float)
+    for team, team_id in enumerate(roster.team_ids):
+        for place, player_id in enumerate(roster.player_ids[team]):
+            mine = expected.get((team_id, int(player_id)), 0.0) if player_id else 0.0
+            average = float(seconds[:, team, place].mean()) if player_id else 0.0
+            if mine > 0 or average > 0:
+                simulated.without_minutes[event].append((mine / 60, average / 60))
+    trace = sims.trace
+    if trace is not None and real_plan is not None:
+        fives = trace.fives  # type: ignore[attr-defined]
+        for team, team_id in enumerate(roster.team_ids):
+            if team_id in real_plan[1]:
+                for game in range(fives.shape[1]):
+                    for name, number in realism_of(fives[:, game, team]).items():
+                        simulated.without_realism[event][name].append(number)
+
+
+def placed(real: float, simulated: np.ndarray, uniform: float) -> float:
+    """Where a real count falls among simulated ones, between 0 and 1: the share of them below it,
+    and a uniform share of those equal to it."""
+    below = float((simulated < real).mean())
+    level = float((simulated == real).mean())
+    return below + uniform * level
+
+
+def in_middle(where: float) -> tuple[bool, bool]:
+    """Whether a place among simulated games, as ``placed`` gives it, is inside the middle 50 and
+    the middle 80 percent."""
+    return 0.25 <= where < 0.75, 0.1 <= where < 0.9
+
+
+def score_game(
+    simulated: Simulated,
+    sims: Simulations,
+    expected: dict[tuple[int, int], float],
+    real_plan: tuple[np.ndarray, list[int]] | None,
+    lines: Sequence[tuple],
+    box: Sequence[tuple],
+    baseline: tuple[float, float] | None,
+    random: np.random.Generator,
+) -> None:
+    """Add one game's simulated games to the walk: ``expected`` has stage 1's seconds by team and
+    player, ``real_plan`` the five places each team really had at each step of regulation with the
+    team IDs in that plan's order, ``lines`` the players' real results and ``box`` the two teams'
+    lines, as ``box_scores`` gives them. ``baseline`` is stage 1's margin and total."""
+    roster = sims.roster
+    seconds = sims.stat("seconds").astype(float)
+    planned = sims.planned.astype(float) if sims.planned is not None else np.full(seconds.shape, np.nan)
+    for team, team_id in enumerate(roster.team_ids):
+        for place, player_id in enumerate(roster.player_ids[team]):
+            if not player_id:
+                continue
+            mine = expected.get((team_id, int(player_id)), 0.0)
+            average = float(seconds[:, team, place].mean())
+            if mine > 0 or average > 0:
+                simulated.minutes.append(
+                    (mine / 60, float(planned[:, team, place].mean()) / 60, average / 60)
+                )
+    # Realism: the traced games' rotations, and the real ones.
+    trace = sims.trace
+    if trace is not None and real_plan is not None:
+        fives = trace.fives  # type: ignore[attr-defined]
+        real_fives, real_teams = real_plan
+        for team, team_id in enumerate(roster.team_ids):
+            if team_id not in real_teams:
+                continue
+            as_played = realism_of(real_fives[:, real_teams.index(team_id)])
+            planned = trace.planned  # type: ignore[attr-defined]
+            for game in range(fives.shape[1]):
+                drawn = realism_of(fives[:, game, team])
+                for name, _ in REALISM:
+                    simulated.realism[name][1].append(drawn[name])
+                if planned is not None:
+                    alone = realism_of(planned[:, game, team])
+                    for name, _ in REALISM:
+                        simulated.realism[name][2].append(alone[name])
+            for name, _ in REALISM:
+                simulated.realism[name][0].append(as_played[name])
+    # The league's figures.
+    for name, number in totals_of(sims).items():
+        simulated.simulated[name] += number / sims.games
+    for name, number in box_totals(box).items():
+        simulated.real[name] += number
+    # Coverage of each player who played.
+    place_of = {
+        (team_id, int(player_id)): (team, place)
+        for team, team_id in enumerate(roster.team_ids)
+        for place, player_id in enumerate(roster.player_ids[team])
+        if player_id
+    }
+    for _game_id, team_id, player_id, played, *counts in lines:
+        at = place_of.get((int(team_id), int(player_id)))
+        if at is None:
+            continue
+        team, place = at
+        entered = seconds[:, team, place] > 0
+        if entered.sum() < LEAST_GAMES:
+            continue
+        where = placed(float(played), seconds[entered, team, place], float(random.random()))
+        inside = in_middle(where)
+        held = simulated.minutes_coverage
+        held[0], held[1], held[2] = held[0] + inside[0], held[1] + inside[1], held[2] + 1
+        for stat, count in zip(COVERED, counts, strict=True):
+            if count is None:
+                continue
+            drawn = sum(
+                sims.stat(name)[entered, team, place].astype(np.int64) for name in _SIMULATED_OF[stat]
+            )
+            inside = in_middle(placed(float(count), np.asarray(drawn), float(random.random())))
+            kept = simulated.coverage[stat]
+            kept[0], kept[1], kept[2] = kept[0] + inside[0], kept[1] + inside[1], kept[2] + 1
+    # The margin and the total, and the team-games.
+    real_points = {bool(is_home): float(line[0] or 0) for _, _, is_home, _, *line in box}
+    if len(real_points) == 2:
+        margin, total = real_points[True] - real_points[False], real_points[True] + real_points[False]
+        simulated.spreads["margin"][0].append(margin)
+        simulated.spreads["total"][0].append(total)
+        simulated.spreads["margin"][1].extend(sims.margin.astype(float).tolist())
+        simulated.spreads["total"][1].extend(sims.total.astype(float).tolist())
+        if baseline is not None:
+            simulated.margins.append((margin, float(sims.margin.mean()), baseline[0]))
+            simulated.totals.append((total, float(sims.total.mean()), baseline[1]))
+    assert sims.possessions is not None
+    possessions = sims.possessions.astype(float).sum(axis=2)
+    points = sims.points.astype(float)
+    rating = 100 * points / np.maximum(possessions, 1.0)
+    for game_id, team_id, is_home, periods, real, real_possessions, *_ in box:
+        if int(team_id) not in roster.team_ids:
+            continue
+        team = roster.team_ids.index(int(team_id))
+        simulated.team_games.append(
+            {
+                "game_id": game_id,
+                "team_id": int(team_id),
+                "is_home": bool(is_home),
+                "periods": int(periods),
+                "points": float(real or 0),
+                "possessions": float(real_possessions or 0),
+                "sims": sims.games,
+                "points_mean": float(points[:, team].mean()),
+                "points_var": float(points[:, team].var()),
+                "possessions_mean": float(possessions[:, team].mean()),
+                "possessions_var": float(possessions[:, team].var()),
+                "rating_mean": float(rating[:, team].mean()),
+                "rating_var": float(rating[:, team].var()),
+            }
+        )
+
+
+def walk_simulator(
+    db: duckdb.DuckDBPyConnection,
+    first: date,
+    last: date,
+    run: str,
+    registry: Registry,
+    config: SimulatorSettings,
+    *,
+    sims: int = 100,
+    traced: int = 10,
+    every: int = 1,
+    holdout: bool = False,
+    events: bool = True,
+    progress: Callable[[int, int], None] | None = None,
+) -> Simulated:
+    """Play every ``every``-th finished regular season game from ``first`` to ``last`` ``sims``
+    times at stage 2, each from what was known at the run's cutoff, and set the simulated games
+    against the real ones. With ``events`` each game is played again with each of the game's
+    events switched off in turn, to say what each does to the minutes and the rotations.
+    ``progress`` is told how many games are done, of how many.
+
+    Raises BacktestError if the dates reach into the holdout season without ``holdout``, or the
+    season before a game's has no games to count the league's rates from.
+    """
+    began = time.perf_counter()
+    found = db.execute(queries.SIMULATED_GAMES, [first, last]).fetchall()
+    chosen = found[::every]
+    by_date: defaultdict[date, defaultdict[Any, list[tuple[str, int]]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
+    for game_date, game_id, tip_at, season in chosen:
+        if season == HOLDOUT_SEASON and not holdout:
+            raise BacktestError(
+                f"{first} to {last} reaches into {season}-{(season + 1) % 100:02d}, the season held back. "
+                "It is scored once, when a stage is finished, and never to tune or to choose."
+            )
+        by_date[game_date][cutoff_of(run, game_date, tip_at)].append((game_id, int(season)))
+    simulated = Simulated(run, sims=sims)
+    leagues: dict[int, LeagueRates] = {}
+    plans: dict[str, tuple[np.ndarray, list[int]] | None] = {}
+    boxes: dict[str, list[tuple]] = defaultdict(list)
+    seasons_read: set[int] = set()
+    lines: defaultdict[str, list[tuple]] = defaultdict(list)
+    fouled_out: defaultdict[str, dict[int, int]] = defaultdict(dict)
+    if chosen:
+        named = [[game_id for _, game_id, _, _ in chosen]]
+        for row in db.execute(queries.PLAYER_RESULTS, named).fetchall():
+            lines[row[0]].append(row)
+        for game_id, team_id, count in db.execute(queries.FOULED_OUT, named).fetchall():
+            fouled_out[game_id][int(team_id)] = int(count)
+    random = np.random.default_rng(config.base_seed)
+    fits: dict[Hashable, Any] = {}
+    done = 0
+    for game_date in sorted(by_date):
+        simulated.dates += 1
+        for cutoff, games in sorted(by_date[game_date].items()):
+            with Known(db, cutoff, fits) as known:
+                for game_id, season in games:
+                    if season not in seasons_read:
+                        seasons_read.add(season)
+                        for one in games_of(db, season):
+                            plans[one.game_id] = _plan_of(one)
+                        for line in box_scores(db, season):
+                            boxes[line[0]].append(line)
+                    if season - 1 not in leagues:
+                        try:
+                            leagues[season - 1] = count_rates(db, season - 1)
+                        except SwishError as error:
+                            raise BacktestError(
+                                f"Stage 2 reads the league's rates of the season before a game's. {error}"
+                            ) from None
+                    try:
+                        context = context_from(known, registry, game_id, stage=2)
+                        made = simulate(
+                            context,
+                            RunSettings(stage=2, sims=sims, traced=traced, run_type=BACKTEST),
+                            config,
+                            league=leagues[season - 1],
+                        )
+                    except SwishError as error:
+                        reason = type(error).__name__
+                        simulated.skipped[reason] += 1
+                        simulated.first_skip.setdefault(reason, f"{game_id}: {error}")
+                        continue
+                    for name, failed in made.record.checks.items():
+                        if isinstance(failed, int):
+                            simulated.failed[name] += failed
+                    stocked = made.record.checks.get("stock_rotation")
+                    simulated.stocked += len(stocked) if isinstance(stocked, list) else 0
+                    expected = {
+                        (one.team_id, one.player_id): 60 * one.minutes * one.chance
+                        for one in player_minutes(context)
+                    }
+                    scores = team_scores(context)
+                    score_game(
+                        simulated,
+                        made.simulations,
+                        expected,
+                        plans.get(game_id),
+                        lines.get(game_id, []),
+                        boxes.get(game_id, []),
+                        (scores.margin, scores.total) if scores is not None else None,
+                        random,
+                    )
+                    real = {bool(line[2]): float(line[4] or 0) for line in boxes.get(game_id, [])}
+                    score_facts(
+                        simulated,
+                        made.simulations,
+                        real[True] - real[False] if len(real) == 2 else None,
+                        fouled_out.get(game_id, {}),
+                    )
+                    both = (real[True] - real[False], real[True] + real[False]) if len(real) == 2 else None
+                    if both is not None:
+                        simulated.ranged[ALL_IN].append(ranged_of(made.simulations, *both, random))
+                    settings = RunSettings(stage=2, sims=sims, traced=traced, run_type=BACKTEST)
+                    for event in SWITCHES if events else ():
+                        flipped, flipped_config = _flipped(event, settings, config)
+                        without = simulate(context, flipped, flipped_config, league=leagues[season - 1])
+                        score_without(simulated, event, without.simulations, expected, plans.get(game_id))
+                        if both is not None:
+                            simulated.ranged[event].append(ranged_of(without.simulations, *both, random))
+                    simulated.games += 1
+                    done += 1
+                    if progress is not None:
+                        progress(done, len(chosen))
+    simulated.seconds = time.perf_counter() - began
+    return simulated
+
+
+def _plan_of(one: Any) -> tuple[np.ndarray, list[int]] | None:
+    """The five places each team really had at each step of regulation, and the teams in the
+    plan's order. None where the stints can't be put on the grid."""
+    try:
+        roster, plan = replayed(one.home_team_id, one.away_team_id, one.stints)
+    except SwishError:
+        return None
+    if plan.steps < REGULATION_STEPS or len(set(roster.team_ids)) != 2:
+        return None
+    return plan.fives[:REGULATION_STEPS], list(roster.team_ids)
+
+
+def write_team_games(simulated: Simulated, file: Path) -> None:
+    """The table for 2.6b, one row for each team of each game, as a file of comma-separated
+    values."""
+    file.parent.mkdir(parents=True, exist_ok=True)
+    if not simulated.team_games:
+        return
+    with file.open("w", newline="") as out:
+        writer = csv.DictWriter(out, fieldnames=list(simulated.team_games[0]))
+        writer.writeheader()
+        writer.writerows(simulated.team_games)
+
+
+def figures_of(simulated: Simulated) -> list[tuple[str, str, float, float, float | None]]:
+    """Each of step S2's figures over the walk: its name, its words, the real league's, the
+    simulated one's and how far apart they may be and still match."""
+    rows: list[tuple[str, str, float, float, float | None]] = []
+    real, mine = dict(simulated.real), dict(simulated.simulated)
+    if not real.get("possessions") or not mine.get("possessions"):
+        return rows
+    for figure in FIGURES:
+        rows.append((figure.name, figure.words, figure.of(real), figure.of(mine), figure.within))
+    return rows

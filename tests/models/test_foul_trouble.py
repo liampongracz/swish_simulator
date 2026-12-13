@@ -13,6 +13,7 @@ from swish.models.foul_trouble import (
     by_step,
     chance_of_sitting,
     chances_of_sitting,
+    from_foul,
     stand_ins,
     trouble_of,
 )
@@ -46,6 +47,16 @@ def test_a_fouls_chance_is_its_share_over_a_first_fouls() -> None:
     assert chance_of_sitting(trouble, 2, 20) == 0.0
     fouls = np.array([1, 2, 4, 6])
     assert chances_of_sitting(trouble, fouls, 3) == pytest.approx([0.0, 0.8, 0.0, 0.0])
+
+
+def test_from_a_later_foul_the_earlier_ones_sit_nobody() -> None:
+    whole = by_step(TABLE, 5.0)
+    later = from_foul(whole, 4)
+    assert chance_of_sitting(later, 2, 3) == 0.0 and chance_of_sitting(later, 3, 50) == 0.0
+    assert chance_of_sitting(later, 4, 50) == pytest.approx(1.0)
+    assert np.array_equal(later.back, whole.back)
+    assert np.array_equal(from_foul(whole, 2).chances, whole.chances)
+    assert not from_foul(whole, 6).chances.any()
 
 
 def test_a_benched_player_is_back_for_the_next_period_or_late_in_the_fourth() -> None:

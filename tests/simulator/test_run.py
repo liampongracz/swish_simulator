@@ -12,13 +12,13 @@ from swish.common import Paths
 from swish.simulator import files
 from swish.simulator.errors import SimulatorError
 from swish.simulator.rates import stand_in
-from swish.simulator.record import ACTUAL_ROTATION, RunRecord, RunSettings, run_id_of
+from swish.simulator.record import ACTUAL_ROTATION, PLAYERS, RunRecord, RunSettings, run_id_of
 from swish.simulator.rotation import Stint
 from swish.simulator.run import Actual, Run, simulate
 from swish.simulator.seeds import run_seed
 from tests.helpers import FakeClock, repo_paths
 from tests.models.test_baseline import GAME
-from tests.simulator.helpers import AWAY_PLAYERS, CONFIG, HOME_PLAYERS, stage_1_context
+from tests.simulator.helpers import AWAY_PLAYERS, CONFIG, HOME_PLAYERS, stage_1_context, stage_2_context
 
 SMALL = CONFIG.model_copy(update={"block_size": 100, "sims": 300})
 ACTUAL = Actual(
@@ -27,7 +27,7 @@ ACTUAL = Actual(
         Stint(1440.0, 2880.0, HOME_PLAYERS[5:], AWAY_PLAYERS[5:]),
     )
 )
-REPLAY = RunSettings(stage=2, roster_mode=ACTUAL_ROTATION, run_type="backtest")
+REPLAY = RunSettings(stage=2, roster_mode=ACTUAL_ROTATION, run_type="backtest", layers_off=(PLAYERS,))
 
 
 def stage_1(**settings: Any) -> Run:
@@ -89,9 +89,16 @@ def test_a_replay_plays_the_real_rotation_at_the_leagues_rates() -> None:
     assert traced.digest() == sims.digest()
 
 
+def test_a_replay_plays_the_players_own_rates_from_a_stage_2_context() -> None:
+    run = simulate(stage_2_context(), replace(REPLAY, layers_off=()), SMALL, league=stand_in(), actual=ACTUAL)
+    assert run.record.checks_passed and run.simulations.digest() != replay().simulations.digest()
+    in_regulation = run.simulations.overtimes == 0
+    assert (run.simulations.stat("seconds")[in_regulation] == 1440).all()
+
+
 def test_a_run_that_lacks_what_its_stage_needs_is_refused() -> None:
-    with pytest.raises(SimulatorError, match="can so far only replay"):
-        simulate(stage_1_context(), RunSettings(stage=2), SMALL, league=stand_in(), actual=ACTUAL)
+    with pytest.raises(SimulatorError, match="no rates of a chance"):
+        simulate(stage_1_context(), replace(REPLAY, layers_off=()), SMALL, league=stand_in(), actual=ACTUAL)
     with pytest.raises(SimulatorError, match="needs the league's rates and the game's stints"):
         simulate(stage_1_context(), REPLAY, SMALL, league=stand_in())
     with pytest.raises(SimulatorError, match="Stage 3 isn't built yet"):

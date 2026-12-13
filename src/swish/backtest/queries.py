@@ -40,12 +40,33 @@ GAMES_TO_WALK = """
     ORDER BY game_date, tip_at, game_id
 """
 
+# The games stage 2's simulated games are set against: the finished regular season games of a stretch
+# of dates with their play-by-play loaded, so that each has its stints and its possessions.
+SIMULATED_GAMES = """
+    SELECT game_date, game_id, tip_at, season
+    FROM core.games
+    WHERE game_date BETWEEN ? AND ?
+      AND status = 'final'
+      AND season_type = 'regular'
+      AND load_status = 'full'
+      AND tip_at IS NOT NULL
+    ORDER BY game_date, tip_at, game_id
+"""
+
 # What each player who played did, in the games named.
 PLAYER_RESULTS = """
     SELECT game_id, team_id, player_id, seconds, points, oreb + dreb, ast, fg3m, stl, blk, tov
     FROM core.player_games
     WHERE game_id IN (SELECT unnest(?)) AND seconds > 0
     ORDER BY game_id, team_id, player_id
+"""
+
+# How many of each team's players fouled out of each game named.
+FOULED_OUT = """
+    SELECT game_id, team_id, count(*) FILTER (WHERE pf >= 6)
+    FROM core.player_games
+    WHERE game_id IN (SELECT unnest(?))
+    GROUP BY game_id, team_id
 """
 
 # Whether each player on either team's list in the box score of each game named was available: he
@@ -589,4 +610,26 @@ OTHER_FOULS_DRAWN_PLAYED = f"""
         AND {fouls_counted("$2", "$3")}
     GROUP BY ALL
     ORDER BY ALL
+"""
+
+# The game state (H1). Through the feature builder's reader, opened after the games: every stint of
+# their regulation with five on each side and a possession in it, as the feature reads them. The game,
+# whether it was on a neutral floor, when the stint started in seconds from the tip, the home team's
+# margin then, the two fives, and each team's possessions and points in it. Garbage time is left out.
+# The parameters are the games, the margin and the seconds of the garbage-time rule, and the seconds
+# of regulation.
+STINTS_PLAYED = """
+    SELECT
+        stints.game_id, games.is_neutral_site, stints.start_seconds, stints.start_margin,
+        stints.home_player_ids, stints.away_player_ids, stints.home_possessions, stints.home_points,
+        stints.away_possessions, stints.away_points
+    FROM known_stints AS stints
+    JOIN known_games AS games ON games.game_id = stints.game_id
+    WHERE stints.game_id IN (SELECT unnest($1))
+        AND len(stints.home_player_ids) = 5
+        AND len(stints.away_player_ids) = 5
+        AND stints.home_possessions + stints.away_possessions > 0
+        AND NOT (abs(stints.start_margin) >= $2 AND stints.start_seconds > $3)
+        AND stints.start_seconds < $4
+    ORDER BY stints.game_id, stints.seq
 """
