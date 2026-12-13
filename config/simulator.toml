@@ -28,3 +28,11 @@ total_spread = 18.5
 # rosters are drawn once rather than for every game. Each player's share is his chance to within one
 # roster in this many.
 roster_scenarios = 64
+
+# Whether stage 2 sits a player for his fouls (E6, step 2.1c). The templates are real rotations,
+# which hold their own players' sits for fouls, so a sit drawn in the game counts foul trouble twice:
+# on a tenth of 2024-25 it took the starting five's time together from 11.73 minutes to 10.87 (13.25
+# as played), added a substitution a game and took 0.37 minutes from each starter. Off until the
+# templates are made from stretches with no foul trouble, as the design has them. Fouling out is a
+# rule of the game and is played either way.
+foul_trouble = false

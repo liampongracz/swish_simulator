@@ -152,7 +152,8 @@ def prepare(
     for what no model of a player gives: the lengths of a chance, the periods that end with one
     unfinished, a miss that goes dead and the technical fouls. Without ``players`` every chance is
     drawn at the league's rates, and only the rotation is the game's own. ``events_off`` names the
-    game's events, of ``record.EVENTS``, that are not to change a team's rotation.
+    game's events, of ``record.EVENTS``, that are not to change a team's rotation. Foul trouble is
+    played only where ``config.foul_trouble`` says so as well.
 
     Raises SimulatorError where the context lacks what stage 1 or the players' rates need, or a
     team has fewer than five players who may play.
@@ -173,7 +174,7 @@ def prepare(
         rates=at_league_rates(league, roster.places),
         players=players_of(context, roster) if players else None,
         benching=None if BENCHING in events_off else benching_of(context),
-        trouble=None if FOUL_TROUBLE in events_off else trouble_of(context),
+        trouble=trouble_of(context) if config.foul_trouble and FOUL_TROUBLE not in events_off else None,
         closes=CLOSING not in events_off,
         stand_ins=(_stand_ins(context, roster, HOME), _stand_ins(context, roster, AWAY)),
         roster_scenarios=config.roster_scenarios,

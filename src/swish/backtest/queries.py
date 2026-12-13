@@ -61,6 +61,14 @@ PLAYER_RESULTS = """
     ORDER BY game_id, team_id, player_id
 """
 
+# How many of each team's players fouled out of each game named.
+FOULED_OUT = """
+    SELECT game_id, team_id, count(*) FILTER (WHERE pf >= 6)
+    FROM core.player_games
+    WHERE game_id IN (SELECT unnest(?))
+    GROUP BY game_id, team_id
+"""
+
 # Whether each player on either team's list in the box score of each game named was available: he
 # played or sat by the coach's decision, as the feature builder counts it.
 WHO_WAS_AVAILABLE = f"""

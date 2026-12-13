@@ -13,9 +13,12 @@ from swish.backtest.simulator import (
     COVERED,
     REALISM,
     Simulated,
+    _flipped,
+    event_words,
     figures_of,
     placed,
     realism_of,
+    score_facts,
     score_game,
     score_without,
     walk_simulator,
@@ -28,7 +31,7 @@ from swish.features import read_registry
 from swish.simulator import stage2
 from swish.simulator.output import Simulations
 from swish.simulator.rates import stand_in
-from swish.simulator.record import BENCHING, CLOSING
+from swish.simulator.record import BENCHING, CLOSING, FOUL_TROUBLE, RunSettings
 from swish.simulator.rotation import AWAY, HOME, REGULATION_STEPS
 from tests.backtest.test_baseline import run
 from tests.features.helpers import repo_registry
@@ -121,6 +124,10 @@ def test_games_drawn_from_the_simulated_ones_land_in_their_ranges_as_often_as_th
         assert within is not None and abs(real_figure - drawn_figure) < 10 * within, name
     assert len(walked.margins) == 40 and len(walked.spreads["total"][1]) == 40 * 300
     assert len(walked.team_games) == 80
+    # The game's facts: blowouts, players fouled out and benches emptied.
+    score_facts(walked, sims, 25.0, {sims.roster.team_ids[HOME]: 1})
+    assert walked.blowouts[-1][0] == 1.0 and 0.0 <= walked.blowouts[-1][1] <= 1.0
+    assert [real for real, _ in walked.fouled_out] == [1.0] and len(walked.emptied) == 2
     # The same games with an event switched off are kept beside them.
     score_without(walked, BENCHING, sims, expected, plan)
     assert len(walked.without_minutes[BENCHING]) == 16 and not walked.without_minutes[CLOSING]
@@ -158,3 +165,13 @@ def test_a_walk_of_dates_with_no_game_plays_none(paths: Paths) -> None:
     assert "--sims and --every are 1 or more" in run(
         "backtest", "simulator", "--from", "2024-11-01", "--to", "2024-11-03", "--sims", "0", code=1
     )
+
+
+def test_each_event_is_switched_the_other_way_from_the_settings() -> None:
+    settings = RunSettings(stage=2)
+    assert event_words(CONFIG)[FOUL_TROUBLE] == "With fouls"
+    flipped, config = _flipped(FOUL_TROUBLE, settings, CONFIG)
+    assert flipped == settings and config.foul_trouble and event_words(config)[FOUL_TROUBLE] == "No fouls"
+    flipped, config = _flipped(CLOSING, settings, CONFIG)
+    assert flipped.layers_off == (CLOSING,) and config == CONFIG
+    assert stage2.prepare(stage_2_context(), CONFIG, stand_in()).trouble is None

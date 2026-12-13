@@ -32,7 +32,7 @@ import csv
 import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Hashable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -55,8 +55,26 @@ from swish.simulator.rotation import REGULATION_STEPS, STEP_SECONDS, replayed
 
 # The statistics whose ranges are covered, by their names in the simulated lines and in the real
 # results' order after the seconds.
-# The game's events as the season check names them, when it plays the games with each off.
-EVENT_WORDS = {CLOSING: "No closing", BENCHING: "No benching", FOUL_TROUBLE: "No fouls"}
+# A game decided by this many points or more is a blowout, for the count of them.
+DECIDED_BY = 20
+
+
+def event_words(config: SimulatorSettings) -> dict[str, str]:
+    """The game's events as the season check names them when it plays the games with each
+    switched the other way: off, or for foul trouble, on where the settings have it off."""
+    fouls = "No fouls" if config.foul_trouble else "With fouls"
+    return {CLOSING: "No closing", BENCHING: "No benching", FOUL_TROUBLE: fouls}
+
+
+def _flipped(
+    event: str, settings: RunSettings, config: SimulatorSettings
+) -> tuple[RunSettings, SimulatorSettings]:
+    """A run's settings with one of the game's events switched the other way."""
+    if event == FOUL_TROUBLE:
+        return settings, config.model_copy(update={"foul_trouble": not config.foul_trouble})
+    return replace(settings, layers_off=(event,)), config
+
+
 # The stage match is told by stage 1's expected minutes: bands with their lower ends.
 MINUTE_BANDS = ((0.0, "under 5"), (5.0, "5 to 15"), (15.0, "15 to 25"), (25.0, "25 or more"))
 COVERED = ("points", "rebounds", "assists", "threes", "steals", "blocks", "turnovers")
@@ -111,6 +129,12 @@ class Simulated:
         default_factory=lambda: {"margin": ([], []), "total": ([], [])}
     )
     team_games: list[dict[str, Any]] = field(default_factory=list)
+    # Facts of each game: whether it was decided by DECIDED_BY or more and the share of the simulated
+    # ones that were, and for each team-game, the players who fouled out and the simulated average,
+    # and the share of the simulated games in which its bench was emptied.
+    blowouts: list[tuple[float, float]] = field(default_factory=list)
+    fouled_out: list[tuple[float, float]] = field(default_factory=list)
+    emptied: list[float] = field(default_factory=list)
     # The same games with each of the game's events switched off in turn, by event: each player's
     # stage 1 and simulated minutes, and the realism figures of the traced games.
     without_minutes: dict[str, list[tuple[float, float]]] = field(
@@ -144,6 +168,23 @@ def realism_of(fives: np.ndarray) -> dict[str, float]:
         "spell_spread": float(np.std(np.asarray(lengths) / _STEPS_A_MINUTE)) if lengths else 0.0,
         "top_pair": float(shared.max()) / _STEPS_A_MINUTE,
     }
+
+
+def score_facts(
+    simulated: Simulated, sims: Simulations, real_margin: float | None, fouled_out: dict[int, int]
+) -> None:
+    """Add one game's facts: blowouts, players fouled out and benches emptied. ``fouled_out`` has
+    the players who fouled out of the real game, by team."""
+    if real_margin is not None:
+        simulated.blowouts.append(
+            (float(abs(real_margin) >= DECIDED_BY), float((np.abs(sims.margin) >= DECIDED_BY).mean()))
+        )
+    for team, team_id in enumerate(sims.roster.team_ids):
+        if sims.fouled_out_at is not None and team_id in fouled_out:
+            out = (sims.fouled_out_at[:, team] >= 0).sum(axis=1)
+            simulated.fouled_out.append((float(fouled_out[team_id]), float(out.mean())))
+        if sims.emptied_at is not None:
+            simulated.emptied.append(float((sims.emptied_at[:, team] >= 0).mean()))
 
 
 def score_without(
@@ -346,9 +387,13 @@ def walk_simulator(
     boxes: dict[str, list[tuple]] = defaultdict(list)
     seasons_read: set[int] = set()
     lines: defaultdict[str, list[tuple]] = defaultdict(list)
+    fouled_out: defaultdict[str, dict[int, int]] = defaultdict(dict)
     if chosen:
-        for row in db.execute(queries.PLAYER_RESULTS, [[game_id for _, game_id, _, _ in chosen]]).fetchall():
+        named = [[game_id for _, game_id, _, _ in chosen]]
+        for row in db.execute(queries.PLAYER_RESULTS, named).fetchall():
             lines[row[0]].append(row)
+        for game_id, team_id, count in db.execute(queries.FOULED_OUT, named).fetchall():
+            fouled_out[game_id][int(team_id)] = int(count)
     random = np.random.default_rng(config.base_seed)
     fits: dict[Hashable, Any] = {}
     done = 0
@@ -403,15 +448,17 @@ def walk_simulator(
                         (scores.margin, scores.total) if scores is not None else None,
                         random,
                     )
+                    real = {bool(line[2]): float(line[4] or 0) for line in boxes.get(game_id, [])}
+                    score_facts(
+                        simulated,
+                        made.simulations,
+                        real[True] - real[False] if len(real) == 2 else None,
+                        fouled_out.get(game_id, {}),
+                    )
+                    settings = RunSettings(stage=2, sims=sims, traced=traced, run_type=BACKTEST)
                     for event in EVENTS if events else ():
-                        without = simulate(
-                            context,
-                            RunSettings(
-                                stage=2, sims=sims, traced=traced, run_type=BACKTEST, layers_off=(event,)
-                            ),
-                            config,
-                            league=leagues[season - 1],
-                        )
+                        flipped, flipped_config = _flipped(event, settings, config)
+                        without = simulate(context, flipped, flipped_config, league=leagues[season - 1])
                         score_without(simulated, event, without.simulations, expected, plans.get(game_id))
                     simulated.games += 1
                     done += 1

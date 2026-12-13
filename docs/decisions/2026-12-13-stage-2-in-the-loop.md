@@ -193,6 +193,49 @@ the minutes and the realism figures for each, to say which event moves the minut
 the likeliest: the templates are real rotations, which already hold their own players' sits for
 fouls, so a sit drawn by the loop on top counts it twice, as the foul trouble note warned.
 
+## The third run: what each event does
+
+The same games, played again with each event switched off in turn (each player's simulated minutes
+by stage 1's, and the realism figures):
+
+| | All in | No closing | No benching | No fouls |
+| --- | --- | --- | --- | --- |
+| minutes, stage 1 under 5 | 3.50 | 3.55 | 2.24 | 3.45 |
+| minutes, stage 1 5 to 15 | 10.22 | 10.33 | 9.45 | 9.85 |
+| minutes, stage 1 15 to 25 | 20.51 | 20.61 | 20.72 | 20.27 |
+| minutes, stage 1 25 or more | 30.74 | 30.60 | 31.61 | 31.11 |
+| minutes apart from stage 1, either way | 1.53 | 1.56 | 1.35 | 1.40 |
+| the starting five together | 10.87 | 10.76 | 10.95 | 11.73 |
+| players subbed on | 23.90 | 23.89 | 23.50 | 22.88 |
+| a spell's spread | 5.79 | 5.81 | 5.85 | 5.95 |
+| the top pair together | 29.07 | 28.86 | 29.73 | 29.26 |
+
+- **The closing five** moves little: 0.14 minutes to each starter.
+- **Foul trouble is counted twice, and is off.** It breaks up the starting five (11.73 minutes
+  together without it, 10.87 with it, 11.92 in the templates and 13.25 as played), adds a
+  substitution a game, and takes 0.37 minutes from each starter. The templates are real rotations
+  that hold their own sits for fouls, and the design makes them "from competitive stretches with
+  no foul trouble" for this reason. So `foul_trouble` in `config/simulator.toml` is false until the
+  templates are made that way (step 2.1a), and fouling out is still played. The season check plays
+  each game with it on as well, under "With fouls", so the step can be switched back once it pays.
+- **The benches are emptied about twice as often as the templates allow for.** Garbage time took
+  0.43 minutes from the deepest players' templates and 0.69 from the next, and benches emptied in
+  the game give them back 1.26 and 0.77, taking 0.87 from each starter where the templates gave him
+  0.41. The likeliest cause is upstream of benching: the simulated margins are too wide. A game's
+  simulated margin spreads 17.0 points either way (the game timed), where stage 1's misses, about
+  10.5 points a game, put the real spread near 13. At the league's rates with a fixed rotation the
+  loop spreads a margin 17.1 points and a total 20.7, so the width is the possessions' own: each is
+  drawn by itself, and nothing in a real game that pulls a lead back (a leading team slowing down,
+  a trailing one hurrying, the bench of a decided game) is in the draws yet. A spread of 17 puts
+  about twice as many games 20 or more apart as a spread of 13 does, which is about what the
+  benches show. The season check now counts the games decided by 20 or more, real and simulated,
+  the players who fouled out and the team-games whose bench was emptied, to say so.
+
+What pulls a margin back is the design's game state (H1 and H2 in the Features tab: "trailing teams
+speed up and shoot more threes late; leading teams slow down") and garbage time's league
+adjustment, with the ranges of 2.6b and the reconciliation of 2.7 on top. Which of those comes first
+is a choice for the plan, not this step's.
+
 ## Still to come
 
 - **2.6b, the team's night and the game's pace.** The season's check writes the table agreed with

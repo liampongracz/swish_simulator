@@ -55,7 +55,8 @@ keep(runtime.paths, run.simulations, run.record)  # data/<env>/runs/<game>/<run>
 - **Stage 2 is the loop.** With the roster mode `drawn` it plays a game from its context: who is
   in uniform by each player's chance, a rotation template for each team, a closing five, and the
   bench emptied and players sat for fouls as the game goes. Each of those three events is a layer
-  a run can switch off (`closing`, `benching`, `foul_trouble`). With `actual_rotation` it replays a
+  a run can switch off (`closing`, `benching`, `foul_trouble`). Sitting a player for his fouls is
+  off in `config/simulator.toml` until the templates hold no foul trouble of their own. With `actual_rotation` it replays a
   real game's stints, each half-minute step given the ten who were on the floor for most of it.
 - **Every chance is the players' own** at stage 2, drawn by `swish.models` for the five on offense
   and the five on defense. The league's rates give only what no player's model does, such as the
