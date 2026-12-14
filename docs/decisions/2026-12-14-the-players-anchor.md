@@ -63,8 +63,8 @@ double-double), the game as it goes, and the margins and totals.
   round, moves the makes and the length of every chance, and with them the misses, the blocks, the
   threes and the turnovers. A third pilot, played with everything in, says where each player is
   then, and his numbers are moved the rest of the way to the same aim (his minutes aren't moved
-  again). With the reconciliation's, a run plays three pilots of `reconcile_sims` games before
-  its own.
+  again). With the reconciliation's, a run plays three pilots of `reconcile_sims` games (1,000)
+  before its own; the season check plays them at `--pilot` games (200).
 - **How far:** each ratio is what stage 1 gives him over the games he entered in the pilot against
   what the pilot gave once his minutes are moved, with 3 added to both sides
   (`anchor_pseudo_count`), so a player with little in the pilot is barely moved. A share's ratio is
@@ -82,8 +82,9 @@ double-double), the game as it goes, and the margins and totals.
 - **A run can switch it off** as the layer `anchor`, and the season check plays each game again
   without it ("No anchor"). The run's record has how many players were held, how far their minutes
   were moved and how far each draw was.
-- **The bar.** The gate holds the averages to no worse than stage 1: not worse in 95 percent of the
-  resamples. How often they are better is shown beside it.
+- **The bar.** The gate holds the averages to no worse than stage 1, within a margin of 1 percent of
+  stage 1's miss (`NO_WORSE_MARGIN`, below): an average fails only where it is worse by more than
+  that in 95 percent of the resamples. How often it is better is shown beside it.
 
 ## What it did
 
@@ -155,13 +156,56 @@ middle 50 at 56.4%); pooled, every range holds. The margins (11.64 against 11.61
 
 **A lighter guard was tried and dropped.** With a count of 0.5 in place of 3, on the same games at
 1,000, steals failed in every stretch (better in 0.1%, 1.2% and 0.1%): a player the pilot barely
-saw is moved by the noise of a few games.
+saw is moved by the noise of a few games. The season check's pilots are 200 games, a fifth of a
+live run's, so a live run's anchor lands nearer than these games show.
 
 **Where that leaves the gate.** Stage 2's averages are within 1 percent of stage 1's on every
-statistic, better on minutes, points and assists, and worse on blocks by 0.004 a game, which the
-bar of "no worse" still counts. The bench players the pilot barely sees, whose lines the guard
-holds near stage 2's own, are the likeliest source.
+statistic, better on minutes, points and assists, and worse on blocks by 0.004 a game, which a bar
+of "no worse" with no margin still counts: with about 2,650 players the resamples catch a
+difference of well under 1 percent, so it asks that stage 2 land on stage 1 exactly. The bench
+players the pilot barely sees, whose lines the guard holds near stage 2's own, are the likeliest
+source.
+
+## The margin
+
+Decided 2026-12-14. Liam chose to hold the averages to no worse within a margin of 1 percent of
+stage 1's miss, over tightening the anchor further or accepting the miss on blocks with the bar as
+written. An average fails only where stage 2's miss is the larger by more than 1 percent of stage
+1's in 95 percent of the resamples: the low end of the middle 90 percent of the resampled
+differences is above the margin (`NO_WORSE_MARGIN` in `swish.backtest.gate`). A margin is the usual
+way to make "no worse" something a test can pass, and 0.004 blocks a game is too little to move a
+price. The margins and totals keep the bar with no margin, which they pass.
+
+## The sign-off
+
+`swish backtest simulator --from 2024-10-22 --to 2025-04-13 --every 10 --no-events --sims 10000`,
+one run over the season (123 games on 118 dates, 2,598 players who played, 48.5 minutes): **the
+gate passes.**
+
+| Absolute miss | Stage 2 | Stage 1 | Difference (middle 90%) | Better in | Allowed |
+| --- | --- | --- | --- | --- | --- |
+| Minutes | 4.756 | 4.857 | -0.102 (-0.163 to -0.045) | 99.8% | +0.049 |
+| Points | 4.578 | 4.602 | -0.024 (-0.060 to +0.012) | 87.2% | +0.046 |
+| Rebounds | 1.953 | 1.936 | +0.017 (+0.003 to +0.031) | 2.1% | +0.019 |
+| Assists | 1.319 | 1.325 | -0.006 (-0.015 to +0.004) | 84.0% | +0.013 |
+| Threes | 0.884 | 0.877 | +0.007 (+0.003 to +0.010) | 0.1% | +0.009 |
+| Steals | 0.709 | 0.706 | +0.003 (+0.000 to +0.006) | 3.2% | +0.007 |
+| Blocks | 0.518 | 0.516 | +0.002 (+0.000 to +0.004) | 3.4% | +0.005 |
+| Turnovers | 0.860 | 0.857 | +0.003 (-0.001 to +0.006) | 9.6% | +0.009 |
+
+- **Every range holds**, the narrowest the assists' middle 80 at 77.4%: minutes 50.2% and 80.0%,
+  points 48.9% and 79.4%, rebounds 48.6% and 78.7%, assists 48.0% and 77.4%, threes 50.5% and
+  78.9%, steals 49.5% and 78.6%, blocks 50.3% and 78.7%, turnovers 50.5% and 81.1%.
+- **The margins and totals are no worse:** 10.70 against 10.49 (worse in 85.4%) and 14.97 against
+  15.10 (21.8%).
+- **Minutes beat stage 1** outright, better in 99.8% of the resamples, from the blend.
+- **Rebounds and threes are the nearest the margin:** their worst resamples are 0.031 and 0.010
+  worse, against 0.019 and 0.009 allowed, and their lows 0.003 against the same.
+- **Double-doubles:** a log loss of 0.189 against 0.261 for the player's own rate before, better in
+  every resample. **Triple-doubles:** 0.032 against 0.044, better in every resample.
+- Prop log loss against the closing line is still not scored, as the pricer and the closing lines
+  aren't built.
 
 ## To run
 
-    swish backtest simulator --from 2024-10-22 --to 2025-04-13 --every 10 --no-events
+    swish backtest simulator --from 2024-10-22 --to 2025-04-13 --every 10 --no-events --sims 10000

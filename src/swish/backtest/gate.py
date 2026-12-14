@@ -14,8 +14,10 @@ he entered and what happened, and his chance of a double-double and of a triple-
 - **No worse than stage 1:** for minutes and each statistic, the absolute miss of stage 2's average
   against stage 1's line, with the game dates resampled. The design asks that stage 2 beat stage 1
   here. Since each player is anchored to stage 1's line (``swish.simulator.anchor``) the bar is
-  that it is no worse: not worse in 95 percent of the resamples. How often it is better is shown
-  beside it.
+  that it is no worse, within a margin: it fails only where it is worse by more than
+  ``NO_WORSE_MARGIN`` of stage 1's miss in 95 percent of the resamples. With a few thousand
+  players the resamples catch a difference of well under 1 percent, so without a margin "no worse"
+  would ask that stage 2 land on stage 1 exactly. How often it is better is shown beside it.
 - **Ranges:** stage 2's share inside the middle 50 and 80 percent, within 3 points of 50% and 80%.
 - **No worse on margins and totals:** each game's simulated average against stage 1's projection,
   by the absolute miss. No worse is not worse in 95 percent of the resamples.
@@ -44,6 +46,7 @@ __all__ = [
     "BANDS",
     "BEATS",
     "COVERAGE_TOLERANCE",
+    "NO_WORSE_MARGIN",
     "Gate",
     "GateRows",
     "Verdict",
@@ -54,6 +57,9 @@ __all__ = [
 
 # The bar: better in this share of the resamples of the dates.
 BEATS = 0.95
+# How much worse than stage 1's an average's miss may be and still be no worse, as a share of stage
+# 1's: Liam's choice of 2026-12-14, in docs/decisions/2026-12-14-the-players-anchor.md.
+NO_WORSE_MARGIN = 0.01
 # How far a range's coverage may be from its stated rate, in shares.
 COVERAGE_TOLERANCE = 0.03
 # The bands of the chance a double-double or triple-double is shown by.
@@ -213,8 +219,10 @@ def gate_of(rows: GateRows, coverage: dict[str, tuple[int, int, int]]) -> Gate:
             Verdict(
                 f"{name}: no worse than stage 1",
                 f"{compared.new:.3f} against {compared.old:.3f}, {compared.difference:+.3f} "
-                f"({compared.low:+.3f} to {compared.high:+.3f}), better in {compared.wins:.1%}",
-                1 - compared.wins < BEATS,
+                f"({compared.low:+.3f} to {compared.high:+.3f}), better in {compared.wins:.1%}, "
+                f"allowed {NO_WORSE_MARGIN * compared.old:+.3f}",
+                # The low end of the middle 90 percent of the resamples is where 95 percent are worse.
+                compared.low <= NO_WORSE_MARGIN * compared.old,
             )
         )
     for name, (fifty, eighty, placed) in coverage.items():

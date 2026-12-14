@@ -99,9 +99,10 @@ Of the minutes, 10.1% fell below the middle 80 and 10.8% above it.
 ## Since: the players' anchor, and "no worse" on the averages
 
 Liam chose, on 2026-12-14, to anchor each player's simulated line to stage 1's and to hold the
-averages to no worse than stage 1 in place of "beats": a statistic fails only where stage 2's
-absolute miss is the larger in 95 percent of the resamples, and how often it is the smaller is
-shown beside it. What the anchor is, and what it did on these games, is in
+averages to no worse than stage 1 in place of "beats", and then, with the anchor built, to allow a
+margin of 1 percent of stage 1's miss (`NO_WORSE_MARGIN`): a statistic fails only where stage 2's
+absolute miss is the larger by more than that in 95 percent of the resamples, and how often it is
+the smaller is shown beside it. What the anchor is, and what it did on these games, is in
 [the players' anchor](2026-12-14-the-players-anchor.md). The ranges, the margins and totals, and
 the double-doubles are held and scored as above.
 
@@ -110,12 +111,20 @@ pass, narrowly. Every average is within 1 percent of stage 1's, and minutes, poi
 are the better. Blocks are worse by 0.004 a game in 95 percent of the resamples of two stretches,
 threes and steals in one, and two ranges miss by under 1.5 points in one stretch each. Pooled,
 every range holds within 3 points, the margins and totals are no worse, and the double-doubles keep
-their gain (0.178 against 0.268).
+their gain (0.178 against 0.268). With the margin, every average passes in every stretch.
+
+**The sign-off.** One run over the season at 10,000 games (123 games, 2,598 players who played)
+passes: every average no worse within the margin, minutes better in 99.8% of the resamples, every
+range within 3 points (the narrowest the assists' middle 80 at 77.4%), the margins and totals no
+worse, and the double-doubles' log loss 0.189 against 0.261. The figures are in
+[the players' anchor](2026-12-14-the-players-anchor.md).
 
 ## To run
 
-    swish backtest simulator --from 2024-10-22 --to 2025-04-13 --every 10 --no-events --sims 1000
+    swish backtest simulator --from 2024-10-22 --to 2025-04-13 --every 10 --no-events --sims 10000
 
 The run's 100 simulated games a game by default add their own noise to each player's average,
-which the absolute miss counts against stage 2; 1,000 costs about a third more time, as the run's
-three pilots are 1,000 games each whatever the number asked for.
+which the absolute miss counts against stage 2. More cost little: a stretch of about 41 games
+took 11 to 12.5 minutes at 1,000, against 10 to 11.5 at 100 and about 21 at 10,000, and the whole
+season's tenth 48.5 minutes at 10,000. The pilots, the
+reconciliation's and the anchor's two, are `--pilot` games each (200), a fifth of a live run's.

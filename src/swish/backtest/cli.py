@@ -107,7 +107,7 @@ from swish.backtest.entry import (
 )
 from swish.backtest.errors import BacktestError
 from swish.backtest.game_state import CLOCKS, MARGIN_WORDS, game_state_registry, walk_game_state
-from swish.backtest.gate import gate_of
+from swish.backtest.gate import NO_WORSE_MARGIN, gate_of
 from swish.backtest.handling import BANDS as HANDLING_BANDS
 from swish.backtest.handling import FEATURES as HANDLING_FEATURES
 from swish.backtest.handling import HANDLING, Handled, handling_registry, walk_handling, walk_handling_each
@@ -3453,8 +3453,9 @@ def _gate(walked: Simulated) -> None:
     typer.echo("")
     typer.echo(
         "The stage 2 gate: stage 2's players, anchored to stage 1's lines, are no worse than stage 1 on\n"
-        "each absolute miss, its margins and totals are no worse (worse in under 95% of resamples of the\n"
-        "dates), and its ranges hold within 3 points of 50% and 80%. Lower is better."
+        f"each absolute miss (not worse by more than {NO_WORSE_MARGIN:.0%} of stage 1's in 95% of\n"
+        "resamples of the dates), its margins and totals are no worse (worse in under 95% of\n"
+        "resamples), and its ranges hold within 3 points of 50% and 80%. Lower is better."
     )
     for verdict in gate.verdicts:
         mark = {True: "pass", False: "FAIL", None: "--"}[verdict.passed]

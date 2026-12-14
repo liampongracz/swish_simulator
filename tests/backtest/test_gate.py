@@ -50,3 +50,25 @@ def test_stage_2_nearer_what_happened_passes_and_a_range_far_off_fails() -> None
     doubles = gate.milestones["double_double"]
     assert doubles.rows == 40 and doubles.compared is not None
     assert doubles.bands == ((0.5, 40, 0.6, 1.0),)
+
+
+def test_an_average_a_little_worse_than_stage_1s_is_no_worse() -> None:
+    def gate_with(rebounds: float) -> bool | None:
+        rows = GateRows()
+        for at in range(40):
+            day = DAY + timedelta(days=at)
+            # He gets 10 rebounds a game. Stage 1 said 9, a miss of 1; stage 2 one more or less a
+            # game by turns around the line it is given, so a little worse, steadily.
+            given = rebounds + (0.02 if at % 2 else -0.02)
+            averages = {(10, 1): (30.0, dict.fromkeys(STATS, 1.0) | {"points": 20.0, "rebounds": given})}
+            results = [("g", 10, 1, 1800, 20, 10, 1, 1, 1, 1, 1)]
+            stage_1 = PlayerLine(
+                10, 1, 30.0, dict.fromkeys(STATS, 1.0) | {"points": 20.0, "rebounds": 9.0}, 1.0
+            )
+            add_game(rows, day, [stage_1], averages, [], results, (5.0, 220.0, 4.0, 221.0, 2.0, 215.0))
+        verdicts = {verdict.what: verdict for verdict in gate_of(rows, {}).verdicts}
+        return verdicts["rebounds: no worse than stage 1"].passed
+
+    # Worse by half a percent of stage 1's miss passes; by 5 percent fails.
+    assert gate_with(8.995) is True
+    assert gate_with(8.95) is False

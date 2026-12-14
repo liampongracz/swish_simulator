@@ -40,7 +40,8 @@ season at stage 2.
 
 Step 2.6b's team's night and game's pace are built and sized at 0, as the simulated games are
 already as wide as the real misses. Garbage time's league adjustment, early exits and the minutes
-cap are built, and the stage 2 gate runs at the end of `swish backtest simulator`. Not built:
+cap are built, and the stage 2 gate runs at the end of `swish backtest simulator`, where it passes
+on a tenth of 2024-25 with each player anchored to stage 1's line. Not built:
 stage 3. The choices made are in [the simulator's shell](../../../docs/decisions/2026-12-11-the-simulators-shell.md),
 [the loop at league rates](../../../docs/decisions/2026-12-11-the-loop-at-league-rates.md),
 [stage 2 in the loop](../../../docs/decisions/2026-12-13-stage-2-in-the-loop.md),
