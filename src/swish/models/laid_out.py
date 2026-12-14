@@ -456,6 +456,7 @@ def rebound(
     offense: np.ndarray,
     defense: np.ndarray,
     more_offensive: np.ndarray | float | None = None,
+    leans: np.ndarray | None = None,
 ) -> np.ndarray:
     """The chance that each of the ten on the floor gets a rebounded miss, or a team: n by 12, the
     five on offense, the five on defense, the offense as a team and then the defense as a team.
@@ -464,11 +465,16 @@ def rebound(
     one number or one for each miss, as ``swish.models.crashing.more_offensive`` gives it. The
     chances of the offense's six are scaled together to it and the defense's six to the rest.
     Without it the players' shares stand alone.
+
+    ``leans`` is what is added to the log of each of the ten players' shares, n by 10, the five on
+    offense and then the five on defense, as a player's rebounding on the night moves it.
     """
+    players = np.column_stack([laid.offensive[offense], laid.defensive[defense]])
+    if leans is not None:
+        players = players * np.exp(leans)
     strengths = np.column_stack(
         [
-            laid.offensive[offense],
-            laid.defensive[defense],
+            players,
             np.full(len(offense), laid.team_offensive),
             np.full(len(offense), laid.team_defensive),
         ]

@@ -50,11 +50,14 @@ GARBAGE_TIME = "garbage_time"
 # The reconciliation (S5): each team's makes and the length of its chances moved, the same in every
 # game of a run, so that the run's scoring and pace land on a blend of its own and the team anchors'.
 RECONCILIATION = "reconciliation"
-# Step 2.6b's draws for each simulated game: the team's night, shared by a team's players, and the
-# game's pace, shared by both teams.
+# The players' anchor: each player's minutes and draws moved, the same in every game of a run, so that
+# what he does a game he enters lands on stage 1's line (his minutes and points on a blend of the two).
+ANCHOR = "anchor"
+# Step 2.6b's draws for each simulated game: the team's night, shared by a team's players, the
+# game's pace, shared by both teams, and each player's usage and rebounding on the night.
 NIGHTS = "nights"
 # What the backtest switches off one at a time, to see what each does.
-SWITCHES = (RECONCILIATION, NIGHTS, GAME_STATE, GARBAGE_TIME, *EVENTS)
+SWITCHES = (RECONCILIATION, ANCHOR, NIGHTS, GAME_STATE, GARBAGE_TIME, *EVENTS)
 LAYERS = (PLAYERS, *SWITCHES)
 
 

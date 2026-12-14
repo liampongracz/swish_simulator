@@ -11,9 +11,11 @@ line if he plays (``swish.models.player_lines``) beside stage 2's average over t
 he entered and what happened, and his chance of a double-double and of a triple-double
 (``swish.pricer.milestones``). ``gate_of`` then scores them:
 
-- **Beats stage 1:** for minutes and each statistic, the absolute miss of stage 2's average against
-  stage 1's line, with the game dates resampled. Stage 2 beats stage 1 where it is better in 95
-  percent of the resamples, the bar every kept feature is held to.
+- **No worse than stage 1:** for minutes and each statistic, the absolute miss of stage 2's average
+  against stage 1's line, with the game dates resampled. The design asks that stage 2 beat stage 1
+  here. Since each player is anchored to stage 1's line (``swish.simulator.anchor``) the bar is
+  that it is no worse: not worse in 95 percent of the resamples. How often it is better is shown
+  beside it.
 - **Ranges:** stage 2's share inside the middle 50 and 80 percent, within 3 points of 50% and 80%.
 - **No worse on margins and totals:** each game's simulated average against stage 1's projection,
   by the absolute miss. No worse is not worse in 95 percent of the resamples.
@@ -205,14 +207,14 @@ def gate_of(rows: GateRows, coverage: dict[str, tuple[int, int, int]]) -> Gate:
     for name in ("minutes", *STATS):
         compared = rows.lines[name].compared() if name in rows.lines else None
         if compared is None:
-            verdicts.append(Verdict(f"{name}: beats stage 1", "nothing to score", None))
+            verdicts.append(Verdict(f"{name}: no worse than stage 1", "nothing to score", None))
             continue
         verdicts.append(
             Verdict(
-                f"{name}: beats stage 1",
+                f"{name}: no worse than stage 1",
                 f"{compared.new:.3f} against {compared.old:.3f}, {compared.difference:+.3f} "
                 f"({compared.low:+.3f} to {compared.high:+.3f}), better in {compared.wins:.1%}",
-                compared.wins >= BEATS,
+                1 - compared.wins < BEATS,
             )
         )
     for name, (fifty, eighty, placed) in coverage.items():

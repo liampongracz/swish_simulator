@@ -55,7 +55,7 @@ the rosters and templates of a 10,000 run. A block draws which roster each game 
 """
 
 from collections.abc import Collection
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -68,7 +68,7 @@ from swish.models.closing import Closing, closing_for
 from swish.models.errors import RotationError
 from swish.models.exits import exit_rate
 from swish.models.foul_trouble import Trouble, from_foul, stand_ins, trouble_of
-from swish.models.rotation import TEMPLATES, Choices, choices_for, template_of, tonight
+from swish.models.rotation import TEMPLATES, Choices, Night, choices_for, template_of, tonight
 from swish.simulator import loop, seeds, stage1
 from swish.simulator.errors import SimulatorError
 from swish.simulator.output import Simulations
@@ -135,6 +135,13 @@ class Prepared:
     # The league's chance each second on the floor that a player leaves the game for good (B14). 0
     # draws no exit.
     exit_rate: float = 0.0
+    # The spread of a player's usage and of his rebounding on the night, as the standard deviation of
+    # the log of his usage strength and of his rebounding shares. 0 draws none.
+    usage_spread: float = 0.0
+    boards_spread: float = 0.0
+    # The minutes the players' anchor adds to each player's in tonight's templates, by team and
+    # place (``swish.simulator.anchor``). None adds none.
+    more_minutes: np.ndarray | None = None
     # What a set of players in uniform gives a team, worked out once for the run: its templates'
     # choices, its closing fives and its bench five, by team and set.
     choices: dict[tuple[int, tuple[bool, ...]], Choices] = field(default_factory=dict, compare=False)
@@ -219,6 +226,8 @@ def prepare(
         pace_spread=0.0 if NIGHTS in off or not players else config.game_pace_spread,
         caps=caps_of(context, roster),
         exit_rate=0.0 if EARLY_EXITS in off else exit_rate(context),
+        usage_spread=0.0 if NIGHTS in off or not players else config.usage_night_spread,
+        boards_spread=0.0 if NIGHTS in off or not players else config.rebounding_night_spread,
     )
 
 
@@ -366,10 +375,23 @@ def _choices(prepared: Prepared, team: int, in_uniform: tuple[bool, ...]) -> Cho
         stock = stock_rotation(context, team_id, dict(zip(ids, in_uniform, strict=True)))
         found = choices_for(context, team_id, ids, in_uniform, most=TEMPLATES, borrowed=[stock])
         prepared.stocked.add(team_id)
+    if prepared.more_minutes is not None:
+        found = replace(found, night=_moved(found.night, ids, prepared.more_minutes[team]))
     prepared.choices[key] = found
     prepared.closings[key] = closing_for(context, team_id, ids, in_uniform)
     prepared.benches[key] = bench_five(context, team_id, ids, in_uniform)
     return found
+
+
+def _moved(night: Night, ids: tuple[int, ...], more: np.ndarray) -> Night:
+    """Tonight's night with the anchor's minutes added to each player's, by his place in ``ids``,
+    each held between 0 and his ceiling."""
+    minutes = dict(night.minutes)
+    for place, player_id in enumerate(ids):
+        if player_id in minutes and more[place] != 0:
+            moved = minutes[player_id] + float(more[place])
+            minutes[player_id] = min(max(moved, 0.0), night.ceilings.get(player_id, moved))
+    return replace(night, minutes=minutes)
 
 
 def _template(
@@ -458,9 +480,20 @@ def nights_of(prepared: Prepared, games: int, seed: int, block: int) -> Nights:
     if prepared.exit_rate > 0:
         drawn_exits = seeds.stream(seed, block, seeds.EXITS)
         exits = drawn_exits.exponential(1 / prepared.exit_rate, active.shape)
+    # Multipliers whose average is 1, so a player's average strength and shares don't move.
+    usage, boards = None, None
+    if prepared.usage_spread > 0:
+        spread = prepared.usage_spread
+        usage = seeds.stream(seed, block, seeds.USAGE).standard_normal(active.shape) * spread - spread**2 / 2
+    if prepared.boards_spread > 0:
+        spread = prepared.boards_spread
+        boards = (
+            seeds.stream(seed, block, seeds.BOARDS).standard_normal(active.shape) * spread - spread**2 / 2
+        )
     return Nights(
-        active, teams, prepared.benching, prepared.trouble, empties, makes, paces, prepared.caps, exits
-    )
+        active, teams, prepared.benching, prepared.trouble, empties, makes, paces, prepared.caps, exits,
+        usage, boards,
+    )  # fmt: skip
 
 
 def draw(prepared: Prepared, games: int, seed: int, block: int, *, traced: int = 0) -> Simulations:

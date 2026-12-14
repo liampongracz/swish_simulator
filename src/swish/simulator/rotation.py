@@ -180,7 +180,10 @@ class Nights:
     by hand (B12): once he has played them he is done for the night. Infinite for a player with no
     cap, and None where nobody has one. ``exits`` is the same by game, team and place, drawn before
     the tip from the league's chance each minute of leaving early (B14): the seconds on the floor
-    after which a player leaves the game for good. None where no exit is drawn."""
+    after which a player leaves the game for good. None where no exit is drawn. ``usage`` is by
+    game, team and place too: what is added to the log of each player's usage strength for the
+    night, so he has more or less of the ball than his rate says. ``boards`` is the same for his
+    rebounding shares. Either is None where none is drawn."""
 
     active: np.ndarray
     teams: tuple[TeamNights, TeamNights]
@@ -191,6 +194,8 @@ class Nights:
     paces: np.ndarray | None = None
     caps: np.ndarray | None = None
     exits: np.ndarray | None = None
+    usage: np.ndarray | None = None
+    boards: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         if self.active.ndim != 3 or self.active.shape[1] != 2:
@@ -218,6 +223,10 @@ class Nights:
             raise SimulatorError("A minutes cap is by team and place.")
         if self.exits is not None and self.exits.shape != self.active.shape:
             raise SimulatorError("An early exit is drawn for each game, team and place.")
+        if self.usage is not None and self.usage.shape != self.active.shape:
+            raise SimulatorError("A player's usage on the night is drawn for each game, team and place.")
+        if self.boards is not None and self.boards.shape != self.active.shape:
+            raise SimulatorError("A player's rebounding on the night is drawn for each game, team and place.")
 
     @property
     def games(self) -> int:

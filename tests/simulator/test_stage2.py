@@ -24,6 +24,7 @@ from swish.simulator.output import Simulations
 from swish.simulator.players import Players, ids_of, players_of
 from swish.simulator.rates import stand_in
 from swish.simulator.record import (
+    ANCHOR,
     BENCHING,
     DRAWN,
     EARLY_EXITS,
@@ -667,3 +668,70 @@ def test_a_teams_night_widens_its_scoring_and_the_games_pace_moves_both_teams_to
     assert link[1] > link[0] + 0.1
     # Switched off, a run draws neither.
     assert played_with(wide, layers_off=(NIGHTS,)).digest() == calm.digest()
+
+
+# A player's usage on the night.
+
+
+def test_a_players_usage_on_the_night_is_drawn_for_each_game_when_the_settings_size_it() -> None:
+    context = stage_2_context()
+    plain = stage2.prepare(context, CONFIG, stand_in())
+    assert plain.usage_spread == 0.0 and stage2.nights_of(plain, 50, SEED, 0).usage is None
+    sized = CONFIG.model_copy(update={"usage_night_spread": 0.2})
+    prepared = stage2.prepare(context, sized, stand_in())
+    drawn = stage2.nights_of(prepared, 2000, SEED, 0)
+    assert drawn.usage is not None and drawn.usage.shape == drawn.active.shape
+    assert float(drawn.usage.std()) == pytest.approx(0.2, rel=0.05)
+    # A multiplier whose average is 1.
+    assert float(np.exp(drawn.usage).mean()) == pytest.approx(1.0, abs=0.01)
+    assert stage2.prepare(context, sized, stand_in(), off=(NIGHTS,)).usage_spread == 0.0
+
+
+def test_a_players_rebounding_on_the_night_is_drawn_apart_from_his_usage() -> None:
+    context = stage_2_context()
+    plain = stage2.prepare(context, CONFIG, stand_in())
+    assert plain.boards_spread == 0.0 and stage2.nights_of(plain, 50, SEED, 0).boards is None
+    sized = CONFIG.model_copy(update={"usage_night_spread": 0.2, "rebounding_night_spread": 0.3})
+    drawn = stage2.nights_of(stage2.prepare(context, sized, stand_in()), 2000, SEED, 0)
+    assert drawn.boards is not None and drawn.usage is not None
+    assert drawn.boards.shape == drawn.active.shape
+    assert float(drawn.boards.std()) == pytest.approx(0.3, rel=0.05)
+    assert float(np.exp(drawn.boards).mean()) == pytest.approx(1.0, abs=0.01)
+    # Two draws of their own, nearly unrelated.
+    assert abs(float(np.corrcoef(drawn.boards.ravel(), drawn.usage.ravel())[0, 1])) < 0.05
+    assert stage2.prepare(context, sized, stand_in(), off=(NIGHTS,)).boards_spread == 0.0
+
+
+def test_a_players_rebounding_on_the_night_widens_his_rebounds() -> None:
+    plain = SMALL.model_copy(update={"sims": 600, "reconcile_sims": 100})
+    wide = plain.model_copy(update={"rebounding_night_spread": 0.6})
+    context = stage_2_context()
+
+    def played_with(config: Any) -> Simulations:
+        made = simulate(context, RunSettings(stage=2, layers_off=(ANCHOR,)), config, league=stand_in())
+        assert made.record.checks_passed, made.record.checks
+        return made.simulations
+
+    calm, nightly = played_with(plain), played_with(wide)
+    boards = [(sims.stat("oreb") + sims.stat("dreb"))[:, HOME, 0].astype(float) for sims in (calm, nightly)]
+    assert boards[1].std() > 1.1 * boards[0].std()
+    assert boards[1].mean() == pytest.approx(boards[0].mean(), rel=0.1)
+
+
+def test_a_players_usage_on_the_night_widens_his_points_and_leaves_the_teams() -> None:
+    plain = SMALL.model_copy(update={"sims": 600, "reconcile_sims": 100})
+    wide = plain.model_copy(update={"usage_night_spread": 0.5})
+    context = stage_2_context()
+
+    def played_with(config: Any) -> Simulations:
+        made = simulate(context, RunSettings(stage=2, layers_off=(ANCHOR,)), config, league=stand_in())
+        assert made.record.checks_passed, made.record.checks
+        return made.simulations
+
+    calm, nightly = played_with(plain), played_with(wide)
+    # The home team's first player, who plays every game.
+    points = [sims.stat("points")[:, HOME, 0].astype(float) for sims in (calm, nightly)]
+    assert points[1].std() > 1.1 * points[0].std()
+    assert points[1].mean() == pytest.approx(points[0].mean(), rel=0.1)
+    team = [float(sims.points[:, HOME].std()) for sims in (calm, nightly)]
+    assert team[1] == pytest.approx(team[0], rel=0.1)

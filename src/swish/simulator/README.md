@@ -48,7 +48,8 @@ stage 3. The choices made are in [the simulator's shell](../../../docs/decisions
 [garbage time](../../../docs/decisions/2026-12-13-garbage-time.md),
 [fatigue and early exits](../../../docs/decisions/2026-12-13-fatigue-and-early-exits.md),
 [the stage 2 gate](../../../docs/decisions/2026-12-13-the-stage-2-gate.md),
-[the reconciliation](../../../docs/decisions/2026-12-13-the-reconciliation.md) and
+[the reconciliation](../../../docs/decisions/2026-12-13-the-reconciliation.md),
+[the players' anchor](../../../docs/decisions/2026-12-14-the-players-anchor.md) and
 [the team's night and the game's pace](../../../docs/decisions/2026-12-13-the-teams-night-and-the-games-pace.md).
 
 ## How it works
@@ -90,6 +91,18 @@ keep(runtime.paths, run.simulations, run.record)  # data/<env>/runs/<game>/<run>
   stretches (H1's garbage time) is added to the log odds of every attempt going in and multiplies
   the length of every chance, until either team's regulars come back. It is the layer
   `garbage_time`, which a run can switch off.
+- **Each player is anchored to stage 1's line.** Before the reconciliation, a pilot of the run's
+  games says what each player does in a game he enters, and his minutes in tonight's templates and
+  his draws are moved, the same in every game of the run, so that he does what stage 1 says
+  instead: his minutes and his share of his team's points on a blend of the two, his shares of its
+  rebounds, assists and steals, his team's steals by the other team's stolen turnovers, and his
+  threes, turnovers and blocks outright (`anchor.py`). After the reconciliation a third pilot,
+  played with everything in, moves each player the rest of the way. It is the layer `anchor`,
+  which a run can switch off.
+- **A player's night.** Each player's usage strength and rebounding shares are multiplied, for
+  each simulated game, by a draw whose log has a spread of `usage_night_spread` and
+  `rebounding_night_spread` and whose average is 1, which widens his points and rebounds without
+  moving his team's (`stage2.nights_of`). They switch off with the team's night (`nights`).
 - **A team with no rotation of its own** in this season and last is given a stock one (its
   starters spelled by the next five), fitted to its players' minutes, and the run's record names it.
 - **A chance is drawn in the Possession model tab's order:** how long it takes, who ends it,
@@ -121,6 +134,7 @@ keep(runtime.paths, run.simulations, run.record)  # data/<env>/runs/<game>/<run>
 | `rotation.py` | `Roster`, `Plan`, a plan from a real game's stints, a made-up plan for tests and timing, and `Nights`, the rotations drawn before the tip |
 | `players.py` | `Players`: every number the players' draws of a chance read, laid out by place for both teams |
 | `stage2.py` | Stage 2 from a game's context: who is in uniform, the templates, closing fives and benches, and the stock rotation |
+| `anchor.py` | The players' anchor: `lines_of` reads stage 1's minutes and line a game for each player, `pilot_of` what a pilot gave him, `anchors_of` how far his minutes move and the number each of his draws is multiplied by, `refined` the rest of the way from a second pilot, and `anchored` the draws with them applied |
 | `loop.py` | One block of games played chance by chance, with the trace of the games asked for |
 | `output.py` | `Simulations`: the arrays every stage hands over, and how blocks are joined |
 | `checks.py` | The six rules checked in every simulated game |

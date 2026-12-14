@@ -3452,9 +3452,9 @@ def _gate(walked: Simulated) -> None:
     gate = gate_of(walked.gate, {name: (one[0], one[1], one[2]) for name, one in coverage.items()})
     typer.echo("")
     typer.echo(
-        "The stage 2 gate: stage 2 beats stage 1 on each absolute miss in 95% of resamples of the dates,\n"
-        "its ranges hold within 3 points of 50% and 80%, and its margins and totals are no worse than\n"
-        "stage 1's (worse in under 95% of resamples). Lower is better."
+        "The stage 2 gate: stage 2's players, anchored to stage 1's lines, are no worse than stage 1 on\n"
+        "each absolute miss, its margins and totals are no worse (worse in under 95% of resamples of the\n"
+        "dates), and its ranges hold within 3 points of 50% and 80%. Lower is better."
     )
     for verdict in gate.verdicts:
         mark = {True: "pass", False: "FAIL", None: "--"}[verdict.passed]

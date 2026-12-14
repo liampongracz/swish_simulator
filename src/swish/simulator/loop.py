@@ -709,7 +709,9 @@ class _Block:
         keeps = trip & (drawn[:, _P_KEEPS] < league.trip_keeps)
 
         # Who ends it: one of the five, or the team with a turnover.
-        ender = _choose(laid_out.who_ends(laid, five), drawn[:, _P_WHO])
+        usage = self.nights.usage if self.nights is not None else None
+        leans = usage[games[:, None], offense[:, None], attackers] if usage is not None else None
+        ender = _choose(laid_out.who_ends(laid, five, leans), drawn[:, _P_WHO])
         played = still & ~trip
         team_turnover = played & (ender == ON_THE_FLOOR)
         seat = np.where(trip, drawer, np.minimum(ender, ON_THE_FLOOR - 1))
@@ -799,7 +801,19 @@ class _Block:
         # falls to a side as the league's do, and to one of its five by his share.
         from_the_line = last_missed & ~keeps
         loose = missed | from_the_line
-        shares = laid_out.rebound(laid, five, against, players.more_offensive[offense])
+        boards = self.nights.boards if self.nights is not None else None
+        on_the_boards = (
+            np.concatenate(
+                [
+                    boards[games[:, None], offense[:, None], attackers],
+                    boards[games[:, None], defense[:, None], defenders],
+                ],
+                axis=1,
+            )
+            if boards is not None
+            else None
+        )
+        shares = laid_out.rebound(laid, five, against, players.more_offensive[offense], on_the_boards)
         got = _choose(shares, drawn[:, _P_REBOUNDER])
         dead = self.dead[zone]
         fell = np.select(

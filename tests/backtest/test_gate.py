@@ -25,9 +25,10 @@ def test_stage_2_nearer_what_happened_passes_and_a_range_far_off_fails() -> None
     rows = GateRows()
     for at in range(40):
         day = DAY + timedelta(days=at)
-        # The player plays 30 minutes and scores 20 with 10 rebounds. Stage 1 said 24 and 12, stage
-        # 2 said 29 and 19 and gives him a double-double three times in five.
-        averages = {(10, 1): (29.0, dict.fromkeys(STATS, 1.0) | {"points": 19.0})}
+        # The player plays 30 minutes and scores 20 with 10 rebounds. Stage 1 said 24 and 12, and 1
+        # rebound, stage 2 said 29 and 19, and none, and gives him a double-double three times in
+        # five.
+        averages = {(10, 1): (29.0, dict.fromkeys(STATS, 1.0) | {"points": 19.0, "rebounds": 0.0})}
         chances = [Milestone(10, 1, 0.6, 0.01, 100)]
         results = [("g", 10, 1, 1800, 20, 10, 1, 1, 1, 1, 1)]
         add_game(
@@ -36,8 +37,9 @@ def test_stage_2_nearer_what_happened_passes_and_a_range_far_off_fails() -> None
     coverage = {"minutes": (20, 32, 40), "points": (10, 32, 40)}
     gate = gate_of(rows, coverage)
     shown = {verdict.what: verdict for verdict in gate.verdicts}
-    assert shown["minutes: beats stage 1"].passed is True
-    assert shown["points: beats stage 1"].passed is True
+    assert shown["minutes: no worse than stage 1"].passed is True
+    assert shown["points: no worse than stage 1"].passed is True
+    assert shown["rebounds: no worse than stage 1"].passed is False
     assert shown["minutes: ranges"].passed is True
     assert shown["points: ranges"].passed is False
     assert shown["margin: no worse than stage 1"].passed is True

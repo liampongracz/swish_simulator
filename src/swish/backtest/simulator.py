@@ -60,6 +60,7 @@ from swish.simulator import RunSettings, Simulations, simulate
 from swish.simulator.league import FIGURES, box_scores, box_totals, count_rates, games_of, totals_of
 from swish.simulator.rates import LeagueRates
 from swish.simulator.record import (
+    ANCHOR,
     BACKTEST,
     BENCHING,
     CLOSING,
@@ -91,6 +92,7 @@ def event_words(config: SimulatorSettings) -> dict[str, str]:
     nights = {NIGHTS: "No nights"} if config.team_night_spread > 0 or config.game_pace_spread > 0 else {}
     return {
         RECONCILIATION: "No reconcile",
+        ANCHOR: "No anchor",
         **nights,
         GAME_STATE: "No state",
         GARBAGE_TIME: "No garbage",

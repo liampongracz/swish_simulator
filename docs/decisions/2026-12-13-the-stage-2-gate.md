@@ -23,7 +23,7 @@ prop log loss against the closing line, are no worse than stage 1."
   its absolute miss of what he did, for minutes and the seven statistics stage 1 projects (points,
   rebounds, assists, threes, steals, blocks and turnovers), over the players who played.
 - **"Beats" is the bar every feature is held to:** better in 95 percent of the resamples of the
-  dates (`BEATS`).
+  dates (`BEATS`). Since replaced for the averages by "no worse", below.
 - **The ranges** are stage 2's: the share of what happened inside the middle 50 and 80 percent of a
   player's simulated games, which the season check already counts (with a uniform share of ties),
   within 3 points of 50% and 80% (`COVERAGE_TOLERANCE`). Stage 1's ranges aren't held to it.
@@ -96,6 +96,26 @@ Of the minutes, 10.1% fell below the middle 80 and 10.8% above it.
   75. Triple-doubles are too few to say much: 0.039 against 0.043, better in 70.0%, 86.7% and 63.1%
   of resamples.
 
+## Since: the players' anchor, and "no worse" on the averages
+
+Liam chose, on 2026-12-14, to anchor each player's simulated line to stage 1's and to hold the
+averages to no worse than stage 1 in place of "beats": a statistic fails only where stage 2's
+absolute miss is the larger in 95 percent of the resamples, and how often it is the smaller is
+shown beside it. What the anchor is, and what it did on these games, is in
+[the players' anchor](2026-12-14-the-players-anchor.md). The ranges, the margins and totals, and
+the double-doubles are held and scored as above.
+
+On the same 124 games played 10,000 times each, as the live run plays them, the gate still doesn't
+pass, narrowly. Every average is within 1 percent of stage 1's, and minutes, points and assists
+are the better. Blocks are worse by 0.004 a game in 95 percent of the resamples of two stretches,
+threes and steals in one, and two ranges miss by under 1.5 points in one stretch each. Pooled,
+every range holds within 3 points, the margins and totals are no worse, and the double-doubles keep
+their gain (0.178 against 0.268).
+
 ## To run
 
-    swish backtest simulator --from 2024-10-22 --to 2025-04-13 --every 10 --no-events
+    swish backtest simulator --from 2024-10-22 --to 2025-04-13 --every 10 --no-events --sims 1000
+
+The run's 100 simulated games a game by default add their own noise to each player's average,
+which the absolute miss counts against stage 2; 1,000 costs about a third more time, as the run's
+three pilots are 1,000 games each whatever the number asked for.
