@@ -49,20 +49,25 @@ import numpy as np
 
 from swish.backtest import queries
 from swish.backtest.errors import BacktestError
+from swish.backtest.gate import GateRows, add_game
 from swish.backtest.walk import HOLDOUT_SEASON, cutoff_of
 from swish.common import SimulatorSettings, SwishError
-from swish.features import Registry, context_from
+from swish.features import Context, Registry, context_from
 from swish.features.known import Known
-from swish.models import player_minutes, team_scores
+from swish.models import player_lines, player_minutes, team_scores
+from swish.pricer.milestones import milestone_chances
 from swish.simulator import RunSettings, Simulations, simulate
 from swish.simulator.league import FIGURES, box_scores, box_totals, count_rates, games_of, totals_of
 from swish.simulator.rates import LeagueRates
 from swish.simulator.record import (
+    ANCHOR,
     BACKTEST,
     BENCHING,
     CLOSING,
+    EARLY_EXITS,
     FOUL_TROUBLE,
     GAME_STATE,
+    GARBAGE_TIME,
     NIGHTS,
     RECONCILIATION,
     SWITCHES,
@@ -87,11 +92,14 @@ def event_words(config: SimulatorSettings) -> dict[str, str]:
     nights = {NIGHTS: "No nights"} if config.team_night_spread > 0 or config.game_pace_spread > 0 else {}
     return {
         RECONCILIATION: "No reconcile",
+        ANCHOR: "No anchor",
         **nights,
         GAME_STATE: "No state",
+        GARBAGE_TIME: "No garbage",
         CLOSING: "No closing",
         BENCHING: "No benching",
         FOUL_TROUBLE: fouls,
+        EARLY_EXITS: "No exits",
     }
 
 
@@ -169,6 +177,9 @@ class Simulated:
     )
     coverage: dict[str, list[int]] = field(default_factory=lambda: {stat: [0, 0, 0] for stat in COVERED})
     minutes_coverage: list[int] = field(default_factory=lambda: [0, 0, 0])
+    # How many players' real minutes fell below the middle 80 percent of the simulated ones, and how
+    # many above it: early exits (B14) fill in the low end.
+    minutes_tails: list[int] = field(default_factory=lambda: [0, 0])
     margins: list[tuple[float, float, float]] = field(default_factory=list)
     totals: list[tuple[float, float, float]] = field(default_factory=list)
     spreads: dict[str, tuple[list[float], list[float]]] = field(
@@ -206,6 +217,8 @@ class Simulated:
     # for each 100 possessions and the possessions a team has.
     reconciled: list[dict[str, Any]] = field(default_factory=list)
     stocked: int = 0
+    # What the stage 2 gate scores (``swish.backtest.gate``).
+    gate: GateRows = field(default_factory=GateRows)
     skipped: Counter[str] = field(default_factory=Counter)
     first_skip: dict[str, str] = field(default_factory=dict)
 
@@ -531,6 +544,8 @@ def score_game(
         inside = in_middle(where)
         held = simulated.minutes_coverage
         held[0], held[1], held[2] = held[0] + inside[0], held[1] + inside[1], held[2] + 1
+        tails = simulated.minutes_tails
+        tails[0], tails[1] = tails[0] + (where < 0.1), tails[1] + (where >= 0.9)
         for stat, count in zip(COVERED, counts, strict=True):
             if count is None:
                 continue
@@ -685,6 +700,8 @@ def walk_simulator(
                         (scores.margin, scores.total) if scores is not None else None,
                         random,
                     )
+                    gated(simulated.gate, game_date, context, made.simulations, lines.get(game_id, []),
+                          boxes.get(game_id, []))  # fmt: skip
                     written = made.record.checks.get("reconciliation")
                     if isinstance(written, dict):
                         forecasts = reconciled_row(game_date, written, boxes.get(game_id, []))
@@ -713,6 +730,50 @@ def walk_simulator(
                         progress(done, len(chosen))
     simulated.seconds = time.perf_counter() - began
     return simulated
+
+
+def gated(
+    rows: GateRows,
+    day: date,
+    context: Context,
+    sims: Simulations,
+    results: Sequence[tuple],
+    box: Sequence[tuple],
+) -> None:
+    """Add one game to what the stage 2 gate scores: stage 1's lines and scores, stage 2's averages
+    over the simulated games each player entered, his double-double and triple-double chances, and
+    what happened."""
+    roster = sims.roster
+    seconds = sims.stat("seconds").astype(float)
+    averages: dict[tuple[int, int], tuple[float, dict[str, float]]] = {}
+    for team, team_id in enumerate(roster.team_ids):
+        for place, player_id in enumerate(roster.player_ids[team]):
+            entered = seconds[:, team, place] > 0
+            if not player_id or entered.sum() < LEAST_GAMES:
+                continue
+            counts = {
+                stat: float(
+                    sum(
+                        sims.stat(name)[entered, team, place].astype(float) for name in _SIMULATED_OF[stat]
+                    ).mean()
+                )
+                for stat in COVERED
+            }
+            minutes = float(seconds[entered, team, place].mean()) / 60
+            averages[int(team_id), int(player_id)] = (minutes, counts)
+    real = {bool(is_home): float(line[0] or 0) for _, _, is_home, _, *line in box}
+    scores = team_scores(context)
+    both = None
+    if len(real) == 2 and scores is not None:
+        both = (
+            real[True] - real[False],
+            real[True] + real[False],
+            float(sims.margin.mean()),
+            float(sims.total.mean()),
+            scores.margin,
+            scores.total,
+        )
+    add_game(rows, day, player_lines(context), averages, milestone_chances(sims), results, both)
 
 
 def _plan_of(one: Any) -> tuple[np.ndarray, list[int]] | None:

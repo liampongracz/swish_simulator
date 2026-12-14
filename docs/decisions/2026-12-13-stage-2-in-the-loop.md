@@ -252,8 +252,11 @@ the simulated ones under every switch: [the game state](2026-12-13-the-game-stat
   anchors. See [the reconciliation](2026-12-13-the-reconciliation.md).
 - **Garbage time's league adjustment** to every draw once both benches are emptied, which the design
   names, isn't built.
-- **A minutes cap** entered by hand (B12) is in the budgets the templates are fitted to, and isn't
-  enforced step by step.
+- **A minutes cap** entered by hand (B12) is in the budgets the templates are fitted to, and is
+  now enforced step by step too: once a player has played his cap he is done for the night, as one
+  who has fouled out, and his first stand-in takes his place. So foul trouble, a closing five or
+  overtime can't take him past it. `Nights.caps` holds each player's cap in seconds, from
+  `stage2.caps_of`.
 
 ## Draws and streams
 

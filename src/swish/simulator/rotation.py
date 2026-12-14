@@ -174,7 +174,16 @@ class Nights:
 
     ``makes`` and ``paces`` are step 2.6b's draws: by game and team, what the team's night adds to
     the log odds of each of its attempts going in, and by game, what the game's pace multiplies the
-    length of every chance by. None where a run draws neither, and then they move nothing."""
+    length of every chance by. None where a run draws neither, and then they move nothing.
+
+    ``caps`` is, by team and place, the most seconds a player may play, from a minutes cap entered
+    by hand (B12): once he has played them he is done for the night. Infinite for a player with no
+    cap, and None where nobody has one. ``exits`` is the same by game, team and place, drawn before
+    the tip from the league's chance each minute of leaving early (B14): the seconds on the floor
+    after which a player leaves the game for good. None where no exit is drawn. ``usage`` is by
+    game, team and place too: what is added to the log of each player's usage strength for the
+    night, so he has more or less of the ball than his rate says. ``boards`` is the same for his
+    rebounding shares. Either is None where none is drawn."""
 
     active: np.ndarray
     teams: tuple[TeamNights, TeamNights]
@@ -183,6 +192,10 @@ class Nights:
     empties: np.ndarray | None = None
     makes: np.ndarray | None = None
     paces: np.ndarray | None = None
+    caps: np.ndarray | None = None
+    exits: np.ndarray | None = None
+    usage: np.ndarray | None = None
+    boards: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         if self.active.ndim != 3 or self.active.shape[1] != 2:
@@ -206,6 +219,14 @@ class Nights:
             raise SimulatorError("A team's night is drawn for each game and team.")
         if self.paces is not None and self.paces.shape != (games,):
             raise SimulatorError("A game's pace is drawn for each game.")
+        if self.caps is not None and self.caps.shape != self.active.shape[1:]:
+            raise SimulatorError("A minutes cap is by team and place.")
+        if self.exits is not None and self.exits.shape != self.active.shape:
+            raise SimulatorError("An early exit is drawn for each game, team and place.")
+        if self.usage is not None and self.usage.shape != self.active.shape:
+            raise SimulatorError("A player's usage on the night is drawn for each game, team and place.")
+        if self.boards is not None and self.boards.shape != self.active.shape:
+            raise SimulatorError("A player's rebounding on the night is drawn for each game, team and place.")
 
     @property
     def games(self) -> int:

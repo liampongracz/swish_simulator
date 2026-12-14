@@ -15,6 +15,13 @@ possessions, which makes every row's expected loss the same.
 
 What was expected and what happened are also shown by the margin of the team with the ball, before
 the fourth quarter and in it.
+
+**Garbage time** is scored apart: the game's stints from where both benches were emptied, as the
+feature marks it (``swish.features.game_state.both_emptied``), each team's regulars counted over the
+games walked before. Each row is set against the ten players with the game state, as above, and the
+same with garbage time's points added, by the same squared miss. Garbage time's seconds for each
+possession, over those of the same games' every stint, are set beside the feature's pace.
+Garbage time is in docs/decisions/2026-12-13-garbage-time.md.
 """
 
 from collections import defaultdict
@@ -35,9 +42,18 @@ from swish.common import FeaturesSettings
 from swish.common.clock import EASTERN
 from swish.features import Context, Registry, context_from
 from swish.features.arithmetic import REGULATION_SECONDS
-from swish.features.game_state import BANDS, band_of, observed_of, per_point_name
+from swish.features.game_state import (
+    BANDS,
+    band_of,
+    both_emptied,
+    in_garbage_time,
+    observed_of,
+    per_point_name,
+    seconds_a_possession,
+)
 from swish.features.known import Known
 from swish.features.offense import garbage_time_rule
+from swish.features.rotations import Regulars
 from swish.features.team_strength import Impact
 
 FEATURES = ("I3", "H1")
@@ -59,13 +75,16 @@ def game_state_registry(features: FeaturesSettings) -> Registry:
 @dataclass(frozen=True)
 class Stated:
     """What a game's context says: each player's offense and defense, the constant and home edge
-    beyond them, and each band's slope, 0 where the feature gave none, with the margin cap."""
+    beyond them, and each band's slope, 0 where the feature gave none, with the margin cap, and
+    garbage time's points and pace, None where it gave none."""
 
     impact: Impact
     constant: float
     home: float
     slopes: np.ndarray
     cap: float
+    garbage: float | None = None
+    garbage_pace: float | None = None
 
 
 def stated_of(context: Context) -> Stated | None:
@@ -89,6 +108,8 @@ def stated_of(context: Context) -> Stated | None:
         home,
         np.array([0.0 if slope is None else slope for slope in slopes]),
         cap,
+        context.number("H1", "garbage_time_points"),
+        context.number("H1", "garbage_time_pace"),
     )
 
 
@@ -99,12 +120,23 @@ class GameStated:
     each 100 possessions, by the clock and the margin's band, counted in possessions: ``teams``
     with the game state and ``league`` without. ``slopes`` are the latest context's, by band.
 
+    ``garbage`` has garbage time's rows' losses with its points under ``players`` and with the game
+    state alone under ``league``, from games whose context has garbage time. ``garbage_seconds``
+    holds garbage time's seconds and possessions, and every stint's of the same games.
+    ``garbage_now`` is the latest context's points and pace, and ``garbage_games`` counts the games
+    whose two benches were emptied.
+
     ``games`` counts the games walked, ``without_numbers`` those whose context had no game state
     and ``without_stints`` those with no stint loaded.
     """
 
     run: str
     draw: Draw = field(default_factory=Draw)
+    garbage: Draw = field(default_factory=Draw)
+    garbage_seconds: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0, 0.0])
+    garbage_now: tuple[float, float] | None = None
+    garbage_games: int = 0
+    regulars: Regulars = field(default_factory=Regulars)
     by: defaultdict[tuple[int, int], Against] = field(default_factory=lambda: defaultdict(Against))
     slopes: dict[str, float] = field(default_factory=dict)
     games: int = 0
@@ -133,6 +165,31 @@ def score_stints(scored: GameStated, day: date, stated: Stated, rows: Sequence[t
             float(beyond * possessions),
             possessions,
         )
+
+
+def score_garbage(scored: GameStated, day: date, stated: Stated, rows: Sequence[tuple[Any, ...]]) -> None:
+    """Score one game's garbage time, from its stints as ``EVERY_STINT_PLAYED`` gives them. The
+    game's fives are added to each team's regulars either way."""
+    starts = both_emptied(rows, scored.regulars)
+    if not starts or stated.garbage is None or stated.garbage_pace is None:
+        return
+    scored.garbage_games += 1
+    late = [row for row in rows if float(row[10]) > starts[row[0]]]
+    held = scored.garbage_seconds
+    for at, part in enumerate((late, rows)):
+        seconds, possessions = seconds_a_possession(part)
+        held[2 * at] += seconds
+        held[2 * at + 1] += possessions
+    observed = observed_of(stated.impact, in_garbage_time(rows, starts))
+    capped = np.clip(observed.margins, -stated.cap, stated.cap)
+    state = stated.constant + stated.home * observed.home + stated.slopes[band_of(observed.seconds)] * capped
+    for without, beyond, weight in zip(state, observed.beyond, observed.weights, strict=True):
+        scored.garbage.add_losses(
+            day,
+            float(weight * (beyond - without - stated.garbage) ** 2),
+            float(weight * (beyond - without) ** 2),
+        )
+    scored.garbage_now = (stated.garbage, stated.garbage_pace)
 
 
 def walk_game_state(
@@ -179,9 +236,20 @@ def walk_game_state(
         after = datetime.combine(game_date + timedelta(days=1), _READ_AT, tzinfo=EASTERN)
         with Known(db, after) as known:
             stints = known.rows(queries.STINTS_PLAYED, [games, *garbage_time_rule(), REGULATION_SECONDS])
+            every = known.rows(queries.EVERY_STINT_PLAYED, [games, REGULATION_SECONDS])
         of_game: defaultdict[str, list[tuple[Any, ...]]] = defaultdict(list)
         for row in stints:
             of_game[row[0]].append(row)
+        every_of: dict[str, list[tuple[Any, ...]]] = {}
+        for row in every:
+            every_of.setdefault(row[0], []).append(row)
+        # In the order they were played, so each team's regulars are counted over its games before.
+        for game_id, rows in every_of.items():
+            stated = stated_of(contexts[game_id])
+            if stated is not None:
+                score_garbage(scored, game_date, stated, rows)
+            else:
+                both_emptied(rows, scored.regulars)
         for game_id in games:
             stated = stated_of(contexts[game_id])
             if stated is None:

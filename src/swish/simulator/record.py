@@ -37,20 +37,27 @@ ROSTER_MODES = (DRAWN, ACTUAL_ROSTER, ACTUAL_MINUTES, ACTUAL_ROTATION)
 # which is what step S2's replays play at.
 PLAYERS = "players"
 # The game's events that change a team's rotation at stage 2, each of which a run can switch off: a
-# close finish played by the closing five, a bench emptied in a blowout, and a player sat for his
-# fouls. Fouling out is a rule of the game and is never switched off.
-CLOSING, BENCHING, FOUL_TROUBLE = "closing", "benching", "foul_trouble"
-EVENTS = (CLOSING, BENCHING, FOUL_TROUBLE)
+# close finish played by the closing five, a bench emptied in a blowout, a player sat for his
+# fouls, and a player who leaves the game for good early (B14). Fouling out is a rule of the game
+# and is never switched off.
+CLOSING, BENCHING, FOUL_TROUBLE, EARLY_EXITS = "closing", "benching", "foul_trouble", "early_exits"
+EVENTS = (CLOSING, BENCHING, FOUL_TROUBLE, EARLY_EXITS)
 # The game state (H1, H2): the margin and the time left moving the makes of the team with the ball.
 GAME_STATE = "game_state"
+# Garbage time (H1): once both benches are emptied, every attempt's makes and every chance's length
+# moved by the league's adjustment for those stretches.
+GARBAGE_TIME = "garbage_time"
 # The reconciliation (S5): each team's makes and the length of its chances moved, the same in every
 # game of a run, so that the run's scoring and pace land on a blend of its own and the team anchors'.
 RECONCILIATION = "reconciliation"
-# Step 2.6b's draws for each simulated game: the team's night, shared by a team's players, and the
-# game's pace, shared by both teams.
+# The players' anchor: each player's minutes and draws moved, the same in every game of a run, so that
+# what he does a game he enters lands on stage 1's line (his minutes and points on a blend of the two).
+ANCHOR = "anchor"
+# Step 2.6b's draws for each simulated game: the team's night, shared by a team's players, the
+# game's pace, shared by both teams, and each player's usage and rebounding on the night.
 NIGHTS = "nights"
 # What the backtest switches off one at a time, to see what each does.
-SWITCHES = (RECONCILIATION, NIGHTS, GAME_STATE, *EVENTS)
+SWITCHES = (RECONCILIATION, ANCHOR, NIGHTS, GAME_STATE, GARBAGE_TIME, *EVENTS)
 LAYERS = (PLAYERS, *SWITCHES)
 
 

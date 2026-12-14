@@ -24,7 +24,7 @@
 # only words does not. `swish features registry` shows the ID this file makes.
 
 # What changed from the registry before. It is written beside the feature set in model.feature_sets.
-description = "Step 2.6a added, at stage 2: other fouls drawn (C6), each player's fouls not on a shot drawn over his team's chances while he was on the floor, with the league's such fouls for each chance, the share of chances that end at the line with no shooting foul and the share that end with the offense's own foul. D7 gained its other half, the fouls not on a shot a player is charged with, which raised it to version 2, and then the share of a player's turnovers nobody stole that were his own offensive foul, which raises it to version 3. Step 2.6b's first part added, at stage 2: the game-to-game swing (C13), how far apart a player's nights are in usage and in accuracy beyond what chance alone produces, with the league's. Step 2.5's first part added, at stage 2: the usage sum (F1), what the sum of a five's usage strengths does to a player's shot zone, his makes and his turnovers for each 1 it is above the sum he usually plays in, and spacing (F2), each player's made threes for each attempt, what his four teammates' usually add up to, and what the spacing around him does to his shot zone and his makes. A switch added to C2, C4, C5, C8, C9, C10, D3, D4, D6 and D7, role_prior, off in each: with it on, the oldest layer of a player's rate is pulled toward what the players of his roles do in place of the league's rate. With it off every value is what it was, so no version is raised. Step 2.3b's first part added, at stage 2: crashing the glass (E3), what each team adds to the log odds that a rebounded miss goes to the offense, on its own misses and on its opponents', beyond what the ten players' rebounding shares give, with the weight the rebound draw uses of it, and the team foul tendency (E5), what each team's defense adds to the log odds of a shooting foul on a try and of a foul not on a shot in a chance, beyond what its five defenders' rates give, with the weight the foul draws use of it. Step 2.5 added, at stage 2: creation (F3), each player's assists for each of his teammates' makes this season, what his four teammates' usually add up to, and what the passing around him does to his turnovers and to whether his makes are assisted, and rebounding size (F5), three slopes for what the two fives' combined rebounding and their heights add to the log odds that a rebounded miss goes to the offense, with each roster player's height. Step 2.3 added, at stage 2: lineup pace (F8), each player's effect on the seconds a possession takes to the end of its first chance, beyond his team's pace, and each team's usual sum of the five's effects. Step 2.6a added, at stage 2: the referee crew (G5), what the game's officials add to the log odds of a shooting foul on a try and of a foul not on a shot in a chance, beyond what the teams and the players on the floor would draw, with how many officials the crew has and the weight the foul draws use of it. Step 2.5 added, at stage 2: ball handling (C11), each player's touches and passes for each minute he plays, from the tracking box scores, the sum of touches of the fives he usually plays in, and the slope that who ends a chance leans by toward the ball handlers of a five short of its usual touches. Scored on 2024-25: the role prior was switched on in C2, C4, C5, C8, C9, C10, D3, D4, D6 and D7, the team foul tendency's (E5) weight was set to 0, and ball handling (C11), the game-to-game swing (C13) and rebounding size (F5) were dropped. A second run of the closing five set the closing role (B8) to close with the fives the team has closed with, held for half its close finishes. Rim protection (F4) added to D1 and D2: rest_weight, how much each rim protector of a five after the strongest counts, at 1 to start, which leaves every draw as it was and raises both to version 2. Step 2.3b's last part added, at stage 2: the shot profile allowed (E4), what each team's defense adds to the log odds that an attempt against it is a three and that a two against it is at the rim, beyond what the shooter and the five defenders give, with the weight the zone draw uses of it. Scored on 2024-25: rim protection's rest_weight stays 1 in D1 and D2, and the shot profile allowed (E4) is kept. The game state (H1 and H2) added, at stage 2: for each band of the clock, how many more points for each 100 possessions a team scores for each point it leads by, beyond what the ten players' impacts (I3) give, with what moving every attempt's log odds by 1 adds to a possession and the weight the make draw uses of it. Scored on 2024-25: the game state (H1) is kept. Foul-trouble policy (E6) gained the caution of a player holding each number of fouls, how often he is charged with another against his own rate, which raises it to version 2. Nothing else changed."
+description = "Step 2.6a added, at stage 2: other fouls drawn (C6), each player's fouls not on a shot drawn over his team's chances while he was on the floor, with the league's such fouls for each chance, the share of chances that end at the line with no shooting foul and the share that end with the offense's own foul. D7 gained its other half, the fouls not on a shot a player is charged with, which raised it to version 2, and then the share of a player's turnovers nobody stole that were his own offensive foul, which raises it to version 3. Step 2.6b's first part added, at stage 2: the game-to-game swing (C13), how far apart a player's nights are in usage and in accuracy beyond what chance alone produces, with the league's. Step 2.5's first part added, at stage 2: the usage sum (F1), what the sum of a five's usage strengths does to a player's shot zone, his makes and his turnovers for each 1 it is above the sum he usually plays in, and spacing (F2), each player's made threes for each attempt, what his four teammates' usually add up to, and what the spacing around him does to his shot zone and his makes. A switch added to C2, C4, C5, C8, C9, C10, D3, D4, D6 and D7, role_prior, off in each: with it on, the oldest layer of a player's rate is pulled toward what the players of his roles do in place of the league's rate. With it off every value is what it was, so no version is raised. Step 2.3b's first part added, at stage 2: crashing the glass (E3), what each team adds to the log odds that a rebounded miss goes to the offense, on its own misses and on its opponents', beyond what the ten players' rebounding shares give, with the weight the rebound draw uses of it, and the team foul tendency (E5), what each team's defense adds to the log odds of a shooting foul on a try and of a foul not on a shot in a chance, beyond what its five defenders' rates give, with the weight the foul draws use of it. Step 2.5 added, at stage 2: creation (F3), each player's assists for each of his teammates' makes this season, what his four teammates' usually add up to, and what the passing around him does to his turnovers and to whether his makes are assisted, and rebounding size (F5), three slopes for what the two fives' combined rebounding and their heights add to the log odds that a rebounded miss goes to the offense, with each roster player's height. Step 2.3 added, at stage 2: lineup pace (F8), each player's effect on the seconds a possession takes to the end of its first chance, beyond his team's pace, and each team's usual sum of the five's effects. Step 2.6a added, at stage 2: the referee crew (G5), what the game's officials add to the log odds of a shooting foul on a try and of a foul not on a shot in a chance, beyond what the teams and the players on the floor would draw, with how many officials the crew has and the weight the foul draws use of it. Step 2.5 added, at stage 2: ball handling (C11), each player's touches and passes for each minute he plays, from the tracking box scores, the sum of touches of the fives he usually plays in, and the slope that who ends a chance leans by toward the ball handlers of a five short of its usual touches. Scored on 2024-25: the role prior was switched on in C2, C4, C5, C8, C9, C10, D3, D4, D6 and D7, the team foul tendency's (E5) weight was set to 0, and ball handling (C11), the game-to-game swing (C13) and rebounding size (F5) were dropped. A second run of the closing five set the closing role (B8) to close with the fives the team has closed with, held for half its close finishes. Rim protection (F4) added to D1 and D2: rest_weight, how much each rim protector of a five after the strongest counts, at 1 to start, which leaves every draw as it was and raises both to version 2. Step 2.3b's last part added, at stage 2: the shot profile allowed (E4), what each team's defense adds to the log odds that an attempt against it is a three and that a two against it is at the rim, beyond what the shooter and the five defenders give, with the weight the zone draw uses of it. Scored on 2024-25: rim protection's rest_weight stays 1 in D1 and D2, and the shot profile allowed (E4) is kept. The game state (H1 and H2) added, at stage 2: for each band of the clock, how many more points for each 100 possessions a team scores for each point it leads by, beyond what the ten players' impacts (I3) give, with what moving every attempt's log odds by 1 adds to a possession and the weight the make draw uses of it. Scored on 2024-25: the game state (H1) is kept. Foul-trouble policy (E6) gained the caution of a player holding each number of fouls, how often he is charged with another against his own rate, which raises it to version 2. Step 2.1e added, at stage 2: rotation depth (B11), the share of each team's minutes that went to its top eight in the regular season and apart from it in the postseason, with how far a rotation tightens in a team's first postseason game and the games that halve it; the season phase (G6), each team's days into the season and, in the regular season, its games left, whether it is out of the play-in or settled in its seed and how far behind the tenth seed it is for each game left, with the power its minutes are raised to when it has nothing to play for; and the game type (G7), whether the game is in the playoffs, the play-in or the Cup, each team's postseason games so far and the playoff series so far. Coach tenure (E9) was built and dropped. The game state (H1) gained garbage time, the points for each 100 possessions and the pace once both benches are emptied, beyond the ten players and the regression, which raises it to version 2. Step 2.1f added, at stage 2: early exits (B14), the league's chance each minute on the floor that a player leaves a game for good before it is decided, read off the minutes of this season and last. Nothing else changed."
 
 [features.A1]
 name = "Injury status"
@@ -445,6 +445,63 @@ workload_minutes = 0.0
 # it left the minutes where they were for the players in games expected to end 8 points apart or more
 # (+0.000, better in 50.0% of resamples), and over all it was better in 91.2%, short of 95.
 margin_minutes = 0
+
+[features.B11]
+name = "Rotation depth"
+stage = 2
+definition = """
+For each of tonight's two teams: the share of its minutes in a game that went to its eight players \
+with the most of them, over its regular season games of this season known at the cutoff, a game \
+counting by its age in the team's games, and apart from them over its play-in and playoff games of \
+this season, each alike. With them is how far a team tightens its rotation in the postseason: what \
+its minutes are raised to in its first postseason game, and the number of its postseason games \
+that halves what that adds."""
+purpose = """
+Coaches shorten their rotations in the playoffs and the play-in: fewer players are used and the top \
+of the rotation plays more. Stage 1's minutes are the players' recent nights, mostly of the regular \
+season, and take a few postseason games to show it. In a postseason game tonight's minutes are \
+raised to the power and scaled back to the team's total, so the top three's minutes should rise \
+and the ninth and tenth men's fall, most in a team's first games of the postseason."""
+sources = ["known_player_games"]
+window = "This season: its regular season, recency-weighted, and its postseason apart"
+half_life_games = 20
+models = ["minutes"]
+status = "kept"
+
+[features.B11.tuned]
+# What a team's minutes are raised to in its first game of the postseason, and the number of its
+# postseason games that halves what the power adds, as its recent nights take in the postseason.
+# Fitted on the playoffs of 2022-23 and 2023-24 and held out on 2024-25:
+# docs/decisions/2026-12-13-the-kind-of-game.md.
+tight_power = 1.4
+tight_half_life = 5
+
+[features.B14]
+name = "Early exit"
+stage = 2
+definition = """
+The league's chance each minute on the floor that a player leaves a game for good before it is \
+decided. An exit is read off the minutes, as the play-by-play names no injury: a player whose last \
+spell ended before the fourth quarter, with the game within 15 points as he left, who played under \
+half his usual minutes and didn't foul out. His usual minutes are his average over his last 10 games \
+he played in, and only a player with 15 minutes a game or more over 5 games or more is counted. The \
+rate is the exits of the league's games of this season and last before the latest Monday over the \
+minutes those players played in their first three quarters."""
+purpose = """
+A player hurt, ejected or pulled for good in a game still to be won plays far fewer minutes than his \
+templates give him, which no template drawn for his budget does. In the simulator each minute on the \
+floor carries the chance, so the low end of a player's minutes range should reach the nights cut \
+short, and the share of real minutes below the middle 80 percent of the simulated ones should fall \
+toward 10%."""
+sources = ["known_games", "known_stints", "known_player_games"]
+window = "This season and the one before, every game alike"
+prior = "None: one rate for the league, with thousands of exits behind it."
+models = ["rotation"]
+# Kept on 2024-25: on 62 games played 200 times with it on and off, the middle 50 and 80 percent of
+# the minutes held 49.8% and 80.0% with it, against 48.2% and 77.7% without, closer in 73.2% and 75.8%
+# of resamples of the games; short of the 95% bar, and kept on the design's rule that it stays if the
+# coverage improves: docs/decisions/2026-12-13-fatigue-and-early-exits.md.
+status = "kept"
 
 [features.B12]
 name = "Manual minutes"
@@ -1594,6 +1651,34 @@ version = 2
 # A player benched in the fourth quarter comes back with this many minutes left. A starting value.
 late_minutes = 5
 
+[features.E9]
+name = "Coach tenure"
+stage = 2
+definition = """
+For each of tonight's two teams: the coach in charge on the game's date, from the hand-kept list of \
+who coached each team when, the day his spell began, and the team's games other than the \
+preseason's from that day to before tonight whose results were known. With it is what the weight of \
+a template played before that day is multiplied by."""
+purpose = """
+A new coach brings his own rotation, so the design discounts the games under the previous coach and \
+takes their rotations out of the template library. The templates in a new coach's first games \
+should then be closer to what he plays."""
+sources = ["known_coaches", "known_games"]
+window = "Current"
+models = ["minutes"]
+# Dropped on the first 20 games of each of the 29 coaching changes of 2021-22 to 2024-25: with the
+# previous coach's rotations at 0.2 of their weight, the templates' loss on who is on the floor was
+# 0.517 against 0.496 at full weight, and 0.537 at 0.05. swish backtest coaches: +0.0215 a
+# player-step at 0.2 and +0.0419 at 0.05, better in none of the resamples. Worse at every discount
+# after the new coach's first game: a team's players and their roles carry over a change of coach, and the new
+# coach's own games are too few: docs/decisions/2026-12-13-the-kind-of-game.md.
+status = "dropped"
+
+[features.E9.tuned]
+# What the weight of a template played before tonight's coach took over is multiplied by. 1 is no
+# discount, and it is above 0, so a new coach's first game still has templates.
+previous_coach = 0.2
+
 [features.F1]
 name = "Usage sum"
 stage = 2
@@ -1900,6 +1985,53 @@ status = "kept"
 # starting value.
 weight = 1.0
 
+[features.G6]
+name = "Season phase"
+stage = 2
+definition = """
+For each of tonight's two teams: the days since its season's regular season opened, and in a \
+regular season game its regular season games left, whether it is out of contention, whether its \
+seed is settled, and the wins it is behind the tenth seed of its conference for each game left. \
+Each is from the results known at the cutoff, by wins and losses alone with tiebreaks ignored. A \
+team is out when ten teams of its conference already have more wins than it can reach, and its seed \
+is settled when no team of its conference can still pass it or be passed by it. With them is what \
+a team's minutes are raised to when it has nothing left to play for, and how far behind the tenth \
+seed counts as that."""
+purpose = """
+A team with nothing left to play for rests its regulars and plays its young players. In a regular \
+season game of a team that is out, settled, or far behind the tenth seed for the games it has left, \
+tonight's minutes are raised to a power under 1 and scaled back to the team's total, so its top \
+three's minutes should fall and the rest's rise."""
+sources = ["known_schedule", "known_games", "known_teams"]
+window = "Current"
+models = ["minutes"]
+status = "kept"
+
+[features.G6.tuned]
+# What a team's minutes are raised to when it has nothing left to play for, and the wins behind the
+# tenth seed for each game left that count as that for a team not yet out. Chosen on the last three
+# weeks of 2022-23, 2023-24 and 2024-25: docs/decisions/2026-12-13-the-kind-of-game.md.
+ease_power = 0.85
+ease_behind = 0.3
+
+[features.G7]
+name = "Game type"
+stage = 2
+definition = """
+Whether tonight's game is a playoff, play-in or NBA Cup game, from the schedule, and for each team \
+its games of this season's play-in and playoffs before tonight whose results were known, and in a \
+playoff game its wins and losses in the series: its games of this postseason against tonight's \
+opponent."""
+purpose = """
+Coaches shorten their rotations in the postseason, which rotation depth (B11) says how far, and \
+the count of a team's postseason games says how much of that its players' recent nights already \
+hold. The series state is for elimination games, which the design expects to lengthen starters' \
+minutes."""
+sources = ["known_schedule", "known_games"]
+window = "Current"
+models = ["minutes"]
+status = "kept"
+
 [features.H1]
 name = "Game state"
 stage = 2
@@ -1912,13 +2044,19 @@ on a constant, half the home edge either way, and the margin the team with the b
 started, held to 20 points either way, with one slope for each band of the clock: the first half, the \
 third quarter, the fourth to its last four minutes, and those four minutes, overtime in the last. A \
 stint counts by its possessions. With them are what adding 1 to every attempt's log odds adds to a \
-possession at the league's accuracy and the weight the make draw uses. It is refitted each Monday on \
-the games before it."""
+possession at the league's accuracy and the weight the make draw uses. Garbage time is what is left \
+over once both benches are emptied, as blowout benching (B9) marks each: the stints on the floor from \
+the middle of the step the second bench was emptied at, their points for each 100 possessions beyond \
+their ten players and the regression, averaged by their possessions, and their seconds for each \
+possession over those of every stint of regulation. It is given where it has 1,000 possessions \
+behind it. It is refitted each Monday on the games before it."""
 purpose = """
 A team with a lead should score a little less than its players do in general, and a team behind a \
 little more, so a slope should be below 0, most of all late. Simulated games end further apart than \
 real ones, about 17 points around the projection where real games are about 13, and this should \
-bring them closer without moving the average margin."""
+bring them closer without moving the average margin. In garbage time both teams' ends of the bench \
+should score less than their own rates say, and play faster, as the design's "once both benches are \
+emptied, the league adjustment for those stretches applies to every draw" has it."""
 sources = ["known_games", "known_team_games", "known_stints", "known_player_games"]
 window = "This season and the one before, every stint alike, with I3's impacts"
 # I3's, so the impacts taken off are I3's own.
@@ -1930,6 +2068,8 @@ models = ["possession"]
 # Kept on 2024-25: each stint's points beyond the ten players, 142.74 against 142.97 without it by
 # the squared miss, better in 100% of resamples, and in the simulator a game's margin spreads 13.3
 # points in place of 16.8: docs/decisions/2026-12-13-the-game-state.md.
+# Version 2 added garbage time: docs/decisions/2026-12-13-garbage-time.md.
+version = 2
 status = "kept"
 
 [features.H1.tuned]

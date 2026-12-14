@@ -633,3 +633,46 @@ STINTS_PLAYED = """
         AND stints.start_seconds < $4
     ORDER BY stints.game_id, stints.seq
 """
+
+# Every stint of the regulation of the games named, garbage time in, in the order they were played,
+# in the form of the feature builder's EVERY_STINT, to find where both benches were emptied. The
+# parameters are the games and the seconds of regulation.
+EVERY_STINT_PLAYED = """
+    SELECT
+        stints.game_id, games.is_neutral_site, stints.start_seconds, stints.start_margin,
+        stints.home_player_ids, stints.away_player_ids, stints.home_possessions, stints.home_points,
+        stints.away_possessions, stints.away_points, stints.end_seconds, games.home_team_id,
+        games.away_team_id
+    FROM known_stints AS stints
+    JOIN known_games AS games ON games.game_id = stints.game_id
+    WHERE stints.game_id IN (SELECT unnest($1))
+        AND stints.start_seconds < $2
+    ORDER BY stints.game_date, games.tip_at, stints.game_id, stints.seq
+"""
+
+# Every coaching change whose new coach took over in a stretch of dates: the team, the new coach and
+# the day his spell began, for each spell that has another of the same team's before it. The
+# parameters are the first and last day.
+COACHING_CHANGES = """
+    SELECT spell.team_id, spell.coach, spell.from_date
+    FROM ref.coach_spells AS spell
+    WHERE spell.from_date BETWEEN ? AND ?
+      AND EXISTS (
+          SELECT 1 FROM ref.coach_spells AS before
+          WHERE before.team_id = spell.team_id AND before.from_date < spell.from_date
+      )
+    ORDER BY spell.from_date, spell.team_id
+"""
+
+# A team's first finished regular season games from a day to another: the date, the game, its tip
+# and its season. The parameters are the team, the first day, the last day and how many.
+FIRST_GAMES_FROM = """
+    SELECT game_date, game_id, tip_at, season
+    FROM core.games
+    WHERE ? IN (home_team_id, away_team_id)
+      AND game_date BETWEEN ? AND ?
+      AND status = 'final'
+      AND season_type = 'regular'
+    ORDER BY game_date, tip_at, game_id
+    LIMIT ?
+"""

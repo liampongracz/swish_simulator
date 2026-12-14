@@ -25,8 +25,13 @@ who comes on for whom. ``draw`` then plays one block of simulated games:
    ``nights`` stream: what each team's night adds to the log odds of its makes, and what the
    game's pace multiplies the length of every chance by, each from a normal draw as wide as
    ``team_night_spread`` and ``game_pace_spread`` in ``config/simulator.toml`` say.
+   **Early exits** (B14): from the block's ``exits`` stream, for each player of each game, how long
+   he may be on the floor before he leaves the game for good, an exponential draw at the league's
+   chance each minute (``swish.models.exits``).
 4. **Play.** The loop (``swish.simulator.loop``) plays the block from those nights, with the
-   players' own rates.
+   players' own rates. A player with a minutes cap entered by hand (B12) is done for the night once
+   he has played it, as is one who reaches his early exit, and the teammate who would come on for
+   him takes his place.
 
 **Why the rosters are drawn once.** Editing a template is most of a run's time before the tip. A
 player who is all but sure to play still sits now and then, so ten thousand games drawn one by one
@@ -50,7 +55,7 @@ the rosters and templates of a 10,000 run. A block draws which roster each game 
 """
 
 from collections.abc import Collection
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -61,14 +66,23 @@ from swish.models import player_minutes
 from swish.models.benching import Benching, bench_five, benching_of
 from swish.models.closing import Closing, closing_for
 from swish.models.errors import RotationError
+from swish.models.exits import exit_rate
 from swish.models.foul_trouble import Trouble, from_foul, stand_ins, trouble_of
-from swish.models.rotation import TEMPLATES, Choices, choices_for, template_of, tonight
+from swish.models.rotation import TEMPLATES, Choices, Night, choices_for, template_of, tonight
 from swish.simulator import loop, seeds, stage1
 from swish.simulator.errors import SimulatorError
 from swish.simulator.output import Simulations
 from swish.simulator.players import Players, players_of
 from swish.simulator.rates import LeagueRates, Rates, at_league_rates
-from swish.simulator.record import BENCHING, CLOSING, FOUL_TROUBLE, GAME_STATE, NIGHTS
+from swish.simulator.record import (
+    BENCHING,
+    CLOSING,
+    EARLY_EXITS,
+    FOUL_TROUBLE,
+    GAME_STATE,
+    GARBAGE_TIME,
+    NIGHTS,
+)
 from swish.simulator.rotation import (
     AWAY,
     HOME,
@@ -80,6 +94,7 @@ from swish.simulator.rotation import (
     TeamNights,
 )
 
+SECONDS_A_MINUTE = 60
 # How many times a roster is drawn again for a team left with fewer than five, at most.
 REDRAWS = 100
 # The templates the least common set of players in uniform is given. The most common is given
@@ -114,6 +129,19 @@ class Prepared:
     # as the log of what the length of every chance is multiplied by. 0 draws none.
     night_spread: float = 0.0
     pace_spread: float = 0.0
+    # The most seconds each player may play, by team and place, from a minutes cap entered by hand
+    # (B12): infinite with none, and None where nobody has one.
+    caps: np.ndarray | None = None
+    # The league's chance each second on the floor that a player leaves the game for good (B14). 0
+    # draws no exit.
+    exit_rate: float = 0.0
+    # The spread of a player's usage and of his rebounding on the night, as the standard deviation of
+    # the log of his usage strength and of his rebounding shares. 0 draws none.
+    usage_spread: float = 0.0
+    boards_spread: float = 0.0
+    # The minutes the players' anchor adds to each player's in tonight's templates, by team and
+    # place (``swish.simulator.anchor``). None adds none.
+    more_minutes: np.ndarray | None = None
     # What a set of players in uniform gives a team, worked out once for the run: its templates'
     # choices, its closing fives and its bench five, by team and set.
     choices: dict[tuple[int, tuple[bool, ...]], Choices] = field(default_factory=dict, compare=False)
@@ -182,7 +210,11 @@ def prepare(
         roster=roster,
         playing=first.playing,
         rates=at_league_rates(league, roster.places),
-        players=players_of(context, roster, state=GAME_STATE not in off) if players else None,
+        players=(
+            players_of(context, roster, state=GAME_STATE not in off, garbage=GARBAGE_TIME not in off)
+            if players
+            else None
+        ),
         benching=None if BENCHING in off else benching_of(context),
         trouble=_trouble(context, config.foul_trouble_from) if FOUL_TROUBLE not in off else None,
         closes=CLOSING not in off,
@@ -192,7 +224,30 @@ def prepare(
         if NIGHTS in off or not players
         else config.team_night_spread / 100 / config.reconcile_points_per_log_odds,
         pace_spread=0.0 if NIGHTS in off or not players else config.game_pace_spread,
+        caps=caps_of(context, roster),
+        exit_rate=0.0 if EARLY_EXITS in off else exit_rate(context),
+        usage_spread=0.0 if NIGHTS in off or not players else config.usage_night_spread,
+        boards_spread=0.0 if NIGHTS in off or not players else config.rebounding_night_spread,
     )
+
+
+def caps_of(context: Context, roster: Roster) -> np.ndarray | None:
+    """By team and place, the most seconds each player may play: his minutes cap entered by hand
+    (B12), and infinite for a player with none. None where nobody has one."""
+    caps = {
+        (value.team_id, value.player_id): value.number
+        for value in context.of("B12")
+        if value.name == "cap" and value.number is not None
+    }
+    if not caps:
+        return None
+    seconds = np.full(roster.player_ids.shape, np.inf)
+    for team in (HOME, AWAY):
+        for place, player_id in enumerate(roster.player_ids[team]):
+            cap = caps.get((roster.team_ids[team], int(player_id)))
+            if player_id and cap is not None:
+                seconds[team, place] = SECONDS_A_MINUTE * cap
+    return seconds
 
 
 def _trouble(context: Context, first: int) -> Trouble | None:
@@ -320,10 +375,23 @@ def _choices(prepared: Prepared, team: int, in_uniform: tuple[bool, ...]) -> Cho
         stock = stock_rotation(context, team_id, dict(zip(ids, in_uniform, strict=True)))
         found = choices_for(context, team_id, ids, in_uniform, most=TEMPLATES, borrowed=[stock])
         prepared.stocked.add(team_id)
+    if prepared.more_minutes is not None:
+        found = replace(found, night=_moved(found.night, ids, prepared.more_minutes[team]))
     prepared.choices[key] = found
     prepared.closings[key] = closing_for(context, team_id, ids, in_uniform)
     prepared.benches[key] = bench_five(context, team_id, ids, in_uniform)
     return found
+
+
+def _moved(night: Night, ids: tuple[int, ...], more: np.ndarray) -> Night:
+    """Tonight's night with the anchor's minutes added to each player's, by his place in ``ids``,
+    each held between 0 and his ceiling."""
+    minutes = dict(night.minutes)
+    for place, player_id in enumerate(ids):
+        if player_id in minutes and more[place] != 0:
+            moved = minutes[player_id] + float(more[place])
+            minutes[player_id] = min(max(moved, 0.0), night.ceilings.get(player_id, moved))
+    return replace(night, minutes=minutes)
 
 
 def _template(
@@ -408,7 +476,24 @@ def nights_of(prepared: Prepared, games: int, seed: int, block: int) -> Nights:
         nightly, paced = drawn.standard_normal((games, 2)), drawn.standard_normal(games)
         makes = nightly * prepared.night_spread if prepared.night_spread > 0 else None
         paces = np.exp(paced * prepared.pace_spread) if prepared.pace_spread > 0 else None
-    return Nights(active, teams, prepared.benching, prepared.trouble, empties, makes, paces)
+    exits = None
+    if prepared.exit_rate > 0:
+        drawn_exits = seeds.stream(seed, block, seeds.EXITS)
+        exits = drawn_exits.exponential(1 / prepared.exit_rate, active.shape)
+    # Multipliers whose average is 1, so a player's average strength and shares don't move.
+    usage, boards = None, None
+    if prepared.usage_spread > 0:
+        spread = prepared.usage_spread
+        usage = seeds.stream(seed, block, seeds.USAGE).standard_normal(active.shape) * spread - spread**2 / 2
+    if prepared.boards_spread > 0:
+        spread = prepared.boards_spread
+        boards = (
+            seeds.stream(seed, block, seeds.BOARDS).standard_normal(active.shape) * spread - spread**2 / 2
+        )
+    return Nights(
+        active, teams, prepared.benching, prepared.trouble, empties, makes, paces, prepared.caps, exits,
+        usage, boards,
+    )  # fmt: skip
 
 
 def draw(prepared: Prepared, games: int, seed: int, block: int, *, traced: int = 0) -> Simulations:

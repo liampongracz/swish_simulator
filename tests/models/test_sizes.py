@@ -110,3 +110,21 @@ def test_the_combined_strengths_are_the_ones_the_rebound_draws_use() -> None:
     assert np.abs(more).max() > 0.01
     moved = laid_out.rebound(laid, offense, defense, more)[:, theirs_six].sum(axis=1)
     assert np.log(moved / (1 - moved)) == pytest.approx(np.log(alone / (1 - alone)) + more)
+
+
+def test_a_players_rebounding_on_the_night_moves_his_share_of_the_rebound() -> None:
+    rates, given, defended = made_up_models()
+    laid = laid_out.of(rates, given, defended, ORDER)
+    offense, defense, _, _ = some_chances()
+    usual = laid_out.rebound(laid, offense, defense)
+    # No lean is the same as none given.
+    assert laid_out.rebound(laid, offense, defense, leans=np.zeros((len(offense), 10))) == pytest.approx(
+        usual
+    )
+    # The first man on offense pulls twice as hard: his strength doubles against the other eleven.
+    leans = np.zeros((len(offense), 10))
+    leans[:, 0] = np.log(2.0)
+    leaned = laid_out.rebound(laid, offense, defense, leans=leans)
+    assert leaned.sum(axis=1) == pytest.approx(1.0)
+    assert leaned[:, 0] / leaned[:, 1] == pytest.approx(2 * usual[:, 0] / usual[:, 1])
+    assert leaned[:, 6] / leaned[:, 11] == pytest.approx(usual[:, 6] / usual[:, 11])

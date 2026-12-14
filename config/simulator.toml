@@ -64,6 +64,18 @@ pace_weight = 0.8
 reconcile_points_per_log_odds = 0.44
 reconcile_possessions_per_log_odds = 5.0
 
+# The players' anchor. After a pilot of its own, each player's minutes in tonight's templates and
+# his draws are moved so that his line, over the simulated games he enters, lands on stage 1's: his
+# minutes and his points on a blend, this much of the pilot's and the rest of stage 1's (his points
+# as his share of his team's), his rebounds, assists and steals as his share of his team's, and his
+# threes, turnovers and blocks outright. On 2024-25 the minutes and the points halved beat either
+# alone, and stage 1 alone was the better on the other statistics. The count is added to both
+# sides of each player's ratios, so a player with little in the pilot is barely moved. See
+# docs/decisions/2026-12-14-the-players-anchor.md.
+anchor_minutes_weight = 0.5
+anchor_points_weight = 0.5
+anchor_pseudo_count = 3.0
+
 # Step 2.6b: the spread of a team's night, in points for each 100 possessions, drawn once for each
 # team of each simulated game onto the log odds of its makes, and of the game's pace, as the log of
 # what every chance's length is multiplied by. Sized from what the real results miss by beyond the
@@ -73,3 +85,14 @@ reconcile_possessions_per_log_odds = 5.0
 # simulator` prints what a season asks for.
 team_night_spread = 0.0
 game_pace_spread = 0.0
+
+# A player's night, drawn for each player of each simulated game: how far his usage strength moves
+# (who ends the chances), and his rebounding shares, each as the standard deviation of the log of a
+# multiplier that averages 1. Neither moves the team's points or its rebounds, only who among its
+# players has them. With the players' anchor, a player's points and rebounds were too narrow, inside
+# the middle half of the simulated games 46.8 and 46.5 percent of the time on 62 games of 2024-25
+# (outside the 3 points the gate allows), and 48.3 and 50.1 with 0.2 and 0.25 (80 percent ranges
+# 78.1 and 79.7); assists, threes and the totals barely moved. See
+# docs/decisions/2026-12-14-the-players-anchor.md.
+usage_night_spread = 0.25
+rebounding_night_spread = 0.25

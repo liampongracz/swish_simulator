@@ -37,6 +37,9 @@ rule over the one before it:
   foul trouble is charged with the five's fouls less often, by its ``caution`` for the fouls he
   holds, and his teammates more.
 - *Fouled out.* A player with six fouls is done.
+- *A minutes cap.* A player with a cap entered by hand (B12) is done once he has played it.
+- *An early exit.* A player leaves the game for good once he has been on the floor as long as the
+  exit drawn for him before the tip (B14), which for most is longer than the game.
 
 A player who sits or is done has his place taken by the first of his stand-ins who is in uniform,
 off the floor and free to play. In overtime each team plays its closing five, and a player sat for
@@ -66,6 +69,10 @@ teammate.
 the makes of the team with the ball: by its margin as the chance ends and the half minute it is
 in, as ``swish.models.game_state`` gives it, on every attempt, fouled or not.
 
+**Garbage time.** Once both teams have emptied their benches, the league's adjustment for those
+stretches (H1's garbage time) is added to the log odds of every attempt going in, beside the game
+state's, and multiplies the length of every chance, until either team's regulars come back.
+
 **The reconciliation.** A reconciled run (S5, ``swish.simulator.reconcile``) adds one number for
 each team to the log odds of its every attempt going in, beside the game state's, and multiplies
 the length of each of its chances by another, the same in every game of the run.
@@ -75,8 +82,8 @@ simulated game: what each team's night adds to the log odds of its every attempt
 what the game's pace multiplies the length of every chance by, for both teams.
 
 **What is left for later steps.** Nothing else depends on the clock within a period or on the
-score: the rest is stage 3. A minutes cap entered by hand (B12) is in the
-budgets the templates are fitted to and isn't enforced step by step.
+score: the rest is stage 3. A minutes cap entered by hand (B12) is in the budgets the templates are
+fitted to and is enforced step by step: a player who has played it is done for the night.
 """
 
 from dataclasses import dataclass, field
@@ -348,13 +355,19 @@ class _Block:
         np.put_along_axis(ranks, order, np.arange(order.shape[1])[None, :], axis=1)
         return ranks
 
+    def _garbage_time(self, games: np.ndarray) -> np.ndarray:
+        """Whether each of ``games`` is in garbage time: both its benches emptied."""
+        found: np.ndarray = self.emptied[games, HOME] & self.emptied[games, AWAY]
+        return found
+
     # --- the clock
 
     def lengths(self, games: np.ndarray) -> np.ndarray:
         """How long the chance starting in each of ``games`` takes, in seconds: one of the
         league's lengths, scaled to the league's count of chances and, with the players' own
         rates, by the reconciliation's scale for the team with the ball, the game's pace drawn for
-        it, and the pace of the two teams and of the five with the ball."""
+        it, garbage time's pace where both benches are emptied, and the pace of the two teams and
+        of the five with the ball."""
         below = self.rates.lengths_below
         tenths = np.minimum(
             np.searchsorted(below, self.floor.random(games.size), side="right"), len(below) - 1
@@ -367,6 +380,8 @@ class _Block:
         seconds *= players.longer[offense]
         if self.nights is not None and self.nights.paces is not None:
             seconds *= self.nights.paces[games]
+        if players.garbage is not None:
+            seconds *= np.where(self._garbage_time(games), players.garbage.pace, 1.0)
         if players.tempo is None:
             return seconds
         more = np.zeros(games.size)
@@ -399,7 +414,15 @@ class _Block:
         step is its period's first, whose first chance starts with it."""
         self.at = step
         on_floor = np.zeros((2, self.roster.places))
+        caps = self.nights.caps if self.nights is not None else None
+        exits = self.nights.exits if self.nights is not None else None
         for team in (HOME, AWAY):
+            if caps is not None:
+                # A player who has played his cap is done for the night, as one who has fouled out.
+                self.done[alive, team] |= self.box[alive, team, :, _SEC] >= caps[team]
+            if exits is not None:
+                # And one who has been on the floor as long as the exit drawn for him has left.
+                self.done[alive, team] |= self.box[alive, team, :, _SEC] >= exits[alive, team]
             self.lineup[alive, team] = self._planned(alive, team, step)
             self._replace(alive, team, step)
             five = self.lineup[alive, team]
@@ -686,7 +709,9 @@ class _Block:
         keeps = trip & (drawn[:, _P_KEEPS] < league.trip_keeps)
 
         # Who ends it: one of the five, or the team with a turnover.
-        ender = _choose(laid_out.who_ends(laid, five), drawn[:, _P_WHO])
+        usage = self.nights.usage if self.nights is not None else None
+        leans = usage[games[:, None], offense[:, None], attackers] if usage is not None else None
+        ender = _choose(laid_out.who_ends(laid, five, leans), drawn[:, _P_WHO])
         played = still & ~trip
         team_turnover = played & (ender == ON_THE_FLOOR)
         seat = np.where(trip, drawer, np.minimum(ender, ON_THE_FLOOR - 1))
@@ -735,7 +760,14 @@ class _Block:
         if players.state is not None:
             margins = self.score[games, offense] - self.score[games, defense]
             more_makes = more_makes + game_state.more_makes(players.state, margins, self.at * STEP_SECONDS)
-        if players.state is not None or nightly is not None or players.more_makes.any():
+        if players.garbage is not None:
+            more_makes = more_makes + np.where(self._garbage_time(games), players.garbage.makes, 0.0)
+        if (
+            players.state is not None
+            or players.garbage is not None
+            or nightly is not None
+            or players.more_makes.any()
+        ):
             goes_in = laid_out.shifted(goes_in, more_makes)
         made = shot & (drawn[:, _P_MAKE] < goes_in)
         missed = shot & ~fouled & ~made
@@ -769,7 +801,19 @@ class _Block:
         # falls to a side as the league's do, and to one of its five by his share.
         from_the_line = last_missed & ~keeps
         loose = missed | from_the_line
-        shares = laid_out.rebound(laid, five, against, players.more_offensive[offense])
+        boards = self.nights.boards if self.nights is not None else None
+        on_the_boards = (
+            np.concatenate(
+                [
+                    boards[games[:, None], offense[:, None], attackers],
+                    boards[games[:, None], defense[:, None], defenders],
+                ],
+                axis=1,
+            )
+            if boards is not None
+            else None
+        )
+        shares = laid_out.rebound(laid, five, against, players.more_offensive[offense], on_the_boards)
         got = _choose(shares, drawn[:, _P_REBOUNDER])
         dead = self.dead[zone]
         fell = np.select(

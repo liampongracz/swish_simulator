@@ -544,7 +544,8 @@ class SimulatorSettings(SettingsModel):
     """``config/simulator.toml``: the seed every run's own seed is made from, how many games a run
     simulates and in what blocks, stage 1's starting value for the spread of a total, how many
     rosters stage 2 draws for a run, whether it sits a player for his fouls, the reconciliation's
-    pilot, weights and conversions, and the spreads of the team's night and the game's pace."""
+    pilot, weights and conversions, the players' anchor, and the spreads of the team's night and
+    the game's pace."""
 
     # A run's seed is worked out from this and the game's ID, so every run of a game shares it.
     base_seed: Annotated[int, Field(ge=0)] = 20261211
@@ -572,11 +573,22 @@ class SimulatorSettings(SettingsModel):
     pace_weight: Annotated[float, Field(ge=0, le=1)] = 0.5
     reconcile_points_per_log_odds: Annotated[float, Field(gt=0)] = 0.44
     reconcile_possessions_per_log_odds: float = 5.0
+    # The players' anchor: the share of a player's minutes and of his points held to the pilot's, the
+    # rest to stage 1's line, and the count added to both sides of each of his ratios, so a player
+    # with little in the pilot is barely moved.
+    anchor_minutes_weight: Annotated[float, Field(ge=0, le=1)] = 0.5
+    anchor_points_weight: Annotated[float, Field(ge=0, le=1)] = 0.5
+    anchor_pseudo_count: Annotated[float, Field(gt=0)] = 3.0
     # Step 2.6b, drawn once for each simulated game: how far a team's night moves its scoring, in
     # points for each 100 possessions (one standard deviation), drawn for each team by itself, and
     # how far the game's pace moves the length of every chance, as a share. 0 draws none.
     team_night_spread: Annotated[float, Field(ge=0)] = 0.0
     game_pace_spread: Annotated[float, Field(ge=0, le=0.5)] = 0.0
+    # How far a player's usage moves from one simulated game to the next, as the standard deviation of
+    # the log of his usage strength, drawn for each player of each game. 0 draws none.
+    usage_night_spread: Annotated[float, Field(ge=0, le=1)] = 0.0
+    # The same for his rebounding shares.
+    rebounding_night_spread: Annotated[float, Field(ge=0, le=1)] = 0.0
 
 
 class Settings(SettingsModel):

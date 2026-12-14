@@ -14,6 +14,10 @@ It goes through the design's steps as far as they are built:
    lengths are moved toward a blend of those and the anchors' (``swish.simulator.reconcile``). A
    run can switch it off as the layer ``reconciliation``. A replay isn't reconciled: its rotation
    is a real game's, and what it is for is the error of play on the floor alone.
+   Before it, each player's minutes and draws are moved so that what he does a game he enters
+   lands on stage 1's line (``swish.simulator.anchor``), from a pilot of their own, and after it
+   moved the rest of the way from a third pilot played with the reconciliation in. A run can
+   switch it off as the layer ``anchor``.
 4. **Simulate.** The games are played in blocks, each with random numbers of its own, so a short
    run is the first blocks of a long one.
 5. **Check.** Every simulated game is held to the rules of ``swish.simulator.checks``.
@@ -35,9 +39,12 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
+import numpy as np
+
 from swish.common import Clock, SimulatorSettings, SystemClock
 from swish.features import Context
-from swish.simulator import loop, reconcile, seeds, stage1, stage2
+from swish.models.laid_out import LaidOut
+from swish.simulator import anchor, loop, reconcile, seeds, stage1, stage2
 from swish.simulator.checks import all_passed, check
 from swish.simulator.errors import SimulatorError
 from swish.simulator.output import Simulations, join
@@ -45,8 +52,10 @@ from swish.simulator.players import players_of
 from swish.simulator.rates import LeagueRates, at_league_rates
 from swish.simulator.record import (
     ACTUAL_ROTATION,
+    ANCHOR,
     DRAWN,
     GAME_STATE,
+    GARBAGE_TIME,
     PLAYERS,
     RECONCILIATION,
     STAGE_NAMES,
@@ -97,7 +106,12 @@ def _blocks_of_a_replay(
     players = (
         None
         if PLAYERS in settings.layers_off
-        else players_of(context, roster, state=GAME_STATE not in settings.layers_off)
+        else players_of(
+            context,
+            roster,
+            state=GAME_STATE not in settings.layers_off,
+            garbage=GARBAGE_TIME not in settings.layers_off,
+        )
     )
     return [
         loop.play(
@@ -121,9 +135,9 @@ def _reconciled(
     prepared: stage2.Prepared, config: SimulatorSettings, seed: int
 ) -> tuple[stage2.Prepared, reconcile.Reconciled | None]:
     """The run's preparation with its makes and chance lengths moved toward the blend target, and
-    what the reconciliation worked out. The pilot is the run's first block, played short and with
-    nothing moved. None where there is nothing to reconcile: every player at the league's rates, or
-    a context without the team anchors."""
+    what the reconciliation worked out. The pilot is the run's first block, played short, with each
+    player's anchor in and nothing else moved. None where there is nothing to reconcile: every
+    player at the league's rates, or a context without the team anchors."""
     players = prepared.players
     top = reconcile.top_down(prepared.context)
     if players is None or top is None:
@@ -147,6 +161,60 @@ def _reconciled(
     )
 
 
+def _anchored(
+    prepared: stage2.Prepared, config: SimulatorSettings, seed: int
+) -> tuple[stage2.Prepared, anchor.Anchored | None]:
+    """The run's preparation with each player's minutes and draws moved toward stage 1's line, and
+    what the anchor worked out. The pilot is the run's first block, played short and with nothing
+    moved, before the reconciliation's own, which then plays with the players moved. None where
+    there is no player's draw to move."""
+    players = prepared.players
+    if players is None:
+        return prepared, None
+    minutes, counts = anchor.lines_of(prepared.context, prepared.roster)
+    if np.isnan(minutes).all():
+        return prepared, None
+    pilot = stage2.draw(prepared, config.reconcile_sims, seed, 0)
+    found = anchor.anchors_of(
+        anchor.pilot_of(pilot),
+        minutes,
+        counts,
+        minutes_weight=config.anchor_minutes_weight,
+        points_weight=config.anchor_points_weight,
+        pseudo=config.anchor_pseudo_count,
+    )
+    moved = replace(
+        prepared,
+        players=replace(players, laid=anchor.anchored(players.laid, found.anchors)),
+        more_minutes=found.more_minutes,
+        # The templates are edited again for the minutes moved.
+        choices={},
+        closings={},
+        benches={},
+        templates={},
+    )
+    return moved, found
+
+
+def _refined(
+    prepared: stage2.Prepared,
+    unanchored: LaidOut,
+    found: anchor.Anchored,
+    config: SimulatorSettings,
+    seed: int,
+) -> tuple[stage2.Prepared, anchor.Anchored]:
+    """The run's preparation with each player's draws moved the rest of the way to stage 1's line,
+    from a third pilot played with everything the run does, the reconciliation's moves too, and
+    what the anchor worked out in all. Each player's numbers are applied to his draws as they were
+    before the anchor."""
+    players = prepared.players
+    if players is None:
+        return prepared, found
+    pilot = stage2.draw(prepared, config.reconcile_sims, seed, 0)
+    again = anchor.refined(found, anchor.pilot_of(pilot), pseudo=config.anchor_pseudo_count)
+    return replace(prepared, players=replace(players, laid=anchor.anchored(unanchored, again.anchors))), again
+
+
 def _blocks_of_stage_2(
     context: Context,
     settings: RunSettings,
@@ -154,7 +222,7 @@ def _blocks_of_stage_2(
     league: LeagueRates | None,
     sizes: Sequence[int],
     seed: int,
-) -> tuple[list[Simulations], stage2.Prepared, reconcile.Reconciled | None]:
+) -> tuple[list[Simulations], stage2.Prepared, reconcile.Reconciled | None, dict[str, object] | None]:
     if league is None:
         raise SimulatorError(
             f"Stage 2 of game {context.game.game_id} needs the league's rates, for what no model of a "
@@ -165,16 +233,21 @@ def _blocks_of_stage_2(
         config,
         league,
         players=PLAYERS not in settings.layers_off,
-        off=[layer for layer in settings.layers_off if layer not in (PLAYERS, RECONCILIATION)],
+        off=[layer for layer in settings.layers_off if layer not in (PLAYERS, RECONCILIATION, ANCHOR)],
     )
-    reconciled = None
+    reconciled, found = None, None
+    unanchored = prepared.players.laid if prepared.players is not None else None
+    if ANCHOR not in settings.layers_off:
+        prepared, found = _anchored(prepared, config, seed)
     if RECONCILIATION not in settings.layers_off:
         prepared, reconciled = _reconciled(prepared, config, seed)
+    if found is not None and unanchored is not None:
+        prepared, found = _refined(prepared, unanchored, found, config, seed)
     blocks = [
         stage2.draw(prepared, games, seed, block, traced=settings.traced if block == 0 else 0)
         for block, games in enumerate(sizes)
     ]
-    return blocks, prepared, reconciled
+    return blocks, prepared, reconciled, found.written() if found is not None else None
 
 
 def simulate(
@@ -202,13 +275,15 @@ def simulate(
     game = context.game
     seed = settings.seed if settings.seed is not None else seeds.run_seed(config.base_seed, game.game_id)
     sizes = seeds.block_sizes(settings.sims or config.sims, config.block_size)
-    prepared, reconciled = None, None
+    prepared, reconciled, anchors = None, None, None
     if settings.stage == 1:
         blocks = _blocks_of_stage_1(context, config, sizes, seed)
     elif settings.stage == 2 and settings.roster_mode == ACTUAL_ROTATION:
         blocks = _blocks_of_a_replay(context, settings, league, actual, sizes, seed)
     elif settings.stage == 2 and settings.roster_mode == DRAWN:
-        blocks, prepared, reconciled = _blocks_of_stage_2(context, settings, config, league, sizes, seed)
+        blocks, prepared, reconciled, anchors = _blocks_of_stage_2(
+            context, settings, config, league, sizes, seed
+        )
     elif settings.stage == 2:
         raise SimulatorError(
             f"Stage 2 plays a game drawn whole ({DRAWN}) or replays its rotation ({ACTUAL_ROTATION}). "
@@ -226,6 +301,8 @@ def simulate(
         measured["stock_rotation"] = sorted(prepared.stocked)
     if reconciled is not None:
         measured["reconciliation"] = reconciled.written(reconcile.bottom_up(simulations))
+    if anchors is not None:
+        measured["anchor"] = anchors
     record = RunRecord(
         run_id=run_id_of(game.game_id, settings.stage, run_at, seed),
         game_id=game.game_id,

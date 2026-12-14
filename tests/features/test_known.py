@@ -373,7 +373,7 @@ def test_every_statement_a_feature_runs_names_only_the_readers_views() -> None:
     # The leak check's statements, which run on a scratch copy and say the cutoff's rule a second time.
     leak_check = {"SET_FORGET_AFTER", "SET_FORGET_RESULTS_AFTER", "VIEWS_AND_THEIR_STATEMENTS"}
     leak_check |= {"COLUMNS_OF", "ODDS_TABLES", "_LEARNED_LATER", "_RESULT_NOT_KNOWN", "_OF_A_LATER_GAME"}
-    leak_check |= {"_SEASON_NOT_OVER"}
+    leak_check |= {"_SEASON_NOT_OVER", "_CUTOFF_DAY"}
     # A part of other statements that names no table: how the levels behind a share are added up.
     # And what a chance is ended by, what a shot, a fouled miss and a rebounded miss are and what
     # transition is, which name columns, and the name of the zone at the rim.

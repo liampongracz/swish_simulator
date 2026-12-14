@@ -39,8 +39,14 @@ SCORES = "scores"
 LINES = "lines"
 # Drawn once for a whole run, not for a block: stage 2's rosters and the templates they are given.
 SCENARIOS = "scenarios"
+# How long each player may stay on the floor before he leaves the game for good (B14).
+EXITS = "exits"
+# A player's usage on the night: how much more or less of the ball he has in one simulated game.
+USAGE = "usage"
+# A player's rebounding on the night.
+BOARDS = "boards"
 # Never reorder: a stream is seeded by its place here.
-STREAMS = (ROSTER, BUDGETS, NIGHTS, TIP, FLOOR, SCORES, LINES, SCENARIOS)
+STREAMS = (ROSTER, BUDGETS, NIGHTS, TIP, FLOOR, SCORES, LINES, SCENARIOS, EXITS, USAGE, BOARDS)
 # What sets a whole run's streams apart from every block's: no run has this many blocks.
 _WHOLE_RUN = 2**32
 
