@@ -6,6 +6,12 @@ of stage 2 ("enable double-double and triple-double pricing in pricer").
 The code is `swish.backtest.gate`, `swish.pricer.milestones`, and `swish backtest simulator`, which
 now ends with the gate.
 
+Since changed by [the stage 2 audit](2026-12-14-the-stage-2-audit.md): the gate shows "no worse"
+within 1 percent rather than failing only what is shown worse, scores CRPS beside each miss, holds
+the margin's and the total's ranges, is incomplete while a verdict isn't scored, scores players who
+entered a tenth of the simulated games, and its double-double reference learns from every game
+before the day.
+
 ## What the design asks
 
 Stage 2 "beats stage 1 on mean absolute error for minutes and player statistics. The 50 and 80

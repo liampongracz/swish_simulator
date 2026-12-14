@@ -87,15 +87,36 @@ def test_players_catches_a_seventh_foul_an_idle_players_line_and_play_after_foul
     assert only(replace(sims, active=active), checks.PLAYERS, 14)
     # A player who fouled out at the half has the whole game's seconds.
     assert sims.fouled_out_at is not None and sims.short_handed is not None
-    clean = int(np.flatnonzero((sims.fouled_out_at < 0).all(axis=(1, 2)) & ~sims.short_handed)[0])
+    clean = int(np.flatnonzero((sims.fouled_out_at < 0).all(axis=(1, 2)) & ~sims.short_handed.any(axis=1))[0])
     out = sims.fouled_out_at.copy()
     out[clean, HOME, 0] = 1440
     after = replace(sims, fouled_out_at=out)
     assert only(after, checks.PLAYERS, clean)
     # Unless his team had nobody left to send on, where the rule keeps him out there.
     short = sims.short_handed.copy()
-    short[clean] = True
+    short[clean, HOME] = True
     assert not broken(replace(after, short_handed=short), checks.PLAYERS).any()
+    # The other team being short lets nothing of his through.
+    short = sims.short_handed.copy()
+    short[clean, AWAY] = True
+    assert only(replace(after, short_handed=short), checks.PLAYERS, clean)
+
+
+def test_players_catches_a_player_past_his_minutes_cap(sims: Simulations) -> None:
+    caps = np.full((2, sims.roster.places), np.inf)
+    # A cap as long as the most he played in any game is met, not passed.
+    caps[AWAY, 1] = sims.stat("seconds")[:, AWAY, 1].max()
+    assert not broken(replace(sims, caps=caps), checks.PLAYERS).any()
+    # A step more in one game passes it.
+    longer = with_stat(sims, "seconds", 9, AWAY, 1, int(caps[AWAY, 1]) + 30)
+    assert only(replace(longer, caps=caps), checks.PLAYERS, 9)
+    # A team with nobody free to come on keeps him on: past the cap is no fault there, and still one
+    # where only the other team was short.
+    short = np.zeros((sims.games, 2), dtype=bool)
+    short[9, AWAY] = True
+    assert not broken(replace(longer, caps=caps, short_handed=short), checks.PLAYERS).any()
+    short[9] = (True, False)
+    assert only(replace(longer, caps=caps, short_handed=short), checks.PLAYERS, 9)
 
 
 def test_result_catches_a_tie(sims: Simulations) -> None:

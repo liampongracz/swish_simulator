@@ -58,6 +58,10 @@ REBOUND_OUTCOMES = (
 )  # fmt: skip
 # The most free throws a foul away from a shot gives.
 MOST_TRIP_SHOTS = 3
+# How a chance starts, as ref.codes has them, in the order the loop numbers them.
+START_TYPES = (
+    "period_start", "made_shot", "defensive_rebound", "live_turnover", "dead_ball", "offensive_rebound",
+)  # fmt: skip
 # Chance lengths are counted in tenths of a second, as the play-by-play counts time.
 TENTHS = 10
 QUARTER_SECONDS = 720
@@ -123,6 +127,11 @@ class LeagueRates:
     other_fouls: float
     technicals: float
     technical_made: float
+    # By how a chance starts, in the order of ``START_TYPES``: the share of its chances that take
+    # each number of tenths, as ``lengths`` has them. A chance after a defensive rebound or a steal
+    # is far shorter than one after a make, which ties a game's pace to its misses. Empty where they
+    # weren't counted, and every chance is drawn from ``lengths``.
+    lengths_by_start: tuple[tuple[float, ...], ...] = ()
     # What these were counted from, in words, for the run record.
     source: str = field(default="", compare=False)
 
@@ -131,6 +140,15 @@ class LeagueRates:
             raise SimulatorError("The league's chance lengths are shares of a whole, one for each tenth.")
         if len(self.lengths) < 2 or self.lengths[0] >= 1.0:
             raise SimulatorError("Every chance of the league takes no time, so no period would ever end.")
+        if self.lengths_by_start and (
+            len(self.lengths_by_start) != len(START_TYPES)
+            or any(len(one) != len(self.lengths) for one in self.lengths_by_start)
+            or any(min(one) < 0 or abs(sum(one) - 1.0) > 1e-6 for one in self.lengths_by_start)
+        ):
+            raise SimulatorError(
+                "The league's chance lengths by how a chance starts are shares of a whole, one for each "
+                f"tenth, for each of {', '.join(START_TYPES)}."
+            )
         if self.chances_per_quarter <= 0:
             raise SimulatorError(f"A period of the league holds {self.chances_per_quarter} chances.")
         for name in (
@@ -211,7 +229,8 @@ class Rates:
     """
 
     league: LeagueRates
-    # Chance lengths: the share of chances no longer than each tenth, and the scale on them.
+    # Chance lengths: the share of chances no longer than each tenth, and the scale on them, and the
+    # same by how a chance starts, or None where the league's weren't counted that way.
     lengths_below: np.ndarray
     scale: float
     # Strengths, by team and place.
@@ -240,6 +259,7 @@ class Rates:
     blocked: np.ndarray
     trip_shots_below: np.ndarray
     rebounds_below: np.ndarray
+    lengths_below_by_start: np.ndarray | None = None
 
 
 def at_league_rates(league: LeagueRates, places: int) -> Rates:
@@ -279,6 +299,11 @@ def at_league_rates(league: LeagueRates, places: int) -> Rates:
         blocked=np.asarray(league.blocked, dtype=float),
         trip_shots_below=np.cumsum(league.trip_shots),
         rebounds_below=np.cumsum(np.asarray(league.rebounds, dtype=float), axis=1),
+        lengths_below_by_start=(
+            np.cumsum(np.asarray(league.lengths_by_start, dtype=float), axis=1)
+            if league.lengths_by_start
+            else None
+        ),
     )
 
 

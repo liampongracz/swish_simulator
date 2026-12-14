@@ -21,6 +21,7 @@ from swish.backtest import queries
 from swish.backtest.errors import BacktestError
 from swish.backtest.scoring import Scored
 from swish.common import runs
+from swish.common.seasons import HOLDOUT_SEASON as HOLDOUT_SEASON
 from swish.features import Game
 from swish.features.known import Known
 
@@ -43,10 +44,6 @@ GAME_TARGETS = (MARGIN, TOTAL)
 TARGETS = PLAYER_TARGETS + ROSTER_TARGETS + GAME_TARGETS
 
 REGULAR_SEASON = ("regular",)
-# The season held back, by the year it starts in. It confirms a finished stage and is never used to
-# tune or to choose, so a walk refuses its games unless it is told the stage is finished. When 2026-27
-# is complete it becomes the holdout, and this one joins development.
-HOLDOUT_SEASON = 2025
 
 
 @dataclass(frozen=True)

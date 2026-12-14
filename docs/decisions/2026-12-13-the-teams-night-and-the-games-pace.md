@@ -4,6 +4,10 @@ Decided 2026-12-13, for the rest of step 2.6b of the possession model, the range
 [the player's night](2026-12-11-the-players-night.md), the first part, and
 [the reconciliation](2026-12-13-the-reconciliation.md), whose averages the ranges are around.
 
+Since changed by [the stage 2 audit](2026-12-14-the-stage-2-audit.md): each chance's length is drawn
+by how it started, the team's night is sized again and stays 0, and the game's pace and a game's
+night shared by both teams are drawn to bring the totals in.
+
 The code is `swish.simulator.stage2` (`nights_of`), the loop's `lengths` and `_of_the_players`, and
 `nights_asked` in `swish.backtest.simulator`.
 

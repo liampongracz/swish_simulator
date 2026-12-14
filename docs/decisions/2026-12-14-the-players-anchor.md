@@ -5,6 +5,11 @@ of 2024-25. Liam chose to anchor each player's simulated averages to stage 1's l
 reconciliation anchors each team's, and to hold stage 2's averages to "no worse than stage 1" in
 place of the design's "beats stage 1".
 
+Since changed by [the stage 2 audit](2026-12-14-the-stage-2-audit.md): the pilots play random
+numbers of their own, a fourth pilot moves the reconciliation's levers again after the anchor's
+last round, stage 1's lines are reshaped for the kind of game, and the gate's margin is shown
+rather than assumed.
+
 The code is `swish.simulator.anchor`, the run in `swish.simulator.run`, the layer `anchor` in
 `swish.simulator.record`, the settings `anchor_minutes_weight`, `anchor_points_weight`,
 `anchor_pseudo_count`, `usage_night_spread` and `rebounding_night_spread` in

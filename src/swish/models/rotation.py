@@ -772,7 +772,9 @@ def _budget(
     else:
         minutes = [min(one * by, ceiling) for one, ceiling in zip(drawn, ceilings, strict=True)]
     exact = [min(one * STEPS_A_MINUTE, float(STEPS)) for one in minutes]
-    steps = [int(one) for one in exact]
+    # Everyone who plays has a step, and the rest are rounded by the largest remainder, so the
+    # budgets always add up to five players for every step.
+    steps = [max(int(one), 1) for one in exact]
     short = ON_THE_FLOOR * STEPS - sum(steps)
     for place in sorted(range(len(steps)), key=lambda at: (steps[at] - exact[at], playing[at])):
         if short <= 0:
@@ -780,7 +782,14 @@ def _budget(
         if steps[place] < STEPS:
             steps[place] += 1
             short -= 1
-    return {player_id: max(count, 1) for player_id, count in zip(playing, steps, strict=True)}
+    # A step given to one who would have had none is taken from whoever was rounded up the most.
+    for place in sorted(range(len(steps)), key=lambda at: (exact[at] - steps[at], playing[at])):
+        if short >= 0:
+            break
+        if steps[place] > 1:
+            steps[place] -= 1
+            short += 1
+    return dict(zip(playing, steps, strict=True))
 
 
 def _number(numbers: Mapping[str, float | None], name: str, without: float) -> float:

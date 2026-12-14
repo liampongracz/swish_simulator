@@ -14,9 +14,17 @@ from swish.features.box_rates import rate_of
 from swish.features.rotations import Rotation, Rotations, spells_of
 from swish.features.tables import Given
 from swish.simulator import loop, output, seeds
-from swish.simulator.loop import END_TYPES, NOBODY, START_TYPES, Trace
+from swish.simulator.loop import END_TYPES, NOBODY, Trace
 from swish.simulator.output import Simulations
-from swish.simulator.rates import REBOUND_OUTCOMES, ZONES, LeagueRates, Rates, at_league_rates, stand_in
+from swish.simulator.rates import (
+    REBOUND_OUTCOMES,
+    START_TYPES,
+    ZONES,
+    LeagueRates,
+    Rates,
+    at_league_rates,
+    stand_in,
+)
 from swish.simulator.rotation import (
     AWAY,
     HOME,

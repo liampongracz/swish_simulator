@@ -49,7 +49,8 @@ import numpy as np
 
 from swish.backtest import queries
 from swish.backtest.errors import BacktestError
-from swish.backtest.gate import GateRows, add_game
+from swish.backtest.gate import GateRows, add_game, learn
+from swish.backtest.scoring import crps
 from swish.backtest.walk import HOLDOUT_SEASON, cutoff_of
 from swish.common import SimulatorSettings, SwishError
 from swish.features import Context, Registry, context_from
@@ -87,9 +88,16 @@ ALL_IN = "all_in"
 def event_words(config: SimulatorSettings) -> dict[str, str]:
     """The switches the season check plays the games with, each switched the other way, and its
     name for each: off, or for foul trouble, on for every foul where the settings sit a player for
-    none. The team's night and the game's pace are switched only where either is drawn."""
+    none. The nights, the team's and the players', are switched only where any is drawn."""
     fouls = "No fouls" if config.foul_trouble_from < FOULS_OUT else "All fouls"
-    nights = {NIGHTS: "No nights"} if config.team_night_spread > 0 or config.game_pace_spread > 0 else {}
+    spreads = (
+        config.team_night_spread,
+        config.game_pace_spread,
+        config.game_night_spread,
+        config.usage_night_spread,
+        config.rebounding_night_spread,
+    )
+    nights = {NIGHTS: "No nights"} if any(spread > 0 for spread in spreads) else {}
     return {
         RECONCILIATION: "No reconcile",
         ANCHOR: "No anchor",
@@ -124,8 +132,11 @@ _SIMULATED_OF = {
     "blocks": ("blk",),
     "turnovers": ("tov",),
 }
-# A player's range is drawn only from this many simulated games he played in or more.
-LEAST_GAMES = 20
+# A player is scored, his range placed and his average set against stage 1's, only where he entered
+# this share of the simulated games or more, so the players scored don't change with how many games
+# are simulated; and never from fewer games than ``LEAST_GAMES``, too few to place a range in.
+LEAST_SHARE = 0.1
+LEAST_GAMES = 10
 # The four realism checks.
 REALISM = (
     ("starting_five", "minutes the starting five play together"),
@@ -221,6 +232,121 @@ class Simulated:
     gate: GateRows = field(default_factory=GateRows)
     skipped: Counter[str] = field(default_factory=Counter)
     first_skip: dict[str, str] = field(default_factory=dict)
+
+
+def _hold_back(found: Sequence[tuple[Any, ...]], first: date, last: date, holdout: bool) -> None:
+    """Raises BacktestError if any of the games found, each ending with its season, is in the season
+    held back and ``holdout`` doesn't say to score it. Every game of the dates is held to the rule,
+    not only those a stride picks."""
+    for *_, season in found:
+        if season == HOLDOUT_SEASON and not holdout:
+            raise BacktestError(
+                f"{first} to {last} reaches into {season}-{(season + 1) % 100:02d}, the season held back. "
+                "It is scored once, when a stage is finished, and never to tune or to choose."
+            )
+
+
+def stretches_of(
+    db: duckdb.DuckDBPyConnection, first: date, last: date, count: int, *, holdout: bool = False
+) -> list[tuple[date, date]]:
+    """The dates from ``first`` to ``last`` cut into up to ``count`` stretches of about as many of the
+    games a walk plays, none of them sharing a date, in date order.
+
+    Raises BacktestError if the dates reach into the season held back without ``holdout``, before
+    any stretch is walked."""
+    games = db.execute(queries.SIMULATED_GAMES, [first, last]).fetchall()
+    _hold_back(games, first, last, holdout)
+    on: Counter[date] = Counter(row[0] for row in games)
+    days = sorted(on)
+    if not days:
+        return [(first, last)]
+    each = sum(on.values()) / count
+    found: list[tuple[date, date]] = []
+    began, so_far = days[0], 0
+    for at, day in enumerate(days):
+        so_far += on[day]
+        if so_far >= each * (len(found) + 1) and len(found) < count - 1 and at < len(days) - 1:
+            found.append((began, day))
+            began = days[at + 1]
+    found.append((began, last))
+    found[0] = (first, found[0][1])
+    return found
+
+
+def joined(parts: Sequence[Simulated]) -> Simulated:
+    """Walks of dates apart, as one: what each counted, added up, and its rows, laid end to end. The
+    time is the longest's, as the walks ran side by side."""
+    whole = Simulated(parts[0].run, sims=parts[0].sims)
+    for part in parts:
+        whole.games += part.games
+        whole.dates += part.dates
+        whole.seconds = max(whole.seconds, part.seconds)
+        whole.stocked += part.stocked
+        whole.failed.update(part.failed)
+        whole.skipped.update(part.skipped)
+        for reason, first in part.first_skip.items():
+            whole.first_skip.setdefault(reason, first)
+        for name, number in part.real.items():
+            whole.real[name] += number
+        for name, number in part.simulated.items():
+            whole.simulated[name] += number
+        for stat, counts in part.coverage.items():
+            whole.coverage[stat] = [one + two for one, two in zip(whole.coverage[stat], counts, strict=True)]
+        whole.minutes_coverage = [
+            one + two for one, two in zip(whole.minutes_coverage, part.minutes_coverage, strict=True)
+        ]
+        whole.minutes_tails = [
+            one + two for one, two in zip(whole.minutes_tails, part.minutes_tails, strict=True)
+        ]
+        for rows in (
+            "minutes",
+            "margins",
+            "totals",
+            "team_games",
+            "blowouts",
+            "fouled_out",
+            "emptied",
+            "reconciled",
+        ):
+            getattr(whole, rows).extend(getattr(part, rows))
+        for name, three in part.realism.items():
+            for kept, more in zip(whole.realism[name], three, strict=True):
+                kept.extend(more)
+        for name, (real, drawn) in part.spreads.items():
+            whole.spreads[name][0].extend(real)
+            whole.spreads[name][1].extend(drawn)
+        for by_switch in ("without_minutes", "without_fouled_out", "without_emptied", "ranged"):
+            for event, rows_of in getattr(part, by_switch).items():
+                getattr(whole, by_switch).setdefault(event, []).extend(rows_of)
+        for event, figures in part.without_realism.items():
+            for name, numbers in figures.items():
+                whole.without_realism[event][name].extend(numbers)
+        _join_gate(whole.gate, part.gate)
+    return whole
+
+
+def _join_gate(whole: GateRows, part: GateRows) -> None:
+    """One walk's gate rows into another's: their dates don't meet, so each date's losses are
+    carried as they are."""
+    for kept, more in ((whole.lines, part.lines), (whole.ranged, part.ranged), (whole.games, part.games)):
+        for name, draw in more.items():
+            mine = kept[name]
+            for day, loss in draw.players.items():
+                mine.players[day] += loss
+            for day, loss in draw.league.items():
+                mine.league[day] += loss
+            for day, rows in draw.rows.items():
+                mine.rows[day] += rows
+    for name, rows_of in part.milestones.items():
+        whole.milestones[name].extend(rows_of)
+
+
+def portable(walked: Simulated) -> Simulated:
+    """A walk that can be handed between processes: the counts the gate's reference learned from
+    are dropped, as nothing after the walk reads them."""
+    walked.gate.seen = {}
+    walked.gate.league = {}
+    return walked
 
 
 def ranged_of(sims: Simulations, margin: float, total: float, random: np.random.Generator) -> Ranged:
@@ -331,7 +457,11 @@ class NightsAsked:
     points for each 100 possessions, and ``game_pace``, as a share, are the spreads the settings
     should hold for the two to be equal, from what the run's settings held. ``link`` is how the two
     teams' real points fall from their simulated averages together, as a correlation, and
-    ``simulated_link`` how their simulated points move together."""
+    ``simulated_link`` how their simulated points move together. In points a game, ``together`` is
+    how far the two teams' real misses move together (their mean product) and ``simulated_together``
+    the same of the simulated points (their covariance, on average); ``game_night``, in points for
+    each 100 possessions, is the spread of the game's night the settings should hold for the two to
+    be equal."""
 
     missed: float
     within: float
@@ -342,19 +472,27 @@ class NightsAsked:
     link: float
     simulated_link: float
     team_games: int
+    together: float = float("nan")
+    simulated_together: float = float("nan")
+    game_night: float = 0.0
 
 
-def nights_asked(team_games: Sequence[dict[str, Any]], night: float, pace: float) -> NightsAsked | None:
-    """The team's night and the game's pace a walk's team-games ask for, given the spreads the run's
-    settings held, ``night`` in points for each 100 possessions and ``pace`` as a share.
+def nights_asked(
+    team_games: Sequence[dict[str, Any]], night: float, pace: float, shared: float = 0.0
+) -> NightsAsked | None:
+    """The team's night, the game's pace and the game's night a walk's team-games ask for, given the
+    spreads the run's settings held, ``night`` and ``shared`` in points for each 100 possessions and
+    ``pace`` as a share.
 
     A spread is sized so that the simulated games vary as much as the real results miss their
     averages: what is missed beyond the simulated games' own variance is the layer's. The team's
     night is sized on a team's points, the scoring the design names and what the margin and the
     total are made of, and not on its points for each 100 possessions: in the real games a team's
     rating and its possessions miss in opposite directions, which the simulated games don't, so
-    the rating's miss asks for more than the points need. None where the team-games have no
-    possessions.
+    the rating's miss asks for more than the points need. The game's night is sized so that the two
+    teams' simulated points move together as much as their real misses do: what they move together
+    beyond the simulated games' own covariance, which the pace is part of, is the layer's. None where
+    the team-games have no possessions.
     """
     rows = [row for row in team_games if row["possessions"] > 0 and row["possessions_mean"] > 0]
     if not rows:
@@ -373,6 +511,29 @@ def nights_asked(team_games: Sequence[dict[str, Any]], night: float, pace: float
     pairs = np.array([(both[True], both[False]) for both in by_game.values() if len(both) == 2])
     link = float(np.corrcoef(pairs.T)[0, 1]) if len(pairs) > 2 else float("nan")
     simulated = [row["points_link"] for row in rows if "points_link" in row and row["is_home"]]
+    variances: defaultdict[str, dict[bool, float]] = defaultdict(dict)
+    links: dict[str, float] = {}
+    for row in rows:
+        variances[row["game_id"]][bool(row["is_home"])] = float(row["points_var"])
+        if "points_link" in row:
+            links[row["game_id"]] = float(row["points_link"])
+    both_ways = [
+        (both[True] * both[False], variances[game_id], links[game_id])
+        for game_id, both in by_game.items()
+        if len(both) == 2 and game_id in links and len(variances[game_id]) == 2
+    ]
+    together = float(np.mean([product for product, _, _ in both_ways])) if both_ways else float("nan")
+    simulated_together = (
+        float(np.nanmean([one * np.sqrt(var[True] * var[False]) for _, var, one in both_ways]))
+        if both_ways
+        else float("nan")
+    )
+    shared_drawn = shared / per_100
+    game_night = (
+        float(np.sqrt(max(shared_drawn**2 + together - simulated_together, 0.0))) * per_100
+        if both_ways
+        else 0.0
+    )
     return NightsAsked(
         missed=float(np.sqrt(missed)),
         within=float(np.sqrt(within)),
@@ -383,6 +544,9 @@ def nights_asked(team_games: Sequence[dict[str, Any]], night: float, pace: float
         link=link,
         simulated_link=float(np.nanmean(simulated)) if simulated else float("nan"),
         team_games=len(rows),
+        together=together,
+        simulated_together=simulated_together,
+        game_night=game_night,
     )
 
 
@@ -457,6 +621,12 @@ def score_without(
                 for game in range(fives.shape[1]):
                     for name, number in realism_of(fives[:, game, team]).items():
                         simulated.without_realism[event][name].append(number)
+
+
+def enough(entered: np.ndarray) -> bool:
+    """Whether a player entered enough of the simulated games, by game, to be scored."""
+    count = int(entered.sum())
+    return count >= LEAST_GAMES and count >= LEAST_SHARE * entered.size
 
 
 def placed(real: float, simulated: np.ndarray, uniform: float) -> float:
@@ -538,7 +708,7 @@ def score_game(
             continue
         team, place = at
         entered = seconds[:, team, place] > 0
-        if entered.sum() < LEAST_GAMES:
+        if not enough(entered):
             continue
         where = placed(float(played), seconds[entered, team, place], float(random.random()))
         inside = in_middle(where)
@@ -622,16 +792,12 @@ def walk_simulator(
     """
     began = time.perf_counter()
     found = db.execute(queries.SIMULATED_GAMES, [first, last]).fetchall()
+    _hold_back(found, first, last, holdout)
     chosen = found[::every]
     by_date: defaultdict[date, defaultdict[Any, list[tuple[str, int]]]] = defaultdict(
         lambda: defaultdict(list)
     )
     for game_date, game_id, tip_at, season in chosen:
-        if season == HOLDOUT_SEASON and not holdout:
-            raise BacktestError(
-                f"{first} to {last} reaches into {season}-{(season + 1) % 100:02d}, the season held back. "
-                "It is scored once, when a stage is finished, and never to tune or to choose."
-            )
         by_date[game_date][cutoff_of(run, game_date, tip_at)].append((game_id, int(season)))
     simulated = Simulated(run, sims=sims)
     leagues: dict[int, LeagueRates] = {}
@@ -640,17 +806,29 @@ def walk_simulator(
     seasons_read: set[int] = set()
     lines: defaultdict[str, list[tuple]] = defaultdict(list)
     fouled_out: defaultdict[str, dict[int, int]] = defaultdict(dict)
+    # Every game each player played in the seasons walked and the ones before, for the gate's
+    # reference, which learns each date's before the date is scored.
+    history: list[tuple] = []
     if chosen:
         named = [[game_id for _, game_id, _, _ in chosen]]
         for row in db.execute(queries.PLAYER_RESULTS, named).fetchall():
             lines[row[0]].append(row)
         for game_id, team_id, count in db.execute(queries.FOULED_OUT, named).fetchall():
             fouled_out[game_id][int(team_id)] = int(count)
+        walked = {int(season) for *_, season in chosen}
+        history = db.execute(
+            queries.SEASONS_PLAYED, [sorted(walked | {one - 1 for one in walked})]
+        ).fetchall()
+    learned = 0
     random = np.random.default_rng(config.base_seed)
     fits: dict[Hashable, Any] = {}
     done = 0
     for game_date in sorted(by_date):
         simulated.dates += 1
+        while learned < len(history) and history[learned][0] < game_date:
+            _, season_played, player_id, *counts = history[learned]
+            learn(simulated.gate, int(season_played), int(player_id), counts)
+            learned += 1
         for cutoff, games in sorted(by_date[game_date].items()):
             with Known(db, cutoff, fits) as known:
                 for game_id, season in games:
@@ -700,8 +878,15 @@ def walk_simulator(
                         (scores.margin, scores.total) if scores is not None else None,
                         random,
                     )
-                    gated(simulated.gate, game_date, context, made.simulations, lines.get(game_id, []),
-                          boxes.get(game_id, []))  # fmt: skip
+                    # Stage 1's simulated games of the same context, for the CRPS of its ranges.
+                    try:
+                        baseline = simulate(
+                            context, RunSettings(stage=1, sims=sims, run_type=BACKTEST), config
+                        ).simulations
+                    except SwishError:
+                        baseline = None
+                    gated(simulated.gate, game_date, season, context, made.simulations, baseline,
+                          lines.get(game_id, []), boxes.get(game_id, []))  # fmt: skip
                     written = made.record.checks.get("reconciliation")
                     if isinstance(written, dict):
                         forecasts = reconciled_row(game_date, written, boxes.get(game_id, []))
@@ -735,32 +920,37 @@ def walk_simulator(
 def gated(
     rows: GateRows,
     day: date,
+    season: int,
     context: Context,
     sims: Simulations,
+    baseline: Simulations | None,
     results: Sequence[tuple],
     box: Sequence[tuple],
 ) -> None:
     """Add one game to what the stage 2 gate scores: stage 1's lines and scores, stage 2's averages
-    over the simulated games each player entered, his double-double and triple-double chances, and
-    what happened."""
+    over the simulated games each player entered, the CRPS of each stage's range where stage 1's
+    simulated games (``baseline``) are given, his double-double and triple-double chances, and what
+    happened."""
     roster = sims.roster
     seconds = sims.stat("seconds").astype(float)
     averages: dict[tuple[int, int], tuple[float, dict[str, float]]] = {}
+    drawn: dict[tuple[int, int], dict[str, np.ndarray]] = {}
     for team, team_id in enumerate(roster.team_ids):
         for place, player_id in enumerate(roster.player_ids[team]):
             entered = seconds[:, team, place] > 0
-            if not player_id or entered.sum() < LEAST_GAMES:
+            if not player_id or not enough(entered):
                 continue
-            counts = {
-                stat: float(
-                    sum(
-                        sims.stat(name)[entered, team, place].astype(float) for name in _SIMULATED_OF[stat]
-                    ).mean()
+            mine = {"minutes": seconds[entered, team, place] / 60}
+            for stat in COVERED:
+                mine[stat] = np.sum(
+                    [sims.stat(name)[entered, team, place].astype(float) for name in _SIMULATED_OF[stat]],
+                    axis=0,
                 )
-                for stat in COVERED
-            }
-            minutes = float(seconds[entered, team, place].mean()) / 60
-            averages[int(team_id), int(player_id)] = (minutes, counts)
+            drawn[int(team_id), int(player_id)] = mine
+            averages[int(team_id), int(player_id)] = (
+                float(mine["minutes"].mean()),
+                {stat: float(np.mean(mine[stat])) for stat in COVERED},
+            )
     real = {bool(is_home): float(line[0] or 0) for _, _, is_home, _, *line in box}
     scores = team_scores(context)
     both = None
@@ -773,7 +963,56 @@ def gated(
             scores.margin,
             scores.total,
         )
-    add_game(rows, day, player_lines(context), averages, milestone_chances(sims), results, both)
+    ranged = _ranged(drawn, baseline, results, sims, real) if baseline is not None else None
+    add_game(
+        rows, day, season, player_lines(context), averages, milestone_chances(sims), results, both, ranged
+    )
+
+
+def _ranged(
+    drawn: dict[tuple[int, int], dict[str, np.ndarray]],
+    baseline: Simulations,
+    results: Sequence[tuple],
+    sims: Simulations,
+    real: dict[bool, float],
+) -> dict[str, list[tuple[float, float]]]:
+    """The CRPS of stage 2's range and of stage 1's, by minutes, statistic, margin and total, for
+    each player who played and whom both stages had enter enough of their simulated games, and for
+    the game. Each stage's range of a player is over the simulated games he entered, as a prop is
+    settled only if he plays."""
+    found: defaultdict[str, list[tuple[float, float]]] = defaultdict(list)
+    place_of = {
+        (int(team_id), int(player_id)): (team, place)
+        for team, team_id in enumerate(baseline.roster.team_ids)
+        for place, player_id in enumerate(baseline.roster.player_ids[team])
+        if player_id
+    }
+    first_seconds = baseline.stat("seconds").astype(float)
+    for _game_id, team_id, player_id, played, *counts in results:
+        key = (int(team_id), int(player_id))
+        mine, at = drawn.get(key), place_of.get(key)
+        if mine is None or at is None:
+            continue
+        team, place = at
+        entered = first_seconds[:, team, place] > 0
+        if not enough(entered):
+            continue
+        found["minutes"].append(
+            (
+                crps(mine["minutes"], float(played) / 60),
+                crps(first_seconds[entered, team, place] / 60, float(played) / 60),
+            )
+        )
+        for stat, count in zip(COVERED, counts, strict=True):
+            theirs = baseline.stat(stat)[entered, team, place].astype(float)
+            if count is None or (theirs < 0).any():
+                continue
+            found[stat].append((crps(mine[stat], float(count)), crps(theirs, float(count))))
+    if len(real) == 2:
+        margin, total = real[True] - real[False], real[True] + real[False]
+        found["margin"].append((crps(sims.margin, margin), crps(baseline.margin, margin)))
+        found["total"].append((crps(sims.total, total), crps(baseline.total, total)))
+    return dict(found)
 
 
 def _plan_of(one: Any) -> tuple[np.ndarray, list[int]] | None:

@@ -61,6 +61,21 @@ PLAYER_RESULTS = """
     ORDER BY game_id, team_id, player_id
 """
 
+# Every finished regular season game each player played in the seasons named, by date, with his
+# points, rebounds, assists, steals and blocks: what the gate's reference for double-doubles and
+# triple-doubles learns from, every game before the day and not only those walked.
+SEASONS_PLAYED = """
+    SELECT game.game_date, game.season, line.player_id, line.points, line.oreb + line.dreb, line.ast,
+        line.stl, line.blk
+    FROM core.player_games AS line
+    JOIN core.games AS game ON game.game_id = line.game_id
+    WHERE game.season IN (SELECT unnest(?))
+      AND game.status = 'final'
+      AND game.season_type = 'regular'
+      AND line.seconds > 0
+    ORDER BY game.game_date, line.game_id, line.player_id
+"""
+
 # How many of each team's players fouled out of each game named.
 FOULED_OUT = """
     SELECT game_id, team_id, count(*) FILTER (WHERE pf >= 6)

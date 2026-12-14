@@ -218,7 +218,7 @@ def test_with_no_game_loaded_only_the_models_numbers_are_given(paths: Paths) -> 
         "template_half_life": 15.0,
         "starter_out": 0.35,
         "reserve_out": 0.7,
-        "spread_scale": 1.0,
+        "spread_scale": 0.9,
         "pair_k": 4.0,
     }
     # A game with its box score and no play-by-play has no stint to make a rotation from.

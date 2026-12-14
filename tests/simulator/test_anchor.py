@@ -7,12 +7,14 @@ import numpy as np
 import pytest
 
 from swish.features.offense import ZONES
+from swish.models import PlayerLine
 from swish.simulator import anchor, stage2
 from swish.simulator.anchor import LEAST, MOST, SHARE_POWER, STATISTICS, Anchored, Anchors, Pilot
 from swish.simulator.output import Simulations
 from swish.simulator.rates import stand_in
 from swish.simulator.record import ANCHOR, PLAYERS, RunSettings
 from swish.simulator.run import simulate
+from tests.models.test_depth import TIGHT, kind
 from tests.simulator.helpers import CONFIG, stage_2_context
 
 SMALL = CONFIG.model_copy(update={"block_size": 100, "sims": 300, "reconcile_sims": 300})
@@ -197,9 +199,42 @@ def test_a_run_moves_its_players_toward_stage_1_and_can_be_switched_off() -> Non
         known = ~np.isnan(wanted) & (made.entered > 100)
         return float(np.abs(np.log(line[known] / wanted[known])).mean())
 
-    # The test's lines have stage 1's threes and turnovers, held outright, which land nearer them.
-    for name in ("threes", "turnovers"):
-        assert gap(moved, name) < gap(plain, name)
+    # The pilots play random numbers of their own, so what lands is out of their sample. The test's
+    # lines have every statistic but steals and blocks, for the first player of each team. Each held
+    # all the way lands within 15 percent of stage 1's, from 30 to 60 percent away; his points,
+    # held halfway, land nearer.
+    for name in ("rebounds", "assists", "threes", "turnovers"):
+        assert gap(plain, name) > 0.25 and gap(moved, name) < 0.15
+    assert gap(moved, "points") < 0.6 * gap(plain, "points")
     # At the league's rates there is no player's draw to move.
     _, league = run(layers_off=(PLAYERS,))
     assert "anchor" not in league
+
+
+def test_stage_1s_lines_are_reshaped_for_the_kind_of_game_as_tonights_minutes_are(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plain = stage_2_context()
+    roster = stage2.prepare(plain, SMALL, stand_in()).roster
+    # Stage 1 gives each team's players 36 minutes down to 22, and the first 10 points.
+    given = [
+        PlayerLine(int(team_id), int(player_id), 36.0 - 2 * place, {"points": 10.0}, 1.0)
+        for team, team_id in enumerate(roster.team_ids)
+        for place, player_id in enumerate(roster.player_ids[team])
+        if player_id
+    ]
+    monkeypatch.setattr(anchor, "player_lines", lambda _: given)
+    usual_minutes, _ = anchor.lines_of(plain, roster)
+    playoff_minutes, playoff_counts = anchor.lines_of(stage_2_context(*TIGHT, *kind(playoffs=True)), roster)
+    assert usual_minutes[0, :3].tolist() == [36.0, 34.0, 32.0]
+    for team in range(2):
+        held = int((~np.isnan(usual_minutes[team])).sum())
+        # The postseason tightens: the most minutes get more, the fewest fewer, and the team's are
+        # what they were.
+        assert playoff_minutes[team, 0] > usual_minutes[team, 0]
+        assert playoff_minutes[team, held - 1] < usual_minutes[team, held - 1]
+        assert np.nansum(playoff_minutes[team]) == pytest.approx(np.nansum(usual_minutes[team]))
+        # Each count moves with his minutes.
+        stretched = playoff_minutes[team, 0] / usual_minutes[team, 0]
+        assert playoff_counts[team, 0, at("points")] == pytest.approx(10.0 * stretched)
+        assert np.isnan(playoff_counts[team, 0, at("blocks")])

@@ -87,7 +87,7 @@ def _team_rows(sims: Simulations) -> dict[str, np.ndarray]:
         for column, stat in enumerate(TEAM_STATS):
             rows[stat] = sims.team_lines[game, team, column]
     if sims.short_handed is not None:
-        rows["short_handed"] = sims.short_handed[game]
+        rows["short_handed"] = sims.short_handed[game, team]
     if sims.emptied_at is not None:
         rows["emptied_at"] = sims.emptied_at[game, team]
     return rows
@@ -204,6 +204,6 @@ def read_simulations(folder: Path) -> Simulations:
         team_lines=np.stack([by_team(stat) for stat in TEAM_STATS], axis=2) if played else None,
         on_floor=on_floor,
         fouled_out_at=fouled_out_at,
-        short_handed=by_team("short_handed")[:, 0].astype(bool) if "short_handed" in teams else None,
+        short_handed=by_team("short_handed").astype(bool) if "short_handed" in teams else None,
         emptied_at=by_team("emptied_at") if "emptied_at" in teams else None,
     )

@@ -43,10 +43,12 @@ def test_the_speed_command_times_the_loop_and_checks_what_it_played(paths: Paths
 
 def test_the_league_command_counts_a_seasons_rates_and_replays_it(paths: Paths) -> None:
     season(paths, 10, seed=SEED + 1)
-    assert "There is no working copy" in run("simulate", "league", "--season", "2025-26", code=1)
+    assert "There is no working copy" in run("simulate", "league", "--season", "2025-26", "--holdout", code=1)
     run("db", "copy")
+    # The test's games are of the season held back, which is played only when asked for.
+    assert "2025-26 is the season held back" in run("simulate", "league", "--season", "2025-26", code=1)
 
-    lines = run("simulate", "league", "--season", "2025-26", "--sims", "150").splitlines()
+    lines = run("simulate", "league", "--season", "2025-26", "--sims", "150", "--holdout").splitlines()
 
     assert lines[0] == "The league's rates, counted from the 10 regular games of the season starting in 2025:"
     assert lines[1].startswith("  A chance takes 12.") and "The lengths are scaled by" in lines[1]
@@ -72,7 +74,7 @@ def test_the_league_command_fails_where_the_loop_doesnt_match_the_league(
     colder = replace(stand_in(), make=tuple(share - 0.08 for share in stand_in().make))
     monkeypatch.setattr(cli, "count_rates", lambda db, season, season_type: colder)
 
-    said = run("simulate", "league", "--season", "2025", "--sims", "20", "--games", "3", code=1)
+    said = run("simulate", "league", "--season", "2025", "--sims", "20", "--games", "3", "--holdout", code=1)
 
     assert "Replayed 3 games 20 times each: 60 simulated games" in said
     scoring = next(line for line in said.splitlines() if line.startswith(" *scoring"))
@@ -82,7 +84,7 @@ def test_the_league_command_fails_where_the_loop_doesnt_match_the_league(
 def test_the_league_command_says_what_it_cant_read(paths: Paths) -> None:
     run("db", "copy")
     assert "No regular game of the season starting in 2025" in run(
-        "simulate", "league", "--season", "2025-26", code=1
+        "simulate", "league", "--season", "2025-26", "--holdout", code=1
     )
     assert '"twenty" isn\'t a season' in run("simulate", "league", "--season", "twenty", code=1)
 

@@ -13,9 +13,10 @@ import time
 import traceback
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import replace
 from datetime import date
-from typing import Annotated
+from typing import Annotated, Any
 
 import numpy as np
 import typer
@@ -107,7 +108,7 @@ from swish.backtest.entry import (
 )
 from swish.backtest.errors import BacktestError
 from swish.backtest.game_state import CLOCKS, MARGIN_WORDS, game_state_registry, walk_game_state
-from swish.backtest.gate import NO_WORSE_MARGIN, gate_of
+from swish.backtest.gate import FAILED, INCOMPLETE, NO_WORSE_MARGIN, PASSED, gate_of
 from swish.backtest.handling import BANDS as HANDLING_BANDS
 from swish.backtest.handling import FEATURES as HANDLING_FEATURES
 from swish.backtest.handling import HANDLING, Handled, handling_registry, walk_handling, walk_handling_each
@@ -184,7 +185,10 @@ from swish.backtest.simulator import (
     event_words,
     figures_of,
     in_middle,
+    joined,
     nights_asked,
+    portable,
+    stretches_of,
     walk_simulator,
     weights_asked,
     write_team_games,
@@ -254,7 +258,7 @@ from swish.backtest.walk import (
     walk,
     walk_each,
 )
-from swish.common import Runtime, SimulatorSettings, SwishError
+from swish.common import Paths, Runtime, SimulatorSettings, SwishError
 from swish.db import read_copy
 from swish.features import read_registry
 from swish.features.box_rates import AT_A_TIME
@@ -3444,23 +3448,42 @@ def stage_2_command(
         raise typer.Exit(1)
 
 
+def _walk_stretch(paths: Paths, first: date, last: date, asked: dict[str, Any]) -> Simulated:
+    """One stretch of the dates walked, in a process of its own."""
+    with read_copy(paths) as db:
+        walked = walk_simulator(
+            db, first, last, asked["run"], asked["registry"], asked["config"],
+            sims=asked["sims"], traced=asked["traced"], every=asked["every"], holdout=asked["holdout"],
+            events=asked["events"],
+        )  # fmt: skip
+    return portable(walked)
+
+
 def _gate(walked: Simulated) -> None:
     """The stage 2 gate, and the double-doubles and triple-doubles."""
     coverage = {"minutes": tuple(walked.minutes_coverage)} | {
         stat: tuple(counts) for stat, counts in walked.coverage.items()
     }
+    for name in ("margin", "total"):
+        inside = [in_middle(getattr(one, f"{name}_at")) for one in walked.ranged[ALL_IN]]
+        coverage[name] = (sum(one[0] for one in inside), sum(one[1] for one in inside), len(inside))
     gate = gate_of(walked.gate, {name: (one[0], one[1], one[2]) for name, one in coverage.items()})
     typer.echo("")
     typer.echo(
-        "The stage 2 gate: stage 2's players, anchored to stage 1's lines, are no worse than stage 1 on\n"
-        f"each absolute miss (not worse by more than {NO_WORSE_MARGIN:.0%} of stage 1's in 95% of\n"
-        "resamples of the dates), its margins and totals are no worse (worse in under 95% of\n"
-        "resamples), and its ranges hold within 3 points of 50% and 80%. Lower is better."
+        "The stage 2 gate: stage 2, its players anchored to stage 1's lines, is no worse than stage 1\n"
+        "on each absolute miss and each CRPS of minutes, statistics, margins and totals (worse by no\n"
+        f"more than {NO_WORSE_MARGIN:.0%} of stage 1's in 95% of resamples of the dates), and its ranges\n"
+        "hold within 3 points of 50% and 80%. Lower is better."
     )
     for verdict in gate.verdicts:
         mark = {True: "pass", False: "FAIL", None: "--"}[verdict.passed]
-        typer.echo(f"  {mark:<6}{verdict.what:<42}{verdict.shown}")
-    typer.echo(f"  The gate {'passes' if gate.passed else 'does not pass'} on these games.")
+        typer.echo(f"  {mark:<6}{verdict.what:<44}{verdict.shown}")
+    said = {
+        PASSED: "passes",
+        FAILED: "does not pass",
+        INCOMPLETE: "passes everything it scored, and is incomplete: a verdict above wasn't scored",
+    }
+    typer.echo(f"  The gate {said[gate.status]} on these games.")
     for name, scored in gate.milestones.items():
         words = name.replace("_", "-")
         typer.echo("")
@@ -3495,7 +3518,8 @@ def _margins_and_totals(walked: Simulated, words_of: dict[str, str]) -> None:
         "Step S4, the margin and the total of each game: how far what happened fell from the simulated\n"
         "average (the root of the mean square), each game's own simulated spread on average, and the\n"
         "share of what happened inside the middle 50 and 80 percent of the simulated games. A\n"
-        "calibrated range holds 50% and 80%, and its spread is near the misses."
+        "calibrated range holds 50% and 80%, and its spread is near the misses. In each column the\n"
+        "players' anchor and the reconciliation stay on and are fitted again."
     )
     names = {ALL_IN: "All in", **words_of}
     typer.echo(f"  {'':<44}" + "".join(f"{names[variant]:>13}" for variant in variants))
@@ -3639,6 +3663,10 @@ def simulator_command(
         float | None,
         typer.Option(help="The reconciliation's weight on the pace, in place of the settings'."),
     ] = None,
+    workers: Annotated[
+        int,
+        typer.Option(help="How many processes walk the dates side by side, each a stretch of its own."),
+    ] = 1,
 ) -> None:
     """Play each game at stage 2 and set the simulated games against the real ones.
 
@@ -3655,13 +3683,13 @@ def simulator_command(
     played, the share of his real counts inside the middle 50 and 80 percent of his simulated
     ones. Last it writes a file with one row for each team of each game, its real points and
     possessions beside the simulated mean and variance of each, which step 2.6b sizes the team's
-    night and the game's pace from.
+    night, the game's pace and the game's night from.
 
     Each game is also played with the reconciliation, the game state and each of the game's events
     switched the other way in turn: each team's makes and pace moved toward the team anchors, the
     margin moving the makes of the team with the ball, the closing five in a close finish, a bench
-    emptied in a blowout, a player sat for his fouls, and, where either is drawn, the team's night
-    and the game's pace. The minutes, realism and margin tables then say what each does.
+    emptied in a blowout, a player sat for his fouls, and, where any is drawn, the nights. The
+    minutes, realism and margin tables then say what each does.
     --no-events skips them, for a run a sixth as long.
 
     Each run is reconciled (step S5) from a pilot of --pilot games, fewer than a live run's, since a
@@ -3673,14 +3701,18 @@ def simulator_command(
     happened fell from the simulated average, each game's own simulated spread, and the share of
     what happened inside the middle 50 and 80 percent of the simulated games.
 
+    With --workers the dates are cut into that many stretches of about as many games, each walked in
+    a process of its own, and what they found is put together before anything is printed. Each
+    stretch plays every --every-th game of its own.
+
     It reads the working copy of the database, so run `swish db copy` first. The file is the only
     thing written, under the backtests folder. Dates in the season held back are refused without
     --holdout.
     """
     runtime: Runtime = context.obj
     start, end = _day(first, "--from"), _day(last, "--to")
-    if sims < 1 or every < 1 or traced < 0 or pilot < 1:
-        raise BacktestError("--sims, --every and --pilot are 1 or more, and --traced 0 or more.")
+    if sims < 1 or every < 1 or traced < 0 or pilot < 1 or workers < 1:
+        raise BacktestError("--sims, --every, --pilot and --workers are 1 or more, and --traced 0 or more.")
     registry = read_registry(runtime.settings.features)
     weights = {"rate_weight": rate_weight, "pace_weight": pace_weight}
     if any(weight is not None and not 0 <= weight <= 1 for weight in weights.values()):
@@ -3693,12 +3725,31 @@ def simulator_command(
         if done % 50 == 0 or done == of:
             typer.echo(f"  {done:,} of {of:,} games played")
 
-    with read_copy(runtime.paths) as db:
-        walked = walk_simulator(
-            db, start, end, _run(run), registry, config_used,
-            sims=sims, traced=min(traced, sims), every=every, holdout=holdout, events=events,
-            progress=progress,
-        )  # fmt: skip
+    if workers == 1:
+        with read_copy(runtime.paths) as db:
+            walked = walk_simulator(
+                db, start, end, _run(run), registry, config_used,
+                sims=sims, traced=min(traced, sims), every=every, holdout=holdout, events=events,
+                progress=progress,
+            )  # fmt: skip
+    else:
+        with read_copy(runtime.paths) as db:
+            stretches = stretches_of(db, start, end, workers, holdout=holdout)
+        settings_of = {
+            "run": _run(run), "registry": registry, "config": config_used, "sims": sims,
+            "traced": min(traced, sims), "every": every, "holdout": holdout, "events": events,
+        }  # fmt: skip
+        parts: dict[int, Simulated] = {}
+        with ProcessPoolExecutor(max_workers=len(stretches)) as pool:
+            running = {
+                pool.submit(_walk_stretch, runtime.paths, one, two, settings_of): at
+                for at, (one, two) in enumerate(stretches)
+            }
+            for done, part in enumerate(as_completed(running), start=1):
+                parts[running[part]] = part.result()
+                typer.echo(f"  {done} of {len(running)} stretches walked")
+        # Joined in date order, whichever finished first.
+        walked = joined([parts[at] for at in range(len(stretches))])
     typer.echo(
         f"Played {walked.games:,} games on {walked.dates:,} dates, {start} to {end}, {walked.sims:,} times "
         f"each at stage 2, from what was known at the {walked.run} run, in {walked.seconds / 60:.1f} minutes."
@@ -3755,13 +3806,15 @@ def simulator_command(
         if real and drawn:
             templates = f"{np.mean(alone):>11.2f}" if alone else f"{'':>11}"
             typer.echo(f"  {words:<58}{np.mean(real):>9.2f}{templates}{np.mean(drawn):>11.2f}")
-    words_of = event_words(runtime.settings.simulator)
+    words_of = event_words(config_used)
     if any(walked.without_minutes[event] for event in words_of):
         typer.echo("")
         typer.echo(
             "Step S3, what the game state and each of the game's events do: the same games played with\n"
             "each switched the other way in turn. Each player's simulated minutes by stage 1's, how far\n"
-            "they are from stage 1's either way, and the four realism figures."
+            "they are from stage 1's either way, and the four realism figures. The players' anchor and\n"
+            "the reconciliation stay on in each and are fitted again to it, so a column shows what a\n"
+            "switch does once they have made up what they can of it, not all it does alone."
         )
         typer.echo(f"  {'':<58}{'All in':>9}" + "".join(f"{words_of[event]:>14}" for event in words_of))
         for at, (_, words) in enumerate(MINUTE_BANDS):
@@ -3862,12 +3915,18 @@ def simulator_command(
     )
     _gate(walked)
 
-    asked = nights_asked(walked.team_games, config_used.team_night_spread, config_used.game_pace_spread)
+    asked = nights_asked(
+        walked.team_games,
+        config_used.team_night_spread,
+        config_used.game_pace_spread,
+        config_used.game_night_spread,
+    )
     if asked is not None:
         typer.echo("")
         typer.echo(
-            f"Step 2.6b, the team's night and the game's pace, from {asked.team_games:,} team-games, with "
-            f"the spreads {config_used.team_night_spread:.2f} and {config_used.game_pace_spread:.3f}:\n"
+            f"Step 2.6b, the team's night, the game's pace and the game's night, from {asked.team_games:,} "
+            f"team-games, with the spreads {config_used.team_night_spread:.2f}, "
+            f"{config_used.game_pace_spread:.3f} and {config_used.game_night_spread:.2f}:\n"
             f"  a team's points miss their simulated average by {asked.missed:.2f} a game, and the "
             f"simulated games vary {asked.within:.2f}\n"
             f"  around it, which asks for a team's night of {asked.team_night:.2f} points for each 100 "
@@ -3875,9 +3934,13 @@ def simulator_command(
             f"  miss by {asked.pace_missed:.1%} and vary {asked.pace_within:.1%}, which asks for a game's "
             f"pace of {asked.game_pace:.3f}. The two teams' misses\n"
             f"  of their points move together by {asked.link:+.2f}, and their simulated points by "
-            f"{asked.simulated_link:+.2f}."
+            f"{asked.simulated_link:+.2f}: in points, {asked.together:.1f} against\n"
+            f"  {asked.simulated_together:.1f}, which asks for a game's night of {asked.game_night:.2f} "
+            "points for each 100 possessions, shared by both teams."
         )
-    file = runtime.paths.backtests / "simulator" / f"team-games-{start}-to-{end}-{walked.run}.csv"
+    file = runtime.paths.writable(
+        runtime.paths.backtests / "simulator" / f"team-games-{start}-to-{end}-{walked.run}.csv"
+    )
     write_team_games(walked, file)
     typer.echo("")
     typer.echo(f"Each team-game's real and simulated points and possessions are in {file}")

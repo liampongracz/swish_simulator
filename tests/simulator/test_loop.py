@@ -229,8 +229,8 @@ def test_a_sixth_foul_puts_a_player_out_and_the_teammate_who_has_played_most_com
     assert fouls.max() == 6 and (fouls[out] == 6).all() and (fouls[~out] < 6).all()
     assert out.any(axis=(1, 2)).mean() > 0.9
     # He plays the step he fouled out in to its end, and no more, unless nobody is left to send on.
-    full = ~sims.short_handed
-    assert (seconds[out & full[:, None, None]] == sims.fouled_out_at[out & full[:, None, None]]).all()
+    full = ~sims.short_handed[:, :, None]
+    assert (seconds[out & full] == sims.fouled_out_at[out & full]).all()
     assert (sims.fouled_out_at[out] % 30 == 0).all()
     # Where one player of a team is out with time of the plan's left to play, a teammate has it.
     planned = made_up(10).seconds(10)
@@ -266,7 +266,8 @@ def test_the_teammate_off_the_floor_who_has_played_the_most_takes_the_place() ->
     block.lineup[0, HOME] = [0, 1, 2, 3, 4]
     block.done[0, HOME, 5:] = True
     block._replace(alive, HOME, 0)
-    assert block.lineup[0, HOME].tolist() == [0, 1, 2, 3, 4] and block.short_handed.tolist() == [True, False]
+    assert block.lineup[0, HOME].tolist() == [0, 1, 2, 3, 4]
+    assert block.short_handed.tolist() == [[True, False], [False, False]]
 
 
 def test_a_team_with_nobody_left_to_send_on_plays_on_short_handed() -> None:
@@ -359,3 +360,26 @@ def test_a_block_needs_a_game_and_rates_and_a_plan_that_fit_the_roster() -> None
     with pytest.raises(SimulatorError, match="a place of team 1 on the floor that nobody has"):
         loop.play("g", rates, short, plan, 5, tip, floor)
     assert AWAY == 1
+
+
+def test_a_chance_takes_one_of_the_leagues_lengths_for_how_it_started() -> None:
+    # After a make a chance takes 20 seconds, after a defensive rebound 5, and otherwise 24.
+    pooled = np.zeros(241)
+    pooled[240] = 1.0
+    made, rebounded = np.zeros(241), np.zeros(241)
+    made[200], rebounded[50] = 1.0, 1.0
+    by_start = [pooled, made, rebounded, pooled, pooled, pooled]
+    league = plain(lengths_by_start=tuple(tuple(one.tolist()) for one in by_start))
+    sims = play(league, 20, traced=20)
+    assert all_passed(check(sims)) and sims.trace is not None
+    column = sims.trace.column  # type: ignore[attr-defined]
+    taken = column("end_seconds") - column("start_seconds")
+    whole = column("end_type") != 5
+    start = column("start_type")
+    # Each times the scale that fits the league's count of chances, here a hair under 1.
+    assert np.allclose(taken[whole & (start == 1)], 20.0, rtol=1e-3)
+    assert np.allclose(taken[whole & (start == 2)], 5.0, rtol=1e-3)
+    assert np.allclose(taken[whole & (start == 0)], 24.0, rtol=1e-3)
+    # Half the shots miss and the defense has every rebound: about 12.5 seconds a chance, where 24
+    # gives each team 60 possessions a game.
+    assert sims.possessions is not None and (sims.possessions.sum(axis=2) > 90).all()
