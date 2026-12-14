@@ -3,7 +3,8 @@
 Decided 2026-12-14, after an outside audit of stage 2 at 50adaeb against the design and the code.
 Liam chose to fix every bug it found, to add the margin and total ranges and CRPS to the gate, to
 fix the two teams' points moving together too much, and to sign off on three seasons. The rest of
-what it found is recorded under "Follow-ups" at the end.
+what it found is recorded under "Follow-ups" at the end. With everything here in, the three
+development seasons pass every verdict the gate scores ("The sign-off, with everything in").
 
 It changes [the stage 2 gate](2026-12-13-the-stage-2-gate.md), [the players'
 anchor](2026-12-14-the-players-anchor.md) and [the team's night and the game's
@@ -159,7 +160,7 @@ each in a process of its own and joins what they found before anything is printe
 (`stretches_of`, `joined`). Each stretch plays every `--every`-th game of its own. Four workers on
 four cores walk 206 games played 1,000 times in 20 minutes.
 
-## The sign-off
+## The first sign-off
 
 Every third regular-season game of 2022-23, 2023-24 and 2024-25, each played 10,000 times from what
 was known at the afternoon run, with pilots of 1,000, as the design's sign-off asks:
@@ -302,7 +303,7 @@ A second review of this work (at f621f5d) asked for these before it merges:
 - **The game's night is sized a little short on a first pass:** with lengths by start type a
   shift in the makes moves the pace against it, so 4.85 adds a little less than 4.85 points for
   each 100 possessions, and 2024-25 asked for 5.0 with it drawn. A second pass would converge; the
-  sign-off below says what the three seasons ask for with it in.
+  last sign-off below says what the three seasons ask for with it in.
 - **Four pilots** of 1,000 games before each run's own: 40% more work on a live run of 10,000, five
   times the work on a season check's 1,000. Another reason to tune stage 2's own rates and retire
   the anchor.
@@ -318,7 +319,74 @@ A second review of this work (at f621f5d) asked for these before it merges:
   by +0.18, against +0.31 at the afternoon over the three seasons, and that run asked for a game's
   night of 2.1 with 4.85 drawn. With 4.85 its totals came out wide there (55.8% and 85.4% inside
   the middle 50 and 80), where they held 50.0% and 77.2% without it. Sizing the game's night by how
-  close to the tip a run is would fix it; the simulator doesn't know which run it plays yet.
+  close to the tip a run is would fix it; the simulator doesn't know which run it plays yet. Liam
+  chose to do that in a pull request of its own, after this one.
+
+## The sign-off, with everything in
+
+The same three seasons, games and command as the first sign-off, at 926e8a1: lengths by start type,
+the game's pace at 0.022 and the game's night at 4.85, `spread_scale` at 0.9 and the follow-up
+review's fixes. 1,231 games in 162 minutes on four workers, and every run check passed. **The gate
+passes everything it scores**, and is incomplete only because prop log loss against the closing
+line isn't scored.
+
+| Absolute miss | Stage 2 | Stage 1 | Difference (middle 90%) | Allowed |
+| --- | --- | --- | --- | --- |
+| Minutes | 4.746 | 4.739 | +0.007 (-0.010 to +0.023) | +0.047 |
+| Points | 4.498 | 4.512 | -0.014 (-0.024 to -0.006) | +0.045 |
+| Rebounds | 1.864 | 1.859 | +0.005 (+0.002 to +0.009) | +0.019 |
+| Assists | 1.291 | 1.299 | -0.008 (-0.011 to -0.005) | +0.013 |
+| Threes | 0.863 | 0.863 | +0.000 (-0.000 to +0.001) | +0.009 |
+| Steals | 0.691 | 0.690 | +0.000 (-0.000 to +0.001) | +0.007 |
+| Blocks | 0.517 | 0.516 | +0.001 (+0.000 to +0.001) | +0.005 |
+| Turnovers | 0.877 | 0.876 | +0.001 (+0.001 to +0.002) | +0.009 |
+| Margin | 10.77 | 10.76 | +0.01 (-0.08 to +0.09) | +0.11 |
+| Total | 14.80 | 14.77 | +0.03 (-0.06 to +0.11) | +0.15 |
+
+| CRPS | Stage 2 | Stage 1 | Difference (middle 90%) | Allowed |
+| --- | --- | --- | --- | --- |
+| Minutes | 3.378 | 3.404 | -0.026 (-0.036 to -0.016) | +0.034 |
+| Points | 3.136 | 3.156 | -0.020 (-0.026 to -0.015) | +0.032 |
+| Rebounds | 1.294 | 1.292 | +0.002 (-0.000 to +0.004) | +0.013 |
+| Assists | 0.879 | 0.884 | -0.004 (-0.006 to -0.003) | +0.009 |
+| Threes | 0.569 | 0.569 | +0.000 (-0.000 to +0.000) | +0.006 |
+| Steals | 0.431 | 0.431 | +0.000 (-0.000 to +0.001) | +0.004 |
+| Blocks | 0.303 | 0.302 | +0.000 (+0.000 to +0.000) | +0.003 |
+| Turnovers | 0.573 | 0.573 | +0.000 (+0.000 to +0.001) | +0.006 |
+| Margin | 7.66 | 7.66 | +0.00 (-0.05 to +0.05) | +0.08 |
+| Total | 10.58 | 10.58 | +0.00 (-0.05 to +0.06) | +0.11 |
+
+| Inside the middle 50 and 80 percent | Before | Now | Verdict |
+| --- | --- | --- | --- |
+| Minutes | 53.7%, 82.0% | 51.0%, 80.1% | passes |
+| Points | 50.8%, 81.2% | 50.5%, 80.8% | passes |
+| Rebounds | 52.3%, 81.9% | 52.2%, 81.9% | passes |
+| Assists | 49.6%, 79.0% | 49.6%, 79.0% | passes |
+| Threes | 49.9%, 79.5% | 49.5%, 79.4% | passes |
+| Steals | 49.0%, 79.2% | 49.1%, 79.0% | passes |
+| Blocks | 49.5%, 79.2% | 49.3%, 79.2% | passes |
+| Turnovers | 51.2%, 81.0% | 51.2%, 80.8% | passes |
+| Margin | 51.1%, 80.1% | 50.9%, 80.3% | passes |
+| Total | 44.4%, 72.5% | 50.2%, 78.6% | passes |
+
+- **The totals come in:** the real totals missed the simulated average by 19.0 and the simulated
+  games spread 18.3 (15.7 before). The two teams' simulated points move together by +0.29, against
+  +0.31 real (+0.14 before). The total's CRPS is level with stage 1's, where it was 0.07 worse.
+- **The margins hold:** missed by 13.7 and spread 13.6.
+- **The minutes' range is in:** 9.8% of the real minutes fell below the middle 80 and 10.1% above
+  it (8.7% and 9.3% before), and the minutes' CRPS is better than stage 1's in every resample.
+- **Double-doubles:** 0.1916 against 0.2139 for the reference, better in every resample.
+  **Triple-doubles:** 0.0180 against 0.0208, better in every resample.
+- **The league (S2) over these games:** 99.48 possessions a team for each 48 minutes against 99.36
+  real, and 113.89 points for each 100 possessions against 114.33.
+- **What the seasons ask for now:** a game's pace of 0.023 (0.022 drawn) and a game's night of 5.41
+  (4.85 drawn), as the first pass under-sizes it. The totals' middle 80 at 78.6% is the same
+  shortfall. Both are left as they are; the pull request that sizes the game's night by how close to
+  the tip a run is will size it again.
+- **The reconciliation** asks for 0.79 on the scoring rates (0.71 to 0.87) and 0.92 on the pace
+  (0.77 to 1.07), against the 0.7 and 0.8 it holds, as before.
+- **Rotation realism** is as before: a spell's length spreads 6.00 minutes against 4.19, and 0.290
+  players foul out a team-game against 0.100.
 
 ## Follow-ups
 
@@ -343,9 +411,8 @@ A second review of this work (at f621f5d) asked for these before it merges:
   would let it start at the second.
 - **The schedule as it was known:** `schedule_known_at` holds load times. G6's games left could see
   a December Cup game or a postponement before it was scheduled.
+- **The game's night by how close to the tip a run is**, next, in a pull request of its own.
 - **Pace by start type for each team** (E1), in stage 3.
-- **The minutes' range** is a little wide: 53.7% and 82.0% inside its middle 50 and 80 over the
-  three seasons, and 55.1% and 83.2% on every third game of 2024-25.
 - **The reconciliation's weights:** the three seasons ask for 0.79 on the scoring rates and 0.92
   on the pace, against the 0.7 and 0.8 fitted on 2023-24.
 - **The anchor** stays a stand-in for tuning stage 2's own rates and their priors (the audit's
