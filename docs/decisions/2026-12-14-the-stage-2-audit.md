@@ -166,7 +166,82 @@ was known at the afternoon run, with pilots of 1,000, as the design's sign-off a
     swish backtest simulator --from 2022-10-18 --to 2025-04-13 --every 3 --sims 10000 --pilot 1000 \
         --no-events --workers 4 --run afternoon
 
-The results are added here when it has run.
+1,231 games on 476 dates and 25,999 players who played, in 153 minutes on four workers. **The gate
+doesn't pass**: every average passes, and so do the margins, but the totals' ranges and CRPS fail and
+the minutes' range is a little wide. Prop log loss against the closing line isn't scored.
+
+| Absolute miss | Stage 2 | Stage 1 | Difference (middle 90%) | Allowed |
+| --- | --- | --- | --- | --- |
+| Minutes | 4.753 | 4.739 | +0.014 (-0.003 to +0.030) | +0.047 |
+| Points | 4.500 | 4.512 | -0.013 (-0.023 to -0.004) | +0.045 |
+| Rebounds | 1.864 | 1.859 | +0.005 (+0.002 to +0.009) | +0.019 |
+| Assists | 1.290 | 1.299 | -0.008 (-0.011 to -0.005) | +0.013 |
+| Threes | 0.864 | 0.863 | +0.001 (+0.001 to +0.002) | +0.009 |
+| Steals | 0.691 | 0.690 | +0.000 (-0.000 to +0.001) | +0.007 |
+| Blocks | 0.517 | 0.516 | +0.001 (+0.000 to +0.001) | +0.005 |
+| Turnovers | 0.878 | 0.876 | +0.002 (+0.001 to +0.002) | +0.009 |
+| Margin | 10.75 | 10.76 | -0.00 (-0.09 to +0.08) | +0.11 |
+| Total | 14.79 | 14.77 | +0.01 (-0.07 to +0.10) | +0.15 |
+
+| CRPS | Stage 2 | Stage 1 | Difference (middle 90%) | Allowed |
+| --- | --- | --- | --- | --- |
+| Minutes | 3.387 | 3.404 | -0.017 (-0.027 to -0.008) | +0.034 |
+| Points | 3.137 | 3.156 | -0.019 (-0.025 to -0.014) | +0.032 |
+| Rebounds | 1.294 | 1.292 | +0.002 (-0.000 to +0.004) | +0.013 |
+| Assists | 0.879 | 0.884 | -0.005 (-0.006 to -0.003) | +0.009 |
+| Threes | 0.569 | 0.569 | +0.000 (+0.000 to +0.001) | +0.006 |
+| Steals | 0.431 | 0.431 | +0.000 (-0.000 to +0.001) | +0.004 |
+| Blocks | 0.303 | 0.302 | +0.000 (+0.000 to +0.001) | +0.003 |
+| Turnovers | 0.574 | 0.573 | +0.001 (+0.001 to +0.001) | +0.006 |
+| Margin | 7.66 | 7.66 | +0.00 (-0.05 to +0.05) | +0.08 |
+| Total | 10.65 | 10.58 | +0.07 (+0.02 to +0.13) | +0.11, **fails** |
+
+| Inside the middle 50 and 80 percent | | Verdict |
+| --- | --- | --- |
+| Minutes | 53.7%, 82.0% | fails, 0.7 points wide at the middle 50 |
+| Points | 50.8%, 81.2% | passes |
+| Rebounds | 52.3%, 81.9% | passes |
+| Assists | 49.6%, 79.0% | passes |
+| Threes | 49.9%, 79.5% | passes |
+| Steals | 49.0%, 79.2% | passes |
+| Blocks | 49.5%, 79.2% | passes |
+| Turnovers | 51.2%, 81.0% | passes |
+| Margin | 51.1%, 80.1% | passes |
+| Total | 44.4%, 72.5% | fails, narrow at both |
+
+- **Every average is shown no worse**, by the stricter test, on both scores. Stage 2 beats stage 1
+  on points and assists by both, and on minutes by CRPS.
+- **Double-doubles:** a log loss of 0.1914 against 0.2139 for the reference, better in every
+  resample. **Triple-doubles:** 0.0180 against 0.0208, better in every resample.
+- **The margins are calibrated, and the totals are narrow.** The real totals missed the simulated
+  average by 19.0, where the simulated games spread 15.7. At the afternoon cutoff the two teams'
+  real misses moved together by +0.31 over the three seasons, and the simulated points by +0.14:
+  drawing each chance's length by how it started took the link from too strong to too weak. Before
+  it, on a tenth of 2024-25, the totals were wide (47% and 84%) and the margins narrow (45% and
+  75%); now the margins are right and the totals narrow. A team's possessions missed
+  by 4.8% and spread 4.1%, which asks for a game's pace of 0.024.
+- **The minutes' range is a little wide:** 8.7% of the real minutes fell below the middle 80 and
+  9.3% above it.
+- **The reconciliation** asks for a weight of 0.79 on the scoring rates (0.70 to 0.88) and 0.92 on
+  the pace (0.77 to 1.07), against the 0.7 and 0.8 it holds.
+- **Rotation realism** is as before: a spell's length spreads 6.06 minutes against 4.19, and 0.293
+  players foul out a team-game against 0.100.
+
+What would bring the totals in, from each team-game's simulated mean, variance and link (a normal
+approximation, which gives 45.5% and 72.7% for the totals and 52.3% and 81.0% for the margins as
+run):
+
+| Added | Total inside the middle 50 and 80 | Margin | Link |
+| --- | --- | --- | --- |
+| Nothing | 45.5%, 72.7% | 52.3%, 81.0% | +0.14 |
+| The game's pace at 0.024, as the possessions ask | 47.7%, 75.5% | 52.3%, 81.0% | +0.20 |
+| A shift of 4 points for each 100 possessions shared by both teams | 49.6%, 77.4% | 52.3%, 81.0% | +0.25 |
+| The same of 5.3 | 52.7%, 79.9% | 52.3%, 81.0% | +0.32 |
+| A team's night of 5.4, each team its own | 49.3%, 77.2% | 58.6%, 85.8% | +0.11 |
+
+A shift shared by the two teams, beyond the pace, widens the totals and leaves the margins alone.
+The seasons ask for 6.7, 3.9 and 4.9 of it, from how much more their real misses moved together
+than the simulated points did.
 
 ## Follow-ups
 
