@@ -93,6 +93,7 @@ def event_words(config: SimulatorSettings) -> dict[str, str]:
     spreads = (
         config.team_night_spread,
         config.game_pace_spread,
+        config.game_night_spread,
         config.usage_night_spread,
         config.rebounding_night_spread,
     )
@@ -441,7 +442,11 @@ class NightsAsked:
     points for each 100 possessions, and ``game_pace``, as a share, are the spreads the settings
     should hold for the two to be equal, from what the run's settings held. ``link`` is how the two
     teams' real points fall from their simulated averages together, as a correlation, and
-    ``simulated_link`` how their simulated points move together."""
+    ``simulated_link`` how their simulated points move together. In points a game, ``together`` is
+    how far the two teams' real misses move together (their mean product) and ``simulated_together``
+    the same of the simulated points (their covariance, on average); ``game_night``, in points for
+    each 100 possessions, is the spread of the game's night the settings should hold for the two to
+    be equal."""
 
     missed: float
     within: float
@@ -452,19 +457,27 @@ class NightsAsked:
     link: float
     simulated_link: float
     team_games: int
+    together: float = float("nan")
+    simulated_together: float = float("nan")
+    game_night: float = 0.0
 
 
-def nights_asked(team_games: Sequence[dict[str, Any]], night: float, pace: float) -> NightsAsked | None:
-    """The team's night and the game's pace a walk's team-games ask for, given the spreads the run's
-    settings held, ``night`` in points for each 100 possessions and ``pace`` as a share.
+def nights_asked(
+    team_games: Sequence[dict[str, Any]], night: float, pace: float, shared: float = 0.0
+) -> NightsAsked | None:
+    """The team's night, the game's pace and the game's night a walk's team-games ask for, given the
+    spreads the run's settings held, ``night`` and ``shared`` in points for each 100 possessions and
+    ``pace`` as a share.
 
     A spread is sized so that the simulated games vary as much as the real results miss their
     averages: what is missed beyond the simulated games' own variance is the layer's. The team's
     night is sized on a team's points, the scoring the design names and what the margin and the
     total are made of, and not on its points for each 100 possessions: in the real games a team's
     rating and its possessions miss in opposite directions, which the simulated games don't, so
-    the rating's miss asks for more than the points need. None where the team-games have no
-    possessions.
+    the rating's miss asks for more than the points need. The game's night is sized so that the two
+    teams' simulated points move together as much as their real misses do: what they move together
+    beyond the simulated games' own covariance, which the pace is part of, is the layer's. None where
+    the team-games have no possessions.
     """
     rows = [row for row in team_games if row["possessions"] > 0 and row["possessions_mean"] > 0]
     if not rows:
@@ -483,6 +496,29 @@ def nights_asked(team_games: Sequence[dict[str, Any]], night: float, pace: float
     pairs = np.array([(both[True], both[False]) for both in by_game.values() if len(both) == 2])
     link = float(np.corrcoef(pairs.T)[0, 1]) if len(pairs) > 2 else float("nan")
     simulated = [row["points_link"] for row in rows if "points_link" in row and row["is_home"]]
+    variances: defaultdict[str, dict[bool, float]] = defaultdict(dict)
+    links: dict[str, float] = {}
+    for row in rows:
+        variances[row["game_id"]][bool(row["is_home"])] = float(row["points_var"])
+        if "points_link" in row:
+            links[row["game_id"]] = float(row["points_link"])
+    both_ways = [
+        (both[True] * both[False], variances[game_id], links[game_id])
+        for game_id, both in by_game.items()
+        if len(both) == 2 and game_id in links and len(variances[game_id]) == 2
+    ]
+    together = float(np.mean([product for product, _, _ in both_ways])) if both_ways else float("nan")
+    simulated_together = (
+        float(np.nanmean([one * np.sqrt(var[True] * var[False]) for _, var, one in both_ways]))
+        if both_ways
+        else float("nan")
+    )
+    shared_drawn = shared / per_100
+    game_night = (
+        float(np.sqrt(max(shared_drawn**2 + together - simulated_together, 0.0))) * per_100
+        if both_ways
+        else 0.0
+    )
     return NightsAsked(
         missed=float(np.sqrt(missed)),
         within=float(np.sqrt(within)),
@@ -493,6 +529,9 @@ def nights_asked(team_games: Sequence[dict[str, Any]], night: float, pace: float
         link=link,
         simulated_link=float(np.nanmean(simulated)) if simulated else float("nan"),
         team_games=len(rows),
+        together=together,
+        simulated_together=simulated_together,
+        game_night=game_night,
     )
 
 

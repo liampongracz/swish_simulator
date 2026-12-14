@@ -580,10 +580,12 @@ class SimulatorSettings(SettingsModel):
     anchor_points_weight: Annotated[float, Field(ge=0, le=1)] = 0.5
     anchor_pseudo_count: Annotated[float, Field(gt=0)] = 3.0
     # Step 2.6b, drawn once for each simulated game: how far a team's night moves its scoring, in
-    # points for each 100 possessions (one standard deviation), drawn for each team by itself, and
-    # how far the game's pace moves the length of every chance, as a share. 0 draws none.
+    # points for each 100 possessions (one standard deviation), drawn for each team by itself, how far
+    # the game's pace moves the length of every chance, as a share, and how far the game's night moves
+    # the scoring of both teams together, in points for each 100 possessions. 0 draws none.
     team_night_spread: Annotated[float, Field(ge=0)] = 0.0
     game_pace_spread: Annotated[float, Field(ge=0, le=0.5)] = 0.0
+    game_night_spread: Annotated[float, Field(ge=0)] = 0.0
     # How far a player's usage moves from one simulated game to the next, as the standard deviation of
     # the log of his usage strength, drawn for each player of each game. 0 draws none.
     usage_night_spread: Annotated[float, Field(ge=0, le=1)] = 0.0

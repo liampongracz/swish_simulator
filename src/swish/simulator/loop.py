@@ -77,9 +77,10 @@ state's, and multiplies the length of every chance, until either team's regulars
 each team to the log odds of its every attempt going in, beside the game state's, and multiplies
 the length of each of its chances by another, the same in every game of the run.
 
-**The team's night and the game's pace** (step 2.6b) are drawn before the tip, once for each
-simulated game: what each team's night adds to the log odds of its every attempt going in, and
-what the game's pace multiplies the length of every chance by, for both teams.
+**The team's night, the game's pace and the game's night** (step 2.6b) are drawn before the tip,
+once for each simulated game: what each team's night adds to the log odds of its every attempt
+going in, what the game's pace multiplies the length of every chance by, for both teams, and what
+the game's night adds to the log odds of every attempt of both teams alike.
 
 **What is left for later steps.** Nothing else depends on the clock within a period or on the
 score: the rest is stage 3. A minutes cap entered by hand (B12) is in the budgets the templates are

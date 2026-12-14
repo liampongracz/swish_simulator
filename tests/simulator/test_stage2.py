@@ -673,6 +673,54 @@ def test_a_teams_night_widens_its_scoring_and_the_games_pace_moves_both_teams_to
     assert played_with(wide, layers_off=(NIGHTS,)).digest() == calm.digest()
 
 
+def test_the_games_night_is_shared_by_both_teams_and_leaves_the_other_draws_as_they_were() -> None:
+    context = stage_2_context()
+    sized = CONFIG.model_copy(update={"game_night_spread": 4.4})
+    prepared = stage2.prepare(context, sized, stand_in())
+    assert prepared.shared_spread == pytest.approx(0.1) and prepared.night_spread == 0.0
+    drawn = stage2.nights_of(prepared, 2000, SEED, 0)
+    assert drawn.makes is not None and drawn.paces is None
+    # The same for both teams of a game.
+    assert np.array_equal(drawn.makes[:, HOME], drawn.makes[:, AWAY])
+    assert float(drawn.makes.std()) == pytest.approx(0.1, rel=0.1)
+    # Drawn last, so each team's night and the game's pace are what they were without it.
+    others = {"team_night_spread": 4.4, "game_pace_spread": 0.03}
+    without = stage2.nights_of(
+        stage2.prepare(context, CONFIG.model_copy(update=others), stand_in()), 50, SEED, 0
+    )
+    both = stage2.nights_of(
+        stage2.prepare(context, CONFIG.model_copy(update=others | {"game_night_spread": 4.4}), stand_in()),
+        50,
+        SEED,
+        0,
+    )
+    assert without.makes is not None and both.makes is not None
+    assert without.paces is not None and both.paces is not None
+    assert np.array_equal(without.paces, both.paces)
+    added = both.makes - without.makes
+    assert np.allclose(added[:, HOME], added[:, AWAY]) and float(np.abs(added).max()) > 0
+    assert stage2.prepare(context, sized, stand_in(), off=(NIGHTS,)).shared_spread == 0.0
+
+
+def test_the_games_night_moves_both_teams_points_together_and_not_the_margin() -> None:
+    shared = SMALL.model_copy(update={"game_night_spread": 12.0, "sims": 600, "reconcile_sims": 100})
+    plain = SMALL.model_copy(update={"sims": 600, "reconcile_sims": 100})
+    context = stage_2_context()
+
+    def played_with(config: Any) -> Simulations:
+        made = simulate(context, RunSettings(stage=2), config, league=stand_in())
+        assert made.record.checks_passed, made.record.checks
+        return made.simulations
+
+    calm, together = played_with(plain), played_with(shared)
+    link = [float(np.corrcoef(sims.points.T.astype(float))[0, 1]) for sims in (calm, together)]
+    assert link[1] > link[0] + 0.2
+    totals = [float(sims.points.sum(axis=1).std()) for sims in (calm, together)]
+    margins = [float((sims.points[:, HOME] - sims.points[:, AWAY]).std()) for sims in (calm, together)]
+    assert totals[1] > 1.2 * totals[0]
+    assert margins[1] == pytest.approx(margins[0], rel=0.1)
+
+
 # A player's usage on the night.
 
 

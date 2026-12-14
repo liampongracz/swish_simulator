@@ -301,14 +301,52 @@ def test_the_team_night_and_the_game_pace_are_sized_from_what_the_simulated_game
     # Possessions miss by about 3.2% and vary 1%: a game's pace of about 3%.
     assert asked.game_pace == pytest.approx(0.03, abs=0.005)
     assert abs(asked.link) < 0.15 and asked.simulated_link == pytest.approx(0.2)
+    # The simulated points move together by 0.2 of their variance of 100, 20 points, and the real
+    # misses by about nothing, so no game's night is asked for.
+    assert asked.simulated_together == pytest.approx(20.0) and asked.game_night == 0.0
     assert nights_asked([], 0.0, 0.0) is None
+
+
+def test_the_games_night_is_sized_from_how_much_more_the_real_misses_move_together() -> None:
+    random = np.random.default_rng(4)
+    team_games = []
+    for game in range(4000):
+        # The two teams' real points share a miss of 6 points a game, 36 together, and the simulated
+        # points move together by 0.1 of their variance of 100, 10: a game's night of the root of 26
+        # less the 3 the run drew, squared, is asked for.
+        both = random.normal(0, 6)
+        for is_home in (True, False):
+            team_games.append(
+                {
+                    "game_id": str(game),
+                    "is_home": is_home,
+                    "points": 110 + both + random.normal(0, 8),
+                    "points_mean": 110.0,
+                    "points_var": 100.0,
+                    "possessions": 100.0,
+                    "possessions_mean": 100.0,
+                    "possessions_var": 1.0,
+                    "points_link": 0.1,
+                }
+            )
+    asked = nights_asked(team_games, 0.0, 0.0, 3.0)
+    assert asked is not None
+    assert asked.together == pytest.approx(36, abs=3) and asked.simulated_together == pytest.approx(10.0)
+    assert asked.game_night == pytest.approx(np.sqrt(9 + asked.together - 10))
+    assert asked.link == pytest.approx(36 / 100, abs=0.04)
 
 
 def test_the_reconciliation_and_the_nights_are_switched_off_by_the_check() -> None:
     settings = RunSettings(stage=2)
-    # The nights are switched only where any of the four is drawn: a player's usage or rebounding
-    # on the night is enough.
-    spreads = ("team_night_spread", "game_pace_spread", "usage_night_spread", "rebounding_night_spread")
+    # The nights are switched only where any is drawn: a player's usage or rebounding on the night
+    # is enough.
+    spreads = (
+        "team_night_spread",
+        "game_pace_spread",
+        "game_night_spread",
+        "usage_night_spread",
+        "rebounding_night_spread",
+    )
     assert NIGHTS not in event_words(CONFIG.model_copy(update=dict.fromkeys(spreads, 0.0)))
     for spread in spreads:
         drawn = CONFIG.model_copy(update=dict.fromkeys(spreads, 0.0) | {spread: 0.03})

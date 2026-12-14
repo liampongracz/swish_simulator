@@ -144,12 +144,13 @@ team's night of 4.08:
 | A team's simulated points spread (real misses 11.7) | 10.4 | 10.9 |
 
 The night widens the margin as much as the total, and the margin was already right, so it took the
-margin past the gate's 3 points and barely moved the total. **Both spreads stay 0**, as the design
-keeps a layer only where it improves coverage. On 2024-25 the totals are what is narrow: the real
-totals missed the simulated average by 17.9 where the simulated games spread 15.6, and a team's
-possessions missed by 4.9% where they spread 4.1%, which asks for a game's pace of 0.027, shared by
-both teams, that would widen the totals and not the margins. 2023-24 asked for none (4.1% and
-4.1%). The three seasons below say which holds.
+margin past the gate's 3 points and barely moved the total. **The team's night stays 0**, as the
+design keeps a layer only where it improves coverage. On 2024-25 the totals are what is narrow: the
+real totals missed the simulated average by 17.9 where the simulated games spread 15.6, and a
+team's possessions missed by 4.9% where they spread 4.1%, which asks for a game's pace of 0.027,
+shared by both teams, that would widen the totals and not the margins. 2023-24 asked for none (4.1%
+and 4.1%). The sign-off below found the totals narrow over the three seasons, which led to the
+game's night.
 
 ## Running in parallel
 
@@ -243,6 +244,46 @@ A shift shared by the two teams, beyond the pace, widens the totals and leaves t
 The seasons ask for 6.7, 3.9 and 4.9 of it, from how much more their real misses moved together
 than the simulated points did.
 
+## The game's night
+
+What the sign-off left (the totals narrow, the margins right, the two teams' simulated points moving
+together less than the real misses) is what a draw shared by both teams of a game does, and the
+design's game's pace does only part of it. Liam is asked; this is built meanwhile, as the
+recommended choice.
+
+- **The game's night** (`game_night_spread` in `config/simulator.toml`, in points for each 100
+  possessions): one standard normal number for each simulated game, from the block's `nights`
+  stream after the team's nights and the pace, so those are what they were without it, times the
+  spread over 100 and over the reconciliation's 0.44 points a possession for each 1 of log odds,
+  added to the log odds of every make of both teams. It stands for what the two teams share beyond
+  the pace: the officials, the building and the night. The layer `nights` switches it off with the
+  others.
+- **The sizing** (`nights_asked`): how much more the two teams' real misses of their points move
+  together than their simulated points do (the mean product of the two misses against the mean of
+  the simulated covariance), plus what the run drew, as a square root. The pace is in the simulated
+  covariance, so the game's night is sized from what the pace leaves. `swish backtest simulator`
+  prints it after the team's night and the pace.
+- **Sized** on every third game of 2022-23 and 2023-24 from the sign-off's team-games (821 games):
+  the possessions missed by 4.69% and spread 4.14%, a game's pace of 0.022; the two teams' real
+  misses moved together by 46.0 points squared and the simulated points by 16.2, of which the pace
+  would add 6.3, which leaves a game's night of 4.85 points for each 100 possessions.
+- **Checked** on every third game of 2024-25 (411 games, each played 2,000 times at the afternoon
+  run), with and without the two:
+
+| | Without | With the pace at 0.022 and the game's night at 4.85 |
+| --- | --- | --- |
+| Total inside the middle 50 and 80 | 43.8%, 72.0% | **49.9%, 80.3%** |
+| Margin inside the middle 50 and 80 | 54.7%, 82.0% | 56.0%, 81.8% |
+| The two teams' simulated points move together (real +0.31) | +0.12 | +0.27 |
+| A total's simulated spread (real misses 17.8) | 15.6 | 18.3 |
+| Total, absolute miss against stage 1's | +0.08 | +0.02 |
+| Total, CRPS against stage 1's | +0.11 | +0.02 |
+
+The totals come in, and the margins barely move; their middle 50 was already wide on these games
+(the real margins missed by 12.8 where the simulated spread 13.8). 2024-25 itself asked for a game's
+night of 5.0 and a pace of 0.014. Both are kept, as the coverage of the totals improves and the
+margins' hardly changes.
+
 ## Follow-ups
 
 - **Prop log loss against the closing line**, once the pricer prices props and the closing lines
@@ -267,5 +308,9 @@ than the simulated points did.
 - **The schedule as it was known:** `schedule_known_at` holds load times. G6's games left could see
   a December Cup game or a postponement before it was scheduled.
 - **Pace by start type for each team** (E1), in stage 3.
+- **The minutes' range** is a little wide: 53.7% and 82.0% inside its middle 50 and 80 over the
+  three seasons, and 55.1% and 83.2% on every third game of 2024-25.
+- **The reconciliation's weights:** the three seasons ask for 0.79 on the scoring rates and 0.92
+  on the pace, against the 0.7 and 0.8 fitted on 2023-24.
 - **The anchor** stays a stand-in for tuning stage 2's own rates and their priors (the audit's
   first choice): the chance-level rates still have starting values for every k.

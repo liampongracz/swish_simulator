@@ -3683,13 +3683,13 @@ def simulator_command(
     played, the share of his real counts inside the middle 50 and 80 percent of his simulated
     ones. Last it writes a file with one row for each team of each game, its real points and
     possessions beside the simulated mean and variance of each, which step 2.6b sizes the team's
-    night and the game's pace from.
+    night, the game's pace and the game's night from.
 
     Each game is also played with the reconciliation, the game state and each of the game's events
     switched the other way in turn: each team's makes and pace moved toward the team anchors, the
     margin moving the makes of the team with the ball, the closing five in a close finish, a bench
-    emptied in a blowout, a player sat for his fouls, and, where either is drawn, the team's night
-    and the game's pace. The minutes, realism and margin tables then say what each does.
+    emptied in a blowout, a player sat for his fouls, and, where any is drawn, the nights. The
+    minutes, realism and margin tables then say what each does.
     --no-events skips them, for a run a sixth as long.
 
     Each run is reconciled (step S5) from a pilot of --pilot games, fewer than a live run's, since a
@@ -3913,12 +3913,18 @@ def simulator_command(
     )
     _gate(walked)
 
-    asked = nights_asked(walked.team_games, config_used.team_night_spread, config_used.game_pace_spread)
+    asked = nights_asked(
+        walked.team_games,
+        config_used.team_night_spread,
+        config_used.game_pace_spread,
+        config_used.game_night_spread,
+    )
     if asked is not None:
         typer.echo("")
         typer.echo(
-            f"Step 2.6b, the team's night and the game's pace, from {asked.team_games:,} team-games, with "
-            f"the spreads {config_used.team_night_spread:.2f} and {config_used.game_pace_spread:.3f}:\n"
+            f"Step 2.6b, the team's night, the game's pace and the game's night, from {asked.team_games:,} "
+            f"team-games, with the spreads {config_used.team_night_spread:.2f}, "
+            f"{config_used.game_pace_spread:.3f} and {config_used.game_night_spread:.2f}:\n"
             f"  a team's points miss their simulated average by {asked.missed:.2f} a game, and the "
             f"simulated games vary {asked.within:.2f}\n"
             f"  around it, which asks for a team's night of {asked.team_night:.2f} points for each 100 "
@@ -3926,7 +3932,9 @@ def simulator_command(
             f"  miss by {asked.pace_missed:.1%} and vary {asked.pace_within:.1%}, which asks for a game's "
             f"pace of {asked.game_pace:.3f}. The two teams' misses\n"
             f"  of their points move together by {asked.link:+.2f}, and their simulated points by "
-            f"{asked.simulated_link:+.2f}."
+            f"{asked.simulated_link:+.2f}: in points, {asked.together:.1f} against\n"
+            f"  {asked.simulated_together:.1f}, which asks for a game's night of {asked.game_night:.2f} "
+            "points for each 100 possessions, shared by both teams."
         )
     file = runtime.paths.writable(
         runtime.paths.backtests / "simulator" / f"team-games-{start}-to-{end}-{walked.run}.csv"

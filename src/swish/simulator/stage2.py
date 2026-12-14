@@ -21,10 +21,12 @@ who comes on for whom. ``draw`` then plays one block of simulated games:
    edited for it (``template_of``), with numbers of its own from the run's seed, and is edited only
    when a game first draws it. Each game draws one template of its set, one closing five by their
    weights, and whether it holds that five through a close finish.
-3. **The team's night and the game's pace** (step 2.6b). For each game, from the block's
-   ``nights`` stream: what each team's night adds to the log odds of its makes, and what the
-   game's pace multiplies the length of every chance by, each from a normal draw as wide as
-   ``team_night_spread`` and ``game_pace_spread`` in ``config/simulator.toml`` say.
+3. **The team's night, the game's pace and the game's night** (step 2.6b). For each game, from
+   the block's ``nights`` stream: what each team's night adds to the log odds of its makes, what
+   the game's pace multiplies the length of every chance by, and what the game's night adds to the
+   log odds of the makes of both teams alike, each from a normal draw as wide as
+   ``team_night_spread``, ``game_pace_spread`` and ``game_night_spread`` in
+   ``config/simulator.toml`` say.
    **Early exits** (B14): from the block's ``exits`` stream, for each player of each game, how long
    he may be on the floor before he leaves the game for good, an exponential draw at the league's
    chance each minute (``swish.models.exits``).
@@ -125,10 +127,12 @@ class Prepared:
     # closing five.
     roster_scenarios: int = 64
     closes: bool = True
-    # Step 2.6b's spreads: of a team's night, in the log odds of its makes, and of the game's pace,
-    # as the log of what the length of every chance is multiplied by. 0 draws none.
+    # Step 2.6b's spreads: of a team's night, in the log odds of its makes, of the game's pace, as
+    # the log of what the length of every chance is multiplied by, and of the game's night, in the
+    # log odds of the makes of both teams alike. 0 draws none.
     night_spread: float = 0.0
     pace_spread: float = 0.0
+    shared_spread: float = 0.0
     # The most seconds each player may play, by team and place, from a minutes cap entered by hand
     # (B12): infinite with none, and None where nobody has one.
     caps: np.ndarray | None = None
@@ -224,6 +228,9 @@ def prepare(
         if NIGHTS in off or not players
         else config.team_night_spread / 100 / config.reconcile_points_per_log_odds,
         pace_spread=0.0 if NIGHTS in off or not players else config.game_pace_spread,
+        shared_spread=0.0
+        if NIGHTS in off or not players
+        else config.game_night_spread / 100 / config.reconcile_points_per_log_odds,
         caps=caps_of(context, roster),
         exit_rate=0.0 if EARLY_EXITS in off else exit_rate(context),
         usage_spread=0.0 if NIGHTS in off or not players else config.usage_night_spread,
@@ -471,10 +478,13 @@ def nights_of(prepared: Prepared, games: int, seed: int, block: int) -> Nights:
     )
     empties = budgets.random((games, 2, REGULATION_STEPS)) if prepared.benching is not None else None
     makes, paces = None, None
-    if prepared.night_spread > 0 or prepared.pace_spread > 0:
+    if prepared.night_spread > 0 or prepared.pace_spread > 0 or prepared.shared_spread > 0:
         drawn = seeds.stream(seed, block, seeds.NIGHTS)
+        # The game's night is drawn last, so the others are what they were without it.
         nightly, paced = drawn.standard_normal((games, 2)), drawn.standard_normal(games)
-        makes = nightly * prepared.night_spread if prepared.night_spread > 0 else None
+        shared = drawn.standard_normal(games)
+        if prepared.night_spread > 0 or prepared.shared_spread > 0:
+            makes = nightly * prepared.night_spread + shared[:, None] * prepared.shared_spread
         paces = np.exp(paced * prepared.pace_spread) if prepared.pace_spread > 0 else None
     exits = None
     if prepared.exit_rate > 0:

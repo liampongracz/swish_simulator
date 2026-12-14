@@ -28,7 +28,7 @@ from swish.simulator.errors import SimulatorError
 ROSTER = "roster"
 # Each player's minutes for the night and the rotation template.
 BUDGETS = "budgets"
-# The swings of a night: each player's, each team's and the game's pace.
+# The swings of a night: each team's, the game's pace and the game's night.
 NIGHTS = "nights"
 # Who has the ball first, in the game and in each overtime.
 TIP = "tip"
