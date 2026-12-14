@@ -1,6 +1,7 @@
 """Stage 2's simulated games against the real ones: the checks of the simulator's steps S3 and S4."""
 
 import csv
+import pickle
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,7 @@ import pytest
 from typer.testing import CliRunner
 
 from swish.backtest.errors import BacktestError
+from swish.backtest.gate import learn
 from swish.backtest.simulator import (
     ALL_IN,
     COVERED,
@@ -394,6 +396,16 @@ def test_the_dates_are_cut_into_stretches_of_about_as_many_games_none_sharing_a_
     ]
     whole = stretches_of(Games(), date(2025, 1, 1), date(2025, 1, 10), 1)  # type: ignore[arg-type]
     assert whole == [(date(2025, 1, 1), date(2025, 1, 10))]
+    # Dates that reach into the season held back are refused before any stretch is walked.
+    days.append(date(2025, 10, 22))
+
+    class Later(Games):
+        def fetchall(self) -> list[tuple[Any, ...]]:
+            return [(day, f"g{at}", None, 2025 if day.month == 10 else 2024) for at, day in enumerate(days)]
+
+    with pytest.raises(BacktestError, match="the season held back"):
+        stretches_of(Later(), date(2025, 1, 1), date(2025, 10, 22), 3)  # type: ignore[arg-type]
+    assert len(stretches_of(Later(), date(2025, 1, 1), date(2025, 10, 22), 3, holdout=True)) == 3  # type: ignore[arg-type]
 
 
 def test_walks_of_stretches_apart_are_joined_into_one() -> None:
@@ -407,12 +419,15 @@ def test_walks_of_stretches_apart_are_joined_into_one() -> None:
         part.gate.lines["points"].add_losses(day, 1.0, 2.0)
         part.gate.milestones["double_double"].append((day, 0.5, 0.4, True))
         part.ranged[ALL_IN].append(ranged_of_numbers())
-    whole = joined([portable(one), portable(two)])
+        learn(part.gate, 2024, 1, (20, 10, 10, 1, 1))
+    # Each is handed back from a process of its own, so it must survive pickling.
+    one, two = (pickle.loads(pickle.dumps(portable(part))) for part in (one, two))
+    whole = joined([one, two])
     assert (whole.games, whole.dates, whole.seconds) == (7, 2, 4.0)
     assert whole.minutes_coverage == [2, 4, 7] and whole.coverage["points"] == [2, 2, 7]
     assert len(whole.minutes) == 2 and whole.failed["minutes"] == 2 and len(whole.ranged[ALL_IN]) == 2
     assert whole.gate.lines["points"].compared() is not None
-    assert sorted(whole.gate.lines["points"].rows) == [date(2025, 1, 2), date(2025, 1, 9)]
+    assert list(whole.gate.lines["points"].rows) == [date(2025, 1, 2), date(2025, 1, 9)]
     assert len(whole.gate.milestones["double_double"]) == 2
 
 

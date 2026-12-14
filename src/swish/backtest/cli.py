@@ -3734,20 +3734,22 @@ def simulator_command(
             )  # fmt: skip
     else:
         with read_copy(runtime.paths) as db:
-            stretches = stretches_of(db, start, end, workers)
+            stretches = stretches_of(db, start, end, workers, holdout=holdout)
         settings_of = {
             "run": _run(run), "registry": registry, "config": config_used, "sims": sims,
             "traced": min(traced, sims), "every": every, "holdout": holdout, "events": events,
         }  # fmt: skip
-        parts = []
+        parts: dict[int, Simulated] = {}
         with ProcessPoolExecutor(max_workers=len(stretches)) as pool:
-            running = [
-                pool.submit(_walk_stretch, runtime.paths, one, two, settings_of) for one, two in stretches
-            ]
+            running = {
+                pool.submit(_walk_stretch, runtime.paths, one, two, settings_of): at
+                for at, (one, two) in enumerate(stretches)
+            }
             for done, part in enumerate(as_completed(running), start=1):
-                parts.append(part.result())
+                parts[running[part]] = part.result()
                 typer.echo(f"  {done} of {len(running)} stretches walked")
-        walked = joined(parts)
+        # Joined in date order, whichever finished first.
+        walked = joined([parts[at] for at in range(len(stretches))])
     typer.echo(
         f"Played {walked.games:,} games on {walked.dates:,} dates, {start} to {end}, {walked.sims:,} times "
         f"each at stage 2, from what was known at the {walked.run} run, in {walked.seconds / 60:.1f} minutes."

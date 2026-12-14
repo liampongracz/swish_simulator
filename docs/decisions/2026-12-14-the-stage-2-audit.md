@@ -13,7 +13,7 @@ pace](2026-12-13-the-teams-night-and-the-games-pace.md).
 
 The code is `swish.backtest.gate` and `swish.backtest.simulator`.
 
-- **No worse is shown, not assumed.** An average (minutes, the seven statistics, the margin and the
+- **No worse is shown, not assumed** (Liam's choice). An average (minutes, the seven statistics, the margin and the
   total) passes only where the worst end of the middle 90 percent of the resampled differences,
   stage 2's miss less stage 1's, is within 1 percent of stage 1's miss (`no_worse`). The audit
   found the old test the wrong way round: it failed only where stage 2 was worse by more than the
@@ -248,8 +248,9 @@ than the simulated points did.
 
 What the sign-off left (the totals narrow, the margins right, the two teams' simulated points moving
 together less than the real misses) is what a draw shared by both teams of a game does, and the
-design's game's pace does only part of it. Liam is asked; this is built meanwhile, as the
-recommended choice.
+design's game's pace does only part of it. Liam chose a shift shared by both teams with the pace,
+over the pace alone, going back to one chance length (totals wide and margins narrow again) or
+leaving the totals for stage 3.
 
 - **The game's night** (`game_night_spread` in `config/simulator.toml`, in points for each 100
   possessions): one standard normal number for each simulated game, from the block's `nights`
@@ -283,6 +284,41 @@ The totals come in, and the margins barely move; their middle 50 was already wid
 (the real margins missed by 12.8 where the simulated spread 13.8). 2024-25 itself asked for a game's
 night of 5.0 and a pace of 0.014. Both are kept, as the coverage of the totals improves and the
 margins' hardly changes.
+
+## The follow-up review
+
+A second review of this work (at f621f5d) asked for these before it merges:
+
+- **The cap check on a short-handed team.** A capped player is kept on where nobody is free to
+  come on, as one who has fouled out, and the run check now allows him past his cap there, team by
+  team, as it allows play after a foul-out.
+- **`--workers`.** The stretches are joined in date order whichever finished first, so the
+  team-games file and the first game skipped for each reason are the same from run to run; dates
+  reaching into the season held back are refused before any stretch is walked; and the tests hand
+  a walk through pickling, as the processes do.
+- **Step S2 with lengths by start type:** `swish simulate league --season 2024-25 --games 300`
+  still passes, pace 99.55 against 99.48 real and scoring 114.13 against 113.81. The chance-length
+  scale is still fitted on the pooled lengths, and it holds.
+- **The game's night is sized a little short on a first pass:** with lengths by start type a
+  shift in the makes moves the pace against it, so 4.85 adds a little less than 4.85 points for
+  each 100 possessions, and 2024-25 asked for 5.0 with it drawn. A second pass would converge; the
+  sign-off below says what the three seasons ask for with it in.
+- **Four pilots** of 1,000 games before each run's own: 40% more work on a live run of 10,000, five
+  times the work on a season check's 1,000. Another reason to tune stage 2's own rates and retire
+  the anchor.
+- **The minutes' range** was a little wide on every season, with both tails short of 10%: the
+  simulated minutes spread too much. Each template's minutes are drawn with a player's whole
+  night-to-night spread (B1, through B13's `spread_scale` of 1, a starting value), and the real
+  spread already holds the fouls, the blowouts, the close finishes and the exits that the loop then
+  plays on top of it. On every sixth game of 2023-24 at the pre-tip run, 54.2% and 82.0% of the
+  real minutes fell inside the middle 50 and 80 at 1, and 48.1% and 77.7% at 0.8, with the
+  minutes' miss and CRPS both better at 0.8. **`spread_scale` is now 0.9**, between the two.
+- **The game's night is sized at the afternoon run**, the design's run for judging the model. At the
+  pre-tip run the real misses of the two teams move together less: on every sixth game of 2023-24
+  by +0.18, against +0.31 at the afternoon over the three seasons, and that run asked for a game's
+  night of 2.1 with 4.85 drawn. With 4.85 its totals came out wide there (55.8% and 85.4% inside
+  the middle 50 and 80), where they held 50.0% and 77.2% without it. Sizing the game's night by how
+  close to the tip a run is would fix it; the simulator doesn't know which run it plays yet.
 
 ## Follow-ups
 

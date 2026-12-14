@@ -234,14 +234,29 @@ class Simulated:
     first_skip: dict[str, str] = field(default_factory=dict)
 
 
+def _hold_back(found: Sequence[tuple[Any, ...]], first: date, last: date, holdout: bool) -> None:
+    """Raises BacktestError if any of the games found, each ending with its season, is in the season
+    held back and ``holdout`` doesn't say to score it. Every game of the dates is held to the rule,
+    not only those a stride picks."""
+    for *_, season in found:
+        if season == HOLDOUT_SEASON and not holdout:
+            raise BacktestError(
+                f"{first} to {last} reaches into {season}-{(season + 1) % 100:02d}, the season held back. "
+                "It is scored once, when a stage is finished, and never to tune or to choose."
+            )
+
+
 def stretches_of(
-    db: duckdb.DuckDBPyConnection, first: date, last: date, count: int
+    db: duckdb.DuckDBPyConnection, first: date, last: date, count: int, *, holdout: bool = False
 ) -> list[tuple[date, date]]:
     """The dates from ``first`` to ``last`` cut into up to ``count`` stretches of about as many of the
-    games a walk plays, none of them sharing a date."""
-    on: Counter[date] = Counter(
-        row[0] for row in db.execute(queries.SIMULATED_GAMES, [first, last]).fetchall()
-    )
+    games a walk plays, none of them sharing a date, in date order.
+
+    Raises BacktestError if the dates reach into the season held back without ``holdout``, before
+    any stretch is walked."""
+    games = db.execute(queries.SIMULATED_GAMES, [first, last]).fetchall()
+    _hold_back(games, first, last, holdout)
+    on: Counter[date] = Counter(row[0] for row in games)
     days = sorted(on)
     if not days:
         return [(first, last)]
@@ -777,13 +792,7 @@ def walk_simulator(
     """
     began = time.perf_counter()
     found = db.execute(queries.SIMULATED_GAMES, [first, last]).fetchall()
-    # Every game of the dates is held to the rule, not only those the stride picks.
-    for *_, season in found:
-        if season == HOLDOUT_SEASON and not holdout:
-            raise BacktestError(
-                f"{first} to {last} reaches into {season}-{(season + 1) % 100:02d}, the season held back. "
-                "It is scored once, when a stage is finished, and never to tune or to choose."
-            )
+    _hold_back(found, first, last, holdout)
     chosen = found[::every]
     by_date: defaultdict[date, defaultdict[Any, list[tuple[str, int]]]] = defaultdict(
         lambda: defaultdict(list)

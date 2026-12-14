@@ -110,6 +110,13 @@ def test_players_catches_a_player_past_his_minutes_cap(sims: Simulations) -> Non
     # A step more in one game passes it.
     longer = with_stat(sims, "seconds", 9, AWAY, 1, int(caps[AWAY, 1]) + 30)
     assert only(replace(longer, caps=caps), checks.PLAYERS, 9)
+    # A team with nobody free to come on keeps him on: past the cap is no fault there, and still one
+    # where only the other team was short.
+    short = np.zeros((sims.games, 2), dtype=bool)
+    short[9, AWAY] = True
+    assert not broken(replace(longer, caps=caps, short_handed=short), checks.PLAYERS).any()
+    short[9] = (True, False)
+    assert only(replace(longer, caps=caps, short_handed=short), checks.PLAYERS, 9)
 
 
 def test_result_catches_a_tie(sims: Simulations) -> None:

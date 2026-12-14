@@ -116,7 +116,11 @@ def _players(sims: Simulations) -> np.ndarray:
         after = out & (sims.stat(output.SECONDS) != sims.fouled_out_at)
         wrong |= (after.any(axis=2) & ~sims.short_handed).any(axis=1)
     if sims.caps is not None:
-        wrong |= (sims.stat(output.SECONDS) > sims.caps).any(axis=(1, 2))
+        # A team with nobody free to come on keeps a capped player on, as one who has fouled out.
+        over = (sims.stat(output.SECONDS) > sims.caps).any(axis=2)
+        wrong |= (
+            (over & ~sims.short_handed).any(axis=1) if sims.short_handed is not None else over.any(axis=1)
+        )
     return wrong
 
 
