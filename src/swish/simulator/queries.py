@@ -84,6 +84,20 @@ CHANCE_LENGTHS = f"""
     ORDER BY tenths
 """
 
+# The same by how each chance started.
+CHANCE_LENGTHS_BY_START = f"""
+    WITH games AS ({_GAMES})
+    SELECT
+        chances.start_type,
+        CAST(round(greatest(chances.end_seconds - chances.start_seconds, 0) * 10) AS INTEGER) AS tenths,
+        count(*) AS chances
+    FROM core.chances AS chances
+    JOIN games ON games.game_id = chances.game_id
+    WHERE chances.end_type <> 'period_end'
+    GROUP BY chances.start_type, tenths
+    ORDER BY chances.start_type, tenths
+"""
+
 # Each team's box score line in each of those games, with whether it was at home and how many periods
 # the game went to.
 TEAM_LINES = f"""

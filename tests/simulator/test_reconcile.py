@@ -7,7 +7,7 @@ import pytest
 from swish.simulator import reconcile
 from swish.simulator.output import Simulations
 from swish.simulator.rates import stand_in
-from swish.simulator.reconcile import Figures
+from swish.simulator.reconcile import FLAGGED_AT, Figures
 from swish.simulator.record import PLAYERS, RECONCILIATION, RunSettings
 from swish.simulator.run import simulate
 from tests.models.test_baseline import context
@@ -67,21 +67,23 @@ def test_the_top_down_figures_are_stage_1s_and_a_context_without_the_anchors_has
 
 
 def test_a_run_lands_its_scoring_and_pace_near_the_target_and_records_how_near() -> None:
-    whole = SMALL.model_copy(update={"rate_weight": 1.0, "pace_weight": 1.0, "sims": 1000})
+    whole = SMALL.model_copy(
+        update={"rate_weight": 1.0, "pace_weight": 1.0, "sims": 2000, "reconcile_sims": 1000}
+    )
     _, checks = run(whole)
     written = checks["reconciliation"]
     bottom, top, landed = (Figures(**written[name]) for name in ("bottom_up", "top_down", "landed"))
-    assert written["target"] == written["top_down"] and written["pilot"] == 300
-    # All the way to the anchors: each team's rate lands much nearer them than the run's own.
+    assert written["target"] == pytest.approx(written["top_down"]) and written["pilot"] == 1000
+    # All the way to the anchors: each team's rate lands within the noise of a 1,000-game pilot and
+    # a 2,000-game run (about 0.4 and 0.3 points for each 100 possessions) of them, from 4 to 8 away.
     for side in ("home", "away"):
-        before = abs(getattr(bottom, side) - getattr(top, side))
-        assert before > 2.0
-        assert abs(getattr(landed, side) - getattr(top, side)) < 0.35 * before + 1.0
-    assert abs(landed.pace - top.pace) < 0.35 * abs(bottom.pace - top.pace) + 0.3
+        assert abs(getattr(bottom, side) - getattr(top, side)) > 4.0
+        assert abs(getattr(landed, side) - getattr(top, side)) < 1.5
+    assert abs(bottom.pace - top.pace) > 3.0 and abs(landed.pace - top.pace) < 0.5
     assert written["gap"] == pytest.approx(
         {key: getattr(landed, key) - getattr(top, key) for key in ("home", "away", "pace")}
     )
-    assert isinstance(written["flagged"], bool)
+    assert written["flagged"] is (max(abs(landed.home - top.home), abs(landed.away - top.away)) > FLAGGED_AT)
     assert written["more_makes"][0] > 0 > written["more_makes"][1]
 
 

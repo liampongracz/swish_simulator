@@ -71,10 +71,13 @@ class Simulations:
     team_lines: np.ndarray | None = None
     # By team, place and step: the share of the games in which he was on the floor.
     on_floor: np.ndarray | None = None
-    # By game, team and place: the seconds he had played when he fouled out, or -1. By game: whether
-    # a team was left without a sixth man to send on for one who had.
+    # By game, team and place: the seconds he had played when he fouled out, or -1. By game and team:
+    # whether it was left without a sixth man to send on for one who had.
     fouled_out_at: np.ndarray | None = None
     short_handed: np.ndarray | None = None
+    # By team and place: the most seconds he may play, from a minutes cap entered by hand (B12), and
+    # infinite for one with none. None where nobody has one. For the checks, and not kept with a run.
+    caps: np.ndarray | None = field(default=None, compare=False)
     # By game and team: the step of regulation it first emptied its bench at, or -1. None where
     # the rotation was a plan, which empties no bench.
     emptied_at: np.ndarray | None = None
@@ -193,6 +196,7 @@ def join(blocks: Sequence[Simulations]) -> Simulations:
         on_floor=on_floor,
         fouled_out_at=_joined([block.fouled_out_at for block in blocks]),
         short_handed=_joined([block.short_handed for block in blocks]),
+        caps=first.caps,
         emptied_at=_joined([block.emptied_at for block in blocks]),
         planned=_joined([block.planned for block in blocks]),
         # A trace is of the first block's first games.

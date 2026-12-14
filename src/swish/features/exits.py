@@ -59,7 +59,8 @@ def _last_spells(
     stints: Sequence[tuple[Any, ...]],
 ) -> dict[tuple[str, int], tuple[float, float, int]]:
     """For each player of each game of ``EVERY_STINT``'s rows: when his last stint ended, his seconds
-    before the fourth quarter, and the margin as he left, either way."""
+    before the fourth quarter, and the margin as he left, either way: the margin as the next stint
+    started, or where none started the moment his ended, the margin his own ended at."""
     found: dict[tuple[str, int], tuple[float, float, int]] = {}
     starts: dict[str, dict[float, int]] = defaultdict(dict)
     for row in stints:
@@ -67,10 +68,15 @@ def _last_spells(
     for row in stints:
         game_id, start, end = row[0], float(row[2]), float(row[10])
         early = max(0.0, min(end, BEFORE) - start)
+        ended_at = abs(int(row[3] or 0) + int(row[7] or 0) - int(row[9] or 0))
         for player_id in (*row[4], *row[5]):
-            last, before, _ = found.get((game_id, int(player_id)), (0.0, 0.0, 0))
-            found[game_id, int(player_id)] = (max(last, end), before + early, 0)
-    return {key: (last, before, starts[key[0]].get(last, 0)) for key, (last, before, _) in found.items()}
+            last, before, margin = found.get((game_id, int(player_id)), (0.0, 0.0, 0))
+            if end >= last:
+                last, margin = end, ended_at
+            found[game_id, int(player_id)] = (last, before + early, margin)
+    return {
+        key: (last, before, starts[key[0]].get(last, margin)) for key, (last, before, margin) in found.items()
+    }
 
 
 def count_exits(lines: Sequence[tuple[Any, ...]], stints: Sequence[tuple[Any, ...]]) -> Exits:

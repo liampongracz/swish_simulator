@@ -15,6 +15,7 @@ import numpy as np
 import typer
 
 from swish.common import EASTERN, Runtime
+from swish.common.seasons import HOLDOUT_SEASON
 from swish.db import read_copy, visit
 from swish.features import Context, build_context, read_registry
 from swish.models import player_minutes
@@ -220,6 +221,9 @@ def league_command(
         ),
     ] = None,
     season_type: Annotated[str, typer.Option("--type", help="The season type to read.")] = REGULAR,
+    holdout: Annotated[
+        bool, typer.Option(help="Allow the season held back, once a stage is finished.")
+    ] = False,
 ) -> None:
     """Check the loop against the league: step S2 of the simulator.
 
@@ -231,6 +235,11 @@ def league_command(
     """
     runtime: Runtime = context.obj
     year = _season(season)
+    if year == HOLDOUT_SEASON and not holdout:
+        raise SimulatorError(
+            f"{season} is the season held back. It is played once, when a stage is finished, and never to "
+            "tune or to choose: pass --holdout for that."
+        )
     with read_copy(runtime.paths) as db:
         league = count_rates(db, year, season_type)
         played = games_of(db, year, season_type)

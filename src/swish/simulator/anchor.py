@@ -50,6 +50,7 @@ import numpy as np
 from swish.features import Context
 from swish.features.offense import ZONES
 from swish.models import player_lines
+from swish.models.depth import power_of, reshaped
 from swish.models.draws import value_of
 from swish.models.laid_out import LaidOut
 from swish.simulator.output import Simulations
@@ -163,20 +164,31 @@ class Anchored:
 def lines_of(context: Context, roster: Roster) -> tuple[np.ndarray, np.ndarray]:
     """Stage 1's line for each player: his minutes by team and place, and his count of each statistic
     of ``STATISTICS`` by team, place and statistic. NaN where stage 1 has no line for him or no
-    rate for the statistic."""
-    lines = {(one.team_id, one.player_id): one for one in player_lines(context)}
+    rate for the statistic.
+
+    His minutes are reshaped for the kind of game and the season's phase as tonight's minutes are
+    (``swish.models.depth``), and his counts with them, so the anchor doesn't pull a team's
+    postseason or late-season rotation back to its usual one."""
+    found = player_lines(context)
     minutes = np.full((2, roster.places), np.nan)
     counts = np.full((2, roster.places, len(STATISTICS)), np.nan)
     for team, team_id in enumerate(roster.team_ids):
+        mine = {one.player_id: one for one in found if one.team_id == int(team_id)}
+        shaped = reshaped(
+            {player_id: one.minutes for player_id, one in mine.items()},
+            {player_id: one.chance for player_id, one in mine.items()},
+            power_of(context, int(team_id)),
+        )
         for place, player_id in enumerate(roster.player_ids[team]):
-            line = lines.get((int(team_id), int(player_id))) if player_id else None
+            line = mine.get(int(player_id)) if player_id else None
             if line is None or line.minutes <= 0:
                 continue
-            minutes[team, place] = line.minutes
+            minutes[team, place] = shaped[line.player_id]
+            stretched = shaped[line.player_id] / line.minutes
             for at, name in enumerate(STATISTICS):
                 count = line.counts.get(name)
                 if count is not None:
-                    counts[team, place, at] = count
+                    counts[team, place, at] = count * stretched
     return minutes, counts
 
 
@@ -252,9 +264,13 @@ def _numbers(pilot: Pilot, per_game: np.ndarray, stretched: np.ndarray, pseudo: 
     # A team's steals are the other team's stolen turnovers, which are moved to hold them.
     stolen = STATISTICS.index("steals")
     steals = (wanted[..., stolen].sum(axis=1) + pseudo) / (have[..., stolen].sum(axis=1) + pseudo)
+    # A team's own ratio, over the players who entered the pilot: a place nobody filled moves nothing.
+    played = entered > 0
     for name in SHARED:
         one = STATISTICS.index(name)
-        team = (wanted[..., one] + pseudo).sum(axis=1) / (have[..., one] + pseudo).sum(axis=1)
+        over = np.where(played, wanted[..., one] + pseudo, 0.0).sum(axis=1)
+        under = np.where(played, have[..., one] + pseudo, 0.0).sum(axis=1)
+        team = np.where(under > 0, over / np.where(under > 0, under, 1.0), 1.0)
         ratio[..., one] /= team[:, None]
 
     def of(name: str) -> np.ndarray:

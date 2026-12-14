@@ -16,8 +16,9 @@ It goes through the design's steps as far as they are built:
    is a real game's, and what it is for is the error of play on the floor alone.
    Before it, each player's minutes and draws are moved so that what he does a game he enters
    lands on stage 1's line (``swish.simulator.anchor``), from a pilot of their own, and after it
-   moved the rest of the way from a third pilot played with the reconciliation in. A run can
-   switch it off as the layer ``anchor``.
+   moved the rest of the way from a third pilot played with the reconciliation in. A fourth then
+   moves the reconciliation's levers the rest of the way to its target. A run can switch the anchor
+   off as the layer ``anchor``. Every pilot plays random numbers of its own, none of the run's.
 4. **Simulate.** The games are played in blocks, each with random numbers of its own, so a short
    run is the first blocks of a long one.
 5. **Check.** Every simulated game is held to the rules of ``swish.simulator.checks``.
@@ -135,14 +136,14 @@ def _reconciled(
     prepared: stage2.Prepared, config: SimulatorSettings, seed: int
 ) -> tuple[stage2.Prepared, reconcile.Reconciled | None]:
     """The run's preparation with its makes and chance lengths moved toward the blend target, and
-    what the reconciliation worked out. The pilot is the run's first block, played short, with each
-    player's anchor in and nothing else moved. None where there is nothing to reconcile: every
+    what the reconciliation worked out. The pilot plays numbers of its own (``seeds.PILOT``), with
+    each player's anchor in and nothing else moved. None where there is nothing to reconcile: every
     player at the league's rates, or a context without the team anchors."""
     players = prepared.players
     top = reconcile.top_down(prepared.context)
     if players is None or top is None:
         return prepared, None
-    pilot = stage2.draw(prepared, config.reconcile_sims, seed, 0)
+    pilot = stage2.draw(prepared, config.reconcile_sims, seed, seeds.PILOT)
     bottom = reconcile.bottom_up(pilot)
     target = reconcile.blend(bottom, top, config.rate_weight, config.pace_weight)
     more_makes, longer = reconcile.levers(
@@ -165,7 +166,7 @@ def _anchored(
     prepared: stage2.Prepared, config: SimulatorSettings, seed: int
 ) -> tuple[stage2.Prepared, anchor.Anchored | None]:
     """The run's preparation with each player's minutes and draws moved toward stage 1's line, and
-    what the anchor worked out. The pilot is the run's first block, played short and with nothing
+    what the anchor worked out. The pilot plays numbers of its own (``seeds.PILOT``) with nothing
     moved, before the reconciliation's own, which then plays with the players moved. None where
     there is no player's draw to move."""
     players = prepared.players
@@ -174,7 +175,7 @@ def _anchored(
     minutes, counts = anchor.lines_of(prepared.context, prepared.roster)
     if np.isnan(minutes).all():
         return prepared, None
-    pilot = stage2.draw(prepared, config.reconcile_sims, seed, 0)
+    pilot = stage2.draw(prepared, config.reconcile_sims, seed, seeds.PILOT)
     found = anchor.anchors_of(
         anchor.pilot_of(pilot),
         minutes,
@@ -202,17 +203,74 @@ def _refined(
     found: anchor.Anchored,
     config: SimulatorSettings,
     seed: int,
-) -> tuple[stage2.Prepared, anchor.Anchored]:
+) -> tuple[stage2.Prepared, anchor.Anchored, Simulations | None]:
     """The run's preparation with each player's draws moved the rest of the way to stage 1's line,
-    from a third pilot played with everything the run does, the reconciliation's moves too, and
-    what the anchor worked out in all. Each player's numbers are applied to his draws as they were
-    before the anchor."""
+    from a third pilot played with everything the run does, the reconciliation's moves too, what
+    the anchor worked out in all, and the pilot. Each player's numbers are applied to his draws as
+    they were before the anchor."""
     players = prepared.players
     if players is None:
-        return prepared, found
-    pilot = stage2.draw(prepared, config.reconcile_sims, seed, 0)
+        return prepared, found, None
+    pilot = stage2.draw(prepared, config.reconcile_sims, seed, seeds.PILOT)
     again = anchor.refined(found, anchor.pilot_of(pilot), pseudo=config.anchor_pseudo_count)
-    return replace(prepared, players=replace(players, laid=anchor.anchored(unanchored, again.anchors))), again
+    moved = replace(prepared, players=replace(players, laid=anchor.anchored(unanchored, again.anchors)))
+    return moved, again, pilot
+
+
+def _topped_up(
+    prepared: stage2.Prepared,
+    reconciled: reconcile.Reconciled,
+    before: Simulations,
+    config: SimulatorSettings,
+    seed: int,
+) -> tuple[stage2.Prepared, reconcile.Reconciled]:
+    """The run's preparation with the reconciliation's levers moved again, after the anchor's second
+    round moved each player's draws, and what the reconciliation worked out in all.
+
+    ``before`` is the third pilot, played before the second round. A fourth, played after it on the
+    same random numbers, says how far the second round moved the run's scoring and pace. The run's
+    own figures are taken to have moved as far, the target is blended from them again, and the
+    levers are moved from where the fourth pilot landed to it. With no weight on the anchors the
+    target is the run's own and nothing moves."""
+    players = prepared.players
+    if players is None:
+        return prepared, reconciled
+    pilot = stage2.draw(prepared, config.reconcile_sims, seed, seeds.PILOT)
+    landed, earlier, own, top = (
+        reconcile.bottom_up(pilot),
+        reconcile.bottom_up(before),
+        reconciled.bottom_up,
+        reconciled.top_down,
+    )
+    moved_own = reconcile.Figures(
+        own.home + (landed.home - earlier.home),
+        own.away + (landed.away - earlier.away),
+        own.pace + (landed.pace - earlier.pace),
+    )
+    # The target blended from the run's own figures moved, written from where the fourth pilot
+    # landed: the levers' own effect undone, then the weights' share of the way to the anchors. As
+    # differences, so that with no weight, where the levers moved nothing, nothing moves.
+    weights = (config.rate_weight, config.rate_weight, config.pace_weight)
+    target = reconcile.Figures(
+        *(
+            getattr(landed, side)
+            + (getattr(own, side) - getattr(earlier, side))
+            + weight * (getattr(top, side) - getattr(moved_own, side))
+            for side, weight in zip(("home", "away", "pace"), weights, strict=True)
+        )
+    )
+    more_makes, longer = reconcile.levers(
+        landed, target, config.reconcile_points_per_log_odds, config.reconcile_possessions_per_log_odds
+    )
+    makes, lengths = players.more_makes + more_makes, players.longer * longer
+    moved = replace(prepared, players=replace(players, more_makes=makes, longer=lengths))
+    return moved, replace(
+        reconciled,
+        bottom_up=moved_own,
+        target=target,
+        more_makes=(float(makes[0]), float(makes[1])),
+        longer=float(lengths[0]),
+    )
 
 
 def _blocks_of_stage_2(
@@ -242,7 +300,9 @@ def _blocks_of_stage_2(
     if RECONCILIATION not in settings.layers_off:
         prepared, reconciled = _reconciled(prepared, config, seed)
     if found is not None and unanchored is not None:
-        prepared, found = _refined(prepared, unanchored, found, config, seed)
+        prepared, found, before = _refined(prepared, unanchored, found, config, seed)
+        if reconciled is not None and before is not None:
+            prepared, reconciled = _topped_up(prepared, reconciled, before, config, seed)
     blocks = [
         stage2.draw(prepared, games, seed, block, traced=settings.traced if block == 0 else 0)
         for block, games in enumerate(sizes)

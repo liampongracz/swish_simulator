@@ -49,6 +49,10 @@ BOARDS = "boards"
 STREAMS = (ROSTER, BUDGETS, NIGHTS, TIP, FLOOR, SCORES, LINES, SCENARIOS, EXITS, USAGE, BOARDS)
 # What sets a whole run's streams apart from every block's: no run has this many blocks.
 _WHOLE_RUN = 2**32
+# The block every pilot plays, the reconciliation's and the anchor's: random numbers of its own, so a
+# pilot shares none with the run's blocks, and the same for each pilot, so two pilots differ only by
+# what was moved between them.
+PILOT = _WHOLE_RUN + 1
 
 # A seed is a whole number that fits the BIGINT of output.projection_runs.
 _SEED_BITS = 63

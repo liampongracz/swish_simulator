@@ -22,7 +22,7 @@ from swish.simulator.checks import all_passed, check
 from swish.simulator.errors import SimulatorError
 from swish.simulator.output import Simulations
 from swish.simulator.players import Players, ids_of, players_of
-from swish.simulator.rates import stand_in
+from swish.simulator.rates import DEFENSIVE, stand_in
 from swish.simulator.record import (
     ANCHOR,
     BENCHING,
@@ -285,12 +285,15 @@ def test_overtime_is_the_closing_fives_and_a_close_finish_is_held_by_them() -> N
 
 def test_a_player_with_a_minutes_cap_is_done_once_he_has_played_it() -> None:
     caps = np.full((2, 10), np.inf)
-    # The home team's first starter may play 10 minutes, and the visitors' second 20.
-    caps[HOME, 0], caps[AWAY, 1] = 600.0, 1200.0
+    # The home team's first starter may play 10 minutes, and the visitors' second 20. The home
+    # team's third may play a quarter minute past 10, which falls inside a step: he is stopped at
+    # the step before it, never past it.
+    caps[HOME, 0], caps[AWAY, 1], caps[HOME, 2] = 600.0, 1200.0, 615.0
     sims = played(nights(100, caps=caps), 100, fouls_out=False)
-    assert all_passed(check(sims))
+    assert all_passed(check(sims)) and sims.caps is not None
     seconds = sims.stat("seconds")
     assert (seconds[:, HOME, 0] == 600).all() and (seconds[:, AWAY, 1] == 1200).all()
+    assert (seconds[:, HOME, 2] == 600).all()
     # Nobody else is held, and the team still plays five at every step.
     planned = made_up(10).seconds(10)
     regulation = sims.overtimes == 0
@@ -735,3 +738,23 @@ def test_a_players_usage_on_the_night_widens_his_points_and_leaves_the_teams() -
     assert points[1].mean() == pytest.approx(points[0].mean(), rel=0.1)
     team = [float(sims.points[:, HOME].std()) for sims in (calm, nightly)]
     assert team[1] == pytest.approx(team[0], rel=0.1)
+
+
+def test_a_players_rebounding_on_the_night_moves_his_share_of_missed_free_throws_too() -> None:
+    _, players = own(1)
+    games = 300
+    # The visitors' first player has a big night on the boards.
+    boards = np.zeros((games, 2, 10))
+    boards[:, AWAY, 0] = 3.0
+    shares = []
+    for drawn in (nights(games), replace(nights(games), boards=boards)):
+        sims = played(drawn, games, players=players, traced=games, fouls_out=False)
+        assert all_passed(check(sims)) and sims.trace is not None
+        column = sims.trace.column  # type: ignore[attr-defined]
+        # The home team's missed last free throws the visitors rebounded.
+        missed = column("fta") > column("ftm")
+        theirs = (column("offense") == HOME) & missed & (column("rebound") == DEFENSIVE)
+        assert theirs.sum() > 300
+        shares.append(float((column("rebound_player")[theirs] == 0).mean()))
+    # About a fifth of them while he is on the floor without it, and several times that with it.
+    assert shares[0] < 0.2 and shares[1] > 3 * shares[0]

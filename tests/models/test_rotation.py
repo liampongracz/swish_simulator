@@ -8,10 +8,12 @@ import numpy as np
 import pytest
 
 from swish.features import Context, Value, tables
-from swish.features.rotations import STEPS, Rotation, Rotations, spells_of
+from swish.features.rotations import ON_THE_FLOOR, STEPS, Rotation, Rotations, spells_of
 from swish.features.tables import Given
 from swish.models.errors import RotationError
 from swish.models.rotation import (
+    Night,
+    _budget,
     _Pairs,
     edited,
     fits,
@@ -390,3 +392,22 @@ def test_the_starting_five_stay_together_late_in_a_half_where_the_budget_can_be_
     assert steps_in(got) == budget
     for late in (36, 84):
         assert all(sorted(got[step]) == list(STARTERS) for step in range(late, late + 12))
+
+
+def test_a_budget_gives_everyone_who_plays_a_step_and_still_adds_up_to_the_game() -> None:
+    # A deep bench of heavy minutes scales everyone down past half, and three who play a minute
+    # each are left below a step: each still has one, and the five on the floor at every step
+    # stay five.
+    for seed in range(1000):
+        random = np.random.default_rng(seed)
+        count = int(random.integers(16, 21))
+        ids = range(1, count + 1)
+        minutes = {
+            player_id: 1.0 if player_id > count - 3 else float(random.uniform(30, 48)) for player_id in ids
+        }
+        flat = dict.fromkeys(ids, 1.0)
+        tonight_ = Night(
+            LAKERS, (1, 2, 3, 4, 5), minutes, dict.fromkeys(ids, 48.0), flat, dict.fromkeys(ids, 0.0)
+        )
+        budget = _budget(tonight_, 1.0, np.random.default_rng(seed))
+        assert sum(budget.values()) == ON_THE_FLOOR * STEPS and min(budget.values()) >= 1, seed

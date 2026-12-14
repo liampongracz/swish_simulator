@@ -15,9 +15,10 @@ Each check counts the simulated games that break its rule:
   baskets, and the rebounds of a team's misses, by either side's players or credited to either
   team, are as many as its misses that stayed in play.
 - **possessions**: the two teams' possessions are within one of each other in every period.
-- **players**: nobody has more than six fouls or plays after fouling out, and a player who isn't
-  active has an empty line and didn't start. A team left with nobody to send on for a player who
-  fouled out keeps him on the floor by the rule, so those games are let through.
+- **players**: nobody has more than six fouls, plays after fouling out or plays past a minutes cap
+  entered by hand, and a player who isn't active has an empty line and didn't start. A team left
+  with nobody to send on for a player who fouled out keeps him on the floor by the rule, so that
+  team is let through on fouling out, and the other team is still held to it.
 - **result**: no game ends tied.
 
 Stage 1 plays no game: its lines are drawn one player at a time and don't add up to the team's
@@ -113,7 +114,9 @@ def _players(sims: Simulations) -> np.ndarray:
     if sims.fouled_out_at is not None and sims.short_handed is not None:
         out = sims.fouled_out_at >= 0
         after = out & (sims.stat(output.SECONDS) != sims.fouled_out_at)
-        wrong |= after.any(axis=(1, 2)) & ~sims.short_handed
+        wrong |= (after.any(axis=2) & ~sims.short_handed).any(axis=1)
+    if sims.caps is not None:
+        wrong |= (sims.stat(output.SECONDS) > sims.caps).any(axis=(1, 2))
     return wrong
 
 

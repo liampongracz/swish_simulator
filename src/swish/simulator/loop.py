@@ -157,10 +157,8 @@ _DRAWS = 25
 _U_SITS = _DRAWS
 _WITH_SITS = _DRAWS + 3
 
-# How a chance starts and ends, as ref.codes has them, for the trace.
-START_TYPES = (
-    "period_start", "made_shot", "defensive_rebound", "live_turnover", "dead_ball", "offensive_rebound",
-)  # fmt: skip
+# How a chance starts and ends, as ref.codes has them, for the trace. The start types are the
+# league rates' order (``swish.simulator.rates.START_TYPES``).
 _PERIOD_START, _MADE_SHOT, _DEFENSIVE_REBOUND, _LIVE_TURNOVER, _DEAD_BALL, _OFFENSIVE_REBOUND = range(6)
 END_TYPES = ("made_fg", "missed_fg", "turnover", "free_throws", "jump_ball", "period_end")
 _MADE_FG, _MISSED_FG, _TURNOVER, _FREE_THROWS, _JUMP_BALL, _PERIOD_END = range(6)
@@ -313,7 +311,7 @@ class _Block:
         self.most_fouls = FOULS_OUT if fouls_out else FOULS_OUT - 1
         self.closed = np.zeros((games, 2, places), dtype=bool)
         self.fouled_out_at = np.full((games, 2, places), -1, dtype=COUNT)
-        self.short_handed = np.zeros(games, dtype=bool)
+        self.short_handed = np.zeros((games, 2), dtype=bool)
         # The events in force, with a rotation drawn for each game: the step each player sat for a
         # foul may be back at, whether each team is closing and has its bench emptied, and the step
         # it first emptied it at.
@@ -369,9 +367,20 @@ class _Block:
         it, garbage time's pace where both benches are emptied, and the pace of the two teams and
         of the five with the ball."""
         below = self.rates.lengths_below
-        tenths = np.minimum(
-            np.searchsorted(below, self.floor.random(games.size), side="right"), len(below) - 1
-        )
+        drawn = self.floor.random(games.size)
+        by_start = self.rates.lengths_below_by_start
+        if by_start is None:
+            tenths = np.minimum(np.searchsorted(below, drawn, side="right"), len(below) - 1)
+        else:
+            # One of the league's lengths for a chance started the way this one was.
+            tenths = np.empty(games.size, dtype=np.int64)
+            began = self.began[games]
+            for start, starting in enumerate(by_start):
+                rows = began == start
+                if rows.any():
+                    tenths[rows] = np.minimum(
+                        np.searchsorted(starting, drawn[rows], side="right"), len(starting) - 1
+                    )
         seconds: np.ndarray = tenths * (self.rates.scale / TENTHS)
         players = self.players
         if players is None:
@@ -418,8 +427,9 @@ class _Block:
         exits = self.nights.exits if self.nights is not None else None
         for team in (HOME, AWAY):
             if caps is not None:
-                # A player who has played his cap is done for the night, as one who has fouled out.
-                self.done[alive, team] |= self.box[alive, team, :, _SEC] >= caps[team]
+                # A player who would pass his cap in another step is done for the night, as one who
+                # has fouled out: the steps are whole, so a cap between two of them is met short.
+                self.done[alive, team] |= self.box[alive, team, :, _SEC] + STEP_SECONDS > caps[team]
             if exits is not None:
                 # And one who has been on the floor as long as the exit drawn for him has left.
                 self.done[alive, team] |= self.box[alive, team, :, _SEC] >= exits[alive, team]
@@ -522,7 +532,7 @@ class _Block:
             found = out[:, spot] & (order[each, best] >= 0)
             # A player who has fouled out and has nobody to come on for him stays, and one who
             # is only sat plays on.
-            self.short_handed[games[out[:, spot] & ~found & gone[each, five[:, spot]]]] = True
+            self.short_handed[games[out[:, spot] & ~found & gone[each, five[:, spot]]], team] = True
             five[found, spot] = best[found]
             free[each[found], best[found]] = False
         self.lineup[games, team] = five
@@ -836,8 +846,13 @@ class _Block:
             rows = np.flatnonzero(from_the_line)
             below = self.rates.rebounds_below[FREE_THROW_CASE]
             fell[rows] = np.minimum((drawn[rows, _P_REBOUND, None] >= below).sum(axis=1), len(below) - 1)
-            mine = _pick(laid.offensive[five[rows]], drawn[rows, _P_REBOUNDER])
-            theirs = _pick(laid.defensive[against[rows]], drawn[rows, _P_REBOUNDER])
+            ours, others = laid.offensive[five[rows]], laid.defensive[against[rows]]
+            if on_the_boards is not None:
+                # Each player's rebounding on the night moves his share here too.
+                ours = ours * np.exp(on_the_boards[rows, :ON_THE_FLOOR])
+                others = others * np.exp(on_the_boards[rows, ON_THE_FLOOR:])
+            mine = _pick(ours, drawn[rows, _P_REBOUNDER])
+            theirs = _pick(others, drawn[rows, _P_REBOUNDER])
             rebounder[rows] = np.where(
                 fell[rows] == OFFENSIVE, attackers[rows, mine], defenders[rows, theirs]
             )
@@ -1071,6 +1086,7 @@ def play(
         on_floor=np.stack(block.on_floor, axis=2),
         fouled_out_at=block.fouled_out_at,
         short_handed=block.short_handed,
+        caps=block.nights.caps if block.nights is not None else None,
         emptied_at=block.emptied_at if block.nights is not None else None,
         planned=block.nights.planned() if block.nights is not None else None,
         trace=block.trace,

@@ -224,6 +224,26 @@ def calibration(rows: Iterable[Scored], bands: int = 10) -> list[Band]:
     ]
 
 
+def crps(simulated: np.ndarray, real: float) -> float:
+    """The continuous ranked probability score of a range given by simulated numbers, against what
+    happened: the mean distance of the simulated numbers from it, less half the mean distance between
+    two of them. It is in the units of the number, it is the absolute error where every simulated
+    number is the same, and lower is better. The design is in the Backtest and scoring tab, under
+    "Scores by target".
+
+    Raises BacktestError with no simulated number.
+    """
+    drawn = np.sort(np.asarray(simulated, dtype=float).ravel())
+    count = drawn.size
+    if not count:
+        raise BacktestError("A range needs at least one simulated number to be scored.")
+    near = float(np.abs(drawn - real).mean())
+    # Over every pair, the sorted number at place i is above i of the others and below the rest.
+    places = 2 * np.arange(count) - count + 1
+    apart = 2 * float(places @ drawn) / count**2
+    return near - apart / 2
+
+
 def mean(rows: Iterable[Scored], loss: Loss) -> float | None:
     """The mean of a loss over rows, or None with no rows."""
     losses = [loss(row) for row in rows]

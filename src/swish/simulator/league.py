@@ -59,6 +59,7 @@ from swish.simulator.rates import (
     MOST_TRIP_SHOTS,
     REBOUND_CASES,
     REBOUND_OUTCOMES,
+    START_TYPES,
     ZONE_VALUES,
     ZONES,
     LeagueRates,
@@ -121,9 +122,12 @@ def rates_from(
     games: int,
     periods: int,
     source: str,
+    starts: Sequence[tuple[str, int, int]] = (),
 ) -> LeagueRates:
     """The league's rates from the counts ``queries.CHANCES`` and ``queries.CHANCE_LENGTHS`` give,
-    the box score lines of the same games, and how many games and periods they are.
+    the box score lines of the same games, and how many games and periods they are. ``starts`` are
+    the lengths by how each chance started, as ``queries.CHANCE_LENGTHS_BY_START`` gives them; a
+    start type with none is given the lengths of every chance.
 
     Raises SimulatorError where the games have too little to count a rate from.
     """
@@ -229,8 +233,17 @@ def rates_from(
     histogram = np.zeros(MOST_TENTHS + 1)
     for tenths, chances_counted in lengths:
         histogram[min(max(int(tenths), 0), MOST_TENTHS)] += chances_counted
+    by_start = np.zeros((len(START_TYPES), MOST_TENTHS + 1))
+    place_of = {name: place for place, name in enumerate(START_TYPES)}
+    for start_type, tenths, chances_counted in starts:
+        if start_type in place_of:
+            by_start[place_of[start_type], min(max(int(tenths), 0), MOST_TENTHS)] += chances_counted
+    by_start[by_start.sum(axis=1) == 0] = histogram
     return LeagueRates(
         lengths=tuple(float(share) for share in histogram / histogram.sum()),
+        lengths_by_start=tuple(tuple(float(share) for share in one / one.sum()) for one in by_start)
+        if starts
+        else (),
         chances_per_quarter=count["in_regulation"] / (QUARTERS * games),
         leftover=_ratio(count["cut"], periods, "unfinished chances"),
         team_turnover=count["team_turnover"] / count["chances"],
@@ -313,6 +326,7 @@ def count_rates(db: duckdb.DuckDBPyConnection, season: int, season_type: str = R
         games=len(games),
         periods=sum(int(game[4]) for game in games),
         source=f"counted from the {len(games):,} {season_type} games of the season starting in {season}",
+        starts=db.execute(queries.CHANCE_LENGTHS_BY_START, [season, season_type]).fetchall(),
     )
 
 

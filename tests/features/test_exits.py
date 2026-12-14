@@ -55,6 +55,22 @@ def test_an_exit_is_a_regular_gone_early_from_a_close_game_well_short_of_his_min
     assert whole.minutes == pytest.approx(BEFORE / 60) and whole.exits == 0
 
 
+def test_the_margin_he_left_at_is_his_own_stints_where_no_stint_starts_as_his_ends() -> None:
+    usual = [f"g{at}" for at in range(LEAST_GAMES)]
+    stints = [row for game_id in usual for row in game(game_id, None)]
+    rows = [row for game_id in usual for row in lines(game_id, 2880.0)]
+    # He leaves at 900 seconds with his team 25 up, and the clock skips a second before the next
+    # stint starts: a game decided, so no exit, where reading no margin at all would count one.
+    gap = [
+        (*stint("gap", 0.0, 900.0, 0, HOME_FIVE)[:7], 40, 10, 15, 900.0, 10, 20),
+        stint("gap", 901.0, 2880.0, 25, HOME_BENCH),
+    ]
+    assert count_exits(rows + lines("gap", 900.0), stints + gap).exits == 0
+    # And at a margin of 1 it is one.
+    close = [(*gap[0][:7], 16, 10, 15, 900.0, 10, 20), gap[1]]
+    assert count_exits(rows + lines("gap", 900.0), stints + close).exits == 1
+
+
 def test_a_player_with_too_few_games_or_minutes_is_not_counted() -> None:
     few = [f"g{at}" for at in range(LEAST_GAMES - 1)]
     stints = [row for game_id in few for row in game(game_id, None)] + game("hurt", 900.0)

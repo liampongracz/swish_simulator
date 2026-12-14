@@ -17,7 +17,7 @@ from swish.simulator import league
 from swish.simulator.errors import SimulatorError
 from swish.simulator.league import REQUIRED, compare, count_rates, games_of, rates_from
 from swish.simulator.output import Simulations
-from swish.simulator.rates import ZONES, LeagueRates, stand_in
+from swish.simulator.rates import START_TYPES, ZONES, LeagueRates, stand_in
 from swish.simulator.rotation import made_up
 from tests.features.helpers import LAKERS, NUGGETS, database
 from tests.simulator.helpers import AWAY_PLAYERS, HOME_PLAYERS, SEASON, SEED, season
@@ -205,6 +205,20 @@ BOX = [
     (0, 0, 0, 0, 0, 0, 20, 30, 0, 0, 0, 0, 0, 0, 25),
     (0, 0, 0, 0, 0, 0, 16, 27, 0, 0, 0, 0, 0, 0, 25),
 ]
+
+
+def test_the_lengths_are_counted_by_how_each_chance_started_too() -> None:
+    starts = [("made_shot", 140, 60), ("defensive_rebound", 100, 140), ("defensive_rebound", 140, 10)]
+    rates = rates_from(COUNTS, [(100, 150), (140, 60)], BOX, games=2, periods=8, source="", starts=starts)
+    by_start = dict(zip(START_TYPES, rates.lengths_by_start, strict=True))
+    assert by_start["made_shot"][140] == 1.0
+    assert by_start["defensive_rebound"][100] == pytest.approx(140 / 150)
+    # A start type with no chance counted takes every chance's lengths.
+    assert by_start["live_turnover"] == rates.lengths
+    # Without them, every chance is drawn from the one set of lengths.
+    assert (
+        rates_from(COUNTS, [(100, 150), (140, 60)], BOX, games=2, periods=8, source="").lengths_by_start == ()
+    )
 
 
 def test_each_rate_is_one_count_over_another() -> None:

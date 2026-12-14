@@ -9,22 +9,28 @@ import numpy as np
 import pytest
 from typer.testing import CliRunner
 
+from swish.backtest.errors import BacktestError
 from swish.backtest.simulator import (
+    ALL_IN,
     COVERED,
     REALISM,
+    Ranged,
     Simulated,
     _flipped,
     event_words,
     figures_of,
     in_middle,
+    joined,
     nights_asked,
     placed,
+    portable,
     ranged_of,
     realism_of,
     reconciled_row,
     score_facts,
     score_game,
     score_without,
+    stretches_of,
     walk_simulator,
     weights_asked,
     write_team_games,
@@ -176,7 +182,7 @@ def test_a_walk_of_dates_with_no_game_plays_none(paths: Paths) -> None:
     run("db", "copy")
     shown = run("backtest", "simulator", "--from", "2024-11-01", "--to", "2024-11-03", code=1)
     assert shown.startswith("Played 0 games on 0 dates, 2024-11-01 to 2024-11-03, 100 times each at stage 2")
-    assert "--sims, --every and --pilot are 1 or more" in run(
+    assert "--sims, --every, --pilot and --workers are 1 or more" in run(
         "backtest", "simulator", "--from", "2024-11-01", "--to", "2024-11-03", "--sims", "0", code=1
     )
 
@@ -300,12 +306,77 @@ def test_the_team_night_and_the_game_pace_are_sized_from_what_the_simulated_game
 
 def test_the_reconciliation_and_the_nights_are_switched_off_by_the_check() -> None:
     settings = RunSettings(stage=2)
-    # The nights are switched only where either is drawn.
-    assert NIGHTS not in event_words(
-        CONFIG.model_copy(update={"team_night_spread": 0.0, "game_pace_spread": 0.0})
-    )
+    # The nights are switched only where any of the four is drawn: a player's usage or rebounding
+    # on the night is enough.
+    spreads = ("team_night_spread", "game_pace_spread", "usage_night_spread", "rebounding_night_spread")
+    assert NIGHTS not in event_words(CONFIG.model_copy(update=dict.fromkeys(spreads, 0.0)))
+    for spread in spreads:
+        drawn = CONFIG.model_copy(update=dict.fromkeys(spreads, 0.0) | {spread: 0.03})
+        assert event_words(drawn)[NIGHTS] == "No nights"
     words = event_words(CONFIG.model_copy(update={"game_pace_spread": 0.03}))
     assert words[RECONCILIATION] == "No reconcile" and words[NIGHTS] == "No nights"
     for switch in (RECONCILIATION, NIGHTS):
         flipped, config = _flipped(switch, settings, CONFIG)
         assert flipped.layers_off == (switch,) and config == CONFIG
+
+
+def test_a_walk_refuses_dates_that_reach_into_the_season_held_back_even_off_its_stride() -> None:
+    class Games:
+        """A database that has two games: one of 2024-25, then one of the season held back."""
+
+        def execute(self, *_: Any) -> "Games":
+            return self
+
+        def fetchall(self) -> list[tuple[Any, ...]]:
+            return [
+                (date(2025, 4, 13), "0022401230", None, 2024),
+                (date(2025, 10, 21), "0022500001", None, 2025),
+            ]
+
+    # Every other game is only the first, of 2024-25; the dates still reach into 2025-26.
+    with pytest.raises(BacktestError, match="reaches into 2025-26, the season held back"):
+        walk_simulator(Games(), date(2025, 4, 13), date(2025, 10, 21), "pre_tip", {}, CONFIG, every=2)  # type: ignore[arg-type]
+
+
+def test_the_dates_are_cut_into_stretches_of_about_as_many_games_none_sharing_a_date() -> None:
+    days = [date(2025, 1, day) for day in (2, 2, 2, 3, 5, 5, 6, 7, 7, 9)]
+
+    class Games:
+        def execute(self, *_: Any) -> "Games":
+            return self
+
+        def fetchall(self) -> list[tuple[Any, ...]]:
+            return [(day, f"g{at}", None, 2024) for at, day in enumerate(days)]
+
+    found = stretches_of(Games(), date(2025, 1, 1), date(2025, 1, 10), 3)  # type: ignore[arg-type]
+    assert found == [
+        (date(2025, 1, 1), date(2025, 1, 3)),
+        (date(2025, 1, 5), date(2025, 1, 6)),
+        (date(2025, 1, 7), date(2025, 1, 10)),
+    ]
+    whole = stretches_of(Games(), date(2025, 1, 1), date(2025, 1, 10), 1)  # type: ignore[arg-type]
+    assert whole == [(date(2025, 1, 1), date(2025, 1, 10))]
+
+
+def test_walks_of_stretches_apart_are_joined_into_one() -> None:
+    one, two = Simulated("pre_tip", sims=10), Simulated("pre_tip", sims=10)
+    for part, day, games in ((one, date(2025, 1, 2), 3), (two, date(2025, 1, 9), 4)):
+        part.games, part.dates, part.seconds = games, 1, float(games)
+        part.minutes_coverage = [1, 2, games]
+        part.coverage["points"] = [1, 1, games]
+        part.minutes.append((30.0, 30.0, 29.0))
+        part.failed["minutes"] += 1
+        part.gate.lines["points"].add_losses(day, 1.0, 2.0)
+        part.gate.milestones["double_double"].append((day, 0.5, 0.4, True))
+        part.ranged[ALL_IN].append(ranged_of_numbers())
+    whole = joined([portable(one), portable(two)])
+    assert (whole.games, whole.dates, whole.seconds) == (7, 2, 4.0)
+    assert whole.minutes_coverage == [2, 4, 7] and whole.coverage["points"] == [2, 2, 7]
+    assert len(whole.minutes) == 2 and whole.failed["minutes"] == 2 and len(whole.ranged[ALL_IN]) == 2
+    assert whole.gate.lines["points"].compared() is not None
+    assert sorted(whole.gate.lines["points"].rows) == [date(2025, 1, 2), date(2025, 1, 9)]
+    assert len(whole.gate.milestones["double_double"]) == 2
+
+
+def ranged_of_numbers() -> Ranged:
+    return Ranged(5.0, 4.0, 12.0, 0.6, 220.0, 222.0, 18.0, 0.45, 0.2)
