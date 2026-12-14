@@ -87,6 +87,7 @@ from swish.backtest.draws import (
     WORTH,
     ZONE,
     ZONE_AGAINST,
+    Draw,
     Drawn,
     Expected,
     band_of,
@@ -270,6 +271,7 @@ from swish.models import Made
 from swish.models.draws import ZONES
 from swish.models.rotation import STEPS_A_MINUTE
 from swish.models.shares import BLOCK_ZONES
+from swish.simulator.record import SWITCHES
 
 app = typer.Typer(
     help="The backtest: past dates projected one at a time, each from what was known then, and scored.",
@@ -3454,7 +3456,7 @@ def _walk_stretch(paths: Paths, first: date, last: date, asked: dict[str, Any]) 
         walked = walk_simulator(
             db, first, last, asked["run"], asked["registry"], asked["config"],
             sims=asked["sims"], traced=asked["traced"], every=asked["every"], holdout=asked["holdout"],
-            events=asked["events"],
+            events=asked["events"], switches=asked["switches"],
         )  # fmt: skip
     return portable(walked)
 
@@ -3501,6 +3503,66 @@ def _gate(walked: Simulated) -> None:
         typer.echo(f"  {'chance from':>13}{'players':>10}{'expected':>10}{'happened':>10}")
         for low, rows, expected, happened in scored.bands:
             typer.echo(f"  {low:>13.0%}{rows:>10,}{expected:>10.1%}{happened:>10.1%}")
+
+
+def _season_of(day: date) -> int:
+    """The season a game date is in, by the year it starts."""
+    return day.year if day.month >= 7 else day.year - 1
+
+
+def _backward_cell(draw: Draw, places: int) -> str:
+    """Everything in against a switch flipped on one score: the difference, the middle 90% of the
+    resamples of the dates, the share of them everything in won, and the seasons it was lower in."""
+    compared = draw.compared()
+    if compared is None:
+        return "nothing to score"
+    seasons: defaultdict[int, list[float]] = defaultdict(lambda: [0.0, 0.0, 0.0])
+    for day, rows in draw.rows.items():
+        kept = seasons[_season_of(day)]
+        kept[0], kept[1], kept[2] = kept[0] + draw.players[day], kept[1] + draw.league[day], kept[2] + rows
+    lower = sum(1 for mine, theirs, rows in seasons.values() if rows and mine < theirs)
+    return (
+        f"{compared.difference:+.{places}f} ({compared.low:+.{places}f} to {compared.high:+.{places}f}), "
+        f"{compared.wins:.0%}, {lower} of {len(seasons)}"
+    )
+
+
+def _covered_pooled(walked: Simulated, variant: str, name: str) -> tuple[int, int, int]:
+    """A variant's counts inside the middle 50 and 80 percent and placed, over every season."""
+    counts = [walked.seasons_covered.get(variant, {}).get(season, {}).get(name, [0, 0, 0])
+              for season in walked.seasons_covered.get(variant, {})]  # fmt: skip
+    return (sum(one[0] for one in counts), sum(one[1] for one in counts), sum(one[2] for one in counts))
+
+
+def _backward(walked: Simulated, words_of: dict[str, str]) -> None:
+    """The backward pass: each switch flipped, against everything in."""
+    flipped = [event for event in words_of if event in walked.backward]
+    if not flipped:
+        return
+    typer.echo("")
+    typer.echo(
+        "The backward pass: the same games and random numbers with everything in, against each switch\n"
+        "flipped in turn. Below 0 everything in is the better, so what the switch turns off helps. On\n"
+        "each score, the difference, the middle 90% of resamples of the dates, the share of them in\n"
+        "which everything in won, and the seasons in which everything in was lower. Then each range's\n"
+        "share inside the middle 50 and 80 percent, everything in and flipped."
+    )
+    for event in flipped:
+        rows = walked.backward[event]
+        typer.echo(f"  {words_of[event]} ({event})")
+        typer.echo(f"    {'':<11}{'Absolute miss':<46}{'CRPS':<46}Middle 50 and 80")
+        for name in ("minutes", *COVERED, "margin", "total"):
+            places = 3 if name in ("margin", "total") else 4
+            miss = rows.games[name] if name in ("margin", "total") else rows.lines[name]
+            ranges = ""
+            if name not in ("margin", "total"):
+                mine, theirs = _covered_pooled(walked, ALL_IN, name), _covered_pooled(walked, event, name)
+                ranges = (
+                    f"{_inside(mine[0], mine[2])}, {_inside(mine[1], mine[2])} against "
+                    f"{_inside(theirs[0], theirs[2])}, {_inside(theirs[1], theirs[2])}"
+                )
+            crps_cell = _backward_cell(rows.ranged[name], places)
+            typer.echo(f"    {name:<11}{_backward_cell(miss, places):<46}{crps_cell:<46}{ranges}")
 
 
 def _inside(inside: int, of: int) -> str:
@@ -3667,6 +3729,14 @@ def simulator_command(
         int,
         typer.Option(help="How many processes walk the dates side by side, each a stretch of its own."),
     ] = 1,
+    switch: Annotated[
+        str | None,
+        typer.Option(
+            help="Play each game again only with these switched, comma-separated, of: "
+            + ", ".join(SWITCHES)
+            + "."
+        ),
+    ] = None,
 ) -> None:
     """Play each game at stage 2 and set the simulated games against the real ones.
 
@@ -3689,8 +3759,10 @@ def simulator_command(
     switched the other way in turn: each team's makes and pace moved toward the team anchors, the
     margin moving the makes of the team with the ball, the closing five in a close finish, a bench
     emptied in a blowout, a player sat for his fouls, and, where any is drawn, the nights. The
-    minutes, realism and margin tables then say what each does.
-    --no-events skips them, for a run a sixth as long.
+    minutes, realism and margin tables then say what each does, and the backward pass sets the
+    gate's scores and the ranges with everything in against each switched: the design's "each kept
+    feature is turned off once in the finished model". --switch plays only the switches it names,
+    and --no-events none, for a run a sixth as long.
 
     Each run is reconciled (step S5) from a pilot of --pilot games, fewer than a live run's, since a
     backtest's own games are few. --rate-weight and --pace-weight replace the settings' weights. It
@@ -3713,6 +3785,12 @@ def simulator_command(
     start, end = _day(first, "--from"), _day(last, "--to")
     if sims < 1 or every < 1 or traced < 0 or pilot < 1 or workers < 1:
         raise BacktestError("--sims, --every, --pilot and --workers are 1 or more, and --traced 0 or more.")
+    switches = [one.strip() for one in switch.split(",") if one.strip()] if switch is not None else None
+    unknown = [one for one in switches or () if one not in SWITCHES]
+    if unknown or switches == []:
+        raise BacktestError(f"--switch names some of {', '.join(SWITCHES)}, and {switch!r} was given.")
+    if switches is not None and not events:
+        raise BacktestError("--switch plays the games again with each switched, and --no-events says not to.")
     registry = read_registry(runtime.settings.features)
     weights = {"rate_weight": rate_weight, "pace_weight": pace_weight}
     if any(weight is not None and not 0 <= weight <= 1 for weight in weights.values()):
@@ -3730,7 +3808,7 @@ def simulator_command(
             walked = walk_simulator(
                 db, start, end, _run(run), registry, config_used,
                 sims=sims, traced=min(traced, sims), every=every, holdout=holdout, events=events,
-                progress=progress,
+                switches=switches, progress=progress,
             )  # fmt: skip
     else:
         with read_copy(runtime.paths) as db:
@@ -3738,6 +3816,7 @@ def simulator_command(
         settings_of = {
             "run": _run(run), "registry": registry, "config": config_used, "sims": sims,
             "traced": min(traced, sims), "every": every, "holdout": holdout, "events": events,
+            "switches": switches,
         }  # fmt: skip
         parts: dict[int, Simulated] = {}
         with ProcessPoolExecutor(max_workers=len(stretches)) as pool:
@@ -3914,6 +3993,7 @@ def simulator_command(
         "it, where a calibrated range has 10% each."
     )
     _gate(walked)
+    _backward(walked, words_of)
 
     asked = nights_asked(
         walked.team_games,

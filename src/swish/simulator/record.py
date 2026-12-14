@@ -57,8 +57,11 @@ ANCHOR = "anchor"
 # game's pace and the game's night, shared by both teams, and each player's usage and rebounding on
 # the night.
 NIGHTS = "nights"
+# The shot profile a defense allows (E4): how much more often the attempts against it are threes,
+# and its twos at the rim, than its five on the floor give.
+SHOT_PROFILE = "shot_profile"
 # What the backtest switches off one at a time, to see what each does.
-SWITCHES = (RECONCILIATION, ANCHOR, NIGHTS, GAME_STATE, GARBAGE_TIME, *EVENTS)
+SWITCHES = (RECONCILIATION, ANCHOR, NIGHTS, GAME_STATE, GARBAGE_TIME, SHOT_PROFILE, *EVENTS)
 LAYERS = (PLAYERS, *SWITCHES)
 
 

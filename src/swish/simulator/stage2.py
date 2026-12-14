@@ -84,6 +84,7 @@ from swish.simulator.record import (
     GAME_STATE,
     GARBAGE_TIME,
     NIGHTS,
+    SHOT_PROFILE,
 )
 from swish.simulator.rotation import (
     AWAY,
@@ -192,10 +193,10 @@ def prepare(
     for what no model of a player gives: the lengths of a chance, the periods that end with one
     unfinished, a miss that goes dead and the technical fouls. Without ``players`` every chance is
     drawn at the league's rates, and only the rotation is the game's own. ``off`` names what is
-    switched off, of ``record.SWITCHES``: the game state, which then moves no make, the game's
-    events, which then don't change a team's rotation, and the team's night and the game's pace,
-    which are then not drawn. A player is sat for his fouls only from the
-    foul ``config.foul_trouble_from`` says.
+    switched off, of ``record.SWITCHES``: the game state, which then moves no make, the shot
+    profile a defense allows, which then moves no attempt's zone, the game's events, which then
+    don't change a team's rotation, and the nights, which are then not drawn. A player is sat for
+    his fouls only from the foul ``config.foul_trouble_from`` says.
 
     Raises SimulatorError where the context lacks what stage 1 or the players' rates need, or a
     team has fewer than five players who may play.
@@ -215,7 +216,13 @@ def prepare(
         playing=first.playing,
         rates=at_league_rates(league, roster.places),
         players=(
-            players_of(context, roster, state=GAME_STATE not in off, garbage=GARBAGE_TIME not in off)
+            players_of(
+                context,
+                roster,
+                state=GAME_STATE not in off,
+                garbage=GARBAGE_TIME not in off,
+                profile=SHOT_PROFILE not in off,
+            )
             if players
             else None
         ),

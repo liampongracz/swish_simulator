@@ -11,7 +11,7 @@ import pytest
 from typer.testing import CliRunner
 
 from swish.backtest.errors import BacktestError
-from swish.backtest.gate import learn
+from swish.backtest.gate import GateRows, learn
 from swish.backtest.simulator import (
     ALL_IN,
     COVERED,
@@ -19,6 +19,8 @@ from swish.backtest.simulator import (
     Ranged,
     Simulated,
     _flipped,
+    backward_scored,
+    covered,
     event_words,
     figures_of,
     in_middle,
@@ -51,6 +53,7 @@ from swish.simulator.record import (
     GAME_STATE,
     NIGHTS,
     RECONCILIATION,
+    SHOT_PROFILE,
     RunSettings,
 )
 from swish.simulator.rotation import AWAY, HOME, REGULATION_STEPS
@@ -187,6 +190,13 @@ def test_a_walk_of_dates_with_no_game_plays_none(paths: Paths) -> None:
     assert "--sims, --every, --pilot and --workers are 1 or more" in run(
         "backtest", "simulator", "--from", "2024-11-01", "--to", "2024-11-03", "--sims", "0", code=1
     )
+    dates = ("--from", "2024-11-01", "--to", "2024-11-03")
+    assert "--switch names some of" in run("backtest", "simulator", *dates, "--switch", "state", code=1)
+    assert "--no-events says not to" in run(
+        "backtest", "simulator", *dates, "--switch", "game_state", "--no-events", code=1
+    )
+    shown = run("backtest", "simulator", *dates, "--switch", "game_state,shot_profile", code=1)
+    assert shown.startswith("Played 0 games")
 
 
 def test_each_event_is_switched_the_other_way_from_the_settings() -> None:
@@ -205,7 +215,69 @@ def test_each_event_is_switched_the_other_way_from_the_settings() -> None:
     flipped, config = _flipped(GAME_STATE, settings, CONFIG)
     assert flipped.layers_off == (GAME_STATE,) and config == CONFIG
     assert event_words(CONFIG)[GAME_STATE] == "No state"
+    assert event_words(CONFIG)[SHOT_PROFILE] == "No profile"
+    flipped, config = _flipped(SHOT_PROFILE, settings, CONFIG)
+    assert flipped.layers_off == (SHOT_PROFILE,) and config == CONFIG
     assert stage2.prepare(stage_2_context(), none, stand_in()).trouble is None
+
+
+def real_lines(sims: Simulations, game: int) -> list[tuple[Any, ...]]:
+    """Each player's line in one of the simulated games, as ``PLAYER_RESULTS`` gives a real game's:
+    the game, team and player, his seconds and then his counts of ``COVERED``."""
+    lines = []
+    for team, team_id in enumerate(sims.roster.team_ids):
+        for place, player_id in enumerate(sims.roster.player_ids[team]):
+            seconds = float(sims.stat("seconds")[game, team, place])
+            if player_id and seconds > 0:
+                counts = [
+                    float(sims.stat("points")[game, team, place]),
+                    float(sims.stat("oreb")[game, team, place] + sims.stat("dreb")[game, team, place]),
+                    *(
+                        float(sims.stat(name)[game, team, place])
+                        for name in ("ast", "fg3m", "stl", "blk", "tov")
+                    ),
+                ]
+                lines.append(("g", int(team_id), int(player_id), seconds, *counts))
+    return lines
+
+
+def test_the_backward_pass_scores_everything_in_against_the_same_games_switched() -> None:
+    context = stage_2_context()
+    prepared = stage2.prepare(context, CONFIG, stand_in())
+    sims = stage2.draw(prepared, 200, SEED, 0)
+    real = stage2.draw(prepared, 1, SEED, 5)
+    lines = real_lines(real, 0)
+    home, away = (float(real.stat("points")[0, team].sum()) for team in (HOME, AWAY))
+    box = [("g", 1, True, None, home), ("g", 2, False, None, away)]
+    day = date(2025, 1, 2)
+    # The same games against themselves: every score is level.
+    rows = GateRows()
+    backward_scored(rows, day, sims, sims, lines, box)
+    for name in ("minutes", *COVERED):
+        assert rows.lines[name].rows[day] > 0, name
+        assert rows.lines[name].players[day] == pytest.approx(rows.lines[name].league[day])
+        assert rows.ranged[name].players[day] == pytest.approx(rows.ranged[name].league[day])
+    for name in ("margin", "total"):
+        assert rows.games[name].rows[day] == 1
+        assert rows.games[name].players[day] == pytest.approx(rows.games[name].league[day])
+    # Against other games, as a switch flipped gives, everything in is the new version and those
+    # the old.
+    switched = GateRows()
+    other = stage2.draw(prepared, 200, SEED, 1)
+    backward_scored(switched, day, sims, other, lines, box)
+    assert switched.lines["points"].players[day] == pytest.approx(rows.lines["points"].players[day])
+    assert switched.lines["points"].league[day] != pytest.approx(rows.lines["points"].league[day])
+    assert switched.games["margin"].compared() is not None
+    # The ranges are counted by season, for everything in and for each switch.
+    walked = Simulated("afternoon")
+    random = np.random.default_rng(3)
+    covered(walked, ALL_IN, 2024, sims, lines, random)
+    covered(walked, GAME_STATE, 2024, other, lines, random)
+    counts = walked.seasons_covered[ALL_IN][2024]
+    assert set(counts) == {"minutes", *COVERED}
+    assert all(0 <= fifty <= eighty <= placed_ for fifty, eighty, placed_ in counts.values())
+    assert counts["minutes"][2] == rows.lines["minutes"].rows[day]
+    assert walked.seasons_covered[GAME_STATE][2024]["minutes"][2] > 0
 
 
 def test_real_margins_and_totals_drawn_like_the_simulated_land_in_their_ranges() -> None:
@@ -420,6 +492,10 @@ def test_walks_of_stretches_apart_are_joined_into_one() -> None:
         part.gate.milestones["double_double"].append((day, 0.5, 0.4, True))
         part.ranged[ALL_IN].append(ranged_of_numbers())
         learn(part.gate, 2024, 1, (20, 10, 10, 1, 1))
+        part.backward[GAME_STATE] = GateRows()
+        part.backward[GAME_STATE].lines["points"].add_losses(day, 1.0, 1.5)
+        learn(part.backward[GAME_STATE], 2024, 1, (20, 10, 10, 1, 1))
+        part.seasons_covered[ALL_IN] = {2024: {"points": [1, 2, games]}}
     # Each is handed back from a process of its own, so it must survive pickling.
     one, two = (pickle.loads(pickle.dumps(portable(part))) for part in (one, two))
     whole = joined([one, two])
@@ -429,6 +505,8 @@ def test_walks_of_stretches_apart_are_joined_into_one() -> None:
     assert whole.gate.lines["points"].compared() is not None
     assert list(whole.gate.lines["points"].rows) == [date(2025, 1, 2), date(2025, 1, 9)]
     assert len(whole.gate.milestones["double_double"]) == 2
+    assert list(whole.backward[GAME_STATE].lines["points"].rows) == [date(2025, 1, 2), date(2025, 1, 9)]
+    assert whole.seasons_covered[ALL_IN][2024]["points"] == [2, 4, 7]
 
 
 def ranged_of_numbers() -> Ranged:

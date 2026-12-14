@@ -34,6 +34,7 @@ from swish.simulator.record import (
     GARBAGE_TIME,
     NIGHTS,
     PLAYERS,
+    SHOT_PROFILE,
     RunSettings,
 )
 from swish.simulator.rotation import (
@@ -490,8 +491,11 @@ def test_the_shot_profile_a_defense_allows_is_read_for_the_team_with_the_ball() 
     # fewer of the Nuggets' twos are at the rim.
     assert players.more_shots[side[LAKERS]] == pytest.approx([0.3, 0.0])
     assert players.more_shots[side[NUGGETS]] == pytest.approx([0.0, -0.2])
-    # A context without the shot profile moves nothing.
+    # A context without the shot profile moves nothing, nor does a run with it switched off.
     assert not players_of(stage_2_context(), roster).more_shots.any()
+    assert not players_of(context, roster, profile=False).more_shots.any()
+    off = stage2.prepare(context, CONFIG, stand_in(), off=(SHOT_PROFILE,)).players
+    assert off is not None and not off.more_shots.any()
 
 
 def threes_of(sims: Simulations, team: int) -> float:
