@@ -286,6 +286,41 @@ def stretches_of(
     return found
 
 
+# A run with workers is walked in pieces of about this many games played, each kept as it is done.
+PIECE_GAMES = 50
+
+
+def pieces_of(
+    db: duckdb.DuckDBPyConnection,
+    first: date,
+    last: date,
+    count: int,
+    every: int,
+    *,
+    holdout: bool = False,
+    size: int = PIECE_GAMES,
+) -> list[tuple[date, date]]:
+    """The dates cut into stretches as ``stretches_of`` cuts them, and each stretch cut again into
+    pieces of about ``size`` games played, in date order. A piece starts only on a new date and where
+    a whole number of strides of ``every`` games of its stretch went before it, so the pieces play
+    the games their stretch would.
+
+    Raises BacktestError if the dates reach into the season held back without ``holdout``."""
+    stretches = stretches_of(db, first, last, count, holdout=holdout)
+    games = db.execute(queries.SIMULATED_GAMES, [first, last]).fetchall()
+    pieces: list[tuple[date, date]] = []
+    for one, two in stretches:
+        mine = [row[0] for row in games if one <= row[0] <= two]
+        began, played = one, 0
+        for at, day in enumerate(mine):
+            if at and at % every == 0 and played >= size and mine[at - 1] != day:
+                pieces.append((began, mine[at - 1]))
+                began, played = day, 0
+            played += at % every == 0
+        pieces.append((began, two))
+    return pieces
+
+
 def joined(parts: Sequence[Simulated]) -> Simulated:
     """Walks of dates apart, as one: what each counted, added up, and its rows, laid end to end. The
     time is the longest's, as the walks ran side by side."""

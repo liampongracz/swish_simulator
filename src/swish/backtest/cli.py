@@ -9,6 +9,9 @@ available player enters, and ``stats`` the baseline's box score lines. ``stage-2
 backtest of stage 2 in turn.
 """
 
+import hashlib
+import json
+import pickle
 import time
 import traceback
 from collections import defaultdict
@@ -16,6 +19,7 @@ from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import replace
 from datetime import date
+from pathlib import Path
 from typing import Annotated, Any
 
 import numpy as np
@@ -188,8 +192,8 @@ from swish.backtest.simulator import (
     in_middle,
     joined,
     nights_asked,
+    pieces_of,
     portable,
-    stretches_of,
     walk_simulator,
     weights_asked,
     write_team_games,
@@ -3450,6 +3454,39 @@ def stage_2_command(
         raise typer.Exit(1)
 
 
+def _walk_key(asked: dict[str, Any], runtime: Runtime, first: date, last: date, workers: int) -> str:
+    """A name for one season check's settings, commit and dates, which its kept pieces are filed under."""
+    whole = {
+        "first": first.isoformat(),
+        "last": last.isoformat(),
+        "workers": workers,
+        "commit": runtime.checkout.commit,
+        "feature_set_id": asked["registry"].feature_set_id,
+        "config": asked["config"].model_dump(mode="json"),
+        **{name: one for name, one in asked.items() if name not in ("registry", "config")},
+    }
+    text = json.dumps(whole, sort_keys=True, default=str)
+    return f"{first}-to-{last}-{asked['run']}-{hashlib.sha256(text.encode()).hexdigest()[:12]}"
+
+
+def _kept_piece(kept: Path, piece: tuple[date, date]) -> Simulated | None:
+    """A piece this season check walked before, read back. Only ``_keep_piece`` writes the files, so
+    the pickles read are the command's own."""
+    file = kept / f"{piece[0]}-to-{piece[1]}.pickle"
+    if not file.is_file():
+        return None
+    found: Simulated = pickle.loads(file.read_bytes())
+    return found
+
+
+def _keep_piece(kept: Path, piece: tuple[date, date], walked: Simulated) -> None:
+    """Keep one walked piece, written whole or not at all."""
+    file = kept / f"{piece[0]}-to-{piece[1]}.pickle"
+    partial = file.with_suffix(".partial")
+    partial.write_bytes(pickle.dumps(walked))
+    partial.replace(file)
+
+
 def _walk_stretch(paths: Paths, first: date, last: date, asked: dict[str, Any]) -> Simulated:
     """One stretch of the dates walked, in a process of its own."""
     with read_copy(paths) as db:
@@ -3773,9 +3810,12 @@ def simulator_command(
     happened fell from the simulated average, each game's own simulated spread, and the share of
     what happened inside the middle 50 and 80 percent of the simulated games.
 
-    With --workers the dates are cut into that many stretches of about as many games, each walked in
-    a process of its own, and what they found is put together before anything is printed. Each
-    stretch plays every --every-th game of its own.
+    With --workers the dates are cut into that many stretches of about as many games, and each
+    stretch into pieces of about 50 games played, walked side by side in that many processes; what
+    they found is put together before anything is printed. Each stretch plays every --every-th game
+    of its own. Each piece is kept under the backtests folder as it is done, and the same command
+    run again at the same commit reads those back and walks only the rest, so a run cut short picks
+    up where it stopped.
 
     It reads the working copy of the database, so run `swish db copy` first. The file is the only
     thing written, under the backtests folder. Dates in the season held back are refused without
@@ -3811,24 +3851,39 @@ def simulator_command(
                 switches=switches, progress=progress,
             )  # fmt: skip
     else:
+        began = time.perf_counter()
         with read_copy(runtime.paths) as db:
-            stretches = stretches_of(db, start, end, workers, holdout=holdout)
+            pieces = pieces_of(db, start, end, workers, every, holdout=holdout)
         settings_of = {
             "run": _run(run), "registry": registry, "config": config_used, "sims": sims,
             "traced": min(traced, sims), "every": every, "holdout": holdout, "events": events,
             "switches": switches,
         }  # fmt: skip
-        parts: dict[int, Simulated] = {}
-        with ProcessPoolExecutor(max_workers=len(stretches)) as pool:
-            running = {
-                pool.submit(_walk_stretch, runtime.paths, one, two, settings_of): at
-                for at, (one, two) in enumerate(stretches)
-            }
-            for done, part in enumerate(as_completed(running), start=1):
-                parts[running[part]] = part.result()
-                typer.echo(f"  {done} of {len(running)} stretches walked")
+        kept = runtime.paths.writable(
+            runtime.paths.backtests
+            / "simulator"
+            / "pieces"
+            / _walk_key(settings_of, runtime, start, end, workers)
+        )
+        parts = {at: _kept_piece(kept, piece) for at, piece in enumerate(pieces)}
+        waiting = [at for at, part in parts.items() if part is None]
+        if len(waiting) < len(pieces):
+            before = len(pieces) - len(waiting)
+            typer.echo(f"  {before} of {len(pieces)} pieces were walked before, and are read back.")
+        if waiting:
+            kept.mkdir(parents=True, exist_ok=True)
+            with ProcessPoolExecutor(max_workers=min(workers, len(waiting))) as pool:
+                running = {
+                    pool.submit(_walk_stretch, runtime.paths, *pieces[at], settings_of): at for at in waiting
+                }
+                for done, part in enumerate(as_completed(running), start=len(pieces) - len(waiting) + 1):
+                    at = running[part]
+                    piece = parts[at] = part.result()
+                    _keep_piece(kept, pieces[at], piece)
+                    typer.echo(f"  {done} of {len(pieces)} pieces walked")
         # Joined in date order, whichever finished first.
-        walked = joined([parts[at] for at in range(len(stretches))])
+        walked = joined([part for _, part in sorted(parts.items()) if part is not None])
+        walked.seconds = time.perf_counter() - began
     typer.echo(
         f"Played {walked.games:,} games on {walked.dates:,} dates, {start} to {end}, {walked.sims:,} times "
         f"each at stage 2, from what was known at the {walked.run} run, in {walked.seconds / 60:.1f} minutes."

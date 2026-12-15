@@ -1,6 +1,7 @@
 """Stage 2's simulated games against the real ones: the checks of the simulator's steps S3 and S4."""
 
 import csv
+import itertools
 import pickle
 from datetime import date
 from pathlib import Path
@@ -26,6 +27,7 @@ from swish.backtest.simulator import (
     in_middle,
     joined,
     nights_asked,
+    pieces_of,
     placed,
     portable,
     ranged_of,
@@ -478,6 +480,35 @@ def test_the_dates_are_cut_into_stretches_of_about_as_many_games_none_sharing_a_
     with pytest.raises(BacktestError, match="the season held back"):
         stretches_of(Later(), date(2025, 1, 1), date(2025, 10, 22), 3)  # type: ignore[arg-type]
     assert len(stretches_of(Later(), date(2025, 1, 1), date(2025, 10, 22), 3, holdout=True)) == 3  # type: ignore[arg-type]
+
+
+def test_each_stretch_is_cut_into_pieces_that_play_the_games_it_would() -> None:
+    days = [date(2025, 1, day) for day in (2, 2, 2, 3, 5, 5, 6, 7, 7, 9, 10, 10, 11, 12, 12, 13)]
+
+    class Games:
+        def execute(self, *_: Any) -> "Games":
+            return self
+
+        def fetchall(self) -> list[tuple[Any, ...]]:
+            return [(day, f"g{at}", None, 2024) for at, day in enumerate(days)]
+
+    def played(spans: list[tuple[date, date]], every: int) -> list[int]:
+        """The games walks of ``spans`` play, every ``every``-th of each span's own."""
+        return [
+            at
+            for one, two in spans
+            for at in [at for at, day in enumerate(days) if one <= day <= two][::every]
+        ]
+
+    first, last = date(2025, 1, 1), date(2025, 1, 14)
+    for count, every, size in ((1, 1, 3), (1, 3, 2), (2, 2, 2), (3, 3, 1)):
+        stretches = stretches_of(Games(), first, last, count)  # type: ignore[arg-type]
+        pieces = pieces_of(Games(), first, last, count, every, size=size)  # type: ignore[arg-type]
+        assert pieces[0][0] == first and pieces[-1][1] == last and len(pieces) > len(stretches)
+        # Each piece starts on a date after the last one's end, and no date is cut in two.
+        assert all(one[1] < two[0] for one, two in itertools.pairwise(pieces))
+        # The games the pieces play are those their stretches play.
+        assert played(pieces, every) == played(stretches, every), (count, every, size)
 
 
 def test_walks_of_stretches_apart_are_joined_into_one() -> None:
