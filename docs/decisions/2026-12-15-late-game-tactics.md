@@ -1,0 +1,55 @@
+# Late-game tactics
+
+Decided 2026-12-15, while building step 3.3: what a team does late in a game or a quarter that its
+players' rates don't say, as the league does it and as tonight's coach does it more or less. The
+code is in `swish.features.late_game`, with its statements in `swish.features.queries`.
+
+**Nothing here has been run on real seasons yet.** E7 is a candidate and its k is a starting value.
+
+## What is built
+
+| Part | The league's table | Each of tonight's teams |
+| --- | --- | --- |
+| Intentional fouls | In the last two minutes of the fourth quarter or an overtime, the share of chances fouled on purpose, by the offense's margin (down 3, or up 1 to 3, 4 to 6, 7 to 10, 11 to 15) and the seconds left (under 24, 24 to 60, 60 to 120) | `intentional_foul_ratio`, over its chances on defense |
+| Milking the clock | In the last five minutes of the fourth quarter or an overtime, with more than a shot clock left, how long a first chance takes over what the same start takes away from the ends of periods, by the offense's margin | `clock_milk_ratio`, over its first chances on offense while leading |
+| Two-for-ones | In the first three quarters, of the possessions that begin with 28 to 48 seconds left, the share whose first chance ends with 26 seconds or more left, by the seconds left, beside the share the rest of a period's pace gives | `two_for_one_ratio`, over its own such possessions |
+
+## A league model with a coach adjustment
+
+The design has E7 as "a league model with a coach adjustment". Each part is a league table, as of
+the latest Monday from this season and last, last season's spots counted for half, and each team
+has a ratio: what it did in the table's spots over what the table expected of it there, pulled
+toward 1 by k of what was expected (5 to start; for the pace, k usual first chances' seconds).
+
+- **The coach is the team's games under tonight's coach**, from the hand-kept list of who coached
+  when (`known_coaches`), so a new coach starts from the league. Where the list has no spell, every
+  game of the team counts.
+- **A ratio, not an effect in log odds.** Each spot is a handful of events, and a coach either
+  fouls more than the league or doesn't. A ratio over the expected count reads directly as "this
+  team does it 1.4 times as often", and is 1 with nothing to say.
+
+## What counts as each
+
+- **A foul on purpose is a foul not on a shot the defense commits within 6 seconds of a chance's
+  start**, with the offense ahead or the defense ahead by three, in the last two minutes. The feed
+  doesn't mark a foul as intentional, and a quick foul is what fouling on purpose looks like.
+  A defense ahead by three is in, as teams foul to give
+  up two free throws rather than a three; ahead by one or two isn't, as teams rarely do.
+- **Milking the clock is a first chance's length against the same start's usual length**, away
+  from the ends of periods, so a possession after a made shot is compared with others after a made
+  shot. A chance fouled on purpose, one the horn ended and a heave are left out. The table has
+  every margin, so the simulator can slow a leading team and speed a trailing one; a team's ratio is
+  over its leading chances only, which is what a coach chooses.
+- **A two-for-one is a first chance that ends with 26 seconds or more left**, so the other team's
+  possession can't run the clock out, from possessions that begin 28 to 48 seconds before the end of
+  one of the first three quarters. The table gives beside it the share the pace of the rest of a
+  period would have ended that soon, so the simulator can tell a two-for-one from a quick shot. In
+  dev, first chances that begin with 36 to 40 seconds left in the first three quarters take about
+  9.5 seconds, where one after a made shot takes 15.8 and one after a dead ball 13.7 over a
+  season: teams do go for two.
+
+## What to run
+
+Once the stage 3 loop runs: the free throws and possessions of the last two minutes of close games,
+the seconds of a possession in the last five minutes by margin, and the possessions at the ends of
+quarters, against real ones, with the league's tables alone and with each team's ratio.

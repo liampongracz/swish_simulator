@@ -30,6 +30,7 @@ from tests.features.helpers import (
     add_game,
     add_injury_row,
     add_lineup_row,
+    add_matchup,
     add_override,
     add_player_game,
     add_player_stat,
@@ -192,6 +193,37 @@ def test_a_chance_is_read_once_its_games_result_is_known_with_the_fives_on_the_f
         (game, 2025, CELTICS, True, celtics, lakers, 0.0, 0, "turnover", None, None, None, None, "dead"),
     ]  # fmt: skip
     assert len(known_rows(paths, eastern(date(2026, 1, 21), 17), sql)) == 3
+
+
+def test_a_chance_carries_its_period_the_penalty_flag_and_its_fouls_not_on_a_shot(paths: Paths) -> None:
+    add_game(paths, "0022500610", date(2026, 1, 19), LAKERS, CELTICS)
+    add_stint(paths, "0022500610", 1, (11, 12, 13, 14, 15), (1, 2, 3, 4, 5))
+    add_chance(paths, "0022500610", 1, LAKERS, CELTICS, 3, "made_fg", zone="paint")
+    add_chance(
+        paths, "0022500610", 2, CELTICS, LAKERS, None, "free_throws", period=5, in_bonus=True,
+        other_fouls=(41, 43),
+    )  # fmt: skip
+    sql = "SELECT period, is_defense_in_bonus, other_foul_actions FROM known_chances ORDER BY chance_id"
+    assert known_rows(paths, eastern(GAME_DAY, 17), sql) == [(1, False, []), (5, True, [41, 43])]
+
+
+def test_a_matchup_is_read_once_its_games_result_is_known(paths: Paths) -> None:
+    add_game(paths, "0022500610", date(2026, 1, 19), LAKERS, CELTICS)
+    add_game(paths, "0022500620", GAME_DAY, KNICKS, CELTICS, tip_hour=13)
+    add_matchup(paths, "0022500610", 3, 13, 12.5, seconds=140.0)
+    add_matchup(paths, "0022500620", 21, 13, 8.0)
+    sql = """
+        SELECT game_id, season, season_type, game_date, off_player_id, def_player_id, matchup_seconds,
+            partial_possessions
+        FROM known_matchups ORDER BY ALL
+    """
+    # At 5:00 PM on the 20th the afternoon game has been played and its result isn't known yet.
+    assert known_rows(paths, eastern(GAME_DAY, 17), sql) == [
+        ("0022500610", 2025, "regular", date(2026, 1, 19), 3, 13, 140.0, 12.5)
+    ]
+    # A second before six the next morning it still isn't, and at six it is.
+    assert len(known_rows(paths, eastern(date(2026, 1, 21), 6) - SECOND, sql)) == 1
+    assert len(known_rows(paths, eastern(date(2026, 1, 21), 6), sql)) == 2
 
 
 def test_an_override_is_read_from_the_second_it_is_entered_until_it_is_withdrawn_or_expires(
@@ -381,6 +413,10 @@ def test_every_statement_a_feature_runs_names_only_the_readers_views() -> None:
     parts |= {"RIM", "A_FIRST_CHANCE", "WON_IN_PLAY", "A_TRY", "A_FOUL_CHARGED", "AN_OTHER_FOUL"}
     parts |= {"AN_OFFENSIVE_FOUL", "A_DEAD_TURNOVER"}
     parts |= {"_A_SLOW_SHOT", "_ZONES_IN"}
+    # Stage 3's: the seconds left in the period as a chance starts and ends, a chance's seconds and
+    # its shot clock, an exact sum of seconds and a chance the horn didn't end.
+    parts |= {"LEFT_AT_START", "LEFT_AT_END", "CHANCE_SECONDS", "SHOT_CLOCK", "EXACT_SECONDS"}
+    parts |= {"NOT_AT_THE_HORN"}
     statements = {
         name: value
         for name, value in vars(queries).items()

@@ -9,9 +9,10 @@ The feature builder, with one module for each feature group of the catalog.
 **Status:** every step of stage 1 is built: FB1 to FB5 and steps 1.1 to 1.6, as the table of build
 steps below has them, and stage 2 has steps 2.2a to 2.2c, 2.3a, 2.4a and 2.4b, the first part
 of 2.1a, 2.1b to 2.1f, 2.6a with the referee crew, lineup pace of 2.3, and the first parts of
-2.3b, 2.5 with ball handling, and 2.6b. The
+2.3b, 2.5 with ball handling, and 2.6b. Stage 3 has its four feature steps, 3.1 to 3.4, built as
+candidates, which no backtest has scored yet. The
 entry point, the reader that applies the cutoff, the registry, the feature sets and the cache are
-built, and 62 features run through them, 26 at stage 1 and 36 more at stage 2:
+built, and 70 features run through them, 26 at stage 1, 36 more at stage 2 and 8 at stage 3:
 
 - **Who plays.** A1, injury status and its history, with the share of his minutes a player plays
   through a listing; A2, the chance of playing; A3, return from absence; A4, rest on back-to-backs;
@@ -57,6 +58,21 @@ built, and 62 features run through them, 26 at stage 1 and 36 more at stage 2:
   roster-adjusted rating.
 - **Players.** P1, age and experience; P2, size; P3, position scores; P4, the role cluster; P5, the
   draft slot.
+- **The possession's state, at stage 3, candidates.** H6, the start type and the shot clock: pace
+  (E1) and transition (E2) by how a possession began, as values of H6's own so that stage 2 is as it
+  was, and what the start and the band of the shot clock a chance ended in do to its turnover, zone,
+  make and assist; E8, second-chance shots; H7, the end of a period, with heaves read under the rule
+  of the game's season; H3, the penalty, the league's fouls not on a shot and free throws by the
+  defense's standing toward it; E7, late-game tactics, intentional fouls, milking the clock and
+  two-for-ones, each a league table with a ratio for each team under tonight's coach. The choices
+  are in [the flow of a possession](../../../docs/decisions/2026-12-15-the-flow-of-a-possession.md),
+  [the penalty](../../../docs/decisions/2026-12-15-the-penalty.md) and
+  [late-game tactics](../../../docs/decisions/2026-12-15-late-game-tactics.md).
+- **Who guards whom, at stage 3, candidates.** D8, defensive assignments from the matchup box score
+  by role, with each player's chance of being guarded by each defender of the other roster; F6, the
+  size mismatch against the defenders D8 expects, with its slopes; F7, familiarity, the possessions
+  each five and pair of tonight's rosters have played together. The choices are in
+  [matchups and familiarity](../../../docs/decisions/2026-12-15-matchups-and-familiarity.md).
 
 Five more are declared and have their code, and are dropped: the builder doesn't build them. B5,
 the positional minutes pool, was dropped on 2024-25 at stage 1, and C11, ball handling, C13, the
@@ -75,7 +91,10 @@ has each team's roster as it was known at the cutoff, `known_rosters`, from the 
 had it by the cutoff, `known_referees`, what the tracking and hustle box scores counted of
 each player in the games whose result was known, `known_player_stats`, each team's conference,
 `known_teams`, and who coached each team from the hand-kept list, each spell that had begun by the
-cutoff's date with its end only where that day had passed, `known_coaches`. Every feature the registry builds is checked for
+cutoff's date with its end only where that day had passed, `known_coaches`. At stage 3 it has the
+matchup box score of each game whose result was known, `known_matchups`, and `known_chances`
+carries each chance's period, the possession builder's mark of whether the defense was in the
+penalty and the actions of its fouls not on a shot. Every feature the registry builds is checked for
 leaks, in the tests and by `swish features leaks` on real games. The baseline in `swish.models`
 reads a context and gives a game's margin and total, and each player's minutes, line and ranges.
 
@@ -266,6 +285,11 @@ dataclasses. A table with nothing in it isn't given.
 | `game_type.py` | G6 and G7 at stage 2. G7 is game type: `playoffs`, `play_in` and `cup`, and for each team its games of this season's postseason before tonight (`postseason_games`) and, in the playoffs, its wins and losses in tonight's series. G6 is season phase: for each team `days_in`, and in a regular season game `games_left`, `out`, `settled` and `behind`, from the standings by wins and losses known before tonight (`STANDINGS`, with each team's conference from `known_teams`). With them are `ease_power` and `ease_behind`, which `swish.models.depth` eases a team's minutes by. |
 | `coaches.py` | E9 at stage 2, dropped: coach tenure. For each team the coach in charge on the game's date, from `known_coaches`, the day his spell began and the team's games under him, with `previous_coach`, what `swish.models.rotation` multiplies the weight of a template played before that day by. |
 | `exits.py` | B14 at stage 2: early exits. `count_exits` reads the league's games of this season and last and counts, for each regular (15 minutes a game or more over his last 10 games, with 5 or more behind it), whether his last spell ended before the fourth quarter with the game within 15 points as he left, with under half his usual minutes and without fouling out, over the minutes he played in the first three quarters. The rate each minute is `swish.models.exits`'s, which the simulator draws how long each player may be on the floor from. |
+| `flow.py` | Step 3.1 at stage 3, candidates. H6, the start type: `league_seconds_<start>`, and each team's `offense_seconds_<start>` and `defense_seconds_<start>`, and the same of the share in transition for the two starts with the ball won in play, each one ridge regression as E1's with an effect of each team for each start pulled by `start_k`; and the table `StartShifts`, what the start and the band of the shot clock do to the log odds of a turnover, a three, a two at the rim, a make and an assisted make beyond the player's own rates (`fit_shifts`), with the league's team turnovers by start and band. E8, second-chance shots: what the league and each team on each side add to the log odds of a three, a two at the rim and a make after an offensive rebound, with `SecondChances`. H7, the end of a period: `EndOfPeriod`, by the seconds left as a chance began, with the heaves of 2025-26 on read apart (`end_of_period_table`, `changed`). |
+| `penalty.py` | H3 at stage 3, a candidate: the penalty. `to_give` places a chance by the defense's fouls to give before the penalty, from the fouls on file by the parser's rule, and `penalty_table` gives each standing's fouls not on a shot, their rate and its ratio to the league's, the trips to the line and the free throws, with how often the possession builder's own mark agrees. |
+| `late_game.py` | E7 at stage 3, a candidate: late-game tactics. The table `LateGame`: intentional fouls in the last two minutes by margin and seconds left, the pace of the last five minutes by margin, and two-for-ones at the ends of quarters, each from this season and last as of the latest Monday, with each team's ratio of what it did to what the table expected in its games under tonight's coach. |
+| `matchups.py` | D8 and F6 at stage 3, candidates. D8: the league's table of who guards whom by role (`week_of`), each roster player's shares of his possessions against guards, wings and bigs (`defender_shares`), his possessions in a game, and the table `Assignments`, each player on offense's chance of being guarded by each defender of the other roster, moved toward their past meetings (`assignments`). F6: each player's height edge over the defenders D8 expects on him and over the likeliest, his usual edge, and four slopes on the zone and the make for each inch above it. |
+| `familiarity.py` | F7 at stage 3, a candidate: the possessions each five and each pair of tonight's rosters have played together this season (`familiarity`), in the table `Familiarity`, with each team's possessions. |
 
 ## The build steps
 
@@ -302,3 +326,7 @@ next begins. A step's test on real data runs in dev as the step lands.
 | 2.1c | Foul trouble and fouling out: E6 (H4 is the simulator's count of fouls) | Minutes after early fouls against actual. Built: the view `known_fouls`, E6, `swish.models.foul_trouble` and `swish backtest fouls`. On 2024-25 the table passed in every resample, 0.4919 against 0.5672, and the minutes after a foul came nearer what was played, and E6 is kept. E6 version 2 adds how often a player holding each number of fouls is charged with another against his own rate, which the simulator uses to make a player in foul trouble careful; simulated players still foul out 0.22 times a team-game against 0.085 ([caution in foul trouble](../../../docs/decisions/2026-12-13-caution-in-foul-trouble.md)). |
 | 2.1d | Close finishes and overtime: B8 (H8 is the simulator's own) | Share of late, close-game time played by the predicted closing five. Built: a rotation's margin with five minutes left (B13), B8, `swish.models.closing` and `swish backtest closing`. On 2024-25 it fell short: the fives a team had closed with kept their players on for 71.7% of the time against 77.6% for the five with the most minutes, and held for the whole finish scored 0.4802 against 0.4334 for the templates. The model was reworked to hold a closing five for a share `hold` of the finishes, and on a second run the fives the team has closed with, held for half, scored best of sixteen, 0.4070 against 0.4379 for the templates, and B8 is kept with them. |
 | 2.1e | Rotation depth, coach tenure, season phase and game type: B11, E9, G6, G7 | Minutes error in the playoffs, late in the season and after coaching changes. Built: the reader's views `known_teams` and `known_coaches`, the four features, `swish.models.depth`, which raises a team's minutes to a power for the kind of game and the season's phase before its templates are fitted to them, the discount of the previous coach's rotations in `swish.models.rotation`, `swish backtest depth` and `swish backtest coaches`. On the playoffs and last three weeks of 2022-23 to 2024-25 the minutes moved beat stage 1's in the postseason every season (5.039 against 4.846 on 2024-25, held out of the fit) and for the teams with nothing to play for in two seasons of three, and B11, G6 and G7 are kept. Discounting the previous coach's rotations was worse at every discount, and E9 is dropped ([the kind of game](../../../docs/decisions/2026-12-13-the-kind-of-game.md)). |
+| 3.1 | Possession flow and the end of a period: H6, with E1 and E2 by start type, E8, H7 | Chance lengths by start, and the turnover, zone, make and assist by the shot clock's band, against the pooled rates; the share of periods ending at the horn and in a heave. Built as candidates: H6, E8 and H7, with E1 and E2 unchanged. Not scored yet: [the flow of a possession](../../../docs/decisions/2026-12-15-the-flow-of-a-possession.md) |
+| 3.2 | The penalty: H3 (H4, foul trouble, is E6's caution since its version 2) | Free throws per game from fouls not on a shot, and the fouls of the last two minutes. Built as a candidate, with the chance's period, the penalty mark and its fouls not on a shot in `known_chances`. Not scored yet: [the penalty](../../../docs/decisions/2026-12-15-the-penalty.md) |
+| 3.3 | Late-game tactics: E7 | Late free throws and possessions in close games, the pace of the last five minutes by margin, and the possessions at the ends of quarters. Built as a candidate. Not scored yet: [late-game tactics](../../../docs/decisions/2026-12-15-late-game-tactics.md) |
+| 3.4 | Matchups, size and familiarity: D8, F6, F7 | Log loss on who guarded the shooter, on the zone and the make with the size edge, and the lineup effects on lineups with few possessions together. Built as candidates, with the reader's view `known_matchups` and its rule for the leak check. Not scored yet: [matchups and familiarity](../../../docs/decisions/2026-12-15-matchups-and-familiarity.md) |
