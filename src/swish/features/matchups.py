@@ -144,31 +144,42 @@ def defender_shares(
     return tuple(round(float(one), fits.DECIMALS) + 0.0 for one in shares), round(behind, fits.DECIMALS)
 
 
-def _presence(asked: Asked) -> tuple[dict[int, int], dict[int, tuple[float, int] | None]]:
+def pooled(by_season: Mapping[int, Sequence[float]], season: int) -> tuple[float, float] | None:
+    """The mean of a player's games of this season and last, last season's counting for half, with
+    the games behind it counted the same way, or None where he has neither. A first game of a season
+    moves the mean by its share of the games, not all the way."""
+    total = weight = 0.0
+    for year, games in by_season.items():
+        counts = 1.0 if year == season else LAST_SEASON
+        total += counts * math.fsum(games)
+        weight += counts * len(games)
+    if weight <= 0:
+        return None
+    return round(total / weight, fits.DECIMALS), round(weight, fits.DECIMALS)
+
+
+def _presence(asked: Asked) -> tuple[dict[int, int], dict[int, tuple[float, float] | None]]:
     """Each roster player's team, and the possessions he guarded in a game he guarded anybody with
-    the games: this season's where he has a game of it, last season's where he hasn't, and None
+    the games behind it: over his games of this season and last, last season's for half, and None
     where he has neither."""
     teams: dict[int, int] = {}
     for team, player in asked.known.rows(queries.ROSTERS_OF, [asked.game.game_id]):
         teams[int(player)] = int(team)
-    games: defaultdict[tuple[int, int], list[float]] = defaultdict(list)
+    games: defaultdict[int, defaultdict[int, list[float]]] = defaultdict(lambda: defaultdict(list))
     for team, player, _, year, possessions in asked.known.rows(
         queries.GUARDED_BY_ROSTERS, [asked.game.game_id]
     ):
         teams.setdefault(int(player), int(team))
-        games[int(player), int(year)].append(_number(possessions))
+        games[int(player)][int(year)].append(_number(possessions))
     season = asked.game.season
-    presence: dict[int, tuple[float, int] | None] = {}
-    for player in teams:
-        mine = games.get((player, season)) or games.get((player, season - 1))
-        presence[player] = (round(math.fsum(mine) / len(mine), fits.DECIMALS), len(mine)) if mine else None
+    presence = {player: pooled(games.get(player, {}), season) for player in teams}
     return teams, presence
 
 
 def assignments(
     teams: Mapping[int, int],
     shares: Mapping[int, Sequence[float]],
-    presence: Mapping[int, tuple[float, int] | None],
+    presence: Mapping[int, tuple[float, float] | None],
     guarded: Mapping[int, Mapping[int, float]],
     scores: Mapping[int, Position],
     k: float,
@@ -206,7 +217,8 @@ def defensive_assignments(asked: Asked) -> Iterator[Value | Given]:
     ``guards_wing_share`` and ``guards_big_share``, the shares of the possessions he guards against
     each role, with the possessions behind them as their sample, and ``guarded_per_game``, the
     possessions he guards in a game, with its games as its sample, missing for a player the matchup
-    box score hasn't had this season or last. With them the table ``Assignments``."""
+    box score hasn't had this season or last. Both read this season and last, last season's for half,
+    so a first game of a season moves them only by its share. With them the table ``Assignments``."""
     season, k = asked.game.season, fits.penalty_of(asked)
     scores = positions(asked)
 
@@ -242,11 +254,14 @@ def defensive_assignments(asked: Asked) -> Iterator[Value | Given]:
 
 @dataclass(frozen=True)
 class _Mismatch:
-    """F6's fit: the slope of each of ``SLOPES`` for each inch, and each player's usual edge of each
-    season with the possessions behind it."""
+    """F6's fit: the slope of each of ``SLOPES`` for each inch, each player's usual edge of each
+    season with the possessions behind it, the edge his slopes are read from, and his usual edge of
+    this season and last together, last season's possessions counting for half, as the game is
+    given it."""
 
     slopes: dict[str, float]
     usual: dict[tuple[int, int], tuple[float, float]]
+    pooled: dict[int, tuple[float, float]]
 
 
 def _logit(won: float, tried: float, prior: float) -> float:
@@ -273,6 +288,16 @@ def _fit_mismatch(asked: Asked) -> _Mismatch:
     usual = {
         key: (round(total / many, fits.DECIMALS), round(many, fits.DECIMALS))
         for key, (total, many) in usual_sums.items()
+        if many > 0
+    }
+    both: defaultdict[int, list[float]] = defaultdict(lambda: [0.0, 0.0])
+    for (year, player), (total, many) in usual_sums.items():
+        part = 1.0 if year == season else LAST_SEASON
+        both[player][0] += part * total
+        both[player][1] += part * many
+    pooled_edges = {
+        player: (round(total / many, fits.DECIMALS), round(many, fits.DECIMALS))
+        for player, (total, many) in sorted(both.items())
         if many > 0
     }
     shots = asked.known.rows(
@@ -305,7 +330,7 @@ def _fit_mismatch(asked: Asked) -> _Mismatch:
         slopes[outcome] = fits.slope(
             np.asarray(along), np.asarray(won), np.asarray(tried), np.asarray(offsets), k
         )
-    return _Mismatch(slopes, usual)
+    return _Mismatch(slopes, usual, pooled_edges)
 
 
 @feature("F6", needs=("D8", "P2"))
@@ -314,7 +339,9 @@ def size_mismatch(asked: Asked) -> Iterator[Value]:
     inches taller he is than the defenders D8 expects on him, each by his chance of being the one,
     and ``primary_height_edge``, than the likeliest of them. Each is missing where no defender with a
     height is expected on him. ``usual_height_edge`` is his edge over the defenders who guarded him
-    this season, or last season where he has none this season, with the possessions behind it.
+    this season and last, last season's possessions counting for half, with the possessions behind
+    it: a first game of a season moves it only by its share. The slopes are read from each season's
+    own usual edge.
 
     The game has ``three_per_inch``, ``rim_per_inch``, ``rim_make_per_inch`` and
     ``other_make_per_inch``: how far the log odds of a three, of a two at the rim, of a make at the
@@ -331,7 +358,6 @@ def size_mismatch(asked: Asked) -> Iterator[Value]:
             teams[value.player_id] = value.team_id
             if value.number is not None:
                 heights[value.player_id] = value.number
-    season = asked.game.season
     for player, team in sorted(teams.items(), key=lambda pair: (pair[1], pair[0])):
         own = heights.get(player)
         guarded = table.guarded_by.get(player, ()) if table is not None else ()
@@ -343,7 +369,7 @@ def size_mismatch(asked: Asked) -> Iterator[Value]:
             primary = round(own - heights[known[0][0]], fits.DECIMALS)
         yield asked.value("height_edge", edge, team_id=team, player_id=player)
         yield asked.value("primary_height_edge", primary, team_id=team, player_id=player)
-        usual = fitted.usual.get((season, player)) or fitted.usual.get((season - 1, player))
+        usual = fitted.pooled.get(player)
         yield asked.value(
             "usual_height_edge",
             None if usual is None else usual[0],

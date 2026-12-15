@@ -17,8 +17,8 @@ from swish.features import Context, build_context, queries, read_registry
 from swish.features.familiarity import Familiarity, familiarity
 from swish.features.flow import EndOfPeriod, SecondChances, StartShifts
 from swish.features.late_game import LateGame
-from swish.features.matchups import Assignments, assignments, defender_shares, week_of
-from swish.features.penalty import Penalty, to_give
+from swish.features.matchups import Assignments, assignments, defender_shares, pooled, week_of
+from swish.features.penalty import Penalty, penalty_table, to_give
 from swish.features.player_profile import Position
 from swish.parsers import game_state
 from tests.features.helpers import (
@@ -196,6 +196,40 @@ def test_a_chance_late_in_its_shot_clock_turns_the_ball_over_more(paths: Paths) 
     assert table.chances["made_shot"] == (0, 40, 43)
 
 
+def test_transition_is_in_every_outcomes_own_rate_and_in_no_shift(paths: Paths) -> None:
+    game = Played(paths, "0022500501", date(2026, 1, 6), NUGGETS, LAKERS)
+    # After a make, the Lakers' first player makes two in five from midrange. Off a defensive
+    # rebound, in transition within 8 seconds, he makes seven in ten.
+    game.add(LAKERS, 20, zone="midrange", end_type="made_fg")
+    game.add(LAKERS, 30, zone="midrange")
+    game.add(LAKERS, 14, seconds=5.0, zone="midrange", end_type="made_fg", start_type="defensive_rebound")
+    game.add(LAKERS, 6, seconds=5.0, zone="midrange", start_type="defensive_rebound")
+    table = build(paths, H6={"shift_k": BARELY}).table("H6", StartShifts)
+    assert table is not None
+    # His rate in transition is his own, so neither the start nor the early band has anything left
+    # to say of his makes. What transition does is beside the shifts, for a starting point without it.
+    stop = table.starts.index("defensive_rebound")
+    assert table.by_start["make"][stop] == pytest.approx(0.0, abs=1e-4)
+    assert table.by_band["make"][24][0] == pytest.approx(0.0, abs=1e-4)
+    gap = math.log(0.7 / 0.3) - math.log(0.4 / 0.6)
+    assert table.transition_by_zone["make"]["midrange"] == pytest.approx(gap, abs=1e-6)
+    # And the same for his turnovers: none either way.
+    assert table.transition["turnover"] == 0.0
+
+
+def test_a_later_chance_after_a_dead_ball_is_in_no_count_by_start(paths: Paths) -> None:
+    game = Played(paths, "0022500501", date(2026, 1, 6), NUGGETS, LAKERS)
+    # The Lakers kept the ball after free throws ten times: a dead ball, but the possession's second
+    # chance. Ten first chances after a dead ball took 12 seconds.
+    game.add(LAKERS, 10, seconds=3.0, zone="midrange", start_type="dead_ball", place=2)
+    game.add(LAKERS, 10, seconds=12.0, zone="midrange", start_type="dead_ball")
+    context = build(paths, H6=ALIKE | {"k": BARELY})
+    assert context.number("H6", "league_seconds_dead_ball") == pytest.approx(12.0, abs=1e-3)
+    table = context.table("H6", StartShifts)
+    assert table is not None and sum(table.chances["dead_ball"]) == 10
+    assert table.trials["make"][table.starts.index("dead_ball")] == 10.0
+
+
 # E8: second-chance shots.
 
 
@@ -210,14 +244,21 @@ def test_a_second_chance_is_at_the_rim_more_and_from_three_less(paths: Paths) ->
     game.add(LAKERS, 24, zone="restricted_area", end_type="made_fg", start_type="offensive_rebound", place=2)
     game.add(LAKERS, 8, zone="restricted_area", start_type="offensive_rebound", place=2)
     game.add(LAKERS, 2, zone="above_break_three", start_type="offensive_rebound", place=2)
-    # One team on offense and one defending: the league's shift is what moves, the teams' held by k.
-    context = build(paths)
-    three, rim = (context.number("E8", f"league_{outcome}_shift") for outcome in ("three", "rim"))
-    assert three is not None and three < -1.0
-    assert rim is not None and rim > 1.0
-    # The Lakers' own effect on offense has the trials behind it as its sample.
+    # The league's shift for a second chance is H6's: its start term with the band of the 14-second
+    # clock the chances ended in, late at 15 seconds. E8 doesn't give it again.
+    context = build(paths, H6={"shift_k": BARELY})
+    shifts = context.table("H6", StartShifts)
+    assert shifts is not None
+    second = shifts.starts.index("offensive_rebound")
+    three, rim = (
+        shifts.by_start[outcome][second] + shifts.by_band[outcome][14][2] for outcome in ("three", "rim")
+    )
+    assert three < -1.0 and rim > 1.0
+    assert not [value for value in context.of("E8") if value.name.startswith("league_")]
+    # One team on offense and one defending: the league's own term takes the shift, and each team's
+    # effect, held by k, is what it adds. The Lakers' has the trials behind it as its sample.
     lakers = [v for v in context.of("E8") if v.name == "offense_rim_shift" and v.team_id == LAKERS]
-    assert lakers and lakers[0].sample == 32.0
+    assert lakers and lakers[0].sample == 32.0 and abs(lakers[0].number or 0.0) < 0.1
     table = context.table("E8", SecondChances)
     assert table is not None and table.second_attempts == 34 and table.first_attempts == 50
     rim_place = table.zones.index(queries.RIM)
@@ -254,6 +295,20 @@ def test_the_heaves_after_the_change_of_2025_26_are_their_own_pulled_toward_the_
     assert held is not None and held.quarters[1].heave == pytest.approx(0.38 / 1.18, abs=1e-4)
     # The fourth quarter has no chance to count.
     assert table.last[1].chances == 0
+
+
+def test_a_fouled_heave_is_a_heave_and_not_a_trip_to_the_line(paths: Paths) -> None:
+    game = Played(paths, "0022500501", date(2026, 1, 6), NUGGETS, LAKERS)
+    game.add(LAKERS, 2, start_seconds=718.0, seconds=2.0, zone="above_break_three", is_heave=True)
+    game.add(LAKERS, start_seconds=718.0, seconds=2.0, end_type="free_throws", fta=3, is_heave=True)
+    game.add(LAKERS, player=None, start_seconds=718.0, seconds=2.0, end_type="period_end")
+    table = build(paths, H7={"k": BARELY}).table("H7", EndOfPeriod)
+    assert table is not None
+    band = table.quarters[1]
+    # Every chance ends one way: the five endings add up to all of them.
+    assert band.chances == 4 and band.line == 0.0
+    assert band.heave + band.horn + band.shot + band.turnover + band.line == pytest.approx(1.0, abs=1e-6)
+    assert band.heave == pytest.approx(0.75, abs=1e-6)
 
 
 def test_a_game_before_the_change_reads_its_heaves_from_the_seasons_before_it(paths: Paths) -> None:
@@ -308,7 +363,39 @@ def test_the_penalty_counts_the_defenses_team_fouls_in_the_period(paths: Paths) 
     assert table.flag_agrees == 1.0
     context = build(paths, H3={"k": BARELY})
     assert context.number("H3", "penalty_free_throws") == 2.0
+    # Its sample is the one trip it is counted over.
+    trips = [value for value in context.of("H3") if value.name == "penalty_free_throws"]
+    assert trips[0].sample == 1
     assert context.number("H3", "in_penalty_relative") == pytest.approx(1.0, abs=1e-6)
+
+
+def test_a_chances_own_shooting_foul_at_the_second_it_began_is_not_before_it(paths: Paths) -> None:
+    game = Played(paths, "0022500501", date(2026, 1, 6), NUGGETS, LAKERS)
+    # Denver has three fouls away from any chance.
+    for number, second in ((1, 50.0), (2, 60.0), (3, 70.0)):
+        add_foul(paths, game.game_id, number, NUGGETS, 22, second)
+    # Then a putback fouled the moment the chance began: its own shooting foul, at the same second.
+    game.add(
+        LAKERS, start_seconds=100.0, seconds=0.0, end_type="free_throws", fta=2, is_shooting_foul=True,
+        fouler=21, start_type="offensive_rebound",
+    )  # fmt: skip
+    add_foul(paths, game.game_id, 4, NUGGETS, 21, 100.0, kind="shooting", possession=1, stint=1)
+    # And a foul at the second the next chance began, which is before it.
+    add_foul(paths, game.game_id, 5, NUGGETS, 23, 110.0)
+    game.add(LAKERS, start_seconds=110.0, seconds=8.0, zone="midrange", in_bonus=True)
+    table = build(paths, H3={"k": BARELY}).table("H3", Penalty)
+    assert table is not None
+    # Three fouls before the putback: one more to give. Five before the next: none.
+    assert table.cells[False, False, 1].chances == 1 and table.cells[False, False, 0].chances == 1
+    assert table.flag_agrees == 1.0
+
+
+def test_a_cell_never_sends_the_offense_to_the_line_more_often_than_it_fouls() -> None:
+    rows = [(False, False, 4, 0, False, 10, 1, 2, 4)]
+    table = penalty_table(rows, BARELY)
+    assert table is not None
+    cell = table.cells[False, False, 0]
+    assert cell.trips == 2 and cell.line_share == 1.0 and cell.free_throws == 2.0
 
 
 def test_fouls_to_give_follow_the_rule() -> None:
@@ -375,6 +462,23 @@ def test_a_team_that_fouls_on_purpose_more_than_the_league_has_a_ratio_above_1(p
     assert nuggets == pytest.approx(3.0, abs=1e-4) and lakers == pytest.approx(0.0, abs=1e-4)
 
 
+def test_garbage_time_is_no_late_game_pace(paths: Paths) -> None:
+    game = Played(paths, "0022500501", date(2026, 1, 6), NUGGETS, LAKERS)
+    # Up by 12 with four minutes left the Lakers take 20 seconds; up by 25, in garbage time, 8.
+    game.add(LAKERS, 5, start_seconds=2640.0, seconds=20.0, start_margin=12, period=4, zone="midrange")
+    game.add(LAKERS, 5, start_seconds=2640.0, seconds=8.0, start_margin=25, period=4, zone="midrange")
+    # And the rest of the game's chances after a make take 14.
+    game.add(LAKERS, 20, start_seconds=100.0, seconds=14.0, zone="midrange")
+    table = build(paths, E7={"k": BARELY}).table("E7", LateGame)
+    assert table is not None
+    assert table.pace_margins[-1] == (9, 19) and table.pace_margins[0] == (-19, -9)
+    widest = len(table.pace_margins) - 1
+    assert table.pace_chances[widest] == 5
+    # The five chances of the close game, 20 seconds against 14.5, pulled by ten usual chances.
+    expected = (5 * 20.0 + 10 * 14.0) / (5 * 14.5 + 10 * 14.0)
+    assert table.pace[widest] == pytest.approx(expected, abs=1e-6)
+
+
 def test_a_team_that_shoots_early_with_40_seconds_left_goes_for_two(paths: Paths) -> None:
     game = Played(paths, "0022500501", date(2026, 1, 6), NUGGETS, LAKERS)
     # With 38 seconds left in the first quarter the Lakers shoot after 6 seconds, and Denver after 16.
@@ -413,7 +517,7 @@ def test_a_defender_who_guards_guards_is_expected_on_the_guards() -> None:
     # Last season's possessions count for half.
     assert shares[21][1] == pytest.approx(1.5 * 35.0)
     teams = {1: LAKERS, 2: LAKERS, 21: NUGGETS, 22: NUGGETS}
-    presence: dict[int, tuple[float, int] | None] = dict.fromkeys(scores, (35.0, 10))
+    presence: dict[int, tuple[float, float] | None] = dict.fromkeys(scores, (35.0, 10.0))
     found = assignments(teams, {p: s for p, (s, _) in shares.items()}, presence, week.guarded, scores, BARELY)
     # With barely any weight on the two teams' meetings, their roles say who guards whom.
     assert found[1][0][0] == 21 and found[2][0][0] == 22
@@ -426,6 +530,32 @@ def test_a_defender_who_guards_guards_is_expected_on_the_guards() -> None:
     presence[22] = None
     alone = assignments(teams, {p: s for p, (s, _) in shares.items()}, presence, week.guarded, scores, BARELY)
     assert [defender for defender, _ in alone[2]] == [21]
+
+
+def test_one_game_of_a_new_season_moves_a_defenders_possessions_by_its_share() -> None:
+    # Forty possessions a game in ten games last season, and eight in the first of this one.
+    found = pooled({2024: [40.0] * 10, 2025: [8.0]}, 2025)
+    assert found is not None and found[0] == pytest.approx((200 + 8) / 6, abs=1e-6) and found[1] == 6.0
+    assert pooled({2024: [40.0] * 10}, 2025) == (40.0, 5.0)
+    assert pooled({}, 2025) is None
+
+
+def test_the_usual_edge_reads_last_season_for_half(paths: Paths) -> None:
+    new_year = eastern(date(2025, 1, 1), 9)
+    for player, team, height in ((1, LAKERS, 74), (21, NUGGETS, 75), (22, NUGGETS, 84)):
+        add_roster_spell(paths, player, team, new_year)
+        add_player(paths, player, height=height)
+    # Last season the big guarded him in ten games, and this season the guard in one.
+    for place in range(10):
+        add_game(paths, f"00224005{place:02d}", date(2025, 1, 6 + place), NUGGETS, LAKERS, season=2024)
+        add_matchup(paths, f"00224005{place:02d}", 1, 22, 30.0)
+    add_game(paths, "0022500501", date(2026, 1, 6), NUGGETS, LAKERS)
+    add_matchup(paths, "0022500501", 1, 21, 30.0)
+    context = build(paths)
+    usual = [v for v in context.of("F6") if v.name == "usual_height_edge" and v.player_id == 1]
+    # Ten games of -10 inches at half weight and one of -1: not -1 after one game.
+    assert usual[0].number == pytest.approx((150 * -10 + 30 * -1) / 180, abs=1e-4)
+    assert usual[0].sample == 180.0
 
 
 def test_assignments_and_the_size_mismatch_on_a_game(paths: Paths) -> None:
@@ -479,6 +609,15 @@ def test_familiarity_counts_the_possessions_of_each_five_and_pair_on_tonights_ro
     assert table.pairs[LAKERS, 1, 2] == 40
     assert table.pairs[LAKERS, 1, 5] == 26 and (LAKERS, 5, 6) not in table.pairs
     assert (LAKERS, 1, 9) not in table.pairs
+    # A five comes in any order and is kept from the lowest id up.
+    _, shuffled = familiarity([(LAKERS, (5, 3, 1, 4, 2), 7)], {LAKERS: frozenset(range(1, 9))})
+    assert shuffled.fives == {(LAKERS, 1, 2, 3, 4, 5): 7} and (LAKERS, 1, 5) in shuffled.pairs
+
+
+def test_familiarity_gives_no_table_before_a_team_has_played(paths: Paths) -> None:
+    context = build(paths)
+    assert context.number("F7", "possessions", team_id=LAKERS) == 0
+    assert context.table("F7", Familiarity) is None
 
 
 def test_familiarity_reads_this_seasons_stints_of_the_two_teams(paths: Paths) -> None:

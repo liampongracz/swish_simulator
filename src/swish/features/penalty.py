@@ -15,13 +15,19 @@ none once it is in the penalty, and one at most in the last two minutes until it
 them. The standing is counted from the reader's personal fouls by the NBA's rule, the rule the
 possession builder applies (``swish.parsers.game_state``), and ``flag_agrees`` says how often the
 count and the builder's own mark on a possession's first chance agree. A foul at the second a
-chance began is counted before it, unless the chance lists it as its own.
+chance began is counted before it, unless it is the chance's own: a foul not on a shot it lists,
+or the shooting foul it ended in, at the second it began. Counting the chance's own shooting foul
+before it put the defense a foul further on, and was 36 of the 37 chances on which the count and
+the builder disagreed on dev.
 
 For each cell the table has the chances, the fouls not on a shot the defense was charged with during
 them, and how many of the chances ended at the line with no shooting foul and with how many free
-throws. A cell's rate of fouls is pulled toward the rate of every cell in the penalty, or of every
-cell out of it, by k chances. ``relative`` is a cell's rate over the league's rate over every
-chance, which is what C6's and D7's rates, counted over every chance, are moved by.
+throws. A trip to the line with no shooting foul and no foul not on a shot listed beside it, which
+the feed has now and then, can't make more trips than fouls: the share of fouls that send the
+offense to the line is held at 1. A cell's rate of fouls is pulled toward the rate of every cell in
+the penalty, or of every cell out of it, by k chances. ``relative`` is a cell's rate over the
+league's rate over every chance, which is what C6's and D7's rates, counted over every chance, are
+moved by.
 """
 
 from collections import defaultdict
@@ -45,13 +51,14 @@ Cell = tuple[bool, bool, int]
 class PenaltyCell:
     """The chances of one standing: how many there were and how many fouls not on a shot the
     defense was charged with in them, its rate of such fouls for each chance, pulled, and that rate
-    over the league's, how many of the chances ended at the line with no shooting foul for each
-    such foul, and the free throws for each of those trips."""
+    over the league's, how many of the chances ended at the line with no shooting foul, those trips
+    for each such foul, held at 1 at most, and the free throws for each trip."""
 
     chances: int
     fouls: int
     rate: float
     relative: float
+    trips: int
     line_share: float
     free_throws: float
 
@@ -95,7 +102,8 @@ def _cell(counts: Sequence[int], prior: float, k: float, overall: float) -> Pena
         fouls,
         round(rate, fits.DECIMALS),
         round(rate / overall, fits.DECIMALS) if overall > 0 else 1.0,
-        round(trips / fouls, fits.DECIMALS) if fouls else 0.0,
+        trips,
+        round(min(trips / fouls, 1.0), fits.DECIMALS) if fouls else 0.0,
         round(free_throws / trips, fits.DECIMALS) if trips else 0.0,
     )
 
@@ -149,11 +157,12 @@ def penalty(asked: Asked) -> Iterator[Value | Given]:
     has a chance to count. With it the game has ``penalty_free_throws``, the free throws a foul not
     on a shot gives in the penalty, as the league's trips to the line from such fouls have it, and
     ``in_penalty_relative`` and ``out_of_penalty_relative``, how many times the league's rate of
-    such fouls a defense commits in the penalty and out of it."""
+    such fouls a defense commits in the penalty and out of it. The free throws' sample is the trips
+    they are counted over, and each rate's the chances."""
     table = fits.fitted_once(asked, _fit_penalty)
     if table is None:
         return
-    yield asked.value("penalty_free_throws", table.in_penalty.free_throws, sample=table.in_penalty.fouls)
+    yield asked.value("penalty_free_throws", table.in_penalty.free_throws, sample=table.in_penalty.trips)
     yield asked.value("in_penalty_relative", table.in_penalty.relative, sample=table.in_penalty.chances)
     yield asked.value(
         "out_of_penalty_relative", table.out_of_penalty.relative, sample=table.out_of_penalty.chances

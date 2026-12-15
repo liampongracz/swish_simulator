@@ -37,7 +37,14 @@ guards, by opponent role". Built so:
 - **A defender's shares** (`guards_guard_share` and the others) are his own possessions against
   each role, pulled toward what defenders of his roles do by k possessions (300), from this season
   and last as of the latest Monday, last season's for half. `guarded_per_game` is the possessions he
-  guarded in a game he guarded anybody, this season's or last season's where he has none yet.
+  guarded in a game he guarded anybody, over his games of this season and last, last season's for
+  half, with those games as its sample.
+- **One game of a new season can't swing it.** At first `guarded_per_game` took this season's games
+  alone as soon as there was one, so a defender who guarded 8 possessions in foul trouble on opening
+  night went from about 45 to 8, and every opponent's chances in `Assignments` moved with him. Read
+  over both seasons, that night moves him by its share: from 40 a game over ten games last season,
+  one of 8 gives 34.7. Late in a season last season's games still count for half, a third of the
+  weight for a player with as many games in each, as in the league's table.
 - **The table `Assignments`** has, for each player on offense on either roster, the chance each
   defender on the other roster is the one guarding him over a game: the defender's possessions in
   a game times his share against the player's roles, scaled to add to 1 over the defenders, moved
@@ -54,9 +61,12 @@ rosters with a height on file (P2):
 
 - `height_edge`, his height less the heights of the defenders D8 expects on him, each by its
   chance, and `primary_height_edge`, less the likeliest one's.
-- `usual_height_edge`, his edge over the defenders the box score had on him this season, or last
-  season where he has none, by the possessions each guarded him. A guard is always shorter than
-  who guards him; what moves a night is how far tonight's edge is from his usual one.
+- `usual_height_edge`, his edge over the defenders the box score had on him this season and last,
+  by the possessions each guarded him, last season's for half, for the same reason as D8's: a
+  first game of a season moves it by its share, not all the way. A guard is always shorter than who
+  guards him; what moves a night is how far tonight's edge is from his usual one. The slopes are
+  fitted on each game's edge against that season's own usual edge, which is the player's habit within
+  the season.
 - **Four slopes**, fitted each Monday on every player's games of this season and last: how far the
   log odds of a three, of a two at the rim, of a make at the rim and of a make elsewhere move for
   each inch a game's edge is above the player's usual one, beyond his own rates of the season. Each
@@ -74,7 +84,9 @@ played together this season, and each pair, from the stints of the team's games 
 known. A possession is counted at both ends of the floor, the team's own and its opponent's, as the
 stints give them. With them each team's possessions this season and how many of tonight's fives
 have played together. A five with a player who has left is kept out of the fives, and its pairs of
-players still on the roster are counted.
+players still on the roster are counted. A five is kept from the lowest id up whatever order it
+comes in, and before any five or pair of the two rosters has played together there is no table, as
+a table with nothing in it isn't given.
 
 F7 gives the counts and no effect: what a lineup's time together does to its points is for the
 possession model's lineup effects to fit, on lineups with few possessions together, as step 2.5's

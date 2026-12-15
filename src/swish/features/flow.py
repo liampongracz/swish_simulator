@@ -15,12 +15,15 @@ is in docs/decisions/2026-12-15-the-flow-of-a-possession.md.
   that start, which is pulled toward nothing harder (``start_k``), so a team with few chances of one
   kind keeps its own pace. With them, ``StartShifts``: what the start type and the band of the shot
   clock a chance ended in do to the log odds of a turnover, a three, a two at the rim, a make and an
-  assisted make, beyond the player's own rate of the season, and the league's turnovers charged to
-  no player, a shot clock violation among them, by start and band.
-- **E8, second-chance shots.** On a chance after an offensive rebound, what the league and each
-  team on offense and on defense add to the log odds of a three, of a two at the rim and of a make,
-  beyond the shooter's own rates. With it ``SecondChances``, the league's shot mix and accuracy by
-  zone on first chances and on second ones.
+  assisted make, beyond the player's own rate of the season in the half court or in transition, and
+  the league's turnovers charged to no player, a shot clock violation among them, by start and
+  band. Its shift for a chance after an offensive rebound is the league's, and E8 doesn't give it
+  again.
+- **E8, second-chance shots.** On a chance after an offensive rebound, what each team on offense
+  and on defense adds to the log odds of a three, of a two at the rim and of a make, beyond the
+  shooter's own rates and the league's shift for a second chance, which is H6's. With it
+  ``SecondChances``, the league's shot mix and accuracy by zone on first chances and on second
+  ones.
 - **H7, the end of a period.** ``EndOfPeriod``: for the chances that begin with less than a shot
   clock left in a period, by the seconds left, how often the horn ends them, how often they end in
   a heave and in each other way, how long they take and what they score, for the first three
@@ -31,13 +34,22 @@ is in docs/decisions/2026-12-15-the-flow-of-a-possession.md.
 The shot clock isn't in the play-by-play. A chance begins with 24 seconds, or 14 after an offensive
 rebound, and its length stands in for the time it has run. It ended early before a third of that
 clock had run (``EARLY_SHARE``), and late from five sixths of it on (``LATE_SHARE``). A chance the
-horn ended is left out of every count but H7's, since the clock chose how it ended.
+horn ended is left out of every count but H7's, since the clock chose how it ended, and so is a
+later chance of a possession after a dead ball, mostly one the offense kept the ball for after free
+throws (``queries.A_FRESH_START``), whose start type isn't the first chance's.
+
+**Transition** (E2) enters every one of the shifts' offsets the same way: each player's own rate of
+each outcome is his rate in the half court or his rate in transition, as the chance was, the second
+pulled toward his first moved as the league's moves in transition. So a start's shift and an early
+band's are what is left beyond transition for every outcome, and ``StartShifts`` gives the league's
+own move in transition beside them, for a starting point that has none of it.
 """
 
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
+from typing import Any, cast
 
 from swish.features import fits, queries
 from swish.features.context import Value
@@ -119,7 +131,7 @@ class FlowRows:
     """The chances of this season and last before the refit day, as ``queries.ENDINGS_BY_START``
     and ``queries.SHOTS_BY_START`` count them, each row as the statement gives it."""
 
-    endings: tuple[tuple[int, int, str, int, int, int], ...]
+    endings: tuple[tuple[int, int, str, int, bool, int, int], ...]
     shots: tuple[tuple[int, int, str, int, bool, str, int, int, int, int, int], ...]
 
 
@@ -135,7 +147,9 @@ def flow_rows(asked: Asked) -> FlowRows:
         endings = asked.known.rows(queries.ENDINGS_BY_START, parameters)
         shots = asked.known.rows(queries.SHOTS_BY_START, parameters)
         return FlowRows(
-            tuple((int(a), int(b), str(c), int(d), int(e), int(f)) for a, b, c, d, e, f in endings),
+            tuple(
+                (int(a), int(b), str(c), int(d), bool(e), int(f), int(g)) for a, b, c, d, e, f, g in endings
+            ),
             tuple(
                 (int(a), int(b), str(c), int(d), bool(e), str(f), int(g), int(h), int(i), int(j), int(k))
                 for a, b, c, d, e, f, g, h, i, j, k in shots
@@ -147,58 +161,120 @@ def flow_rows(asked: Asked) -> FlowRows:
 
 @dataclass(frozen=True)
 class OwnRates:
-    """Each player's own rates of each season, as log odds, each pulled toward the league's by a few
-    trials: turnovers over chances ended, threes over attempts and rim attempts over twos in the
-    half court and in transition, and by zone makes over attempts that drew no foul and assisted
-    makes over makes. ``league`` has the league's rate of each outcome over every row."""
+    """Each player's own rates of each season in the half court and in transition, as log odds, each
+    key's last place saying which: turnovers over chances ended, threes over attempts, rim attempts
+    over twos, and by zone makes over attempts that drew no foul and assisted makes over makes. A
+    rate in the half court is pulled toward the league's in the half court by a few trials, and one
+    in transition toward the player's own in the half court moved as the league's moves in
+    transition, so a player who seldom runs keeps his own habits. ``league`` has the league's rate of
+    each outcome over every row, ``moves`` what transition does to the league's log odds of each of
+    ``TURNOVER``, ``THREE`` and ``RIM``, and ``zone_moves`` the same for ``MAKE`` and ``ASSISTED`` in
+    each zone."""
 
-    turnover: dict[tuple[int, int], float]
+    turnover: dict[tuple[int, int, bool], float]
     three: dict[tuple[int, int, bool], float]
     rim: dict[tuple[int, int, bool], float]
-    make: dict[tuple[int, int, str], float]
-    assisted: dict[tuple[int, int, str], float]
+    make: dict[tuple[int, int, str, bool], float]
+    assisted: dict[tuple[int, int, str, bool], float]
     league: dict[str, float]
+    moves: dict[str, float]
+    zone_moves: dict[str, dict[str, float]]
 
 
 def _over(won: float, tried: float) -> float:
     return won / tried if tried > 0 else 0.0
 
 
+def _move(states: Mapping[bool, float]) -> float:
+    """What transition does to a league's log odds: its rate in transition against its rate in the
+    half court, as log odds. Nothing where either is 0 or 1."""
+    running, half_court = states[True], states[False]
+    if not (0 < running < 1 and 0 < half_court < 1):
+        return 0.0
+    return fits.log_odds(running) - fits.log_odds(half_court)
+
+
+def _own[Key: tuple[Any, ...]](
+    counts: Mapping[Key, tuple[int, int]], states: Mapping[bool, float]
+) -> dict[Key, float]:
+    """Each key's own log odds from its successes and trials, its last place saying whether it is in
+    transition: in the half court pulled toward the league's rate there (``states``), and in
+    transition toward the key's own rate in the half court moved by the league's move."""
+    move = _move(states)
+    rates: dict[Key, float] = {
+        key: _logit(won, tried, states[False]) for key, (won, tried) in counts.items() if not key[-1]
+    }
+    for key, (won, tried) in counts.items():
+        if key[-1]:
+            slow = cast(Key, (*key[:-1], False))
+            half_court = rates.get(slow, fits.log_odds(states[False]))
+            rates[key] = _logit(won, tried, fits.chance_of(half_court + move))
+    return rates
+
+
+def _states(counts: Mapping[tuple[Any, ...], Sequence[int]], won: int, tried: int) -> dict[bool, float]:
+    """The league's rate in the half court and in transition, from counts whose key's last place
+    says which."""
+    found: dict[bool, float] = {}
+    for running in (False, True):
+        chosen = [one for key, one in counts.items() if key[-1] == running]
+        found[running] = _over(sum(one[won] for one in chosen), sum(one[tried] for one in chosen))
+    return found
+
+
 def own_rates(rows: FlowRows) -> OwnRates:
-    """Each player's own rate of each outcome in each season, from every chance of the rows."""
-    ended: defaultdict[tuple[int, int], list[int]] = defaultdict(lambda: [0, 0])
-    for season, player, _, _, chances, turnovers in rows.endings:
-        ended[season, player][0] += turnovers
-        ended[season, player][1] += chances
+    """Each player's own rate of each outcome in each season, in the half court and in transition,
+    from every chance of the rows."""
+    ended: defaultdict[tuple[int, int, bool], list[int]] = defaultdict(lambda: [0, 0])
+    for season, player, _, _, running, chances, turnovers in rows.endings:
+        ended[season, player, running][0] += turnovers
+        ended[season, player, running][1] += chances
     mix: defaultdict[tuple[int, int, bool], list[int]] = defaultdict(lambda: [0, 0, 0, 0])
-    zone: defaultdict[tuple[int, int, str], list[int]] = defaultdict(lambda: [0, 0, 0, 0])
-    league_zone: defaultdict[str, list[int]] = defaultdict(lambda: [0, 0, 0, 0])
-    for season, player, _, _, running, where, attempts, clean, made, makes, assisted in rows.shots:
+    zone: defaultdict[tuple[int, int, str, bool], list[int]] = defaultdict(lambda: [0, 0, 0, 0])
+    for season, player, _, _, running, where, attempts, clean, made, makes, helped in rows.shots:
         kept = mix[season, player, running]
         kept[0] += attempts * (where in THREES)
         kept[1] += attempts
         kept[2] += attempts * (where == queries.RIM)
         kept[3] += attempts * (where in TWOS)
-        for counts in (zone[season, player, where], league_zone[where]):
-            counts[0] += made
-            counts[1] += clean
-            counts[2] += assisted
-            counts[3] += makes
+        counts = zone[season, player, where, running]
+        counts[0] += made
+        counts[1] += clean
+        counts[2] += helped
+        counts[3] += makes
+
+    def pair[Key](table: Mapping[Key, Sequence[int]], won: int, tried: int) -> dict[Key, tuple[int, int]]:
+        return {key: (one[won], one[tried]) for key, one in table.items()}
+
+    def total(table: Mapping[Any, Sequence[int]], won: int, tried: int) -> float:
+        return _over(sum(one[won] for one in table.values()), sum(one[tried] for one in table.values()))
+
     league = {
-        TURNOVER: _over(sum(one[0] for one in ended.values()), sum(one[1] for one in ended.values())),
-        THREE: _over(sum(one[0] for one in mix.values()), sum(one[1] for one in mix.values())),
-        RIM: _over(sum(one[2] for one in mix.values()), sum(one[3] for one in mix.values())),
-        MAKE: _over(sum(one[0] for one in zone.values()), sum(one[1] for one in zone.values())),
-        ASSISTED: _over(sum(one[2] for one in zone.values()), sum(one[3] for one in zone.values())),
+        TURNOVER: total(ended, 0, 1),
+        THREE: total(mix, 0, 1),
+        RIM: total(mix, 2, 3),
+        MAKE: total(zone, 0, 1),
+        ASSISTED: total(zone, 2, 3),
     }
-    by_zone = {where: (_over(c[0], c[1]), _over(c[2], c[3])) for where, c in league_zone.items()}
+    states = {TURNOVER: _states(ended, 0, 1), THREE: _states(mix, 0, 1), RIM: _states(mix, 2, 3)}
+    make: dict[tuple[int, int, str, bool], float] = {}
+    assisted: dict[tuple[int, int, str, bool], float] = {}
+    zone_moves: dict[str, dict[str, float]] = {MAKE: {}, ASSISTED: {}}
+    for where in ZONES:
+        here = {key: one for key, one in zone.items() if key[2] == where}
+        for outcome, found, won, tried in ((MAKE, make, 0, 1), (ASSISTED, assisted, 2, 3)):
+            by_state = _states(here, won, tried)
+            found.update(_own(pair(here, won, tried), by_state))
+            zone_moves[outcome][where] = round(_move(by_state), fits.DECIMALS)
     return OwnRates(
-        turnover={key: _logit(won, tried, league[TURNOVER]) for key, (won, tried) in ended.items()},
-        three={key: _logit(c[0], c[1], league[THREE]) for key, c in mix.items()},
-        rim={key: _logit(c[2], c[3], league[RIM]) for key, c in mix.items()},
-        make={key: _logit(c[0], c[1], by_zone[key[2]][0]) for key, c in zone.items()},
-        assisted={key: _logit(c[2], c[3], by_zone[key[2]][1]) for key, c in zone.items()},
+        turnover=_own(pair(ended, 0, 1), states[TURNOVER]),
+        three=_own(pair(mix, 0, 1), states[THREE]),
+        rim=_own(pair(mix, 2, 3), states[RIM]),
+        make=make,
+        assisted=assisted,
         league=league,
+        moves={outcome: round(_move(by_state), fits.DECIMALS) for outcome, by_state in states.items()},
+        zone_moves=zone_moves,
     )
 
 
@@ -214,14 +290,18 @@ class _ByStart:
     behind: dict[tuple[str, int, int], list[float]]
     games: int
 
-    def league(self, start: int, *, playoffs: bool) -> float | None:
+    def _league(self, start: int, *, playoffs: bool) -> float | None:
         league = self.effects.get(("start", start))
         if league is None:
             return None
-        return round(league + (self.effects.get(PLAYOFFS, 0.0) if playoffs else 0.0), fits.DECIMALS)
+        return league + (self.effects.get(PLAYOFFS, 0.0) if playoffs else 0.0)
+
+    def league(self, start: int, *, playoffs: bool) -> float | None:
+        league = self._league(start, playoffs=playoffs)
+        return None if league is None else round(league, fits.DECIMALS)
 
     def of(self, side: str, team_id: int, start: int, *, playoffs: bool) -> float | None:
-        league = self.league(start, playoffs=playoffs)
+        league = self._league(start, playoffs=playoffs)
         if league is None:
             return None
         own = self.effects.get((side, team_id), 0.0) + self.effects.get(
@@ -301,10 +381,11 @@ def _given_by_start(
     share: bool,
 ) -> Iterator[Value]:
     """The league's number for each start, and each team's on each side. A share is held between
-    0 and 1, which a sum of effects needn't be."""
+    0 and 1, which a sum of effects needn't be. A team's sample is the weight of its games of that
+    start, in games of chances, with the pull of its effect for the start (``start_k``) beside it."""
     game = asked.game
     playoffs = game.season_type in fits.PLAYOFF_TYPES
-    k = fits.penalty_of(asked)
+    start_k = asked.tuned(START_K)
     for place, start in enumerate(starts):
         usual = fitted.league(place, playoffs=playoffs)
         yield asked.value(f"{league_name}_{start}", usual, sample=fitted.games if usual is not None else None)
@@ -314,7 +395,9 @@ def _given_by_start(
                 if share and number is not None:
                     number = min(max(number, 0.0), 1.0)
                 sample = (
-                    fits.sample(fitted.behind.get((side, team, place), []), k) if number is not None else None
+                    fits.sample(fitted.behind.get((side, team, place), []), start_k)
+                    if number is not None
+                    else None
                 )
                 yield asked.value(name_of(side, start), number, team_id=team, sample=sample)
 
@@ -326,12 +409,20 @@ def _given_by_start(
 class StartShifts(Table):
     """What how a chance began, and the band of its shot clock it ended in, do to the log odds of
     each of ``OUTCOMES``, beyond the player's own rate of the season in the half court or in
-    transition. ``by_start`` has, for each outcome, a shift for each of ``starts``, and
-    ``by_band`` for each outcome and each clock the shifts of the early, middle and late bands, the
-    middle's 0. ``trials`` is how many trials stood behind each start's shift, last season's counted
-    for half. ``team_turnovers`` is, for each start, the league's share of chances in each band that
-    ended in a turnover charged to no player, and ``chances`` how many chances each was counted
-    over. A band ends at ``early_share`` and begins at ``late_share`` of its clock."""
+    transition, as the chance was. ``by_start`` has, for each outcome, a shift for each of
+    ``starts``, and ``by_band`` for each outcome and each clock the shifts of the early, middle and
+    late bands, the middle's 0. The shift for ``offensive_rebound`` with the 14-second clock's bands
+    is the league's for a second chance: E8 gives only what each team adds to it. ``trials`` is how
+    many trials stood behind each start's shift, last season's counted for half.
+
+    ``transition`` is what a chance in transition does to the league's log odds of a turnover, a
+    three and a two at the rim, and ``transition_by_zone`` the same for a make and an assisted make
+    in each zone: none of it is in the shifts, so a starting point with no transition in it adds it
+    on a chance in transition, and one with it already, as C2's shot mix has, doesn't.
+
+    ``team_turnovers`` is, for each start, the league's share of chances in each band that ended in
+    a turnover charged to no player, and ``chances`` how many chances each was counted over. A band
+    ends at ``early_share`` and begins at ``late_share`` of its clock."""
 
     starts: tuple[str, ...]
     bands: tuple[str, ...]
@@ -340,6 +431,8 @@ class StartShifts(Table):
     by_start: dict[str, tuple[float, ...]]
     by_band: dict[str, dict[int, tuple[float, float, float]]]
     trials: dict[str, tuple[float, ...]]
+    transition: dict[str, float]
+    transition_by_zone: dict[str, dict[str, float]]
     team_turnovers: dict[str, tuple[float, float, float]]
     chances: dict[str, tuple[int, int, int]]
 
@@ -364,9 +457,9 @@ def _shift_rows(rows: FlowRows, rates: OwnRates, season: int) -> dict[str, Group
         kept[0] += weight * won
         kept[1] += weight * tried
 
-    for year, player, start, band, chances, turnovers in rows.endings:
+    for year, player, start, band, running, chances, turnovers in rows.endings:
         weight = 1.0 if year == season else LAST_SEASON
-        add(TURNOVER, rates.turnover[year, player], start, band, turnovers, chances, weight)
+        add(TURNOVER, rates.turnover[year, player, running], start, band, turnovers, chances, weight)
     mixed: defaultdict[tuple[int, int, str, int, bool], list[int]] = defaultdict(lambda: [0, 0, 0, 0])
     for year, player, start, band, running, where, attempts, clean, made, makes, assisted in rows.shots:
         weight = 1.0 if year == season else LAST_SEASON
@@ -375,8 +468,8 @@ def _shift_rows(rows: FlowRows, rates: OwnRates, season: int) -> dict[str, Group
         kept[1] += attempts
         kept[2] += attempts * (where == queries.RIM)
         kept[3] += attempts * (where in TWOS)
-        add(MAKE, rates.make[year, player, where], start, band, made, clean, weight)
-        add(ASSISTED, rates.assisted[year, player, where], start, band, assisted, makes, weight)
+        add(MAKE, rates.make[year, player, where, running], start, band, made, clean, weight)
+        add(ASSISTED, rates.assisted[year, player, where, running], start, band, assisted, makes, weight)
     for (year, player, start, band, running), (threes, attempts, rim, twos) in mixed.items():
         weight = 1.0 if year == season else LAST_SEASON
         add(THREE, rates.three[year, player, running], start, band, threes, attempts, weight)
@@ -475,7 +568,7 @@ def _fit_start_shifts(asked: Asked) -> StartShifts | None:
     team_turnovers, chances = _team_turnovers(asked)
     return StartShifts(
         START_TYPES, BANDS, round(EARLY_SHARE, fits.DECIMALS), round(LATE_SHARE, fits.DECIMALS), by_start,
-        by_band, trials, team_turnovers, chances,
+        by_band, trials, rates.moves, rates.zone_moves, team_turnovers, chances,
     )  # fmt: skip
 
 
@@ -590,7 +683,7 @@ def _fit_second_chances(asked: Asked) -> _Second:
         kept[1] += int(attempts)
         kept[2] += int(attempts) * (where == queries.RIM)
         kept[3] += int(attempts) * (where in TWOS)
-        offset = rates.make.get((year, player, str(where)))
+        offset = rates.make.get((year, player, str(where), False))
         if offset is not None and clean:
             cell = grouped[MAKE][round(offset, fits.DECIMALS), offense, defense]
             cell[0] += weight * int(made)
@@ -631,15 +724,18 @@ def _fit_second_chances(asked: Asked) -> _Second:
 
 @feature("E8")
 def second_chances(asked: Asked) -> Iterator[Value | Given]:
-    """Second-chance shots (E8): on a chance after an offensive rebound, what the league, the team
-    with the ball and the team defending add to the log odds of a three (``three``), of a two at the
-    rim (``rim``) and of a make on an attempt that drew no foul (``make``), beyond the shooter's own
-    rate of the season in the half court, or in the zone for a make.
+    """Second-chance shots (E8): on a chance after an offensive rebound, what the team with the ball
+    and the team defending add to the log odds of a three (``three``), of a two at the rim (``rim``)
+    and of a make on an attempt that drew no foul (``make``), beyond the shooter's own rate of the
+    season in the half court, or in the zone for a make, and beyond the league's shift for a second
+    chance. The league's shift is fitted with them, so that theirs are what a team adds to it, and
+    isn't given: it is H6's, in ``StartShifts`` for ``offensive_rebound`` with the bands of its
+    14-second clock, and a model takes it from there once.
 
-    The game has ``league_<outcome>_shift``, and each team ``offense_<outcome>_shift`` and
-    ``defense_<outcome>_shift`` with the attempts behind each as its sample: a team's effect is
-    pulled toward nothing by k attempts. A team with no second chance in the window has 0. Each is
-    missing before the league has one. With them the table ``SecondChances``.
+    Each team has ``offense_<outcome>_shift`` and ``defense_<outcome>_shift`` with the attempts
+    behind each as its sample: a team's effect is pulled toward nothing by k attempts. A team with no
+    second chance in the window has 0. Each is missing before the league has one. With them the
+    table ``SecondChances``.
     """
     fitted = fits.fitted_once(asked, _fit_second_chances)
     game = asked.game
@@ -647,7 +743,6 @@ def second_chances(asked: Asked) -> Iterator[Value | Given]:
         effects = fitted.effects[outcome]
         if not effects:
             continue
-        yield asked.value(f"league_{outcome}_shift", effects.get(LEAGUE, 0.0))
         for team in (game.home_team_id, game.away_team_id):
             for side in (OFFENSE, DEFENSE):
                 term = (side, str(team))

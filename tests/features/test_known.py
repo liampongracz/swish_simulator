@@ -414,9 +414,10 @@ def test_every_statement_a_feature_runs_names_only_the_readers_views() -> None:
     parts |= {"AN_OFFENSIVE_FOUL", "A_DEAD_TURNOVER"}
     parts |= {"_A_SLOW_SHOT", "_ZONES_IN"}
     # Stage 3's: the seconds left in the period as a chance starts and ends, a chance's seconds and
-    # its shot clock, an exact sum of seconds and a chance the horn didn't end.
+    # its shot clock, an exact sum of seconds, a chance the horn didn't end and one whose start type
+    # says how its clock began.
     parts |= {"LEFT_AT_START", "LEFT_AT_END", "CHANCE_SECONDS", "SHOT_CLOCK", "EXACT_SECONDS"}
-    parts |= {"NOT_AT_THE_HORN"}
+    parts |= {"NOT_AT_THE_HORN", "A_FRESH_START"}
     statements = {
         name: value
         for name, value in vars(queries).items()

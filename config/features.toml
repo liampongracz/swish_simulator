@@ -1469,8 +1469,8 @@ season's counted for half. Each player on offense and each defender is counted b
 scores (P3), and the league's table gives, for defenders of each role, the share of their \
 possessions against guards, wings and bigs. For each player on the two rosters, the shares of the \
 possessions he guarded that were against each role, pulled toward what defenders of his roles do \
-by k possessions, with the possessions he guarded in a game, this season's or last season's where \
-he has none this season. The table gives, for each player on offense on either roster, the chance \
+by k possessions, with the possessions he guarded in a game over this season and last, last \
+season's games counted for half, so a first game of a season moves it by its share. The table gives, for each player on offense on either roster, the chance \
 each player on the other roster who has guarded anybody is the one guarding him over a game: his \
 possessions in a game times his share against the player's roles, scaled to add to 1, moved toward \
 the shares of the two players' own past meetings by meeting_k possessions. The preseason is left \
@@ -1701,12 +1701,13 @@ fouled on purpose, a foul not on a shot within six seconds of the chance's start
 margin and the seconds left, each cell pulled toward its margin's share. Milking the clock: in the \
 last five minutes of the fourth quarter or an overtime with more than a shot clock left, how long a \
 possession's first chance takes against what the same start takes away from the end of a period, by \
-the offense's margin; a chance fouled on purpose, one the horn ended and a heave are left out. \
-Two-for-ones: in the first three quarters, the share of possessions that begin with 28 to 48 \
+the offense's margin, 19 at most either way; a chance fouled on purpose, one the horn ended and a \
+heave are left out. Two-for-ones: in the first three quarters, the share of possessions that begin with 28 to 48 \
 seconds left whose first chance ends with 26 seconds or more left, by the seconds left, beside the \
 share that would at the pace of the rest of a period. A team's ratio is what it did over what the \
 tables expected of it in the same spots, in its games under tonight's coach (known_coaches), pulled \
-toward 1 by k of what was expected. Last season's spots count for half."""
+toward 1 by k of what was expected. Last season's spots count for half. Garbage time is left out \
+of all three: a margin of 20 or more late is the game state's (H1), whose pace it has."""
 purpose = """
 A team behind late fouls on purpose, which adds free throws and possessions and moves totals; a \
 team ahead late takes longer over each possession, which takes them away; and a team with 30 to 45 \
@@ -1726,20 +1727,22 @@ status = "candidate"
 name = "Second-chance shots"
 stage = 3
 definition = """
-On a chance after an offensive rebound, what the league, the team with the ball and the team \
-defending add to the log odds of a three, of a two at the rim and of a make on an attempt that drew \
-no foul, beyond the shooter's own rate of the season in the half court, or in his zone for a make, \
-pulled toward the league's by 20 attempts. Fitted each Monday on the attempts of this season and \
-last, last season's for half, with each team's effects pulled toward nothing by k attempts. Heaves, \
-garbage time and the preseason are left out. With them the league's table of the shot mix and \
-accuracy in the half court and after an offensive rebound, by zone."""
+On a chance after an offensive rebound, what the team with the ball and the team defending add to \
+the log odds of a three, of a two at the rim and of a make on an attempt that drew no foul, beyond \
+the shooter's own rate of the season in the half court, or in his zone for a make, pulled toward \
+the league's by 20 attempts, and beyond the league's own shift after an offensive rebound. That \
+shift is fitted with them and given by H6 alone, with the bands of the 14-second clock. Fitted each \
+Monday on the attempts of this season and last, last season's for half, with each team's effects \
+pulled toward nothing by k attempts. Heaves, garbage time and the preseason are left out, and so is \
+a later chance after a dead ball, which follows no miss. With them the league's table of the shot \
+mix and accuracy on first chances and after an offensive rebound, by zone."""
 purpose = """
 A shot after an offensive rebound comes against a scrambled defense close to the rim: more of them \
 should be at the rim and fewer threes than in the half court, and those at the rim should go in \
 more often. A team that crashes for putbacks should lean further that way."""
 sources = ["known_chances"]
 window = "This season and last, last season's for half"
-prior = "The league's shift after an offensive rebound."
+prior = "No effect beyond the league's shift after an offensive rebound, which is H6's."
 # A team's effect is pulled toward nothing by this many attempts. A starting value.
 k = 200
 models = ["possession"]
@@ -1906,12 +1909,12 @@ stage = 3
 definition = """
 For each player on the two rosters with a height on file (P2), how many inches taller he is than \
 the defenders D8 expects on him, each by his chance of being the one, and than the likeliest of \
-them. With them his usual edge, over the defenders the matchup box score had on him this season, or \
-last season where he has none this season, each by the possessions he was guarded. Four slopes are \
+them. With them his usual edge, over the defenders the matchup box score had on him this season and \
+last, each by the possessions he was guarded and last season's for half. Four slopes are \
 fitted each Monday on every player's games of this season and last, last season's for half: how far \
 the log odds of a three, of a two at the rim, of a make at the rim and of a make elsewhere move for \
-each inch a game's edge is above the player's usual one, beyond his own rates of the season pulled \
-toward the league's by 20 attempts. Heaves, garbage time and the preseason are left out."""
+each inch a game's edge is above his usual one of that season, beyond his own rates of the season \
+pulled toward the league's by 20 attempts. Heaves, garbage time and the preseason are left out."""
 purpose = """
 A player guarded by someone smaller should take more of his shots at the rim and make more of them \
 there, and a small player guarded by a big one should shoot more threes. The slopes for a two at \
@@ -1931,7 +1934,8 @@ definition = """
 The possessions players of tonight's two rosters have played together this season, at both ends of \
 the floor, from the stints of their teams' games whose results were known, the preseason's left \
 out: for each five whose players are all on tonight's roster, and for each pair. With them, for \
-each team, its possessions this season and how many of tonight's fives have played together."""
+each team, its possessions this season and how many of tonight's fives have played together. No \
+table is given before a five or a pair of the two rosters has played together."""
 purpose = """
 A lineup that has played together a lot may do better than its players' own numbers add up to, \
 and one thrown together may do worse, most of all early in a season and after a trade. If it does, \
@@ -2223,9 +2227,11 @@ season and last. For each chance, the defense's team fouls in the period before 
 the fouls on file by the rule: the fifth team foul of a quarter puts the other team in the penalty, \
 the fourth of an overtime, and the second of a period's last two minutes where fewer were committed \
 before them. A chance is counted by whether it is in overtime, whether it is in the last two \
-minutes and how many fouls the defense has to give before the penalty, 0 being in it. Each cell has \
-the chances, the defense's fouls not on a shot in them, and their rate pulled toward the rate in or \
-out of the penalty by k chances; the trips to the line those fouls gave, and the free throws. With \
+minutes and how many fouls the defense has to give before the penalty, 0 being in it; a foul at \
+the second the chance began is before it unless it is the chance's own. Each cell has the chances, \
+the defense's fouls not on a shot in them, and their rate pulled toward the rate in or out of the \
+penalty by k chances; the trips to the line those fouls gave, at most one for each foul, and the \
+free throws. With \
 it the share of chances on which the parser's own flag of the penalty agrees. Garbage time and the \
 preseason are left out."""
 purpose = """
@@ -2254,9 +2260,12 @@ E2 are, with each team's effect over every start pulled toward nothing by k game
 for each start on top of that by start_k. With them a table of how the start and the time the chance \
 reached on its shot clock (24 seconds, or 14 after an offensive rebound, read in thirds and the \
 last sixth) shift the log odds of a turnover, a three, a two at the rim, a make and an assisted \
-make, beyond the player's own rates of the season, with the team's turnovers no player is charged \
-with, the shot-clock violations among them, by start and band. Heaves, garbage time and the \
-preseason are left out."""
+make, beyond the player's own rates of the season in the half court or in transition, as the chance \
+was, and what transition does to the league's log odds of each beside them, with the team's \
+turnovers no player is charged with, the shot-clock violations among them, by start and band. The \
+shift after an offensive rebound is the league's for a second chance; E8 adds only each team's. \
+Heaves, garbage time and the preseason are left out, and so is a later chance of a possession \
+after a dead ball, mostly one the offense kept the ball for after free throws."""
 purpose = """
 A chance after a live-ball turnover or a defensive rebound is quicker than one after a made shot, \
 and a chance late in its shot clock is a worse one: the shot is self-created, so accuracy and \
@@ -2266,7 +2275,8 @@ sources = ["known_games", "known_team_games", "known_chances"]
 window = "This season and last, games weighted by age, with the offseason counted as extra games"
 half_life_games = 20
 prior = "The league's average for the start, and each team's effect over every start."
-# Each team's effect over every start is pulled toward nothing by this many games, as in E1.
+# Each team's effect over every start is pulled toward nothing by this many games of 100 chances,
+# as in E1.
 k = 5
 models = ["possession"]
 status = "candidate"
@@ -2274,9 +2284,11 @@ status = "candidate"
 [features.H6.tuned]
 # E1's and E2's.
 offseason_games = 12
-# A team's effect for one start is pulled toward its effect over every start by this many games.
-# A starting value.
-start_k = 20
+# A team's effect for one start is pulled toward its effect over every start by this many games of
+# 100 chances of that start, as k is. On dev, in 2024-25 and in 2025-26, the spread of teams' own
+# effects for one start against what chance alone gives matched a pull of 60 to 740 chances: 2.5 to
+# 4 games for the three commonest starts. A starting value.
+start_k = 3
 # The table's shifts are pulled toward nothing by this many trials. A starting value.
 shift_k = 100
 
@@ -2287,7 +2299,7 @@ definition = """
 The league's table of chances that begin with less than a shot clock left in a period, as of the \
 latest Monday from this season and last, by the seconds left in bands and whether it is the fourth \
 quarter or an overtime: the share that end at the horn, in a heave, in another shot, a turnover or a \
-trip to the line, how often each kind of shot goes in, the points, and how long a chance takes. \
+trip to the line, a fouled heave being a heave, how often each kind of shot goes in, the points, and how long a chance takes. \
 The share of heaves among the chances the horn would end comes from the seasons of the game's own \
 rule: 2025-26 on, when a missed heave became the team's and heaves nearly doubled, pulled toward \
 the earlier seasons' share with its odds times heave_change by k chances, and before 2025-26 the \

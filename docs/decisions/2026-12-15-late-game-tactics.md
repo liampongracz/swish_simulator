@@ -11,7 +11,7 @@ code is in `swish.features.late_game`, with its statements in `swish.features.qu
 | Part | The league's table | Each of tonight's teams |
 | --- | --- | --- |
 | Intentional fouls | In the last two minutes of the fourth quarter or an overtime, the share of chances fouled on purpose, by the offense's margin (down 3, or up 1 to 3, 4 to 6, 7 to 10, 11 to 15) and the seconds left (under 24, 24 to 60, 60 to 120) | `intentional_foul_ratio`, over its chances on defense |
-| Milking the clock | In the last five minutes of the fourth quarter or an overtime, with more than a shot clock left, how long a first chance takes over what the same start takes away from the ends of periods, by the offense's margin | `clock_milk_ratio`, over its first chances on offense while leading |
+| Milking the clock | In the last five minutes of the fourth quarter or an overtime, with more than a shot clock left, how long a first chance takes over what the same start takes away from the ends of periods, by the offense's margin, 19 at most either way | `clock_milk_ratio`, over its first chances on offense while leading |
 | Two-for-ones | In the first three quarters, of the possessions that begin with 28 to 48 seconds left, the share whose first chance ends with 26 seconds or more left, by the seconds left, beside the share the rest of a period's pace gives | `two_for_one_ratio`, over its own such possessions |
 
 ## A league model with a coach adjustment
@@ -40,6 +40,17 @@ toward 1 by k of what was expected (5 to start; for the pace, k usual first chan
   shot. A chance fouled on purpose, one the horn ended and a heave are left out. The table has
   every margin, so the simulator can slow a leading team and speed a trailing one; a team's ratio is
   over its leading chances only, which is what a coach chooses.
+- **Garbage time is left out of all three**, by the design's rule: a margin of 20 or more with
+  under 8 minutes left, which in the last five minutes is any margin of 20 or more. At first it was
+  in, so the widest bands of the pace pooled a 9-point game with a 30-point one whose benches were
+  in, and a leading team's ratio took its blowouts. The game state (H1) already gives garbage time
+  its own pace, so the two would have overlapped. The pace's widest bands are now 9 to 19 either
+  way, and a game in garbage time takes none of E7's pace: H1's is the one. The fouls' margins stop
+  at 15 and the two-for-ones are in the first three quarters, so neither changed. A chance that
+  began after its period's end, which no clock should give, is left out with them.
+- **The table's counts are of chances, each counted once**: `fouled_chances`, `pace_chances` and
+  `two_for_one_chances` alike. The shares and ratios count last season's for half; the counts say
+  how many chances stood behind them.
 - **A two-for-one is a first chance that ends with 26 seconds or more left**, so the other team's
   possession can't run the clock out, from possessions that begin 28 to 48 seconds before the end of
   one of the first three quarters. The table gives beside it the share the pace of the rest of a
@@ -52,9 +63,9 @@ toward 1 by k of what was expected (5 to start; for the pace, k usual first chan
 
 As of Monday 16 November 2026: with under 24 seconds left, 63% of chances whose offense led by 1 to
 3 were fouled on purpose, and 20% of those whose defense led by 3. First chances in the last five
-minutes ran 16% slower than usual with the offense up 4 to 8, 18% slower up 1 to 3, and 17% faster
-with it down 9 or more. With 36 to 40 seconds left in a quarter, 76% of possessions went for two,
-where the usual pace gives 40%.
+minutes ran 16% slower than usual with the offense up 4 to 8, 18% slower up 1 to 3, 17% slower up 9
+to 19 (12% with garbage time in) and 21% faster down 9 to 19 (17% with it in). With 36 to 40 seconds
+left in a quarter, 76% of possessions went for two, where the usual pace gives 40%.
 
 ## What to run
 

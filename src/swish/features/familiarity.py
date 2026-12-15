@@ -37,15 +37,15 @@ def familiarity(
     stints: list[tuple[int, tuple[int, ...], int]], rosters: dict[int, frozenset[int]]
 ) -> tuple[dict[int, int], Familiarity]:
     """Each team's possessions, and its fives' and pairs' possessions together, from its stints:
-    the team, the five on the floor from the lowest id up, and the possessions of both teams. Only
-    fives and pairs of players on the team's roster are kept."""
+    the team, the five on the floor, and the possessions of both teams. Only fives and pairs of
+    players on the team's roster are kept, each from the lowest id up whatever order it came in."""
     totals: dict[int, int] = {}
     fives: dict[tuple[int, ...], int] = {}
     pairs: dict[tuple[int, int, int], int] = {}
     for team, five, possessions in stints:
         totals[team] = totals.get(team, 0) + possessions
         roster = rosters.get(team, frozenset())
-        on_it = tuple(player for player in five if player in roster)
+        on_it = tuple(sorted(player for player in five if player in roster))
         if len(on_it) == len(five) == 5:
             fives[(team, *on_it)] = fives.get((team, *on_it), 0) + possessions
         for one, other in combinations(on_it, 2):
@@ -57,7 +57,8 @@ def familiarity(
 def lineup_familiarity(asked: Asked) -> Iterator[Value | Given]:
     """Familiarity (F7): for each of the two teams, ``possessions``, the possessions of both teams in
     its games of this season so far, and ``fives_played``, how many fives of tonight's roster have
-    played together. With them the table ``Familiarity``."""
+    played together. With them the table ``Familiarity``, once a five or a pair of the two rosters
+    has played together: a table with nothing in it isn't given."""
     rosters: dict[int, set[int]] = {asked.game.home_team_id: set(), asked.game.away_team_id: set()}
     for team, player in asked.known.rows(queries.ROSTERS_OF, [asked.game.game_id]):
         rosters.setdefault(int(team), set()).add(int(player))
@@ -69,4 +70,5 @@ def lineup_familiarity(asked: Asked) -> Iterator[Value | Given]:
     for team in (asked.game.home_team_id, asked.game.away_team_id):
         yield asked.value("possessions", totals.get(team, 0), team_id=team)
         yield asked.value("fives_played", sum(1 for five in table.fives if five[0] == team), team_id=team)
-    yield asked.table(table)
+    if table.fives or table.pairs:
+        yield asked.table(table)

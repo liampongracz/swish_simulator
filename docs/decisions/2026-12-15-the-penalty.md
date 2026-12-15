@@ -31,7 +31,16 @@ tonight's game, which nobody knows before the tip; it gives what the league does
   `flag_agrees` says how often the two agree on a possession's first chance, as a check that the
   count is right. In dev, about 57,000 of a season's 263,000 possessions begin with the defense in
   the penalty.
-- **A foul at the second a chance began counts before it**, unless the chance lists it as its own.
+- **A foul at the second a chance began counts before it**, unless it is the chance's own: a foul
+  not on a shot the chance lists, or the shooting foul it ended in, by its fouler at the second it
+  ended. The first count missed the second kind: a putback fouled the moment the chance began had
+  its own shooting foul counted before it, which put the defense a foul further on. That was 36 of
+  the 37 first chances on dev where the count and the builder's mark disagreed; with it, one is
+  left.
+- **A trip to the line is counted for each foul at most.** The share of a cell's fouls not on a
+  shot that sent the offense to the line is held at 1, for a trip with no shooting foul and no foul
+  listed beside it, which the feed has now and then. `penalty_free_throws` takes the trips in the
+  penalty as its sample, since its free throws are counted over them.
 - **The standing has three parts**: whether the period is an overtime, whether two minutes or fewer
   are left, and the fouls to give, 0 being in the penalty. A cell's rate of fouls is pulled toward
   the rate of every cell in the penalty, or of every cell out of it, by k chances (500). Garbage
@@ -47,10 +56,10 @@ of fouls. It isn't counted again here.
 
 ## A first look on dev
 
-As of Monday 16 November 2026, over this season and last: 83,220 chances in the penalty and 252,214
-out of it. Fouls not on a shot came at 0.070 a chance in it and 0.073 out of it, and in it nearly
-every one (99.6%) sent the offense to the line, for 2.0 free throws. The count and the possession
-builder's mark agreed on 99.99% of first chances.
+As of Monday 16 November 2026, over this season and last: 82,890 chances in the penalty and 252,544
+out of it. Fouls not on a shot came at 0.071 a chance in it and 0.073 out of it, and in it nearly
+every one (99.6%) sent the offense to the line, 5,833 trips for 2.0 free throws each. The count and
+the possession builder's mark agreed on all but one of 285,798 first chances (99.9997%).
 
 ## What to run
 

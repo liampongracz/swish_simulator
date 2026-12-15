@@ -232,7 +232,7 @@ def test_the_update_command_says_what_it_built_and_how_long_it_took(paths: Paths
     lines = run("update", "2026-01-20", "--at", "2026-01-20 17:00").splitlines()
     assert lines[0] == (
         "Built the features of 2 games of 2026-01-20, as known at 2026-01-20 17:00:00 Eastern, with "
-        f"feature set {registry.feature_set_id}."
+        f"feature set {registry.feature_set_id}, stage 1."
     )
     assert lines[1].startswith(f"  0022500616  team {KNICKS} at team {CELTICS}  ")
     assert lines[2].startswith(f"  {GAME}  team {LAKERS} at team {NUGGETS}  ") and lines[2].endswith(
@@ -250,6 +250,17 @@ def test_the_update_command_says_what_it_built_and_how_long_it_took(paths: Paths
     # With no day and no time it is today's, as known now. Run twice, it says the same.
     again = run("update").splitlines()
     assert again[:3] == lines[:3] and len(again) == 5
+
+
+def test_the_update_command_builds_the_stage_it_is_given(paths: Paths) -> None:
+    def values(lines: list[str]) -> int:
+        return int(lines[1].rsplit("  ", 1)[1].removesuffix(" values").replace(",", ""))
+
+    first = run("update", "2026-01-20", "--at", "2026-01-20 17:00", "--no-copy").splitlines()
+    third = run("update", "2026-01-20", "--at", "2026-01-20 17:00", "--no-copy", "--stage", "3").splitlines()
+    assert first[0].endswith(", stage 1.") and third[0].endswith(", stage 3.")
+    # Stage 3 builds every feature of the stages before it as well, and its own.
+    assert values(third) > values(first)
 
 
 def test_the_update_command_makes_the_working_copy_on_a_day_with_nothing_to_build(paths: Paths) -> None:

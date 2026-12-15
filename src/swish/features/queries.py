@@ -3124,12 +3124,18 @@ def clock_band(early: str, late: str) -> str:
 # What a stage 3 count of chances leaves out besides heaves and garbage time: a chance the horn
 # ended, whose length and ending the clock chose.
 NOT_AT_THE_HORN = "chance.end_type <> 'period_end'"
+# A chance whose start type says how its clock began: the first of its possession, or one after an
+# offensive rebound. A later chance of a possession that began after a dead ball, mostly one the
+# offense kept the ball for after free throws, is in no count by start type: it is a dead ball by
+# the builder's type, but not the first chance's dead ball, and not a second chance after a miss.
+A_FRESH_START = "(chance.seq = 1 OR chance.start_type = 'offensive_rebound')"
 
 # H6. Each team's chances in each game of some seasons before a day, the preseason's left out, by
 # how they began: the game, the team with the ball, the start type, how many chances, the seconds
 # they took between them, and how many ended within 8 seconds. A chance the horn cut or that ended
 # in a heave is left out, and garbage time is in, as pace (E1) has them. A chance after an offensive
-# rebound is counted from the rebound. The parameters are the first and last season and the day.
+# rebound is counted from the rebound, and a later chance after a dead ball is left out, as
+# A_FRESH_START has it. The parameters are the first and last season and the day.
 CHANCES_BY_START = f"""
     SELECT
         chance.game_id, chance.offense_team_id, chance.start_type,
@@ -3140,6 +3146,7 @@ CHANCES_BY_START = f"""
     WHERE chance.season BETWEEN $1 AND $2
         AND chance.season_type <> 'preseason'
         AND chance.game_date < $3
+        AND {A_FRESH_START}
         AND {NOT_AT_THE_HORN}
         AND NOT chance.is_heave
     GROUP BY ALL
@@ -3147,13 +3154,15 @@ CHANCES_BY_START = f"""
 """
 
 # H6. The chances of some seasons before a day that a player ended, the preseason's, heaves,
-# garbage time and those the horn ended left out, by the season, the player, the start type and the
-# band of the shot clock they ended in: how many, and how many were turnovers. The parameters are
-# the first and last season, the day, the margin and the seconds of the garbage-time rule, and the
-# shares of the clock where its early band ends and its late band begins.
+# garbage time, those the horn ended and later chances after a dead ball left out, by the season,
+# the player, the start type, the band of the shot clock they ended in and whether the chance was in
+# transition: how many, and how many were turnovers. The parameters are the first and last season,
+# the day, the margin and the seconds of the garbage-time rule, and the shares of the clock where its
+# early band ends and its late band begins.
 ENDINGS_BY_START = f"""
     SELECT
         chance.season, chance.player_id, chance.start_type, {clock_band("$6", "$7")} AS band,
+        {IN_TRANSITION} AS in_transition,
         count(*),
         count(*) FILTER (chance.end_type = 'turnover')
     FROM known_chances AS chance
@@ -3162,6 +3171,7 @@ ENDINGS_BY_START = f"""
         AND chance.game_date < $3
         AND chance.player_id IS NOT NULL
         AND {ENDED_BY_SOMEBODY}
+        AND {A_FRESH_START}
         AND {NOT_AT_THE_HORN}
         AND {counted("$4", "$5")}
     GROUP BY ALL
@@ -3188,6 +3198,7 @@ SHOTS_BY_START = f"""
         AND chance.player_id IS NOT NULL
         AND {A_SHOT}
         AND {one_of("chance.zone", SHOT_ZONES)}
+        AND {A_FRESH_START}
         AND {NOT_AT_THE_HORN}
         AND {counted("$4", "$5")}
     GROUP BY ALL
@@ -3206,6 +3217,7 @@ TEAM_TURNOVERS_BY_START = f"""
     WHERE chance.season BETWEEN $1 AND $2
         AND chance.season_type <> 'preseason'
         AND chance.game_date < $3
+        AND {A_FRESH_START}
         AND {NOT_AT_THE_HORN}
         AND {counted("$4", "$5")}
     GROUP BY ALL
@@ -3213,7 +3225,8 @@ TEAM_TURNOVERS_BY_START = f"""
 """
 
 # E8. The field goal attempts with a zone of the chances after an offensive rebound of some seasons
-# before a day, the preseason's, heaves, garbage time and those the horn ended left out, by the
+# before a day, the preseason's, heaves, garbage time and those the horn ended left out (a later
+# chance after a dead ball is no second chance: no miss came before it), by the
 # season, the team with the ball, the team defending, the player and the zone: how many, how many
 # drew no foul and how many of those went in. The parameters are the first and last season, the
 # day, and the margin and the seconds of the garbage-time rule.
@@ -3241,9 +3254,10 @@ SECOND_CHANCE_SHOTS = f"""
 # their period, the preseason's left out, by the season, whether the period was the fourth or an
 # overtime and the whole seconds left as the chance began: how many, how many the horn ended, how
 # many ended in a heave and how many heaves went in, how many ended in another field goal attempt
-# and how many of those went in, how many in a turnover and how many at the line, the seconds they
-# took between them and the points they scored. Garbage time is in: a period ends however far
-# apart the teams are. The parameters are the first and last season, the day and the seconds.
+# and how many of those went in, how many in a turnover and how many at the line, a heave in none of
+# the last four, the seconds they took between them and the points they scored. Garbage time is in:
+# a period ends however far apart the teams are. The parameters are the first and last season, the
+# day and the seconds.
 PERIOD_ENDINGS = f"""
     SELECT
         chance.season, chance.period >= 4 AS is_last, floor({LEFT_AT_START})::INTEGER AS left_at_start,
@@ -3253,8 +3267,8 @@ PERIOD_ENDINGS = f"""
         count(*) FILTER (chance.is_heave AND chance.end_type = 'made_fg'),
         count(*) FILTER (NOT chance.is_heave AND {A_SHOT}),
         count(*) FILTER (NOT chance.is_heave AND chance.end_type = 'made_fg'),
-        count(*) FILTER (chance.end_type = 'turnover'),
-        count(*) FILTER (chance.end_type = 'free_throws'),
+        count(*) FILTER (NOT chance.is_heave AND chance.end_type = 'turnover'),
+        count(*) FILTER (NOT chance.is_heave AND chance.end_type = 'free_throws'),
         {EXACT_SECONDS},
         sum(CASE WHEN chance.end_type = 'made_fg' THEN chance.shot_value ELSE 0 END + chance.ftm)
     FROM known_chances AS chance
@@ -3285,15 +3299,17 @@ LATE_FOULS = 1
 # possession builder had the defense in the penalty as the possession began, for a chance that
 # began it. For each: how many chances, how many fouls not on a shot the defense was charged with
 # during them, how many ended at the line with no shooting foul, and the free throws those gave. A
-# foul at the second a chance began is before it, unless it is one of the chance's own. The
+# foul at the second a chance began is before it, unless it is one of the chance's own: a foul not
+# on a shot it lists, or the shooting foul it ended in, by its fouler at the second it ended. The
 # parameters are the first and last season, the day, and the margin and the seconds of the
 # garbage-time rule.
 PENALTY_CHANCES = f"""
     WITH chances AS (
         SELECT
             chance.chance_id, chance.game_id, chance.period, chance.defense_team_id,
-            chance.start_seconds, chance.other_foul_actions, chance.end_type, chance.is_shooting_foul,
-            chance.fta, chance.seq, chance.is_defense_in_bonus, {LEFT_AT_START} AS left_at_start
+            chance.start_seconds, chance.end_seconds, chance.other_foul_actions, chance.end_type,
+            chance.is_shooting_foul, chance.foul_player_id, chance.fta, chance.seq,
+            chance.is_defense_in_bonus, {LEFT_AT_START} AS left_at_start
         FROM known_chances AS chance
         WHERE chance.season BETWEEN $1 AND $2
             AND chance.season_type <> 'preseason'
@@ -3302,8 +3318,8 @@ PENALTY_CHANCES = f"""
     ),
     team_fouls AS (
         SELECT
-            foul.game_id, foul.period, foul.team_id, foul.action_number, foul.elapsed_seconds,
-            {period_end("foul.period")} - foul.elapsed_seconds AS left_at_foul
+            foul.game_id, foul.period, foul.team_id, foul.player_id, foul.action_number,
+            foul.elapsed_seconds, {period_end("foul.period")} - foul.elapsed_seconds AS left_at_foul
         FROM known_fouls AS foul
         WHERE foul.season BETWEEN $1 AND $2
             AND foul.season_type <> 'preseason'
@@ -3325,6 +3341,11 @@ PENALTY_CHANCES = f"""
                 OR (
                     team_fouls.elapsed_seconds = chances.start_seconds
                     AND NOT list_contains(chances.other_foul_actions, team_fouls.action_number)
+                    AND NOT (
+                        chances.is_shooting_foul
+                        AND team_fouls.elapsed_seconds = chances.end_seconds
+                        AND team_fouls.player_id = chances.foul_player_id
+                    )
                 )
             )
         GROUP BY chances.chance_id
@@ -3360,8 +3381,10 @@ PENALTY_CHANCES = f"""
 # as its possession began, the seconds left as the chance began, its place in its possession and
 # how it began, the seconds it took, how it ended, whether it ended in a heave, and whether the
 # defense was charged with a foul not on a shot within some seconds of its start. Garbage time is
-# in. The parameters are the first and last season, the day, the seconds left from which a chance
-# counts, and the seconds within which a foul is quick.
+# left out, by the design's rule: in the last minutes it is a margin of 20 or more, where the
+# benches are in and pace is the game state's (H1). The parameters are the first and last season,
+# the day, the seconds left from which a chance counts, the seconds within which a foul is quick,
+# and the margin and the seconds of the garbage-time rule.
 LATE_CHANCES = f"""
     WITH late AS (
         SELECT chance.*
@@ -3371,6 +3394,8 @@ LATE_CHANCES = f"""
             AND chance.game_date < $3
             AND chance.period >= 4
             AND {LEFT_AT_START} <= $4
+            AND {LEFT_AT_START} >= 0
+            AND NOT (abs(chance.start_margin) >= $6 AND chance.possession_start_seconds > $7)
     ),
     quick AS (
         SELECT DISTINCT chance.chance_id

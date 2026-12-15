@@ -11,8 +11,8 @@ starting value. What to run is at the end.
 
 | Feature | What it gives | For |
 | --- | --- | --- |
-| H6 Start type and clock | For each start (made shot, defensive rebound, live-ball turnover, dead ball, period start, offensive rebound): `league_seconds_<start>`, and each team's `offense_seconds_<start>` and `defense_seconds_<start>`; for the two starts with the ball won in play, the same of the share in transition. The table `StartShifts`: what the start and the band of the shot clock do to the log odds of a turnover, a three, a two at the rim, a make and an assisted make, and the league's team turnovers by start and band | How long a chance takes, whether it is in transition, and what it ends in |
-| E8 Second-chance shots | `league_<outcome>_shift`, and each team's on offense and on defense, for a three, a two at the rim and a make after an offensive rebound. The table `SecondChances`: the league's shot mix and accuracy by zone on first and second chances | The shot after an offensive rebound |
+| H6 Start type and clock | For each start (made shot, defensive rebound, live-ball turnover, dead ball, period start, offensive rebound): `league_seconds_<start>`, and each team's `offense_seconds_<start>` and `defense_seconds_<start>`; for the two starts with the ball won in play, the same of the share in transition. The table `StartShifts`: what the start and the band of the shot clock do to the log odds of a turnover, a three, a two at the rim, a make and an assisted make, the league's own shift for a second chance among them; what transition does to each; and the league's team turnovers by start and band | How long a chance takes, whether it is in transition, and what it ends in |
+| E8 Second-chance shots | Each team's `offense_<outcome>_shift` and `defense_<outcome>_shift` for a three, a two at the rim and a make after an offensive rebound, beyond the league's shift, which is H6's. The table `SecondChances`: the league's shot mix and accuracy by zone on first and second chances | The shot after an offensive rebound |
 | H7 The end of a period | `after_heave_change`, and the table `EndOfPeriod`: for chances that begin with less than a shot clock left, by the seconds left, how often each ends at the horn, in a heave, in another shot, a turnover or a trip to the line, with the makes, the points and the seconds | Two-for-ones, holding for the last shot, and heaves |
 
 ## E1 and E2 by start type, without touching stage 2
@@ -32,9 +32,25 @@ outputs or cached contexts". The split is H6's own values, not new values of E1 
   each team for that start on each side, pulled toward nothing by `start_k` games. A team with few
   chances of one kind keeps its pace over every start for it. Last season counts, with the offseason
   as 12 more games and a half-life of 20, as E1 has it.
+- **`start_k` is 3 games, in games of 100 chances as k is**: 300 chances of one start. It started
+  at 20, which is 2,000 chances, and held a team's own effect for a live-ball turnover (about 680
+  chances a season) to a third of what it showed. On dev the spread of teams' own effects for one
+  start, beyond their effect over every start, against what chance alone gives, matched a pull of
+  about 250 chances after a made shot, 400 after a defensive rebound, 140 after a live-ball
+  turnover, 200 to 740 after a dead ball, 90 at the start of a period and 60 after an offensive
+  rebound, in 2024-25 and 2025-26 alike. The teams' differences by start are real, and 3 is near
+  the middle of the common starts'. The backtest tunes it. A team's sample for a start counts the
+  pull of `start_k` beside its games, not k's.
 - **A chance after an offensive rebound is counted from the rebound**, with its own start, so the
   simulator draws a putback's length apart. A chance the horn ended and a heave are left out, as in
-  E1. In dev on 2024-25, first chances took 15.8 seconds after a make, 9.4 after a defensive
+  E1.
+- **A later chance after a dead ball is in no count by start type.** The possession builder gives a
+  chance the offense keeps the ball for after free throws (a flagrant, a clear path, a foul away
+  from the play) a dead-ball start, though it is the possession's second chance. In dev there are
+  2,351 of them, 0.15% of chances, 2,131 after a trip to the line. Counted, they mixed into the first
+  chance's dead ball; so every count by start (`queries.A_FRESH_START`) takes the first chance of a
+  possession or one after an offensive rebound, and leaves them out. They are no second chance
+  either: no miss came before them, so E8 leaves them out too. In dev on 2024-25, first chances took 15.8 seconds after a make, 9.4 after a defensive
   rebound, 6.9 after a live-ball turnover, 13.7 after a dead ball and 17.0 at the start of a period,
   and a chance after an offensive rebound 3.4.
 
@@ -49,11 +65,22 @@ bands are, and the shifts are fitted on them.
 The shifts are one penalized logistic regression for each outcome, on the start and on the early
 and late band of each clock, the middle band being nothing. The design fits stage 3 terms "with the
 stage 2 log-odds, transition included, as a fixed starting point". Here the starting point is the
-player's own rate of the season, in the half court or in transition for the shot mix and by zone
-for makes and assists, pulled toward the league's by 20 trials. The full stage 2 draw, with the
-five on the floor and the defenders, isn't laid out for every chance of two seasons; the player's
-own rate takes the biggest part of it, who shoots late in the clock, out of the shift. If the
-backtest shows the shifts carry lineup effects, the offsets can move to the stage 2 draw.
+player's own rate of the season, by zone for makes and assists. The full stage 2 draw, with the five
+on the floor and the defenders, isn't laid out for every chance of two seasons; the player's own
+rate takes the biggest part of it, who shoots late in the clock, out of the shift. If the backtest
+shows the shifts carry lineup effects, the offsets can move to the stage 2 draw.
+
+**Transition is in every outcome's starting point, the same way.** At first only the shot mix's
+own rates were split by transition, so a defensive rebound's shift and the early band's were beyond
+transition for a three and a two at the rim, and held transition itself for a turnover, a make and
+an assist. Now each outcome's own rate is the player's in the half court or in transition, as the
+chance was. His rate in the half court is pulled toward the league's there by 20 trials, and his
+rate in transition toward his own in the half court moved by the league's move in transition, as
+C2 moves a shot mix: a player who seldom runs keeps his own habits. So every start's shift and every
+band's is what is left beyond transition. What transition does to the league's log odds of each
+outcome, by zone for a make and an assist, is in `StartShifts` beside the shifts: a starting point
+with no transition in it adds it on a chance in transition, and one that has it, as C2's shot mix
+does, doesn't.
 
 The turnovers no player is charged with, the shot clock violations among them, are their own
 table: about 2,100 a season in dev. The simulator can draw them for the team without picking a
@@ -61,12 +88,16 @@ player.
 
 ## Second chances
 
-A shot after an offensive rebound comes against a scrambled defense and close to the rim. E8 fits,
-for a three, a two at the rim and a make on an attempt that drew no foul, what the league adds
-beyond the shooter's own half-court rate, or his zone's accuracy for a make, and what the team
-with the ball and the team defending add beyond that. The league's term is pulled only enough to
-stay finite. Each team's is pulled toward nothing by k attempts, 200 to start. The table has the
-league's two mixes and accuracies side by side, for the simulator and for checking.
+A shot after an offensive rebound comes against a scrambled defense and close to the rim. Both H6
+and E8 fitted the league's shift for it, on the same chances against the same offsets: a model that
+took both would count it twice. **H6 has it, and E8 doesn't give it.** H6's is the start term for
+`offensive_rebound` with the bands of the 14-second clock, measured from the middle band, which is
+where a second chance's shift depends most: a putback within 4.7 seconds goes to the rim far more
+than one reset to a set play. It covers a turnover and an assist too, which E8 has none of. E8 still
+fits a league term with the teams', pulled only enough to stay finite, so that what each team on
+offense and on defense adds is its own and not the league's; each team's is pulled toward nothing by
+k attempts, 200 to start. The table has the league's two mixes and accuracies side by side, for the
+simulator and for checking.
 
 ## The end of a period
 
@@ -96,18 +127,27 @@ change is one multiple of the odds across the bands, and not of the share. So:
 
 `after_heave_change` says which rule a game is under, so the simulator and a backtest can tell.
 
+**A fouled heave is a heave.** The five endings are counted apart: a chance that ended in a heave is
+in no other, a turnover or a trip to the line included, so their shares add up to 1. The possession
+builder makes a heave a shot, so in dev none ends otherwise; the count holds if a feed ever has one.
+
 ## A first look on dev
 
-Built for the first game of 20 November 2026, as of Monday the 16th:
+Built for the first game of 20 November 2026, as of Monday the 16th, after the review:
 
 - H6's league seconds by start: 15.8 after a made shot, 10.7 after a defensive rebound, 6.9 after a
-  live-ball turnover, 13.8 after a dead ball, 16.9 at the start of a period and 4.6 after an
+  live-ball turnover, 13.9 after a dead ball, 16.9 at the start of a period and 4.6 after an
   offensive rebound.
 - Late in the 24-second clock a make is less likely (-0.12 in log odds), and so is an assist
-  (-0.13), a three (-0.16) and a two at the rim (-0.46). A player's own turnovers are rarer late
-  (-0.42), as a late chance mostly ends in a shot; the team's are 1 to 4% of late chances against
+  (-0.14), a three (-0.16) and a two at the rim (-0.46). A player's own turnovers are rarer late
+  (-0.41), as a late chance mostly ends in a shot; the team's are 1 to 4% of late chances against
   under 0.4% in the middle band: the shot clock violations.
-- After an offensive rebound, a two at the rim is likelier (+0.92) and a three less (-0.31).
+- Transition, now beside the shifts: +1.08 in log odds for a two at the rim, +0.38 for a make at
+  the rim and +0.25 for a turnover. With it out of the early band, the early band's shifts fell: a
+  two at the rim +0.41 (from +0.60), a turnover +0.38 (from +0.53), a make -0.05 (from +0.05).
+- After an offensive rebound, a two at the rim is +1.53 for a putback in the early band of the
+  14-second clock, +0.13 in the middle and -0.46 late; a three -0.54 early. E8's single league
+  shift had been +0.92 for the rim and -0.31 for a three, close to the average over those bands.
 - At the ends of periods, chances that begin with under 2 seconds left end at the horn 73% of the
   time and in a heave 17%.
 
