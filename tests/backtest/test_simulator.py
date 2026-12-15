@@ -3,6 +3,7 @@
 import csv
 import itertools
 import pickle
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,7 @@ import numpy as np
 import pytest
 from typer.testing import CliRunner
 
+from swish.backtest.cli import _pieces_kept, _switches_of
 from swish.backtest.errors import BacktestError
 from swish.backtest.gate import GateRows, learn
 from swish.backtest.simulator import (
@@ -42,7 +44,9 @@ from swish.backtest.simulator import (
     write_team_games,
 )
 from swish.cli import app
-from swish.common import Paths
+from swish.common import Paths, Runtime
+from swish.common.checkout import Checkout
+from swish.common.settings import load_settings
 from swish.db import visit
 from swish.features import read_registry
 from swish.simulator import stage2
@@ -199,6 +203,56 @@ def test_a_walk_of_dates_with_no_game_plays_none(paths: Paths) -> None:
     )
     shown = run("backtest", "simulator", *dates, "--switch", "game_state,shot_profile", code=1)
     assert shown.startswith("Played 0 games")
+
+
+def test_the_switches_named_are_played_once_each_in_their_own_order() -> None:
+    assert _switches_of(None, True, CONFIG) is None
+    # Named in any order or more than once, the same switches are the same run.
+    both = _switches_of("shot_profile, game_state,game_state", True, CONFIG)
+    assert both == [GAME_STATE, SHOT_PROFILE] == _switches_of("game_state,shot_profile", True, CONFIG)
+    for wrong in ("state", ",", "game_state,state"):
+        with pytest.raises(BacktestError, match="--switch names some of"):
+            _switches_of(wrong, True, CONFIG)
+    with pytest.raises(BacktestError, match="--no-events says not to"):
+        _switches_of("game_state", False, CONFIG)
+    # The nights are switched only where any is drawn, and naming them where none is is refused.
+    spreads = ("team_night", "game_pace", "game_night", "usage_night", "rebounding_night")
+    drawn = CONFIG.model_copy(
+        update={f"{name}_spread": 0.0 for name in spreads[1:]} | {"game_night_spread": 4.0}
+    )
+    dark = CONFIG.model_copy(update={f"{name}_spread": 0.0 for name in spreads})
+    assert _switches_of("nights", True, drawn) == [NIGHTS]
+    with pytest.raises(BacktestError, match="names nights, which the settings leave off"):
+        _switches_of("game_state,nights", True, dark)
+
+
+def test_kept_pieces_are_the_commit_s_own_and_the_working_copy_s(paths: Paths) -> None:
+    run("db", "copy")
+    checkout = Checkout(root=Path(), kind="working clone", commit="abc123", changes=())
+    clean = Runtime(paths=paths, checkout=checkout, settings=load_settings(paths))
+    asked = {
+        "run": "afternoon",
+        "registry": read_registry(repo_registry()),
+        "config": CONFIG,
+        "switches": None,
+    }
+    first, last = date(2024, 11, 1), date(2024, 11, 3)
+    kept = _pieces_kept(asked, clean, first, last, 4)
+    assert kept is not None and kept == _pieces_kept(asked, clean, first, last, 4)
+    assert kept.is_relative_to(paths.backtests)
+    # Edits the commit doesn't have, or a checkout git can't read: a piece walked then can't be told
+    # from the commit's own, so none is read back or kept.
+    for changed in (
+        replace(checkout, changes=("src/swish/simulator/loop.py",)),
+        replace(checkout, commit=None),
+    ):
+        assert _pieces_kept(asked, replace(clean, checkout=changed), first, last, 4) is None
+    # Another commit, other settings, or a fresh working copy of the database: another folder.
+    later = replace(clean, checkout=replace(checkout, commit="def456"))
+    assert _pieces_kept(asked, later, first, last, 4) != kept
+    assert _pieces_kept(asked | {"switches": [GAME_STATE]}, clean, first, last, 4) != kept
+    run("db", "copy")
+    assert _pieces_kept(asked, clean, first, last, 4) not in (kept, None)
 
 
 def test_each_event_is_switched_the_other_way_from_the_settings() -> None:

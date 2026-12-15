@@ -144,10 +144,14 @@ note ships with.
 The machine these checks run on restarted twice in a day, once at nine tenths of a 95-minute run.
 With `--workers`, `swish backtest simulator` now cuts each stretch into pieces of about 50 games
 played (`pieces_of`), walks them side by side and keeps each under the backtests folder as it is
-done, filed by the command's settings, dates and commit. The same command run again at the same
-commit reads the kept pieces back and walks only the rest. A piece starts only where a whole
-number of strides of `--every` went before it in its stretch, so the games played are those the
-stretches play, and a run in pieces is the run it was in stretches.
+done, filed by the command's settings, dates, commit and working copy of the database. The same
+command run again at the same commit, on the same copy, reads the kept pieces back and walks only
+the rest. A checkout with changes its commit doesn't have keeps no piece and reads none back, since
+a piece walked then couldn't be told from the commit's own. Liam's review of the pull request
+found that a rerun after an edit not yet committed, or after `swish db copy`, read back the pieces
+walked before it. A piece starts only where a whole number of strides of `--every` went before it
+in its stretch, so the games played are those the stretches play, and a run in pieces is the run
+it was in stretches.
 
 ## Follow-ups
 
@@ -159,4 +163,9 @@ stretches play, and a run in pieces is the run it was in stretches.
 - **E4 and the margin.** E4 left the margin's miss 0.021 higher and points' 0.0013 higher, on the
   wrong side in all three seasons though inside the resamples. The backward pass at the end of
   stage 3 turns it off again; if the margin's cost has grown past the resamples by then, it goes.
+- **The features kept on 2024-25 alone before these.** Those [Stage 2 on 2024-25](2026-12-12-stage-2-on-2024-25.md)
+  kept, among them E3, F1, F2, F3, F8, G5 and the role prior, were each scored in their own
+  backtest on one season and have had no backward pass. The season check has no switch for most of
+  them yet. Stage 3's backward pass adds those switches and turns each off on the three seasons,
+  beside stage 3's own features.
 - **The rest of the audit's follow-ups** stay where its note lists them.

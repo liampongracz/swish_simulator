@@ -3454,19 +3454,56 @@ def stage_2_command(
         raise typer.Exit(1)
 
 
+def _switches_of(switch: str | None, events: bool, config: SimulatorSettings) -> list[str] | None:
+    """The switches --switch names, as the season check plays them: once each and in its own order,
+    so the same ones named in another order are the same run. None plays every one."""
+    if switch is None:
+        return None
+    named = {one.strip() for one in switch.split(",") if one.strip()}
+    if not named or not named <= set(SWITCHES):
+        raise BacktestError(f"--switch names some of {', '.join(SWITCHES)}, and {switch!r} was given.")
+    if not events:
+        raise BacktestError("--switch plays the games again with each switched, and --no-events says not to.")
+    played = [one for one in event_words(config) if one in named]
+    # The nights are played only where the settings draw any.
+    idle = sorted(named - set(played))
+    if idle:
+        raise BacktestError(
+            f"--switch names {', '.join(idle)}, which the settings leave off, so there is nothing to switch."
+        )
+    return played
+
+
 def _walk_key(asked: dict[str, Any], runtime: Runtime, first: date, last: date, workers: int) -> str:
-    """A name for one season check's settings, commit and dates, which its kept pieces are filed under."""
+    """A name for one season check's settings, commit, working copy of the database and dates, which
+    its kept pieces are filed under. Each `swish db copy` swaps in a new file, which may hold games
+    or lines the old one didn't, so it is another name."""
+    database = runtime.paths.database_working_file.stat()
     whole = {
         "first": first.isoformat(),
         "last": last.isoformat(),
         "workers": workers,
         "commit": runtime.checkout.commit,
+        "database": [database.st_ino, database.st_size, database.st_mtime_ns],
         "feature_set_id": asked["registry"].feature_set_id,
         "config": asked["config"].model_dump(mode="json"),
         **{name: one for name, one in asked.items() if name not in ("registry", "config")},
     }
     text = json.dumps(whole, sort_keys=True, default=str)
     return f"{first}-to-{last}-{asked['run']}-{hashlib.sha256(text.encode()).hexdigest()[:12]}"
+
+
+def _pieces_kept(
+    asked: dict[str, Any], runtime: Runtime, first: date, last: date, workers: int
+) -> Path | None:
+    """The folder one season check keeps its pieces in, or None when the checkout has changes its
+    commit doesn't: a piece walked then can't be told from one of the commit's own, so none is
+    read back or kept."""
+    if not runtime.checkout.is_clean:
+        return None
+    return runtime.paths.writable(
+        runtime.paths.backtests / "simulator" / "pieces" / _walk_key(asked, runtime, first, last, workers)
+    )
 
 
 def _kept_piece(kept: Path, piece: tuple[date, date]) -> Simulated | None:
@@ -3814,8 +3851,9 @@ def simulator_command(
     stretch into pieces of about 50 games played, walked side by side in that many processes; what
     they found is put together before anything is printed. Each stretch plays every --every-th game
     of its own. Each piece is kept under the backtests folder as it is done, and the same command
-    run again at the same commit reads those back and walks only the rest, so a run cut short picks
-    up where it stopped.
+    run again at the same commit and working copy of the database reads those back and walks only
+    the rest, so a run cut short picks up where it stopped. A checkout with changes its commit
+    doesn't have keeps none and reads none back.
 
     It reads the working copy of the database, so run `swish db copy` first. The file is the only
     thing written, under the backtests folder. Dates in the season held back are refused without
@@ -3825,12 +3863,6 @@ def simulator_command(
     start, end = _day(first, "--from"), _day(last, "--to")
     if sims < 1 or every < 1 or traced < 0 or pilot < 1 or workers < 1:
         raise BacktestError("--sims, --every, --pilot and --workers are 1 or more, and --traced 0 or more.")
-    switches = [one.strip() for one in switch.split(",") if one.strip()] if switch is not None else None
-    unknown = [one for one in switches or () if one not in SWITCHES]
-    if unknown or switches == []:
-        raise BacktestError(f"--switch names some of {', '.join(SWITCHES)}, and {switch!r} was given.")
-    if switches is not None and not events:
-        raise BacktestError("--switch plays the games again with each switched, and --no-events says not to.")
     registry = read_registry(runtime.settings.features)
     weights = {"rate_weight": rate_weight, "pace_weight": pace_weight}
     if any(weight is not None and not 0 <= weight <= 1 for weight in weights.values()):
@@ -3838,6 +3870,7 @@ def simulator_command(
     config_used = runtime.settings.simulator.model_copy(
         update={"reconcile_sims": pilot, **{name: one for name, one in weights.items() if one is not None}}
     )
+    switches = _switches_of(switch, events, config_used)
 
     def progress(done: int, of: int) -> None:
         if done % 50 == 0 or done == of:
@@ -3859,19 +3892,17 @@ def simulator_command(
             "traced": min(traced, sims), "every": every, "holdout": holdout, "events": events,
             "switches": switches,
         }  # fmt: skip
-        kept = runtime.paths.writable(
-            runtime.paths.backtests
-            / "simulator"
-            / "pieces"
-            / _walk_key(settings_of, runtime, start, end, workers)
-        )
-        parts = {at: _kept_piece(kept, piece) for at, piece in enumerate(pieces)}
+        kept = _pieces_kept(settings_of, runtime, start, end, workers)
+        if kept is None:
+            typer.echo("  The checkout has changes its commit doesn't, so no piece is read back or kept.")
+        parts = {at: None if kept is None else _kept_piece(kept, piece) for at, piece in enumerate(pieces)}
         waiting = [at for at, part in parts.items() if part is None]
         if len(waiting) < len(pieces):
             before = len(pieces) - len(waiting)
             typer.echo(f"  {before} of {len(pieces)} pieces were walked before, and are read back.")
         if waiting:
-            kept.mkdir(parents=True, exist_ok=True)
+            if kept is not None:
+                kept.mkdir(parents=True, exist_ok=True)
             with ProcessPoolExecutor(max_workers=min(workers, len(waiting))) as pool:
                 running = {
                     pool.submit(_walk_stretch, runtime.paths, *pieces[at], settings_of): at for at in waiting
@@ -3879,7 +3910,8 @@ def simulator_command(
                 for done, part in enumerate(as_completed(running), start=len(pieces) - len(waiting) + 1):
                     at = running[part]
                     piece = parts[at] = part.result()
-                    _keep_piece(kept, pieces[at], piece)
+                    if kept is not None:
+                        _keep_piece(kept, pieces[at], piece)
                     typer.echo(f"  {done} of {len(pieces)} pieces walked")
         # Joined in date order, whichever finished first.
         walked = joined([part for _, part in sorted(parts.items()) if part is not None])
