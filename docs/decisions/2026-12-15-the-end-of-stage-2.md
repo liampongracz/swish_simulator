@@ -108,7 +108,36 @@ the shot profile a defense allows (E4) and the game state (H1).
       swish backtest simulator --from 2022-10-18 --to 2025-04-13 --every 3 --sims 2000 --pilot 1000 \
           --workers 4 --run afternoon --switch closing,early_exits,game_state,shot_profile
 
-The run takes about six hours on four cores; its results are added here when it is done.
+It took five and a half hours on four cores, in 24 pieces. With everything in, the gate passes
+everything it scores, as at the sign-off (minutes 51.0% and 80.1% inside the middle 50 and 80,
+margins 50.4% and 80.3%, totals 50.8% and 78.8%).
+
+Each feature turned off, on the scores it helps and on those that went the other way. Each is the
+difference, everything in less the feature off, below 0 the feature helps; the share of resamples of
+the dates everything in won; and the seasons, of three, in which everything in was lower:
+
+| Turned off | Where it helps | Where it costs |
+| --- | --- | --- |
+| H1, the game state | margin CRPS -0.123, 100%, 3 of 3; minutes miss -0.0163, 100%, 3 of 3; points CRPS -0.0015, 87%, 3 of 3 | rebounds miss +0.0020, 1%, 0 of 3; minutes CRPS +0.0011, 20%, 2 of 3 |
+| B8, the closing role | minutes miss -0.0080 and CRPS -0.0064, 100%, 3 of 3; points miss -0.0049, 99%, and CRPS -0.0026, 98%, 3 of 3; threes miss -0.0007, 95%, 3 of 3 | at most rebounds miss +0.0008, 18%, 0 of 3 |
+| B14, early exits | minutes CRPS -0.0025, 97%, 3 of 3; minutes ranges 51.0% and 80.1% against 49.1% and 77.8%; threes miss -0.0008, 98%, 3 of 3 | minutes miss +0.0144, 0%, 0 of 3 |
+| E4, the shot profile | threes miss -0.0009, 99%, and CRPS -0.0004, 93%, 3 of 3; blocks CRPS -0.0003, 96%, 2 of 3 | margin miss +0.021, 11%, and CRPS +0.012, 12%, 0 of 3; points miss +0.0013, 27%, 0 of 3 |
+
+**All four stay.** Each helps on what it was built for, in all three seasons, in the finished model.
+
+- **H1** is the margins' feature: with it the margin's CRPS is 0.12 points lower in every season and
+  every resample. Its cost on rebounds is two thousandths of a rebound on a miss of 1.865.
+- **B8** helps minutes and points on both scores in every season, and costs nothing that passes 82%.
+- **B14** is for the minutes' ranges. Without it they hold 49.1% and 77.8% against 51.0% and 80.1%,
+  and the CRPS, which scores the whole range, is lower with it in every season. The absolute miss
+  is higher with it in every season, as it should be: that score rewards the middle of a player's
+  minutes, and the short nights early exits put in his range pull his simulated average below it.
+- **E4** helps the threes, what it moves, on both scores in every season. Its costs on the margin and
+  on points are on the wrong side in every season but small, a fiftieth of a point on a margin missed
+  by 10.77, and inside the middle 90% of resamples. They are a follow-up below.
+
+The tables come from the command above, run at commit 7b777be, whose simulator is the one this
+note ships with.
 
 ## Long season checks in pieces
 
@@ -127,4 +156,7 @@ stretches play, and a run in pieces is the run it was in stretches.
   the gate.
 - **The morning run's game's night**, if a morning sign-off ever asks for other ranges than the
   afternoon's.
+- **E4 and the margin.** E4 left the margin's miss 0.021 higher and points' 0.0013 higher, on the
+  wrong side in all three seasons though inside the resamples. The backward pass at the end of
+  stage 3 turns it off again; if the margin's cost has grown past the resamples by then, it goes.
 - **The rest of the audit's follow-ups** stay where its note lists them.
