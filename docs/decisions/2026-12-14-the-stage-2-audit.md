@@ -320,7 +320,8 @@ A second review of this work (at f621f5d) asked for these before it merges:
   night of 2.1 with 4.85 drawn. With 4.85 its totals came out wide there (55.8% and 85.4% inside
   the middle 50 and 80), where they held 50.0% and 77.2% without it. Sizing the game's night by how
   close to the tip a run is would fix it; the simulator doesn't know which run it plays yet. Liam
-  chose to do that in a pull request of its own, after this one.
+  chose to do that in a pull request of its own, after this one. That found the difference was the
+  season and the sample, not the run: [the end of stage 2](2026-12-15-the-end-of-stage-2.md).
 
 ## The sign-off, with everything in
 
@@ -411,7 +412,9 @@ line isn't scored.
   would let it start at the second.
 - **The schedule as it was known:** `schedule_known_at` holds load times. G6's games left could see
   a December Cup game or a postponement before it was scheduled.
-- **The game's night by how close to the tip a run is**, next, in a pull request of its own.
+- **The game's night by how close to the tip a run is**: checked in [the end of stage
+  2](2026-12-15-the-end-of-stage-2.md). On the same games the pre-tip run asks for what the afternoon
+  run does, so one size stays.
 - **Pace by start type for each team** (E1), in stage 3.
 - **The reconciliation's weights:** the three seasons ask for 0.79 on the scoring rates and 0.92
   on the pace, against the 0.7 and 0.8 fitted on 2023-24.

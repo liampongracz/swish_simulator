@@ -85,10 +85,12 @@ anchor_pseudo_count = 3.0
 # teams' real misses move together than their simulated points. On every third game of 2022-23 and
 # 2023-24 at the afternoon run, with each chance's length drawn by how it started: no team's night
 # (it widened the margins past the gate on 2024-25 and barely moved the totals), a pace of 0.022 and
-# a game's night of 4.85. On 2024-25 the two took the totals from 43.8% and 72.0% inside the middle
-# 50 and 80 to 49.9% and 80.3%, and the margins from 54.7% and 82.0% to 56.0% and 81.8%:
-# docs/decisions/2026-12-14-the-stage-2-audit.md. `swish backtest simulator` prints what a season
-# asks for.
+# a game's night of 4.85. In the sign-off on every third game of the three seasons, the totals held
+# 50.2% and 78.6% inside the middle 50 and 80 (44.4% and 72.5% without the two) and the margins
+# 50.9% and 80.3%, and the two teams' simulated points moved together by +0.29 against +0.31 real:
+# docs/decisions/2026-12-14-the-stage-2-audit.md. The same games at the pre-tip run ask for the
+# same, so every run draws these: docs/decisions/2026-12-15-the-end-of-stage-2.md. `swish backtest
+# simulator` prints what a season asks for.
 team_night_spread = 0.0
 game_pace_spread = 0.022
 game_night_spread = 4.85

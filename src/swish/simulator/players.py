@@ -125,9 +125,12 @@ def ids_of(roster: Roster) -> tuple[int, ...]:
     return tuple(int(player_id) for player_id in roster.player_ids.ravel())
 
 
-def players_of(context: Context, roster: Roster, *, state: bool = True, garbage: bool = True) -> Players:
-    """Read a game's context for the loop. Without ``state`` the margin moves no make, and without
-    ``garbage`` garbage time moves nothing.
+def players_of(
+    context: Context, roster: Roster, *, state: bool = True, garbage: bool = True, profile: bool = True
+) -> Players:
+    """Read a game's context for the loop. Without ``state`` the margin moves no make, without
+    ``garbage`` garbage time moves nothing, and without ``profile`` the defense moves no attempt's
+    zone beyond its five on the floor (E4).
 
     Raises SimulatorError where the context has no rate for the offense or no share to draw the
     credits from, as one built for stage 1 hasn't.
@@ -146,7 +149,7 @@ def players_of(context: Context, roster: Roster, *, state: bool = True, garbage:
         crashing.crashing(context),
         tempo.tempo(context),
     )
-    profile = shot_profile.shot_profile(context)
+    allowed = shot_profile.shot_profile(context) if profile else None
     shooting, others, offensive, runs = _nothing(), _nothing(), _nothing(), _nothing()
     shots = _no_shots()
     for side in (HOME, AWAY):
@@ -161,10 +164,10 @@ def players_of(context: Context, roster: Roster, *, state: bool = True, garbage:
             offensive[side] = crashing.more_offensive(crash, offense, defense)
         if pace is not None:
             runs[side] = tempo.runs(pace, offense, defense)
-        if profile is not None:
+        if allowed is not None:
             shots[side] = (
-                shot_profile.more_threes(profile, defense),
-                shot_profile.more_at_rim(profile, defense),
+                shot_profile.more_threes(allowed, defense),
+                shot_profile.more_at_rim(allowed, defense),
             )
     return Players(
         team_ids=teams,

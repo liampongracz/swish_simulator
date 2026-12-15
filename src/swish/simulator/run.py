@@ -59,6 +59,7 @@ from swish.simulator.record import (
     GARBAGE_TIME,
     PLAYERS,
     RECONCILIATION,
+    SHOT_PROFILE,
     STAGE_NAMES,
     RunRecord,
     RunSettings,
@@ -112,6 +113,7 @@ def _blocks_of_a_replay(
             roster,
             state=GAME_STATE not in settings.layers_off,
             garbage=GARBAGE_TIME not in settings.layers_off,
+            profile=SHOT_PROFILE not in settings.layers_off,
         )
     )
     return [

@@ -9,6 +9,9 @@ available player enters, and ``stats`` the baseline's box score lines. ``stage-2
 backtest of stage 2 in turn.
 """
 
+import hashlib
+import json
+import pickle
 import time
 import traceback
 from collections import defaultdict
@@ -16,6 +19,7 @@ from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import replace
 from datetime import date
+from pathlib import Path
 from typing import Annotated, Any
 
 import numpy as np
@@ -87,6 +91,7 @@ from swish.backtest.draws import (
     WORTH,
     ZONE,
     ZONE_AGAINST,
+    Draw,
     Drawn,
     Expected,
     band_of,
@@ -187,8 +192,8 @@ from swish.backtest.simulator import (
     in_middle,
     joined,
     nights_asked,
+    pieces_of,
     portable,
-    stretches_of,
     walk_simulator,
     weights_asked,
     write_team_games,
@@ -270,6 +275,7 @@ from swish.models import Made
 from swish.models.draws import ZONES
 from swish.models.rotation import STEPS_A_MINUTE
 from swish.models.shares import BLOCK_ZONES
+from swish.simulator.record import SWITCHES
 
 app = typer.Typer(
     help="The backtest: past dates projected one at a time, each from what was known then, and scored.",
@@ -3448,13 +3454,83 @@ def stage_2_command(
         raise typer.Exit(1)
 
 
+def _switches_of(switch: str | None, events: bool, config: SimulatorSettings) -> list[str] | None:
+    """The switches --switch names, as the season check plays them: once each and in its own order,
+    so the same ones named in another order are the same run. None plays every one."""
+    if switch is None:
+        return None
+    named = {one.strip() for one in switch.split(",") if one.strip()}
+    if not named or not named <= set(SWITCHES):
+        raise BacktestError(f"--switch names some of {', '.join(SWITCHES)}, and {switch!r} was given.")
+    if not events:
+        raise BacktestError("--switch plays the games again with each switched, and --no-events says not to.")
+    played = [one for one in event_words(config) if one in named]
+    # The nights are played only where the settings draw any.
+    idle = sorted(named - set(played))
+    if idle:
+        raise BacktestError(
+            f"--switch names {', '.join(idle)}, which the settings leave off, so there is nothing to switch."
+        )
+    return played
+
+
+def _walk_key(asked: dict[str, Any], runtime: Runtime, first: date, last: date, workers: int) -> str:
+    """A name for one season check's settings, commit, working copy of the database and dates, which
+    its kept pieces are filed under. Each `swish db copy` swaps in a new file, which may hold games
+    or lines the old one didn't, so it is another name."""
+    database = runtime.paths.database_working_file.stat()
+    whole = {
+        "first": first.isoformat(),
+        "last": last.isoformat(),
+        "workers": workers,
+        "commit": runtime.checkout.commit,
+        "database": [database.st_ino, database.st_size, database.st_mtime_ns],
+        "feature_set_id": asked["registry"].feature_set_id,
+        "config": asked["config"].model_dump(mode="json"),
+        **{name: one for name, one in asked.items() if name not in ("registry", "config")},
+    }
+    text = json.dumps(whole, sort_keys=True, default=str)
+    return f"{first}-to-{last}-{asked['run']}-{hashlib.sha256(text.encode()).hexdigest()[:12]}"
+
+
+def _pieces_kept(
+    asked: dict[str, Any], runtime: Runtime, first: date, last: date, workers: int
+) -> Path | None:
+    """The folder one season check keeps its pieces in, or None when the checkout has changes its
+    commit doesn't: a piece walked then can't be told from one of the commit's own, so none is
+    read back or kept."""
+    if not runtime.checkout.is_clean:
+        return None
+    return runtime.paths.writable(
+        runtime.paths.backtests / "simulator" / "pieces" / _walk_key(asked, runtime, first, last, workers)
+    )
+
+
+def _kept_piece(kept: Path, piece: tuple[date, date]) -> Simulated | None:
+    """A piece this season check walked before, read back. Only ``_keep_piece`` writes the files, so
+    the pickles read are the command's own."""
+    file = kept / f"{piece[0]}-to-{piece[1]}.pickle"
+    if not file.is_file():
+        return None
+    found: Simulated = pickle.loads(file.read_bytes())
+    return found
+
+
+def _keep_piece(kept: Path, piece: tuple[date, date], walked: Simulated) -> None:
+    """Keep one walked piece, written whole or not at all."""
+    file = kept / f"{piece[0]}-to-{piece[1]}.pickle"
+    partial = file.with_suffix(".partial")
+    partial.write_bytes(pickle.dumps(walked))
+    partial.replace(file)
+
+
 def _walk_stretch(paths: Paths, first: date, last: date, asked: dict[str, Any]) -> Simulated:
     """One stretch of the dates walked, in a process of its own."""
     with read_copy(paths) as db:
         walked = walk_simulator(
             db, first, last, asked["run"], asked["registry"], asked["config"],
             sims=asked["sims"], traced=asked["traced"], every=asked["every"], holdout=asked["holdout"],
-            events=asked["events"],
+            events=asked["events"], switches=asked["switches"],
         )  # fmt: skip
     return portable(walked)
 
@@ -3501,6 +3577,66 @@ def _gate(walked: Simulated) -> None:
         typer.echo(f"  {'chance from':>13}{'players':>10}{'expected':>10}{'happened':>10}")
         for low, rows, expected, happened in scored.bands:
             typer.echo(f"  {low:>13.0%}{rows:>10,}{expected:>10.1%}{happened:>10.1%}")
+
+
+def _season_of(day: date) -> int:
+    """The season a game date is in, by the year it starts."""
+    return day.year if day.month >= 7 else day.year - 1
+
+
+def _backward_cell(draw: Draw, places: int) -> str:
+    """Everything in against a switch flipped on one score: the difference, the middle 90% of the
+    resamples of the dates, the share of them everything in won, and the seasons it was lower in."""
+    compared = draw.compared()
+    if compared is None:
+        return "nothing to score"
+    seasons: defaultdict[int, list[float]] = defaultdict(lambda: [0.0, 0.0, 0.0])
+    for day, rows in draw.rows.items():
+        kept = seasons[_season_of(day)]
+        kept[0], kept[1], kept[2] = kept[0] + draw.players[day], kept[1] + draw.league[day], kept[2] + rows
+    lower = sum(1 for mine, theirs, rows in seasons.values() if rows and mine < theirs)
+    return (
+        f"{compared.difference:+.{places}f} ({compared.low:+.{places}f} to {compared.high:+.{places}f}), "
+        f"{compared.wins:.0%}, {lower} of {len(seasons)}"
+    )
+
+
+def _covered_pooled(walked: Simulated, variant: str, name: str) -> tuple[int, int, int]:
+    """A variant's counts inside the middle 50 and 80 percent and placed, over every season."""
+    counts = [walked.seasons_covered.get(variant, {}).get(season, {}).get(name, [0, 0, 0])
+              for season in walked.seasons_covered.get(variant, {})]  # fmt: skip
+    return (sum(one[0] for one in counts), sum(one[1] for one in counts), sum(one[2] for one in counts))
+
+
+def _backward(walked: Simulated, words_of: dict[str, str]) -> None:
+    """The backward pass: each switch flipped, against everything in."""
+    flipped = [event for event in words_of if event in walked.backward]
+    if not flipped:
+        return
+    typer.echo("")
+    typer.echo(
+        "The backward pass: the same games and random numbers with everything in, against each switch\n"
+        "flipped in turn. Below 0 everything in is the better, so what the switch turns off helps. On\n"
+        "each score, the difference, the middle 90% of resamples of the dates, the share of them in\n"
+        "which everything in won, and the seasons in which everything in was lower. Then each range's\n"
+        "share inside the middle 50 and 80 percent, everything in and flipped."
+    )
+    for event in flipped:
+        rows = walked.backward[event]
+        typer.echo(f"  {words_of[event]} ({event})")
+        typer.echo(f"    {'':<11}{'Absolute miss':<46}{'CRPS':<46}Middle 50 and 80")
+        for name in ("minutes", *COVERED, "margin", "total"):
+            places = 3 if name in ("margin", "total") else 4
+            miss = rows.games[name] if name in ("margin", "total") else rows.lines[name]
+            ranges = ""
+            if name not in ("margin", "total"):
+                mine, theirs = _covered_pooled(walked, ALL_IN, name), _covered_pooled(walked, event, name)
+                ranges = (
+                    f"{_inside(mine[0], mine[2])}, {_inside(mine[1], mine[2])} against "
+                    f"{_inside(theirs[0], theirs[2])}, {_inside(theirs[1], theirs[2])}"
+                )
+            crps_cell = _backward_cell(rows.ranged[name], places)
+            typer.echo(f"    {name:<11}{_backward_cell(miss, places):<46}{crps_cell:<46}{ranges}")
 
 
 def _inside(inside: int, of: int) -> str:
@@ -3667,6 +3803,14 @@ def simulator_command(
         int,
         typer.Option(help="How many processes walk the dates side by side, each a stretch of its own."),
     ] = 1,
+    switch: Annotated[
+        str | None,
+        typer.Option(
+            help="Play each game again only with these switched, comma-separated, of: "
+            + ", ".join(SWITCHES)
+            + "."
+        ),
+    ] = None,
 ) -> None:
     """Play each game at stage 2 and set the simulated games against the real ones.
 
@@ -3689,8 +3833,10 @@ def simulator_command(
     switched the other way in turn: each team's makes and pace moved toward the team anchors, the
     margin moving the makes of the team with the ball, the closing five in a close finish, a bench
     emptied in a blowout, a player sat for his fouls, and, where any is drawn, the nights. The
-    minutes, realism and margin tables then say what each does.
-    --no-events skips them, for a run a sixth as long.
+    minutes, realism and margin tables then say what each does, and the backward pass sets the
+    gate's scores and the ranges with everything in against each switched: the design's "each kept
+    feature is turned off once in the finished model". --switch plays only the switches it names,
+    and --no-events none, for a run a sixth as long.
 
     Each run is reconciled (step S5) from a pilot of --pilot games, fewer than a live run's, since a
     backtest's own games are few. --rate-weight and --pace-weight replace the settings' weights. It
@@ -3701,9 +3847,13 @@ def simulator_command(
     happened fell from the simulated average, each game's own simulated spread, and the share of
     what happened inside the middle 50 and 80 percent of the simulated games.
 
-    With --workers the dates are cut into that many stretches of about as many games, each walked in
-    a process of its own, and what they found is put together before anything is printed. Each
-    stretch plays every --every-th game of its own.
+    With --workers the dates are cut into that many stretches of about as many games, and each
+    stretch into pieces of about 50 games played, walked side by side in that many processes; what
+    they found is put together before anything is printed. Each stretch plays every --every-th game
+    of its own. Each piece is kept under the backtests folder as it is done, and the same command
+    run again at the same commit and working copy of the database reads those back and walks only
+    the rest, so a run cut short picks up where it stopped. A checkout with changes its commit
+    doesn't have keeps none and reads none back.
 
     It reads the working copy of the database, so run `swish db copy` first. The file is the only
     thing written, under the backtests folder. Dates in the season held back are refused without
@@ -3720,6 +3870,7 @@ def simulator_command(
     config_used = runtime.settings.simulator.model_copy(
         update={"reconcile_sims": pilot, **{name: one for name, one in weights.items() if one is not None}}
     )
+    switches = _switches_of(switch, events, config_used)
 
     def progress(done: int, of: int) -> None:
         if done % 50 == 0 or done == of:
@@ -3730,26 +3881,41 @@ def simulator_command(
             walked = walk_simulator(
                 db, start, end, _run(run), registry, config_used,
                 sims=sims, traced=min(traced, sims), every=every, holdout=holdout, events=events,
-                progress=progress,
+                switches=switches, progress=progress,
             )  # fmt: skip
     else:
+        began = time.perf_counter()
         with read_copy(runtime.paths) as db:
-            stretches = stretches_of(db, start, end, workers, holdout=holdout)
+            pieces = pieces_of(db, start, end, workers, every, holdout=holdout)
         settings_of = {
             "run": _run(run), "registry": registry, "config": config_used, "sims": sims,
             "traced": min(traced, sims), "every": every, "holdout": holdout, "events": events,
+            "switches": switches,
         }  # fmt: skip
-        parts: dict[int, Simulated] = {}
-        with ProcessPoolExecutor(max_workers=len(stretches)) as pool:
-            running = {
-                pool.submit(_walk_stretch, runtime.paths, one, two, settings_of): at
-                for at, (one, two) in enumerate(stretches)
-            }
-            for done, part in enumerate(as_completed(running), start=1):
-                parts[running[part]] = part.result()
-                typer.echo(f"  {done} of {len(running)} stretches walked")
+        kept = _pieces_kept(settings_of, runtime, start, end, workers)
+        if kept is None:
+            typer.echo("  The checkout has changes its commit doesn't, so no piece is read back or kept.")
+        parts = {at: None if kept is None else _kept_piece(kept, piece) for at, piece in enumerate(pieces)}
+        waiting = [at for at, part in parts.items() if part is None]
+        if len(waiting) < len(pieces):
+            before = len(pieces) - len(waiting)
+            typer.echo(f"  {before} of {len(pieces)} pieces were walked before, and are read back.")
+        if waiting:
+            if kept is not None:
+                kept.mkdir(parents=True, exist_ok=True)
+            with ProcessPoolExecutor(max_workers=min(workers, len(waiting))) as pool:
+                running = {
+                    pool.submit(_walk_stretch, runtime.paths, *pieces[at], settings_of): at for at in waiting
+                }
+                for done, part in enumerate(as_completed(running), start=len(pieces) - len(waiting) + 1):
+                    at = running[part]
+                    piece = parts[at] = part.result()
+                    if kept is not None:
+                        _keep_piece(kept, pieces[at], piece)
+                    typer.echo(f"  {done} of {len(pieces)} pieces walked")
         # Joined in date order, whichever finished first.
-        walked = joined([parts[at] for at in range(len(stretches))])
+        walked = joined([part for _, part in sorted(parts.items()) if part is not None])
+        walked.seconds = time.perf_counter() - began
     typer.echo(
         f"Played {walked.games:,} games on {walked.dates:,} dates, {start} to {end}, {walked.sims:,} times "
         f"each at stage 2, from what was known at the {walked.run} run, in {walked.seconds / 60:.1f} minutes."
@@ -3914,6 +4080,7 @@ def simulator_command(
         "it, where a calibrated range has 10% each."
     )
     _gate(walked)
+    _backward(walked, words_of)
 
     asked = nights_asked(
         walked.team_games,

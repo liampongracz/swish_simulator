@@ -29,6 +29,11 @@ with the league's rates of the season before for what no model of a player gives
 - **The team-games.** For each team of each game, its real points and possessions beside the
   simulated mean and variance of each and of its points for each 100 possessions, which is what the
   team's night and the game's pace of step 2.6b are sized from.
+- **The backward pass.** With ``switches``, each game is played again with each of them flipped,
+  and the gate's scores (the absolute miss of the average and the CRPS of the range, of minutes,
+  each statistic, the margin and the total) are kept with everything in against the same game
+  with the switch flipped, and the ranges with each, by season: the design's "each kept feature is
+  turned off once in the finished model".
 - **The reconciliation (S5).** For each game, the bottom-up, top-down, target and landed scoring
   rates and pace its run recorded, beside what happened, and the weights those games ask for: what
   the walk-forward regression of the design fits, of what happened less the bottom-up figure on the
@@ -71,6 +76,7 @@ from swish.simulator.record import (
     GARBAGE_TIME,
     NIGHTS,
     RECONCILIATION,
+    SHOT_PROFILE,
     SWITCHES,
 )
 from swish.simulator.rotation import AWAY, FOULS_OUT, HOME, REGULATION_STEPS, STEP_SECONDS, replayed
@@ -104,6 +110,7 @@ def event_words(config: SimulatorSettings) -> dict[str, str]:
         **nights,
         GAME_STATE: "No state",
         GARBAGE_TIME: "No garbage",
+        SHOT_PROFILE: "No profile",
         CLOSING: "No closing",
         BENCHING: "No benching",
         FOUL_TROUBLE: fouls,
@@ -230,6 +237,12 @@ class Simulated:
     stocked: int = 0
     # What the stage 2 gate scores (``swish.backtest.gate``).
     gate: GateRows = field(default_factory=GateRows)
+    # The backward pass, by switch: the gate's losses with everything in, as the new version, against
+    # the same games with the switch flipped, as the old. Under ALL_IN and each switch, by season and
+    # by minutes or statistic, the players' real counts inside the middle 50 and 80 percent of the
+    # simulated ones and how many were placed.
+    backward: dict[str, GateRows] = field(default_factory=dict)
+    seasons_covered: dict[str, dict[int, dict[str, list[int]]]] = field(default_factory=dict)
     skipped: Counter[str] = field(default_factory=Counter)
     first_skip: dict[str, str] = field(default_factory=dict)
 
@@ -271,6 +284,41 @@ def stretches_of(
     found.append((began, last))
     found[0] = (first, found[0][1])
     return found
+
+
+# A run with workers is walked in pieces of about this many games played, each kept as it is done.
+PIECE_GAMES = 50
+
+
+def pieces_of(
+    db: duckdb.DuckDBPyConnection,
+    first: date,
+    last: date,
+    count: int,
+    every: int,
+    *,
+    holdout: bool = False,
+    size: int = PIECE_GAMES,
+) -> list[tuple[date, date]]:
+    """The dates cut into stretches as ``stretches_of`` cuts them, and each stretch cut again into
+    pieces of about ``size`` games played, in date order. A piece starts only on a new date and where
+    a whole number of strides of ``every`` games of its stretch went before it, so the pieces play
+    the games their stretch would.
+
+    Raises BacktestError if the dates reach into the season held back without ``holdout``."""
+    stretches = stretches_of(db, first, last, count, holdout=holdout)
+    games = db.execute(queries.SIMULATED_GAMES, [first, last]).fetchall()
+    pieces: list[tuple[date, date]] = []
+    for one, two in stretches:
+        mine = [row[0] for row in games if one <= row[0] <= two]
+        began, played = one, 0
+        for at, day in enumerate(mine):
+            if at and at % every == 0 and played >= size and mine[at - 1] != day:
+                pieces.append((began, mine[at - 1]))
+                began, played = day, 0
+            played += at % every == 0
+        pieces.append((began, two))
+    return pieces
 
 
 def joined(parts: Sequence[Simulated]) -> Simulated:
@@ -322,6 +370,15 @@ def joined(parts: Sequence[Simulated]) -> Simulated:
             for name, numbers in figures.items():
                 whole.without_realism[event][name].extend(numbers)
         _join_gate(whole.gate, part.gate)
+        for event, switched in part.backward.items():
+            _join_gate(whole.backward.setdefault(event, GateRows()), switched)
+        for variant, by_season in part.seasons_covered.items():
+            for season, by_name in by_season.items():
+                counted = whole.seasons_covered.setdefault(variant, {}).setdefault(season, {})
+                for name, counts in by_name.items():
+                    counted[name] = [
+                        one + two for one, two in zip(counted.get(name, [0, 0, 0]), counts, strict=True)
+                    ]
     return whole
 
 
@@ -344,8 +401,9 @@ def _join_gate(whole: GateRows, part: GateRows) -> None:
 def portable(walked: Simulated) -> Simulated:
     """A walk that can be handed between processes: the counts the gate's reference learned from
     are dropped, as nothing after the walk reads them."""
-    walked.gate.seen = {}
-    walked.gate.league = {}
+    for rows in (walked.gate, *walked.backward.values()):
+        rows.seen = {}
+        rows.league = {}
     return walked
 
 
@@ -779,13 +837,15 @@ def walk_simulator(
     every: int = 1,
     holdout: bool = False,
     events: bool = True,
+    switches: Sequence[str] | None = None,
     progress: Callable[[int, int], None] | None = None,
 ) -> Simulated:
     """Play every ``every``-th finished regular season game from ``first`` to ``last`` ``sims``
     times at stage 2, each from what was known at the run's cutoff, and set the simulated games
     against the real ones. With ``events`` each game is played again with each of the game's
-    events switched off in turn, to say what each does to the minutes and the rotations.
-    ``progress`` is told how many games are done, of how many.
+    events switched off in turn, to say what each does to the minutes and the rotations, and with
+    ``switches`` only with those of ``SWITCHES``; either way the backward pass scores each against
+    everything in. ``progress`` is told how many games are done, of how many.
 
     Raises BacktestError if the dates reach into the holdout season without ``holdout``, or the
     season before a game's has no games to count the league's rates from.
@@ -821,6 +881,12 @@ def walk_simulator(
         ).fetchall()
     learned = 0
     random = np.random.default_rng(config.base_seed)
+    # The backward pass places its ranges with numbers of its own, so the rest of the walk is the
+    # same with it or without.
+    backward_random = np.random.default_rng(config.base_seed + 1)
+    flips = (
+        [event for event in event_words(config) if switches is None or event in switches] if events else []
+    )
     fits: dict[Hashable, Any] = {}
     done = 0
     for game_date in sorted(by_date):
@@ -903,18 +969,120 @@ def walk_simulator(
                     if both is not None:
                         simulated.ranged[ALL_IN].append(ranged_of(made.simulations, *both, random))
                     settings = RunSettings(stage=2, sims=sims, traced=traced, run_type=BACKTEST)
-                    for event in event_words(config) if events else ():
+                    if flips:
+                        covered(simulated, ALL_IN, season, made.simulations, lines.get(game_id, []),
+                                backward_random)  # fmt: skip
+                    for event in flips:
                         flipped, flipped_config = _flipped(event, settings, config)
                         without = simulate(context, flipped, flipped_config, league=leagues[season - 1])
                         score_without(simulated, event, without.simulations, expected, plans.get(game_id))
                         if both is not None:
                             simulated.ranged[event].append(ranged_of(without.simulations, *both, random))
+                        backward_scored(
+                            simulated.backward.setdefault(event, GateRows()),
+                            game_date,
+                            made.simulations,
+                            without.simulations,
+                            lines.get(game_id, []),
+                            boxes.get(game_id, []),
+                        )
+                        covered(simulated, event, season, without.simulations, lines.get(game_id, []),
+                                backward_random)  # fmt: skip
                     simulated.games += 1
                     done += 1
                     if progress is not None:
                         progress(done, len(chosen))
     simulated.seconds = time.perf_counter() - began
     return simulated
+
+
+def drawn_of(sims: Simulations) -> dict[tuple[int, int], dict[str, np.ndarray]]:
+    """By team and player, his minutes and each statistic in the simulated games he entered, for
+    each player who entered enough of them to be scored."""
+    seconds = sims.stat("seconds").astype(float)
+    drawn: dict[tuple[int, int], dict[str, np.ndarray]] = {}
+    for team, team_id in enumerate(sims.roster.team_ids):
+        for place, player_id in enumerate(sims.roster.player_ids[team]):
+            entered = seconds[:, team, place] > 0
+            if not player_id or not enough(entered):
+                continue
+            mine = {"minutes": seconds[entered, team, place] / 60}
+            for stat in COVERED:
+                mine[stat] = np.sum(
+                    [sims.stat(name)[entered, team, place].astype(float) for name in _SIMULATED_OF[stat]],
+                    axis=0,
+                )
+            drawn[int(team_id), int(player_id)] = mine
+    return drawn
+
+
+def backward_scored(
+    rows: GateRows,
+    day: date,
+    sims: Simulations,
+    without: Simulations,
+    results: Sequence[tuple],
+    box: Sequence[tuple],
+) -> None:
+    """Add one game to a switch's backward pass: by the gate's scores, the losses of the simulated
+    games with everything in (``sims``), as the new version, and of the same game played with the
+    switch flipped (``without``), as the old. Each player who played is scored where both had him
+    enter enough of their simulated games, on the absolute miss of his average and the CRPS of his
+    range, and the game on its margin and total."""
+    mine, theirs = drawn_of(sims), drawn_of(without)
+    for _game_id, team_id, player_id, played, *counts in results:
+        key = (int(team_id), int(player_id))
+        one, two = mine.get(key), theirs.get(key)
+        if one is None or two is None:
+            continue
+        real = {"minutes": float(played) / 60, **dict(zip(COVERED, counts, strict=True))}
+        for name, happened in real.items():
+            if happened is None:
+                continue
+            value = float(happened)
+            rows.lines[name].add_losses(
+                day, abs(float(one[name].mean()) - value), abs(float(two[name].mean()) - value)
+            )
+            rows.ranged[name].add_losses(day, crps(one[name], value), crps(two[name], value))
+    points = {bool(is_home): float(line[0] or 0) for _, _, is_home, _, *line in box}
+    if len(points) == 2:
+        both = {"margin": points[True] - points[False], "total": points[True] + points[False]}
+        for name, value in both.items():
+            first, second = getattr(sims, name).astype(float), getattr(without, name).astype(float)
+            rows.games[name].add_losses(
+                day, abs(float(first.mean()) - value), abs(float(second.mean()) - value)
+            )
+            rows.ranged[name].add_losses(day, crps(first, value), crps(second, value))
+
+
+def covered(
+    simulated: Simulated,
+    variant: str,
+    season: int,
+    sims: Simulations,
+    results: Sequence[tuple],
+    random: np.random.Generator,
+) -> None:
+    """Count one game's players into the ranges of ``variant`` for its season: for minutes and each
+    statistic, whether each real count fell inside the middle 50 and 80 percent of his simulated
+    ones in the games he entered, for each player who entered enough of them."""
+    drawn = drawn_of(sims)
+    kept = simulated.seasons_covered.setdefault(variant, {}).setdefault(season, {})
+    for _game_id, team_id, player_id, played, *counts in results:
+        mine = drawn.get((int(team_id), int(player_id)))
+        if mine is None:
+            continue
+        real = {"minutes": float(played) / 60, **dict(zip(COVERED, counts, strict=True))}
+        for name, happened in real.items():
+            if happened is None:
+                continue
+            inside = in_middle(placed(float(happened), mine[name], float(random.random())))
+            counted = kept.setdefault(name, [0, 0, 0])
+            counted[0], counted[1], counted[2] = (
+                counted[0] + inside[0],
+                counted[1] + inside[1],
+                counted[2] + 1,
+            )
 
 
 def gated(
@@ -931,26 +1099,11 @@ def gated(
     over the simulated games each player entered, the CRPS of each stage's range where stage 1's
     simulated games (``baseline``) are given, his double-double and triple-double chances, and what
     happened."""
-    roster = sims.roster
-    seconds = sims.stat("seconds").astype(float)
-    averages: dict[tuple[int, int], tuple[float, dict[str, float]]] = {}
-    drawn: dict[tuple[int, int], dict[str, np.ndarray]] = {}
-    for team, team_id in enumerate(roster.team_ids):
-        for place, player_id in enumerate(roster.player_ids[team]):
-            entered = seconds[:, team, place] > 0
-            if not player_id or not enough(entered):
-                continue
-            mine = {"minutes": seconds[entered, team, place] / 60}
-            for stat in COVERED:
-                mine[stat] = np.sum(
-                    [sims.stat(name)[entered, team, place].astype(float) for name in _SIMULATED_OF[stat]],
-                    axis=0,
-                )
-            drawn[int(team_id), int(player_id)] = mine
-            averages[int(team_id), int(player_id)] = (
-                float(mine["minutes"].mean()),
-                {stat: float(np.mean(mine[stat])) for stat in COVERED},
-            )
+    drawn = drawn_of(sims)
+    averages = {
+        key: (float(mine["minutes"].mean()), {stat: float(np.mean(mine[stat])) for stat in COVERED})
+        for key, mine in drawn.items()
+    }
     real = {bool(is_home): float(line[0] or 0) for _, _, is_home, _, *line in box}
     scores = team_scores(context)
     both = None
