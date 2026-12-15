@@ -96,6 +96,21 @@ change is one multiple of the odds across the bands, and not of the share. So:
 
 `after_heave_change` says which rule a game is under, so the simulator and a backtest can tell.
 
+## A first look on dev
+
+Built for the first game of 20 November 2026, as of Monday the 16th:
+
+- H6's league seconds by start: 15.8 after a made shot, 10.7 after a defensive rebound, 6.9 after a
+  live-ball turnover, 13.8 after a dead ball, 16.9 at the start of a period and 4.6 after an
+  offensive rebound.
+- Late in the 24-second clock a make is less likely (-0.12 in log odds), and so is an assist
+  (-0.13), a three (-0.16) and a two at the rim (-0.46). A player's own turnovers are rarer late
+  (-0.42), as a late chance mostly ends in a shot; the team's are 1 to 4% of late chances against
+  under 0.4% in the middle band: the shot clock violations.
+- After an offensive rebound, a two at the rim is likelier (+0.92) and a three less (-0.31).
+- At the ends of periods, chances that begin with under 2 seconds left end at the horn 73% of the
+  time and in a heave 17%.
+
 ## What to run
 
 Each of the three needs the possession simulator's stage 3 loop before it can be scored on games.

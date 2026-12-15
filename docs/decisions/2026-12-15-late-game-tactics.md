@@ -48,6 +48,14 @@ toward 1 by k of what was expected (5 to start; for the pace, k usual first chan
   9.5 seconds, where one after a made shot takes 15.8 and one after a dead ball 13.7 over a
   season: teams do go for two.
 
+## A first look on dev
+
+As of Monday 16 November 2026: with under 24 seconds left, 63% of chances whose offense led by 1 to
+3 were fouled on purpose, and 20% of those whose defense led by 3. First chances in the last five
+minutes ran 16% slower than usual with the offense up 4 to 8, 18% slower up 1 to 3, and 17% faster
+with it down 9 or more. With 36 to 40 seconds left in a quarter, 76% of possessions went for two,
+where the usual pace gives 40%.
+
 ## What to run
 
 Once the stage 3 loop runs: the free throws and possessions of the last two minutes of close games,

@@ -45,6 +45,13 @@ tonight's game, which nobody knows before the tip; it gives what the league does
 The step's H4, foul trouble, is E6's since version 2: the caution of a player holding each number
 of fouls. It isn't counted again here.
 
+## A first look on dev
+
+As of Monday 16 November 2026, over this season and last: 83,220 chances in the penalty and 252,214
+out of it. Fouls not on a shot came at 0.070 a chance in it and 0.073 out of it, and in it nearly
+every one (99.6%) sent the offense to the line, for 2.0 free throws. The count and the possession
+builder's mark agreed on 99.99% of first chances.
+
 ## What to run
 
 Once the simulator keeps team fouls: the free throws per game from fouls not on a shot, and the

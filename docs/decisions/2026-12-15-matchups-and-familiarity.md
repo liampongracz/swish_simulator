@@ -22,6 +22,10 @@ plants a matchup on each side of the cutoff (`tests/features/test_leaks.py`).
 In dev the matchup box score covers about 1,320 games a season from 2021-22 to 2025-26, nearly every
 game, and 316 of 2026-27 so far.
 
+On the dev games of 20 November 2026, `swish features leaks --stage 3` took 19,492 later rows of
+the matchup box score out, with everything else learned after the cutoff, and no feature changed:
+257,164 values of all 70 features came out the same all three times.
+
 ## D8, defensive assignments
 
 The design: "from the matchups box score, the share of each opponent's possessions a player
@@ -75,6 +79,13 @@ players still on the roster are counted.
 F7 gives the counts and no effect: what a lineup's time together does to its points is for the
 possession model's lineup effects to fit, on lineups with few possessions together, as step 2.5's
 backtest scored them.
+
+## A first look on dev
+
+Built for the first game of 20 November 2026: the league's table has guards guarding guards for
+49% of their possessions and bigs guarding bigs for 41%; F6's slopes have the signs the purpose
+expects (a make at the rim +0.037 and a three -0.026 in log odds for each inch); F7 counted 261
+fives and 178 pairs of the two rosters.
 
 ## What to run
 
