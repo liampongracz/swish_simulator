@@ -37,7 +37,7 @@ milliseconds. `price.py` and `store.py` are the only files that read or write ta
 
 | Command | What it does |
 | --- | --- |
-| `uv run swish pricer consensus` | Reads the odds snapshots of the last two days it has not read yet into market.consensus, and prints what cleaning left out and why. `--game` reads a game's, `--all` every one, as after `swish parse rebuild` |
+| `uv run swish pricer consensus` | Reads the odds snapshots of the last two days it has not read yet into market.consensus, and prints what cleaning left out and why. `--game` reads a game's, `--all` every one, as after `swish parse rebuild`, and `--missing` every one not read yet, of any age, which takes up a long first read that stopped |
 | `uv run swish pricer price RUN` | Prices a kept run, by its folder or ID: its row, projections, priced lines and edges against the snapshots made for its cutoff, 15 minutes after a morning or afternoon cutoff, and the close. `--only-posted` stores the posted lines alone |
 | `uv run swish pricer reprice RUN_ID` | Prices a stored run again against every snapshot since its cutoff, or those named by `--snapshot`, from its kept games |
 | `uv run swish pricer update` | What the `price_odds` job runs every minute: each new snapshot into market.consensus, and the newest live run of each of its games priced against it |

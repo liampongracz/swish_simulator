@@ -13,7 +13,7 @@ from typing import Annotated
 
 import typer
 
-from swish.common import Runtime
+from swish.common import Runtime, report_run
 from swish.db import visit
 from swish.pricer import queries, store
 from swish.pricer.compare import STATUSES
@@ -25,6 +25,14 @@ app = typer.Typer(
     help="The pricer: projections, the market's view of each snapshot, and the model beside the market.",
     no_args_is_help=True,
 )
+
+
+# A read of fewer snapshots than ten times this says nothing until it is done.
+_SHOWN_EVERY = 1_000
+
+
+def _many(count: int, thing: str) -> str:
+    return f"{count:,} {thing}" if count == 1 else f"{count:,} {thing}s"
 
 
 def _now() -> datetime:
@@ -54,14 +62,21 @@ def consensus_command(
     every: Annotated[
         bool, typer.Option("--all", help="Every snapshot in the database, as after a rebuild.")
     ] = False,
+    missing: Annotated[
+        bool,
+        typer.Option(
+            "--missing", help="Every snapshot not read yet, of any age: a first read, or one that stopped."
+        ),
+    ] = False,
     days: Annotated[
-        int, typer.Option(help="Without --game or --all: snapshots taken this many days back.")
+        int, typer.Option(help="Without --game, --all or --missing: snapshots taken this many days back.")
     ] = 2,
 ) -> None:
     """Read odds snapshots into market.consensus, and say what was left out and why.
 
-    Without --game or --all it reads the snapshots taken in the last few days that have no consensus
-    yet. A snapshot read again is replaced whole.
+    Without an option it reads the snapshots taken in the last few days that it hasn't read yet. A
+    snapshot read again is replaced whole. The snapshots are written a batch at a time, so a long
+    read that stops keeps what it had done, and --missing takes it up again.
     """
     runtime: Runtime = context.obj
     config = runtime.settings.pricer
@@ -71,9 +86,20 @@ def consensus_command(
         elif games:
             asked = [int(one) for (one,) in db.execute(queries.GAME_SNAPSHOTS, [games]).fetchall()]
         else:
-            asked = store.without_consensus(db, _now() - timedelta(days=days))
+            asked = store.without_consensus(db, None if missing else _now() - timedelta(days=days))
         typer.echo(f"Reading {len(asked):,} snapshots.")
-        report = build_consensus(db, asked, store.market_data(db), config, runtime.checkout.commit)
+        shown = [0]
+
+        def progress(done: int, total: int) -> None:
+            # A line at each tenth of a long read.
+            tenth = done * 10 // total
+            if total >= 10 * _SHOWN_EVERY and tenth > shown[0]:
+                shown[0] = tenth
+                typer.echo(f"  {done:,} of {total:,} read.")
+
+        report = build_consensus(
+            db, asked, store.market_data(db), config, runtime.checkout.commit, progress=progress
+        )
     for line in report.lines():
         typer.echo(line)
 
@@ -171,3 +197,16 @@ def update_command(
     for priced in done.priced:
         for line in _shown(priced):
             typer.echo(line)
+    if not done.snapshots and not done.priced:
+        return
+    # A minute with new odds leaves a row in the run log. A run that fails its checks makes the run
+    # partial, which the watch's pricing_failed check sends to the phone: the job itself carries on
+    # with the other games, and the run is priced again with the next snapshot.
+    edges = sum(sum(statuses.values()) for priced in done.priced for statuses in priced.edges.values())
+    failed = [priced for priced in done.priced if priced.failed]
+    said = f"{_many(done.snapshots, 'snapshot')} read, {_many(len(done.priced) - len(failed), 'run')} priced"
+    if failed:
+        said += "; failed the pricing checks: " + "; ".join(
+            f"{priced.run_id} ({', '.join(one.name for one in priced.failed)})" for priced in failed
+        )
+    report_run(rows=edges, message=said, partial=bool(failed))

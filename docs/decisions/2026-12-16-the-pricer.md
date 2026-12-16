@@ -60,7 +60,7 @@ backtest `swish.backtest.market`, `swish.backtest.gate` and `swish.backtest.mark
 ## Part 2: the market's view
 
 - **Cleaning,** as the design lists it: a game line's book with one side missing, a price of 1.0 or
-  less, spreads that don't mirror, a negative vig or one above the cap (12% game lines, 15% props),
+  less, a price with no line, or a line that isn't a number, in a market settled at a line, spreads that don't mirror, a negative vig or one above the cap (12% game lines, 15% props),
   and a book updated more than 15 minutes before the snapshot. Each drop is counted by reason and
   market, and `swish pricer consensus` prints the counts.
 - **Both vig methods** are stored for the moneylines and every prop. Spreads and totals sit near
@@ -83,14 +83,25 @@ backtest `swish.backtest.market`, `swish.backtest.gate` and `swish.backtest.mark
 
 ## Part 3: the model beside the market
 
-- **Snapshots.** A morning or afternoon run is priced against the snapshot made 15 minutes after its
-  cutoff, which decides its flags, and against the one made for the cutoff itself as
-  `scoring_only`, for comparison (docs/decisions/2026-11-30-the-cutoff-and-the-price.md). A pre-tip
-  run is priced at its cutoff. Every run is priced against its close where there is one; a
-  backtest's only for scoring. A live snapshot counts for a slot only when it was taken within 5
-  minutes after it. A run made for news, with no slot, is priced against the newest snapshot of each
-  market set at its cutoff, and a what-if run against the snapshots of the run it is compared with
-  (after review).
+- **Snapshots.** A morning or afternoon run is priced against the pull of each market set made 15
+  minutes after its cutoff, which decides its flags, and against the one made for the cutoff itself
+  as `scoring_only`, for comparison (docs/decisions/2026-11-30-the-cutoff-and-the-price.md). A
+  pre-tip run is priced at its cutoff. A live snapshot counts for the cutoff's comparison only when it
+  was taken within 5 minutes after its slot. A run made for news, with no slot, is priced against the
+  newest snapshot of each market set at its cutoff, and a what-if run against the snapshots of the
+  run it is compared with, those it was priced against since included, and held as that run is for
+  unconfirmed starters (after review).
+- **The pull that decides the flags (second review).** Of each market set, the first pull with
+  prices made for the pricing time or after it. Where the pull made for the time is missing or was
+  fetched late, the next one stands in, so `market_moved` and the props' flags still have something
+  to go by. This is also what the game lines take for a tip off the 15-minute grid: the game lines
+  are pulled at the cutoff and on the grid, not 15 minutes after it, so a 5:10 tip's afternoon run is
+  priced against the 4:30 game lines. Any other snapshot made before the pricing time is
+  `scoring_only`, however far the market sits from the model: the market hasn't had the time the run
+  waits for. A close stands in only where it was made for the time itself.
+- **Closes are for scoring only,** for every run, live or backtest. A snapshot is labelled the close
+  once the game has started, so a close priced then, such as one bought back the next morning, can
+  never be bet.
 - **The best price** is the highest expected profit among the bettable books' clean prices for the
   side, valued with the model's own shares at each book's line, so -5 at even money can beat -4.5 at
   -108. An alternate line is shopped only at its own line, as each is a market of its own.
@@ -108,8 +119,9 @@ backtest `swish.backtest.market`, `swish.backtest.gate` and `swish.backtest.mark
   priced against, or its line 2 points or more on a game line and 1 or more on a prop. Game lines
   move in half points, so 2 is the design's "more than 1.5".
 - **Starters.** A pre-tip run holds its flags back unless both teams had five confirmed starters
-  in `pregame.lineups` by its cutoff.
-- **Stage 1 flags no prop,** and nor does a run with no props snapshot at its pricing time.
+  in `pregame.lineups` by its cutoff, and so does a what-if run compared with one.
+- **Stage 1 flags no prop,** and nor does a run with no props read at its pricing time: a props
+  snapshot of first baskets alone gives the pricer none.
   `props_first` markets are never priced.
 
 ## Re-pricing (P4)
@@ -119,9 +131,19 @@ with nothing simulated: `swish pricer reprice`, and every minute `swish pricer u
 `price_odds` job, after the parsers), which reads each snapshot not yet in market.consensus_reads
 into market.consensus and prices the newest live run of each of its games against those that gave
 it a market. A line posted since is priced and added. The run's earlier snapshots are read back from
-market.consensus, not worked out again from the odds. On a
-made-up game of 10,000 simulated games with a full props snapshot it takes 0.4 seconds, against the
-design's 1.
+market.consensus, not worked out again from the odds. On a made-up game of 10,000 simulated games
+with a full props snapshot it takes 0.4 seconds, against the design's 1.
+
+A minute with new odds leaves a row in the run log (`report_run`). A run that fails its checks
+there makes the job's run partial: the other games are priced as usual, and the watch's
+`pricing_failed` check sends it to the phone at once, open for an hour, since the job fails only
+in the minutes that bring that game a snapshot and `job_failing` would never see it fail 15 minutes
+on end (second review).
+
+`swish pricer consensus --missing` reads every snapshot not read yet, of any age, and prints its
+progress at each tenth of a long read. Each batch of 200 is kept as it is done, so the first read of
+the three seasons' 388,526 snapshots, about 7 minutes, can be stopped and taken up again with
+`--missing`. `--all` reads every one again from the start.
 
 ## The blend (P6)
 
@@ -135,7 +157,7 @@ best, so the blend stays off until the test says the model's weight is clearly a
 
 - **The closing line** in `swish.backtest.market` is the pricer's, read from market.consensus at
   the close. A game whose close the pricer hasn't read has its spread and total counted from the
-  books' prices as before.
+  books' prices as before. A close pulled in several calls is read whole (second review).
 - **The stage 2 gate scores the props.** For each player who played and each standard prop the
   pricer read at the close, the chance of the over at the closing line, given no push, from each
   stage's simulated games, by log loss against what happened. Stage 2 is held to stage 1's by the
@@ -143,9 +165,27 @@ best, so the blend stays off until the test says the model's weight is clearly a
   shown beside both, as the design's score is the model's less the market's. Pushes are counted and
   left out. Only the props both stages price are compared, so the double-doubles are not among them.
   Without closing props the verdict is not scored and the gate is incomplete.
+- **Thin closes (second review).** On the 2024-25 closes the review sampled, points, rebounds,
+  assists, threes and points-rebounds-assists had 3 or more books posting both sides at the line 71
+  to 85 percent of the time; steals, turnovers, blocks-steals, field goals and free throws almost
+  never did. A thin close is one or two books' chance, often one shaded book's, and no measure of the
+  market. So a thin close is scored for stage 2 against stage 1, both held to the same line, which is
+  fair whoever posted it, and left out of the closing line's own losses and of the market weight
+  test. `swish backtest simulator` prints how many were left out, by market. One-sided closes were
+  already left out of everything.
+- **Chances at the ends.** Both stages' chances of a closing line are held half a simulated game
+  from 0 and 1, so at the backtest's 100 simulated games a side none of them won has a chance of 1
+  in 200, and one game the other way costs a log loss of 5.3, where it cost 9.2 in the gate and
+  weighed 13.8 in the weight test's log odds. Every chance is then held
+  1 in 10,000 from the ends, one floor (`swish.pricer.blend.EDGE`) for the gate's log losses and the
+  blend's log odds (second review).
 - **The market weight test** is printed by `swish backtest simulator` for every market with closes:
   the results fitted on the market's log odds and stage 2's together, the model's weight with its
   middle 90 percent over 200 resamples of the dates, and the blend weight with the lowest log loss.
+  The fit is pulled toward weights of 1 on the market and 0 on the model by a penalty of half the
+  squared distance (`RIDGE` 1), nothing against a season's lines, and each Newton step is halved
+  until it improves the fit. Without them a resample of a sparse market whose results the log odds
+  split perfectly ran the weights past 100 (second review).
 - **Step P5** is `swish backtest market-reference`: the closing game lines of the dates read again
   four ways, the vig in proportion or by the power method, Pinnacle once or twice, each scored by
   log loss against results, against the pricer's starting version, with the moneylines shown by the

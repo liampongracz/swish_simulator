@@ -253,6 +253,28 @@ def test_props_at_the_close_are_scored_against_stage_1_and_the_closing_line() ->
     assert gate.weights["player_points"].rows == 40 and gate.weights["player_points"].model_loss < math.log(2)
 
 
+class Counted:
+    """A stage that counts a side won in some of a number of simulated games."""
+
+    def __init__(self, wins: int, games: int) -> None:
+        self.wins, self.games = wins, games
+
+    def shares(
+        self, market: Market, player_id: int | None, outcome: str, line: float | None
+    ) -> Shares | None:
+        return Shares(self.wins, 0, self.games - self.wins)
+
+
+def test_a_side_none_of_the_simulated_games_won_is_held_half_a_game_off_zero() -> None:
+    rows = GateRows()
+    players = real_lines([("g", 10, 1, 1800, 20, 10, 3, 2, 1, 0, 4)])
+    # None of a hundred games had him over 19.5, and he scored 20.
+    add_closing(
+        rows, DAY, [Closing(POINTS, 1, "over", 19.5, 0.5)], Counted(0, 100), Counted(0, 100), players, None
+    )
+    assert rows.markets["player_points"][0][1] == pytest.approx(0.005)
+
+
 def test_without_stage_1_or_the_close_the_props_arent_scored_against_stage_1() -> None:
     rows = GateRows()
     players = real_lines([("g", 10, 1, 1800, 20, 10, 3, 2, 1, 0, 4)])
@@ -282,3 +304,15 @@ def test_the_market_weight_test_finds_a_model_that_knows_more_and_one_that_doesn
     beaten = weighed(list(zip(days, noise, truth, won, strict=True)))
     assert beaten is not None and not beaten.knows_more and beaten.blend < 0.1
     assert weighed([]) is None
+
+
+def test_a_thin_close_is_scored_for_stage_2_against_stage_1_and_left_out_of_the_market_comparisons() -> None:
+    rows = GateRows()
+    players = real_lines([("g", 10, 1, 1800, 20, 10, 3, 2, 1, 0, 4)])
+    # One shaded book at the close.
+    closing = [Closing(POINTS, 1, "over", 19.5, 0.35, is_thin=True)]
+    add_closing(rows, DAY, closing, Says(0.7), Says(0.55), players, None)
+    assert rows.thin == {"player_points": 1} and not rows.markets
+    assert set(rows.props) == {AGAINST_STAGE_1}
+    gate = gate_of(rows, {})
+    assert gate.thin == {"player_points": 1} and not gate.weights and not gate.closing

@@ -36,14 +36,16 @@ _TARGET_OF = {"spreads": MARGIN, "totals": TOTAL}
 @dataclass(frozen=True)
 class Closing:
     """One market at the close: the first side (home, over or yes) of a game line or a player's
-    standard prop, its line, and the market's chance of it with the vig taken off, as the pricer's
-    settings choose (``swish.pricer.compare.market_prob_of``)."""
+    standard prop, its line, the market's chance of it with the vig taken off, as the pricer's
+    settings choose (``swish.pricer.compare.market_prob_of``), and whether fewer than the pricer's
+    ``min_books`` posted both sides at the line."""
 
     market: Market
     player_id: int | None
     outcome: str
     line: float | None
     chance: float
+    is_thin: bool = False
 
 
 def _consensus_rows(db: duckdb.DuckDBPyConnection, game_ids: Sequence[str]) -> list[tuple[str, ConsensusRow]]:
@@ -82,7 +84,7 @@ def closing_markets(
         if market is None:
             continue
         chance = market_prob_of(row, market, config)
-        found[game_id].append(Closing(market, row.player_id, row.outcome, row.line, chance))
+        found[game_id].append(Closing(market, row.player_id, row.outcome, row.line, chance, row.is_thin))
     return dict(found)
 
 

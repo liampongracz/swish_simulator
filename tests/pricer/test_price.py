@@ -13,7 +13,7 @@ from swish.common import Paths
 from swish.db import visit
 from swish.pricer import store
 from swish.pricer.checks import PricingCheck
-from swish.pricer.compare import MARKET_MOVED, SCORING_ONLY
+from swish.pricer.compare import MARKET_MOVED, SCORING_ONLY, STARTERS_UNCONFIRMED
 from swish.pricer.consensus import Price
 from swish.pricer.model import Model
 from swish.pricer.price import build_consensus, price_run, reprice, update
@@ -310,8 +310,84 @@ def test_a_what_if_run_is_priced_against_the_snapshots_of_the_run_it_is_compared
     kept = files.read_record(files.keep(paths, sims, what_if))
     with visit(paths) as db:
         first = price_run(db, paths, CONFIG, sims, base, NOW)
+        # The run it is compared with is priced again an hour on.
+        since = update(db, paths, CONFIG, CUTOFF - timedelta(days=1), NOW).priced[0]
         second = price_run(db, paths, CONFIG, sims, kept, NOW)
-    assert set(second.edges) == set(first.edges) == {1, 2, 3}
+    assert set(second.edges) == {1, 2, 3, 4}
+    assert second.edges == {**first.edges, **since.edges}
+
+
+def lines_at(snapshot_id: int, model: Model, shift: float = 0.0) -> list[Price]:
+    return [replace(one, snapshot_id=snapshot_id) for one in game_lines(model, shift)]
+
+
+def test_a_lagged_run_flags_nothing_before_its_lag_is_up_and_takes_the_next_pull_where_none_was_made_for_it(
+    tmp_path: Path,
+) -> None:
+    paths = seeded_database(tmp_path)
+    sims = played(400)
+    record = files.read_record(files.keep(paths, sims, record_of(sims)))
+    model = Model(sims)
+    with visit(paths) as db:
+        write_snapshot(db, 1, lines_at(1, model), CUTOFF, label="afternoon")
+        # A tip off the 15-minute grid: a pull 5 minutes after the cutoff, with the spread five points
+        # off, and none made for the pricing time 15 minutes after it.
+        write_snapshot(db, 2, lines_at(2, model, 5.0), CUTOFF + timedelta(minutes=5))
+        write_snapshot(db, 3, lines_at(3, model), CUTOFF + timedelta(minutes=20))
+        write_snapshot(db, 4, lines_at(4, model, 5.0), CUTOFF + timedelta(minutes=35))
+        priced = price_run(db, paths, CONFIG, sims, record, NOW)
+        done = update(db, paths, CONFIG, CUTOFF - timedelta(days=1), NOW)
+    # The first pull after the pricing time decides the flags.
+    assert set(priced.edges) == {1, 3} and SCORING_ONLY not in priced.edges[3]
+    later = done.priced[0].edges
+    # The pull before the lag is up is priced for scoring alone, far off as it is, and the one after
+    # the stand-in is held back as the market having moved since it.
+    assert set(later) == {2, 4} and set(later[2]) == {SCORING_ONLY}
+    assert later[4][MARKET_MOVED] >= 1
+
+
+def test_a_pull_fetched_late_still_decides_the_flags(tmp_path: Path) -> None:
+    paths = seeded_database(tmp_path)
+    sims = played(400)
+    record = files.read_record(files.keep(paths, sims, record_of(sims)))
+    model = Model(sims)
+    with visit(paths) as db:
+        write_snapshot(db, 1, lines_at(1, model), CUTOFF, label="afternoon")
+        # Made for the pricing time, fetched 6 minutes after it.
+        reference = CUTOFF + timedelta(minutes=15)
+        write_snapshot(
+            db, 2, lines_at(2, model), reference, label="afternoon", taken_after=timedelta(minutes=6)
+        )
+        priced = price_run(db, paths, CONFIG, sims, record, NOW)
+    assert set(priced.edges) == {1, 2} and SCORING_ONLY not in priced.edges[2]
+
+
+def test_a_live_run_flags_nothing_from_a_close(tmp_path: Path) -> None:
+    paths = seeded_database(tmp_path)
+    sims = played(400)
+    record = setup(paths, sims, record_of(sims))
+    with visit(paths) as db:
+        price_run(db, paths, CONFIG, sims, record, NOW)
+        # A close bought back the morning after, five points off the run's spread.
+        write_snapshot(db, 5, lines_at(5, Model(sims), 5.0), LATER + timedelta(minutes=30), label="closing")
+        done = update(db, paths, CONFIG, CUTOFF - timedelta(days=1), NOW)
+    assert set(done.priced[0].edges[5]) == {SCORING_ONLY}
+
+
+def test_a_what_if_run_is_held_as_the_run_it_is_compared_with_is(tmp_path: Path) -> None:
+    paths = seeded_database(tmp_path)
+    sims = played(400)
+    base = files.read_record(files.keep(paths, sims, record_of(sims, "pre_tip")))
+    what_if = replace(
+        record_of(sims, label=None, run_type="what_if"), run_id="what_if_test", base_run_id=base.run_id
+    )
+    kept = files.read_record(files.keep(paths, sims, what_if))
+    with visit(paths) as db:
+        # No starters confirmed, and a spread five points off the model's.
+        write_snapshot(db, 1, lines_at(1, Model(sims), 5.0), CUTOFF, label="pre_tip")
+        first = price_run(db, paths, CONFIG, sims, base, NOW)
+        second = price_run(db, paths, CONFIG, sims, kept, NOW)
+    assert first.edges[1][STARTERS_UNCONFIRMED] >= 1
     assert second.edges == first.edges
 
 
@@ -337,9 +413,11 @@ def test_a_backtest_run_is_scored_against_the_close_and_flags_nothing_from_it(tm
             db, 5, [replace(one, snapshot_id=5) for one in game_lines(Model(sims))], LATER, label="closing"
         )
         priced = price_run(db, paths, CONFIG, sims, record, NOW)
-    # A pre-tip run is priced at its cutoff, and against the close for scoring alone.
-    assert set(priced.edges) == {1, 5}
+    # A pre-tip run is priced at its cutoff, with the first props pull after it as none was made for
+    # it, and against the close for scoring alone.
+    assert set(priced.edges) == {1, 3, 5}
     assert set(priced.edges[5]) == {SCORING_ONLY}
+    assert SCORING_ONLY not in priced.edges[3]
 
 
 def test_a_game_is_priced_again_in_under_a_second(tmp_path: Path) -> None:

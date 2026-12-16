@@ -8,7 +8,8 @@ side is posted. Its line is written from the market's first side (home or over),
 -4.5 and an away spread of +4.5 are one quote at -4.5.
 
 1. **Clean.** A price is left out when its market isn't priced (the first-quarter and first-basket
-   markets), or it is a player's and the name matched no player. A quote is dropped when a price is 1
+   markets), it is a player's and the name matched no player, or its market is settled at a line and
+   it has none (``bad_price``). A quote is dropped when a price is 1
    or less, its book's last update is more than ``stale_minutes`` older than the snapshot, its two
    lines don't mirror each other, it is a game line with one side alone, or its margin is below zero
    or above the cap (12 percent for game lines, 15 for props). Every drop is counted by reason in the
@@ -268,6 +269,13 @@ def _groups(
             continue
         if market.is_player and price.player_id is None:
             report.add(UNMATCHED, price.market_key)
+            continue
+        # A market settled at a line needs one: a row without it, or with one that isn't a number, is
+        # a broken row.
+        if market.settle_rule not in ("moneyline", "player_yes_no") and (
+            price.line is None or not math.isfinite(price.line)
+        ):
+            report.add(BAD_PRICE, price.market_key)
             continue
         key = (
             price.snapshot_id,

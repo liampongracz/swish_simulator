@@ -11,7 +11,9 @@ the backtest's threshold was tested on.
   the weight the pricer's settings take.
 - ``weight_test`` is the market weight test: the results fitted on the market's log odds and the
   model's together, with no intercept. A model weight clearly above zero says the model knows
-  something the market doesn't.
+  something the market doesn't. The fit is pulled lightly toward a market the model adds nothing to
+  (``RIDGE``), and each Newton step is halved until it improves the fit, so a small sample, or a
+  resample whose results the log odds split perfectly, gives finite weights.
 
 Both take each line's chance given no push and whether the side won, pushes left out.
 """
@@ -21,10 +23,17 @@ from collections.abc import Sequence
 
 import numpy as np
 
-__all__ = ["EDGE", "blend", "fit_weight", "log_loss", "logit", "weight_test"]
+__all__ = ["EDGE", "RIDGE", "blend", "fit_weight", "log_loss", "logit", "weight_test"]
 
-# A chance is held this far from 0 and 1 before its log odds are taken.
-EDGE = 1e-6
+# A chance is held this far from 0 and 1 before its log odds or its log loss are taken, here and in
+# the backtest's gate (``swish.backtest.gate``).
+EDGE = 1e-4
+# The market weight test's pull toward a market the model adds nothing to, weights of 1 on the
+# market and 0 on the model: a penalty of half this times the squared distance from them. Against a
+# season of lines it is nothing; it keeps the weights finite where the results are split perfectly.
+RIDGE = 1.0
+# Log odds are held within this before they are turned back into a chance.
+_MOST_ODDS = 500.0
 
 
 def logit(chance: np.ndarray | float) -> np.ndarray:
@@ -34,7 +43,7 @@ def logit(chance: np.ndarray | float) -> np.ndarray:
 
 
 def _sigmoid(odds: np.ndarray) -> np.ndarray:
-    found: np.ndarray = 1 / (1 + np.exp(-odds))
+    found: np.ndarray = 1 / (1 + np.exp(-np.clip(odds, -_MOST_ODDS, _MOST_ODDS)))
     return found
 
 
@@ -89,20 +98,33 @@ def weight_test(
     won: Sequence[bool] | np.ndarray,
 ) -> tuple[float, float]:
     """The market's weight and the model's: the coefficients of a logistic regression of the results
-    on the two log odds, with no intercept, by Newton's method. A model that adds nothing has a model
-    weight near 0 and a market weight near 1."""
+    on the two log odds, with no intercept, pulled toward 1 and 0 by ``RIDGE``, by Newton's method
+    with each step halved until it improves the fit. A model that adds nothing has a model weight
+    near 0 and a market weight near 1."""
     columns = np.column_stack([logit(np.asarray(market)), logit(np.asarray(model))])
     happened = np.asarray(won, dtype=float)
-    weights = np.array([1.0, 0.0])
-    for _ in range(50):
+    start = np.array([1.0, 0.0])
+
+    def fit(weights: np.ndarray) -> float:
+        odds = columns @ weights
+        likelihood = math.fsum(happened * odds - np.logaddexp(0.0, odds))
+        return likelihood - RIDGE / 2 * float(np.sum((weights - start) ** 2))
+
+    weights, now = start, fit(start)
+    for _ in range(100):
         chance = _sigmoid(columns @ weights)
-        gradient = columns.T @ (happened - chance)
-        curvature = (columns * (chance * (1 - chance))[:, None]).T @ columns
-        try:
-            step = np.linalg.solve(curvature + 1e-9 * np.eye(2), gradient)
-        except np.linalg.LinAlgError:
+        gradient = columns.T @ (happened - chance) - RIDGE * (weights - start)
+        curvature = (columns * (chance * (1 - chance))[:, None]).T @ columns + RIDGE * np.eye(2)
+        step = np.linalg.solve(curvature, gradient)
+        size, gain = 1.0, float(gradient @ step)
+        tried, then = weights + step, fit(weights + step)
+        while then < now + 1e-4 * size * gain and size > 1e-10:
+            size /= 2
+            tried, then = weights + size * step, fit(weights + size * step)
+        if then < now:
             break
-        weights = weights + step
-        if float(np.max(np.abs(step))) < 1e-10:
+        moved = float(np.max(np.abs(tried - weights)))
+        weights, now = tried, then
+        if moved < 1e-10:
             break
     return float(weights[0]), float(weights[1])

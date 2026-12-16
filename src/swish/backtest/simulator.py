@@ -406,6 +406,7 @@ def _join_gate(whole: GateRows, part: GateRows) -> None:
     for market_key, lines in part.markets.items():
         whole.markets[market_key].extend(lines)
     whole.pushes.update(part.pushes)
+    whole.thin.update(part.thin)
 
 
 def portable(walked: Simulated) -> Simulated:

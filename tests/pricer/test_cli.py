@@ -7,7 +7,9 @@ from typer.testing import CliRunner
 
 from swish.cli import app
 from swish.common import Paths, SwishError
+from swish.common.jobs import collecting_report
 from swish.db import visit
+from swish.pricer.checks import PricingCheck
 from tests.helpers import repo_paths
 from tests.pricer.helpers import played
 from tests.pricer.test_price import record_of, setup
@@ -48,6 +50,9 @@ def test_a_kept_run_is_priced_and_priced_again(paths: Paths) -> None:
 def test_the_consensus_is_read_again_whole_and_new_snapshots_only_once(paths: Paths) -> None:
     sims = played(400)
     setup(paths, sims, record_of(sims))
+    # The snapshots are a year old: --missing reads every one not read yet, whatever its age, once.
+    assert run("pricer", "consensus", "--missing").splitlines()[0] == "Reading 4 snapshots."
+    assert run("pricer", "consensus", "--missing").splitlines()[0] == "Reading 0 snapshots."
     lines = run("pricer", "consensus", "--all").splitlines()
     assert lines[0] == "Reading 4 snapshots."
     with visit(paths) as db:
@@ -57,3 +62,25 @@ def test_the_consensus_is_read_again_whole_and_new_snapshots_only_once(paths: Pa
     # The snapshots are a year old: the last two days have none new, and the minute's job is quiet.
     assert run("pricer", "consensus").splitlines()[0] == "Reading 0 snapshots."
     assert run("pricer", "update") == ""
+
+
+def test_a_minute_with_new_odds_leaves_a_row_and_a_failed_pricing_makes_it_partial(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sims = played(400)
+    record = setup(paths, sims, record_of(sims))
+    run("pricer", "price", record.run_id)
+    # The snapshot an hour on is new, and the run's lines priced from it fail a check.
+    monkeypatch.setattr(
+        "swish.pricer.price.check_shares", lambda *_: [PricingCheck("shares sum to one", ("made up",))]
+    )
+    with collecting_report() as report:
+        shown = run("pricer", "update", "--days", "1000")
+    assert f"Run {record.run_id} failed the pricing checks: shares sum to one." in shown
+    assert report.partial and report.message == (
+        f"1 snapshot read, 0 runs priced; failed the pricing checks: {record.run_id} (shares sum to one)"
+    )
+    # A quiet minute leaves nothing.
+    with collecting_report() as quiet:
+        assert run("pricer", "update", "--days", "1000") == ""
+    assert (quiet.rows, quiet.message, quiet.partial) == (None, None, False)

@@ -37,6 +37,7 @@ __all__ = [
     "read_consensus",
     "read_odds",
     "read_run",
+    "reference_snapshots",
     "register_pricer",
     "slot_snapshots",
     "snapshots",
@@ -116,6 +117,12 @@ def slot_snapshots(db: duckdb.DuckDBPyConnection, game_id: str, slot_at: datetim
     return _ids(db, queries.SLOT_SNAPSHOTS, [game_id, slot_at])
 
 
+def reference_snapshots(db: duckdb.DuckDBPyConnection, game_id: str, slot_at: datetime) -> list[int]:
+    """A game's snapshots whose pricing decides the flags of a run priced at a time: of each market
+    set, the first pull made for that time or after it, a close only where made for it."""
+    return _ids(db, queries.REFERENCE_SNAPSHOTS, [game_id, slot_at, slot_at])
+
+
 def closing_snapshots(db: duckdb.DuckDBPyConnection, game_id: str) -> list[int]:
     return _ids(db, queries.CLOSING_SNAPSHOTS, [game_id])
 
@@ -124,8 +131,9 @@ def snapshots_from(db: duckdb.DuckDBPyConnection, game_id: str, since: datetime)
     return _ids(db, queries.SNAPSHOTS_FROM, [game_id, since])
 
 
-def without_consensus(db: duckdb.DuckDBPyConnection, since: datetime) -> list[int]:
-    return _ids(db, queries.WITHOUT_CONSENSUS, [since])
+def without_consensus(db: duckdb.DuckDBPyConnection, since: datetime | None) -> list[int]:
+    """The snapshots with prices not read yet, taken since a time, or of any age where it is None."""
+    return _ids(db, queries.WITHOUT_CONSENSUS, [since, since])
 
 
 def read_consensus(db: duckdb.DuckDBPyConnection, snapshot_ids: Iterable[int]) -> list[ConsensusRow]:

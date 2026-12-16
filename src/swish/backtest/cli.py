@@ -3721,6 +3721,12 @@ def _closing_lines(gate: Gate) -> None:
             f"{f'{weight.low:+.2f} to {weight.high:+.2f}':>18}{weight.blend:>7.2f}{mark}"
         )
     typer.echo("  * the model's weight is clearly above zero.")
+    if gate.thin:
+        thin = ", ".join(f"{count:,} {market_key}" for market_key, count in gate.thin.items())
+        typer.echo(
+            "  Thin closes, fewer than 3 books posting both sides, left out above and scored only stage 2\n"
+            f"  against stage 1: {thin}."
+        )
 
 
 def _season_of(day: date) -> int:

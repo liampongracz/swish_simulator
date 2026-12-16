@@ -49,6 +49,22 @@ SLOT_SNAPSHOTS = """
     ORDER BY snapshot_id
 """
 
+# The snapshots whose pricing decides a run's flags: of each market set, the first pull with prices
+# made for the run's pricing time or after it. A pull is the snapshots made for one time, as the calls
+# of one props pull are. Where the pull made for the time itself is missing or was fetched late, as
+# the game lines are on a tip off the 15-minute grid, the next one stands in. A close stands in only
+# when it was made for the time itself: a snapshot is labelled the close once the game has started,
+# so a close found as a stand-in would decide flags after the fact.
+REFERENCE_SNAPSHOTS = """
+    SELECT snapshot_id
+    FROM market.odds_snapshots
+    WHERE game_id = ? AND prices > 0 AND coalesce(slot_at, snapshot_at) >= ?
+        AND (snapshot_label <> 'closing' OR slot_at = ?)
+    QUALIFY coalesce(slot_at, snapshot_at)
+        = min(coalesce(slot_at, snapshot_at)) OVER (PARTITION BY market_set)
+    ORDER BY snapshot_id
+"""
+
 # A game's newest snapshots of each market set taken at or before a time, with prices: what a run made
 # at no slot of its own, such as a news run, is priced against. The snapshots of one pull share its
 # slot.
@@ -85,11 +101,11 @@ SNAPSHOTS_FROM = """
     ORDER BY snapshot_at, snapshot_id
 """
 
-# The snapshots with prices and no consensus yet, taken from a time on.
+# The snapshots with prices the pricer hasn't read, taken from a time on, or of any age.
 WITHOUT_CONSENSUS = """
     SELECT snapshots.snapshot_id
     FROM market.odds_snapshots AS snapshots
-    WHERE snapshots.prices > 0 AND snapshots.snapshot_at >= ?
+    WHERE snapshots.prices > 0 AND (CAST(? AS TIMESTAMPTZ) IS NULL OR snapshots.snapshot_at >= ?)
         AND NOT EXISTS (
             SELECT 1 FROM market.consensus_reads AS reads WHERE reads.snapshot_id = snapshots.snapshot_id
         )

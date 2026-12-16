@@ -6,19 +6,20 @@ The design is in the Pricer tab, under "When it runs", and the Backtest and scor
 ``price_run`` is the last step of a projection run, and the backtest calls it too:
 
 1. The run's row goes in output.projection_runs, from its record.
-2. **Which snapshots.** A morning or afternoon run is priced against the snapshots made
-   ``price_lag_minutes`` after its cutoff, and that pricing decides its flags. The snapshots made for
-   the cutoff itself are priced beside them for comparison, as ``scoring_only``. A pre-tip run is
-   priced against the snapshots made for its cutoff, and a run made at no slot, such as a news run,
+2. **Which snapshots.** A morning or afternoon run is priced against the pull of each market set
+   made ``price_lag_minutes`` after its cutoff, or the first after it where that pull is missing or
+   late, and that pricing decides its flags. The snapshots made for the cutoff itself are priced
+   beside them for comparison, as ``scoring_only``, and so is any other made before the lag is up. A
+   pre-tip run is priced the same way at its cutoff, and a run made at no slot, such as a news run,
    against each market set's newest snapshot at or before its cutoff. A what-if run is priced against
    the snapshots of the run it is compared with. Where the game has a close, the run is priced
-   against it too: for a backtest run only for scoring.
+   against it too, only for scoring: the close is labelled once the game has started.
 3. **Summaries.** Part 1 (``swish.pricer.summarize``) on the simulated games, with the lines every
    snapshot posts, checked (``swish.pricer.checks``) with the market's view. A pricing that fails a
    check is logged and nothing of it is written, market.consensus included.
 4. **Edges.** Part 3 (``swish.pricer.compare``) for each snapshot. A pre-tip run whose starters
-   weren't confirmed at its cutoff holds its flags back. A stage 1 run flags no prop, and nor does a
-   run with no props pulled at its time.
+   weren't confirmed at its cutoff holds its flags back, and so does a what-if run compared with one.
+   A stage 1 run flags no prop, and nor does a run with no props read at its time.
 
 ``reprice`` is part 3 again for a stored run and later snapshots, from the simulated games kept in
 its folder: nothing is simulated (build step P4). A snapshot after the one the run was priced against
@@ -29,7 +30,7 @@ against it.
 
 import logging
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 
@@ -46,7 +47,7 @@ from swish.pricer.store import MarketData, Snapshot
 from swish.pricer.summarize import priced_lines, projections
 from swish.simulator.files import read_simulations
 from swish.simulator.output import Simulations
-from swish.simulator.record import BACKTEST, BASELINE, RunRecord
+from swish.simulator.record import BASELINE, RunRecord
 
 __all__ = [
     "LAGGED",
@@ -102,9 +103,12 @@ def build_consensus(
     config: PricerSettings,
     code_commit: str | None,
     batch: int = 200,
+    progress: Callable[[int, int], None] | None = None,
 ) -> DropReport:
-    """Read some snapshots' market and write it to market.consensus, a batch of snapshots at a time.
-    Raises PricerError where a book's no-vig probabilities don't sum to one."""
+    """Read some snapshots' market and write it to market.consensus, a batch of snapshots at a time,
+    each batch kept as it is done, so a read that stops part way can be taken up again. ``progress``
+    is told how many are done of how many after each batch. Raises PricerError where a book's no-vig
+    probabilities don't sum to one."""
     report = DropReport()
     for start in range(0, len(snapshot_ids), batch):
         some = list(snapshot_ids[start : start + batch])
@@ -116,6 +120,8 @@ def build_consensus(
             )
         store.write_consensus(db, some, read.rows, code_commit)
         report.merge(read.report)
+        if progress is not None:
+            progress(start + len(some), len(snapshot_ids))
     return report
 
 
@@ -129,12 +135,16 @@ def _posted(quotes: Iterable[Quote]) -> dict[tuple[str, int | None], list[float 
 
 @dataclass(frozen=True)
 class _Snapshots:
-    """A run's snapshots: those made for its cutoff, for its pricing time, and its close."""
+    """A run's snapshots: those made for its cutoff, those that decide its flags, its close and any
+    later ones; the run whose cutoff they were chosen by (a what-if run's is the run it is compared
+    with); and the time before which no snapshot decides a flag."""
 
     cutoff: list[int]
     reference: list[int]
     closing: list[int]
     later: list[int]
+    timed_by: RunRecord
+    slot: datetime
 
     @property
     def every(self) -> list[int]:
@@ -149,6 +159,11 @@ def _held(
     has_props: bool,
     starters_unconfirmed: bool,
 ) -> Held:
+    """How a run's pricing against one snapshot is held. The snapshots that decide the flags are
+    priced as they are. Any other is priced for scoring alone when it was made before the run's
+    pricing time, before the market has had the time the run waits for, or is a close, which is
+    labelled only once the game has started. The rest are compared with the snapshots that decided
+    the flags, to see whether the market has moved."""
     if snapshot.snapshot_id in chosen.reference:
         then: Sequence[ConsensusRow] = ()
         scoring_only = False
@@ -156,7 +171,8 @@ def _held(
         then, scoring_only = (), True
     else:
         then = reference.get(snapshot.market_set, [])
-        scoring_only = record.run_type == BACKTEST and snapshot.snapshot_id in chosen.closing
+        made_for = snapshot.slot_at or snapshot.snapshot_at
+        scoring_only = snapshot.snapshot_id in chosen.closing or made_for < chosen.slot
     return Held(
         scoring_only=scoring_only,
         props_scoring_only=record.stage == BASELINE or not has_props,
@@ -202,8 +218,9 @@ def _edges(
     by_set: dict[str, list[ConsensusRow]] = defaultdict(list)
     for row in rows_then:
         by_set[set_of[row.snapshot_id]].append(row)
-    has_props = any(snapshot.market_set == "props" for snapshot in snapshots_then)
-    unconfirmed = _starters_unconfirmed(db, record)
+    # Props the pricer read, not a props snapshot that gave none, as of first baskets alone.
+    has_props = bool(by_set["props"])
+    unconfirmed = _starters_unconfirmed(db, chosen.timed_by)
     edges: dict[int, list[Edge]] = {}
     for snapshot in found:
         held = _held(record, snapshot, chosen, by_set, has_props, unconfirmed)
@@ -213,27 +230,42 @@ def _edges(
     return edges
 
 
-def _chosen(
-    db: duckdb.DuckDBPyConnection,
-    record: RunRecord,
-    config: PricerSettings,
-    seen: frozenset[str] = frozenset(),
-) -> _Snapshots:
-    """The snapshots a run is priced against. A what-if run takes those of the run it is compared
-    with, so the difference comes from the change alone. A run at one of the day's cutoffs takes the
-    snapshots made for its slot. A run made at no slot, such as a news run, takes each market set's
-    newest snapshot at or before its cutoff."""
-    if record.base_run_id is not None and record.base_run_id not in seen | {record.run_id}:
-        base = store.read_run(db, record.base_run_id)
-        if base is not None:
-            return _chosen(db, base, config, seen | {record.run_id})
-    closing = store.closing_snapshots(db, record.game_id)
-    if record.cutoff_label is None:
-        return _Snapshots([], store.latest_snapshots(db, record.game_id, record.cutoff_at), closing, [])
-    slot = reference_slot(record, config)
-    cutoff = store.slot_snapshots(db, record.game_id, record.cutoff_at) if slot != record.cutoff_at else []
-    reference = store.slot_snapshots(db, record.game_id, slot)
-    return _Snapshots(cutoff, reference, closing, [])
+def _timed_by(db: duckdb.DuckDBPyConnection, record: RunRecord) -> RunRecord:
+    """The run whose cutoff a run is priced by: a what-if run's is the run it is compared with,
+    followed back to a run that is compared with none."""
+    seen = {record.run_id}
+    found = record
+    while found.base_run_id is not None and found.base_run_id not in seen:
+        base = store.read_run(db, found.base_run_id)
+        if base is None:
+            break
+        seen.add(base.run_id)
+        found = base
+    return found
+
+
+def _chosen(db: duckdb.DuckDBPyConnection, record: RunRecord, config: PricerSettings) -> _Snapshots:
+    """The snapshots a run is priced against. A run at one of the day's cutoffs is priced against the
+    pull made for its pricing time, of each market set, or the first one after it where that pull is
+    missing or late. A run made at no slot, such as a news run, is priced against each market set's
+    newest snapshot at or before its cutoff. A what-if run takes the snapshots of the run it is
+    compared with, those that run was priced against since included, so the difference comes from
+    the change alone."""
+    timed_by = _timed_by(db, record)
+    game_id, cutoff_at = timed_by.game_id, timed_by.cutoff_at
+    closing = store.closing_snapshots(db, game_id)
+    slot = reference_slot(timed_by, config)
+    if timed_by.cutoff_label is None:
+        chosen = _Snapshots([], store.latest_snapshots(db, game_id, cutoff_at), closing, [], timed_by, slot)
+    else:
+        cutoff = store.slot_snapshots(db, game_id, cutoff_at) if slot != cutoff_at else []
+        reference = store.reference_snapshots(db, game_id, slot)
+        chosen = _Snapshots(cutoff, reference, closing, [], timed_by, slot)
+    if timed_by is not record:
+        taken = set(chosen.every)
+        later = sorted(one for one in store.priced_snapshots(db, timed_by.run_id) if one not in taken)
+        chosen = replace(chosen, later=later)
+    return chosen
 
 
 def price_run(
@@ -320,7 +352,7 @@ def reprice(
         sims = read_simulations(store.sims_folder(paths, record.sims_path))
     data = store.market_data(db)
     chosen = _chosen(db, record, config)
-    chosen = _Snapshots(chosen.cutoff, chosen.reference, chosen.closing, list(snapshot_ids))
+    chosen = replace(chosen, later=list(snapshot_ids))
     asked = sorted(set(snapshot_ids))
     read, found = read_snapshots(db, asked, data, config)
     model = Model(sims)

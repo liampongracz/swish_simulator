@@ -55,7 +55,7 @@ from swish.backtest.draws import Draw
 from swish.backtest.market import Closing
 from swish.backtest.scoring import SEED, Compared
 from swish.models import PlayerLine
-from swish.pricer.blend import fit_weight, weight_test
+from swish.pricer.blend import EDGE, fit_weight, weight_test
 from swish.pricer.milestones import DOUBLE, Milestone
 from swish.pricer.model import MARGIN, TOTAL, Priced, side_of
 from swish.pricer.settle import ABOVE
@@ -95,8 +95,6 @@ COVERAGE_TOLERANCE = 0.03
 BANDS = (0.0, 0.02, 0.1, 0.25, 0.5, 0.75)
 # The reference's pull toward the league's rate, in games.
 PRIOR_GAMES = 10
-# A chance is held this far from 0 and 1 in a log loss.
-_EDGE = 1e-4
 # The statistics a line is scored on, by their names in stage 1's lines, in the real results' order
 # after the seconds.
 STATS = ("points", "rebounds", "assists", "threes", "steals", "blocks", "turnovers")
@@ -125,7 +123,9 @@ class GateRows:
     ``props`` has each date's log losses of the props at the close, by the pair compared
     (``AGAINST_STAGE_1``, ``STAGE_2_CLOSE`` and ``STAGE_1_CLOSE``). ``markets`` has, by market, each
     closing line's date, stage 2's chance of its first side, the market's and whether it won, for
-    the market weight test, and ``pushes`` the lines that pushed, which neither scores."""
+    the market weight test, and ``pushes`` the lines that pushed, which neither scores. ``thin``
+    counts by market the closing lines of a thin market, which only the comparison of stage 2 with
+    stage 1 scores."""
 
     lines: dict[str, Draw] = field(default_factory=lambda: defaultdict(Draw))
     ranged: dict[str, Draw] = field(default_factory=lambda: defaultdict(Draw))
@@ -140,6 +140,7 @@ class GateRows:
         default_factory=lambda: defaultdict(list)
     )
     pushes: Counter[str] = field(default_factory=Counter)
+    thin: Counter[str] = field(default_factory=Counter)
 
 
 def reached(counts: Sequence[float | None]) -> int:
@@ -240,8 +241,14 @@ def real_lines(results: Sequence[tuple]) -> dict[int, dict[str, float]]:
 
 
 def _chance(model: Priced, closing: Closing) -> float | None:
+    """A stage's chance of a closing line given no push, held half a simulated game from 0 and 1: a
+    side none of a hundred games won has a chance of 1 in 200, not none, so one game the other way
+    costs a log loss of 5.3 and not 9.2."""
     shares = model.shares(closing.market, closing.player_id, closing.outcome, closing.line)
-    return None if shares is None else shares.no_push
+    if shares is None or not shares.decided:
+        return None
+    edge = 0.5 / shares.decided
+    return min(max(shares.wins / shares.decided, edge), 1 - edge)
 
 
 def add_closing(
@@ -256,7 +263,11 @@ def add_closing(
     """Add one game's closing lines: each game line and each prop of a player who played (``players``,
     as ``real_lines`` gives them), settled on what happened. Stage 2's chance of each and the
     market's go to the market weight test, and where stage 1 prices a prop too, the log losses of
-    both stages and the closing line's go to the gate. A line that pushed is counted and left out."""
+    both stages and the closing line's go to the gate. A line that pushed is counted and left out.
+
+    A thin market's chance is fewer than three books', often one shaded book's, and is no measure of
+    the market: its line is scored for stage 2 against stage 1 alone, both stages being held to the
+    same line, and it is counted and left out of the closing line's losses and the weight test."""
     real = {} if margin_total is None else {MARGIN: margin_total[0], TOTAL: margin_total[1]}
     for one in closing:
         market = one.market
@@ -274,14 +285,18 @@ def add_closing(
             rows.pushes[market.market_key] += 1
             continue
         won = value > at if side == ABOVE else value < at
-        rows.markets[market.market_key].append((day, second, one.chance, won))
+        if one.is_thin:
+            rows.thin[market.market_key] += 1
+        else:
+            rows.markets[market.market_key].append((day, second, one.chance, won))
         first = _chance(stage_1, one) if stage_1 is not None and market.is_player else None
         if first is None:
             continue
         losses = _log_loss(second, won), _log_loss(first, won), _log_loss(one.chance, won)
         rows.props[AGAINST_STAGE_1].add_losses(day, losses[0], losses[1])
-        rows.props[STAGE_2_CLOSE].add_losses(day, losses[0], losses[2])
-        rows.props[STAGE_1_CLOSE].add_losses(day, losses[1], losses[2])
+        if not one.is_thin:
+            rows.props[STAGE_2_CLOSE].add_losses(day, losses[0], losses[2])
+            rows.props[STAGE_1_CLOSE].add_losses(day, losses[1], losses[2])
 
 
 @dataclass(frozen=True)
@@ -374,13 +389,14 @@ def weighed(
 @dataclass(frozen=True)
 class Gate:
     """The gate's verdicts in order, the two milestones scored, the props' log losses against the
-    closing line's by stage (``STAGE_2_CLOSE`` and ``STAGE_1_CLOSE``), and the market weight test
-    by market."""
+    closing line's by stage (``STAGE_2_CLOSE`` and ``STAGE_1_CLOSE``), the market weight test
+    by market, and the closing lines of thin markets left out of both, by market."""
 
     verdicts: tuple[Verdict, ...]
     milestones: dict[str, Milestones]
     closing: dict[str, Compared] = field(default_factory=dict)
     weights: dict[str, Weighed] = field(default_factory=dict)
+    thin: dict[str, int] = field(default_factory=dict)
 
     @property
     def status(self) -> str:
@@ -417,7 +433,7 @@ def _no_worse_verdict(what: str, compared: Compared | None, places: int) -> Verd
 
 
 def _log_loss(chance: float, happened: bool) -> float:
-    held = min(max(chance, _EDGE), 1 - _EDGE)
+    held = min(max(chance, EDGE), 1 - EDGE)
     return -math.log(held if happened else 1 - held)
 
 
@@ -479,4 +495,4 @@ def gate_of(rows: GateRows, coverage: dict[str, tuple[int, int, int]]) -> Gate:
         for market_key, lines in sorted(rows.markets.items())
         if (weight := weighed(lines, rows.pushes.get(market_key, 0))) is not None
     }
-    return Gate(tuple(verdicts), milestones, closing, weights)
+    return Gate(tuple(verdicts), milestones, closing, weights, dict(sorted(rows.thin.items())))

@@ -173,7 +173,8 @@ CLOSING_GAME_SNAPSHOTS = """
 # for each game line and standard prop, the first side (home, over or yes) at the market's line,
 # with the market's chance of it both ways the vig is taken off. A one-sided market is left out, as
 # its chance still has the vig in, and so is a close taken more than 10 minutes before the start.
-# Where a game has more than one closing snapshot of a market set the newest is read.
+# A close pulled in several calls is several closing snapshots made for one time, and every one of
+# them is read; where a game has closes of a market set made for different times, the newest.
 CLOSING_CONSENSUS = """
     SELECT snapshots.game_id, consensus.snapshot_id, consensus.market_key, consensus.player_id,
         consensus.outcome, consensus.line, consensus.market_prob, consensus.market_prob_power,
@@ -187,9 +188,10 @@ CLOSING_CONSENSUS = """
         AND markets.collect_group IN ('game_lines', 'props_standard')
         AND consensus.outcome IN ('home', 'over', 'yes')
         AND NOT consensus.is_one_sided
-    QUALIFY snapshots.snapshot_at = max(snapshots.snapshot_at) OVER (
-        PARTITION BY snapshots.game_id, snapshots.market_set
-    )
+    QUALIFY coalesce(snapshots.slot_at, snapshots.snapshot_at)
+        = max(coalesce(snapshots.slot_at, snapshots.snapshot_at)) OVER (
+            PARTITION BY snapshots.game_id, snapshots.market_set
+        )
     ORDER BY snapshots.game_id, consensus.market_key, consensus.player_id
 """
 

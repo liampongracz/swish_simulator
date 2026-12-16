@@ -43,3 +43,22 @@ def test_the_market_weight_test_sees_a_model_that_knows_something() -> None:
     model, market, won = results(0.5)
     market_weight, model_weight = weight_test(model, market, won)
     assert model_weight == pytest.approx(0.5, abs=0.08) and market_weight == pytest.approx(0.5, abs=0.08)
+
+
+@pytest.mark.parametrize("case", ["every line won", "split perfectly"])
+def test_the_market_weight_test_stays_finite_where_the_results_leave_the_fit_nothing_to_stop_it(
+    case: str,
+) -> None:
+    random = np.random.default_rng(3)
+    market = random.uniform(0.3, 0.7, 30)
+    model = random.uniform(0.2, 0.8, 30)
+    # Every line won, or exactly the lines the model liked more than the market.
+    won = np.ones(30, dtype=bool) if case == "every line won" else model > market
+    with np.errstate(all="raise"):
+        market_weight, model_weight = weight_test(model, market, won)
+    assert abs(market_weight) < 10 and abs(model_weight) < 10
+
+
+def test_a_chance_at_the_end_is_held_off_it_before_its_log_odds_are_taken() -> None:
+    assert logit(0.0) == pytest.approx(logit(1e-4)) and np.isfinite(logit(1.0))
+    assert log_loss([0.0], [True]) == pytest.approx(-np.log(1e-4))

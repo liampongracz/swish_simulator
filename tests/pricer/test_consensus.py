@@ -1,6 +1,8 @@
 """Reading the market: cleaning, both vig methods, the line, the median, and thin and one-sided
 markets."""
 
+import math
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import numpy as np
@@ -262,3 +264,18 @@ def test_the_line_is_chosen_among_the_books_posting_both_sides() -> None:
     found = read(prices)
     over = row_of(found, "player_points", "over", 101)
     assert (over.line, over.n_books, over.is_one_sided) == (24.5, 3, False)
+
+
+def test_a_price_without_a_line_where_its_market_is_settled_at_one_is_a_bad_price() -> None:
+    good = two_sided("spreads", -3.5, -110, -110, US_BOOKS[:3])
+    broken = [
+        replace(one, line=line)
+        for one, line in zip(
+            two_sided("spreads", -3.5, -110, -110, US_BOOKS[3:5]),
+            (None, None, math.nan, math.nan),
+            strict=True,
+        )
+    ]
+    found = read([*good, *broken])
+    assert found.report.by_reason() == {"bad_price": 4}
+    assert row_of(found, "spreads", "home").line == -3.5 and row_of(found, "spreads", "home").n_books == 3
