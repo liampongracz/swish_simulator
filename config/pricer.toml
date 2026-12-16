@@ -1,0 +1,75 @@
+# The pricer's settings. The design is in the Pricer tab, and what was chosen is in
+# docs/decisions/2026-12-16-the-pricer.md. The thresholds are the design's first guesses: each is
+# fixed before a backtest run and changed only on its evidence. A probability is a share of one, so
+# 0.03 is 3 percentage points.
+
+# Reading the market. A book's market is dropped when its last update is more than this many minutes
+# older than the snapshot.
+stale_minutes = 15
+
+# How many times a book marked sharp in market.books (Pinnacle) counts in the median of the market
+# probability. Build step P5 compares 1 and 2: `swish backtest market-reference`.
+sharp_weight = 1.0
+
+# A morning or afternoon run is priced against the snapshot made this many minutes after its cutoff,
+# and that pricing decides its flags (docs/decisions/2026-11-30-the-cutoff-and-the-price.md).
+price_lag_minutes = 15
+
+# A game line is priced at every half point within this many points of the market's line, or of the
+# model's fair line when there are no odds. A line outside the range is priced from the stored
+# simulations when a book posts it.
+line_range = 6.0
+
+# Two peaks: a player's statistic is marked when one uncertain teammate's availability moves its
+# average by more than this many of its standard deviations. A teammate is uncertain when he is in
+# uniform in more than uncertain_from and less than uncertain_to of the simulated games, and each
+# side of the split needs bimodal_min_games of the player's own games.
+bimodal_shift = 0.5
+uncertain_from = 0.05
+uncertain_to = 0.95
+bimodal_min_games = 100
+
+# The thresholds of the game lines: moneylines, spreads and totals.
+#
+#   max_vig               a book's market is dropped when its margin is above this
+#   min_books             with fewer books than this at the market's line the market is thin
+#   vig_method            proportional or power: the market probability a moneyline's edge is measured
+#                         against. Spreads and totals are always priced in proportion
+#   flag_edge             a bet is flagged when the model's chance beats the best price's break-even
+#                         by this much
+#   flag_sampling_errors  and by more than this many sampling errors of the model's chance
+#   large_gap             an edge above this holds the flag back
+#   off_market_gap        a best price this much better than the market is marked off-market
+#   moved_prob            the market has moved when its probability has moved more than this since
+#                         the snapshot the run was priced against
+#   moved_line            or its line this many points or more. Game lines move in half points, so 2.0
+#                         is the design's "more than 1.5 points"
+[game_lines]
+max_vig = 0.12
+min_books = 3
+vig_method = "proportional"
+flag_edge = 0.03
+flag_sampling_errors = 3.0
+large_gap = 0.08
+off_market_gap = 0.03
+moved_prob = 0.03
+moved_line = 2.0
+
+# The thresholds of the player props, the design's own copy. Books charge more on props, and a prop
+# has moved when its line has changed by a point or more. Both vig methods are stored for every prop.
+[props]
+max_vig = 0.15
+min_books = 3
+vig_method = "proportional"
+flag_edge = 0.03
+flag_sampling_errors = 3.0
+large_gap = 0.08
+off_market_gap = 0.03
+moved_prob = 0.03
+moved_line = 1.0
+
+# The blend's weight on the model for each market key: logit(blend) = w * logit(model) + (1 - w) *
+# logit(market). A market without a weight gets no blend, and flags always come from the model's own
+# chance. The weights come from the backtest's market weight test (`swish backtest simulator`
+# prints them), and none is fitted yet.
+[blend]
