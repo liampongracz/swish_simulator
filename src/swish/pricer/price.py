@@ -8,12 +8,14 @@ The design is in the Pricer tab, under "When it runs", and the Backtest and scor
 1. The run's row goes in output.projection_runs, from its record.
 2. **Which snapshots.** A morning or afternoon run is priced against the snapshots made
    ``price_lag_minutes`` after its cutoff, and that pricing decides its flags. The snapshots made for
-   the cutoff itself are priced beside them for comparison, as ``scoring_only``. Any other run is
-   priced against the snapshots made for its cutoff. Where the game has a close, the run is priced
+   the cutoff itself are priced beside them for comparison, as ``scoring_only``. A pre-tip run is
+   priced against the snapshots made for its cutoff, and a run made at no slot, such as a news run,
+   against each market set's newest snapshot at or before its cutoff. A what-if run is priced against
+   the snapshots of the run it is compared with. Where the game has a close, the run is priced
    against it too: for a backtest run only for scoring.
 3. **Summaries.** Part 1 (``swish.pricer.summarize``) on the simulated games, with the lines every
-   snapshot posts, checked (``swish.pricer.checks``). A pricing that fails a check is logged and
-   nothing of it is written.
+   snapshot posts, checked (``swish.pricer.checks``) with the market's view. A pricing that fails a
+   check is logged and nothing of it is written, market.consensus included.
 4. **Edges.** Part 3 (``swish.pricer.compare``) for each snapshot. A pre-tip run whose starters
    weren't confirmed at its cutoff holds its flags back. A stage 1 run flags no prop, and nor does a
    run with no props pulled at its time.
@@ -186,9 +188,16 @@ def _edges(
     snapshots_then = [snapshot for snapshot in found if snapshot.snapshot_id in wanted]
     missing = [snapshot_id for snapshot_id in chosen.reference if snapshot_id not in found_ids]
     if missing:
-        earlier, earlier_found = read_snapshots(db, missing, data, config)
-        rows_then.extend(earlier.rows)
-        snapshots_then.extend(earlier_found)
+        # The market the run was priced against, as it was stored, and read again only where it
+        # never was.
+        kept = store.already_read(db, missing)
+        rows_then.extend(store.read_consensus(db, kept))
+        snapshots_then.extend(store.snapshots(db, kept))
+        unread = [snapshot_id for snapshot_id in missing if snapshot_id not in kept]
+        if unread:
+            earlier, earlier_found = read_snapshots(db, unread, data, config)
+            rows_then.extend(earlier.rows)
+            snapshots_then.extend(earlier_found)
     set_of = {snapshot.snapshot_id: snapshot.market_set for snapshot in snapshots_then}
     by_set: dict[str, list[ConsensusRow]] = defaultdict(list)
     for row in rows_then:
@@ -204,11 +213,27 @@ def _edges(
     return edges
 
 
-def _chosen(db: duckdb.DuckDBPyConnection, record: RunRecord, config: PricerSettings) -> _Snapshots:
+def _chosen(
+    db: duckdb.DuckDBPyConnection,
+    record: RunRecord,
+    config: PricerSettings,
+    seen: frozenset[str] = frozenset(),
+) -> _Snapshots:
+    """The snapshots a run is priced against. A what-if run takes those of the run it is compared
+    with, so the difference comes from the change alone. A run at one of the day's cutoffs takes the
+    snapshots made for its slot. A run made at no slot, such as a news run, takes each market set's
+    newest snapshot at or before its cutoff."""
+    if record.base_run_id is not None and record.base_run_id not in seen | {record.run_id}:
+        base = store.read_run(db, record.base_run_id)
+        if base is not None:
+            return _chosen(db, base, config, seen | {record.run_id})
+    closing = store.closing_snapshots(db, record.game_id)
+    if record.cutoff_label is None:
+        return _Snapshots([], store.latest_snapshots(db, record.game_id, record.cutoff_at), closing, [])
     slot = reference_slot(record, config)
     cutoff = store.slot_snapshots(db, record.game_id, record.cutoff_at) if slot != record.cutoff_at else []
     reference = store.slot_snapshots(db, record.game_id, slot)
-    return _Snapshots(cutoff, reference, store.closing_snapshots(db, record.game_id), [])
+    return _Snapshots(cutoff, reference, closing, [])
 
 
 def price_run(
@@ -233,7 +258,6 @@ def price_run(
     data = store.market_data(db)
     chosen = _chosen(db, record, config)
     read, found = read_snapshots(db, chosen.every, data, config)
-    _keep_consensus(db, read, found, code_commit)
     model = Model(sims)
     rows = projections(model, data.markets, config)
     lines = priced_lines(model, data.markets.values(), _posted(read.quotes), config, only_posted)
@@ -245,6 +269,7 @@ def price_run(
                 "Run %s fails the pricing check %s: %s", record.run_id, one.name, ", ".join(one.broken[:5])
             )
         return priced
+    _keep_consensus(db, read, found, code_commit)
     store.write_projections(db, record.run_id, rows)
     store.write_market_projections(db, record.run_id, lines)
     priced.projections, priced.lines = len(rows), len(lines)
@@ -261,8 +286,8 @@ def _with_pricer(record: RunRecord, version: str) -> RunRecord:
 def _keep_consensus(
     db: duckdb.DuckDBPyConnection, read: Read, found: Sequence[Snapshot], code_commit: str | None
 ) -> None:
-    """Write the consensus of the snapshots that have none yet."""
-    held = {row.snapshot_id for row in store.read_consensus(db, [one.snapshot_id for one in found])}
+    """Write the consensus of the snapshots not read yet, once their checks have passed."""
+    held = store.already_read(db, [one.snapshot_id for one in found])
     missing = [one.snapshot_id for one in found if one.snapshot_id not in held]
     if missing:
         store.write_consensus(
@@ -298,13 +323,15 @@ def reprice(
     chosen = _Snapshots(chosen.cutoff, chosen.reference, chosen.closing, list(snapshot_ids))
     asked = sorted(set(snapshot_ids))
     read, found = read_snapshots(db, asked, data, config)
-    _keep_consensus(db, read, found, code_commit)
     model = Model(sims)
     # A line posted now that the run hasn't priced is priced from the stored games.
     lines = priced_lines(model, data.markets.values(), _posted(read.quotes), config, only_posted=True)
-    priced.failed = failed(check_shares(lines, data.markets))
+    priced.failed = failed([*check_shares(lines, data.markets), *check_market(read.quotes)])
     if priced.failed:
+        for one in priced.failed:
+            log.error("Run %s fails the pricing check %s: %s", run_id, one.name, ", ".join(one.broken[:5]))
         return priced
+    _keep_consensus(db, read, found, code_commit)
     store.write_market_projections(db, run_id, lines, replace=False)
     for snapshot_id, edges in _edges(db, record, model, read, found, chosen, data, config).items():
         store.write_edges(db, run_id, [snapshot_id], edges, now, code_commit)
@@ -330,11 +357,13 @@ def update(
     now: datetime,
     code_commit: str | None = None,
 ) -> Updated:
-    """Read every snapshot taken since a time that has no consensus yet, then price the newest live
-    run of each of their games against the ones taken at or after its cutoff."""
+    """Read every snapshot taken since a time that hasn't been read yet, then price the newest live
+    run of each of their games against the ones taken at or after its cutoff that gave a market. A
+    snapshot is read once, whether or not it gave one."""
     data = store.market_data(db)
     new = store.without_consensus(db, since)
     updated = Updated(len(new), build_consensus(db, new, data, config, code_commit))
+    priced_at = store.with_consensus(db, new)
     by_game: dict[str, list[Snapshot]] = defaultdict(list)
     for snapshot in store.snapshots(db, new):
         by_game[snapshot.game_id].append(snapshot)
@@ -343,10 +372,13 @@ def update(
         if record is None:
             continue
         done = store.priced_snapshots(db, run_id)
+        # A snapshot that gave no market, as of first baskets alone, has nothing to price.
         asked = [
             one.snapshot_id
             for one in by_game[game_id]
-            if one.snapshot_at >= record.cutoff_at and one.snapshot_id not in done
+            if one.snapshot_at >= record.cutoff_at
+            and one.snapshot_id not in done
+            and one.snapshot_id in priced_at
         ]
         if asked:
             updated.priced.append(reprice(db, paths, config, run_id, asked, now, code_commit))

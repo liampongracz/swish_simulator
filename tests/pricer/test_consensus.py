@@ -203,3 +203,62 @@ def test_each_line_of_an_alternate_market_is_its_own_row() -> None:
         ("player_rebounds_alternate", 9.5, "over"),
         ("player_rebounds_alternate", 9.5, "under"),
     ]
+
+
+def milestone_prices() -> list[Price]:
+    """Seven books post the yes alone, and one posts both sides."""
+    yes_alone = [
+        price(book, "player_double_double", "yes", None, american_price, player_id=101)
+        for book, american_price in zip(US_BOOKS[:7], (1380, 1100, 1000, 920, 900, 1000, 1100), strict=True)
+    ]
+    return [*yes_alone, *both_ways(750, -3000)]
+
+
+def both_ways(yes: int, no: int) -> list[Price]:
+    """Hard Rock Bet posting the double-double both ways."""
+    return [
+        price(US_BOOKS[7], "player_double_double", outcome, None, american_price, player_id=101)
+        for outcome, american_price in (("yes", yes), ("no", no))
+    ]
+
+
+def test_a_book_posting_both_sides_makes_the_market_and_one_side_alone_stays_on_offer() -> None:
+    found = read(milestone_prices())
+    yes = row_of(found, "player_double_double", "yes", 101)
+    # The one book posting both sides, with its vig taken off: a market of one book, and thin.
+    assert (yes.n_books, yes.is_thin, yes.is_one_sided) == (1, True, False)
+    assert yes.market_prob == pytest.approx((1 / 8.5) / (1 / 8.5 + 30 / 31))
+    # Nothing is dropped: the seven prices of the yes alone are kept for the best price.
+    assert found.report.by_reason() == {} and len(found.quotes) == 8
+    assert sum(not quote.two_sided for quote in found.quotes) == 7
+
+
+def test_a_book_posting_both_sides_dropped_for_its_vig_leaves_a_one_sided_market() -> None:
+    prices = [*milestone_prices()[:7], *both_ways(300, -3000)]
+    found = read(prices)
+    yes = row_of(found, "player_double_double", "yes", 101)
+    assert found.report.by_reason() == {"vig_above_cap": 2}
+    assert (yes.n_books, yes.is_one_sided) == (7, True)
+    assert yes.market_prob == pytest.approx(1 / 11)
+
+
+def test_a_game_line_with_one_side_alone_is_dropped_wherever_it_is() -> None:
+    prices = [
+        *two_sided("totals", 225.5, -110, -110, US_BOOKS[:3]),
+        # Alone at a line no other book posts.
+        price(US_BOOKS[3], "totals", "over", 240.5, 500),
+    ]
+    found = read(prices)
+    assert found.report.by_reason() == {"missing_side": 1}
+    assert {quote.line for quote in found.quotes} == {225.5}
+
+
+def test_the_line_is_chosen_among_the_books_posting_both_sides() -> None:
+    prices = [
+        *two_sided("player_points", 24.5, -110, -110, US_BOOKS[:3], player_id=101),
+        # Four books post the over alone a point higher.
+        *(price(book, "player_points", "over", 25.5, 120, player_id=101) for book in US_BOOKS[3:7]),
+    ]
+    found = read(prices)
+    over = row_of(found, "player_points", "over", 101)
+    assert (over.line, over.n_books, over.is_one_sided) == (24.5, 3, False)

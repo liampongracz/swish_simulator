@@ -39,6 +39,20 @@ def test_a_decimal_price_in_american_odds(decimal: float, american: int) -> None
     assert american_of(decimal) == american
 
 
+def test_a_sure_thing_has_no_fair_price() -> None:
+    assert Shares(10, 0, 0).fair_american is None and Shares(10, 0, 0).fair_decimal == 1.0
+    with pytest.raises(ValueError, match="no American odds"):
+        american_of(1.0)
+
+
+def test_a_count_never_below_zero_has_no_line_below_a_half() -> None:
+    # A player who never made a three: the over at 0.5 never wins, and -0.5 is no line.
+    assert fair_line(Distribution(np.zeros(100))) == 0.5
+    assert fair_line(Distribution(np.array([0, 0, 0, 1]))) == 0.5
+    # A margin can be below zero.
+    assert fair_line(Distribution(np.array([-3, -2, -1, 0]))) == -1.5
+
+
 def test_the_game_markets_settle_on_the_margin_and_the_total() -> None:
     # Margins of -7, -1, 3, 5, 5 and 12. The totals are 219 where the margin is odd and 220 where it
     # is even.

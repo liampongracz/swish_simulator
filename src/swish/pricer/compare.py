@@ -9,7 +9,9 @@ For each side of each market line in a snapshot's consensus:
 - **Best price.** Every clean price of a bettable book for the side, at whatever line it posts, is
   valued with the model's own shares at that line: the expected profit of one unit is the win share
   times the price's profit, less the loss share. The highest is the best price, so a spread of -5 at
-  even money can beat -4.5 at -108.
+  even money can beat -4.5 at -108. Each line of an alternate market is a market of its own, and is
+  shopped only at its line. A book's one-sided price of a prop counts here, though it can't count in
+  the market's probability.
 - **Off the market.** The best price is marked when its break-even is more than ``off_market_gap``
   below the market probability, moved to the best price's line by the model's own difference
   between the two lines. Such a price is usually stale or a mistake.
@@ -163,6 +165,9 @@ def _best(
         if book is None or not book.is_bettable or row.outcome not in quote.prices:
             continue
         line = quote.line_of(row.outcome, market)
+        # Each alternate line is a market of its own: it is shopped only at its line.
+        if market.is_alternate and line != row.line:
+            continue
         shares = model.shares(market, row.player_id, row.outcome, line)
         if shares is None or shares.no_push is None:
             continue

@@ -12,6 +12,7 @@ import pytest
 from swish.common import Paths
 from swish.db import visit
 from swish.pricer import store
+from swish.pricer.checks import PricingCheck
 from swish.pricer.compare import MARKET_MOVED, SCORING_ONLY
 from swish.pricer.consensus import Price
 from swish.pricer.model import Model
@@ -22,13 +23,16 @@ from swish.simulator.record import RunRecord
 from tests.helpers import seeded_database
 from tests.pricer.helpers import (
     AWAY_PLAYERS,
+    AWAY_TEAM,
     CONFIG,
     CUTOFF,
     GAME_ID,
     HOME_PLAYERS,
+    HOME_TEAM,
     MARKETS,
     US_BOOKS,
     played,
+    price,
     stage_one,
     two_sided,
     write_snapshot,
@@ -200,6 +204,115 @@ def test_a_new_snapshot_is_read_and_the_newest_live_run_priced_against_it(tmp_pa
         assert store.priced_snapshots(db, record.run_id) == {1, 2, 3, 4}
         again = update(db, paths, CONFIG, CUTOFF - timedelta(days=1), NOW)
     assert again.snapshots == 0 and again.priced == []
+
+
+def test_a_snapshot_with_no_market_to_price_is_read_once_and_prices_nothing(tmp_path: Path) -> None:
+    paths = seeded_database(tmp_path)
+    sims = played(400)
+    record = setup(paths, sims, record_of(sims))
+    with visit(paths) as db:
+        price_run(db, paths, CONFIG, sims, record, NOW)
+        # First baskets alone, which the pricer doesn't price.
+        first_baskets = [price(book, "player_first_basket", "yes", None, 900, player_id=101, snapshot_id=5)
+                         for book in US_BOOKS[:3]]  # fmt: skip
+        write_snapshot(db, 5, first_baskets, LATER, "props")
+        done = update(db, paths, CONFIG, CUTOFF - timedelta(days=1), NOW)
+        assert done.snapshots == 2 and store.priced_snapshots(db, record.run_id) == {1, 2, 3, 4}
+        reads = db.execute(
+            "SELECT snapshot_id, consensus_rows FROM market.consensus_reads ORDER BY 1"
+        ).fetchall()
+        assert reads[-1] == (5, 0)
+        # The minute after, there is nothing new to read.
+        again = update(db, paths, CONFIG, CUTOFF - timedelta(days=1), NOW)
+    assert again.snapshots == 0 and again.priced == []
+
+
+def test_the_latest_edges_show_each_market_from_the_newest_snapshot_that_priced_it(tmp_path: Path) -> None:
+    paths = seeded_database(tmp_path)
+    sims = played(400)
+    record = setup(paths, sims, record_of(sims))
+    with visit(paths) as db:
+        db.execute(
+            """
+            INSERT INTO core.games (game_id, season, season_type, is_cup, game_date, home_team_id,
+                away_team_id, is_neutral_site, status, schedule_known_at, source, source_file_id,
+                parser_version, loaded_at)
+            VALUES (?, 2025, 'regular', false, ?, ?, ?, false, 'scheduled', ?, 'nba_live', 0, 1, ?)
+            """,
+            [GAME_ID, CUTOFF.date(), HOME_TEAM, AWAY_TEAM, CUTOFF, CUTOFF],
+        )
+        price_run(db, paths, CONFIG, sims, record, NOW)
+        # A later call of the same pull of props, with points alone.
+        everyone = props(Model(sims), HOME_PLAYERS[:5] + AWAY_PLAYERS[:5])
+        points = [replace(one, snapshot_id=5) for one in everyone if one.market_key == "player_points"]
+        write_snapshot(db, 5, points, LATER, "props")
+        update(db, paths, CONFIG, CUTOFF - timedelta(days=1), NOW)
+        shown = db.execute(
+            "SELECT market_key, list(DISTINCT snapshot_id) FROM api.latest_edges WHERE game_id = ? "
+            "GROUP BY ALL",
+            [GAME_ID],
+        ).fetchall()
+    assert dict(shown) == {
+        "h2h": [4],
+        "spreads": [4],
+        "totals": [4],
+        "player_points": [5],
+        "player_rebounds": [3],
+        "player_assists": [3],
+        "player_points_rebounds_assists": [3],
+        "player_points_alternate": [3],
+    }
+
+
+def test_a_pricing_that_fails_its_checks_writes_nothing_of_the_market_either(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = seeded_database(tmp_path)
+    sims = played(400)
+    record = setup(paths, sims, record_of(sims))
+
+    def broken(*_: object) -> list[PricingCheck]:
+        return [PricingCheck("made up", ("broken",))]
+
+    monkeypatch.setattr("swish.pricer.price.check_projections", broken)
+    with visit(paths) as db:
+        priced = price_run(db, paths, CONFIG, sims, record, NOW)
+        counts = db.execute(
+            "SELECT (SELECT count(*) FROM market.consensus), (SELECT count(*) FROM market.consensus_reads)"
+        ).fetchone()
+    assert [one.name for one in priced.failed] == ["made up"] and counts == (0, 0)
+
+
+def test_a_news_run_is_priced_against_the_newest_snapshots_at_its_cutoff(tmp_path: Path) -> None:
+    paths = seeded_database(tmp_path)
+    sims = played(400)
+    # Made 20 minutes after the afternoon cutoff, at no slot of its own.
+    news = replace(record_of(sims, label=None), cutoff_at=CUTOFF + timedelta(minutes=20))
+    record = setup(paths, sims, news)
+    with visit(paths) as db:
+        priced = price_run(db, paths, CONFIG, sims, record, NOW)
+    # The newest game lines and props at its cutoff, both from 15 minutes after the afternoon's.
+    assert set(priced.edges) == {2, 3}
+    assert SCORING_ONLY not in priced.edges[2] and SCORING_ONLY not in priced.edges[3]
+    with visit(paths) as db:
+        later = reprice(db, paths, CONFIG, record.run_id, [4], NOW)
+    # Priced again an hour on, it sees the spread move since snapshot 2.
+    assert later.edges[4][MARKET_MOVED] >= 1
+
+
+def test_a_what_if_run_is_priced_against_the_snapshots_of_the_run_it_is_compared_with(tmp_path: Path) -> None:
+    paths = seeded_database(tmp_path)
+    sims = played(400)
+    base = setup(paths, sims, record_of(sims))
+    what_if = replace(
+        record_of(sims, label=None, run_type="what_if"), run_id="what_if_test", base_run_id=base.run_id
+    )
+    kept = files.read_record(files.keep(paths, sims, what_if))
+    with visit(paths) as db:
+        first = price_run(db, paths, CONFIG, sims, base, NOW)
+        second = price_run(db, paths, CONFIG, sims, kept, NOW)
+    assert set(second.edges) == set(first.edges) == {1, 2, 3}
+    assert second.edges == first.edges
 
 
 def test_a_stage_1_run_flags_no_prop(tmp_path: Path) -> None:

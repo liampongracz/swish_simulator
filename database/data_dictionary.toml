@@ -781,14 +781,24 @@ snapshot_id = "Snapshot, in market.odds_snapshots"
 market_key = "Market, in market.markets"
 player_id = "Player, for a player market. Null for a game market"
 outcome = "home, away, over, under, yes or no"
-line = "The line most books post for this outcome, a tie going to the one nearer the middle of every book's line. Each posted line of an alternate market has its own row. A spread is from the side of the outcome's team. Null for a moneyline and a yes-or-no prop"
-market_prob = "Median across the books at the line of the probability with the vig removed in proportion, a book marked sharp counting as many times as config/pricer.toml says. On a one-sided row, the median of the books' implied probabilities, with the margin still in it"
+line = "The line most books post both sides at for this outcome, or most books post at all where none posts both, a tie going to the one nearer the middle of their lines. Each posted line of an alternate market has its own row. A spread is from the side of the outcome's team. Null for a moneyline and a yes-or-no prop"
+market_prob = "Median across the books posting both sides at the line of the probability with the vig removed in proportion, a book marked sharp counting as many times as config/pricer.toml says. On a one-sided row, the median of the books' implied probabilities, with the margin still in it"
 market_prob_power = "The same with the power method. Moneylines and player markets only, and null on a one-sided row"
-n_books = "Books counted at the line"
+n_books = "Books counted at the line: those posting both sides, or on a one-sided row those posting this side. A book posting one side beside them isn't counted, though its price is shopped"
 avg_vig = "Average margin of those books: the sum of a book's two implied probabilities less one. Null on a one-sided row"
 is_thin = "Fewer books at the line than config/pricer.toml asks for, three to start with. No bet is flagged from it"
-is_one_sided = "No book posts the other side at this line, so market_prob still holds the books' margin. Never flagged"
+is_one_sided = "No book posts both sides at this line, so market_prob still holds the books' margin. Never flagged"
 code_commit = "Repository commit whose rules read the market. Null where git couldn't say"
+
+[market.consensus_reads]
+about = "One row per odds snapshot the pricer has read into market.consensus. A snapshot of markets the pricer doesn't price, or whose every price was dropped, gives no consensus rows and is read once all the same: `swish pricer update` looks here for what it hasn't read."
+key = ["snapshot_id"]
+
+[market.consensus_reads.columns]
+snapshot_id = "Snapshot, in market.odds_snapshots"
+consensus_rows = "Rows it gave market.consensus"
+read_at = "When it was read"
+code_commit = "Repository commit whose rules read it. Null where git couldn't say"
 
 [model.feature_sets]
 about = "One row per version of the feature definitions. The feature builder adds a row the first time it builds with a registry it hasn't seen, so every cached feature file and every fitted model can be traced to the definitions behind it."
@@ -993,7 +1003,7 @@ stage = "baseline, stint or possession"
 is_newest = "The game's newest live run"
 
 [api.latest_edges]
-about = "The edges of each scheduled game's newest live run, priced against the newest snapshot of each market set it has been priced against. The UI reads it."
+about = "The edges of each scheduled game's newest live run, priced against the newest snapshot of each market it has been priced against. The UI reads it."
 key = ["run_id", "snapshot_id", "market_key", "player_id", "outcome", "line"]
 
 [api.latest_edges.columns]

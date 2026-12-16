@@ -115,8 +115,10 @@ class Shares:
 
     @property
     def fair_american(self) -> int | None:
+        """The fair price in American odds. None where the side never wins, and where it never
+        loses: a sure thing has no price."""
         decimal = self.fair_decimal
-        return None if decimal is None else american_of(decimal)
+        return None if decimal is None or not self.losses else american_of(decimal)
 
     def ev(self, price_decimal: float) -> float:
         """The expected profit of one unit staked at a decimal price: the win share times the profit,
@@ -129,10 +131,14 @@ class Shares:
 
 
 def american_of(decimal: float) -> int:
-    """A decimal price in American odds, rounded to the whole number. Even money is +100."""
+    """A decimal price in American odds, rounded to the whole number. Even money is +100.
+
+    Raises ValueError for a price of 1 or less, which has none."""
+    if decimal <= 1:
+        raise ValueError(f"A decimal price of {decimal} has no American odds.")
     if decimal >= 2:
         return round((decimal - 1) * 100)
-    return round(-100 / (decimal - 1)) if decimal > 1 else -1_000_000
+    return round(-100 / (decimal - 1))
 
 
 class Distribution:
@@ -166,11 +172,14 @@ class Distribution:
 
 def fair_line(distribution: Distribution) -> float | None:
     """The half-point line at which "above" is closest to an even chance. A tie goes to the lower
-    line. None for no games."""
+    line. A number never below zero, as a count, has no line below a half, so a player who never
+    makes a three has a line of 0.5. None for no games."""
     if not distribution.games:
         return None
     low, high = math.floor(distribution.values[0]), math.ceil(distribution.values[-1])
     lines = np.arange(low - 0.5, high + 1.0, 1.0)
+    if distribution.values[0] >= 0:
+        lines = lines[lines >= 0.5]
     above, _, below = distribution.shares_at(lines)
     chance = above / np.maximum(above + below, 1)
     return float(lines[int(np.argmin(np.abs(chance - 0.5)))])

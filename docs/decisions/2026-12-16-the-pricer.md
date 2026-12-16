@@ -6,7 +6,7 @@ something the design doesn't. The thresholds are the design's first guesses, kep
 `config/pricer.toml`, and change only on backtest evidence.
 
 The code is `swish.pricer` (`stats`, `settle`, `model`, `summarize`, `consensus`, `compare`,
-`blend`, `checks`, `price`, `store`, `cli`), migration 0021, the settings `PricerSettings` and
+`blend`, `checks`, `price`, `store`, `cli`), migrations 0021 and 0022, the settings `PricerSettings` and
 `PricingRules` in `swish.common.settings`, the job `price_odds` in `config/jobs.toml`, and in the
 backtest `swish.backtest.market`, `swish.backtest.gate` and `swish.backtest.market_reference`.
 
@@ -16,6 +16,10 @@ backtest `swish.backtest.market`, `swish.backtest.gate` and `swish.backtest.mark
   outcome, and per line of an alternate market. It is the market's view, not a parse of a file, so
   `swish parse rebuild` leaves it alone, and `swish pricer consensus --all` rebuilds it from the
   odds. Each row keeps the commit that wrote it.
+- **market.consensus_reads** has one row per snapshot the pricer has read, with how many consensus
+  rows it gave. A snapshot that gives none, of first baskets alone or with every price dropped, is
+  still read once: the minute's job finds new snapshots here, not in market.consensus (migration
+  0022, after review).
 - **Keys with an empty part.** A game market has no player and a moneyline has no line. DuckDB
   refuses an empty part in a primary key and lets duplicates through a plain unique rule, so
   market.consensus, output.market_projections and output.market_edges have a unique index that
@@ -25,7 +29,8 @@ backtest `swish.backtest.market`, `swish.backtest.gate` and `swish.backtest.mark
   named by a hash of the settings, and listed among the run's model versions.
 - **Views for the UI and the backtest:** `api.closing_lines` (each closing snapshot's prices),
   `api.latest_runs` (the newest live run of each game, and of each cutoff, that passed its checks)
-  and `api.latest_edges` (that run's edges against the newest snapshot of each market set).
+  and `api.latest_edges` (that run's edges against the newest snapshot that priced each market, by
+  market and not by market set, so props pulled in several calls each show from their own newest).
 
 ## Part 1: projections
 
@@ -39,7 +44,8 @@ backtest `swish.backtest.market`, `swish.backtest.gate` and `swish.backtest.mark
   teammate moves its average by more than half its standard deviation, with at least 100 of his
   games on each side.
 - **The fair line** is the half point at which the side is closest to an even chance; between two
-  equally near, the lower.
+  equally near, the lower. A count never goes below 0.5. A side that never loses in the simulated
+  games has no fair price rather than a made-up one.
 - **Which lines are stored.** Game lines at every half point within 6 points of the market's line,
   or of the model's fair line without odds, and every line a book posts. Standard props at every
   posted line and the model's fair line; alternates at the lines posted. A backtest can store the
@@ -48,11 +54,12 @@ backtest `swish.backtest.market`, `swish.backtest.gate` and `swish.backtest.mark
   never wins more often, the percentiles are in order and finite, the margin's mean is the home
   mean less the away mean, the moneyline agrees with the margin, and from stage 2 a team's points
   are its players' means times their chance of playing. A pricing that fails one is logged and
-  nothing of it is written.
+  nothing of it is written, the market's consensus included. A re-pricing checks the market's quotes
+  as well and writes nothing when they fail.
 
 ## Part 2: the market's view
 
-- **Cleaning,** as the design lists it: a missing side of a two-sided market, a price of 1.0 or
+- **Cleaning,** as the design lists it: a game line's book with one side missing, a price of 1.0 or
   less, spreads that don't mirror, a negative vig or one above the cap (12% game lines, 15% props),
   and a book updated more than 15 minutes before the snapshot. Each drop is counted by reason and
   market, and `swish pricer consensus` prints the counts.
@@ -64,8 +71,15 @@ backtest `swish.backtest.market`, `swish.backtest.gate` and `swish.backtest.mark
 - **The median across books** counts each book once and the sharp book (Pinnacle) `sharp_weight`
   times, a weighted median that with whole weights is the median of the values repeated. It starts
   at 1 until step P5 scores 2.
-- **A one-sided line** has the median of the books' own implied chances, the vig still in, is marked
-  `is_one_sided` and is never flagged. A market with fewer than 3 books at its line is `is_thin`.
+- **One side or both (after review).** A prop's book often posts the over or the yes alone. Where
+  any book posts both sides of a line and passes the vig check, the market's chance comes from those
+  books alone, without their vig, and `n_books` counts them; the one-sided prices stay on offer for
+  the best price. One such book makes a thin market, not a one-sided one. The line is chosen among
+  the books posting both sides when there are any. A game line's book posting one side alone is
+  always dropped.
+- **A one-sided line,** where no book posts both sides, has the median of the books' own implied
+  chances, the vig still in, is marked `is_one_sided` and is never flagged. A market with fewer than
+  3 books at its line is `is_thin`.
 
 ## Part 3: the model beside the market
 
@@ -74,10 +88,12 @@ backtest `swish.backtest.market`, `swish.backtest.gate` and `swish.backtest.mark
   `scoring_only`, for comparison (docs/decisions/2026-11-30-the-cutoff-and-the-price.md). A pre-tip
   run is priced at its cutoff. Every run is priced against its close where there is one; a
   backtest's only for scoring. A live snapshot counts for a slot only when it was taken within 5
-  minutes after it.
+  minutes after it. A run made for news, with no slot, is priced against the newest snapshot of each
+  market set at its cutoff, and a what-if run against the snapshots of the run it is compared with
+  (after review).
 - **The best price** is the highest expected profit among the bettable books' clean prices for the
   side, valued with the model's own shares at each book's line, so -5 at even money can beat -4.5 at
-  -108.
+  -108. An alternate line is shopped only at its own line, as each is a market of its own.
 - **Off the market** means the best price's break-even is more than 3 points below the market's
   chance moved to the best price's line by the model's own difference between the two lines.
 - **The flag** is the design's: the model's chance at the best line, given no push, beats the
@@ -100,8 +116,10 @@ backtest `swish.backtest.market`, `swish.backtest.gate` and `swish.backtest.mark
 
 A stored run is priced again against later snapshots from the simulated games kept in its folder,
 with nothing simulated: `swish pricer reprice`, and every minute `swish pricer update` (the
-`price_odds` job, after the parsers), which reads each new snapshot into market.consensus and prices
-the newest live run of each of its games against it. A line posted since is priced and added. On a
+`price_odds` job, after the parsers), which reads each snapshot not yet in market.consensus_reads
+into market.consensus and prices the newest live run of each of its games against those that gave
+it a market. A line posted since is priced and added. The run's earlier snapshots are read back from
+market.consensus, not worked out again from the odds. On a
 made-up game of 10,000 simulated games with a full props snapshot it takes 0.4 seconds, against the
 design's 1.
 

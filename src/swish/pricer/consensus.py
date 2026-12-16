@@ -10,23 +10,27 @@ side is posted. Its line is written from the market's first side (home or over),
 1. **Clean.** A price is left out when its market isn't priced (the first-quarter and first-basket
    markets), or it is a player's and the name matched no player. A quote is dropped when a price is 1
    or less, its book's last update is more than ``stale_minutes`` older than the snapshot, its two
-   lines don't mirror each other, it has one side at a line where another book posts both, or its
-   margin is below zero or above the cap (12 percent for game lines, 15 for props). Every drop is
-   counted by reason in the ``DropReport``.
+   lines don't mirror each other, it is a game line with one side alone, or its margin is below zero
+   or above the cap (12 percent for game lines, 15 for props). Every drop is counted by reason in the
+   ``DropReport``. A prop with one side alone is kept: books post most milestones and many alternate
+   lines that way.
 2. **Remove the vig.** Each price's implied probability is 1 over its decimal price. In proportion,
    each is divided by the two's sum. By the power method, both are raised to the one power that makes
    them sum to one, which takes more of the margin from the long shot.
-3. **Pick the line.** The line the most books post, a tie going to the line nearer the median of
-   every book's line, and a tie in that to the lower line. Each line of an alternate market is a
-   market of its own and is never merged.
-4. **Combine.** The weighted median across the books at that line, a book marked sharp counting
-   ``sharp_weight`` times. The market is thin with fewer than ``min_books`` books.
-5. **One side.** Where no book posts the other side at a line, as for most milestones, the median of
-   the books' implied probabilities stands in, with the margin still in it, and the row is marked
+3. **Pick the line.** The line the most books post both sides at, or the most books post at all
+   where none posts both, a tie going to the line nearer the median of their lines, and a tie in
+   that to the lower line. Each line of an alternate market is a market of its own and is never
+   merged.
+4. **Combine.** The weighted median across the books that post both sides at that line, a book
+   marked sharp counting ``sharp_weight`` times. The market is thin with fewer than ``min_books`` of
+   them, however many books post one side alone beside them: their prices still carry the margin, so
+   one book posting both sides makes a thin market of its own, and no flag.
+5. **One side.** Where no book posts both sides at a line, as for most milestones, the median of the
+   books' implied probabilities stands in, with the margin still in it, and the row is marked
    one-sided.
 
 Clean quotes are kept for the comparison's search for the best price (``swish.pricer.compare``):
-a book at a line other than the market's stays in it.
+a book at a line other than the market's stays in it, and so does a book's one side alone.
 """
 
 import math
@@ -330,14 +334,14 @@ def read_market(
             report.add(STALE, market_key, len(sides))
             continue
         survivors[key] = sides
-    # A line is two-sided where any book posts both sides at it.
-    both = {(key[0], key[2], key[3], key[4]) for key, sides in survivors.items() if len(sides) == 2}
     quotes: list[Quote] = []
     pairs: list[tuple[int, Quote]] = []
     for key, sides in survivors.items():
         snapshot_id, book_key, market_key, player_id, line = key
         market = markets[market_key]
-        if len(sides) == 1 and (snapshot_id, market_key, player_id, line) in both:
+        # A game line is always posted both ways, so one side alone is a broken row. A prop's one
+        # side alone is how books post most milestones and many alternate lines.
+        if len(sides) == 1 and not market.is_player:
             report.add(MISSING_SIDE, market_key)
             continue
         prices_of = {outcome: one.price_decimal for outcome, one in sides.items()}
@@ -400,17 +404,23 @@ def _consensus(
     for (snapshot_id, market_key, player_id), held in sorted(by_market.items(), key=_order):
         market = markets[market_key]
         rules = rules_of(market, config)
-        lines_of = [quote.line for quote in held]
+        # The line is chosen among the books that post both sides, where any does.
+        both_ways = [quote for quote in held if quote.two_sided] or held
+        lines_of = [quote.line for quote in both_ways]
         chosen: list[float | None]
         if market.is_alternate:
-            chosen = [*sorted({line for line in lines_of if line is not None})]
+            chosen = [*sorted({quote.line for quote in held if quote.line is not None})]
         elif all(line is None for line in lines_of):
             chosen = [None]
         else:
             chosen = [modal_line([line for line in lines_of if line is not None])]
         for line in chosen:
             at = [quote for quote in held if quote.line == line]
+            # Where any book posts both sides at the line, the market is theirs, with the vig taken
+            # off; a book's one side alone still counts in the search for the best price.
             one_sided = not any(quote.two_sided for quote in at)
+            if not one_sided:
+                at = [quote for quote in at if quote.two_sided]
             outcomes = [
                 outcome for outcome in _PAIRS[market.settle_rule] if any(outcome in q.prices for q in at)
             ]

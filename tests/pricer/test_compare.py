@@ -222,3 +222,53 @@ def test_a_one_sided_milestone_is_compared_with_the_books_own_chance() -> None:
     market = read(prices)
     # Every player sat, so the model can't price the prop, and nothing is compared.
     assert compare(model, market.rows, market.quotes, MARKETS, BOOKS, CONFIG) == []
+
+
+class Chances:
+    """A model that gives each side of each line the chance it is told, out of 1,000 games."""
+
+    def __init__(self, chances: dict[tuple[str, float | None], float]) -> None:
+        self.chances = chances
+
+    def shares(
+        self, market: Market, player_id: int | None, outcome: str, line: float | None
+    ) -> Shares | None:
+        chance = self.chances.get((outcome, line))
+        if chance is None:
+            return None
+        wins = round(chance * 1000)
+        return Shares(wins, 0, 1000 - wins)
+
+
+def test_each_alternate_line_is_shopped_only_at_its_own_line() -> None:
+    # Two alternate lines of one player's points. Only 29.5 has a price worth taking.
+    prices = [
+        *two_sided("player_points_alternate", 19.5, -400, 280, US_BOOKS[:3], player_id=101),
+        *two_sided("player_points_alternate", 29.5, 300, -450, US_BOOKS[:3], player_id=101),
+    ]
+    market = read(prices)
+    model = Chances({("over", 19.5): 0.8, ("under", 19.5): 0.2, ("over", 29.5): 0.3, ("under", 29.5): 0.7})
+    edges = compare(model, market.rows, market.quotes, MARKETS, BOOKS, CONFIG)
+    over = {edge.line: edge for edge in edges if edge.outcome == "over"}
+    assert {line: edge.best_line for line, edge in over.items()} == {19.5: 19.5, 29.5: 29.5}
+    # 30% at +300 is worth 0.2 a unit and flagged; 80% at -400 is worth nothing, and not.
+    assert over[29.5].ev == pytest.approx(0.2) and over[29.5].status == FLAGGED
+    assert over[19.5].ev == pytest.approx(0.0) and over[19.5].status == NO_EDGE
+
+
+def test_a_books_one_side_alone_is_shopped_beside_the_market_it_isnt_counted_in() -> None:
+    yes_alone = [
+        price(book, "player_double_double", "yes", None, american_price, player_id=101)
+        for book, american_price in zip(US_BOOKS[:3], (1380, 1100, 1000), strict=True)
+    ]
+    both = [
+        price(US_BOOKS[7], "player_double_double", outcome, None, american_price, player_id=101)
+        for outcome, american_price in (("yes", 750), ("no", -3000))
+    ]
+    market = read([*yes_alone, *both])
+    model = Chances({("yes", None): 0.12, ("no", None): 0.88})
+    edges = compare(model, market.rows, market.quotes, MARKETS, BOOKS, CONFIG)
+    yes = edge_of(edges, "yes", "player_double_double")
+    assert yes.best_book_key == US_BOOKS[0] and yes.best_price_decimal == pytest.approx(14.8)
+    # One book posts both sides: thin, so the flag is held back.
+    assert yes.status == THIN_MARKET

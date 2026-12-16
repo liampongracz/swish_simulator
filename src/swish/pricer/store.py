@@ -27,8 +27,10 @@ from swish.simulator.record import RunRecord
 __all__ = [
     "MarketData",
     "Snapshot",
+    "already_read",
     "closing_snapshots",
     "confirmed_teams",
+    "latest_snapshots",
     "market_data",
     "priced_snapshots",
     "pricer_version",
@@ -40,6 +42,7 @@ __all__ = [
     "snapshots",
     "snapshots_from",
     "stored_lines",
+    "with_consensus",
     "without_consensus",
     "write_consensus",
     "write_edges",
@@ -159,7 +162,7 @@ def write_consensus(
     rows: Sequence[ConsensusRow],
     code_commit: str | None,
 ) -> None:
-    """Replace the consensus of some snapshots."""
+    """Replace the consensus of some snapshots, and mark each as read, with the rows it gave."""
     values = [
         (
             row.snapshot_id, row.market_key, row.player_id, row.outcome, row.line, row.market_prob,
@@ -171,6 +174,23 @@ def write_consensus(
         db.execute(queries.DELETE_CONSENSUS, [list(snapshot_ids)])
         if values:
             db.execute(queries.INSERT_CONSENSUS, _columns(values, 12))
+        db.execute(queries.DELETE_READS, [list(snapshot_ids)])
+        db.execute(queries.INSERT_READS, [code_commit, list(snapshot_ids)])
+
+
+def already_read(db: duckdb.DuckDBPyConnection, snapshot_ids: Iterable[int]) -> set[int]:
+    """Of some snapshots, those the pricer has read, whether or not they gave it a market."""
+    return set(_ids(db, queries.READ_SNAPSHOTS, [list(snapshot_ids)]))
+
+
+def latest_snapshots(db: duckdb.DuckDBPyConnection, game_id: str, at: datetime) -> list[int]:
+    """A game's newest snapshots of each market set taken at or before a time."""
+    return _ids(db, queries.LATEST_SNAPSHOTS, [game_id, at])
+
+
+def with_consensus(db: duckdb.DuckDBPyConnection, snapshot_ids: Iterable[int]) -> set[int]:
+    """Of some snapshots, those the pricer read a market from."""
+    return set(_ids(db, queries.WITH_CONSENSUS, [list(snapshot_ids)]))
 
 
 def confirmed_teams(db: duckdb.DuckDBPyConnection, game_id: str, cutoff_at: datetime) -> set[int]:

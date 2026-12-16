@@ -49,6 +49,26 @@ SLOT_SNAPSHOTS = """
     ORDER BY snapshot_id
 """
 
+# A game's newest snapshots of each market set taken at or before a time, with prices: what a run made
+# at no slot of its own, such as a news run, is priced against. The snapshots of one pull share its
+# slot.
+LATEST_SNAPSHOTS = """
+    SELECT snapshot_id
+    FROM market.odds_snapshots
+    WHERE game_id = ? AND snapshot_at <= ? AND prices > 0
+    QUALIFY coalesce(slot_at, snapshot_at)
+        = max(coalesce(slot_at, snapshot_at)) OVER (PARTITION BY market_set)
+    ORDER BY snapshot_id
+"""
+
+# Of some snapshots, those the pricer has read, whether or not they gave it a market.
+READ_SNAPSHOTS = """
+    SELECT snapshot_id
+    FROM market.consensus_reads
+    WHERE snapshot_id IN (SELECT unnest(?))
+    ORDER BY snapshot_id
+"""
+
 # A game's closing snapshots: one of game lines, and up to three of props.
 CLOSING_SNAPSHOTS = """
     SELECT snapshot_id
@@ -71,9 +91,17 @@ WITHOUT_CONSENSUS = """
     FROM market.odds_snapshots AS snapshots
     WHERE snapshots.prices > 0 AND snapshots.snapshot_at >= ?
         AND NOT EXISTS (
-            SELECT 1 FROM market.consensus AS consensus WHERE consensus.snapshot_id = snapshots.snapshot_id
+            SELECT 1 FROM market.consensus_reads AS reads WHERE reads.snapshot_id = snapshots.snapshot_id
         )
     ORDER BY snapshots.snapshot_id
+"""
+
+# Of some snapshots, those the pricer read a market from.
+WITH_CONSENSUS = """
+    SELECT snapshot_id
+    FROM market.consensus_reads
+    WHERE snapshot_id IN (SELECT unnest(?)) AND consensus_rows > 0
+    ORDER BY snapshot_id
 """
 
 # Every snapshot of some games, or of every game, for a rebuild.
@@ -93,6 +121,17 @@ CONSENSUS = """
 """
 
 DELETE_CONSENSUS = "DELETE FROM market.consensus WHERE snapshot_id IN (SELECT unnest(?))"
+
+DELETE_READS = "DELETE FROM market.consensus_reads WHERE snapshot_id IN (SELECT unnest(?))"
+
+# Each snapshot read, with the rows it gave.
+INSERT_READS = """
+    INSERT INTO market.consensus_reads (snapshot_id, consensus_rows, read_at, code_commit)
+    SELECT asked.snapshot_id, count(consensus.snapshot_id), current_timestamp, ?
+    FROM (SELECT unnest(CAST(? AS BIGINT[])) AS snapshot_id) AS asked
+    LEFT JOIN market.consensus AS consensus ON consensus.snapshot_id = asked.snapshot_id
+    GROUP BY asked.snapshot_id
+"""
 
 INSERT_CONSENSUS = _insert_lists(
     "market.consensus",
