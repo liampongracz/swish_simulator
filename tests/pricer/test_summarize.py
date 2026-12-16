@@ -120,10 +120,12 @@ def test_game_lines_are_priced_around_the_market_and_props_at_every_posted_line(
         ("player_points_alternate", HOME_PLAYERS[0]): [24.5, 29.5],
     }
     lines = priced_lines(model, MARKETS.values(), posted, CONFIG)
-    spreads = sorted({one.line for one in lines if one.market_key == "spreads" and one.outcome == "home"})
+    spreads = sorted(
+        {one.line or 0.0 for one in lines if one.market_key == "spreads" and one.outcome == "home"}
+    )
     assert spreads[0] == -10.5 and spreads[-1] == 1.5 and -5.0 in spreads and len(spreads) == 25
     assert {one.line for one in lines if one.market_key == "spreads" and one.outcome == "away"} == {
-        -line for line in spreads if line is not None
+        -line for line in spreads
     }
     points = {
         one.line for one in lines if one.market_key == "player_points" and one.player_id == HOME_PLAYERS[0]

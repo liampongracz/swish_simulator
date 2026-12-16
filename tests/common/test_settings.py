@@ -144,9 +144,7 @@ def test_a_text_value_is_never_read_as_a_number(home: Path) -> None:
 
 
 def test_a_components_missing_file_stops_the_program(home: Path) -> None:
-    assert any(
-        "tuner.toml: the file is missing" in problem for problem in problems(home, SettingsWithTuner)
-    )
+    assert any("tuner.toml: the file is missing" in problem for problem in problems(home, SettingsWithTuner))
 
 
 def test_a_settings_file_swish_does_not_know_stops_the_program(home: Path) -> None:

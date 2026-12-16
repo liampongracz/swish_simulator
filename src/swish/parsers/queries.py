@@ -53,11 +53,14 @@ def due_files(kinds: int) -> str:
 # The full rebuild.
 
 # Every table of the schemas that are built from the archive and the seed files.
+# The pricer, not a parser, fills market.consensus, from market.odds. A snapshot keeps its ID when its
+# file is read again, so the rebuild leaves it be, and `swish pricer consensus --all` reads it again.
 BUILT_TABLES = """
     SELECT schema_name, table_name
     FROM duckdb_tables()
     WHERE database_name = current_database() AND NOT internal
       AND schema_name IN ('ref', 'core', 'pregame', 'market')
+      AND NOT (schema_name = 'market' AND table_name = 'consensus')
     ORDER BY schema_name, table_name
 """
 

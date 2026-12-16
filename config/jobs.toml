@@ -135,6 +135,14 @@ lane = "react"
 due = "every_minute"
 command = ["parse", "pregame", "--limit", "50"]
 
+# Prices the odds the parsers have just loaded: each new snapshot read into market.consensus, and the
+# newest live run of each of its games priced against it, from the run's kept games. Nothing is
+# simulated, and a minute with no new snapshot costs one look.
+[jobs.price_odds]
+lane = "react"
+due = "every_minute"
+command = ["pricer", "update"]
+
 # Brings the database's copy of the run log up to date from the files the lanes write.
 [jobs.load_run_log]
 lane = "react"

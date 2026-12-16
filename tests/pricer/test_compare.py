@@ -20,7 +20,7 @@ from swish.pricer.compare import (
     Held,
     compare,
 )
-from swish.pricer.consensus import ConsensusRow, Read, read_market
+from swish.pricer.consensus import ConsensusRow, Price, Read, read_market
 from swish.pricer.model import Model
 from swish.pricer.settle import Market, Shares
 from tests.pricer.helpers import BOOKS, CONFIG, MARKETS, US_BOOKS, by_margin, price, two_sided
@@ -28,7 +28,7 @@ from tests.pricer.helpers import BOOKS, CONFIG, MARKETS, US_BOOKS, by_margin, pr
 TAKEN = datetime(2025, 11, 20, 22, 15, tzinfo=UTC)
 
 
-def read(prices: list, config: PricerSettings = CONFIG) -> Read:
+def read(prices: list[Price], config: PricerSettings = CONFIG) -> Read:
     return read_market(prices, MARKETS, BOOKS, {1: TAKEN, 2: TAKEN}, config)
 
 
@@ -64,6 +64,7 @@ def test_the_worked_example_is_reproduced() -> None:
     assert home.ev == pytest.approx(0.066)
     assert Shares(5480, 0, 4520).ev(1 + 100 / 108) == pytest.approx(0.055, abs=0.0005)
     # Its gap over break-even is 3.4 points, past 3 and three sampling errors of about 1.5.
+    assert home.best_model_prob is not None
     assert home.best_model_prob - 0.5 == pytest.approx(0.034, abs=0.0005)
     assert home.prob_se is not None and 3 * home.prob_se == pytest.approx(0.0152, abs=0.0005)
     assert home.status == FLAGGED and not home.is_off_market
@@ -71,7 +72,7 @@ def test_the_worked_example_is_reproduced() -> None:
     assert away.status == NO_EDGE and away.edge == pytest.approx(-home.edge)
 
 
-class Market_:
+class MarketAsModel:
     """The market priced as the model: at each consensus line, the market's own chance."""
 
     def __init__(self, rows: list[ConsensusRow]) -> None:
@@ -99,7 +100,7 @@ def test_the_market_priced_against_itself_has_no_edge_and_no_flag() -> None:
         *two_sided("player_assists", 6.5, 105, -125, US_BOOKS[:5], player_id=102),
     ]
     market = read(prices)
-    edges = compare(Market_(market.rows), market.rows, market.quotes, MARKETS, BOOKS, CONFIG)
+    edges = compare(MarketAsModel(market.rows), market.rows, market.quotes, MARKETS, BOOKS, CONFIG)
     assert len(edges) == len(market.rows) == 10
     assert all(abs(one.edge) < 1e-6 for one in edges)
     assert all(one.status != FLAGGED for one in edges)

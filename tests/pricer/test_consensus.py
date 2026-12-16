@@ -10,6 +10,7 @@ from swish.common import PricerSettings
 from swish.pricer.checks import check_market, failed
 from swish.pricer.consensus import (
     ConsensusRow,
+    Price,
     Read,
     modal_line,
     power_devig,
@@ -22,7 +23,7 @@ from tests.pricer.helpers import BOOKS, CONFIG, MARKETS, US_BOOKS, decimal, pric
 TAKEN = datetime(2025, 11, 20, 22, 15, tzinfo=UTC)
 
 
-def read(prices: list, config: PricerSettings = CONFIG) -> Read:
+def read(prices: list[Price], config: PricerSettings = CONFIG) -> Read:
     return read_market(prices, MARKETS, BOOKS, {1: TAKEN, 2: TAKEN}, config)
 
 
@@ -108,7 +109,7 @@ def test_a_spread_is_read_at_the_line_most_books_post_and_both_sides_are_written
     # Spreads are priced in proportion only.
     assert home.market_prob == pytest.approx(0.5) and home.market_prob_power is None
     # Every clean book stays in the search for the best price, at its own line.
-    assert sorted({quote.line for quote in found.quotes}) == [-5.0, -4.5]
+    assert sorted({quote.line or 0.0 for quote in found.quotes}) == [-5.0, -4.5]
 
 
 def test_cleaning_drops_each_kind_of_bad_price_and_counts_it() -> None:
