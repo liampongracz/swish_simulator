@@ -390,6 +390,21 @@ def test_a_chances_own_shooting_foul_at_the_second_it_began_is_not_before_it(pat
     assert table.flag_agrees == 1.0
 
 
+def test_a_foul_at_the_second_a_chance_with_no_fouler_on_file_began_is_before_it(paths: Paths) -> None:
+    game = Played(paths, "0022500501", date(2026, 1, 6), NUGGETS, LAKERS)
+    # Denver's fourth foul comes at the second a putback begins, and the putback ends at once in a
+    # shooting foul the feed names nobody for.
+    for number, second in ((1, 50.0), (2, 60.0), (3, 70.0), (4, 100.0)):
+        add_foul(paths, game.game_id, number, NUGGETS, 22, second)
+    game.add(
+        LAKERS, start_seconds=100.0, seconds=0.0, end_type="free_throws", fta=2, is_shooting_foul=True,
+        start_type="offensive_rebound",
+    )  # fmt: skip
+    table = build(paths, H3={"k": BARELY}).table("H3", Penalty)
+    # The fourth foul is before it, so Denver is in the penalty.
+    assert table is not None and table.cells[False, False, 0].chances == 1
+
+
 def test_a_cell_never_sends_the_offense_to_the_line_more_often_than_it_fouls() -> None:
     rows = [(False, False, 4, 0, False, 10, 1, 2, 4)]
     table = penalty_table(rows, BARELY)

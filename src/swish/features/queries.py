@@ -3300,7 +3300,8 @@ LATE_FOULS = 1
 # began it. For each: how many chances, how many fouls not on a shot the defense was charged with
 # during them, how many ended at the line with no shooting foul, and the free throws those gave. A
 # foul at the second a chance began is before it, unless it is one of the chance's own: a foul not
-# on a shot it lists, or the shooting foul it ended in, by its fouler at the second it ended. The
+# on a shot it lists, or the shooting foul it ended in, by its fouler at the second it ended (a
+# chance with no fouler on file has none to leave out). The
 # parameters are the first and last season, the day, and the margin and the seconds of the
 # garbage-time rule.
 PENALTY_CHANCES = f"""
@@ -3342,7 +3343,8 @@ PENALTY_CHANCES = f"""
                     team_fouls.elapsed_seconds = chances.start_seconds
                     AND NOT list_contains(chances.other_foul_actions, team_fouls.action_number)
                     AND NOT (
-                        chances.is_shooting_foul
+                        chances.foul_player_id IS NOT NULL
+                        AND chances.is_shooting_foul
                         AND team_fouls.elapsed_seconds = chances.end_seconds
                         AND team_fouls.player_id = chances.foul_player_id
                     )

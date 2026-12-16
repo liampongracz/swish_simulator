@@ -147,9 +147,10 @@ def defender_shares(
 def pooled(by_season: Mapping[int, Sequence[float]], season: int) -> tuple[float, float] | None:
     """The mean of a player's games of this season and last, last season's counting for half, with
     the games behind it counted the same way, or None where he has neither. A first game of a season
-    moves the mean by its share of the games, not all the way."""
+    moves the mean by its share of the games, not all the way. The seasons are added oldest first,
+    whatever order they come in, so the sum is the same each time."""
     total = weight = 0.0
-    for year, games in by_season.items():
+    for year, games in sorted(by_season.items()):
         counts = 1.0 if year == season else LAST_SEASON
         total += counts * math.fsum(games)
         weight += counts * len(games)
