@@ -54,14 +54,16 @@ import numpy as np
 
 from swish.backtest import queries
 from swish.backtest.errors import BacktestError
-from swish.backtest.gate import GateRows, add_game, learn
+from swish.backtest.gate import GateRows, add_closing, add_game, learn, real_lines
+from swish.backtest.market import Closing, closing_markets
 from swish.backtest.scoring import crps
 from swish.backtest.walk import HOLDOUT_SEASON, cutoff_of
-from swish.common import SimulatorSettings, SwishError
+from swish.common import PricerSettings, SimulatorSettings, SwishError
 from swish.features import Context, Registry, context_from
 from swish.features.known import Known
 from swish.models import player_lines, player_minutes, team_scores
 from swish.pricer.milestones import milestone_chances
+from swish.pricer.model import Model
 from swish.simulator import RunSettings, Simulations, simulate
 from swish.simulator.league import FIGURES, box_scores, box_totals, count_rates, games_of, totals_of
 from swish.simulator.rates import LeagueRates
@@ -385,7 +387,12 @@ def joined(parts: Sequence[Simulated]) -> Simulated:
 def _join_gate(whole: GateRows, part: GateRows) -> None:
     """One walk's gate rows into another's: their dates don't meet, so each date's losses are
     carried as they are."""
-    for kept, more in ((whole.lines, part.lines), (whole.ranged, part.ranged), (whole.games, part.games)):
+    for kept, more in (
+        (whole.lines, part.lines),
+        (whole.ranged, part.ranged),
+        (whole.games, part.games),
+        (whole.props, part.props),
+    ):
         for name, draw in more.items():
             mine = kept[name]
             for day, loss in draw.players.items():
@@ -396,6 +403,9 @@ def _join_gate(whole: GateRows, part: GateRows) -> None:
                 mine.rows[day] += rows
     for name, rows_of in part.milestones.items():
         whole.milestones[name].extend(rows_of)
+    for market_key, lines in part.markets.items():
+        whole.markets[market_key].extend(lines)
+    whole.pushes.update(part.pushes)
 
 
 def portable(walked: Simulated) -> Simulated:
@@ -838,6 +848,7 @@ def walk_simulator(
     holdout: bool = False,
     events: bool = True,
     switches: Sequence[str] | None = None,
+    pricer: PricerSettings | None = None,
     progress: Callable[[int, int], None] | None = None,
 ) -> Simulated:
     """Play every ``every``-th finished regular season game from ``first`` to ``last`` ``sims``
@@ -845,7 +856,9 @@ def walk_simulator(
     against the real ones. With ``events`` each game is played again with each of the game's
     events switched off in turn, to say what each does to the minutes and the rotations, and with
     ``switches`` only with those of ``SWITCHES``; either way the backward pass scores each against
-    everything in. ``progress`` is told how many games are done, of how many.
+    everything in. The closing lines the pricer read (``swish.backtest.market``) are priced from
+    each stage's simulated games for the gate, by ``pricer``'s settings or the defaults.
+    ``progress`` is told how many games are done, of how many.
 
     Raises BacktestError if the dates reach into the holdout season without ``holdout``, or the
     season before a game's has no games to count the league's rates from.
@@ -869,8 +882,10 @@ def walk_simulator(
     # Every game each player played in the seasons walked and the ones before, for the gate's
     # reference, which learns each date's before the date is scored.
     history: list[tuple] = []
+    closing: dict[str, list[Closing]] = {}
     if chosen:
         named = [[game_id for _, game_id, _, _ in chosen]]
+        closing = closing_markets(db, named[0], pricer or PricerSettings())
         for row in db.execute(queries.PLAYER_RESULTS, named).fetchall():
             lines[row[0]].append(row)
         for game_id, team_id, count in db.execute(queries.FOULED_OUT, named).fetchall():
@@ -952,7 +967,8 @@ def walk_simulator(
                     except SwishError:
                         baseline = None
                     gated(simulated.gate, game_date, season, context, made.simulations, baseline,
-                          lines.get(game_id, []), boxes.get(game_id, []))  # fmt: skip
+                          lines.get(game_id, []), boxes.get(game_id, []),
+                          closing.get(game_id, []))  # fmt: skip
                     written = made.record.checks.get("reconciliation")
                     if isinstance(written, dict):
                         forecasts = reconciled_row(game_date, written, boxes.get(game_id, []))
@@ -1094,11 +1110,12 @@ def gated(
     baseline: Simulations | None,
     results: Sequence[tuple],
     box: Sequence[tuple],
+    closing: Sequence[Closing] = (),
 ) -> None:
     """Add one game to what the stage 2 gate scores: stage 1's lines and scores, stage 2's averages
     over the simulated games each player entered, the CRPS of each stage's range where stage 1's
-    simulated games (``baseline``) are given, his double-double and triple-double chances, and what
-    happened."""
+    simulated games (``baseline``) are given, his double-double and triple-double chances, each
+    closing line priced from both stages' simulated games, and what happened."""
     drawn = drawn_of(sims)
     averages = {
         key: (float(mine["minutes"].mean()), {stat: float(np.mean(mine[stat])) for stat in COVERED})
@@ -1120,6 +1137,16 @@ def gated(
     add_game(
         rows, day, season, player_lines(context), averages, milestone_chances(sims), results, both, ranged
     )
+    if closing:
+        add_closing(
+            rows,
+            day,
+            closing,
+            Model(sims),
+            Model(baseline) if baseline is not None else None,
+            real_lines(results),
+            (real[True] - real[False], real[True] + real[False]) if len(real) == 2 else None,
+        )
 
 
 def _ranged(

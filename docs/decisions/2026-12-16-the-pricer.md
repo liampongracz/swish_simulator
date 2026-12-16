@@ -1,0 +1,136 @@
+# The pricer
+
+Decided 2026-12-16, building the pricer's steps P1 to P7 from Liam's implementation plan and the
+design's Pricer tab. Each choice below is where the design left room, or where the code had to say
+something the design doesn't. The thresholds are the design's first guesses, kept in
+`config/pricer.toml`, and change only on backtest evidence.
+
+The code is `swish.pricer` (`stats`, `settle`, `model`, `summarize`, `consensus`, `compare`,
+`blend`, `checks`, `price`, `store`, `cli`), migration 0021, the settings `PricerSettings` and
+`PricingRules` in `swish.common.settings`, the job `price_odds` in `config/jobs.toml`, and in the
+backtest `swish.backtest.market`, `swish.backtest.gate` and `swish.backtest.market_reference`.
+
+## The tables
+
+- **market.consensus** is computed from market.odds alone, one row per snapshot, market, player and
+  outcome, and per line of an alternate market. It is the market's view, not a parse of a file, so
+  `swish parse rebuild` leaves it alone, and `swish pricer consensus --all` rebuilds it from the
+  odds. Each row keeps the commit that wrote it.
+- **Keys with an empty part.** A game market has no player and a moneyline has no line. DuckDB
+  refuses an empty part in a primary key and lets duplicates through a plain unique rule, so
+  market.consensus, output.market_projections and output.market_edges have a unique index that
+  counts an empty part as a value (`coalesce(player_id, -1)`, `coalesce(line, 'NaN')`).
+- **output.projection_runs** is written by the pricer from the run's record when it prices a run.
+  The pricer's own settings are a version in model.model_versions under the component `pricer`,
+  named by a hash of the settings, and listed among the run's model versions.
+- **Views for the UI and the backtest:** `api.closing_lines` (each closing snapshot's prices),
+  `api.latest_runs` (the newest live run of each game, and of each cutoff, that passed its checks)
+  and `api.latest_edges` (that run's edges against the newest snapshot of each market set).
+
+## Part 1: projections
+
+- **A player's numbers are over the games he took the floor in.** Stage 1 marks a statistic it had
+  no rate for with -1 in every game he enters; those games are left out of that statistic alone.
+- **Stage 1 prices no double-double or triple-double.** It draws each statistic by itself, so
+  their chance of landing together means nothing. Stages 2 and 3 count them with
+  `swish.pricer.milestones`.
+- **Two peaks.** A teammate is uncertain when he is in uniform in more than 5% and fewer than 95%
+  of the simulated games. A player's statistic is bimodal when splitting his games on one such
+  teammate moves its average by more than half its standard deviation, with at least 100 of his
+  games on each side.
+- **The fair line** is the half point at which the side is closest to an even chance; between two
+  equally near, the lower.
+- **Which lines are stored.** Game lines at every half point within 6 points of the market's line,
+  or of the model's fair line without odds, and every line a book posts. Standard props at every
+  posted line and the model's fair line; alternates at the lines posted. A backtest can store the
+  posted lines alone (`--only-posted`).
+- **Checks.** The shares of each line sum to one, the two sides mirror each other, a harder line
+  never wins more often, the percentiles are in order and finite, the margin's mean is the home
+  mean less the away mean, the moneyline agrees with the margin, and from stage 2 a team's points
+  are its players' means times their chance of playing. A pricing that fails one is logged and
+  nothing of it is written.
+
+## Part 2: the market's view
+
+- **Cleaning,** as the design lists it: a missing side of a two-sided market, a price of 1.0 or
+  less, spreads that don't mirror, a negative vig or one above the cap (12% game lines, 15% props),
+  and a book updated more than 15 minutes before the snapshot. Each drop is counted by reason and
+  market, and `swish pricer consensus` prints the counts.
+- **Both vig methods** are stored for the moneylines and every prop. Spreads and totals sit near
+  even, where the two agree, and are stored in proportion only. The power method is solved for all
+  of a snapshot's two-sided quotes at once, by bisection.
+- **The line.** A standard market's line is the one most books posted; between lines posted by
+  equally many, the one nearer their median, then the lower. Each alternate line is its own row.
+- **The median across books** counts each book once and the sharp book (Pinnacle) `sharp_weight`
+  times, a weighted median that with whole weights is the median of the values repeated. It starts
+  at 1 until step P5 scores 2.
+- **A one-sided line** has the median of the books' own implied chances, the vig still in, is marked
+  `is_one_sided` and is never flagged. A market with fewer than 3 books at its line is `is_thin`.
+
+## Part 3: the model beside the market
+
+- **Snapshots.** A morning or afternoon run is priced against the snapshot made 15 minutes after its
+  cutoff, which decides its flags, and against the one made for the cutoff itself as
+  `scoring_only`, for comparison (docs/decisions/2026-11-30-the-cutoff-and-the-price.md). A pre-tip
+  run is priced at its cutoff. Every run is priced against its close where there is one; a
+  backtest's only for scoring. A live snapshot counts for a slot only when it was taken within 5
+  minutes after it.
+- **The best price** is the highest expected profit among the bettable books' clean prices for the
+  side, valued with the model's own shares at each book's line, so -5 at even money can beat -4.5 at
+  -108.
+- **Off the market** means the best price's break-even is more than 3 points below the market's
+  chance moved to the best price's line by the model's own difference between the two lines.
+- **The flag** is the design's: the model's chance at the best line, given no push, beats the
+  break-even by 3 points or more and by more than 3 of its sampling errors.
+- **Statuses.** A pricing for scoring alone is `scoring_only`, and a one-sided line `one_sided`,
+  whatever the numbers. Otherwise a side that would be flagged is held back, first match winning, as
+  `thin_market`, `starters_unconfirmed`, `market_moved` or `large_gap` (an edge above 8 points), and
+  is `flagged` when nothing holds it; a side that wouldn't be is `no_edge`. The holds apply only to
+  sides that would be flagged, so the backtest's closing line value by status says what each hold
+  costs.
+- **The market has moved** when its chance moved more than 3 points since the snapshot the run was
+  priced against, or its line 2 points or more on a game line and 1 or more on a prop. Game lines
+  move in half points, so 2 is the design's "more than 1.5".
+- **Starters.** A pre-tip run holds its flags back unless both teams had five confirmed starters
+  in `pregame.lineups` by its cutoff.
+- **Stage 1 flags no prop,** and nor does a run with no props snapshot at its pricing time.
+  `props_first` markets are never priced.
+
+## Re-pricing (P4)
+
+A stored run is priced again against later snapshots from the simulated games kept in its folder,
+with nothing simulated: `swish pricer reprice`, and every minute `swish pricer update` (the
+`price_odds` job, after the parsers), which reads each new snapshot into market.consensus and prices
+the newest live run of each of its games against it. A line posted since is priced and added. On a
+made-up game of 10,000 simulated games with a full props snapshot it takes 0.4 seconds, against the
+design's 1.
+
+## The blend (P6)
+
+`logit(blend) = w * logit(model) + (1 - w) * logit(market)`, with `w` by market key in the
+`[blend]` table of `config/pricer.toml`, stored as `blend_prob` beside the model's chance and never
+in its place. Flags always come from the model's own chance. No weight is set: the design asks for
+weights fitted by the market weight test, and two development seasons give a rough estimate at
+best, so the blend stays off until the test says the model's weight is clearly above zero.
+
+## The backtest (P5 and P7)
+
+- **The closing line** in `swish.backtest.market` is the pricer's, read from market.consensus at
+  the close. A game whose close the pricer hasn't read has its spread and total counted from the
+  books' prices as before.
+- **The stage 2 gate scores the props.** For each player who played and each standard prop the
+  pricer read at the close, the chance of the over at the closing line, given no push, from each
+  stage's simulated games, by log loss against what happened. Stage 2 is held to stage 1's by the
+  gate's bar (no worse within 1 percent, with the dates resampled); the closing line's own loss is
+  shown beside both, as the design's score is the model's less the market's. Pushes are counted and
+  left out. Only the props both stages price are compared, so the double-doubles are not among them.
+  Without closing props the verdict is not scored and the gate is incomplete.
+- **The market weight test** is printed by `swish backtest simulator` for every market with closes:
+  the results fitted on the market's log odds and stage 2's together, the model's weight with its
+  middle 90 percent over 200 resamples of the dates, and the blend weight with the lowest log loss.
+- **Step P5** is `swish backtest market-reference`: the closing game lines of the dates read again
+  four ways, the vig in proportion or by the power method, Pinnacle once or twice, each scored by
+  log loss against results, against the pricer's starting version, with the moneylines shown by the
+  favorite's chance as well. It needs the closing odds of the development seasons in the working
+  copy. Until it has run on 2023-24 and 2024-25, `vig_method` stays `proportional` and
+  `sharp_weight` 1, the design's starting point, and this note is where the result goes.

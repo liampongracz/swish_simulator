@@ -224,6 +224,22 @@ def test_the_markets_line_is_the_one_most_books_posted_at_the_close(paths: Paths
     ]
 
 
+def test_once_the_pricer_has_read_the_close_its_line_is_the_markets(paths: Paths) -> None:
+    tip = eastern(MONDAY, 19, 30)
+    # One book each at 224.5 and 225.5. Counted from the prices, the market's total is their average;
+    # the pricer takes one line a book posted, the lower of two as near the median.
+    add_closing_lines(
+        paths, 1000, FIRST_GAME, tip,
+        {"draftkings": -4.5, "fanduel": -4.5, "betmgm": -5.5}, {"draftkings": 224.5, "fanduel": 225.5},
+    )  # fmt: skip
+    add_closing_lines(paths, 3000, THIRD_GAME, tip, {"draftkings": 2.5}, {})
+    run("pricer", "consensus", "--game", FIRST_GAME)
+    with visit(paths) as db:
+        lines = closing_lines(db, [FIRST_GAME, THIRD_GAME])
+    # Friday's close wasn't read, so its spread is still counted.
+    assert lines == {(FIRST_GAME, MARGIN): 4.5, (FIRST_GAME, TOTAL): 224.5, (THIRD_GAME, MARGIN): -2.5}
+
+
 # The command.
 
 

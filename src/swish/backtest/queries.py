@@ -140,6 +140,59 @@ CLOSING_GAME_LINES = """
     ORDER BY snapshots.game_id, odds.market_key, odds.line
 """
 
+# Every finished regular season game from one date to another, by date, with its season.
+FINISHED_GAMES = """
+    SELECT game_date, game_id, season
+    FROM core.games
+    WHERE game_date BETWEEN ? AND ?
+      AND status = 'final'
+      AND season_type = 'regular'
+      AND home_score IS NOT NULL
+    ORDER BY game_date, game_id
+"""
+
+# The closing snapshot of game lines of each of those games, taken within 10 minutes of the start,
+# with the time it was taken and what happened: the home margin and the total.
+CLOSING_GAME_SNAPSHOTS = """
+    SELECT game.game_date, game.game_id, game.season, snapshots.snapshot_id, snapshots.snapshot_at,
+        game.home_score - game.away_score, game.home_score + game.away_score
+    FROM core.games AS game
+    JOIN market.odds_snapshots AS snapshots ON snapshots.game_id = game.game_id
+    WHERE game.game_date BETWEEN ? AND ?
+      AND game.status = 'final'
+      AND game.season_type = 'regular'
+      AND game.home_score IS NOT NULL
+      AND snapshots.snapshot_label = 'closing'
+      AND snapshots.market_set = 'game_lines'
+      AND NOT snapshots.is_late_close
+    QUALIFY snapshots.snapshot_at = max(snapshots.snapshot_at) OVER (PARTITION BY game.game_id)
+    ORDER BY game.game_date, game.game_id, snapshots.snapshot_id
+"""
+
+# The market's view of each game named at the close, as the pricer read it into market.consensus:
+# for each game line and standard prop, the first side (home, over or yes) at the market's line,
+# with the market's chance of it both ways the vig is taken off. A one-sided market is left out, as
+# its chance still has the vig in, and so is a close taken more than 10 minutes before the start.
+# Where a game has more than one closing snapshot of a market set the newest is read.
+CLOSING_CONSENSUS = """
+    SELECT snapshots.game_id, consensus.snapshot_id, consensus.market_key, consensus.player_id,
+        consensus.outcome, consensus.line, consensus.market_prob, consensus.market_prob_power,
+        consensus.n_books, consensus.avg_vig, consensus.is_thin, consensus.is_one_sided
+    FROM market.odds_snapshots AS snapshots
+    JOIN market.consensus AS consensus ON consensus.snapshot_id = snapshots.snapshot_id
+    JOIN market.markets AS markets ON markets.market_key = consensus.market_key
+    WHERE snapshots.game_id IN (SELECT unnest(?))
+        AND snapshots.snapshot_label = 'closing'
+        AND NOT snapshots.is_late_close
+        AND markets.collect_group IN ('game_lines', 'props_standard')
+        AND consensus.outcome IN ('home', 'over', 'yes')
+        AND NOT consensus.is_one_sided
+    QUALIFY snapshots.snapshot_at = max(snapshots.snapshot_at) OVER (
+        PARTITION BY snapshots.game_id, snapshots.market_set
+    )
+    ORDER BY snapshots.game_id, consensus.market_key, consensus.player_id
+"""
+
 # The naive references. These run through the reader.
 
 _TOTALS = """

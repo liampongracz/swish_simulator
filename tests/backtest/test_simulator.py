@@ -14,7 +14,8 @@ from typer.testing import CliRunner
 
 from swish.backtest.cli import _pieces_kept, _switches_of
 from swish.backtest.errors import BacktestError
-from swish.backtest.gate import GateRows, learn
+from swish.backtest.gate import AGAINST_STAGE_1, STAGE_1_CLOSE, STAGE_2_CLOSE, GateRows, learn
+from swish.backtest.market import Closing
 from swish.backtest.simulator import (
     ALL_IN,
     COVERED,
@@ -26,6 +27,7 @@ from swish.backtest.simulator import (
     covered,
     event_words,
     figures_of,
+    gated,
     in_middle,
     joined,
     nights_asked,
@@ -44,11 +46,12 @@ from swish.backtest.simulator import (
     write_team_games,
 )
 from swish.cli import app
-from swish.common import Paths, Runtime
+from swish.common import Paths, PricerSettings, Runtime
 from swish.common.checkout import Checkout
 from swish.common.settings import load_settings
 from swish.db import visit
 from swish.features import read_registry
+from swish.pricer.settle import Market
 from swish.simulator import stage2
 from swish.simulator.output import Simulations
 from swish.simulator.rates import stand_in
@@ -66,6 +69,7 @@ from swish.simulator.rotation import AWAY, HOME, REGULATION_STEPS
 from tests.backtest.test_baseline import run
 from tests.features.helpers import repo_registry
 from tests.helpers import repo_paths
+from tests.pricer.helpers import stage_one
 from tests.simulator.helpers import CONFIG, SEED, stage_2_context
 
 
@@ -235,6 +239,7 @@ def test_kept_pieces_are_the_commit_s_own_and_the_working_copy_s(paths: Paths) -
         "registry": read_registry(repo_registry()),
         "config": CONFIG,
         "switches": None,
+        "pricer": PricerSettings(),
     }
     first, last = date(2024, 11, 1), date(2024, 11, 3)
     kept = _pieces_kept(asked, clean, first, last, 4)
@@ -251,6 +256,9 @@ def test_kept_pieces_are_the_commit_s_own_and_the_working_copy_s(paths: Paths) -
     later = replace(clean, checkout=replace(checkout, commit="def456"))
     assert _pieces_kept(asked, later, first, last, 4) != kept
     assert _pieces_kept(asked | {"switches": [GAME_STATE]}, clean, first, last, 4) != kept
+    # The pricer's settings price the closing lines the gate scores.
+    power = PricerSettings().model_copy(update={"sharp_weight": 2.0})
+    assert _pieces_kept(asked | {"pricer": power}, clean, first, last, 4) != kept
     run("db", "copy")
     assert _pieces_kept(asked, clean, first, last, 4) not in (kept, None)
 
@@ -334,6 +342,41 @@ def test_the_backward_pass_scores_everything_in_against_the_same_games_switched(
     assert all(0 <= fifty <= eighty <= placed_ for fifty, eighty, placed_ in counts.values())
     assert counts["minutes"][2] == rows.lines["minutes"].rows[day]
     assert walked.seasons_covered[GAME_STATE][2024]["minutes"][2] > 0
+
+
+def test_the_gate_prices_each_closing_line_from_both_stages_simulated_games() -> None:
+    context = stage_2_context()
+    prepared = stage2.prepare(context, CONFIG, stand_in())
+    sims = stage2.draw(prepared, 200, SEED, 0)
+    real = stage2.draw(prepared, 1, SEED, 5)
+    lines = real_lines(real, 0)
+    home, away = (float(real.stat("points")[0, team].sum()) for team in (HOME, AWAY))
+    box = [("g", 1, True, None, home), ("g", 2, False, None, away)]
+    day = date(2025, 1, 2)
+    _, _, played, _, points, *_ = lines[0]
+    markets = {
+        "points": Market(
+            "player_points", "player", "full_game", "points", "player_over_under", "props_standard"
+        ),
+        "moneyline": Market("h2h", "game", "full_game", "margin", "moneyline", "game_lines"),
+    }
+    closing = [
+        Closing(markets["points"], int(played), "over", points - 0.5, 0.55),
+        Closing(markets["moneyline"], None, "home", None, 0.5),
+        # A player who didn't play.
+        Closing(markets["points"], 999_999, "over", 9.5, 0.5),
+    ]
+    rows = GateRows()
+    # Stage 1's games are of the same teams and players, each line drawn by itself.
+    gated(rows, day, 2024, context, sims, stage_one(400), lines, box, closing)
+    # His points went over the line: only he is priced, by both stages.
+    assert rows.props[AGAINST_STAGE_1].rows[day] == 1
+    assert rows.props[STAGE_2_CLOSE].league[day] == pytest.approx(-np.log(0.55))
+    assert rows.props[STAGE_1_CLOSE].players[day] == pytest.approx(rows.props[AGAINST_STAGE_1].league[day])
+    assert rows.props[STAGE_2_CLOSE].players[day] == pytest.approx(rows.props[AGAINST_STAGE_1].players[day])
+    assert set(rows.markets) == {"player_points", "h2h"}
+    [(_, chance, market, won)] = rows.markets["h2h"]
+    assert chance == pytest.approx(float((sims.margin > 0).mean())) and market == 0.5 and won == (home > away)
 
 
 def test_real_margins_and_totals_drawn_like_the_simulated_land_in_their_ranges() -> None:
@@ -575,6 +618,9 @@ def test_walks_of_stretches_apart_are_joined_into_one() -> None:
         part.failed["minutes"] += 1
         part.gate.lines["points"].add_losses(day, 1.0, 2.0)
         part.gate.milestones["double_double"].append((day, 0.5, 0.4, True))
+        part.gate.props[AGAINST_STAGE_1].add_losses(day, 0.6, 0.7)
+        part.gate.markets["h2h"].append((day, 0.6, 0.55, True))
+        part.gate.pushes["spreads"] += 1
         part.ranged[ALL_IN].append(ranged_of_numbers())
         learn(part.gate, 2024, 1, (20, 10, 10, 1, 1))
         part.backward[GAME_STATE] = GateRows()
@@ -590,6 +636,8 @@ def test_walks_of_stretches_apart_are_joined_into_one() -> None:
     assert whole.gate.lines["points"].compared() is not None
     assert list(whole.gate.lines["points"].rows) == [date(2025, 1, 2), date(2025, 1, 9)]
     assert len(whole.gate.milestones["double_double"]) == 2
+    assert list(whole.gate.props[AGAINST_STAGE_1].rows) == [date(2025, 1, 2), date(2025, 1, 9)]
+    assert len(whole.gate.markets["h2h"]) == 2 and whole.gate.pushes["spreads"] == 2
     assert list(whole.backward[GAME_STATE].lines["points"].rows) == [date(2025, 1, 2), date(2025, 1, 9)]
     assert whole.seasons_covered[ALL_IN][2024]["points"] == [2, 4, 7]
 
