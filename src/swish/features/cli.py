@@ -136,6 +136,9 @@ def update_command(
     copy: Annotated[
         bool, typer.Option("--copy/--no-copy", help="Make a fresh working copy of the database after.")
     ] = True,
+    stage: Annotated[
+        int, typer.Option(help="The stage to build for: 1, 2 or 3. Its fits are the ones kept for the day.")
+    ] = 1,
 ) -> None:  # fmt: skip
     """The daily update: build the features of the day's games, keep the week's fits, and make a
     fresh working copy of the database.
@@ -157,7 +160,7 @@ def update_command(
         raise FeatureError(f'"{day}" isn\'t a day swish can read. Write it like 2026-12-08.') from None
     with visit(runtime.paths) as db:
         record_feature_set(db, runtime.paths, registry, runtime.checkout.commit, new_now())
-        done = update(db, runtime.paths, registry, chosen, now)
+        done = update(db, runtime.paths, registry, chosen, now, stage=stage)
     known_at = f"{done.cutoff.astimezone(EASTERN):%Y-%m-%d %H:%M:%S} Eastern"
     values = sum(len(built.values) for built in done.built)
     if not done.built and not done.held:
@@ -165,7 +168,7 @@ def update_command(
     else:
         typer.echo(
             f"Built the features of {_counted(len(done.built), 'game')} of {chosen.isoformat()}, as known "
-            f"at {known_at}, with feature set {registry.feature_set_id}."
+            f"at {known_at}, with feature set {registry.feature_set_id}, stage {stage}."
         )
         for built in done.built:
             game = built.game

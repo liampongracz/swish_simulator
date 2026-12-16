@@ -27,16 +27,21 @@ from swish.features import coaches as coaches
 from swish.features import defenders as defenders
 from swish.features import depth as depth
 from swish.features import exits as exits
+from swish.features import familiarity as familiarity
+from swish.features import flow as flow
 from swish.features import fouls as fouls
 from swish.features import game_context as game_context
 from swish.features import game_state as game_state
 from swish.features import game_type as game_type
 from swish.features import handling as handling
+from swish.features import late_game as late_game
 from swish.features import lineup_pace as lineup_pace
 from swish.features import lineups as lineups
+from swish.features import matchups as matchups
 from swish.features import minutes as minutes
 from swish.features import offense as offense
 from swish.features import other_fouls as other_fouls
+from swish.features import penalty as penalty
 from swish.features import player_profile as player_profile
 from swish.features import queries
 from swish.features import referees as referees

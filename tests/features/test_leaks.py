@@ -27,6 +27,7 @@ from tests.features.helpers import (
     add_game,
     add_injury_row,
     add_lineup_row,
+    add_matchup,
     add_odds_snapshot,
     add_override,
     add_player,
@@ -106,6 +107,9 @@ def paths(home: Path) -> Paths:
     # A foul of the game the night before, and one of the game itself.
     add_foul(paths, "0022500610", 1, LAKERS, STAYS, 100.0)
     add_foul(paths, GAME, 1, LAKERS, STAYS, 100.0)
+    # Who guarded whom in the game the night before, and in the game itself.
+    add_matchup(paths, "0022500610", 11, STAYS, 12.5)
+    add_matchup(paths, GAME, 21, STAYS, 14.0)
 
     add_injury_row(paths, CUTOFF - timedelta(minutes=30), GAME, LAKERS, "James, LeBron", "questionable")
     add_injury_row(paths, CUTOFF, GAME, LAKERS, "James, LeBron", "probable")
@@ -226,6 +230,8 @@ def test_the_check_forgets_what_was_learned_after_the_cutoff_table_by_table(path
         Forgotten("core.chances", gone=2, emptied=0),
         # The game's own foul.
         Forgotten("core.events", gone=1, emptied=0),
+        # Who guarded whom in the game itself.
+        Forgotten("core.player_matchups", gone=1, emptied=0),
         Forgotten("pregame.injury_reports", gone=1, emptied=0),
         Forgotten("pregame.lineups", gone=1, emptied=0),
         Forgotten("pregame.referee_assignments", gone=1, emptied=0),
@@ -249,6 +255,7 @@ def test_forgetting_takes_nothing_that_was_known_and_everything_that_was_not(pat
         "known_player_stats",
         "known_stints",
         "known_chances",
+        "known_matchups",
         "known_injury_reports",
         "known_lineups",
         "known_referees",
@@ -341,7 +348,7 @@ def test_with_no_games_named_the_check_takes_the_days_games_still_to_tip(paths: 
 def test_a_cutoff_after_everything_in_the_database_leaves_nothing_to_forget(paths: Paths) -> None:
     found = check(paths, read_registry(repo_registry()), MUCH_LATER, [])
     assert found.rows_forgotten == 0
-    assert checked(paths).rows_forgotten == 45
+    assert checked(paths).rows_forgotten == 46
 
 
 # Every table the reader reads has a rule.
@@ -427,6 +434,7 @@ LEAKY_VIEWS = [
     ("core.possessions", "SELECT game_id FROM core.possessions"),
     ("core.chances", "SELECT game_id FROM core.chances"),
     ("core.events", "SELECT game_id FROM core.events"),
+    ("core.player_matchups", "SELECT game_id FROM core.player_matchups"),
     ("pregame.injury_reports", "SELECT game_id FROM pregame.injury_reports"),
     ("pregame.lineups", "SELECT game_id FROM pregame.lineups"),
     ("pregame.referee_assignments", "SELECT game_id FROM pregame.referee_assignments"),

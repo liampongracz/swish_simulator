@@ -364,6 +364,9 @@ def add_chance(
     place: int = 1,
     steal: int | None = None,
     fouler: int | None = None,
+    period: int = 1,
+    in_bonus: bool = False,
+    other_fouls: Sequence[int] = (),
 ) -> None:
     """Put one possession of one chance in the database, as the possession builder would: who ended
     it and how. ``stint`` is the ``seq`` of the stint on the floor, which ``add_stint`` puts there. A
@@ -373,7 +376,9 @@ def add_chance(
     a make and who blocked a miss, ``rebound`` the type of rebound that followed and ``rebounder``
     who got it, where a player did. ``place`` is the chance's place in its possession, which is past
     1 for a chance after an offensive rebound. ``steal`` is who stole the ball of a turnover, and
-    ``fouler`` the defender charged with a shooting foul."""
+    ``fouler`` the defender charged with a shooting foul. ``period`` is the possession's period,
+    ``in_bonus`` whether the defense was in the penalty as it began, and ``other_fouls`` the action
+    numbers of the fouls not on a shot during the chance, as ``add_foul`` numbers them."""
     is_shot = end_type in ("made_fg", "missed_fg")
     is_three = shot_value == 3 if shot_value is not None else zone is not None and zone.endswith("three")
     shot_value = (3 if is_three else 2) if is_shot or is_shooting_foul else None
@@ -385,12 +390,13 @@ def add_chance(
                 possession_id, game_id, stint_id, period, start_seconds, end_seconds, offense_team_id,
                 defense_team_id, start_type, end_type, points, fga, fg3a, fta, oreb, tov, start_margin,
                 is_defense_in_bonus, source, source_file_id, parser_version, loaded_at
-            ) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, 0, ?, ?, FALSE, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
-                possession, game_id, f"{game_id}-{stint:03d}", start_seconds, start_seconds + seconds,
-                offense_team_id, defense_team_id, start_type, end_type, int(is_shot),
-                int(is_shot and is_three), int(end_type == "turnover"), start_margin, *_FROM,
+                possession, game_id, f"{game_id}-{stint:03d}", period, start_seconds,
+                start_seconds + seconds, offense_team_id, defense_team_id, start_type, end_type,
+                int(is_shot), int(is_shot and is_three), int(end_type == "turnover"), start_margin,
+                in_bonus, *_FROM,
             ],
         )  # fmt: skip
         db.execute(
@@ -402,14 +408,15 @@ def add_chance(
                 block_player_id, rebound_type, rebound_player_id, steal_player_id, foul_player_id,
                 source, source_file_id, parser_version, loaded_at
             ) VALUES (
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, [], ?, ?, FALSE, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                 ?, ?
             )
             """,
             [
                 f"{possession}-{place}", possession, game_id, f"{game_id}-{stint:03d}", place, start_seconds,
                 start_seconds + seconds, start_type, end_type, player_id, zone, shot_value,
-                (end_type == "made_fg") if is_shot else None, is_shooting_foul, turnover_type, fta, ftm,
+                (end_type == "made_fg") if is_shot else None, is_shooting_foul, turnover_type,
+                list(other_fouls), fta, ftm,
                 is_heave, assist, block, rebound, rebounder, steal, fouler, *_FROM,
             ],
         )  # fmt: skip
@@ -427,13 +434,17 @@ def add_foul(
     drawn: int | None = None,
     possession: int | None = None,
     stint: int | None = None,
+    period: int | None = None,
 ) -> None:
     """Put one foul of a game in the database, as the event parser would: the action's number in
     the game, who was charged and for which team, how long after the tip, and the kind of foul.
     The period is the quarter that second is in, the last second of a quarter belonging to it.
     ``drawn`` is who drew it. ``possession`` is the ``seq`` of the possession it was called in, as
-    ``add_chance`` numbers them, and ``stint`` the ``seq`` of the stint on the floor."""
-    period = min(max(math.ceil(elapsed_seconds / 720.0), 1), 4)
+    ``add_chance`` numbers them, and ``stint`` the ``seq`` of the stint on the floor. ``period``
+    says which period it was in where that isn't the quarter its second is in, as in overtime."""
+    if period is None:
+        period = min(max(math.ceil(elapsed_seconds / 720.0), 1), 4)
+    period_ends = 720.0 * period if period <= 4 else 2880.0 + 300.0 * (period - 4)
     with visit(paths) as db:
         db.execute(
             """
@@ -444,10 +455,37 @@ def add_foul(
             ) VALUES (?, ?, ?, ?, ?, ?, ?, 'foul', ?, [], ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)
             """,
             [
-                game_id, number, number * 10, period, period * 720.0 - elapsed_seconds, elapsed_seconds,
+                game_id, number, number * 10, period, period_ends - elapsed_seconds, elapsed_seconds,
                 team_id, kind, player_id, drawn,
                 None if possession is None else f"{game_id}-{possession:03d}",
                 None if stint is None else f"{game_id}-{stint:03d}", *_FROM,
+            ],
+        )  # fmt: skip
+
+
+def add_matchup(
+    paths: Paths,
+    game_id: str,
+    off_player_id: int,
+    def_player_id: int,
+    possessions: float,
+    *,
+    seconds: float | None = None,
+) -> None:
+    """Put one row of a game's matchup box score in the database: how many possessions, and how
+    many seconds, one defender guarded one player on offense. With no seconds given, a possession
+    is counted as 12 of them."""
+    with visit(paths) as db:
+        db.execute(
+            """
+            INSERT INTO core.player_matchups (
+                game_id, off_player_id, def_player_id, matchup_seconds, partial_possessions, points,
+                fgm, fga, fg3m, fg3a, ast, tov, extra, source, source_file_id, parser_version, loaded_at
+            ) VALUES (?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, '{}', ?, ?, ?, ?)
+            """,
+            [
+                game_id, off_player_id, def_player_id, 12.0 * possessions if seconds is None else seconds,
+                possessions, *_FROM,
             ],
         )  # fmt: skip
 

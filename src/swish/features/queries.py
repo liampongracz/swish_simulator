@@ -228,10 +228,13 @@ _CHANCES = KnownView(
     "known_chances",
     "Each chance of a game in known_games: its place in its possession, how it began and how it "
     "ended, who ended it and from where, and the five on offense and the five on defense at the "
-    "action that ended it. Only for a game whose play-by-play is loaded.",
+    "action that ended it, with its period, whether the defense was in the penalty as its "
+    "possession began and the fouls not on a shot during it. Only for a game whose play-by-play is "
+    "loaded.",
     # The stint is the one on the floor at the action that ended the chance: the foul, for free
     # throws. The possession gives the team with the ball, and when it began and how far apart the
-    # teams were then, which is what the garbage-time rule reads.
+    # teams were then, which is what the garbage-time rule reads, its period, and whether the
+    # defense was in the penalty as it began (H3).
     """
     CREATE OR REPLACE TEMP VIEW known_chances AS
     SELECT
@@ -247,7 +250,8 @@ _CHANCES = KnownView(
         chances.player_id, chances.zone, chances.shot_value, chances.is_made, chances.is_shooting_foul,
         chances.turnover_type, chances.assist_player_id, chances.block_player_id,
         chances.steal_player_id, chances.foul_player_id, chances.fta, chances.ftm,
-        chances.rebound_type, chances.rebound_player_id, chances.is_heave
+        chances.rebound_type, chances.rebound_player_id, chances.is_heave, possessions.period,
+        possessions.is_defense_in_bonus, chances.other_foul_actions
     FROM core.chances AS chances
     JOIN core.possessions AS possessions ON possessions.possession_id = chances.possession_id
     JOIN core.stints AS stints ON stints.stint_id = chances.stint_id
@@ -302,6 +306,23 @@ _FOULS = KnownView(
         AND {one_of("events.sub_type", PERSONAL_FOULS)}
         AND events.player_id IS NOT NULL
         AND events.team_id IS NOT NULL
+    """,
+)
+
+_MATCHUPS = KnownView(
+    "known_matchups",
+    "The matchup box score of each game in known_games: for each player on offense and each "
+    "defender who guarded him, how long and for how many possessions, and what the player on "
+    "offense did against him. A box score marked hollow or partial has its numbers missing.",
+    """
+    CREATE OR REPLACE TEMP VIEW known_matchups AS
+    SELECT
+        matchups.game_id, games.season, games.season_type, games.game_date, matchups.off_player_id,
+        matchups.def_player_id, matchups.matchup_seconds, matchups.partial_possessions,
+        matchups.points, matchups.fgm, matchups.fga, matchups.fg3m, matchups.fg3a, matchups.ast,
+        matchups.tov
+    FROM core.player_matchups AS matchups
+    JOIN known_games AS games ON games.game_id = matchups.game_id
     """,
 )
 
@@ -455,6 +476,7 @@ KNOWN_VIEWS: tuple[KnownView, ...] = (
     _STINTS,
     _CHANCES,
     _FOULS,
+    _MATCHUPS,
     _INJURY_REPORTS,
     _LINEUPS,
     _REFEREES,
@@ -2562,6 +2584,11 @@ FORGET: tuple[Forget, ...] = (
     Forget("core.chances", "No chance of such a game was played yet.", gone=_OF_A_LATER_GAME),
     Forget("core.events", "No action of such a game had happened yet.", gone=_OF_A_LATER_GAME),
     Forget(
+        "core.player_matchups",
+        "Nobody had guarded anybody in such a game yet.",
+        gone=_OF_A_LATER_GAME,
+    ),
+    Forget(
         "pregame.injury_reports",
         "A report printed after the cutoff wasn't printed yet.",
         gone=f"report_at {_LEARNED_LATER}",
@@ -3062,4 +3089,493 @@ DEPTH_SECONDS = """
         AND line.team_id IN ($3, $4)
         AND line.seconds > 0
     ORDER BY line.game_date DESC, line.game_id, line.team_id, line.player_id
+"""
+
+
+# Stage 3: the possession simulator's state. Each statement below reads the reader's views only.
+
+
+# How a period ends, in seconds from the tip: four quarters of 12 minutes, then overtimes of 5.
+def period_end(period: str) -> str:
+    """The second from the tip at which the period ``period`` names ends."""
+    return f"(CASE WHEN {period} <= 4 THEN 720 * {period} ELSE 2880 + 300 * ({period} - 4) END)"
+
+
+# The seconds left in its period as a chance began, and as it ended.
+LEFT_AT_START = f"({period_end('chance.period')} - chance.start_seconds)"
+LEFT_AT_END = f"({period_end('chance.period')} - chance.end_seconds)"
+# How long a chance took.
+CHANCE_SECONDS = "(chance.end_seconds - chance.start_seconds)"
+# The shot clock a chance began with: 14 seconds after an offensive rebound, and 24 otherwise. The
+# feed has no shot clock, so this is the rule's and the chance's length stands in for it.
+SHOT_CLOCK = "(CASE WHEN chance.start_type = 'offensive_rebound' THEN 14 ELSE 24 END)"
+# A sum of seconds, kept exact: the feed's clock runs in tenths.
+EXACT_SECONDS = "sum(CAST(chance.end_seconds - chance.start_seconds AS DECIMAL(18, 3)))"
+
+
+def clock_band(early: str, late: str) -> str:
+    """Which band of its shot clock a chance ended in: 0 early, before the share ``early`` of the
+    clock had run, 2 late, from the share ``late`` on, and 1 between. The two are the statement's
+    names for its parameters."""
+    return f"""(CASE WHEN {CHANCE_SECONDS} < {early} * {SHOT_CLOCK} THEN 0
+            WHEN {CHANCE_SECONDS} >= {late} * {SHOT_CLOCK} THEN 2 ELSE 1 END)"""
+
+
+# What a stage 3 count of chances leaves out besides heaves and garbage time: a chance the horn
+# ended, whose length and ending the clock chose.
+NOT_AT_THE_HORN = "chance.end_type <> 'period_end'"
+# A chance whose start type says how its clock began: the first of its possession, or one after an
+# offensive rebound. A later chance of a possession that began after a dead ball, mostly one the
+# offense kept the ball for after free throws, is in no count by start type: it is a dead ball by
+# the builder's type, but not the first chance's dead ball, and not a second chance after a miss.
+A_FRESH_START = "(chance.seq = 1 OR chance.start_type = 'offensive_rebound')"
+
+# H6. Each team's chances in each game of some seasons before a day, the preseason's left out, by
+# how they began: the game, the team with the ball, the start type, how many chances, the seconds
+# they took between them, and how many ended within 8 seconds. A chance the horn cut or that ended
+# in a heave is left out, and garbage time is in, as pace (E1) has them. A chance after an offensive
+# rebound is counted from the rebound, and a later chance after a dead ball is left out, as
+# A_FRESH_START has it. The parameters are the first and last season and the day.
+CHANCES_BY_START = f"""
+    SELECT
+        chance.game_id, chance.offense_team_id, chance.start_type,
+        count(*),
+        {EXACT_SECONDS},
+        count(*) FILTER ({CHANCE_SECONDS} <= {TRANSITION_SECONDS})
+    FROM known_chances AS chance
+    WHERE chance.season BETWEEN $1 AND $2
+        AND chance.season_type <> 'preseason'
+        AND chance.game_date < $3
+        AND {A_FRESH_START}
+        AND {NOT_AT_THE_HORN}
+        AND NOT chance.is_heave
+    GROUP BY ALL
+    ORDER BY ALL
+"""
+
+# H6. The chances of some seasons before a day that a player ended, the preseason's, heaves,
+# garbage time, those the horn ended and later chances after a dead ball left out, by the season,
+# the player, the start type, the band of the shot clock they ended in and whether the chance was in
+# transition: how many, and how many were turnovers. The parameters are the first and last season,
+# the day, the margin and the seconds of the garbage-time rule, and the shares of the clock where its
+# early band ends and its late band begins.
+ENDINGS_BY_START = f"""
+    SELECT
+        chance.season, chance.player_id, chance.start_type, {clock_band("$6", "$7")} AS band,
+        {IN_TRANSITION} AS in_transition,
+        count(*),
+        count(*) FILTER (chance.end_type = 'turnover')
+    FROM known_chances AS chance
+    WHERE chance.season BETWEEN $1 AND $2
+        AND chance.season_type <> 'preseason'
+        AND chance.game_date < $3
+        AND chance.player_id IS NOT NULL
+        AND {ENDED_BY_SOMEBODY}
+        AND {A_FRESH_START}
+        AND {NOT_AT_THE_HORN}
+        AND {counted("$4", "$5")}
+    GROUP BY ALL
+    ORDER BY ALL
+"""
+
+# H6 and E8. The field goal attempts of the same chances with a zone, by the season, the player,
+# the start type, the band of the shot clock, whether the chance was in transition and the zone:
+# how many, how many drew no foul and how many of those went in, how many went in and how many of
+# those were assisted. The parameters are the same.
+SHOTS_BY_START = f"""
+    SELECT
+        chance.season, chance.player_id, chance.start_type, {clock_band("$6", "$7")} AS band,
+        {IN_TRANSITION} AS in_transition, chance.zone,
+        count(*),
+        count(*) FILTER (NOT chance.is_shooting_foul),
+        count(*) FILTER (NOT chance.is_shooting_foul AND chance.is_made),
+        count(*) FILTER (chance.is_made),
+        count(*) FILTER (chance.is_made AND chance.assist_player_id IS NOT NULL)
+    FROM known_chances AS chance
+    WHERE chance.season BETWEEN $1 AND $2
+        AND chance.season_type <> 'preseason'
+        AND chance.game_date < $3
+        AND chance.player_id IS NOT NULL
+        AND {A_SHOT}
+        AND {one_of("chance.zone", SHOT_ZONES)}
+        AND {A_FRESH_START}
+        AND {NOT_AT_THE_HORN}
+        AND {counted("$4", "$5")}
+    GROUP BY ALL
+    ORDER BY ALL
+"""
+
+# H6. Every chance of the same games, whoever ended it or nobody, by the start type and the band of
+# the shot clock: how many, and how many ended in a turnover charged to no player, a shot clock
+# violation among them. The parameters are the same.
+TEAM_TURNOVERS_BY_START = f"""
+    SELECT
+        chance.start_type, {clock_band("$6", "$7")} AS band,
+        count(*),
+        count(*) FILTER (chance.end_type = 'turnover' AND chance.player_id IS NULL)
+    FROM known_chances AS chance
+    WHERE chance.season BETWEEN $1 AND $2
+        AND chance.season_type <> 'preseason'
+        AND chance.game_date < $3
+        AND {A_FRESH_START}
+        AND {NOT_AT_THE_HORN}
+        AND {counted("$4", "$5")}
+    GROUP BY ALL
+    ORDER BY ALL
+"""
+
+# E8. The field goal attempts with a zone of the chances after an offensive rebound of some seasons
+# before a day, the preseason's, heaves, garbage time and those the horn ended left out (a later
+# chance after a dead ball is no second chance: no miss came before it), by the
+# season, the team with the ball, the team defending, the player and the zone: how many, how many
+# drew no foul and how many of those went in. The parameters are the first and last season, the
+# day, and the margin and the seconds of the garbage-time rule.
+SECOND_CHANCE_SHOTS = f"""
+    SELECT
+        chance.season, chance.offense_team_id, chance.defense_team_id, chance.player_id, chance.zone,
+        count(*),
+        count(*) FILTER (NOT chance.is_shooting_foul),
+        count(*) FILTER (NOT chance.is_shooting_foul AND chance.is_made)
+    FROM known_chances AS chance
+    WHERE chance.season BETWEEN $1 AND $2
+        AND chance.season_type <> 'preseason'
+        AND chance.game_date < $3
+        AND chance.start_type = 'offensive_rebound'
+        AND chance.player_id IS NOT NULL
+        AND {A_SHOT}
+        AND {one_of("chance.zone", SHOT_ZONES)}
+        AND {NOT_AT_THE_HORN}
+        AND {counted("$4", "$5")}
+    GROUP BY ALL
+    ORDER BY ALL
+"""
+
+# H7. The chances of some seasons before a day that began with fewer than some seconds left in
+# their period, the preseason's left out, by the season, whether the period was the fourth or an
+# overtime and the whole seconds left as the chance began: how many, how many the horn ended, how
+# many ended in a heave and how many heaves went in, how many ended in another field goal attempt
+# and how many of those went in, how many in a turnover and how many at the line, a heave in none of
+# the last four, the seconds they took between them and the points they scored. Garbage time is in:
+# a period ends however far apart the teams are. The parameters are the first and last season, the
+# day and the seconds.
+PERIOD_ENDINGS = f"""
+    SELECT
+        chance.season, chance.period >= 4 AS is_last, floor({LEFT_AT_START})::INTEGER AS left_at_start,
+        count(*),
+        count(*) FILTER (chance.end_type = 'period_end'),
+        count(*) FILTER (chance.is_heave),
+        count(*) FILTER (chance.is_heave AND chance.end_type = 'made_fg'),
+        count(*) FILTER (NOT chance.is_heave AND {A_SHOT}),
+        count(*) FILTER (NOT chance.is_heave AND chance.end_type = 'made_fg'),
+        count(*) FILTER (NOT chance.is_heave AND chance.end_type = 'turnover'),
+        count(*) FILTER (NOT chance.is_heave AND chance.end_type = 'free_throws'),
+        {EXACT_SECONDS},
+        sum(CASE WHEN chance.end_type = 'made_fg' THEN chance.shot_value ELSE 0 END + chance.ftm)
+    FROM known_chances AS chance
+    WHERE chance.season BETWEEN $1 AND $2
+        AND chance.season_type <> 'preseason'
+        AND chance.game_date < $3
+        AND {LEFT_AT_START} < $4
+        AND {LEFT_AT_START} >= 0
+    GROUP BY ALL
+    ORDER BY ALL
+"""
+
+# H3. The fouls that count toward the penalty: every personal foul but an offensive one and a
+# double foul, as in swish.parsers.game_state.
+_NOT_TEAM_FOULS = ("double_personal", "offensive", "charge", "offensive_off_the_ball")
+TEAM_FOULS = tuple(kind for kind in PERSONAL_FOULS if kind not in _NOT_TEAM_FOULS)
+# A team is in the penalty once it has this many such fouls in a quarter, or in an overtime, or
+# this many in the last two minutes of a period.
+QUARTER_FOULS = 4
+OVERTIME_FOULS = 3
+LATE_SECONDS = 120
+LATE_FOULS = 1
+
+# H3. The chances of some seasons before a day, the preseason's, heaves and garbage time left out,
+# by the defense's standing toward the penalty as each began: whether the period was an overtime,
+# whether two minutes or fewer were left in it, how many fouls toward the penalty the defense had
+# in the period before the chance, and how many of them in its last two minutes, with whether the
+# possession builder had the defense in the penalty as the possession began, for a chance that
+# began it. For each: how many chances, how many fouls not on a shot the defense was charged with
+# during them, how many ended at the line with no shooting foul, and the free throws those gave. A
+# foul at the second a chance began is before it, unless it is one of the chance's own: a foul not
+# on a shot it lists, or the shooting foul it ended in, by its fouler at the second it ended (a
+# chance with no fouler on file has none to leave out). The
+# parameters are the first and last season, the day, and the margin and the seconds of the
+# garbage-time rule.
+PENALTY_CHANCES = f"""
+    WITH chances AS (
+        SELECT
+            chance.chance_id, chance.game_id, chance.period, chance.defense_team_id,
+            chance.start_seconds, chance.end_seconds, chance.other_foul_actions, chance.end_type,
+            chance.is_shooting_foul, chance.foul_player_id, chance.fta, chance.seq,
+            chance.is_defense_in_bonus, {LEFT_AT_START} AS left_at_start
+        FROM known_chances AS chance
+        WHERE chance.season BETWEEN $1 AND $2
+            AND chance.season_type <> 'preseason'
+            AND chance.game_date < $3
+            AND {counted("$4", "$5")}
+    ),
+    team_fouls AS (
+        SELECT
+            foul.game_id, foul.period, foul.team_id, foul.player_id, foul.action_number,
+            foul.elapsed_seconds, {period_end("foul.period")} - foul.elapsed_seconds AS left_at_foul
+        FROM known_fouls AS foul
+        WHERE foul.season BETWEEN $1 AND $2
+            AND foul.season_type <> 'preseason'
+            AND foul.game_date < $3
+            AND {one_of("foul.sub_type", TEAM_FOULS)}
+    ),
+    before AS (
+        SELECT
+            chances.chance_id,
+            count(team_fouls.action_number) AS fouls,
+            count(team_fouls.action_number) FILTER (team_fouls.left_at_foul <= {LATE_SECONDS}) AS late
+        FROM chances
+        LEFT JOIN team_fouls
+            ON team_fouls.game_id = chances.game_id
+            AND team_fouls.period = chances.period
+            AND team_fouls.team_id = chances.defense_team_id
+            AND (
+                team_fouls.elapsed_seconds < chances.start_seconds
+                OR (
+                    team_fouls.elapsed_seconds = chances.start_seconds
+                    AND NOT list_contains(chances.other_foul_actions, team_fouls.action_number)
+                    AND NOT (
+                        chances.foul_player_id IS NOT NULL
+                        AND chances.is_shooting_foul
+                        AND team_fouls.elapsed_seconds = chances.end_seconds
+                        AND team_fouls.player_id = chances.foul_player_id
+                    )
+                )
+            )
+        GROUP BY chances.chance_id
+    ),
+    during AS (
+        SELECT chances.chance_id, count(*) AS fouls
+        FROM chances, unnest(chances.other_foul_actions) AS listed(action_number)
+        JOIN known_fouls AS foul
+            ON foul.game_id = chances.game_id AND foul.action_number = listed.action_number
+        WHERE foul.team_id = chances.defense_team_id AND {AN_OTHER_FOUL}
+        GROUP BY chances.chance_id
+    )
+    SELECT
+        chances.period > 4 AS is_overtime,
+        chances.left_at_start <= {LATE_SECONDS} AS is_late,
+        before.fouls,
+        before.late,
+        CASE WHEN chances.seq = 1 THEN chances.is_defense_in_bonus END AS said_in_bonus,
+        count(*),
+        sum(coalesce(during.fouls, 0)),
+        count(*) FILTER (chances.end_type = 'free_throws' AND NOT chances.is_shooting_foul),
+        sum(chances.fta) FILTER (chances.end_type = 'free_throws' AND NOT chances.is_shooting_foul)
+    FROM chances
+    JOIN before ON before.chance_id = chances.chance_id
+    LEFT JOIN during ON during.chance_id = chances.chance_id
+    GROUP BY ALL
+    ORDER BY ALL
+"""
+
+# E7. The chances of the last minutes of the fourth quarter and of overtime of some seasons before
+# a day, the preseason's left out, one row each in the order they were played: the season, the
+# game's date, the team with the ball and the team defending, the margin of the team with the ball
+# as its possession began, the seconds left as the chance began, its place in its possession and
+# how it began, the seconds it took, how it ended, whether it ended in a heave, and whether the
+# defense was charged with a foul not on a shot within some seconds of its start. Garbage time is
+# left out, by the design's rule: in the last minutes it is a margin of 20 or more, where the
+# benches are in and pace is the game state's (H1). The parameters are the first and last season,
+# the day, the seconds left from which a chance counts, the seconds within which a foul is quick,
+# and the margin and the seconds of the garbage-time rule.
+LATE_CHANCES = f"""
+    WITH late AS (
+        SELECT chance.*
+        FROM known_chances AS chance
+        WHERE chance.season BETWEEN $1 AND $2
+            AND chance.season_type <> 'preseason'
+            AND chance.game_date < $3
+            AND chance.period >= 4
+            AND {LEFT_AT_START} <= $4
+            AND {LEFT_AT_START} >= 0
+            AND NOT (abs(chance.start_margin) >= $6 AND chance.possession_start_seconds > $7)
+    ),
+    quick AS (
+        SELECT DISTINCT chance.chance_id
+        FROM late AS chance, unnest(chance.other_foul_actions) AS listed(action_number)
+        JOIN known_fouls AS foul
+            ON foul.game_id = chance.game_id AND foul.action_number = listed.action_number
+        WHERE foul.team_id = chance.defense_team_id
+            AND {AN_OTHER_FOUL}
+            AND foul.elapsed_seconds - chance.start_seconds <= $5
+    )
+    SELECT
+        chance.season, chance.game_date, chance.offense_team_id, chance.defense_team_id,
+        chance.start_margin, {LEFT_AT_START}, chance.seq, chance.start_type, {CHANCE_SECONDS},
+        chance.end_type, chance.is_heave, quick.chance_id IS NOT NULL
+    FROM late AS chance
+    LEFT JOIN quick ON quick.chance_id = chance.chance_id
+    ORDER BY chance.game_date, chance.game_id, chance.start_seconds, chance.seq
+"""
+
+# E7. The first chances of possessions that began with some seconds left in the first three
+# quarters of the games of some seasons before a day, the preseason's left out, one row each: the
+# season, the game's date, the team with the ball, how the possession began, the seconds left as it
+# began and as its first chance ended, and how that chance ended. The parameters are the first and
+# last season, the day, and the fewest and the most seconds left.
+TWO_FOR_ONE_CHANCES = f"""
+    SELECT
+        chance.season, chance.game_date, chance.offense_team_id, chance.start_type, {LEFT_AT_START},
+        {LEFT_AT_END}, chance.end_type
+    FROM known_chances AS chance
+    WHERE chance.season BETWEEN $1 AND $2
+        AND chance.season_type <> 'preseason'
+        AND chance.game_date < $3
+        AND chance.seq = 1
+        AND chance.period <= 3
+        AND {LEFT_AT_START} >= $4
+        AND {LEFT_AT_START} < $5
+        AND NOT chance.is_heave
+    ORDER BY chance.game_date, chance.game_id, chance.start_seconds
+"""
+
+# E7. How long the first chances of the same games took away from the ends of periods: how the
+# possession began, the whole seconds the chance took, and how many took them. A chance that began
+# with a minute or less left in its period, one the horn cut and one that ended in a heave are
+# left out. The parameters are the first and last season and the day.
+FIRST_CHANCE_LENGTHS = f"""
+    SELECT chance.start_type, floor({CHANCE_SECONDS})::INTEGER, count(*)
+    FROM known_chances AS chance
+    WHERE chance.season BETWEEN $1 AND $2
+        AND chance.season_type <> 'preseason'
+        AND chance.game_date < $3
+        AND {A_FIRST_CHANCE}
+        AND {LEFT_AT_START} > 60
+        AND {NOT_AT_THE_HORN}
+        AND NOT chance.is_heave
+    GROUP BY ALL
+    ORDER BY ALL
+"""
+
+# D8. The matchups of some seasons before a day, the preseason's left out, by the season, the
+# defender and the player on offense: the possessions and the seconds he guarded him, each summed
+# exactly. A row whose numbers the box score didn't give is left out. The parameters are the first
+# and last season and the day.
+MATCHUP_TOTALS = """
+    SELECT
+        matchup.season, matchup.def_player_id, matchup.off_player_id,
+        sum(CAST(matchup.partial_possessions AS DECIMAL(18, 3))),
+        sum(CAST(matchup.matchup_seconds AS DECIMAL(18, 3))),
+        count(DISTINCT matchup.game_id)
+    FROM known_matchups AS matchup
+    WHERE matchup.season BETWEEN $1 AND $2
+        AND matchup.season_type <> 'preseason'
+        AND matchup.game_date < $3
+        AND matchup.partial_possessions IS NOT NULL
+    GROUP BY ALL
+    ORDER BY ALL
+"""
+
+# D8. For each player on the rosters of a game and each of his games of the game's season and the
+# one before whose result was known, the preseason's left out, oldest first: the game, its season,
+# and the possessions he guarded anybody in it, summed exactly. A game the matchup box score lacks
+# isn't counted. The parameter is the game.
+GUARDED_BY_ROSTERS = """
+    WITH tonight AS (
+        SELECT game.season, roster.team_id, roster.player_id
+        FROM known_schedule AS game
+        JOIN known_rosters AS roster
+            ON roster.team_id = game.home_team_id OR roster.team_id = game.away_team_id
+        WHERE game.game_id = $1
+    )
+    SELECT
+        tonight.team_id, tonight.player_id, matchup.game_id, matchup.season,
+        sum(CAST(matchup.partial_possessions AS DECIMAL(18, 3)))
+    FROM tonight
+    JOIN known_matchups AS matchup
+        ON matchup.def_player_id = tonight.player_id
+        AND matchup.season BETWEEN tonight.season - 1 AND tonight.season
+        AND matchup.season_type <> 'preseason'
+        AND matchup.partial_possessions IS NOT NULL
+    GROUP BY ALL
+    ORDER BY tonight.team_id, tonight.player_id, min(matchup.game_date), matchup.game_id
+"""
+
+# F6. For each player on offense in each game of some seasons before a day, the preseason's left
+# out: the possessions he was guarded by a defender whose height is on file, and the sum of those
+# possessions times the defender's height, both summed exactly. The parameters are the first and
+# last season and the day.
+GUARDED_HEIGHTS = """
+    SELECT
+        matchup.season, matchup.game_id, matchup.off_player_id,
+        sum(CAST(matchup.partial_possessions AS DECIMAL(18, 3))),
+        sum(CAST(matchup.partial_possessions AS DECIMAL(18, 3)) * player.height_in)
+    FROM known_matchups AS matchup
+    JOIN known_players AS player ON player.player_id = matchup.def_player_id
+    WHERE matchup.season BETWEEN $1 AND $2
+        AND matchup.season_type <> 'preseason'
+        AND matchup.game_date < $3
+        AND matchup.partial_possessions IS NOT NULL
+        AND player.height_in IS NOT NULL
+    GROUP BY ALL
+    ORDER BY ALL
+"""
+
+# F6. The field goal attempts with a zone of some seasons before a day, by the season, the game and
+# the player: how many, how many were threes, how many twos and how many of those at the rim, and
+# at the rim and elsewhere how many drew no foul and how many of those went in. The preseason's,
+# heaves and garbage time are left out. The parameters are the first and last season, the day, and
+# the margin and the seconds of the garbage-time rule.
+SHOTS_BY_PLAYER_GAME = f"""
+    SELECT
+        chance.season, chance.game_id, chance.player_id,
+        count(*),
+        count(*) FILTER (chance.shot_value = 3),
+        count(*) FILTER (chance.shot_value = 2),
+        count(*) FILTER (chance.zone = '{RIM}'),
+        count(*) FILTER (chance.zone = '{RIM}' AND NOT chance.is_shooting_foul),
+        count(*) FILTER (chance.zone = '{RIM}' AND NOT chance.is_shooting_foul AND chance.is_made),
+        count(*) FILTER (chance.zone <> '{RIM}' AND NOT chance.is_shooting_foul),
+        count(*) FILTER (chance.zone <> '{RIM}' AND NOT chance.is_shooting_foul AND chance.is_made)
+    FROM known_chances AS chance
+    WHERE chance.season BETWEEN $1 AND $2
+        AND chance.season_type <> 'preseason'
+        AND chance.game_date < $3
+        AND chance.player_id IS NOT NULL
+        AND {A_SHOT}
+        AND {one_of("chance.zone", SHOT_ZONES)}
+        AND {counted("$4", "$5")}
+    GROUP BY ALL
+    ORDER BY ALL
+"""
+
+# F7. The stints of a game's two teams in their games of the game's season whose results were
+# known, the preseason's left out: the team, the five it had on the floor, and the possessions of
+# both teams in the stint. The parameter is the game.
+STINTS_OF_THE_TEAMS = """
+    WITH tonight AS (
+        SELECT game.season, game.home_team_id, game.away_team_id
+        FROM known_schedule AS game
+        WHERE game.game_id = $1
+    ),
+    sides AS (
+        SELECT games.game_id, games.home_team_id AS team_id, TRUE AS is_home
+        FROM known_games AS games, tonight
+        WHERE games.season = tonight.season
+            AND games.season_type <> 'preseason'
+            AND games.home_team_id IN (tonight.home_team_id, tonight.away_team_id)
+        UNION ALL
+        SELECT games.game_id, games.away_team_id AS team_id, FALSE AS is_home
+        FROM known_games AS games, tonight
+        WHERE games.season = tonight.season
+            AND games.season_type <> 'preseason'
+            AND games.away_team_id IN (tonight.home_team_id, tonight.away_team_id)
+    )
+    SELECT
+        sides.team_id,
+        list_sort(CASE WHEN sides.is_home THEN stints.home_player_ids ELSE stints.away_player_ids END),
+        stints.home_possessions + stints.away_possessions
+    FROM sides
+    JOIN known_stints AS stints ON stints.game_id = sides.game_id
+    WHERE stints.home_possessions + stints.away_possessions > 0
+    ORDER BY sides.team_id, stints.game_id, stints.seq
 """

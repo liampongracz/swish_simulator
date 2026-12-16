@@ -1,0 +1,314 @@
+"""E7 of the catalog, at stage 3: late-game tactics, step 3.3.
+
+The design is in the Features tab, row E7: "Rates of intentional fouling when trailing late, by
+margin and time left, and of two-for-one attempts at the end of periods", a "league model with a
+coach adjustment", since "late fouling adds free throws and possessions, which moves totals". The
+step adds the late game's pace, a leading team milking the clock. What was chosen is in
+docs/decisions/2026-12-15-late-game-tactics.md.
+
+Garbage time is left out of all three, by the design's rule. Each of the three is a league table, as
+of the latest Monday from this season and last, and a ratio
+for each of tonight's teams: what it did over what the league's table expected of it in the same
+spots, pulled toward 1 by k of what was expected. A team's spots are those of its games under
+tonight's coach, from the hand-kept list of who coached when (``known_coaches``), so a new coach
+starts from the league. Last season's spots count for half.
+
+- **Intentional fouls.** In the last two minutes of the fourth quarter or of an overtime, a chance
+  whose defense is behind, or ahead by three, is fouled on purpose where the defense was charged
+  with a foul not on a shot within ``QUICK_SECONDS`` of the chance's start. The table is the share
+  of chances so fouled by the offense's margin and the seconds left, each cell pulled toward its
+  margin's share. A team's ratio is over its chances on defense.
+- **Milking the clock.** In the last five minutes of the fourth quarter or an overtime, with more
+  than a shot clock left, how long a possession's first chance takes against what the same start
+  takes away from the end of a period, by the offense's margin. A chance fouled on purpose, one the
+  horn ended and a heave are left out, and so is garbage time: a margin of 20 or more, where the
+  benches are in and the game state's garbage-time pace (H1) has the game. So the widest margins
+  counted are 9 to 19 either way, and a game in garbage time takes none of E7's pace. A team's ratio
+  is over its first chances on offense while leading.
+- **Two-for-ones.** In the first three quarters, a possession that begins with 28 to 48 seconds left
+  goes for two where its first chance ends with ``TAKEN_LEFT`` seconds or more left, so the other
+  team's next possession leaves time for one more. The table is the share that did, by the seconds
+  left, beside the share whose first chance would end that soon at the pace of the rest of a
+  period. A team's ratio is over its own such possessions.
+"""
+
+from collections import defaultdict
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
+from datetime import date
+
+from swish.features import fits, queries
+from swish.features.arithmetic import GARBAGE_TIME_MARGIN
+from swish.features.context import Value
+from swish.features.define import Asked, feature
+from swish.features.known import refit_day
+from swish.features.offense import garbage_time_rule
+from swish.features.tables import Given, Table
+
+SEASONS = 2
+LAST_SEASON = 0.5
+# The late game: the last five minutes of the fourth quarter and of an overtime. Fouls on purpose are
+# counted in its last two, a foul being quick within this many seconds of the chance's start.
+LATE_SECONDS = 300.0
+FOUL_SECONDS = 120.0
+QUICK_SECONDS = 6.0
+# The bands of the seconds left a fouled chance is counted in, and of the offense's margin.
+FOUL_LEFT_EDGES = (0.0, 24.0, 60.0)
+FOUL_MARGINS = ((-3, -3), (1, 3), (4, 6), (7, 10), (11, 15))
+# The margins of the team with the ball a late first chance's length is counted by, up to garbage
+# time's.
+_WIDEST = GARBAGE_TIME_MARGIN - 1
+PACE_MARGINS = ((-_WIDEST, -9), (-8, -4), (-3, -1), (0, 0), (1, 3), (4, 8), (9, _WIDEST))
+# A late first chance is counted only with more than a shot clock left.
+SHOT_CLOCK = 24.0
+# Two-for-ones: the seconds left a possession begins with, in bands, and the seconds left its first
+# chance must end with.
+TWO_FOR_ONE_EDGES = (28.0, 32.0, 36.0, 40.0, 44.0)
+TWO_FOR_ONE_TO = 48.0
+TAKEN_LEFT = 26.0
+# Each cell of a table is pulled toward the share of its row by this many chances.
+_CELL_K = 20.0
+# How many usual first chances a late margin's pace is pulled toward the usual by, and the seconds
+# of a usual first chance.
+_PACE_K = 10.0
+USUAL_SECONDS = 14.0
+FOULS, MILK, TWO_FOR_ONE = "intentional_foul", "clock_milk", "two_for_one"
+
+
+def _band(number: float, edges: Sequence[float]) -> int:
+    band = 0
+    for place, edge in enumerate(edges):
+        if number >= edge:
+            band = place
+    return band
+
+
+def margin_band(margin: int, bands: Sequence[tuple[int, int]]) -> int | None:
+    """Which band of margins ``margin`` is in, or None."""
+    for place, (low, high) in enumerate(bands):
+        if low <= margin <= high:
+            return place
+    return None
+
+
+@dataclass(frozen=True)
+class LateGame(Table):
+    """The league's late game, this season and last as of the latest Monday.
+
+    ``fouled`` is, for each band of the offense's margin in ``foul_margins`` and each band of the
+    seconds left starting at ``foul_left``, the share of chances in the last ``foul_seconds`` of
+    the fourth quarter or an overtime that the defense fouled on purpose within ``quick_seconds``.
+    ``pace`` is, for each band of the offense's margin in ``pace_margins``, how long a first chance
+    in the last ``late_seconds`` took over what the same start takes elsewhere, with more than a
+    shot clock left. ``two_for_one`` is, for each band of the seconds left starting at
+    ``two_for_one_left``, the share of possessions whose first chance ended with ``taken_left``
+    seconds or more left, and ``usual`` the share the pace of the rest of a period gives. Each
+    share and ratio counts last season's chances for half; ``fouled_chances``, ``pace_chances`` and
+    ``two_for_one_chances`` are how many chances of the two seasons each was counted over, each
+    counted once. Garbage time is in none of them."""
+
+    foul_seconds: float
+    quick_seconds: float
+    foul_margins: tuple[tuple[int, int], ...]
+    foul_left: tuple[float, ...]
+    fouled: tuple[tuple[float, ...], ...]
+    fouled_chances: tuple[tuple[int, ...], ...]
+    late_seconds: float
+    pace_margins: tuple[tuple[int, int], ...]
+    pace: tuple[float, ...]
+    pace_chances: tuple[int, ...]
+    two_for_one_left: tuple[float, ...]
+    taken_left: float
+    two_for_one: tuple[float, ...]
+    usual: tuple[float, ...]
+    two_for_one_chances: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class _Spot:
+    """One spot a team was in: the season, the date, the team, what the league's table expects of
+    it and what happened, the second in the units of the first."""
+
+    season: int
+    game_date: date
+    team_id: int
+    kind: str
+    expected: float
+    happened: float
+
+
+@dataclass(frozen=True)
+class _Late:
+    table: LateGame | None
+    spots: tuple[_Spot, ...]
+
+
+def _usual_lengths(
+    rows: Sequence[Sequence[object]],
+) -> tuple[dict[str, float], dict[str, list[tuple[int, int]]]]:
+    """Each start's mean first-chance seconds away from the ends of periods, and its whole seconds
+    with how many chances took them, from ``queries.FIRST_CHANCE_LENGTHS``."""
+    lengths: defaultdict[str, list[tuple[int, int]]] = defaultdict(list)
+    for start, seconds, many in rows:
+        lengths[str(start)].append((int(seconds), int(many)))  # type: ignore[call-overload]
+    means = {
+        start: (sum((s + 0.5) * n for s, n in counts) / sum(n for _, n in counts))
+        for start, counts in lengths.items()
+    }
+    return means, dict(lengths)
+
+
+def _share_within(counts: Sequence[tuple[int, int]], seconds: float) -> float:
+    """The share of first chances that took ``seconds`` or less, from whole seconds counted."""
+    total = sum(n for _, n in counts)
+    if total <= 0:
+        return 0.0
+    return sum(n for s, n in counts if s + 0.5 <= seconds) / total
+
+
+def _fit_late_game(asked: Asked) -> _Late:
+    season = asked.game.season
+    day = refit_day(asked.cutoff)
+    seasons = [season - SEASONS + 1, season, day]
+    late = asked.known.rows(
+        queries.LATE_CHANCES, [*seasons, LATE_SECONDS, QUICK_SECONDS, *garbage_time_rule()]
+    )
+    means, lengths = _usual_lengths(asked.known.rows(queries.FIRST_CHANCE_LENGTHS, seasons))
+    twos = asked.known.rows(queries.TWO_FOR_ONE_CHANCES, [*seasons, TWO_FOR_ONE_EDGES[0], TWO_FOR_ONE_TO])
+    if not late and not twos:
+        return _Late(None, ())
+
+    def weight(year: int) -> float:
+        return 1.0 if year == season else LAST_SEASON
+
+    # Fouls on purpose: the chances fouled and all of them, last season's for half, and how many.
+    fouled: defaultdict[tuple[int, int], list[float]] = defaultdict(lambda: [0.0, 0.0, 0.0])
+    foul_rows: list[tuple[int, date, int, tuple[int, int], bool]] = []
+    paced: defaultdict[int, list[float]] = defaultdict(lambda: [0.0, 0.0, 0.0])
+    pace_rows: list[tuple[int, date, int, int, float, float]] = []
+    for year, day_of, offense, defense, margin, left, seq, start, seconds, end, heave, quick in late:
+        year, margin, left = int(year), int(margin), float(left)
+        if left <= FOUL_SECONDS:
+            place = margin_band(margin, FOUL_MARGINS)
+            if place is not None:
+                cell = (place, _band(left, FOUL_LEFT_EDGES))
+                fouled[cell][0] += weight(year) * bool(quick)
+                fouled[cell][1] += weight(year)
+                fouled[cell][2] += 1
+                foul_rows.append((year, day_of, int(defense), cell, bool(quick)))
+        if int(seq) == 1 and left > SHOT_CLOCK and not quick and not heave and end != "period_end":
+            place = margin_band(margin, PACE_MARGINS)
+            usual = means.get(str(start))
+            if place is not None and usual:
+                paced[place][0] += weight(year) * float(seconds)
+                paced[place][1] += weight(year) * usual
+                paced[place][2] += 1
+                pace_rows.append((year, day_of, int(offense), place, float(seconds), usual))
+    by_margin = {
+        place: sum(fouled[place, band][0] for band in range(len(FOUL_LEFT_EDGES)))
+        / max(sum(fouled[place, band][1] for band in range(len(FOUL_LEFT_EDGES))), 1e-9)
+        for place in range(len(FOUL_MARGINS))
+    }
+    shares = {
+        cell: (did + _CELL_K * by_margin[cell[0]]) / (many + _CELL_K)
+        for cell, (did, many, _) in fouled.items()
+    }
+    pace = {
+        place: (spent + _PACE_K * USUAL_SECONDS) / (expected + _PACE_K * USUAL_SECONDS)
+        for place, (spent, expected, _) in paced.items()
+    }
+    # Two-for-ones: those that went for two and all of them, last season's for half, what the usual
+    # pace gives them, and how many.
+    taken: defaultdict[int, list[float]] = defaultdict(lambda: [0.0, 0.0, 0.0, 0.0])
+    two_rows: list[tuple[int, date, int, int, bool]] = []
+    for year, day_of, offense, start, left_start, left_end, _ in twos:
+        band = _band(float(left_start), TWO_FOR_ONE_EDGES)
+        did = float(left_end) >= TAKEN_LEFT
+        taken[band][0] += weight(int(year)) * did
+        taken[band][1] += weight(int(year))
+        taken[band][2] += weight(int(year)) * _share_within(
+            lengths.get(str(start), []), float(left_start) - TAKEN_LEFT
+        )
+        taken[band][3] += 1
+        two_rows.append((int(year), day_of, int(offense), band, did))
+    two_share = {band: did / many for band, (did, many, _, _) in taken.items() if many > 0}
+
+    spots: list[_Spot] = []
+    for year, day_of, team, cell, quick in foul_rows:
+        spots.append(_Spot(year, day_of, team, FOULS, shares[cell], float(quick)))
+    for year, day_of, team, place, seconds, usual in pace_rows:
+        if PACE_MARGINS[place][0] >= 1:
+            spots.append(_Spot(year, day_of, team, MILK, pace[place] * usual, seconds))
+    for year, day_of, team, band, did in two_rows:
+        spots.append(_Spot(year, day_of, team, TWO_FOR_ONE, two_share.get(band, 0.0), float(did)))
+
+    def rounded(number: float) -> float:
+        return round(number, fits.DECIMALS)
+
+    foul_bands = range(len(FOUL_LEFT_EDGES))
+
+    table = LateGame(
+        FOUL_SECONDS, QUICK_SECONDS, FOUL_MARGINS, FOUL_LEFT_EDGES,
+        tuple(
+            tuple(rounded(shares.get((place, band), by_margin[place])) for band in foul_bands)
+            for place in range(len(FOUL_MARGINS))
+        ),
+        tuple(
+            tuple(int(fouled[place, band][2]) for band in foul_bands)
+            for place in range(len(FOUL_MARGINS))
+        ),
+        LATE_SECONDS, PACE_MARGINS,
+        tuple(rounded(pace.get(place, 1.0)) for place in range(len(PACE_MARGINS))),
+        tuple(int(paced[place][2]) for place in range(len(PACE_MARGINS))),
+        TWO_FOR_ONE_EDGES, TAKEN_LEFT,
+        tuple(rounded(two_share.get(band, 0.0)) for band in range(len(TWO_FOR_ONE_EDGES))),
+        tuple(
+            rounded(taken[band][2] / taken[band][1]) if taken[band][1] > 0 else 0.0
+            for band in range(len(TWO_FOR_ONE_EDGES))
+        ),
+        tuple(int(taken[band][3]) for band in range(len(TWO_FOR_ONE_EDGES))),
+    )  # fmt: skip
+    return _Late(table, tuple(spots))
+
+
+def _coaches_since(asked: Asked) -> dict[int, date]:
+    """The day tonight's coach of each team took over, where the hand-kept list has one."""
+    game = asked.game
+    rows = asked.known.rows(queries.COACH_TENURE, [game.game_date, game.home_team_id, game.away_team_id])
+    # The spells come in the order they began, so a team's last is the one in charge.
+    return {int(team_id): from_date for team_id, _, from_date, _ in rows}
+
+
+@feature("E7")
+def late_game_tactics(asked: Asked) -> Iterator[Value | Given]:
+    """Late-game tactics (E7): the table ``LateGame``, the league's as of the latest Monday, and for
+    each team ``intentional_foul_ratio``, ``clock_milk_ratio`` and ``two_for_one_ratio``: what it
+    did in the late game's spots over what the league's table expected, in its games under
+    tonight's coach, pulled toward 1 by k of what was expected, which is each one's sample. A team
+    with no such spot is at 1. Nothing is given before the league has a late game to count.
+    """
+    fitted = fits.fitted_once(asked, _fit_late_game)
+    if fitted.table is None:
+        return
+    since = _coaches_since(asked)
+    k = fits.penalty_of(asked)
+    season = asked.game.season
+    for team in (asked.game.home_team_id, asked.game.away_team_id):
+        sums = {kind: [0.0, 0.0] for kind in (FOULS, MILK, TWO_FOR_ONE)}
+        start = since.get(team)
+        for spot in fitted.spots:
+            if spot.team_id != team or (start is not None and spot.game_date < start):
+                continue
+            weight = 1.0 if spot.season == season else LAST_SEASON
+            sums[spot.kind][0] += weight * spot.happened
+            sums[spot.kind][1] += weight * spot.expected
+        for kind, (happened, expected) in sums.items():
+            # The pace's spots are in seconds, so its pull is k usual first chances of them.
+            pull = k * (USUAL_SECONDS if kind == MILK else 1.0)
+            yield asked.value(
+                f"{kind}_ratio",
+                round((happened + pull) / (expected + pull), fits.DECIMALS),
+                team_id=team,
+                sample=round(expected, fits.DECIMALS),
+            )
+    yield asked.table(fitted.table)
