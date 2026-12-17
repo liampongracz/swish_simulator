@@ -346,6 +346,51 @@ def test_a_lagged_run_flags_nothing_before_its_lag_is_up_and_takes_the_next_pull
     assert later[4][MARKET_MOVED] >= 1
 
 
+@pytest.mark.parametrize(
+    ("label", "props_after"),
+    [
+        # A morning run: in live no props are pulled at 10:15, and the next pull is the afternoon's.
+        ("morning", timedelta(hours=7)),
+        # An afternoon run of a game that tips before 5:00 PM: no afternoon props pull, and the next is
+        # the pre-tip pull 30 minutes after the pricing time.
+        ("afternoon", timedelta(minutes=45)),
+    ],
+)
+def test_a_run_with_no_props_pulled_near_its_pricing_time_never_takes_another_cutoffs_props(
+    tmp_path: Path, label: str, props_after: timedelta
+) -> None:
+    paths = seeded_database(tmp_path)
+    sims = played(400)
+    record = files.read_record(files.keep(paths, sims, record_of(sims, label)))
+    model = Model(sims)
+    with visit(paths) as db:
+        write_snapshot(db, 1, lines_at(1, model), CUTOFF, label=label)
+        write_snapshot(db, 2, lines_at(2, model), CUTOFF + timedelta(minutes=15), label=label)
+        later = [replace(one, snapshot_id=3) for one in props(model, HOME_PLAYERS[:5] + AWAY_PLAYERS[:5])]
+        write_snapshot(db, 3, later, CUTOFF + props_after, "props")
+        priced = price_run(db, paths, CONFIG, sims, record, NOW)
+        done = update(db, paths, CONFIG, CUTOFF - timedelta(days=1), NOW)
+    assert set(priced.edges) == {1, 2}
+    # Priced when the later pull comes in, its props are for scoring alone.
+    assert set(done.priced[0].edges) == {3} and set(done.priced[0].edges[3]) == {SCORING_ONLY}
+
+
+def test_without_a_pull_to_decide_its_flags_a_market_set_is_priced_for_scoring_alone(tmp_path: Path) -> None:
+    paths = seeded_database(tmp_path)
+    sims = played(400)
+    record = files.read_record(files.keep(paths, sims, record_of(sims)))
+    model = Model(sims)
+    with visit(paths) as db:
+        write_snapshot(db, 1, lines_at(1, model), CUTOFF, label="afternoon")
+        # The pulls at 15 and 30 minutes after the cutoff were both missed.
+        write_snapshot(db, 2, lines_at(2, model, 5.0), CUTOFF + timedelta(minutes=45))
+        priced = price_run(db, paths, CONFIG, sims, record, NOW)
+        done = update(db, paths, CONFIG, CUTOFF - timedelta(days=1), NOW)
+    assert set(priced.edges) == {1}
+    # With nothing to tell whether the market has moved since the pricing time, nothing is flagged.
+    assert set(done.priced[0].edges[2]) == {SCORING_ONLY}
+
+
 def test_a_pull_fetched_late_still_decides_the_flags(tmp_path: Path) -> None:
     paths = seeded_database(tmp_path)
     sims = played(400)
@@ -413,11 +458,10 @@ def test_a_backtest_run_is_scored_against_the_close_and_flags_nothing_from_it(tm
             db, 5, [replace(one, snapshot_id=5) for one in game_lines(Model(sims))], LATER, label="closing"
         )
         priced = price_run(db, paths, CONFIG, sims, record, NOW)
-    # A pre-tip run is priced at its cutoff, with the first props pull after it as none was made for
-    # it, and against the close for scoring alone.
-    assert set(priced.edges) == {1, 3, 5}
+    # A pre-tip run is priced at its cutoff, and takes no props pull made after it, as there is no time
+    # left before the tip; and against the close for scoring alone.
+    assert set(priced.edges) == {1, 5}
     assert set(priced.edges[5]) == {SCORING_ONLY}
-    assert SCORING_ONLY not in priced.edges[3]
 
 
 def test_a_game_is_priced_again_in_under_a_second(tmp_path: Path) -> None:

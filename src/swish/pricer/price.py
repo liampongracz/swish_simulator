@@ -7,13 +7,14 @@ The design is in the Pricer tab, under "When it runs", and the Backtest and scor
 
 1. The run's row goes in output.projection_runs, from its record.
 2. **Which snapshots.** A morning or afternoon run is priced against the pull of each market set
-   made ``price_lag_minutes`` after its cutoff, or the first after it where that pull is missing or
-   late, and that pricing decides its flags. The snapshots made for the cutoff itself are priced
-   beside them for comparison, as ``scoring_only``, and so is any other made before the lag is up. A
-   pre-tip run is priced the same way at its cutoff, and a run made at no slot, such as a news run,
-   against each market set's newest snapshot at or before its cutoff. A what-if run is priced against
-   the snapshots of the run it is compared with. Where the game has a close, the run is priced
-   against it too, only for scoring: the close is labelled once the game has started.
+   made ``price_lag_minutes`` after its cutoff, or where there is none, the first made within
+   ``stand_in_minutes`` after it, and that pricing decides its flags. The snapshots made for the
+   cutoff itself are priced beside them for comparison, as ``scoring_only``, and so is any other
+   made before the lag is up, or of a market set with no pull that decides the flags. A pre-tip run
+   is priced against the pull made for its cutoff, with no stand-in, and a run made at no slot, such
+   as a news run, against each market set's newest snapshot at or before its cutoff. A what-if run is
+   priced against the snapshots of the run it is compared with. Where the game has a close, the run
+   is priced against it too, only for scoring: the close is labelled once the game has started.
 3. **Summaries.** Part 1 (``swish.pricer.summarize``) on the simulated games, with the lines every
    snapshot posts, checked (``swish.pricer.checks``) with the market's view. A pricing that fails a
    check is logged and nothing of it is written, market.consensus included.
@@ -161,9 +162,10 @@ def _held(
 ) -> Held:
     """How a run's pricing against one snapshot is held. The snapshots that decide the flags are
     priced as they are. Any other is priced for scoring alone when it was made before the run's
-    pricing time, before the market has had the time the run waits for, or is a close, which is
-    labelled only once the game has started. The rest are compared with the snapshots that decided
-    the flags, to see whether the market has moved."""
+    pricing time, before the market has had the time the run waits for; is a close, which is
+    labelled only once the game has started; or is of a market set the run has no pull deciding its
+    flags for, so nothing to tell whether the market has moved since. The rest are compared with the
+    snapshots that decided the flags, to see whether it has."""
     if snapshot.snapshot_id in chosen.reference:
         then: Sequence[ConsensusRow] = ()
         scoring_only = False
@@ -172,7 +174,7 @@ def _held(
     else:
         then = reference.get(snapshot.market_set, [])
         made_for = snapshot.slot_at or snapshot.snapshot_at
-        scoring_only = snapshot.snapshot_id in chosen.closing or made_for < chosen.slot
+        scoring_only = snapshot.snapshot_id in chosen.closing or made_for < chosen.slot or not then
     return Held(
         scoring_only=scoring_only,
         props_scoring_only=record.stage == BASELINE or not has_props,
@@ -246,11 +248,12 @@ def _timed_by(db: duckdb.DuckDBPyConnection, record: RunRecord) -> RunRecord:
 
 def _chosen(db: duckdb.DuckDBPyConnection, record: RunRecord, config: PricerSettings) -> _Snapshots:
     """The snapshots a run is priced against. A run at one of the day's cutoffs is priced against the
-    pull made for its pricing time, of each market set, or the first one after it where that pull is
-    missing or late. A run made at no slot, such as a news run, is priced against each market set's
-    newest snapshot at or before its cutoff. A what-if run takes the snapshots of the run it is
-    compared with, those that run was priced against since included, so the difference comes from
-    the change alone."""
+    pull of each market set made for its pricing time. Where a morning or afternoon run has none, the
+    first made within ``stand_in_minutes`` after it stands in; a pre-tip run takes none, as there is
+    no time left before the tip. A run made at no slot, such as a news run, is priced against each
+    market set's newest snapshot at or before its cutoff. A what-if run takes the snapshots of the
+    run it is compared with, those that run was priced against since included, so the difference
+    comes from the change alone."""
     timed_by = _timed_by(db, record)
     game_id, cutoff_at = timed_by.game_id, timed_by.cutoff_at
     closing = store.closing_snapshots(db, game_id)
@@ -259,7 +262,9 @@ def _chosen(db: duckdb.DuckDBPyConnection, record: RunRecord, config: PricerSett
         chosen = _Snapshots([], store.latest_snapshots(db, game_id, cutoff_at), closing, [], timed_by, slot)
     else:
         cutoff = store.slot_snapshots(db, game_id, cutoff_at) if slot != cutoff_at else []
-        reference = store.reference_snapshots(db, game_id, slot)
+        lagged = timed_by.cutoff_label in LAGGED
+        until = slot + timedelta(minutes=config.stand_in_minutes) if lagged else slot
+        reference = store.reference_snapshots(db, game_id, slot, until)
         chosen = _Snapshots(cutoff, reference, closing, [], timed_by, slot)
     if timed_by is not record:
         taken = set(chosen.every)

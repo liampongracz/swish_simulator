@@ -91,14 +91,19 @@ backtest `swish.backtest.market`, `swish.backtest.gate` and `swish.backtest.mark
   newest snapshot of each market set at its cutoff, and a what-if run against the snapshots of the
   run it is compared with, those it was priced against since included, and held as that run is for
   unconfirmed starters (after review).
-- **The pull that decides the flags (second review).** Of each market set, the first pull with
-  prices made for the pricing time or after it. Where the pull made for the time is missing or was
-  fetched late, the next one stands in, so `market_moved` and the props' flags still have something
-  to go by. This is also what the game lines take for a tip off the 15-minute grid: the game lines
-  are pulled at the cutoff and on the grid, not 15 minutes after it, so a 5:10 tip's afternoon run is
-  priced against the 4:30 game lines. Any other snapshot made before the pricing time is
-  `scoring_only`, however far the market sits from the model: the market hasn't had the time the run
-  waits for. A close stands in only where it was made for the time itself.
+- **The pull that decides the flags (second and third reviews).** Of each market set, the pull made
+  for the pricing time, found by the time it was made for, however late it was fetched. Where a
+  morning or afternoon run has none, the first pull made within `stand_in_minutes` (15) after it
+  stands in: the next on the 15-minute game-line grid where one was missed, or the next game lines
+  for a tip off the grid. Two cutoffs' props pulls are at least 30 minutes apart (an afternoon
+  cutoff is at least 60 minutes before the tip, and the pre-tip pull 15), so a run never takes
+  another cutoff's props: a morning run, with no props pulled at 10:15, and the afternoon run of a
+  game tipping before 5:00 PM, with no afternoon props pull, flag no prop. A pre-tip run takes no
+  stand-in, as there is no time left before the tip. A market set with no pull to decide the flags
+  is priced for scoring alone in every later snapshot, as nothing tells whether the market has moved
+  since the pricing time. Any snapshot made before the pricing time is `scoring_only`, however far
+  the market sits from the model: the market hasn't had the time the run waits for. A close stands
+  in only where it was made for the time itself.
 - **Closes are for scoring only,** for every run, live or backtest. A snapshot is labelled the close
   once the game has started, so a close priced then, such as one bought back the next morning, can
   never be bet.

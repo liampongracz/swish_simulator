@@ -80,7 +80,8 @@ HELD = (THIN_MARKET, STARTERS_UNCONFIRMED, MARKET_MOVED, LARGE_GAP)
 class Held:
     """What holds a pricing's flags back besides its own numbers.
 
-    ``scoring_only`` marks every row: a backtest's pricing against the close. ``props_scoring_only``
+    ``scoring_only`` marks every row: a pricing for scoring alone, such as against a close or a
+    snapshot made before the run's pricing time (``swish.pricer.price``). ``props_scoring_only``
     marks the props: a stage 1 run, or a run whose props have no pull at its time.
     ``starters_unconfirmed`` is a pre-tip run's whose starters weren't confirmed by its cutoff.
     ``reference`` is the consensus of the snapshot the run was priced against, for the moved rule.

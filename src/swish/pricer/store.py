@@ -117,10 +117,13 @@ def slot_snapshots(db: duckdb.DuckDBPyConnection, game_id: str, slot_at: datetim
     return _ids(db, queries.SLOT_SNAPSHOTS, [game_id, slot_at])
 
 
-def reference_snapshots(db: duckdb.DuckDBPyConnection, game_id: str, slot_at: datetime) -> list[int]:
+def reference_snapshots(
+    db: duckdb.DuckDBPyConnection, game_id: str, slot_at: datetime, until: datetime
+) -> list[int]:
     """A game's snapshots whose pricing decides the flags of a run priced at a time: of each market
-    set, the first pull made for that time or after it, a close only where made for it."""
-    return _ids(db, queries.REFERENCE_SNAPSHOTS, [game_id, slot_at, slot_at])
+    set, the first pull made for that time or after it up to ``until``, a close only where made for
+    the time itself."""
+    return _ids(db, queries.REFERENCE_SNAPSHOTS, [game_id, slot_at, until, slot_at])
 
 
 def closing_snapshots(db: duckdb.DuckDBPyConnection, game_id: str) -> list[int]:

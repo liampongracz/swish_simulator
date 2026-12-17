@@ -15,6 +15,13 @@ sharp_weight = 1.0
 # and that pricing decides its flags (docs/decisions/2026-11-30-the-cutoff-and-the-price.md).
 price_lag_minutes = 15
 
+# Where a market set has no pull made for that time, or it was missed, the first pull at most this many
+# minutes after it stands in: the next on the 15-minute game-line grid, or the pull of a game that tips
+# off the grid. It is kept below the 30 minutes or more between two cutoffs' props pulls, so a run
+# never takes another cutoff's props. A pre-tip run takes no stand-in: there is no time left before the
+# tip.
+stand_in_minutes = 15
+
 # A game line is priced at every half point within this many points of the market's line, or of the
 # model's fair line when there are no odds. A line outside the range is priced from the stored
 # simulations when a book posts it.

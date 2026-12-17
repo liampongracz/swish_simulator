@@ -50,15 +50,16 @@ SLOT_SNAPSHOTS = """
 """
 
 # The snapshots whose pricing decides a run's flags: of each market set, the first pull with prices
-# made for the run's pricing time or after it. A pull is the snapshots made for one time, as the calls
-# of one props pull are. Where the pull made for the time itself is missing or was fetched late, as
-# the game lines are on a tip off the 15-minute grid, the next one stands in. A close stands in only
-# when it was made for the time itself: a snapshot is labelled the close once the game has started,
-# so a close found as a stand-in would decide flags after the fact.
+# made for the run's pricing time or after it, up to a time. A pull is the snapshots made for one
+# time, as the calls of one props pull are, and is found by that time whenever it was fetched. Where
+# no pull was made for the pricing time, as for the game lines of a tip off the 15-minute grid, or it
+# was missed, the next one before the bound stands in. A close stands in only when it was made for
+# the time itself: a snapshot is labelled the close once the game has started, so a close found as a
+# stand-in would decide flags after the fact.
 REFERENCE_SNAPSHOTS = """
     SELECT snapshot_id
     FROM market.odds_snapshots
-    WHERE game_id = ? AND prices > 0 AND coalesce(slot_at, snapshot_at) >= ?
+    WHERE game_id = ? AND prices > 0 AND coalesce(slot_at, snapshot_at) BETWEEN ? AND ?
         AND (snapshot_label <> 'closing' OR slot_at = ?)
     QUALIFY coalesce(slot_at, snapshot_at)
         = min(coalesce(slot_at, snapshot_at)) OVER (PARTITION BY market_set)

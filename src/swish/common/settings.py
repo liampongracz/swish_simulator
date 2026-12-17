@@ -637,6 +637,9 @@ class PricerSettings(SettingsModel):
     # A morning or afternoon run is priced against the snapshot made this many minutes after its
     # cutoff, and that pricing decides its flags.
     price_lag_minutes: Annotated[int, Field(ge=0, le=120)] = 15
+    # Where no pull was made for that time, or it was missed, the first pull at most this many minutes
+    # after it stands in. Kept below the 30 minutes between two cutoffs' props pulls.
+    stand_in_minutes: Annotated[int, Field(ge=0, le=25)] = 15
     # A game line is priced at every half point within this many points of the market's line, or of
     # the model's fair line where there are no odds.
     line_range: Annotated[float, Field(ge=0, le=30)] = 6.0
