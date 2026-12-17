@@ -17,6 +17,8 @@ problem and closes the alert of one that is no longer found.
 - **Odds credits are under the reserve.**
 - **The disk is nearly full.**
 - **A parser couldn't read a file** that was fetched in the last day.
+- **A run failed its pricing checks** when the odds came in, in the last hour: the pricer's job
+  ended partial. It is sent at once, as the run's numbers can't be trusted.
 
 The checks that need a component that isn't built yet, such as a scored run that was missed, arrive
 with that component.
@@ -39,6 +41,8 @@ from swish.scheduler.run_log import Run
 WATCH_GAP = timedelta(minutes=2)
 # A job due every minute that has left no failure for this long has worked in between.
 _GAP = timedelta(minutes=3)
+# A pricing that failed its checks is told of while it is this recent.
+PRICING_WINDOW = timedelta(hours=1)
 UNREACHABLE = "sources_unreachable"
 # How an alert begins that tells of a time without a network after it is over.
 OVER = "No source answered from"
@@ -389,6 +393,36 @@ def parse_failed(runtime: Runtime, now: datetime, book: Book) -> list[Problem]:
     return problems
 
 
+def pricing_failed(runtime: Runtime, now: datetime, book: Book) -> list[Problem]:
+    """A pricer job that ended partial in the last hour: a run it priced failed its checks, and
+    nothing of that pricing was written."""
+    since = now - PRICING_WINDOW
+    runs = [
+        run
+        for run in run_log.read(runtime.paths, since.astimezone(EASTERN).date())
+        if run.started_at >= since and run.status == "partial"
+    ]
+    found = []
+    for name, job in sorted(runtime.settings.jobs.jobs.items()):
+        if job.command[:1] != ["pricer"]:
+            continue
+        its_runs = sorted((run for run in runs if run.job_name == name), key=lambda run: run.started_at)
+        if not its_runs:
+            continue
+        newest = its_runs[-1]
+        said = f" It said: {newest.message}" if newest.message else ""
+        found.append(
+            Problem(
+                f"pricing_failed/{name}",
+                "now",
+                f"{name} priced a run that failed its checks at {_clock(newest.started_at)}, so that "
+                f"pricing wasn't written.{said} `uv run swish live status` shows its runs.",
+                job_name=name,
+            )
+        )
+    return found
+
+
 CHECKS: dict[str, Check] = {
     "lane_stopped": lane_stopped,
     "job_gave_up": job_gave_up,
@@ -399,6 +433,7 @@ CHECKS: dict[str, Check] = {
     "credits_low": credits_low,
     "disk_low": disk_low,
     "parse_failed": parse_failed,
+    "pricing_failed": pricing_failed,
 }
 
 

@@ -113,7 +113,16 @@ from swish.backtest.entry import (
 )
 from swish.backtest.errors import BacktestError
 from swish.backtest.game_state import CLOCKS, MARGIN_WORDS, game_state_registry, walk_game_state
-from swish.backtest.gate import FAILED, INCOMPLETE, NO_WORSE_MARGIN, PASSED, gate_of
+from swish.backtest.gate import (
+    FAILED,
+    INCOMPLETE,
+    NO_WORSE_MARGIN,
+    PASSED,
+    STAGE_1_CLOSE,
+    STAGE_2_CLOSE,
+    Gate,
+    gate_of,
+)
 from swish.backtest.handling import BANDS as HANDLING_BANDS
 from swish.backtest.handling import FEATURES as HANDLING_FEATURES
 from swish.backtest.handling import HANDLING, Handled, handling_registry, walk_handling, walk_handling_each
@@ -133,6 +142,13 @@ from swish.backtest.lineups import SPACING as SPACING_AROUND
 from swish.backtest.lineups import VERSIONS as LINEUP_VERSIONS
 from swish.backtest.lineups import WORDS as LINEUP_WORDS
 from swish.backtest.market import closing_lines, scored_lines
+from swish.backtest.market_reference import (
+    GAME_LINES,
+    PAIRS,
+    VARIANTS,
+    favorites,
+    walk_market_reference,
+)
 from swish.backtest.other_fouls import BANDS as OTHER_FOUL_BANDS
 from swish.backtest.other_fouls import CHARGED as WHO_IS_CHARGED
 from swish.backtest.other_fouls import DRAWER as WHO_DREW_IT
@@ -3285,6 +3301,86 @@ def _with_the_five(version: str, compared: Compared) -> str:
     )
 
 
+@app.command("market-reference")
+def market_reference_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    holdout: Annotated[bool, _HOLDOUT] = False,
+) -> None:
+    """Score each version of the closing market probability against what happened.
+
+    This is the pricer's build step P5. For each finished regular season game from --from to --to
+    with a closing snapshot of game lines taken within 10 minutes of the start, the books' closing
+    prices are read again four ways: the vig taken off in proportion or by the power method, with
+    the sharp book (Pinnacle) counted once or twice in the median across books. Each way's chance of
+    the home team on the moneyline and the spread, and of the over on the total, is scored by log
+    loss against what happened, pushes left out, and each set against the one the pricer starts
+    from, in proportion with the sharp book once, with the dates resampled. The moneylines are then
+    shown by the favorite's chance, where the two methods differ most. Spreads and totals are read in
+    proportion only. The best becomes the reference in config/pricer.toml: vig_method of
+    [game_lines] and sharp_weight.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    with read_copy(runtime.paths) as db:
+        found = walk_market_reference(db, start, end, runtime.settings.pricer, holdout=holdout)
+    typer.echo(
+        f"{found.games:,} finished regular season games from {start} to {end}; {found.closes:,} have a "
+        "closing snapshot of game lines taken within 10 minutes of the start."
+    )
+    if not found.closes:
+        typer.echo("Nothing to score: no closing odds of these games in the working copy.")
+        return
+    for line in found.report.lines():
+        typer.echo(f"  {line}")
+    typer.echo("")
+    typer.echo("Log loss of each version against what happened, by market. Lower is better.")
+    typer.echo(f"  {'':<34}" + "".join(f"{market_key:>16}" for market_key in GAME_LINES))
+    for variant in VARIANTS:
+        cells = []
+        for market_key in GAME_LINES:
+            scored = found.loss(market_key, variant)
+            cells.append("--" if scored is None else f"{scored[1]:.5f} ({scored[0]:,})")
+        typer.echo(f"  {variant.name:<34}" + "".join(f"{cell:>16}" for cell in cells))
+    pushes = ", ".join(f"{found.pushes[key]:,} {key}" for key in GAME_LINES if found.pushes[key])
+    typer.echo(f"  Pushes, left out: {pushes or 'none'}.")
+    typer.echo("")
+    typer.echo(
+        f"Each against {VARIANTS[0].name}, on the same lines: the difference in log loss, its middle 90%\n"
+        "over resamples of the dates, and the share of them in which it was lower."
+    )
+    for (market_key, variant, against), draw in sorted(
+        found.draws.items(), key=lambda item: (GAME_LINES.index(item[0][0]), VARIANTS.index(item[0][1]))
+    ):
+        compared = draw.compared()
+        if compared is None or (variant, against) not in PAIRS:
+            continue
+        typer.echo(
+            f"  {market_key:<8}{variant.name:<34}{compared.difference:+.5f} "
+            f"({compared.low:+.5f} to {compared.high:+.5f}), lower in {compared.wins:.1%}"
+        )
+    shown = favorites(found)
+    if shown:
+        typer.echo("")
+        typer.echo(
+            "The moneylines by the favorite's chance in proportion, the sharp book once: how many, the\n"
+            "favorite's average chance each way, how often it won, and each way's log loss."
+        )
+        typer.echo(
+            f"  {'chance from':>12}{'games':>8}{'proportional':>14}{'power':>8}{'won':>8}"
+            f"{'loss, prop.':>13}{'loss, power':>13}"
+        )
+        for low, games, chance, by_power, won, loss, power_loss in shown:
+            typer.echo(
+                f"  {low:>12.0%}{games:>8,}{chance:>14.1%}{by_power:>8.1%}{won:>8.1%}"
+                f"{loss:>13.5f}{power_loss:>13.5f}"
+            )
+
+
 @app.command("lineups")
 def lineups_command(
     context: typer.Context,
@@ -3487,7 +3583,8 @@ def _walk_key(asked: dict[str, Any], runtime: Runtime, first: date, last: date, 
         "database": [database.st_ino, database.st_size, database.st_mtime_ns],
         "feature_set_id": asked["registry"].feature_set_id,
         "config": asked["config"].model_dump(mode="json"),
-        **{name: one for name, one in asked.items() if name not in ("registry", "config")},
+        "pricer": asked["pricer"].model_dump(mode="json"),
+        **{name: one for name, one in asked.items() if name not in ("registry", "config", "pricer")},
     }
     text = json.dumps(whole, sort_keys=True, default=str)
     return f"{first}-to-{last}-{asked['run']}-{hashlib.sha256(text.encode()).hexdigest()[:12]}"
@@ -3530,7 +3627,7 @@ def _walk_stretch(paths: Paths, first: date, last: date, asked: dict[str, Any]) 
         walked = walk_simulator(
             db, first, last, asked["run"], asked["registry"], asked["config"],
             sims=asked["sims"], traced=asked["traced"], every=asked["every"], holdout=asked["holdout"],
-            events=asked["events"], switches=asked["switches"],
+            events=asked["events"], switches=asked["switches"], pricer=asked["pricer"],
         )  # fmt: skip
     return portable(walked)
 
@@ -3547,9 +3644,11 @@ def _gate(walked: Simulated) -> None:
     typer.echo("")
     typer.echo(
         "The stage 2 gate: stage 2, its players anchored to stage 1's lines, is no worse than stage 1\n"
-        "on each absolute miss and each CRPS of minutes, statistics, margins and totals (worse by no\n"
-        f"more than {NO_WORSE_MARGIN:.0%} of stage 1's in 95% of resamples of the dates), and its ranges\n"
-        "hold within 3 points of 50% and 80%. Lower is better."
+        "on each absolute miss and each CRPS of minutes, statistics, margins and totals, and on the log\n"
+        "loss of the props at the closing line (worse by no more than "
+        f"{NO_WORSE_MARGIN:.0%} of stage 1's in\n"
+        "95% of resamples of the dates), and its ranges hold within 3 points of 50% and 80%. Lower is\n"
+        "better."
     )
     for verdict in gate.verdicts:
         mark = {True: "pass", False: "FAIL", None: "--"}[verdict.passed]
@@ -3560,6 +3659,7 @@ def _gate(walked: Simulated) -> None:
         INCOMPLETE: "passes everything it scored, and is incomplete: a verdict above wasn't scored",
     }
     typer.echo(f"  The gate {said[gate.status]} on these games.")
+    _closing_lines(gate)
     for name, scored in gate.milestones.items():
         words = name.replace("_", "-")
         typer.echo("")
@@ -3577,6 +3677,56 @@ def _gate(walked: Simulated) -> None:
         typer.echo(f"  {'chance from':>13}{'players':>10}{'expected':>10}{'happened':>10}")
         for low, rows, expected, happened in scored.bands:
             typer.echo(f"  {low:>13.0%}{rows:>10,}{expected:>10.1%}{happened:>10.1%}")
+
+
+def _closing_lines(gate: Gate) -> None:
+    """The props against the closing line, and the market weight test of each market."""
+    typer.echo("")
+    if not gate.closing:
+        typer.echo(
+            "No closing props to score: the pricer hasn't read these games' closes into the working copy.\n"
+            "Run `swish pricer consensus --all`, then `swish db copy`."
+        )
+    else:
+        typer.echo(
+            "Props against the closing line: each stage's log loss of the over at the closing line, less\n"
+            "the closing line's own, on the same props of players who played. Below zero the model was the\n"
+            "better forecaster, which is rare and isn't needed for an edge."
+        )
+        for name, words in ((STAGE_2_CLOSE, "stage 2"), (STAGE_1_CLOSE, "stage 1")):
+            compared = gate.closing.get(name)
+            if compared is not None:
+                typer.echo(
+                    f"  {words}: {compared.new:.4f} against {compared.old:.4f}, {compared.difference:+.4f} "
+                    f"({compared.low:+.4f} to {compared.high:+.4f}), over {compared.rows:,} props"
+                )
+    if not gate.weights:
+        return
+    typer.echo("")
+    typer.echo(
+        "The market weight test: by market, the results fitted on the closing line's log odds and stage\n"
+        "2's together. A model weight whose middle 90% over resamples of the dates is above zero says\n"
+        "the model knows something the market doesn't. The blend is the weight on the model, from 0 to\n"
+        "1, with the lowest log loss: what config/pricer.toml's [blend] takes once it is trusted."
+    )
+    typer.echo(
+        f"  {'':<34}{'Lines':>8}{'Pushes':>8}{'Model':>8}{'Market':>8}{'Market w':>10}{'Model w':>9}"
+        f"{'Middle 90%':>18}{'Blend':>7}"
+    )
+    for market_key, weight in gate.weights.items():
+        mark = "*" if weight.knows_more else " "
+        typer.echo(
+            f"  {market_key:<34}{weight.rows:>8,}{weight.pushes:>8,}{weight.model_loss:>8.4f}"
+            f"{weight.market_loss:>8.4f}{weight.market_weight:>10.2f}{weight.model_weight:>9.2f}"
+            f"{f'{weight.low:+.2f} to {weight.high:+.2f}':>18}{weight.blend:>7.2f}{mark}"
+        )
+    typer.echo("  * the model's weight is clearly above zero.")
+    if gate.thin:
+        thin = ", ".join(f"{count:,} {market_key}" for market_key, count in gate.thin.items())
+        typer.echo(
+            "  Thin closes, fewer than 3 books posting both sides, left out above and scored only stage 2\n"
+            f"  against stage 1: {thin}."
+        )
 
 
 def _season_of(day: date) -> int:
@@ -3881,7 +4031,7 @@ def simulator_command(
             walked = walk_simulator(
                 db, start, end, _run(run), registry, config_used,
                 sims=sims, traced=min(traced, sims), every=every, holdout=holdout, events=events,
-                switches=switches, progress=progress,
+                switches=switches, pricer=runtime.settings.pricer, progress=progress,
             )  # fmt: skip
     else:
         began = time.perf_counter()
@@ -3890,7 +4040,7 @@ def simulator_command(
         settings_of = {
             "run": _run(run), "registry": registry, "config": config_used, "sims": sims,
             "traced": min(traced, sims), "every": every, "holdout": holdout, "events": events,
-            "switches": switches,
+            "switches": switches, "pricer": runtime.settings.pricer,
         }  # fmt: skip
         kept = _pieces_kept(settings_of, runtime, start, end, workers)
         if kept is None:

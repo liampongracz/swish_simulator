@@ -593,6 +593,77 @@ class SimulatorSettings(SettingsModel):
     rebounding_night_spread: Annotated[float, Field(ge=0, le=1)] = 0.0
 
 
+# How the vig is taken out of a book's two prices: in proportion to each, or by raising both to the
+# power that makes them sum to one, which takes more of it from the long shot.
+VigMethod = Literal["proportional", "power"]
+_Share = Annotated[float, Field(ge=0, le=1)]
+
+
+class PricingRules(SettingsModel):
+    """The pricer's thresholds for one group of markets, game lines or player props. Each is a share
+    of one, so 0.03 is 3 percentage points, or a number of points of a line."""
+
+    # A book's market is dropped when its margin, its two implied probabilities' sum less one, is
+    # above this.
+    max_vig: _Share
+    # With fewer books than this at the market's line, the market is thin and nothing is flagged.
+    min_books: Annotated[int, Field(ge=1)] = 3
+    # The vig method of the market probability that edges are measured against, where both are
+    # stored: moneylines among the game lines, and every prop. Spreads and totals are always priced
+    # in proportion. Build step P5 chooses it for moneylines.
+    vig_method: VigMethod = "proportional"
+    # A bet is flagged when the model's chance beats the best price's break-even by this much, and
+    # by more than this many sampling errors of the model's chance.
+    flag_edge: Annotated[float, Field(gt=0, lt=1)] = 0.03
+    flag_sampling_errors: Annotated[float, Field(ge=0)] = 3.0
+    # An edge above this holds the flag back as large_gap.
+    large_gap: Annotated[float, Field(gt=0, lt=1)] = 0.08
+    # A best price this much better than the market is marked off-market.
+    off_market_gap: Annotated[float, Field(gt=0, lt=1)] = 0.03
+    # The market has moved since the snapshot a run was priced against when its probability has moved
+    # by more than this, or its line by this many points or more.
+    moved_prob: Annotated[float, Field(gt=0, lt=1)] = 0.03
+    moved_line: Annotated[float, Field(gt=0)] = 2.0
+
+
+class PricerSettings(SettingsModel):
+    """``config/pricer.toml``: how the pricer reads the market and when it flags a bet."""
+
+    # A book's market is dropped when its last update is more than this many minutes older than the
+    # snapshot.
+    stale_minutes: Annotated[int, Field(ge=0)] = 15
+    # How many times a book marked sharp in market.books counts in the market probability's median.
+    sharp_weight: Annotated[float, Field(ge=1, le=10)] = 1.0
+    # A morning or afternoon run is priced against the snapshot made this many minutes after its
+    # cutoff, and that pricing decides its flags.
+    price_lag_minutes: Annotated[int, Field(ge=0, le=120)] = 15
+    # Where no pull was made for that time, or it was missed, the first pull at most this many minutes
+    # after it stands in. Kept below the 30 minutes between two cutoffs' props pulls.
+    stand_in_minutes: Annotated[int, Field(ge=0, le=25)] = 15
+    # A game line is priced at every half point within this many points of the market's line, or of
+    # the model's fair line where there are no odds.
+    line_range: Annotated[float, Field(ge=0, le=30)] = 6.0
+    # A player's statistic is marked as having two peaks when an uncertain teammate's availability
+    # moves its average by more than this many of its standard deviations. A teammate is uncertain
+    # when he is in uniform in more than ``uncertain_from`` and less than ``uncertain_to`` of the
+    # simulated games, and each side of the split needs ``bimodal_min_games`` of the player's.
+    bimodal_shift: Annotated[float, Field(gt=0)] = 0.5
+    uncertain_from: _Share = 0.05
+    uncertain_to: _Share = 0.95
+    bimodal_min_games: Annotated[int, Field(ge=1)] = 100
+    game_lines: PricingRules = PricingRules(max_vig=0.12)
+    props: PricingRules = PricingRules(max_vig=0.15, moved_line=1.0)
+    # The blend's weight on the model, by market key: logit(blend) = w * logit(model) + (1 - w) *
+    # logit(market). A market without one has no blend. The backtest's market weight test fits them.
+    blend: dict[Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]*$")], _Share] = {}
+
+    @model_validator(mode="after")
+    def _uncertain_in_order(self) -> "PricerSettings":
+        if self.uncertain_from >= self.uncertain_to:
+            raise ValueError("uncertain_from must be below uncertain_to")
+        return self
+
+
 class Settings(SettingsModel):
     """Every setting. ``local`` is the outside file; each other field is ``config/<field>.toml``.
 
@@ -606,6 +677,7 @@ class Settings(SettingsModel):
     parsers: ParsersSettings = ParsersSettings()
     features: FeaturesSettings = FeaturesSettings(description="No features yet.")
     simulator: SimulatorSettings = SimulatorSettings()
+    pricer: PricerSettings = PricerSettings()
 
 
 @overload

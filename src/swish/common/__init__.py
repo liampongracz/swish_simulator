@@ -35,6 +35,8 @@ from swish.common.settings import (
     OddsSettings,
     ParsersSettings,
     ParserVersions,
+    PricerSettings,
+    PricingRules,
     PropsSettings,
     ReferenceSettings,
     Settings,
@@ -42,6 +44,7 @@ from swish.common.settings import (
     SimulatorSettings,
     TidySettings,
     TimedSettings,
+    VigMethod,
 )
 
 __all__ = [
@@ -73,6 +76,8 @@ __all__ = [
     "ParserVersions",
     "ParsersSettings",
     "Paths",
+    "PricerSettings",
+    "PricingRules",
     "Program",
     "PropsSettings",
     "ReferenceSettings",
@@ -86,6 +91,7 @@ __all__ = [
     "SystemClock",
     "TidySettings",
     "TimedSettings",
+    "VigMethod",
     "WrongEnvironmentError",
     "clone_file",
     "collecting_report",

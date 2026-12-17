@@ -22,9 +22,20 @@ a double-double and of a triple-double (``swish.pricer.milestones``). ``gate_of`
   for minutes, each statistic, the margin and the total.
 - **No worse on margins and totals:** each game's simulated margin and total against stage 1's, by
   the absolute miss of the average and by CRPS, with the same bar.
-- **Prop log loss against the closing line** needs the pricer's props and the market's closing
-  lines, and neither is built. It is reported as not scored, and a gate with a verdict not scored
-  is incomplete, never passed.
+- **Prop log loss against the closing line:** for each player who played and each standard prop
+  the pricer read at the close (``swish.backtest.market``), the chance of the over at the closing
+  line given no push, from stage 2's simulated games and from stage 1's, scored by log loss against
+  what happened, with the same bar. The closing line's own log loss is shown beside them: the
+  design's score is the model's less the market's, on the same props, and stage 2 is held to
+  stage 1's on it. Pushes are left out and counted. Without closing props, as in a working copy
+  whose closes the pricer hasn't read, it is not scored, and a gate with a verdict not scored is
+  incomplete, never passed.
+
+The same closes give the market weight test (``swish.pricer.blend``): for each market, the results
+fitted on the market's log odds and stage 2's together. A model weight clearly above zero, its
+middle 90 percent over resamples of the dates above zero, says the model knows something the
+market doesn't, and the blend weight is the share of the model that gives the lowest log loss, the
+number ``config/pricer.toml`` takes.
 
 Double-doubles and triple-doubles are scored by log loss and by how often they happened in bands
 of the chance, beside a reference that knows only how often each player has reached one: his rate
@@ -33,7 +44,7 @@ the league's rate of the season before by ``PRIOR_GAMES``.
 """
 
 import math
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date
@@ -41,25 +52,38 @@ from datetime import date
 import numpy as np
 
 from swish.backtest.draws import Draw
-from swish.backtest.scoring import Compared
+from swish.backtest.market import Closing
+from swish.backtest.scoring import SEED, Compared
 from swish.models import PlayerLine
+from swish.pricer.blend import EDGE, fit_weight, weight_test
 from swish.pricer.milestones import DOUBLE, Milestone
+from swish.pricer.model import MARGIN, TOTAL, Priced, side_of
+from swish.pricer.settle import ABOVE
+from swish.pricer.stats import COMBINATIONS
 
 __all__ = [
+    "AGAINST_STAGE_1",
     "BANDS",
     "COVERAGE_TOLERANCE",
     "FAILED",
     "INCOMPLETE",
     "NO_WORSE_MARGIN",
     "PASSED",
+    "STAGE_1_CLOSE",
+    "STAGE_2_CLOSE",
+    "WEIGHT_RESAMPLES",
     "Gate",
     "GateRows",
     "Verdict",
+    "Weighed",
+    "add_closing",
     "add_game",
     "gate_of",
     "learn",
     "no_worse",
     "reached",
+    "real_lines",
+    "weighed",
 ]
 
 # How much worse than stage 1's a score may be and still be no worse, as a share of stage 1's: Liam's
@@ -71,13 +95,20 @@ COVERAGE_TOLERANCE = 0.03
 BANDS = (0.0, 0.02, 0.1, 0.25, 0.5, 0.75)
 # The reference's pull toward the league's rate, in games.
 PRIOR_GAMES = 10
-# A chance is held this far from 0 and 1 in a log loss.
-_EDGE = 1e-4
 # The statistics a line is scored on, by their names in stage 1's lines, in the real results' order
 # after the seconds.
 STATS = ("points", "rebounds", "assists", "threes", "steals", "blocks", "turnovers")
 # What a gate says: every verdict passed, one failed, or none failed and one couldn't be scored.
 PASSED, FAILED, INCOMPLETE = "passed", "failed", "incomplete"
+# The props' log losses, each pair on the same props: stage 2's against stage 1's, which the gate
+# holds, and each stage's against the closing line's.
+AGAINST_STAGE_1, STAGE_2_CLOSE, STAGE_1_CLOSE = "stage 2, stage 1", "stage 2, close", "stage 1, close"
+# A player's real line by the names of market.markets, in ``PLAYER_RESULTS``'s order after the
+# seconds.
+_REAL_STATS = ("points", "rebounds", "assists", "threes_made", "steals", "blocks", "turnovers")
+# How many times the dates are resampled for the range of the model's weight. Each is a fit, so
+# fewer than a loss's.
+WEIGHT_RESAMPLES = 200
 
 
 @dataclass
@@ -88,7 +119,13 @@ class GateRows:
     the total, and ``ranged`` their CRPS too. ``milestones`` has, for double-doubles and
     triple-doubles, each player-game's date, stage 2's chance, the reference's chance and whether it
     happened. ``seen`` counts, by season and player, his games and double-doubles and triple-doubles
-    before the day being scored, for the reference, and ``league`` the league's by season."""
+    before the day being scored, for the reference, and ``league`` the league's by season.
+    ``props`` has each date's log losses of the props at the close, by the pair compared
+    (``AGAINST_STAGE_1``, ``STAGE_2_CLOSE`` and ``STAGE_1_CLOSE``). ``markets`` has, by market, each
+    closing line's date, stage 2's chance of its first side, the market's and whether it won, for
+    the market weight test, and ``pushes`` the lines that pushed, which neither scores. ``thin``
+    counts by market the closing lines of a thin market, which only the comparison of stage 2 with
+    stage 1 scores."""
 
     lines: dict[str, Draw] = field(default_factory=lambda: defaultdict(Draw))
     ranged: dict[str, Draw] = field(default_factory=lambda: defaultdict(Draw))
@@ -98,6 +135,12 @@ class GateRows:
     )
     seen: dict[tuple[int, int], list[int]] = field(default_factory=lambda: defaultdict(lambda: [0, 0, 0]))
     league: dict[int, list[int]] = field(default_factory=lambda: defaultdict(lambda: [0, 0, 0]))
+    props: dict[str, Draw] = field(default_factory=lambda: defaultdict(Draw))
+    markets: dict[str, list[tuple[date, float, float, bool]]] = field(
+        default_factory=lambda: defaultdict(list)
+    )
+    pushes: Counter[str] = field(default_factory=Counter)
+    thin: Counter[str] = field(default_factory=Counter)
 
 
 def reached(counts: Sequence[float | None]) -> int:
@@ -177,6 +220,85 @@ def add_game(
             rows.ranged[name].add_losses(day, second_crps, first_crps)
 
 
+def real_lines(results: Sequence[tuple]) -> dict[int, dict[str, float]]:
+    """By player, what he did by the names of market.markets: each statistic of ``PLAYER_RESULTS``,
+    the sums the books post props on, and 1 or 0 for a double-double and a triple-double. A count
+    the box score doesn't have is left out, and so is every sum made of it."""
+    found: dict[int, dict[str, float]] = {}
+    for _game_id, _team_id, player_id, _seconds, *counts in results:
+        line = {
+            name: float(count) for name, count in zip(_REAL_STATS, counts, strict=True) if count is not None
+        }
+        for name, parts in COMBINATIONS.items():
+            if all(part in line for part in parts):
+                line[name] = math.fsum(line[part] for part in parts)
+        categories = [line.get(name) for name in ("points", "rebounds", "assists", "steals", "blocks")]
+        if all(count is not None for count in categories):
+            count = reached(categories)
+            line["double_double"], line["triple_double"] = float(count >= 2), float(count >= 3)
+        found[int(player_id)] = line
+    return found
+
+
+def _chance(model: Priced, closing: Closing) -> float | None:
+    """A stage's chance of a closing line given no push, held half a simulated game from 0 and 1: a
+    side none of a hundred games won has a chance of 1 in 200, not none, so one game the other way
+    costs a log loss of 5.3 and not 9.2."""
+    shares = model.shares(closing.market, closing.player_id, closing.outcome, closing.line)
+    if shares is None or not shares.decided:
+        return None
+    edge = 0.5 / shares.decided
+    return min(max(shares.wins / shares.decided, edge), 1 - edge)
+
+
+def add_closing(
+    rows: GateRows,
+    day: date,
+    closing: Sequence[Closing],
+    stage_2: Priced,
+    stage_1: Priced | None,
+    players: dict[int, dict[str, float]],
+    margin_total: tuple[float, float] | None,
+) -> None:
+    """Add one game's closing lines: each game line and each prop of a player who played (``players``,
+    as ``real_lines`` gives them), settled on what happened. Stage 2's chance of each and the
+    market's go to the market weight test, and where stage 1 prices a prop too, the log losses of
+    both stages and the closing line's go to the gate. A line that pushed is counted and left out.
+
+    A thin market's chance is fewer than three books', often one shaded book's, and is no measure of
+    the market: its line is scored for stage 2 against stage 1 alone, both stages being held to the
+    same line, and it is counted and left out of the closing line's losses and the weight test."""
+    real = {} if margin_total is None else {MARGIN: margin_total[0], TOTAL: margin_total[1]}
+    for one in closing:
+        market = one.market
+        if market.is_player:
+            value = None if one.player_id is None else players.get(one.player_id, {}).get(market.stat_name)
+        else:
+            value = real.get(market.stat_name)
+        if value is None:
+            continue
+        side, at = side_of(market, one.outcome, one.line)
+        second = _chance(stage_2, one)
+        if second is None:
+            continue
+        if value == at:
+            rows.pushes[market.market_key] += 1
+            continue
+        won = value > at if side == ABOVE else value < at
+        if one.is_thin:
+            rows.thin[market.market_key] += 1
+        else:
+            rows.markets[market.market_key].append((day, second, one.chance, won))
+        first = _chance(stage_1, one) if stage_1 is not None and market.is_player else None
+        if first is None:
+            continue
+        losses = _log_loss(second, won), _log_loss(first, won), _log_loss(one.chance, won)
+        rows.props[AGAINST_STAGE_1].add_losses(day, losses[0], losses[1])
+        if not one.is_thin:
+            rows.props[STAGE_2_CLOSE].add_losses(day, losses[0], losses[2])
+            rows.props[STAGE_1_CLOSE].add_losses(day, losses[1], losses[2])
+
+
 @dataclass(frozen=True)
 class Verdict:
     """One line of the gate: what is held, the numbers, and whether it passes. ``passed`` is None
@@ -199,11 +321,82 @@ class Milestones:
 
 
 @dataclass(frozen=True)
+class Weighed:
+    """The market weight test of one market: how many closing lines and how many pushed, the log
+    loss of stage 2's chances and of the market's, the market's and the model's weights fitted
+    together, the middle 90 percent of the model's over resamples of the dates, and the blend
+    weight, the share of the model from 0 to 1 that gives the lowest log loss."""
+
+    rows: int
+    pushes: int
+    model_loss: float
+    market_loss: float
+    market_weight: float
+    model_weight: float
+    low: float
+    high: float
+    blend: float
+
+    @property
+    def knows_more(self) -> bool:
+        """Whether the model's weight is clearly above zero: the low end of its range is."""
+        return self.low > 0
+
+
+def weighed(
+    rows: Sequence[tuple[date, float, float, bool]],
+    pushes: int = 0,
+    resamples: int = WEIGHT_RESAMPLES,
+    seed: int = SEED,
+) -> Weighed | None:
+    """The market weight test of one market's closing lines, or None without any. Lines from one
+    night move together, so whole dates are drawn, never single lines."""
+    if not rows:
+        return None
+    model = np.array([one[1] for one in rows], dtype=float)
+    market = np.array([one[2] for one in rows], dtype=float)
+    won = np.array([one[3] for one in rows], dtype=bool)
+    weights = weight_test(model, market, won)
+    days: defaultdict[date, list[int]] = defaultdict(list)
+    for at, one in enumerate(rows):
+        days[one[0]].append(at)
+    by_day = [np.array(found) for _, found in sorted(days.items())]
+    found = [weights[1]]
+    if len(by_day) > 1:
+        random = np.random.default_rng(seed)
+        found = []
+        for _ in range(resamples):
+            chosen = np.concatenate([by_day[at] for at in random.integers(0, len(by_day), len(by_day))])
+            found.append(weight_test(model[chosen], market[chosen], won[chosen])[1])
+    low, high = np.quantile(found, [0.05, 0.95])
+    losses = [
+        (_log_loss(mine, happened), _log_loss(theirs, happened))
+        for mine, theirs, happened in zip(model, market, won, strict=True)
+    ]
+    return Weighed(
+        len(rows),
+        pushes,
+        math.fsum(one[0] for one in losses) / len(losses),
+        math.fsum(one[1] for one in losses) / len(losses),
+        weights[0],
+        weights[1],
+        float(low),
+        float(high),
+        fit_weight(model, market, won),
+    )
+
+
+@dataclass(frozen=True)
 class Gate:
-    """The gate's verdicts in order, and the two milestones scored."""
+    """The gate's verdicts in order, the two milestones scored, the props' log losses against the
+    closing line's by stage (``STAGE_2_CLOSE`` and ``STAGE_1_CLOSE``), the market weight test
+    by market, and the closing lines of thin markets left out of both, by market."""
 
     verdicts: tuple[Verdict, ...]
     milestones: dict[str, Milestones]
+    closing: dict[str, Compared] = field(default_factory=dict)
+    weights: dict[str, Weighed] = field(default_factory=dict)
+    thin: dict[str, int] = field(default_factory=dict)
 
     @property
     def status(self) -> str:
@@ -240,7 +433,7 @@ def _no_worse_verdict(what: str, compared: Compared | None, places: int) -> Verd
 
 
 def _log_loss(chance: float, happened: bool) -> float:
-    held = min(max(chance, _EDGE), 1 - _EDGE)
+    held = min(max(chance, EDGE), 1 - EDGE)
     return -math.log(held if happened else 1 - held)
 
 
@@ -286,12 +479,20 @@ def gate_of(rows: GateRows, coverage: dict[str, tuple[int, int, int]]) -> Gate:
         verdicts.append(_no_worse_verdict(f"{name}: no worse than stage 1", compared, 2))
         compared = rows.ranged[name].compared() if name in rows.ranged else None
         verdicts.append(_no_worse_verdict(f"{name}: CRPS no worse than stage 1", compared, 2))
-    verdicts.append(
-        Verdict(
-            "prop log loss against the closing line",
-            "not scored: the pricer's props and the closing lines aren't built",
-            None,
-        )
-    )
+    compared = rows.props[AGAINST_STAGE_1].compared() if AGAINST_STAGE_1 in rows.props else None
+    verdict = _no_worse_verdict("props: log loss no worse than stage 1", compared, 4)
+    if compared is None:
+        verdict = Verdict(verdict.what, "nothing to score: no closing props the pricer read", None)
+    verdicts.append(verdict)
     milestones = {name: _milestones(found) for name, found in rows.milestones.items()}
-    return Gate(tuple(verdicts), milestones)
+    closing = {
+        name: found
+        for name in (STAGE_2_CLOSE, STAGE_1_CLOSE)
+        if name in rows.props and (found := rows.props[name].compared()) is not None
+    }
+    weights = {
+        market_key: weight
+        for market_key, lines in sorted(rows.markets.items())
+        if (weight := weighed(lines, rows.pushes.get(market_key, 0))) is not None
+    }
+    return Gate(tuple(verdicts), milestones, closing, weights, dict(sorted(rows.thin.items())))

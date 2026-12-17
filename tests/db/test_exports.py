@@ -54,8 +54,10 @@ def test_an_export_holds_the_ops_tables_and_notes_every_table(home: Path) -> Non
     assert sorted(file.name for file in folder.iterdir()) == sorted(
         ["manifest.json", *(f"{table.name}.parquet" for table in made.exported)]
     )
-    # The model schema's tables can't be rebuilt either. Its first is the feature sets.
-    assert {table.schema for table in made.exported} == {"ops", "model"}
+    # The model and output schemas' tables can't be rebuilt either. The model's first is the feature
+    # sets, and the pricer's projections and edges are the output's.
+    assert {table.schema for table in made.exported} == {"ops", "model", "output"}
+    assert by_name["output.market_edges"].file == "output.market_edges.parquet"
     assert by_name["model.feature_sets"].file == "model.feature_sets.parquet"
     assert made.migrations[0][1] == "0001_create_schemas.sql"
 

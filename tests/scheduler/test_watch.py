@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from swish.collectors.hosts import HostState
-from swish.common import LANES, Runtime, files
+from swish.common import LANES, Runtime, files, report_run
 from swish.parsers import standing
 from swish.parsers.standing import FailedFiles
 from swish.scheduler import alerts, awake, lanes, watch
@@ -377,3 +377,28 @@ def test_a_file_a_parser_could_not_read_is_told_of_at_once_when_it_is_a_pregame_
     standing.keep_failures(runtime.paths, [], NOON + MINUTE)
     assert watched(runtime, book, NOON + MINUTE) == []
     assert book.open_alerts() == []
+
+
+def test_a_run_that_failed_its_pricing_checks_is_told_of_at_once_for_an_hour(home: Path) -> None:
+    runtime = runtime_with(home, jobs_of({"price_odds": minute("react", "pricer", "update")}))
+    clock = FakeClock(NOON)
+    commands = Commands(clock)
+
+    def failing(log: object) -> int:
+        said = "1 snapshot read, 0 runs priced; failed the pricing checks: g_run (made up)"
+        report_run(rows=12, message=said, partial=True)
+        return 0
+
+    commands.ends["pricer"] = failing
+    book = Book()
+    clock.time = NOON + timedelta(seconds=2)
+    lanes.run_lane(runtime, clock, "react", runner=commands)
+    assert watched(runtime, book, clock.now()) == [("pricing_failed/price_odds", "now")]
+    assert "failed the pricing checks: g_run (made up)" in book.open_alerts()[0].message
+
+    # The minutes after price the odds as they come; an hour on, the alert is closed.
+    commands.ends["pricer"] = 0
+    for minutes, still in ((30, True), (61, False)):
+        clock.time = NOON + minutes * MINUTE + timedelta(seconds=2)
+        lanes.run_lane(runtime, clock, "react", runner=commands)
+        assert bool(watched(runtime, book, clock.now())) is still, minutes

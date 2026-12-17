@@ -1,26 +1,36 @@
 """The stage 2 gate: stage 2 against stage 1 on the misses, the CRPS, the ranges, the margins and
-totals, and the double-doubles and triple-doubles."""
+totals, the props at the closing line, and the double-doubles and triple-doubles; and the market
+weight test."""
 
+import math
 from datetime import date, timedelta
 
 import numpy as np
 import pytest
 
 from swish.backtest.gate import (
+    AGAINST_STAGE_1,
     FAILED,
     INCOMPLETE,
     PASSED,
+    STAGE_1_CLOSE,
+    STAGE_2_CLOSE,
     Gate,
     GateRows,
     Verdict,
+    add_closing,
     add_game,
     gate_of,
     learn,
     reached,
+    real_lines,
+    weighed,
 )
+from swish.backtest.market import Closing
 from swish.backtest.scoring import crps
 from swish.models import PlayerLine
 from swish.pricer.milestones import Milestone
+from swish.pricer.settle import Market, Shares
 
 DAY = date(2024, 11, 1)
 SEASON = 2024
@@ -95,7 +105,7 @@ def test_stage_2_nearer_what_happened_passes_and_a_range_far_off_fails() -> None
     assert shown["margin: no worse than stage 1"].passed is True
     assert shown["margin: CRPS no worse than stage 1"].passed is True
     assert shown["total: CRPS no worse than stage 1"].passed is False
-    assert shown["prop log loss against the closing line"].passed is None
+    assert shown["props: log loss no worse than stage 1"].passed is None
     assert gate.status == FAILED and not gate.passed
     # He reached a double-double every game. The reference starts from the league's rate the season
     # before, one in 20, and learns his: stage 2's 0.6 has the lower log loss over the 40 games.
@@ -163,3 +173,146 @@ def test_an_average_a_little_worse_than_stage_1s_is_no_worse_and_one_shown_withi
     assert gate_with(8.985, 0.02) is False
     # Half a percent worse but noisy over too few days to show it is within the margin fails too.
     assert gate_with(8.995, 0.02, days=10) is False
+
+
+POINTS = Market("player_points", "player", "full_game", "points", "player_over_under", "props_standard")
+COMBINED = Market(
+    "player_points_rebounds", "player", "full_game", "points_rebounds", "player_over_under", "props_standard"
+)
+FIELD_GOALS = Market(
+    "player_field_goals", "player", "full_game", "field_goals_made", "player_over_under", "props_standard"
+)
+DOUBLES = Market(
+    "player_double_double", "player", "full_game", "double_double", "player_yes_no", "props_standard"
+)
+MONEYLINE = Market("h2h", "game", "full_game", "margin", "moneyline", "game_lines")
+SPREAD = Market("spreads", "game", "full_game", "margin", "spread", "game_lines")
+
+
+class Says:
+    """A model that gives every side it is asked of the same chance, out of 1,000 games, and prices
+    none of the statistics it is told it doesn't have."""
+
+    def __init__(self, chance: float | None, without: tuple[str, ...] = ()) -> None:
+        self.chance, self.without = chance, without
+
+    def shares(
+        self, market: Market, player_id: int | None, outcome: str, line: float | None
+    ) -> Shares | None:
+        if self.chance is None or market.stat_name in self.without:
+            return None
+        wins = round(1000 * self.chance)
+        return Shares(wins, 0, 1000 - wins)
+
+
+def test_a_players_real_line_has_the_sums_and_the_milestones_and_leaves_out_what_isnt_known() -> None:
+    lines = real_lines([("g", 10, 1, 1800, 20, 10, 3, 2, 1, 0, 4), ("g", 10, 2, 600, 8, None, 1, 0, 0, 0, 1)])
+    assert lines[1]["points_rebounds_assists"] == 33 and lines[1]["blocks_steals"] == 1
+    assert lines[1]["threes_made"] == 2 and lines[1]["double_double"] == 1 and lines[1]["triple_double"] == 0
+    # No rebounds known: no sum with them, and no milestone.
+    assert (
+        "rebounds" not in lines[2] and "points_rebounds" not in lines[2] and "double_double" not in lines[2]
+    )
+    assert lines[2]["points_assists"] == 9
+
+
+def test_props_at_the_close_are_scored_against_stage_1_and_the_closing_line() -> None:
+    rows = GateRows()
+    for at in range(40):
+        day = DAY + timedelta(days=at)
+        # He scores 20 with 10 rebounds, over 19.5 points. Stage 2 gave the over 70%, stage 1 55%, the
+        # close 50%. His 30 points and rebounds pushed; the double-double only stage 2 prices.
+        players = real_lines([("g", 10, 1, 1800, 20, 10, 3, 2, 1, 0, 4)])
+        closing = [
+            Closing(POINTS, 1, "over", 19.5, 0.5),
+            Closing(COMBINED, 1, "over", 30.0, 0.5),
+            Closing(DOUBLES, 1, "yes", None, 0.3),
+            # Nothing of his field goals is known, and the second player didn't play.
+            Closing(FIELD_GOALS, 1, "over", 7.5, 0.5),
+            Closing(POINTS, 2, "over", 9.5, 0.5),
+            # The home team won by 5, a favorite of 3.5 at the close.
+            Closing(MONEYLINE, None, "home", None, 0.6),
+            Closing(SPREAD, None, "home", -3.5, 0.5),
+        ]
+        stage_1 = Says(0.55, without=("double_double",))
+        add_closing(rows, day, closing, Says(0.7), stage_1, players, (5.0, 220.0))
+    assert rows.pushes == {"player_points_rebounds": 40}
+    assert set(rows.markets) == {"player_points", "player_double_double", "h2h", "spreads"}
+    assert rows.markets["h2h"][0] == (DAY, 0.7, 0.6, True)
+    assert rows.markets["player_double_double"][0] == (DAY, 0.7, 0.3, True)
+    # Only the points were priced by both stages.
+    gate = gate_of(rows, {})
+    compared = rows.props[AGAINST_STAGE_1].compared()
+    assert compared is not None and compared.rows == 40
+    assert compared.new == pytest.approx(-math.log(0.7)) and compared.old == pytest.approx(-math.log(0.55))
+    shown = {verdict.what: verdict for verdict in gate.verdicts}
+    assert shown["props: log loss no worse than stage 1"].passed is True
+    assert gate.closing[STAGE_2_CLOSE].old == pytest.approx(math.log(2))
+    assert gate.closing[STAGE_1_CLOSE].difference == pytest.approx(-math.log(0.55) - math.log(2))
+    assert set(gate.weights) == {"player_points", "player_double_double", "h2h", "spreads"}
+    assert gate.weights["player_points"].rows == 40 and gate.weights["player_points"].model_loss < math.log(2)
+
+
+class Counted:
+    """A stage that counts a side won in some of a number of simulated games."""
+
+    def __init__(self, wins: int, games: int) -> None:
+        self.wins, self.games = wins, games
+
+    def shares(
+        self, market: Market, player_id: int | None, outcome: str, line: float | None
+    ) -> Shares | None:
+        return Shares(self.wins, 0, self.games - self.wins)
+
+
+def test_a_side_none_of_the_simulated_games_won_is_held_half_a_game_off_zero() -> None:
+    rows = GateRows()
+    players = real_lines([("g", 10, 1, 1800, 20, 10, 3, 2, 1, 0, 4)])
+    # None of a hundred games had him over 19.5, and he scored 20.
+    add_closing(
+        rows, DAY, [Closing(POINTS, 1, "over", 19.5, 0.5)], Counted(0, 100), Counted(0, 100), players, None
+    )
+    assert rows.markets["player_points"][0][1] == pytest.approx(0.005)
+
+
+def test_without_stage_1_or_the_close_the_props_arent_scored_against_stage_1() -> None:
+    rows = GateRows()
+    players = real_lines([("g", 10, 1, 1800, 20, 10, 3, 2, 1, 0, 4)])
+    add_closing(rows, DAY, [Closing(POINTS, 1, "over", 19.5, 0.5)], Says(0.7), None, players, None)
+    add_closing(rows, DAY, [Closing(POINTS, 1, "over", 19.5, 0.5)], Says(None), Says(0.6), players, None)
+    assert not rows.props and len(rows.markets["player_points"]) == 1
+    shown = {verdict.what: verdict for verdict in gate_of(rows, {}).verdicts}
+    assert shown["props: log loss no worse than stage 1"].passed is None
+
+
+def test_the_market_weight_test_finds_a_model_that_knows_more_and_one_that_doesnt() -> None:
+    random = np.random.default_rng(7)
+    days = [DAY + timedelta(days=at) for at in range(100) for _ in range(40)]
+    truth = random.uniform(0.2, 0.8, len(days))
+    won = random.random(len(days)) < truth
+    # The market knows the truth only roughly; one model knows it, the other is noise.
+    blur = 1 / (1 + np.exp(-(np.log(truth / (1 - truth)) + random.normal(0, 0.8, len(days)))))
+    noise = random.uniform(0.2, 0.8, len(days))
+    knows = weighed(list(zip(days, truth, blur, won, strict=True)), pushes=3)
+    guesses = weighed(list(zip(days, noise, blur, won, strict=True)))
+    assert knows is not None and guesses is not None
+    assert knows.rows == 4000 and knows.pushes == 3
+    assert knows.knows_more and knows.low > 0.5 and knows.blend > 0.5
+    assert knows.model_loss < knows.market_loss
+    assert not guesses.knows_more and guesses.low < 0 < guesses.high
+    # Against a market that knows the truth, the noise gets next to no share of the blend.
+    beaten = weighed(list(zip(days, noise, truth, won, strict=True)))
+    assert beaten is not None and not beaten.knows_more and beaten.blend < 0.1
+    assert weighed([]) is None
+
+
+def test_a_thin_close_is_scored_for_stage_2_against_stage_1_and_left_out_of_the_market_comparisons() -> None:
+    rows = GateRows()
+    players = real_lines([("g", 10, 1, 1800, 20, 10, 3, 2, 1, 0, 4)])
+    # One shaded book at the close.
+    closing = [Closing(POINTS, 1, "over", 19.5, 0.35, is_thin=True)]
+    add_closing(rows, DAY, closing, Says(0.7), Says(0.55), players, None)
+    assert rows.thin == {"player_points": 1} and not rows.markets
+    assert set(rows.props) == {AGAINST_STAGE_1}
+    gate = gate_of(rows, {})
+    assert gate.thin == {"player_points": 1} and not gate.weights and not gate.closing

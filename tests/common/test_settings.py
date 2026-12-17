@@ -95,16 +95,16 @@ def test_the_example_file_has_exactly_the_shape_the_loader_accepts(home: Path) -
     assert load_settings(make_paths(home, Environment.DEV)).local.unset() == []
 
 
-# A component's file, config/<name>.toml. No component has settings yet, so these use a stand-in.
+# A component's file, config/<name>.toml. These use a made-up component, the tuner.
 
 
-class PricerSettings(SettingsModel):
+class TunerSettings(SettingsModel):
     min_edge: float = Field(ge=0, le=1)
     books: list[str]
 
 
-class SettingsWithPricer(Settings):
-    pricer: PricerSettings
+class SettingsWithTuner(Settings):
+    tuner: TunerSettings
 
 
 def write_config(home: Path, name: str, text: str) -> None:
@@ -114,39 +114,37 @@ def write_config(home: Path, name: str, text: str) -> None:
 
 
 def test_a_components_file_loads(home: Path) -> None:
-    write_config(home, "pricer.toml", 'min_edge = 0.03\nbooks = ["a", "b"]\n')
-    settings = load_settings(make_paths(home, Environment.DEV), SettingsWithPricer)
-    assert settings.pricer.min_edge == 0.03
-    assert settings.pricer.books == ["a", "b"]
+    write_config(home, "tuner.toml", 'min_edge = 0.03\nbooks = ["a", "b"]\n')
+    settings = load_settings(make_paths(home, Environment.DEV), SettingsWithTuner)
+    assert settings.tuner.min_edge == 0.03
+    assert settings.tuner.books == ["a", "b"]
 
 
 def test_a_value_out_of_range_stops_the_program(home: Path) -> None:
-    write_config(home, "pricer.toml", 'min_edge = 3.0\nbooks = ["a"]\n')
-    [problem] = problems(home, SettingsWithPricer)
-    assert "pricer.toml" in problem
+    write_config(home, "tuner.toml", 'min_edge = 3.0\nbooks = ["a"]\n')
+    [problem] = problems(home, SettingsWithTuner)
+    assert "tuner.toml" in problem
     assert "min_edge" in problem
 
 
 def test_an_unknown_setting_in_a_components_file_stops_the_program(home: Path) -> None:
-    write_config(home, "pricer.toml", 'min_edge = 0.03\nbooks = ["a"]\nmin_egde = 0.05\n')
-    [problem] = problems(home, SettingsWithPricer)
+    write_config(home, "tuner.toml", 'min_edge = 0.03\nbooks = ["a"]\nmin_egde = 0.05\n')
+    [problem] = problems(home, SettingsWithTuner)
     assert "unknown setting min_egde" in problem
 
 
 def test_a_missing_setting_stops_the_program(home: Path) -> None:
-    write_config(home, "pricer.toml", "min_edge = 0.03\n")
-    assert "books" in problems(home, SettingsWithPricer)[0]
+    write_config(home, "tuner.toml", "min_edge = 0.03\n")
+    assert "books" in problems(home, SettingsWithTuner)[0]
 
 
 def test_a_text_value_is_never_read_as_a_number(home: Path) -> None:
-    write_config(home, "pricer.toml", 'min_edge = "0.03"\nbooks = ["a"]\n')
-    assert "min_edge" in problems(home, SettingsWithPricer)[0]
+    write_config(home, "tuner.toml", 'min_edge = "0.03"\nbooks = ["a"]\n')
+    assert "min_edge" in problems(home, SettingsWithTuner)[0]
 
 
 def test_a_components_missing_file_stops_the_program(home: Path) -> None:
-    assert any(
-        "pricer.toml: the file is missing" in problem for problem in problems(home, SettingsWithPricer)
-    )
+    assert any("tuner.toml: the file is missing" in problem for problem in problems(home, SettingsWithTuner))
 
 
 def test_a_settings_file_swish_does_not_know_stops_the_program(home: Path) -> None:

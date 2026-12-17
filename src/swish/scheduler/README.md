@@ -127,7 +127,8 @@ code:
   `Problem`s, added to `CHECKS` under its family name. The part of a problem's key before the first
   slash is its family, and `record` closes an open alert of a family that was checked and not found
   again. A check reads files only, so the watch works when the database doesn't. The `parse_failed`
-  check reads the list the parse commands keep in `state/parse_failures.json` for that reason.
+  check reads the list the parse commands keep in `state/parse_failures.json` for that reason, and
+  `pricing_failed` the run log, where the pricer's job ends partial when a run fails its checks.
 - **A problem has a level:** `now` goes to the phone, `morning` waits for the morning message, `log`
   is only shown. A check may raise or lower the level of a problem that is still open.
 - **The alerts file is the truth** and `ops.alerts` is a copy, loaded when an alert changes.

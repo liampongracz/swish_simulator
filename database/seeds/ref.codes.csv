@@ -157,3 +157,11 @@ override_source,news_report,A news report,1,true
 override_source,team,A team's announcement,2,true
 override_source,own_read,The user's own read,3,true
 override_source,other,Anything else,4,true
+edge_status,flagged,"The model beats the best price's break-even by the flag threshold, and nothing holds it back",1,true
+edge_status,no_edge,The gap over the best price's break-even is below the flag threshold,2,true
+edge_status,thin_market,Would be flagged but too few books post the market's line,3,true
+edge_status,starters_unconfirmed,Would be flagged but a pre-tip run's starters weren't confirmed by its cutoff,4,true
+edge_status,market_moved,Would be flagged but the market has moved since the snapshot the run was priced against,5,true
+edge_status,large_gap,Would be flagged but the edge is so large the inputs need a look,6,true
+edge_status,one_sided,"Only one side is posted, so the market probability holds the margin. Never flagged",7,true
+edge_status,scoring_only,"A pricing kept for scoring alone: a stage 1 prop, a prop without its pull, or the close. Never flagged",8,true
