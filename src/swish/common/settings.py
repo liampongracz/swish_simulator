@@ -610,7 +610,8 @@ class PricingRules(SettingsModel):
     min_books: Annotated[int, Field(ge=1)] = 3
     # The vig method of the market probability that edges are measured against, where both are
     # stored: moneylines among the game lines, and every prop. Spreads and totals are always priced
-    # in proportion. Build step P5 chooses it for moneylines.
+    # in proportion. Build step P5 chose power for the moneylines, in config/pricer.toml; the props
+    # keep proportional.
     vig_method: VigMethod = "proportional"
     # A bet is flagged when the model's chance beats the best price's break-even by this much, and
     # by more than this many sampling errors of the model's chance.
