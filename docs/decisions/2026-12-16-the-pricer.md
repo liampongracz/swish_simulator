@@ -70,7 +70,7 @@ backtest `swish.backtest.market`, `swish.backtest.gate` and `swish.backtest.mark
   equally many, the one nearer their median, then the lower. Each alternate line is its own row.
 - **The median across books** counts each book once and the sharp book (Pinnacle) `sharp_weight`
   times, a weighted median that with whole weights is the median of the values repeated. It starts
-  at 1 until step P5 scores 2.
+  at 1, and step P5 kept it there (see "The market reference, on real seasons" below).
 - **One side or both (after review).** A prop's book often posts the over or the yes alone. Where
   any book posts both sides of a line and passes the vig check, the market's chance comes from those
   books alone, without their vig, and `n_books` counts them; the one-sided prices stay on offer for
@@ -195,5 +195,61 @@ best, so the blend stays off until the test says the model's weight is clearly a
   four ways, the vig in proportion or by the power method, Pinnacle once or twice, each scored by
   log loss against results, against the pricer's starting version, with the moneylines shown by the
   favorite's chance as well. It needs the closing odds of the development seasons in the working
-  copy. Until it has run on 2023-24 and 2024-25, `vig_method` stays `proportional` and
-  `sharp_weight` 1, the design's starting point, and this note is where the result goes.
+  copy. Until it had run on 2023-24 and 2024-25, `vig_method` stayed `proportional` and
+  `sharp_weight` 1, the design's starting point. Its result is below.
+
+## The market reference, on real seasons (P5)
+
+Run on 2026-12-17: `swish backtest market-reference --from 2023-10-24 --to 2025-04-13`, the 2023-24
+and 2024-25 regular seasons. All 2,460 finished games had a closing snapshot of game lines taken
+within 10 minutes of the start. Of 126,790 prices read, 2 were left out (totals whose two sides
+weren't the same line), and 63,394 quotes were kept. Pushes were left out: 25 spreads and 9 totals.
+
+| Version | Moneyline (2,460) | Spread (2,435) | Total (2,451) |
+| --- | --- | --- | --- |
+| In proportion, Pinnacle once (the start) | 0.58076 | 0.69328 | 0.69310 |
+| Power, Pinnacle once | 0.58040 | | |
+| In proportion, Pinnacle twice | 0.58077 | 0.69335 | 0.69292 |
+| Power, Pinnacle twice | 0.58050 | | |
+
+Each against the start, the difference in log loss with its middle 90 percent over resamples of
+the dates:
+
+| Version | Market | Difference | Middle 90 percent | Lower in |
+| --- | --- | --- | --- | --- |
+| Power, Pinnacle once | Moneyline | -0.00036 | -0.00157 to +0.00093 | 67.8% of resamples |
+| In proportion, Pinnacle twice | Moneyline | +0.00001 | -0.00010 to +0.00013 | 42.5% |
+| Power, Pinnacle twice | Moneyline | -0.00027 | -0.00147 to +0.00100 | 64.5% |
+| In proportion, Pinnacle twice | Spread | +0.00007 | -0.00003 to +0.00018 | 11.5% |
+| In proportion, Pinnacle twice | Total | -0.00018 | -0.00028 to -0.00007 | 99.4% |
+
+The moneylines by the favorite's chance in proportion, Pinnacle once:
+
+| Favorite's chance | Games | In proportion | Power | Won | Loss, in proportion | Loss, power |
+| --- | --- | --- | --- | --- | --- | --- |
+| 50 to 60% | 705 | 55.2% | 55.5% | 56.3% | 0.68269 | 0.68246 |
+| 60 to 70% | 695 | 64.8% | 65.8% | 63.3% | 0.65655 | 0.65758 |
+| 70 to 80% | 560 | 74.9% | 76.5% | 76.8% | 0.54454 | 0.54434 |
+| 80 to 90% | 449 | 84.6% | 86.9% | 86.2% | 0.39930 | 0.39885 |
+| 90% and up | 51 | 91.4% | 94.1% | 98.0% | 0.13438 | 0.11234 |
+
+- **The moneylines' `vig_method` becomes `power`.** Over all the games the gain is no clearer than
+  chance: lower in 68 percent of resamples, with the middle 90 percent across zero. It is decided
+  where the two methods differ most, on the heavy favorites. In the 1,060 games whose favorite had
+  70 percent or more, in proportion expected about 846 favorite wins, the power method 867, and 867
+  came. In proportion was about 1.6 standard deviations short, the favorite-longshot bias the power
+  method is built to take out, and the power method had the lower loss in each of those bands.
+  Between 60 and 70 percent it went the other way: the power method was 2.5 points above what
+  happened and in proportion 1.5. Being wrong costs little: at the top of its range the power
+  method's loss is 0.0009 above the start's.
+- **What it changes.** The market probability a moneyline's edge is measured against, so the edge
+  column, the large-gap hold, the off-market mark, the moved rule, the blend, and the backtest's
+  closing line and market weight test. A flag's own test compares the model's chance with
+  the best price's break-even and does not change. Both methods are stored, so nothing needs to be
+  read again.
+- **`sharp_weight` stays 1.** Twice was no better on the moneylines and a little worse on the
+  spreads, lower in 11.5 percent of resamples. On the totals it was lower in 99.4 percent, but by
+  0.00018, three hundredths of a percent of the loss. The weight is one setting for every market,
+  the props among them, and a gain that small on one market doesn't carry it.
+- **The props keep `proportional`.** Step P5 reads only the game lines and says nothing about the
+  props. Their method waits for a test on the props' own closes.

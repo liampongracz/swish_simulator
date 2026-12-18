@@ -8,7 +8,8 @@
 stale_minutes = 15
 
 # How many times a book marked sharp in market.books (Pinnacle) counts in the median of the market
-# probability. Build step P5 compares 1 and 2: `swish backtest market-reference`.
+# probability. Build step P5 (`swish backtest market-reference`) compared 1 and 2 on 2023-24 and
+# 2024-25 and kept 1 (docs/decisions/2026-12-16-the-pricer.md).
 sharp_weight = 1.0
 
 # A morning or afternoon run is priced against the snapshot made this many minutes after its cutoff,
@@ -41,7 +42,8 @@ bimodal_min_games = 100
 #   max_vig               a book's market is dropped when its margin is above this
 #   min_books             with fewer books than this at the market's line the market is thin
 #   vig_method            proportional or power: the market probability a moneyline's edge is measured
-#                         against. Spreads and totals are always priced in proportion
+#                         against. Spreads and totals are always priced in proportion. Power since
+#                         build step P5 (docs/decisions/2026-12-16-the-pricer.md)
 #   flag_edge             a bet is flagged when the model's chance beats the best price's break-even
 #                         by this much
 #   flag_sampling_errors  and by more than this many sampling errors of the model's chance
@@ -54,7 +56,7 @@ bimodal_min_games = 100
 [game_lines]
 max_vig = 0.12
 min_books = 3
-vig_method = "proportional"
+vig_method = "power"
 flag_edge = 0.03
 flag_sampling_errors = 3.0
 large_gap = 0.08
