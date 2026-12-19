@@ -539,15 +539,32 @@ def test_the_runs_item_counts_yesterdays_queue(home: Path) -> None:
         queue.finish(db, made.request_id, queue.DONE, at(10, 1), run_id="run_1")
         news = queue.enqueue_news(db, EARLY, queue.LINEUPS, at(12))
         queue.finish(db, news.request_id, queue.FAILED, at(12, 1), message="No.")
+        # A what-if run that failed is counted apart and warns nobody.
+        db.execute(
+            "INSERT INTO ops.run_requests VALUES (9, ?, 'what_if', NULL, ?, ?, ?, 'ui', [7], NULL, 'failed',"
+            " NULL, ?, 'No.')",
+            [EARLY, at(14), at(14), at(14), at(14, 1)],
+        )
+    # The late game's morning run is still waiting in the morning after: the react lane, which would
+    # have marked it missed, stopped.
     warned = health.run_queue(runtime, day, morning_after)
-    assert (warned.status, warned.message) == ("warn", "Yesterday 1 news run failed.")
+    assert (warned.status, warned.message) == (
+        "warn",
+        "Yesterday 1 news run failed and 1 run is still waiting or running.",
+    )
+    assert warned.value["what_if"] == {"failed": 1}
+
+    with visit(runtime.paths) as db:
+        queue.enqueue_news(db, EARLY, queue.REFEREES, at(18))
+    stuck = health.run_queue(runtime, day, morning_after)
+    assert stuck.message == "Yesterday 1 news run failed and 2 runs are still waiting or running."
 
     with visit(runtime.paths) as db:
         queue.expire_late_scored(db, at(10, 20), timedelta(minutes=15))
     failed = health.run_queue(runtime, day, morning_after)
     assert (failed.status, failed.message) == ("fail", "Yesterday 1 scored run was missed.")
     assert failed.value["scored"] == {"done": 1, "missed": 1}
-    assert failed.value["news"] == {"failed": 1, "waiting": 1}
+    assert failed.value["news"] == {"failed": 1, "waiting": 2}
     assert failed.value["longest_wait_seconds"] == 0
 
 

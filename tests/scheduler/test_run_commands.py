@@ -55,7 +55,8 @@ def test_run_projections_closes_a_request_it_cant_run_and_ends_partial(
     clock.time = at(10)
     swish(runtime, "request-runs")
 
-    # The games are on the schedule and nothing else is loaded, so the real builder can't build them.
+    # The games are on the schedule and no season before them is loaded, so there are no league
+    # rates to run them with.
     report = lanes.run_lane(runtime, clock, "run")
 
     (run,) = report.runs
@@ -69,7 +70,8 @@ def test_run_projections_closes_a_request_it_cant_run_and_ends_partial(
     log = lanes.log_file(runtime.paths, run)
     assert (
         log is not None
-        and f"The morning run of game {EARLY}: Its features couldn't be built:" in log.read_text()
+        and f"The morning run of game {EARLY}: The league's rates of 2025 couldn't be read:"
+        in log.read_text()
     )
     # A minute with nothing waiting writes no run down.
     clock.advance(60)
@@ -109,5 +111,5 @@ def test_status_shows_the_queue(runtime: Runtime, clock: FakeClock) -> None:
     start = shown.index("Run queue, as of 3 minutes ago")
     assert shown[start + 1 : start + 3] == ["  nothing waiting", "  Today: 2 failed."]
     assert shown[start + 3].startswith(
-        f"  failed   the morning run of game {EARLY}: Its features couldn't be built:"
+        f"  failed   the morning run of game {EARLY}: The league's rates of 2025 couldn't be read:"
     )

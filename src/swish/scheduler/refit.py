@@ -26,14 +26,15 @@ import json
 import pickle
 import time
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
 
 import duckdb
 
-from swish.common import Runtime, SwishError
-from swish.db import transaction, visit
+from swish.common import Paths, Runtime, SwishError
+from swish.db import DatabaseError, read_copy, transaction, visit
 from swish.features import Context, read_registry, record_feature_set
 from swish.features.builder import live_context
 from swish.features.kept import week_folder
@@ -55,6 +56,23 @@ Simulator = Callable[..., Run]
 
 class RefitError(SwishError):
     """The week's fits failed their check."""
+
+
+def league_rates(paths: Paths, rates: Rates, season: int, *, afresh: bool = False) -> LeagueRates:
+    """The league's rates over one finished season's regular season, the ones stage 2 is run with
+    everywhere: in the backtests, from the command line, by the run queue and here.
+
+    Kept rates are read from their file. Rates that have to be counted are counted from the working
+    copy, which holds every game of a season that has ended, so the live database is never held for
+    the seconds a season's count takes. Only where there is no working copy yet, or it is behind
+    this checkout's migrations, are they counted on a visit of their own.
+    """
+    with ExitStack() as opened:
+        try:
+            db = opened.enter_context(read_copy(paths))
+        except DatabaseError:
+            db = opened.enter_context(visit(paths))
+        return rates(db, paths, season, afresh=afresh)
 
 
 @dataclass(frozen=True)
@@ -118,11 +136,16 @@ def refit(
         record_feature_set(db, paths, registry, runtime.checkout.commit, now)
         try:
             context = build(db, paths, registry, game_id, now, stage=stage)
-            league = rates(db, paths, season - 1, afresh=True) if stage > 1 else None
         except SwishError as error:
             raise RefitError(
                 f"The features of game {game_id} can't be built with the week's fits: {error}"
             ) from error
+    # Counted again, after the visit: last week's corrections reach them, and the count never holds
+    # the live database.
+    try:
+        league = league_rates(paths, rates, season - 1, afresh=True) if stage > 1 else None
+    except SwishError as error:
+        raise RefitError(f"The league's rates of {season - 1} can't be counted: {error}") from error
     fits = _read_fits(runtime, registry.feature_set_id, monday)
     try:
         run = simulator(

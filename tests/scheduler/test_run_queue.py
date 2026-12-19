@@ -1,13 +1,13 @@
 """The run queue: one request for each scored run, one waiting news request a game, and the order
 the run lane takes them in."""
 
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import duckdb
 import pytest
 
-from swish.common import Paths
+from swish.common import EASTERN, Paths
 from swish.db import visit
 from swish.scheduler import queue
 from tests.features.helpers import CELTICS, KNICKS, LAKERS, NUGGETS, add_game, database, eastern
@@ -98,8 +98,9 @@ def test_news_for_a_game_being_run_waits_for_its_own_run(paths: Paths) -> None:
 
 def test_what_if_first_then_scored_by_due_time_then_news_by_tip(paths: Paths) -> None:
     with visit(paths) as db:
-        queue.enqueue_news(db, LATE, queue.LINEUPS, at(9, 50))
-        queue.enqueue_news(db, EARLY, queue.REFEREES, at(9, 55))
+        # News that came after the cutoff, which the scored runs won't read.
+        queue.enqueue_news(db, LATE, queue.LINEUPS, at(10, 1))
+        queue.enqueue_news(db, EARLY, queue.REFEREES, at(10, 2))
         queue.enqueue_scored(db, LATE, "morning", at(10), at(10, 3), at(10, 3))
         queue.enqueue_scored(db, EARLY, "morning", at(10), at(10, 2), at(10, 3))
         db.execute(
@@ -120,6 +121,27 @@ def test_what_if_first_then_scored_by_due_time_then_news_by_tip(paths: Paths) ->
         ("news", EARLY),
         ("news", LATE),
     ]
+
+
+def test_a_scored_request_replaces_the_news_it_will_read(paths: Paths) -> None:
+    with visit(paths) as db:
+        queue.enqueue_news(db, EARLY, queue.LINEUPS, at(9, 59))
+        queue.enqueue_news(db, LATE, queue.LINEUPS, at(9, 59))
+        queue.enqueue_scored(db, EARLY, "morning", at(10), at(10, 2), at(10, 2))
+        # Asked for after the cutoff: the morning run of LATE won't see it.
+        queue.enqueue_news(db, LATE, queue.REFEREES, at(10, 1))
+        queue.enqueue_scored(db, LATE, "morning", at(10), at(10, 2), at(10, 2))
+        replaced = queue.read(db, 1)
+
+    assert statuses(paths) == [
+        (EARLY, "news", "replaced"),
+        (LATE, "news", "replaced"),
+        (EARLY, "morning", "waiting"),
+        (LATE, "news", "waiting"),
+        (LATE, "morning", "waiting"),
+    ]
+    assert replaced is not None and replaced.message == "The morning run took its place."
+    assert replaced.finished_at == at(10, 2)
 
 
 def test_a_request_is_not_taken_before_it_is_due(paths: Paths) -> None:
@@ -285,3 +307,27 @@ def test_a_failure_is_told_of_for_twelve_hours(paths: Paths) -> None:
         queue.finish(db, taken.request_id, queue.FAILED, at(1, 5), message="No.")
         assert len(queue.summary(db, at(13))["gone_wrong"]) == 1
         assert queue.summary(db, at(13, 6))["gone_wrong"] == []
+
+
+@pytest.mark.parametrize(
+    ("day", "hours"),
+    [(date(2027, 3, 14), 23), (date(2027, 11, 7), 25)],
+    ids=["clocks_go_forward", "clocks_go_back"],
+)
+def test_a_scored_run_is_asked_for_once_an_eastern_day_when_the_clocks_change(
+    paths: Paths, day: date, hours: int
+) -> None:
+    """The day a scored run belongs to runs from one Eastern midnight to the next, which is 23 or 25
+    hours on the Sundays the clocks change, both in the regular season."""
+    midnight = datetime.combine(day, datetime.min.time(), tzinfo=EASTERN)
+    start, end = queue._eastern_day(midnight + timedelta(hours=12))
+    # Measured between instants: Python subtracts two Eastern times by their clocks.
+    assert (start, end.astimezone(UTC) - start.astimezone(UTC)) == (midnight, timedelta(hours=hours))
+    assert end == datetime.combine(day + timedelta(days=1), datetime.min.time(), tzinfo=EASTERN)
+    late_that_night = end - timedelta(minutes=30)
+    just_after = end + timedelta(minutes=30)
+    with visit(paths) as db:
+        first = queue.enqueue_scored(db, EARLY, "pre_tip", late_that_night, late_that_night, late_that_night)
+        again = queue.enqueue_scored(db, EARLY, "pre_tip", late_that_night, late_that_night, late_that_night)
+        next_day = queue.enqueue_scored(db, EARLY, "pre_tip", just_after, just_after, just_after)
+    assert first is not None and again is None and next_day is not None

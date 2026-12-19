@@ -10,7 +10,7 @@ import duckdb
 import pytest
 
 from swish.common import Runtime
-from swish.db import visit
+from swish.db import refresh_working_copy, visit
 from swish.features import read_registry
 from swish.pricer.store import read_run
 from swish.scheduler import projection_runs, queue, refit, request_runs
@@ -95,10 +95,39 @@ def test_a_scored_run_is_simulated_kept_priced_and_its_request_closed(runtime: R
     assert summary is not None and summary["open"] == [] and summary["today"] == {"done": 1}
 
 
+def test_every_kind_of_game_reads_the_regular_season_before_it_from_the_working_copy(
+    runtime: Runtime,
+) -> None:
+    """Stage 2 is run with the last regular season's rates, as the backtests run it, whatever kind
+    of game it is: a preseason game has no preseason before it with play-by-play, and the playoffs'
+    are a few dozen games. They are counted once for each start, from the working copy, so the
+    live database is never held while they are."""
+    clock = FakeClock(at(10, 1))
+    pieces = StandIns(clock)
+    with visit(runtime.paths) as db:
+        db.execute("UPDATE core.games SET season_type = 'playoffs' WHERE game_id = ?", [EARLY])
+        db.execute("UPDATE core.games SET season_type = 'preseason' WHERE game_id = ?", [LATE])
+    ask(runtime, EARLY, "morning", at(10))
+    ask(runtime, LATE, "morning", at(10))
+
+    # With no working copy yet, they are counted on a visit of their own.
+    assert work(runtime, clock, pieces).message == "2 made"
+    assert pieces.counted == [(2025, "regular", False, str(runtime.paths.database_file))]
+
+    refresh_working_copy(runtime.paths)
+    pieces.counted.clear()
+    clock.time = at(17, 1)
+    ask(runtime, EARLY, "afternoon", at(17))
+    assert work(runtime, clock, pieces).message == "1 made"
+    assert pieces.counted == [(2025, "regular", False, str(runtime.paths.database_working_file))]
+
+
 def test_requests_are_taken_until_none_waits(runtime: Runtime) -> None:
     clock = FakeClock(at(10, 1))
     pieces = StandIns(clock)
-    ask(runtime, LATE, queue.NEWS, at(9, 59))
+    # News from before the cutoff, which the morning run reads, and from after it, which it doesn't.
+    ask(runtime, EARLY, queue.NEWS, at(9, 59))
+    ask(runtime, LATE, queue.NEWS, at(10, 1))
     ask(runtime, EARLY, "morning", at(10))
     ask(runtime, LATE, "morning", at(10))
 
@@ -108,10 +137,13 @@ def test_requests_are_taken_until_none_waits(runtime: Runtime) -> None:
     # The scored runs first, and the news run last: by then the game's morning run has said it all.
     assert [(game, label) for game, _, label in pieces.simulated] == [(EARLY, "morning"), (LATE, "morning")]
     assert requests(runtime.paths) == [
+        (EARLY, "news", "replaced"),
         (LATE, "news", "skipped"),
         (EARLY, "morning", "done"),
         (LATE, "morning", "done"),
     ]
+    # The replaced request was never built.
+    assert [game for game, _ in pieces.built] == [EARLY, LATE, LATE]
     assert work(runtime, clock, pieces).message is None
 
 
@@ -368,7 +400,7 @@ def test_the_real_builder_seams_fit_the_real_simulator(runtime: Runtime) -> None
         return replace(context, game=replace(context.game, game_id=game_id), cutoff=cutoff)
 
     done = projection_runs.run_projections(
-        runtime, clock, build=build, rates=lambda db, paths, season, season_type: stand_in()
+        runtime, clock, build=build, rates=lambda db, paths, season, *, afresh=False: stand_in()
     )
 
     assert done.message == "1 made"

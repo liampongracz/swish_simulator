@@ -25,9 +25,10 @@ additions to `watch`, `health`, `status` and `tidy`. Outside the scheduler: `Con
   A what-if is a person waiting at the screen. It is claimed first and, until the overrides page is
   built, fails with a message that says so.
 - **One waiting news request per game.** A second change to a game folds into the request already
-  waiting and adds its reason, so five changes in a minute make one run. A scored request that is
-  waiting takes the place of the game's waiting news request, which is closed as replaced: the
-  scored run reads the same inputs.
+  waiting and adds its reason, so five changes in a minute make one run. A new scored request
+  takes the place of the game's waiting news request, which is closed as replaced, when the news
+  was asked for at or before the scored run's cutoff: the scored run reads all of it. News that came
+  after the cutoff keeps its own request, since the scored run won't see it (after review).
 - **A news run's cutoff is the minute it is taken**, not the minute it was asked for, so it reads
   everything that arrived while it waited.
 - **A request the lane was stopped on is taken up again once.** A request found running at the
@@ -50,7 +51,10 @@ additions to `watch`, `health`, `status` and `tidy`. Outside the scheduler: `Con
 - **A scored run starts when its files are read, or five minutes after its cutoff.** The timed
   pulls planned for the cutoff's minute, for the game or for the whole slate, must have reached an
   end, and every file they saved must be parsed. Past `start_within_minutes` it starts with what
-  there is.
+  there is. The collectors' record of tries keeps a file's path below the archive, and
+  ops.source_files below the data folder, so the paths are put in the manifest's form before they
+  are compared (`archive.manifest.path_in_manifest`, after review: compared as they were, no file
+  ever counted as read and every scored run waited the full five minutes).
 - **A scored run not started fifteen minutes after its cutoff is missed.** The laptop was asleep or
   the lane was stopped. A run made an hour late would carry the morning's label and an hour of
   later news, which is the leak the cutoffs exist to prevent. The request is closed as missed, a
@@ -67,10 +71,12 @@ additions to `watch`, `health`, `status` and `tidy`. Outside the scheduler: `Con
   `state/request_runs.json` and compares. The first sight of a game stores its hashes and asks for
   nothing. **New odds never ask for a run.** The pricer prices the stored run against them, in
   under a second.
-- **Two more reasons.** A new active model version asks for a run of every game in view
-  (`model_version`), which is how the Monday check brings the week's games onto the new fits. A
-  morning update that finishes after a game was already run that day asks for it again
-  (`features`).
+- **Two more reasons.** A new active model version asks for a run of every game in view that has
+  been run (`model_version`), which is how a check made later in the day brings the games already
+  run onto the new fits. A game not yet run waits for its morning run, so the Monday check at
+  about 6 AM starts no run before the first cutoff (after review: it asked for every game within
+  two days, 15 to 25 full runs at dawn that the morning runs then made again). A morning update
+  that finishes after a game was already run that day asks for it again (`features`).
 - **A news run of a game that hasn't changed is skipped.** The plan compared the context's hash
   with the last run's. That hash includes the cutoff, and one value, the age of the injury report
   in hours, moves with the clock, so the two hashes never match and nothing would ever be skipped.
@@ -92,6 +98,15 @@ additions to `watch`, `health`, `status` and `tidy`. Outside the scheduler: `Con
 - **The league's rates are kept in a file**, `models/league_rates/`, by `kept_rates`. They are last
   season's and don't change during one, and reading a season of box scores for every run would
   hold the database for seconds each time.
+- **They are the regular season's, for every kind of game**, as in the backtests, the command line
+  and the refit. A preseason game has no preseason before it with play-by-play, and the playoffs'
+  are a few dozen games that the simulator wasn't reconciled on (after review: a run asked for the
+  game's own kind).
+- **Where they have to be counted, it is from the working copy**, between the claim's visit and the
+  build's, by `refit.league_rates`. A finished season is all in the copy, so the count never holds
+  the live database. With no working copy yet, they are counted on a visit of their own (after
+  review: the count ran inside the visit). The refit counts them afresh the same way, after its
+  visit; on a Monday the update has just made the copy.
 - **A run that fails its checks is kept and its request fails.** The folder stays for whoever looks
   into it, nothing of it is priced, and the queue moves on to the next request. A game whose
   features can't be built fails alone in the same way.
@@ -147,8 +162,10 @@ additions to `watch`, `health`, `status` and `tidy`. Outside the scheduler: `Con
   the morning message. `queue_waiting` goes to the phone when a request has waited longer than
   `queue_wait_minutes` past the time it was due to start.
 - **Two items in the health summary.** `runs` counts yesterday's scored runs made, missed and
-  failed, and warns on any missed or failed. `model` says whether the week's fits have passed
-  their check.
+  failed, and fails on any missed or failed. It warns on a failed news run, on a run that waited
+  too long, and on a request of yesterday still waiting or running in the morning (after review).
+  What-if runs are counted apart and judged by nobody. `model` says whether the week's fits have
+  passed their check.
 - **`swish status` shows the queue**: what is running, what waits and since when, and what went
   wrong.
 

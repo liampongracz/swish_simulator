@@ -144,12 +144,17 @@ def enqueue_scored(
     now: datetime,
 ) -> Request | None:
     """Ask for one of a game's three scored runs. Returns None where the game already has that run's
-    request for the day of the cutoff, whatever became of it, so asking every minute makes one."""
+    request for the day of the cutoff, whatever became of it, so asking every minute makes one.
+
+    A news request of the game waiting since before the cutoff is closed as replaced: the scored
+    run reads everything that news run would have. One asked for after the cutoff keeps its place."""
     if kind not in SCORED:
         raise ValueError(f"{kind} isn't a scored run. They are {', '.join(SCORED)}.")
     with transaction(db):
         if db.execute(queries.SCORED_REQUEST, [game_id, kind, *_eastern_day(cutoff_at)]).fetchone():
             return None
+        took = f"The {kind.replace('_', '-')} run took its place."
+        db.execute(queries.REPLACE_NEWS_BEFORE, [now, took, game_id, cutoff_at])
         return _add(db, game_id, kind, None, cutoff_at, due_at, now, SCHEDULER)
 
 

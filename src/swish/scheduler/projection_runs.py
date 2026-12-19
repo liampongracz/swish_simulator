@@ -6,14 +6,15 @@ The design is in the Scheduler tab, under "When projections are run", and in the
 Cron starts the run lane every minute, and this is its first job. It takes one request at a time,
 in the queue's order, until none is waiting or it has worked as long as it may:
 
-1. **A visit to the database.** The request is taken and marked running. The game's features are
-   built at the request's cutoff with the week's kept fits, and the league's rates, the overrides
-   in force and the game's last run are read.
+1. **Two visits to the database.** The request is taken and marked running. Between the visits
+   the league's rates are read from their file, or counted from the working copy, which never
+   holds the live database. Then the game's features are built at the request's cutoff with the
+   week's kept fits, and the overrides in force and the game's last run are read.
 2. **Changed or not.** A news run of a game whose inputs are those of its last run is skipped: the
    request is closed with a message, and nothing is simulated. A scored run is always made.
 3. **The simulation**, with the database closed, so the react lane and the UI never wait for it.
    The run's folder is kept under ``runs/``.
-4. **A second visit.** The pricer writes the run's row, its projections and its edges, and the
+4. **A last visit.** The pricer writes the run's row, its projections and its edges, and the
    request is closed with the run's ID.
 
 A request that fails is closed as failed with the reason, and the next one is taken. A request the
@@ -206,10 +207,13 @@ def run_projections(
         # Whether the queue is other than the react lane last wrote it down.
         changed = False
         first = True
+        # The league's rates of each season a game of this start was run with.
+        leagues: dict[int, LeagueRates] = {}
         while not held(paths) and _seconds() - began < rules.stop_after_seconds:
             ready: _Ready | None = None
             skipped: str | None = None
             failed: str | None = None
+            season: int | None = None
             with visit(paths) as db:
                 now = clock.now()
                 if first:
@@ -231,24 +235,46 @@ def run_projections(
                     game = db.execute(queries.GAME_OF_REQUEST, [request.game_id]).fetchone()
                     if game is None:
                         raise SwishError(f"Game {request.game_id} isn't on the schedule.")
-                    record_feature_set(db, paths, registry, commit, now)
-                    context = build(
-                        db, paths, registry, request.game_id, request.cutoff_at, stage=rules.stage
-                    )
-                    league = rates(db, paths, int(game[0]) - 1, str(game[1])) if rules.stage > 1 else None
-                    found = db.execute(queries.OVERRIDES_IN_FORCE, [request.game_id, request.cutoff_at])
-                    override_ids = tuple(int(one) for (one,) in found.fetchall())
-                    versions, stale = _stale_inputs(runtime, db, registry.feature_set_id, request.cutoff_at)
-                    inputs = inputs_of(context, league, override_ids, settings.simulator.sims, commit)
-                    last_run, last_inputs = _last_inputs(db, request.game_id)
-                    if request.kind == queue.NEWS and last_inputs == inputs:
-                        skipped = f"Nothing the game depends on has changed since run {last_run}."
-                        queue.finish(db, request.request_id, queue.SKIPPED, now, message=skipped)
-                    else:
-                        ready = _Ready(request, context, league, override_ids, versions, stale, inputs)
+                    season = int(game[0])
                 except SwishError as error:
                     failed = f"Its features couldn't be built: {error}"
                     queue.finish(db, request.request_id, queue.FAILED, now, message=failed)
+            # Stage 2 reads the regular season before the game's, at every kind of game, as the
+            # backtests do. Counting them, where they aren't kept, never holds the live database.
+            league: LeagueRates | None = None
+            if season is not None and rules.stage > 1:
+                try:
+                    if season - 1 not in leagues:
+                        leagues[season - 1] = refit.league_rates(paths, rates, season - 1)
+                    league = leagues[season - 1]
+                except SwishError as error:
+                    failed = f"The league's rates of {season - 1} couldn't be read: {error}"
+                    season = None
+                    with visit(paths) as db:
+                        queue.finish(db, request.request_id, queue.FAILED, clock.now(), message=failed)
+            if season is not None:
+                with visit(paths) as db:
+                    now = clock.now()
+                    try:
+                        record_feature_set(db, paths, registry, commit, now)
+                        context = build(
+                            db, paths, registry, request.game_id, request.cutoff_at, stage=rules.stage
+                        )
+                        found = db.execute(queries.OVERRIDES_IN_FORCE, [request.game_id, request.cutoff_at])
+                        override_ids = tuple(int(one) for (one,) in found.fetchall())
+                        versions, stale = _stale_inputs(
+                            runtime, db, registry.feature_set_id, request.cutoff_at
+                        )
+                        inputs = inputs_of(context, league, override_ids, settings.simulator.sims, commit)
+                        last_run, last_inputs = _last_inputs(db, request.game_id)
+                        if request.kind == queue.NEWS and last_inputs == inputs:
+                            skipped = f"Nothing the game depends on has changed since run {last_run}."
+                            queue.finish(db, request.request_id, queue.SKIPPED, now, message=skipped)
+                        else:
+                            ready = _Ready(request, context, league, override_ids, versions, stale, inputs)
+                    except SwishError as error:
+                        failed = f"Its features couldn't be built: {error}"
+                        queue.finish(db, request.request_id, queue.FAILED, now, message=failed)
             if ready is not None:
                 failed = _run(runtime, clock, ready, simulator)
             outcome = queue.FAILED if failed else queue.SKIPPED if skipped else queue.DONE

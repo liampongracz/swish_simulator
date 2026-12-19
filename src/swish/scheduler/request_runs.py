@@ -29,6 +29,7 @@ from typing import Any
 
 import duckdb
 
+from swish.archive.manifest import path_in_manifest
 from swish.collectors import planner, plans
 from swish.common import Paths, Settings, runs
 from swish.db import visit
@@ -133,7 +134,8 @@ def _cutoff_files(paths: Paths, settings: Settings, cutoff: datetime, game_id: s
         tries = attempts.get(pull.pull_id, []) if pull.pull_id else []
         if not planner.judge(paths, pull, tries, rules, now).status.final:
             return None
-        saved.extend(one.path for one in tries if one.result == "saved" and one.path)
+        # A try keeps its file's path below the archive, and the manifest below the data folder.
+        saved.extend(path_in_manifest(paths, one.path) for one in tries if one.result == "saved" and one.path)
     return saved
 
 
@@ -244,10 +246,13 @@ def _ask_for_news(
             reasons[game_id] = changed[0]
     state["games"] = seen
 
-    # A new model made active: every game still to tip is run with it.
+    # A new model made active: every game still to tip that was run with the one before is run with
+    # it. A game not yet run waits for its morning run, so the Monday check at 6 AM starts no runs
+    # before the day's first cutoff.
     models = _short_hash(db.execute(queries.ACTIVE_MODELS).fetchall())
-    if state.get("models") not in (None, models):
-        reasons.update(dict.fromkeys(ids, queue.MODEL_VERSION))
+    if state.get("models") not in (None, models) and ids:
+        for (game_id,) in db.execute(queries.GAMES_RUN, [ids]).fetchall():
+            reasons[str(game_id)] = queue.MODEL_VERSION
     state["models"] = models
 
     # The morning update finished after a game was run in its day: that run read features from

@@ -10,7 +10,7 @@ from typer.testing import CliRunner
 
 from swish.cli import app
 from swish.common import Runtime
-from swish.db import visit
+from swish.db import refresh_working_copy, visit
 from swish.features import read_registry
 from swish.features.kept import week_folder
 from swish.scheduler import cli as scheduler_cli
@@ -81,7 +81,17 @@ def test_fits_that_hold_become_the_active_version(runtime: Runtime) -> None:
     assert versions(runtime) == [(version, "active")]
 
 
-def test_a_new_weeks_fits_retire_the_last_weeks_and_every_game_is_run_again(runtime: Runtime) -> None:
+def test_the_league_is_counted_afresh_from_the_working_copy_after_the_visit(runtime: Runtime) -> None:
+    pieces = StandIns(FakeClock(at(6, 30)))
+    a_fit(runtime)
+    refresh_working_copy(runtime.paths)
+
+    check(runtime, pieces)
+
+    assert pieces.counted == [(2025, "regular", True, str(runtime.paths.database_working_file))]
+
+
+def test_a_new_weeks_fits_retire_the_last_weeks_and_every_game_run_is_run_again(runtime: Runtime) -> None:
     pieces = StandIns(FakeClock(at(6, 30)))
     with visit(runtime.paths) as db:
         db.execute(
@@ -89,6 +99,10 @@ def test_a_new_weeks_fits_retire_the_last_weeks_and_every_game_is_run_again(runt
             " VALUES ('ff_last_week', 'fitted_features', 'active', ?)",
             [at(6)],
         )
+        # Both games were run with last week's fits, as by a check run by hand later in the day.
+        for game in (EARLY, LATE):
+            asked = queue.enqueue_news(db, game, queue.LINEUPS, at(6, 1))
+            queue.finish(db, asked.request_id, queue.DONE, at(6, 2), run_id=f"run_{game}")
     # The react lane has seen the queue with last week's fits in use.
     request_runs.request(runtime.paths, runtime.settings, at(6, 29))
 
@@ -150,10 +164,11 @@ def test_the_command_fails_and_says_why_when_the_check_does(
     runtime: Runtime, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(scheduler_cli, "new_clock", lambda: FakeClock(at(6, 30)))
-    # The game is on the schedule and nothing else is loaded, so the real builder has no roster.
+    # The game is on the schedule and no season before it is loaded, so there are no league rates
+    # to count.
     failed = CliRunner().invoke(app, ["refit", "2026-12-14"], obj=runtime)
     assert failed.exit_code == 1
-    assert f"The features of game {EARLY} can't be built with the week's fits:" in failed.output
+    assert failed.output.startswith("The league's rates of 2025 can't be counted: No regular game")
     assert versions(runtime) == []
 
     monkeypatch.setattr(scheduler_cli, "new_clock", lambda: FakeClock(at(23, 30)))

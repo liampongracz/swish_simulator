@@ -119,6 +119,14 @@ REPLACE_WAITING_NEWS = """
     WHERE game_id = ? AND kind = 'news' AND status = 'waiting'
 """
 
+# The same, for a scored run: only news it will read, asked for at or before its cutoff. News that
+# came after the cutoff still needs a run of its own.
+REPLACE_NEWS_BEFORE = """
+    UPDATE ops.run_requests
+    SET status = 'replaced', finished_at = ?, message = ?
+    WHERE game_id = ? AND kind = 'news' AND status = 'waiting' AND requested_at <= ?
+"""
+
 # The request the run lane takes next: a what-if run first, since someone is waiting for it, then
 # the scored runs by when each should start, then the news runs with the earliest tip first.
 NEXT_REQUEST = f"""
@@ -284,6 +292,13 @@ GAMES_RUN_BETWEEN = """
       AND requested_at >= ? AND requested_at < ?
 """
 
+# The games among these that have been run at all: a run of them is done or under way.
+GAMES_RUN = """
+    SELECT DISTINCT game_id
+    FROM ops.run_requests
+    WHERE game_id IN (SELECT unnest(?)) AND status IN ('running', 'done')
+"""
+
 # What a projection run reads beside its game's features.
 
 # The game a request is for, as the schedule has it now.
@@ -370,7 +385,11 @@ DELETE_OLD_DRAFTS = "DELETE FROM model.overrides WHERE is_draft AND entered_at <
 # started after it was due.
 REQUESTS_OF_DAY = """
     SELECT
-        requests.kind IN ('morning', 'afternoon', 'pre_tip') AS is_scored,
+        CASE
+            WHEN requests.kind IN ('morning', 'afternoon', 'pre_tip') THEN 'scored'
+            WHEN requests.kind = 'what_if' THEN 'what_if'
+            ELSE 'news'
+        END AS family,
         requests.status,
         count(*),
         max(epoch(runs.run_at) - epoch(requests.due_at))

@@ -117,11 +117,13 @@ def test_a_scored_run_waits_for_its_cutoffs_files_and_five_minutes_at_most(runti
         runtime.paths, DAY, Attempt(pull_id=pull.pull_id, at=at(10, 2), result="saved", path=path)
     )
     assert look(runtime, 10, 2).count == 0
+    # The manifest keeps the file below the data folder, as the manifest loader writes it, and the
+    # record of tries below the archive.
     with visit(runtime.paths) as db:
         db.execute(
             "INSERT INTO ops.source_files (file_id, source, endpoint, fetched_at, path, content_hash)"
             " VALUES (1, 'nba_injury', 'injury_report', ?, ?, 'x')",
-            [at(10, 2), path],
+            [at(10, 2), f"archive/{path}"],
         )
     assert look(runtime, 10, 3).count == 0
     with visit(runtime.paths) as db:
@@ -199,17 +201,34 @@ def test_nothing_is_asked_of_a_game_that_has_tipped(runtime: Runtime) -> None:
     assert look(runtime, 19, 41).news == ()
 
 
-def test_a_new_active_model_runs_every_game_still_to_tip(runtime: Runtime) -> None:
-    look(runtime, 11)
+def test_a_new_active_model_runs_again_every_game_run_with_the_one_before(runtime: Runtime) -> None:
+    look(runtime, 10)
     with visit(runtime.paths) as db:
+        # The early game's morning run is made. The late game's still waits.
+        early = queue.claim_next(db, at(10, 1))
+        assert early is not None and early.game_id == EARLY
+        queue.finish(db, early.request_id, queue.DONE, at(10, 2), run_id="run_1")
         db.execute(
             "INSERT INTO model.model_versions (model_version_id, component, status, fitted_at)"
             " VALUES ('ff_fs_test_20261214', 'fitted_features', 'active', ?)",
             [at(11, 5)],
         )
     news = look(runtime, 11, 6).news
-    assert [(one.game_id, one.reason) for one in news] == [(EARLY, "model_version"), (LATE, "model_version")]
+    assert [(one.game_id, one.reason) for one in news] == [(EARLY, "model_version")]
     assert look(runtime, 11, 7).news == ()
+
+
+def test_a_new_active_model_before_the_first_cutoff_asks_for_no_run(runtime: Runtime) -> None:
+    """The Monday check makes the week's fits active at about 6 AM. No game has been run yet that
+    day, and the morning runs will read the new fits."""
+    look(runtime, 6)
+    with visit(runtime.paths) as db:
+        db.execute(
+            "INSERT INTO model.model_versions (model_version_id, component, status, fitted_at)"
+            " VALUES ('ff_fs_test_20261214', 'fitted_features', 'active', ?)",
+            [at(6, 5)],
+        )
+    assert look(runtime, 6, 6).news == ()
 
 
 def update_ran(runtime: Runtime, started: tuple[int, int], finished: tuple[int, int]) -> None:

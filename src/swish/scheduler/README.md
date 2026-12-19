@@ -104,7 +104,9 @@ after days asleep and skipping are the rules every daily job has.
   `request_runs._ask_for_news`, against what the job kept in `state/request_runs.json` the minute
   before. New odds are not a reason and must not become one: the pricer prices the stored run.
 - **A game has at most one waiting news request.** `queue.enqueue_news` folds a second change into
-  it. A waiting scored request replaces it.
+  it. A new scored request replaces it if it was asked for at or before the scored run's cutoff.
+- **The league's rates go through `refit.league_rates`**, which counts them from the working copy,
+  never inside a visit to the live database, and always for the last regular season.
 - **A news run of an unchanged game is skipped** by comparing `projection_runs.inputs_of` with the
   signature the game's newest run kept under `inputs` in its checks. Anything new that should force
   a run when it changes goes into that signature. It is built on `Context.inputs_hash`, which

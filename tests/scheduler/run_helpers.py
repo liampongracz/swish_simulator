@@ -76,6 +76,9 @@ class StandIns:
         # Games whose features can't be built, and games whose runs fail the run checks.
         self.unbuildable: set[str] = set()
         self.failing: set[str] = set()
+        # Each count of the league's rates: the season, its kind, whether afresh, and the database
+        # file it read.
+        self.counted: list[tuple[int, str, bool, str]] = []
 
     def build(
         self,
@@ -142,8 +145,18 @@ class StandIns:
         return Context(game, cutoff, "fs_test", stage, tuple(values))
 
     def rates(
-        self, db: Any, paths: Paths, season: int, season_type: str = "regular", **how: Any
+        self,
+        db: duckdb.DuckDBPyConnection,
+        paths: Paths,
+        season: int,
+        season_type: str = "regular",
+        *,
+        afresh: bool = False,
     ) -> LeagueRates:
+        (file,) = db.execute(
+            "SELECT path FROM duckdb_databases() WHERE database_name = current_database()"
+        ).fetchone() or ("",)
+        self.counted.append((season, season_type, afresh, str(file)))
         return stand_in()
 
     def simulate(

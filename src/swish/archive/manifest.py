@@ -43,7 +43,13 @@ class SyncReport:
 
 def manifest_path(paths: Paths, companion: Companion) -> str:
     """The file's path below the data folder, which is what the manifest stores."""
-    return (paths.archive / companion.path).relative_to(paths.data).as_posix()
+    return path_in_manifest(paths, companion.path)
+
+
+def path_in_manifest(paths: Paths, archive_path: str) -> str:
+    """A path below the archive, as a companion file or the collectors' record of tries gives it,
+    the way ops.source_files stores it: below the data folder, so it starts with ``archive/``."""
+    return (paths.archive / archive_path).relative_to(paths.data).as_posix()
 
 
 def row_of(paths: Paths, companion: Companion) -> tuple[Any, ...]:

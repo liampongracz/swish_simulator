@@ -284,24 +284,28 @@ def morning_chain(runtime: Runtime, day: date, now: datetime) -> Item:
 
 
 def run_queue(runtime: Runtime, day: date, now: datetime) -> Item:
-    """Yesterday's run queue: how the scored runs and the news runs ended, and the longest a run
-    waited to start after it was due."""
+    """Yesterday's run queue: how the scored runs and the news runs ended, which are still open, and
+    the longest a run waited to start after it was due. What-if runs are counted apart and judged by
+    nobody here: a person asked for each and saw how it ended."""
     yesterday = day - timedelta(days=1)
     if not runtime.paths.database_file.exists():
         return Item("runs", "ok", {"day": str(yesterday)})
     start = datetime.combine(yesterday, datetime.min.time(), tzinfo=EASTERN)
+    end = datetime.combine(day, datetime.min.time(), tzinfo=EASTERN)
     with visit(runtime.paths) as db:
-        found = db.execute(queries.REQUESTS_OF_DAY, [start, start + timedelta(days=1)]).fetchall()
-    scored: Counter[str] = Counter()
-    news: Counter[str] = Counter()
+        found = db.execute(queries.REQUESTS_OF_DAY, [start, end]).fetchall()
+    families: dict[str, Counter[str]] = {"scored": Counter(), "news": Counter(), "what_if": Counter()}
     longest = 0.0
-    for is_scored, status, count, waited in found:
-        (scored if is_scored else news)[str(status)] += int(count)
-        longest = max(longest, float(waited or 0.0))
+    for family, status, count, waited in found:
+        families[str(family)][str(status)] += int(count)
+        if family != "what_if":
+            longest = max(longest, float(waited or 0.0))
+    scored, news = families["scored"], families["news"]
     value = {
         "day": str(yesterday),
         "scored": dict(scored),
         "news": dict(news),
+        "what_if": dict(families["what_if"]),
         "longest_wait_seconds": round(longest),
     }
     wrong = []
@@ -315,6 +319,11 @@ def run_queue(runtime: Runtime, day: date, now: datetime) -> Item:
     notes = []
     if news[queue.FAILED]:
         notes.append(f"{_many(news[queue.FAILED], 'news run')} failed")
+    # A request of yesterday that hasn't ended by the morning: the run lane or the react lane has
+    # stopped, or a run never came back.
+    open_now = sum(family[status] for family in (scored, news) for status in (queue.WAITING, queue.RUNNING))
+    if open_now:
+        notes.append(f"{_many(open_now, 'run')} {'is' if open_now == 1 else 'are'} still waiting or running")
     limit = runtime.settings.jobs.alerts.queue_wait_minutes
     if longest > limit * 60:
         notes.append(f"a run waited {longest / 60:.0f} minutes to start")
