@@ -20,8 +20,12 @@ problem and closes the alert of one that is no longer found.
 - **A run failed its pricing checks** when the odds came in, in the last hour: the pricer's job
   ended partial. It is sent at once, as the run's numbers can't be trusted.
 
-The checks that need a component that isn't built yet, such as a scored run that was missed, arrive
-with that component.
+- **A scored run was missed or failed,** or a news run failed, in the last twelve hours. A scored
+  run speaks at once: it is one of the three the day is scored by. A news run waits for the morning,
+  since the run after it puts it right.
+- **A run has waited too long to start:** the run lane is stopped, or slower than the queue fills.
+
+The last two read the queue from the file request_runs writes each minute.
 """
 
 from collections.abc import Callable
@@ -32,7 +36,7 @@ from swish.collectors.hosts import HostState
 from swish.collectors.sources import odds
 from swish.common import EASTERN, LANES, Runtime, files
 from swish.parsers import standing as parsers
-from swish.scheduler import awake, due, lanes, phone, run_log
+from swish.scheduler import awake, due, lanes, phone, queue, run_log
 from swish.scheduler.alerts import Alert, Book, Level, Problem
 from swish.scheduler.run_log import Run
 
@@ -423,6 +427,62 @@ def pricing_failed(runtime: Runtime, now: datetime, book: Book) -> list[Problem]
     return found
 
 
+def _game_run(found: dict[str, object]) -> str:
+    kind = str(found["kind"]).replace("_", "-")
+    return f"The {kind} run of game {found['game_id']}"
+
+
+def run_went_wrong(runtime: Runtime, now: datetime, book: Book) -> list[Problem]:
+    """A run that was missed, or that failed, in the last hours, from the queue's file. Each is told
+    of once, by its request."""
+    summary = queue.read_summary(runtime.paths)
+    problems = []
+    for found in (summary or {}).get("gone_wrong", []):
+        scored = found["kind"] in queue.SCORED
+        missed = found["status"] == queue.MISSED
+        said = found.get("message") or "No reason was kept."
+        after = (
+            "It is left out of live scoring, and a news run shows what is current."
+            if missed
+            else "`uv run swish live status` shows the queue, and the run lane's log has the rest."
+        )
+        problems.append(
+            Problem(
+                f"run_went_wrong/{found['request_id']}",
+                "now" if scored else "morning",
+                f"{_game_run(found)} {'was missed' if missed else 'failed'}. {said} {after}",
+                target=str(found["game_id"]),
+            )
+        )
+    return problems
+
+
+def queue_waiting(runtime: Runtime, now: datetime, book: Book) -> list[Problem]:
+    """Requests that were due to start more than ten minutes ago and still wait, from the queue's
+    file."""
+    summary = queue.read_summary(runtime.paths)
+    limit = timedelta(minutes=runtime.settings.jobs.alerts.queue_wait_minutes)
+    late = [
+        found
+        for found in (summary or {}).get("open", [])
+        if found["status"] == queue.WAITING and now - datetime.fromisoformat(found["due_at"]) > limit
+    ]
+    if not late:
+        return []
+    oldest = min(late, key=lambda found: datetime.fromisoformat(found["due_at"]))
+    since = datetime.fromisoformat(oldest["due_at"])
+    count = "1 run has" if len(late) == 1 else f"{len(late)} runs have"
+    return [
+        Problem(
+            "queue_waiting",
+            "now",
+            f"{count} waited more than {runtime.settings.jobs.alerts.queue_wait_minutes} minutes to "
+            f"start. The oldest is {_game_run(oldest).lower()}, due at {_clock(since)}. The run lane is "
+            "stopped or slow: `uv run swish live status` shows it.",
+        )
+    ]
+
+
 CHECKS: dict[str, Check] = {
     "lane_stopped": lane_stopped,
     "job_gave_up": job_gave_up,
@@ -434,6 +494,8 @@ CHECKS: dict[str, Check] = {
     "disk_low": disk_low,
     "parse_failed": parse_failed,
     "pricing_failed": pricing_failed,
+    "run_went_wrong": run_went_wrong,
+    "queue_waiting": queue_waiting,
 }
 
 

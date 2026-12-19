@@ -18,7 +18,10 @@ the jobs in `config/jobs.toml` that are due and not done, every run goes in the 
 have a working copy of the database of their own. `swish cron install` has cron start the four lanes from
 the live copy every minute. The fetch lane then makes the timed pulls by itself, and the bulk lane starts
 the morning chain at 6:00 AM Eastern, or when the laptop next wakes. The chain's first step is the daily
-run, and its other steps are added as the parsers and the rest are built. Of the backfill (step C7),
+run, and its other steps are added as the parsers and the rest are built. The run queue is built (step J7):
+`swish request-runs` in the react lane asks for each game's morning, afternoon and pre-tip run at its cutoff
+and for a news run when a game's injuries, lineups, referees or tip time change, `swish run-projections` in
+the run lane simulates and prices them, and `swish refit` checks the week's fits on Mondays. Of the backfill (step C7),
 `swish collect games` fetches past seasons' games, `swish collect backfill odds` buys their odds and
 props, `swish collect backfill injuries` fetches their injury reports, and
 `swish collect backfill reference` fetches their rosters, season totals and draft data.
@@ -426,7 +429,8 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish deploy` | Tests the newest commit on main, then moves the live copy to it. `--check` tests and changes nothing, `--commit` picks an earlier commit |
 | `uv run swish status` | When each lane last started, what ran today, which daily jobs are not done and which problems are open |
 | `uv run swish alerts` | The problems that are open. `--test` sends a test message to the phone and a signal to each healthchecks.io check |
-| `uv run swish health` | Works out and prints the day's health summary: pulls, credits, lanes, the morning chain, backups and disk. The morning chain runs it each day |
+| `uv run swish health` | Works out and prints the day's health summary: pulls, credits, lanes, the morning chain, yesterday's runs, the week's fits, backups and disk. The morning chain runs it each day |
+| `uv run swish refit` | The Monday check of the week's fits: simulates the next game with them and, if the run passes its checks, makes them the active version. The Monday chain runs it |
 | `uv run swish backup status` | Where the backup goes, and when the archive and the weekly export were last copied there |
 | `uv run swish backup daily` and `weekly` | The morning chain's back up step, which copies new archive files, and the Monday chain's export step, which exports the tables that can't be rebuilt and copies them with the seed files and a bundle of the repository |
 | `uv run swish backup restore --to FOLDER` | The restore drill: builds a home folder from the backup and compares its database with the original. See `docs/restoring.md` |
@@ -456,7 +460,7 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish features registry` | Lists every feature the registry declares, and names the feature set they make. Says where the registry and the code differ |
 | `uv run swish features build GAME_ID --at "2026-12-05 17:00"` | Builds one game's features as they stood at a cutoff, Eastern time, and says what was built. `--values` prints every value, and `--fresh` works them out again |
 | `uv run swish features leaks --at "2026-11-20 17:00"` | Checks on that day's games that no feature reads the market or past the cutoff, on a scratch copy of the database. Says what it took out and each value that changed |
-| `uv run swish features update` | The daily update: builds the features of today's games that haven't tipped, keeps the week's fits on disk, says how long it took, and makes a fresh working copy. `--stage` says which stage to build (1 unless told), `--no-copy` leaves the working copy alone. Not yet run by the live morning chain |
+| `uv run swish features update` | The daily update: builds the features of today's games that haven't tipped, keeps the week's fits on disk, says how long it took, and makes a fresh working copy. `--stage` says which stage to build (1 unless told), `--no-copy` leaves the working copy alone. The morning chain runs it with `--stage 2` |
 | `uv run swish backtest references --from 2024-10-22 --to 2025-04-13` | Scores the naive references over those dates: each player's season average and last five games, and the league's average margin and total. Reads the working copy, so run `uv run swish db copy` first |
 | `uv run swish backtest baseline --from 2024-10-22 --to 2025-04-13` | Scores the baseline over those dates: so far each game's margin and total, a step at a time from the team anchors through the roster adjustment to rest, travel and altitude, against what happened, the league's average and the closing line. Reads the working copy too |
 | `uv run swish backtest availability --from 2024-10-22 --to 2025-04-13` | Scores each rostered player's chance of playing over those dates by log loss, a step at a time from one league rate to the full regression, with tables of the chances given against how often those players were available. Reads the working copy too |

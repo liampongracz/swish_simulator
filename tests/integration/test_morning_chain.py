@@ -80,17 +80,23 @@ def test_the_real_jobs_file_starts_the_chain_with_the_collectors_daily_run(runti
     assert [name for name, job in jobs.items() if job.lane == "bulk"] == [
         "morning_chain.collect",
         "morning_chain.parse",
+        "morning_chain.update",
         "morning_chain.check",
         "morning_chain.back_up",
         "morning_chain.signal",
-        "working_copy",
         "afternoon_collect",
         "afternoon_parse",
+        "monday_chain.refit",
         "monday_chain.export",
         "monday_chain.tidy",
     ]
     assert jobs["morning_chain.parse"].waits_for == ["morning_chain.collect"]
-    assert jobs["morning_chain.check"].waits_for == ["morning_chain.collect", "morning_chain.parse"]
+    assert jobs["morning_chain.update"].waits_for == ["morning_chain.parse"]
+    assert jobs["morning_chain.check"].waits_for == [
+        "morning_chain.collect",
+        "morning_chain.parse",
+        "morning_chain.update",
+    ]
     assert jobs["morning_chain.back_up"].waits_for == ["morning_chain.collect"]
     assert (jobs["monday_chain.export"].on, jobs["monday_chain.tidy"].waits_for) == (
         "monday",
@@ -120,16 +126,18 @@ def test_after_two_days_asleep_the_chain_covers_both_days_in_order(
     runtime: Runtime, clock: FakeClock, transport: SavedResponses
 ) -> None:
     friday = bulk(runtime, clock, eastern(13, 6, 0))
-    # Friday morning: the chain's steps, then the working copy. Neither a backup target nor
-    # healthchecks.io is set up in a test, so those two steps say they did nothing and count as done.
+    # Friday morning: the chain's steps, with the update making the working copy. Neither a backup
+    # target nor healthchecks.io is set up in a test, so those two steps say they did nothing and
+    # count as done.
     assert [told(run) for run in friday] == [
         ("morning_chain.collect", "2026-11-13", "success", 1, "schedule"),
         ("morning_chain.parse", "2026-11-13", "success", 1, "schedule"),
+        ("morning_chain.update", "2026-11-13", "success", 1, "schedule"),
         ("morning_chain.check", "2026-11-13", "success", 1, "schedule"),
         ("morning_chain.back_up", "2026-11-13", "partial", 1, "schedule"),
         ("morning_chain.signal", "2026-11-13", "partial", 1, "schedule"),
-        ("working_copy", "2026-11-13", "success", 1, "schedule"),
     ]
+    assert runtime.paths.database_working_file.is_file()
     # The files of four games, the 30 team rosters and the transaction log.
     assert (friday[0].rows_written, friday[0].message) == (63, "63 saved, for 2026-11-13")
     assert bulk(runtime, clock, eastern(13, 6, 5)) == []
@@ -139,14 +147,15 @@ def test_after_two_days_asleep_the_chain_covers_both_days_in_order(
     monday = bulk(runtime, clock, eastern(16, 9, 30))
 
     # Each missed day gets its steps, oldest first, and then today does. Today is a Monday, so the
-    # weekly jobs follow: the export, which has no backup to copy to, and the tidy step.
+    # weekly jobs follow: the check of the week's fits, the export, which has no backup to copy to,
+    # and the tidy step.
     daily_jobs = (
         "morning_chain.collect",
         "morning_chain.parse",
+        "morning_chain.update",
         "morning_chain.check",
         "morning_chain.back_up",
         "morning_chain.signal",
-        "working_copy",
     )
     not_set_up = ("morning_chain.back_up", "morning_chain.signal", "monday_chain.export")
     assert [(run.job_name, str(run.target), run.status, run.trigger) for run in monday] == [
@@ -158,7 +167,11 @@ def test_after_two_days_asleep_the_chain_covers_both_days_in_order(
         )
         for job in (
             *daily_jobs,
-            *(("monday_chain.export", "monday_chain.tidy") if day.endswith("16") else ()),
+            *(
+                ("monday_chain.refit", "monday_chain.export", "monday_chain.tidy")
+                if day.endswith("16")
+                else ()
+            ),
         )
     ]
     export = next(run for run in monday if run.job_name == "monday_chain.export")

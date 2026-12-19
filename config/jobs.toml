@@ -48,6 +48,8 @@ awake_after_last_pull_minutes = 10
 #                             backup is older than this
 #   pulse_from                on a game day the fetch lane signals healthchecks.io from this Eastern
 #   pulse_every_minutes       time to the last tip, this often
+#   queue_wait_minutes        a projection run still waiting this long after it was due to start is
+#                             a problem: the run lane is stopped, or slower than the queue fills
 [alerts]
 quiet_from = "23:00"
 quiet_until = "07:30"
@@ -61,16 +63,42 @@ min_free_gb = 20
 backup_old_hours = 36
 pulse_from = "09:00"
 pulse_every_minutes = 5
+queue_wait_minutes = 10
 
 # The weekly tidy step.
 #
 #   keep_logs_days   a day's folder of job logs is deleted once it is this old
 #   keep_exports     this many weekly exports are kept, here and in the backup
 #   check_files      this many archive files are compared with their hashes each week
+#   keep_what_if_days   a what-if run's folder, and a draft override, is deleted once it is this old
+#   keep_news_days      a news run's folder is deleted once it is this old and its game has tipped
+#                       or been run again. The three scored runs of a game are kept
 [tidy]
 keep_logs_days = 30
 keep_exports = 8
 check_files = 200
+keep_what_if_days = 7
+keep_news_days = 2
+
+# The projection runs. Every run is a request in ops.run_requests: the react lane's request_runs job
+# adds them and the run lane's projection_runs job works through them.
+#
+#   stage                  the stage every live run simulates at: 1 the baseline, 2 the stint
+#                          simulator
+#   news_days              a change in what a game depends on asks for a run of the game if it tips
+#                          within this many days
+#   start_within_minutes   a scored run starts once the files pulled for its cutoff are read, and no
+#                          later than this long after it
+#   late_after_minutes     a scored run not started this long after its cutoff is missed: it is left
+#                          out of live scoring, and a news run is made in its place
+#   stop_after_seconds     the projection job takes no new request once it has worked this long, so
+#                          the run it is on ends before the run lane's time limit
+[runs]
+stage = 2
+news_days = 2
+start_within_minutes = 5
+late_after_minutes = 15
+stop_after_seconds = 900
 
 # The rules every daily job shares.
 #
@@ -143,6 +171,15 @@ lane = "react"
 due = "every_minute"
 command = ["pricer", "update"]
 
+# Asks for the projection runs that are due, after the parsers and the pricer have had the minute's
+# files: the morning, afternoon and pre-tip run of each game at its cutoff, and a news run of a game
+# whose injury listings, lineups, referees or tip time changed. New odds never ask for a run. It
+# writes requests to ops.run_requests and simulates nothing.
+[jobs.request_runs]
+lane = "react"
+due = "every_minute"
+command = ["request-runs"]
+
 # Brings the database's copy of the run log up to date from the files the lanes write.
 [jobs.load_run_log]
 lane = "react"
@@ -162,6 +199,17 @@ lane = "react"
 due = "daily"
 at = "07:30"
 command = ["morning-message", "{date}"]
+
+# The run lane.
+
+# Works through the run queue: builds each waiting game's features, simulates it with the database
+# closed, keeps the run and prices it. A news run of a game that hasn't changed since its last run is
+# skipped. It takes requests until none waits or the time under [runs] is up, and the next minute's
+# start goes on from there.
+[jobs.projection_runs]
+lane = "run"
+due = "every_minute"
+command = ["run-projections"]
 
 # The bulk lane.
 
@@ -189,15 +237,27 @@ at = "06:00"
 command = ["parse", "daily"]
 waits_for = ["morning_chain.collect"]
 
+# Step 4. The daily update: builds the features of the day's games at stage 2 and keeps the week's
+# fits, which the day's runs read back, then makes a fresh working copy of the database for the
+# programs that read for a long time: backtests, model fits, the UI's history pages and notebooks.
+# The first update of a week is the week's refit. A run made before it has finished says in its
+# record that its features were out of date, and is made again once it has.
+[jobs."morning_chain.update"]
+lane = "bulk"
+due = "daily"
+at = "06:00"
+command = ["features", "update", "{date}", "--stage", "2"]
+waits_for = ["morning_chain.parse"]
+
 # Step 7. The health summary: yesterday's pulls and credits, the games loaded and held, the names
-# waiting for a match, the lanes, this chain, the audit of the last week's game files, the backup's age
-# and the disk. More items arrive with the projections.
+# waiting for a match, the lanes, this chain, the audit of the last week's game files, yesterday's
+# runs, the week's fits, the backup's age and the disk.
 [jobs."morning_chain.check"]
 lane = "bulk"
 due = "daily"
 at = "06:00"
 command = ["health", "{date}"]
-waits_for = ["morning_chain.collect", "morning_chain.parse"]
+waits_for = ["morning_chain.collect", "morning_chain.parse", "morning_chain.update"]
 
 # Step 8. Copies the archive files the backup doesn't have yet to the backup target, which is named in
 # the settings file outside the repository. With no target, or with its drive unplugged, the step says
@@ -216,19 +276,6 @@ due = "daily"
 at = "06:00"
 command = ["signal", "morning-chain"]
 waits_for = ["morning_chain.check"]
-
-# A fresh working copy of the database each morning, for the programs that read for a long time:
-# backtests, model fits, the UI's history pages and notebooks. It waits for nothing, so a morning whose
-# collect step failed still gets its copy.
-#
-# The morning chain's update step, `swish features update {date}`, is built and makes this copy too. It
-# is left off this list until the feature builder is to run in live: the table to add, which replaces
-# this job, is in docs/decisions/2026-12-08-the-daily-update.md.
-[jobs.working_copy]
-lane = "bulk"
-due = "daily"
-at = "06:00"
-command = ["db", "copy"]
 
 # The collectors' daily run again, in the early afternoon. A game file the NBA hadn't filled in by the
 # morning, such as a tracking box score with no players yet, is tried again the same day, before the
@@ -251,8 +298,20 @@ waits_for = ["afternoon_collect"]
 catch_up = false
 
 # The Monday chain: the weekly jobs. Each is due on Mondays after the morning chain, or on the next
-# morning the laptop is awake. The refit and report steps arrive with their components. The reference
-# files need no step here: they are in Monday's plan, and the morning chain's collect step fetches them.
+# morning the laptop is awake. The report step arrives with its component. The reference files need
+# no step here: they are in Monday's plan, and the morning chain's collect step fetches them.
+
+# Step 2. Checks the fits the morning's update made for the new week, on the next game of the
+# schedule, and makes them the active version in model.model_versions. Every game still to tip is
+# then run again. If the check fails nothing is made active, and each run made until it passes says
+# in its record that its fits weren't checked.
+[jobs."monday_chain.refit"]
+lane = "bulk"
+due = "daily"
+on = "monday"
+at = "06:00"
+command = ["refit", "{date}"]
+waits_for = ["morning_chain.update"]
 
 # Step 4. Exports the schemas that can't be rebuilt from the archive (ops, model and output) to
 # Parquet, and copies them to the backup with the seed files and a bundle of the repository.
@@ -264,8 +323,8 @@ at = "06:00"
 command = ["backup", "weekly"]
 waits_for = ["morning_chain.back_up"]
 
-# Step 5. Deletes job logs and exports that have had their time, and compares a sample of archive
-# files with their hashes. What it keeps is under [tidy].
+# Step 5. Deletes job logs, exports, what-if runs, news runs and draft overrides that have had their
+# time, and compares a sample of archive files with their hashes. What it keeps is under [tidy].
 [jobs."monday_chain.tidy"]
 lane = "bulk"
 due = "daily"

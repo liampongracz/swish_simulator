@@ -1,0 +1,311 @@
+"""Run projections: the run lane's job that works through the run queue.
+
+The design is in the Scheduler tab, under "When projections are run", and in the Database tab's
+"Projection runs". What was chosen is in docs/decisions/2026-12-19-the-run-queue.md.
+
+Cron starts the run lane every minute, and this is its first job. It takes one request at a time,
+in the queue's order, until none is waiting or it has worked as long as it may:
+
+1. **A visit to the database.** The request is taken and marked running. The game's features are
+   built at the request's cutoff with the week's kept fits, and the league's rates, the overrides
+   in force and the game's last run are read.
+2. **Changed or not.** A news run of a game whose inputs are those of its last run is skipped: the
+   request is closed with a message, and nothing is simulated. A scored run is always made.
+3. **The simulation**, with the database closed, so the react lane and the UI never wait for it.
+   The run's folder is kept under ``runs/``.
+4. **A second visit.** The pricer writes the run's row, its projections and its edges, and the
+   request is closed with the run's ID.
+
+A request that fails is closed as failed with the reason, and the next one is taken. A request the
+lane was stopped on is taken up again by the next start, once.
+"""
+
+import fcntl
+import hashlib
+import json
+import logging
+import time
+from collections import Counter
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
+from typing import Any
+
+import duckdb
+
+from swish.collectors import planner
+from swish.common import Clock, Runtime, SwishError, held
+from swish.db import visit
+from swish.features import Context, read_registry, record_feature_set
+from swish.features.builder import live_context
+from swish.features.known import refit_day
+from swish.pricer.price import price_run
+from swish.pricer.store import read_run
+from swish.scheduler import queries, queue, refit, request_runs
+from swish.scheduler.queue import Request
+from swish.simulator import LeagueRates, Run, RunSettings, files, simulate
+from swish.simulator.league import kept_rates
+
+log = logging.getLogger(__name__)
+
+# Where a run's record keeps the name of what it was given, which the next request of its game is
+# held against.
+INPUTS = "inputs"
+
+Builder = Callable[..., Context]
+Rates = Callable[..., LeagueRates]
+Simulator = Callable[..., Run]
+
+
+def _seconds() -> float:
+    """The job's own clock: how long it has worked, which a test puts its own in place of."""
+    return time.monotonic()
+
+
+@dataclass
+class Worked:
+    """What one start of the job did: how each request it took ended, and what it wrote down."""
+
+    ended: Counter[str] = field(default_factory=Counter)
+    lines: list[str] = field(default_factory=list)
+    # Another program was working through the queue, so this one took nothing.
+    busy: bool = False
+
+    @property
+    def runs(self) -> int:
+        return self.ended[queue.DONE]
+
+    @property
+    def failed(self) -> int:
+        return self.ended[queue.FAILED]
+
+    @property
+    def message(self) -> str | None:
+        """What the run log says of this start. None for one that found nothing waiting."""
+        words = [
+            f"{count} {word}"
+            for word, count in (
+                ("made", self.ended[queue.DONE]),
+                ("unchanged", self.ended[queue.SKIPPED]),
+                ("failed", self.ended[queue.FAILED]),
+            )
+            if count
+        ]
+        return ", ".join(words) or None
+
+
+@dataclass(frozen=True)
+class _Ready:
+    """What the first visit hands the simulation."""
+
+    request: Request
+    context: Context
+    league: LeagueRates | None
+    override_ids: tuple[int, ...]
+    model_versions: dict[str, str]
+    stale_inputs: dict[str, Any] | None
+    inputs: str
+
+
+@contextmanager
+def _only_one(runtime: Runtime) -> Iterator[bool]:
+    """Hold the queue's lock for the block. Gives False where another program holds it: the run lane
+    and a person's `swish run projection_runs` must not both take requests, since each would put
+    back the request the other is running."""
+    file = runtime.paths.writable(runtime.paths.run_queue_lock_file)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    with file.open("a+", encoding="utf-8") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def inputs_of(
+    context: Context,
+    league: LeagueRates | None,
+    override_ids: tuple[int, ...],
+    sims: int,
+    code_commit: str | None,
+) -> str:
+    """A name for everything a run's simulated games come from: what the context gives it, whatever
+    the cutoff, the league's rates, the overrides in force, the number of games and the code. Two
+    runs of a game with the same name would draw the same games."""
+    whole = {
+        "context": context.inputs_hash,
+        "league": hashlib.sha256(league.written().encode("utf-8")).hexdigest() if league else None,
+        "override_ids": list(override_ids),
+        "sims": sims,
+        "code_commit": code_commit,
+    }
+    return hashlib.sha256(json.dumps(whole, sort_keys=True).encode("utf-8")).hexdigest()[:32]
+
+
+def _stale_inputs(
+    runtime: Runtime, db: duckdb.DuckDBPyConnection, feature_set_id: str, cutoff: datetime
+) -> tuple[dict[str, str], dict[str, Any] | None]:
+    """The fitted models a run reads, and what it reads that is out of date: features from before
+    the day's morning update, and fits that haven't passed the week's check. Each is looked for only
+    where the job that makes it is on the jobs list."""
+    jobs = runtime.settings.jobs.jobs
+    stale: dict[str, Any] = {}
+    if request_runs.UPDATE_JOB in jobs:
+        day = planner.collecting_day(cutoff, runtime.settings.collectors.daily)
+        if request_runs.update_finished(runtime.paths, day) is None:
+            stale["features"] = f"The morning update of {day.isoformat()} hadn't finished."
+    versions: dict[str, str] = {}
+    active = refit.active_version(db)
+    if active is not None:
+        versions[refit.COMPONENT] = active
+    if refit.REFIT_JOB in jobs:
+        wanted = refit.version_of(feature_set_id, refit_day(cutoff))
+        if active != wanted:
+            stale[refit.COMPONENT] = (
+                f"The fits of the week of {refit_day(cutoff).isoformat()} haven't passed the Monday "
+                f"check. The last that did are {active or 'none'}."
+            )
+    return versions, stale or None
+
+
+def _last_inputs(db: duckdb.DuckDBPyConnection, game_id: str) -> tuple[str | None, str | None]:
+    """The game's newest live run that passed its checks, and the name of what it was given."""
+    found = db.execute(queries.NEWEST_RUN_OF_GAME, [game_id]).fetchone()
+    record = read_run(db, str(found[0])) if found else None
+    if record is None:
+        return None, None
+    given = record.checks.get(INPUTS)
+    return record.run_id, str(given) if given is not None else None
+
+
+def run_projections(
+    runtime: Runtime,
+    clock: Clock,
+    *,
+    build: Builder = live_context,
+    rates: Rates = kept_rates,
+    simulator: Simulator = simulate,
+) -> Worked:
+    """Work through the run queue. ``build``, ``rates`` and ``simulator`` are the feature builder,
+    the league's kept rates and the simulator, which a test puts its own in place of."""
+    paths, settings = runtime.paths, runtime.settings
+    rules = settings.jobs.runs
+    commit = runtime.checkout.commit
+    worked = Worked()
+    began = _seconds()
+    with _only_one(runtime) as mine:
+        if not mine:
+            worked.busy = True
+            return worked
+        registry = read_registry(settings.features)
+        # Whether the queue is other than the react lane last wrote it down.
+        changed = False
+        first = True
+        while not held(paths) and _seconds() - began < rules.stop_after_seconds:
+            ready: _Ready | None = None
+            skipped: str | None = None
+            failed: str | None = None
+            with visit(paths) as db:
+                now = clock.now()
+                if first:
+                    first = False
+                    for again in queue.recover(db, now):
+                        changed = True
+                        worked.lines.append(
+                            f"Taking up {again.words} again: the run lane stopped while it ran."
+                        )
+                if queue.expire_late_scored(db, now, timedelta(minutes=rules.late_after_minutes)):
+                    changed = True
+                request = queue.claim_next(db, now)
+                if request is None:
+                    break
+                changed = True
+                try:
+                    if request.kind == queue.WHAT_IF:
+                        raise SwishError("What-if runs arrive with the overrides page.")
+                    game = db.execute(queries.GAME_OF_REQUEST, [request.game_id]).fetchone()
+                    if game is None:
+                        raise SwishError(f"Game {request.game_id} isn't on the schedule.")
+                    record_feature_set(db, paths, registry, commit, now)
+                    context = build(
+                        db, paths, registry, request.game_id, request.cutoff_at, stage=rules.stage
+                    )
+                    league = rates(db, paths, int(game[0]) - 1, str(game[1])) if rules.stage > 1 else None
+                    found = db.execute(queries.OVERRIDES_IN_FORCE, [request.game_id, request.cutoff_at])
+                    override_ids = tuple(int(one) for (one,) in found.fetchall())
+                    versions, stale = _stale_inputs(runtime, db, registry.feature_set_id, request.cutoff_at)
+                    inputs = inputs_of(context, league, override_ids, settings.simulator.sims, commit)
+                    last_run, last_inputs = _last_inputs(db, request.game_id)
+                    if request.kind == queue.NEWS and last_inputs == inputs:
+                        skipped = f"Nothing the game depends on has changed since run {last_run}."
+                        queue.finish(db, request.request_id, queue.SKIPPED, now, message=skipped)
+                    else:
+                        ready = _Ready(request, context, league, override_ids, versions, stale, inputs)
+                except SwishError as error:
+                    failed = f"Its features couldn't be built: {error}"
+                    queue.finish(db, request.request_id, queue.FAILED, now, message=failed)
+            if ready is not None:
+                failed = _run(runtime, clock, ready, simulator)
+            outcome = queue.FAILED if failed else queue.SKIPPED if skipped else queue.DONE
+            worked.ended[outcome] += 1
+            worked.lines.append(f"{request.words.capitalize()}: {failed or skipped or 'made'}.")
+        if changed:
+            with visit(paths) as db:
+                queue.write_summary(paths, queue.summary(db, clock.now()))
+    return worked
+
+
+def _run(runtime: Runtime, clock: Clock, ready: _Ready, simulator: Simulator) -> str | None:
+    """Simulate a request's game with the database closed, keep the run, then price it and close
+    the request. Gives what went wrong, or None."""
+    paths, settings = runtime.paths, runtime.settings
+    request = ready.request
+    label = request.kind if request.scored else None
+    run_id: str | None = None
+    problem: str | None = None
+    try:
+        run = simulator(
+            ready.context,
+            RunSettings(stage=settings.jobs.runs.stage, run_type="live", cutoff_label=label),
+            settings.simulator,
+            league=ready.league,
+            code_commit=runtime.checkout.commit,
+            clock=clock,
+        )
+        record = replace(
+            run.record,
+            request_id=request.request_id,
+            override_ids=ready.override_ids,
+            model_versions={**run.record.model_versions, **ready.model_versions},
+            stale_inputs=ready.stale_inputs,
+            checks={**run.record.checks, INPUTS: ready.inputs},
+        )
+        record = files.read_record(files.keep(paths, run.simulations, record))
+        run_id = record.run_id
+        with visit(paths) as db:
+            priced = price_run(
+                db, paths, settings.pricer, run.simulations, record, clock.now(), record.code_commit
+            )
+        if not record.checks_passed:
+            broken = [name for name, count in record.checks.items() if isinstance(count, int) and count]
+            problem = f"Run {run_id} fails the run checks: {', '.join(broken)}"
+        elif priced.failed:
+            problem = f"Run {run_id} fails the pricing checks: {', '.join(one.name for one in priced.failed)}"
+    except SwishError as error:
+        problem = f"It couldn't be run: {error}"
+    except Exception as error:
+        # Anything else is a fault in the code. The request is closed so the queue moves on, and the
+        # fault is in the job's log.
+        log.exception("%s broke.", request.words.capitalize())
+        problem = f"It broke: {type(error).__name__}: {error}"
+    with visit(paths) as db:
+        queue.finish(
+            db, request.request_id, queue.FAILED if problem else queue.DONE, clock.now(),
+            run_id=run_id, message=problem,
+        )  # fmt: skip
+    return problem

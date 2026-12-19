@@ -396,7 +396,11 @@ def update(
 ) -> Updated:
     """Read every snapshot taken since a time that hasn't been read yet, then price the newest live
     run of each of their games against the ones taken at or after its cutoff that gave a market. A
-    snapshot is read once, whether or not it gave one."""
+    snapshot is read once, whether or not it gave one.
+
+    A morning or afternoon run is priced 15 minutes after its cutoff, and a news run made in those
+    minutes becomes the game's newest. The scored run is then priced against the new snapshots made
+    for its pricing time too, since they are what decides its flags."""
     data = store.market_data(db)
     new = store.without_consensus(db, since)
     updated = Updated(len(new), build_consensus(db, new, data, config, code_commit))
@@ -414,6 +418,22 @@ def update(
             one.snapshot_id
             for one in by_game[game_id]
             if one.snapshot_at >= record.cutoff_at
+            and one.snapshot_id not in done
+            and one.snapshot_id in priced_at
+        ]
+        if asked:
+            updated.priced.append(reprice(db, paths, config, run_id, asked, now, code_commit))
+    for game_id, run_id in db.execute(queries.OVERTAKEN_SCORED_RUNS, [sorted(by_game)]).fetchall():
+        record = store.read_run(db, run_id)
+        if record is None:
+            continue
+        slot = reference_slot(record, config)
+        until = slot + timedelta(minutes=config.stand_in_minutes)
+        done = store.priced_snapshots(db, run_id)
+        asked = [
+            one.snapshot_id
+            for one in by_game[game_id]
+            if slot <= (one.slot_at or one.snapshot_at) <= until
             and one.snapshot_id not in done
             and one.snapshot_id in priced_at
         ]

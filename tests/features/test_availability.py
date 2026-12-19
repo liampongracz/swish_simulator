@@ -173,6 +173,25 @@ def test_a_players_status_is_what_the_latest_report_before_the_cutoff_says(paths
     assert build(paths, MORNING).number("A1", "report_age_hours") == 0.5
 
 
+def test_a_later_cutoff_with_nothing_new_gives_a_run_the_same_inputs(paths: Paths) -> None:
+    add_injury_row(
+        paths, eastern(GAME_DAY, 9, 30), GAME, LAKERS, "James, LeBron", "questionable", player_id=LEBRON
+    )
+    at_three, at_four = build(paths, eastern(GAME_DAY, 15)), build(paths, eastern(GAME_DAY, 16))
+    # The report is an hour older, and that is all that differs: the context's own name does, since
+    # it names the cutoff, and the name of what it gives a run doesn't.
+    assert at_three.number("A1", "report_age_hours") == 5.5
+    assert at_four.number("A1", "report_age_hours") == 6.5
+    assert at_three.hash != at_four.hash and at_three.inputs_hash == at_four.inputs_hash
+    # The same report printed again changes nothing, and a changed status does.
+    add_injury_row(
+        paths, eastern(GAME_DAY, 15, 30), GAME, LAKERS, "James, LeBron", "questionable", player_id=LEBRON
+    )
+    assert build(paths, eastern(GAME_DAY, 16)).inputs_hash == at_four.inputs_hash
+    add_injury_row(paths, eastern(GAME_DAY, 15, 45), GAME, LAKERS, "James, LeBron", "out", player_id=LEBRON)
+    assert build(paths, eastern(GAME_DAY, 16)).inputs_hash != at_four.inputs_hash
+
+
 def test_a_player_the_report_leaves_out_is_not_listed_unless_his_team_hasnt_filed(paths: Paths) -> None:
     printed = eastern(GAME_DAY, 9, 30)
     add_injury_row(paths, printed, GAME, LAKERS, "James, LeBron", "probable", player_id=LEBRON)

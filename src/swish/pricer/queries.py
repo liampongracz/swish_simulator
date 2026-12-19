@@ -200,6 +200,19 @@ NEWEST_RUNS = """
     ORDER BY latest.game_id
 """
 
+# The newest morning run and the newest afternoon run of each of some games that a later run has
+# overtaken, where they kept their simulated games. A news run made between such a run's cutoff and
+# its pricing time becomes the game's newest, and the scored run still waits for the snapshots that
+# decide its flags.
+OVERTAKEN_SCORED_RUNS = """
+    SELECT latest.game_id, latest.run_id
+    FROM api.latest_runs AS latest
+    JOIN output.projection_runs AS runs USING (run_id)
+    WHERE NOT latest.is_newest AND latest.cutoff_label IN ('morning', 'afternoon')
+        AND latest.game_id IN (SELECT unnest(?)) AND runs.sims_path IS NOT NULL
+    ORDER BY latest.game_id, latest.run_id
+"""
+
 DELETE_PROJECTIONS = "DELETE FROM output.projections WHERE run_id = ?"
 
 INSERT_PROJECTIONS = _insert_lists(

@@ -11,6 +11,7 @@ from swish.simulator.rates import (
     QUARTER_SECONDS,
     REBOUND_OUTCOMES,
     ZONES,
+    LeagueRates,
     at_league_rates,
     chances_by,
     length_scale,
@@ -95,3 +96,14 @@ def test_at_league_rates_every_place_holds_the_leagues() -> None:
     assert rates.lengths_below[-1] == pytest.approx(1.0) and rates.scale == length_scale(league)
     with pytest.raises(SimulatorError, match="4 places were given"):
         at_league_rates(league, 4)
+
+
+def test_rates_written_to_a_file_are_read_back_as_they_were() -> None:
+    rates = stand_in()
+    again = LeagueRates.read(rates.written())
+    assert again == rates and again.source == rates.source
+    assert again.written() == rates.written() and isinstance(again.zones, tuple)
+    with pytest.raises(SimulatorError, match="doesn't hold the league's rates"):
+        LeagueRates.read("half a file")
+    with pytest.raises(SimulatorError, match="doesn't hold the league's rates"):
+        LeagueRates.read('{"zones": [0.5]}')

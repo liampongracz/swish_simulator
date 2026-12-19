@@ -119,14 +119,34 @@ key = ["check_date", "item"]
 
 [ops.health_checks.columns]
 check_date = "Day the row covers"
-item = "pulls, credits, lanes, morning_chain or disk. games, names, runs, backups and model arrive with the components that own them"
+item = "pulls, games, names, credits, lanes, morning_chain, game_files, runs, model, backups or disk"
 status = "ok, warn or fail"
 value = "Counts and figures behind the status"
 message = "One line for the morning message; null when ok"
 computed_at = "When the row was written"
 
+[ops.run_requests]
+about = "The run queue: one row per request to run a game at a cutoff. The scheduler's react lane and the UI add rows, and the run lane works through them. A game has at most one news request waiting at a time. A row is never deleted."
+key = ["request_id"]
+
+[ops.run_requests.columns]
+request_id = "Sequential ID"
+game_id = "Game"
+kind = "morning, afternoon, pre_tip, news or what_if"
+reason = "What caused a news request: injury_report, lineups, referees, override, manual, model_version, features, schedule or late, which follows a scored run that was missed; null otherwise"
+cutoff_at = "Information cutoff the run uses. A news request's is set when the run lane takes it, to that moment"
+due_at = "When the run should start"
+requested_at = "When the row was written"
+requested_by = "scheduler or ui"
+override_ids = "Overrides to apply, for a what-if run"
+base_run_id = "For a what-if run, the run it will be compared with"
+status = "waiting, running, done, skipped, replaced, missed or failed"
+run_id = "Run it produced, in output.projection_runs; null if none"
+finished_at = "When it reached its final status"
+message = "Why it was skipped, replaced or missed, or the error text"
+
 [ops.game_loads]
-about = "One row per attempt to load a game: what was read, the checks that ran, and how far the game got. Rows are added and never changed, so a game's history of loads stays."
+about ="One row per attempt to load a game: what was read, the checks that ran, and how far the game got. Rows are added and never changed, so a game's history of loads stays."
 key = ["load_id"]
 
 [ops.game_loads.columns]

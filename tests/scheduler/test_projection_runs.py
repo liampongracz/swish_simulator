@@ -1,0 +1,379 @@
+"""The run lane's projection job: each request taken in order, a changed game simulated, kept and
+priced, and an unchanged one skipped."""
+
+import fcntl
+from dataclasses import replace
+from datetime import date, datetime
+from pathlib import Path
+
+import duckdb
+import pytest
+
+from swish.common import Runtime
+from swish.db import visit
+from swish.features import read_registry
+from swish.pricer.store import read_run
+from swish.scheduler import projection_runs, queue, refit, request_runs
+from swish.simulator import files
+from swish.simulator.rates import stand_in
+from tests.features.helpers import add_injury_row, add_override
+from tests.helpers import FakeClock
+from tests.scheduler.helpers import daily, jobs_of, minute, runtime_with
+from tests.scheduler.run_helpers import (
+    EARLY,
+    EARLY_TEAMS,
+    JOBS,
+    LATE,
+    StandIns,
+    at,
+    game_day,
+    requests,
+)
+from tests.scheduler.test_request_runs import update_ran
+from tests.simulator.helpers import stage_2_context
+
+KNICKS, CELTICS = EARLY_TEAMS
+
+
+@pytest.fixture
+def runtime(home: Path) -> Runtime:
+    return game_day(home)
+
+
+def work(runtime: Runtime, clock: FakeClock, pieces: StandIns) -> projection_runs.Worked:
+    return projection_runs.run_projections(
+        runtime, clock, build=pieces.build, rates=pieces.rates, simulator=pieces.simulate
+    )
+
+
+def ask(runtime: Runtime, game_id: str, kind: str, moment: datetime, reason: str = queue.LINEUPS) -> None:
+    with visit(runtime.paths) as db:
+        if kind == queue.NEWS:
+            queue.enqueue_news(db, game_id, reason, moment)
+        else:
+            queue.enqueue_scored(db, game_id, kind, moment, moment, moment)
+
+
+def run_of(db: duckdb.DuckDBPyConnection, request_id: int) -> str:
+    request = queue.read(db, request_id)
+    assert request is not None and request.run_id is not None
+    return request.run_id
+
+
+def runs_of(runtime: Runtime) -> list[tuple[str, str | None, int | None]]:
+    """Every run in the database: its game, its label and its request."""
+    with visit(runtime.paths) as db:
+        found = db.execute(
+            "SELECT game_id, cutoff_label, request_id FROM output.projection_runs ORDER BY run_at, run_id"
+        ).fetchall()
+    return [(str(game), label, request) for game, label, request in found]
+
+
+def test_a_scored_run_is_simulated_kept_priced_and_its_request_closed(runtime: Runtime) -> None:
+    clock = FakeClock(at(10, 1))
+    pieces = StandIns(clock)
+    ask(runtime, EARLY, "morning", at(10))
+
+    done = work(runtime, clock, pieces)
+
+    assert done.message == "1 made" and done.runs == 1 and done.failed == 0
+    assert pieces.simulated == [(EARLY, at(10), "morning")]
+    with visit(runtime.paths) as db:
+        request = queue.read(db, 1)
+        assert request is not None and request.status == queue.DONE and request.run_id is not None
+        record = read_run(db, request.run_id)
+        projections = db.execute("SELECT count(*) FROM output.projections WHERE run_id = ?", [request.run_id])
+        assert (projections.fetchone() or (0,))[0] > 0
+    assert record is not None
+    assert (record.run_type, record.cutoff_label, record.cutoff_at) == ("live", "morning", at(10))
+    assert record.request_id == 1 and record.sims_path is not None
+    assert record.checks[projection_runs.INPUTS] and "pricer" in record.model_versions
+    kept = files.read_record(runtime.paths.run_folder(EARLY, record.run_id))
+    assert kept.request_id == 1 and kept.cutoff_label == "morning"
+    # The queue's file is brought up to date.
+    summary = queue.read_summary(runtime.paths)
+    assert summary is not None and summary["open"] == [] and summary["today"] == {"done": 1}
+
+
+def test_requests_are_taken_until_none_waits(runtime: Runtime) -> None:
+    clock = FakeClock(at(10, 1))
+    pieces = StandIns(clock)
+    ask(runtime, LATE, queue.NEWS, at(9, 59))
+    ask(runtime, EARLY, "morning", at(10))
+    ask(runtime, LATE, "morning", at(10))
+
+    done = work(runtime, clock, pieces)
+
+    assert done.message == "2 made, 1 unchanged"
+    # The scored runs first, and the news run last: by then the game's morning run has said it all.
+    assert [(game, label) for game, _, label in pieces.simulated] == [(EARLY, "morning"), (LATE, "morning")]
+    assert requests(runtime.paths) == [
+        (LATE, "news", "skipped"),
+        (EARLY, "morning", "done"),
+        (LATE, "morning", "done"),
+    ]
+    assert work(runtime, clock, pieces).message is None
+
+
+def test_a_news_run_of_an_unchanged_game_is_skipped_and_says_so(runtime: Runtime) -> None:
+    clock = FakeClock(at(11))
+    pieces = StandIns(clock)
+    add_injury_row(runtime.paths, at(10, 30), EARLY, KNICKS, "Brunson, Jalen", "questionable")
+    ask(runtime, EARLY, queue.NEWS, at(11))
+    assert work(runtime, clock, pieces).message == "1 made"
+
+    # An hour on, a request with nothing new behind it: the report is an hour older and no more.
+    clock.advance(3600)
+    ask(runtime, EARLY, queue.NEWS, clock.now(), queue.INJURY_REPORT)
+    again = work(runtime, clock, pieces)
+
+    assert again.message == "1 unchanged" and len(pieces.simulated) == 1 and len(pieces.built) == 2
+    with visit(runtime.paths) as db:
+        skipped = queue.read(db, 2)
+    assert skipped is not None and skipped.status == queue.SKIPPED and skipped.run_id is None
+    assert skipped.message is not None and skipped.message.startswith(
+        "Nothing the game depends on has changed"
+    )
+
+    # His status changes, and the game is run again.
+    clock.advance(600)
+    add_injury_row(runtime.paths, clock.now(), EARLY, KNICKS, "Brunson, Jalen", "out")
+    ask(runtime, EARLY, queue.NEWS, clock.now(), queue.INJURY_REPORT)
+    assert work(runtime, clock, pieces).message == "1 made"
+    assert [label for _, label, _ in runs_of(runtime)] == [None, None]
+
+
+def test_a_news_runs_cutoff_is_the_moment_it_is_taken(runtime: Runtime) -> None:
+    clock = FakeClock(at(11, 7))
+    pieces = StandIns(clock)
+    ask(runtime, EARLY, queue.NEWS, at(11))
+    work(runtime, clock, pieces)
+    assert pieces.simulated == [(EARLY, at(11, 7), None)]
+
+
+def test_a_scored_run_is_made_even_if_nothing_changed(runtime: Runtime) -> None:
+    clock = FakeClock(at(10, 1))
+    pieces = StandIns(clock)
+    ask(runtime, EARLY, "morning", at(10))
+    work(runtime, clock, pieces)
+    clock.time = at(17, 1)
+    ask(runtime, EARLY, "afternoon", at(17))
+    assert work(runtime, clock, pieces).message == "1 made"
+    assert [label for _, label, _ in runs_of(runtime)] == ["morning", "afternoon"]
+
+
+def test_a_game_whose_features_cant_be_built_fails_alone(runtime: Runtime) -> None:
+    clock = FakeClock(at(10, 1))
+    pieces = StandIns(clock)
+    pieces.unbuildable = {EARLY}
+    ask(runtime, EARLY, "morning", at(10))
+    ask(runtime, LATE, "morning", at(10))
+
+    done = work(runtime, clock, pieces)
+
+    assert done.message == "1 made, 1 failed" and done.failed == 1
+    with visit(runtime.paths) as db:
+        failed = queue.read(db, 1)
+    assert failed is not None and failed.status == queue.FAILED
+    assert failed.message == f"Its features couldn't be built: Game {EARLY} has no roster."
+    assert requests(runtime.paths)[1] == (LATE, "morning", "done")
+
+
+def test_a_run_that_fails_its_checks_is_kept_and_its_request_fails(runtime: Runtime) -> None:
+    clock = FakeClock(at(10, 1))
+    pieces = StandIns(clock)
+    pieces.failing = {EARLY}
+    ask(runtime, EARLY, "morning", at(10))
+
+    done = work(runtime, clock, pieces)
+
+    assert done.failed == 1
+    with visit(runtime.paths) as db:
+        failed = queue.read(db, 1)
+        assert failed is not None and failed.status == queue.FAILED and failed.run_id is not None
+        assert failed.message == f"Run {failed.run_id} fails the run checks: scoring"
+        record = read_run(db, failed.run_id)
+        priced = db.execute("SELECT count(*) FROM output.projections").fetchone()
+    # Its row and its folder are there to look at, and nothing was priced.
+    assert record is not None and not record.checks_passed and priced == (0,)
+    assert runtime.paths.run_folder(EARLY, failed.run_id).is_dir()
+
+
+def test_a_simulator_that_breaks_fails_the_request_and_the_queue_moves_on(runtime: Runtime) -> None:
+    clock = FakeClock(at(10, 1))
+    pieces = StandIns(clock)
+    ask(runtime, EARLY, "morning", at(10))
+    ask(runtime, LATE, "morning", at(10))
+    real = pieces.simulate
+
+    def breaks_once(context, settings, config, **how):  # type: ignore[no-untyped-def]
+        if context.game.game_id == EARLY:
+            raise ZeroDivisionError("division by zero")
+        return real(context, settings, config, **how)
+
+    done = projection_runs.run_projections(
+        runtime, clock, build=pieces.build, rates=pieces.rates, simulator=breaks_once
+    )
+
+    assert done.message == "1 made, 1 failed"
+    with visit(runtime.paths) as db:
+        failed = queue.read(db, 1)
+    assert failed is not None and failed.message == "It broke: ZeroDivisionError: division by zero"
+
+
+def test_a_what_if_request_fails_until_the_overrides_page_is_built(runtime: Runtime) -> None:
+    clock = FakeClock(at(10, 1))
+    with visit(runtime.paths) as db:
+        db.execute(
+            "INSERT INTO ops.run_requests VALUES (1, ?, 'what_if', NULL, ?, ?, ?, 'ui', [7], NULL, 'waiting',"
+            " NULL, NULL, NULL)",
+            [EARLY, at(10), at(10), at(10)],
+        )
+    done = work(runtime, clock, StandIns(clock))
+    assert done.failed == 1
+    with visit(runtime.paths) as db:
+        failed = queue.read(db, 1)
+    assert failed is not None and failed.message is not None and "What-if runs arrive" in failed.message
+
+
+def test_a_scored_run_found_too_late_is_missed_and_the_news_run_is_made(runtime: Runtime) -> None:
+    clock = FakeClock(at(10, 1))
+    pieces = StandIns(clock, seconds=1200.0)
+    ask(runtime, EARLY, "morning", at(10))
+    ask(runtime, LATE, "morning", at(10))
+
+    # The first run takes 20 minutes, so the second game's morning run is 21 minutes late.
+    done = work(runtime, clock, pieces)
+
+    assert done.message == "2 made"
+    assert requests(runtime.paths) == [
+        (EARLY, "morning", "done"),
+        (LATE, "morning", "missed"),
+        (LATE, "news", "done"),
+    ]
+    assert [(game, label) for game, label, _ in runs_of(runtime)] == [(EARLY, "morning"), (LATE, None)]
+
+
+def test_it_stops_taking_requests_once_it_has_worked_as_long_as_it_may(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(at(10, 1))
+    pieces = StandIns(clock)
+    ask(runtime, EARLY, "morning", at(10))
+    ask(runtime, LATE, "morning", at(10))
+    # The job's own clock: each look at it is ten minutes on, and it may work for fifteen.
+    ticks = iter(range(0, 100_000, 600))
+    monkeypatch.setattr(projection_runs, "_seconds", lambda: float(next(ticks)))
+
+    assert work(runtime, clock, pieces).message == "1 made"
+    assert requests(runtime.paths) == [(EARLY, "morning", "done"), (LATE, "morning", "waiting")]
+
+
+def test_a_request_the_lane_was_stopped_on_is_taken_up_again(runtime: Runtime) -> None:
+    clock = FakeClock(at(10, 1))
+    pieces = StandIns(clock)
+    ask(runtime, EARLY, "morning", at(10))
+    with visit(runtime.paths) as db:
+        assert queue.claim_next(db, at(10, 1)) is not None
+    # The run lane is stopped at its time limit here. The next start finds the request running.
+    done = work(runtime, clock, pieces)
+    assert done.message == "1 made" and done.lines[0].startswith("Taking up the morning run of game")
+    assert requests(runtime.paths) == [(EARLY, "morning", "done")]
+
+
+def test_two_programs_never_work_through_the_queue_at_once(runtime: Runtime) -> None:
+    clock = FakeClock(at(10, 1))
+    pieces = StandIns(clock)
+    ask(runtime, EARLY, "morning", at(10))
+    lock = runtime.paths.run_queue_lock_file
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with lock.open("a+") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        done = work(runtime, clock, pieces)
+    assert done.busy and pieces.simulated == []
+    assert requests(runtime.paths) == [(EARLY, "morning", "waiting")]
+
+
+def test_a_run_records_the_overrides_in_force(runtime: Runtime) -> None:
+    clock = FakeClock(at(10, 1))
+    pieces = StandIns(clock)
+    applies = add_override(runtime.paths, at(9), 1628973, 0.0, game_id=EARLY)
+    add_override(runtime.paths, at(9), 203999, 0.0, game_id=LATE)
+    add_override(runtime.paths, at(10, 30), 1628973, 1.0, game_id=EARLY)
+    ask(runtime, EARLY, "morning", at(10))
+    work(runtime, clock, pieces)
+    with visit(runtime.paths) as db:
+        (kept,) = db.execute("SELECT override_ids FROM output.projection_runs").fetchone() or (None,)
+    assert list(kept) == [applies]
+
+    # A new override changes what the game is given, so its news run is made.
+    clock.time = at(10, 31)
+    ask(runtime, EARLY, queue.NEWS, at(10, 31), "override")
+    assert work(runtime, clock, pieces).message == "1 made"
+
+
+def test_a_run_says_which_of_its_inputs_were_out_of_date(home: Path) -> None:
+    game_day(home)
+    jobs = jobs_of(
+        {
+            **JOBS.model_dump()["jobs"],
+            "morning_chain.update": daily("bulk", "06:00", "features", "update", "{date}"),
+            "monday_chain.refit": {**daily("bulk", "06:00", "refit", "{date}"), "on": "monday"},
+            "load_logs": minute("react", "load-logs"),
+        }
+    )
+    runtime = runtime_with(home, jobs)
+    clock = FakeClock(at(10, 1))
+    pieces = StandIns(clock)
+    ask(runtime, EARLY, "morning", at(10))
+    work(runtime, clock, pieces)
+    with visit(runtime.paths) as db:
+        first = read_run(db, run_of(db, 1))
+    assert first is not None and first.stale_inputs == {
+        "features": "The morning update of 2026-12-18 hadn't finished.",
+        "fitted_features": (
+            "The fits of the week of 2026-12-14 haven't passed the Monday check. The last that did are none."
+        ),
+    }
+
+    # The update finishes and the week's fits pass their check.
+    update_ran(runtime, (10, 2), (10, 5))
+    feature_set = read_registry(runtime.settings.features).feature_set_id
+    with visit(runtime.paths) as db:
+        db.execute(
+            "INSERT INTO model.model_versions (model_version_id, component, status, fitted_at)"
+            " VALUES (?, 'fitted_features', 'active', ?)",
+            [refit.version_of(feature_set, date(2026, 12, 14)), at(10, 5)],
+        )
+    clock.time = at(17, 1)
+    ask(runtime, EARLY, "afternoon", at(17))
+    work(runtime, clock, pieces)
+    with visit(runtime.paths) as db:
+        second = read_run(db, run_of(db, 2))
+    assert second is not None and second.stale_inputs is None
+    assert second.model_versions["fitted_features"].startswith("ff_")
+    assert request_runs.UPDATE_JOB in runtime.settings.jobs.jobs
+
+
+def test_the_real_builder_seams_fit_the_real_simulator(runtime: Runtime) -> None:
+    """One run with the simulator itself, on the simulator tests' own context, so the stand-ins of
+    the other tests can't hide a call the real pieces wouldn't take."""
+    clock = FakeClock(at(10, 1))
+    context = stage_2_context()
+    quick = runtime.settings.simulator.model_copy(update={"sims": 100})
+    runtime = replace(runtime, settings=runtime.settings.model_copy(update={"simulator": quick}))
+    ask(runtime, EARLY, "morning", at(10))
+
+    def build(db, paths, registry, game_id, cutoff, *, stage):  # type: ignore[no-untyped-def]
+        return replace(context, game=replace(context.game, game_id=game_id), cutoff=cutoff)
+
+    done = projection_runs.run_projections(
+        runtime, clock, build=build, rates=lambda db, paths, season, season_type: stand_in()
+    )
+
+    assert done.message == "1 made"
+    with visit(runtime.paths) as db:
+        request = queue.read(db, 1)
+        assert request is not None and request.run_id is not None
+        record = read_run(db, request.run_id)
+    assert record is not None and record.n_sims == 100 and record.checks_passed and record.stage == "stint"

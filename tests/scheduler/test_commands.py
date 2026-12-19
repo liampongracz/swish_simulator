@@ -83,26 +83,27 @@ def test_a_lane_prints_a_line_for_each_run_it_wrote_down_and_nothing_otherwise(
     with visit(paths) as db:
         assert len(db.execute(archive_queries.KNOWN_FILES).fetchall()) == 13
 
-    # It is past 6:00 AM, so the bulk lane runs the morning's collect step and makes the working copy.
-    # The responses saved for this test stand in for the real ones: its injury reports aren't PDFs, and
-    # every game has the same box score. So the parse step says that it couldn't read them and ends
-    # badly, and the check and the signal wait for it.
+    # It is past 6:00 AM, so the bulk lane runs the morning's collect step. The responses saved for
+    # this test stand in for the real ones: its injury reports aren't PDFs, and every game has the
+    # same box score. So the parse step says that it couldn't read them and ends badly, and the
+    # update, the check and the signal wait for it.
     bulk = swish.invoke(app, ["lane", "bulk"])
     assert bulk.exit_code == 0, bulk.output
-    collect, parse, back_up, working_copy = bulk.output.splitlines()
+    collect, parse, back_up = bulk.output.splitlines()
     assert re.fullmatch(r"morning_chain.collect for 2026-11-19: success: \d+ saved, for 2026-11-19", collect)
     assert parse == "morning_chain.parse for 2026-11-19: failed: ended badly: games, injuries"
     assert back_up == "morning_chain.back_up for 2026-11-19: partial: not backed up: no backup target is set"
-    assert working_copy.startswith("working_copy for 2026-11-19: success: ")
     assert swish.invoke(app, ["lane", "bulk"]).output == ""
 
     # Five minutes on the step is tried again. Each file it couldn't read is marked so, and isn't read
-    # twice, so this time it has nothing to read and the rest of the chain follows.
+    # twice, so this time it has nothing to read and the rest of the chain follows: the update, which
+    # makes the working copy, then the check and the signal.
     clock.advance(300)
-    parse, check, signal = swish.invoke(app, ["lane", "bulk"]).output.splitlines()
+    parse, update, check, signal = swish.invoke(app, ["lane", "bulk"]).output.splitlines()
     assert re.fullmatch(
         r"morning_chain.parse for 2026-11-19: success: every parser run, in \d+ seconds?", parse
     )
+    assert update.startswith("morning_chain.update for 2026-11-19: success: ")
     assert check.startswith("morning_chain.check for 2026-11-19: success: ")
     assert signal == "morning_chain.signal for 2026-11-19: partial: not sent: healthchecks.io is not set up"
 
@@ -114,8 +115,8 @@ def test_a_lane_prints_a_line_for_each_run_it_wrote_down_and_nothing_otherwise(
         "morning_chain.collect",
         "morning_chain.parse",
         "morning_chain.back_up",
-        "working_copy",
         "morning_chain.parse",
+        "morning_chain.update",
         "morning_chain.check",
         "morning_chain.signal",
     ]
@@ -154,10 +155,10 @@ def test_run_says_when_a_job_does_not_exist_or_fails(swish: CliRunner, home: Pat
     assert unknown.exit_code == 1
     assert (
         "There is no job called morning_chain. The jobs are: keep_awake, timed_pulls, pulse, load_logs, "
-        "parse_timed, price_odds, load_run_log, watch, morning_message, morning_chain.collect, "
-        "morning_chain.parse, "
-        "morning_chain.check, morning_chain.back_up, morning_chain.signal, working_copy, afternoon_collect, "
-        "afternoon_parse, monday_chain.export, monday_chain.tidy."
+        "parse_timed, price_odds, request_runs, load_run_log, watch, morning_message, projection_runs, "
+        "morning_chain.collect, morning_chain.parse, morning_chain.update, "
+        "morning_chain.check, morning_chain.back_up, morning_chain.signal, afternoon_collect, "
+        "afternoon_parse, monday_chain.refit, monday_chain.export, monday_chain.tidy."
     ) in str(unknown.exception)
 
     # With no database to load into, the job fails, and the command says where its log is.
@@ -238,10 +239,10 @@ def test_status_shows_the_lanes_and_todays_runs(swish: CliRunner, clock: FakeClo
         "  morning_message for 2026-11-19: due now, try 1\n"
         "  morning_chain.collect for 2026-11-19: due now, try 1\n"
         "  morning_chain.parse for 2026-11-19: waits for morning_chain.collect\n"
+        "  morning_chain.update for 2026-11-19: waits for morning_chain.parse\n"
         "  morning_chain.check for 2026-11-19: waits for morning_chain.collect\n"
         "  morning_chain.back_up for 2026-11-19: waits for morning_chain.collect\n"
         "  morning_chain.signal for 2026-11-19: waits for morning_chain.check\n"
-        "  working_copy for 2026-11-19: due now, try 1\n"
         "\n"
         "Open problems\n"
         "  none\n"
@@ -249,7 +250,7 @@ def test_status_shows_the_lanes_and_todays_runs(swish: CliRunner, clock: FakeClo
     )
 
     swish.invoke(app, ["lane", "bulk"])
-    assert "working_copy for 2026-11-19: due now" in swish.invoke(app, ["status"]).output
+    assert "morning_chain.collect for 2026-11-19: due now" in swish.invoke(app, ["status"]).output
     swish.invoke(app, ["resume", "bulk"])
     swish.invoke(app, ["lane", "bulk"])
     swish.invoke(app, ["lane", "react"])
@@ -259,8 +260,12 @@ def test_status_shows_the_lanes_and_todays_runs(swish: CliRunner, clock: FakeClo
     assert (
         "Daily jobs not done\n"
         "  morning_chain.parse for 2026-11-19: failed, to be tried again at 09:07\n"
+        "  morning_chain.update for 2026-11-19: waits for morning_chain.parse\n"
         "  morning_chain.check for 2026-11-19: waits for morning_chain.parse\n"
         "  morning_chain.signal for 2026-11-19: waits for morning_chain.check\n"
+        "\n"
+        "Run queue, as of 0 seconds ago\n"
+        "  nothing waiting\n"
         "\n"
         "Open problems\n"
         "  since Nov 19 09:02, not sent: 12 injury reports fetched in the last day couldn't be read, so "
@@ -271,8 +276,8 @@ def test_status_shows_the_lanes_and_todays_runs(swish: CliRunner, clock: FakeClo
     clock.advance(300)
     swish.invoke(app, ["lane", "bulk"])
     assert (
-        "Daily jobs not done\n  none\n\nOpen problems\n  since Nov 19 09:02"
-        in swish.invoke(app, ["status"]).output
+        "Daily jobs not done\n  none\n\nRun queue, as of 5 minutes ago\n  nothing waiting\n\n"
+        "Open problems\n  since Nov 19 09:02" in swish.invoke(app, ["status"]).output
     )
 
 
