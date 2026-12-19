@@ -154,9 +154,10 @@ the three seasons' 388,526 snapshots, about 7 minutes, can be stopped and taken 
 
 `logit(blend) = w * logit(model) + (1 - w) * logit(market)`, with `w` by market key in the
 `[blend]` table of `config/pricer.toml`, stored as `blend_prob` beside the model's chance and never
-in its place. Flags always come from the model's own chance. No weight is set: the design asks for
-weights fitted by the market weight test, and two development seasons give a rough estimate at
-best, so the blend stays off until the test says the model's weight is clearly above zero.
+in its place. Flags always come from the model's own chance. The design asks for weights fitted by
+the market weight test, and two development seasons give a rough estimate at best, so a market
+gets a weight only once the test says the model's weight is clearly above zero. Thirteen prop
+markets passed (see "The blend, on real seasons" below).
 
 ## The backtest (P5 and P7)
 
@@ -253,3 +254,57 @@ The moneylines by the favorite's chance in proportion, Pinnacle once:
   the props among them, and a gain that small on one market doesn't carry it.
 - **The props keep `proportional`.** Step P5 reads only the game lines and says nothing about the
   props. Their method waits for a test on the props' own closes.
+
+## The blend, on real seasons (P6)
+
+Run on 2026-12-18: `swish backtest simulator --from 2023-10-24 --to 2025-04-13 --sims 500
+--no-events --workers 4`, the 2023-24 and 2024-25 regular seasons at the pre-tip cutoff. It covered
+2,460 finished games on 323 dates and 338,598 solid closing props, in 140.7 minutes. Every run
+check passed. The market weight test fits the results on the market's log odds and stage 2's
+together. The model's weight is shown with its middle 90 percent over resamples of the dates. The
+blend is the weight on the model, from 0 to 1, whose blend has the lowest log loss.
+
+| Market | Lines | Pushes | Model | Market | Market w | Model w | Middle 90% | Blend | Set |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| h2h | 2,460 | 0 | 0.6027 | 0.5804 | 1.01 | -0.06 | -0.29 to +0.19 | 0.02 | |
+| spreads | 2,427 | 25 | 0.7149 | 0.6933 | 0.62 | -0.04 | -0.21 to +0.12 | 0.00 | |
+| totals | 2,406 | 9 | 0.7091 | 0.6931 | 0.96 | 0.09 | -0.06 to +0.26 | 0.10 | |
+| player_assists | 30,460 | 0 | 0.6966 | 0.6835 | 0.81 | 0.18 | +0.14 to +0.23 | 0.18 | 0.18 |
+| player_blocks | 22,913 | 0 | 0.6283 | 0.6194 | 0.87 | 0.18 | +0.13 to +0.25 | 0.21 | 0.21 |
+| player_blocks_steals | 17,038 | 0 | 0.6851 | 0.6750 | 0.82 | 0.22 | +0.16 to +0.28 | 0.23 | 0.23 |
+| player_double_double | 8,697 | 0 | 0.5516 | 0.5373 | 1.02 | 0.12 | +0.04 to +0.20 | 0.20 | 0.20 |
+| player_points | 34,181 | 0 | 0.7058 | 0.6916 | 1.14 | 0.16 | +0.12 to +0.21 | 0.16 | 0.16 |
+| player_points_assists | 30,302 | 0 | 0.7104 | 0.6920 | 1.27 | 0.14 | +0.10 to +0.19 | 0.14 | 0.14 |
+| player_points_rebounds | 32,264 | 0 | 0.7101 | 0.6922 | 1.27 | 0.14 | +0.11 to +0.18 | 0.14 | 0.14 |
+| player_points_rebounds_assists | 32,520 | 0 | 0.7152 | 0.6920 | 1.28 | 0.10 | +0.07 to +0.14 | 0.10 | 0.10 |
+| player_rebounds | 34,147 | 0 | 0.6988 | 0.6865 | 1.02 | 0.19 | +0.15 to +0.22 | 0.19 | 0.19 |
+| player_rebounds_assists | 30,144 | 0 | 0.7080 | 0.6906 | 0.88 | 0.16 | +0.12 to +0.20 | 0.16 | 0.16 |
+| player_steals | 24,364 | 0 | 0.6773 | 0.6705 | 0.77 | 0.29 | +0.24 to +0.34 | 0.30 | 0.30 |
+| player_threes | 30,792 | 0 | 0.6821 | 0.6713 | 1.03 | 0.13 | +0.07 to +0.18 | 0.15 | 0.15 |
+| player_triple_double | 426 | 0 | 0.5488 | 0.5272 | 0.50 | 0.33 | -0.02 to +0.71 | 0.15 | |
+| player_turnovers | 19,473 | 0 | 0.6878 | 0.6767 | 0.87 | 0.18 | +0.11 to +0.24 | 0.18 | 0.18 |
+
+- **Thirteen prop markets get their blend.** In each, the model's weight stayed above zero across
+  the middle 90 percent of resamples, so the model knows something the closing line doesn't. Each
+  takes the blend with the lowest log loss, from 0.10 for points-rebounds-assists to 0.30 for
+  steals.
+- **The game lines and the triple-double stay without one.** For moneylines, spreads and totals the
+  model's weight is near zero and its middle 90 percent crosses it, and on the moneylines and
+  spreads the blend is 0.02 and 0.00. The triple-double's weight is the largest, 0.33, but on 426
+  lines its range runs from -0.02 to +0.71. An earlier run on every fifth date showed a weight of
+  0.37 on the totals over 485 games. On all 2,406 it settled at 0.09, so a fifth of the dates is too
+  few to set a weight on.
+- **Why 500 simulated games.** A chance counted from 100 simulated games carries noise of its own,
+  and noise in a forecast pulls its fitted weight toward zero. At 100 the props' log loss was 0.0187
+  above the closing line's (0.6991 against 0.6804). At 500 it was 0.0142 (0.6947), below stage 1's
+  0.6954 on all props, thin closes included (-0.0005, better in 90.2 percent of resamples). The
+  model's weights rose, and the triple-double went from worse than the shrunken baseline (+0.0005,
+  better in 21.2 percent) to better (-0.0018, 100 percent). A live run plays 10,000 games, with
+  less noise still, so these weights are if anything a little low for it.
+- **Before the starters are known.** The same test at the afternoon cutoff (`--run afternoon
+  --every 5`: 494 games, 68,003 closing props) kept every prop market's model weight above zero, 7
+  of them clearly: steals, turnovers, blocks-steals, threes, points, rebounds and assists. The
+  signal doesn't come only from the confirmed starters at tip.
+- **What it changes.** Only the stored `blend_prob` of those markets' standard lines. No flag reads
+  it. The alternate lines get no blend, as the test scores only the standard line. These weights
+  are frozen before the one look at the 2025-26 holdout, and nothing is tuned on that result.

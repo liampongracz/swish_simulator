@@ -80,5 +80,20 @@ moved_line = 1.0
 # The blend's weight on the model for each market key: logit(blend) = w * logit(model) + (1 - w) *
 # logit(market). A market without a weight gets no blend, and flags always come from the model's own
 # chance. The weights come from the backtest's market weight test (`swish backtest simulator`
-# prints them), and none is fitted yet.
+# prints them). Build step P6 fitted these on 2023-24 and 2024-25 at --sims 500, and set only the
+# markets whose model weight was clearly above zero (docs/decisions/2026-12-16-the-pricer.md). The
+# alternate lines have none: the test reads only the standard line.
 [blend]
+player_assists = 0.18
+player_blocks = 0.21
+player_blocks_steals = 0.23
+player_double_double = 0.20
+player_points = 0.16
+player_points_assists = 0.14
+player_points_rebounds = 0.14
+player_points_rebounds_assists = 0.10
+player_rebounds = 0.19
+player_rebounds_assists = 0.16
+player_steals = 0.30
+player_threes = 0.15
+player_turnovers = 0.18
