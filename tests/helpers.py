@@ -2,6 +2,7 @@
 
 import shutil
 import subprocess
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import cache
 from pathlib import Path
@@ -91,6 +92,21 @@ def seeded_database(home: Path) -> Paths:
     else:
         shutil.copyfile(_built_database(), paths.database_file)
     return paths
+
+
+def copy_of(built: Paths, home: Path) -> Paths:
+    """A test's own copy, in ``home``, of a home folder that a fixture built once for its whole file.
+
+    A database with a season of made-up games takes seconds to build, row by row, and copying its
+    folder takes a few milliseconds. So a fixture of the whole file (``scope="module"``) builds the
+    home once, in a folder from ``tmp_path_factory``, and each test gets a copy it may change as it
+    likes. With pytest-xdist each worker that runs tests of the file builds its own.
+
+    The fixture that builds runs before a test's own fixtures, so SWISH_HOME doesn't name its folder:
+    it builds with functions that take ``Paths``, and never by running a swish command.
+    """
+    shutil.copytree(built.home, home, dirs_exist_ok=True)
+    return replace(built, home=home)
 
 
 def scratch_paths(

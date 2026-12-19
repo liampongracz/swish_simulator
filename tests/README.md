@@ -15,8 +15,12 @@ Rules:
 
 - Fast tests run in seconds on every commit; slow ones (the recorded day, a full rebuild) run before a deploy.
   `uv run pytest` runs the fast ones. A slow test is marked `@pytest.mark.slow` and runs with
-  `uv run pytest -m slow`. `-n auto` runs either on every core at once, one worker for each, as the checks on
-  GitHub do.
+  `uv run pytest -m slow`. `-n auto --dist worksteal` runs the fast ones on every core at once, one worker
+  for each, as the checks on GitHub and a deploy do. The slow ones run one at a time: some of them time
+  real waits, which a busy computer would stretch.
+- A database that takes seconds to build, such as a season of made-up games, is built once for the file
+  by a fixture with `scope="module"`, and each test gets a copy from `copy_of` in `helpers.py`. Such a
+  fixture builds with functions that take `Paths`, never by running a swish command.
 - A test that wants a database with every migration and seed file uses `seeded_database` in `helpers.py`,
   or the `database` helper of its folder. The database is built once in each worker and copied for each test.
 - No test calls a real source. A collector is tested against saved responses.

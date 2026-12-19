@@ -32,7 +32,7 @@ from tests.features.helpers import (
     repo_registry,
 )
 from tests.features.test_team_strength import BARELY, DEFENSE, EDGE, LEAGUE, OFFENSE, round_robin, settings
-from tests.helpers import repo_paths
+from tests.helpers import copy_of, repo_paths, seeded_database
 
 MONDAY, WEDNESDAY, FRIDAY, SUNDAY = date(2025, 1, 13), date(2025, 1, 15), date(2025, 1, 17), date(2025, 1, 19)
 FIRST_GAME, SECOND_GAME, THIRD_GAME = "0022400501", "0022400503", "0022400504"
@@ -64,20 +64,25 @@ def as_planted(paths: Paths, game_id: str, day: date, away: int, home: int) -> N
     add_game(paths, game_id, day, away, home, score=(away_points, home_points), possessions=(100, 100))
 
 
-@pytest.fixture
-def paths(home: Path) -> Paths:
+@pytest.fixture(scope="module")
+def built(tmp_path_factory: pytest.TempPathFactory) -> Paths:
     """The 2024-25 season so far: every team at home to every other once from New Year's Day to the
     12th, each game exactly as the planted strengths say. Then a week of three games that go the same
-    way, and one game of the season before, which gives the league an average to start from."""
-    for command in (["doctor"], ["db", "migrate"], ["db", "seed"]):
-        assert CliRunner().invoke(app, command).exit_code == 0
-    paths = repo_paths(home)
+    way, and one game of the season before, which gives the league an average to start from. It is
+    built once for the file, and each test has a copy."""
+    paths = seeded_database(tmp_path_factory.mktemp("baseline") / "NBA_SIM")
     add_game(paths, "0022300900", date(2024, 3, 1), KNICKS, CELTICS, score=(100, 120), season=2023)
     round_robin(paths, date(2025, 1, 1), season=2024)
     as_planted(paths, FIRST_GAME, MONDAY, LAKERS, NUGGETS)
     as_planted(paths, SECOND_GAME, WEDNESDAY, LAKERS, KNICKS)
     as_planted(paths, THIRD_GAME, FRIDAY, NUGGETS, LAKERS)
     return paths
+
+
+@pytest.fixture
+def paths(built: Paths, home: Path) -> Paths:
+    """The test's own copy of that season, which it may change."""
+    return copy_of(built, home)
 
 
 def add_closing_lines(

@@ -16,7 +16,7 @@ from pathlib import Path
 
 import duckdb
 
-from swish.common import Paths
+from swish.common import Environment, Paths
 from swish.db import queries, visit_log
 from swish.db.errors import DatabaseError
 
@@ -43,6 +43,20 @@ CONFIG: dict[str, str | bool | int | float | list[str]] = {
     "autoinstall_known_extensions": False,
     "disabled_optimizers": "common_subplan",
 }
+
+
+def config(paths: Paths) -> dict[str, str | bool | int | float | list[str]]:
+    """How a connection to this environment's database is set up.
+
+    In the test environment DuckDB gets one thread. The tests run on every core at once, one worker
+    for each, and DuckDB would start a thread for each core in every worker: eight workers with
+    eight threads each, taking turns on eight cores. A test's tables are far too small to gain from
+    a second thread. Dev and live keep DuckDB's own count, one thread for each core.
+    """
+    if paths.environment is Environment.TEST:
+        return {**CONFIG, "threads": 1}
+    return CONFIG
+
 
 # Threads of one program take turns here; programs take turns on the lock file.
 _registry = threading.Lock()
@@ -125,7 +139,7 @@ def connect(paths: Paths) -> Iterator[duckdb.DuckDBPyConnection]:
             )
         opened = time.monotonic()
         try:
-            connection = duckdb.connect(str(file), config=CONFIG)
+            connection = duckdb.connect(str(file), config=config(paths))
         except duckdb.IOException as error:
             raise DatabaseError(
                 f"The database at {file} can't be opened. Another program may have it open without going "

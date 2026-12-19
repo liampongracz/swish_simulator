@@ -45,7 +45,7 @@ from tests.features.helpers import (
     registry_with,
     repo_registry,
 )
-from tests.helpers import repo_paths
+from tests.helpers import copy_of, repo_paths
 
 GAME, OTHER_GAME, EARLY_GAME = "0022500615", "0022500616", "0022500614"
 GAME_DAY = date(2026, 1, 20)
@@ -70,15 +70,15 @@ def _box_scores(paths: Paths) -> None:
         )
 
 
-@pytest.fixture
-def paths(home: Path) -> Paths:
+@pytest.fixture(scope="module")
+def built(tmp_path_factory: pytest.TempPathFactory) -> Paths:
     """A database as it stands long after 20 January 2026, with rows from before and after 5:00 PM
     that day in every table the reader reads. The games of that day and the days after are final,
-    with their box scores, as they are for a backtest.
+    with their box scores, as they are for a backtest. It is built once, and each test has a copy.
 
     When a table gets a rule in ``queries.FORGET``, put rows of it here on both sides of the cutoff.
     """
-    paths = database(home)
+    paths = database(tmp_path_factory.mktemp("leaks") / "NBA_SIM")
     add_game(paths, "0022500590", date(2026, 1, 16), CELTICS, NUGGETS)
     add_game(paths, "0022500595", date(2026, 1, 18), KNICKS, NUGGETS, status="postponed")
     add_game(paths, "0022500610", date(2026, 1, 19), LAKERS, CELTICS)
@@ -154,6 +154,12 @@ def paths(home: Path) -> Paths:
     add_odds_snapshot(paths, 1, GAME, CUTOFF - timedelta(hours=1))
     add_odds_snapshot(paths, 2, GAME, CUTOFF + timedelta(hours=2))
     return paths
+
+
+@pytest.fixture
+def paths(built: Paths, home: Path) -> Paths:
+    """The test's own copy of that database, which it may change."""
+    return copy_of(built, home)
 
 
 def checked(paths: Paths, settings: FeaturesSettings | None = None, *, stage: int = 1) -> Checked:

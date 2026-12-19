@@ -345,18 +345,28 @@ def _check_stage(runtime: Runtime, commit: str) -> Path:
 
 
 def _run_tests(deploy: _Deploy, stage: Path, target: str, current: str) -> None:
-    deploy.say(f"Running the fast and the slow tests at {_short(target)}. This takes a few minutes.")
-    tested = deploy.shell(
-        [str(stage / ".venv" / "bin" / "python"), "-m", "pytest", "-q", "-m", "slow or not slow"],
-        cwd=stage,
-        env=deploy.env(),
-        show=True,
+    """Run every test of the commit: the fast ones on every core at once, then the slow ones alone.
+
+    The slow tests are kept out of the shared run because some of them time real waits, such as a
+    wait for the database of under five seconds. Beside a worker busy on each core such a test could
+    fail on a commit that is sound.
+    """
+    python = str(stage / ".venv" / "bin" / "python")
+    rounds = (
+        ("fast", "on every core at once", ["-n", "auto", "--dist", "worksteal", "-m", "not slow"]),
+        ("slow", "one at a time", ["-m", "slow"]),
     )
-    if not tested.ok:
-        raise DeployError(
-            f"The tests failed at {_short(target)}, so nothing was changed. "
-            f"The live copy is still at {_short(current)}."
+    deploy.say(f"Testing {_short(target)}. This takes a few minutes.")
+    for kind, how, options in rounds:
+        deploy.say(f"Running the {kind} tests, {how}.")
+        tested = deploy.shell(
+            [python, "-m", "pytest", "-q", *options], cwd=stage, env=deploy.env(), show=True
         )
+        if not tested.ok:
+            raise DeployError(
+                f"The {kind} tests failed at {_short(target)}, so nothing was changed. "
+                f"The live copy is still at {_short(current)}."
+            )
 
 
 def _rehearse(deploy: _Deploy, stage: Path, target: str) -> None:

@@ -54,7 +54,8 @@ class FakeShell:
         if program == "git":
             return run_command(arguments, cwd=cwd, env=env, timeout=timeout)
         if program == "python":
-            name = "pytest"
+            # The fast tests are the run that shares the cores between workers.
+            name = "fast tests" if "-n" in arguments else "slow tests"
         elif program == "swish" and (env or {}).get("SWISH_ENV") == "live":
             name = f"live swish {' '.join(arguments[1:])}"
         elif program == "swish" and (env or {}).get("SWISH_ENV") == "test":
@@ -174,7 +175,8 @@ def test_a_deploy_moves_the_live_copy_and_lets_it_go(
     assert head(live_copy) == target != before
     assert (live_copy / "feature.py").is_file()
     assert shell.names == [
-        "pytest",
+        "fast tests",
+        "slow tests",
         "rehearsal swish db migrate",
         "rehearsal swish db seed",
         "uv sync --locked in the live copy",
@@ -201,11 +203,17 @@ def test_each_program_is_started_for_its_own_copy(
     finish(staged, shell, said)
     by_name = {call.name: call for call in shell.calls}
 
-    tests = by_name["pytest"]
-    assert tests.cwd == runtime.paths.checkout
-    assert tests.arguments[0] == str(runtime.paths.checkout / ".venv" / "bin" / "python")
-    assert tests.arguments[-2:] == ("-m", "slow or not slow")
-    assert "SWISH_ENV" not in tests.env and STAGE_VARIABLE not in tests.env
+    # The fast tests share the cores, as the checks on GitHub run them. The slow tests, which time
+    # real waits, run afterwards with the computer to themselves.
+    python = str(runtime.paths.checkout / ".venv" / "bin" / "python")
+    fast, slow = by_name["fast tests"], by_name["slow tests"]
+    assert fast.arguments == (
+        python, "-m", "pytest", "-q", "-n", "auto", "--dist", "worksteal", "-m", "not slow"
+    )  # fmt: skip
+    assert slow.arguments == (python, "-m", "pytest", "-q", "-m", "slow")
+    for tests in (fast, slow):
+        assert tests.cwd == runtime.paths.checkout
+        assert "SWISH_ENV" not in tests.env and STAGE_VARIABLE not in tests.env
 
     # The rehearsal is the test copy's code on a database in a temporary home, never the real one.
     rehearsal = by_name["rehearsal swish db migrate"]
@@ -226,16 +234,26 @@ def test_each_program_is_started_for_its_own_copy(
         assert call.env[DEPLOY_VARIABLE] == "1"
 
 
+@pytest.mark.parametrize(
+    ("failing", "ran"), [("fast tests", ["fast tests"]), ("slow tests", ["fast tests", "slow tests"])]
+)
 def test_a_failing_test_changes_nothing(
-    staged: tuple[Runtime, str], shell: FakeShell, said: list[str], home: Path, live_copy: Path, origin: Path
+    staged: tuple[Runtime, str],
+    shell: FakeShell,
+    said: list[str],
+    home: Path,
+    live_copy: Path,
+    origin: Path,
+    failing: str,
+    ran: list[str],
 ) -> None:
     before = head(live_copy)
-    shell.ends["pytest"] = Done(1)
-    with pytest.raises(DeployError, match=r"The tests failed at .* nothing was changed"):
+    shell.ends[failing] = Done(1)
+    with pytest.raises(DeployError, match=rf"The {failing} failed at .* nothing was changed"):
         finish(staged, shell, said)
     assert head(live_copy) == before
     assert not (live_copy / "feature.py").exists()
-    assert shell.names == ["pytest"]
+    assert shell.names == ran
     assert not (home / "swish_sim_live.hold").exists()
     assert tags(live_copy) == [] and tags(origin) == []
 
@@ -249,7 +267,7 @@ def test_a_migration_that_fails_its_rehearsal_changes_nothing(
         finish(staged, shell, said)
     assert "0005_add_job_runs.sql failed" in str(stopped.value)
     assert head(live_copy) == before
-    assert shell.names == ["pytest", "rehearsal swish db migrate"]
+    assert shell.names == ["fast tests", "slow tests", "rehearsal swish db migrate"]
     assert not (home / "swish_sim_live.hold").exists()
 
 
@@ -279,7 +297,12 @@ def test_check_stops_before_the_live_copy_is_touched(
     before = head(live_copy)
     finish(staged, shell, said, check=True)
     assert head(live_copy) == before
-    assert shell.names == ["pytest", "rehearsal swish db migrate", "rehearsal swish db seed"]
+    assert shell.names == [
+        "fast tests",
+        "slow tests",
+        "rehearsal swish db migrate",
+        "rehearsal swish db seed",
+    ]
     assert "Nothing was changed" in said[-1]
     assert tags(live_copy) == []
 
@@ -290,7 +313,8 @@ def test_the_live_copy_is_held_while_it_moves(
     hold = home / "swish_sim_live.hold"
     held: dict[str, bool] = {}
     for name in (
-        "pytest",
+        "fast tests",
+        "slow tests",
         "rehearsal swish db seed",
         "uv sync --locked in the live copy",
         "live swish db seed",
@@ -298,7 +322,8 @@ def test_the_live_copy_is_held_while_it_moves(
         shell.during[name] = lambda call: held.update({call.name: hold.exists()})
     finish(staged, shell, said)
     assert held == {
-        "pytest": False,
+        "fast tests": False,
+        "slow tests": False,
         "rehearsal swish db seed": False,
         "uv sync --locked in the live copy": True,
         "live swish db seed": True,

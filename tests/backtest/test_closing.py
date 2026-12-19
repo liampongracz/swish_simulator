@@ -41,6 +41,7 @@ from tests.features.helpers import (
     eastern,
     repo_registry,
 )
+from tests.helpers import copy_of
 
 TONIGHT, DAY = "0022500615", date(2026, 1, 20)
 IDS = (10, 11, 12, 13, 14, 15, 16)
@@ -76,9 +77,10 @@ def test_the_share_played_is_each_fives_own_players_on_the_floor() -> None:
     assert shares_played(templates, chances, on, 92)[LIKELIEST] == pytest.approx(20.0)
 
 
-@pytest.fixture
-def paths(home: Path) -> Paths:
-    paths = database(home)
+@pytest.fixture(scope="module")
+def built(tmp_path_factory: pytest.TempPathFactory) -> Paths:
+    """Six rounds of the three teams' usual nights, built once for the file."""
+    paths = database(tmp_path_factory.mktemp("closing") / "NBA_SIM")
     for team_id in FIVES:
         for player_id in (*FIVES[team_id], *BENCH[team_id]):
             add_player(paths, player_id)
@@ -88,6 +90,12 @@ def paths(home: Path) -> Paths:
         for visitor, host in ((LAKERS, NUGGETS), (NUGGETS, CELTICS), (CELTICS, LAKERS)):
             play(paths, f"00225001{place}{visitor % 10}", date(2026, 1, next(days)), visitor, host)
     return paths
+
+
+@pytest.fixture
+def paths(built: Paths, home: Path) -> Paths:
+    """The test's own copy of those games, to which it adds tonight's."""
+    return copy_of(built, home)
 
 
 def test_a_close_finish_is_scored_along_the_game(paths: Paths) -> None:

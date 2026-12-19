@@ -41,6 +41,7 @@ from tests.features.helpers import (
     repo_registry,
 )
 from tests.features.test_rotations import Stretches, add_rotation
+from tests.helpers import copy_of
 
 TONIGHT, DAY = "0022500615", date(2026, 1, 20)
 FIVES = {LAKERS: (11, 12, 13, 14, 15), NUGGETS: (21, 22, 23, 24, 25), CELTICS: (31, 32, 33, 34, 35)}
@@ -74,9 +75,10 @@ def play(paths: Paths, game_id: str, day: date, away: int, home: int, *, late: f
             add_player_game(paths, game_id, player_id, team_id, seconds=sat, starter=False)
 
 
-@pytest.fixture
-def paths(home: Path) -> Paths:
-    paths = database(home)
+@pytest.fixture(scope="module")
+def built(tmp_path_factory: pytest.TempPathFactory) -> Paths:
+    """Six rounds of the three teams' usual nights and tonight's game, built once for the file."""
+    paths = database(tmp_path_factory.mktemp("rotation") / "NBA_SIM")
     for team_id in FIVES:
         for player_id in (*FIVES[team_id], *BENCH[team_id]):
             add_player(paths, player_id)
@@ -88,6 +90,12 @@ def paths(home: Path) -> Paths:
     # Tonight the reserves come on a minute later than they have been.
     play(paths, TONIGHT, DAY, LAKERS, NUGGETS, late=420.0)
     return paths
+
+
+@pytest.fixture
+def paths(built: Paths, home: Path) -> Paths:
+    """The test's own copy of those games, which it may change."""
+    return copy_of(built, home)
 
 
 def test_only_stage_1_and_the_rotations_are_built() -> None:

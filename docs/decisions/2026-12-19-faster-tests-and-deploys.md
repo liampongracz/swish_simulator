@@ -1,0 +1,90 @@
+# Faster tests and deploys
+
+Decided 2026-12-19, from Liam's plan "Speeding up swish deploy without compromising safety". A deploy
+had come to take 30 to 40 minutes on the laptop, nearly all of it the tests, and the checks on GitHub
+about 30. The plan keeps every test and every guard, and has two phases. This note covers the first.
+Each choice below is where the plan left room, or where the code asked for something other than the
+plan's words.
+
+## The deploy tests in two rounds
+
+`swish deploy` ran every test in one pytest, on one core. It now runs two, in the test copy as before:
+
+1. The fast tests on every core at once, `pytest -n auto --dist worksteal -m "not slow"`, as the checks
+   on GitHub run them.
+2. The slow tests one at a time, `pytest -m slow`, once the first round has passed.
+
+- **The slow tests stay out of the shared round.** Some of them time real waits.
+  `test_database_beside_lanes.py` holds that no lane waits five seconds for the database, and beside a
+  busy worker on every core it could fail on a commit that is sound.
+- **Either round failing stops the deploy with nothing changed**, and the message says which round it
+  was: "The fast tests failed ..." or "The slow tests failed ...".
+
+## A lane builds the swish command once
+
+`lanes.run_in_process` built the whole `swish` command for every job it ran, which took tens of
+milliseconds each time. The two slowest tests run some 2,400 and 2,800 jobs. The command is now built
+the first time a job needs it and kept for as long as the program lasts, as `swish.cli.app` is.
+
+- **Nothing is kept between runs.** Each run gets a context of its own and the runtime the lane hands it.
+- **A test changes what a command reads, never the command's function.** The kept command holds each
+  command's function from when it was built. Every test already worked this way: they replace
+  `new_clock`, `new_transport` and the like, which a command looks up as it runs.
+
+## DuckDB has one thread in the test environment
+
+With the tests on every core, each worker's DuckDB started a thread for every core as well. In the test
+environment a connection is now opened with `threads = 1`, by `swish.db.connection.config`. Dev and
+live are as they were.
+
+- **The working copy's readers get the same setting**, since they read in the same workers.
+- **The deploy's rehearsal runs in the test environment, so it migrates the copy of the live database
+  on one thread.** It applies the same statements and is held to the same result. A migration that
+  rewrites a large table takes longer in the rehearsal than it will in the live copy.
+- **A test's tables are far too small for DuckDB to split between threads**, so no test's answer
+  depended on a second thread. The rule that keeps float arithmetic out of the SQL, because DuckDB adds
+  in whatever order its threads finish, stands as it was.
+
+## A database built once for a file, and a copy for each test
+
+Five files built the same database of made-up games before every test: `test_leaks.py`,
+`test_rotation.py`, `test_closing.py`, `test_benching.py` and `test_baseline.py`. Each now builds it
+once, in a fixture with `scope="module"`, and each test gets a copy from `copy_of` in
+`tests/helpers.py`. Copying the folder takes a few milliseconds.
+
+- **Every test gets a copy, the leak tests too.** The plan had `test_leaks.py` share one database, as
+  the check never changes it. Two of its tests call `check_scratch`, which forgets rows in the
+  database it is given, so a shared one would have made the tests depend on their order.
+- **A fixture of a whole file builds with functions that take `Paths`, never by running a swish
+  command.** It runs before a test's own fixtures, so SWISH_HOME doesn't name its folder. For that
+  reason `test_baseline.py` now starts from `seeded_database` and not from `swish doctor`, `db migrate`
+  and `db seed`.
+- **SWISH_HOME and SWISH_ENV are set for the whole run as well as for each test**, to a temporary
+  folder and to test. Without that, a command started by mistake from a fixture of a whole file would
+  have run in dev, in the real home folder.
+
+## A small stage 2 run is small in its trial passes too
+
+`SMALL` in `tests/simulator/test_stage2.py` played 300 games a run and left `reconcile_sims` at the
+settings file's 1,000. Stage 2 makes four trial passes before the run, so each test played 4,300
+games. `SMALL` now sets `reconcile_sims` to 100. `test_reconcile.py` and `test_anchor.py` keep their
+full counts, since they hold how near the trial passes land.
+
+## What was measured
+
+On a four-core Linux machine, at the commit before and with this phase:
+
+| | Before | After |
+| --- | --- | --- |
+| The fast tests, `-n auto --dist worksteal` | 16 min 35 s | 12 min 8 s |
+| The slow tests, one at a time | 4 min 48 s | 2 min 31 s |
+
+The deploy's own gain is larger, since it ran the fast tests on one core: they are some 50 minutes of
+one core's work. Still to measure on the laptop: `uv run swish deploy --check` from start to end, which
+needs this phase on main first.
+
+## Left alone
+
+As the plan has it, none of these was done: keeping the migration files read between visits, keeping
+resolved paths in `Paths.writable`, fewer games in `test_database_beside_lanes.py`, a smaller registry
+for the leak tests' planted views, and letting a deploy trust the checks on GitHub for the fast tests.
