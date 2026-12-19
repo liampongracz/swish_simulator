@@ -22,6 +22,7 @@ whole day in seconds.
 
 import contextlib
 import fcntl
+import functools
 import io
 import json
 import os
@@ -35,6 +36,7 @@ from pathlib import Path
 from typing import IO, Literal, Protocol
 
 import typer
+import typer.core
 
 from swish.common import (
     EASTERN,
@@ -87,12 +89,26 @@ class Heartbeat:
     commit: str | None
 
 
-def run_in_process(runtime: Runtime, command: Sequence[str], log: IO[str]) -> int:
-    """Run a swish command inside this program, with the runtime the lane already started with."""
+@functools.cache
+def _swish_command() -> typer.core.TyperGroup:
+    """The whole ``swish`` command, built the first time a job needs it and kept for the next.
+
+    Building it reads every command's options and takes tens of milliseconds, which a lane would
+    otherwise pay for every job it runs. The command keeps nothing between runs: each run gets a
+    context of its own. It is the same command for as long as the program lasts, as ``swish.cli.app``
+    is, so a test changes what a command reads, such as ``new_clock``, and not the command's function.
+    """
     # Imported here because swish.cli gathers every component's commands, the scheduler's among them.
     from swish.cli import create_app
 
-    swish = typer.main.get_command(create_app())
+    command = typer.main.get_command(create_app())
+    assert isinstance(command, typer.core.TyperGroup), "swish has commands of its own, so it is a group."
+    return command
+
+
+def run_in_process(runtime: Runtime, command: Sequence[str], log: IO[str]) -> int:
+    """Run a swish command inside this program, with the runtime the lane already started with."""
+    swish = _swish_command()
     with contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
         try:
             result = swish.main(args=list(command), prog_name="swish", standalone_mode=False, obj=runtime)

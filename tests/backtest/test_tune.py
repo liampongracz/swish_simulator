@@ -11,7 +11,10 @@ from swish.backtest.tune import settings_to_try
 from swish.common import Paths
 from swish.features import read_registry
 from tests.backtest.test_baseline import FIRST_GAME, run
-from tests.backtest.test_baseline import paths as paths  # The planted season and its week of games.
+
+# The planted season and its week of games: ``built`` makes it once, and ``paths`` is a test's copy.
+from tests.backtest.test_baseline import built as built
+from tests.backtest.test_baseline import paths as paths
 from tests.backtest.test_walk import add_game
 from tests.features.helpers import CELTICS, LAKERS, entry, registry_with, repo_registry
 

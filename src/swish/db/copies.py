@@ -16,7 +16,7 @@ import duckdb
 
 from swish.common import Paths, clone_file
 from swish.db import queries
-from swish.db.connection import CONFIG, take_turn
+from swish.db.connection import config, take_turn
 from swish.db.errors import DatabaseError, MigrationError
 from swish.db.migrations import applied_migrations, pending_migrations, read_migrations
 
@@ -85,7 +85,7 @@ def refresh_working_copy(paths: Paths) -> Path:
         if _wal(temporary).is_file():
             # A program that stopped part way left changes beside the database. A copy opened only
             # for reading can't fold them in, so that is done once here.
-            duckdb.connect(str(temporary), config=CONFIG).close()
+            duckdb.connect(str(temporary), config=config(paths)).close()
             _wal(temporary).unlink(missing_ok=True)
         temporary.replace(target)
     finally:
@@ -112,7 +112,7 @@ def read_copy(paths: Paths) -> Iterator[duckdb.DuckDBPyConnection]:
             "Run `swish db copy` to make one."
         )
     try:
-        connection = duckdb.connect(str(file), read_only=True, config=CONFIG)
+        connection = duckdb.connect(str(file), read_only=True, config=config(paths))
     except duckdb.IOException as error:
         raise DatabaseError(f"The working copy at {file} can't be opened. {error}") from error
     try:

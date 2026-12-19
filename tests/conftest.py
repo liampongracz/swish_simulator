@@ -1,6 +1,7 @@
 """Shared fixtures. Every test runs in the test environment, with a temporary folder as its home."""
 
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,19 @@ from tests.helpers import git
 def _seeded_database_folder(tmp_path_factory: pytest.TempPathFactory) -> None:
     """Give ``helpers.seeded_database`` a folder of this run's own to build its database in once."""
     helpers.seeded_database_folder = tmp_path_factory.mktemp("seeded_database")
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _never_the_real_home_between_tests(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """Keep SWISH_HOME off ~/projects/NBA_SIM for the whole run, and the environment the test one.
+
+    Each test is given a home of its own below. A fixture built once for a whole file runs before
+    that, and without this a swish command it started by mistake would run in dev, in the real home.
+    """
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setenv("SWISH_ENV", "test")
+        monkeypatch.setenv("SWISH_HOME", str(tmp_path_factory.mktemp("between_tests") / "NBA_SIM"))
+        yield
 
 
 @pytest.fixture(autouse=True)

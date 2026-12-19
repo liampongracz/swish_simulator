@@ -21,7 +21,7 @@ fresh copy. A deploy takes a few minutes, nearly all of it the tests.
 | --- | --- | --- |
 | 1. Fetch | `git fetch` in the live copy. The commit is the newest on `origin/main`, or the one `--commit` names if `main` holds it. | Nothing has changed. |
 | 2. Test copy | A clone of that commit in a temporary folder, with its own environment built from `uv.lock`. From here on, the test copy's own code runs the deploy. | Nothing has changed. |
-| 3. Tests | The fast and the slow tests, in the test copy. | Nothing has changed. |
+| 3. Tests | The fast tests, on every core at once, then the slow tests, one at a time, in the test copy. | Nothing has changed. |
 | 4. Rehearsal | The commit's migrations and seed files are applied to a copy of the live database, in a temporary folder. | Nothing has changed. |
 | 5. Hold | The file `~/projects/NBA_SIM/swish_sim_live.hold` is made. While it exists, no live program starts. The deploy then waits for the live programs that are running to end, for two minutes unless `--wait` says otherwise. | The hold is removed. Nothing has changed. |
 | 6. Move | `git checkout` of the commit in the live copy, then `uv sync --locked --no-dev` there. | The live copy is put back at its old commit and let go. |
@@ -37,8 +37,8 @@ started with `SWISH_ENV=live`. The deploy command itself runs in dev and never w
 
 Every message says what state the live copy is in. The common ones:
 
-- **"The tests failed ..., so nothing was changed."** The test output is above the message. Fix the
-  change, merge it and deploy again.
+- **"The fast tests failed ..., so nothing was changed."**, or the slow tests. The test output is above
+  the message. Fix the change, merge it and deploy again.
 - **"... failed on a copy of the live database, so nothing was changed."** A migration works on an empty
   database and not on the real data. The live database was not touched. Fix the migration in a new commit.
 - **"Still running after 120 seconds: ..."** A live program was still at work, such as a long collect

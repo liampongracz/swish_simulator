@@ -54,7 +54,9 @@ from tests.helpers import repo_paths
 from tests.models.test_laid_out import made_up_models
 from tests.simulator.helpers import CONFIG, SEED, library, matchup, stage_1_context, stage_2_context
 
-SMALL = CONFIG.model_copy(update={"block_size": 100, "sims": 300})
+# A small run in every part: the four trial passes before the run each play ``reconcile_sims``
+# games, so at the settings file's 1,000 a run of 300 games would play 4,300.
+SMALL = CONFIG.model_copy(update={"block_size": 100, "sims": 300, "reconcile_sims": 100})
 # The made-up plan as one template: by step and seat.
 TEMPLATE = np.sort(made_up(10).fives[:REGULATION_STEPS, HOME], axis=1)
 STARTERS = np.arange(ON_THE_FLOOR)
