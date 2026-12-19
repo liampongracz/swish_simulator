@@ -39,7 +39,7 @@ from swish.common import (
     SwishError,
     running,
 )
-from swish.db import copy_database
+from swish.db import THREADS_VARIABLE, copy_database
 
 # Set by the start for the test copy it hands over to: the folder the test copy is in.
 STAGE_VARIABLE = "SWISH_DEPLOY_STAGE"
@@ -56,6 +56,9 @@ _NOT_PASSED_ON = (
     "UV_PROJECT_ENVIRONMENT",
     "PYTHONPATH",
     "PYTHONHOME",
+    # A count of threads set for this program isn't the test copy's or the live copy's: the tests
+    # set their own, and the rehearsal and the live copy's commands have every core.
+    THREADS_VARIABLE,
 )
 
 # The live copy's own commands, in the order a deploy runs them once the copy has moved.

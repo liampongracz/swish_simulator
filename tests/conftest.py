@@ -8,6 +8,7 @@ import pytest
 import requests
 
 from swish.common.paths import LIVE_COPY
+from swish.db import THREADS_VARIABLE
 from tests import helpers
 from tests.helpers import git
 
@@ -28,6 +29,19 @@ def _never_the_real_home_between_tests(tmp_path_factory: pytest.TempPathFactory)
     with pytest.MonkeyPatch.context() as monkeypatch:
         monkeypatch.setenv("SWISH_ENV", "test")
         monkeypatch.setenv("SWISH_HOME", str(tmp_path_factory.mktemp("between_tests") / "NBA_SIM"))
+        yield
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _one_database_thread() -> Iterator[None]:
+    """Give DuckDB one thread in every connection swish opens, for the whole run.
+
+    The tests run on every core at once, and DuckDB would start a thread for each core in each
+    worker. A program a test starts is given the variable too. A deploy's rehearsal isn't, though
+    it runs in the test environment: it migrates a copy of the live database and has every core.
+    """
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setenv(THREADS_VARIABLE, "1")
         yield
 
 

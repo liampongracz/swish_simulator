@@ -66,8 +66,14 @@ class _Batch:
     games_added: bool = False
 
 
-# The batch that is open on each database file.
+# The batch that is open on each database file, by the file's resolved path, as the database's own
+# locks are kept in ``swish.db.connection``.
 _BATCHES: dict[Path, _Batch] = {}
+
+
+def _open_batch(paths: Paths) -> _Batch | None:
+    """The batch that is open on this database, if one is."""
+    return _BATCHES.get(paths.database_file.resolve())
 
 
 @contextmanager
@@ -82,13 +88,20 @@ def batch(paths: Paths) -> Iterator[None]:
 
     The block holds the database open, so it holds only rows put in: a ``visit`` of its own inside
     it, to read or to run a command, is refused. A helper outside this file joins the batch by
-    writing through ``writing``. A batch inside a batch is part of the outer one, so a helper that
-    puts in a whole game can be a batch and be called from a fixture that is one too.
+    writing through ``writing``.
+
+    A batch inside a batch is part of the outer one, so a helper that puts in a whole game can be
+    a batch and be called from a fixture that is one too. The inner one is no transaction of its
+    own: there is one transaction, the outer batch's, and nothing is undone where the inner one
+    ends. An error that leaves the outer batch undoes every row of it. An error caught inside the
+    outer batch undoes nothing: the rows put in before it, the inner batch's among them, are kept
+    when the outer one ends. A row the database itself refused ends the transaction, so the
+    statements after it are refused too, and all of it is undone.
     """
-    file = paths.database_file
-    if file in _BATCHES:
+    if _open_batch(paths) is not None:
         yield
         return
+    file = paths.database_file.resolve()
     try:
         with visit(paths) as db, transaction(db):
             opened = _BATCHES[file] = _Batch(db)
@@ -103,7 +116,7 @@ def batch(paths: Paths) -> Iterator[None]:
 def writing(paths: Paths) -> Iterator[duckdb.DuckDBPyConnection]:
     """The connection a helper puts its rows in through: the open batch's, or with no batch open a
     visit of its own, as one transaction."""
-    open_batch = _BATCHES.get(paths.database_file)
+    open_batch = _open_batch(paths)
     if open_batch is not None:
         yield open_batch.db
         return
@@ -169,7 +182,7 @@ def add_game(
                 """,
                 [game_id, team, other, is_home, points, counted, *_FROM],
             )
-    open_batch = _BATCHES.get(paths.database_file)
+    open_batch = _open_batch(paths)
     if open_batch is None:
         schedule_context.build(paths)
     else:

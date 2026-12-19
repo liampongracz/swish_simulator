@@ -1,8 +1,10 @@
 """The batch the feature tests put their rows in with leaves the database as the helpers alone do."""
 
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
+import duckdb
 import pytest
 
 from swish.common import Paths
@@ -81,4 +83,38 @@ def test_a_batch_that_fails_keeps_none_of_its_rows(home: Path) -> None:
     assert rows(paths)["core.games"] == []
     # The database is free again, and the next helper opens it for itself.
     add_game(paths, "0022500601", date(2026, 1, 17), LAKERS, KNICKS)
+    assert len(rows(paths)["core.games"]) == 1
+
+
+def test_an_error_caught_inside_a_batch_keeps_the_rows_put_in_before_it(home: Path) -> None:
+    # An inner batch is no transaction of its own, so nothing is undone where it ends.
+    paths = database(home)
+    with batch(paths):
+        with pytest.raises(RuntimeError, match="stopped"), batch(paths):
+            add_game(paths, "0022500601", date(2026, 1, 17), LAKERS, KNICKS)
+            raise RuntimeError("stopped")
+        add_game(paths, "0022500605", date(2026, 1, 18), LAKERS, CELTICS)
+    assert [row[0] for row in rows(paths)["core.games"]] == ["0022500601", "0022500605"]
+
+
+def test_a_row_the_database_refuses_ends_the_whole_batch(home: Path) -> None:
+    paths = database(home)
+    with pytest.raises(duckdb.Error), batch(paths):
+        add_game(paths, "0022500601", date(2026, 1, 17), LAKERS, KNICKS)
+        with pytest.raises(duckdb.ConstraintException):
+            # The same game again.
+            add_game(paths, "0022500601", date(2026, 1, 17), LAKERS, KNICKS)
+        add_game(paths, "0022500605", date(2026, 1, 18), LAKERS, CELTICS)
+    assert rows(paths)["core.games"] == []
+
+
+def test_a_batch_is_found_by_another_spelling_of_the_same_path(home: Path) -> None:
+    paths = database(home)
+    link = home.with_name("link")
+    link.symlink_to(home, target_is_directory=True)
+    other = replace(paths, home=link)
+    assert other.database_file != paths.database_file
+    with batch(paths):
+        # Through the link the helper joins the open batch. On its own it would be refused a visit.
+        add_game(other, "0022500601", date(2026, 1, 17), LAKERS, KNICKS)
     assert len(rows(paths)["core.games"]) == 1

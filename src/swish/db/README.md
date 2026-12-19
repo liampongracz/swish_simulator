@@ -43,6 +43,9 @@ with visit(runtime.paths) as db:
 - **A visit can't cross environments.** The door opens `paths.database_file` through `paths.writable`, so
   a program in dev can't open the live database.
 - **Timestamps come back in UTC**, as `datetime` values that carry their time zone.
+- **DuckDB uses a thread for each core**, unless `SWISH_DB_THREADS` gives a count. The tests set it to 1,
+  since they run a worker on every core. It is unset in dev and live, and a deploy passes it on to no
+  program it starts.
 - **SQL goes in a `queries.py`** in the component that needs it, never inline.
 
 ## The working copy

@@ -16,7 +16,7 @@ from pathlib import Path
 
 import duckdb
 
-from swish.common import Environment, Paths
+from swish.common import Paths
 from swish.db import queries, visit_log
 from swish.db.errors import DatabaseError
 
@@ -45,17 +45,32 @@ CONFIG: dict[str, str | bool | int | float | list[str]] = {
 }
 
 
-def config(paths: Paths) -> dict[str, str | bool | int | float | list[str]]:
-    """How a connection to this environment's database is set up.
+# Set to a count of threads, DuckDB uses that many in every connection swish opens. The tests set it
+# to 1. Unset, DuckDB uses its own count, one thread for each core.
+THREADS_VARIABLE = "SWISH_DB_THREADS"
 
-    In the test environment DuckDB gets one thread. The tests run on every core at once, one worker
-    for each, and DuckDB would start a thread for each core in every worker: eight workers with
-    eight threads each, taking turns on eight cores. A test's tables are far too small to gain from
-    a second thread. Dev and live keep DuckDB's own count, one thread for each core.
+
+def config() -> dict[str, str | bool | int | float | list[str]]:
+    """How a connection swish opens is set up: ``CONFIG``, with the count of threads if one is set.
+
+    The tests run on every core at once, one worker for each, and DuckDB would start a thread for
+    each core in every worker: eight workers with eight threads each, taking turns on eight cores.
+    A test's tables are far too small to gain from a second thread, so ``tests/conftest.py`` sets
+    the variable to 1 for the whole run.
+
+    The count goes by the variable and not by the test environment, because a deploy rehearses
+    the migrations in the test environment, on a copy of the live database. The rehearsal has
+    every core, as the live copy will.
     """
-    if paths.environment is Environment.TEST:
-        return {**CONFIG, "threads": 1}
-    return CONFIG
+    asked = os.environ.get(THREADS_VARIABLE, "")
+    if not asked:
+        return CONFIG
+    if not asked.isdecimal() or int(asked) < 1:
+        raise DatabaseError(
+            f'{THREADS_VARIABLE} is "{asked}". It is the number of threads DuckDB may use, 1 or more. '
+            "Unset it to let DuckDB use one for each core."
+        )
+    return {**CONFIG, "threads": int(asked)}
 
 
 # Threads of one program take turns here; programs take turns on the lock file.
@@ -139,7 +154,7 @@ def connect(paths: Paths) -> Iterator[duckdb.DuckDBPyConnection]:
             )
         opened = time.monotonic()
         try:
-            connection = duckdb.connect(str(file), config=config(paths))
+            connection = duckdb.connect(str(file), config=config())
         except duckdb.IOException as error:
             raise DatabaseError(
                 f"The database at {file} can't be opened. Another program may have it open without going "

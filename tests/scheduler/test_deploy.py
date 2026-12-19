@@ -6,6 +6,7 @@ uv, pytest and each copy's own swish are stood in for, and the test says how eac
 
 import fcntl
 import json
+import os
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -18,6 +19,7 @@ from swish.common.checkout import read_checkout
 from swish.common.guard import check_start
 from swish.common.paths import LIVE_COPY
 from swish.common.settings import load_settings
+from swish.db import THREADS_VARIABLE
 from swish.scheduler import deploy
 from swish.scheduler.deploy import STAGE_VARIABLE, DeployError, Done, run_command
 from tests.helpers import REPO_ROOT, FakeClock, git, make_paths
@@ -219,6 +221,9 @@ def test_each_program_is_started_for_its_own_copy(
     rehearsal = by_name["rehearsal swish db migrate"]
     assert rehearsal.arguments[0] == str(runtime.paths.checkout / ".venv" / "bin" / "swish")
     assert not Path(rehearsal.env["SWISH_HOME"]).is_relative_to(home)
+    # It has every core, as the live copy will: the tests' one thread for DuckDB isn't passed on.
+    assert os.environ[THREADS_VARIABLE] == "1"
+    assert all(THREADS_VARIABLE not in call.env for call in shell.calls)
 
     sync = by_name["uv sync --locked in the live copy"]
     assert sync.arguments == ("uv", "sync", "--locked", "--no-dev")

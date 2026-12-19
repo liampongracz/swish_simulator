@@ -32,16 +32,22 @@ the first time a job needs it and kept for as long as the program lasts, as `swi
   command's function from when it was built. Every test already worked this way: they replace
   `new_clock`, `new_transport` and the like, which a command looks up as it runs.
 
-## DuckDB has one thread in the test environment
+## DuckDB has one thread in the tests
 
-With the tests on every core, each worker's DuckDB started a thread for every core as well. In the test
-environment a connection is now opened with `threads = 1`, by `swish.db.connection.config`. Dev and
-live are as they were.
+With the tests on every core, each worker's DuckDB started a thread for every core as well. The tests
+now set `SWISH_DB_THREADS` to 1 for the whole run, in `tests/conftest.py`, and every connection swish
+opens is given that many threads by `swish.db.connection.config`. With the variable unset, as it is in
+dev and in live, DuckDB uses its own count.
 
+- **The count goes by a variable the tests set, and not by the test environment.** Phase 1 gave DuckDB
+  one thread wherever `SWISH_ENV` was test. A deploy's rehearsal runs there too, so it migrated the copy
+  of the 2.6 GB live database on one thread. That was fine for the 23 migrations so far, and would have
+  slowed the rehearsal of one that rewrites a large table. The review of phase 1 asked for the gate to
+  move, and now the rehearsal has every core, as the live copy will. A deploy also leaves the variable
+  out of every program it starts.
 - **The working copy's readers get the same setting**, since they read in the same workers.
-- **The deploy's rehearsal runs in the test environment, so it migrates the copy of the live database
-  on one thread.** It applies the same statements and is held to the same result. A migration that
-  rewrites a large table takes longer in the rehearsal than it will in the live copy.
+- **A program a test starts is given the variable**, with the rest of the test's environment.
+- **A count that isn't a whole number of threads, 1 or more, is refused** when the database is opened.
 - **A test's tables are far too small for DuckDB to split between threads**, so no test's answer
   depended on a second thread. The rule that keeps float arithmetic out of the SQL, because DuckDB adds
   in whatever order its threads finish, stands as it was.
@@ -63,6 +69,10 @@ once, in a fixture with `scope="module"`, and each test gets a copy from `copy_o
 - **SWISH_HOME and SWISH_ENV are set for the whole run as well as for each test**, to a temporary
   folder and to test. Without that, a command started by mistake from a fixture of a whole file would
   have run in dev, in the real home folder.
+- **The fixture is called `built`, and only a fixture takes it.** A test that took it and changed it
+  would change it for the tests after it. `tests/test_fixture_rules.py` reads the test files and fails
+  if a test takes `built`, or a fixture takes it and makes no copy with `copy_of`. `test_tune.py`
+  imports `built` beside `paths` from `test_baseline.py` only so that pytest finds it.
 
 ## A small stage 2 run is small in its trial passes too
 
@@ -90,6 +100,12 @@ through the open connection. Some 80 fixtures and helpers that build games are n
   forget.
 - **A batch inside a batch is part of the outer one.** A helper that puts in a whole game is a batch,
   and so is the fixture that calls it eighteen times.
+- **The inner batch is no transaction of its own.** There is one transaction, the outer batch's, and
+  nothing is undone where an inner one ends. An error that leaves the outer batch undoes every row.
+  An error caught inside it undoes nothing, so the rows put in before it are kept. A row the database
+  itself refused ends the transaction, and then all of it is undone.
+- **An open batch is found by the database file's resolved path**, as the database's own locks are in
+  `swish.db.connection`, so a path through a link finds it too.
 - **A batch only puts rows in.** A visit inside one, to read or to run a command, is refused with
   "The database is already open in this program", so a helper that reads between its rows is left as
   it was.
@@ -129,11 +145,20 @@ Phase 2 changes nothing the slow tests run: with phase 1 they took between 2 min
 over three runs.
 
 The deploy's own gain is larger, since it ran the fast tests on one core: before, they were some 50
-minutes of one core's work, and with both phases they are 27. On GitHub the fast tests took 18 min 30 s
-with phase 1, and between 12 and 21 minutes on the commits before it, on runners that differ.
+minutes of one core's work, and with both phases they are 27.
 
-Still to measure on the laptop: `uv run swish deploy --check` from start to end, which tests what is
-on main.
+On GitHub, where a runner has fewer cores and runners differ:
+
+| | Before | Phase 1 | Phase 2 |
+| --- | --- | --- | --- |
+| The fast tests step of `checks.yml` | 20 min 48 s | 18 min 30 s | 9 min 57 s |
+| The whole job | 21 min 34 s | 19 min 16 s | 10 min 30 s |
+
+Before is the last commit on main before phase 1. The three commits before that took between 12 and 21
+minutes for the same step, and earlier in stage 2 it had reached 26 to 30.
+
+Still to measure on the laptop: `uv run swish deploy --check` from start to end, with the time of each
+round, and whether "This takes a few minutes." is still what the deploy should say.
 
 ## Left alone
 
