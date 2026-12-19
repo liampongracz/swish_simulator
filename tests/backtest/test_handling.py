@@ -20,7 +20,7 @@ from swish.backtest.handling import (
 from swish.backtest.lineups import NO_SHARES
 from swish.backtest.tune import settings_to_try
 from swish.common import Paths
-from swish.db import transaction, visit
+from swish.db import visit
 from swish.features import Context, Registry, build_context
 from swish.models import draws, laid_out
 from swish.models.handling import handling_of, leans
@@ -34,6 +34,7 @@ from tests.features.helpers import (
     database,
     eastern,
     repo_registry,
+    writing,
 )
 from tests.features.test_handling import ENDED, TOUCHES
 from tests.features.test_lineups import SECOND_FIVE, TwoFives
@@ -72,7 +73,7 @@ def planted(paths: Paths, season: int = 2025) -> None:
     for stint, five in enumerate(PLAYED, start=1):
         for player, many in PLAYED[five].items():
             tonight.add(stint, player, "missed_fg", many, zone=RIM)
-    with visit(paths) as db, transaction(db):
+    with writing(paths) as db:
         db.execute("UPDATE core.team_games SET possessions = 100")
 
 

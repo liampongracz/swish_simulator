@@ -30,7 +30,7 @@ from swish.features.fits import (
     weights_by_game,
 )
 from swish.features.known import Known, refit_day
-from tests.features.helpers import CELTICS, KNICKS, LAKERS, NUGGETS, add_game, database, eastern
+from tests.features.helpers import CELTICS, KNICKS, LAKERS, NUGGETS, add_game, batch, database, eastern
 
 LEAGUE: Column = ("league",)
 # Both teams' possessions, for a game whose events are loaded.
@@ -62,20 +62,29 @@ def test_a_fit_is_as_of_the_latest_monday_on_or_before_the_cutoff() -> None:
 @pytest.fixture
 def paths(home: Path) -> Paths:
     paths = database(home)
-    # Three seasons back, two back, last season and this one, all with possessions counted.
-    add_game(paths, "0022200001", date(2022, 11, 1), LAKERS, NUGGETS, season=2022, possessions=COUNTED)
-    add_game(paths, "0022300001", date(2023, 11, 1), LAKERS, NUGGETS, season=2023, possessions=COUNTED)
-    add_game(paths, "0022400001", date(2024, 11, 1), LAKERS, NUGGETS, season=2024, possessions=COUNTED)
-    add_game(paths, "0022500001", date(2026, 1, 14), LAKERS, NUGGETS, possessions=COUNTED)
-    # A preseason game, a game whose possessions weren't counted, and one that isn't final.
-    add_game(
-        paths, "0012500001", date(2025, 10, 10), KNICKS, CELTICS, season_type="preseason", possessions=COUNTED
-    )
-    add_game(paths, "0022500002", date(2026, 1, 15), KNICKS, CELTICS)
-    add_game(paths, "0022500003", date(2026, 1, 16), KNICKS, CELTICS, status="postponed", possessions=COUNTED)
-    # Sunday the 18th, and Monday the 19th.
-    add_game(paths, "0022500004", date(2026, 1, 18), KNICKS, CELTICS, periods=5, possessions=COUNTED)
-    add_game(paths, "0022500005", date(2026, 1, 19), KNICKS, CELTICS, possessions=COUNTED)
+    with batch(paths):
+        # Three seasons back, two back, last season and this one, all with possessions counted.
+        add_game(paths, "0022200001", date(2022, 11, 1), LAKERS, NUGGETS, season=2022, possessions=COUNTED)
+        add_game(paths, "0022300001", date(2023, 11, 1), LAKERS, NUGGETS, season=2023, possessions=COUNTED)
+        add_game(paths, "0022400001", date(2024, 11, 1), LAKERS, NUGGETS, season=2024, possessions=COUNTED)
+        add_game(paths, "0022500001", date(2026, 1, 14), LAKERS, NUGGETS, possessions=COUNTED)
+        # A preseason game, a game whose possessions weren't counted, and one that isn't final.
+        add_game(
+            paths,
+            "0012500001",
+            date(2025, 10, 10),
+            KNICKS,
+            CELTICS,
+            season_type="preseason",
+            possessions=COUNTED,
+        )
+        add_game(paths, "0022500002", date(2026, 1, 15), KNICKS, CELTICS)
+        add_game(
+            paths, "0022500003", date(2026, 1, 16), KNICKS, CELTICS, status="postponed", possessions=COUNTED
+        )
+        # Sunday the 18th, and Monday the 19th.
+        add_game(paths, "0022500004", date(2026, 1, 18), KNICKS, CELTICS, periods=5, possessions=COUNTED)
+        add_game(paths, "0022500005", date(2026, 1, 19), KNICKS, CELTICS, possessions=COUNTED)
     return paths
 
 

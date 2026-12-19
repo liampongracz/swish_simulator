@@ -4,7 +4,6 @@ from datetime import date
 from pathlib import Path
 
 import pytest
-from typer.testing import CliRunner
 
 from swish.backtest import Scored, ranges, walk_each
 from swish.backtest.ranges import (
@@ -21,7 +20,6 @@ from swish.backtest.ranges import (
 )
 from swish.backtest.stats import STAT_TARGETS
 from swish.backtest.walk import AFTERNOON, MINUTES, PLAYER_TARGETS
-from swish.cli import app
 from swish.common import Paths
 from swish.db import visit
 from swish.features import Context, build_context, read_registry
@@ -31,8 +29,16 @@ from swish.models.ranges import count_chances, middle
 from tests.backtest.test_baseline import run
 from tests.backtest.test_stats import BOX, NEW, ROSTER
 from tests.backtest.test_walk import add_game
-from tests.features.helpers import LAKERS, NUGGETS, add_box_line, add_roster_spell, eastern, repo_registry
-from tests.helpers import repo_paths
+from tests.features.helpers import (
+    LAKERS,
+    NUGGETS,
+    add_box_line,
+    add_roster_spell,
+    batch,
+    eastern,
+    repo_registry,
+)
+from tests.helpers import seeded_database
 
 MONDAY, WEDNESDAY, SUNDAY = date(2025, 1, 13), date(2025, 1, 15), date(2025, 1, 19)
 MONDAY_GAME, WEDNESDAY_GAME = "0022400501", "0022400503"
@@ -44,30 +50,29 @@ def paths(home: Path) -> Paths:
     """A game of last March, twelve from the 2nd of December on every third day, and one on Monday
     and one on Wednesday of the week walked. Three players a team, each playing 28 minutes and then
     32 by turns, and doing in each what ``BOX`` says of him."""
-    for command in (["doctor"], ["db", "migrate"], ["db", "seed"]):
-        assert CliRunner().invoke(app, command).exit_code == 0
-    paths = repo_paths(home)
-    for team, players in ROSTER.items():
-        for player in players:
-            add_roster_spell(paths, player, team, eastern(date(2023, 10, 1), 12))
-    games = [("0022300900", date(2024, 3, 5))]
-    games += [
-        (f"00224003{place:02d}", date.fromordinal(date(2024, 12, 2).toordinal() + 3 * place))
-        for place in range(12)
-    ]
-    games += [(MONDAY_GAME, MONDAY), (WEDNESDAY_GAME, WEDNESDAY)]
-    for place, (game_id, day) in enumerate(games):
-        add_game(paths, game_id, day, LAKERS, NUGGETS, season=2023 if place == 0 else 2024)
+    paths = seeded_database(home)
+    with batch(paths):
         for team, players in ROSTER.items():
             for player in players:
-                if place == 0 and player in NEW:
-                    continue
-                points, rebounds, assists, threes, steals, blocks, turnovers = BOX[player]
-                add_box_line(
-                    paths, game_id, player, team, 28 if place % 2 else 32,
-                    points=points, rebounds=rebounds, assists=assists, threes=threes, steals=steals,
-                    blocks=blocks, turnovers=turnovers,
-                )  # fmt: skip
+                add_roster_spell(paths, player, team, eastern(date(2023, 10, 1), 12))
+        games = [("0022300900", date(2024, 3, 5))]
+        games += [
+            (f"00224003{place:02d}", date.fromordinal(date(2024, 12, 2).toordinal() + 3 * place))
+            for place in range(12)
+        ]
+        games += [(MONDAY_GAME, MONDAY), (WEDNESDAY_GAME, WEDNESDAY)]
+        for place, (game_id, day) in enumerate(games):
+            add_game(paths, game_id, day, LAKERS, NUGGETS, season=2023 if place == 0 else 2024)
+            for team, players in ROSTER.items():
+                for player in players:
+                    if place == 0 and player in NEW:
+                        continue
+                    points, rebounds, assists, threes, steals, blocks, turnovers = BOX[player]
+                    add_box_line(
+                        paths, game_id, player, team, 28 if place % 2 else 32,
+                        points=points, rebounds=rebounds, assists=assists, threes=threes, steals=steals,
+                        blocks=blocks, turnovers=turnovers,
+                    )  # fmt: skip
     return paths
 
 

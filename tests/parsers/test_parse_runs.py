@@ -11,7 +11,7 @@ from typer.testing import CliRunner
 from swish.cli import app
 from swish.common import Paths
 from swish.parsers import cli, rebuild, standing
-from tests.helpers import FakeClock, repo_paths
+from tests.helpers import FakeClock, seeded_database
 from tests.parsers.helpers import (
     CELTICS_KNICKS,
     GAME_ENDPOINTS,
@@ -57,9 +57,7 @@ def paths(home: Path, monkeypatch: pytest.MonkeyPatch) -> Paths:
     ticks = count(step=45)
     monkeypatch.setattr(cli, "new_now", lambda: NOW)
     monkeypatch.setattr(cli, "stopwatch", lambda: float(next(ticks)))
-    for command in (["doctor"], ["db", "migrate"], ["db", "seed"]):
-        assert CliRunner().invoke(app, command).exit_code == 0
-    return repo_paths(home)
+    return seeded_database(home)
 
 
 def run(*arguments: str, code: int = 0, typed: str | None = None) -> str:

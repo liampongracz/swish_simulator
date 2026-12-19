@@ -36,6 +36,7 @@ from tests.features.helpers import (
     add_player,
     add_player_game,
     add_roster_spell,
+    batch,
     database,
     eastern,
     repo_registry,
@@ -63,32 +64,34 @@ def usual(team_id: int, away: float = 360.0) -> Stretches:
 
 def play(paths: Paths, game_id: str, day: date, away: int, home: int, *, late: float = 360.0) -> None:
     """A finished game in which both teams play their usual night, with its box score."""
-    add_game(paths, game_id, day, away, home, score=(100, 104))
-    add_rotation(paths, game_id, usual(home, late), usual(away, late))
-    for team_id in (home, away):
-        sat = int(4 * (720 - late))
-        for player_id in FIVES[team_id][:3]:
-            add_player_game(paths, game_id, player_id, team_id, seconds=2880)
-        for player_id in FIVES[team_id][3:]:
-            add_player_game(paths, game_id, player_id, team_id, seconds=2880 - sat)
-        for player_id in BENCH[team_id]:
-            add_player_game(paths, game_id, player_id, team_id, seconds=sat, starter=False)
+    with batch(paths):
+        add_game(paths, game_id, day, away, home, score=(100, 104))
+        add_rotation(paths, game_id, usual(home, late), usual(away, late))
+        for team_id in (home, away):
+            sat = int(4 * (720 - late))
+            for player_id in FIVES[team_id][:3]:
+                add_player_game(paths, game_id, player_id, team_id, seconds=2880)
+            for player_id in FIVES[team_id][3:]:
+                add_player_game(paths, game_id, player_id, team_id, seconds=2880 - sat)
+            for player_id in BENCH[team_id]:
+                add_player_game(paths, game_id, player_id, team_id, seconds=sat, starter=False)
 
 
 @pytest.fixture(scope="module")
 def built(tmp_path_factory: pytest.TempPathFactory) -> Paths:
     """Six rounds of the three teams' usual nights and tonight's game, built once for the file."""
     paths = database(tmp_path_factory.mktemp("rotation") / "NBA_SIM")
-    for team_id in FIVES:
-        for player_id in (*FIVES[team_id], *BENCH[team_id]):
-            add_player(paths, player_id)
-            add_roster_spell(paths, player_id, team_id, eastern(date(2025, 10, 1), 12))
-    days = iter(range(2, 20))
-    for place in range(6):
-        for visitor, host in ((LAKERS, NUGGETS), (NUGGETS, CELTICS), (CELTICS, LAKERS)):
-            play(paths, f"00225001{place}{visitor % 10}", date(2026, 1, next(days)), visitor, host)
-    # Tonight the reserves come on a minute later than they have been.
-    play(paths, TONIGHT, DAY, LAKERS, NUGGETS, late=420.0)
+    with batch(paths):
+        for team_id in FIVES:
+            for player_id in (*FIVES[team_id], *BENCH[team_id]):
+                add_player(paths, player_id)
+                add_roster_spell(paths, player_id, team_id, eastern(date(2025, 10, 1), 12))
+        days = iter(range(2, 20))
+        for place in range(6):
+            for visitor, host in ((LAKERS, NUGGETS), (NUGGETS, CELTICS), (CELTICS, LAKERS)):
+                play(paths, f"00225001{place}{visitor % 10}", date(2026, 1, next(days)), visitor, host)
+        # Tonight the reserves come on a minute later than they have been.
+        play(paths, TONIGHT, DAY, LAKERS, NUGGETS, late=420.0)
     return paths
 
 

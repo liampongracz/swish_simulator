@@ -21,6 +21,7 @@ from tests.features.helpers import (
     LAKERS,
     NUGGETS,
     add_game,
+    batch,
     database,
     eastern,
     entry,
@@ -40,10 +41,11 @@ def paths(home: Path) -> Paths:
     """The Lakers at Denver on 20 January, their third game in four nights and the second of a
     back-to-back. Denver has had three days off."""
     paths = database(home)
-    add_game(paths, "0022500590", date(2026, 1, 16), CELTICS, NUGGETS)
-    add_game(paths, "0022500601", date(2026, 1, 17), LAKERS, KNICKS)
-    add_game(paths, "0022500610", date(2026, 1, 19), LAKERS, CELTICS)
-    add_game(paths, GAME, GAME_DAY, LAKERS, NUGGETS, status="scheduled")
+    with batch(paths):
+        add_game(paths, "0022500590", date(2026, 1, 16), CELTICS, NUGGETS)
+        add_game(paths, "0022500601", date(2026, 1, 17), LAKERS, KNICKS)
+        add_game(paths, "0022500610", date(2026, 1, 19), LAKERS, CELTICS)
+        add_game(paths, GAME, GAME_DAY, LAKERS, NUGGETS, status="scheduled")
     return paths
 
 

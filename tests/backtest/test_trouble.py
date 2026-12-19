@@ -27,6 +27,7 @@ from tests.features.helpers import (
     add_player,
     add_player_game,
     add_roster_spell,
+    batch,
     database,
     eastern,
     repo_registry,
@@ -53,42 +54,44 @@ def troubled(team_id: int) -> Stretches:
 def play_in_trouble(paths: Paths, game_id: str, day: date, away: int, home: int) -> None:
     """A finished game in which the home team's first starter picks up his second foul two
     minutes in and sits until the second quarter. Its second starter fouls once and stays on."""
-    add_game(paths, game_id, day, away, home, score=(100, 104))
-    add_rotation(paths, game_id, troubled(home), usual(away))
-    first, second = FIVES[home][:2]
-    add_foul(paths, game_id, 1, home, first, 60.0)
-    add_foul(paths, game_id, 2, home, second, 100.0)
-    add_foul(paths, game_id, 3, home, first, 120.0, kind="shooting")
-    seconds = {
-        home: dict(
-            zip((*FIVES[home], *BENCH[home]), (2310, 2880, 2880, 1800, 1440, 1650, 1440), strict=True)
-        ),
-        away: dict(
-            zip((*FIVES[away], *BENCH[away]), (2880, 2880, 2880, 1440, 1440, 1440, 1440), strict=True)
-        ),
-    }
-    for team_id, played in seconds.items():
-        for player_id, on in played.items():
-            add_player_game(
-                paths, game_id, player_id, team_id, seconds=on, starter=player_id in FIVES[team_id]
-            )
+    with batch(paths):
+        add_game(paths, game_id, day, away, home, score=(100, 104))
+        add_rotation(paths, game_id, troubled(home), usual(away))
+        first, second = FIVES[home][:2]
+        add_foul(paths, game_id, 1, home, first, 60.0)
+        add_foul(paths, game_id, 2, home, second, 100.0)
+        add_foul(paths, game_id, 3, home, first, 120.0, kind="shooting")
+        seconds = {
+            home: dict(
+                zip((*FIVES[home], *BENCH[home]), (2310, 2880, 2880, 1800, 1440, 1650, 1440), strict=True)
+            ),
+            away: dict(
+                zip((*FIVES[away], *BENCH[away]), (2880, 2880, 2880, 1440, 1440, 1440, 1440), strict=True)
+            ),
+        }
+        for team_id, played in seconds.items():
+            for player_id, on in played.items():
+                add_player_game(
+                    paths, game_id, player_id, team_id, seconds=on, starter=player_id in FIVES[team_id]
+                )
 
 
 @pytest.fixture
 def paths(home: Path) -> Paths:
     paths = database(home)
-    for team_id in FIVES:
-        for player_id in (*FIVES[team_id], *BENCH[team_id]):
-            add_player(paths, player_id)
-            add_roster_spell(paths, player_id, team_id, eastern(date(2025, 10, 1), 12))
-    days = iter(range(2, 20))
-    for place in range(6):
-        for visitor, host in ((LAKERS, NUGGETS), (NUGGETS, CELTICS), (CELTICS, LAKERS)):
-            game_id, day = f"00225001{place}{visitor % 10}", date(2026, 1, next(days))
-            if place % 2:
-                play_in_trouble(paths, game_id, day, visitor, host)
-            else:
-                play(paths, game_id, day, visitor, host)
+    with batch(paths):
+        for team_id in FIVES:
+            for player_id in (*FIVES[team_id], *BENCH[team_id]):
+                add_player(paths, player_id)
+                add_roster_spell(paths, player_id, team_id, eastern(date(2025, 10, 1), 12))
+        days = iter(range(2, 20))
+        for place in range(6):
+            for visitor, host in ((LAKERS, NUGGETS), (NUGGETS, CELTICS), (CELTICS, LAKERS)):
+                game_id, day = f"00225001{place}{visitor % 10}", date(2026, 1, next(days))
+                if place % 2:
+                    play_in_trouble(paths, game_id, day, visitor, host)
+                else:
+                    play(paths, game_id, day, visitor, host)
     return paths
 
 

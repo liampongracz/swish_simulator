@@ -5,7 +5,6 @@ from datetime import date
 from pathlib import Path
 
 import pytest
-from typer.testing import CliRunner
 
 from swish.backtest import Scored, absolute_error, compare_by_date, squared_error, walk_each
 from swish.backtest.availability import regulars
@@ -31,7 +30,6 @@ from swish.backtest.walk import (
     results,
     walk,
 )
-from swish.cli import app
 from swish.common import Paths
 from swish.db import visit
 from swish.features import Game, read_registry
@@ -46,11 +44,12 @@ from tests.features.helpers import (
     add_lineup_row,
     add_player_game,
     add_roster_spell,
+    batch,
     eastern,
     repo_registry,
 )
 from tests.features.test_team_strength import settings
-from tests.helpers import repo_paths
+from tests.helpers import seeded_database
 
 # Six players a team. The first five of each start, and the sixth comes off the bench.
 LAKERS_SIX, NUGGETS_SIX = (11, 12, 13, 14, 15, 16), (21, 22, 23, 24, 25, 26)
@@ -64,14 +63,15 @@ OUT, BENCH = "out", "bench"
 def box(paths: Paths, game_id: str, change: dict[int, str]) -> None:
     """A game's box score. Each team's first five start and its sixth comes off the bench, but for
     those in ``change``: ``OUT`` is inactive, ``BENCH`` comes off the bench, and anything else starts."""
-    for team, players in ROSTER.items():
-        for place, player in enumerate(players):
-            what = change.get(player)
-            if what == OUT:
-                add_player_game(paths, game_id, player, team, status="inactive")
-            else:
-                starts = what != BENCH and (what is not None or place < 5)
-                add_player_game(paths, game_id, player, team, starter=starts)
+    with batch(paths):
+        for team, players in ROSTER.items():
+            for place, player in enumerate(players):
+                what = change.get(player)
+                if what == OUT:
+                    add_player_game(paths, game_id, player, team, status="inactive")
+                else:
+                    starts = what != BENCH and (what is not None or place < 5)
+                    add_player_game(paths, game_id, player, team, starter=starts)
 
 
 @pytest.fixture
@@ -85,28 +85,27 @@ def paths(home: Path) -> Paths:
     Wednesday   He is back and starts. Denver's sixth man starts for its fifth starter, who comes off
                 the bench with nothing reported.
     """
-    for command in (["doctor"], ["db", "migrate"], ["db", "seed"]):
-        assert CliRunner().invoke(app, command).exit_code == 0
-    paths = repo_paths(home)
-    for team, players in ROSTER.items():
-        for player in players:
-            add_roster_spell(paths, player, team, eastern(date(2024, 10, 1), 12))
-    stood_in = {FIFTH: OUT, SIXTH: "starts"}
-    for game_id, day, change in (
-        ("0022400440", date(2025, 1, 3), {}),
-        ("0022400450", date(2025, 1, 5), stood_in),
-        ("0022400460", date(2025, 1, 7), {}),
-        ("0022400475", date(2025, 1, 9), {}),
-        (MONDAY_GAME, MONDAY, stood_in),
-        (WEDNESDAY_GAME, WEDNESDAY, {DENVERS_FIFTH: BENCH, DENVERS_SIXTH: "starts"}),
-    ):
-        add_game(paths, game_id, day, LAKERS, NUGGETS)
-        if change is stood_in:
-            for hour, minute in ((9, 30), (16, 30)):
-                add_injury_row(
-                    paths, eastern(day, hour, minute), game_id, LAKERS, "Fifth, Lakers", player_id=FIFTH
-                )
-        box(paths, game_id, change)
+    paths = seeded_database(home)
+    with batch(paths):
+        for team, players in ROSTER.items():
+            for player in players:
+                add_roster_spell(paths, player, team, eastern(date(2024, 10, 1), 12))
+        stood_in = {FIFTH: OUT, SIXTH: "starts"}
+        for game_id, day, change in (
+            ("0022400440", date(2025, 1, 3), {}),
+            ("0022400450", date(2025, 1, 5), stood_in),
+            ("0022400460", date(2025, 1, 7), {}),
+            ("0022400475", date(2025, 1, 9), {}),
+            (MONDAY_GAME, MONDAY, stood_in),
+            (WEDNESDAY_GAME, WEDNESDAY, {DENVERS_FIFTH: BENCH, DENVERS_SIXTH: "starts"}),
+        ):
+            add_game(paths, game_id, day, LAKERS, NUGGETS)
+            if change is stood_in:
+                for hour, minute in ((9, 30), (16, 30)):
+                    add_injury_row(
+                        paths, eastern(day, hour, minute), game_id, LAKERS, "Fifth, Lakers", player_id=FIFTH
+                    )
+            box(paths, game_id, change)
     return paths
 
 

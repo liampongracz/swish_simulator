@@ -23,8 +23,10 @@ from tests.features.helpers import (
     add_injury_row,
     add_player_game,
     add_roster_spell,
+    batch,
     database,
     eastern,
+    writing,
 )
 from tests.features.test_team_strength import settings
 
@@ -42,10 +44,11 @@ K = 2.0
 @pytest.fixture
 def paths(home: Path) -> Paths:
     paths = database(home)
-    add_game(paths, GAME, GAME_DAY, LAKERS, NUGGETS, status="scheduled")
-    for team, players in ROSTER.items():
-        for player in players:
-            add_roster_spell(paths, player, team, eastern(date(2025, 10, 1), 12))
+    with batch(paths):
+        add_game(paths, GAME, GAME_DAY, LAKERS, NUGGETS, status="scheduled")
+        for team, players in ROSTER.items():
+            for player in players:
+                add_roster_spell(paths, player, team, eastern(date(2025, 10, 1), 12))
     return paths
 
 
@@ -61,21 +64,22 @@ def played(paths: Paths, did: dict[int, str], minutes: dict[int, list[float]] | 
     """The five earlier games. ``did`` says, for a player, what he did in each, oldest first: P played,
     C sat by the coach's decision and X was inactive. Everyone else played every game. A player
     played 30 minutes in each game unless ``minutes`` gives his own, one for each game he played."""
-    left = {player: list(mine) for player, mine in (minutes or {}).items()}
-    for place, (game_id, day) in enumerate(EARLIER.items()):
-        add_game(paths, game_id, date(2026, 1, day), LAKERS, NUGGETS)
-        for team, players in ROSTER.items():
-            for player in players:
-                what = did.get(player, "PPPPP")[place]
-                if what == "P":
-                    seconds = round(60 * (left[player].pop(0) if player in left else 30.0))
-                    add_player_game(paths, game_id, player, team, seconds=seconds)
-                elif what == "C":
-                    add_player_game(
-                        paths, game_id, player, team, status="dnp_coach", reason="DNP - Coach's Decision"
-                    )
-                else:
-                    add_player_game(paths, game_id, player, team, status="inactive")
+    with batch(paths):
+        left = {player: list(mine) for player, mine in (minutes or {}).items()}
+        for place, (game_id, day) in enumerate(EARLIER.items()):
+            add_game(paths, game_id, date(2026, 1, day), LAKERS, NUGGETS)
+            for team, players in ROSTER.items():
+                for player in players:
+                    what = did.get(player, "PPPPP")[place]
+                    if what == "P":
+                        seconds = round(60 * (left[player].pop(0) if player in left else 30.0))
+                        add_player_game(paths, game_id, player, team, seconds=seconds)
+                    elif what == "C":
+                        add_player_game(
+                            paths, game_id, player, team, status="dnp_coach", reason="DNP - Coach's Decision"
+                        )
+                    else:
+                        add_player_game(paths, game_id, player, team, status="inactive")
 
 
 def of(context: Context, feature: str, name: str, player_id: int = LEBRON) -> float | None:
@@ -161,7 +165,7 @@ def test_a_player_below_ten_minutes_says_nothing_of_the_ramp(paths: Paths) -> No
 
 def benched(paths: Paths, player_id: int, *game_ids: str) -> None:
     """Have a player come off the bench in some games he played."""
-    with visit(paths) as db:
+    with writing(paths) as db:
         for game_id in game_ids:
             db.execute(
                 "UPDATE core.player_games SET is_starter = FALSE WHERE player_id = ? AND game_id = ?",
@@ -382,15 +386,16 @@ def margin_games(
 ) -> None:
     """The five games, each ending 5 apart but the one of the 13th, which ends 25 apart. Everyone
     plays 30 minutes in each, but for the minutes given for the blowout."""
-    for game_id, day in MARGIN_DAYS.items():
-        score = (100, 125) if day == 13 else (100, 105)
-        add_game(paths, game_id, date(2026, 1, day), LAKERS, NUGGETS, score=score)
-        for team, players in ROSTER.items():
-            for player in players:
-                minutes = minutes_in_the_blowout.get(player, 30) if day == 13 else 30
-                add_player_game(
-                    paths, game_id, player, team, seconds=60 * minutes, starter=player not in reserves
-                )
+    with batch(paths):
+        for game_id, day in MARGIN_DAYS.items():
+            score = (100, 125) if day == 13 else (100, 105)
+            add_game(paths, game_id, date(2026, 1, day), LAKERS, NUGGETS, score=score)
+            for team, players in ROSTER.items():
+                for player in players:
+                    minutes = minutes_in_the_blowout.get(player, 30) if day == 13 else 30
+                    add_player_game(
+                        paths, game_id, player, team, seconds=60 * minutes, starter=player not in reserves
+                    )
 
 
 def test_a_margins_share_is_what_players_of_that_role_and_level_played_in_such_games(paths: Paths) -> None:

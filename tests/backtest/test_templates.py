@@ -5,7 +5,6 @@ from datetime import date
 from pathlib import Path
 
 import pytest
-from typer.testing import CliRunner
 
 from swish.backtest.templates import (
     BLOWOUT,
@@ -18,14 +17,13 @@ from swish.backtest.templates import (
     replaced,
     share_covered,
 )
-from swish.cli import app
 from swish.common import Paths
 from swish.db import visit
 from tests.backtest.test_baseline import run
 from tests.backtest.test_starters import FIFTH, OUT, SIXTH, box
 from tests.backtest.test_walk import add_game
-from tests.features.helpers import LAKERS, NUGGETS
-from tests.helpers import repo_paths
+from tests.features.helpers import LAKERS, NUGGETS, batch
+from tests.helpers import seeded_database
 
 # A night of eight Lakers: five starters, and three reserves who played.
 USUAL = Night(
@@ -110,15 +108,14 @@ def paths(home: Path) -> Paths:
     """Eight games of January 2025 between the Lakers and Denver, six players a team: the first five
     of each start and the sixth comes off the bench. The first game ended 30 apart. In the fifth
     and the eighth the Lakers' fifth starter is inactive and their sixth man starts."""
-    for command in (["doctor"], ["db", "migrate"], ["db", "seed"]):
-        assert CliRunner().invoke(app, command).exit_code == 0
-    paths = repo_paths(home)
-    stood_in = {FIFTH: OUT, SIXTH: "starts"}
-    for place in range(8):
-        game_id = f"00224005{place:02d}"
-        score = (100, 130) if place == 0 else (100, 110)
-        add_game(paths, game_id, date(2025, 1, 3 + 2 * place), LAKERS, NUGGETS, score=score)
-        box(paths, game_id, stood_in if place in (4, 7) else {})
+    paths = seeded_database(home)
+    with batch(paths):
+        stood_in = {FIFTH: OUT, SIXTH: "starts"}
+        for place in range(8):
+            game_id = f"00224005{place:02d}"
+            score = (100, 130) if place == 0 else (100, 110)
+            add_game(paths, game_id, date(2025, 1, 3 + 2 * place), LAKERS, NUGGETS, score=score)
+            box(paths, game_id, stood_in if place in (4, 7) else {})
     return paths
 
 

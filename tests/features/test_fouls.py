@@ -17,7 +17,7 @@ from swish.features.fouls import (
     step_of,
     trouble_table,
 )
-from tests.features.helpers import CELTICS, LAKERS, NUGGETS, add_foul, add_game, database
+from tests.features.helpers import CELTICS, LAKERS, NUGGETS, add_foul, add_game, batch, database
 from tests.features.test_rotations import (
     BOSTON,
     GAME,
@@ -133,14 +133,15 @@ def test_a_cell_is_pulled_toward_its_fouls_and_periods_share() -> None:
 def add_trouble(paths: Paths, game_id: str, day: date) -> None:
     """A game at the Lakers in which 15 picks up his second foul three minutes in and sits until
     the second quarter, and 11 fouls once and stays on."""
-    add_game(paths, game_id, day, CELTICS, LAKERS, score=(100, 110))
-    sat = [(0.0, STARTERS), (200.0, without(STARTERS, 15, SIXTH)), (720.0, STARTERS)]
-    add_rotation(paths, game_id, sat, WHOLE[BOSTON[0]])
-    add_foul(paths, game_id, 1, LAKERS, 15, 40.0)
-    add_foul(paths, game_id, 2, LAKERS, 15, 185.0, kind="shooting")
-    add_foul(paths, game_id, 3, LAKERS, 11, 190.0, kind="charge")
-    add_foul(paths, game_id, 4, LAKERS, 11, 195.0, kind="technical")
-    add_foul(paths, game_id, 5, CELTICS, 31, 1500.0)
+    with batch(paths):
+        add_game(paths, game_id, day, CELTICS, LAKERS, score=(100, 110))
+        sat = [(0.0, STARTERS), (200.0, without(STARTERS, 15, SIXTH)), (720.0, STARTERS)]
+        add_rotation(paths, game_id, sat, WHOLE[BOSTON[0]])
+        add_foul(paths, game_id, 1, LAKERS, 15, 40.0)
+        add_foul(paths, game_id, 2, LAKERS, 15, 185.0, kind="shooting")
+        add_foul(paths, game_id, 3, LAKERS, 11, 190.0, kind="charge")
+        add_foul(paths, game_id, 4, LAKERS, 11, 195.0, kind="technical")
+        add_foul(paths, game_id, 5, CELTICS, 31, 1500.0)
 
 
 def test_foul_trouble_is_the_leagues_as_of_monday(paths: Paths) -> None:

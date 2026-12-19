@@ -32,6 +32,7 @@ from tests.features.helpers import (
     add_player,
     add_roster_spell,
     add_stint,
+    batch,
     database,
     eastern,
     repo_registry,
@@ -658,16 +659,17 @@ def test_familiarity_reads_this_seasons_stints_of_the_two_teams(paths: Paths) ->
 
 def planted(paths: Paths) -> None:
     """A little of everything stage 2 and stage 3 read."""
-    paced_round_robin(paths)
-    end_of_quarters(paths, "0022500520", date(2026, 1, 13), heaves=3)
-    new_year = eastern(date(2026, 1, 1), 9)
-    for team in (LAKERS, NUGGETS):
-        for player in FIVES[team]:
-            add_roster_spell(paths, player, team, new_year)
-            add_player(paths, player, height=78 + player % 10)
-    for defender, attacker in zip(FIVES[NUGGETS], FIVES[LAKERS], strict=True):
-        add_matchup(paths, "0022500500", attacker, defender, 20.0)
-        add_matchup(paths, "0022500500", defender, attacker, 18.0)
+    with batch(paths):
+        paced_round_robin(paths)
+        end_of_quarters(paths, "0022500520", date(2026, 1, 13), heaves=3)
+        new_year = eastern(date(2026, 1, 1), 9)
+        for team in (LAKERS, NUGGETS):
+            for player in FIVES[team]:
+                add_roster_spell(paths, player, team, new_year)
+                add_player(paths, player, height=78 + player % 10)
+        for defender, attacker in zip(FIVES[NUGGETS], FIVES[LAKERS], strict=True):
+            add_matchup(paths, "0022500500", attacker, defender, 20.0)
+            add_matchup(paths, "0022500500", defender, attacker, 18.0)
 
 
 def test_stage_3_leaves_every_stage_2_value_and_table_as_it_was(paths: Paths) -> None:

@@ -42,10 +42,12 @@ from tests.features.helpers import (
     add_override,
     add_player_game,
     add_roster_spell,
+    batch,
     database,
     eastern,
     finish_game,
     repo_registry,
+    writing,
 )
 from tests.features.test_team_strength import settings
 
@@ -63,10 +65,11 @@ EARLIER = {"0022500540": 8, "0022500550": 10, "0022500560": 12}
 @pytest.fixture
 def paths(home: Path) -> Paths:
     paths = database(home)
-    add_game(paths, GAME, GAME_DAY, LAKERS, NUGGETS, status="scheduled")
-    for team, players in ROSTER.items():
-        for player in players:
-            add_roster_spell(paths, player, team, eastern(date(2025, 10, 1), 12))
+    with batch(paths):
+        add_game(paths, GAME, GAME_DAY, LAKERS, NUGGETS, status="scheduled")
+        for team, players in ROSTER.items():
+            for player in players:
+                add_roster_spell(paths, player, team, eastern(date(2025, 10, 1), 12))
     return paths
 
 
@@ -123,14 +126,15 @@ def of(context: Context, name: str, player_id: int = LEBRON, feature: str = "B1"
 def lebron_played(paths: Paths, *minutes: int | None) -> None:
     """The Lakers' earlier games, with the minutes LeBron played in each, oldest first. None is a
     game he dressed for and sat out by the coach's decision."""
-    for (game_id, day), played in zip(EARLIER.items(), minutes, strict=False):
-        add_game(paths, game_id, date(2026, 1, day), LAKERS, CELTICS)
-        if played is None:
-            add_player_game(
-                paths, game_id, LEBRON, LAKERS, status="dnp_coach", reason="DNP - Coach's Decision"
-            )
-        else:
-            add_player_game(paths, game_id, LEBRON, LAKERS, seconds=played * 60)
+    with batch(paths):
+        for (game_id, day), played in zip(EARLIER.items(), minutes, strict=False):
+            add_game(paths, game_id, date(2026, 1, day), LAKERS, CELTICS)
+            if played is None:
+                add_player_game(
+                    paths, game_id, LEBRON, LAKERS, status="dnp_coach", reason="DNP - Coach's Decision"
+                )
+            else:
+                add_player_game(paths, game_id, LEBRON, LAKERS, seconds=played * 60)
 
 
 # B1: recent minutes.
@@ -239,15 +243,16 @@ def test_a_player_started_last_if_he_started_the_last_game_he_entered(paths: Pat
 def started(paths: Paths, *games: tuple[bool | None, bool | None, bool | None], season: int = 2025) -> None:
     """Lakers games, oldest first, with whether LeBron, Austin and Rui each started. False is a game
     he came off the bench in, and None one he was inactive for."""
-    for place, starts in enumerate(games):
-        game_id = f"002{season % 100}00{700 + place}"
-        day = date(2026, 1, DAYS[place]) if season == 2025 else date(season + 1, 3, 1 + place)
-        add_game(paths, game_id, day, LAKERS, CELTICS, season=season)
-        for player, start in zip((LEBRON, AUSTIN, RUI), starts, strict=True):
-            if start is None:
-                add_player_game(paths, game_id, player, LAKERS, status="inactive")
-            else:
-                add_player_game(paths, game_id, player, LAKERS, starter=start)
+    with batch(paths):
+        for place, starts in enumerate(games):
+            game_id = f"002{season % 100}00{700 + place}"
+            day = date(2026, 1, DAYS[place]) if season == 2025 else date(season + 1, 3, 1 + place)
+            add_game(paths, game_id, day, LAKERS, CELTICS, season=season)
+            for player, start in zip((LEBRON, AUSTIN, RUI), starts, strict=True):
+                if start is None:
+                    add_player_game(paths, game_id, player, LAKERS, status="inactive")
+                else:
+                    add_player_game(paths, game_id, player, LAKERS, starter=start)
 
 
 def test_the_share_of_games_started_is_of_the_games_he_entered_with_the_newest_counting_most(
@@ -357,20 +362,23 @@ def lakers_played(
     """Lakers games, oldest first, with the minutes LeBron and Austin played as starters and Rui off
     the bench. None is a game he was inactive for, and ``SAT`` one he dressed for and sat out by the
     coach's decision. Games of 2025-26 are on ``DAYS`` of January, and last season's in March."""
-    for place, minutes in enumerate(games):
-        game_id = f"002{season % 100}00{700 + place}"
-        day = date(2026, 1, DAYS[place]) if season == 2025 else date(season + 1, 3, 1 + place)
-        add_game(paths, game_id, day, LAKERS, CELTICS, season=season)
-        for player, played in zip((LEBRON, AUSTIN, RUI), minutes, strict=True):
-            if played is None:
-                add_player_game(paths, game_id, player, LAKERS, status="inactive")
-            elif played == SAT:
-                add_player_game(
-                    paths, game_id, player, LAKERS, status="dnp_coach", reason="DNP - Coach's Decision"
-                )
-            else:
-                assert isinstance(played, int)
-                add_player_game(paths, game_id, player, LAKERS, seconds=played * 60, starter=player != RUI)
+    with batch(paths):
+        for place, minutes in enumerate(games):
+            game_id = f"002{season % 100}00{700 + place}"
+            day = date(2026, 1, DAYS[place]) if season == 2025 else date(season + 1, 3, 1 + place)
+            add_game(paths, game_id, day, LAKERS, CELTICS, season=season)
+            for player, played in zip((LEBRON, AUSTIN, RUI), minutes, strict=True):
+                if played is None:
+                    add_player_game(paths, game_id, player, LAKERS, status="inactive")
+                elif played == SAT:
+                    add_player_game(
+                        paths, game_id, player, LAKERS, status="dnp_coach", reason="DNP - Coach's Decision"
+                    )
+                else:
+                    assert isinstance(played, int)
+                    add_player_game(
+                        paths, game_id, player, LAKERS, seconds=played * 60, starter=player != RUI
+                    )
 
 
 def shift(context: Context, player_id: int, regular: int) -> float | None:
@@ -510,7 +518,7 @@ def give_counts(
     paths: Paths, player_id: int, *, assists: int, threes: int, rebounds: int, blocks: int
 ) -> None:
     """The counts a player's position is read from, in every game he has played: of 10 shots."""
-    with visit(paths) as db:
+    with writing(paths) as db:
         db.execute(
             "UPDATE core.player_games SET fga = 10, fg3a = ?, ast = ?, oreb = 0, dreb = ?, blk = ? "
             "WHERE player_id = ? AND seconds > 0",
@@ -526,14 +534,15 @@ def position_of(context: Context, player_id: int) -> Position:
 def two_guards_and_a_big(paths: Paths) -> None:
     """LeBron and Austin play like guards and Rui like a big. Two Nuggets, a big and a guard who
     each played 36 minutes of one game, give the league enough players to tell them apart."""
-    add_game(paths, "0022500590", date(2026, 1, 9), NUGGETS, KNICKS)
-    add_player_game(paths, "0022500590", NIKOLA, NUGGETS, seconds=36 * 60)
-    add_player_game(paths, "0022500590", JAMAL, NUGGETS, seconds=36 * 60)
-    give_counts(paths, LEBRON, assists=9, threes=5, rebounds=4, blocks=0)
-    give_counts(paths, AUSTIN, assists=8, threes=6, rebounds=3, blocks=0)
-    give_counts(paths, JAMAL, assists=7, threes=6, rebounds=3, blocks=0)
-    give_counts(paths, RUI, assists=1, threes=0, rebounds=9, blocks=1)
-    give_counts(paths, NIKOLA, assists=3, threes=1, rebounds=14, blocks=3)
+    with batch(paths):
+        add_game(paths, "0022500590", date(2026, 1, 9), NUGGETS, KNICKS)
+        add_player_game(paths, "0022500590", NIKOLA, NUGGETS, seconds=36 * 60)
+        add_player_game(paths, "0022500590", JAMAL, NUGGETS, seconds=36 * 60)
+        give_counts(paths, LEBRON, assists=9, threes=5, rebounds=4, blocks=0)
+        give_counts(paths, AUSTIN, assists=8, threes=6, rebounds=3, blocks=0)
+        give_counts(paths, JAMAL, assists=7, threes=6, rebounds=3, blocks=0)
+        give_counts(paths, RUI, assists=1, threes=0, rebounds=9, blocks=1)
+        give_counts(paths, NIKOLA, assists=3, threes=1, rebounds=14, blocks=3)
 
 
 def test_the_prior_counts_a_teammates_room_by_how_far_he_plays_the_regulars_positions(
@@ -731,10 +740,11 @@ CYCLE, SOMEONE = (20, 25, 30, 35, 40), 501
 
 def cycled(paths: Paths, games: int, first: date = date(2025, 11, 1)) -> None:
     """Games on every other day from ``first``, in which one player's minutes go round ``CYCLE``."""
-    for place in range(games):
-        game_id = f"00225007{place:02d}"
-        add_game(paths, game_id, date.fromordinal(first.toordinal() + 2 * place), CELTICS, KNICKS)
-        add_player_game(paths, game_id, SOMEONE, CELTICS, seconds=CYCLE[place % 5] * 60)
+    with batch(paths):
+        for place in range(games):
+            game_id = f"00225007{place:02d}"
+            add_game(paths, game_id, date.fromordinal(first.toordinal() + 2 * place), CELTICS, KNICKS)
+            add_player_game(paths, game_id, SOMEONE, CELTICS, seconds=CYCLE[place % 5] * 60)
 
 
 def test_a_miss_is_how_far_minutes_fell_from_the_mean_of_the_last_five_games(paths: Paths) -> None:
@@ -808,16 +818,17 @@ DEEP_BENCH = tuple(range(101, 111))
 def deep_games(paths: Paths, *games: tuple[int, tuple[int, ...]]) -> None:
     """Lakers games of January, oldest first, on every other day from the 3rd: the points the game
     ended apart, and which of the last two men entered. Those two dress for every game."""
-    for place, (margin, entered) in enumerate(games):
-        game_id = f"00225008{place:02d}"
-        add_game(paths, game_id, date(2026, 1, 3 + 2 * place), LAKERS, CELTICS, score=(100, 100 + margin))
-        for player in DEEP_BENCH:
-            if player <= 108 or player in entered:
-                add_player_game(paths, game_id, player, LAKERS, seconds=1800 if player <= 108 else 300)
-            else:
-                add_player_game(
-                    paths, game_id, player, LAKERS, status="dnp_coach", reason="DNP - Coach's Decision"
-                )
+    with batch(paths):
+        for place, (margin, entered) in enumerate(games):
+            game_id = f"00225008{place:02d}"
+            add_game(paths, game_id, date(2026, 1, 3 + 2 * place), LAKERS, CELTICS, score=(100, 100 + margin))
+            for player in DEEP_BENCH:
+                if player <= 108 or player in entered:
+                    add_player_game(paths, game_id, player, LAKERS, seconds=1800 if player <= 108 else 300)
+                else:
+                    add_player_game(
+                        paths, game_id, player, LAKERS, status="dnp_coach", reason="DNP - Coach's Decision"
+                    )
 
 
 def test_a_deep_reserve_is_likelier_to_enter_a_game_that_ends_far_apart(paths: Paths) -> None:

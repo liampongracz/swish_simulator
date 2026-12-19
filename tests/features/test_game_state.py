@@ -30,7 +30,7 @@ from swish.features.game_state import (
     per_point_name,
 )
 from swish.features.team_strength import Impact
-from tests.features.helpers import LAKERS, NUGGETS, add_game, add_player_game, add_stint, database
+from tests.features.helpers import LAKERS, NUGGETS, add_game, add_player_game, add_stint, batch, database
 from tests.features.test_player_impact import (
     AFTERNOON,
     ALONE,
@@ -183,31 +183,33 @@ def played(paths: Paths, game_id: str, day: date, home: int, away: int, bands: t
     three bands of the clock. Home five i against away five j leads when i + j is even, and is in
     the band of (i // 2 + j // 2) % 3, so for each five and each band there are as many leads as
     deficits."""
-    add_game(paths, game_id, day, away, home, score=(3960, 3960), possessions=(3600, 3600))
-    seq = 0
-    for i, home_five in enumerate(fives(home)):
-        for j, away_five in enumerate(fives(away)):
-            seq += 1
-            margin = MARGIN if (i + j) % 2 == 0 else -MARGIN
-            band = bands[(i // 2 + j // 2) % 3]
-            moved = round(SLOPES[band] * margin)
-            home_points = LEAGUE + sum(OFFENSE[p] for p in home_five) + sum(DEFENSE[p] for p in away_five)
-            away_points = LEAGUE + sum(OFFENSE[p] for p in away_five) + sum(DEFENSE[p] for p in home_five)
-            add_stint(
-                paths, game_id, seq, home_five, away_five, (100, home_points + EDGE // 2 + moved),
-                (100, away_points - EDGE // 2 - moved), start_seconds=STARTS[band], start_margin=margin,
-            )  # fmt: skip
-    for team_id in (home, away):
-        for player_id in PLAYERS[team_id]:
-            add_player_game(paths, game_id, player_id, team_id, SECONDS[player_id])
+    with batch(paths):
+        add_game(paths, game_id, day, away, home, score=(3960, 3960), possessions=(3600, 3600))
+        seq = 0
+        for i, home_five in enumerate(fives(home)):
+            for j, away_five in enumerate(fives(away)):
+                seq += 1
+                margin = MARGIN if (i + j) % 2 == 0 else -MARGIN
+                band = bands[(i // 2 + j // 2) % 3]
+                moved = round(SLOPES[band] * margin)
+                home_points = LEAGUE + sum(OFFENSE[p] for p in home_five) + sum(DEFENSE[p] for p in away_five)
+                away_points = LEAGUE + sum(OFFENSE[p] for p in away_five) + sum(DEFENSE[p] for p in home_five)
+                add_stint(
+                    paths, game_id, seq, home_five, away_five, (100, home_points + EDGE // 2 + moved),
+                    (100, away_points - EDGE // 2 - moved), start_seconds=STARTS[band], start_margin=margin,
+                )  # fmt: skip
+        for team_id in (home, away):
+            for player_id in PLAYERS[team_id]:
+                add_player_game(paths, game_id, player_id, team_id, SECONDS[player_id])
 
 
 @pytest.fixture
 def paths(home: Path) -> Paths:
     paths = database(home)
-    add_game(paths, GAME, date(2026, 1, 20), LAKERS, NUGGETS, status="scheduled")
-    played(paths, FIRST, date(2026, 1, 5), LAKERS, NUGGETS, (0, 1, 2))
-    played(paths, SECOND, date(2026, 1, 7), NUGGETS, LAKERS, (1, 2, 3))
+    with batch(paths):
+        add_game(paths, GAME, date(2026, 1, 20), LAKERS, NUGGETS, status="scheduled")
+        played(paths, FIRST, date(2026, 1, 5), LAKERS, NUGGETS, (0, 1, 2))
+        played(paths, SECOND, date(2026, 1, 7), NUGGETS, LAKERS, (1, 2, 3))
     return paths
 
 

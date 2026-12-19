@@ -22,6 +22,7 @@ from tests.features.helpers import (
     LAKERS,
     NUGGETS,
     add_game,
+    batch,
     database,
     eastern,
     registry_with,
@@ -83,23 +84,24 @@ def round_robin(
     offense, the opponent's defense, and half the home edge more or less. With ``paced`` the scores
     are left alone and each team has the possessions the two teams' paces make.
     """
-    day = first_day
-    for home in TEAMS:
-        for away in TEAMS:
-            if home == away:
-                continue
-            game_id = f"00{season % 100}{day:%m%d}{home % 100:02d}{away % 100:02d}"
-            if paced:
-                pace = LEAGUE_PACE + PACE[home] + PACE[away]
-                add_game(paths, game_id, day, away, home, season=season, possessions=(pace, pace))
-            else:
-                home_points = LEAGUE + offense[home] + defense[away] + EDGE // 2
-                away_points = LEAGUE + offense[away] + defense[home] - EDGE // 2
-                add_game(
-                    paths, game_id, day, away, home, season=season, score=(away_points, home_points),
-                    possessions=(100, 100),
-                )  # fmt: skip
-            day += timedelta(days=1)
+    with batch(paths):
+        day = first_day
+        for home in TEAMS:
+            for away in TEAMS:
+                if home == away:
+                    continue
+                game_id = f"00{season % 100}{day:%m%d}{home % 100:02d}{away % 100:02d}"
+                if paced:
+                    pace = LEAGUE_PACE + PACE[home] + PACE[away]
+                    add_game(paths, game_id, day, away, home, season=season, possessions=(pace, pace))
+                else:
+                    home_points = LEAGUE + offense[home] + defense[away] + EDGE // 2
+                    away_points = LEAGUE + offense[away] + defense[home] - EDGE // 2
+                    add_game(
+                        paths, game_id, day, away, home, season=season, score=(away_points, home_points),
+                        possessions=(100, 100),
+                    )  # fmt: skip
+                day += timedelta(days=1)
 
 
 @pytest.fixture
@@ -270,17 +272,25 @@ def test_playoff_games_have_a_pace_of_their_own(paths: Paths) -> None:
 def home_games(paths: Paths, first_day: date, *, season: int = 2025) -> None:
     """Every team at home to every other once. The visitor scores 110 on 100 possessions and the home
     team 110 plus the gap in strength, the league's home edge and its arena's own."""
-    day = first_day
-    for home in TEAMS:
-        for away in TEAMS:
-            if home == away:
-                continue
-            points = LEAGUE + STRENGTH[home] - STRENGTH[away] + EDGE + ARENA[home]
-            game_id = f"00{season % 100}{day:%m%d}{home % 100:02d}{away % 100:02d}"
-            add_game(
-                paths, game_id, day, away, home, season=season, score=(LEAGUE, points), possessions=(100, 100)
-            )
-            day += timedelta(days=1)
+    with batch(paths):
+        day = first_day
+        for home in TEAMS:
+            for away in TEAMS:
+                if home == away:
+                    continue
+                points = LEAGUE + STRENGTH[home] - STRENGTH[away] + EDGE + ARENA[home]
+                game_id = f"00{season % 100}{day:%m%d}{home % 100:02d}{away % 100:02d}"
+                add_game(
+                    paths,
+                    game_id,
+                    day,
+                    away,
+                    home,
+                    season=season,
+                    score=(LEAGUE, points),
+                    possessions=(100, 100),
+                )
+                day += timedelta(days=1)
 
 
 def test_the_planted_home_edge_and_an_arenas_own_are_found_when_nothing_pulls_them(paths: Paths) -> None:

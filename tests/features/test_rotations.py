@@ -35,9 +35,11 @@ from tests.features.helpers import (
     add_chance,
     add_game,
     add_player_game,
+    batch,
     database,
     eastern,
     repo_registry,
+    writing,
 )
 
 # Tuesday 20 January 2026: the Lakers at Denver.
@@ -87,7 +89,7 @@ def add_rotation(
     ]
     if overtime:
         rows.append((2880.0, 3180.0, [91, 92, 93, 94, 95], [81, 82, 83, 84, 85]))
-    with visit(paths) as db:
+    with writing(paths) as db:
         for seq, (start, end, home_five, away_five) in enumerate(rows):
             db.execute(
                 """
@@ -308,14 +310,15 @@ def test_a_cell_is_pulled_toward_its_margin_and_that_toward_the_side() -> None:
 def add_blowout(paths: Paths, game_id: str, day: date) -> None:
     """A game at the Lakers that Boston trails by 20 from the possession that begins 1,500 seconds
     in. The Lakers take their starters off for good with 12 minutes left, and Boston never does."""
-    add_game(paths, game_id, day, CELTICS, LAKERS, score=(90, 110))
-    add_rotation(
-        paths, game_id, [(0.0, STARTERS), (1500.0, STARTERS), (2160.0, BENCH)], WHOLE[BOSTON[0]],
-        margins=[(1500.0, 20)],
-    )  # fmt: skip
-    add_chance(paths, game_id, 1, LAKERS, CELTICS, 11, stint=0)
-    add_chance(paths, game_id, 2, LAKERS, CELTICS, 11, stint=0, start_seconds=1500.0, start_margin=20)
-    add_chance(paths, game_id, 3, CELTICS, LAKERS, 31, stint=0, start_seconds=1515.0, start_margin=-20)
+    with batch(paths):
+        add_game(paths, game_id, day, CELTICS, LAKERS, score=(90, 110))
+        add_rotation(
+            paths, game_id, [(0.0, STARTERS), (1500.0, STARTERS), (2160.0, BENCH)], WHOLE[BOSTON[0]],
+            margins=[(1500.0, 20)],
+        )  # fmt: skip
+        add_chance(paths, game_id, 1, LAKERS, CELTICS, 11, stint=0)
+        add_chance(paths, game_id, 2, LAKERS, CELTICS, 11, stint=0, start_seconds=1500.0, start_margin=20)
+        add_chance(paths, game_id, 3, CELTICS, LAKERS, 31, stint=0, start_seconds=1515.0, start_margin=-20)
 
 
 def test_blowout_benching_is_the_leagues_as_of_monday(paths: Paths) -> None:

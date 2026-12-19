@@ -35,7 +35,17 @@ from swish.db import visit
 from swish.features import Game
 from swish.features.known import Known
 from tests.features import helpers
-from tests.features.helpers import CELTICS, KNICKS, LAKERS, NUGGETS, add_roster_spell, database, eastern
+from tests.features.helpers import (
+    CELTICS,
+    KNICKS,
+    LAKERS,
+    NUGGETS,
+    add_roster_spell,
+    batch,
+    database,
+    eastern,
+    writing,
+)
 
 ANT, BEN, CAL = 301, 302, 303
 MONDAY = date(2025, 1, 13)
@@ -54,7 +64,7 @@ def add_line(paths: Paths, game_id: str, player_id: int, team_id: int, minutes: 
     """Put one player's line in a game's box score: his minutes and points, and a count of every
     other kind that is a tenth of his points."""
     other = points // 10
-    with visit(paths) as db:
+    with writing(paths) as db:
         db.execute(
             """
             INSERT INTO core.player_games (
@@ -78,18 +88,19 @@ def paths(home: Path) -> Paths:
     Sunday      Boston 101 at Lakers 111.  Ant 32 and 22.
     """
     paths = database(home)
-    add_game(paths, FIRST_GAME, MONDAY, LAKERS, NUGGETS, score=(100, 110))
-    add_game(paths, "0022500502", date(2025, 1, 14), KNICKS, CELTICS, score=(90, 95))
-    add_game(paths, SECOND_GAME, WEDNESDAY, LAKERS, KNICKS, score=(105, 99))
-    add_game(paths, THIRD_GAME, FRIDAY, NUGGETS, LAKERS, score=(120, 100))
-    add_game(paths, LAST_GAME, SUNDAY, CELTICS, LAKERS, score=(101, 111))
-    for game_id, minutes, points in ((FIRST_GAME, 30, 20), (SECOND_GAME, 34, 26), (THIRD_GAME, 26, 14)):
-        add_line(paths, game_id, ANT, LAKERS, minutes, points)
-    add_line(paths, LAST_GAME, ANT, LAKERS, 32, 22)
-    add_line(paths, FIRST_GAME, BEN, NUGGETS, 36, 30)
-    add_line(paths, THIRD_GAME, BEN, NUGGETS, 40, 40)
-    add_roster_spell(paths, ANT, LAKERS, NEW_YEAR)
-    add_roster_spell(paths, BEN, NUGGETS, NEW_YEAR)
+    with batch(paths):
+        add_game(paths, FIRST_GAME, MONDAY, LAKERS, NUGGETS, score=(100, 110))
+        add_game(paths, "0022500502", date(2025, 1, 14), KNICKS, CELTICS, score=(90, 95))
+        add_game(paths, SECOND_GAME, WEDNESDAY, LAKERS, KNICKS, score=(105, 99))
+        add_game(paths, THIRD_GAME, FRIDAY, NUGGETS, LAKERS, score=(120, 100))
+        add_game(paths, LAST_GAME, SUNDAY, CELTICS, LAKERS, score=(101, 111))
+        for game_id, minutes, points in ((FIRST_GAME, 30, 20), (SECOND_GAME, 34, 26), (THIRD_GAME, 26, 14)):
+            add_line(paths, game_id, ANT, LAKERS, minutes, points)
+        add_line(paths, LAST_GAME, ANT, LAKERS, 32, 22)
+        add_line(paths, FIRST_GAME, BEN, NUGGETS, 36, 30)
+        add_line(paths, THIRD_GAME, BEN, NUGGETS, 40, 40)
+        add_roster_spell(paths, ANT, LAKERS, NEW_YEAR)
+        add_roster_spell(paths, BEN, NUGGETS, NEW_YEAR)
     return paths
 
 

@@ -9,13 +9,11 @@ from datetime import date
 from pathlib import Path
 
 import pytest
-from typer.testing import CliRunner
 
 from swish.backtest import Scored, compare_by_date, log_loss, mean, walk, walk_each
 from swish.backtest.availability import chance_of_playing, league_rate, regulars, steps
 from swish.backtest.scoring import calibration, calibration_by_group, counts_missing
 from swish.backtest.walk import AFTERNOON, AVAILABLE, MORNING, PRE_TIP, results
-from swish.cli import app
 from swish.common import Paths
 from swish.db import visit
 from swish.features import Registry, read_registry
@@ -29,11 +27,12 @@ from tests.features.helpers import (
     add_lineup_row,
     add_player_game,
     add_roster_spell,
+    batch,
     eastern,
     repo_registry,
 )
 from tests.features.test_team_strength import settings
-from tests.helpers import repo_paths
+from tests.helpers import seeded_database
 
 LEBRON, AUSTIN, RUI = 11, 12, 13
 NIKOLA, JAMAL, AARON = 21, 22, 23
@@ -55,10 +54,11 @@ NO_REPORT = round((15 + K * LEAGUE) / (18 + K), 6)
 
 def box(paths: Paths, game_id: str, sat: dict[int, tuple[str, str | None]]) -> None:
     """A game's box score: every rostered player played, but for those in ``sat``."""
-    for team, players in ROSTER.items():
-        for player in players:
-            status, reason = sat.get(player, ("played", None))
-            add_player_game(paths, game_id, player, team, status=status, reason=reason)
+    with batch(paths):
+        for team, players in ROSTER.items():
+            for player in players:
+                status, reason = sat.get(player, ("played", None))
+                add_player_game(paths, game_id, player, team, status=status, reason=reason)
 
 
 @pytest.fixture
@@ -71,46 +71,47 @@ def paths(home: Path) -> Paths:
     Wednesday   Denver at Lakers. No report. Rui dresses and sits hurt, and Aaron sits by the
                 coach's decision.
     """
-    for command in (["doctor"], ["db", "migrate"], ["db", "seed"]):
-        assert CliRunner().invoke(app, command).exit_code == 0
-    paths = repo_paths(home)
-    for team, players in ROSTER.items():
-        for player in players:
-            add_roster_spell(paths, player, team, eastern(date(2024, 10, 1), 12))
+    paths = seeded_database(home)
+    with batch(paths):
+        for team, players in ROSTER.items():
+            for player in players:
+                add_roster_spell(paths, player, team, eastern(date(2024, 10, 1), 12))
 
-    first, second = "0022400460", "0022400475"
-    add_game(paths, first, LEARN_FIRST, LAKERS, NUGGETS)
-    early, late = eastern(LEARN_FIRST, 9, 30), eastern(LEARN_FIRST, 16, 30)
-    add_injury_row(paths, early, first, LAKERS, "James, LeBron", "questionable", player_id=LEBRON)
-    add_injury_row(paths, early, first, LAKERS, "Reaves, Austin", "out", player_id=AUSTIN)
-    add_injury_row(paths, early, first, NUGGETS, "NOT YET SUBMITTED", "not_submitted", reason_category=None)
-    add_injury_row(paths, late, first, LAKERS, "James, LeBron", "available", player_id=LEBRON)
-    add_injury_row(paths, late, first, LAKERS, "Reaves, Austin", "out", player_id=AUSTIN)
-    add_injury_row(paths, late, first, NUGGETS, "Jokic, Nikola", "out", player_id=NIKOLA)
-    box(
-        paths,
-        first,
-        {
-            AUSTIN: ("inactive", None),
-            NIKOLA: ("inactive", None),
-            AARON: ("dnp_coach", "DNP - Coach's Decision"),
-        },
-    )
-    add_game(paths, second, LEARN_SECOND, NUGGETS, LAKERS)
-    box(paths, second, {AUSTIN: ("inactive", None)})
+        first, second = "0022400460", "0022400475"
+        add_game(paths, first, LEARN_FIRST, LAKERS, NUGGETS)
+        early, late = eastern(LEARN_FIRST, 9, 30), eastern(LEARN_FIRST, 16, 30)
+        add_injury_row(paths, early, first, LAKERS, "James, LeBron", "questionable", player_id=LEBRON)
+        add_injury_row(paths, early, first, LAKERS, "Reaves, Austin", "out", player_id=AUSTIN)
+        add_injury_row(
+            paths, early, first, NUGGETS, "NOT YET SUBMITTED", "not_submitted", reason_category=None
+        )
+        add_injury_row(paths, late, first, LAKERS, "James, LeBron", "available", player_id=LEBRON)
+        add_injury_row(paths, late, first, LAKERS, "Reaves, Austin", "out", player_id=AUSTIN)
+        add_injury_row(paths, late, first, NUGGETS, "Jokic, Nikola", "out", player_id=NIKOLA)
+        box(
+            paths,
+            first,
+            {
+                AUSTIN: ("inactive", None),
+                NIKOLA: ("inactive", None),
+                AARON: ("dnp_coach", "DNP - Coach's Decision"),
+            },
+        )
+        add_game(paths, second, LEARN_SECOND, NUGGETS, LAKERS)
+        box(paths, second, {AUSTIN: ("inactive", None)})
 
-    add_game(paths, MONDAY_GAME, MONDAY, LAKERS, NUGGETS)
-    add_injury_row(paths, eastern(MONDAY, 16, 30), MONDAY_GAME, LAKERS, "James, LeBron", player_id=LEBRON)
-    box(paths, MONDAY_GAME, {LEBRON: ("inactive", None)})
-    add_game(paths, WEDNESDAY_GAME, WEDNESDAY, NUGGETS, LAKERS)
-    box(
-        paths,
-        WEDNESDAY_GAME,
-        {
-            RUI: ("dnp_coach", "DNP - Injury/Illness - Left Ankle; Sprain"),
-            AARON: ("dnp_coach", "DNP - Coach's Decision"),
-        },
-    )
+        add_game(paths, MONDAY_GAME, MONDAY, LAKERS, NUGGETS)
+        add_injury_row(paths, eastern(MONDAY, 16, 30), MONDAY_GAME, LAKERS, "James, LeBron", player_id=LEBRON)
+        box(paths, MONDAY_GAME, {LEBRON: ("inactive", None)})
+        add_game(paths, WEDNESDAY_GAME, WEDNESDAY, NUGGETS, LAKERS)
+        box(
+            paths,
+            WEDNESDAY_GAME,
+            {
+                RUI: ("dnp_coach", "DNP - Injury/Illness - Left Ankle; Sprain"),
+                AARON: ("dnp_coach", "DNP - Coach's Decision"),
+            },
+        )
     return paths
 
 

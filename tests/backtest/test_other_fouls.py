@@ -10,7 +10,7 @@ from swish.backtest.other_fouls import CHARGED, DRAWER, FOULS, other_fouls_regis
 from swish.common import Paths
 from swish.db import visit
 from tests.backtest.test_baseline import run
-from tests.features.helpers import LAKERS, NUGGETS, add_roster_spell, database, eastern, repo_registry
+from tests.features.helpers import LAKERS, NUGGETS, add_roster_spell, batch, database, eastern, repo_registry
 from tests.features.test_offense import AUSTIN, LEBRON, NIKOLA, RIM
 from tests.features.test_other_fouls import Fouled, this_season
 
@@ -20,9 +20,10 @@ TONIGHT, DAY = "0022500615", date(2026, 1, 20)
 @pytest.fixture
 def paths(home: Path) -> Paths:
     paths = database(home)
-    for player, team in ((LEBRON, LAKERS), (AUSTIN, LAKERS), (NIKOLA, NUGGETS)):
-        add_roster_spell(paths, player, team, eastern(date(2025, 10, 1), 12))
-    this_season(paths)
+    with batch(paths):
+        for player, team in ((LEBRON, LAKERS), (AUSTIN, LAKERS), (NIKOLA, NUGGETS)):
+            add_roster_spell(paths, player, team, eastern(date(2025, 10, 1), 12))
+        this_season(paths)
     return paths
 
 

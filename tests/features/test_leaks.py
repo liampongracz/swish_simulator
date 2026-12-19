@@ -37,6 +37,7 @@ from tests.features.helpers import (
     add_referee,
     add_roster_spell,
     add_stint,
+    batch,
     database,
     eastern,
     entry,
@@ -44,6 +45,7 @@ from tests.features.helpers import (
     plant_view,
     registry_with,
     repo_registry,
+    writing,
 )
 from tests.helpers import copy_of, repo_paths
 
@@ -57,7 +59,7 @@ STAYS, ARRIVES, LEAVES = 201, 202, 203
 
 def _box_scores(paths: Paths) -> None:
     """Give every finished game's two teams a box score, with points by period."""
-    with visit(paths) as db:
+    with writing(paths) as db:
         db.execute(
             """
             UPDATE core.team_games SET fgm = 40, fga = 88, possessions = 99, period_points = [25, 25, 30, 30]
@@ -79,80 +81,81 @@ def built(tmp_path_factory: pytest.TempPathFactory) -> Paths:
     When a table gets a rule in ``queries.FORGET``, put rows of it here on both sides of the cutoff.
     """
     paths = database(tmp_path_factory.mktemp("leaks") / "NBA_SIM")
-    add_game(paths, "0022500590", date(2026, 1, 16), CELTICS, NUGGETS)
-    add_game(paths, "0022500595", date(2026, 1, 18), KNICKS, NUGGETS, status="postponed")
-    add_game(paths, "0022500610", date(2026, 1, 19), LAKERS, CELTICS)
-    add_game(paths, EARLY_GAME, GAME_DAY, KNICKS, CELTICS, score=(90, 95), tip_hour=13)
-    add_game(paths, GAME, GAME_DAY, LAKERS, NUGGETS, score=(101, 117))
-    add_game(paths, OTHER_GAME, GAME_DAY, CELTICS, KNICKS, tip_hour=20)
-    add_game(paths, "0022500630", date(2026, 1, 22), KNICKS, LAKERS)
-    add_game(paths, "0022500640", date(2026, 1, 23), NUGGETS, CELTICS, status="postponed")
-    add_game(paths, "0022500650", date(2026, 1, 25), LAKERS, KNICKS, status="scheduled")
-    _box_scores(paths)
-    for game_id in ("0022500610", GAME, "0022500630"):
-        add_player_game(paths, game_id, STAYS, LAKERS)
-    add_player_game(paths, "0022500610", LEAVES, LAKERS)
-    # What the cameras counted of the game the night before, and of the game itself.
-    add_player_stat(paths, "0022500610", STAYS, "touches", 60.0)
-    add_player_stat(paths, GAME, STAYS, "touches", 75.0)
-    # A stint of the game the night before, and two of the game itself.
-    add_stint(paths, "0022500610", 1, (1, 2, 3, 4, STAYS), (11, 12, 13, 14, 15))
-    add_stint(paths, GAME, 1, (1, 2, 3, 4, STAYS), (21, 22, 23, 24, 25))
-    add_stint(paths, GAME, 2, (1, 2, 3, 4, STAYS), (21, 22, 23, 24, 26))
-    # A chance of the game the night before, and one in each stint of the game itself.
-    add_chance(paths, "0022500610", 1, LAKERS, CELTICS, STAYS, "made_fg", zone="midrange")
-    add_chance(paths, GAME, 1, LAKERS, NUGGETS, STAYS, "made_fg", zone="midrange")
-    add_chance(paths, GAME, 2, LAKERS, NUGGETS, STAYS, "turnover", turnover_type="live", stint=2)
-    add_player_game(paths, "0022500630", ARRIVES, LAKERS)
-    # A foul of the game the night before, and one of the game itself.
-    add_foul(paths, "0022500610", 1, LAKERS, STAYS, 100.0)
-    add_foul(paths, GAME, 1, LAKERS, STAYS, 100.0)
-    # Who guarded whom in the game the night before, and in the game itself.
-    add_matchup(paths, "0022500610", 11, STAYS, 12.5)
-    add_matchup(paths, GAME, 21, STAYS, 14.0)
+    with batch(paths):
+        add_game(paths, "0022500590", date(2026, 1, 16), CELTICS, NUGGETS)
+        add_game(paths, "0022500595", date(2026, 1, 18), KNICKS, NUGGETS, status="postponed")
+        add_game(paths, "0022500610", date(2026, 1, 19), LAKERS, CELTICS)
+        add_game(paths, EARLY_GAME, GAME_DAY, KNICKS, CELTICS, score=(90, 95), tip_hour=13)
+        add_game(paths, GAME, GAME_DAY, LAKERS, NUGGETS, score=(101, 117))
+        add_game(paths, OTHER_GAME, GAME_DAY, CELTICS, KNICKS, tip_hour=20)
+        add_game(paths, "0022500630", date(2026, 1, 22), KNICKS, LAKERS)
+        add_game(paths, "0022500640", date(2026, 1, 23), NUGGETS, CELTICS, status="postponed")
+        add_game(paths, "0022500650", date(2026, 1, 25), LAKERS, KNICKS, status="scheduled")
+        _box_scores(paths)
+        for game_id in ("0022500610", GAME, "0022500630"):
+            add_player_game(paths, game_id, STAYS, LAKERS)
+        add_player_game(paths, "0022500610", LEAVES, LAKERS)
+        # What the cameras counted of the game the night before, and of the game itself.
+        add_player_stat(paths, "0022500610", STAYS, "touches", 60.0)
+        add_player_stat(paths, GAME, STAYS, "touches", 75.0)
+        # A stint of the game the night before, and two of the game itself.
+        add_stint(paths, "0022500610", 1, (1, 2, 3, 4, STAYS), (11, 12, 13, 14, 15))
+        add_stint(paths, GAME, 1, (1, 2, 3, 4, STAYS), (21, 22, 23, 24, 25))
+        add_stint(paths, GAME, 2, (1, 2, 3, 4, STAYS), (21, 22, 23, 24, 26))
+        # A chance of the game the night before, and one in each stint of the game itself.
+        add_chance(paths, "0022500610", 1, LAKERS, CELTICS, STAYS, "made_fg", zone="midrange")
+        add_chance(paths, GAME, 1, LAKERS, NUGGETS, STAYS, "made_fg", zone="midrange")
+        add_chance(paths, GAME, 2, LAKERS, NUGGETS, STAYS, "turnover", turnover_type="live", stint=2)
+        add_player_game(paths, "0022500630", ARRIVES, LAKERS)
+        # A foul of the game the night before, and one of the game itself.
+        add_foul(paths, "0022500610", 1, LAKERS, STAYS, 100.0)
+        add_foul(paths, GAME, 1, LAKERS, STAYS, 100.0)
+        # Who guarded whom in the game the night before, and in the game itself.
+        add_matchup(paths, "0022500610", 11, STAYS, 12.5)
+        add_matchup(paths, GAME, 21, STAYS, 14.0)
 
-    add_injury_row(paths, CUTOFF - timedelta(minutes=30), GAME, LAKERS, "James, LeBron", "questionable")
-    add_injury_row(paths, CUTOFF, GAME, LAKERS, "James, LeBron", "probable")
-    add_injury_row(paths, CUTOFF + SECOND, GAME, LAKERS, "James, LeBron", "out")
-    add_lineup_row(paths, CUTOFF - timedelta(hours=1), GAME, LAKERS, STAYS)
-    add_lineup_row(paths, CUTOFF + timedelta(hours=2), GAME, LAKERS, STAYS, "confirmed")
-    # The crew as the morning's page had it, and a change to it posted after the cutoff.
-    add_referee(paths, CUTOFF - timedelta(hours=8), GAME, 48, "crew_chief")
-    add_referee(paths, CUTOFF + timedelta(hours=1), GAME, 23, "crew_chief")
+        add_injury_row(paths, CUTOFF - timedelta(minutes=30), GAME, LAKERS, "James, LeBron", "questionable")
+        add_injury_row(paths, CUTOFF, GAME, LAKERS, "James, LeBron", "probable")
+        add_injury_row(paths, CUTOFF + SECOND, GAME, LAKERS, "James, LeBron", "out")
+        add_lineup_row(paths, CUTOFF - timedelta(hours=1), GAME, LAKERS, STAYS)
+        add_lineup_row(paths, CUTOFF + timedelta(hours=2), GAME, LAKERS, STAYS, "confirmed")
+        # The crew as the morning's page had it, and a change to it posted after the cutoff.
+        add_referee(paths, CUTOFF - timedelta(hours=8), GAME, 48, "crew_chief")
+        add_referee(paths, CUTOFF + timedelta(hours=1), GAME, 23, "crew_chief")
 
-    new_year = eastern(date(2026, 1, 1), 9)
-    add_roster_spell(paths, STAYS, LAKERS, new_year)
-    add_roster_spell(paths, ARRIVES, LAKERS, CUTOFF + SECOND)
-    add_roster_spell(paths, LEAVES, LAKERS, new_year, end_known_at=CUTOFF + SECOND)
-    add_roster_spell(paths, LEAVES, KNICKS, eastern(date(2025, 10, 1), 9), end_known_at=new_year)
+        new_year = eastern(date(2026, 1, 1), 9)
+        add_roster_spell(paths, STAYS, LAKERS, new_year)
+        add_roster_spell(paths, ARRIVES, LAKERS, CUTOFF + SECOND)
+        add_roster_spell(paths, LEAVES, LAKERS, new_year, end_known_at=CUTOFF + SECOND)
+        add_roster_spell(paths, LEAVES, KNICKS, eastern(date(2025, 10, 1), 9), end_known_at=new_year)
 
-    # Three manual overrides that last past every reader here. One was entered before the cutoff and
-    # stands, one was entered before it and withdrawn after, and one was entered after.
-    for entered_at, withdrawn_at in (
-        (CUTOFF - SECOND, None),
-        (CUTOFF - SECOND, CUTOFF + SECOND),
-        (CUTOFF + SECOND, None),
-    ):
-        add_override(
-            paths, entered_at, STAYS, 0.0, game_id=GAME,
-            expires_at=MUCH_LATER + timedelta(days=1), withdrawn_at=withdrawn_at,
-        )  # fmt: skip
+        # Three manual overrides that last past every reader here. One was entered before the cutoff and
+        # stands, one was entered before it and withdrawn after, and one was entered after.
+        for entered_at, withdrawn_at in (
+            (CUTOFF - SECOND, None),
+            (CUTOFF - SECOND, CUTOFF + SECOND),
+            (CUTOFF + SECOND, None),
+        ):
+            add_override(
+                paths, entered_at, STAYS, 0.0, game_id=GAME,
+                expires_at=MUCH_LATER + timedelta(days=1), withdrawn_at=withdrawn_at,
+            )  # fmt: skip
 
-    # A rookie on the Lakers, drafted in 2025, and the totals of three seasons. Those of 2023-24 and
-    # 2024-25 were over, with two rookies' among them. Those of 2025-26, his own among them, weren't.
-    add_player(paths, STAYS, pick=5, born=date(2005, 3, 1), draft_year=2025)
-    add_player(paths, 301, pick=3, born=date(2004, 3, 1), draft_year=2024)
-    add_player(paths, 302, born=date(2001, 3, 1))
-    add_player(paths, 303, pick=20, born=date(1998, 3, 1), draft_year=2018)
-    add_player_season(paths, 303, 2023, 2000, age=25, points=900, rebounds=400, assists=300, threes=120)
-    add_player_season(paths, 303, 2024, 2000, age=26, points=950, rebounds=380, assists=310, threes=130)
-    add_player_season(paths, 301, 2024, 1500, age=20, points=600, rebounds=250, assists=150, threes=60)
-    add_player_season(paths, 302, 2024, 600, age=23, points=180, rebounds=90, assists=40, threes=20)
-    add_player_season(paths, 301, 2025, 1800, age=21, points=900, rebounds=300, assists=200, threes=90)
-    add_player_season(paths, STAYS, 2025, 1700, age=20, points=800, rebounds=300, assists=250, threes=80)
+        # A rookie on the Lakers, drafted in 2025, and the totals of three seasons. Those of 2023-24 and
+        # 2024-25 were over, with two rookies' among them. Those of 2025-26, his own among them, weren't.
+        add_player(paths, STAYS, pick=5, born=date(2005, 3, 1), draft_year=2025)
+        add_player(paths, 301, pick=3, born=date(2004, 3, 1), draft_year=2024)
+        add_player(paths, 302, born=date(2001, 3, 1))
+        add_player(paths, 303, pick=20, born=date(1998, 3, 1), draft_year=2018)
+        add_player_season(paths, 303, 2023, 2000, age=25, points=900, rebounds=400, assists=300, threes=120)
+        add_player_season(paths, 303, 2024, 2000, age=26, points=950, rebounds=380, assists=310, threes=130)
+        add_player_season(paths, 301, 2024, 1500, age=20, points=600, rebounds=250, assists=150, threes=60)
+        add_player_season(paths, 302, 2024, 600, age=23, points=180, rebounds=90, assists=40, threes=20)
+        add_player_season(paths, 301, 2025, 1800, age=21, points=900, rebounds=300, assists=200, threes=90)
+        add_player_season(paths, STAYS, 2025, 1700, age=20, points=800, rebounds=300, assists=250, threes=80)
 
-    add_odds_snapshot(paths, 1, GAME, CUTOFF - timedelta(hours=1))
-    add_odds_snapshot(paths, 2, GAME, CUTOFF + timedelta(hours=2))
+        add_odds_snapshot(paths, 1, GAME, CUTOFF - timedelta(hours=1))
+        add_odds_snapshot(paths, 2, GAME, CUTOFF + timedelta(hours=2))
     return paths
 
 

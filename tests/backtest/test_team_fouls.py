@@ -22,7 +22,7 @@ from swish.backtest.team_fouls import (
 from swish.backtest.tendencies import _loss, band_of
 from swish.backtest.tune import settings_to_try
 from swish.common import FeaturesSettings, Paths
-from swish.db import transaction, visit
+from swish.db import visit
 from swish.features import Context, build_context
 from swish.models import against
 from swish.models.draws import offense
@@ -30,7 +30,7 @@ from swish.models.other_fouls import foul_chance, other_fouls_of
 from swish.models.team_fouls import more_other_fouls, more_shooting_fouls, team_fouls
 from tests.backtest.test_baseline import run
 from tests.backtest.test_defense import plant
-from tests.features.helpers import LAKERS, NUGGETS, add_foul, database, eastern, repo_registry
+from tests.features.helpers import LAKERS, NUGGETS, add_foul, database, eastern, repo_registry, writing
 from tests.features.test_offense import AUSTIN, LAKERS_FIVE, LEBRON, NIKOLA, NUGGETS_FIVE
 
 TONIGHT, DAY = "0022500615", date(2026, 1, 20)
@@ -62,7 +62,7 @@ def planted(paths: Paths, season: int = 2025) -> None:
     for number in (1, 2):
         add_foul(paths, tonight, number, NUGGETS, NIKOLA, 30.0 * number, possession=1, stint=1)
     add_foul(paths, tonight, 3, LAKERS, AUSTIN, 90.0, possession=4, stint=1)
-    with visit(paths) as db, transaction(db):
+    with writing(paths) as db:
         db.execute("UPDATE core.team_games SET possessions = 100")
 
 

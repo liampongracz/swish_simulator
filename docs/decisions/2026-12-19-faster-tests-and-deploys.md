@@ -2,9 +2,10 @@
 
 Decided 2026-12-19, from Liam's plan "Speeding up swish deploy without compromising safety". A deploy
 had come to take 30 to 40 minutes on the laptop, nearly all of it the tests, and the checks on GitHub
-about 30. The plan keeps every test and every guard, and has two phases. This note covers the first.
-Each choice below is where the plan left room, or where the code asked for something other than the
-plan's words.
+about 30. The plan keeps every test and every guard, and has two phases. Each choice below is where
+the plan left room, or where the code asked for something other than the plan's words.
+
+The first five sections are phase 1, and the next three are phase 2.
 
 ## The deploy tests in two rounds
 
@@ -70,18 +71,69 @@ settings file's 1,000. Stage 2 makes four trial passes before the run, so each t
 games. `SMALL` now sets `reconcile_sims` to 100. `test_reconcile.py` and `test_anchor.py` keep their
 full counts, since they hold how near the trial passes land.
 
+## The tests' rows go in as a batch
+
+Each helper in `tests/features/helpers.py` opened the database to put in its one row, which takes some
+15 milliseconds for a row that takes a fraction of one. `add_game` then worked out every team's rest
+and travel again, with two more visits. In `tests/features/test_availability.py` the visits were over
+half of the file's time.
+
+`batch(paths)` holds one visit and one transaction for a block, and the helpers inside it write
+through the open connection. Some 80 fixtures and helpers that build games are now batches, and
+`tests/features/test_batch.py` holds that a batch leaves every row as the helpers alone would.
+
+- **The rest and travel are worked out once, when the batch ends.** `schedule_context.build` works every
+  team's row out from the whole schedule each time, so the rows are the same as after a build for each
+  game. `test_a_postponement_not_yet_known_changes_no_feature` still reads the stored rest it expects.
+- **The plan's `rebuild_context` argument to `add_game` isn't there.** A batch holds the database open,
+  so a build inside it would be refused. The batch does the one build itself, which a caller can't
+  forget.
+- **A batch inside a batch is part of the outer one.** A helper that puts in a whole game is a batch,
+  and so is the fixture that calls it eighteen times.
+- **A batch only puts rows in.** A visit inside one, to read or to run a command, is refused with
+  "The database is already open in this program", so a helper that reads between its rows is left as
+  it was.
+- **A helper outside that file joins a batch by writing through `writing(paths)`**, which is the open
+  batch's connection, or a visit and a transaction of its own.
+
+## The fixtures that aren't about the commands start from the seeded database
+
+Seventeen files set their database up by running `swish doctor`, `db migrate` and `db seed` before
+every test. They now call `seeded_database`, which copies a database built once in each worker.
+`tests/test_cli.py`, `tests/db/` and `tests/common/test_doctor.py` still run the three commands, and
+are where they are tested. What the doctor makes beyond the data folders, the settings folder, no
+converted test read.
+
+## The seed files load a file at a time
+
+`load_seeds` ran a statement for each of the 733 rows. It now hands DuckDB a file's rows together with
+`executemany`, which takes about half the time.
+
+- **A refused row is found by loading again, a row at a time.** DuckDB doesn't say which row of a batch
+  it refused, and the transaction is gone by then. So when a batch fails, everything is rolled back and
+  all the files are loaded again the old way, which stops at the row and names its file and line as
+  before. The whole load is done again and not only the file that failed, since a row may be refused
+  for what an earlier file put in.
+- **No table changes when a row is bad**, as before: both passes are one transaction each.
+
 ## What was measured
 
-On a four-core Linux machine, at the commit before and with this phase:
+On a four-core Linux machine, at the commit before, with phase 1 and with both phases:
 
-| | Before | After |
-| --- | --- | --- |
-| The fast tests, `-n auto --dist worksteal` | 16 min 35 s | 12 min 8 s |
-| The slow tests, one at a time | 4 min 48 s | 2 min 31 s |
+| | Before | Phase 1 | Phase 2 |
+| --- | --- | --- | --- |
+| The fast tests, `-n auto --dist worksteal` | 16 min 35 s | 12 min 8 s | 7 min 33 s |
+| The slow tests, one at a time | 4 min 48 s | 2 min 31 s | 3 min 1 s |
 
-The deploy's own gain is larger, since it ran the fast tests on one core: they are some 50 minutes of
-one core's work. Still to measure on the laptop: `uv run swish deploy --check` from start to end, which
-needs this phase on main first.
+Phase 2 changes nothing the slow tests run: with phase 1 they took between 2 min 31 s and 3 min 1 s
+over three runs.
+
+The deploy's own gain is larger, since it ran the fast tests on one core: before, they were some 50
+minutes of one core's work, and with both phases they are 27. On GitHub the fast tests took 18 min 30 s
+with phase 1, and between 12 and 21 minutes on the commits before it, on runners that differ.
+
+Still to measure on the laptop: `uv run swish deploy --check` from start to end, which tests what is
+on main.
 
 ## Left alone
 

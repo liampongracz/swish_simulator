@@ -21,7 +21,7 @@ from swish.backtest.lineups import NEW_TOGETHER, sorted_five
 from swish.backtest.tendencies import band_of
 from swish.backtest.tune import settings_to_try
 from swish.common import Paths
-from swish.db import transaction, visit
+from swish.db import visit
 from swish.features import Context, Registry, build_context
 from swish.features.context import make_value
 from swish.models.lineup_pace import lineup_pace_of, more_seconds
@@ -35,6 +35,7 @@ from tests.features.helpers import (
     database,
     eastern,
     repo_registry,
+    writing,
 )
 from tests.features.test_lineup_pace import Timed
 from tests.features.test_lineups import SECOND_FIVE
@@ -69,7 +70,7 @@ def planted(paths: Paths, season: int = 2025) -> None:
     tonight = Timed(paths, f"002{season % 100}00615", date(year, 1, 20), season=season)
     for team, stint, many, seconds in PLAYED:
         tonight.first(stint, team, many, seconds)
-    with visit(paths) as db, transaction(db):
+    with writing(paths) as db:
         db.execute("UPDATE core.team_games SET possessions = 100")
 
 
