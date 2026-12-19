@@ -29,7 +29,7 @@ from swish.models import against, laid_out
 from swish.models.draws import offense
 from swish.models.lineups import lineups_of, shifts
 from tests.backtest.test_baseline import run
-from tests.features.helpers import LAKERS, NUGGETS, add_roster_spell, database, eastern, repo_registry
+from tests.features.helpers import LAKERS, NUGGETS, add_roster_spell, batch, database, eastern, repo_registry
 from tests.features.test_lineups import SECOND_FIVE, TwoFives, this_season
 from tests.features.test_offense import ABOVE, AUSTIN, LAKERS_FIVE, LEBRON, NEW, NIKOLA, NUGGETS_FIVE, RIM
 from tests.features.test_offense import this_season as a_whole_night
@@ -41,12 +41,13 @@ TONIGHT, DAY = "0022500615", date(2026, 1, 20)
 def paths(home: Path) -> Paths:
     """Three nights of January behind tonight's game, two with the Lakers in two fives."""
     paths = database(home)
-    for player, team in ((LEBRON, LAKERS), (AUSTIN, LAKERS), (NEW, LAKERS), (NIKOLA, NUGGETS)):
-        add_roster_spell(paths, player, team, eastern(date(2025, 10, 1), 12))
-    # A night that gives the league every rate the draws read, free throws and fouls among them.
-    a_whole_night(paths, "0022500520", date(2026, 1, 6))
-    this_season(paths)
-    this_season(paths, "0022500560", date(2026, 1, 10))
+    with batch(paths):
+        for player, team in ((LEBRON, LAKERS), (AUSTIN, LAKERS), (NEW, LAKERS), (NIKOLA, NUGGETS)):
+            add_roster_spell(paths, player, team, eastern(date(2025, 10, 1), 12))
+        # A night that gives the league every rate the draws read, free throws and fouls among them.
+        a_whole_night(paths, "0022500520", date(2026, 1, 6))
+        this_season(paths)
+        this_season(paths, "0022500560", date(2026, 1, 10))
     return paths
 
 

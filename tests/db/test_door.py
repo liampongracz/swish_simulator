@@ -206,6 +206,46 @@ def test_a_view_read_twice_by_one_statement_gives_each_use_its_own_columns(home:
         assert db.execute(EACH_SIDE).fetchall() == RIGHT
 
 
+def threads_of(db: duckdb.DuckDBPyConnection) -> int:
+    [(threads,)] = db.execute("SELECT current_setting('threads')").fetchall()
+    return int(threads)
+
+
+def test_the_tests_give_duckdb_one_thread_and_a_program_without_the_variable_its_own_count(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = repo_paths(home)
+    migrate(paths)
+    copies.refresh_working_copy(paths)
+    # tests/conftest.py sets the variable to 1 for the whole run.
+    with visit(paths) as db:
+        assert threads_of(db) == 1
+    with copies.read_copy(paths) as db:
+        assert threads_of(db) == 1
+    monkeypatch.setenv(connection.THREADS_VARIABLE, "2")
+    with visit(paths) as db:
+        assert threads_of(db) == 2
+    # Without it the count is DuckDB's own, in the test environment too: a deploy's rehearsal runs
+    # there, on a copy of the live database.
+    monkeypatch.delenv(connection.THREADS_VARIABLE)
+    with duckdb.connect() as plain:
+        own = threads_of(plain)
+    with visit(paths) as db:
+        assert threads_of(db) == own
+    assert connection.config() is connection.CONFIG
+
+
+@pytest.mark.parametrize("asked", ["0", "-1", "many", "1.5"])
+def test_a_count_of_threads_that_isnt_a_whole_number_of_them_is_refused(
+    home: Path, monkeypatch: pytest.MonkeyPatch, asked: str
+) -> None:
+    paths = repo_paths(home)
+    migrate(paths)
+    monkeypatch.setenv(connection.THREADS_VARIABLE, asked)
+    with pytest.raises(DatabaseError, match=r"SWISH_DB_THREADS is .* the number of threads"), visit(paths):
+        pass
+
+
 def test_duckdb_still_needs_its_shared_subplan_step_switched_off() -> None:
     """Left to itself, DuckDB 2.0.0 gives the away team the home team's number. When this test fails,
     DuckDB has put that right, and the setting in swish.db.connection.CONFIG can go."""

@@ -35,9 +35,11 @@ from tests.features.helpers import (
     add_player,
     add_player_season,
     add_roster_spell,
+    batch,
     database,
     eastern,
     repo_registry,
+    writing,
 )
 from tests.features.test_team_strength import settings
 
@@ -64,7 +66,7 @@ def line(paths: Paths, game_id: str, player_id: int, minutes: int = 36, like: in
     """One player's line in a game, with the counts his position is read from and his rates are:
     his own of ``BOX``, or another player's."""
     did = BOX[like or player_id]
-    with visit(paths) as db:
+    with writing(paths) as db:
         db.execute(
             """
             INSERT INTO core.player_games (
@@ -83,14 +85,15 @@ def line(paths: Paths, game_id: str, player_id: int, minutes: int = 36, like: in
 def paths(home: Path) -> Paths:
     """Tonight's game, and one earlier game of the season in which the five played."""
     paths = database(home)
-    add_game(paths, GAME, GAME_DAY, LAKERS, NUGGETS, status="scheduled")
-    add_game(paths, EARLIER, date(2026, 1, 8), LAKERS, CELTICS)
-    for player in (*PLAYED, NEW_GUARD, NEW_BIG, NOT_ON_FILE):
-        add_roster_spell(paths, player, LAKERS, eastern(date(2025, 10, 1), 12))
-    for player in PLAYED:
-        line(paths, EARLIER, player)
-    for player, position in ((NEW_GUARD, "G"), (NEW_BIG, "F-C"), (11, "G"), (15, "C")):
-        add_player(paths, player, position=position)
+    with batch(paths):
+        add_game(paths, GAME, GAME_DAY, LAKERS, NUGGETS, status="scheduled")
+        add_game(paths, EARLIER, date(2026, 1, 8), LAKERS, CELTICS)
+        for player in (*PLAYED, NEW_GUARD, NEW_BIG, NOT_ON_FILE):
+            add_roster_spell(paths, player, LAKERS, eastern(date(2025, 10, 1), 12))
+        for player in PLAYED:
+            line(paths, EARLIER, player)
+        for player, position in ((NEW_GUARD, "G"), (NEW_BIG, "F-C"), (11, "G"), (15, "C")):
+            add_player(paths, player, position=position)
     return paths
 
 

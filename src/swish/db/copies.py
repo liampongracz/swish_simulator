@@ -85,7 +85,7 @@ def refresh_working_copy(paths: Paths) -> Path:
         if _wal(temporary).is_file():
             # A program that stopped part way left changes beside the database. A copy opened only
             # for reading can't fold them in, so that is done once here.
-            duckdb.connect(str(temporary), config=config(paths)).close()
+            duckdb.connect(str(temporary), config=config()).close()
             _wal(temporary).unlink(missing_ok=True)
         temporary.replace(target)
     finally:
@@ -112,7 +112,7 @@ def read_copy(paths: Paths) -> Iterator[duckdb.DuckDBPyConnection]:
             "Run `swish db copy` to make one."
         )
     try:
-        connection = duckdb.connect(str(file), read_only=True, config=config(paths))
+        connection = duckdb.connect(str(file), read_only=True, config=config())
     except duckdb.IOException as error:
         raise DatabaseError(f"The working copy at {file} can't be opened. {error}") from error
     try:

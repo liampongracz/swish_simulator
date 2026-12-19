@@ -4,11 +4,14 @@ feature that exists only for one test."""
 import json
 import math
 import tomllib
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
+import duckdb
 import pytest
 
 from swish.common import EASTERN, FeatureSettings, FeaturesSettings, Paths
@@ -55,6 +58,72 @@ def database(home: Path) -> Paths:
     return seeded_database(home)
 
 
+@dataclass
+class _Batch:
+    """A batch that is open: the connection its rows go through, and whether a game is among them."""
+
+    db: duckdb.DuckDBPyConnection
+    games_added: bool = False
+
+
+# The batch that is open on each database file, by the file's resolved path, as the database's own
+# locks are kept in ``swish.db.connection``.
+_BATCHES: dict[Path, _Batch] = {}
+
+
+def _open_batch(paths: Paths) -> _Batch | None:
+    """The batch that is open on this database, if one is."""
+    return _BATCHES.get(paths.database_file.resolve())
+
+
+@contextmanager
+def batch(paths: Paths) -> Iterator[None]:
+    """Put the rows of the block in with one visit to the database, as one transaction.
+
+    On its own each helper below opens the database for its one row, which takes far longer than
+    the row does: a fixture with a season of made-up games spends nearly all its time opening and
+    closing. Inside the block the helpers write through one open connection, and the rest and
+    travel that ``add_game`` gives each team are worked out once, when the block ends, from all
+    the games together. The database is then as it would be with no batch.
+
+    The block holds the database open, so it holds only rows put in: a ``visit`` of its own inside
+    it, to read or to run a command, is refused. A helper outside this file joins the batch by
+    writing through ``writing``.
+
+    A batch inside a batch is part of the outer one, so a helper that puts in a whole game can be
+    a batch and be called from a fixture that is one too. The inner one is no transaction of its
+    own: there is one transaction, the outer batch's, and nothing is undone where the inner one
+    ends. An error that leaves the outer batch undoes every row of it. An error caught inside the
+    outer batch undoes nothing: the rows put in before it, the inner batch's among them, are kept
+    when the outer one ends. A row the database itself refused ends the transaction, so the
+    statements after it are refused too, and all of it is undone.
+    """
+    if _open_batch(paths) is not None:
+        yield
+        return
+    file = paths.database_file.resolve()
+    try:
+        with visit(paths) as db, transaction(db):
+            opened = _BATCHES[file] = _Batch(db)
+            yield
+    finally:
+        _BATCHES.pop(file, None)
+    if opened.games_added:
+        schedule_context.build(paths)
+
+
+@contextmanager
+def writing(paths: Paths) -> Iterator[duckdb.DuckDBPyConnection]:
+    """The connection a helper puts its rows in through: the open batch's, or with no batch open a
+    visit of its own, as one transaction."""
+    open_batch = _open_batch(paths)
+    if open_batch is not None:
+        yield open_batch.db
+        return
+    with visit(paths) as db, transaction(db):
+        yield db
+
+
 def repo_registry() -> FeaturesSettings:
     """The repository's own registry file."""
     return FeaturesSettings.model_validate(
@@ -86,7 +155,7 @@ def add_game(
     away_score, home_score = score if score and is_final else (None, None)
     away_possessions, home_possessions = possessions if possessions and is_final else (None, None)
     load_status = "none" if not is_final else "full" if possessions else "box_only"
-    with visit(paths) as db, transaction(db):
+    with writing(paths) as db:
         db.execute(
             """
             INSERT INTO core.games (
@@ -113,7 +182,11 @@ def add_game(
                 """,
                 [game_id, team, other, is_home, points, counted, *_FROM],
             )
-    schedule_context.build(paths)
+    open_batch = _open_batch(paths)
+    if open_batch is None:
+        schedule_context.build(paths)
+    else:
+        open_batch.games_added = True
 
 
 def finish_game(
@@ -128,7 +201,7 @@ def finish_game(
     database holds that game's result too."""
     away_score, home_score = score
     away_possessions, home_possessions = possessions or (None, None)
-    with visit(paths) as db, transaction(db):
+    with writing(paths) as db:
         db.execute(
             """
             UPDATE core.games
@@ -162,7 +235,7 @@ def add_player_game(
     with the box score's comment as its reason where there was one, and no time or points. One who
     played started, unless ``starter`` says he came off the bench."""
     played = status == "played"
-    with visit(paths) as db:
+    with writing(paths) as db:
         db.execute(
             """
             INSERT INTO core.player_games (
@@ -179,7 +252,7 @@ def add_player_game(
 
 def set_free_throws(paths: Paths, game_id: str, player_id: int, made: int, taken: int) -> None:
     """Give one player's line in a game's box score its free throws made and taken."""
-    with visit(paths) as db:
+    with writing(paths) as db:
         db.execute(
             "UPDATE core.player_games SET ftm = ?, fta = ? WHERE game_id = ? AND player_id = ?",
             [made, taken, game_id, player_id],
@@ -208,7 +281,7 @@ def add_box_line(
     statistics are made of. His rebounds are all defensive. With no turnovers the box score lacks
     that count, and it says how his points were made only where his field goals, his threes among
     them, and his free throws are given."""
-    with visit(paths) as db:
+    with writing(paths) as db:
         db.execute(
             """
             INSERT INTO core.player_games (
@@ -228,7 +301,7 @@ def add_player_stat(
 ) -> None:
     """Put one number of a player's tracking or hustle box score in the database, such as his
     touches in a game."""
-    with visit(paths) as db:
+    with writing(paths) as db:
         db.execute(
             """
             INSERT INTO core.player_game_stats (
@@ -255,7 +328,7 @@ def add_player(
     """Put one player on file, with the overall pick and year of his draft, his birth date, his
     height and wingspan in inches and weight in pounds, and his listed position. With no pick he is
     undrafted."""
-    with visit(paths) as db:
+    with writing(paths) as db:
         db.execute(
             """
             INSERT INTO ref.players (
@@ -292,7 +365,7 @@ def add_player_season(
         "pts": points, "oreb": 0, "dreb": rebounds, "ast": assists, "fg3m": threes, "stl": steals,
         "blk": blocks, "tov": turnovers,
     }  # fmt: skip
-    with visit(paths) as db:
+    with writing(paths) as db:
         db.execute(
             """
             INSERT INTO ref.player_seasons (
@@ -319,7 +392,7 @@ def add_stint(
     """Put one stint of a game in the database, as the stint builder would. ``home`` and ``away`` are
     each team's possessions in it and the points of those possessions."""
     home_five, away_five = sorted(home_five), sorted(away_five)
-    with visit(paths) as db:
+    with writing(paths) as db:
         db.execute(
             """
             INSERT INTO core.stints (
@@ -383,7 +456,7 @@ def add_chance(
     is_three = shot_value == 3 if shot_value is not None else zone is not None and zone.endswith("three")
     shot_value = (3 if is_three else 2) if is_shot or is_shooting_foul else None
     possession = f"{game_id}-{seq:03d}"
-    with visit(paths) as db:
+    with writing(paths) as db:
         db.execute(
             """
             INSERT INTO core.possessions (
@@ -445,7 +518,7 @@ def add_foul(
     if period is None:
         period = min(max(math.ceil(elapsed_seconds / 720.0), 1), 4)
     period_ends = 720.0 * period if period <= 4 else 2880.0 + 300.0 * (period - 4)
-    with visit(paths) as db:
+    with writing(paths) as db:
         db.execute(
             """
             INSERT INTO core.events (
@@ -475,7 +548,7 @@ def add_matchup(
     """Put one row of a game's matchup box score in the database: how many possessions, and how
     many seconds, one defender guarded one player on offense. With no seconds given, a possession
     is counted as 12 of them."""
-    with visit(paths) as db:
+    with writing(paths) as db:
         db.execute(
             """
             INSERT INTO core.player_matchups (
@@ -503,7 +576,7 @@ def add_injury_row(
 ) -> None:
     """Put one row of one injury report in the database. A row has a player's ID once his name has
     been matched, and the row of a team that hasn't filed is ``status="not_submitted"``."""
-    with visit(paths) as db:
+    with writing(paths) as db:
         db.execute(
             """
             INSERT INTO pregame.injury_reports (
@@ -527,7 +600,7 @@ def add_roster_spell(
     dates are the Eastern days of the two times."""
     start = known_at.astimezone(EASTERN).date()
     end = end_known_at.astimezone(EASTERN).date() if end_known_at is not None else None
-    with visit(paths) as db:
+    with writing(paths) as db:
         db.execute(
             """
             INSERT INTO ref.rosters (
@@ -563,7 +636,7 @@ def add_lineup_row(
 ) -> None:
     """Put one player of one version of a team's posted lineup in the database: one of its five,
     unless ``starter`` says otherwise, with what its active list says of him where it has one."""
-    with visit(paths) as db:
+    with writing(paths) as db:
         db.execute(
             """
             INSERT INTO pregame.lineups (
@@ -588,7 +661,7 @@ def add_referee(
     """Put one official of one version of a game's crew in the database, as the referee page had
     him. One the page named before his first game has no ID, and a crew copied from the box score
     is ``backfill`` and has no roles."""
-    with visit(paths) as db:
+    with writing(paths) as db:
         db.execute(
             """
             INSERT INTO pregame.referee_assignments (
@@ -614,7 +687,7 @@ def add_override(
 ) -> int:
     """Save one manual override as the UI's form would, and give its ID. With no expiry it lasts a
     day from when it was entered."""
-    with visit(paths) as db, transaction(db):
+    with writing(paths) as db:
         [(override_id,)] = db.execute(
             "SELECT coalesce(max(override_id), 0) + 1 FROM model.overrides"
         ).fetchall()
@@ -635,7 +708,7 @@ def add_override(
 
 def add_odds_snapshot(paths: Paths, snapshot_id: int, game_id: str, at: datetime) -> None:
     """Put one pull of one game's odds in the database, with one price in it."""
-    with visit(paths) as db, transaction(db):
+    with writing(paths) as db:
         db.execute(
             """
             INSERT INTO market.odds_snapshots (

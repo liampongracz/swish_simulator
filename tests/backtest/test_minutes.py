@@ -4,7 +4,6 @@ from datetime import date
 from pathlib import Path
 
 import pytest
-from typer.testing import CliRunner
 
 from swish.backtest import Scored, absolute_error, compare_by_date, mean, signed_error, walk_each
 from swish.backtest import baseline as baseline_module
@@ -19,7 +18,6 @@ from swish.backtest.baseline import (
 )
 from swish.backtest.references import last_five, season_average
 from swish.backtest.walk import AFTERNOON, MINUTES, Projector, Walked
-from swish.cli import app
 from swish.common import FeatureSettings, Paths
 from swish.db import visit
 from swish.features import Registry, build_context, read_registry
@@ -32,10 +30,11 @@ from tests.features.helpers import (
     add_injury_row,
     add_player_game,
     add_roster_spell,
+    batch,
     eastern,
     repo_registry,
 )
-from tests.helpers import repo_paths
+from tests.helpers import seeded_database
 
 LEBRON, AUSTIN, RUI = 11, 12, 13
 NIKOLA, JAMAL, AARON = 21, 22, 23
@@ -58,27 +57,26 @@ PLAYED: dict[int, tuple[int | None, ...]] = {
 def paths(home: Path) -> Paths:
     """Two weeks of the 2024-25 season, three players a team: two games the week before, and one on
     Monday and one on Wednesday of the week walked."""
-    for command in (["doctor"], ["db", "migrate"], ["db", "seed"]):
-        assert CliRunner().invoke(app, command).exit_code == 0
-    paths = repo_paths(home)
-    for team, players in ROSTER.items():
-        for player in players:
-            add_roster_spell(paths, player, team, eastern(date(2024, 10, 1), 12))
-    games = (
-        ("0022400460", date(2025, 1, 7)),
-        ("0022400475", date(2025, 1, 9)),
-        (MONDAY_GAME, MONDAY),
-        (WEDNESDAY_GAME, WEDNESDAY),
-    )
-    for place, (game_id, day) in enumerate(games):
-        add_game(paths, game_id, day, LAKERS, NUGGETS)
+    paths = seeded_database(home)
+    with batch(paths):
         for team, players in ROSTER.items():
             for player in players:
-                minutes = PLAYED[player][place]
-                if minutes is None:
-                    add_player_game(paths, game_id, player, team, status="inactive")
-                else:
-                    add_player_game(paths, game_id, player, team, seconds=minutes * 60)
+                add_roster_spell(paths, player, team, eastern(date(2024, 10, 1), 12))
+        games = (
+            ("0022400460", date(2025, 1, 7)),
+            ("0022400475", date(2025, 1, 9)),
+            (MONDAY_GAME, MONDAY),
+            (WEDNESDAY_GAME, WEDNESDAY),
+        )
+        for place, (game_id, day) in enumerate(games):
+            add_game(paths, game_id, day, LAKERS, NUGGETS)
+            for team, players in ROSTER.items():
+                for player in players:
+                    minutes = PLAYED[player][place]
+                    if minutes is None:
+                        add_player_game(paths, game_id, player, team, status="inactive")
+                    else:
+                        add_player_game(paths, game_id, player, team, seconds=minutes * 60)
     return paths
 
 

@@ -10,7 +10,7 @@ from swish.common import Paths
 from swish.db import visit
 from swish.features import Context, build_context, read_registry
 from swish.features.swings import Spread, spread_of
-from tests.features.helpers import LAKERS, NUGGETS, add_game, add_roster_spell, database, eastern
+from tests.features.helpers import LAKERS, NUGGETS, add_game, add_roster_spell, batch, database, eastern
 from tests.features.test_offense import (
     AFTERNOON,
     AUSTIN,
@@ -34,9 +34,10 @@ K, ACCURACY_K = 4.0, 6.0
 @pytest.fixture
 def paths(home: Path) -> Paths:
     paths = database(home)
-    add_game(paths, GAME, GAME_DAY, LAKERS, NUGGETS, status="scheduled")
-    for player, team in ((LEBRON, LAKERS), (AUSTIN, LAKERS), (NEW, LAKERS), (NIKOLA, NUGGETS)):
-        add_roster_spell(paths, player, team, eastern(date(2025, 10, 1), 12))
+    with batch(paths):
+        add_game(paths, GAME, GAME_DAY, LAKERS, NUGGETS, status="scheduled")
+        for player, team in ((LEBRON, LAKERS), (AUSTIN, LAKERS), (NEW, LAKERS), (NIKOLA, NUGGETS)):
+            add_roster_spell(paths, player, team, eastern(date(2025, 10, 1), 12))
     return paths
 
 

@@ -9,7 +9,7 @@ from swish.common import Paths
 from swish.db import visit
 from swish.features import Context, build_context, fits, read_registry
 from swish.features.sizes import HEIGHT, SIZED, size_effect_of, usual_strength_of
-from tests.features.helpers import CELTICS, LAKERS, NUGGETS, add_player, add_roster_spell, eastern
+from tests.features.helpers import CELTICS, LAKERS, NUGGETS, add_player, add_roster_spell, batch, eastern
 from tests.features.test_team_strength import settings
 from tests.features.test_tendencies import AFTERNOON, FIVES, GAME, Played
 from tests.features.test_tendencies import paths as paths
@@ -42,13 +42,14 @@ def build(paths: Paths, **changes: float | None) -> Context:
 
 
 def on_file(paths: Paths) -> None:
-    for team, five in FIVES.items():
-        for player in five:
-            if player in ON_FILE:
-                add_player(paths, player, height=INCHES[team])
-    add_roster_spell(paths, FIVES[LAKERS][0], LAKERS, eastern(date(2025, 10, 1), 12))
-    add_roster_spell(paths, FIVES[NUGGETS][0], NUGGETS, eastern(date(2025, 10, 1), 12))
-    add_roster_spell(paths, UNKNOWN, LAKERS, eastern(date(2025, 10, 1), 12))
+    with batch(paths):
+        for team, five in FIVES.items():
+            for player in five:
+                if player in ON_FILE:
+                    add_player(paths, player, height=INCHES[team])
+        add_roster_spell(paths, FIVES[LAKERS][0], LAKERS, eastern(date(2025, 10, 1), 12))
+        add_roster_spell(paths, FIVES[NUGGETS][0], NUGGETS, eastern(date(2025, 10, 1), 12))
+        add_roster_spell(paths, UNKNOWN, LAKERS, eastern(date(2025, 10, 1), 12))
 
 
 def round_robin(paths: Paths) -> None:

@@ -27,7 +27,7 @@ from tests.features.helpers import (
     registry_with,
     repo_registry,
 )
-from tests.helpers import repo_paths
+from tests.helpers import seeded_database
 
 NOW = datetime(2026, 12, 5, 15, tzinfo=UTC)
 GAME = "0022500615"
@@ -38,9 +38,7 @@ def paths(home: Path, monkeypatch: pytest.MonkeyPatch) -> Paths:
     """A database as `swish db migrate` and `swish db seed` leave it, with the Lakers at Denver on 20
     January 2026 after games on the 17th and the 19th."""
     monkeypatch.setattr(cli, "new_now", lambda: NOW)
-    for command in (["doctor"], ["db", "migrate"], ["db", "seed"]):
-        assert CliRunner().invoke(app, command).exit_code == 0
-    paths = repo_paths(home)
+    paths = seeded_database(home)
     add_game(paths, "0022500601", date(2026, 1, 17), LAKERS, KNICKS)
     add_game(paths, "0022500610", date(2026, 1, 19), LAKERS, CELTICS)
     add_game(paths, GAME, date(2026, 1, 20), LAKERS, NUGGETS, status="scheduled")

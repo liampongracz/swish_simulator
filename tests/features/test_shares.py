@@ -18,7 +18,7 @@ from swish.features.shares import (
     assisted_share_of,
     block_rate_of,
 )
-from tests.features.helpers import LAKERS, NUGGETS, add_game, add_roster_spell, database, eastern
+from tests.features.helpers import LAKERS, NUGGETS, add_game, add_roster_spell, batch, database, eastern
 from tests.features.test_offense import (
     ABOVE,
     AFTERNOON,
@@ -47,9 +47,10 @@ ALIKE = {"half_life_games": None, "k": K, "prior_k": PRIOR_K}
 @pytest.fixture
 def paths(home: Path) -> Paths:
     paths = database(home)
-    add_game(paths, GAME, GAME_DAY, LAKERS, NUGGETS, status="scheduled")
-    for player, team in ((LEBRON, LAKERS), (AUSTIN, LAKERS), (NEW, LAKERS), (NIKOLA, NUGGETS)):
-        add_roster_spell(paths, player, team, eastern(date(2025, 10, 1), 12))
+    with batch(paths):
+        add_game(paths, GAME, GAME_DAY, LAKERS, NUGGETS, status="scheduled")
+        for player, team in ((LEBRON, LAKERS), (AUSTIN, LAKERS), (NEW, LAKERS), (NIKOLA, NUGGETS)):
+            add_roster_spell(paths, player, team, eastern(date(2025, 10, 1), 12))
     return paths
 
 

@@ -26,6 +26,7 @@ from tests.features.helpers import (
     add_player_game,
     add_roster_spell,
     add_stint,
+    batch,
     database,
     eastern,
     finish_game,
@@ -85,33 +86,35 @@ def played(
     100 possessions each way. A team's points in a stint are the league's average, its five's
     offense, the other five's defense, and half the home edge more or less. Each player has a line
     in the box score, but for those in ``sits``."""
-    add_game(paths, game_id, day, away, home, score=(3960, 3960), possessions=(3600, 3600), **game)  # type: ignore[arg-type]
-    seq = 0
-    for home_five in fives(home):
-        for away_five in fives(away):
-            seq += 1
-            home_points = LEAGUE + sum(OFFENSE[p] for p in home_five) + sum(DEFENSE[p] for p in away_five)
-            away_points = LEAGUE + sum(OFFENSE[p] for p in away_five) + sum(DEFENSE[p] for p in home_five)
-            add_stint(
-                paths, game_id, seq, home_five, away_five, (100, home_points + EDGE // 2),
-                (100, away_points - EDGE // 2),
-            )  # fmt: skip
-    for team_id in (home, away):
-        for player_id in PLAYERS[team_id]:
-            if player_id not in sits:
-                add_player_game(paths, game_id, player_id, team_id, SECONDS[player_id])
+    with batch(paths):
+        add_game(paths, game_id, day, away, home, score=(3960, 3960), possessions=(3600, 3600), **game)  # type: ignore[arg-type]
+        seq = 0
+        for home_five in fives(home):
+            for away_five in fives(away):
+                seq += 1
+                home_points = LEAGUE + sum(OFFENSE[p] for p in home_five) + sum(DEFENSE[p] for p in away_five)
+                away_points = LEAGUE + sum(OFFENSE[p] for p in away_five) + sum(DEFENSE[p] for p in home_five)
+                add_stint(
+                    paths, game_id, seq, home_five, away_five, (100, home_points + EDGE // 2),
+                    (100, away_points - EDGE // 2),
+                )  # fmt: skip
+        for team_id in (home, away):
+            for player_id in PLAYERS[team_id]:
+                if player_id not in sits:
+                    add_player_game(paths, game_id, player_id, team_id, SECONDS[player_id])
 
 
 @pytest.fixture
 def paths(home: Path) -> Paths:
     """The two teams have met twice, once on each floor, and meet again on the 20th."""
     paths = database(home)
-    add_game(paths, GAME, GAME_DAY, LAKERS, NUGGETS, status="scheduled")
-    played(paths, FIRST, date(2026, 1, 5), LAKERS, NUGGETS)
-    played(paths, SECOND, date(2026, 1, 7), NUGGETS, LAKERS)
-    for team_id, players in PLAYERS.items():
-        for player_id in players:
-            add_roster_spell(paths, player_id, team_id, eastern(date(2026, 1, 1), 9))
+    with batch(paths):
+        add_game(paths, GAME, GAME_DAY, LAKERS, NUGGETS, status="scheduled")
+        played(paths, FIRST, date(2026, 1, 5), LAKERS, NUGGETS)
+        played(paths, SECOND, date(2026, 1, 7), NUGGETS, LAKERS)
+        for team_id, players in PLAYERS.items():
+            for player_id in players:
+                add_roster_spell(paths, player_id, team_id, eastern(date(2026, 1, 1), 9))
     return paths
 
 

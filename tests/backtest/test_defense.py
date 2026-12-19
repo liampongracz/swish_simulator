@@ -45,6 +45,7 @@ from tests.features.helpers import (
     NUGGETS,
     add_roster_spell,
     add_stint,
+    batch,
     database,
     eastern,
     repo_registry,
@@ -79,27 +80,28 @@ def plant(paths: Paths, season: int = 2025) -> None:
     four turnovers, three of them with a steal and one of those by a player who wasn't on the
     floor, two tries that drew a shooting foul, and four shots that didn't, two of them at the
     rim."""
-    for player, team in ((LEBRON, LAKERS), (AUSTIN, LAKERS), (NEW, LAKERS), (NIKOLA, NUGGETS)):
-        add_roster_spell(paths, player, team, eastern(date(2024, 10, 1), 12))
-    year = season + 1
-    before = this_season(paths, f"002{season % 100}00540", date(year, 1, 8), season=season)
-    with_the_ball_lost(before)
-    add_stint(paths, before.game_id, 2, WITHOUT_NIKOLA, LAKERS_FIVE)
-    before.add(LEBRON, "made_fg", 8, zone=RIM, stint=2)
-    before.add(AUSTIN, "made_fg", 6, zone=ABOVE, stint=2)
-    before.add(LEBRON, "missed_fg", 6, zone=MID)
-    before.add(AUSTIN, "missed_fg", 6, zone=MID)
-    game = Planted(paths, f"002{season % 100}00615", date(year, 1, 20), season=season)
-    game.add(LEBRON, "turnover", turnover_type="live", steal=NIKOLA)
-    game.add(LEBRON, "turnover", turnover_type="live", steal=SENT_ON)
-    game.add(AUSTIN, "turnover", turnover_type="dead")
-    game.add(NIKOLA, "turnover", turnover_type="live", steal=LEBRON)
-    game.add(LEBRON, "free_throws", is_shooting_foul=True, fouler=NIKOLA, fta=2, ftm=1)
-    game.add(NIKOLA, "made_fg", zone=PAINT, is_shooting_foul=True, fouler=AUSTIN, fta=1, ftm=1)
-    game.add(AUSTIN, "made_fg", zone=ABOVE)
-    game.add(NIKOLA, "missed_fg", zone=MID)
-    game.add(LEBRON, "missed_fg", zone=RIM)
-    game.add(LEBRON, "made_fg", zone=RIM)
+    with batch(paths):
+        for player, team in ((LEBRON, LAKERS), (AUSTIN, LAKERS), (NEW, LAKERS), (NIKOLA, NUGGETS)):
+            add_roster_spell(paths, player, team, eastern(date(2024, 10, 1), 12))
+        year = season + 1
+        before = this_season(paths, f"002{season % 100}00540", date(year, 1, 8), season=season)
+        with_the_ball_lost(before)
+        add_stint(paths, before.game_id, 2, WITHOUT_NIKOLA, LAKERS_FIVE)
+        before.add(LEBRON, "made_fg", 8, zone=RIM, stint=2)
+        before.add(AUSTIN, "made_fg", 6, zone=ABOVE, stint=2)
+        before.add(LEBRON, "missed_fg", 6, zone=MID)
+        before.add(AUSTIN, "missed_fg", 6, zone=MID)
+        game = Planted(paths, f"002{season % 100}00615", date(year, 1, 20), season=season)
+        game.add(LEBRON, "turnover", turnover_type="live", steal=NIKOLA)
+        game.add(LEBRON, "turnover", turnover_type="live", steal=SENT_ON)
+        game.add(AUSTIN, "turnover", turnover_type="dead")
+        game.add(NIKOLA, "turnover", turnover_type="live", steal=LEBRON)
+        game.add(LEBRON, "free_throws", is_shooting_foul=True, fouler=NIKOLA, fta=2, ftm=1)
+        game.add(NIKOLA, "made_fg", zone=PAINT, is_shooting_foul=True, fouler=AUSTIN, fta=1, ftm=1)
+        game.add(AUSTIN, "made_fg", zone=ABOVE)
+        game.add(NIKOLA, "missed_fg", zone=MID)
+        game.add(LEBRON, "missed_fg", zone=RIM)
+        game.add(LEBRON, "made_fg", zone=RIM)
 
 
 @pytest.fixture

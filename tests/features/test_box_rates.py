@@ -34,6 +34,7 @@ from tests.features.helpers import (
     add_box_line,
     add_game,
     add_roster_spell,
+    batch,
     database,
     eastern,
     finish_game,
@@ -51,9 +52,10 @@ K, PRIOR_K = 30.0, 60.0
 @pytest.fixture
 def paths(home: Path) -> Paths:
     paths = database(home)
-    add_game(paths, GAME, GAME_DAY, LAKERS, NUGGETS, status="scheduled")
-    for player, team in ((LEBRON, LAKERS), (AUSTIN, LAKERS), (NIKOLA, NUGGETS)):
-        add_roster_spell(paths, player, team, eastern(date(2025, 10, 1), 12))
+    with batch(paths):
+        add_game(paths, GAME, GAME_DAY, LAKERS, NUGGETS, status="scheduled")
+        for player, team in ((LEBRON, LAKERS), (AUSTIN, LAKERS), (NIKOLA, NUGGETS)):
+            add_roster_spell(paths, player, team, eastern(date(2025, 10, 1), 12))
     return paths
 
 
@@ -82,14 +84,15 @@ def game(paths: Paths, game_id: str, day: date, season: int = 2025, **kind: str)
 def this_season(paths: Paths) -> None:
     """Two games of January. LeBron plays 30 minutes in each, for 30 points and then 18, and Nikola
     30 in the first, for 12."""
-    game(paths, "0022500540", date(2026, 1, 8))
-    game(paths, "0022500550", date(2026, 1, 10))
-    add_box_line(
-        paths, "0022500540", LEBRON, LAKERS, 30,
-        points=30, rebounds=9, assists=6, threes=3, steals=2, blocks=1, turnovers=4,
-    )  # fmt: skip
-    add_box_line(paths, "0022500550", LEBRON, LAKERS, 30, points=18, rebounds=3)
-    add_box_line(paths, "0022500540", NIKOLA, NUGGETS, 30, points=12, rebounds=12)
+    with batch(paths):
+        game(paths, "0022500540", date(2026, 1, 8))
+        game(paths, "0022500550", date(2026, 1, 10))
+        add_box_line(
+            paths, "0022500540", LEBRON, LAKERS, 30,
+            points=30, rebounds=9, assists=6, threes=3, steals=2, blocks=1, turnovers=4,
+        )  # fmt: skip
+        add_box_line(paths, "0022500550", LEBRON, LAKERS, 30, points=18, rebounds=3)
+        add_box_line(paths, "0022500540", NIKOLA, NUGGETS, 30, points=12, rebounds=12)
 
 
 def test_a_rate_is_a_players_count_over_his_minutes_pulled_toward_the_leagues(paths: Paths) -> None:

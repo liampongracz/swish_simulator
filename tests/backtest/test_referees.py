@@ -23,7 +23,7 @@ from swish.backtest.team_fouls import team_fouls_registry, walk_team_fouls
 from swish.backtest.tendencies import _loss
 from swish.backtest.tune import settings_to_try
 from swish.common import Paths
-from swish.db import transaction, visit
+from swish.db import visit
 from swish.features import Context, build_context
 from swish.models import against, referees
 from swish.models.draws import offense
@@ -38,6 +38,7 @@ from tests.features.helpers import (
     database,
     eastern,
     repo_registry,
+    writing,
 )
 from tests.features.test_offense import AUSTIN, LAKERS_FIVE, LEBRON, NIKOLA, NUGGETS_FIVE, PAINT, RIM, Planted
 
@@ -58,7 +59,7 @@ def with_crews(paths: Paths, season: int = 2025) -> None:
         add_foul(paths, earlier.game_id, number, NUGGETS, NIKOLA, 30.0 * number, possession=1, stint=1)
     for number in (4, 5):
         add_foul(paths, earlier.game_id, number, LAKERS, AUSTIN, 30.0 * number, possession=7, stint=1)
-    with visit(paths) as db, transaction(db):
+    with writing(paths) as db:
         db.execute("UPDATE core.team_games SET possessions = 100")
     for official in WHISTLING:
         add_referee(paths, eastern(date(year, 1, 5), 9), earlier.game_id, official, None, backfill=True)

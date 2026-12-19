@@ -14,8 +14,8 @@ from swish.common import Paths, PricerSettings
 from swish.db import visit
 from swish.pricer.consensus import Price
 from tests.backtest.test_walk import add_game
-from tests.features.helpers import CELTICS, KNICKS, LAKERS, NUGGETS, eastern
-from tests.helpers import repo_paths
+from tests.features.helpers import CELTICS, KNICKS, LAKERS, NUGGETS, batch, eastern
+from tests.helpers import seeded_database
 from tests.pricer.helpers import price, two_sided, write_snapshot
 
 MONDAY, WEDNESDAY, FRIDAY = date(2025, 1, 13), date(2025, 1, 15), date(2025, 1, 17)
@@ -28,13 +28,12 @@ def paths(home: Path) -> Paths:
     """Three games of a week in January 2025 and one of the season before. Monday Denver beat the
     Lakers by 10 at home, 110 to 100; Wednesday the Lakers won by 6 at the Knicks, 105 to 99; Friday
     the Lakers lost by 20 at home to Denver, 100 to 120."""
-    for command in (["doctor"], ["db", "migrate"], ["db", "seed"]):
-        assert CliRunner().invoke(app, command).exit_code == 0
-    paths = repo_paths(home)
-    add_game(paths, "0022400900", date(2024, 3, 1), KNICKS, CELTICS, score=(100, 120), season=2023)
-    add_game(paths, FIRST_GAME, MONDAY, LAKERS, NUGGETS, score=(100, 110))
-    add_game(paths, SECOND_GAME, WEDNESDAY, LAKERS, KNICKS, score=(105, 99))
-    add_game(paths, THIRD_GAME, FRIDAY, NUGGETS, LAKERS, score=(120, 100))
+    paths = seeded_database(home)
+    with batch(paths):
+        add_game(paths, "0022400900", date(2024, 3, 1), KNICKS, CELTICS, score=(100, 120), season=2023)
+        add_game(paths, FIRST_GAME, MONDAY, LAKERS, NUGGETS, score=(100, 110))
+        add_game(paths, SECOND_GAME, WEDNESDAY, LAKERS, KNICKS, score=(105, 99))
+        add_game(paths, THIRD_GAME, FRIDAY, NUGGETS, LAKERS, score=(120, 100))
     return paths
 
 

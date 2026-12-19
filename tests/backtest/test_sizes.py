@@ -31,7 +31,7 @@ from swish.models.shares import OFFENSIVE
 from swish.models.sizes import more_offensive, sizes_of, strengths, taller
 from tests.backtest.test_baseline import run
 from tests.backtest.test_credits import plant
-from tests.features.helpers import LAKERS, add_player, context_of, database, eastern, repo_registry
+from tests.features.helpers import LAKERS, add_player, batch, context_of, database, eastern, repo_registry
 from tests.features.test_offense import LAKERS_FIVE, LEBRON, NIKOLA, NUGGETS_FIVE
 from tests.models.test_baseline import GAME
 
@@ -44,9 +44,10 @@ LAKERS_GOT, NUGGETS_GOT = (1, 2), (1, 1)
 def planted(paths: Paths, season: int = 2025) -> None:
     """The games the shares beside the shooter are scored on, with a height on file for one
     player of each team."""
-    plant(paths, season)
-    add_player(paths, LEBRON, height=81)
-    add_player(paths, NIKOLA, height=83)
+    with batch(paths):
+        plant(paths, season)
+        add_player(paths, LEBRON, height=81)
+        add_player(paths, NIKOLA, height=83)
 
 
 @pytest.fixture

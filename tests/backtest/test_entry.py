@@ -4,14 +4,12 @@ from datetime import date
 from pathlib import Path
 
 import pytest
-from typer.testing import CliRunner
 
 from swish.backtest import compare_by_date, log_loss, walk_each
 from swish.backtest.baseline import lopsided_games
 from swish.backtest.entry import ALWAYS, chance_of_entering, deep_bench, entered_share
 from swish.backtest.scoring import calibration, calibration_by_group
 from swish.backtest.walk import AFTERNOON, ENTERED, results
-from swish.cli import app
 from swish.common import Paths
 from swish.db import visit
 from swish.features import read_registry
@@ -22,11 +20,12 @@ from tests.features.helpers import (
     NUGGETS,
     add_player_game,
     add_roster_spell,
+    batch,
     eastern,
     repo_registry,
 )
 from tests.features.test_team_strength import settings
-from tests.helpers import repo_paths
+from tests.helpers import seeded_database
 
 # Six players a team. The sixth of each sits by the coach's decision in every second game.
 ROSTER = {LAKERS: (11, 12, 13, 14, 15, 16), NUGGETS: (21, 22, 23, 24, 25, 26)}
@@ -44,33 +43,32 @@ def paths(home: Path) -> Paths:
     Monday         Everyone plays.
     Wednesday      The sixth men sit again, and the Lakers' fifth man is inactive.
     """
-    for command in (["doctor"], ["db", "migrate"], ["db", "seed"]):
-        assert CliRunner().invoke(app, command).exit_code == 0
-    paths = repo_paths(home)
-    for team, players in ROSTER.items():
-        for player in players:
-            add_roster_spell(paths, player, team, eastern(date(2024, 10, 1), 12))
-    for game_id, day, sixth_sits in (
-        ("0022400440", date(2025, 1, 3), False),
-        ("0022400450", date(2025, 1, 5), True),
-        ("0022400460", date(2025, 1, 7), False),
-        ("0022400475", date(2025, 1, 9), True),
-        (MONDAY_GAME, MONDAY, False),
-        (WEDNESDAY_GAME, WEDNESDAY, True),
-    ):
-        add_game(paths, game_id, day, LAKERS, NUGGETS)
+    paths = seeded_database(home)
+    with batch(paths):
         for team, players in ROSTER.items():
             for player in players:
-                if player == FIFTH and game_id == WEDNESDAY_GAME:
-                    add_player_game(paths, game_id, player, team, status="inactive")
-                elif sixth_sits and player in (SIXTH, DENVERS_SIXTH):
-                    add_player_game(
-                        paths, game_id, player, team, status="dnp_coach", reason="DNP - Coach's Decision"
-                    )
-                else:
-                    add_player_game(
-                        paths, game_id, player, team, starter=player not in (SIXTH, DENVERS_SIXTH)
-                    )
+                add_roster_spell(paths, player, team, eastern(date(2024, 10, 1), 12))
+        for game_id, day, sixth_sits in (
+            ("0022400440", date(2025, 1, 3), False),
+            ("0022400450", date(2025, 1, 5), True),
+            ("0022400460", date(2025, 1, 7), False),
+            ("0022400475", date(2025, 1, 9), True),
+            (MONDAY_GAME, MONDAY, False),
+            (WEDNESDAY_GAME, WEDNESDAY, True),
+        ):
+            add_game(paths, game_id, day, LAKERS, NUGGETS)
+            for team, players in ROSTER.items():
+                for player in players:
+                    if player == FIFTH and game_id == WEDNESDAY_GAME:
+                        add_player_game(paths, game_id, player, team, status="inactive")
+                    elif sixth_sits and player in (SIXTH, DENVERS_SIXTH):
+                        add_player_game(
+                            paths, game_id, player, team, status="dnp_coach", reason="DNP - Coach's Decision"
+                        )
+                    else:
+                        add_player_game(
+                            paths, game_id, player, team, starter=player not in (SIXTH, DENVERS_SIXTH)
+                        )
     return paths
 
 

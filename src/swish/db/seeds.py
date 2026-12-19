@@ -60,7 +60,7 @@ def read_seed(file: Path) -> Seed:
     return Seed(file=file, schema=match.group(1), table=match.group(2), columns=columns, rows=rows)
 
 
-def _load(connection: duckdb.DuckDBPyConnection, seed: Seed) -> None:
+def _load(connection: duckdb.DuckDBPyConnection, seed: Seed, *, row_by_row: bool) -> None:
     table_columns = [
         name for (name,) in connection.execute(queries.TABLE_COLUMNS, [seed.schema, seed.table]).fetchall()
     ]
@@ -71,6 +71,10 @@ def _load(connection: duckdb.DuckDBPyConnection, seed: Seed) -> None:
         raise SeedError(f"{seed.file}: {seed.table_name} has no column named {', '.join(unknown)}.")
     connection.execute(queries.delete_all_rows(seed.schema, seed.table))
     insert = queries.insert_row(seed.schema, seed.table, seed.columns)
+    if not row_by_row:
+        if seed.rows:
+            connection.executemany(insert, seed.rows)
+        return
     for number, row in enumerate(seed.rows, start=2):
         try:
             connection.execute(insert, row)
@@ -79,11 +83,22 @@ def _load(connection: duckdb.DuckDBPyConnection, seed: Seed) -> None:
 
 
 def load_seeds(paths: Paths) -> list[Seed]:
-    """Load every seed file into its table. Returns what was loaded."""
+    """Load every seed file into its table. Returns what was loaded.
+
+    A file's rows go in together, which takes half the time of a statement for each row. When the
+    database refuses a row that way it doesn't say which, and nothing has been kept. So the files
+    are then loaded again a row at a time, which stops at the row and names its file and line.
+    """
     seeds = [read_seed(file) for file in sorted(paths.seeds_dir.glob("*.csv"))]
     if not seeds:
         return []
-    with visit(paths) as connection, transaction(connection):
-        for seed in seeds:
-            _load(connection, seed)
+    with visit(paths) as connection:
+        try:
+            with transaction(connection):
+                for seed in seeds:
+                    _load(connection, seed, row_by_row=False)
+        except duckdb.Error:
+            with transaction(connection):
+                for seed in seeds:
+                    _load(connection, seed, row_by_row=True)
     return seeds

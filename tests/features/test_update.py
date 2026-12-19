@@ -25,6 +25,7 @@ from tests.features.helpers import (
     LAKERS,
     NUGGETS,
     add_game,
+    batch,
     eastern,
     entry,
     plant,
@@ -32,7 +33,7 @@ from tests.features.helpers import (
     repo_registry,
 )
 from tests.features.test_team_strength import AFTERNOON, GAME, GAME_DAY, round_robin
-from tests.helpers import repo_paths
+from tests.helpers import seeded_database
 
 MONDAY, SUNDAY = date(2026, 1, 19), date(2026, 1, 18)
 # A fit's key, as the reader makes it: the Monday, the last day of results and the work's own key.
@@ -45,12 +46,11 @@ def paths(home: Path, monkeypatch: pytest.MonkeyPatch) -> Paths:
     """Every team at home to every other once in the first twelve days of January 2026, and then the
     Lakers at Denver on Tuesday the 20th and the Knicks at Boston the same night."""
     monkeypatch.setattr(cli, "new_now", lambda: AFTERNOON)
-    for command in (["doctor"], ["db", "migrate"], ["db", "seed"]):
-        assert CliRunner().invoke(app, command).exit_code == 0
-    paths = repo_paths(home)
-    round_robin(paths, date(2026, 1, 1))
-    add_game(paths, GAME, GAME_DAY, LAKERS, NUGGETS, status="scheduled", tip_hour=21)
-    add_game(paths, "0022500616", GAME_DAY, KNICKS, CELTICS, status="scheduled")
+    paths = seeded_database(home)
+    with batch(paths):
+        round_robin(paths, date(2026, 1, 1))
+        add_game(paths, GAME, GAME_DAY, LAKERS, NUGGETS, status="scheduled", tip_hour=21)
+        add_game(paths, "0022500616", GAME_DAY, KNICKS, CELTICS, status="scheduled")
     return paths
 
 

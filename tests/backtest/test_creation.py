@@ -19,7 +19,7 @@ from swish.models import against, laid_out, shares
 from swish.models.draws import offense
 from swish.models.lineups import created_of, creation_shifts, lineups_of, shifts
 from tests.backtest.test_baseline import run
-from tests.features.helpers import LAKERS, NUGGETS, add_roster_spell, database, eastern, repo_registry
+from tests.features.helpers import LAKERS, NUGGETS, add_roster_spell, batch, database, eastern, repo_registry
 from tests.features.test_creation import Passed
 from tests.features.test_creation import this_season as two_fives
 from tests.features.test_lineups import SECOND_FIVE, SITS
@@ -56,11 +56,12 @@ def paths(home: Path) -> Paths:
     draws read, one that gives it every share beside the shooter, and one with the Lakers in two
     fives and their passes."""
     paths = database(home)
-    for player, team in ((LEBRON, LAKERS), (AUSTIN, LAKERS), (NEW, LAKERS), (NIKOLA, NUGGETS)):
-        add_roster_spell(paths, player, team, eastern(date(2025, 10, 1), 12))
-    a_whole_night(paths, "0022500520", date(2026, 1, 6))
-    a_night_of_credits(paths, "0022500530", date(2026, 1, 7))
-    two_fives(paths)
+    with batch(paths):
+        for player, team in ((LEBRON, LAKERS), (AUSTIN, LAKERS), (NEW, LAKERS), (NIKOLA, NUGGETS)):
+            add_roster_spell(paths, player, team, eastern(date(2025, 10, 1), 12))
+        a_whole_night(paths, "0022500520", date(2026, 1, 6))
+        a_night_of_credits(paths, "0022500530", date(2026, 1, 7))
+        two_fives(paths)
     return paths
 
 

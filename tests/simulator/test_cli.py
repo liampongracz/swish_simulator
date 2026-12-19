@@ -10,7 +10,7 @@ from swish.cli import app
 from swish.common import Paths, SwishError
 from swish.simulator import cli, files
 from swish.simulator.rates import stand_in
-from tests.helpers import repo_paths
+from tests.helpers import seeded_database
 from tests.models.test_baseline import GAME, context
 from tests.simulator.helpers import SEED, season, stage_1_context, stage_2_context
 
@@ -18,9 +18,7 @@ from tests.simulator.helpers import SEED, season, stage_1_context, stage_2_conte
 @pytest.fixture
 def paths(home: Path) -> Paths:
     """A database as `swish db migrate` and `swish db seed` leave it."""
-    for command in (["doctor"], ["db", "migrate"], ["db", "seed"]):
-        assert CliRunner().invoke(app, command).exit_code == 0
-    return repo_paths(home)
+    return seeded_database(home)
 
 
 def run(*arguments: str, code: int = 0) -> str:

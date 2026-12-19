@@ -16,6 +16,7 @@ from tests.features.helpers import (
     add_foul,
     add_game,
     add_referee,
+    batch,
     database,
     eastern,
 )
@@ -52,27 +53,28 @@ def build(paths: Paths, **change: float | None) -> Context:
 def two_crews(paths: Paths) -> None:
     """Each of three teams at each of the others, once under each crew, every team with 20 tries
     a game. The crews are those of the box scores."""
-    for round_, (crew, extra) in enumerate(((WHISTLING, MORE), (LENIENT, -MORE))):
-        for place, (away, home) in enumerate(PAIRS):
-            day = date(2026, 1, 2 + 2 * place + 6 * round_)
-            game = Played(paths, f"00225005{round_}{place}", day, away, home)
-            for official in crew:
-                add_referee(paths, eastern(day, 9), game.game_id, official, None, backfill=True)
-            number = 0
-            for team, opponent in ((away, home), (home, away)):
-                fouler = FIVES[opponent][0]
-                shooting, others = round(TRIES * (FOULED + extra)), round(TRIES * (FOULED - extra))
-                for chance in range(TRIES):
-                    if chance < shooting:
-                        game.add(team, end_type="made_fg", is_shooting_foul=True, fouler=fouler)
-                    else:
-                        game.add(team)
-                    if chance < others:
-                        number += 1
-                        add_foul(
-                            paths, game.game_id, number, opponent, fouler, 30.0 * number,
-                            possession=game.seq, stint=1,
-                        )  # fmt: skip
+    with batch(paths):
+        for round_, (crew, extra) in enumerate(((WHISTLING, MORE), (LENIENT, -MORE))):
+            for place, (away, home) in enumerate(PAIRS):
+                day = date(2026, 1, 2 + 2 * place + 6 * round_)
+                game = Played(paths, f"00225005{round_}{place}", day, away, home)
+                for official in crew:
+                    add_referee(paths, eastern(day, 9), game.game_id, official, None, backfill=True)
+                number = 0
+                for team, opponent in ((away, home), (home, away)):
+                    fouler = FIVES[opponent][0]
+                    shooting, others = round(TRIES * (FOULED + extra)), round(TRIES * (FOULED - extra))
+                    for chance in range(TRIES):
+                        if chance < shooting:
+                            game.add(team, end_type="made_fg", is_shooting_foul=True, fouler=fouler)
+                        else:
+                            game.add(team)
+                        if chance < others:
+                            number += 1
+                            add_foul(
+                                paths, game.game_id, number, opponent, fouler, 30.0 * number,
+                                possession=game.seq, stint=1,
+                            )  # fmt: skip
 
 
 def test_the_crews_value_is_the_sum_of_what_its_officials_call_beyond_the_teams(paths: Paths) -> None:

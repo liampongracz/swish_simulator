@@ -19,14 +19,14 @@ from swish.backtest.shot_profile import (
 from swish.backtest.tendencies import _loss
 from swish.backtest.tune import settings_to_try
 from swish.common import FeaturesSettings, Paths
-from swish.db import transaction, visit
+from swish.db import visit
 from swish.features import Context, build_context
 from swish.models import against
 from swish.models.draws import ZONES, offense, value_of
 from swish.models.shot_profile import more_at_rim, more_threes, shot_profile
 from tests.backtest.test_baseline import run
 from tests.backtest.test_defense import plant
-from tests.features.helpers import LAKERS, NUGGETS, database, eastern, repo_registry
+from tests.features.helpers import LAKERS, NUGGETS, database, eastern, repo_registry, writing
 from tests.features.test_offense import (
     ABOVE,
     AUSTIN,
@@ -48,7 +48,7 @@ def planted(paths: Paths, season: int = 2025) -> None:
     """The games the five on defense are scored on, with each team's possessions counted, as a
     loaded game's are, so that a team's fit reads them."""
     plant(paths, season)
-    with visit(paths) as db, transaction(db):
+    with writing(paths) as db:
         db.execute("UPDATE core.team_games SET possessions = 100")
 
 

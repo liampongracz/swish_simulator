@@ -4,12 +4,10 @@ from datetime import date
 from pathlib import Path
 
 import pytest
-from typer.testing import CliRunner
 
 from swish.backtest import walk_each
 from swish.backtest.stats import LEAGUE_PRIOR, STAT_TARGETS, baseline_lines, line_steps, new_players
 from swish.backtest.walk import AFTERNOON, MINUTES, PLAYER_TARGETS
-from swish.cli import app
 from swish.common import Paths
 from swish.db import visit
 from swish.features import build_context, read_registry
@@ -24,11 +22,12 @@ from tests.features.helpers import (
     add_player,
     add_player_season,
     add_roster_spell,
+    batch,
     eastern,
     repo_registry,
 )
 from tests.features.test_team_strength import settings
-from tests.helpers import repo_paths
+from tests.helpers import seeded_database
 
 LEBRON, AUSTIN, RUI = 11, 12, 13
 NIKOLA, JAMAL, AARON = 21, 22, 23
@@ -63,28 +62,27 @@ def line(paths: Paths, game_id: str, player: int, team: int, more_points: int = 
 def paths(home: Path) -> Paths:
     """A game of last March, then two weeks of the 2024-25 season, three players a team: two games
     the week before, and one on Monday and one on Wednesday of the week walked."""
-    for command in (["doctor"], ["db", "migrate"], ["db", "seed"]):
-        assert CliRunner().invoke(app, command).exit_code == 0
-    paths = repo_paths(home)
-    for team, players in ROSTER.items():
-        for player in players:
-            add_roster_spell(paths, player, team, eastern(date(2023, 10, 1), 12))
-    add_game(paths, "0022300900", date(2024, 3, 5), LAKERS, NUGGETS, season=2023)
-    games = (
-        ("0022400460", date(2025, 1, 7)),
-        ("0022400475", date(2025, 1, 9)),
-        (MONDAY_GAME, MONDAY),
-        (WEDNESDAY_GAME, WEDNESDAY),
-    )
-    for game_id, day in games:
-        add_game(paths, game_id, day, LAKERS, NUGGETS)
-    for team, players in ROSTER.items():
-        for player in players:
-            if player not in NEW:
-                line(paths, "0022300900", player, team)
-            for game_id, _ in games:
-                extra = 6 if (player, game_id) == (LEBRON, WEDNESDAY_GAME) else 0
-                line(paths, game_id, player, team, extra)
+    paths = seeded_database(home)
+    with batch(paths):
+        for team, players in ROSTER.items():
+            for player in players:
+                add_roster_spell(paths, player, team, eastern(date(2023, 10, 1), 12))
+        add_game(paths, "0022300900", date(2024, 3, 5), LAKERS, NUGGETS, season=2023)
+        games = (
+            ("0022400460", date(2025, 1, 7)),
+            ("0022400475", date(2025, 1, 9)),
+            (MONDAY_GAME, MONDAY),
+            (WEDNESDAY_GAME, WEDNESDAY),
+        )
+        for game_id, day in games:
+            add_game(paths, game_id, day, LAKERS, NUGGETS)
+        for team, players in ROSTER.items():
+            for player in players:
+                if player not in NEW:
+                    line(paths, "0022300900", player, team)
+                for game_id, _ in games:
+                    extra = 6 if (player, game_id) == (LEBRON, WEDNESDAY_GAME) else 0
+                    line(paths, game_id, player, team, extra)
     return paths
 
 
@@ -174,15 +172,16 @@ def test_the_stats_command_scores_each_statistic_against_the_season_average_and_
 def rookies_on_file(paths: Paths) -> None:
     """Put Rui on file as the fourth pick of the last draft, with the totals of the season before, in
     which a fourth pick did half of what the league did for each minute."""
-    add_player(paths, RUI, pick=4, born=date(2003, 6, 1), draft_year=2024)
-    add_player(paths, 301, pick=4, born=date(2002, 6, 1), draft_year=2023)
-    add_player(paths, 300, pick=20, born=date(1994, 6, 1), draft_year=2014)
-    for player, minutes, count in ((301, 1000, 250), (300, 3000, 1750)):
-        add_player_season(
-            paths, player, 2023, minutes, age=21 if player == 301 else 29,
-            points=count, rebounds=count, assists=count, threes=count, steals=count, blocks=count,
-            turnovers=count,
-        )  # fmt: skip
+    with batch(paths):
+        add_player(paths, RUI, pick=4, born=date(2003, 6, 1), draft_year=2024)
+        add_player(paths, 301, pick=4, born=date(2002, 6, 1), draft_year=2023)
+        add_player(paths, 300, pick=20, born=date(1994, 6, 1), draft_year=2014)
+        for player, minutes, count in ((301, 1000, 250), (300, 3000, 1750)):
+            add_player_season(
+                paths, player, 2023, minutes, age=21 if player == 301 else 29,
+                points=count, rebounds=count, assists=count, threes=count, steals=count, blocks=count,
+                turnovers=count,
+            )  # fmt: skip
 
 
 def test_the_lines_are_built_up_a_prior_at_a_time(paths: Paths) -> None:

@@ -19,14 +19,14 @@ from swish.backtest.errors import BacktestError
 from swish.backtest.tendencies import _loss, band_of
 from swish.backtest.tune import settings_to_try
 from swish.common import Paths
-from swish.db import transaction, visit
+from swish.db import visit
 from swish.features import Context, build_context
 from swish.models import shares
 from swish.models.crashing import Crashing, crashing, more_offensive, to_the_offense
 from swish.models.shares import OFFENSIVE
 from tests.backtest.test_baseline import run
 from tests.backtest.test_credits import plant
-from tests.features.helpers import LAKERS, NUGGETS, database, eastern, repo_registry
+from tests.features.helpers import LAKERS, NUGGETS, database, eastern, repo_registry, writing
 from tests.features.test_offense import LAKERS_FIVE, NUGGETS_FIVE
 
 TONIGHT, DAY = "0022500615", date(2026, 1, 20)
@@ -39,7 +39,7 @@ def planted(paths: Paths, season: int = 2025) -> None:
     """The games the shares beside the shooter are scored on, with each team's possessions counted
     as a loaded game's are: a fit reads no game without them."""
     plant(paths, season)
-    with visit(paths) as db, transaction(db):
+    with writing(paths) as db:
         db.execute("UPDATE core.team_games SET possessions = 100")
 
 

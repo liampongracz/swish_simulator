@@ -37,6 +37,7 @@ from tests.features.helpers import (
     add_chance,
     add_player,
     add_roster_spell,
+    batch,
     database,
     eastern,
     repo_registry,
@@ -81,14 +82,15 @@ def test_the_share_played_is_each_fives_own_players_on_the_floor() -> None:
 def built(tmp_path_factory: pytest.TempPathFactory) -> Paths:
     """Six rounds of the three teams' usual nights, built once for the file."""
     paths = database(tmp_path_factory.mktemp("closing") / "NBA_SIM")
-    for team_id in FIVES:
-        for player_id in (*FIVES[team_id], *BENCH[team_id]):
-            add_player(paths, player_id)
-            add_roster_spell(paths, player_id, team_id, eastern(date(2025, 10, 1), 12))
-    days = iter(range(2, 20))
-    for place in range(6):
-        for visitor, host in ((LAKERS, NUGGETS), (NUGGETS, CELTICS), (CELTICS, LAKERS)):
-            play(paths, f"00225001{place}{visitor % 10}", date(2026, 1, next(days)), visitor, host)
+    with batch(paths):
+        for team_id in FIVES:
+            for player_id in (*FIVES[team_id], *BENCH[team_id]):
+                add_player(paths, player_id)
+                add_roster_spell(paths, player_id, team_id, eastern(date(2025, 10, 1), 12))
+        days = iter(range(2, 20))
+        for place in range(6):
+            for visitor, host in ((LAKERS, NUGGETS), (NUGGETS, CELTICS), (CELTICS, LAKERS)):
+                play(paths, f"00225001{place}{visitor % 10}", date(2026, 1, next(days)), visitor, host)
     return paths
 
 

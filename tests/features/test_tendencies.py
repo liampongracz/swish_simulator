@@ -19,6 +19,7 @@ from tests.features.helpers import (
     add_foul,
     add_game,
     add_stint,
+    batch,
     database,
     eastern,
 )
@@ -331,24 +332,25 @@ def fouls_planted(paths: Paths) -> None:
     """Three games, each team with 20 tries against each of the others. A team's defense is charged
     with a shooting foul on its share of them, and with a foul not on a shot in its own share of
     the chances."""
-    for place, (away, home) in enumerate(PAIRS):
-        game = Played(paths, f"002250050{place}", date(2026, 1, 6 + 2 * place), away, home)
-        number = 0
-        for team, opponent in ((away, home), (home, away)):
-            fouler = FIVES[opponent][0]
-            shooting = round(TRIES * (FOULED + HACKING[opponent]))
-            others = round(TRIES * (FOULED + REACHING[opponent]))
-            for chance in range(TRIES):
-                if chance < shooting:
-                    game.add(team, end_type="made_fg", is_shooting_foul=True, fouler=fouler)
-                else:
-                    game.add(team)
-                if chance < others:
-                    number += 1
-                    add_foul(
-                        paths, game.game_id, number, opponent, fouler, 30.0 * number,
-                        possession=game.seq, stint=1,
-                    )  # fmt: skip
+    with batch(paths):
+        for place, (away, home) in enumerate(PAIRS):
+            game = Played(paths, f"002250050{place}", date(2026, 1, 6 + 2 * place), away, home)
+            number = 0
+            for team, opponent in ((away, home), (home, away)):
+                fouler = FIVES[opponent][0]
+                shooting = round(TRIES * (FOULED + HACKING[opponent]))
+                others = round(TRIES * (FOULED + REACHING[opponent]))
+                for chance in range(TRIES):
+                    if chance < shooting:
+                        game.add(team, end_type="made_fg", is_shooting_foul=True, fouler=fouler)
+                    else:
+                        game.add(team)
+                    if chance < others:
+                        number += 1
+                        add_foul(
+                            paths, game.game_id, number, opponent, fouler, 30.0 * number,
+                            possession=game.seq, stint=1,
+                        )  # fmt: skip
 
 
 def left_over(extra: dict[int, float], team: int) -> float:

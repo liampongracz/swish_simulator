@@ -9,26 +9,29 @@ from typer.testing import CliRunner
 from swish.cli import app
 from swish.common import Paths, SwishError
 from tests.backtest.test_walk import ANT, BEN, add_game, add_line
-from tests.features.helpers import CELTICS, KNICKS, LAKERS, NUGGETS, add_roster_spell, eastern
-from tests.helpers import repo_paths
+from tests.features.helpers import CELTICS, KNICKS, LAKERS, NUGGETS, add_roster_spell, batch, eastern
+from tests.helpers import seeded_database
 
 
 @pytest.fixture
 def paths(home: Path) -> Paths:
     """A database as `swish db migrate` and `swish db seed` leave it, with three games of a week in
     January 2025 and a game of the season before."""
-    for command in (["doctor"], ["db", "migrate"], ["db", "seed"]):
-        assert CliRunner().invoke(app, command).exit_code == 0
-    paths = repo_paths(home)
-    add_game(paths, "0022400900", date(2024, 3, 1), KNICKS, CELTICS, score=(100, 120), season=2023)
-    add_game(paths, "0022500501", date(2025, 1, 13), LAKERS, NUGGETS, score=(100, 110))
-    add_game(paths, "0022500503", date(2025, 1, 15), LAKERS, KNICKS, score=(105, 99))
-    add_game(paths, "0022500504", date(2025, 1, 17), NUGGETS, LAKERS, score=(120, 100))
-    for game_id, minutes, points in (("0022500501", 30, 20), ("0022500503", 34, 26), ("0022500504", 26, 14)):
-        add_line(paths, game_id, ANT, LAKERS, minutes, points)
-    add_line(paths, "0022500501", BEN, NUGGETS, 36, 30)
-    for player_id, team_id in ((ANT, LAKERS), (BEN, NUGGETS)):
-        add_roster_spell(paths, player_id, team_id, eastern(date(2025, 1, 1), 9))
+    paths = seeded_database(home)
+    with batch(paths):
+        add_game(paths, "0022400900", date(2024, 3, 1), KNICKS, CELTICS, score=(100, 120), season=2023)
+        add_game(paths, "0022500501", date(2025, 1, 13), LAKERS, NUGGETS, score=(100, 110))
+        add_game(paths, "0022500503", date(2025, 1, 15), LAKERS, KNICKS, score=(105, 99))
+        add_game(paths, "0022500504", date(2025, 1, 17), NUGGETS, LAKERS, score=(120, 100))
+        for game_id, minutes, points in (
+            ("0022500501", 30, 20),
+            ("0022500503", 34, 26),
+            ("0022500504", 26, 14),
+        ):
+            add_line(paths, game_id, ANT, LAKERS, minutes, points)
+        add_line(paths, "0022500501", BEN, NUGGETS, 36, 30)
+        for player_id, team_id in ((ANT, LAKERS), (BEN, NUGGETS)):
+            add_roster_spell(paths, player_id, team_id, eastern(date(2025, 1, 1), 9))
     return paths
 
 
