@@ -10,7 +10,7 @@ from swish.db import visit
 from swish.features import Context, build_context, fits, read_registry
 from swish.features.lineups import _SETTLED, _STRENGTH_K
 from swish.features.offense import EVEN, fit_strengths
-from tests.features.helpers import add_player_stat
+from tests.features.helpers import add_player_stat, batch
 from tests.features.test_lineups import SITS, TwoFives
 from tests.features.test_lineups import paths as paths
 from tests.features.test_offense import AFTERNOON, AUSTIN, GAME, LAKERS_FIVE, LEBRON, NEW, NIKOLA, RIM, of
@@ -44,15 +44,16 @@ def build(paths: Paths, **change: float | None) -> Context:
 
 
 def this_season(paths: Paths) -> None:
-    game = TwoFives(paths, GAME_BEFORE, date(2026, 1, 8))
-    for stint, five in enumerate(ENDED, start=1):
-        for player, many in ENDED[five].items():
-            game.add(stint, player, "missed_fg", many, zone=RIM)
-    for player, touches in TOUCHES.items():
-        add_player_stat(paths, GAME_BEFORE, player, "touches", touches)
-        add_player_stat(paths, GAME_BEFORE, player, "passes", touches / 2)
-    # A hustle number of the same name is not a touch.
-    add_player_stat(paths, GAME_BEFORE, LEBRON, "touches", 999.0, group="hustle")
+    with batch(paths):
+        game = TwoFives(paths, GAME_BEFORE, date(2026, 1, 8))
+        for stint, five in enumerate(ENDED, start=1):
+            for player, many in ENDED[five].items():
+                game.add(stint, player, "missed_fg", many, zone=RIM)
+        for player, touches in TOUCHES.items():
+            add_player_stat(paths, GAME_BEFORE, player, "touches", touches)
+            add_player_stat(paths, GAME_BEFORE, player, "passes", touches / 2)
+        # A hustle number of the same name is not a touch.
+        add_player_stat(paths, GAME_BEFORE, LEBRON, "touches", 999.0, group="hustle")
 
 
 def test_a_players_touches_are_his_count_for_each_minute_pulled_toward_the_leagues(paths: Paths) -> None:

@@ -32,6 +32,7 @@ from tests.features.helpers import (
     add_player,
     add_player_season,
     add_roster_spell,
+    batch,
     database,
     eastern,
     repo_registry,
@@ -120,18 +121,19 @@ def paths(home: Path) -> Paths:
     """Tonight's game and rosters, and the planted seasons. Tonight's veterans played 2022-23 and
     2024-25 and not the season between, so none of their seasons is one of a pair."""
     paths = database(home)
-    add_game(paths, GAME, GAME_DAY, LAKERS, NUGGETS, status="scheduled")
-    for player, team in TEAM_OF.items():
-        add_roster_spell(paths, player, team, eastern(date(2025, 10, 1), 12))
-    league = League(paths)
-    for player in (PRIME, SECOND_YEAR, OLD, ROOKIE, NO_BIRTHDAY):
-        add_player(paths, player, born=BORN.get(player))
-    for player in (PRIME, OLD, NO_BIRTHDAY):
-        league.season(player, 2022, 1000, 1.0)
-        league.season(player, 2024, 1000, 1.0)
-    league.season(SECOND_YEAR, 2024, 1000, 1.0)
-    plant(league)
-    league.fill()
+    with batch(paths):
+        add_game(paths, GAME, GAME_DAY, LAKERS, NUGGETS, status="scheduled")
+        for player, team in TEAM_OF.items():
+            add_roster_spell(paths, player, team, eastern(date(2025, 10, 1), 12))
+        league = League(paths)
+        for player in (PRIME, SECOND_YEAR, OLD, ROOKIE, NO_BIRTHDAY):
+            add_player(paths, player, born=BORN.get(player))
+        for player in (PRIME, OLD, NO_BIRTHDAY):
+            league.season(player, 2022, 1000, 1.0)
+            league.season(player, 2024, 1000, 1.0)
+        league.season(SECOND_YEAR, 2024, 1000, 1.0)
+        plant(league)
+        league.fill()
     return paths
 
 

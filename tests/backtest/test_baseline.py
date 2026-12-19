@@ -14,7 +14,7 @@ from swish.backtest.walk import AFTERNOON, GAME_TARGETS, MARGIN, MINUTES, PRE_TI
 from swish.cli import app
 from swish.common import FeaturesSettings, Paths, Settings, SwishError
 from swish.common.settings import load_settings
-from swish.db import transaction, visit
+from swish.db import visit
 from swish.features import build_context, read_registry
 from swish.models import team_scores
 from tests.backtest.test_walk import add_game
@@ -30,9 +30,10 @@ from tests.features.helpers import (
     add_roster_spell,
     eastern,
     repo_registry,
+    writing,
 )
 from tests.features.test_team_strength import BARELY, DEFENSE, EDGE, LEAGUE, OFFENSE, round_robin, settings
-from tests.helpers import copy_of, repo_paths, seeded_database
+from tests.helpers import copy_of, seeded_database
 
 MONDAY, WEDNESDAY, FRIDAY, SUNDAY = date(2025, 1, 13), date(2025, 1, 15), date(2025, 1, 17), date(2025, 1, 19)
 FIRST_GAME, SECOND_GAME, THIRD_GAME = "0022400501", "0022400503", "0022400504"
@@ -104,7 +105,7 @@ def add_closing_lines(
         for side, sign in (("home", 1), ("away", -1))
     ]
     prices += [(book, "totals", side, line) for book, line in totals.items() for side in ("over", "under")]
-    with visit(paths) as db, transaction(db):
+    with writing(paths) as db:
         db.execute(
             """
             INSERT INTO market.odds_snapshots (
@@ -187,9 +188,7 @@ def test_a_walk_projects_each_game_as_a_build_of_that_game_alone_would(paths: Pa
 
 
 def test_a_game_with_no_game_before_it_is_counted_as_not_projected(home: Path) -> None:
-    for command in (["doctor"], ["db", "migrate"], ["db", "seed"]):
-        assert CliRunner().invoke(app, command).exit_code == 0
-    paths = repo_paths(home)
+    paths = seeded_database(home)
     as_planted(paths, FIRST_GAME, MONDAY, LAKERS, NUGGETS)
     with visit(paths) as db:
         walked = walk(db, MONDAY, SUNDAY, AFTERNOON, baseline(read_registry(repo_registry())), GAME_TARGETS)
@@ -358,9 +357,7 @@ def test_the_baseline_command_says_plainly_what_it_cannot_do(paths: Paths) -> No
 def test_a_team_missing_its_best_player_is_projected_below_its_anchors(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    for command in (["doctor"], ["db", "migrate"], ["db", "seed"]):
-        assert CliRunner().invoke(app, command).exit_code == 0
-    paths = repo_paths(home)
+    paths = seeded_database(home)
     # The Lakers and Denver have met twice with everyone playing. On Tuesday the 14th they meet
     # again, and the Lakers' best player is inactive. Half an hour before the tip the list says so.
     impact.played(paths, "0022400500", date(2025, 1, 5), LAKERS, NUGGETS, season=2024)

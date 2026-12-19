@@ -23,6 +23,7 @@ from tests.features.helpers import (
     add_chance,
     add_game,
     add_player_game,
+    batch,
     database,
 )
 from tests.features.test_rotations import (
@@ -90,15 +91,16 @@ def test_a_teams_close_finishes_are_counted_by_their_weights() -> None:
 def add_finish(paths: Paths, game_id: str, day: date, margin: int, *, sixth: bool) -> None:
     """A game at the Lakers against Boston with the Lakers ahead by ``margin`` from 40 minutes in.
     With ``sixth`` the sixth man is on for 15 from then."""
-    add_game(paths, game_id, day, CELTICS, LAKERS, score=(100, 100 + margin))
-    last = CLOSERS if sixth else STARTERS
-    add_rotation(
-        paths, game_id, [(0.0, STARTERS), (2400.0, last)], WHOLE[BOSTON[0]], margins=[(2400.0, margin)]
-    )
-    add_chance(paths, game_id, 1, LAKERS, CELTICS, 11, stint=0)
-    add_chance(paths, game_id, 2, LAKERS, CELTICS, 11, stint=1, start_seconds=2400.0, start_margin=margin)
-    for player_id in (*STARTERS, SIXTH, SEVENTH):
-        add_player_game(paths, game_id, player_id, LAKERS, 600 if player_id != SEVENTH else 0)
+    with batch(paths):
+        add_game(paths, game_id, day, CELTICS, LAKERS, score=(100, 100 + margin))
+        last = CLOSERS if sixth else STARTERS
+        add_rotation(
+            paths, game_id, [(0.0, STARTERS), (2400.0, last)], WHOLE[BOSTON[0]], margins=[(2400.0, margin)]
+        )
+        add_chance(paths, game_id, 1, LAKERS, CELTICS, 11, stint=0)
+        add_chance(paths, game_id, 2, LAKERS, CELTICS, 11, stint=1, start_seconds=2400.0, start_margin=margin)
+        for player_id in (*STARTERS, SIXTH, SEVENTH):
+            add_player_game(paths, game_id, player_id, LAKERS, 600 if player_id != SEVENTH else 0)
 
 
 def test_closing_role_is_each_players_share_of_his_teams_close_finishes(paths: Paths) -> None:

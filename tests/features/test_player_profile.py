@@ -18,10 +18,12 @@ from tests.features.helpers import (
     add_game,
     add_player_game,
     add_roster_spell,
+    batch,
     database,
     eastern,
     finish_game,
     repo_registry,
+    writing,
 )
 
 PLAYERS = (11, 12, 13, 14, 15)
@@ -34,9 +36,10 @@ EARLIER = "0022500540"
 @pytest.fixture
 def paths(home: Path) -> Paths:
     paths = database(home)
-    add_game(paths, GAME, GAME_DAY, LAKERS, NUGGETS, status="scheduled")
-    for player in (*PLAYERS, 16):
-        add_roster_spell(paths, player, LAKERS, eastern(date(2025, 10, 1), 12))
+    with batch(paths):
+        add_game(paths, GAME, GAME_DAY, LAKERS, NUGGETS, status="scheduled")
+        for player in (*PLAYERS, 16):
+            add_roster_spell(paths, player, LAKERS, eastern(date(2025, 10, 1), 12))
     return paths
 
 
@@ -55,7 +58,7 @@ def played(
 ) -> None:
     """One player's line in a game, with the counts his position is read from."""
     add_player_game(paths, game_id, player_id, team_id, seconds=minutes * 60)
-    with visit(paths) as db:
+    with writing(paths) as db:
         db.execute(
             "UPDATE core.player_games SET fga = ?, fg3a = ?, ast = ?, oreb = 0, dreb = ?, blk = ? "
             "WHERE game_id = ? AND player_id = ?",
@@ -66,9 +69,10 @@ def played(
 def five_by_rebounds(paths: Paths) -> None:
     """One game in which five Lakers play the same minutes and differ only in their rebounds: 2, 4,
     6, 8 and 10."""
-    add_game(paths, EARLIER, date(2026, 1, 8), LAKERS, CELTICS)
-    for place, player in enumerate(PLAYERS):
-        played(paths, EARLIER, player, rebounds=2 + 2 * place)
+    with batch(paths):
+        add_game(paths, EARLIER, date(2026, 1, 8), LAKERS, CELTICS)
+        for place, player in enumerate(PLAYERS):
+            played(paths, EARLIER, player, rebounds=2 + 2 * place)
 
 
 def build(paths: Paths, cutoff: datetime = AFTERNOON) -> Context:

@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from swish.common import FeaturesSettings, Paths
-from swish.db import transaction, visit
+from swish.db import visit
 from swish.features import Context, read_registry
 from swish.features.game_context import CONDITIONS, ConditionEffects, Effect
 from swish.features.leaks import check
@@ -28,7 +28,9 @@ from tests.features.helpers import (
     NUGGETS,
     ROCKETS,
     add_game,
+    batch,
     database,
+    writing,
 )
 from tests.features.test_team_strength import (
     AFTERNOON,
@@ -87,7 +89,7 @@ def came(paths: Paths, game_id: str, team_id: int) -> tuple[float | None, int | 
 
 def rescore(paths: Paths, scores: dict[str, tuple[float, float]]) -> None:
     """Give finished games other scores: for each, the away team's points and the home team's."""
-    with visit(paths) as db, transaction(db):
+    with writing(paths) as db:
         for game_id, (away, home) in scores.items():
             db.execute(
                 "UPDATE core.games SET away_score = ?, home_score = ? WHERE game_id = ?",
@@ -129,25 +131,28 @@ def made_season(home: Path) -> Season:
     # Where each team has played: the day and the team whose arena it was.
     been: dict[int, list[tuple[date, int]]] = defaultdict(list)
     games: list[Played] = []
-    for number in range(70):
-        day = first + timedelta(days=number)
-        teams = drawn.sample(SIX, 6)
-        for home_team, away_team in (teams[:2], teams[2:4], teams[4:])[: drawn.choice((0, 1, 1, 1, 2, 2))]:
-            game_id = f"00225{len(games):05d}"
-            states = {}
-            for team in (home_team, away_team):
-                lately = [where for on, where in been[team] if 1 <= (day - on).days <= 3]
-                used_to = max([FEET[team], *(FEET[where] for where in lately)])
-                states[team] = {
-                    "is_back_to_back": float(any((day - on).days == 1 for on, _ in been[team])),
-                    "is_three_in_four": float(len(lately) >= 2),
-                    "thousand_feet_gained": max(FEET[home_team] - used_to, 0) / 1000,
-                }
-            for team in (home_team, away_team):
-                been[team].append((day, home_team))
-            score = (LEAGUE - EDGE // 2, LEAGUE + EDGE // 2)
-            add_game(paths, game_id, day, away_team, home_team, score=score, possessions=(100, 100))
-            games.append(Played(game_id, home_team, away_team, states))
+    with batch(paths):
+        for number in range(70):
+            day = first + timedelta(days=number)
+            teams = drawn.sample(SIX, 6)
+            for home_team, away_team in (teams[:2], teams[2:4], teams[4:])[
+                : drawn.choice((0, 1, 1, 1, 2, 2))
+            ]:
+                game_id = f"00225{len(games):05d}"
+                states = {}
+                for team in (home_team, away_team):
+                    lately = [where for on, where in been[team] if 1 <= (day - on).days <= 3]
+                    used_to = max([FEET[team], *(FEET[where] for where in lately)])
+                    states[team] = {
+                        "is_back_to_back": float(any((day - on).days == 1 for on, _ in been[team])),
+                        "is_three_in_four": float(len(lately) >= 2),
+                        "thousand_feet_gained": max(FEET[home_team] - used_to, 0) / 1000,
+                    }
+                for team in (home_team, away_team):
+                    been[team].append((day, home_team))
+                score = (LEAGUE - EDGE // 2, LEAGUE + EDGE // 2)
+                add_game(paths, game_id, day, away_team, home_team, score=score, possessions=(100, 100))
+                games.append(Played(game_id, home_team, away_team, states))
     for game in games:
         for team in (game.home, game.away):
             miles, clock = came(paths, game.game_id, team)

@@ -26,7 +26,7 @@ from swish.db import visit
 from swish.features import build_context
 from swish.models.shares import DEFENSIVE, OFFENSIVE, Shares, assist, block, of_the_league, rebound, shares
 from tests.backtest.test_baseline import run
-from tests.features.helpers import LAKERS, NUGGETS, add_roster_spell, database, eastern, repo_registry
+from tests.features.helpers import LAKERS, NUGGETS, add_roster_spell, batch, database, eastern, repo_registry
 from tests.features.test_offense import (
     ABOVE,
     AUSTIN,
@@ -53,23 +53,24 @@ def plant(paths: Paths, season: int = 2025) -> None:
     and a miss from midrange beside its own so that the league has a share for every zone, and a
     game on the 20th with four makes and four misses to score. One make was assisted by a player
     who wasn't on the floor, one miss ended the period, and a heave is left out."""
-    for player, team in ((LEBRON, LAKERS), (AUSTIN, LAKERS), (NEW, LAKERS), (NIKOLA, NUGGETS)):
-        add_roster_spell(paths, player, team, eastern(date(2024, 10, 1), 12))
-    year = season + 1
-    before = this_season(paths, f"002{season % 100}00540", date(year, 1, 8), season)
-    before.add(AUSTIN, "made_fg", zone=CORNER, assist=LEBRON)
-    before.add(NIKOLA, "missed_fg", zone=MID, rebound="defensive", rebounder=LEBRON)
-    game = Planted(paths, f"002{season % 100}00615", date(year, 1, 20), season=season)
-    game.add(LEBRON, "made_fg", zone=RIM, assist=AUSTIN)
-    game.add(AUSTIN, "made_fg", zone=ABOVE)
-    game.add(NIKOLA, "made_fg", zone=PAINT, assist=OTHER_NUGGET, is_shooting_foul=True, fta=1, ftm=1)
-    game.add(LEBRON, "made_fg", zone=MID, assist=SENT_ON)
-    game.add(LEBRON, "missed_fg", zone=RIM, block=NIKOLA, rebound="defensive", rebounder=NIKOLA)
-    game.add(AUSTIN, "missed_fg", zone=ABOVE, rebound="team_offensive")
-    game.add(NIKOLA, "missed_fg", zone=PAINT, rebound="offensive", rebounder=OTHER_NUGGET)
-    game.add(NIKOLA, "missed_fg", zone=MID)
-    game.add(LEBRON, "missed_fg", zone=ABOVE, is_heave=True, block=NIKOLA)
-    game.add(LEBRON, "turnover", turnover_type="live")
+    with batch(paths):
+        for player, team in ((LEBRON, LAKERS), (AUSTIN, LAKERS), (NEW, LAKERS), (NIKOLA, NUGGETS)):
+            add_roster_spell(paths, player, team, eastern(date(2024, 10, 1), 12))
+        year = season + 1
+        before = this_season(paths, f"002{season % 100}00540", date(year, 1, 8), season)
+        before.add(AUSTIN, "made_fg", zone=CORNER, assist=LEBRON)
+        before.add(NIKOLA, "missed_fg", zone=MID, rebound="defensive", rebounder=LEBRON)
+        game = Planted(paths, f"002{season % 100}00615", date(year, 1, 20), season=season)
+        game.add(LEBRON, "made_fg", zone=RIM, assist=AUSTIN)
+        game.add(AUSTIN, "made_fg", zone=ABOVE)
+        game.add(NIKOLA, "made_fg", zone=PAINT, assist=OTHER_NUGGET, is_shooting_foul=True, fta=1, ftm=1)
+        game.add(LEBRON, "made_fg", zone=MID, assist=SENT_ON)
+        game.add(LEBRON, "missed_fg", zone=RIM, block=NIKOLA, rebound="defensive", rebounder=NIKOLA)
+        game.add(AUSTIN, "missed_fg", zone=ABOVE, rebound="team_offensive")
+        game.add(NIKOLA, "missed_fg", zone=PAINT, rebound="offensive", rebounder=OTHER_NUGGET)
+        game.add(NIKOLA, "missed_fg", zone=MID)
+        game.add(LEBRON, "missed_fg", zone=ABOVE, is_heave=True, block=NIKOLA)
+        game.add(LEBRON, "turnover", turnover_type="live")
 
 
 @pytest.fixture

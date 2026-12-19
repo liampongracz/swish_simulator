@@ -23,6 +23,12 @@ Rules:
   fixture builds with functions that take `Paths`, never by running a swish command.
 - A test that wants a database with every migration and seed file uses `seeded_database` in `helpers.py`,
   or the `database` helper of its folder. The database is built once in each worker and copied for each test.
+  Only the tests of the commands themselves set one up with `swish doctor`, `db migrate` and `db seed`:
+  `test_cli.py`, `db/` and `common/test_doctor.py`.
+- A helper or a fixture that puts many rows in the database does it inside `with batch(paths):`, from
+  `features/helpers.py`. The rows then go in with one visit and one transaction, where each helper on its
+  own opens the database for its one row. A helper that writes rows itself joins the batch by writing
+  through `writing(paths)`. Nothing inside a batch may open the database to read it.
 - No test calls a real source. A collector is tested against saved responses.
 - Tests never touch live data. They run in their own environment, in a temporary folder removed afterwards.
 

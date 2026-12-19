@@ -29,6 +29,7 @@ from tests.features.helpers import (
     add_player,
     add_player_season,
     add_roster_spell,
+    batch,
     database,
     eastern,
     repo_registry,
@@ -84,19 +85,25 @@ def season_of(
 def league_of(paths: Paths, season: int, players: Mapping[int, tuple[int, int, float]]) -> None:
     """One season of the league: each sized player on the planted curves, and a filler with no size
     on file whose counts bring the league's rate to ``LEAGUE_RATE``."""
-    total = dict.fromkeys(SIZE_STATS, 0.0)
-    minutes = float(FILLER_MINUTES)
-    for player_id, (height, weight, played) in players.items():
-        found = season_of(
-            paths, player_id, season, played, **{stat: planted(stat, height, weight) for stat in SIZE_STATS}
-        )
-        minutes += played
-        for stat in SIZE_STATS:
-            total[stat] += found[stat]
-    filler = {
-        stat: (LEAGUE_RATE * minutes - total[stat]) / (LEAGUE_RATE * FILLER_MINUTES) for stat in SIZE_STATS
-    }
-    season_of(paths, FILLER, season, FILLER_MINUTES, **filler)
+    with batch(paths):
+        total = dict.fromkeys(SIZE_STATS, 0.0)
+        minutes = float(FILLER_MINUTES)
+        for player_id, (height, weight, played) in players.items():
+            found = season_of(
+                paths,
+                player_id,
+                season,
+                played,
+                **{stat: planted(stat, height, weight) for stat in SIZE_STATS},
+            )
+            minutes += played
+            for stat in SIZE_STATS:
+                total[stat] += found[stat]
+        filler = {
+            stat: (LEAGUE_RATE * minutes - total[stat]) / (LEAGUE_RATE * FILLER_MINUTES)
+            for stat in SIZE_STATS
+        }
+        season_of(paths, FILLER, season, FILLER_MINUTES, **filler)
 
 
 @pytest.fixture
@@ -104,16 +111,19 @@ def paths(home: Path) -> Paths:
     """Tonight's game and rosters, and one season's totals in which seven players of seven sizes
     are exactly on the planted curves."""
     paths = database(home)
-    add_game(paths, GAME, GAME_DAY, LAKERS, NUGGETS, status="scheduled")
-    for player, team in TEAM_OF.items():
-        add_roster_spell(paths, player, team, eastern(date(2025, 10, 1), 12))
-    for player, (height, weight) in SIZE_OF.items():
-        add_player(paths, player, height=height, weight=weight, wingspan=88.5 if player == CENTER else None)
-    add_player(paths, NO_WEIGHT, height=80)
-    add_player(paths, FILLER)
-    for player, (height, weight, _) in SIZED.items():
-        add_player(paths, player, height=height, weight=weight)
-    league_of(paths, 2024, SIZED)
+    with batch(paths):
+        add_game(paths, GAME, GAME_DAY, LAKERS, NUGGETS, status="scheduled")
+        for player, team in TEAM_OF.items():
+            add_roster_spell(paths, player, team, eastern(date(2025, 10, 1), 12))
+        for player, (height, weight) in SIZE_OF.items():
+            add_player(
+                paths, player, height=height, weight=weight, wingspan=88.5 if player == CENTER else None
+            )
+        add_player(paths, NO_WEIGHT, height=80)
+        add_player(paths, FILLER)
+        for player, (height, weight, _) in SIZED.items():
+            add_player(paths, player, height=height, weight=weight)
+        league_of(paths, 2024, SIZED)
     return paths
 
 
@@ -226,13 +236,14 @@ def test_size_reads_nothing_from_after_the_cutoff(paths: Paths) -> None:
 def league_plays(paths: Paths) -> None:
     """A game of each of the last two seasons in which the player of the usual size does one of
     each count a minute, so the league's rate of each is 1."""
-    add_game(paths, "0022400900", date(2025, 3, 5), LAKERS, NUGGETS, season=2024)
-    add_game(paths, "0022500540", date(2026, 1, 8), LAKERS, NUGGETS)
-    for game_id in ("0022400900", "0022500540"):
-        add_box_line(
-            paths, game_id, USUAL, NUGGETS, 30,
-            points=30, rebounds=30, assists=30, threes=30, steals=30, blocks=30, turnovers=30,
-        )  # fmt: skip
+    with batch(paths):
+        add_game(paths, "0022400900", date(2025, 3, 5), LAKERS, NUGGETS, season=2024)
+        add_game(paths, "0022500540", date(2026, 1, 8), LAKERS, NUGGETS)
+        for game_id in ("0022400900", "0022500540"):
+            add_box_line(
+                paths, game_id, USUAL, NUGGETS, 30,
+                points=30, rebounds=30, assists=30, threes=30, steals=30, blocks=30, turnovers=30,
+            )  # fmt: skip
 
 
 def rate(context: Context, player_id: int, stat: str) -> float | None:

@@ -27,7 +27,7 @@ from swish.features import build_context
 from swish.features.offense import ZONES
 from swish.models.draws import offense
 from tests.backtest.test_baseline import run
-from tests.features.helpers import LAKERS, NUGGETS, add_roster_spell, database, eastern, repo_registry
+from tests.features.helpers import LAKERS, NUGGETS, add_roster_spell, batch, database, eastern, repo_registry
 from tests.features.test_offense import ABOVE, AUSTIN, LEBRON, NIKOLA, PAINT, RIM, Planted, this_season
 
 TONIGHT, DAY = "0022500615", date(2026, 1, 20)
@@ -39,11 +39,12 @@ SHOT = {LEBRON: (RIM, 3, 1), AUSTIN: (ABOVE, 1, 3), NIKOLA: (PAINT, 2, 2)}
 def paths(home: Path) -> Paths:
     """Two nights of January behind tonight's game, LeBron busier and better in the second."""
     paths = database(home)
-    for player, team in ((LEBRON, LAKERS), (AUSTIN, LAKERS), (NIKOLA, NUGGETS)):
-        add_roster_spell(paths, player, team, eastern(date(2025, 10, 1), 12))
-    this_season(paths)
-    second = this_season(paths, "0022500560", date(2026, 1, 10))
-    second.shots(LEBRON, RIM, 5, 0)
+    with batch(paths):
+        for player, team in ((LEBRON, LAKERS), (AUSTIN, LAKERS), (NIKOLA, NUGGETS)):
+            add_roster_spell(paths, player, team, eastern(date(2025, 10, 1), 12))
+        this_season(paths)
+        second = this_season(paths, "0022500560", date(2026, 1, 10))
+        second.shots(LEBRON, RIM, 5, 0)
     return paths
 
 

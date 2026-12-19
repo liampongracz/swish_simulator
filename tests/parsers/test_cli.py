@@ -10,7 +10,7 @@ from typer.testing import CliRunner
 from swish.cli import app
 from swish.common import Paths, SwishError
 from swish.parsers import cli
-from tests.helpers import FakeClock, repo_paths
+from tests.helpers import FakeClock, seeded_database
 from tests.parsers.helpers import (
     CELTICS_BUCKS,
     CELTICS_KNICKS,
@@ -61,9 +61,7 @@ FETCHED = datetime(2026, 12, 1, 11, tzinfo=UTC)
 def paths(home: Path, monkeypatch: pytest.MonkeyPatch) -> Paths:
     """A database with the seed tables loaded, as `swish db migrate` and `swish db seed` leave it."""
     monkeypatch.setattr(cli, "new_now", lambda: NOW)
-    for command in (["doctor"], ["db", "migrate"], ["db", "seed"]):
-        assert CliRunner().invoke(app, command).exit_code == 0
-    return repo_paths(home)
+    return seeded_database(home)
 
 
 def run(*arguments: str, code: int = 0) -> str:

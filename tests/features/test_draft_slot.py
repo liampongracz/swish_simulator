@@ -32,6 +32,7 @@ from tests.features.helpers import (
     add_player,
     add_player_season,
     add_roster_spell,
+    batch,
     database,
     eastern,
     repo_registry,
@@ -84,36 +85,37 @@ def paths(home: Path) -> Paths:
     """Tonight's game and rosters, and three seasons of totals. 2022-23 has no rookie the table can
     tell. 2023-24 has two and 2024-25 four, each exactly on the planted curve."""
     paths = database(home)
-    add_game(paths, GAME, GAME_DAY, LAKERS, NUGGETS, status="scheduled")
-    for player, team in TEAM_OF.items():
-        add_roster_spell(paths, player, team, eastern(date(2025, 10, 1), 12))
-    add_player(paths, VETERAN, pick=1, born=date(1995, 6, 1), draft_year=2015)
-    add_player(paths, HIGH_PICK, pick=4, born=date(2004, 6, 1), draft_year=2025)
-    add_player(paths, UNDRAFTED, born=date(2001, 6, 1))
-    add_player(paths, NO_BIRTHDAY, pick=16, draft_year=2025)
-    add_player(paths, FILLER, pick=30, born=date(1994, 6, 1), draft_year=2014)
-    # The veteran's seasons are at the league's rate, so they move nothing. His first on file is the
-    # table's first, which can't be told from a rookie's, so it isn't counted as one.
-    season_of(paths, VETERAN, 2022, 2000, 1000, 27)
-    filler(paths, 2022, [])
-    filler(
-        paths,
-        2023,
-        [
-            (1000, rookie(paths, 305, 2023, 2, 23, 1000, 0.8)),
-            (800, rookie(paths, 306, 2023, None, 24, 800, 0.45)),
-        ],
-    )
-    filler(
-        paths,
-        2024,
-        [
-            (1000, rookie(paths, 301, 2024, 1, 21, 1000, 0.8)),
-            (1000, rookie(paths, 302, 2024, 4, 21, 1000, 0.6)),
-            (500, rookie(paths, 303, 2024, 16, 19, 500, 0.3)),
-            (400, rookie(paths, 304, 2024, None, 21, 400, 0.3)),
-        ],
-    )
+    with batch(paths):
+        add_game(paths, GAME, GAME_DAY, LAKERS, NUGGETS, status="scheduled")
+        for player, team in TEAM_OF.items():
+            add_roster_spell(paths, player, team, eastern(date(2025, 10, 1), 12))
+        add_player(paths, VETERAN, pick=1, born=date(1995, 6, 1), draft_year=2015)
+        add_player(paths, HIGH_PICK, pick=4, born=date(2004, 6, 1), draft_year=2025)
+        add_player(paths, UNDRAFTED, born=date(2001, 6, 1))
+        add_player(paths, NO_BIRTHDAY, pick=16, draft_year=2025)
+        add_player(paths, FILLER, pick=30, born=date(1994, 6, 1), draft_year=2014)
+        # The veteran's seasons are at the league's rate, so they move nothing. His first on file is the
+        # table's first, which can't be told from a rookie's, so it isn't counted as one.
+        season_of(paths, VETERAN, 2022, 2000, 1000, 27)
+        filler(paths, 2022, [])
+        filler(
+            paths,
+            2023,
+            [
+                (1000, rookie(paths, 305, 2023, 2, 23, 1000, 0.8)),
+                (800, rookie(paths, 306, 2023, None, 24, 800, 0.45)),
+            ],
+        )
+        filler(
+            paths,
+            2024,
+            [
+                (1000, rookie(paths, 301, 2024, 1, 21, 1000, 0.8)),
+                (1000, rookie(paths, 302, 2024, 4, 21, 1000, 0.6)),
+                (500, rookie(paths, 303, 2024, 16, 19, 500, 0.3)),
+                (400, rookie(paths, 304, 2024, None, 21, 400, 0.3)),
+            ],
+        )
     return paths
 
 
@@ -309,10 +311,11 @@ def test_the_draft_slot_reads_nothing_from_after_the_cutoff(paths: Paths) -> Non
 def league_plays(paths: Paths) -> None:
     """A game of each of the last two seasons in which the veteran scores a point a minute, so the
     league's rate is 1 point a minute."""
-    add_game(paths, "0022400900", date(2025, 3, 5), LAKERS, NUGGETS, season=2024)
-    add_game(paths, "0022500540", date(2026, 1, 8), LAKERS, NUGGETS)
-    for game_id in ("0022400900", "0022500540"):
-        add_box_line(paths, game_id, VETERAN, LAKERS, 30, points=30, rebounds=30)
+    with batch(paths):
+        add_game(paths, "0022400900", date(2025, 3, 5), LAKERS, NUGGETS, season=2024)
+        add_game(paths, "0022500540", date(2026, 1, 8), LAKERS, NUGGETS)
+        for game_id in ("0022400900", "0022500540"):
+            add_box_line(paths, game_id, VETERAN, LAKERS, 30, points=30, rebounds=30)
 
 
 def rate(context: Context, player_id: int, stat: str = "points") -> float | None:

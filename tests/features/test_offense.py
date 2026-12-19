@@ -39,6 +39,7 @@ from tests.features.helpers import (
     add_player_game,
     add_roster_spell,
     add_stint,
+    batch,
     database,
     eastern,
     set_free_throws,
@@ -59,9 +60,10 @@ ALIKE = {"half_life_games": None, "prior_k": PRIOR_K}
 @pytest.fixture
 def paths(home: Path) -> Paths:
     paths = database(home)
-    add_game(paths, GAME, GAME_DAY, LAKERS, NUGGETS, status="scheduled")
-    for player, team in ((LEBRON, LAKERS), (AUSTIN, LAKERS), (NEW, LAKERS), (NIKOLA, NUGGETS)):
-        add_roster_spell(paths, player, team, eastern(date(2025, 10, 1), 12))
+    with batch(paths):
+        add_game(paths, GAME, GAME_DAY, LAKERS, NUGGETS, status="scheduled")
+        for player, team in ((LEBRON, LAKERS), (AUSTIN, LAKERS), (NEW, LAKERS), (NIKOLA, NUGGETS)):
+            add_roster_spell(paths, player, team, eastern(date(2025, 10, 1), 12))
     return paths
 
 
@@ -139,22 +141,23 @@ def this_season(
 
     By the box score LeBron made 6 of 8 free throws and Nikola 1 of 2.
     """
-    game = Planted(paths, game_id, day, season=season, season_type=season_type)
-    game.shots(LEBRON, MID, 1, 3)
-    game.shots(LEBRON, RIM, 2, 1)
-    game.shots(LEBRON, RIM, 2, 0, **FAST)
-    game.add(LEBRON, "made_fg", zone=RIM, is_shooting_foul=True)
-    game.add(LEBRON, "free_throws", is_shooting_foul=True)
-    game.add(LEBRON, "turnover", 2, turnover_type="live")
-    game.add(LEBRON, "turnover", turnover_type="dead")
-    game.shots(AUSTIN, ABOVE, 2, 3)
-    game.shots(AUSTIN, CORNER, 3, 2)
-    game.shots(NIKOLA, PAINT, 6, 4)
-    game.shots(NIKOLA, PAINT, 0, 1, start_type="defensive_rebound", seconds=6.0)
-    game.shots(NIKOLA, ABOVE, 1, 0, start_type="defensive_rebound", seconds=8.0)
-    game.add(None, "turnover", turnover_type="dead")
-    set_free_throws(paths, game_id, LEBRON, 6, 8)
-    set_free_throws(paths, game_id, NIKOLA, 1, 2)
+    with batch(paths):
+        game = Planted(paths, game_id, day, season=season, season_type=season_type)
+        game.shots(LEBRON, MID, 1, 3)
+        game.shots(LEBRON, RIM, 2, 1)
+        game.shots(LEBRON, RIM, 2, 0, **FAST)
+        game.add(LEBRON, "made_fg", zone=RIM, is_shooting_foul=True)
+        game.add(LEBRON, "free_throws", is_shooting_foul=True)
+        game.add(LEBRON, "turnover", 2, turnover_type="live")
+        game.add(LEBRON, "turnover", turnover_type="dead")
+        game.shots(AUSTIN, ABOVE, 2, 3)
+        game.shots(AUSTIN, CORNER, 3, 2)
+        game.shots(NIKOLA, PAINT, 6, 4)
+        game.shots(NIKOLA, PAINT, 0, 1, start_type="defensive_rebound", seconds=6.0)
+        game.shots(NIKOLA, ABOVE, 1, 0, start_type="defensive_rebound", seconds=8.0)
+        game.add(None, "turnover", turnover_type="dead")
+        set_free_throws(paths, game_id, LEBRON, 6, 8)
+        set_free_throws(paths, game_id, NIKOLA, 1, 2)
     return game
 
 

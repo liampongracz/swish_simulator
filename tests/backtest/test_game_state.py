@@ -12,7 +12,7 @@ from swish.common import FeaturesSettings, Paths
 from swish.db import visit
 from swish.features.game_state import BANDS
 from tests.backtest.test_baseline import run
-from tests.features.helpers import LAKERS, NUGGETS, database
+from tests.features.helpers import LAKERS, NUGGETS, batch, database
 from tests.features.test_game_state import SLOPES, played
 from tests.features.test_player_impact import ALONE, FIRST, SECOND, settings
 
@@ -23,9 +23,10 @@ TONIGHT, DAY = "0022500615", date(2026, 1, 20)
 def paths(home: Path) -> Paths:
     """Two games the fit reads, and the game of the 20th that is scored, all planted alike."""
     paths = database(home)
-    played(paths, FIRST, date(2026, 1, 5), LAKERS, NUGGETS, (0, 1, 2))
-    played(paths, SECOND, date(2026, 1, 7), NUGGETS, LAKERS, (1, 2, 3))
-    played(paths, TONIGHT, DAY, LAKERS, NUGGETS, (0, 1, 3))
+    with batch(paths):
+        played(paths, FIRST, date(2026, 1, 5), LAKERS, NUGGETS, (0, 1, 2))
+        played(paths, SECOND, date(2026, 1, 7), NUGGETS, LAKERS, (1, 2, 3))
+        played(paths, TONIGHT, DAY, LAKERS, NUGGETS, (0, 1, 3))
     return paths
 
 

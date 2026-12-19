@@ -23,6 +23,7 @@ from tests.features.helpers import (
     add_player,
     add_player_game,
     add_roster_spell,
+    batch,
     database,
     eastern,
     repo_registry,
@@ -55,48 +56,57 @@ def night(team_id: int, emptied: float | None = None) -> Stretches:
 def play(paths: Paths, game_id: str, day: date, away: int, home: int, *, blowout: bool = False) -> None:
     """A finished game with its box score and its score. In a blowout the home team is 20 up
     from the start of the fourth quarter, and both teams empty their benches."""
-    add_game(paths, game_id, day, away, home, score=(90, 110) if blowout else (100, 104))
-    ends = {home: AHEAD_EMPTIES, away: BEHIND_EMPTIES} if blowout else {}
-    margins = [(FOURTH, 20)] if blowout else []
-    add_rotation(paths, game_id, night(home, ends.get(home)), night(away, ends.get(away)), margins=margins)
-    add_chance(paths, game_id, 1, home, away, FIVES[home][0], stint=0)
-    if blowout:
-        add_chance(
-            paths, game_id, 2, home, away, FIVES[home][0], stint=0, start_seconds=FOURTH, start_margin=20
+    with batch(paths):
+        add_game(paths, game_id, day, away, home, score=(90, 110) if blowout else (100, 104))
+        ends = {home: AHEAD_EMPTIES, away: BEHIND_EMPTIES} if blowout else {}
+        margins = [(FOURTH, 20)] if blowout else []
+        add_rotation(
+            paths, game_id, night(home, ends.get(home)), night(away, ends.get(away)), margins=margins
         )
-    for team_id in (home, away):
-        end = ends.get(team_id, 2880.0)
-        garbage = int(2880.0 - end)
-        for player_id in FIVES[team_id][:3]:
-            add_player_game(paths, game_id, player_id, team_id, seconds=2880 - garbage)
-        late = int(min(end - FOURTH, RESERVES_ON))
-        for player_id in FIVES[team_id][3:]:
-            add_player_game(paths, game_id, player_id, team_id, seconds=3 * 420 + late)
-        for player_id in BENCH[team_id]:
-            on = 3 * 300 + int(2880.0 - FOURTH - late)
-            add_player_game(paths, game_id, player_id, team_id, seconds=on, starter=False)
-        for player_id in DEEP[team_id]:
-            if garbage:
-                add_player_game(paths, game_id, player_id, team_id, seconds=garbage, starter=False)
-            else:
-                add_player_game(
-                    paths, game_id, player_id, team_id, status="dnp_coach", reason="DNP - Coach's Decision"
-                )
+        add_chance(paths, game_id, 1, home, away, FIVES[home][0], stint=0)
+        if blowout:
+            add_chance(
+                paths, game_id, 2, home, away, FIVES[home][0], stint=0, start_seconds=FOURTH, start_margin=20
+            )
+        for team_id in (home, away):
+            end = ends.get(team_id, 2880.0)
+            garbage = int(2880.0 - end)
+            for player_id in FIVES[team_id][:3]:
+                add_player_game(paths, game_id, player_id, team_id, seconds=2880 - garbage)
+            late = int(min(end - FOURTH, RESERVES_ON))
+            for player_id in FIVES[team_id][3:]:
+                add_player_game(paths, game_id, player_id, team_id, seconds=3 * 420 + late)
+            for player_id in BENCH[team_id]:
+                on = 3 * 300 + int(2880.0 - FOURTH - late)
+                add_player_game(paths, game_id, player_id, team_id, seconds=on, starter=False)
+            for player_id in DEEP[team_id]:
+                if garbage:
+                    add_player_game(paths, game_id, player_id, team_id, seconds=garbage, starter=False)
+                else:
+                    add_player_game(
+                        paths,
+                        game_id,
+                        player_id,
+                        team_id,
+                        status="dnp_coach",
+                        reason="DNP - Coach's Decision",
+                    )
 
 
 @pytest.fixture(scope="module")
 def built(tmp_path_factory: pytest.TempPathFactory) -> Paths:
     """Six rounds of the three teams, every second one of blowouts, built once for the file."""
     paths = database(tmp_path_factory.mktemp("benching") / "NBA_SIM")
-    for team_id in FIVES:
-        for player_id in (*FIVES[team_id], *BENCH[team_id], *DEEP[team_id]):
-            add_player(paths, player_id)
-            add_roster_spell(paths, player_id, team_id, eastern(date(2025, 10, 1), 12))
-    days = iter(range(2, 20))
-    for place in range(6):
-        for visitor, host in ((LAKERS, NUGGETS), (NUGGETS, CELTICS), (CELTICS, LAKERS)):
-            game_id = f"00225001{place}{visitor % 10}"
-            play(paths, game_id, date(2026, 1, next(days)), visitor, host, blowout=place % 2 == 1)
+    with batch(paths):
+        for team_id in FIVES:
+            for player_id in (*FIVES[team_id], *BENCH[team_id], *DEEP[team_id]):
+                add_player(paths, player_id)
+                add_roster_spell(paths, player_id, team_id, eastern(date(2025, 10, 1), 12))
+        days = iter(range(2, 20))
+        for place in range(6):
+            for visitor, host in ((LAKERS, NUGGETS), (NUGGETS, CELTICS), (CELTICS, LAKERS)):
+                game_id = f"00225001{place}{visitor % 10}"
+                play(paths, game_id, date(2026, 1, next(days)), visitor, host, blowout=place % 2 == 1)
     return paths
 
 

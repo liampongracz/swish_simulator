@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 
 from swish.common import Paths
-from swish.db import visit
 from swish.features import Context
 from swish.features.offense import (
     ROLE_PRIOR,
@@ -19,7 +18,17 @@ from swish.features.offense import (
 )
 from swish.features.player_profile import POSITIONS
 from swish.features.shares import block_rate_of
-from tests.features.helpers import LAKERS, NUGGETS, add_game, add_player, add_roster_spell, database, eastern
+from tests.features.helpers import (
+    LAKERS,
+    NUGGETS,
+    add_game,
+    add_player,
+    add_roster_spell,
+    batch,
+    database,
+    eastern,
+    writing,
+)
 from tests.features.test_offense import (
     ABOVE,
     AUSTIN,
@@ -71,25 +80,27 @@ def without_the_roles(paths: Paths) -> Context:
 @pytest.fixture
 def paths(home: Path) -> Paths:
     paths = database(home)
-    add_game(paths, GAME, GAME_DAY, LAKERS, NUGGETS, status="scheduled")
-    for player, team in ((LEBRON, LAKERS), (AUSTIN, LAKERS), (NEW, LAKERS), (NIKOLA, NUGGETS)):
-        add_roster_spell(paths, player, team, eastern(date(2025, 10, 1), 12))
+    with batch(paths):
+        add_game(paths, GAME, GAME_DAY, LAKERS, NUGGETS, status="scheduled")
+        for player, team in ((LEBRON, LAKERS), (AUSTIN, LAKERS), (NEW, LAKERS), (NIKOLA, NUGGETS)):
+            add_roster_spell(paths, player, team, eastern(date(2025, 10, 1), 12))
     return paths
 
 
 @pytest.fixture
 def played(paths: Paths) -> Paths:
     """One game of January with its box score, a new guard on file and a player who isn't."""
-    this_season(paths)
-    box_scores(paths)
-    add_player(paths, NEW, position="G")
-    add_roster_spell(paths, NOT_ON_FILE, LAKERS, eastern(date(2025, 10, 1), 12))
+    with batch(paths):
+        this_season(paths)
+        box_scores(paths)
+        add_player(paths, NEW, position="G")
+        add_roster_spell(paths, NOT_ON_FILE, LAKERS, eastern(date(2025, 10, 1), 12))
     return paths
 
 
 def box_scores(paths: Paths) -> None:
     """Give the three who played the box score their positions are read from."""
-    with visit(paths) as db:
+    with writing(paths) as db:
         for player, (shots, threes, assists, rebounds, blocks) in BOX.items():
             db.execute(
                 """

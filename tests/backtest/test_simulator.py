@@ -10,7 +10,6 @@ from typing import Any
 
 import numpy as np
 import pytest
-from typer.testing import CliRunner
 
 from swish.backtest.cli import _pieces_kept, _switches_of
 from swish.backtest.errors import BacktestError
@@ -45,7 +44,6 @@ from swish.backtest.simulator import (
     weights_asked,
     write_team_games,
 )
-from swish.cli import app
 from swish.common import Paths, PricerSettings, Runtime
 from swish.common.checkout import Checkout
 from swish.common.settings import load_settings
@@ -68,7 +66,7 @@ from swish.simulator.record import (
 from swish.simulator.rotation import AWAY, HOME, REGULATION_STEPS
 from tests.backtest.test_baseline import run
 from tests.features.helpers import repo_registry
-from tests.helpers import repo_paths
+from tests.helpers import seeded_database
 from tests.pricer.helpers import stage_one
 from tests.simulator.helpers import CONFIG, SEED, stage_2_context
 
@@ -184,9 +182,7 @@ def test_the_team_games_are_written_one_row_each(tmp_path: Path) -> None:
 
 @pytest.fixture
 def paths(home: Path) -> Paths:
-    for command in (["doctor"], ["db", "migrate"], ["db", "seed"]):
-        assert CliRunner().invoke(app, command).exit_code == 0
-    return repo_paths(home)
+    return seeded_database(home)
 
 
 def test_a_walk_of_dates_with_no_game_plays_none(paths: Paths) -> None:

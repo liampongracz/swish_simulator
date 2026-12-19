@@ -51,6 +51,7 @@ from tests.features.helpers import (
     LAKERS,
     NUGGETS,
     add_roster_spell,
+    batch,
     database,
     eastern,
     repo_registry,
@@ -87,18 +88,19 @@ def paths(home: Path) -> Paths:
     eight chances to score. Nikola's made shot through a foul has a free throw, which he made, and
     the fouled miss of the player sent on has two, of which he made one."""
     paths = database(home)
-    for player, team in ((LEBRON, LAKERS), (AUSTIN, LAKERS), (NEW, LAKERS), (NIKOLA, NUGGETS)):
-        add_roster_spell(paths, player, team, eastern(date(2025, 10, 1), 12))
-    this_season(paths)
-    game = Planted(paths, TONIGHT, DAY)
-    game.shots(LEBRON, MID, 1, 0)
-    game.add(LEBRON, "turnover", turnover_type="live")
-    game.shots(AUSTIN, ABOVE, 0, 1, start_type="live_turnover", seconds=4.0)
-    game.add(NIKOLA, "made_fg", zone=PAINT, is_shooting_foul=True, fta=1, ftm=1)
-    game.add(None, "turnover", turnover_type="dead")
-    game.shots(UNLISTED, RIM, 0, 1)
-    game.add(LEBRON, "missed_fg", zone=ABOVE, is_heave=True)
-    game.add(SENT_ON, "free_throws", is_shooting_foul=True, fta=2, ftm=1)
+    with batch(paths):
+        for player, team in ((LEBRON, LAKERS), (AUSTIN, LAKERS), (NEW, LAKERS), (NIKOLA, NUGGETS)):
+            add_roster_spell(paths, player, team, eastern(date(2025, 10, 1), 12))
+        this_season(paths)
+        game = Planted(paths, TONIGHT, DAY)
+        game.shots(LEBRON, MID, 1, 0)
+        game.add(LEBRON, "turnover", turnover_type="live")
+        game.shots(AUSTIN, ABOVE, 0, 1, start_type="live_turnover", seconds=4.0)
+        game.add(NIKOLA, "made_fg", zone=PAINT, is_shooting_foul=True, fta=1, ftm=1)
+        game.add(None, "turnover", turnover_type="dead")
+        game.shots(UNLISTED, RIM, 0, 1)
+        game.add(LEBRON, "missed_fg", zone=ABOVE, is_heave=True)
+        game.add(SENT_ON, "free_throws", is_shooting_foul=True, fta=2, ftm=1)
     return paths
 
 
@@ -349,21 +351,22 @@ def test_several_registries_are_scored_in_one_walk_as_each_is_alone(paths: Paths
 def earlier(home: Path) -> Paths:
     """The same two games a season earlier, in a season that may be tuned on: 8 and 20 January 2025."""
     paths = database(home)
-    for player, team in ((LEBRON, LAKERS), (AUSTIN, LAKERS), (NIKOLA, NUGGETS)):
-        add_roster_spell(paths, player, team, eastern(date(2024, 10, 1), 12))
-    before = Planted(paths, "0022400540", date(2025, 1, 8), season=2024)
-    before.add(LEBRON, "turnover", 6, turnover_type="live")
-    before.shots(LEBRON, MID, 2, 2)
-    before.shots(AUSTIN, ABOVE, 2, 6)
-    before.shots(AUSTIN, CORNER, 1, 1)
-    before.shots(NIKOLA, PAINT, 6, 4, start_type="defensive_rebound", seconds=5.0)
-    before.shots(NIKOLA, RIM, 5, 5)
-    before.add(NIKOLA, "free_throws", is_shooting_foul=True, fta=2, ftm=1)
-    set_free_throws(paths, "0022400540", NIKOLA, 1, 2)
-    game = Planted(paths, "0022400615", date(2025, 1, 20), season=2024)
-    game.add(LEBRON, "turnover", 3, turnover_type="live")
-    game.shots(LEBRON, MID, 1, 0)
-    game.shots(AUSTIN, ABOVE, 0, 2)
+    with batch(paths):
+        for player, team in ((LEBRON, LAKERS), (AUSTIN, LAKERS), (NIKOLA, NUGGETS)):
+            add_roster_spell(paths, player, team, eastern(date(2024, 10, 1), 12))
+        before = Planted(paths, "0022400540", date(2025, 1, 8), season=2024)
+        before.add(LEBRON, "turnover", 6, turnover_type="live")
+        before.shots(LEBRON, MID, 2, 2)
+        before.shots(AUSTIN, ABOVE, 2, 6)
+        before.shots(AUSTIN, CORNER, 1, 1)
+        before.shots(NIKOLA, PAINT, 6, 4, start_type="defensive_rebound", seconds=5.0)
+        before.shots(NIKOLA, RIM, 5, 5)
+        before.add(NIKOLA, "free_throws", is_shooting_foul=True, fta=2, ftm=1)
+        set_free_throws(paths, "0022400540", NIKOLA, 1, 2)
+        game = Planted(paths, "0022400615", date(2025, 1, 20), season=2024)
+        game.add(LEBRON, "turnover", 3, turnover_type="live")
+        game.shots(LEBRON, MID, 1, 0)
+        game.shots(AUSTIN, ABOVE, 0, 2)
     return paths
 
 

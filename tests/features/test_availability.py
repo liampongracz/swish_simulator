@@ -28,6 +28,7 @@ from tests.features.helpers import (
     add_override,
     add_player_game,
     add_roster_spell,
+    batch,
     database,
     eastern,
     finish_game,
@@ -83,10 +84,11 @@ def chances(context: Context) -> dict[int, float | None]:
 def box(paths: Paths, game_id: str, sat: dict[int, tuple[str, str | None]]) -> None:
     """A game's box score: every rostered player played, but for those in ``sat``, who each have a
     status and the box score's comment."""
-    for team, players in ROSTER.items():
-        for player in players:
-            status, reason = sat.get(player, ("played", None))
-            add_player_game(paths, game_id, player, team, status=status, reason=reason)
+    with batch(paths):
+        for team, players in ROSTER.items():
+            for player in players:
+                status, reason = sat.get(player, ("played", None))
+                add_player_game(paths, game_id, player, team, status=status, reason=reason)
 
 
 def last_week(paths: Paths) -> None:
@@ -109,25 +111,28 @@ def last_week(paths: Paths) -> None:
     | no_report | 18 | 15 |
     | All | 36 | 27 |
     """
-    add_game(paths, FIRST, FIRST_DAY, LAKERS, NUGGETS)
-    early, late = eastern(FIRST_DAY, 9, 30), eastern(FIRST_DAY, 16, 30)
-    add_injury_row(paths, early, FIRST, LAKERS, "James, LeBron", "questionable", player_id=LEBRON)
-    add_injury_row(paths, early, FIRST, LAKERS, "Reaves, Austin", "out", player_id=AUSTIN)
-    add_injury_row(paths, early, FIRST, NUGGETS, "NOT YET SUBMITTED", "not_submitted", reason_category=None)
-    add_injury_row(paths, late, FIRST, LAKERS, "James, LeBron", "available", player_id=LEBRON)
-    add_injury_row(paths, late, FIRST, LAKERS, "Reaves, Austin", "out", player_id=AUSTIN)
-    add_injury_row(paths, late, FIRST, NUGGETS, "Jokic, Nikola", "out", player_id=NIKOLA)
-    box(
-        paths,
-        FIRST,
-        {
-            AUSTIN: ("inactive", None),
-            NIKOLA: ("inactive", None),
-            AARON: ("dnp_coach", "DNP - Coach's Decision"),
-        },
-    )
-    add_game(paths, SECOND, SECOND_DAY, NUGGETS, LAKERS)
-    box(paths, SECOND, {AUSTIN: ("inactive", None)})
+    with batch(paths):
+        add_game(paths, FIRST, FIRST_DAY, LAKERS, NUGGETS)
+        early, late = eastern(FIRST_DAY, 9, 30), eastern(FIRST_DAY, 16, 30)
+        add_injury_row(paths, early, FIRST, LAKERS, "James, LeBron", "questionable", player_id=LEBRON)
+        add_injury_row(paths, early, FIRST, LAKERS, "Reaves, Austin", "out", player_id=AUSTIN)
+        add_injury_row(
+            paths, early, FIRST, NUGGETS, "NOT YET SUBMITTED", "not_submitted", reason_category=None
+        )
+        add_injury_row(paths, late, FIRST, LAKERS, "James, LeBron", "available", player_id=LEBRON)
+        add_injury_row(paths, late, FIRST, LAKERS, "Reaves, Austin", "out", player_id=AUSTIN)
+        add_injury_row(paths, late, FIRST, NUGGETS, "Jokic, Nikola", "out", player_id=NIKOLA)
+        box(
+            paths,
+            FIRST,
+            {
+                AUSTIN: ("inactive", None),
+                NIKOLA: ("inactive", None),
+                AARON: ("dnp_coach", "DNP - Coach's Decision"),
+            },
+        )
+        add_game(paths, SECOND, SECOND_DAY, NUGGETS, LAKERS)
+        box(paths, SECOND, {AUSTIN: ("inactive", None)})
 
 
 # What last_week's counts make of each status, with a league rate of 27 in 36 and a k of 4.
@@ -147,10 +152,11 @@ EXPECTED = {
 @pytest.fixture
 def paths(home: Path) -> Paths:
     paths = database(home)
-    add_game(paths, GAME, GAME_DAY, LAKERS, NUGGETS, status="scheduled")
-    for team, players in ROSTER.items():
-        for player in players:
-            add_roster_spell(paths, player, team, eastern(date(2025, 10, 1), 12))
+    with batch(paths):
+        add_game(paths, GAME, GAME_DAY, LAKERS, NUGGETS, status="scheduled")
+        for team, players in ROSTER.items():
+            for player in players:
+                add_roster_spell(paths, player, team, eastern(date(2025, 10, 1), 12))
     return paths
 
 
@@ -386,15 +392,25 @@ def history(paths: Paths, lebron: str, final: dict[str, str] | None = None) -> N
     """Five Lakers games before tonight's. ``lebron`` says what LeBron did in each, oldest first: P
     played, C sat by the coach's decision, and X was inactive. ``final`` gives the status the report
     had him at an hour before a game's tip, for the games it listed him."""
-    for (game_id, day), did in zip(EARLIER.items(), lebron, strict=True):
-        add_game(paths, game_id, date(2026, 1, day), LAKERS, NUGGETS)
-        sat = {"P": ("played", None), "C": ("dnp_coach", "DNP - Coach's Decision"), "X": ("inactive", None)}
-        box(paths, game_id, {LEBRON: sat[did]})
-        if final and game_id in final:
-            add_injury_row(
-                paths, eastern(date(2026, 1, day), 18, 30), game_id, LAKERS, "James, LeBron", final[game_id],
-                player_id=LEBRON,
-            )  # fmt: skip
+    with batch(paths):
+        for (game_id, day), did in zip(EARLIER.items(), lebron, strict=True):
+            add_game(paths, game_id, date(2026, 1, day), LAKERS, NUGGETS)
+            sat = {
+                "P": ("played", None),
+                "C": ("dnp_coach", "DNP - Coach's Decision"),
+                "X": ("inactive", None),
+            }
+            box(paths, game_id, {LEBRON: sat[did]})
+            if final and game_id in final:
+                add_injury_row(
+                    paths,
+                    eastern(date(2026, 1, day), 18, 30),
+                    game_id,
+                    LAKERS,
+                    "James, LeBron",
+                    final[game_id],
+                    player_id=LEBRON,
+                )
 
 
 def history_of(context: Context, player_id: int = LEBRON) -> tuple[float | None, float | None]:
@@ -725,18 +741,24 @@ def listed_every_night(paths: Paths) -> float:
     At the three cutoffs of each game that is 30 questionable players, of whom 15 were available,
     and 60 not listed, who all were. It gives the rate for a questionable player with a k of 4.
     """
-    for game_id, day in EARLIER.items():
-        add_game(paths, game_id, date(2026, 1, day), LAKERS, NUGGETS)
-        box(paths, game_id, {NIKOLA: ("inactive", None)})
-        printed = eastern(date(2026, 1, day), 9, 30)
-        add_injury_row(paths, printed, game_id, LAKERS, "James, LeBron", "questionable", player_id=LEBRON)
-        add_injury_row(paths, printed, game_id, NUGGETS, "Jokic, Nikola", "questionable", player_id=NIKOLA)
-    return round((15 + K * 75 / 90) / (30 + K), 6)
+    with batch(paths):
+        for game_id, day in EARLIER.items():
+            add_game(paths, game_id, date(2026, 1, day), LAKERS, NUGGETS)
+            box(paths, game_id, {NIKOLA: ("inactive", None)})
+            printed = eastern(date(2026, 1, day), 9, 30)
+            add_injury_row(paths, printed, game_id, LAKERS, "James, LeBron", "questionable", player_id=LEBRON)
+            add_injury_row(
+                paths, printed, game_id, NUGGETS, "Jokic, Nikola", "questionable", player_id=NIKOLA
+            )
+        return round((15 + K * 75 / 90) / (30 + K), 6)
 
 
 def questionable_tonight(paths: Paths, *players: tuple[int, int, str]) -> None:
-    for team, player, name in players:
-        add_injury_row(paths, eastern(GAME_DAY, 9, 30), GAME, team, name, "questionable", player_id=player)
+    with batch(paths):
+        for team, player, name in players:
+            add_injury_row(
+                paths, eastern(GAME_DAY, 9, 30), GAME, team, name, "questionable", player_id=player
+            )
 
 
 def test_a_team_whose_listed_players_play_lifts_every_player_it_lists(paths: Paths) -> None:
@@ -793,13 +815,14 @@ def rested_on_second_nights(paths: Paths, *, tonight: bool = True) -> None:
     available: all 54 on the first nights, and 45 of the 54 on the second. With ``tonight`` the two
     teams also played last night, so tonight is a second night for both.
     """
-    days = {"0022500540": 8, "0022500541": 9, "0022500560": 12, "0022500561": 13, "0022500580": 16}
-    for game_id, day in (days | {"0022500581": 17}).items():
-        add_game(paths, game_id, date(2026, 1, day), LAKERS, NUGGETS)
-        box(paths, game_id, {LEBRON: ("inactive", None)} if day in (9, 13, 17) else {})
-    if tonight:
-        add_game(paths, "0022500600", date(2026, 1, 19), NUGGETS, LAKERS)
-        box(paths, "0022500600", {})
+    with batch(paths):
+        days = {"0022500540": 8, "0022500541": 9, "0022500560": 12, "0022500561": 13, "0022500580": 16}
+        for game_id, day in (days | {"0022500581": 17}).items():
+            add_game(paths, game_id, date(2026, 1, day), LAKERS, NUGGETS)
+            box(paths, game_id, {LEBRON: ("inactive", None)} if day in (9, 13, 17) else {})
+        if tonight:
+            add_game(paths, "0022500600", date(2026, 1, 19), NUGGETS, LAKERS)
+            box(paths, "0022500600", {})
 
 
 def test_a_player_who_sits_out_second_nights_is_less_likely_to_play_one_before_his_team_files(
@@ -867,10 +890,11 @@ def post(
 ) -> None:
     """One version of a team's entry in the lineups file: its five, and its active list where it has
     one. A confirmed starter is active, and an expected one is whatever the list says of him."""
-    listed = listed or {}
-    for player in sorted(set(five) | set(listed)):
-        active = listed.get(player, True if kind == CONFIRMED and player in five else None)
-        add_lineup_row(paths, at, GAME, team, player, kind, starter=player in five, active=active)
+    with batch(paths):
+        listed = listed or {}
+        for player in sorted(set(five) | set(listed)):
+            active = listed.get(player, True if kind == CONFIRMED and player in five else None)
+            add_lineup_row(paths, at, GAME, team, player, kind, starter=player in five, active=active)
 
 
 def test_a_team_that_has_posted_nothing_has_no_lineup(paths: Paths) -> None:
