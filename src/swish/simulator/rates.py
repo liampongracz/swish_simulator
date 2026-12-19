@@ -35,9 +35,11 @@ multiplied by one number, worked out here once, with which the count expected in
 the league's. It is the same kind of number as the scale the reconciliation step sets for each team.
 """
 
+import json
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from functools import lru_cache
+from typing import Any
 
 import numpy as np
 
@@ -68,6 +70,11 @@ QUARTER_SECONDS = 720
 # The scale on the lengths is looked for between these. Outside them the lengths and the count of
 # chances don't belong to the same league, and the run stops.
 SCALES = (0.8, 1.25)
+
+
+def _as_tuples(value: Any) -> Any:
+    """A value read from JSON with every list a tuple again, as the rates hold them."""
+    return tuple(_as_tuples(one) for one in value) if isinstance(value, list) else value
 
 
 def _share(name: str, number: float) -> None:
@@ -172,6 +179,22 @@ class LeagueRates:
     def mean_length(self) -> float:
         """The league's average chance, in seconds."""
         return float(np.arange(len(self.lengths)) @ np.asarray(self.lengths)) / TENTHS
+
+    def written(self) -> str:
+        """The rates as the text of a file, which ``read`` gives back number for number."""
+        return json.dumps(asdict(self), indent=1, sort_keys=True) + "\n"
+
+    @classmethod
+    def read(cls, text: str) -> "LeagueRates":
+        """The rates a file's text holds, checked as counted ones are.
+
+        Raises SimulatorError for a text that isn't a set of rates.
+        """
+        try:
+            whole = json.loads(text)
+            return cls(**{name: _as_tuples(value) for name, value in whole.items()})
+        except (ValueError, TypeError, AttributeError) as error:
+            raise SimulatorError(f"The text doesn't hold the league's rates: {error}") from error
 
 
 def chances_by(lengths: Sequence[float] | np.ndarray, seconds: float) -> np.ndarray:

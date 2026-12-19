@@ -238,6 +238,10 @@ def test_health_prints_the_summary_and_keeps_it(runtime: Runtime) -> None:
         "  fail lanes          Cron is not starting: fetch, react, run, bulk.",
         "  ok   morning_chain",
         "  ok   game_files",
+        "  ok   runs",
+        "  warn model          The fits of the week of 2026-11-16 haven't passed the Monday check, and "
+        "each run says so in its record. None has yet. `uv run swish live run monday_chain.refit` checks "
+        "them now.",
         "  warn backups        No backup target is set, so the archive has only the copy on this laptop.",
         "  ok   disk",
     ]
@@ -249,6 +253,8 @@ def test_health_prints_the_summary_and_keeps_it(runtime: Runtime) -> None:
         "lanes",
         "morning_chain",
         "game_files",
+        "runs",
+        "model",
         "backups",
         "disk",
     ]
@@ -261,9 +267,11 @@ def test_health_prints_the_summary_and_keeps_it(runtime: Runtime) -> None:
         (DAY, "game_files", "ok"),
         (DAY, "games", "ok"),
         (DAY, "lanes", "fail"),
+        (DAY, "model", "warn"),
         (DAY, "morning_chain", "ok"),
         (DAY, "names", "ok"),
         (DAY, "pulls", "warn"),
+        (DAY, "runs", "ok"),
     ]
 
 

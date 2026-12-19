@@ -5,13 +5,15 @@ Lanes, jobs, the run queue, alerts, the health summary and deploy.
 - Design: [Scheduler](https://docs.google.com/document/d/1dSMqilE7oqz1ozIgC_x8L93159iwZ1p5DiAaTuVWcJY/edit?tab=t.6kw4h0apl3z0)
 - May import from: every folder above it, because it starts their commands.
 
-**Status:** steps J2 to J6, J8 and the deploy command. J3, the working copy of the database and the record
+**Status:** steps J2 to J8 and the deploy command. J3, the working copy of the database and the record
 of long waits, lives in `swish.db`. The lanes run the jobs in `config/jobs.toml` and keep the run
 log. Cron starts them from the live copy once `swish cron install` has run. The fetch lane makes the
-collectors' timed pulls, and the bulk lane runs the morning chain, which so far is its collect step,
-the parse step, the health summary, the back up step, the signal to healthchecks.io and the working
-copy, and on Mondays the export and tidy steps. The react lane reads the pre-game files as they
-arrive, watches for problems and sends alerts and the morning message to the phone. The run queue arrives with the projections, step J7.
+collectors' timed pulls, and the bulk lane runs the morning chain: its collect step, the parse step,
+the daily update, the health summary, the back up step and the signal to healthchecks.io, and on
+Mondays the refit check, the export and the tidy steps. The react lane reads the pre-game files as
+they arrive, prices new odds, asks for the projection runs that are due, watches for problems and
+sends alerts and the morning message to the phone. The run lane works through the run queue (step
+J7): the morning, afternoon and pre-tip run of every game, and a news run when a game changes.
 
 ## What is here
 
@@ -23,14 +25,18 @@ arrive, watches for problems and sends alerts and the morning message to the pho
 | `job_runs.py`, `queries.py` | Loads those files into `ops.job_runs`, the database's copy. |
 | `status.py` | What `swish status` shows. It reads only the files. |
 | `awake.py` | Holds the laptop awake with `caffeinate`: after the morning wake, on a game day until the last timed pull, and while a lane runs a daily job. |
+| `queue.py` | The run queue, `ops.run_requests`: adding a request, taking the next one, closing it, marking a scored run missed, and the queue's state as a file for the readers that don't open the database. |
+| `request_runs.py` | `swish request-runs`: asks for each game's scored runs at their cutoffs and for a news run of a game whose injury listings, lineups, referees or tip time changed. |
+| `projection_runs.py` | `swish run-projections`: takes each waiting request, builds the game's features, simulates it with the database closed, keeps the run and prices it. |
+| `refit.py` | `swish refit`: the Monday check of the week's fits, which makes them the active `fitted_features` version. |
 | `watch.py` | The watch job's checks: what is wrong at this minute. Each reads files only. |
 | `alerts.py` | The alert rules: one alert for one problem, three messages an hour at most, quiet hours. The alerts file, and its copy in `ops.alerts`. |
 | `phone.py`, `web.py` | Sends a message through Pushover and writes down every message made. `web.py` is the one place a request to Pushover or healthchecks.io is made. |
 | `morning.py` | Builds the morning message from the open alerts and the health summary. |
-| `health.py` | The daily health summary: one item each for pulls, the games loaded and held, the names waiting for a match, credits, lanes, the morning chain, the audit of the last week's game files, backups and disk. Kept in a file and in `ops.health_checks`. |
+| `health.py` | The daily health summary: one item each for pulls, the games loaded and held, the names waiting for a match, credits, lanes, the morning chain, the audit of the last week's game files, yesterday's runs, the week's fits, backups and disk. Kept in a file and in `ops.health_checks`. |
 | `pulse.py` | The two signals to healthchecks.io: the morning chain's, and the game-day pulse with its pause after the last tip. |
 | `backup.py` | The daily copy of new archive files to the backup target, the weekly export with the seed files and a bundle of the repository, and the restore that builds a home folder from the backup and compares it with the original. |
-| `tidy.py` | The weekly tidy step: deletes old job logs and exports, and compares a sample of archive files with their hashes. |
+| `tidy.py` | The weekly tidy step: deletes old job logs, exports, what-if runs, news runs and draft overrides, and compares a sample of archive files with their hashes. |
 | `deploy.py` | `swish deploy`: tests a commit in a test copy, rehearses its migrations, then holds, moves and migrates the live copy. |
 | `cli.py` | The scheduler's commands. |
 
@@ -79,12 +85,42 @@ after days asleep and skipping are the rules every daily job has.
   hadn't filled in by the morning is tried again the same day. It has `catch_up = false`: it runs for
   today only, because after days asleep the morning run has already covered the missed days. The
   `afternoon_parse` job follows it and loads what it brought in.
-- **The update step is built and isn't a job yet.** It is `swish features update {date}`, step 4: the
-  day's features and the week's fits, then the working copy. It stays off the jobs file until the
-  feature builder is to run in live. The table to add is in
-  `docs/decisions/2026-12-08-the-daily-update.md`. Until then the `working_copy` job makes the copy.
+- **The update step is `swish features update {date} --stage 2`**, step 4, which waits for the parse
+  step: the day's features and the week's fits, which the day's runs read back, then the working
+  copy. The check step waits for it. A game it can't build ends it with an error, so its lane tries
+  again, and a run made before it has finished says in its record that its features were out of
+  date. The reasons are in `docs/decisions/2026-12-08-the-daily-update.md`.
 - `tests/integration/test_morning_chain.py` runs the real collect step through the real bulk lane:
   two days asleep, and a morning without a network.
+
+## The run queue
+
+`docs/decisions/2026-12-19-the-run-queue.md` gives the reasons. For someone changing the code:
+
+- **Every run is a request in `ops.run_requests`.** `request_runs` in the react lane adds them and
+  `projection_runs` in the run lane works through them: what-if first, then scored runs by cutoff,
+  then news by tip. Nothing else starts a live simulation.
+- **A new reason for a news run** is a constant in `queue.py` and a comparison in
+  `request_runs._ask_for_news`, against what the job kept in `state/request_runs.json` the minute
+  before. New odds are not a reason and must not become one: the pricer prices the stored run.
+- **A game has at most one waiting news request.** `queue.enqueue_news` folds a second change into
+  it. A new scored request replaces it if it was asked for at or before the scored run's cutoff.
+- **The league's rates go through `refit.league_rates`**, which counts them from the working copy,
+  never inside a visit to the live database, and always for the last regular season.
+- **A news run of an unchanged game is skipped** by comparing `projection_runs.inputs_of` with the
+  signature the game's newest run kept under `inputs` in its checks. Anything new that should force
+  a run when it changes goes into that signature. It is built on `Context.inputs_hash`, which
+  leaves out the cutoff and the values that only move with the clock.
+- **The database is closed while a game is simulated.** `run_projections` makes one visit to claim
+  and build and one to price and close, and nothing between them may open it.
+- **The builder, the league's rates and the simulator are handed in**, so a test replays a day
+  with stand-ins for the three. `tests/scheduler/run_helpers.py` has them.
+- **Scored runs are never late.** One not started `late_after_minutes` after its cutoff is closed as
+  missed and a news run takes its place, so a label always means its cutoff.
+- **Failed requests don't fail the job.** It ends partial. The watch's `run_went_wrong` and
+  `queue_waiting` read `state/run_queue.json`, which the two jobs write when the queue changes.
+- `tests/integration/test_run_queue_day.py` replays a game day through the real react and run
+  lanes.
 
 ## Backups and the Monday chain
 
@@ -96,8 +132,12 @@ the code:
   so after a Monday asleep it runs once on the next morning awake, after the jobs it waits for have
   run for that Monday. It gets fresh tries each morning until it is done. A job that runs every day
   can't wait for one, and the jobs file is refused if it tries.
-- **The Monday chain** is the jobs named `monday_chain.<step>`. The export step waits for the morning
-  chain's back up step, and the tidy step for the export.
+- **The Monday chain** is the jobs named `monday_chain.<step>`. The refit step waits for the morning
+  chain's update, the export step for its back up step, and the tidy step for the export.
+- **The refit step is `swish refit {date}`**, a check and not a fit: the morning's update has made the
+  week's fits, and the step simulates the next game with them and, if the run passes its checks,
+  writes the week's version to `model.model_versions` as active. The new version asks for a run of
+  every game in view. If the check fails nothing is made active and the runs say so in their records.
 - **The weekly reference files are not a step here.** They are in Monday's plan, so the morning
   chain's collect step fetches them, and a Monday slept through is made up the next morning.
 - **The target is never created.** `backup.missing` says why it can't be used. A step with no target
@@ -109,8 +149,10 @@ the code:
 - **A new table in ops, model or output is exported without any change here.** `swish.db.exports`
   lists the tables from the database. A new schema that can't be rebuilt is added to
   `EXPORTED_SCHEMAS`.
-- **The tidy step deletes only dated folders under `logs` and `exports`.** Anything else it should
-  delete is added to `tidy.tidy` with a setting under `[tidy]` for how long it is kept.
+- **The tidy step deletes dated folders under `logs` and `exports`, run folders and draft
+  overrides.** A game's three scored runs are always kept, and so is its newest run until it tips.
+  Anything else it should delete is added to `tidy.tidy` with a setting under `[tidy]` for how long
+  it is kept.
 - `tests/scheduler/test_backup.py` restores a home folder from a backup and compares every table,
   and `tests/scheduler/test_weekly_jobs.py` holds the rules for a weekly job.
 

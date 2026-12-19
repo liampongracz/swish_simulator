@@ -134,6 +134,11 @@ def checked(values: Iterable[Value]) -> tuple[Value, ...]:
     return tuple(kept)
 
 
+# The values that say how old what was read is at the cutoff, by feature and name. They move with
+# the clock alone and no model reads them, so they are no part of what a context gives a run.
+CLOCK_VALUES = frozenset({("A1", "report_age_hours")})
+
+
 @dataclass(frozen=True)
 class Context:
     """One game's features at one cutoff, from one feature set, for one stage: the game's own
@@ -156,11 +161,26 @@ class Context:
 
         A run records the hash of the context it read, and the saved context file is named by it.
         """
+        return self._digest({"cutoff": self.cutoff.astimezone(UTC).isoformat()}, self.values)
+
+    @cached_property
+    def inputs_hash(self) -> str:
+        """A name for what the context gives a run, whatever its cutoff. Two contexts of a game built
+        at different moments have the same one only if every value and every table a run reads is
+        the same in both: nothing the game depends on changed between them.
+
+        The scheduler holds a game's new context against its last run's by this, and runs the game
+        again only if it differs. ``hash`` can't say that, since it names the cutoff, and nor can the
+        values of ``CLOCK_VALUES``, which move with the clock alone.
+        """
+        return self._digest({}, [v for v in self.values if (v.feature, v.name) not in CLOCK_VALUES])
+
+    def _digest(self, more: dict[str, Any], values: Iterable[Value]) -> str:
         game = self.game
         whole = {
             "feature_set_id": self.feature_set_id,
             "stage": self.stage,
-            "cutoff": self.cutoff.astimezone(UTC).isoformat(),
+            **more,
             "game": [
                 game.game_id,
                 game.season,
@@ -173,7 +193,7 @@ class Context:
                 game.is_neutral_site,
             ],
             "values": [
-                [v.feature, v.name, v.team_id, v.player_id, v.number, v.text, v.sample] for v in self.values
+                [v.feature, v.name, v.team_id, v.player_id, v.number, v.text, v.sample] for v in values
             ],
             "tables": [[given.feature, given.name, given.digest] for given in self.tables],
         }

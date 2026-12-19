@@ -38,7 +38,9 @@ uv run swish live status                              # a minute later: each lan
   crontab: the lanes read `config/jobs.toml` and decide what is due. Lines of your own are left alone.
 - **macOS may ask** whether Terminal may change the crontab, the first time. Allow it.
 - **What starts happening.** At 6:00 AM Eastern, or at once if that has passed, the bulk lane runs the
-  morning chain's collect step, `swish collect daily`, and makes the working copy of the database.
+  morning chain: `swish collect daily`, the parse step, and the daily update, which builds the day's
+  features and makes the working copy of the database. From then on the react lane asks for each
+  game's projection runs at their cutoffs and the run lane makes them.
   The fetch lane makes the timed pulls due at each minute and saves them under `data/live/archive`,
   and the react lane lists them in the live database.
 - **It spends Odds API credits.** The live copy always may. Once the collect step has saved a

@@ -38,6 +38,11 @@ def fits_folder(paths: Paths, feature_set_id: str) -> Path:
     return paths.models / FOLDER / feature_set_id
 
 
+def week_folder(paths: Paths, feature_set_id: str, monday: date) -> Path:
+    """Where one feature set's fits as of one Monday are kept."""
+    return fits_folder(paths, feature_set_id) / f"{monday:{_DAY}}"
+
+
 class KeptFits(MutableMapping[Hashable, Any]):
     """A place on disk for what the reader's ``weekly`` works out, for one feature set. Hand it to
     every reader of a live build, as a backtest hands its readers one dictionary.

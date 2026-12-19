@@ -230,6 +230,10 @@ class Paths:
     def models(self) -> Path:
         return self.data / "models"
 
+    def league_rates_file(self, season: int, season_type: str) -> Path:
+        """The league's rates counted from one season's games of one type, kept for the live runs."""
+        return self.models / "league_rates" / f"{season}.{season_type}.json"
+
     @property
     def features(self) -> Path:
         """The feature cache: one folder for each feature set."""
@@ -381,6 +385,23 @@ class Paths:
     def parse_failures_file(self) -> Path:
         """The files fetched lately that a parser couldn't read, as the parsers last counted them."""
         return self.state / "parse_failures.json"
+
+    @property
+    def request_runs_file(self) -> Path:
+        """What the request_runs job last saw of each upcoming game: its injury report, its lineups,
+        its referees and its place in the schedule, so that the next minute can tell what changed."""
+        return self.state / "request_runs.json"
+
+    @property
+    def run_queue_file(self) -> Path:
+        """The run queue as it last stood: what waits, and today's requests that were missed or
+        failed. The watch job and `swish status` read it, so neither opens the database."""
+        return self.state / "run_queue.json"
+
+    @property
+    def run_queue_lock_file(self) -> Path:
+        """The file the projection job locks while it works through the queue, so two never do."""
+        return self.state / "run_queue.lock"
 
     @property
     def odds_backfill_log(self) -> Path:

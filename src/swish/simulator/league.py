@@ -40,6 +40,7 @@ period's chances are the others. Of those:
   taken out.
 """
 
+import os
 import time
 from collections import defaultdict
 from collections.abc import Callable, Sequence
@@ -48,6 +49,7 @@ from dataclasses import dataclass
 import duckdb
 import numpy as np
 
+from swish.common import Paths
 from swish.simulator import loop, output, queries, seeds
 from swish.simulator.checks import Check, check
 from swish.simulator.errors import SimulatorError
@@ -328,6 +330,42 @@ def count_rates(db: duckdb.DuckDBPyConnection, season: int, season_type: str = R
         source=f"counted from the {len(games):,} {season_type} games of the season starting in {season}",
         starts=db.execute(queries.CHANCE_LENGTHS_BY_START, [season, season_type]).fetchall(),
     )
+
+
+def kept_rates(
+    db: duckdb.DuckDBPyConnection,
+    paths: Paths,
+    season: int,
+    season_type: str = REGULAR,
+    *,
+    afresh: bool = False,
+) -> LeagueRates:
+    """The league's rates over one season's games of one type, read from the file they were kept in
+    the last time they were counted, or counted now and kept.
+
+    Counting reads every chance of the season, which a live run of one game has no time for, and a
+    finished season's rates don't change from one run to the next. With ``afresh`` they are counted
+    again whatever is kept, which is how a game loaded late or a corrected box score reaches them.
+    The file is below this environment's models folder. A file that can't be read is counted again.
+
+    Raises SimulatorError where the season has no game with its play-by-play loaded.
+    """
+    file = paths.league_rates_file(season, season_type)
+    if not afresh:
+        try:
+            return LeagueRates.read(file.read_text(encoding="utf-8"))
+        except (OSError, SimulatorError):
+            pass
+    counted = count_rates(db, season, season_type)
+    target = paths.writable(file)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+    try:
+        temporary.write_text(counted.written(), encoding="utf-8")
+        temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return counted
 
 
 def player_seconds(

@@ -296,3 +296,39 @@ def test_games_with_too_little_to_count_a_rate_from_say_so() -> None:
     with pytest.raises(SimulatorError, match="no rebound of a free throw"):
         rates_from(no_rebound, [(100, 206)], BOX, games=2, periods=8, source="")
     assert made_up(10).steps == 96
+
+
+def test_kept_rates_are_counted_once_and_read_back_number_for_number(
+    played: tuple[Paths, Simulations], counted: LeagueRates, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = played[0]
+    file = paths.league_rates_file(SEASON, "regular")
+    file.unlink(missing_ok=True)
+    with visit(paths) as db:
+        first = league.kept_rates(db, paths, SEASON)
+    assert first == counted and first.source == counted.source
+    assert file.is_file() and file.is_relative_to(paths.models) and not list(file.parent.glob("*.tmp"))
+
+    # A second run of the season's games reads the file and counts nothing.
+    def no_counting(*what: object, **how: object) -> None:
+        raise AssertionError("The kept rates were counted again.")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(league, "count_rates", no_counting)
+        with visit(paths) as db:
+            again = league.kept_rates(db, paths, SEASON)
+    assert again == first and again.source == first.source
+
+    # Afresh counts whatever is kept, and a file that can't be read is counted again.
+    file.write_text("half a file")
+    with visit(paths) as db:
+        assert league.kept_rates(db, paths, SEASON) == counted
+        assert league.kept_rates(db, paths, SEASON, afresh=True) == counted
+    assert LeagueRates.read(file.read_text()) == counted
+
+
+def test_a_season_with_no_play_by_play_keeps_no_rates(played: tuple[Paths, Simulations]) -> None:
+    paths = played[0]
+    with visit(paths) as db, pytest.raises(SimulatorError, match="No regular game of the season"):
+        league.kept_rates(db, paths, 2031)
+    assert not paths.league_rates_file(2031, "regular").exists()

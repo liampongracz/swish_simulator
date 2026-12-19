@@ -4,9 +4,12 @@ Each item is ok, warn or fail, with the counts behind it and, when it isn't ok, 
 morning message. The summary is written to a file under ``state/health`` first and then to
 ``ops.health_checks``, so the morning message has it even when the database doesn't.
 
-The items so far are the ones whose components exist: pulls, games, names, credits, lanes,
-morning_chain, game_files, backups and disk. Runs and model arrive with the projections and the
-backtest harness.
+The items are pulls, games, names, credits, lanes, morning_chain, game_files, runs, model, backups
+and disk.
+
+The runs item is yesterday's run queue: the scored runs made, missed and failed, the news runs, and
+the longest a run waited to start. The model item is the week's fits: the version that last passed
+the Monday check, and whether it is this week's.
 
 The games item is the parsers' side of the morning: the games loaded, the games held, and the files a
 parser hasn't read or couldn't read. A held game is spoken of on the morning it is first held, and
@@ -35,8 +38,10 @@ from swish.collectors import watch as game_watch
 from swish.collectors.sources import games, odds, schedule
 from swish.common import EASTERN, LANES, Paths, Runtime, files
 from swish.db import LONG_WAIT_SECONDS, transaction, visit, visit_log
+from swish.features import read_registry
+from swish.features.known import refit_day
 from swish.parsers import standing as parsers
-from swish.scheduler import backup, lanes, queries, run_log
+from swish.scheduler import backup, lanes, queries, queue, refit, run_log
 
 Status = Literal["ok", "warn", "fail"]
 CHAIN = "morning_chain."
@@ -278,6 +283,80 @@ def morning_chain(runtime: Runtime, day: date, now: datetime) -> Item:
     return Item("morning_chain", "ok", value)
 
 
+def run_queue(runtime: Runtime, day: date, now: datetime) -> Item:
+    """Yesterday's run queue: how the scored runs and the news runs ended, which are still open, and
+    the longest a run waited to start after it was due. What-if runs are counted apart and judged by
+    nobody here: a person asked for each and saw how it ended."""
+    yesterday = day - timedelta(days=1)
+    if not runtime.paths.database_file.exists():
+        return Item("runs", "ok", {"day": str(yesterday)})
+    start = datetime.combine(yesterday, datetime.min.time(), tzinfo=EASTERN)
+    end = datetime.combine(day, datetime.min.time(), tzinfo=EASTERN)
+    with visit(runtime.paths) as db:
+        found = db.execute(queries.REQUESTS_OF_DAY, [start, end]).fetchall()
+    families: dict[str, Counter[str]] = {"scored": Counter(), "news": Counter(), "what_if": Counter()}
+    longest = 0.0
+    for family, status, count, waited in found:
+        families[str(family)][str(status)] += int(count)
+        if family != "what_if":
+            longest = max(longest, float(waited or 0.0))
+    scored, news = families["scored"], families["news"]
+    value = {
+        "day": str(yesterday),
+        "scored": dict(scored),
+        "news": dict(news),
+        "what_if": dict(families["what_if"]),
+        "longest_wait_seconds": round(longest),
+    }
+    wrong = []
+    if scored[queue.MISSED]:
+        was = "was" if scored[queue.MISSED] == 1 else "were"
+        wrong.append(f"{_many(scored[queue.MISSED], 'scored run')} {was} missed")
+    if scored[queue.FAILED]:
+        wrong.append(f"{_many(scored[queue.FAILED], 'scored run')} failed")
+    if wrong:
+        return Item("runs", "fail", value, f"Yesterday {' and '.join(wrong)}.")
+    notes = []
+    if news[queue.FAILED]:
+        notes.append(f"{_many(news[queue.FAILED], 'news run')} failed")
+    # A request of yesterday that hasn't ended by the morning: the run lane or the react lane has
+    # stopped, or a run never came back.
+    open_now = sum(family[status] for family in (scored, news) for status in (queue.WAITING, queue.RUNNING))
+    if open_now:
+        notes.append(f"{_many(open_now, 'run')} {'is' if open_now == 1 else 'are'} still waiting or running")
+    limit = runtime.settings.jobs.alerts.queue_wait_minutes
+    if longest > limit * 60:
+        notes.append(f"a run waited {longest / 60:.0f} minutes to start")
+    if notes:
+        return Item("runs", "warn", value, f"Yesterday {' and '.join(notes)}.")
+    return Item("runs", "ok", value)
+
+
+def fitted_model(runtime: Runtime, day: date, now: datetime) -> Item:
+    """The week's fits: the version that last passed the Monday check, and whether it is this
+    week's. On a Monday the check comes after this summary, so last week's still counts."""
+    if not runtime.paths.database_file.exists():
+        return Item("model", "ok", {})
+    feature_set = read_registry(runtime.settings.features).feature_set_id
+    monday = refit_day(now)
+    with visit(runtime.paths) as db:
+        active = refit.active_version(db)
+    current = [refit.version_of(feature_set, monday)]
+    if day == monday:
+        current.append(refit.version_of(feature_set, monday - timedelta(weeks=1)))
+    value = {"active": active, "wanted": current[0], "checked_by": refit.REFIT_JOB}
+    if refit.REFIT_JOB not in runtime.settings.jobs.jobs or active in current:
+        return Item("model", "ok", value)
+    have = f"The last that did are {active}." if active else "None has yet."
+    return Item(
+        "model",
+        "warn",
+        value,
+        f"The fits of the week of {monday.isoformat()} haven't passed the Monday check, and each run "
+        f"says so in its record. {have} `uv run swish live run {refit.REFIT_JOB}` checks them now.",
+    )
+
+
 def _finding(finding: audit.Finding) -> dict[str, str]:
     game = finding.game
     return {
@@ -493,6 +572,8 @@ ITEMS = (
     lane_health,
     morning_chain,
     game_files,
+    run_queue,
+    fitted_model,
     backups,
     disk,
 )
@@ -504,6 +585,8 @@ _ITEM_NAMES = {
     "waiting_names": "names",
     "odds_credits": "credits",
     "lane_health": "lanes",
+    "run_queue": "runs",
+    "fitted_model": "model",
 }
 
 

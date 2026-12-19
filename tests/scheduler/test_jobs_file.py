@@ -33,9 +33,46 @@ def test_the_parsers_jobs_stand_where_the_design_puts_them(home: Path) -> None:
     # Step 3 of the morning chain waits for the collectors, and the health summary for both.
     assert jobs["morning_chain.parse"].command == ["parse", "daily"]
     assert jobs["morning_chain.parse"].waits_for == ["morning_chain.collect"]
-    assert jobs["morning_chain.check"].waits_for == ["morning_chain.collect", "morning_chain.parse"]
+    assert jobs["morning_chain.check"].waits_for == [
+        "morning_chain.collect",
+        "morning_chain.parse",
+        "morning_chain.update",
+    ]
     assert jobs["afternoon_parse"].waits_for == ["afternoon_collect"]
     assert jobs["afternoon_parse"].catch_up is False
+
+
+def test_the_run_queues_jobs_stand_where_the_design_puts_them(home: Path) -> None:
+    settings = load_settings(repo_paths(home)).jobs
+    jobs = settings.jobs
+
+    # The react lane asks for runs once the parsers and the pricer have had the minute's files, and
+    # before the watch job looks at the queue.
+    react = [name for name, job in jobs.items() if job.lane == "react"]
+    assert react.index("parse_timed") < react.index("price_odds") < react.index("request_runs")
+    assert react.index("request_runs") < react.index("watch")
+    assert jobs["request_runs"].command == ["request-runs"]
+    # The run lane has the one job, due every minute.
+    assert [(name, job.due, job.command) for name, job in jobs.items() if job.lane == "run"] == [
+        ("projection_runs", "every_minute", ["run-projections"])
+    ]
+    # Step 4 of the morning chain builds at the stage the runs simulate at, and makes the working
+    # copy, so no job is left that only copies.
+    update = jobs["morning_chain.update"]
+    assert update.command == ["features", "update", "{date}", "--stage", str(settings.runs.stage)]
+    assert update.waits_for == ["morning_chain.parse"] and "working_copy" not in jobs
+    # The Monday check of the week's fits follows the update that made them.
+    refit = jobs["monday_chain.refit"]
+    assert (refit.on, refit.command, refit.waits_for) == (
+        "monday",
+        ["refit", "{date}"],
+        ["morning_chain.update"],
+    )
+    # The projection job stops taking requests well before its lane's time limit.
+    assert settings.runs.stop_after_seconds < settings.lanes["run"].time_limit_seconds
+    assert (settings.runs.start_within_minutes, settings.runs.late_after_minutes) == (5, 15)
+    assert (settings.tidy.keep_what_if_days, settings.tidy.keep_news_days) == (7, 2)
+    assert settings.alerts.queue_wait_minutes == 10
 
 
 def test_jobs_keep_the_order_of_the_file() -> None:

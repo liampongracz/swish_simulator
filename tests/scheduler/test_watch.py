@@ -8,12 +8,15 @@ import pytest
 
 from swish.collectors.hosts import HostState
 from swish.common import LANES, Runtime, files, report_run
+from swish.db import visit
 from swish.parsers import standing
 from swish.parsers.standing import FailedFiles
-from swish.scheduler import alerts, awake, lanes, watch
+from swish.scheduler import alerts, awake, lanes, queue, watch
 from swish.scheduler.alerts import Book, Problem
 from tests.helpers import FakeClock
+from tests.scheduler import run_helpers
 from tests.scheduler.helpers import CHAIN, DAY, Commands, eastern, jobs_of, minute, runtime_with, with_keys
+from tests.scheduler.run_helpers import EARLY, LATE, at
 
 NOON = eastern(12, 0)
 MINUTE = timedelta(minutes=1)
@@ -402,3 +405,61 @@ def test_a_run_that_failed_its_pricing_checks_is_told_of_at_once_for_an_hour(hom
         clock.time = NOON + minutes * MINUTE + timedelta(seconds=2)
         lanes.run_lane(runtime, clock, "react", runner=commands)
         assert bool(watched(runtime, book, clock.now())) is still, minutes
+
+
+def test_a_scored_run_missed_or_failed_is_told_of_at_once_and_a_news_run_in_the_morning(home: Path) -> None:
+    runtime = run_helpers.game_day(home)
+    book = Book(watched_at=at(10))
+    assert watch.run_went_wrong(runtime, at(10), book) == []
+    with visit(runtime.paths) as db:
+        queue.enqueue_scored(db, EARLY, "morning", at(10), at(10), at(10))
+        queue.enqueue_scored(db, LATE, "morning", at(10), at(10), at(10))
+        queue.enqueue_news(db, LATE, queue.LINEUPS, at(10))
+        failed = queue.claim_next(db, at(10, 1))
+        assert failed is not None
+        why = "Run x fails the run checks: scoring"
+        queue.finish(db, failed.request_id, queue.FAILED, at(10, 2), message=why)
+        queue.expire_late_scored(db, at(10, 20), timedelta(minutes=15))
+        news = queue.claim_next(db, at(10, 20))
+        assert news is not None and news.kind == "news"
+        queue.finish(db, news.request_id, queue.FAILED, at(10, 21), message="Its features couldn't be built.")
+        queue.write_summary(runtime.paths, queue.summary(db, at(10, 21)))
+
+    found = watch.run_went_wrong(runtime, at(10, 21), book)
+
+    assert [(one.key, one.level, one.target) for one in found] == [
+        ("run_went_wrong/1", "now", EARLY),
+        ("run_went_wrong/2", "now", LATE),
+        ("run_went_wrong/4", "morning", LATE),
+    ]
+    assert found[0].message == (
+        f"The morning run of game {EARLY} failed. Run x fails the run checks: scoring "
+        "`uv run swish live status` shows the queue, and the run lane's log has the rest."
+    )
+    assert found[1].message == (
+        f"The morning run of game {LATE} was missed. Not started by 20 minutes after its cutoff, so it is "
+        "left out of live scoring. It is left out of live scoring, and a news run shows what is current."
+    )
+    # Twelve hours on the queue's file no longer tells of them, and the alerts close.
+    with visit(runtime.paths) as db:
+        queue.write_summary(runtime.paths, queue.summary(db, at(22, 30)))
+    assert watch.run_went_wrong(runtime, at(22, 30), book) == []
+
+
+def test_a_run_that_waits_ten_minutes_to_start_is_told_of(home: Path) -> None:
+    runtime = run_helpers.game_day(home)
+    book = Book(watched_at=at(17))
+    with visit(runtime.paths) as db:
+        queue.enqueue_scored(db, EARLY, "afternoon", at(17), at(17, 1), at(17, 1))
+        queue.enqueue_scored(db, LATE, "afternoon", at(17), at(17, 3), at(17, 3))
+        queue.write_summary(runtime.paths, queue.summary(db, at(17, 3)))
+
+    assert watch.queue_waiting(runtime, at(17, 11), book) == []
+    (late,) = watch.queue_waiting(runtime, at(17, 12), book)
+    assert (late.key, late.level) == ("queue_waiting", "now")
+    assert late.message == (
+        f"1 run has waited more than 10 minutes to start. The oldest is the afternoon run of game {EARLY}, "
+        "due at 5:01 PM. The run lane is stopped or slow: `uv run swish live status` shows it."
+    )
+    assert watch.queue_waiting(runtime, at(17, 14), book)[0].message.startswith("2 runs have waited")
+    assert "run_went_wrong" in watch.CHECKS and "queue_waiting" in watch.CHECKS

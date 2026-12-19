@@ -18,8 +18,9 @@ from swish.collectors.gaps import Gaps
 from swish.collectors.sources import games, schedule
 from swish.common import LANES, GapSettings, Runtime, files
 from swish.db import migrate, visit, visit_log
+from swish.features import read_registry
 from swish.parsers import cli as parsers_cli
-from swish.scheduler import health, lanes, queries, run_log
+from swish.scheduler import health, lanes, queries, queue, refit, run_log
 from swish.scheduler.health import Item
 from tests.collectors.helpers import SETTINGS, SavedResponses, a_gap
 from tests.collectors.test_audit import MONDAY, listing, monday_games, stats_file
@@ -41,7 +42,9 @@ from tests.parsers.helpers import (
     save_game_file,
     schedule_game,
 )
-from tests.scheduler.helpers import CHAIN, DAY, Commands, eastern, runtime_with
+from tests.scheduler import run_helpers
+from tests.scheduler.helpers import CHAIN, DAY, Commands, daily, eastern, jobs_of, runtime_with
+from tests.scheduler.run_helpers import EARLY, LATE, at, game_day
 
 YESTERDAY = DAY - timedelta(days=1)
 SEVEN = eastern(7, 0)
@@ -79,6 +82,8 @@ def test_a_home_where_nothing_has_run_yet(runtime: Runtime) -> None:
         ("lanes", "fail", "Cron is not starting: fetch, react, run, bulk."),
         ("morning_chain", "ok", None),
         ("game_files", "ok", None),
+        ("runs", "ok", None),
+        ("model", "ok", None),
         ("backups", "warn", "No backup target is set, so the archive has only the copy on this laptop."),
         ("disk", "ok", None),
     ]
@@ -517,3 +522,81 @@ def test_the_names_item_speaks_when_more_names_wait_than_the_last_summary_had(
     assert health.waiting_names(runtime, tomorrow, SEVEN + timedelta(days=1)) == Item(
         "names", "ok", {"waiting": 9, "by_source": {"nba_injury": 9}}
     )
+
+
+def test_the_runs_item_counts_yesterdays_queue(home: Path) -> None:
+    runtime = game_day(home)
+    morning_after = at(6) + timedelta(days=1)
+    day = run_helpers.DAY + timedelta(days=1)
+    quiet = health.run_queue(runtime, day, morning_after)
+    assert (quiet.item, quiet.status, quiet.value["scored"]) == ("runs", "ok", {})
+
+    with visit(runtime.paths) as db:
+        for game in (EARLY, LATE):
+            queue.enqueue_scored(db, game, "morning", at(10), at(10), at(10))
+        made = queue.claim_next(db, at(10))
+        assert made is not None
+        queue.finish(db, made.request_id, queue.DONE, at(10, 1), run_id="run_1")
+        news = queue.enqueue_news(db, EARLY, queue.LINEUPS, at(12))
+        queue.finish(db, news.request_id, queue.FAILED, at(12, 1), message="No.")
+        # A what-if run that failed is counted apart and warns nobody.
+        db.execute(
+            "INSERT INTO ops.run_requests VALUES (9, ?, 'what_if', NULL, ?, ?, ?, 'ui', [7], NULL, 'failed',"
+            " NULL, ?, 'No.')",
+            [EARLY, at(14), at(14), at(14), at(14, 1)],
+        )
+    # The late game's morning run is still waiting in the morning after: the react lane, which would
+    # have marked it missed, stopped.
+    warned = health.run_queue(runtime, day, morning_after)
+    assert (warned.status, warned.message) == (
+        "warn",
+        "Yesterday 1 news run failed and 1 run is still waiting or running.",
+    )
+    assert warned.value["what_if"] == {"failed": 1}
+
+    with visit(runtime.paths) as db:
+        queue.enqueue_news(db, EARLY, queue.REFEREES, at(18))
+    stuck = health.run_queue(runtime, day, morning_after)
+    assert stuck.message == "Yesterday 1 news run failed and 2 runs are still waiting or running."
+
+    with visit(runtime.paths) as db:
+        queue.expire_late_scored(db, at(10, 20), timedelta(minutes=15))
+    failed = health.run_queue(runtime, day, morning_after)
+    assert (failed.status, failed.message) == ("fail", "Yesterday 1 scored run was missed.")
+    assert failed.value["scored"] == {"done": 1, "missed": 1}
+    assert failed.value["news"] == {"failed": 1, "waiting": 2}
+    assert failed.value["longest_wait_seconds"] == 0
+
+
+def test_the_model_item_says_whether_the_weeks_fits_passed_their_check(home: Path) -> None:
+    plain = game_day(home)
+    # Without the refit job on the list there is nothing to have passed.
+    assert health.fitted_model(plain, date(2026, 12, 18), at(7)).status == "ok"
+    jobs = jobs_of({"monday_chain.refit": {**daily("bulk", "06:00", "refit", "{date}"), "on": "monday"}})
+    runtime = runtime_with(home, jobs)
+    feature_set = read_registry(runtime.settings.features).feature_set_id
+
+    none = health.fitted_model(runtime, date(2026, 12, 18), at(7))
+    assert none.status == "warn" and none.message is not None and "None has yet." in none.message
+
+    def activate(monday: date) -> None:
+        with visit(runtime.paths) as db:
+            db.execute(
+                "UPDATE model.model_versions SET status = 'retired' WHERE component = 'fitted_features'"
+            )
+            db.execute(
+                "INSERT INTO model.model_versions (model_version_id, component, status, fitted_at)"
+                " VALUES (?, 'fitted_features', 'active', ?)",
+                [refit.version_of(feature_set, monday), at(7)],
+            )
+
+    activate(date(2026, 12, 7))
+    last_weeks = health.fitted_model(runtime, date(2026, 12, 18), at(7))
+    assert last_weeks.status == "warn" and last_weeks.value["wanted"] == refit.version_of(
+        feature_set, date(2026, 12, 14)
+    )
+    # On the Monday itself the check comes after the summary, so last week's fits still count.
+    monday_morning = at(7) - timedelta(days=4)
+    assert health.fitted_model(runtime, date(2026, 12, 14), monday_morning).status == "ok"
+    activate(date(2026, 12, 14))
+    assert health.fitted_model(runtime, date(2026, 12, 18), at(7)).status == "ok"

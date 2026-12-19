@@ -1,4 +1,5 @@
-"""What `swish status` shows: the lanes, today's runs and the daily jobs that are not done.
+"""What `swish status` shows: the lanes, today's runs, the daily jobs that are not done and the run
+queue.
 
 It only reads the files the lanes write, so it works while every lane is busy and never waits for the
 database.
@@ -8,7 +9,7 @@ from datetime import datetime, timedelta
 
 from swish.common import EASTERN, LANES, Runtime, held
 from swish.db import RECORD_WAIT_SECONDS, SLOW_VISIT_SECONDS, visit_log
-from swish.scheduler import alerts, due, lanes, phone, run_log
+from swish.scheduler import alerts, due, lanes, phone, queue, run_log
 from swish.scheduler.run_log import Run
 
 # A lane that hasn't started for this long, on a laptop that is awake, has stopped being started.
@@ -110,6 +111,43 @@ def _database_lines(runtime: Runtime, now: datetime) -> list[str]:
     return lines
 
 
+_ENDED = (
+    (queue.DONE, "made"),
+    (queue.SKIPPED, "unchanged or dropped"),
+    (queue.REPLACED, "replaced by a newer request"),
+    (queue.MISSED, "missed"),
+    (queue.FAILED, "failed"),
+)
+
+
+def queue_lines(runtime: Runtime, now: datetime) -> list[str]:
+    """The run queue as request_runs last wrote it down: what waits, what runs, how today's requests
+    ended, and the runs that were missed or failed in the last hours. Nothing before the first
+    request."""
+    summary = queue.read_summary(runtime.paths)
+    if summary is None:
+        return []
+    written = datetime.fromisoformat(summary["written_at"])
+    lines = ["", f"Run queue, as of {_ago(now - written)}"]
+    for found in summary["open"]:
+        kind = str(found["kind"]).replace("_", "-")
+        due_at = datetime.fromisoformat(found["due_at"]).astimezone(EASTERN)
+        lines.append(f"  {found['status']:<8} the {kind} run of game {found['game_id']}, due {due_at:%H:%M}")
+    if not summary["open"]:
+        lines.append("  nothing waiting")
+    today = summary["today"]
+    ended = [f"{today[status]} {word}" for status, word in _ENDED if today.get(status)]
+    if ended:
+        lines.append(f"  Today: {', '.join(ended)}.")
+    for found in summary["gone_wrong"]:
+        kind = str(found["kind"]).replace("_", "-")
+        lines.append(
+            f"  {found['status']:<8} the {kind} run of game {found['game_id']}: "
+            f"{found.get('message') or 'no reason was kept'}"
+        )
+    return lines
+
+
 def alert_lines(runtime: Runtime, now: datetime) -> list[str]:
     """The problems that are open, the oldest first, and whether they can reach the phone."""
     book = alerts.read(runtime.paths)
@@ -147,6 +185,7 @@ def lines(runtime: Runtime, now: datetime) -> list[str]:
     open_steps = [_step_line(step) for step in due.daily_steps(jobs, runs, now, first_day)]
     report += ["", "Daily jobs not done"]
     report += [line for line in open_steps if line is not None] or ["  none"]
+    report += queue_lines(runtime, now)
     report += ["", *alert_lines(runtime, now)]
     report += _database_lines(runtime, now)
     if unreadable:

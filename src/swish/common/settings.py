@@ -400,6 +400,8 @@ class AlertSettings(SettingsModel):
     # The game-day pulse to healthchecks.io: from this Eastern time to the last tip, this often.
     pulse_from: Annotated[str, Field(pattern=_CLOCK_TIME)] = "09:00"
     pulse_every_minutes: Annotated[int, Field(ge=1, le=60)] = 5
+    # A run request that has waited this long past its time is a problem.
+    queue_wait_minutes: Annotated[int, Field(ge=1, le=240)] = 10
 
 
 class TidySettings(SettingsModel):
@@ -411,6 +413,30 @@ class TidySettings(SettingsModel):
     keep_exports: Annotated[int, Field(ge=1)] = 8
     # This many archive files are compared with their hashes each week.
     check_files: Annotated[int, Field(ge=0)] = 200
+    # A what-if run's folder, and a draft override, is deleted once it is this many days old.
+    keep_what_if_days: Annotated[int, Field(ge=1)] = 7
+    # A news run's folder is deleted once it is this many days old and its game has been played or
+    # run again. The three scored runs of a game are kept.
+    keep_news_days: Annotated[int, Field(ge=1)] = 2
+
+
+class RunsSettings(SettingsModel):
+    """The run queue: the stage the live runs simulate at, and when a request is made, started and
+    given up."""
+
+    # The stage every live run simulates at: 1 the baseline, 2 the stint simulator.
+    stage: Literal[1, 2] = 2
+    # A change in what a game depends on asks for a run of the game if it tips within this many days.
+    news_days: Annotated[int, Field(ge=0, le=7)] = 2
+    # A scored run starts once the files pulled for its cutoff are read, and no later than this
+    # many minutes after it.
+    start_within_minutes: Annotated[int, Field(ge=0, le=60)] = 5
+    # A scored run that hasn't started this many minutes after its cutoff is missed: it is left out
+    # of live scoring, and a news run is made in its place.
+    late_after_minutes: Annotated[int, Field(ge=1, le=120)] = 15
+    # The projection job takes no new request once it has worked this long, so that the run it is on
+    # ends before its lane's time limit. The next minute's start takes up what is left.
+    stop_after_seconds: Annotated[int, Field(ge=1, le=86400)] = 900
 
 
 class JobsSettings(SettingsModel):
@@ -420,6 +446,7 @@ class JobsSettings(SettingsModel):
     laptop: LaptopSettings = LaptopSettings()
     alerts: AlertSettings = AlertSettings()
     tidy: TidySettings = TidySettings()
+    runs: RunsSettings = RunsSettings()
     daily: DailyJobsSettings = DailyJobsSettings()
     # In the order the file lists them, which is the order a lane starts them in.
     jobs: dict[Annotated[str, Field(pattern=_JOB_NAME)], JobSettings] = {}
@@ -429,6 +456,10 @@ class JobsSettings(SettingsModel):
         missing = [lane for lane in LANES if lane not in self.lanes]
         if missing:
             raise ValueError(f"every lane needs a table under [lanes]; missing: {', '.join(missing)}")
+        if self.runs.stop_after_seconds >= self.lanes["run"].time_limit_seconds:
+            raise ValueError("runs.stop_after_seconds must be below the run lane's time limit")
+        if self.runs.start_within_minutes >= self.runs.late_after_minutes:
+            raise ValueError("runs.start_within_minutes must be below runs.late_after_minutes")
         seen: set[str] = set()
         for name, job in self.jobs.items():
             for other in job.waits_for:

@@ -19,7 +19,10 @@ from swish.scheduler import (
     lanes,
     morning,
     phone,
+    projection_runs,
     pulse,
+    refit,
+    request_runs,
     status,
     tidy,
     watch,
@@ -546,8 +549,8 @@ def backup_restore(
 
 
 def tidy_command(context: typer.Context) -> None:
-    """Delete old job logs and old exports, and compare a sample of archive files with their hashes.
-    The Monday chain's tidy step."""
+    """Delete old job logs, old exports, old what-if and news runs and old draft overrides, and
+    compare a sample of archive files with their hashes. The Monday chain's tidy step."""
     runtime: Runtime = context.obj
     done = tidy.tidy(runtime, new_clock().now())
     typer.echo(
@@ -555,6 +558,12 @@ def tidy_command(context: typer.Context) -> None:
         f"Compared {done.files_checked:,} archive files with their hashes."
     )
     words = f"{done.log_days_deleted} log days and {done.exports_deleted} exports deleted"
+    if done.runs_deleted or done.drafts_deleted:
+        typer.echo(
+            f"Deleted {done.runs_deleted} old what-if and news runs and {done.drafts_deleted} old draft "
+            "overrides."
+        )
+        words += f", {done.runs_deleted} runs and {done.drafts_deleted} drafts deleted"
     if done.problems:
         for problem in done.problems:
             typer.echo(problem, err=True)
@@ -564,7 +573,77 @@ def tidy_command(context: typer.Context) -> None:
         )
         report_run(message=f"{len(done.problems)} problems in the archive")
         raise typer.Exit(1)
-    report_run(rows=done.log_days_deleted + done.exports_deleted, message=words)
+    deleted = done.log_days_deleted + done.exports_deleted + done.runs_deleted + done.drafts_deleted
+    report_run(rows=deleted, message=words)
+
+
+def request_runs_command(context: typer.Context) -> None:
+    """Ask for the projection runs that are due: the scored runs whose cutoff has come, and a news
+    run of each game whose injury listings, lineups, referees or tip time changed. The react lane
+    runs this every minute, after the parsers and the pricer."""
+    runtime: Runtime = context.obj
+    done = request_runs.request(runtime.paths, runtime.settings, new_clock().now())
+    for request in (*done.scored, *done.news):
+        typer.echo(f"Asked for {request.words}.")
+    for request in done.missed:
+        typer.echo(f"Missed {request.words}: it wasn't started in time.")
+    for request in done.dropped:
+        typer.echo(f"Dropped {request.words}: its game tipped or is off the schedule.")
+    typer.echo(done.message or "Nothing to ask for.")
+    if done.message:
+        report_run(rows=done.count, message=done.message)
+
+
+def run_projections_command(context: typer.Context) -> None:
+    """Work through the run queue: build each waiting game's features, simulate it, keep the run and
+    price it. The run lane runs this every minute. A news run of a game that hasn't changed since
+    its last run is skipped."""
+    runtime: Runtime = context.obj
+    done = projection_runs.run_projections(runtime, new_clock())
+    if done.busy:
+        typer.echo("Another program is working through the run queue.")
+        return
+    for line in done.lines:
+        typer.echo(line)
+    typer.echo(done.message or "Nothing was waiting.")
+    # A request that failed is the queue's to tell of, with its game and its reason. The job itself
+    # worked, so it ends partial and the watch job reads the queue.
+    if done.message:
+        report_run(rows=done.runs, message=done.message, partial=bool(done.failed))
+
+
+def refit_command(
+    context: typer.Context,
+    day: Annotated[
+        str | None,
+        typer.Argument(help="The day the Monday chain runs it for. The week checked is always this one."),
+    ] = None,
+) -> None:
+    """Check the week's fits and make them the active version: step 2 of the Monday chain.
+
+    The features of the next game on the schedule are built with the fits, every kept fit is read
+    back, the league's rates are counted again, and the game is simulated a few hundred times. If
+    that holds, the fits become the active version in model.model_versions and every game still to
+    tip is run again. If it doesn't, the command fails, nothing is made active, and the runs made
+    until it passes say they read fits that weren't checked.
+    """
+    runtime: Runtime = context.obj
+    try:
+        done = refit.refit(runtime, new_clock().now())
+    except refit.RefitError as error:
+        typer.echo(str(error), err=True)
+        report_run(message=str(error))
+        raise typer.Exit(1) from None
+    if done.version is None:
+        typer.echo("No game is on the schedule, so there was nothing to check the week's fits on.")
+        report_run(message="no game to check on")
+        return
+    typer.echo(
+        f"The {done.fits} fits of the week of {done.monday.isoformat()} hold: game {done.game_id} was "
+        f"built and simulated with them in {done.seconds:.1f} seconds. {done.version} is the active "
+        "version."
+    )
+    report_run(rows=done.fits, message=f"{done.version} active, checked in {done.seconds:.1f} s")
 
 
 def load_run_log(

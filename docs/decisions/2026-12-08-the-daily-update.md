@@ -4,9 +4,9 @@ Decided 2026-12-08, while building step FB5 of the feature builder: the daily up
 the morning chain and the Monday refit. The code is `swish.features.update`, `swish.features.kept`
 and `live_context` in `swish.features.builder`.
 
-**The update is built and is not on the live chain.** `swish features update` works and is tested,
-and `config/jobs.toml` has no job for it, so the live system doesn't run it. The feature builder is
-being built now and not run. Switching it on is one table in the jobs file, given below.
+**The update is on the live chain since 2026-12-19**, as `morning_chain.update` at stage 2, switched
+on with the run queue. What changed with it is in `2026-12-19-the-run-queue.md`, and the two
+sections that it changes are marked below.
 
 ## What the design asks for
 
@@ -43,7 +43,9 @@ being built now and not run. Switching it on is one table in the jobs file, give
 - **There is no separate refit step for the fitted features.** A fit is as of the latest Monday
   whenever it is made: on a Thursday it still reads only the games of before Monday. So the first
   update of a week is the refit. The Monday chain's refit step is left for the models that come
-  after the baseline, which are fitted and versioned on their own.
+  after the baseline, which are fitted and versioned on their own. (Since 2026-12-19 the Monday
+  chain has a refit step, `swish refit`. It fits nothing: it checks the week's fits on one game and
+  writes their version to model.model_versions.)
 - **Every morning's update makes the week's fits again**, and doesn't read the ones it kept the day
   before. The games of before the Monday can still change during the week: a game is loaded late, or
   a box score is corrected two days after. A backtest run later would fit on the corrected games.
@@ -89,6 +91,9 @@ update didn't run, the first build works the fits out and keeps them, so a misse
 and not correctness.
 
 ## Switching it on
+
+Done on 2026-12-19, with `--stage 2` added to the command so that stage 2's fits are kept, and with
+the check step waiting for it. What was written here before:
 
 When the feature builder is to run in live, the step is this table in `config/jobs.toml`, and the
 `working_copy` job there goes, since the update makes the copy:

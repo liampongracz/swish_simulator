@@ -346,6 +346,35 @@ def test_a_lagged_run_flags_nothing_before_its_lag_is_up_and_takes_the_next_pull
     assert later[4][MARKET_MOVED] >= 1
 
 
+def test_a_scored_run_a_news_run_has_overtaken_is_still_priced_at_its_pricing_time(tmp_path: Path) -> None:
+    paths = seeded_database(tmp_path)
+    sims = played(400)
+    scored = files.read_record(files.keep(paths, sims, record_of(sims)))
+    # A news run of the same game, five minutes after the afternoon cutoff.
+    news = replace(
+        record_of(sims, label=None),
+        run_id="news_test",
+        cutoff_at=CUTOFF + timedelta(minutes=5),
+        run_at=CUTOFF + timedelta(minutes=6),
+    )
+    news = files.read_record(files.keep(paths, sims, news))
+    model = Model(sims)
+    with visit(paths) as db:
+        write_snapshot(db, 1, lines_at(1, model), CUTOFF, label="afternoon")
+        price_run(db, paths, CONFIG, sims, scored, NOW)
+        price_run(db, paths, CONFIG, sims, news, NOW)
+        # The pull made for the afternoon run's pricing time, and one an hour after its cutoff.
+        write_snapshot(db, 2, lines_at(2, model), CUTOFF + timedelta(minutes=15), label="afternoon")
+        write_snapshot(db, 3, lines_at(3, model, 5.0), LATER)
+        done = update(db, paths, CONFIG, CUTOFF - timedelta(days=1), NOW)
+        again = update(db, paths, CONFIG, CUTOFF - timedelta(days=1), NOW)
+    priced = {one.run_id: one.edges for one in done.priced}
+    # The newest run is priced against both. The scored run takes the one that decides its flags.
+    assert set(priced[news.run_id]) == {2, 3}
+    assert set(priced[scored.run_id]) == {2} and SCORING_ONLY not in priced[scored.run_id][2]
+    assert again.priced == []
+
+
 @pytest.mark.parametrize(
     ("label", "props_after"),
     [
