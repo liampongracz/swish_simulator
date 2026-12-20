@@ -21,9 +21,11 @@ Two things can't be known when a response is read, so they are worked out here, 
   - A live snapshot counts for its slot only when it was fetched within 5 minutes after it. A bought
     one always does: it is what The Odds API held at that time.
   - The game's last snapshot is ``closing`` once the game has started, and is marked late when it was
-    taken more than 10 minutes before the start. The backfill buys a game's closing props in up to
-    three calls, one for each group of markets, so every snapshot made for the same time as the last
-    one is ``closing`` with it. ``closing`` replaces whatever label the snapshot had.
+    taken more than 10 minutes before the start. The start is the books' one or the real tip,
+    whichever came first, so the mark is looked at again once the real tip is known. The backfill
+    buys a game's closing props in up to three calls, one for each group of markets, so every
+    snapshot made for the same time as the last one is ``closing`` with it. ``closing`` replaces
+    whatever label the snapshot had.
   - Every other snapshot is ``interval``.
 
   Game lines and props are labeled apart.
@@ -39,7 +41,7 @@ from datetime import date, datetime, time, timedelta
 from swish.common import EASTERN, OddsSettings, Paths
 from swish.db import transaction, visit
 from swish.parsers import queries
-from swish.parsers.closing import closing, is_pre_game
+from swish.parsers.closing import LATE_CLOSE, closing, is_pre_game
 from swish.parsers.sources.odds import PROPS
 
 MORNING, AFTERNOON, PRE_TIP, CLOSING, INTERVAL = "morning", "afternoon", "pre_tip", "closing", "interval"
@@ -122,7 +124,12 @@ def labels(
 
 def build(paths: Paths, rules: OddsSettings, games: Collection[str], now: datetime) -> Built:
     """Remove the snapshots taken after a real tip, and label the snapshots of ``games``, of the games
-    that lost a snapshot and of every game that has no close yet."""
+    that lost a snapshot, of every game that has no close yet, and of every game whose close is marked
+    late and whose real tip has since come in close enough after it that the mark no longer holds.
+
+    The last of these is the morning after a game: its close was judged the evening before by the
+    books' start alone, and the play-by-play then gives a real tip a few minutes before that start.
+    Without it the close would stay marked late, and scoring leaves a late close out."""
     with visit(paths) as db, transaction(db):
         in_play = db.execute(queries.SNAPSHOTS_IN_PLAY).fetchall()
         if in_play:
@@ -133,6 +140,12 @@ def build(paths: Paths, rules: OddsSettings, games: Collection[str], now: dateti
             *games,
             *(game_id for _, game_id in in_play),
             *(game_id for (game_id,) in db.execute(queries.GAMES_WITH_NO_CLOSE).fetchall()),
+            *(
+                game_id
+                for (game_id,) in db.execute(
+                    queries.GAMES_WITH_LATE_CLOSE_TO_CHECK, [LATE_CLOSE.total_seconds()]
+                ).fetchall()
+            ),
         }
         tips = dict(db.execute(queries.REAL_TIPS).fetchall()) if scope else {}
         by_game: dict[tuple[str, str], list[Taken]] = defaultdict(list)

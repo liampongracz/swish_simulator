@@ -211,6 +211,8 @@ Live's tables are empty until the first `swish parse daily` there. After a deplo
   few minutes before the books' start, would put it within the 10 minutes. It can't have happened in
   the first load, where every game was loaded before its odds. A rebuild would show it as a difference
   in the column `is_late_close`.
+  Done on 2026-12-20: the label builder also takes up each game whose close is marked late and whose
+  real tip came within 10 minutes after it (docs/decisions/2026-12-20-closing-line-value.md).
 - **Which games' injury rows changed between two reports.** The design has the parser hand these to
   the scheduler, which asks for a new projection run. Nothing asks for runs yet, so it comes with the
   scheduler's step that does.
