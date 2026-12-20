@@ -78,7 +78,7 @@ after days asleep and skipping are the rules every daily job has.
 - **The parse step is `swish parse daily`**, step 3, which waits for the collect step. It runs every
   parser over the files it hasn't read. A held game holds only itself. A file a parser can't read
   ends the step with an error once: the file is marked, so the second try has nothing left to read.
-  The check step waits for both the collect and the parse step.
+  The check step waits for the collect, parse, update and score steps.
 - **Pre-game files are read every minute** by `parse_timed` in the react lane, which is
   `swish parse pregame --limit 50`: it comes after the job that lists new files and before the watch.
 - **The collect step runs again at 1:00 PM**, as the `afternoon_collect` job, so a game file the NBA
@@ -90,6 +90,13 @@ after days asleep and skipping are the rules every daily job has.
   copy. The check step waits for it. A game it can't build ends it with an error, so its lane tries
   again, and a run made before it has finished says in its record that its features were out of
   date. The reasons are in `docs/decisions/2026-12-08-the-daily-update.md`.
+- **The score step is `swish backtest live {date}`**, step 5, which waits for the parse step. It
+  scores the live runs of the three days before against the close and what happened, each day in
+  place of what it had, so a box score or a close that arrived late is picked up. It stands after the
+  update step in the jobs file so that it reads the day's working copy, and doesn't wait for it. The
+  check step waits for it, as for the update, so a try that failed is tried again before the summary
+  and the signal go out. It holds the database only to read a day's rows and to write its scores.
+  The reasons are in `docs/decisions/2026-12-20-closing-line-value.md`.
 - `tests/integration/test_morning_chain.py` runs the real collect step through the real bulk lane:
   two days asleep, and a morning without a network.
 

@@ -97,13 +97,15 @@ def test_a_lane_prints_a_line_for_each_run_it_wrote_down_and_nothing_otherwise(
 
     # Five minutes on the step is tried again. Each file it couldn't read is marked so, and isn't read
     # twice, so this time it has nothing to read and the rest of the chain follows: the update, which
-    # makes the working copy, then the check and the signal.
+    # makes the working copy, the scoring of the last days' live runs, of which there are none, then
+    # the check and the signal.
     clock.advance(300)
-    parse, update, check, signal = swish.invoke(app, ["lane", "bulk"]).output.splitlines()
+    parse, update, score, check, signal = swish.invoke(app, ["lane", "bulk"]).output.splitlines()
     assert re.fullmatch(
         r"morning_chain.parse for 2026-11-19: success: every parser run, in \d+ seconds?", parse
     )
     assert update.startswith("morning_chain.update for 2026-11-19: success: ")
+    assert score == "morning_chain.score for 2026-11-19: success: no live run to score"
     assert check.startswith("morning_chain.check for 2026-11-19: success: ")
     assert signal == "morning_chain.signal for 2026-11-19: partial: not sent: healthchecks.io is not set up"
 
@@ -117,6 +119,7 @@ def test_a_lane_prints_a_line_for_each_run_it_wrote_down_and_nothing_otherwise(
         "morning_chain.back_up",
         "morning_chain.parse",
         "morning_chain.update",
+        "morning_chain.score",
         "morning_chain.check",
         "morning_chain.signal",
     ]
@@ -156,7 +159,7 @@ def test_run_says_when_a_job_does_not_exist_or_fails(swish: CliRunner, home: Pat
     assert (
         "There is no job called morning_chain. The jobs are: keep_awake, timed_pulls, pulse, load_logs, "
         "parse_timed, price_odds, request_runs, load_run_log, watch, morning_message, projection_runs, "
-        "morning_chain.collect, morning_chain.parse, morning_chain.update, "
+        "morning_chain.collect, morning_chain.parse, morning_chain.update, morning_chain.score, "
         "morning_chain.check, morning_chain.back_up, morning_chain.signal, afternoon_collect, "
         "afternoon_parse, monday_chain.refit, monday_chain.export, monday_chain.tidy."
     ) in str(unknown.exception)
@@ -240,6 +243,7 @@ def test_status_shows_the_lanes_and_todays_runs(swish: CliRunner, clock: FakeClo
         "  morning_chain.collect for 2026-11-19: due now, try 1\n"
         "  morning_chain.parse for 2026-11-19: waits for morning_chain.collect\n"
         "  morning_chain.update for 2026-11-19: waits for morning_chain.parse\n"
+        "  morning_chain.score for 2026-11-19: waits for morning_chain.parse\n"
         "  morning_chain.check for 2026-11-19: waits for morning_chain.collect\n"
         "  morning_chain.back_up for 2026-11-19: waits for morning_chain.collect\n"
         "  morning_chain.signal for 2026-11-19: waits for morning_chain.check\n"
@@ -261,6 +265,7 @@ def test_status_shows_the_lanes_and_todays_runs(swish: CliRunner, clock: FakeClo
         "Daily jobs not done\n"
         "  morning_chain.parse for 2026-11-19: failed, to be tried again at 09:07\n"
         "  morning_chain.update for 2026-11-19: waits for morning_chain.parse\n"
+        "  morning_chain.score for 2026-11-19: waits for morning_chain.parse\n"
         "  morning_chain.check for 2026-11-19: waits for morning_chain.parse\n"
         "  morning_chain.signal for 2026-11-19: waits for morning_chain.check\n"
         "\n"

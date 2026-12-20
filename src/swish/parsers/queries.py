@@ -931,6 +931,19 @@ GAMES_WITH_NO_CLOSE = """
     )
 """
 
+# Games whose close is marked late and whose real tip, now known, came within the given seconds after
+# that close was taken. The real tip arrives the morning after, with the play-by-play, and it can come
+# before the books' start the close was judged by. No snapshot of the game is new by then, so
+# nothing else brings its labels up again.
+GAMES_WITH_LATE_CLOSE_TO_CHECK = f"""
+    SELECT DISTINCT snapshot.game_id
+    FROM market.odds_snapshots AS snapshot
+    JOIN ({REAL_TIPS}) AS tip USING (game_id)
+    WHERE snapshot.snapshot_label = 'closing'
+      AND snapshot.is_late_close
+      AND snapshot.snapshot_at >= tip.tipped_at - to_seconds(CAST(? AS DOUBLE))
+"""
+
 # The snapshots of the given games, with what their labels are worked out from.
 SNAPSHOTS_TO_LABEL = """
     SELECT snapshot.snapshot_id, snapshot.game_id, snapshot.market_set, snapshot.slot_at,

@@ -37,6 +37,7 @@ def test_the_parsers_jobs_stand_where_the_design_puts_them(home: Path) -> None:
         "morning_chain.collect",
         "morning_chain.parse",
         "morning_chain.update",
+        "morning_chain.score",
     ]
     assert jobs["afternoon_parse"].waits_for == ["afternoon_collect"]
     assert jobs["afternoon_parse"].catch_up is False

@@ -81,6 +81,7 @@ def test_the_real_jobs_file_starts_the_chain_with_the_collectors_daily_run(runti
         "morning_chain.collect",
         "morning_chain.parse",
         "morning_chain.update",
+        "morning_chain.score",
         "morning_chain.check",
         "morning_chain.back_up",
         "morning_chain.signal",
@@ -96,6 +97,7 @@ def test_the_real_jobs_file_starts_the_chain_with_the_collectors_daily_run(runti
         "morning_chain.collect",
         "morning_chain.parse",
         "morning_chain.update",
+        "morning_chain.score",
     ]
     assert jobs["morning_chain.back_up"].waits_for == ["morning_chain.collect"]
     assert (jobs["monday_chain.export"].on, jobs["monday_chain.tidy"].waits_for) == (
@@ -133,6 +135,7 @@ def test_after_two_days_asleep_the_chain_covers_both_days_in_order(
         ("morning_chain.collect", "2026-11-13", "success", 1, "schedule"),
         ("morning_chain.parse", "2026-11-13", "success", 1, "schedule"),
         ("morning_chain.update", "2026-11-13", "success", 1, "schedule"),
+        ("morning_chain.score", "2026-11-13", "success", 1, "schedule"),
         ("morning_chain.check", "2026-11-13", "success", 1, "schedule"),
         ("morning_chain.back_up", "2026-11-13", "partial", 1, "schedule"),
         ("morning_chain.signal", "2026-11-13", "partial", 1, "schedule"),
@@ -153,6 +156,7 @@ def test_after_two_days_asleep_the_chain_covers_both_days_in_order(
         "morning_chain.collect",
         "morning_chain.parse",
         "morning_chain.update",
+        "morning_chain.score",
         "morning_chain.check",
         "morning_chain.back_up",
         "morning_chain.signal",

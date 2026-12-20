@@ -199,6 +199,14 @@ the newest run, the stage 2 gate scores the props against the closing line, and 
 market-reference` scores the vig methods and Pinnacle's weight on the development seasons' closes.
 See `src/swish/pricer/README.md`.
 
+Step 2 of the post-pricer roadmap is built and not yet run on the real seasons: `swish backtest
+edges` replays stage 2 and the pricer at the morning, afternoon and pre-tip cutoffs of past seasons
+and scores every priced side as a bet, by closing line value and by the profit of flat stakes, by
+cutoff, market and hold status, with the ways of choosing bets side by side. `swish backtest live`
+scores the live runs each morning by the same rules, as step 5 of the morning chain, and counts
+toward the 200 live flagged bets of the edge confirmation test. Both write output.backtest_runs and
+output.backtest_scores (migration 0024). See `docs/decisions/2026-12-20-closing-line-value.md`.
+
 The daily update is built (step FB5): `swish features update` builds the features of the day's
 games and keeps the week's fits on disk, so that a live run reads them and gives the context a
 backtest gives at the same cutoff. It isn't on the live morning chain yet.
@@ -488,6 +496,8 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish simulate game 0022600315 --at '2026-12-05 17:00' --stage 2` | Runs stage 2 for the same game, and prints each player's simulated minutes beside stage 1's |
 | `uv run swish backtest simulator --from 2024-10-22 --to 2025-04-13` | Steps S3 to S5's check: plays each game of the dates 100 times at stage 2, reconciled from a pilot of `--pilot` games, and prints minutes beside stage 1, the four realism checks, the league's figures, the reconciliation's forecasts and weights, and the 50 and 80 percent ranges. `--every 10` takes every tenth game. It writes the team-game table and prints the sizes of 2.6b's team's night and game's pace |
 | `uv run swish backtest market-reference --from 2023-10-24 --to 2025-04-13` | The pricer's step P5: the closing game lines read again with the vig taken off in proportion and by the power method and Pinnacle counted once and twice, each scored by log loss against results, and the moneylines by the favorite's chance. It reads the working copy, so run `swish db copy` first |
+| `uv run swish backtest edges --from 2023-10-24 --to 2025-04-13 --workers 4` | Replays stage 2 and the pricer at the morning, afternoon and pre-tip cutoffs, 2,000 simulated games each, and scores every priced side as a bet against the close (closing line value) and the box score (profit of flat stakes): flagged bets by cutoff, market and group with the edge confirmation test, each hold status, and the ways of choosing bets side by side. Writes the bets to `backtests/edges/` and the scores to output.backtest_runs and output.backtest_scores. It reads the working copy, so run `swish db migrate` and `swish db copy` first. `--every 5` is a quicker look, and `--holdout` is for the season held back once the rule is locked |
+| `uv run swish backtest live` | Scores the live runs of the last three days against the close and what happened, and every live day so far as one. Step 5 of the morning chain runs it each morning |
 | `uv run swish pricer consensus --all` | Reads every odds snapshot into market.consensus, as after `swish parse rebuild`. Without `--all` it reads the last two days' new snapshots, and with `--missing` every one not read yet, of any age |
 | `uv run swish pricer price RUN` | Prices a kept run against its snapshots and its close: projections, priced lines and edges. `swish pricer reprice RUN_ID` prices a stored run again against later snapshots, with nothing simulated |
 | `uv run swish archive status` | Where the raw archive is, and the files for each source and endpoint. In dev it is the live archive, and `--scratch` shows dev's own |

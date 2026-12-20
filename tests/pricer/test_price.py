@@ -16,7 +16,15 @@ from swish.pricer.checks import PricingCheck
 from swish.pricer.compare import MARKET_MOVED, SCORING_ONLY, STARTERS_UNCONFIRMED
 from swish.pricer.consensus import Price
 from swish.pricer.model import Model
-from swish.pricer.price import build_consensus, price_run, reprice, update
+from swish.pricer.price import (
+    build_consensus,
+    price_reference,
+    price_run,
+    reference_snapshots,
+    reprice,
+    starters_unconfirmed,
+    update,
+)
 from swish.simulator import files
 from swish.simulator.output import Simulations, join
 from swish.simulator.record import RunRecord
@@ -512,3 +520,51 @@ def test_a_game_is_priced_again_in_under_a_second(tmp_path: Path) -> None:
     assert sum(priced.edges[6].values()) > 150
     assert took < 1.0, f"Pricing a game again took {took:.2f} seconds."
     assert np.isfinite(took)
+
+
+def test_a_run_is_set_beside_the_snapshots_that_decide_its_flags_with_nothing_written(tmp_path: Path) -> None:
+    paths = seeded_database(tmp_path)
+    sims = played(400)
+    record = setup(paths, sims, record_of(sims, run_type="backtest"))
+    with visit(paths) as db:
+        reference = price_reference(db, CONFIG, sims, record)
+        # The pulls made 15 minutes after the cutoff: the game lines and the props. Not the cutoff's
+        # own snapshot, and not the one an hour later.
+        assert reference.snapshot_ids == [2, 3] == reference_snapshots(db, record, CONFIG)
+        assert {edge.snapshot_id for edge in reference.edges} == {2, 3}
+        assert {row.snapshot_id for row in reference.rows} == {2, 3}
+        assert SCORING_ONLY not in {edge.status for edge in reference.edges}
+        assert not reference.starters_unconfirmed and not starters_unconfirmed(db, record)
+        # Nothing is written: no run, no market and no edge.
+        for table in ("output.projection_runs", "market.consensus", "output.market_edges"):
+            assert db.execute(f"SELECT count(*) FROM {table}").fetchall() == [(0,)], table
+        # They are the edges a priced run stores against those snapshots.
+        price_run(db, paths, CONFIG, sims, replace(record, run_type="live"), NOW)
+    stored = [row for row in edges_of(paths, record.run_id) if row[0] in (2, 3)]
+    assert [
+        (edge.snapshot_id, edge.market_key, edge.player_id, edge.outcome, edge.line, edge.status)
+        for edge in sorted(
+            reference.edges,
+            key=lambda edge: (
+                edge.snapshot_id,
+                edge.market_key,
+                edge.player_id or 0,
+                edge.outcome,
+                edge.line or 0,
+            ),
+        )
+    ] == [(row[0], row[1], row[2], row[3], row[4], row[10]) for row in stored]
+
+
+def test_a_pre_tip_run_is_set_beside_the_pull_made_for_its_cutoff_and_held_without_starters(
+    tmp_path: Path,
+) -> None:
+    paths = seeded_database(tmp_path)
+    sims = played(400)
+    record = setup(paths, sims, record_of(sims, "pre_tip", "backtest"))
+    with visit(paths) as db:
+        reference = price_reference(db, CONFIG, sims, record)
+    # No pull is waited for before the tip, and the props pulled 15 minutes on are another run's.
+    assert reference.snapshot_ids == [1]
+    assert reference.starters_unconfirmed
+    assert "flagged" not in {edge.status for edge in reference.edges}
