@@ -18,7 +18,10 @@ from swish.pricer.model import side_of
 from swish.pricer.settle import Market
 from swish.pricer.stats import MINUTES
 
-__all__ = ["read_around", "read_closes", "read_results"]
+__all__ = ["BATCH", "around_rows", "games_through", "read_around", "read_closes", "read_results"]
+
+# How many games' closes are read at a time.
+BATCH = 500
 
 _NO_LINE = ("moneyline", "player_yes_no")
 
@@ -63,27 +66,41 @@ def read_results(db: duckdb.DuckDBPyConnection, game_ids: Sequence[str]) -> dict
     }
 
 
+def games_through(db: duckdb.DuckDBPyConnection, through: date) -> list[str]:
+    """Every finished game up to a date, of any season type."""
+    return [str(game_id) for (game_id,) in db.execute(queries.GAMES_THROUGH, [through]).fetchall()]
+
+
+def around_rows(
+    db: duckdb.DuckDBPyConnection, game_ids: Sequence[str], markets: Mapping[str, Market]
+) -> list[tuple[str, float, float]]:
+    """For some games, each game line and standard prop with a line that the pricer read at the
+    close with both sides posted: the market, the first side's line on the number it settles on,
+    and what that number came to. A thin close is among them: its chance is one or two books', but
+    its line is still a line the market closed at."""
+    results = read_results(db, game_ids)
+    rows: list[tuple[str, float, float]] = []
+    for game_id, *row in db.execute(queries.CLOSING_CONSENSUS, [list(game_ids)]).fetchall():
+        close = _consensus(row)
+        market = markets.get(close.market_key)
+        happened = results.get(str(game_id))
+        if market is None or happened is None or market.settle_rule in _NO_LINE or close.line is None:
+            continue
+        value, void = happened.value(market, close.player_id)
+        if void or value is None:
+            continue
+        _, at = side_of(market, close.outcome, close.line)
+        rows.append((close.market_key, at, value))
+    return rows
+
+
 def read_around(
-    db: duckdb.DuckDBPyConnection, through: date, markets: Mapping[str, Market], batch: int = 500
+    db: duckdb.DuckDBPyConnection, through: date, markets: Mapping[str, Market], batch: int = BATCH
 ) -> Around:
-    """How results have fallen around closing lines, from every finished game up to a date: for
-    each game line and standard prop with a line that the pricer read at the close with both sides
-    posted, the first side's line and what its number came to. A thin close is among them: its
-    chance is one or two books', but its line is still a line the market closed at."""
-    game_ids = [game_id for (game_id,) in db.execute(queries.GAMES_THROUGH, [through]).fetchall()]
+    """How results have fallen around closing lines, from every finished game up to a date
+    (``around_rows``), read ``batch`` games at a time."""
+    game_ids = games_through(db, through)
     rows: list[tuple[str, float, float]] = []
     for start in range(0, len(game_ids), batch):
-        some = game_ids[start : start + batch]
-        results = read_results(db, some)
-        for game_id, *row in db.execute(queries.CLOSING_CONSENSUS, [some]).fetchall():
-            close = _consensus(row)
-            market = markets.get(close.market_key)
-            happened = results.get(str(game_id))
-            if market is None or happened is None or market.settle_rule in _NO_LINE or close.line is None:
-                continue
-            value, void = happened.value(market, close.player_id)
-            if void or value is None:
-                continue
-            _, at = side_of(market, close.outcome, close.line)
-            rows.append((close.market_key, at, value))
+        rows.extend(around_rows(db, game_ids[start : start + batch], markets))
     return Around(rows)

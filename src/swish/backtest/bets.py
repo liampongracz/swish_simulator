@@ -43,7 +43,16 @@ from swish.backtest.scoring import RANGE, RESAMPLES, SEED
 from swish.common import PricerSettings
 from swish.common.runs import RUNS
 from swish.pricer.blend import EDGE, blend
-from swish.pricer.compare import FLAGGED, HELD, SCORING_ONLY, STATUSES, Edge, market_prob_of
+from swish.pricer.compare import (
+    FLAGGED,
+    HELD,
+    LARGE_GAP,
+    MARKET_MOVED,
+    SCORING_ONLY,
+    STATUSES,
+    Edge,
+    market_prob_of,
+)
 from swish.pricer.consensus import ConsensusRow
 from swish.pricer.model import MARGIN, TOTAL, side_of
 from swish.pricer.settle import ABOVE, Market
@@ -56,6 +65,7 @@ __all__ = [
     "GROUPS",
     "HISTORY",
     "HOWS",
+    "LEAST_BEYOND",
     "LEAST_HISTORY",
     "LOSS",
     "NO_CLOSE",
@@ -111,6 +121,9 @@ GAME_LINES, PROPS, ALTERNATES = "game_lines", "props", "alternates"
 GROUPS = (GAME_LINES, PROPS, ALTERNATES)
 # The fewest past results around a closing line that a moved line's chance is read from.
 LEAST_HISTORY = 200
+# The fewest of them that must have fallen further from their closing line than the bet's line is
+# from this one, on its side. Past the last few, the history says only that results there are rare.
+LEAST_BEYOND = 5
 # A player's statistics by their names in market.markets, in the order ``player_line`` takes them.
 _BOX_STATS = (
     "points", "rebounds", "assists", "threes_made", "steals", "blocks", "turnovers", "field_goals_made",
@@ -344,8 +357,21 @@ def _share(sorted_values: np.ndarray, low: float, high: float) -> float:
     return float(last - first) / len(sorted_values)
 
 
+def _beyond(sorted_values: np.ndarray, delta: float) -> int:
+    """How many sorted distances from a line are further from it than ``delta``, on ``delta``'s
+    side."""
+    if delta > 0:
+        return int(len(sorted_values) - np.searchsorted(sorted_values, delta + 1e-9, side="right"))
+    return int(np.searchsorted(sorted_values, delta - 1e-9, side="left"))
+
+
 def moved_chance(
-    side: str, at_close: float, chance: float, at_bet: float, spread: tuple[np.ndarray, np.ndarray, float]
+    side: str,
+    at_close: float,
+    chance: float,
+    at_bet: float,
+    spread: tuple[np.ndarray, np.ndarray, float],
+    least_beyond: int = LEAST_BEYOND,
 ) -> float | None:
     """The closing market's chance of a side at a line it didn't close at.
 
@@ -356,10 +382,15 @@ def moved_chance(
     of its line times the share of past results on that side that fell no further than the bet's
     line. So at the closing line itself the chance is the close's own, whatever the history.
 
-    None where the bet's line would push every time."""
+    None where the bet's line would push every time, and where fewer than ``least_beyond`` past
+    results fell further from their closing line than the bet's line is from this one. Out there the
+    count would give a chance of nothing, or of a few in a hundred that rests on one or two games,
+    and the bet is left without a closing chance instead."""
     above, below, on = spread
     up = chance if side == ABOVE else 1 - chance
     delta = at_bet - at_close
+    if delta != 0 and _beyond(above if delta > 0 else below, delta) < least_beyond:
+        return None
     if delta > 0:
         over = (1 - on) * up * (1 - _share(above, 0.0, delta))
         level = (1 - on) * up * _share(above, delta, delta)
@@ -389,8 +420,11 @@ def closing_price(
     """The closing market's chance of one side at ``line``, the line a bet was taken at.
 
     ``close`` is the game's close, as ``closes_of`` gives it. The chance is read, in this order,
-    from the close of the market at that line, from a closing alternate line at it, and from the
-    standard market's close moved to it by the history of results."""
+    from a close at that line, of the standard market, of the bet's own market or of another
+    alternate line; and from the standard market's close moved to it by the history of results.
+    Of the closes at the line, one that isn't thin is taken before one that is: an alternate line
+    one book posted both sides of is no measure where the standard market closed at the same line
+    with eight."""
 
     def sides(key: str) -> list[ConsensusRow]:
         return [row for row in close.get((key, player_id), ()) if row.outcome == outcome]
@@ -405,20 +439,24 @@ def closing_price(
     if line is None:
         return ClosePrice(None, NO_CLOSE)
     family = kin.get(market.market_key, (market.market_key,))
+    standard = family[0]
     one_sided = False
-    # The bet's own market first, then the standard one and the alternate lines.
-    for key in dict.fromkeys((market.market_key, *family)):
+    at_line: list[tuple[str, ConsensusRow]] = []
+    # The standard market first, then the bet's own and the other alternate lines.
+    for key in dict.fromkeys((standard, market.market_key, *family)):
         for row in sides(key):
             if row.line is None or abs(row.line - line) > 1e-9:
                 continue
             if row.is_one_sided:
                 one_sided = True
-                continue
-            own = key == market.market_key or not markets[key].is_alternate
-            return ClosePrice(
-                market_prob_of(row, markets[key], config), SAME_LINE if own else ALTERNATE, row.is_thin
-            )
-    standard = family[0]
+            else:
+                at_line.append((key, row))
+    if at_line:
+        key, row = next((one for one in at_line if not one[1].is_thin), at_line[0])
+        own = key == market.market_key or not markets[key].is_alternate
+        return ClosePrice(
+            market_prob_of(row, markets[key], config), SAME_LINE if own else ALTERNATE, row.is_thin
+        )
     posted = [row for row in sides(standard) if row.line is not None]
     anchors = [row for row in posted if not row.is_one_sided]
     if not anchors:
@@ -678,27 +716,32 @@ def joined(tables: Sequence[Table]) -> Table:
 class Summary:
     """Some bets, scored.
 
-    ``bets`` counts them without the void ones, which ``void`` counts. ``clv`` is the mean closing
-    line value over the ``closes`` bets that have one, ``clv_low`` and ``clv_high`` bound the middle
-    90 percent of it over resamples of the game dates, and ``clv_above`` is the share of resamples
-    in which it was above zero. ``roi`` is the mean profit of one unit over the ``settled`` bets,
-    with the same three, and ``won`` the share of the bets that didn't push that won. ``edge`` is
-    the mean of the model's chance at the line taken less the price's break-even.
+    ``bets`` counts them without the void ones, which ``void`` counts, on ``dates`` game dates.
+    ``clv`` is the mean closing line value over the ``closes`` bets that have one, on
+    ``clv_dates`` dates. ``clv_low`` and ``clv_high`` bound the middle 90 percent of it over
+    resamples of those dates, and ``clv_above`` is the share of resamples in which it was above
+    zero; the three are None on fewer than two dates, where every resample is the same. ``roi`` is
+    the mean profit of one unit over the ``settled`` bets, on ``roi_dates`` dates, with the same
+    three. ``won`` is the share of the ``decided`` bets, those that didn't push, that won. ``edge``
+    is the mean of the model's chance at the line taken less the price's break-even.
     """
 
     bets: int
     void: int
     dates: int
     closes: int
+    clv_dates: int
     clv: float | None
     clv_low: float | None
     clv_high: float | None
     clv_above: float | None
     settled: int
+    roi_dates: int
     roi: float | None
     roi_low: float | None
     roi_high: float | None
     roi_above: float | None
+    decided: int
     won: float | None
     edge: float | None
 
@@ -709,21 +752,31 @@ def _drawn(dates: int, resamples: int, seed: int) -> np.ndarray:
 
 
 def _resampled(
-    values: np.ndarray, day: np.ndarray, dates: int, resamples: int, seed: int
-) -> tuple[int, float | None, float | None, float | None, float | None]:
-    """The mean of the values that aren't NaN, with the middle of it over resamples of the dates
-    and the share of resamples in which it was above zero."""
+    values: np.ndarray, dates: np.ndarray, resamples: int, seed: int
+) -> tuple[int, int, float | None, float | None, float | None, float | None]:
+    """How many of the values aren't NaN and on how many dates, their mean, the middle of it over
+    resamples of those dates and the share of resamples in which it was above zero.
+
+    Only the dates that have a value are resampled. A date whose bets have none, as with a prop
+    whose close was thin or a game not settled yet, would otherwise be drawn as an empty date, and
+    each resample would hold a different number of dates with anything on them.
+
+    On one date every resample is that date, so the range would be a point and the share above
+    zero all or nothing. With fewer than two dates the three are None."""
     held = ~np.isnan(values)
     count = int(held.sum())
     if not count:
-        return 0, None, None, None, None
-    sums = np.bincount(day[held], weights=values[held], minlength=dates)
-    counts = np.bincount(day[held], minlength=dates).astype(float)
-    drawn = _drawn(dates, resamples, seed)
-    of = counts[drawn].sum(axis=1)
-    means = sums[drawn].sum(axis=1)[of > 0] / of[of > 0]
+        return 0, 0, None, None, None, None
+    days, day = np.unique(dates[held], return_inverse=True)
+    mean = float(values[held].sum() / count)
+    if len(days) < 2:
+        return count, len(days), mean, None, None, None
+    sums = np.bincount(day, weights=values[held], minlength=len(days))
+    counts = np.bincount(day, minlength=len(days)).astype(float)
+    drawn = _drawn(len(days), resamples, seed)
+    means = sums[drawn].sum(axis=1) / counts[drawn].sum(axis=1)
     low, high = np.quantile(means, [(1 - RANGE) / 2, (1 + RANGE) / 2])
-    return count, float(sums.sum() / count), float(low), float(high), float(np.mean(means > 0))
+    return count, len(days), mean, float(low), float(high), float(np.mean(means > 0))
 
 
 def summarize(
@@ -733,26 +786,29 @@ def summarize(
     one-unit stakes, each with its range from resampling whole game dates."""
     rows = table if mask is None else table.where(mask)
     void = rows.void
-    days, day = np.unique(rows.columns["game_date"][~void], return_inverse=True)
     kept = rows.where(~void)
-    closes, clv, clv_low, clv_high, clv_above = _resampled(kept.clv, day, len(days), resamples, seed)
+    dates = kept.columns["game_date"]
+    closes, clv_dates, clv, clv_low, clv_high, clv_above = _resampled(kept.clv, dates, resamples, seed)
     profit = kept.profit
-    settled, roi, roi_low, roi_high, roi_above = _resampled(profit, day, len(days), resamples, seed)
+    settled, roi_dates, roi, roi_low, roi_high, roi_above = _resampled(profit, dates, resamples, seed)
     decided = int(np.sum(profit > 0) + np.sum(profit < 0))
     return Summary(
         bets=len(kept),
         void=int(void.sum()),
-        dates=len(days),
+        dates=len(np.unique(dates)),
         closes=closes,
+        clv_dates=clv_dates,
         clv=clv,
         clv_low=clv_low,
         clv_high=clv_high,
         clv_above=clv_above,
         settled=settled,
+        roi_dates=roi_dates,
         roi=roi,
         roi_low=roi_low,
         roi_high=roi_high,
         roi_above=roi_above,
+        decided=decided,
         won=float(np.sum(profit > 0)) / decided if decided else None,
         edge=float(np.mean(kept.model_gap)) if len(kept) else None,
     )
@@ -773,22 +829,35 @@ def _candidates(table: Table) -> np.ndarray:
     return mask
 
 
-def _blend_beats(margin: float) -> Callable[[Table], np.ndarray]:
+def _usable(table: Table) -> np.ndarray:
+    """The sides whose market is a market to measure against, of a run that isn't held: not a thin
+    market's, whose chance is one or two books'; not a one-sided one's, whose chance still has the
+    vig in; and not a pre-tip run's without its starters. The model's own flags leave all three
+    out, so a rule set beside them does too."""
+    mask: np.ndarray = ~(
+        table.columns["is_thin"] | table.columns["is_one_sided"] | table.columns["starters_unconfirmed"]
+    )
+    return mask
+
+
+def _unheld(table: Table) -> np.ndarray:
+    """The sides the pricer doesn't hold for a large gap or a moved market. Both are holds on a
+    side that would otherwise be flagged, so they are read from its status."""
+    mask: np.ndarray = ~(table.word("status", LARGE_GAP) | table.word("status", MARKET_MOVED))
+    return mask
+
+
+def _blend_beats(margin: float, held: bool = False) -> Callable[[Table], np.ndarray]:
     def rule(table: Table) -> np.ndarray:
-        # A thin or one-sided market's chance is no measure of the market to blend with, and a
-        # pre-tip run without its starters is held back as the model's own flags are.
-        usable = ~(
-            table.columns["is_thin"] | table.columns["is_one_sided"] | table.columns["starters_unconfirmed"]
-        )
         gap = np.nan_to_num(table.blend_gap, nan=-1.0)
-        mask: np.ndarray = usable & ((gap > 0) if margin == 0 else (gap >= margin - 1e-12))
-        return mask
+        mask: np.ndarray = _usable(table) & ((gap > 0) if margin == 0 else (gap >= margin - 1e-12))
+        return mask & _unheld(table) if held else mask
 
     return rule
 
 
 def _off_market_agreed(table: Table) -> np.ndarray:
-    mask: np.ndarray = table.columns["is_off_market"] & (table.model_gap > 0)
+    mask: np.ndarray = table.columns["is_off_market"] & (table.model_gap > 0) & _usable(table)
     return mask
 
 
@@ -799,13 +868,23 @@ RULES: dict[str, Callable[[Table], np.ndarray]] = {
     # The same without the holds: every side that would be flagged.
     "candidates": _candidates,
     # The blend of model and market beats the best price's break-even, by nothing and by one, two
-    # and three points. Only the markets with a blend weight have one.
+    # and three points. Only the markets with a blend weight have one. These are the blend as it
+    # is: no margin for the simulated games' sampling error, and no hold on a large gap. The blend
+    # moves by its weight times what the model's chance moves, so at a weight of 0.2 and 2,000
+    # simulated games its sampling error is about a quarter of a point: the row at the break-even
+    # itself bets on that noise, and is there as the floor the others are read against.
     "blend_above_break_even": _blend_beats(0.0),
     "blend_by_1": _blend_beats(0.01),
     "blend_by_2": _blend_beats(0.02),
     "blend_by_3": _blend_beats(0.03),
-    # Prices off the market: the ones the model agrees with, the flagged ones, and the flagged
-    # bets without them.
+    # The same three with the pricer's holds on a large gap and a moved market kept, which is the
+    # footing the flagged bets stand on: a model far from the market pulls its blend over any of
+    # these margins too.
+    "blend_by_1_unheld": _blend_beats(0.01, held=True),
+    "blend_by_2_unheld": _blend_beats(0.02, held=True),
+    "blend_by_3_unheld": _blend_beats(0.03, held=True),
+    # Prices off the market: the ones the model agrees with, where the market is one to measure
+    # against and the run isn't held; the flagged ones; and the flagged bets without them.
     "off_market_model_agrees": _off_market_agreed,
     "off_market_flagged": lambda table: _flagged(table) & table.columns["is_off_market"],
     "flagged_on_market": lambda table: _flagged(table) & ~table.columns["is_off_market"],
@@ -868,21 +947,23 @@ class Score:
 
 
 def scores_of(table: Table, *, resamples: int = RESAMPLES, seed: int = SEED) -> list[Score]:
-    """Every segment's scores, as rows: its closing line value (``clv``) with the share of
-    resamples above zero (``clv_above_zero``), the profit of one unit (``roi``), the share won
-    (``win_rate``), the model's mean edge over the break-even (``model_edge``) and the void bets
-    (``void``)."""
+    """Every segment's scores, as rows: its closing line value (``clv``), on how many dates
+    (``clv_dates``) and, on two dates or more, the share of resamples above zero
+    (``clv_above_zero``); the profit of one unit (``roi``); the share won of the bets that didn't
+    push (``win_rate``, with those as its count); the model's mean edge over the break-even
+    (``model_edge``); and the void bets (``void``)."""
     found: list[Score] = []
     for name, mask in segments(table):
         one = summarize(table, mask, resamples=resamples, seed=seed)
         if one.clv is not None:
             found.append(Score(name, "clv", one.clv, one.closes, one.clv_low, one.clv_high))
-            assert one.clv_above is not None
+            found.append(Score(name, "clv_dates", float(one.clv_dates), one.closes))
+        if one.clv_above is not None:
             found.append(Score(name, "clv_above_zero", one.clv_above, one.closes))
         if one.roi is not None:
             found.append(Score(name, "roi", one.roi, one.settled, one.roi_low, one.roi_high))
         if one.won is not None:
-            found.append(Score(name, "win_rate", one.won, one.settled))
+            found.append(Score(name, "win_rate", one.won, one.decided))
         if one.edge is not None:
             found.append(Score(name, "model_edge", one.edge, one.bets))
         if one.void:

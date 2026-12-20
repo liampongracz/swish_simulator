@@ -1,6 +1,7 @@
 """Bets scored against the close and against what happened: closing line value and profit."""
 
-from datetime import date
+from dataclasses import replace
+from datetime import date, timedelta
 from typing import Any
 
 import numpy as np
@@ -40,6 +41,7 @@ from swish.backtest.bets import (
     table_from_rows,
     table_of,
 )
+from swish.backtest.bets_report import confirmed, report_lines
 from swish.pricer.compare import (
     FLAGGED,
     LARGE_GAP,
@@ -248,19 +250,23 @@ def test_a_moved_line_on_a_whole_number_is_given_no_push() -> None:
     above, below, on = np.array([0.5, 1.5, 5.5, 5.5]), np.array([-2.5, -2.5, -2.5, -0.5]), 0.0
 
     # At 222, a point and a half above the close: a quarter of the overs land on it and half beyond.
-    chance = moved_chance(ABOVE, 220.5, 0.5, 222.0, (above, below, on))
+    chance = moved_chance(ABOVE, 220.5, 0.5, 222.0, (above, below, on), least_beyond=1)
     assert chance == pytest.approx(0.25 / (1 - 0.125))
-    chance = moved_chance(BELOW, 220.5, 0.5, 222.0, (above, below, on))
+    chance = moved_chance(BELOW, 220.5, 0.5, 222.0, (above, below, on), least_beyond=1)
     assert chance == pytest.approx(0.625 / (1 - 0.125))
     # A close on a whole number pushed a tenth of the time, and its results fall whole points from
     # it. At the same line the chance is the close's own.
     above, below = np.array([1.0, 2.0, 6.0, 6.0]), np.array([-3.0, -3.0, -3.0, -1.0])
-    assert moved_chance(ABOVE, 220.0, 0.55, 220.0, (above, below, 0.1)) == pytest.approx(0.55)
+    assert moved_chance(ABOVE, 220.0, 0.55, 220.0, (above, below, 0.1), least_beyond=1) == pytest.approx(0.55)
     # Half a point up, the pushes at the closing line are losses for the over.
-    assert moved_chance(ABOVE, 220.0, 0.5, 220.5, (above, below, 0.1)) == pytest.approx(0.9 * 0.5)
-    assert moved_chance(BELOW, 220.0, 0.5, 220.5, (above, below, 0.1)) == pytest.approx(0.1 + 0.9 * 0.5)
+    assert moved_chance(ABOVE, 220.0, 0.5, 220.5, (above, below, 0.1), least_beyond=1) == pytest.approx(
+        0.9 * 0.5
+    )
+    assert moved_chance(BELOW, 220.0, 0.5, 220.5, (above, below, 0.1), least_beyond=1) == pytest.approx(
+        0.1 + 0.9 * 0.5
+    )
     # A point up, the quarter of the overs that landed a point over now push.
-    assert moved_chance(ABOVE, 220.0, 0.5, 221.0, (above, below, 0.1)) == pytest.approx(
+    assert moved_chance(ABOVE, 220.0, 0.5, 221.0, (above, below, 0.1), least_beyond=1) == pytest.approx(
         0.9 * 0.5 * 0.75 / (1 - 0.9 * 0.5 * 0.25)
     )
 
@@ -294,17 +300,66 @@ def test_a_moved_line_with_too_few_past_results_has_no_closing_chance() -> None:
 
 
 def test_a_prop_that_moved_reads_the_closes_nearest_its_line() -> None:
-    # Points props that closed near 8.5 landed within a point of the line, and those that closed
-    # near 25.5 five points off it.
-    rows = [("player_points", 8.5, 8.5 + one) for one in (1.5, -1.5) * 100]
-    rows += [("player_points", 25.5, 25.5 + one) for one in (5.5, -5.5) * 100]
+    # Points props that closed near 8.5 landed half a point or a point and a half from the line, and
+    # those that closed near 25.5 two and a half or five and a half from it.
+    rows = [("player_points", 8.5, 8.5 + one) for one in (0.5, 1.5, -0.5, -1.5) * 50]
+    rows += [("player_points", 25.5, 25.5 + one) for one in (2.5, 5.5, -2.5, -5.5) * 50]
     around = Around(rows)
     low = close_of(row("player_points", "over", 8.5, 0.5), row("player_points", "under", 8.5, 0.5))
     high = close_of(row("player_points", "over", 25.5, 0.5), row("player_points", "under", 25.5, 0.5))
 
-    # Two points up from 8.5 is past every result around such a line, and from 25.5 past none.
-    assert chance_at("player_points", "over", 10.5, low, around)[0] == pytest.approx(0.0)
-    assert chance_at("player_points", "over", 27.5, high, around)[0] == pytest.approx(0.5)
+    # A point up from 8.5 is past half of the results over such a line, and from 25.5 past none.
+    assert chance_at("player_points", "over", 9.5, low, around)[0] == pytest.approx(0.25)
+    assert chance_at("player_points", "over", 26.5, high, around)[0] == pytest.approx(0.5)
+
+
+def test_a_line_further_out_than_past_results_fell_has_no_closing_chance() -> None:
+    around = totals_history()
+    close = close_of(row("totals", "over", 220.5, 0.5), row("totals", "under", 220.5, 0.5))
+
+    # No past total was 6 over its closing line, or 3 under it. The count would call the over at
+    # 226.5 impossible and the under at 217.5 too, on the word of 400 games.
+    assert chance_at("totals", "over", 226.5, close, around) == (None, NO_HISTORY, False)
+    assert chance_at("totals", "under", 217.5, close, around) == (None, NO_HISTORY, False)
+    # As far out as some results fell, there is a chance: a quarter of the totals were 5.5 over.
+    assert chance_at("totals", "over", 225.5, close, around)[0] == pytest.approx(0.25)
+    # Fewer results that far out than the floor is no history either.
+    above, below = np.array([0.5, 1.5, 5.5, 5.5]), np.array([-2.5, -2.5, -2.5, -0.5])
+    assert moved_chance(ABOVE, 220.5, 0.5, 225.0, (above, below, 0.0), least_beyond=2) == pytest.approx(0.25)
+    assert moved_chance(ABOVE, 220.5, 0.5, 225.0, (above, below, 0.0), least_beyond=3) is None
+    assert moved_chance(BELOW, 220.5, 0.5, 218.5, (above, below, 0.0), least_beyond=3) == pytest.approx(0.375)
+    assert moved_chance(BELOW, 220.5, 0.5, 218.5, (above, below, 0.0), least_beyond=4) is None
+    # A line that the furthest results landed on has none beyond it: they would all push.
+    assert moved_chance(ABOVE, 220.5, 0.5, 226.0, (above, below, 0.0), least_beyond=1) is None
+
+
+def test_a_close_that_isnt_thin_is_taken_before_one_that_is_at_the_same_line() -> None:
+    # One book posted both sides of the alternate line at 24.5, and the standard market closed at
+    # the same line with five.
+    close = close_of(
+        row("player_points_alternate", "over", 24.5, 0.60, thin=True),
+        row("player_points_alternate", "under", 24.5, 0.40, thin=True),
+        row("player_points", "over", 24.5, 0.55),
+        row("player_points", "under", 24.5, 0.45),
+    )
+
+    assert chance_at("player_points_alternate", "over", 24.5, close) == (0.55, SAME_LINE, False)
+    assert chance_at("player_points", "over", 24.5, close) == (0.55, SAME_LINE, False)
+    # The other way about: a thin standard close, and an alternate line with five books.
+    other = close_of(
+        row("player_points", "over", 24.5, 0.55, thin=True),
+        row("player_points", "under", 24.5, 0.45, thin=True),
+        row("player_points_alternate", "over", 24.5, 0.60),
+        row("player_points_alternate", "under", 24.5, 0.40),
+    )
+    assert chance_at("player_points", "over", 24.5, other) == (0.60, ALTERNATE, False)
+    assert chance_at("player_points_alternate", "over", 24.5, other) == (0.60, SAME_LINE, False)
+    # With thin closes alone at the line, the standard market's is the one marked.
+    thin = close_of(
+        row("player_points_alternate", "over", 24.5, 0.60, thin=True),
+        row("player_points", "over", 24.5, 0.55, thin=True),
+    )
+    assert chance_at("player_points_alternate", "over", 24.5, thin) == (0.55, SAME_LINE, True)
 
 
 def test_a_thin_close_is_marked_and_left_out_of_closing_line_value() -> None:
@@ -462,13 +517,85 @@ def test_bets_are_summed_up_as_closing_line_value_and_the_profit_of_one_unit_sta
     assert flagged.clv_above == pytest.approx(0.75, abs=0.08)
 
 
-def test_one_dates_bets_rise_and_fall_together_so_its_range_is_a_point() -> None:
+def test_one_dates_bets_have_no_range_and_pass_nothing() -> None:
     table = table_of(some_bets()[:2], MARKETS, BOOKS)
     one = summarize(table, resamples=50)
 
-    assert one.dates == 1
-    assert one.clv_low == pytest.approx(one.clv) and one.clv_high == pytest.approx(one.clv)
+    # Every resample of one date is that date: the range would be a point, and any closing line
+    # value above zero would be above it in every resample.
+    assert (one.dates, one.clv_dates, one.roi_dates) == (1, 1, 1)
+    assert one.clv is not None and one.clv > 0
+    assert (one.clv_low, one.clv_high, one.clv_above) == (None, None, None)
+    assert (one.roi_low, one.roi_high, one.roi_above) == (None, None, None)
+    assert not confirmed(one)
     assert summarize(table, np.zeros(2, dtype=bool)).clv is None
+    lines = report_lines(table, "part 1, development")
+    assert (
+        "  The props: 2 flagged bets with a close on 1 dates, of the 10 dates the test is read on."
+        not in lines
+    )
+    assert (
+        "  The props: 1 flagged bets with a close on 1 dates, of the 10 dates the test is read on." in lines
+    )
+
+
+def on_dates(count: int, clv: float, *, closes: bool = True, **how: Any) -> list[Bet]:
+    """A flagged bet at even money on each of ``count`` dates from the 10th, which beat the close
+    by ``clv`` and won, or with no close and no result."""
+    close = close_of(
+        row("player_points", "over", 24.5, 0.5 + clv), row("player_points", "under", 24.5, 0.5 - clv)
+    )
+    results = Results(2.0, 215.0, {PLAYER: player_line([27, 8, 4, 2, 1, 0, 3, 9, 7, 8])})
+    return [
+        scored(
+            bet(day=DAY + timedelta(days=at), price=2.0, **how),
+            close if closes else {},
+            results if closes else None,
+            MARKETS,
+            KIN,
+            NOTHING,
+            CONFIG,
+        )
+        for at in range(count)
+    ]
+
+
+def test_only_the_dates_with_a_value_are_resampled() -> None:
+    # Three dates beat the close by 4 points, two lost to it by 2, and on seven more the props had
+    # no close and the games no result yet.
+    scored_bets = [*on_dates(3, 0.04), *on_dates(2, -0.02, game_id="0022400501")]
+    unscored = [
+        replace(one, game_date=one.game_date + timedelta(days=20)) for one in on_dates(7, 0.0, closes=False)
+    ]
+    with_gaps = summarize(table_of([*scored_bets, *unscored], MARKETS, BOOKS), resamples=500)
+    without = summarize(table_of(scored_bets, MARKETS, BOOKS), resamples=500)
+
+    assert (with_gaps.bets, with_gaps.dates, with_gaps.closes, with_gaps.clv_dates) == (12, 10, 5, 3)
+    assert (with_gaps.settled, with_gaps.roi_dates) == (5, 3)
+    # The seven dates with nothing to resample change nothing: the range and the share above zero
+    # are those of the dates that have a close.
+    for name in ("clv", "clv_low", "clv_high", "clv_above", "roi", "roi_low", "roi_high", "roi_above"):
+        assert getattr(with_gaps, name) == pytest.approx(getattr(without, name)), name
+    assert with_gaps.clv is not None and with_gaps.clv_low is not None and with_gaps.clv_high is not None
+    assert with_gaps.clv_low < with_gaps.clv < with_gaps.clv_high
+
+
+def test_the_test_is_read_on_enough_dates_with_a_close() -> None:
+    few = summarize(table_of(on_dates(9, 0.03), MARKETS, BOOKS), resamples=200)
+    enough = summarize(table_of(on_dates(10, 0.03), MARKETS, BOOKS), resamples=200)
+
+    # Every date beat the close, so every resample is above zero either way.
+    assert few.clv_above == enough.clv_above == 1.0
+    assert not confirmed(few) and confirmed(enough)
+    assert not confirmed(enough, least=11) and confirmed(few, least_dates=9)
+    lines = report_lines(table_of(on_dates(10, 0.03), MARKETS, BOOKS), "part 1, development")
+    assert "  The props pass: +3.00 on 10 flagged bets, above zero in 100.0% of resamples." in lines
+    lines = report_lines(table_of(on_dates(9, 0.03), MARKETS, BOOKS), "part 1, development")
+    assert (
+        "  The props: 9 flagged bets with a close on 9 dates, of the 10 dates the test is read on." in lines
+    )
+    lost = report_lines(table_of(on_dates(10, -0.03), MARKETS, BOOKS), "part 1, development")
+    assert "  The props don't pass: -3.00 on 10 flagged bets, above zero in 0.0% of resamples." in lost
 
 
 def test_a_table_of_bets_is_the_same_read_back_from_its_rows() -> None:
@@ -511,9 +638,24 @@ def test_the_ways_of_choosing_bets_each_pick_their_own() -> None:
     assert chosen("candidates") == [0, 1, 3, 4]
     assert chosen("blend_above_break_even") == [0, 1, 2]
     assert chosen("blend_by_3") == [0, 1]
+    # The large gap is over each margin too, and is left out where its hold is kept.
+    assert chosen("blend_by_3_unheld") == [0]
+    assert chosen("blend_by_1_unheld") == [0, 2]
     assert chosen("off_market_model_agrees") == [2, 4]
     assert chosen("off_market_flagged") == [4]
     assert chosen("flagged_on_market") == [0]
+
+
+def test_an_off_market_price_counts_only_where_there_is_a_market_to_be_off() -> None:
+    def off(**how: Any) -> Bet:
+        return bet(model=0.56, market_prob=0.44, price=2.2, status=NO_EDGE, is_off_market=True, **how)
+
+    # A thin market's chance is one or two books', a one-sided one's still has the vig in, and a
+    # pre-tip run without its starters is held: the blend rules leave all three out, and so does this.
+    made = [off(), off(is_thin=True), off(is_one_sided=True), off(starters_unconfirmed=True)]
+    table = table_of(made, MARKETS, BOOKS)
+
+    assert np.flatnonzero(RULES["off_market_model_agrees"](table)).tolist() == [0]
 
 
 def test_bets_are_scored_by_rule_cutoff_group_status_and_market_and_stale_runs_apart() -> None:
@@ -538,8 +680,18 @@ def test_bets_are_scored_by_rule_cutoff_group_status_and_market_and_stale_runs_a
     scores = {(score.segment, score.metric): score for score in scores_of(table, resamples=100)}
     clv = scores["rule=flagged|group=props", "clv"]
     assert clv.value == pytest.approx(0.06) and clv.n == 1
-    assert clv.low == pytest.approx(0.06) and clv.high == pytest.approx(0.06)
-    assert scores["rule=flagged|group=props", "clv_above_zero"].value == 1.0
+    # One bet on one date has no range, and no share of resamples above zero is written for it.
+    assert (clv.low, clv.high) == (None, None)
+    assert scores["rule=flagged|group=props", "clv_dates"].value == 1.0
+    assert ("rule=flagged|group=props", "clv_above_zero") not in scores
+    assert scores["rule=flagged", "clv_dates"].value == 2.0
+    assert ("rule=flagged", "clv_above_zero") in scores
+    # The share won is of the bets that didn't push: every bet on the points market at the
+    # pre-tip run is the one that won, and of the four bets in all, one pushed.
+    assert scores["cutoff=pre_tip|market=player_rebounds", "roi"].n == 1
+    assert ("cutoff=pre_tip|market=player_rebounds", "win_rate") not in scores
+    won = scores["rule=candidates", "win_rate"]
+    assert won.value == pytest.approx(1 / 3) and won.n == 3
     assert scores["rule=flagged|group=props", "roi"].value == pytest.approx(1.0)
     assert scores["rule=flagged|group=game_lines", "win_rate"].value == 0.0
     assert scores["rule=flagged", "model_edge"].value == pytest.approx(np.mean([0.6 - 0.5, 0.57 - 1 / 1.91]))

@@ -17,7 +17,6 @@ import traceback
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from contextlib import ExitStack
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -46,7 +45,8 @@ from swish.backtest.bets_report import LIVE_BETS, report_lines
 from swish.backtest.closing import FIVES as CLOSING_FIVES
 from swish.backtest.closing import HOLDS as CLOSING_HOLDS
 from swish.backtest.closing import walk_closings
-from swish.backtest.clv import read_around
+from swish.backtest.clv import BATCH as CLOSES_AT_A_TIME
+from swish.backtest.clv import around_rows, games_through, read_around
 from swish.backtest.coaches import STRETCHES, coach_registry, overall, walk_coaches
 from swish.backtest.crashing import BANDS as CRASHING_BANDS
 from swish.backtest.crashing import CRASHING, Crashed, crashing_registry, walk_crashing, walk_crashing_each
@@ -4349,7 +4349,8 @@ def edges_command(
 
     A bet whose line had moved by the close is scored at its own line: from the close's alternate
     lines where they have it, and otherwise from how results have fallen around closing lines,
-    counted from every finished game up to --to.
+    counted from every finished game up to --to. With --holdout they are counted up to the day
+    before --from instead, so nothing of the season held back goes into its own scoring.
 
     A flag needs the model's chance above the break-even by 3 points and by 3 of its sampling
     errors. At 2,000 simulated games that is 3.4 points, near a live run's 3.0 at 10,000; at 500 it
@@ -4384,7 +4385,9 @@ def edges_command(
     with read_copy(runtime.paths) as db:
         check_dates(db, start, end, holdout)
         markets = market_data(db).markets
-        around = read_around(db, end, markets)
+        # The season held back gives nothing to its own scoring: its moved lines are read from how
+        # results fell around closing lines before it began.
+        around = read_around(db, start - timedelta(days=1) if holdout else end, markets)
         if workers == 1:
             replayed = walk_edges(
                 db, start, end, runs, registry, config_used, pricer, around,
@@ -4531,23 +4534,29 @@ def live_command(
     today = _day(day, "the day") if day is not None else now.astimezone(EASTERN).date()
     paths, pricer, commit = runtime.paths, runtime.settings.pricer, runtime.checkout.commit
     # How results have fallen around closing lines is read from the working copy, which lacks only
-    # last night's games, so the visit to the database stays short. Without one that this code
-    # can read, it is read from the database itself.
-    with ExitStack() as opened:
-        try:
-            history = opened.enter_context(read_copy(paths))
-        except DatabaseError:
-            history = opened.enter_context(visit(paths))
-        around = read_around(history, today - timedelta(days=1), market_data(history).markets)
-    found: list[LiveDay] = []
+    # last night's games, so the database itself isn't held for it. Without a copy that this code
+    # can read, it is read from the database a visit at a time, each of a few hundred games.
+    yesterday = today - timedelta(days=1)
+    try:
+        with read_copy(paths) as history:
+            around = read_around(history, yesterday, market_data(history).markets)
+    except DatabaseError:
+        with visit(paths) as db:
+            markets, game_ids = market_data(db).markets, games_through(db, yesterday)
+        rows: list[tuple[str, float, float]] = []
+        for at in range(0, len(game_ids), CLOSES_AT_A_TIME):
+            with visit(paths) as db:
+                rows.extend(around_rows(db, game_ids[at : at + CLOSES_AT_A_TIME], markets))
+        around = Around(rows)
     with visit(paths) as db:
         check_tables(db)
-    # A visit for each day, so that none is long.
-    for back in range(days, 0, -1):
-        with visit(paths) as db:
-            found.append(score_day(db, paths, today - timedelta(days=back), pricer, around, now, commit))
-    with visit(paths) as db:
-        table, _ = score_to_date(db, paths, now, commit)
+    # Each day visits the database to read its rows and again to write its scores, and scores with
+    # it closed, so the lanes that pull and price odds beside this never wait long for it.
+    found: list[LiveDay] = [
+        score_day(paths, today - timedelta(days=back), pricer, around, now, commit)
+        for back in range(days, 0, -1)
+    ]
+    table, _ = score_to_date(paths, now, commit)
     bets = 0
     for one in found:
         if not one.games:

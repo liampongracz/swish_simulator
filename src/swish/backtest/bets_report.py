@@ -30,13 +30,17 @@ from swish.backtest.bets import (
 from swish.common.runs import RUNS
 from swish.pricer.compare import SCORING_ONLY, STATUSES
 
-__all__ = ["CONFIDENCE", "LIVE_BETS", "confirmed", "report_lines"]
+__all__ = ["CONFIDENCE", "LEAST_DATES", "LIVE_BETS", "confirmed", "report_lines"]
 
 # The share of resamples of the game dates in which flagged bets' closing line value must be above
 # zero: the design's "positive closing line value on flagged bets with 95 percent confidence".
 CONFIDENCE = 0.95
 # The fewest live flagged bets the third part of the test is read on.
 LIVE_BETS = 200
+# The fewest game dates with a close that any part of the test is read on. The confidence comes
+# from resampling dates, and a handful can't carry it: on two dates the share of resamples above
+# zero can only be a quarter, three quarters or all of them.
+LEAST_DATES = 10
 
 _GROUP_WORDS = {GAME_LINES: "game lines", PROPS: "props, as one group", ALTERNATES: "alternate lines"}
 _RULE_WORDS = {
@@ -46,6 +50,9 @@ _RULE_WORDS = {
     "blend_by_1": "blend above it by 1 point",
     "blend_by_2": "blend above it by 2 points",
     "blend_by_3": "blend above it by 3 points",
+    "blend_by_1_unheld": "by 1 point, gap and move holds kept",
+    "blend_by_2_unheld": "by 2 points, gap and move holds kept",
+    "blend_by_3_unheld": "by 3 points, gap and move holds kept",
     "off_market_model_agrees": "off-market, model on its side",
     "off_market_flagged": "off-market and flagged",
     "flagged_on_market": "flagged, not off-market",
@@ -85,10 +92,16 @@ def _line(name: str, one: Summary) -> str:
     )
 
 
-def confirmed(one: Summary, least: int = 1) -> bool:
+def confirmed(one: Summary, least: int = 1, least_dates: int = LEAST_DATES) -> bool:
     """Whether some bets pass the edge confirmation test: closing line value above zero in 95
-    percent of the resamples of the game dates, on at least ``least`` bets with a close."""
-    return one.clv_above is not None and one.closes >= least and one.clv_above >= CONFIDENCE
+    percent of the resamples of the game dates, on at least ``least`` bets with a close, on at
+    least ``least_dates`` dates."""
+    return (
+        one.clv_above is not None
+        and one.closes >= least
+        and one.clv_dates >= least_dates
+        and one.clv_above >= CONFIDENCE
+    )
 
 
 def _sources(table: Table) -> list[str]:
@@ -150,6 +163,11 @@ def report_lines(table: Table, part: str, *, least: int = 1) -> list[str]:
             lines.append(
                 f"  The {_GROUP_WORDS[group].split(',')[0]}: {one.closes:,} flagged bets with a close so "
                 f"far, of the {least:,} this part is read on."
+            )
+        elif one.clv_dates < LEAST_DATES:
+            lines.append(
+                f"  The {_GROUP_WORDS[group].split(',')[0]}: {one.closes:,} flagged bets with a close on "
+                f"{one.clv_dates:,} dates, of the {LEAST_DATES} dates the test is read on."
             )
         else:
             verdict = "pass" if confirmed(one, least) else "don't pass"

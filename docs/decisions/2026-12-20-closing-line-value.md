@@ -39,9 +39,14 @@ come, and what to run is at the end.
   less the break-even of the price taken**, as the design has it. The closing chance is the
   pricer's, from market.consensus at the game's closing snapshots, by the vig method the settings
   choose for the market.
-- **Where the chance is read, in order:** the close of the bet's market at the bet's line; a closing
-  alternate line at it; and the standard market's close moved to the bet's line by the history of
-  results. Each bet says which (`close_how`), and the commands print how many came from each.
+- **Where the chance is read, in order:** a close at the bet's line, of the standard market, of the
+  bet's own market or of another alternate line; and the standard market's close moved to the bet's
+  line by the history of results. Each bet says which (`close_how`), and the commands print how
+  many came from each.
+- **Of the closes at the bet's line, one that isn't thin is taken before one that is** (after
+  review). A bet on an alternate line at 24.5 was first read from that alternate's own close even
+  where one book had posted it and the standard market had closed at 24.5 with eight, which threw
+  the bet out of closing line value for nothing.
 - **A close with one side alone gives no chance.** Its price still has the book's margin in it.
   Most alternate lines close with the over alone, so a moved prop is read from the alternates only
   where both sides were posted, and otherwise from history.
@@ -70,10 +75,18 @@ results against closing lines for that statistic".
   wider than around 8.5.
 - **Fewer than 200 past results, or none on one side, gives no chance.** The bet is counted under
   "a moved line with too little history" and left out of closing line value.
-- **The history is every finished game up to the last date scored**, the games being scored among
-  them. One game is one of thousands of distances from a line, and what is read from them is a
-  spread, so this was not walked forward a date at a time. It would matter for a short history,
-  which is why the live command counts it up to the day before.
+- **A line further out than past results fell gives no chance** (after review). Where fewer than 5
+  past results landed further from their closing line than the bet's line is from this one, the
+  count would say the bet can't win, or can't lose, on the word of a hundred games. That is a
+  closing line value of minus the whole break-even from a tail nothing supports. It mostly meets
+  far alternate lines, which are outside the props' test and inside the row of all flagged bets.
+- **In development the history is every finished game up to the last date scored**, the games being
+  scored among them. One game is one of thousands of distances from a line, and what is read from
+  them is a spread, so this was not walked forward a date at a time. The live command counts it up
+  to the day before.
+- **With `--holdout` the history stops the day before the first date** (after review), so the rule
+  the season held back is scored by is the one the development seasons left, and nothing of that
+  season goes into its own scoring.
 - **Spreads and totals have no alternate lines collected**, so a moved game line is always read
   from history.
 
@@ -88,6 +101,17 @@ results against closing lines for that statistic".
 - **Ranges come from resampling whole game dates**, 2,000 times with the scoring slice's seed. The
   printed range is the middle 90 percent, so its low end above zero is the design's 95 percent
   confidence, one-sided. The share of resamples above zero is printed too.
+- **Only the dates that have a value are resampled** (after review). Closing line value and profit
+  each resample their own dates: those with a bet that has a close, and those with a settled bet.
+  At first both drew from every date with a bet, so a date whose props had only thin closes, or
+  whose games weren't settled, was drawn as an empty date. Each resample then held a different
+  number of dates with anything on them, and the range and the share above zero were off.
+- **One date has no range, and fewer than 10 pass nothing** (after review). Every resample of one
+  date is that date, so any closing line value above zero was above it in every resample and was
+  printed as a pass. On fewer than two dates the range and the share are left empty. The verdict is
+  read on at least 10 dates with a close (`LEAST_DATES`): on a handful the share moves in steps too
+  coarse for a 95 percent bar.
+- **The share won is of the bets that didn't push**, and is stored with that count.
 - **The props are tested as one group**, as the design says, and the game lines as another. The
   alternate lines are a third group, shown and not part of the test: they have no blend and most
   have no two-sided close.
@@ -126,9 +150,21 @@ All are scored over the same bets, as segments named `rule=...`:
   at the line taken above the best price's break-even by nothing, 1, 2 and 3 points. Only the 13
   standard prop markets with a weight have a blend. A thin or one-sided market and a pre-tip run
   without starters are left out, as the flags leave them out.
+- **These four are the blend as it is.** They have no margin for sampling error and no hold on a
+  large gap, both of which the flagged bets have. The blend moves by its weight times what the
+  model's chance moves, so at a weight of 0.2 and 2,000 simulated games its sampling error is about
+  a quarter of a point, where the model's own is 1.1. `blend_above_break_even` therefore bets on
+  noise near the line and is the floor the others are read against, and `blend_by_1` is already
+  about four of the blend's sampling errors.
+- `blend_by_1_unheld`, `blend_by_2_unheld`, `blend_by_3_unheld` (after review): the same with the
+  pricer's holds on a large gap and a moved market kept. A model 30 points from the market pulls
+  its blend over any of these margins, so without the hold the blend rows carry bets the flagged
+  row never does. These three stand on the flagged bets' footing.
 - `off_market_model_agrees`, `off_market_flagged`, `flagged_on_market`: the prices the pricer marks
   as off the market where the model is on their side, the flagged ones among them, and the flagged
-  bets without them.
+  bets without them. The first leaves out thin and one-sided markets and held pre-tip runs, as the
+  blend rows do (after review): a one-sided market's chance still has the vig in and a thin one's is
+  one or two books', so a price there isn't off any market.
 
 The rule to keep is chosen on the development seasons from these rows and written into
 `config/pricer.toml` before the holdout is opened. Nothing is chosen yet.
@@ -139,6 +175,17 @@ The rule to keep is chosen on the development seasons from these rows and writte
   waits for the parse step as the design has it. It stands after the update step in the jobs file
   so that it reads the day's working copy, and doesn't wait for it: with no update, yesterday's
   games are still scored.
+- **The check step waits for it** (after review), as it waits for the update. Without that, a first
+  try that failed left the check free to run at once, report the chain as failed and send the
+  signal before the score step's second try. The cost is the update's: a score step that fails all
+  four tries leaves the day with no health summary and no signal, which is the alert.
+- **The database is held only to read a day's rows and to write its scores** (after review). The
+  morning chain runs beside the lanes that pull and price odds, which wait for the database, and
+  the react lane had waited 9.5 seconds for it on December 19. At first one visit covered a whole
+  day, and one more every day so far: the Parquet files written and read, and 2,000 resamples of
+  some hundreds of segments, over a season of bets by the spring. Now each bet is scored, each file
+  written or read and every segment resampled with the database closed. Where there is no working
+  copy to read the history of results from, the database is read for it 500 games a visit.
 - **The last three days are scored each morning**, each in place of what it had. A box score held
   for a day, a close bought back, and a late-close mark lifted are picked up without anyone asking.
 - **The runs are the newest live run of each cutoff that passed its checks** (`api.latest_runs`).
@@ -154,6 +201,18 @@ The rule to keep is chosen on the development seasons from these rows and writte
 - **The projections are scored too**: each stored projection of a player who played, and of the
   margin and total, by the mean's miss, its bias, and how often the middle 50 and 80 percent held
   the result, a result on a range's end counted as half inside.
+- **That coverage is rough for the statistics with few values, and reads low** (after review). Only
+  the percentiles are stored, so how much of the chance sits on a range's end isn't known. Where 9
+  games in 10 have no block, every stored percentile is 0 and a half for the end would score a
+  perfectly calibrated 90 percent as 45. A range with no width is therefore not counted. A range
+  one count wide still is, and still reads low. Coverage near 50 on blocks, steals, threes and
+  turnovers is this, not a miscalibrated model. `swish backtest simulator` places each result among
+  the simulated games themselves and is the calibrated measure; doing the same for live runs from
+  their kept games is still to do.
+- **A day with projections and no bet still counts.** Every day so far is joined from the days that
+  have a row of their own, read from their files by name, and a day scored again with no bets or no
+  projections left loses that file (after review: such a day's projections were dropped, and an old
+  file could have been read back).
 - **Each day is `live_` and its date** in output.backtest_runs, with its bets in
   `backtests/live/`. **`live` is every day so far as one**, joined from the days' files: its flagged
   bets are the third part of the edge confirmation test, and the command says how many of the 200 it
@@ -168,8 +227,9 @@ Migration 0024 adds the three tables of the design's output schema.
 - **output.backtest_scores** is keyed by run, segment and metric. A segment is words joined by
   bars, such as `rule=flagged|cutoff=pre_tip|group=props`, `cutoff=morning|status=large_gap` and
   `cutoff=afternoon|market=player_points|status=flagged`. The metrics are `clv`, with the middle
-  90 percent in `ci_low` and `ci_high`, `clv_above_zero`, `roi`, `win_rate`, `model_edge` and `void`,
-  and for projections `mae`, `bias`, `coverage_50` and `coverage_80`.
+  90 percent in `ci_low` and `ci_high`, `clv_dates`, `clv_above_zero` (on two dates or more), `roi`,
+  `win_rate` (counted on the bets that didn't push), `model_edge` and `void`, and for projections
+  `mae`, `bias`, `coverage_50` and `coverage_80`.
 - **output.residual_flags** is created and nothing writes it. The residual audit is step 6 of the
   chain and is not built.
 
@@ -194,8 +254,12 @@ within 10 minutes after that close. A close that is late by the real tip too is 
   the feature builder and the simulator, as the run queue's tests have: the cutoffs, the snapshots
   each run takes, the afternoon run with no pull, the pre-tip hold, the close and the box score.
 - Live scoring on a priced live run in a database: the bets, the close read on the way, a moved
-  close, a game with no result yet scored again, a stale run, a day with nothing, and the command
-  through the real bulk lane.
+  close, a game with no result yet scored again, a stale run, a day with nothing, a day left with
+  projections alone, that the database is closed while the work is done, and the command through
+  the real bulk lane.
+- What the review of 2026-12-20 found, each with a test that fails on the code as it was: dates
+  with no value resampled, a pass on one date, the thin close taken first, the off-market rule's
+  missing mask, the share won's count, and a far line read as impossible.
 - The late close, lifted and left alone.
 
 The replay has not played a real game at stage 2 here: no database with real seasons was at hand.
@@ -212,5 +276,6 @@ The replay has not played a real game at stage 2 here: no database with real sea
   the development seasons are all under `starters_unconfirmed`, and the test of that cutoff rests on
   the holds-lifted row and on the live runs.
 - **The residual audit**, step 6 of the chain.
+- **Live coverage from the kept simulated games**, for the statistics with few values.
 - **Alternate spreads and totals** are not collected. With them a moved game line could be read from
   the close itself.

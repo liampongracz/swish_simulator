@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from swish.backtest import cli as backtest_cli
 from swish.backtest import edges
 from swish.backtest.bets import SAME_LINE, VOID, Around, kin_of, scored, table_of
 from swish.backtest.bets_report import report_lines
@@ -290,3 +291,23 @@ def test_a_game_is_replayed_at_each_cutoff_and_its_priced_sides_scored(
             read_registry(repo_registry()), SIMULATOR, CONFIG, Around([]),
         )  # fmt: skip
     assert none.games == 0
+
+
+def test_the_season_held_back_gives_nothing_to_its_own_moved_lines(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    read: list[date] = []
+
+    def read_around(db: Any, through: date, markets: Any) -> Around:
+        read.append(through)
+        return Around([])
+
+    monkeypatch.setattr(backtest_cli, "read_around", read_around)
+    run("db", "copy")
+    dates = ("--from", "2025-10-21", "--to", "2025-10-23", "--no-record")
+    # In development the history of results around closing lines runs to the last date scored. With
+    # --holdout it stops the day before the first, so the rule the moved lines are read by is the
+    # one the development seasons left.
+    run("backtest", "edges", *dates, code=1)
+    run("backtest", "edges", *dates, "--holdout", code=1)
+    assert read == [date(2025, 10, 23), date(2025, 10, 20)]

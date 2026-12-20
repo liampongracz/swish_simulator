@@ -1,6 +1,8 @@
 """The live runs scored the next morning against the close and against what happened."""
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -10,7 +12,8 @@ import duckdb
 import numpy as np
 import pytest
 
-from swish.backtest.bets import HISTORY, SAME_LINE, UNSETTLED, VOID, Around, Score
+from swish.backtest import live
+from swish.backtest.bets import HISTORY, NO_HISTORY, SAME_LINE, UNSETTLED, VOID, Around, Score
 from swish.backtest.errors import BacktestError
 from swish.backtest.live import LIVE_ID, projection_scores, score_day, score_to_date
 from swish.backtest.record import (
@@ -91,9 +94,8 @@ def stored(paths: Paths, statement: str, *values: Any) -> list[tuple[Any, ...]]:
 
 def test_a_days_live_runs_are_scored_against_the_close_and_what_happened(paths: Paths) -> None:
     run_id = live_game(paths, played(400))
-    with visit(paths) as db:
-        day = score_day(db, paths, DAY, CONFIG, Around([]), NOW, "abc123")
-        again = score_day(db, paths, DAY, CONFIG, Around([]), NOW, "abc123")
+    day = score_day(paths, DAY, CONFIG, Around([]), NOW, "abc123")
+    again = score_day(paths, DAY, CONFIG, Around([]), NOW, "abc123")
 
     # The game has an afternoon run and no other: the other two cutoffs are counted as missing.
     assert (day.games, dict(day.runs), day.stale, day.unsettled) == (1, {"afternoon": 1}, 0, 0)
@@ -134,8 +136,7 @@ def test_a_days_live_runs_are_scored_against_the_close_and_what_happened(paths: 
 
     # The day's bets are kept as a file, and its row and scores are written once however often.
     assert day.file is not None and day.file.name == "2025-11-20.bets.parquet"
-    with visit(paths) as db:
-        back = read_bets(day.file, MARKETS, list(BOOKS))
+    back = read_bets(day.file, MARKETS, list(BOOKS))
     assert len(back) == len(table) and np.array_equal(back.columns["price"], table.columns["price"])
     assert stored(
         paths,
@@ -162,10 +163,12 @@ def test_a_days_live_runs_are_scored_against_the_close_and_what_happened(paths: 
 
 def test_every_live_day_so_far_is_scored_as_one(paths: Paths) -> None:
     live_game(paths, played(400))
-    with visit(paths) as db:
-        assert score_to_date(db, paths, NOW) == (None, [])
-        day = score_day(db, paths, DAY, CONFIG, Around([]), NOW)
-        table, scores = score_to_date(db, paths, NOW, "abc123")
+    assert score_to_date(paths, NOW) == (None, [])
+    day = score_day(paths, DAY, CONFIG, Around([]), NOW)
+    table, scores = score_to_date(paths, NOW, "abc123")
+    # Scored again, the row of every day as one isn't taken for a day of its own, though on the
+    # first day it starts and ends on one date as a day's row does.
+    assert score_to_date(paths, NOW, "abc123")[1] == scores
 
     assert table is not None and day.table is not None and len(table) == len(day.table)
     assert stored(
@@ -182,33 +185,39 @@ def test_every_live_day_so_far_is_scored_as_one(paths: Paths) -> None:
 def test_a_close_that_moved_is_scored_from_the_history_of_results(paths: Paths) -> None:
     # The spread closed two points from where the run was priced against it.
     live_game(paths, played(400), shift=2.0)
-    # Past home margins fell within a point and a half of their closing spread, whatever it was.
+    # Past home margins fell a point or three points from their closing spread, half each way.
     history = Around(
         [
             ("spreads", line, line + apart)
             for line in (-4.5, 2.5, 7.5)
-            for apart in (1.0, -1.0, 1.5, -1.5) * 20
+            for apart in (1.0, -1.0, 3.0, -3.0) * 20
         ]
     )
-    with visit(paths) as db:
-        day = score_day(db, paths, DAY, CONFIG, history, NOW)
+    day = score_day(paths, DAY, CONFIG, history, NOW)
 
     assert day.table is not None
     rows = day.table.rows()
     home = (rows["market_key"] == "spreads") & (rows["outcome"] == "home")
     away = (rows["market_key"] == "spreads") & (rows["outcome"] == "away")
     assert set(rows["close_how"][home | away]) == {HISTORY}
-    # The close asks the home team for two points fewer than the bet did, further than any past
-    # margin fell from its spread: at the bet's line the away side always covers.
-    assert rows["close_prob"][home].tolist() == [0.0] and rows["close_prob"][away].tolist() == [1.0]
-    assert rows["clv"][away][0] == pytest.approx(1 - 1 / rows["price"][away][0])
-    assert rows["clv"][home][0] == pytest.approx(-1 / rows["price"][home][0])
+    # The close asks the home team for two points fewer than the bet did, at even odds. Half of the
+    # past margins above their spread were above it by more than two, so at the bet's line the home
+    # side covers a quarter of the time.
+    assert rows["close_prob"][home].tolist() == pytest.approx([0.25])
+    assert rows["close_prob"][away].tolist() == pytest.approx([0.75])
+    assert rows["clv"][away][0] == pytest.approx(0.75 - 1 / rows["price"][away][0])
+    # A history that never fell as far as the bet's line is from the close says nothing of it.
+    near = Around([("spreads", 2.5, 2.5 + apart) for apart in (1.0, -1.0, 1.5, -1.5) * 60])
+    unread = score_day(paths, DAY, CONFIG, near, NOW)
+    assert unread.table is not None
+    again = unread.table.rows()
+    assert set(again["close_how"][again["market_key"] == "spreads"]) == {NO_HISTORY}
+    assert np.isnan(again["clv"][again["market_key"] == "spreads"]).all()
 
 
 def test_a_game_with_no_result_yet_is_scored_again_the_next_morning(paths: Paths) -> None:
     live_game(paths, played(400), finished=False)
-    with visit(paths) as db:
-        early = score_day(db, paths, DAY, CONFIG, Around([]), NOW)
+    early = score_day(paths, DAY, CONFIG, Around([]), NOW)
     assert early.unsettled == 1 and early.table is not None
     assert set(early.table.rows()["result"]) == {UNSETTLED}
     assert not len(early.projections["projected"])
@@ -220,8 +229,7 @@ def test_a_game_with_no_result_yet_is_scored_again_the_next_morning(paths: Paths
             [GAME_ID],
         )
     add_box_line(paths, GAME_ID, HOME_PLAYERS[0], HOME_TEAM, 30, points=20, rebounds=6, assists=5)
-    with visit(paths) as db:
-        late = score_day(db, paths, DAY, CONFIG, Around([]), NOW + timedelta(days=1))
+    late = score_day(paths, DAY, CONFIG, Around([]), NOW + timedelta(days=1))
     assert late.unsettled == 0 and late.table is not None
     assert UNSETTLED not in set(late.table.rows()["result"][late.table.rows()["market_key"] == "totals"])
     assert stored(paths, "SELECT count(*), max(created_at) FROM output.backtest_runs") == [
@@ -236,7 +244,7 @@ def test_a_run_whose_inputs_were_out_of_date_is_scored_apart(paths: Paths) -> No
             "UPDATE output.projection_runs SET stale_inputs = ? WHERE run_id = ?",
             [json.dumps({"features": "The morning update of 2025-11-20 hadn't finished."}), run_id],
         )
-        day = score_day(db, paths, DAY, CONFIG, Around([]), NOW)
+    day = score_day(paths, DAY, CONFIG, Around([]), NOW)
 
     assert day.stale == 1 and day.table is not None and day.table.columns["stale"].all()
     segments = {score.segment for score in day.scores}
@@ -244,11 +252,102 @@ def test_a_run_whose_inputs_were_out_of_date_is_scored_apart(paths: Paths) -> No
 
 
 def test_a_day_with_no_live_run_scores_nothing(paths: Paths) -> None:
-    with visit(paths) as db:
-        day = score_day(db, paths, DAY, CONFIG, Around([]), NOW)
+    day = score_day(paths, DAY, CONFIG, Around([]), NOW)
 
     assert (day.games, day.table, day.file) == (0, None, None)
     assert stored(paths, "SELECT count(*) FROM output.backtest_runs") == [(0,)]
+
+
+def test_the_database_is_closed_while_a_day_is_scored_and_its_files_written(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    live_game(paths, played(400))
+    open_now: list[str] = []
+    visits: list[str] = []
+
+    @contextmanager
+    def counted(paths: Paths) -> Iterator[duckdb.DuckDBPyConnection]:
+        with visit(paths) as db:
+            open_now.append("open")
+            visits.append("visit")
+            try:
+                yield db
+            finally:
+                open_now.pop()
+
+    def with_it_closed(name: str) -> None:
+        real = getattr(live, name)
+
+        def checked(*given: Any, **named: Any) -> Any:
+            assert not open_now, f"{name} ran with the database held"
+            visits.append(name)
+            return real(*given, **named)
+
+        monkeypatch.setattr(live, name, checked)
+
+    monkeypatch.setattr(live, "visit", counted)
+    # The work that takes time: scoring each bet against the close, resampling the dates of every
+    # segment, and writing and reading the files.
+    for name in (
+        "scored",
+        "scores_of",
+        "projection_scores",
+        "write_bets",
+        "write_rows",
+        "read_bets",
+        "read_rows",
+    ):
+        with_it_closed(name)
+    score_day(paths, DAY, CONFIG, Around([]), NOW)
+    # One visit to read the day and one to write its scores, with the work between them.
+    assert visits[0] == "visit" and visits[-1] == "visit" and visits.count("visit") == 2
+    assert {"scored", "scores_of", "projection_scores", "write_bets", "write_rows"} <= set(visits[1:-1])
+    visits.clear()
+    score_to_date(paths, NOW)
+    assert visits[0] == "visit" and visits[-1] == "visit" and visits.count("visit") == 2
+    assert {"read_bets", "read_rows", "scores_of", "projection_scores"} <= set(visits[1:-1])
+
+
+def test_a_day_with_projections_and_no_bet_still_counts_and_leaves_no_old_file(paths: Paths) -> None:
+    run_id = live_game(paths, played(400))
+    first = score_day(paths, DAY, CONFIG, Around([]), NOW)
+    assert first.file is not None and first.file.is_file()
+    projections = first.file.with_name("2025-11-20.projections.parquet")
+    assert projections.is_file()
+
+    # The odds turn out to have been missed: the run has no edge left, and its projections stand.
+    with visit(paths) as db:
+        db.execute("DELETE FROM output.market_edges WHERE run_id = ?", [run_id])
+    again = score_day(paths, DAY, CONFIG, Around([]), NOW)
+    assert again.file is None and again.unpriced["afternoon"] == 1
+    # The file of the bets it no longer has is gone, so nothing reads them back.
+    assert not first.file.exists() and projections.is_file()
+    assert stored(paths, "SELECT scores_path FROM output.backtest_runs") == [(None,)]
+
+    # The day has no bet and still counts toward the projections' scores of every day so far.
+    table, scores = score_to_date(paths, NOW)
+    assert table is None
+    assert {score.metric for score in scores} == {"mae", "bias", "coverage_50", "coverage_80"}
+    [(count,)] = stored(
+        paths, "SELECT count(*) FROM output.backtest_scores WHERE backtest_run_id = ?", LIVE_ID
+    )
+    assert count == len(scores) > 0
+
+    # With its box score taken back too, the day has nothing, and neither file is left.
+    with visit(paths) as db:
+        db.execute("UPDATE core.games SET status = 'scheduled', home_score = NULL, away_score = NULL")
+    score_day(paths, DAY, CONFIG, Around([]), NOW)
+    assert not projections.exists()
+    assert score_to_date(paths, NOW) == (None, [])
+
+
+def test_a_range_with_no_width_isnt_counted_and_an_end_is_half_in() -> None:
+    # Nine games in ten without a block: every stored percentile is 0, and the range is a point.
+    assert np.isnan(live._inside(0.0, 0.0, 0.0)) and np.isnan(live._inside(1.0, 0.0, 0.0))
+    assert np.isnan(live._inside(3.0, None, 4.0))
+    assert live._inside(1.0, 0.0, 2.0) == 1.0
+    assert live._inside(0.0, 0.0, 2.0) == 0.5 and live._inside(2.0, 0.0, 2.0) == 0.5
+    assert live._inside(3.0, 0.0, 2.0) == 0.0
 
 
 def test_the_morning_command_scores_the_last_days_and_every_day_so_far(paths: Paths) -> None:

@@ -97,6 +97,7 @@ def test_the_real_jobs_file_starts_the_chain_with_the_collectors_daily_run(runti
         "morning_chain.collect",
         "morning_chain.parse",
         "morning_chain.update",
+        "morning_chain.score",
     ]
     assert jobs["morning_chain.back_up"].waits_for == ["morning_chain.collect"]
     assert (jobs["monday_chain.export"].on, jobs["monday_chain.tidy"].waits_for) == (

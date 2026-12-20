@@ -254,7 +254,8 @@ waits_for = ["morning_chain.parse"]
 # projections. The day before is new and the two before it are scored again, so a box score or a
 # close that arrived late is picked up. The flagged bets it counts are the third part of the edge
 # confirmation test. It follows the update step in the lane so that it reads the day's working copy,
-# and waits only for the parse step: with no update, yesterday's games are still scored.
+# and waits only for the parse step: with no update, yesterday's games are still scored. The check
+# step waits for it, so a try that failed is tried again before the summary and the signal go out.
 [jobs."morning_chain.score"]
 lane = "bulk"
 due = "daily"
@@ -270,7 +271,7 @@ lane = "bulk"
 due = "daily"
 at = "06:00"
 command = ["health", "{date}"]
-waits_for = ["morning_chain.collect", "morning_chain.parse", "morning_chain.update"]
+waits_for = ["morning_chain.collect", "morning_chain.parse", "morning_chain.update", "morning_chain.score"]
 
 # Step 8. Copies the archive files the backup doesn't have yet to the backup target, which is named in
 # the settings file outside the repository. With no target, or with its drive unplugged, the step says

@@ -888,11 +888,13 @@ INSERT_BACKTEST_SCORES = """
         unnest(CAST(? AS INTEGER[])), unnest(CAST(? AS DOUBLE[])), unnest(CAST(? AS DOUBLE[]))
 """
 
-# The live days scored so far, by their rows in output.backtest_runs.
+# The live days scored so far, by their rows in output.backtest_runs: each day's own row, with bets
+# or without. The row of every day as one is given by its ID and left out: on the first day it too
+# starts and ends on one date.
 LIVE_DAYS_SCORED = """
-    SELECT start_date, scores_path
+    SELECT start_date
     FROM output.backtest_runs
-    WHERE split = 'live' AND start_date = end_date AND scores_path IS NOT NULL
+    WHERE split = 'live' AND start_date = end_date AND backtest_run_id <> ?
     ORDER BY start_date
 """
 
