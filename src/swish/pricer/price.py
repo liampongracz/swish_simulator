@@ -53,12 +53,16 @@ from swish.simulator.record import BASELINE, RunRecord
 __all__ = [
     "LAGGED",
     "Priced",
+    "Reference",
     "Updated",
     "build_consensus",
+    "price_reference",
     "price_run",
     "read_snapshots",
     "reference_slot",
+    "reference_snapshots",
     "reprice",
+    "starters_unconfirmed",
     "update",
 ]
 
@@ -271,6 +275,54 @@ def _chosen(db: duckdb.DuckDBPyConnection, record: RunRecord, config: PricerSett
         later = sorted(one for one in store.priced_snapshots(db, timed_by.run_id) if one not in taken)
         chosen = replace(chosen, later=later)
     return chosen
+
+
+def reference_snapshots(
+    db: duckdb.DuckDBPyConnection, record: RunRecord, config: PricerSettings
+) -> list[int]:
+    """The snapshots whose pricing decides a run's flags: of each market set, the pull made for the
+    run's pricing time, or the one that stands in for it. They are the prices a bet on the run's
+    edges would have been made at, so the backtest scores a run's edges against these."""
+    return _chosen(db, record, config).reference
+
+
+def starters_unconfirmed(db: duckdb.DuckDBPyConnection, record: RunRecord) -> bool:
+    """Whether a run holds its flags back for want of confirmed starters: a pre-tip run, or a
+    what-if run compared with one, with fewer than two teams' fives confirmed by its cutoff."""
+    return _starters_unconfirmed(db, _timed_by(db, record))
+
+
+@dataclass(frozen=True)
+class Reference:
+    """A run set beside the snapshots that decide its flags, with nothing written: those
+    snapshots, every edge against them, and the market's rows they were set against."""
+
+    snapshot_ids: list[int]
+    edges: list[Edge]
+    rows: list[ConsensusRow]
+    starters_unconfirmed: bool
+
+
+def price_reference(
+    db: duckdb.DuckDBPyConnection,
+    config: PricerSettings,
+    sims: Simulations,
+    record: RunRecord,
+    data: MarketData | None = None,
+) -> Reference:
+    """Part 3 for a run against the snapshots that decide its flags, and nothing else: no summary,
+    no close, and nothing written. It is what the backtest replays a past cutoff with, by the same
+    choice of snapshots and the same comparison a live run is priced by."""
+    data = data or store.market_data(db)
+    chosen = _chosen(db, record, config)
+    read, found = read_snapshots(db, chosen.reference, data, config)
+    by_snapshot = _edges(db, record, Model(sims), read, found, chosen, data, config)
+    return Reference(
+        snapshot_ids=list(chosen.reference),
+        edges=[edge for snapshot_id in sorted(by_snapshot) for edge in by_snapshot[snapshot_id]],
+        rows=list(read.rows),
+        starters_unconfirmed=_starters_unconfirmed(db, chosen.timed_by),
+    )
 
 
 def price_run(

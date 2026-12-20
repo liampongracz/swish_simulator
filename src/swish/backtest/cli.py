@@ -17,8 +17,9 @@ import traceback
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from contextlib import ExitStack
 from dataclasses import replace
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -40,9 +41,12 @@ from swish.backtest.baseline import (
     score_steps,
 )
 from swish.backtest.benching import left_of, margin_of, walk_benches
+from swish.backtest.bets import Around, scores_of
+from swish.backtest.bets_report import LIVE_BETS, report_lines
 from swish.backtest.closing import FIVES as CLOSING_FIVES
 from swish.backtest.closing import HOLDS as CLOSING_HOLDS
 from swish.backtest.closing import walk_closings
+from swish.backtest.clv import read_around
 from swish.backtest.coaches import STRETCHES, coach_registry, overall, walk_coaches
 from swish.backtest.crashing import BANDS as CRASHING_BANDS
 from swish.backtest.crashing import CRASHING, Crashed, crashing_registry, walk_crashing, walk_crashing_each
@@ -104,6 +108,7 @@ from swish.backtest.draws import (
     with_rest,
     with_role_priors,
 )
+from swish.backtest.edges import Replayed, check_dates, joined_replays, walk_edges
 from swish.backtest.entry import (
     ALWAYS,
     chance_of_entering,
@@ -141,6 +146,8 @@ from swish.backtest.lineups import NEW_TOGETHER, far_bands, lineups_registry, wa
 from swish.backtest.lineups import SPACING as SPACING_AROUND
 from swish.backtest.lineups import VERSIONS as LINEUP_VERSIONS
 from swish.backtest.lineups import WORDS as LINEUP_WORDS
+from swish.backtest.live import HYPOTHESIS as EDGE_HYPOTHESIS
+from swish.backtest.live import LiveDay, score_day, score_to_date
 from swish.backtest.market import closing_lines, scored_lines
 from swish.backtest.market_reference import (
     GAME_LINES,
@@ -161,6 +168,15 @@ from swish.backtest.ranges import (
     ends_given_minutes,
     minutes_played,
     thirds,
+)
+from swish.backtest.record import (
+    DEVELOPMENT,
+    HOLDOUT,
+    BacktestRun,
+    check_tables,
+    record,
+    relative,
+    write_bets,
 )
 from swish.backtest.referees import FEATURES as REFEREE_FEATURES
 from swish.backtest.referees import OTHER as CREW_OTHER_FOULS
@@ -199,6 +215,7 @@ from swish.backtest.simulator import (
     COVERED,
     DECIDED_BY,
     MINUTE_BANDS,
+    PIECE_GAMES,
     REAL,
     REALISM,
     Ranged,
@@ -279,8 +296,8 @@ from swish.backtest.walk import (
     walk,
     walk_each,
 )
-from swish.common import Paths, Runtime, SimulatorSettings, SwishError
-from swish.db import read_copy
+from swish.common import EASTERN, Paths, Runtime, SimulatorSettings, SwishError, report_run
+from swish.db import DatabaseError, read_copy, visit
 from swish.features import read_registry
 from swish.features.box_rates import AT_A_TIME
 from swish.features.game_context import EFFECTS
@@ -291,6 +308,7 @@ from swish.models import Made
 from swish.models.draws import ZONES
 from swish.models.rotation import STEPS_A_MINUTE
 from swish.models.shares import BLOCK_ZONES
+from swish.pricer.store import market_data, pricer_version
 from swish.simulator.record import SWITCHES
 
 app = typer.Typer(
@@ -3591,29 +3609,28 @@ def _walk_key(asked: dict[str, Any], runtime: Runtime, first: date, last: date, 
 
 
 def _pieces_kept(
-    asked: dict[str, Any], runtime: Runtime, first: date, last: date, workers: int
+    asked: dict[str, Any], runtime: Runtime, first: date, last: date, workers: int, under: str = "simulator"
 ) -> Path | None:
     """The folder one season check keeps its pieces in, or None when the checkout has changes its
     commit doesn't: a piece walked then can't be told from one of the commit's own, so none is
-    read back or kept."""
+    read back or kept. ``under`` is the command's folder below the backtests folder."""
     if not runtime.checkout.is_clean:
         return None
     return runtime.paths.writable(
-        runtime.paths.backtests / "simulator" / "pieces" / _walk_key(asked, runtime, first, last, workers)
+        runtime.paths.backtests / under / "pieces" / _walk_key(asked, runtime, first, last, workers)
     )
 
 
-def _kept_piece(kept: Path, piece: tuple[date, date]) -> Simulated | None:
+def _kept_piece(kept: Path, piece: tuple[date, date]) -> Any:
     """A piece this season check walked before, read back. Only ``_keep_piece`` writes the files, so
     the pickles read are the command's own."""
     file = kept / f"{piece[0]}-to-{piece[1]}.pickle"
     if not file.is_file():
         return None
-    found: Simulated = pickle.loads(file.read_bytes())
-    return found
+    return pickle.loads(file.read_bytes())
 
 
-def _keep_piece(kept: Path, piece: tuple[date, date], walked: Simulated) -> None:
+def _keep_piece(kept: Path, piece: tuple[date, date], walked: Any) -> None:
     """Keep one walked piece, written whole or not at all."""
     file = kept / f"{piece[0]}-to-{piece[1]}.pickle"
     partial = file.with_suffix(".partial")
@@ -4261,3 +4278,301 @@ def simulator_command(
     write_team_games(walked, file)
     typer.echo("")
     typer.echo(f"Each team-game's real and simulated points and possessions are in {file}")
+
+
+def _runs_of(run: str) -> tuple[str, ...]:
+    """The runs --run names: all three, or the ones listed, in the day's order."""
+    if run == "all":
+        return RUNS
+    named = {one.strip() for one in run.split(",") if one.strip()}
+    if not named or not named <= set(RUNS):
+        raise BacktestError(f"--run is all, or some of {', '.join(RUNS)}, and {run!r} was given.")
+    return tuple(one for one in RUNS if one in named)
+
+
+def _replay_stretch(paths: Paths, first: date, last: date, asked: dict[str, Any], around: Around) -> Replayed:
+    """One stretch of the dates replayed, in a process of its own."""
+    with read_copy(paths) as db:
+        return walk_edges(
+            db, first, last, asked["runs"], asked["registry"], asked["config"], asked["pricer"], around,
+            sims=asked["sims"], every=asked["every"], holdout=asked["holdout"],
+        )  # fmt: skip
+
+
+@app.command("edges")
+def edges_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[
+        str, typer.Option(help="The runs replayed: all, or some of morning, afternoon and pre_tip.")
+    ] = "all",
+    holdout: Annotated[bool, _HOLDOUT] = False,
+    sims: Annotated[int, typer.Option(help="How many times each game is played at each cutoff.")] = 2000,
+    every: Annotated[int, typer.Option(help="Play every this-many-th game, for a quicker look.")] = 1,
+    pilot: Annotated[
+        int,
+        typer.Option(help="How many games each run's reconciliation pilot plays, in place of the settings'."),
+    ] = 200,
+    workers: Annotated[
+        int,
+        typer.Option(help="How many processes walk the dates side by side, each a stretch of its own."),
+    ] = 1,
+    hypothesis: Annotated[
+        str, typer.Option(help="What the run is expected to show, written to its record before it starts.")
+    ] = EDGE_HYPOTHESIS,
+    record_run: Annotated[
+        bool,
+        typer.Option(
+            "--record/--no-record",
+            help="Write the run and its scores to output.backtest_runs and output.backtest_scores.",
+        ),
+    ] = True,
+) -> None:
+    """Replay stage 2 and the pricer at past cutoffs, and score every priced side as a bet.
+
+    For each finished regular season game from --from to --to, and each of the morning, afternoon
+    and pre-tip runs, the game is played --sims times at stage 2 from what was known at the run's
+    cutoff, and the pricer sets it beside the odds snapshots that decide the run's flags: the pull
+    made 15 minutes after a morning or afternoon cutoff, and the pull made for the pre-tip cutoff.
+    Every side a bettable book had a price for is a bet at the best price, and is scored against
+    the game's closing market probability (closing line value) and against the box score (the
+    profit of a flat one-unit stake, after the book's vig).
+
+    It prints the closing line value and profit of the flagged bets, the props as one group and
+    the game lines, and whether each passes the edge confirmation test; the flagged bets by cutoff
+    and by market; what each hold keeps back (large_gap, thin_market, market_moved,
+    starters_unconfirmed, one_sided) beside the sides with no edge; and the ways of choosing bets
+    side by side: the model's own chance as it flags now, the blend of model and market above the
+    best price's break-even, and the off-market prices the model agrees with. Ranges are over
+    resamples of whole game dates. A prop of a player who didn't play is void and left out.
+
+    A bet whose line had moved by the close is scored at its own line: from the close's alternate
+    lines where they have it, and otherwise from how results have fallen around closing lines,
+    counted from every finished game up to --to.
+
+    A flag needs the model's chance above the break-even by 3 points and by 3 of its sampling
+    errors. At 2,000 simulated games that is 3.4 points, near a live run's 3.0 at 10,000; at 500 it
+    is 6.7, which leaves few flags below the 8 points the large-gap hold starts at. So --sims
+    decides which bets are flagged, and 2,000 is the fewest that flags about what a live run does.
+
+    --workers, --every and --pilot are `swish backtest simulator`'s, and the pieces of a run with
+    workers are kept and read back the same way.
+
+    It reads the working copy of the database, so run `swish db copy` first. It writes the bets to
+    a Parquet file under the backtests folder and, unless --no-record, the run and its scores to
+    this environment's database. Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    if sims < 1 or every < 1 or pilot < 1 or workers < 1:
+        raise BacktestError("--sims, --every, --pilot and --workers are 1 or more.")
+    runs = _runs_of(run)
+    registry = read_registry(runtime.settings.features)
+    config_used = runtime.settings.simulator.model_copy(update={"reconcile_sims": pilot})
+    pricer = runtime.settings.pricer
+    created = datetime.now().astimezone()
+    if record_run:
+        with visit(runtime.paths) as db:
+            check_tables(db)
+
+    def progress(done: int, of: int) -> None:
+        if done % 50 == 0 or done == of:
+            typer.echo(f"  {done:,} of {of:,} runs played")
+
+    began = time.perf_counter()
+    with read_copy(runtime.paths) as db:
+        check_dates(db, start, end, holdout)
+        markets = market_data(db).markets
+        around = read_around(db, end, markets)
+        if workers == 1:
+            replayed = walk_edges(
+                db, start, end, runs, registry, config_used, pricer, around,
+                sims=sims, every=every, holdout=holdout, progress=progress,
+            )  # fmt: skip
+        else:
+            pieces = pieces_of(
+                db, start, end, workers, every, holdout=holdout, size=max(PIECE_GAMES // len(runs), 10)
+            )
+    if workers > 1:
+        settings_of = {
+            "run": ",".join(runs), "runs": runs, "registry": registry, "config": config_used,
+            "sims": sims, "every": every, "holdout": holdout, "pricer": pricer,
+        }  # fmt: skip
+        kept = _pieces_kept(settings_of, runtime, start, end, workers, under="edges")
+        if kept is None:
+            typer.echo("  The checkout has changes its commit doesn't, so no piece is read back or kept.")
+        parts = {at: None if kept is None else _kept_piece(kept, piece) for at, piece in enumerate(pieces)}
+        waiting = [at for at, part in parts.items() if part is None]
+        if len(waiting) < len(pieces):
+            typer.echo(
+                f"  {len(pieces) - len(waiting)} of {len(pieces)} pieces were walked before, "
+                "and are read back."
+            )
+        if waiting:
+            if kept is not None:
+                kept.mkdir(parents=True, exist_ok=True)
+            with ProcessPoolExecutor(max_workers=min(workers, len(waiting))) as pool:
+                running = {
+                    pool.submit(_replay_stretch, runtime.paths, *pieces[at], settings_of, around): at
+                    for at in waiting
+                }
+                for done, part in enumerate(as_completed(running), start=len(pieces) - len(waiting) + 1):
+                    at = running[part]
+                    piece = parts[at] = part.result()
+                    if kept is not None:
+                        _keep_piece(kept, pieces[at], piece)
+                    typer.echo(f"  {done} of {len(pieces)} pieces walked")
+        walked = [part for _, part in sorted(parts.items()) if part is not None]
+        replayed = joined_replays(walked) if walked else Replayed(runs, sims)
+        replayed.seconds = time.perf_counter() - began
+    typer.echo(
+        f"Replayed {replayed.games:,} games on {replayed.dates:,} dates, {start} to {end}, at the "
+        f"{', '.join(runs)} cutoffs, {sims:,} times each at stage 2, in {replayed.seconds / 60:.1f} minutes."
+    )
+    for reason, count in replayed.skipped.items():
+        typer.echo(
+            f"  {count:,} runs couldn't be played ({reason}). The first: {replayed.first_skip[reason]}"
+        )
+    for label in runs:
+        typer.echo(
+            f"  {label}: {replayed.played[label]:,} runs, {replayed.priced[label, 'game_lines']:,} priced "
+            f"against game lines and {replayed.priced[label, 'props']:,} against props. "
+            f"{replayed.failed[label]:,} failed their run checks and weren't priced. Of "
+            f"{replayed.sides[label]:,} sides, {replayed.unpriced[label]:,} had no bettable price."
+        )
+        if replayed.unconfirmed[label]:
+            typer.echo(
+                f"    {replayed.unconfirmed[label]:,} of the priced {label} runs had fewer than two teams' "
+                "starters confirmed by the cutoff, so the pricer holds their flags as starters_unconfirmed. "
+                'They are under that status, and among "flagged, with the holds lifted".'
+            )
+    error = 0.5 / np.sqrt(sims)
+    props = pricer.props
+    typer.echo(
+        f"At {sims:,} simulated games a chance near even has a sampling error of {error:.1%}, so a prop "
+        f"is flagged from {max(props.flag_edge, props.flag_sampling_errors * error):.1%} above the "
+        f"break-even, where a live run's 10,000 flag from "
+        f"{max(props.flag_edge, props.flag_sampling_errors * 0.005):.1%}."
+    )
+    table = replayed.table
+    if table is None or not len(table):
+        typer.echo("No side had a price on offer, so there is no bet to score.")
+        raise typer.Exit(1)
+    typer.echo("")
+    of_the_test = "part 2, the holdout" if holdout else "part 1, development"
+    for line in report_lines(table, of_the_test):
+        typer.echo(line)
+    folder = runtime.paths.writable(runtime.paths.backtests / "edges")
+    folder.mkdir(parents=True, exist_ok=True)
+    file = folder / f"bets-{start}-to-{end}-{created:%Y%m%dT%H%M%S}.parquet"
+    write_bets(table, file)
+    typer.echo("")
+    typer.echo(f"Each bet is in {file}")
+    if record_run:
+        backtest_run_id = f"edges_{created:%Y%m%dT%H%M%S}"
+        with visit(runtime.paths) as db:
+            record(
+                db,
+                BacktestRun(
+                    backtest_run_id=backtest_run_id,
+                    description=(
+                        "Stage 2 and the pricer replayed at past cutoffs, every priced side scored against "
+                        "the close and what happened."
+                    ),
+                    start_date=start,
+                    end_date=end,
+                    split=HOLDOUT if holdout else DEVELOPMENT,
+                    created_at=created,
+                    cutoff_rule=", ".join(runs),
+                    layers={"stage": 2, "every": every, "pilot": pilot, "pricer": pricer_version(pricer)},
+                    hypothesis=hypothesis,
+                    feature_set_id=registry.feature_set_id,
+                    n_sims=sims,
+                    scores_path=relative(runtime.paths, file),
+                    code_commit=runtime.checkout.commit,
+                ),
+                scores_of(table),
+            )
+        typer.echo(f"The run is {backtest_run_id} in output.backtest_runs, with its scores by segment.")
+
+
+@app.command("live")
+def live_command(
+    context: typer.Context,
+    day: Annotated[
+        str | None,
+        typer.Argument(help="The day the morning chain runs it for. The games before it are scored."),
+    ] = None,
+    days: Annotated[
+        int, typer.Option(help="How many days before that day are scored, each again in its place.")
+    ] = 3,
+) -> None:
+    """Score the live runs of the last days against the close and what happened: a step of the
+    morning chain, after the parse step has loaded last night's games.
+
+    For each game of each of the --days days before the day given, today by default, the newest
+    live run at each of the morning, afternoon and pre-tip cutoffs is scored: its stored edges
+    against the odds snapshots that decide its flags, each as a bet at the best price, against the
+    game's closing market probability and its box score; and its stored projections against what
+    each player and the game did. A game with no run at a cutoff is counted and scored at the
+    cutoffs it has, and a run whose inputs were out of date is scored apart. Each day is scored
+    again in its place, so a box score or a close that arrived late is picked up.
+
+    Each day's bets are kept under the backtests folder and its scores written to
+    output.backtest_runs and output.backtest_scores as live_ and the date. Every live day so far is
+    then scored as one, under the ID live: its flagged bets and their closing line value are the
+    third part of the edge confirmation test, read once there are 200 of them.
+    """
+    runtime: Runtime = context.obj
+    if days < 1:
+        raise BacktestError("--days is 1 or more.")
+    now = datetime.now().astimezone()
+    today = _day(day, "the day") if day is not None else now.astimezone(EASTERN).date()
+    paths, pricer, commit = runtime.paths, runtime.settings.pricer, runtime.checkout.commit
+    # How results have fallen around closing lines is read from the working copy, which lacks only
+    # last night's games, so the visit to the database stays short. Without one that this code
+    # can read, it is read from the database itself.
+    with ExitStack() as opened:
+        try:
+            history = opened.enter_context(read_copy(paths))
+        except DatabaseError:
+            history = opened.enter_context(visit(paths))
+        around = read_around(history, today - timedelta(days=1), market_data(history).markets)
+    found: list[LiveDay] = []
+    with visit(paths) as db:
+        check_tables(db)
+    # A visit for each day, so that none is long.
+    for back in range(days, 0, -1):
+        with visit(paths) as db:
+            found.append(score_day(db, paths, today - timedelta(days=back), pricer, around, now, commit))
+    with visit(paths) as db:
+        table, _ = score_to_date(db, paths, now, commit)
+    bets = 0
+    for one in found:
+        if not one.games:
+            typer.echo(f"{one.day}: no game with a live run at a cutoff.")
+            continue
+        count = 0 if one.table is None else len(one.table)
+        bets += count
+        made = ", ".join(f"{one.runs[label]:,} {label}" for label in RUNS)
+        typer.echo(f"{one.day}: {one.games:,} games. Runs scored: {made}. {count:,} bets.")
+        for label in RUNS:
+            if one.missing[label]:
+                typer.echo(f"  {one.missing[label]:,} games had no {label} run.")
+            if one.unpriced[label]:
+                typer.echo(
+                    f"  {one.unpriced[label]:,} {label} runs had no price at the snapshots that decide "
+                    "their flags."
+                )
+        if one.stale:
+            typer.echo(f"  {one.stale:,} runs had inputs that were out of date, and are scored apart.")
+        if one.unsettled:
+            typer.echo(f"  {one.unsettled:,} games have no final score yet. They are scored again tomorrow.")
+    if table is not None:
+        typer.echo("")
+        typer.echo("Every live day so far:")
+        for line in report_lines(table, "part 3, live", least=LIVE_BETS):
+            typer.echo(line)
+    said = ", ".join(f"{one.day}: {sum(one.runs.values()):,} runs" for one in found if one.games)
+    report_run(rows=bets, message=said or "no live run to score")

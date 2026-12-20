@@ -249,6 +249,19 @@ at = "06:00"
 command = ["features", "update", "{date}", "--stage", "2"]
 waits_for = ["morning_chain.parse"]
 
+# Step 5. Scores the live runs of the last three days' games against the close and what happened:
+# each run's edges at the snapshots that decide its flags, as bets at the best price, and its
+# projections. The day before is new and the two before it are scored again, so a box score or a
+# close that arrived late is picked up. The flagged bets it counts are the third part of the edge
+# confirmation test. It follows the update step in the lane so that it reads the day's working copy,
+# and waits only for the parse step: with no update, yesterday's games are still scored.
+[jobs."morning_chain.score"]
+lane = "bulk"
+due = "daily"
+at = "06:00"
+command = ["backtest", "live", "{date}"]
+waits_for = ["morning_chain.parse"]
+
 # Step 7. The health summary: yesterday's pulls and credits, the games loaded and held, the names
 # waiting for a match, the lanes, this chain, the audit of the last week's game files, yesterday's
 # runs, the week's fits, the backup's age and the disk.

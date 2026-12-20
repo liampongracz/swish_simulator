@@ -90,6 +90,12 @@ after days asleep and skipping are the rules every daily job has.
   copy. The check step waits for it. A game it can't build ends it with an error, so its lane tries
   again, and a run made before it has finished says in its record that its features were out of
   date. The reasons are in `docs/decisions/2026-12-08-the-daily-update.md`.
+- **The score step is `swish backtest live {date}`**, step 5, which waits for the parse step. It
+  scores the live runs of the three days before against the close and what happened, each day in
+  place of what it had, so a box score or a close that arrived late is picked up. It stands after the
+  update step in the jobs file so that it reads the day's working copy, and doesn't wait for it. The
+  check step doesn't wait for it: a day it couldn't score is scored the next morning. The reasons
+  are in `docs/decisions/2026-12-20-closing-line-value.md`.
 - `tests/integration/test_morning_chain.py` runs the real collect step through the real bulk lane:
   two days asleep, and a morning without a network.
 

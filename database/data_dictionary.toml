@@ -956,6 +956,58 @@ status = "flagged, no_edge, thin_market, market_moved, large_gap, starters_uncon
 priced_at = "When the row was written"
 code_commit = "Repository commit of the pricer that wrote it. Null where git couldn't say"
 
+[output.backtest_runs]
+about = "One row per backtest: what was tested, on which games and how. A morning's scoring of one day's live runs is a row with the split live, and the running score of every live day so far is the row with the ID live."
+key = ["backtest_run_id"]
+
+[output.backtest_runs.columns]
+backtest_run_id = "Unique ID. live_ and a date for one day's live runs, and live for every live day so far"
+description = "What was tested"
+start_date = "First game date"
+end_date = "Last game date"
+cutoff_rule = "The cutoffs the games were projected at, such as morning, afternoon, pre_tip"
+layers = "Which stage was played, with the settings a backtest replaced"
+hypothesis = "What the change was expected to do, written before the run"
+level = "draw, game or market"
+split = "development, holdout or live"
+roster_mode = "as_known, actual_roster, actual_minutes or actual_rotation"
+feature_set_id = "Feature version. Null where the runs scored had more than one"
+n_sims = "Simulations per game; null for a draw-level run and where the runs scored had more than one"
+reference_run_id = "The backtest this one was compared with"
+scores_path = "Parquet file of the scores of each case, a bet for a market-level run, below the data folder. Null for the running live score, which is made from each day's file"
+verdict = "keep, drop or inconclusive; null where the run decides nothing"
+code_commit = "Repository commit of the code that ran. Null where git couldn't say"
+created_at = "When it ran"
+
+[output.backtest_scores]
+about = "One row per backtest, segment and metric, so a new metric adds rows."
+key = ["backtest_run_id", "segment", "metric"]
+
+[output.backtest_scores.columns]
+backtest_run_id = "Backtest, in output.backtest_runs"
+segment = "What the score is of, such as rule=flagged|group=props or cutoff=afternoon|status=large_gap"
+metric = "Such as clv, clv_above_zero, roi, win_rate, mae, bias, coverage_50 or coverage_80"
+value = "Score"
+n = "Number of cases scored"
+ci_low = "Lower end of the middle 90 percent from resampling game dates; null where it doesn't apply"
+ci_high = "Upper end of it"
+
+[output.residual_flags]
+about = "One row per miss flagged by the nightly audit. Nothing writes it yet."
+key = ["run_id", "entity_id", "stat_name"]
+
+[output.residual_flags.columns]
+run_id = "Projection run audited"
+game_id = "Game"
+entity_id = "Player or team"
+stat_name = "Statistic"
+projected = "Projected mean"
+actual = "Result"
+z_score = "Miss in standard deviations"
+kind = "structural (minutes, usage, chances) or shooting"
+is_reviewed = "Looked at by hand"
+note = "Finding, such as a new rotation pattern"
+
 [api.game_context]
 about = "One row per game with what the schedule says of it: when and where it is played, and how rested each team is and how far it has come. The feature builder and the UI read it. It holds nothing from the market schema and nothing a game's result adds."
 key = ["game_id"]

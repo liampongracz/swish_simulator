@@ -9,6 +9,8 @@ Fractions are kept out of the statements, as in the feature builder: each return
 come out the same whatever order DuckDB's threads finish in, and the Python that reads them divides.
 """
 
+from collections.abc import Sequence
+
 from swish.features.queries import (
     A_FIRST_CHANCE,
     A_REBOUND,
@@ -746,3 +748,165 @@ FIRST_GAMES_FROM = """
     ORDER BY game_date, tip_at, game_id
     LIMIT ?
 """
+
+# The bets (swish.backtest.bets): the close, what happened, and the live runs' stored edges.
+
+# Every row of the pricer's consensus at the closing snapshots of the games named: each market's
+# every side and line, alternate lines and one-sided markets among them, which the bets' closing
+# chances are read from. A close taken more than 10 minutes before the start is left out, and where
+# a game has closes of a market set made for different times, the newest is read.
+CLOSING_VIEW = """
+    SELECT snapshots.game_id, consensus.snapshot_id, consensus.market_key, consensus.player_id,
+        consensus.outcome, consensus.line, consensus.market_prob, consensus.market_prob_power,
+        consensus.n_books, consensus.avg_vig, consensus.is_thin, consensus.is_one_sided
+    FROM market.odds_snapshots AS snapshots
+    JOIN market.consensus AS consensus ON consensus.snapshot_id = snapshots.snapshot_id
+    WHERE snapshots.game_id IN (SELECT unnest(?))
+        AND snapshots.snapshot_label = 'closing'
+        AND NOT snapshots.is_late_close
+    QUALIFY coalesce(snapshots.slot_at, snapshots.snapshot_at)
+        = max(coalesce(snapshots.slot_at, snapshots.snapshot_at)) OVER (
+            PARTITION BY snapshots.game_id, snapshots.market_set
+        )
+    ORDER BY snapshots.game_id, consensus.market_key, consensus.player_id NULLS FIRST,
+        consensus.outcome, consensus.line NULLS FIRST
+"""
+
+# The closing snapshots with prices of the games named that aren't late, read by the pricer or not.
+CLOSING_SNAPSHOT_IDS = """
+    SELECT snapshot_id
+    FROM market.odds_snapshots
+    WHERE game_id IN (SELECT unnest(?)) AND snapshot_label = 'closing' AND NOT is_late_close
+        AND prices > 0
+    ORDER BY snapshot_id
+"""
+
+# The final score of each game named that has one.
+FINAL_SCORES = """
+    SELECT game_id, home_score, away_score
+    FROM core.games
+    WHERE game_id IN (SELECT unnest(?))
+      AND status = 'final'
+      AND home_score IS NOT NULL
+      AND away_score IS NOT NULL
+"""
+
+# What each player who played did in the games named, in the order ``swish.backtest.bets.player_line``
+# takes them, after his seconds.
+PLAYER_LINES = """
+    SELECT game_id, player_id, seconds, points, oreb + dreb, ast, fg3m, stl, blk, tov, fgm, ftm, fta
+    FROM core.player_games
+    WHERE game_id IN (SELECT unnest(?)) AND seconds > 0
+    ORDER BY game_id, player_id
+"""
+
+# Every finished game up to a date with a final score, of any season type: the games whose closes
+# say how results fall around closing lines.
+GAMES_THROUGH = """
+    SELECT game_id
+    FROM core.games
+    WHERE game_date <= ? AND status = 'final' AND home_score IS NOT NULL AND away_score IS NOT NULL
+    ORDER BY game_id
+"""
+
+# The games of one date that have a live run at one of the three cutoffs that passed its checks,
+# each with that date.
+LIVE_GAMES = """
+    SELECT DISTINCT games.game_id, games.game_date
+    FROM core.games AS games
+    JOIN api.latest_runs AS latest ON latest.game_id = games.game_id
+    WHERE games.game_date = ? AND latest.cutoff_label IS NOT NULL
+    ORDER BY games.game_id
+"""
+
+# The newest live run of each of the three cutoffs of the games named.
+LIVE_SCORED_RUNS = """
+    SELECT game_id, run_id, cutoff_label
+    FROM api.latest_runs
+    WHERE game_id IN (SELECT unnest(?)) AND cutoff_label IS NOT NULL
+    ORDER BY game_id, cutoff_at, run_id
+"""
+
+# A run's stored edges against some snapshots, in ``swish.pricer.compare.Edge``'s order, each with
+# whether the market it was set against was thin and whether it had one side alone.
+STORED_EDGES = """
+    SELECT edges.snapshot_id, edges.market_key, edges.player_id, edges.outcome, edges.line,
+        edges.model_prob, edges.market_prob, edges.edge, edges.blend_prob, edges.best_book_key,
+        edges.best_line, edges.best_price_decimal, edges.best_model_prob, edges.prob_se, edges.ev,
+        edges.is_off_market, edges.status,
+        coalesce(consensus.is_thin, false), coalesce(consensus.is_one_sided, false)
+    FROM output.market_edges AS edges
+    LEFT JOIN market.consensus AS consensus
+        ON consensus.snapshot_id = edges.snapshot_id
+        AND consensus.market_key = edges.market_key
+        AND consensus.player_id IS NOT DISTINCT FROM edges.player_id
+        AND consensus.outcome = edges.outcome
+        AND consensus.line IS NOT DISTINCT FROM edges.line
+    WHERE edges.run_id = ? AND edges.snapshot_id IN (SELECT unnest(?))
+    ORDER BY edges.snapshot_id, edges.market_key, edges.player_id NULLS FIRST, edges.outcome,
+        edges.line NULLS FIRST
+"""
+
+# A run's stored projections of its players, a row for each player and statistic over the full game.
+PLAYER_PROJECTIONS = """
+    SELECT entity_id, stat_name, mean, p10, p25, p75, p90
+    FROM output.projections
+    WHERE run_id = ? AND entity_type = 'player' AND period = 'full_game'
+    ORDER BY entity_id, stat_name
+"""
+
+# A run's stored projections of the game: its margin and its total points.
+GAME_PROJECTIONS = """
+    SELECT stat_name, mean, p10, p25, p75, p90
+    FROM output.projections
+    WHERE run_id = ? AND entity_type = 'game' AND period = 'full_game'
+    ORDER BY stat_name
+"""
+
+# The record of a backtest and its scores.
+BACKTEST_TABLES = """
+    SELECT count(*)
+    FROM information_schema.tables
+    WHERE table_schema = 'output' AND table_name IN ('backtest_runs', 'backtest_scores')
+"""
+
+DELETE_BACKTEST_RUN = "DELETE FROM output.backtest_runs WHERE backtest_run_id = ?"
+
+DELETE_BACKTEST_SCORES = "DELETE FROM output.backtest_scores WHERE backtest_run_id = ?"
+
+INSERT_BACKTEST_RUN = """
+    INSERT INTO output.backtest_runs (
+        backtest_run_id, description, start_date, end_date, cutoff_rule, layers, hypothesis, level, split,
+        roster_mode, feature_set_id, n_sims, reference_run_id, scores_path, verdict, code_commit, created_at
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+"""
+
+INSERT_BACKTEST_SCORES = """
+    INSERT INTO output.backtest_scores (backtest_run_id, segment, metric, value, n, ci_low, ci_high)
+    SELECT ?, unnest(CAST(? AS VARCHAR[])), unnest(CAST(? AS VARCHAR[])), unnest(CAST(? AS DOUBLE[])),
+        unnest(CAST(? AS INTEGER[])), unnest(CAST(? AS DOUBLE[])), unnest(CAST(? AS DOUBLE[]))
+"""
+
+# The live days scored so far, by their rows in output.backtest_runs.
+LIVE_DAYS_SCORED = """
+    SELECT start_date, scores_path
+    FROM output.backtest_runs
+    WHERE split = 'live' AND start_date = end_date AND scores_path IS NOT NULL
+    ORDER BY start_date
+"""
+
+
+def _file(path: str) -> str:
+    return "'" + path.replace("'", "''") + "'"
+
+
+def write_rows(file: str, dates: Sequence[str] = ()) -> str:
+    """Write the arrays the caller holds under the name ``rows`` to a Parquet file, the columns
+    named in ``dates`` as dates."""
+    replaced = ", ".join(f'CAST("{name}" AS DATE) AS "{name}"' for name in dates)
+    columns = f"* REPLACE ({replaced})" if dates else "*"
+    return f"COPY (SELECT {columns} FROM rows) TO {_file(file)} (FORMAT PARQUET, COMPRESSION ZSTD)"
+
+
+READ_ROWS = "SELECT * FROM read_parquet(?)"

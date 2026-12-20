@@ -249,7 +249,7 @@ class Simulated:
     first_skip: dict[str, str] = field(default_factory=dict)
 
 
-def _hold_back(found: Sequence[tuple[Any, ...]], first: date, last: date, holdout: bool) -> None:
+def hold_back(found: Sequence[tuple[Any, ...]], first: date, last: date, holdout: bool) -> None:
     """Raises BacktestError if any of the games found, each ending with its season, is in the season
     held back and ``holdout`` doesn't say to score it. Every game of the dates is held to the rule,
     not only those a stride picks."""
@@ -270,7 +270,7 @@ def stretches_of(
     Raises BacktestError if the dates reach into the season held back without ``holdout``, before
     any stretch is walked."""
     games = db.execute(queries.SIMULATED_GAMES, [first, last]).fetchall()
-    _hold_back(games, first, last, holdout)
+    hold_back(games, first, last, holdout)
     on: Counter[date] = Counter(row[0] for row in games)
     days = sorted(on)
     if not days:
@@ -866,7 +866,7 @@ def walk_simulator(
     """
     began = time.perf_counter()
     found = db.execute(queries.SIMULATED_GAMES, [first, last]).fetchall()
-    _hold_back(found, first, last, holdout)
+    hold_back(found, first, last, holdout)
     chosen = found[::every]
     by_date: defaultdict[date, defaultdict[Any, list[tuple[str, int]]]] = defaultdict(
         lambda: defaultdict(list)

@@ -15,6 +15,9 @@ output.market_edges. A stored run is priced again against later snapshots from i
 lines, milestones and, from stage 2, double-doubles and triple-doubles. The stage 2 gate scores
 prop log loss against the closing line, and `swish backtest market-reference` (step P5) scores the
 vig methods and the sharp book's weight once the development seasons' odds are in the working copy.
+`swish backtest edges` scores every priced side against the close and what happened on past
+seasons, and `swish backtest live` does it for the live runs each morning
+([closing line value](../../../docs/decisions/2026-12-20-closing-line-value.md)).
 What was chosen is in [the pricer](../../../docs/decisions/2026-12-16-the-pricer.md).
 
 Its three parts are pure arithmetic, with no database: they can be checked by hand and tested in
@@ -31,7 +34,7 @@ milliseconds. `price.py` and `store.py` are the only files that read or write ta
 | `compare.py` | Part 3: the edge, the best price at any line, off-market prices, the flag, the status and the blend, for each side of each line. |
 | `blend.py` | The log-odds blend, the weight with the lowest log loss, and the market weight test. |
 | `checks.py` | The pricer's sanity checks: shares that sum to one and mirror, lines in order, percentiles in order, the margin and the moneyline agreeing, team points from player points, and devigged chances that sum to one. |
-| `price.py` | Runs the three parts for a run (`price_run`), for a stored run again (`reprice`), and for every new snapshot (`update`), and builds market.consensus (`build_consensus`). |
+| `price.py` | Runs the three parts for a run (`price_run`), for a stored run again (`reprice`), and for every new snapshot (`update`), and builds market.consensus (`build_consensus`). `price_reference` runs part 3 against the snapshots that decide a run's flags with nothing written, which the backtest replays past cutoffs with, and `reference_snapshots` names those snapshots for a stored run. |
 | `store.py` and `queries.py` | What the pricer reads and writes. |
 | `cli.py` | `swish pricer consensus`, `price`, `reprice` and `update`. |
 
