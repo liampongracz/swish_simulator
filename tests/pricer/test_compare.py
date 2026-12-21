@@ -304,6 +304,41 @@ def test_the_flag_reads_the_blend_at_the_line_of_the_best_price() -> None:
     assert there - 115 / 215 == pytest.approx(0.111, abs=0.002)
     assert over.blend_prob - 110 / 210 < 0.02
     assert over.status == FLAGGED
+    # What the flag was decided on is kept, to the last digit, with the profit it gives.
+    assert over.best_model_prob is not None and over.best_price_decimal is not None
+    assert over.best_blend_prob == blend_at(over.best_model_prob, over.model_prob, over.market_prob, 0.2)
+    assert over.blend_ev == pytest.approx(over.best_blend_prob * (1 + 100 / 115) - 1)
+    assert over.ev is not None and over.blend_ev is not None and over.blend_ev < over.ev
+
+
+def test_the_blends_expected_profit_gives_the_stake_back_on_a_push() -> None:
+    """The worked example, with a third of the weight on the model. The best price for the home side is
+    -5 at even money, and the game lands on 5 in 3 percent of the simulated games."""
+    model, market = worked_example()
+    config = PricerSettings(blend={"spreads": 1 / 3})
+    home = edge_of(compare(model, market.rows, market.quotes, MARKETS, BOOKS, config), "home")
+    assert (home.best_line, home.best_price_decimal) == (-5.0, 2.0)
+    assert home.best_blend_prob == blend_at(518 / 970, home.model_prob, home.market_prob, 1 / 3)
+    assert home.best_blend_prob is not None
+    assert home.blend_ev == (1 - 0.03) * (home.best_blend_prob * 2.0 - 1)
+    # The same thing counted out: the blend's share of the decided games won, the rest of them lost.
+    won = 0.97 * home.best_blend_prob
+    assert home.blend_ev == pytest.approx(won * 1.0 - (0.97 - won))
+    # With all the weight on the model it is the model's own expected profit.
+    alone = edge_of(compare(model, market.rows, market.quotes, MARKETS, BOOKS, MODEL_ALONE), "home")
+    assert alone.blend_ev == pytest.approx(alone.ev) and alone.ev == pytest.approx(0.066)
+
+
+def test_a_side_with_no_weight_or_no_best_price_has_no_blend_there() -> None:
+    model, market = worked_example()
+    for one in compare(model, market.rows, market.quotes, MARKETS, BOOKS, CONFIG):
+        assert one.best_book_key is not None and one.best_blend_prob is None and one.blend_ev is None
+    # The sharp book alone can't be bet at, so its market has a blend and no best price.
+    sharp = next(key for key, book in BOOKS.items() if not book.is_bettable)
+    alone = read(two_sided("spreads", -4.5, -110, -110, [sharp]))
+    for one in compare(model, alone.rows, alone.quotes, MARKETS, BOOKS, MODEL_ALONE):
+        assert one.best_book_key is None and one.blend_prob is not None
+        assert one.best_blend_prob is None and one.blend_ev is None
 
 
 def test_the_blends_sampling_error_is_the_models_times_the_weight() -> None:

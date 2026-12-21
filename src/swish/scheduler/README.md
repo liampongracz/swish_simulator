@@ -25,7 +25,7 @@ J7): the morning, afternoon and pre-tip run of every game, and a news run when a
 | `job_runs.py`, `queries.py` | Loads those files into `ops.job_runs`, the database's copy. |
 | `status.py` | What `swish status` shows. It reads only the files. |
 | `awake.py` | Holds the laptop awake with `caffeinate`: after the morning wake, on a game day until the last timed pull, and while a lane runs a daily job. |
-| `queue.py` | The run queue, `ops.run_requests`: adding a request, taking the next one, closing it, marking a scored run missed, and the queue's state as a file for the readers that don't open the database. |
+| `queue.py` | The run queue, `ops.run_requests`: asking for a scored run (a news run is asked for through `swish.db.run_queue`, which the overrides and the UI share), taking the next one, closing it, marking a scored run missed, and the queue's state as a file for the readers that don't open the database. |
 | `request_runs.py` | `swish request-runs`: asks for each game's scored runs at their cutoffs and for a news run of a game whose injury listings, lineups, referees or tip time changed. |
 | `projection_runs.py` | `swish run-projections`: takes each waiting request, builds the game's features, simulates it with the database closed, keeps the run and prices it. |
 | `refit.py` | `swish refit`: the Monday check of the week's fits, which makes them the active `fitted_features` version. |
@@ -107,7 +107,7 @@ after days asleep and skipping are the rules every daily job has.
 - **Every run is a request in `ops.run_requests`.** `request_runs` in the react lane adds them and
   `projection_runs` in the run lane works through them: what-if first, then scored runs by cutoff,
   then news by tip. Nothing else starts a live simulation.
-- **A new reason for a news run** is a constant in `queue.py` and a comparison in
+- **A new reason for a news run** is a constant in `swish.db.run_queue` and a comparison in
   `request_runs._ask_for_news`, against what the job kept in `state/request_runs.json` the minute
   before. New odds are not a reason and must not become one: the pricer prices the stored run.
 - **A game has at most one waiting news request.** `queue.enqueue_news` folds a second change into

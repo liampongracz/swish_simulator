@@ -11,8 +11,17 @@ from pathlib import Path
 import duckdb
 import pytest
 
-from swish.common import Environment, WrongEnvironmentError
-from swish.db import DatabaseError, MigrationError, connection, copies, migrate, visit
+from swish.common import EASTERN, Environment, WrongEnvironmentError
+from swish.db import (
+    DatabaseBusyError,
+    DatabaseError,
+    MigrationError,
+    connection,
+    copies,
+    migrate,
+    visit,
+    visit_log,
+)
 from tests.helpers import LOG_MIGRATION, repo_paths, scratch_paths
 
 
@@ -127,6 +136,86 @@ def test_a_second_program_waits_its_turn(home: Path) -> None:
         assert db.execute("SELECT 1").fetchall() == [(1,)]
     holder.wait(timeout=10)
     assert waited > 0.3
+
+
+# A program that takes the lock as the door does, says who it is, and keeps it for the seconds given.
+HOLD_THE_LOCK = """
+import fcntl, sys, time
+handle = open(sys.argv[1], "a")
+fcntl.flock(handle, fcntl.LOCK_EX)
+handle.truncate(0)
+handle.write("swish features update (process 4242)\\n")
+handle.flush()
+print("locked", flush=True)
+time.sleep(float(sys.argv[2]))
+"""
+
+
+def holding_the_lock(lock_file: Path, seconds: float) -> subprocess.Popen[str]:
+    holder = subprocess.Popen(
+        [sys.executable, "-c", HOLD_THE_LOCK, str(lock_file), str(seconds)],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert holder.stdout is not None
+    assert holder.stdout.readline().strip() == "locked"
+    return holder
+
+
+def test_a_visit_that_waits_only_so_long_gives_up_and_names_the_program_it_waited_for(home: Path) -> None:
+    paths = repo_paths(home)
+    migrate(paths)
+    holder = holding_the_lock(paths.database_lock_file, 60)
+    try:
+        started = time.monotonic()
+        with (
+            pytest.raises(DatabaseBusyError, match=r"busy.*held by swish features update \(process 4242\)"),
+            visit(paths, timeout=0.2),
+        ):
+            pass
+        assert 0.2 <= time.monotonic() - started < 5
+    finally:
+        holder.kill()
+        holder.wait(timeout=10)
+    # It is written down with the other long waits, so the health page can show it.
+    [note] = visit_log.read(paths, datetime.now(EASTERN).date())
+    assert note.waited_seconds >= 0.2 and note.held_seconds == 0.0
+    assert note.waited_for == "swish features update (process 4242)"
+    # The door works again once the lock is free.
+    with visit(paths, timeout=0.2):
+        pass
+
+
+def test_a_visit_that_waits_only_so_long_gets_its_turn_if_the_lock_is_let_go_in_time(home: Path) -> None:
+    paths = repo_paths(home)
+    migrate(paths)
+    holder = holding_the_lock(paths.database_lock_file, 0.3)
+    with visit(paths, timeout=20.0) as db:
+        assert db.execute("SELECT 1").fetchall() == [(1,)]
+    holder.wait(timeout=10)
+
+
+def test_a_visit_gives_up_on_another_thread_as_it_does_on_another_program(home: Path) -> None:
+    """Streamlit runs each reader's page in a thread of one program."""
+    paths = repo_paths(home)
+    migrate(paths)
+    raised: list[BaseException] = []
+
+    def second() -> None:
+        try:
+            with visit(paths, timeout=0.1):
+                pass
+        except DatabaseError as error:
+            raised.append(error)
+
+    with visit(paths):
+        thread = threading.Thread(target=second)
+        thread.start()
+        thread.join(timeout=10)
+    [error] = raised
+    assert isinstance(error, DatabaseBusyError) and error.holder == "another thread of this program"
+    with visit(paths, timeout=0.1):
+        pass
 
 
 def test_a_program_holding_the_file_outside_the_door_gives_a_clear_error(home: Path) -> None:

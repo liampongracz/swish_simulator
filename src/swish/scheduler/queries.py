@@ -1,5 +1,7 @@
 """Every SQL statement the scheduler runs. The tables themselves are in database/migrations."""
 
+from swish.db.run_queue import REQUEST_COLUMNS
+
 _UPSERT_JOB_RUNS = """
     INSERT INTO ops.job_runs (
         run_id, job_name, lane, target, due_at, attempt, trigger, started_at, finished_at, status,
@@ -89,18 +91,7 @@ HEALTH_CHECKS = """
 
 # The run queue.
 
-_REQUEST_COLUMNS = (
-    "request_id, game_id, kind, reason, cutoff_at, due_at, requested_at, requested_by, override_ids, "
-    "base_run_id, status, run_id, finished_at, message"
-)
-_REQUESTS = f"SELECT {', '.join(f'requests.{name.strip()}' for name in _REQUEST_COLUMNS.split(','))}"
-
-NEXT_REQUEST_ID = "SELECT coalesce(max(request_id), 0) + 1 FROM ops.run_requests"
-
-INSERT_REQUEST = f"""
-    INSERT INTO ops.run_requests ({_REQUEST_COLUMNS})
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-"""
+_REQUESTS = f"SELECT {', '.join(f'requests.{name}' for name in REQUEST_COLUMNS)}"
 
 REQUEST = f"{_REQUESTS} FROM ops.run_requests AS requests WHERE requests.request_id = ?"
 
@@ -113,13 +104,8 @@ SCORED_REQUEST = """
     LIMIT 1
 """
 
-REPLACE_WAITING_NEWS = """
-    UPDATE ops.run_requests
-    SET status = 'replaced', finished_at = ?, message = ?
-    WHERE game_id = ? AND kind = 'news' AND status = 'waiting'
-"""
-
-# The same, for a scored run: only news it will read, asked for at or before its cutoff. News that
+# A scored run takes the place of the news request waiting for its game (as a newer news request
+# does, in swish.db.run_queue): only of news it will read, asked for at or before its cutoff. News that
 # came after the cutoff still needs a run of its own.
 REPLACE_NEWS_BEFORE = """
     UPDATE ops.run_requests

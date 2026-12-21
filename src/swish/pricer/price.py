@@ -12,9 +12,10 @@ The design is in the Pricer tab, under "When it runs", and the Backtest and scor
    cutoff itself are priced beside them for comparison, as ``scoring_only``, and so is any other
    made before the lag is up, or of a market set with no pull that decides the flags. A pre-tip run
    is priced against the pull made for its cutoff, with no stand-in, and a run made at no slot, such
-   as a news run, against each market set's newest snapshot at or before its cutoff. A what-if run is
-   priced against the snapshots of the run it is compared with. Where the game has a close, the run
-   is priced against it too, only for scoring: the close is labelled once the game has started.
+   as a news run, against each market set's newest snapshot at or before its cutoff. A what-if run and
+   a shadow run are priced against the snapshots of the run they are compared with. Where the game has
+   a close, the run is priced against it too, only for scoring: the close is labelled once the game
+   has started.
 3. **Summaries.** Part 1 (``swish.pricer.summarize``) on the simulated games, with the lines every
    snapshot posts, checked (``swish.pricer.checks``) with the market's view. A pricing that fails a
    check is logged and nothing of it is written, market.consensus included.
@@ -26,7 +27,7 @@ The design is in the Pricer tab, under "When it runs", and the Backtest and scor
 its folder: nothing is simulated (build step P4). A snapshot after the one the run was priced against
 is held back as ``market_moved`` where the market has moved since. ``update`` is what runs when odds
 are loaded: the consensus of every new snapshot, and the newest live run of each of its games priced
-against it.
+against it, with the scored and shadow runs whose flags it decides.
 """
 
 import logging
@@ -90,6 +91,15 @@ def reference_slot(record: RunRecord, config: PricerSettings) -> datetime:
     if record.cutoff_label in LAGGED:
         return record.cutoff_at + timedelta(minutes=config.price_lag_minutes)
     return record.cutoff_at
+
+
+def _pricing_times(record: RunRecord, config: PricerSettings) -> tuple[datetime, datetime]:
+    """The first and last time a snapshot that decides a scored run's flags can have been made for:
+    its pricing time, and for a morning or afternoon run the minutes after it that a later pull may
+    stand in. A pre-tip run takes no stand-in."""
+    slot = reference_slot(record, config)
+    lagged = record.cutoff_label in LAGGED
+    return slot, slot + timedelta(minutes=config.stand_in_minutes) if lagged else slot
 
 
 def read_snapshots(
@@ -237,8 +247,8 @@ def _edges(
 
 
 def _timed_by(db: duckdb.DuckDBPyConnection, record: RunRecord) -> RunRecord:
-    """The run whose cutoff a run is priced by: a what-if run's is the run it is compared with,
-    followed back to a run that is compared with none."""
+    """The run whose cutoff a run is priced by: a what-if run's or a shadow run's is the run it is
+    compared with, followed back to a run that is compared with none."""
     seen = {record.run_id}
     found = record
     while found.base_run_id is not None and found.base_run_id not in seen:
@@ -266,9 +276,7 @@ def _chosen(db: duckdb.DuckDBPyConnection, record: RunRecord, config: PricerSett
         chosen = _Snapshots([], store.latest_snapshots(db, game_id, cutoff_at), closing, [], timed_by, slot)
     else:
         cutoff = store.slot_snapshots(db, game_id, cutoff_at) if slot != cutoff_at else []
-        lagged = timed_by.cutoff_label in LAGGED
-        until = slot + timedelta(minutes=config.stand_in_minutes) if lagged else slot
-        reference = store.reference_snapshots(db, game_id, slot, until)
+        reference = store.reference_snapshots(db, game_id, *_pricing_times(timed_by, config))
         chosen = _Snapshots(cutoff, reference, closing, [], timed_by, slot)
     if timed_by is not record:
         taken = set(chosen.every)
@@ -452,7 +460,11 @@ def update(
 
     A morning or afternoon run is priced 15 minutes after its cutoff, and a news run made in those
     minutes becomes the game's newest. The scored run is then priced against the new snapshots made
-    for its pricing time too, since they are what decides its flags."""
+    for its pricing time too, since they are what decides its flags.
+
+    A shadow run is a scored run made again with its overrides left out, and is never a game's newest.
+    It is priced against the snapshots that decide its scored run's flags and no others, which is what
+    the two are scored side by side on."""
     data = store.market_data(db)
     new = store.without_consensus(db, since)
     updated = Updated(len(new), build_consensus(db, new, data, config, code_commit))
@@ -475,20 +487,20 @@ def update(
         ]
         if asked:
             updated.priced.append(reprice(db, paths, config, run_id, asked, now, code_commit))
-    for game_id, run_id in db.execute(queries.OVERTAKEN_SCORED_RUNS, [sorted(by_game)]).fetchall():
-        record = store.read_run(db, run_id)
-        if record is None:
-            continue
-        slot = reference_slot(record, config)
-        until = slot + timedelta(minutes=config.stand_in_minutes)
-        done = store.priced_snapshots(db, run_id)
-        asked = [
-            one.snapshot_id
-            for one in by_game[game_id]
-            if slot <= (one.slot_at or one.snapshot_at) <= until
-            and one.snapshot_id not in done
-            and one.snapshot_id in priced_at
-        ]
-        if asked:
-            updated.priced.append(reprice(db, paths, config, run_id, asked, now, code_commit))
+    for statement in (queries.OVERTAKEN_SCORED_RUNS, queries.SHADOW_SCORED_RUNS):
+        for game_id, run_id in db.execute(statement, [sorted(by_game)]).fetchall():
+            record = store.read_run(db, run_id)
+            if record is None:
+                continue
+            slot, until = _pricing_times(record, config)
+            done = store.priced_snapshots(db, run_id)
+            asked = [
+                one.snapshot_id
+                for one in by_game[game_id]
+                if slot <= (one.slot_at or one.snapshot_at) <= until
+                and one.snapshot_id not in done
+                and one.snapshot_id in priced_at
+            ]
+            if asked:
+                updated.priced.append(reprice(db, paths, config, run_id, asked, now, code_commit))
     return updated

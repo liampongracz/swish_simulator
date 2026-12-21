@@ -128,3 +128,25 @@ def export_table(schema: str, table: str, file: str) -> str:
 def import_table(schema: str, table: str) -> str:
     """Fill a table from an exported file, whose name is the one parameter."""
     return f"INSERT INTO {_quoted(schema)}.{_quoted(table)} BY NAME SELECT * FROM read_parquet(?)"
+
+
+# The run queue, as far as the components that ask for runs share it. The rest of its statements are
+# the scheduler's.
+
+REQUEST_COLUMNS = (
+    "request_id", "game_id", "kind", "reason", "cutoff_at", "due_at", "requested_at", "requested_by",
+    "override_ids", "base_run_id", "status", "run_id", "finished_at", "message",
+)  # fmt: skip
+
+NEXT_REQUEST_ID = "SELECT coalesce(max(request_id), 0) + 1 FROM ops.run_requests"
+
+INSERT_REQUEST = f"""
+    INSERT INTO ops.run_requests ({", ".join(REQUEST_COLUMNS)})
+    VALUES ({", ".join("?" for _ in REQUEST_COLUMNS)})
+"""
+
+REPLACE_WAITING_NEWS = """
+    UPDATE ops.run_requests
+    SET status = 'replaced', finished_at = ?, message = ?
+    WHERE game_id = ? AND kind = 'news' AND status = 'waiting'
+"""

@@ -12,6 +12,7 @@ import pytest
 from swish.common import Paths
 from swish.db import visit
 from swish.pricer import store
+from swish.pricer.blend import blend_at
 from swish.pricer.checks import PricingCheck
 from swish.pricer.compare import MARKET_MOVED, SCORING_ONLY, STARTERS_UNCONFIRMED
 from swish.pricer.consensus import Price
@@ -162,6 +163,16 @@ def test_a_run_is_priced_against_its_snapshots_and_written(tmp_path: Path) -> No
             "SELECT count(*) FROM output.market_edges WHERE market_key = 'player_points_alternate'"
         ).fetchone()
         assert alternate is not None and alternate[0] == 20
+        # What each flag was decided on is stored, and is the blend worked out from the stored row.
+        kept = db.execute(
+            "SELECT best_blend_prob, blend_ev, best_model_prob, model_prob, market_prob, best_price_decimal "
+            "FROM output.market_edges WHERE run_id = ?",
+            [record.run_id],
+        ).fetchall()
+        assert len(kept) > 100
+        for best_blend, blend_ev, best, at_market, market, price_taken in kept:
+            assert best_blend == blend_at(best, at_market, market, 1.0)
+            assert (blend_ev > 0) == (best_blend * price_taken > 1)
 
 
 def test_a_stored_run_is_priced_again_from_its_files_without_the_simulator(
@@ -381,6 +392,63 @@ def test_a_scored_run_a_news_run_has_overtaken_is_still_priced_at_its_pricing_ti
     assert set(priced[news.run_id]) == {2, 3}
     assert set(priced[scored.run_id]) == {2} and SCORING_ONLY not in priced[scored.run_id][2]
     assert again.priced == []
+
+
+def test_a_shadow_run_is_priced_when_the_pull_that_decides_its_scored_runs_flags_arrives(
+    tmp_path: Path,
+) -> None:
+    """A scored run is made again with its overrides left out, moments after its cutoff. The pull that
+    decides the flags of both is made 15 minutes later, and a shadow run is in no view of the newest
+    runs, so it has to be found for itself."""
+    paths = seeded_database(tmp_path)
+    sims = played(400)
+    scored = files.read_record(files.keep(paths, sims, record_of(sims)))
+    shadow = files.read_record(
+        files.keep(
+            paths,
+            sims,
+            replace(record_of(sims, run_type="shadow"), run_id="shadow_test", base_run_id=scored.run_id),
+        )
+    )
+    failed = replace(shadow, run_id="shadow_failed", checks_passed=False)
+    model = Model(sims)
+    with visit(paths) as db:
+        write_snapshot(db, 1, lines_at(1, model), CUTOFF, label="afternoon")
+        for record in (scored, shadow, failed):
+            price_run(db, paths, MODEL_ALONE, sims, record, NOW)
+        write_snapshot(db, 2, lines_at(2, model), CUTOFF + timedelta(minutes=15), label="afternoon")
+        write_snapshot(db, 3, lines_at(3, model, 5.0), LATER)
+        done = update(db, paths, MODEL_ALONE, CUTOFF - timedelta(days=1), NOW)
+        again = update(db, paths, MODEL_ALONE, CUTOFF - timedelta(days=1), NOW)
+        newest = db.execute("SELECT run_id FROM api.latest_runs").fetchall()
+    priced = {one.run_id: one.edges for one in done.priced}
+    # The scored run is the game's newest, so it is priced against the later pull too.
+    assert set(priced) == {scored.run_id, shadow.run_id}
+    assert set(priced[scored.run_id]) == {2, 3} and set(priced[shadow.run_id]) == {2}
+    assert SCORING_ONLY not in priced[shadow.run_id][2]
+    assert again.priced == [] and newest == [(scored.run_id,)]
+    # The same simulated games against the same prices give the same edges.
+    of_two = [
+        [row for row in edges_of(paths, run_id) if row[0] == 2] for run_id in (scored.run_id, "shadow_test")
+    ]
+    assert of_two[0] == of_two[1] != []
+
+
+def test_a_pre_tip_runs_shadow_takes_the_pull_made_for_its_cutoff_and_no_stand_in(tmp_path: Path) -> None:
+    paths = seeded_database(tmp_path)
+    sims = played(400)
+    scored = files.read_record(files.keep(paths, sims, record_of(sims, label="pre_tip")))
+    made = replace(record_of(sims, "pre_tip", "shadow"), run_id="shadow_test", base_run_id=scored.run_id)
+    shadow = files.read_record(files.keep(paths, sims, made))
+    model = Model(sims)
+    with visit(paths) as db:
+        for record in (scored, shadow):
+            price_run(db, paths, MODEL_ALONE, sims, record, NOW)
+        # The pull for the cutoff is read after both runs were made, and another ten minutes on.
+        write_snapshot(db, 1, lines_at(1, model), CUTOFF, label="pre_tip")
+        write_snapshot(db, 2, lines_at(2, model), CUTOFF + timedelta(minutes=10))
+        done = update(db, paths, MODEL_ALONE, CUTOFF - timedelta(days=1), NOW)
+    assert {one.run_id: set(one.edges) for one in done.priced} == {scored.run_id: {1, 2}, "shadow_test": {1}}
 
 
 @pytest.mark.parametrize(

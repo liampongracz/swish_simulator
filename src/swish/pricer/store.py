@@ -335,14 +335,14 @@ def write_edges(
             run_id, edge.snapshot_id, edge.market_key, edge.player_id, edge.outcome, edge.line,
             edge.model_prob, edge.market_prob, edge.edge, edge.blend_prob, edge.best_book_key, edge.best_line,
             edge.best_price_decimal, edge.best_model_prob, edge.prob_se, edge.ev, edge.is_off_market,
-            edge.status, priced_at, code_commit,
+            edge.status, priced_at, code_commit, edge.best_blend_prob, edge.blend_ev,
         )
         for edge in edges
     ]  # fmt: skip
     with transaction(db):
         db.execute(queries.DELETE_EDGES, [run_id, list(snapshot_ids)])
         if values:
-            db.execute(queries.INSERT_EDGES, _columns(values, 20))
+            db.execute(queries.INSERT_EDGES, _columns(values, 22))
 
 
 def pricer_version(config: PricerSettings) -> str:

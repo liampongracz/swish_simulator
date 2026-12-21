@@ -31,9 +31,10 @@ For each side of each market line in a snapshot's consensus:
   wouldn't be is ``no_edge``.
   So the backtest can report closing line value by status and see whether a hold costs good bets.
 - **Blend.** With a weight for the market in ``config/pricer.toml``, the two chances at the
-  market's line blended in log odds (``swish.pricer.blend``). It is what is stored; the flag reads
-  the blend at the best line, which is the same number where the best price is at the market's
-  line.
+  market's line blended in log odds (``swish.pricer.blend``), and the blend at the best line, which is
+  the same number where the best price is at the market's line. Both are stored, with the expected
+  profit the second gives. The flag reads the second, so a page can show what a bet was flagged on
+  without working it out again.
 
 The model is anything with ``shares`` (``swish.pricer.model.Priced``), so the market can be priced
 against itself.
@@ -122,6 +123,10 @@ class Edge:
     ev: float | None
     is_off_market: bool
     status: str
+    # The blend at the best line, which the flag is decided on, and the expected profit it gives. None
+    # where there is no weight or no best price, and on a row stored before they were kept.
+    best_blend_prob: float | None = None
+    blend_ev: float | None = None
 
 
 def market_prob_of(row: ConsensusRow, market: Market, config: PricerSettings) -> float:
@@ -200,6 +205,13 @@ def _book_order(best: _Best) -> tuple[int, ...]:
     return tuple(-ord(letter) for letter in best.quote.book_key)
 
 
+def _blend_ev(best: _Best, best_blend: float) -> float:
+    """The expected profit of one unit staked at the best price, by the blend there. The blend is a
+    chance given no push, and a push gives the stake back, so the profit is over the games that
+    don't push. It is zero where the blend is the price's break-even."""
+    return (1 - best.shares.push) * (best_blend * best.price - 1)
+
+
 def compare(
     model: Priced,
     rows: Sequence[ConsensusRow],
@@ -235,14 +247,15 @@ def compare(
         )
         weight = config.blend.get(row.market_key)
         candidate, off_market = False, False
-        best_prob = se = None
+        best_prob = se = best_blend = None
         if best is not None:
             best_prob, se = best.shares.no_push, best.shares.sampling_error
             assert best_prob is not None
             moved_market = market_prob + (best_prob - model_prob)
             off_market = moved_market - 1 / best.price > rules.off_market_gap
             if weight is not None:
-                gap = blend_at(best_prob, model_prob, market_prob, weight) - 1 / best.price
+                best_blend = blend_at(best_prob, model_prob, market_prob, weight)
+                gap = best_blend - 1 / best.price
                 candidate = gap >= rules.flag_edge - 1e-12 and (
                     se is None or gap > rules.flag_sampling_errors * weight * se
                 )
@@ -265,6 +278,8 @@ def compare(
                 ev=None if best is None else best.ev,
                 is_off_market=off_market,
                 status=_status(row, market, candidate, edge, held, reference, config),
+                best_blend_prob=best_blend,
+                blend_ev=None if best is None or best_blend is None else _blend_ev(best, best_blend),
             )
         )
     return edges

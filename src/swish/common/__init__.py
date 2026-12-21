@@ -9,7 +9,9 @@ from swish.common.clock import EASTERN, Clock, SystemClock
 from swish.common.environment import Environment
 from swish.common.errors import SettingsError, StartupError, SwishError, WrongEnvironmentError
 from swish.common.files import clone_file
+from swish.common.heartbeat import LANE_SILENT_AFTER, Heartbeat, is_paused, read_heartbeat
 from swish.common.jobs import JobReport, collecting_report, report_run
+from swish.common.odds import american_of
 from swish.common.paths import Paths
 from swish.common.programs import DEPLOY_VARIABLE, Program, held, running
 from swish.common.runtime import Runtime, start
@@ -45,6 +47,7 @@ from swish.common.settings import (
     SimulatorSettings,
     TidySettings,
     TimedSettings,
+    UiSettings,
     VigMethod,
 )
 
@@ -52,6 +55,7 @@ __all__ = [
     "DEPLOY_VARIABLE",
     "EASTERN",
     "LANES",
+    "LANE_SILENT_AFTER",
     "AlertSettings",
     "BackfillStepSettings",
     "Checkout",
@@ -63,6 +67,7 @@ __all__ = [
     "FeatureSettings",
     "FeaturesSettings",
     "GapSettings",
+    "Heartbeat",
     "HostSettings",
     "JobReport",
     "JobSettings",
@@ -93,12 +98,16 @@ __all__ = [
     "SystemClock",
     "TidySettings",
     "TimedSettings",
+    "UiSettings",
     "VigMethod",
     "WrongEnvironmentError",
+    "american_of",
     "clone_file",
     "collecting_report",
     "cron",
     "held",
+    "is_paused",
+    "read_heartbeat",
     "report_run",
     "running",
     "runs",
