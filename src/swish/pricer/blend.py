@@ -4,8 +4,10 @@ The design is in the Pricer tab, under "Comparing model and market", and the Bac
 tab, under "Scoring against the market". What was chosen is in docs/decisions/2026-12-16-the-pricer.md.
 
 ``blend`` is ``logit(blend) = w * logit(model) + (1 - w) * logit(market)``. It is stored beside the
-model's chance and never replaces it: flags always come from the model's own chance, which is what
-the backtest's threshold was tested on.
+model's chance and never replaces it. The flag reads it: a bet is flagged on the blend at the line
+of the best price (``blend_at``), since the closing line value test of 2026-12-20 found the model's
+own chance too sure of itself and the blend not
+(docs/decisions/2026-12-20-closing-line-value.md).
 
 - ``fit_weight`` finds the ``w`` between 0 and 1 that gives the results the highest likelihood:
   the weight the pricer's settings take.
@@ -23,7 +25,7 @@ from collections.abc import Sequence
 
 import numpy as np
 
-__all__ = ["EDGE", "RIDGE", "blend", "fit_weight", "log_loss", "logit", "weight_test"]
+__all__ = ["EDGE", "RIDGE", "blend", "blend_at", "fit_weight", "log_loss", "logit", "weight_test"]
 
 # A chance is held this far from 0 and 1 before its log odds or its log loss are taken, here and in
 # the backtest's gate (``swish.backtest.gate``).
@@ -51,6 +53,13 @@ def blend(model: float, market: float, weight: float) -> float:
     """The model's and the market's chances blended in log odds, ``weight`` on the model."""
     odds = weight * logit(model) + (1 - weight) * logit(market)
     return float(_sigmoid(np.asarray(odds)))
+
+
+def blend_at(model_there: float, model: float, market: float, weight: float) -> float:
+    """The blend at another line than the market's: of the model's chance there, and the market's
+    moved there by the model's own difference between the two lines, as the pricer moves it for
+    its off-market mark. ``model`` and ``market`` are the two chances at the market's line."""
+    return blend(model_there, market + (model_there - model), weight)
 
 
 def log_loss(chances: Sequence[float] | np.ndarray, won: Sequence[bool] | np.ndarray) -> float:

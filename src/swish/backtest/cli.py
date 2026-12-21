@@ -4343,8 +4343,8 @@ def edges_command(
     the game lines, and whether each passes the edge confirmation test; the flagged bets by cutoff
     and by market; what each hold keeps back (large_gap, thin_market, market_moved,
     starters_unconfirmed, one_sided) beside the sides with no edge; and the ways of choosing bets
-    side by side: the model's own chance as it flags now, the blend of model and market above the
-    best price's break-even, and the off-market prices the model agrees with. Ranges are over
+    side by side: the pricer's flags, the blend of model and market above the best price's
+    break-even by other margins, and the off-market prices the model agrees with. Ranges are over
     resamples of whole game dates. A prop of a player who didn't play is void and left out.
 
     A bet whose line had moved by the close is scored at its own line: from the close's alternate
@@ -4352,10 +4352,11 @@ def edges_command(
     counted from every finished game up to --to. With --holdout they are counted up to the day
     before --from instead, so nothing of the season held back goes into its own scoring.
 
-    A flag needs the model's chance above the break-even by 3 points and by 3 of its sampling
-    errors. At 2,000 simulated games that is 3.4 points, near a live run's 3.0 at 10,000; at 500 it
-    is 6.7, which leaves few flags below the 8 points the large-gap hold starts at. So --sims
-    decides which bets are flagged, and 2,000 is the fewest that flags about what a live run does.
+    A flag needs the blend of model and market above the break-even by 3 points and by 3 of its
+    sampling errors, which are the model's times the market's blend weight. With no weight above
+    0.30 the 3 points decide from a few hundred simulated games up, so --sims moves a flag only by
+    what it moves the model's chance. 2,000 is kept because the run the rule was chosen on was
+    played at it, and the season held back is to be played the same way.
 
     --workers, --every and --pilot are `swish backtest simulator`'s, and the pieces of a run with
     workers are kept and read back the same way.
@@ -4452,12 +4453,19 @@ def edges_command(
             )
     error = 0.5 / np.sqrt(sims)
     props = pricer.props
-    typer.echo(
-        f"At {sims:,} simulated games a chance near even has a sampling error of {error:.1%}, so a prop "
-        f"is flagged from {max(props.flag_edge, props.flag_sampling_errors * error):.1%} above the "
-        f"break-even, where a live run's 10,000 flag from "
-        f"{max(props.flag_edge, props.flag_sampling_errors * 0.005):.1%}."
-    )
+    if pricer.blend:
+        # The blend's sampling error is its weight times the model's, so the most weight is the
+        # most error.
+        most = max(pricer.blend.values())
+        typer.echo(
+            f"At {sims:,} simulated games a chance near even has a sampling error of {error:.1%}, and "
+            f"its blend with the market at most {most:.2f} of that. So a prop is flagged from "
+            f"{max(props.flag_edge, props.flag_sampling_errors * most * error):.1%} above the "
+            f"break-even, where a live run's 10,000 flag from "
+            f"{max(props.flag_edge, props.flag_sampling_errors * most * 0.005):.1%}."
+        )
+    else:
+        typer.echo("No market has a blend weight in config/pricer.toml, so nothing is flagged.")
     table = replayed.table
     if table is None or not len(table):
         typer.echo("No side had a price on offer, so there is no bet to score.")
@@ -4525,7 +4533,8 @@ def live_command(
     Each day's bets are kept under the backtests folder and its scores written to
     output.backtest_runs and output.backtest_scores as live_ and the date. Every live day so far is
     then scored as one, under the ID live: its flagged bets and their closing line value are the
-    third part of the edge confirmation test, read once there are 200 of them.
+    third part of the edge confirmation test, read once there are 200 of them. The bets of the
+    days before live_test_from in config/pricer.toml are left out of it, as an earlier rule's.
     """
     runtime: Runtime = context.obj
     if days < 1:
@@ -4556,7 +4565,7 @@ def live_command(
         score_day(paths, today - timedelta(days=back), pricer, around, now, commit)
         for back in range(days, 0, -1)
     ]
-    table, _ = score_to_date(paths, now, commit)
+    table, _ = score_to_date(paths, now, commit, pricer.live_test_from)
     bets = 0
     for one in found:
         if not one.games:
@@ -4580,7 +4589,13 @@ def live_command(
             typer.echo(f"  {one.unsettled:,} games have no final score yet. They are scored again tomorrow.")
     if table is not None:
         typer.echo("")
-        typer.echo("Every live day so far:")
+        if pricer.live_test_from is None:
+            typer.echo("Every live day so far:")
+        else:
+            typer.echo(
+                f"Every live day from {pricer.live_test_from}, the first flagged by the rule in "
+                "config/pricer.toml:"
+            )
         for line in report_lines(table, "part 3, live", least=LIVE_BETS):
             typer.echo(line)
     said = ", ".join(f"{one.day}: {sum(one.runs.values()):,} runs" for one in found if one.games)

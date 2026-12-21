@@ -199,7 +199,10 @@ the newest run, the stage 2 gate scores the props against the closing line, and 
 market-reference` scores the vig methods and Pinnacle's weight on the development seasons' closes.
 See `src/swish/pricer/README.md`.
 
-Step 2 of the post-pricer roadmap is built and not yet run on the real seasons: `swish backtest
+Step 2 of the post-pricer roadmap is built, and was run on 2023-24 and 2024-25 on 2026-12-20. The
+flag rule was chosen from that run and locked on 2026-12-21, before the one look at 2025-26: a
+standard prop is flagged when the blend of model and market at the best price's line beats the
+break-even by 3 points, and game lines and alternate lines aren't flagged. `swish backtest
 edges` replays stage 2 and the pricer at the morning, afternoon and pre-tip cutoffs of past seasons
 and scores every priced side as a bet, by closing line value and by the profit of flat stakes, by
 cutoff, market and hold status, with the ways of choosing bets side by side. `swish backtest live`

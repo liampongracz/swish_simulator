@@ -28,7 +28,9 @@ What was chosen is in docs/decisions/2026-12-20-closing-line-value.md.
 Each day's bets are kept as a Parquet file under the backtests folder and its scores as a row of
 output.backtest_runs with its rows of output.backtest_scores. ``score_to_date`` then scores every
 live day so far as one, under the ID ``live``: its flagged bets and their closing line value are
-the third part of the edge confirmation test.
+the third part of the edge confirmation test. A bet's status is the one stored when it was priced,
+so the bets of the days before the flag rule there is now (``live_test_from`` in
+``config/pricer.toml``) are left out of it.
 
 **The database is visited twice for each of them, briefly.** The morning chain runs beside the
 lanes that pull odds and price them, and they wait for the database while it is held. So a day's
@@ -418,13 +420,16 @@ def score_day(
 
 
 def score_to_date(
-    paths: Paths, now: datetime, code_commit: str | None = None
+    paths: Paths, now: datetime, code_commit: str | None = None, bets_from: date | None = None
 ) -> tuple[Table | None, list[Score]]:
     """Score every live day so far as one, from each day's kept files, and write it under the ID
     ``live``. Gives the bets, or None where no day has any, and the scores.
 
     The days are the ones with a row of their own, whether or not they had a bet: a day with
-    projections and no odds still counts toward the projections' scores. The database is visited to
+    projections and no odds still counts toward the projections' scores. With ``bets_from``
+    (``live_test_from`` in ``config/pricer.toml``) the bets of the days before it are left out:
+    they were flagged by an earlier rule, and these bets are the third part of the test of the
+    rule there is now. Their projections count all the same. The database is visited to
     read which days there are and again to write the scores. The files are read, joined and scored
     with it closed: by the middle of a season they are a hundred days of bets."""
     with visit(paths) as db:
@@ -434,7 +439,7 @@ def score_to_date(
     tables: list[Table] = []
     projections: list[dict[str, np.ndarray]] = []
     for day in days:
-        if _bets_file(folder, day).is_file():
+        if (bets_from is None or day >= bets_from) and _bets_file(folder, day).is_file():
             tables.append(read_bets(_bets_file(folder, day), data.markets, list(data.books)))
         if _projections_file(folder, day).is_file():
             projections.append(read_rows(_projections_file(folder, day)))

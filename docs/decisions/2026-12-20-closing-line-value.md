@@ -13,8 +13,9 @@ edges` and `swish backtest live`; migration 0024; the job `morning_chain.score`;
 backtest, `price_reference`, `reference_snapshots` and `starters_unconfirmed` in
 `swish.pricer.price` and one more scope in `swish.parsers.builders.snapshot_labels`.
 
-Nothing here has been run on the real seasons. The numbers this record exists for are still to
-come, and what to run is at the end.
+The development seasons were run on 2026-12-20, and the rule the flag now follows was chosen from
+that run and locked on 2026-12-21: see "The rule locked on 2026-12-21". The season held back has not
+been run.
 
 ## A bet
 
@@ -127,7 +128,10 @@ results against closing lines for that statistic".
   the model's chance above the break-even by 3 points and by 3 of its sampling errors. At 500 games
   the sampling error near even is 2.2 points, so nothing is flagged below 6.7, and the large-gap
   hold starts at 8: almost no flag is left. At 2,000 the floor is 3.4, near a live run's 3.0 at
-  10,000. The command prints the floor for the `--sims` given.
+  10,000. The command prints the floor for the `--sims` given. Changed on 2026-12-21: the flag is
+  read on the blend, whose sampling error is its weight times the model's, so the 3 points decide
+  from a few hundred games up. 2,000 stays, as the run the rule was chosen on was played at it and
+  the season held back is to be played the same way.
 - **A pre-tip run without confirmed starters is held, as live.** Where the history has no lineup
   confirmed by 15 minutes before the tip, every would-be flag of that run has the status
   `starters_unconfirmed`. The command counts those runs, the status has its own rows, and the
@@ -143,8 +147,9 @@ results against closing lines for that statistic".
 
 All are scored over the same bets, as segments named `rule=...`:
 
-- `flagged`: the pricer's rule as it is. The model's own chance above the best price's break-even
-  by `flag_edge` and its sampling errors, with nothing holding it.
+- `flagged`: the pricer's rule as it is. Until 2026-12-21 that was the model's own chance above
+  the best price's break-even by `flag_edge` and its sampling errors, with nothing holding it, and
+  the run of 2026-12-20 is of that rule. Since, it is the rule locked below.
 - `candidates`: the same with the holds lifted.
 - `blend_above_break_even`, `blend_by_1`, `blend_by_2`, `blend_by_3`: the blend of model and market
   at the line taken above the best price's break-even by nothing, 1, 2 and 3 points. Only the 13
@@ -167,7 +172,107 @@ All are scored over the same bets, as segments named `rule=...`:
   one or two books', so a price there isn't off any market.
 
 The rule to keep is chosen on the development seasons from these rows and written into
-`config/pricer.toml` before the holdout is opened. Nothing is chosen yet.
+`config/pricer.toml` before the holdout is opened.
+
+## The rule locked on 2026-12-21
+
+The development run is `edges_20261220T103501`: 2023-10-24 to 2025-04-13, 2,460 games on 323
+dates, the three cutoffs at 2,000 simulated games each, 268.0 minutes. Its bets are in
+`backtests/edges/bets-2023-10-24-to-2025-04-13-20261220T103501.parquet` under `data/dev`. The
+numbers here are Liam's, from that run's rows and from cuts of its file of bets by season, book
+and the model's gap, which the command doesn't print. They were not worked out again for this
+record. CLV is closing line value and ROI the profit of a flat stake, each a share of the stake.
+
+**What the run found**
+
+- **The rule as it was fails part 1.** The flagged props have a CLV of -1.22%, and the flagged game
+  lines -1.10% with an ROI of -5.06% over 4,853 bets. The model's own chance is too sure of
+  itself. It is not empty: pulled toward the market by the blend, the props make money in both
+  seasons, at each cutoff and at each book.
+- **Props on the blend, 2024-25, all three cutoffs**, the blend 3 points over the break-even and
+  the model's gap at most 0.30: 17,257 bets, about 35 a day at each cutoff, CLV +1.87%, ROI +3.73%.
+- **The strictest cut**, 2024-25, morning and afternoon alone, prices off the market left out:
+  7,514 bets, CLV +0.78%, ROI +5.01%.
+- **By book**, the blend 3 points over, CLV and ROI: DraftKings +1.38% and +10.3%, FanDuel +1.53%
+  and +2.8%, BetRivers +1.76% and +4.6%, BetMGM +0.41% and +5.2%, BallyBet +2.61% and +2.2%, Hard
+  Rock +1.27% and +8.6%.
+- **More than shopping for a price.** Of the props where a book's price at the market's own line
+  beats the market's chance by a point or more, the ones the model is against have a CLV of +1.21%
+  and an ROI of -4.34% in 2023-24, and +1.03% and -0.83% in 2024-25. The ones the model is for
+  have +1.74% and +1.88%, and +1.64% and +2.99%.
+- **Game lines have no edge at stage 2**, as above. They stay unflagged until stage 3.
+- **Two holds earn their place.** One-sided markets have an ROI of -21.8% to -24.7%, and thin
+  markets a CLV and an ROI below zero at each cutoff.
+
+**The rules it was chosen among**, standard props, 2024-25, the sides `_usable` keeps:
+
+| Rule | Bets (a day at each cutoff) | CLV | ROI | CLV, on the market | ROI, on the market |
+| --- | --- | --- | --- | --- | --- |
+| Blend 2 points over, gap at most 0.30 | 36,044 (73.7) | +1.09% | +2.58% | +0.44% | +2.81% |
+| Blend 3 points over, gap at most 0.25 | 16,411 (33.6) | +2.02% | +3.38% | +0.92% | +3.57% |
+| **Blend 3 points over, gap at most 0.30** | **17,257 (35.3)** | **+1.87%** | **+3.73%** | **+0.77%** | **+4.20%** |
+| Blend 3 points over, no limit | 17,930 (36.7) | +1.75% | +3.50% | +0.66% | +3.74% |
+
+By the model's own gap over the market, among the bets with the blend 3 points over:
+
+| Model's chance less the market's | Bets, both seasons | CLV, both | ROI, both | ROI, 2024-25 |
+| --- | --- | --- | --- | --- |
+| 0.08 to 0.15 | 7,688 | +1.48% | +6.38% | +5.67% |
+| 0.15 to 0.25 | 7,628 | +0.07% | +7.43% | +5.14% |
+| 0.25 to 0.35 | 2,563 | -1.01% | +10.23% | +8.03% |
+| Over 0.35 | 735 | -1.44% | +7.66% | -9.25% |
+
+**The rule**
+
+- **A market with a blend weight is flagged on the blend at the line of the best price.** The
+  blend there is of the model's chance at that line and the market's moved to it by the model's own
+  difference between the two lines (`swish.pricer.blend.blend_at`), the number the `blend_by_`
+  rows were scored on. A side is flagged when it beats the best price's break-even by `flag_edge`,
+  3 points, and by more than `flag_sampling_errors`, 3, of its sampling error, and nothing holds it.
+- **The blend's sampling error is taken as its weight times the model's.** In log odds the blend
+  moves by exactly its weight times what the model moves. As a chance that is the weight times a
+  ratio near one where the two chances are near each other, and the flag doesn't need better: at
+  the most weight, 0.30, and 2,000 simulated games three of them are a point, so the 3 points
+  decide.
+- **`props.large_gap` is 0.30, from 0.08.** The hold is still read on the model's own edge at the
+  market's line. With 0.16 to 0.20 of the weight on the model, a blend 3 points over a break-even
+  needs the model 20 to 25 points from the market, so 0.08 held back almost every bet the blend
+  would flag at the market's own price. The bands up to 0.30 make money, and over 0.35 they lost
+  9.25% in 2024-25: a model that far from the market is more often wrong about the player than
+  right about the price. `game_lines.large_gap` stays 0.08, and holds nothing while no game line
+  has a weight.
+- **A market with no blend weight is never flagged.** That is every game line and every alternate
+  line today, and it is `no_edge` whatever the model says. This is the rule itself and not a
+  setting: the way to flag a market is to give it a weight from the market weight test, which is
+  the evidence a flag should stand on. `is_off_market` is still marked for every market, so a game
+  line's off-market price can be shown.
+- **Every hold is kept**, in the same order: one-sided, thin, unconfirmed starters, a moved market,
+  a large gap.
+- **In a run made from here on, `rule=flagged` is `rule=blend_by_3_unheld`**, bet for bet, among
+  the props, and no game line or alternate line is flagged. A test holds the two together, and a
+  week of development dates shows it in a couple of minutes.
+
+**What to remember when the season held back is read**
+
+- **The weights were fitted on the seasons the rule was chosen on.** `[blend]` is from 2023-24 and
+  2024-25, so 2025-26 will show less.
+- **The close leans.** Over all pre-tip standard props the overs closed about 1.17 points above
+  what they won and the unders about 1.50 below, and a double-double's yes about 1.90 above. The
+  rule makes money on both sides all the same: overs +5% to +12% ROI, unders +8% to +13%.
+- **Every pre-tip run of the development seasons had its starters.** All 2,460 games have
+  confirmed lineups stamped 20 minutes before the tip, filled in afterward, so no pre-tip run was
+  held as `starters_unconfirmed`, and a pre-tip run knew what a live one may not. The morning and
+  afternoon runs never saw those lineups and are positive without them.
+- **The prices are the best of nine books with no limits.** What can be staked will make less than
+  a flat stake at the best price did.
+
+**The live test counts from the day after the rule is deployed** (`live_test_from`, under "Live
+scoring"), so that part 3 is of this rule alone.
+
+**The season held back** is run once, on this rule, after a week of development dates confirms
+it: `swish backtest edges --from 2025-10-21 --to 2026-04-12 --holdout --workers 4`. It passes when
+the flagged props, as one group, have a CLV above zero in at least 95% of the resamples of dates,
+and the bets on the market hold up beside them. No threshold is tuned on what it shows.
 
 ## Live scoring
 
@@ -217,6 +322,15 @@ The rule to keep is chosen on the development seasons from these rows and writte
   `backtests/live/`. **`live` is every day so far as one**, joined from the days' files: its flagged
   bets are the third part of the edge confirmation test, and the command says how many of the 200 it
   has.
+- **The bets of the days before `live_test_from` are left out of `live`** (2026-12-21). A live
+  bet's status is the one stored when it was priced, so a day priced before the locked rule was
+  deployed has the old rule's flags: the model's own chance, game lines among them, the rule that
+  failed part 1. The first morning's scoring reaches three days back, and without this those days
+  would be the first of the 200. `live_test_from` in `config/pricer.toml` is the first day whose
+  morning runs the live copy priced with the rule deployed: 2026-12-22 if it is deployed on the
+  21st, and to be moved if it is deployed later or the rule changes again. The earlier days are
+  still scored by themselves, and their projections count toward `live`, since no rule touches
+  those.
 
 ## The tables
 
@@ -261,20 +375,29 @@ within 10 minutes after that close. A close that is late by the real tip too is 
   with no value resampled, a pass on one date, the thin close taken first, the off-market rule's
   missing mask, the share won's count, and a far line read as impossible.
 - The late close, lifted and left alone.
+- The locked rule (2026-12-21): a prop flagged on the blend and not on the model's own chance, at
+  the margin's edge; the blend at the best price's line where it differs from the market's; the
+  sampling error scaled by the weight; a market with no weight never flagged and still marked off
+  the market; the large gap at 8, 20 and 30 points; and the flags of a priced run equal to the
+  `blend_by_3_unheld` row, with no game line, alternate line or unweighted prop among them; and
+  the bets of a live day before `live_test_from` left out of every day as one, by `score_to_date`
+  and through the command.
 
 The replay has not played a real game at stage 2 here: no database with real seasons was at hand.
 
 ## Still to do
 
-- **Run it on 2023-24 and 2024-25**, in dev, after `swish db migrate` and `swish db copy`:
-  `swish backtest edges --from 2023-10-24 --to 2025-04-13 --workers 4`. `--every 5` first gives a
-  look in about a fifth of the time. How long the whole run takes is not measured: step P6's pass
-  played one cutoff at 500 games in 140.7 minutes with 4 workers, and this plays three at 2,000.
-- **Choose the rule and lock it**, from the rows of the ways of choosing bets, then run the holdout
-  once with `--holdout`.
-- **See how many pre-tip runs the history can confirm starters for.** If few, the pre-tip flags of
-  the development seasons are all under `starters_unconfirmed`, and the test of that cutoff rests on
-  the holds-lifted row and on the live runs.
+- **Run it on 2023-24 and 2024-25.** Done on 2026-12-20: `edges_20261220T103501`, 268.0 minutes
+  with 4 workers.
+- **Choose the rule and lock it.** Done on 2026-12-21, above.
+- **Run the holdout once with `--holdout`**, after a week of development dates on the locked rule
+  (`swish backtest edges --from 2025-03-01 --to 2025-03-07 --no-record`).
+- **See how many pre-tip runs the history can confirm starters for.** Done on 2026-12-20: all of
+  them, from lineups filled in afterward, so the development seasons say nothing of what the hold
+  costs. That rests on the live runs.
+- **The blend at the best price's line is not stored.** output.market_edges has the blend at the
+  market's line, and whatever shows a flagged bet has to work the other out with `blend_at`, as
+  the backtest does. A column would save that.
 - **The residual audit**, step 6 of the chain.
 - **Live coverage from the kept simulated games**, for the statistics with few values.
 - **Alternate spreads and totals** are not collected. With them a moved game line could be read from

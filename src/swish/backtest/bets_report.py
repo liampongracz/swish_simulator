@@ -44,7 +44,7 @@ LEAST_DATES = 10
 
 _GROUP_WORDS = {GAME_LINES: "game lines", PROPS: "props, as one group", ALTERNATES: "alternate lines"}
 _RULE_WORDS = {
-    "flagged": "flagged (the model's own chance)",
+    "flagged": "flagged (the pricer's rule)",
     "candidates": "flagged, with the holds lifted",
     "blend_above_break_even": "blend above the break-even",
     "blend_by_1": "blend above it by 1 point",

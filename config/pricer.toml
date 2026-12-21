@@ -28,6 +28,15 @@ stand_in_minutes = 15
 # simulations when a book posts it.
 line_range = 6.0
 
+# The first day whose live flags were made by the flag rule and the thresholds as they are below.
+# `swish backtest live` scores every live day so far as one, which is the third part of the edge
+# confirmation test, and leaves the bets of the days before this one out of it: they were flagged by
+# another rule. Each day is still scored by itself. Set it to the first day whose morning runs were
+# priced by the live copy with the rule deployed, and move it whenever the rule or a threshold changes.
+# The rule locked on 2026-12-21 (docs/decisions/2026-12-20-closing-line-value.md) counts from the day
+# after it is deployed.
+live_test_from = 2026-12-22
+
 # Two peaks: a player's statistic is marked when one uncertain teammate's availability moves its
 # average by more than this many of its standard deviations. A teammate is uncertain when he is in
 # uniform in more than uncertain_from and less than uncertain_to of the simulated games, and each
@@ -44,10 +53,12 @@ bimodal_min_games = 100
 #   vig_method            proportional or power: the market probability a moneyline's edge is measured
 #                         against. Spreads and totals are always priced in proportion. Power since
 #                         build step P5 (docs/decisions/2026-12-16-the-pricer.md)
-#   flag_edge             a bet is flagged when the model's chance beats the best price's break-even
-#                         by this much
-#   flag_sampling_errors  and by more than this many sampling errors of the model's chance
-#   large_gap             an edge above this holds the flag back
+#   flag_edge             a bet is flagged when the blend of model and market at the best price's
+#                         line beats the price's break-even by this much. A market with no weight
+#                         under [blend] has no blend, and is never flagged
+#   flag_sampling_errors  and by more than this many sampling errors of the blend: the model's
+#                         chance's, times the market's blend weight
+#   large_gap             the model's own edge at the market's line above this holds the flag back
 #   off_market_gap        a best price this much better than the market is marked off-market
 #   moved_prob            the market has moved when its probability has moved more than this since
 #                         the snapshot the run was priced against
@@ -66,20 +77,25 @@ moved_line = 2.0
 
 # The thresholds of the player props, the design's own copy. Books charge more on props, and a prop
 # has moved when its line has changed by a point or more. Both vig methods are stored for every prop.
+# The large gap was 0.08 until 2026-12-21. With a weight near 0.2 on the model, a blend 3 points over
+# a break-even needs the model about 20 to 25 points from the market, so 0.08 held back almost every
+# bet the blend would flag at the market's own price. On the 2023-25 run of `swish backtest edges`
+# the bets with a gap up to 0.30 made money and those above 0.35 lost it in 2024-25
+# (docs/decisions/2026-12-20-closing-line-value.md).
 [props]
 max_vig = 0.15
 min_books = 3
 vig_method = "proportional"
 flag_edge = 0.03
 flag_sampling_errors = 3.0
-large_gap = 0.08
+large_gap = 0.30
 off_market_gap = 0.03
 moved_prob = 0.03
 moved_line = 1.0
 
 # The blend's weight on the model for each market key: logit(blend) = w * logit(model) + (1 - w) *
-# logit(market). A market without a weight gets no blend, and flags always come from the model's own
-# chance. The weights come from the backtest's market weight test (`swish backtest simulator`
+# logit(market). A market without a weight gets no blend, and so no flag: the flag is read on the
+# blend. The weights come from the backtest's market weight test (`swish backtest simulator`
 # prints them). Build step P6 fitted these on 2023-24 and 2024-25 at --sims 500, and set only the
 # markets whose model weight was clearly above zero (docs/decisions/2026-12-16-the-pricer.md). The
 # alternate lines have none: the test reads only the standard line.

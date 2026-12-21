@@ -15,17 +15,25 @@ For each side of each market line in a snapshot's consensus:
 - **Off the market.** The best price is marked when its break-even is more than ``off_market_gap``
   below the market probability, moved to the best price's line by the model's own difference
   between the two lines. Such a price is usually stale or a mistake.
-- **Flag.** The model's chance at the best line, given no push, beats the price's break-even by at
-  least ``flag_edge`` and by more than ``flag_sampling_errors`` of its sampling error.
+- **Flag.** The blend of model and market at the best line (``swish.pricer.blend.blend_at``)
+  beats the price's break-even by at least ``flag_edge`` and by more than ``flag_sampling_errors``
+  of its sampling error. The blend moves by about its weight times what the model's chance moves,
+  so its sampling error is taken as the weight times the model's. A market with no blend weight in
+  ``config/pricer.toml``, which is every game line and alternate line today, is never flagged: the
+  closing line value test of 2026-12-20 found no edge in the model's own chance there
+  (docs/decisions/2026-12-20-closing-line-value.md).
 - **Status.** A pricing kept for scoring alone is ``scoring_only``, and a one-sided line
   ``one_sided``, whatever the numbers. Otherwise a side that would be flagged is held back, first
   match winning, as ``thin_market`` (too few books at the line), ``starters_unconfirmed`` (a
   pre-tip run whose starters weren't confirmed by its cutoff), ``market_moved`` (the market has
-  moved since the snapshot the run was priced against) or ``large_gap`` (an edge above
-  ``large_gap``), and is ``flagged`` when nothing holds it. A side that wouldn't be is ``no_edge``.
+  moved since the snapshot the run was priced against) or ``large_gap`` (the model's own edge at
+  the market's line is above ``large_gap``), and is ``flagged`` when nothing holds it. A side that
+  wouldn't be is ``no_edge``.
   So the backtest can report closing line value by status and see whether a hold costs good bets.
-- **Blend.** With a weight for the market in ``config/pricer.toml``, the two chances blended in log
-  odds (``swish.pricer.blend``). The flag never reads it.
+- **Blend.** With a weight for the market in ``config/pricer.toml``, the two chances at the
+  market's line blended in log odds (``swish.pricer.blend``). It is what is stored; the flag reads
+  the blend at the best line, which is the same number where the best price is at the market's
+  line.
 
 The model is anything with ``shares`` (``swish.pricer.model.Priced``), so the market can be priced
 against itself.
@@ -35,7 +43,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 from swish.common import PricerSettings
-from swish.pricer.blend import blend
+from swish.pricer.blend import blend, blend_at
 from swish.pricer.consensus import Book, ConsensusRow, Quote, rules_of
 from swish.pricer.model import Priced
 from swish.pricer.settle import Market, Shares
@@ -225,18 +233,19 @@ def compare(
         best = _best(
             model, market, row, by_market.get((row.snapshot_id, row.market_key, row.player_id), []), books
         )
+        weight = config.blend.get(row.market_key)
         candidate, off_market = False, False
         best_prob = se = None
         if best is not None:
             best_prob, se = best.shares.no_push, best.shares.sampling_error
             assert best_prob is not None
-            gap = best_prob - 1 / best.price
-            candidate = gap >= rules.flag_edge - 1e-12 and (
-                se is None or gap > rules.flag_sampling_errors * se
-            )
             moved_market = market_prob + (best_prob - model_prob)
             off_market = moved_market - 1 / best.price > rules.off_market_gap
-        weight = config.blend.get(row.market_key)
+            if weight is not None:
+                gap = blend_at(best_prob, model_prob, market_prob, weight) - 1 / best.price
+                candidate = gap >= rules.flag_edge - 1e-12 and (
+                    se is None or gap > rules.flag_sampling_errors * weight * se
+                )
         edges.append(
             Edge(
                 snapshot_id=row.snapshot_id,

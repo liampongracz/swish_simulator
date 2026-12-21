@@ -11,18 +11,18 @@ import pytest
 
 from swish.backtest import cli as backtest_cli
 from swish.backtest import edges
-from swish.backtest.bets import SAME_LINE, VOID, Around, kin_of, scored, table_of
+from swish.backtest.bets import PROPS, RULES, SAME_LINE, VOID, Around, kin_of, scored, table_of
 from swish.backtest.bets_report import report_lines
 from swish.backtest.edges import Replayed, bets_of_run, joined_replays, walk_edges
 from swish.backtest.errors import BacktestError
-from swish.common import Paths
+from swish.common import Paths, PricerSettings, PricingRules
 from swish.db import visit
 from swish.features import read_registry
 from swish.pricer import store
-from swish.pricer.compare import FLAGGED, STARTERS_UNCONFIRMED
+from swish.pricer.compare import FLAGGED, LARGE_GAP, STARTERS_UNCONFIRMED
 from swish.pricer.model import Model
 from swish.pricer.price import build_consensus, price_reference
-from swish.simulator import Run
+from swish.simulator import Run, files
 from swish.simulator.rates import stand_in
 from tests.backtest.test_baseline import run
 from tests.features.helpers import add_box_line, add_game, eastern, repo_registry
@@ -32,11 +32,15 @@ from tests.pricer.helpers import (
     AWAY_TEAM,
     BOOKS,
     CONFIG,
+    CUTOFF,
     GAME_ID,
     HOME_PLAYERS,
     HOME_TEAM,
     MARKETS,
+    MODEL_ALONE,
+    US_BOOKS,
     played,
+    two_sided,
     write_snapshot,
 )
 from tests.pricer.test_price import game_lines, props, record_of, setup
@@ -90,16 +94,65 @@ def test_a_runs_bets_are_its_edges_at_the_snapshots_that_decide_its_flags(tmp_pa
     assert any("no close" in line for line in lines)
 
 
+def test_the_flagged_bets_are_the_blend_by_three_points_with_the_holds_kept(tmp_path: Path) -> None:
+    paths = seeded_database(tmp_path)
+    sims = played(400)
+    record = files.read_record(files.keep(paths, sims, record_of(sims, run_type="backtest")))
+    model = Model(sims)
+    # Points and rebounds have a blend weight, and assists, the alternate points and the game
+    # lines have none. Each player's lines are a few points off the model's, by his place.
+    config = PricerSettings(
+        props=PricingRules(max_vig=0.15, moved_line=1.0, large_gap=0.30),
+        blend={"player_points": 0.2, "player_rebounds": 0.3},
+    )
+    prices = []
+    for place, player_id in enumerate(HOME_PLAYERS[:5] + AWAY_PLAYERS[:5]):
+        for market in ("player_points", "player_rebounds", "player_assists"):
+            fair = model.fair(MARKETS[market], player_id)
+            if fair is not None:
+                line = max(0.5, fair + place - 4)
+                prices.extend(two_sided(market, line, -115, -105, US_BOOKS[:5], player_id=player_id))
+        prices.extend(two_sided("player_points_alternate", 2.5, 150, -190, US_BOOKS[:3], player_id=player_id))
+    at = CUTOFF + timedelta(minutes=15)
+    with visit(paths) as db:
+        lines = [replace(one, snapshot_id=1) for one in game_lines(model, 5.0)]
+        write_snapshot(db, 1, lines, at, label="afternoon")
+        write_snapshot(db, 2, [replace(one, snapshot_id=2) for one in prices], at, "props", "afternoon")
+        reference = price_reference(db, config, sims, record)
+    bets = bets_of_run(DAY, GAME_ID, "afternoon", reference, config)
+    kin = kin_of(MARKETS)
+    table = table_of(
+        [scored(bet, {}, None, MARKETS, kin, Around([]), config) for bet in bets], MARKETS, BOOKS
+    )
+
+    flagged = RULES["flagged"](table)
+    assert flagged.sum() >= 2
+    assert (flagged == RULES["blend_by_3_unheld"](table)).all()
+    # Some of them are over the old limit of 8 points on the model's own edge, and under the new.
+    assert {bet.status for bet in bets} >= {FLAGGED, LARGE_GAP, "no_edge"}
+    assert any(bet.status == FLAGGED and bet.model_prob - bet.market_prob > 0.08 for bet in bets)
+    # Nothing without a blend weight is flagged or held, however far the model is from it: the
+    # spread is five points off the model's.
+    weighted = set(config.blend)
+    assert {bet.status for bet in bets if bet.market_key not in weighted} == {"no_edge"}
+    assert {bet.market_key for bet in bets if bet.market_key not in weighted} >= {
+        "spreads", "player_assists", "player_points_alternate",
+    }  # fmt: skip
+    assert not (flagged & ~table.group(PROPS)).any()
+
+
 def test_a_pre_tip_runs_bets_say_its_starters_werent_confirmed(tmp_path: Path) -> None:
     paths = seeded_database(tmp_path)
     sims = played(400)
     record = setup(paths, sims, record_of(sims, "pre_tip", "backtest"))
+    # Priced on the model alone, so there are sides that would be flagged to hold back.
     with visit(paths) as db:
-        reference = price_reference(db, CONFIG, sims, record)
-    bets = bets_of_run(DAY, GAME_ID, "pre_tip", reference, CONFIG)
+        reference = price_reference(db, MODEL_ALONE, sims, record)
+    bets = bets_of_run(DAY, GAME_ID, "pre_tip", reference, MODEL_ALONE)
 
     assert bets and all(bet.starters_unconfirmed for bet in bets)
     assert FLAGGED not in {bet.status for bet in bets}
+    assert STARTERS_UNCONFIRMED in {bet.status for bet in bets}
     assert {bet.status for bet in bets} <= {STARTERS_UNCONFIRMED, "no_edge", "thin_market", "one_sided"}
 
 
@@ -144,13 +197,17 @@ def test_a_replay_of_dates_with_no_game_plays_none(paths: Paths) -> None:
         "Replayed 0 games on 0 dates, 2024-11-01 to 2024-11-03, at the morning, afternoon, pre_tip cutoffs, "
         "2,000 times each at stage 2"
     )
-    # A flag needs the gap above 3 points and 3 sampling errors, which --sims decides.
+    # A flag needs the blend above the break-even by 3 points and by 3 of its sampling errors. The
+    # blend's are at most 0.30 of the model's 1.1 points, so the 3 points decide.
     assert (
-        "a prop is flagged from 3.4% above the break-even, where a live run's 10,000 flag from 3.0%" in shown
+        "a chance near even has a sampling error of 1.1%, and its blend with the market at most 0.30" in shown
+    )
+    assert (
+        "a prop is flagged from 3.0% above the break-even, where a live run's 10,000 flag from 3.0%" in shown
     )
     assert "No side had a price on offer, so there is no bet to score." in shown
     few = run("backtest", "edges", *dates, "--sims", "500", "--run", "pre_tip,morning", "--no-record", code=1)
-    assert "at the morning, pre_tip cutoffs, 500 times each" in few and "flagged from 6.7% above" in few
+    assert "at the morning, pre_tip cutoffs, 500 times each" in few and "flagged from 3.0% above" in few
     # With workers the dates are cut into pieces, and no game makes no piece.
     assert "Replayed 0 games on 0 dates" in run(
         "backtest", "edges", *dates, "--workers", "2", "--no-record", code=1

@@ -31,8 +31,8 @@ milliseconds. `price.py` and `store.py` are the only files that read or write ta
 | `milestones.py` | `milestones_of` says which simulated games each player reaches a double-double and a triple-double in, two or three of his points, rebounds, assists, steals and blocks at 10 or more, and `milestone_chances` gives each player's chance of each over the simulated games he entered. |
 | `summarize.py` | Part 1: each player's, team's and the game's projections (mean, standard deviation, percentiles, chance of playing, two peaks) and the priced lines to store. |
 | `consensus.py` | Part 2: cleans a snapshot's prices with a report of what was dropped and why, takes the vig off in proportion and by the power method, picks the market's line, and takes the weighted median across books into `ConsensusRow`s. |
-| `compare.py` | Part 3: the edge, the best price at any line, off-market prices, the flag, the status and the blend, for each side of each line. |
-| `blend.py` | The log-odds blend, the weight with the lowest log loss, and the market weight test. |
+| `compare.py` | Part 3: the edge, the best price at any line, off-market prices, the blend, the flag read on the blend at the best price's line, and the status, for each side of each line. A market with no blend weight is never flagged. |
+| `blend.py` | The log-odds blend, the blend at another line than the market's (`blend_at`), the weight with the lowest log loss, and the market weight test. |
 | `checks.py` | The pricer's sanity checks: shares that sum to one and mirror, lines in order, percentiles in order, the margin and the moneyline agreeing, team points from player points, and devigged chances that sum to one. |
 | `price.py` | Runs the three parts for a run (`price_run`), for a stored run again (`reprice`), and for every new snapshot (`update`), and builds market.consensus (`build_consensus`). `price_reference` runs part 3 against the snapshots that decide a run's flags with nothing written, which the backtest replays past cutoffs with, and `reference_snapshots` names those snapshots for a stored run. |
 | `store.py` and `queries.py` | What the pricer reads and writes. |

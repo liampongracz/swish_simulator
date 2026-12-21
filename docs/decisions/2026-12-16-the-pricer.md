@@ -113,7 +113,10 @@ backtest `swish.backtest.market`, `swish.backtest.gate` and `swish.backtest.mark
 - **Off the market** means the best price's break-even is more than 3 points below the market's
   chance moved to the best price's line by the model's own difference between the two lines.
 - **The flag** is the design's: the model's chance at the best line, given no push, beats the
-  break-even by 3 points or more and by more than 3 of its sampling errors.
+  break-even by 3 points or more and by more than 3 of its sampling errors. Changed on 2026-12-21:
+  the flag is read on the blend at the best line, a market with no blend weight is never flagged,
+  and the props' large gap is 30 points
+  ([closing line value](2026-12-20-closing-line-value.md), "The rule locked on 2026-12-21").
 - **Statuses.** A pricing for scoring alone is `scoring_only`, and a one-sided line `one_sided`,
   whatever the numbers. Otherwise a side that would be flagged is held back, first match winning, as
   `thin_market`, `starters_unconfirmed`, `market_moved` or `large_gap` (an edge above 8 points), and
@@ -154,7 +157,8 @@ the three seasons' 388,526 snapshots, about 7 minutes, can be stopped and taken 
 
 `logit(blend) = w * logit(model) + (1 - w) * logit(market)`, with `w` by market key in the
 `[blend]` table of `config/pricer.toml`, stored as `blend_prob` beside the model's chance and never
-in its place. Flags always come from the model's own chance. The design asks for weights fitted by
+in its place. Flags came from the model's own chance until 2026-12-21, and from the blend since
+([closing line value](2026-12-20-closing-line-value.md)). The design asks for weights fitted by
 the market weight test, and two development seasons give a rough estimate at best, so a market
 gets a weight only once the test says the model's weight is clearly above zero. Thirteen prop
 markets passed (see "The blend, on real seasons" below).
@@ -306,5 +310,7 @@ blend is the weight on the model, from 0 to 1, whose blend has the lowest log lo
   of them clearly: steals, turnovers, blocks-steals, threes, points, rebounds and assists. The
   signal doesn't come only from the confirmed starters at tip.
 - **What it changes.** Only the stored `blend_prob` of those markets' standard lines. No flag reads
-  it. The alternate lines get no blend, as the test scores only the standard line. These weights
+  it (until 2026-12-21, when the flag was moved onto the blend and these weights became the list of
+  markets that can be flagged). The alternate lines get no blend, as the test scores only the
+  standard line. These weights
   are frozen before the one look at the 2025-26 holdout, and nothing is tuned on that result.

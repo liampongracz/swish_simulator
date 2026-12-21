@@ -1,5 +1,6 @@
 """The swish pricer commands, on a made-up run kept in its folder."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -10,9 +11,10 @@ from swish.common import Paths, SwishError
 from swish.common.jobs import collecting_report
 from swish.db import visit
 from swish.pricer.checks import PricingCheck
+from swish.pricer.model import Model
 from tests.helpers import seeded_database
-from tests.pricer.helpers import played
-from tests.pricer.test_price import record_of, setup
+from tests.pricer.helpers import HOME_PLAYERS, MARKETS, US_BOOKS, played, two_sided, write_snapshot
+from tests.pricer.test_price import LATER, record_of, setup
 
 
 @pytest.fixture
@@ -39,8 +41,20 @@ def test_a_kept_run_is_priced_and_priced_again(paths: Paths) -> None:
     assert "scoring only" in lines[1]
     # By its folder too, with the posted lines alone.
     assert run("pricer", "price", str(folder), "--only-posted").startswith(f"Run {record.run_id}: ")
+    # An hour on the spread has moved five points. A game line has no blend weight in
+    # config/pricer.toml, so it is never flagged and nothing is there to hold back.
     lines = run("pricer", "reprice", record.run_id, "--snapshot", "4").splitlines()
-    assert lines[1].startswith("  Snapshot 4: ") and "market moved" in lines[1]
+    assert lines[1] == "  Snapshot 4: 6 no edge."
+    # A prop has one. A player's points line eight points over the model's makes its under a bet
+    # on the blend, and the move since the run's snapshot holds it back.
+    model = Model(sims)
+    fair = model.fair(MARKETS["player_points"], HOME_PLAYERS[0])
+    assert fair is not None
+    moved = two_sided("player_points", fair + 8.0, -115, -105, US_BOOKS[:5], player_id=HOME_PLAYERS[0])
+    with visit(paths) as db:
+        write_snapshot(db, 5, [replace(one, snapshot_id=5) for one in moved], LATER, "props")
+    lines = run("pricer", "reprice", record.run_id, "--snapshot", "5").splitlines()
+    assert lines[1].startswith("  Snapshot 5: ") and "market moved" in lines[1]
     assert "There is no run nope" in run("pricer", "reprice", "nope", code=1)
     assert "There is no run nope kept" in run("pricer", "price", "nope", code=1)
 
