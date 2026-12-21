@@ -32,12 +32,12 @@ from tests.helpers import seeded_database
 from tests.pricer.helpers import (
     AWAY_PLAYERS,
     AWAY_TEAM,
-    CONFIG,
     CUTOFF,
     GAME_ID,
     HOME_PLAYERS,
     HOME_TEAM,
     MARKETS,
+    MODEL_ALONE,
     US_BOOKS,
     played,
     price,
@@ -133,7 +133,7 @@ def test_a_run_is_priced_against_its_snapshots_and_written(tmp_path: Path) -> No
     sims = played(400)
     record = setup(paths, sims, record_of(sims))
     with visit(paths) as db:
-        priced = price_run(db, paths, CONFIG, sims, record, NOW, "abc123")
+        priced = price_run(db, paths, MODEL_ALONE, sims, record, NOW, "abc123")
         assert priced.failed == [] and priced.projections > 0 and priced.lines > 0
         # The cutoff's snapshot is for comparison, and the one 15 minutes later decides the flags.
         assert set(priced.edges) == {1, 2, 3}
@@ -171,7 +171,7 @@ def test_a_stored_run_is_priced_again_from_its_files_without_the_simulator(
     sims = played(400)
     record = setup(paths, sims, record_of(sims))
     with visit(paths) as db:
-        price_run(db, paths, CONFIG, sims, record, NOW)
+        price_run(db, paths, MODEL_ALONE, sims, record, NOW)
     first = edges_of(paths, record.run_id)
 
     def refused(*_: object, **__: object) -> None:
@@ -180,7 +180,7 @@ def test_a_stored_run_is_priced_again_from_its_files_without_the_simulator(
     monkeypatch.setattr("swish.simulator.run.simulate", refused)
     monkeypatch.setattr("swish.simulator.loop.play", refused)
     with visit(paths) as db:
-        priced = reprice(db, paths, CONFIG, record.run_id, [4], NOW + timedelta(minutes=5))
+        priced = reprice(db, paths, MODEL_ALONE, record.run_id, [4], NOW + timedelta(minutes=5))
     later = [row for row in edges_of(paths, record.run_id) if row[0] == 4]
     statuses = {(row[1], row[3]): row[10] for row in later}
     # The spread moved five points since the run's snapshot. The model favors the side that got the
@@ -196,7 +196,7 @@ def test_a_stored_run_is_priced_again_from_its_files_without_the_simulator(
     # Same run, same snapshot, same answer.
     assert [row for row in edges_of(paths, record.run_id) if row[0] != 4] == first
     with visit(paths) as db:
-        reprice(db, paths, CONFIG, record.run_id, [2, 3], NOW)
+        reprice(db, paths, MODEL_ALONE, record.run_id, [2, 3], NOW)
     assert [row for row in edges_of(paths, record.run_id) if row[0] != 4] == first
 
 
@@ -205,12 +205,12 @@ def test_a_new_snapshot_is_read_and_the_newest_live_run_priced_against_it(tmp_pa
     sims = played(400)
     record = setup(paths, sims, record_of(sims))
     with visit(paths) as db:
-        price_run(db, paths, CONFIG, sims, record, NOW)
-        done = update(db, paths, CONFIG, CUTOFF - timedelta(days=1), NOW)
+        price_run(db, paths, MODEL_ALONE, sims, record, NOW)
+        done = update(db, paths, MODEL_ALONE, CUTOFF - timedelta(days=1), NOW)
     assert done.snapshots == 1 and [one.run_id for one in done.priced] == [record.run_id]
     with visit(paths) as db:
         assert store.priced_snapshots(db, record.run_id) == {1, 2, 3, 4}
-        again = update(db, paths, CONFIG, CUTOFF - timedelta(days=1), NOW)
+        again = update(db, paths, MODEL_ALONE, CUTOFF - timedelta(days=1), NOW)
     assert again.snapshots == 0 and again.priced == []
 
 
@@ -219,19 +219,19 @@ def test_a_snapshot_with_no_market_to_price_is_read_once_and_prices_nothing(tmp_
     sims = played(400)
     record = setup(paths, sims, record_of(sims))
     with visit(paths) as db:
-        price_run(db, paths, CONFIG, sims, record, NOW)
+        price_run(db, paths, MODEL_ALONE, sims, record, NOW)
         # First baskets alone, which the pricer doesn't price.
         first_baskets = [price(book, "player_first_basket", "yes", None, 900, player_id=101, snapshot_id=5)
                          for book in US_BOOKS[:3]]  # fmt: skip
         write_snapshot(db, 5, first_baskets, LATER, "props")
-        done = update(db, paths, CONFIG, CUTOFF - timedelta(days=1), NOW)
+        done = update(db, paths, MODEL_ALONE, CUTOFF - timedelta(days=1), NOW)
         assert done.snapshots == 2 and store.priced_snapshots(db, record.run_id) == {1, 2, 3, 4}
         reads = db.execute(
             "SELECT snapshot_id, consensus_rows FROM market.consensus_reads ORDER BY 1"
         ).fetchall()
         assert reads[-1] == (5, 0)
         # The minute after, there is nothing new to read.
-        again = update(db, paths, CONFIG, CUTOFF - timedelta(days=1), NOW)
+        again = update(db, paths, MODEL_ALONE, CUTOFF - timedelta(days=1), NOW)
     assert again.snapshots == 0 and again.priced == []
 
 
@@ -249,12 +249,12 @@ def test_the_latest_edges_show_each_market_from_the_newest_snapshot_that_priced_
             """,
             [GAME_ID, CUTOFF.date(), HOME_TEAM, AWAY_TEAM, CUTOFF, CUTOFF],
         )
-        price_run(db, paths, CONFIG, sims, record, NOW)
+        price_run(db, paths, MODEL_ALONE, sims, record, NOW)
         # A later call of the same pull of props, with points alone.
         everyone = props(Model(sims), HOME_PLAYERS[:5] + AWAY_PLAYERS[:5])
         points = [replace(one, snapshot_id=5) for one in everyone if one.market_key == "player_points"]
         write_snapshot(db, 5, points, LATER, "props")
-        update(db, paths, CONFIG, CUTOFF - timedelta(days=1), NOW)
+        update(db, paths, MODEL_ALONE, CUTOFF - timedelta(days=1), NOW)
         shown = db.execute(
             "SELECT market_key, list(DISTINCT snapshot_id) FROM api.latest_edges WHERE game_id = ? "
             "GROUP BY ALL",
@@ -284,7 +284,7 @@ def test_a_pricing_that_fails_its_checks_writes_nothing_of_the_market_either(
 
     monkeypatch.setattr("swish.pricer.price.check_projections", broken)
     with visit(paths) as db:
-        priced = price_run(db, paths, CONFIG, sims, record, NOW)
+        priced = price_run(db, paths, MODEL_ALONE, sims, record, NOW)
         counts = db.execute(
             "SELECT (SELECT count(*) FROM market.consensus), (SELECT count(*) FROM market.consensus_reads)"
         ).fetchone()
@@ -298,12 +298,12 @@ def test_a_news_run_is_priced_against_the_newest_snapshots_at_its_cutoff(tmp_pat
     news = replace(record_of(sims, label=None), cutoff_at=CUTOFF + timedelta(minutes=20))
     record = setup(paths, sims, news)
     with visit(paths) as db:
-        priced = price_run(db, paths, CONFIG, sims, record, NOW)
+        priced = price_run(db, paths, MODEL_ALONE, sims, record, NOW)
     # The newest game lines and props at its cutoff, both from 15 minutes after the afternoon's.
     assert set(priced.edges) == {2, 3}
     assert SCORING_ONLY not in priced.edges[2] and SCORING_ONLY not in priced.edges[3]
     with visit(paths) as db:
-        later = reprice(db, paths, CONFIG, record.run_id, [4], NOW)
+        later = reprice(db, paths, MODEL_ALONE, record.run_id, [4], NOW)
     # Priced again an hour on, it sees the spread move since snapshot 2.
     assert later.edges[4][MARKET_MOVED] >= 1
 
@@ -317,10 +317,10 @@ def test_a_what_if_run_is_priced_against_the_snapshots_of_the_run_it_is_compared
     )
     kept = files.read_record(files.keep(paths, sims, what_if))
     with visit(paths) as db:
-        first = price_run(db, paths, CONFIG, sims, base, NOW)
+        first = price_run(db, paths, MODEL_ALONE, sims, base, NOW)
         # The run it is compared with is priced again an hour on.
-        since = update(db, paths, CONFIG, CUTOFF - timedelta(days=1), NOW).priced[0]
-        second = price_run(db, paths, CONFIG, sims, kept, NOW)
+        since = update(db, paths, MODEL_ALONE, CUTOFF - timedelta(days=1), NOW).priced[0]
+        second = price_run(db, paths, MODEL_ALONE, sims, kept, NOW)
     assert set(second.edges) == {1, 2, 3, 4}
     assert second.edges == {**first.edges, **since.edges}
 
@@ -343,8 +343,8 @@ def test_a_lagged_run_flags_nothing_before_its_lag_is_up_and_takes_the_next_pull
         write_snapshot(db, 2, lines_at(2, model, 5.0), CUTOFF + timedelta(minutes=5))
         write_snapshot(db, 3, lines_at(3, model), CUTOFF + timedelta(minutes=20))
         write_snapshot(db, 4, lines_at(4, model, 5.0), CUTOFF + timedelta(minutes=35))
-        priced = price_run(db, paths, CONFIG, sims, record, NOW)
-        done = update(db, paths, CONFIG, CUTOFF - timedelta(days=1), NOW)
+        priced = price_run(db, paths, MODEL_ALONE, sims, record, NOW)
+        done = update(db, paths, MODEL_ALONE, CUTOFF - timedelta(days=1), NOW)
     # The first pull after the pricing time decides the flags.
     assert set(priced.edges) == {1, 3} and SCORING_ONLY not in priced.edges[3]
     later = done.priced[0].edges
@@ -369,13 +369,13 @@ def test_a_scored_run_a_news_run_has_overtaken_is_still_priced_at_its_pricing_ti
     model = Model(sims)
     with visit(paths) as db:
         write_snapshot(db, 1, lines_at(1, model), CUTOFF, label="afternoon")
-        price_run(db, paths, CONFIG, sims, scored, NOW)
-        price_run(db, paths, CONFIG, sims, news, NOW)
+        price_run(db, paths, MODEL_ALONE, sims, scored, NOW)
+        price_run(db, paths, MODEL_ALONE, sims, news, NOW)
         # The pull made for the afternoon run's pricing time, and one an hour after its cutoff.
         write_snapshot(db, 2, lines_at(2, model), CUTOFF + timedelta(minutes=15), label="afternoon")
         write_snapshot(db, 3, lines_at(3, model, 5.0), LATER)
-        done = update(db, paths, CONFIG, CUTOFF - timedelta(days=1), NOW)
-        again = update(db, paths, CONFIG, CUTOFF - timedelta(days=1), NOW)
+        done = update(db, paths, MODEL_ALONE, CUTOFF - timedelta(days=1), NOW)
+        again = update(db, paths, MODEL_ALONE, CUTOFF - timedelta(days=1), NOW)
     priced = {one.run_id: one.edges for one in done.priced}
     # The newest run is priced against both. The scored run takes the one that decides its flags.
     assert set(priced[news.run_id]) == {2, 3}
@@ -405,8 +405,8 @@ def test_a_run_with_no_props_pulled_near_its_pricing_time_never_takes_another_cu
         write_snapshot(db, 2, lines_at(2, model), CUTOFF + timedelta(minutes=15), label=label)
         later = [replace(one, snapshot_id=3) for one in props(model, HOME_PLAYERS[:5] + AWAY_PLAYERS[:5])]
         write_snapshot(db, 3, later, CUTOFF + props_after, "props")
-        priced = price_run(db, paths, CONFIG, sims, record, NOW)
-        done = update(db, paths, CONFIG, CUTOFF - timedelta(days=1), NOW)
+        priced = price_run(db, paths, MODEL_ALONE, sims, record, NOW)
+        done = update(db, paths, MODEL_ALONE, CUTOFF - timedelta(days=1), NOW)
     assert set(priced.edges) == {1, 2}
     # Priced when the later pull comes in, its props are for scoring alone.
     assert set(done.priced[0].edges) == {3} and set(done.priced[0].edges[3]) == {SCORING_ONLY}
@@ -421,8 +421,8 @@ def test_without_a_pull_to_decide_its_flags_a_market_set_is_priced_for_scoring_a
         write_snapshot(db, 1, lines_at(1, model), CUTOFF, label="afternoon")
         # The pulls at 15 and 30 minutes after the cutoff were both missed.
         write_snapshot(db, 2, lines_at(2, model, 5.0), CUTOFF + timedelta(minutes=45))
-        priced = price_run(db, paths, CONFIG, sims, record, NOW)
-        done = update(db, paths, CONFIG, CUTOFF - timedelta(days=1), NOW)
+        priced = price_run(db, paths, MODEL_ALONE, sims, record, NOW)
+        done = update(db, paths, MODEL_ALONE, CUTOFF - timedelta(days=1), NOW)
     assert set(priced.edges) == {1}
     # With nothing to tell whether the market has moved since the pricing time, nothing is flagged.
     assert set(done.priced[0].edges[2]) == {SCORING_ONLY}
@@ -440,7 +440,7 @@ def test_a_pull_fetched_late_still_decides_the_flags(tmp_path: Path) -> None:
         write_snapshot(
             db, 2, lines_at(2, model), reference, label="afternoon", taken_after=timedelta(minutes=6)
         )
-        priced = price_run(db, paths, CONFIG, sims, record, NOW)
+        priced = price_run(db, paths, MODEL_ALONE, sims, record, NOW)
     assert set(priced.edges) == {1, 2} and SCORING_ONLY not in priced.edges[2]
 
 
@@ -449,10 +449,10 @@ def test_a_live_run_flags_nothing_from_a_close(tmp_path: Path) -> None:
     sims = played(400)
     record = setup(paths, sims, record_of(sims))
     with visit(paths) as db:
-        price_run(db, paths, CONFIG, sims, record, NOW)
+        price_run(db, paths, MODEL_ALONE, sims, record, NOW)
         # A close bought back the morning after, five points off the run's spread.
         write_snapshot(db, 5, lines_at(5, Model(sims), 5.0), LATER + timedelta(minutes=30), label="closing")
-        done = update(db, paths, CONFIG, CUTOFF - timedelta(days=1), NOW)
+        done = update(db, paths, MODEL_ALONE, CUTOFF - timedelta(days=1), NOW)
     assert set(done.priced[0].edges[5]) == {SCORING_ONLY}
 
 
@@ -467,8 +467,8 @@ def test_a_what_if_run_is_held_as_the_run_it_is_compared_with_is(tmp_path: Path)
     with visit(paths) as db:
         # No starters confirmed, and a spread five points off the model's.
         write_snapshot(db, 1, lines_at(1, Model(sims), 5.0), CUTOFF, label="pre_tip")
-        first = price_run(db, paths, CONFIG, sims, base, NOW)
-        second = price_run(db, paths, CONFIG, sims, kept, NOW)
+        first = price_run(db, paths, MODEL_ALONE, sims, base, NOW)
+        second = price_run(db, paths, MODEL_ALONE, sims, kept, NOW)
     assert first.edges[1][STARTERS_UNCONFIRMED] >= 1
     assert second.edges == first.edges
 
@@ -478,7 +478,7 @@ def test_a_stage_1_run_flags_no_prop(tmp_path: Path) -> None:
     sims = stage_one(2000)
     record = setup(paths, sims, record_of(sims))
     with visit(paths) as db:
-        priced = price_run(db, paths, CONFIG, sims, record, NOW)
+        priced = price_run(db, paths, MODEL_ALONE, sims, record, NOW)
         statuses = db.execute(
             "SELECT DISTINCT status FROM output.market_edges WHERE snapshot_id = 3 AND run_id = ?",
             [record.run_id],
@@ -494,7 +494,7 @@ def test_a_backtest_run_is_scored_against_the_close_and_flags_nothing_from_it(tm
         write_snapshot(
             db, 5, [replace(one, snapshot_id=5) for one in game_lines(Model(sims))], LATER, label="closing"
         )
-        priced = price_run(db, paths, CONFIG, sims, record, NOW)
+        priced = price_run(db, paths, MODEL_ALONE, sims, record, NOW)
     # A pre-tip run is priced at its cutoff, and takes no props pull made after it, as there is no time
     # left before the tip; and against the close for scoring alone.
     assert set(priced.edges) == {1, 5}
@@ -511,11 +511,11 @@ def test_a_game_is_priced_again_in_under_a_second(tmp_path: Path) -> None:
     with visit(paths) as db:
         many = [replace(one, snapshot_id=6) for one in props(model, HOME_PLAYERS + AWAY_PLAYERS)]
         write_snapshot(db, 6, many, LATER, "props")
-        build_consensus(db, [6], store.market_data(db), CONFIG, None)
-        price_run(db, paths, CONFIG, sims, record, NOW)
+        build_consensus(db, [6], store.market_data(db), MODEL_ALONE, None)
+        price_run(db, paths, MODEL_ALONE, sims, record, NOW)
     with visit(paths) as db:
         began = time.perf_counter()
-        priced = reprice(db, paths, CONFIG, record.run_id, [4, 6], NOW)
+        priced = reprice(db, paths, MODEL_ALONE, record.run_id, [4, 6], NOW)
         took = time.perf_counter() - began
     assert sum(priced.edges[6].values()) > 150
     assert took < 1.0, f"Pricing a game again took {took:.2f} seconds."
@@ -527,10 +527,10 @@ def test_a_run_is_set_beside_the_snapshots_that_decide_its_flags_with_nothing_wr
     sims = played(400)
     record = setup(paths, sims, record_of(sims, run_type="backtest"))
     with visit(paths) as db:
-        reference = price_reference(db, CONFIG, sims, record)
+        reference = price_reference(db, MODEL_ALONE, sims, record)
         # The pulls made 15 minutes after the cutoff: the game lines and the props. Not the cutoff's
         # own snapshot, and not the one an hour later.
-        assert reference.snapshot_ids == [2, 3] == reference_snapshots(db, record, CONFIG)
+        assert reference.snapshot_ids == [2, 3] == reference_snapshots(db, record, MODEL_ALONE)
         assert {edge.snapshot_id for edge in reference.edges} == {2, 3}
         assert {row.snapshot_id for row in reference.rows} == {2, 3}
         assert SCORING_ONLY not in {edge.status for edge in reference.edges}
@@ -539,7 +539,7 @@ def test_a_run_is_set_beside_the_snapshots_that_decide_its_flags_with_nothing_wr
         for table in ("output.projection_runs", "market.consensus", "output.market_edges"):
             assert db.execute(f"SELECT count(*) FROM {table}").fetchall() == [(0,)], table
         # They are the edges a priced run stores against those snapshots.
-        price_run(db, paths, CONFIG, sims, replace(record, run_type="live"), NOW)
+        price_run(db, paths, MODEL_ALONE, sims, replace(record, run_type="live"), NOW)
     stored = [row for row in edges_of(paths, record.run_id) if row[0] in (2, 3)]
     assert [
         (edge.snapshot_id, edge.market_key, edge.player_id, edge.outcome, edge.line, edge.status)
@@ -563,7 +563,7 @@ def test_a_pre_tip_run_is_set_beside_the_pull_made_for_its_cutoff_and_held_witho
     sims = played(400)
     record = setup(paths, sims, record_of(sims, "pre_tip", "backtest"))
     with visit(paths) as db:
-        reference = price_reference(db, CONFIG, sims, record)
+        reference = price_reference(db, MODEL_ALONE, sims, record)
     # No pull is waited for before the tip, and the props pulled 15 minutes on are another run's.
     assert reference.snapshot_ids == [1]
     assert reference.starters_unconfirmed

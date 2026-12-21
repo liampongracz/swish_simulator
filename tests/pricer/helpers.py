@@ -51,6 +51,10 @@ BOOKS = {
 }
 # The nine US books, all bettable, in the seed file's order.
 US_BOOKS = tuple(key for key, book in BOOKS.items() if book.is_bettable)
+# Settings whose blend of every market is the model alone, a weight of 1. A flag is read on the
+# blend, and a market with no weight has none, so these show the flag and what holds it back on
+# the model's own numbers.
+MODEL_ALONE = PricerSettings(blend=dict.fromkeys(MARKETS, 1.0))
 
 
 def built(

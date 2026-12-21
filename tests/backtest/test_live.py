@@ -26,7 +26,8 @@ from swish.backtest.record import (
     relative,
     write_rows,
 )
-from swish.common import Paths
+from swish.common import Paths, Settings
+from swish.common.settings import load_settings
 from swish.db import visit
 from swish.pricer.model import Model
 from swish.pricer.price import price_run
@@ -341,6 +342,27 @@ def test_a_day_with_projections_and_no_bet_still_counts_and_leaves_no_old_file(p
     assert score_to_date(paths, NOW) == (None, [])
 
 
+def test_the_bets_of_days_before_the_rule_are_left_out_of_every_day_as_one(paths: Paths) -> None:
+    live_game(paths, played(400))
+    day = score_day(paths, DAY, CONFIG, Around([]), NOW)
+    assert day.table is not None and len(day.table)
+
+    # Counted from its own day, the day's bets are in.
+    table, scores = score_to_date(paths, NOW, bets_from=DAY)
+    assert table is not None and len(table) == len(day.table)
+    assert any(score.segment.startswith("cutoff=") for score in scores)
+
+    # Counted from the day after, they are another rule's. Its projections still count, and the
+    # day keeps its own row and file.
+    table, scores = score_to_date(paths, NOW, bets_from=DAY + timedelta(days=1))
+    assert table is None
+    assert {score.metric for score in scores} == {"mae", "bias", "coverage_50", "coverage_80"}
+    assert day.file is not None and day.file.is_file()
+    assert stored(paths, "SELECT count(*) FROM output.backtest_runs WHERE backtest_run_id <> ?", LIVE_ID) == [
+        (1,)
+    ]
+
+
 def test_a_range_with_no_width_isnt_counted_and_an_end_is_half_in() -> None:
     # Nine games in ten without a block: every stored percentile is 0, and the range is a point.
     assert np.isnan(live._inside(0.0, 0.0, 0.0)) and np.isnan(live._inside(1.0, 0.0, 0.0))
@@ -350,15 +372,35 @@ def test_a_range_with_no_width_isnt_counted_and_an_end_is_half_in() -> None:
     assert live._inside(3.0, 0.0, 2.0) == 0.0
 
 
-def test_the_morning_command_scores_the_last_days_and_every_day_so_far(paths: Paths) -> None:
+def test_the_morning_command_scores_the_last_days_and_every_day_so_far(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
     live_game(paths, played(400))
+    # The settings count the live test from a day after this game's: the day is scored, and its
+    # bets are left out of every day as one.
+    assert load_settings(paths).pricer.live_test_from == date(2026, 12, 22)
+    lines = run("backtest", "live", "2025-11-21", "--days", "2").splitlines()
+    assert lines[1].startswith("2025-11-20: 1 games. Runs scored: 0 morning, 1 afternoon, 0 pre_tip. ")
+    assert not any(line.startswith("Every live day") for line in lines)
+    assert stored(
+        paths, "SELECT DISTINCT metric FROM output.backtest_scores WHERE backtest_run_id = 'live' ORDER BY 1"
+    ) == [("bias",), ("coverage_50",), ("coverage_80",), ("mae",)]
+
+    # Counted from the game's own day, they are in.
+    def counted_from_the_day(paths: Paths) -> Settings:
+        read = load_settings(paths)
+        pricer = read.pricer.model_copy(update={"live_test_from": DAY})
+        changed: Settings = read.model_copy(update={"pricer": pricer})
+        return changed
+
+    monkeypatch.setattr("swish.common.runtime.load_settings", counted_from_the_day)
     shown = run("backtest", "live", "2025-11-21", "--days", "2")
 
     lines = shown.splitlines()
     assert lines[0] == "2025-11-19: no game with a live run at a cutoff."
     assert lines[1].startswith("2025-11-20: 1 games. Runs scored: 0 morning, 1 afternoon, 0 pre_tip. ")
     assert "  1 games had no morning run." in lines and "  1 games had no pre_tip run." in lines
-    assert "Every live day so far:" in lines
+    assert "Every live day from 2025-11-20, the first flagged by the rule in config/pricer.toml:" in lines
     assert any(line.startswith("The edge confirmation test, part 3, live:") for line in lines)
     assert sorted(stored(paths, "SELECT backtest_run_id FROM output.backtest_runs")) == [
         ("live",),

@@ -42,7 +42,7 @@ import numpy as np
 from swish.backtest.scoring import RANGE, RESAMPLES, SEED
 from swish.common import PricerSettings
 from swish.common.runs import RUNS
-from swish.pricer.blend import EDGE, blend
+from swish.pricer.blend import blend_at
 from swish.pricer.compare import (
     FLAGGED,
     HELD,
@@ -215,8 +215,9 @@ def bet_of(
     nothing could have acted on, and a side no bettable book priced.
 
     The blend is stored at the market's line, and the price taken can be at another. The blend at
-    the line taken is of the model's chance there and the market's moved there by the model's own
-    difference between the two lines, as the pricer moves it for its off-market mark."""
+    the line taken is the one the pricer's flag reads (``swish.pricer.blend.blend_at``): of the
+    model's chance there and the market's moved there by the model's own difference between the two
+    lines."""
     if (
         edge.status == SCORING_ONLY
         or edge.best_book_key is None
@@ -227,8 +228,7 @@ def bet_of(
     weight = config.blend.get(edge.market_key)
     blended = None
     if weight is not None:
-        moved = edge.market_prob + (edge.best_model_prob - edge.model_prob)
-        blended = blend(edge.best_model_prob, min(max(moved, EDGE), 1 - EDGE), weight)
+        blended = blend_at(edge.best_model_prob, edge.model_prob, edge.market_prob, weight)
     return Bet(
         game_date=game_date,
         game_id=game_id,
@@ -862,14 +862,17 @@ def _off_market_agreed(table: Table) -> np.ndarray:
 
 
 RULES: dict[str, Callable[[Table], np.ndarray]] = {
-    # The pricer's rule: the model's own chance beats the best price's break-even by the flag's
-    # margin and its sampling error, and nothing holds it back.
+    # The pricer's rule, as it stood when the run was priced. Since 2026-12-21 that is the blend
+    # at the line taken beating the best price's break-even by the flag's margin and its sampling
+    # error, with nothing holding it back, in the markets with a blend weight. Before, it was the
+    # model's own chance, in every market.
     "flagged": _flagged,
     # The same without the holds: every side that would be flagged.
     "candidates": _candidates,
     # The blend of model and market beats the best price's break-even, by nothing and by one, two
     # and three points. Only the markets with a blend weight have one. These are the blend as it
-    # is: no margin for the simulated games' sampling error, and no hold on a large gap. The blend
+    # is: no margin for the simulated games' sampling error, and no hold on a large gap. They are
+    # the margins the flag's own was chosen among, and stay to show what the others would do. The blend
     # moves by its weight times what the model's chance moves, so at a weight of 0.2 and 2,000
     # simulated games its sampling error is about a quarter of a point: the row at the break-even
     # itself bets on that noise, and is there as the floor the others are read against.

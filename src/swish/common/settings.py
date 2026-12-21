@@ -10,6 +10,7 @@ model stops the program when it starts, so a typing mistake fails at once and no
 """
 
 import tomllib
+from datetime import date
 from pathlib import Path
 from typing import Annotated, Any, Literal, get_args, overload
 
@@ -644,11 +645,12 @@ class PricingRules(SettingsModel):
     # in proportion. Build step P5 chose power for the moneylines, in config/pricer.toml; the props
     # keep proportional.
     vig_method: VigMethod = "proportional"
-    # A bet is flagged when the model's chance beats the best price's break-even by this much, and
-    # by more than this many sampling errors of the model's chance.
+    # A bet is flagged when the blend of model and market at the best price's line beats the
+    # price's break-even by this much, and by more than this many sampling errors of the blend: the
+    # model's chance's, times the market's blend weight. A market with no blend weight isn't flagged.
     flag_edge: Annotated[float, Field(gt=0, lt=1)] = 0.03
     flag_sampling_errors: Annotated[float, Field(ge=0)] = 3.0
-    # An edge above this holds the flag back as large_gap.
+    # The model's own edge at the market's line above this holds the flag back as large_gap.
     large_gap: Annotated[float, Field(gt=0, lt=1)] = 0.08
     # A best price this much better than the market is marked off-market.
     off_market_gap: Annotated[float, Field(gt=0, lt=1)] = 0.03
@@ -683,10 +685,15 @@ class PricerSettings(SettingsModel):
     uncertain_from: _Share = 0.05
     uncertain_to: _Share = 0.95
     bimodal_min_games: Annotated[int, Field(ge=1)] = 100
+    # The first day whose live flags were made by the rule and the thresholds as they are now. The
+    # bets of the live days before it are another rule's, and are left out of every live day
+    # scored as one. Without it every live day counts.
+    live_test_from: date | None = None
     game_lines: PricingRules = PricingRules(max_vig=0.12)
-    props: PricingRules = PricingRules(max_vig=0.15, moved_line=1.0)
+    props: PricingRules = PricingRules(max_vig=0.15, moved_line=1.0, large_gap=0.30)
     # The blend's weight on the model, by market key: logit(blend) = w * logit(model) + (1 - w) *
-    # logit(market). A market without one has no blend. The backtest's market weight test fits them.
+    # logit(market). A market without one has no blend, and no flag. The backtest's market weight
+    # test fits them.
     blend: dict[Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]*$")], _Share] = {}
 
     @model_validator(mode="after")
