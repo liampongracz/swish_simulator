@@ -3,10 +3,13 @@ close games and everything stage 2 was held to, and the walk that collects them.
 
 from dataclasses import replace
 from datetime import date, timedelta
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
 
+from swish.backtest import simulator
 from swish.backtest.cli import _gate, _switches_of
 from swish.backtest.errors import BacktestError
 from swish.backtest.fourth_quarter import (
@@ -31,13 +34,17 @@ from swish.backtest.stage3_gate import (
     stage3_gate_of,
     stage_2_settings,
 )
+from swish.db import visit
+from swish.features import Context
 from swish.pricer.settle import Market
 from swish.simulator import RunSettings, simulate
 from swish.simulator.output import Simulations
 from swish.simulator.rates import stand_in
 from swish.simulator.record import FEATURE_SWITCHES, FLOW, MATCHUPS, SPACING, STAGE3_LAYERS, SWITCHES
 from swish.simulator.rotation import AWAY, HOME
-from tests.simulator.helpers import CONFIG, STAGE_3_VALUES, stage_2_context
+from tests.backtest.test_baseline import run
+from tests.helpers import seeded_database
+from tests.simulator.helpers import CONFIG, STAGE_3_VALUES, by_start, season, stage_2_context
 
 DAY = date(2025, 1, 2)
 STATS = ("points", "rebounds", "assists", "threes", "steals", "blocks", "turnovers")
@@ -234,3 +241,54 @@ def test_stage_3_offers_its_layers_and_stage_2s_features_to_the_backward_pass() 
         _switches_of("flow", True, CONFIG)
     with pytest.raises(BacktestError, match="names matchups, which the settings or the loop leave off"):
         _switches_of("matchups,flow", True, CONFIG, 3)
+
+
+@pytest.mark.slow
+def test_the_command_plays_a_season_at_stage_3_and_prints_the_gate_and_the_backward_pass(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Five made-up games walked as the sign-off walks a season's, from the command to the file it
+    writes. Only the feature builder and the league's rates are stand-ins."""
+    paths = seeded_database(home)
+    real = season(paths, 5)
+    with visit(paths) as db:
+        # They were written as games of the season held back.
+        db.execute(
+            "UPDATE core.games SET season = 2024, game_date = DATE '2024-11-04', "
+            "tip_at = TIMESTAMPTZ '2024-11-04 19:30-05:00'"
+        )
+        for game, (game_id,) in enumerate(
+            db.execute("SELECT game_id FROM core.games ORDER BY game_id").fetchall()
+        ):
+            for team in (HOME, AWAY):
+                db.execute(
+                    "UPDATE core.team_games SET period_points = ? WHERE game_id = ? AND is_home = ?",
+                    [real.periods[game, team, : 4 + real.overtimes[game]].tolist(), game_id, team == HOME],
+                )
+    made = stage_2_context(*STAGE_3_VALUES)
+
+    def context_from(known: Any, registry: Any, game_id: str, *, stage: int) -> Context:
+        assert stage == 3
+        return replace(made, stage=3, game=replace(made.game, game_id=game_id))
+
+    monkeypatch.setattr(simulator, "context_from", context_from)
+    monkeypatch.setattr(simulator, "count_rates", lambda db, season: by_start())
+    run("db", "copy")
+    asked = ("--stage", "3", "--from", "2024-11-04", "--to", "2024-11-04", "--sims", "40", "--pilot", "40")
+    shown = run("backtest", "simulator", *asked, "--switch", "flow,held_subs")
+    lines = [line.strip() for line in shown.splitlines()]
+    assert "Played 5 games on 1 dates, 2024-11-04 to 2024-11-04, 40 times each at stage 3" in shown
+    assert "Every run check passed." in lines
+    # The switches played are the only ones with a column.
+    heads = [line.split() for line in lines if line.startswith("All in")]
+    assert heads == [["All", "in", "No", "held", "subs", "No", "flow"]] * 2
+    assert "The stage 3 gate: stage 3 beats stage 2" in shown
+    [total] = [line for line in lines if "total: CRPS better than stage 2" in line]
+    [close] = [line for line in lines if "close 4th quarters: CRPS better" in line]
+    after_three = real.periods[:, :, :3].sum(axis=2)
+    assert (np.abs(after_three[:, HOME] - after_three[:, AWAY]) <= 8).any()
+    assert "against" in total and "against" in close
+    for switch in ("No held subs (held_subs)", "No flow (flow)"):
+        assert switch in lines
+    assert sum(line.startswith("every 4th") for line in lines) == 2
+    assert "team-games-stage-3-2024-11-04-to-2024-11-04-pre_tip.csv" in shown

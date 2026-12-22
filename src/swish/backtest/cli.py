@@ -4617,7 +4617,9 @@ def simulator_command(
             templates = f"{np.mean(alone):>11.2f}" if alone else f"{'':>11}"
             typer.echo(f"  {words:<58}{np.mean(real):>9.2f}{templates}{np.mean(drawn):>11.2f}")
     words_of = event_words(config_used, stage)
-    if any(walked.without_minutes[event] for event in words_of):
+    # Only the switches the walk played have a column.
+    shown_of = {event: words for event, words in words_of.items() if walked.without_minutes[event]}
+    if shown_of:
         typer.echo("")
         typer.echo(
             "Step S3, what the game state and each of the game's events do: the same games played with\n"
@@ -4626,16 +4628,16 @@ def simulator_command(
             "the reconciliation stay on in each and are fitted again to it, so a column shows what a\n"
             "switch does once they have made up what they can of it, not all it does alone."
         )
-        typer.echo(f"  {'':<58}{'All in':>9}" + "".join(f"{words_of[event]:>14}" for event in words_of))
+        typer.echo(f"  {'':<58}{'All in':>9}" + "".join(f"{shown_of[event]:>14}" for event in shown_of))
         for at, (_, words) in enumerate(MINUTE_BANDS):
             row = f"  {'minutes, stage 1 ' + words:<58}{held[band == at, 2].mean():>9.2f}"
-            for event in words_of:
+            for event in shown_of:
                 one = np.asarray(walked.without_minutes[event], dtype=float).reshape(-1, 2)
                 mine = one[np.searchsorted(edges, one[:, 0], side="right") - 1 == at, 1]
                 row += f"{mine.mean():>14.2f}" if len(mine) else f"{'':>14}"
             typer.echo(row)
         row = f"  {'minutes apart from stage 1, either way':<58}{apart.mean():>9.2f}"
-        for event in words_of:
+        for event in shown_of:
             one = np.asarray(walked.without_minutes[event], dtype=float).reshape(-1, 2)
             row += f"{np.abs(one[:, 1] - one[:, 0]).mean():>14.2f}" if len(one) else f"{'':>14}"
         typer.echo(row)
@@ -4643,7 +4645,7 @@ def simulator_command(
             simulated_now = walked.realism[name][1]
             if simulated_now:
                 row = f"  {words:<58}{np.mean(simulated_now):>9.2f}"
-                for event in words_of:
+                for event in shown_of:
                     figures = walked.without_realism[event][name]
                     row += f"{np.mean(figures):>14.2f}" if figures else f"{'':>14}"
                 typer.echo(row)
@@ -4658,7 +4660,7 @@ def simulator_command(
         ):
             if now:
                 row = f"  {words:<58}{format(float(np.mean(now)), shown):>9}"
-                for event in words_of:
+                for event in shown_of:
                     figures = without[event]
                     row += f"{format(float(np.mean(figures)), shown):>14}" if figures else f"{'':>14}"
                 typer.echo(row)

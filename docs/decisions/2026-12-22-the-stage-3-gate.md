@@ -8,7 +8,8 @@ in close games, with no stage 2 score getting worse".
 and the sign-off come once parts 4.2 to 4.4 are scored, and their numbers go here.
 
 The code is `swish.backtest.stage3_gate`, `swish.backtest.fourth_quarter` and
-`swish.backtest.simulator`, and the tests are in `tests/backtest/test_stage3_gate.py`.
+`swish.backtest.simulator`, and the tests are in `tests/backtest/test_stage3_gate.py`. One of them, a
+slow one, plays the whole command over five made-up games, from the walk to the file it writes.
 
 ## What is played
 
