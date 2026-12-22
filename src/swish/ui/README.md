@@ -23,16 +23,24 @@ Afterwards the pages ask for the command to be stopped and started again.
 | `app.py` | What Streamlit runs, on every click: the frame around every page, and then the page. |
 | `views/` | The pages, one file each. A page asks for stored rows and shows them, and has no SQL. |
 | `chrome.py` | The frame: the day in the address, the health light, the asleep banner, the look for a deploy, and `ask`, which gets a page its data and says on the page when the data is old. |
+| `address.py` | What the address says of the page beside the day: the game, the run, the player and the statistic. |
 | `queries.py` | Every query, as plain functions that take an open connection and give back rows. The only SQL in the UI. |
 | `data.py` | How a query reaches the database: `live_query` makes a short visit and keeps the answer for 30 seconds, `history_query` reads the working copy. |
 | `disk.py` | What the system's own files say of its health: `read_disk_health`. |
+| `sim_charts.py` | The simulated games of one player or one game, read from a run's files, and the charts of them and of the odds. |
+| `bets.py` | How a bet and its price are named, and which bets are at the user's own sportsbooks. |
 | `format.py` | How times, chances, lines and prices are written, and what each color means. |
 
 ## The pages
 
 | Page | Answers |
 | --- | --- |
+| Slate | What is on today, where the model and the market differ, what is flagged at my sportsbooks and what changed. The app opens here |
+| Game | One game and one of its runs: the markets, the simulated box score, how any player's statistic is spread with the market's line on it, the odds through the day and who plays |
 | Health | What ran, what failed and what waits for a person |
+
+`/game?date=2026-12-21&game=0022600401&run=…&player=1628369&stat=points` opens the Game page as it was
+left. Without a run it shows the newest that passed its checks.
 
 ## Rules
 
@@ -40,6 +48,12 @@ Afterwards the pages ask for the command to be stopped and started again.
 - **One visit a page.** Give a page one query function that asks for all it shows, and call it with
   `chrome.ask`. A page waits 5 seconds for the database at most, and then shows the last answer there was
   with its time.
+- **A click that is kept goes in the address**, through `address.py`, so that a page can be bookmarked and
+  linked to.
+- **A run is shown at the newest odds a flag can stand on.** Once a game has started its run is priced
+  against the close too, for scoring alone, and a page doesn't take those odds for the ones to bet at.
+- **A run's files may be gone.** What reads them gives nothing then, and the page shows the percentiles
+  the database kept.
 - **The pages write nothing**, but for what `swish.overrides` and `swish.db.run_queue` write.
 - **A new page** is a file in `views`, a line in `app.py`, its queries in `queries.py`, and a test that
   loads it with the database empty and with something in it.

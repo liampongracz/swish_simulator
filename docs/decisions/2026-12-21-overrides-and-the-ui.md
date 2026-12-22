@@ -9,7 +9,7 @@ that can be deployed by itself. This note grows with them.
 | 3.1 | Migration 0025, a visit that gives up, one place that asks for runs, the blend at the best price, shadow runs priced | Built |
 | 3.2 | `swish.overrides`, runs asked for when an override is saved, shadow runs made and scored | Built |
 | 3.3 | The app, its query module and the Health page | Built |
-| 3.4 | The Slate and Game pages | To come |
+| 3.4 | The Slate and Game pages | Built |
 | 3.5 | The Overrides and Edges pages | To come |
 
 ## Which overrides apply
@@ -218,10 +218,42 @@ that can be deployed by itself. This note grows with them.
 - **When an alert was last seen isn't shown**: the database is only told of an alert when something else
   about it changes.
 
+## What the pages of a game show
+
+- **A run is read at the newest odds a flag can stand on**, market by market. The pricer prices a run
+  against every snapshot after it, and against the close for scoring alone. Read at the very newest, a
+  game would lose its flags at the tip and a past day would have none.
+- **A game's run is its newest live run that passed its checks**, or the one for a scored time by the
+  switch on the Slate. A newer run that failed is said beside it. A shadow run is never picked, and the
+  Game page shows one only where the address names it.
+- **The news beside an old run is the news of its cutoff**, and beside the newest run it is the news of
+  now. An old run read against tonight's injury report would look wrong when it was right.
+- **The box score opens a chart by the cell**, and the plan had a player's row and then a choice of
+  statistic. One click on a number shows how it is spread. A picker of players and of statistics does the
+  same without the table.
+- **Every statistic a book's over and under is collected on can be charted**, so field goals and free
+  throws are there beside the plan's twelve. A double-double has a chance and nothing to chart.
+- **The shares beside a chart are the pricer's.** The chart counts the simulated games itself, and a test
+  holds the counts to `output.market_projections` for every line of a run.
+- **A player's games are those he took the floor in**, as the pricer has it.
+- **The day isn't in the pages' links to each other.** It is tied to the date picker, which keeps its day
+  from page to page, and Streamlit lets nothing else write it. A game of another day says so.
+- **The Slate's changes name the players whose listing changed**, by comparing the report that asked for
+  the run with the one before it. The day's first report has none before it, so it names nobody.
+- **The flagged bets on the Slate leave out a game that has tipped**, and a day that is over shows what
+  was flagged before its tips.
+- **"Run again" can find nothing to do.** It asks for a run as news does, so where nothing has changed
+  since the last run the answer is "skipped", and the page says so.
+- **altair is a direct dependency now**, at the version Streamlit has it locked at.
+
 ## My sportsbooks
 
 - **`[ui] my_books` in the outside settings file**, since where a person has accounts is their own.
   Unset, the UI starts with DraftKings and FanDuel. An empty list means every bettable book.
+- **A best price that several books post is at mine if one of them is mine.** Books often post the same
+  line and price, and the pricer names the first of them by its letters. Going by the name alone left out
+  bets that could be made at the very same price. On the made-up game day of the tests it was 4 bets where
+  12 were right.
 
 ## Still to do
 

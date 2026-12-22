@@ -12,15 +12,41 @@ from swish.common import EASTERN, american_of
 
 MODEL_BLUE = "#2563eb"
 MARKET_GREY = "#8a8f98"
+# The words on a chart, which read on a light and on a dark page.
+INK = "#757b87"
 GREEN, AMBER, RED = "#16a34a", "#d97706", "#dc2626"
 
 # What Streamlit calls the three colors that say how something stands.
 BADGE = {"green": "green", "amber": "orange", "red": "red"}
 # The color of each word a status column can hold. A word that isn't here has none.
 _STATUS_COLOR = {
-    **dict.fromkeys(("ok", "success", "done", "unchanged"), GREEN),
+    **dict.fromkeys(("ok", "success", "done", "unchanged", "probable", "available", "Flagged"), GREEN),
     **dict.fromkeys(("warn", "morning", "partial", "waiting", "running", "missed", "unavailable"), AMBER),
-    **dict.fromkeys(("fail", "failed", "now", "timed_out", "not being started"), RED),
+    **dict.fromkeys(("doubtful", "questionable"), AMBER),
+    **dict.fromkeys(("fail", "failed", "now", "timed_out", "not being started", "out"), RED),
+}
+
+# Each statistic of a player's by its name in output.projections: as a table's column has it, and in
+# full. The order is the one the pages list them in.
+STATS = {
+    "minutes": ("MIN", "Minutes"),
+    "points": ("PTS", "Points"),
+    "rebounds": ("REB", "Rebounds"),
+    "assists": ("AST", "Assists"),
+    "threes_made": ("3PM", "Threes made"),
+    "steals": ("STL", "Steals"),
+    "blocks": ("BLK", "Blocks"),
+    "turnovers": ("TOV", "Turnovers"),
+    "points_rebounds_assists": ("PRA", "Points, rebounds and assists"),
+    "points_rebounds": ("PR", "Points and rebounds"),
+    "points_assists": ("PA", "Points and assists"),
+    "rebounds_assists": ("RA", "Rebounds and assists"),
+    "blocks_steals": ("BS", "Blocks and steals"),
+    "field_goals_made": ("FGM", "Field goals made"),
+    "free_throws_made": ("FTM", "Free throws made"),
+    "free_throws_attempted": ("FTA", "Free throws attempted"),
+    "double_double": ("DD", "Double-double"),
+    "triple_double": ("TD", "Triple-double"),
 }
 
 
@@ -41,6 +67,11 @@ def clock(at: datetime, *, seconds: bool = False) -> str:
 def day_and_clock(at: datetime | None) -> str:
     """The day and the time, such as ``Mon Dec 21, 7:30 PM``. Nothing for no time."""
     return "" if at is None else f"{at.astimezone(EASTERN):%a %b %-d}, {clock(at)}"
+
+
+def moment(at: datetime, day: date) -> str:
+    """The time alone for a moment of a day, and the day before it for a moment of another."""
+    return clock(at) if at.astimezone(EASTERN).date() == day else day_and_clock(at)
 
 
 def long_day(day: date) -> str:
@@ -70,6 +101,17 @@ def percent(chance: float | None) -> str:
     return "" if chance is None else f"{100 * chance:.1f}%"
 
 
+def gain(value: float | None) -> str:
+    """What a bet is expected to earn on one unit staked, such as ``+4.2%``, or how far apart two chances
+    are."""
+    return "" if value is None else f"{100 * value:+.1f}%"
+
+
+def average(value: float | None) -> str:
+    """An average to one decimal, such as ``27.4``."""
+    return "" if value is None else f"{value:.1f}"
+
+
 def line(value: float | None, *, signed: bool = False) -> str:
     """A line to the half point, such as ``27.5``, or ``-3.5`` and ``+3.5`` for a spread."""
     if value is None:
@@ -88,6 +130,11 @@ def american(decimal: float | None) -> str:
 def count(number: int, thing: str, things: str | None = None) -> str:
     """Such as ``1 game`` and ``12 games``."""
     return f"{number:,} {thing if number == 1 else things or thing + 's'}"
+
+
+def stat(name: str) -> str:
+    """A statistic in full, such as ``Threes made``."""
+    return STATS[name][1] if name in STATS else words(name).capitalize()
 
 
 def words(key: Any) -> str:

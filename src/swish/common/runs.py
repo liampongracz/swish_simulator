@@ -35,3 +35,10 @@ def cutoff_of(run: str, game_date: date, tip_at: datetime) -> datetime:
     if run == PRE_TIP:
         return tip_at - PRE_TIP_BEFORE_TIP
     raise SwishError(f"There is no {run} run. The runs are {', '.join(RUNS)}.")
+
+
+def next_run(game_date: date, tip_at: datetime, now: datetime) -> tuple[str, datetime] | None:
+    """The next of a game's scored runs whose moment hasn't come, with that moment. None once the
+    pre-tip run's has."""
+    coming = [(run, cutoff_of(run, game_date, tip_at)) for run in RUNS]
+    return next(((run, cutoff) for run, cutoff in coming if cutoff > now), None)
