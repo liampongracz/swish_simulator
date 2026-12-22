@@ -49,7 +49,7 @@ def test_a_whole_runs_stream_is_its_own_for_each_key_and_never_a_blocks() -> Non
 def test_the_streams_keep_their_places() -> None:
     # A stream is seeded by its place in this list. Moving one changes every run ever kept, so a
     # new stream goes at the end.
-    assert seeds.STREAMS[:8] == (
+    assert seeds.STREAMS == (
         "roster",
         "budgets",
         "nights",
@@ -58,6 +58,10 @@ def test_the_streams_keep_their_places() -> None:
         "scores",
         "lines",
         "scenarios",
+        "exits",
+        "usage",
+        "boards",
+        "stage3",
     )
 
 

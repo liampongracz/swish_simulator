@@ -45,6 +45,17 @@ A player who sits or is done has his place taken by the first of his stand-ins w
 off the floor and free to play. In overtime each team plays its closing five, and a player sat for
 foul trouble late in the fourth quarter is back.
 
+**Held substitutions** (step S6). At stage 2 the five change on the half minute, whatever the ball is
+doing. At stage 3 the rules above say, at each half minute, the five a team wants, and where that
+isn't the five it has the change waits for the ball to be dead: a foul, a violation or another
+turnover nobody stole, a ball lost with nothing charged, a miss that goes out of bounds or to a team,
+or a technical foul. The ball is live after a made shot, a steal and a player's rebound. A change
+that has waited ``LONGEST_WAIT`` seconds is made on the half minute anyway, which stands in for a
+timeout. Three things don't wait: the five that starts a period, a player who would pass his minutes
+cap, for whom the coach calls time, and a player who fouls out or is sat for a foul, as the foul is
+itself a whistle. Everyone's seconds are then counted to the second he comes on and goes off, and
+each team's still add up to five players for every second played.
+
 **A chance** is drawn from one of two sets of numbers:
 
 - *The league's rates* (``swish.simulator.rates``), the same for every player: step S2's, which the
@@ -83,8 +94,9 @@ going in, what the game's pace multiplies the length of every chance by, for bot
 the game's night adds to the log odds of every attempt of both teams alike.
 
 **What is left for later steps.** Nothing else depends on the clock within a period or on the
-score: the rest is stage 3. A minutes cap entered by hand (B12) is in the budgets the templates are
-fitted to and is enforced step by step: a player who has played it is done for the night.
+score: the rest is stage 3, whose draws will come from a stream of their own. A minutes cap
+entered by hand (B12) is in the budgets the templates are fitted to and is enforced step by step:
+a player who has played it is done for the night.
 """
 
 from dataclasses import dataclass, field
@@ -164,6 +176,11 @@ _PERIOD_START, _MADE_SHOT, _DEFENSIVE_REBOUND, _LIVE_TURNOVER, _DEAD_BALL, _OFFE
 END_TYPES = ("made_fg", "missed_fg", "turnover", "free_throws", "jump_ball", "period_end")
 _MADE_FG, _MISSED_FG, _TURNOVER, _FREE_THROWS, _JUMP_BALL, _PERIOD_END = range(6)
 NOBODY = -1
+# The longest a change of the five waits for a dead ball at stage 3, in seconds, before the coach
+# calls time for it.
+LONGEST_WAIT = 60
+# In place of the second a change began to wait, where none does.
+_NOT_WAITING = -1
 # No game has gone past six overtimes. A block still playing after this many was handed rates under
 # which nobody scores, and is stopped.
 MOST_OVERTIMES = 20
@@ -289,12 +306,16 @@ class _Block:
         traced: int,
         fouls_out: bool,
         players: Players | None = None,
+        held_subs: bool = False,
+        stage3: np.random.Generator | None = None,
     ) -> None:
         places = roster.places
         self.rates, self.roster, self.games, self.players = rates, roster, games, players
         self.plan = rotation if isinstance(rotation, Plan) else None
         self.nights = rotation if isinstance(rotation, Nights) else None
         self.tip, self.floor = tip, floor
+        # The stream of every draw stage 3 adds. Held substitutions draw nothing.
+        self.stage3 = stage3
         # The box score so far, by game, team, place and statistic. A player's seconds and fouls
         # are in it.
         self.box = np.zeros((games, 2, places, len(LOOP_STATS)), dtype=COUNT)
@@ -306,6 +327,7 @@ class _Block:
             else np.broadcast_to(roster.held, (games, 2, places))
         )
         self.lineup = np.zeros((games, 2, ON_THE_FLOOR), dtype=np.intp)
+        self.started = np.zeros((games, 2, places), dtype=bool)
         self.done = np.zeros((games, 2, places), dtype=bool)
         # Who can be charged no further foul: with his sixth, or in a replay with his fifth.
         self.fouls_out = fouls_out
@@ -321,6 +343,17 @@ class _Block:
         self.emptied = np.zeros((games, 2), dtype=bool)
         self.emptied_at = np.full((games, 2), -1, dtype=np.int16)
         self.ranks = [self._ranks(team) for team in (HOME, AWAY)]
+        # Held substitutions, by game and team, in whole seconds of the period: the five a team
+        # wants, the second its change began to wait at, the second its five's time is counted to,
+        # and whether a foul in the chance just played took one of its five off. ``middle`` is the
+        # five it had at the middle of the step, which is the step's five on the half-minute grid.
+        self.held_subs = held_subs
+        self.wanted = self.lineup.copy()
+        self.waiting = np.full((games, 2), _NOT_WAITING, dtype=np.int64)
+        self.counted_to = np.zeros((games, 2), dtype=np.int64)
+        self.called_off = np.zeros((games, 2), dtype=bool)
+        self.middle = self.lineup.copy()
+        self.step_began = 0
         # The possession: who has the ball, when the chance in play started and ends, in seconds
         # of the period, whether it is the first chance of its possession, how it began and
         # whether it is in transition.
@@ -423,25 +456,17 @@ class _Block:
         before ``horn``, which is the step's end in seconds of the period. ``opens`` says that the
         step is its period's first, whose first chance starts with it."""
         self.at = step
-        on_floor = np.zeros((2, self.roster.places))
-        caps = self.nights.caps if self.nights is not None else None
-        exits = self.nights.exits if self.nights is not None else None
-        for team in (HOME, AWAY):
-            if caps is not None:
-                # A player who would pass his cap in another step is done for the night, as one who
-                # has fouled out: the steps are whole, so a cap between two of them is met short.
-                self.done[alive, team] |= self.box[alive, team, :, _SEC] + STEP_SECONDS > caps[team]
-            if exits is not None:
-                # And one who has been on the floor as long as the exit drawn for him has left.
-                self.done[alive, team] |= self.box[alive, team, :, _SEC] >= exits[alive, team]
-            self.lineup[alive, team] = self._planned(alive, team, step)
-            self._replace(alive, team, step)
-            five = self.lineup[alive, team]
-            self.box[alive[:, None], team, five, _SEC] += STEP_SECONDS
-            on_floor[team] = np.bincount(five.ravel(), minlength=self.roster.places) / self.games
-        self.on_floor.append(on_floor)
-        if self.trace is not None and step < REGULATION_STEPS:
-            self.trace.steps.append(self.lineup[: self.traced].copy())
+        if self.held_subs:
+            self._want(alive, step, int(horn) - STEP_SECONDS, opens)
+        else:
+            for team in (HOME, AWAY):
+                self._time_up(alive, team)
+                self.lineup[alive, team] = self._planned(alive, team, step)
+                self._replace(alive, team, step)
+                self.box[alive[:, None], team, self.lineup[alive, team], _SEC] += STEP_SECONDS
+        if step == 0:
+            for team in (HOME, AWAY):
+                self.started[alive[:, None], team, self.lineup[alive, team]] = True
         if opens:
             self.ends[alive] = self.lengths(alive)
         ending = alive[self.ends[alive] <= horn]
@@ -450,6 +475,17 @@ class _Block:
             self.starts[ending] = self.ends[ending]
             self.ends[ending] += self.lengths(ending)
             ending = ending[self.ends[ending] <= horn]
+        fives = self.middle if self.held_subs else self.lineup
+        self.on_floor.append(
+            np.stack(
+                [
+                    np.bincount(fives[alive, team].ravel(), minlength=self.roster.places) / self.games
+                    for team in (HOME, AWAY)
+                ]
+            )
+        )
+        if self.trace is not None and step < REGULATION_STEPS:
+            self.trace.steps.append(fives[: self.traced].copy())
 
     def end_period(self, alive: np.ndarray, seconds: float) -> None:
         """The horn. In the league's share of periods a chance is left unfinished, and it counts
@@ -474,8 +510,31 @@ class _Block:
                 rebound=nobody, rebound_player=nobody, home_five=self.lineup[cut, HOME],
                 away_five=self.lineup[cut, AWAY],
             )  # fmt: skip
+        if self.held_subs:
+            # The time of the five on the floor at the horn. The next period starts its count, and
+            # its five, afresh.
+            for team in (HOME, AWAY):
+                self._count(alive, team, int(seconds))
+            self.counted_to[alive] = 0
+            self.waiting[alive] = _NOT_WAITING
 
     # --- the rotation
+
+    def _time_up(self, alive: np.ndarray, team: int) -> np.ndarray | None:
+        """Mark who is done for the night by his time on the floor, at the start of a step. It gives
+        who would pass his minutes cap, by game and place, or None where nobody has one."""
+        caps = self.nights.caps if self.nights is not None else None
+        exits = self.nights.exits if self.nights is not None else None
+        capped: np.ndarray | None = None
+        if caps is not None:
+            # A player who would pass his cap in another step is done for the night, as one who has
+            # fouled out: the steps are whole, so a cap between two of them is met short.
+            capped = self.box[alive, team, :, _SEC] + STEP_SECONDS > caps[team]
+            self.done[alive, team] |= capped
+        if exits is not None:
+            # And one who has been on the floor as long as the exit drawn for him has left.
+            self.done[alive, team] |= self.box[alive, team, :, _SEC] >= exits[alive, team]
+        return capped
 
     def _planned(self, alive: np.ndarray, team: int, step: int) -> np.ndarray:
         """The five a team means to have on the floor at a step in each game still running: its
@@ -506,19 +565,23 @@ class _Block:
         return five
 
     def _replace(self, alive: np.ndarray, team: int, step: int) -> None:
-        """Give the place on the floor of anyone who has fouled out, or is sat for a foul, to a
-        teammate in uniform who is off the floor and free to play: the first of his stand-ins,
-        or with nothing to say who that is, whoever has played the most."""
-        five = self.lineup[alive, team]
+        """Put each team's five on the floor as ``_replaced`` has it."""
+        self.lineup[alive, team] = self._replaced(alive, team, self.lineup[alive, team], step)
+
+    def _replaced(self, alive: np.ndarray, team: int, whole: np.ndarray, step: int) -> np.ndarray:
+        """The fives in ``whole``, one for each game, with the place of anyone who has fouled out, or
+        is sat for a foul, given to a teammate in uniform who isn't in the five and is free to play:
+        the first of his stand-ins, or with nothing to say who that is, whoever has played the
+        most."""
         sat = self.sits_until[alive, team] > step
         gone = self.done[alive, team]
         each_alive = np.arange(alive.size)[:, None]
-        out = gone[each_alive, five] | sat[each_alive, five]
+        out = gone[each_alive, whole] | sat[each_alive, whole]
         rows = np.flatnonzero(out.any(axis=1))
         if not rows.size:
-            return
+            return whole
         games = alive[rows]
-        five, out, sat, gone = five[rows], out[rows], sat[rows], gone[rows]
+        five, out, sat, gone = whole[rows], out[rows], sat[rows], gone[rows]
         each = np.arange(rows.size)
         free = self.active[games, team] & ~gone & ~sat
         free[each[:, None], five] = False
@@ -536,7 +599,100 @@ class _Block:
             self.short_handed[games[out[:, spot] & ~found & gone[each, five[:, spot]]], team] = True
             five[found, spot] = best[found]
             free[each[found], best[found]] = False
-        self.lineup[games, team] = five
+        whole = whole.copy()
+        whole[rows] = five
+        return whole
+
+    # --- held substitutions
+
+    def _count(self, games: np.ndarray, team: int | np.ndarray, now: int | np.ndarray) -> None:
+        """Give a team's five in each of ``games`` its time up to ``now``, in whole seconds of the
+        period. Each second is counted from the last one counted to, so a team's add up to five
+        players for every second of the period however often its five changes."""
+        seconds = now - self.counted_to[games, team]
+        five = self.lineup[games, team]
+        self.box[games[:, None], np.reshape(team, (-1, 1)), five, _SEC] += np.reshape(seconds, (-1, 1))
+        self.counted_to[games, team] = now
+
+    def _now(self, games: np.ndarray) -> np.ndarray:
+        """The whole second nearest the end of the chance just played in each of ``games``. A chance
+        ends after the step's start, which is a whole second, and after the chance before it, so
+        this is never before the second a five's time is counted to."""
+        return np.rint(self.ends[games]).astype(np.int64)
+
+    def _want(self, alive: np.ndarray, step: int, now: int, opens: bool) -> None:
+        """The start of a step with changes held. Each team wants the five its rotation and the
+        game's events give it. It has it at once where the step opens a period, where one of the
+        five it has would pass his minutes cap, and where the change has waited its longest.
+        Otherwise a change waits for the ball to be dead."""
+        self.step_began = now
+        each = np.arange(alive.size)[:, None]
+        for team in (HOME, AWAY):
+            self._count(alive, team, now)
+            capped = self._time_up(alive, team)
+            wanted = self._replaced(alive, team, self._planned(alive, team, step), step)
+            self.wanted[alive, team] = wanted
+            if opens:
+                self._change(alive, team, now)
+                continue
+            has = self.lineup[alive, team]
+            changes = (np.sort(has, axis=1) != np.sort(wanted, axis=1)).any(axis=1)
+            waiting = self.waiting[alive, team]
+            waiting = np.where(changes, np.where(waiting == _NOT_WAITING, now, waiting), _NOT_WAITING)
+            self.waiting[alive, team] = waiting
+            due = changes & (now - waiting >= LONGEST_WAIT)
+            if capped is not None:
+                due |= changes & capped[each, has].any(axis=1)
+            self._change(alive[due], team, now)
+        self.middle[alive] = self.lineup[alive]
+
+    def _change(self, games: np.ndarray, team: int, now: int | np.ndarray) -> None:
+        """Send on the five a team wants in each of ``games``."""
+        self._count(games, team, now)
+        self.lineup[games, team] = self.wanted[games, team]
+        self.waiting[games, team] = _NOT_WAITING
+
+    def _whistle(self, games: np.ndarray) -> None:
+        """The ball is dead in each of ``games`` as its chance ends: the changes that wait are made,
+        and a player who fouled out or is sat for a foul in that chance goes off."""
+        now = self._now(games)
+        for team in (HOME, AWAY):
+            called_off = self.called_off[games, team]
+            rows = np.flatnonzero(called_off | (self.waiting[games, team] != _NOT_WAITING))
+            if not rows.size:
+                continue
+            off = np.flatnonzero(called_off)
+            if off.size:
+                again = games[off]
+                # His stand-in may be whoever has played the most, so the time is counted first.
+                self._count(again, team, now[off])
+                waits = self.waiting[again, team] != _NOT_WAITING
+                five = np.where(waits[:, None], self.wanted[again, team], self.lineup[again, team])
+                self.wanted[again, team] = self._replaced(again, team, five, self.at)
+                self.called_off[again, team] = False
+            self._change(games[rows], team, now[rows])
+            early = games[rows[now[rows] - self.step_began <= STEP_SECONDS // 2]]
+            self.middle[early, team] = self.lineup[early, team]
+
+    def _is_dead(self, chance: _Chance) -> np.ndarray:
+        """Whether the ball is dead as each chance ends, so that the five may change: a foul of any
+        kind, a turnover nobody stole, a ball lost with nothing charged, a miss that no player
+        rebounded, or a technical foul."""
+        nobodys = ~chance.his & ~chance.team_turnover
+        caught = (chance.fell == OFFENSIVE) | (chance.fell == DEFENSIVE)
+        found: np.ndarray = (
+            chance.whistled
+            | chance.another
+            | chance.own
+            | (chance.turned & ~chance.stolen)
+            | chance.team_turnover
+            | nobodys
+            | (chance.loose & ~caught)
+            | (chance.technical[:, 0] < self.rates.league.technicals)
+        )
+        return found
+
+    # --- the fouls
 
     def _charge(
         self,
@@ -571,10 +727,14 @@ class _Block:
             chances = foul_trouble.chances_of_sitting(trouble, fouls, self.at)
             sat = ~last & ~self.emptied[games, team] & (sits < chances)
             self.sits_until[games[sat], team[sat], place[sat]] = trouble.back[self.at]
+            self.called_off[games[sat], team[sat]] = True
         games, team, place = games[last], team[last], place[last]
         self.closed[games, team, place] = True
         if self.fouls_out:
+            if self.held_subs:
+                self._count(games, team, self._now(games))
             self.done[games, team, place] = True
+            self.called_off[games, team] = True
             self.fouled_out_at[games, team, place] = self.box[games, team, place, _SEC]
 
     # --- one chance
@@ -588,6 +748,8 @@ class _Block:
         else:
             chance = self._of_the_players(self.players, games, offense, drawn)
         self._book(games, chance, drawn)
+        if self.held_subs:
+            self._whistle(games[self._is_dead(chance)])
 
     def _at_league_rates(self, games: np.ndarray, offense: np.ndarray, drawn: np.ndarray) -> _Chance:
         """A chance at the league's rates, the same for every player."""
@@ -1007,6 +1169,8 @@ def play(
     stage: int = 2,
     traced: int = 0,
     fouls_out: bool = True,
+    held_subs: bool = False,
+    stage3: np.random.Generator | None = None,
 ) -> Simulations:
     """One block of simulated games of a matchup.
 
@@ -1015,7 +1179,8 @@ def play(
     league's, which ``rates`` holds either way. ``tip`` and ``floor`` are the block's streams of
     those names (``swish.simulator.seeds``). ``traced`` is how many of the block's first games have
     every chance written to a trace. With ``fouls_out`` off the plan is a real game's and is kept
-    to: nobody is charged a sixth foul.
+    to: nobody is charged a sixth foul. With ``held_subs`` a change of the five waits for a dead
+    ball. ``stage3`` is the block's stream of that name, for the draws stage 3 adds.
 
     Raises SimulatorError where the rotation, the roster, the rates and the players don't fit each
     other.
@@ -1032,13 +1197,14 @@ def play(
         raise SimulatorError("The rates have a different number of places than the roster.")
     if players is not None and (players.places != roster.places or players.team_ids != roster.team_ids):
         raise SimulatorError("The players were laid out for another roster.")
-    block = _Block(rates, roster, rotation, games, tip, floor, traced, fouls_out, players)
+    block = _Block(
+        rates, roster, rotation, games, tip, floor, traced, fouls_out, players, held_subs, stage3
+    )  # fmt: skip
     alive = np.arange(games)
     won_tip = tip.integers(0, 2, games)
     points: list[np.ndarray] = []
     possessions: list[np.ndarray] = []
     overtimes = np.zeros(games, dtype=np.int8)
-    started = np.zeros((games, 2, roster.places), dtype=bool)
     step = 0
     while alive.size:
         period = len(points) + 1
@@ -1057,9 +1223,6 @@ def play(
         block.start_period(alive, starts_with)
         for within in range(steps):
             block.step(alive, step, float((within + 1) * STEP_SECONDS), opens=within == 0)
-            if step == 0:
-                for team in (HOME, AWAY):
-                    started[np.arange(games)[:, None], team, block.lineup[:, team]] = True
             step += 1
         block.end_period(alive, float(steps * STEP_SECONDS))
         points.append(block.points.copy())
@@ -1078,7 +1241,7 @@ def play(
         stats=LOOP_STATS,
         lines=block.box,
         active=np.array(block.active, dtype=bool),
-        started=started,
+        started=block.started,
         points=block.score.astype(output.COUNT),
         overtimes=overtimes,
         periods=np.stack(points, axis=2),

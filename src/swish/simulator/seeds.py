@@ -45,8 +45,10 @@ EXITS = "exits"
 USAGE = "usage"
 # A player's rebounding on the night.
 BOARDS = "boards"
+# Every draw stage 3 adds to the loop, so that none of the streams above gives other numbers for it.
+STAGE3 = "stage3"
 # Never reorder: a stream is seeded by its place here.
-STREAMS = (ROSTER, BUDGETS, NIGHTS, TIP, FLOOR, SCORES, LINES, SCENARIOS, EXITS, USAGE, BOARDS)
+STREAMS = (ROSTER, BUDGETS, NIGHTS, TIP, FLOOR, SCORES, LINES, SCENARIOS, EXITS, USAGE, BOARDS, STAGE3)
 # What sets a whole run's streams apart from every block's: no run has this many blocks.
 _WHOLE_RUN = 2**32
 # The block every pilot plays, the reconciliation's and the anchor's: random numbers of its own, so a

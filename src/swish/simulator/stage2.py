@@ -50,6 +50,11 @@ rotation might be. The template is edited for who is in uniform and fitted to ea
 budget, as the team's own would be, so the minutes are its players' own. Where the design's
 step-by-step model would answer this, the decision note says why it isn't built.
 
+**Stage 3** is the same preparation and the same loop with its own layers on (step S6,
+``record.STAGE3_LAYERS``). The first is held substitutions: a change of the five waits for a dead
+ball. What stage 3 draws comes from the block's ``stage3`` stream and nothing else does, so with
+every one of its layers off a stage 3 run is stage 2's, number for number.
+
 The rosters and each template are drawn from the run's ``scenarios`` stream, so a 2,000 run plays
 the rosters and templates of a 10,000 run. A block draws which roster each game plays from its
 ``roster`` stream, and its template, closing five and hold from ``budgets``. Play is from ``tip`` and
@@ -83,6 +88,7 @@ from swish.simulator.record import (
     FOUL_TROUBLE,
     GAME_STATE,
     GARBAGE_TIME,
+    HELD_SUBS,
     NIGHTS,
     SHOT_PROFILE,
 )
@@ -147,6 +153,10 @@ class Prepared:
     # The minutes the players' anchor adds to each player's in tonight's templates, by team and
     # place (``swish.simulator.anchor``). None adds none.
     more_minutes: np.ndarray | None = None
+    # The stage played, 2 or 3, and whether a change of the five waits for a dead ball, as only
+    # stage 3 has it.
+    stage: int = 2
+    held_subs: bool = False
     # What a set of players in uniform gives a team, worked out once for the run: its templates'
     # choices, its closing fives and its bench five, by team and set.
     choices: dict[tuple[int, tuple[bool, ...]], Choices] = field(default_factory=dict, compare=False)
@@ -188,15 +198,17 @@ def prepare(
     *,
     players: bool = True,
     off: Collection[str] = (),
+    stage: int = 2,
 ) -> Prepared:
-    """Read a game's context for stage 2. ``league`` is the league's rates, which the loop reads
-    for what no model of a player gives: the lengths of a chance, the periods that end with one
-    unfinished, a miss that goes dead and the technical fouls. Without ``players`` every chance is
-    drawn at the league's rates, and only the rotation is the game's own. ``off`` names what is
-    switched off, of ``record.SWITCHES``: the game state, which then moves no make, the shot
-    profile a defense allows, which then moves no attempt's zone, the game's events, which then
-    don't change a team's rotation, and the nights, which are then not drawn. A player is sat for
-    his fouls only from the foul ``config.foul_trouble_from`` says.
+    """Read a game's context for stage 2, or for stage 3 with ``stage``. ``league`` is the league's
+    rates, which the loop reads for what no model of a player gives: the lengths of a chance, the
+    periods that end with one unfinished, a miss that goes dead and the technical fouls. Without
+    ``players`` every chance is drawn at the league's rates, and only the rotation is the game's
+    own. ``off`` names what is switched off, of ``record.SWITCHES``: the game state, which then
+    moves no make, the shot profile a defense allows, which then moves no attempt's zone, the game's
+    events, which then don't change a team's rotation, the nights, which are then not drawn, and
+    stage 3's own layers, which stage 2 never has. A player is sat for his fouls only from the foul
+    ``config.foul_trouble_from`` says.
 
     Raises SimulatorError where the context lacks what stage 1 or the players' rates need, or a
     team has fewer than five players who may play.
@@ -242,6 +254,8 @@ def prepare(
         exit_rate=0.0 if EARLY_EXITS in off else exit_rate(context),
         usage_spread=0.0 if NIGHTS in off or not players else config.usage_night_spread,
         boards_spread=0.0 if NIGHTS in off or not players else config.rebounding_night_spread,
+        stage=stage,
+        held_subs=stage == 3 and HELD_SUBS not in off,
     )
 
 
@@ -514,7 +528,7 @@ def nights_of(prepared: Prepared, games: int, seed: int, block: int) -> Nights:
 
 
 def draw(prepared: Prepared, games: int, seed: int, block: int, *, traced: int = 0) -> Simulations:
-    """One block of stage 2's simulated games."""
+    """One block of stage 2's simulated games, or of stage 3's."""
     return loop.play(
         prepared.game_id,
         prepared.rates,
@@ -524,7 +538,10 @@ def draw(prepared: Prepared, games: int, seed: int, block: int, *, traced: int =
         seeds.stream(seed, block, seeds.TIP),
         seeds.stream(seed, block, seeds.FLOOR),
         players=prepared.players,
+        stage=prepared.stage,
         traced=traced,
+        held_subs=prepared.held_subs,
+        stage3=seeds.stream(seed, block, seeds.STAGE3) if prepared.stage == 3 else None,
     )
 
 

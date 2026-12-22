@@ -309,7 +309,7 @@ from swish.models.draws import ZONES
 from swish.models.rotation import STEPS_A_MINUTE
 from swish.models.shares import BLOCK_ZONES
 from swish.pricer.store import market_data, pricer_version
-from swish.simulator.record import SWITCHES
+from swish.simulator.record import STAGE2_SWITCHES as SWITCHES
 
 app = typer.Typer(
     help="The backtest: past dates projected one at a time, each from what was known then, and scored.",

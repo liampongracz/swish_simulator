@@ -39,6 +39,12 @@ def test_the_speed_command_times_the_loop_and_checks_what_it_played(paths: Paths
     assert lines[-1] == "  Every run check passed."
 
 
+def test_the_speed_command_times_held_substitutions_too(paths: Paths) -> None:
+    lines = run("simulate", "speed", "--sims", "300", "--stage", "3").splitlines()
+    assert lines[0].startswith("300 games in ") and lines[-1] == "  Every run check passed."
+    assert "times stage 2 or 3" in run("simulate", "speed", "--stage", "1", code=1)
+
+
 def test_the_league_command_counts_a_seasons_rates_and_replays_it(paths: Paths) -> None:
     season(paths, 10, seed=SEED + 1)
     assert "There is no working copy" in run("simulate", "league", "--season", "2025-26", "--holdout", code=1)
@@ -134,8 +140,14 @@ def test_the_game_command_plays_stage_2_with_the_leagues_rates_of_the_season_bef
     assert "  Each player's average minutes, simulated and by stage 1:" in lines
     assert sum(line.startswith("    team ") for line in lines) == 16
     assert lines[-1] == "  Every run check passed."
-    assert "at stage 1 or 2" in run(
-        "simulate", "game", GAME.game_id, "--at", "2026-01-20 17:00", "--stage", "3", code=1
+    third = run(
+        "simulate", "game", GAME.game_id, "--at", "2026-01-20 17:00", "--sims", "200", "--stage", "3"
+    ).splitlines()
+    assert third[0].startswith(f"Game {GAME.game_id} at stage 3: 200 simulated games in ")
+    assert sum(line.startswith("    team ") for line in third) == 16
+    assert third[-1] == "  Every run check passed."
+    assert "at stage 1, 2 or 3" in run(
+        "simulate", "game", GAME.game_id, "--at", "2026-01-20 17:00", "--stage", "4", code=1
     )
 
 
