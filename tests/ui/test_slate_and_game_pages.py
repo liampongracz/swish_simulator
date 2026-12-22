@@ -471,6 +471,16 @@ def test_no_override_can_be_entered_from_a_game_that_has_tipped(home: Path) -> N
         ]
 
 
+def test_no_override_can_be_entered_from_a_game_with_no_tip_time_yet(home: Path) -> None:
+    """The form has no such game to choose, so a link to it would end in an error."""
+    paths = game_day(home)
+    with visit(paths) as db:
+        db.execute("UPDATE core.games SET tip_at = NULL WHERE game_id = ?", [TONIGHT])
+    app = shown(open_app("game", game=TONIGHT))
+    assert {"Sam Hauser", "Jayson Tatum"} <= {row["Player"] for row in rows(app.table, "Report")}
+    assert not [one for one in app.table if "/overrides" in one.value.to_csv(index=False)]
+
+
 def test_a_game_that_has_tipped_is_not_run_again(home: Path) -> None:
     paths = game_day(home)
     app = shown(open_app("game", game=STARTED))

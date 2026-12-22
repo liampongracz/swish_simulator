@@ -396,11 +396,13 @@ def _lineup_said(player: PlayerNews) -> str:
 
 
 def _enter(header: GameHeader, player: PlayerNews, now: datetime, label: str = "Enter") -> str:
-    """A link that opens the override form with this game and player chosen, or nothing once the game has
-    tipped. It opens beside this page, which stays as it is."""
+    """A link that opens the override form with this game and player chosen. There is none once the game
+    has tipped, or while it has no tip time, since the form takes neither. It opens beside this page, which
+    stays as it is."""
     if (
         player.player_id is None
         or header.status != "scheduled"
+        or header.tip_at is None
         or has_tipped(header.tip_at, header.status, now)
     ):
         return ""
