@@ -80,29 +80,31 @@ waits for the ball to be dead.
 
 On Liam's MacBook, 123 games of 2024-25 (every tenth from 22 October to 13 April) were each played 100
 times at stage 2 and at stage 3, from what was known at the pre-tip run, all from the same seeds. The
-first version is the one that forgot a short spell. Every run check passed in every run. The stage 3
-column is from the second version, which sent on a waiting sub ahead of the closing five, an emptied
-bench and the last half minute's five.
+first version is the one that forgot a short spell. The second is the one that sent a waiting sub on
+ahead of the closing five, an emptied bench and the last half minute's five. Every run check passed in
+every run.
 
-| A team-game | Real | Stage 2 | First version | Stage 3 |
-| --- | --- | --- | --- | --- |
-| Minutes the starting five play together | 13.25 | 11.16 | 12.01 | 11.96 |
-| Players subbed on | 22.37 | 23.16 | 20.22 | 22.17 |
-| Minutes the two who play together most share | 29.95 | 29.54 | 29.91 | 29.81 |
-| Spread of a spell's length, in minutes | 4.11 | 6.03 | 6.11 | 6.11 |
-| Simulated minutes from stage 1's, either way | | 1.16 | 1.15 | 1.14 |
+| A team-game | Real | Stage 2 | First version | Second version | Stage 3 |
+| --- | --- | --- | --- | --- | --- |
+| Minutes the starting five play together | 13.25 | 11.16 | 12.01 | 11.96 | 11.99 |
+| Players subbed on | 22.37 | 23.16 | 20.22 | 22.17 | 22.11 |
+| Minutes the two who play together most share | 29.95 | 29.54 | 29.91 | 29.81 | 29.77 |
+| Spread of a spell's length, in minutes | 4.11 | 6.03 | 6.11 | 6.11 | 6.09 |
+| Simulated minutes from stage 1's, either way | | 1.16 | 1.15 | 1.14 | 1.14 |
 
 - **The rotation is closer to the real one on three of the four figures**, and as wide as before on the
   fourth. The spread of a spell's length comes from the templates, which are at 5.97 before the loop
   plays them, so holding a substitution can't narrow it.
 - **The first version dropped two substitutions a team-game.** That is what showed that short spells
   were being forgotten while they waited.
-- **The minutes don't suffer for it.** They miss the real ones by 4.717, against 4.772 at stage 2 and
+- **The minutes don't suffer for it.** They miss the real ones by 4.729, against 4.772 at stage 2 and
   4.854 at stage 1.
+- **Letting the closing five, the emptied bench and the last half minute come first barely moves the
+  figures**, which are averages over whole games.
 - **The stage 2 gate, read on these games, fails 14 of its 31 checks at stage 3 and 16 at stage 2.** With
   100 plays of each of 123 games, most of what separates the two is noise. The gate is judged on 10,000
   plays of each game in part 4.5.
-- **Held substitutions cost about a quarter more time in the loop**: 10,000 made-up games take 4.8 seconds
-  against 3.9. A real game played 10,000 times took 25.4 seconds, against 26.2 at stage 2 in a separate
+- **Held substitutions cost about a third more time in the loop**: 10,000 made-up games take 5.1 seconds
+  against 3.7. A real game played 10,000 times took 26.5 seconds, against 26.2 at stage 2 in a separate
   run, so on a whole run the difference is within the noise. The design's limit is a minute, and the
   plan's mark for this part 40 seconds.
