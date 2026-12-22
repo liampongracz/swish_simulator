@@ -251,6 +251,8 @@ def test_the_command_plays_a_season_at_stage_3_and_prints_the_gate_and_the_backw
     writes. Only the feature builder and the league's rates are stand-ins."""
     paths = seeded_database(home)
     real = season(paths, 5)
+    points = real.periods
+    assert points is not None
     with visit(paths) as db:
         # They were written as games of the season held back.
         db.execute(
@@ -263,7 +265,7 @@ def test_the_command_plays_a_season_at_stage_3_and_prints_the_gate_and_the_backw
             for team in (HOME, AWAY):
                 db.execute(
                     "UPDATE core.team_games SET period_points = ? WHERE game_id = ? AND is_home = ?",
-                    [real.periods[game, team, : 4 + real.overtimes[game]].tolist(), game_id, team == HOME],
+                    [points[game, team, : 4 + real.overtimes[game]].tolist(), game_id, team == HOME],
                 )
     made = stage_2_context(*STAGE_3_VALUES)
 
@@ -285,7 +287,7 @@ def test_the_command_plays_a_season_at_stage_3_and_prints_the_gate_and_the_backw
     assert "The stage 3 gate: stage 3 beats stage 2" in shown
     [total] = [line for line in lines if "total: CRPS better than stage 2" in line]
     [close] = [line for line in lines if "close 4th quarters: CRPS better" in line]
-    after_three = real.periods[:, :, :3].sum(axis=2)
+    after_three = points[:, :, :3].sum(axis=2)
     assert (np.abs(after_three[:, HOME] - after_three[:, AWAY]) <= 8).any()
     assert "against" in total and "against" in close
     for switch in ("No held subs (held_subs)", "No flow (flow)"):
