@@ -146,7 +146,8 @@ class StandIns:
         overrides = db.execute(
             """
             SELECT team_id, player_id, override_type, value FROM api.overrides_asof(?, ?)
-            WHERE override_type IN ('availability', 'minutes_cap', 'minutes_target') ORDER BY ALL
+            WHERE override_type IN ('availability', 'minutes_cap', 'minutes_target') AND NOT is_overtaken
+            ORDER BY ALL
             """,
             [game_id, cutoff],
         ).fetchall()

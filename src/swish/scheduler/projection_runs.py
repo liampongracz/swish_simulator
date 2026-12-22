@@ -105,8 +105,8 @@ class Worked:
 @dataclass(frozen=True)
 class _Ready:
     """What the first visit hands the simulation. ``override_ids`` are the overrides in force that
-    change something in the model: a note isn't among them, so saving one never makes a game be run
-    again."""
+    change something in the run. A note isn't among them, so saving one never makes a game be run
+    again, and neither is one the lineups file has overtaken, which the features leave out."""
 
     request: Request
     context: Context
@@ -268,11 +268,15 @@ def run_projections(
                         context = build(
                             db, paths, registry, request.game_id, request.cutoff_at, stage=rules.stage
                         )
-                        # A type no model reads yet can't be saved. One put in the table by hand would
-                        # change nothing in the run, so it isn't recorded and asks for no shadow.
-                        applying = for_game(db, request.game_id, request.cutoff_at)
+                        # An override that changes nothing in the run isn't recorded and asks for no
+                        # shadow: one the lineups file has overtaken, or one of a type no model reads
+                        # yet, which can't be saved but could be put in the table by hand.
                         override_ids = tuple(
-                            sorted(one.override_id for one in applying if one.override_type in MODEL_TYPES)
+                            sorted(
+                                one.override_id
+                                for one in for_game(db, request.game_id, request.cutoff_at)
+                                if one.override_type in MODEL_TYPES and not one.is_overtaken
+                            )
                         )
                         versions, stale = _stale_inputs(
                             runtime, db, registry.feature_set_id, request.cutoff_at

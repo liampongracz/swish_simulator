@@ -198,6 +198,28 @@ def test_an_override_the_lineups_file_had_overtaken_is_not_scored(paths: Paths) 
     assert set(day.overridden["entity"]) == {str(PLAYED), GAME}
 
 
+def test_a_run_whose_only_override_was_overtaken_has_no_pair_at_all(paths: Paths) -> None:
+    """The two runs are the same run, so their bets set side by side would say an override did nothing
+    when none was tried."""
+    run_id, entered = pair_of(paths)
+    with visit(paths) as db:
+        db.execute(
+            "UPDATE output.projection_runs SET override_ids = ? WHERE run_id = ?", [entered[2:], run_id]
+        )
+    before = score(paths)
+    assert before.pairs == 1 and (WITH, "clv") in by_name(before.scores)
+    add_lineup_row(paths, ENTERED + timedelta(hours=1), GAME_ID, HOME_TEAM, SAT, active=False)
+    day = score(paths)
+    assert day.pairs == 0 and by_name(day.scores) == {}
+    assert day.shadow is not None and not len(day.shadow)
+    assert not len(day.overridden["actual"])
+    # The live run is scored as ever, and the files of the pair there was are gone.
+    assert day.scores == [one for one in before.scores if not one.segment.startswith("overrides=")]
+    assert sorted(file.name for file in (paths.backtests / "live").iterdir()) == [
+        "2025-11-20.bets.parquet", "2025-11-20.projections.parquet",
+    ]  # fmt: skip
+
+
 def test_a_game_with_no_result_yet_has_nothing_projected_to_compare(paths: Paths) -> None:
     pair_of(paths, finished=False)
     day = score(paths)

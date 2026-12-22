@@ -16,8 +16,9 @@ the same games, against the same prices and the same close:
   who did, and an override that rules a player out would then never be scored at all.
 
 Scores are written under ``overrides=with`` and ``overrides=without``. An override the lineups file had
-overtaken by the cutoff did nothing in either run and isn't scored. A run whose inputs were out of date
-has its pair left out, as its bets are left out of everything but ``stale``.
+overtaken by the cutoff did nothing in either run and isn't scored, and a run with no other has no pair:
+its bets and its shadow's would be the same bets twice. A run whose inputs were out of date has its pair
+left out, as its bets are left out of everything but ``stale``.
 """
 
 from collections.abc import Mapping, Sequence
@@ -94,9 +95,9 @@ def _expected(
 def read_pair(
     db: duckdb.DuckDBPyConnection, run_id: str, snapshot_ids: Sequence[int], *, projections: bool
 ) -> Pair | None:
-    """The shadow of a scored run, or None where it has none that passed its checks.
-    ``projections`` asks for what the two runs expect as well, which a game with no result yet has no
-    use for."""
+    """The shadow of a scored run, or None where it has none that passed its checks, or where no
+    override did anything in the run, so that there is nothing to compare. ``projections`` asks for what
+    the two runs expect as well, which a game with no result yet has no use for."""
     found = db.execute(queries.SHADOW_OF, [run_id]).fetchone()
     if found is None:
         return None
@@ -105,14 +106,15 @@ def read_pair(
     overrides = tuple(
         one for one in for_game(db, game_id, cutoff_at) if one.override_id in applied and not one.is_overtaken
     )
+    if not overrides:
+        return None
     players = sorted({str(one.player_id) for one in overrides if one.player_id is not None})
-    wanted = projections and bool(overrides)
     return Pair(
         run_id=str(shadow_id),
         edges=db.execute(queries.STORED_EDGES, [shadow_id, list(snapshot_ids)]).fetchall(),
         overrides=overrides,
-        with_overrides=_expected(db, run_id, players) if wanted else {},
-        without=_expected(db, str(shadow_id), players) if wanted else {},
+        with_overrides=_expected(db, run_id, players) if projections else {},
+        without=_expected(db, str(shadow_id), players) if projections else {},
     )
 
 
@@ -176,9 +178,9 @@ def projection_scores(rows: Mapping[str, np.ndarray]) -> list[Score]:
 
 
 def _runs_in(table: Table) -> np.ndarray:
-    """Each bet's game and cutoff, as one word."""
+    """Each bet's game and cutoff, as one word. The cutoff is kept as its place in ``RUNS``."""
     found: np.ndarray = np.char.add(
-        np.char.add(table.columns["game_id"], "|"), table.columns["cutoff"].astype("U2")
+        np.char.add(table.columns["game_id"], "|"), table.columns["cutoff"].astype(str)
     )
     return found
 

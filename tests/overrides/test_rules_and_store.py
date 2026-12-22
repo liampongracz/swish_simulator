@@ -411,6 +411,27 @@ def test_an_override_is_marked_once_the_injury_report_says_the_same(paths: Paths
     assert len(standing(paths, second)) == 4
 
 
+def test_the_mark_goes_once_a_newer_report_no_longer_names_the_player(paths: Paths) -> None:
+    """A report leaves out a game with nobody to list, so the newest is the last of any game that day.
+    He was the only one listed for his game, and the next report is of the other game alone."""
+    save(paths, out())
+    first, second = NOW + timedelta(hours=1), NOW + timedelta(hours=2)
+    with batch(paths):
+        add_injury_row(paths, first, GAME, CELTICS, "Star", "out", player_id=STAR)
+        add_injury_row(paths, first, OTHER, LAKERS, "Elsewhere", "out", player_id=ELSEWHERE)
+        # A report of another day's game says nothing of tonight's.
+        add_injury_row(paths, second, SOON, CELTICS, "Guard", "out", player_id=GUARD)
+
+    def marked(at: datetime) -> bool:
+        [one] = listed(paths, at)
+        return one.caught_up_by_report
+
+    assert (marked(NOW), marked(first), marked(second)) == (False, True, True)
+    third = NOW + timedelta(hours=3)
+    add_injury_row(paths, third, OTHER, LAKERS, "Elsewhere", "out", player_id=ELSEWHERE)
+    assert (marked(third - timedelta(seconds=1)), marked(third)) == (True, False)
+
+
 def test_an_override_the_lineups_file_has_overtaken_is_marked(paths: Paths) -> None:
     save(paths, out())
     posted = NOW + timedelta(hours=3)

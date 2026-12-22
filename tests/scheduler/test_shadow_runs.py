@@ -20,7 +20,14 @@ from swish.scheduler import projection_runs, queue
 from swish.simulator import files
 from swish.simulator.rates import stand_in
 from swish.simulator.record import RunRecord
-from tests.features.helpers import add_override, add_player, add_roster_spell, batch, eastern
+from tests.features.helpers import (
+    add_lineup_row,
+    add_override,
+    add_player,
+    add_roster_spell,
+    batch,
+    eastern,
+)
 from tests.helpers import FakeClock
 from tests.pricer.helpers import MARKETS, US_BOOKS, two_sided, write_snapshot
 from tests.scheduler.run_helpers import EARLY, EARLY_TEAMS, StandIns, at, game_day, requests
@@ -167,6 +174,42 @@ def test_an_override_of_a_type_no_model_reads_is_in_no_runs_record_and_makes_no_
     ask(runtime, EARLY, "afternoon", at(17))
     assert work(runtime, clock, pieces).message == "1 made"
     assert [(record.run_type, record.override_ids) for record in records(runtime)] == [("live", ())]
+
+
+def test_an_override_the_lineups_file_has_overtaken_is_in_no_runs_record_and_makes_no_shadow(
+    runtime: Runtime,
+) -> None:
+    """The common evening: a player is ruled out by hand in the morning, and by the pre-tip run his team
+    has posted its own list. The features leave the override out, so a shadow would be the same run."""
+    clock = FakeClock(at(17, 1))
+    pieces = StandIns(clock)
+    chance = enter(runtime, 9)
+    ask(runtime, EARLY, "afternoon", at(17))
+    work(runtime, clock, pieces)
+    assert [record.override_ids for record in records(runtime)] == [(chance,), ()]
+
+    add_lineup_row(runtime.paths, at(18, 45), EARLY, CELTICS, STAR, active=False)
+    clock.time = at(19, 15, 20)
+    ask(runtime, EARLY, "pre_tip", at(19, 15))
+    done = work(runtime, clock, pieces)
+    assert done.lines == [f"The pre-tip run of game {EARLY}: made."]
+    newest = records(runtime)[-1]
+    assert len(records(runtime)) == 3
+    assert (newest.run_type, newest.cutoff_label, newest.override_ids) == ("live", "pre_tip", ())
+
+
+def test_a_run_with_one_override_overtaken_and_another_not_has_its_shadow_for_the_other(
+    runtime: Runtime,
+) -> None:
+    clock = FakeClock(at(19, 15, 20))
+    pieces = StandIns(clock)
+    enter(runtime, 8)
+    cap = enter(runtime, 9, "minutes_cap", 24, player_id=GUARD)
+    add_lineup_row(runtime.paths, at(18, 45), EARLY, CELTICS, STAR, active=False)
+    ask(runtime, EARLY, "pre_tip", at(19, 15))
+    work(runtime, clock, pieces)
+    live, shadow = records(runtime)
+    assert (live.override_ids, shadow.run_type, shadow.base_run_id) == ((cap,), "shadow", live.run_id)
 
 
 def test_an_override_withdrawn_before_the_cutoff_leaves_no_shadow(runtime: Runtime) -> None:

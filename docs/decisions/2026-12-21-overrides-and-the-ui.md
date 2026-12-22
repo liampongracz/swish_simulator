@@ -62,6 +62,9 @@ that can be deployed by itself. This note grows with them.
   told of a game where an entry for that game outranks it.
 - **"Now in the report" is said of a chance of 0 or 1 alone**, where the newest report has the player out
   or available. The report gives no chance in between, and says nothing of minutes.
+- **The newest report is the last one that lists any game of that day**, as the feature builder has it. A
+  report leaves out a game with nobody to list. The review of part 3.2 found that the mark went by the
+  last report to list the game itself, so it would have stayed on after the player was taken off.
 - **An override that covers no coming game is still listed**, last, so that it can be seen and withdrawn.
 
 ## The blend at the best price
@@ -144,8 +147,11 @@ that can be deployed by itself. This note grows with them.
   wait for it. A lane stopped in between takes the request up again and makes both.
 - **A shadow run that can't be made fails nothing.** The request is done, and its message and the job's
   log say why there is none.
-- **Only a scored run has one, and only for an override that changes the model.** A run's record lists
+- **Only a scored run has one, and only for an override that changes the run.** A run's record lists
   those overrides alone, so saving a note doesn't make a game be run again.
+- **One the lineups file has overtaken isn't among them.** That is the common evening: a player is ruled
+  out by hand and by the pre-tip run his team's own list has him out. The features leave the override out,
+  so the shadow would be the same run made twice. The review of part 3.2 found that it was being made.
 - **It costs a second simulation** at each scored time of a game with an override, and its folder is
   kept as the scored run's is.
 
@@ -160,7 +166,8 @@ that can be deployed by itself. This note grows with them.
   didn't. The usual scores take the mean if he plays, of those who did. By that measure the commonest
   override, a player ruled out, would never be scored.
 - **Bets are compared where both runs were priced.** An override the lineups file had overtaken did
-  nothing in either run and isn't scored, and a run with inputs out of date has its pair left out.
+  nothing in either run and isn't scored. A run with no other override has no pair, or its bets would be
+  counted on both sides as if one had been tried. A run with inputs out of date has its pair left out.
 - **Each day keeps two more files** beside its bets and projections: `shadow_bets`, and `overrides`, a
   row for each override and statistic with its type and source, for the scores by type and source that
   the Overrides page will show once there are 30.

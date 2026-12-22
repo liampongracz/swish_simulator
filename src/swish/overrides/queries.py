@@ -81,12 +81,18 @@ IN_FORCE = f"""
     ORDER BY override_id
 """
 
-# What the newest injury report that lists a game says of a player, as it stood at a moment. No row
-# where that report doesn't name him.
+# What the newest injury report says of a player for a game, as it stood at a moment. No row where that
+# report doesn't name him. The newest is the last one that lists any game of the game's date, as the
+# feature builder and ``api.slate_games`` have it: a game with nobody left to list isn't in it at all, and
+# the last report that did list the game would still have him as he was.
 REPORTED_STATUS = """
     SELECT status
     FROM pregame.injury_reports
     WHERE game_id = $1 AND player_id = $2 AND report_at = (
-        SELECT max(report_at) FROM pregame.injury_reports WHERE game_id = $1 AND report_at <= $3
+        SELECT max(reports.report_at)
+        FROM core.games AS target
+        JOIN core.games AS same_day ON same_day.game_date = target.game_date
+        JOIN pregame.injury_reports AS reports ON reports.game_id = same_day.game_id
+        WHERE target.game_id = $1 AND reports.report_at <= $3
     )
 """
