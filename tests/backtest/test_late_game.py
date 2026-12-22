@@ -62,9 +62,15 @@ def built(tmp_path_factory: pytest.TempPathFactory) -> Paths:
 
 
 @pytest.fixture(scope="module")
-def walked(built: Paths, league: None) -> Flowed:
-    with visit(built) as db:
+def walked(built: Paths, tmp_path_factory: pytest.TempPathFactory, league: None) -> Flowed:
+    with visit(copy_of(built, tmp_path_factory.mktemp("walked") / "NBA_SIM")) as db:
         return walk_late_game(db, FIRST, LAST, "pre_tip", SETTINGS, holdout=True)
+
+
+@pytest.fixture
+def paths(built: Paths, home: Path) -> Paths:
+    """A test's own copy of the made-up season."""
+    return copy_of(built, home)
 
 
 def test_every_part_is_scored_with_the_league_and_with_the_coach(walked: Flowed) -> None:
@@ -196,13 +202,12 @@ def test_a_games_last_chances_are_expected_by_the_margin() -> None:
     assert draw.league[DAY] == pytest.approx(loss(0.2) + loss(0.75))
 
 
-def test_the_season_held_back_is_refused(built: Paths) -> None:
-    with visit(built) as db, pytest.raises(BacktestError, match="held back"):
+def test_the_season_held_back_is_refused(paths: Paths) -> None:
+    with visit(paths) as db, pytest.raises(BacktestError, match="held back"):
         walk_late_game(db, FIRST, LAST, "pre_tip", SETTINGS)
 
 
-def test_the_late_game_command_gives_each_score(built: Paths, home: Path, league: None) -> None:
-    copy_of(built, home)
+def test_the_late_game_command_gives_each_score(paths: Paths, league: None) -> None:
     run("db", "copy")
     dates = ("--from", str(FIRST), "--to", str(LAST), "--holdout")
     lines = run("backtest", "late-game", *dates, "--k", "5").splitlines()

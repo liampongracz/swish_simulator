@@ -75,9 +75,15 @@ def built(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Paths]:
 
 
 @pytest.fixture(scope="module")
-def walked(built: Paths) -> Flowed:
-    with visit(built) as db:
+def walked(built: Paths, tmp_path_factory: pytest.TempPathFactory) -> Flowed:
+    with visit(copy_of(built, tmp_path_factory.mktemp("walked") / "NBA_SIM")) as db:
         return walk_penalty(db, FIRST, LAST, "pre_tip", SETTINGS, holdout=True)
+
+
+@pytest.fixture
+def paths(built: Paths, home: Path) -> Paths:
+    """A test's own copy of the made-up season."""
+    return copy_of(built, home)
 
 
 def test_the_standing_beats_one_share_for_every_foul(walked: Flowed) -> None:
@@ -93,7 +99,7 @@ def test_the_standing_beats_one_share_for_every_foul(walked: Flowed) -> None:
     assert alone is not None and alone.new < 0.25 * alone.old
 
 
-def test_what_happened_is_counted_by_the_standing_and_the_quarter(walked: Flowed, built: Paths) -> None:
+def test_what_happened_is_counted_by_the_standing_and_the_quarter(walked: Flowed, paths: Paths) -> None:
     margin, seconds = garbage_time_rule()
     of_the_days = f"""
         FROM core.chances AS chance
@@ -103,7 +109,7 @@ def test_what_happened_is_counted_by_the_standing_and_the_quarter(walked: Flowed
             AND NOT (abs(possession.start_margin) >= {margin} AND possession.start_seconds > {seconds})
     """
     trip = "chance.end_type = 'free_throws' AND NOT chance.is_shooting_foul"
-    with visit(built) as db:
+    with visit(paths) as db:
         chances, fouled, trips = db.execute(
             f"""SELECT count(*), count(*) FILTER (len(chance.other_foul_actions) > 0),
                 count(*) FILTER ({trip}) {of_the_days}"""
@@ -166,13 +172,12 @@ def test_a_chance_is_scored_by_the_standing_it_began_with() -> None:
     assert three == pytest.approx([1 - chances[0], 0.25 * chances[1], 0.75 * chances[2], 1 - chances[3]])
 
 
-def test_the_season_held_back_is_refused(built: Paths) -> None:
-    with visit(built) as db, pytest.raises(BacktestError, match="held back"):
+def test_the_season_held_back_is_refused(paths: Paths) -> None:
+    with visit(paths) as db, pytest.raises(BacktestError, match="held back"):
         walk_penalty(db, FIRST, LAST, "pre_tip", SETTINGS)
 
 
-def test_the_penalty_command_gives_each_score(built: Paths, home: Path) -> None:
-    copy_of(built, home)
+def test_the_penalty_command_gives_each_score(paths: Paths) -> None:
     run("db", "copy")
     dates = ("--from", str(FIRST), "--to", str(LAST), "--holdout")
     lines = run("backtest", "penalty", *dates, "--k", "500", "--every", "4").splitlines()
