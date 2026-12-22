@@ -28,9 +28,11 @@ is in docs/decisions/2026-12-15-the-flow-of-a-possession.md.
   clock left in a period, by the seconds left, how often the horn ends them, how often they end in
   a heave and in each other way, how long they take, how much of what is left they leave to the
   next chance and what they score, for the first three quarters and for the fourth and overtime
-  apart. How often a heave is thrown is fitted from
-  2025-26 on for a game of that season or later, since the NBA stopped charging a missed heave to
-  the shooter then and heaves doubled; an earlier game reads the seasons before.
+  apart, and for those two by the margin of the team with the ball too: a team ahead lets the clock
+  run out and one behind shoots at once. The chances a defense fouled on purpose are in none of
+  those, since they are E7's. How often a heave is thrown is fitted from 2025-26 on for a game of
+  that season or later, since the NBA stopped charging a missed heave to the shooter then and heaves
+  doubled; an earlier game reads the seasons before.
 
 The shot clock isn't in the play-by-play. A chance begins with 24 seconds, or 14 after an offensive
 rebound, and its length stands in for the time it has run. It ended early before a third of that
@@ -48,7 +50,7 @@ own move in transition beside them, for a starting point that has none of it.
 
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Any, cast
 
@@ -56,6 +58,7 @@ from swish.features import fits, queries
 from swish.features.context import Value
 from swish.features.define import Asked, feature, tuning_of
 from swish.features.known import refit_day
+from swish.features.late_game import FOUL_MARGINS, QUICK_SECONDS, margin_band
 from swish.features.offense import OFFSEASON_GAMES, garbage_time_rule
 from swish.features.tables import Given, Table
 from swish.features.team_strength import PLAYOFFS
@@ -797,6 +800,14 @@ WINDOW_SECONDS = 24.0
 # H7's tuned number: how many times the odds of a heave over the horn after the change are those
 # before it, which a game after it starts from until the new seasons have their own.
 HEAVE_CHANGE = "heave_change"
+# The margins of the team with the ball that the end of a game is counted by, a widest one being
+# every margin past it, and how many chances a margin's own shares are pulled toward every margin's
+# by. How a team plays the last shot clock turns on whether it leads, trails or is tied, and by
+# whether one shot can change that.
+END_MARGINS = (
+    (-queries.MOST_MARGIN, -9), (-8, -4), (-3, -1), (0, 0), (1, 3), (4, 6), (7, queries.MOST_MARGIN),
+)  # fmt: skip
+_MARGIN_K = 10.0
 
 
 @dataclass(frozen=True)
@@ -828,13 +839,17 @@ class EndOfPeriod(Table):
     """The end of a period: for the first three quarters (``quarters``) and for the fourth quarter and
     overtime (``last``), a ``PeriodEnd`` for each band of the seconds left that starts at
     ``edges``, the last ending at ``window``. ``after_change`` says whether the heaves are those of
-    2025-26 on."""
+    2025-26 on. ``by_margin`` has the same bands of the fourth quarter and overtime for each band of
+    the margin of the team with the ball in ``margins``, over the chances the defense didn't foul on
+    purpose (E7), each pulled toward every margin's together."""
 
     edges: tuple[float, ...]
     window: float
     after_change: bool
     quarters: tuple[PeriodEnd, ...]
     last: tuple[PeriodEnd, ...]
+    margins: tuple[tuple[int, int], ...]
+    by_margin: tuple[tuple[PeriodEnd, ...], ...]
 
 
 def _band_of_left(left: int) -> int:
@@ -854,6 +869,45 @@ def changed(share: float, change: float) -> float:
     return odds / (1 + odds)
 
 
+# What ``queries.PERIOD_ENDINGS`` counts of each kind of chance, in its order, with the seconds left
+# the chances began with added up in the last place.
+_USED = tuple(f"used_{part}" for part in range(queries.USED_PARTS + 1))
+_COUNTS = (
+    "chances", "horn", "heaves", "heaves_made", "shots", "made", "turnovers", "line", "seconds", "points",
+    *_USED, "left",
+)  # fmt: skip
+_Counted = dict[str, float]
+
+
+def _sum(*counted: Mapping[str, float]) -> _Counted:
+    return {name: sum(one[name] for one in counted) for name in _COUNTS}
+
+
+def _ending(counts: Mapping[str, float], heave_part: float) -> PeriodEnd:
+    """One band's ``PeriodEnd`` from its counts, with ``heave_part`` the share of the chances the horn
+    would end that ended in a heave."""
+    chances = counts["chances"]
+    if chances <= 0:
+        return PeriodEnd(0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+
+    def share(count: float) -> float:
+        return round(count / chances, fits.DECIMALS)
+
+    ended, played = counts["horn"] + counts["heaves"], sum(counts[part] for part in _USED)
+    return PeriodEnd(
+        int(chances), share(ended * (1 - heave_part)), share(ended * heave_part), share(counts["shots"]),
+        share(counts["turnovers"]), share(counts["line"]),
+        round(_over(counts["heaves_made"], counts["heaves"]), fits.DECIMALS),
+        round(_over(counts["made"], counts["shots"]), fits.DECIMALS), share(counts["seconds"]),
+        share(counts["left"]), share(counts["points"]),
+        tuple(round(counts[part] / played, fits.DECIMALS) for part in _USED) if played else (),
+    )  # fmt: skip
+
+
+def _odds(share: float) -> float:
+    return share / (1 - share)
+
+
 def end_of_period_table(
     rows: Sequence[Sequence[object]], season: int, change: float, k: float
 ) -> EndOfPeriod | None:
@@ -864,60 +918,75 @@ def end_of_period_table(
     game: of 2025-26 on, or of before. A game after the change pulls it toward the share before the
     change with its odds times ``change`` by ``k`` such chances, and the seasons before have no
     regime to wait for.
+
+    A margin's own band is over the chances of both regimes that weren't fouled on purpose, pulled
+    toward every margin's by ``_MARGIN_K`` chances, and its heaves have their odds moved as far as
+    tonight's regime moves every margin's.
     """
     after = season >= HEAVES_CHANGED
-    # What a row counts, how much was left in it, and what its chances in play took.
-    counted, width = 10, 11 + queries.USED_PARTS + 1
-    sums: dict[tuple[bool, int, str], list[float]] = defaultdict(lambda: [0.0] * width)
-    for year, is_last, left, *counts in rows:
-        assert isinstance(year, int) and isinstance(left, int)
-        regime = "this" if (year >= HEAVES_CHANGED) == after else "other"
-        kept = sums[bool(is_last), _band_of_left(left), regime]
-        for place, count in enumerate(counts):
-            kept[place + (place >= counted)] += float(cast(Any, count) or 0)
-        kept[counted] += float(cast(Any, counts[0])) * (left + 0.5)
+    # By whether the period was the fourth or an overtime, the band of the seconds left and whether
+    # the season's rule is tonight's, and by the band of margins and that of the seconds left.
+    sums: defaultdict[tuple[bool, int, bool], _Counted] = defaultdict(_sum)
+    apart: defaultdict[tuple[int, int], _Counted] = defaultdict(_sum)
+    for year, is_last, left, margin, is_quick, *counts in rows:
+        assert isinstance(year, int) and isinstance(left, int) and isinstance(margin, int)
+        numbers = [float(Decimal(str(count or 0))) for count in counts]
+        counted = dict(zip(_COUNTS, [*numbers, numbers[0] * (left + 0.5)], strict=True))
+        place = _band_of_left(left)
+        key = bool(is_last), place, (year >= HEAVES_CHANGED) == after
+        sums[key] = _sum(sums[key], counted)
+        if is_last and not (is_quick and margin_band(margin, FOUL_MARGINS) is not None):
+            band = margin_band(margin, END_MARGINS)
+            assert band is not None
+            apart[band, place] = _sum(apart[band, place], counted)
     if not sums:
         return None
 
-    def band(is_last: bool, place: int) -> PeriodEnd:
-        this, other = sums.get((is_last, place, "this")), sums.get((is_last, place, "other"))
-        none = [0.0] * width
-        both = [a + b for a, b in zip(this or none, other or none, strict=True)]
-        chances, horn, heaves, heaves_made, shots, made, turnovers, line, seconds, points, left, *used = both
-        if chances <= 0:
-            return PeriodEnd(0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-        ended = horn + heaves
-        own = this or none
-        own_ended = own[1] + own[2]
-        if after and other is not None and other[1] + other[2] > 0:
-            prior = changed(other[2] / (other[1] + other[2]), change)
+    def heaves_of(is_last: bool, place: int) -> float:
+        """The share of the chances the horn would end that end in a heave tonight."""
+        own, other = sums[is_last, place, True], sums[is_last, place, False]
+        own_ended, other_ended = own["horn"] + own["heaves"], other["horn"] + other["heaves"]
+        if after and other_ended > 0:
+            prior = changed(other["heaves"] / other_ended, change)
         else:
-            prior = own[2] / own_ended if own_ended > 0 else 0.0
-        heave_part = (own[2] + k * prior) / (own_ended + k) if own_ended + k > 0 else 0.0
+            prior = _over(own["heaves"], own_ended)
+        return _over(own["heaves"] + k * prior, own_ended + k)
 
-        def share(count: float) -> float:
-            return round(count / chances, fits.DECIMALS)
+    def every(is_last: bool, place: int) -> _Counted:
+        return _sum(sums[is_last, place, True], sums[is_last, place, False])
 
-        return PeriodEnd(
-            int(chances), share(ended * (1 - heave_part)), share(ended * heave_part), share(shots),
-            share(turnovers), share(line), round(_over(heaves_made, heaves), fits.DECIMALS),
-            round(_over(made, shots), fits.DECIMALS), share(seconds), share(left), share(points),
-            tuple(round(count / sum(used), fits.DECIMALS) for count in used) if sum(used) else (),
-        )  # fmt: skip
+    def of_margin(band: int, place: int) -> PeriodEnd:
+        """One band of margins and of the seconds left."""
+        mine = apart[band, place]
+        others = _sum(*(apart[one, place] for one in range(len(END_MARGINS))))
+        if others["chances"] <= 0:
+            return _ending(mine, 0.0)
+        pull = _MARGIN_K / others["chances"]
+        pulled = {name: mine[name] + pull * others[name] for name in _COUNTS}
+        part = _over(pulled["heaves"], pulled["heaves"] + pulled["horn"])
+        both = every(True, place)
+        was, now = _over(both["heaves"], both["heaves"] + both["horn"]), heaves_of(True, place)
+        if 0 < was < 1 and 0 < now < 1:
+            part = changed(part, _odds(now) / _odds(was))
+        return replace(_ending(pulled, part), chances=int(mine["chances"]))
 
+    lefts = range(len(LEFT_EDGES))
     return EndOfPeriod(
         LEFT_EDGES,
         WINDOW_SECONDS,
         after,
-        tuple(band(False, place) for place in range(len(LEFT_EDGES))),
-        tuple(band(True, place) for place in range(len(LEFT_EDGES))),
+        tuple(_ending(every(False, place), heaves_of(False, place)) for place in lefts),
+        tuple(_ending(every(True, place), heaves_of(True, place)) for place in lefts),
+        END_MARGINS,
+        tuple(tuple(of_margin(band, place) for place in lefts) for band in range(len(END_MARGINS))),
     )
 
 
 def _fit_end_of_period(asked: Asked) -> EndOfPeriod | None:
     season = asked.game.season
     rows = asked.known.rows(
-        queries.PERIOD_ENDINGS, [season - SEASONS + 1, season, refit_day(asked.cutoff), WINDOW_SECONDS]
+        queries.PERIOD_ENDINGS,
+        [season - SEASONS + 1, season, refit_day(asked.cutoff), WINDOW_SECONDS, QUICK_SECONDS],
     )
     return end_of_period_table(rows, season, asked.tuned(HEAVE_CHANGE), fits.penalty_of(asked))
 

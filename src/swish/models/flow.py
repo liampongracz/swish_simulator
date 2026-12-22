@@ -37,7 +37,8 @@ shift for one, which is H6's.
 
 **The end of a period** (H7): ``ends_of`` lays out, for chances that begin with less than a shot clock
 left, how often the horn ends one with no shot, how often it ends in a heave and how long the others
-take, by the seconds left, and ``band_of_left`` says which row of it a chance reads. ``seconds_used``
+take, by the seconds left, and ``band_of_left`` and ``kind_of`` say which row of it a chance reads: at
+the end of a game a team ahead lets the clock run out and one behind shoots at once. ``seconds_used``
 draws how long after one that ends in play the next can begin, and ``share_past`` says how often that is
 long.
 """
@@ -89,6 +90,7 @@ __all__ = [
     "ends_of",
     "first_chance_seconds",
     "flow",
+    "kind_of",
     "length_scale",
     "more_assisted",
     "more_makes",
@@ -454,13 +456,15 @@ def second_makes(given: SecondChance, offense_team_id: int, defense_team_id: int
 
 @dataclass(frozen=True)
 class Ends:
-    """H7's table laid out, each array by whether the period is the fourth or an overtime and by the
-    band of the seconds left as the chance began: the chance that the horn ends it with no shot, the
-    chance that it ends in a heave and how often a heave goes in. ``used_below`` is of a chance that ends
-    in neither: the chance that it takes no more than each equal part of the seconds left, up to the
-    start of the next chance, and last that it takes them all. ``edges`` is where each band begins and
-    ``window`` where the last ends. ``after_change`` says whether a missed heave is the team's and not
-    the shooter's, as from 2025-26 on."""
+    """H7's table laid out, each array by the kind of ending and by the band of the seconds left as the
+    chance began. The first kind is a period before the fourth, the second the fourth or an overtime
+    whatever the score, and then those by the margin of the team with the ball, one for each band of
+    ``margins``, without the chances fouled on purpose (``kind_of``). They hold the chance that the
+    horn ends it with no shot, the chance that it ends in a heave and how often a heave goes in.
+    ``used_below`` is of a chance that ends in neither: the chance that it takes no more than each equal
+    part of the seconds left, up to the start of the next chance, and last that it takes them all.
+    ``edges`` is where each band begins and ``window`` where the last ends. ``after_change`` says whether
+    a missed heave is the team's and not the shooter's, as from 2025-26 on."""
 
     edges: np.ndarray
     window: float
@@ -469,10 +473,11 @@ class Ends:
     heave: np.ndarray
     heave_made: np.ndarray
     used_below: np.ndarray
+    margins: np.ndarray
 
     @property
     def share_used(self) -> np.ndarray:
-        """How much of the seconds left a chance that ends in play takes, on average, by period and
+        """How much of the seconds left a chance that ends in play takes, on average, by kind and
         band."""
         each = np.diff(self.used_below, axis=-1, prepend=0.0)
         parts = each.shape[-1] - 1
@@ -496,10 +501,10 @@ def ends_of(context: Context) -> Ends | None:
         table = context.table("H7", EndOfPeriod)
         if table is None:
             return None
-        both = (table.quarters, table.last)
+        kinds = (table.quarters, table.last, *table.by_margin)
 
         def each(number: str) -> np.ndarray:
-            return np.array([[cast(float, getattr(one, number)) for one in bands] for bands in both])
+            return np.array([[cast(float, getattr(one, number)) for one in bands] for bands in kinds])
 
         return Ends(
             edges=np.array(table.edges),
@@ -508,7 +513,8 @@ def ends_of(context: Context) -> Ends | None:
             horn=each("horn"),
             heave=each("heave"),
             heave_made=each("heave_made"),
-            used_below=np.array([[_used_below(one) for one in bands] for bands in both]),
+            used_below=np.array([[_used_below(one) for one in bands] for bands in kinds]),
+            margins=np.array(table.margins).reshape(-1, 2),
         )
 
     return context.once("the end of a period", read)
@@ -520,13 +526,23 @@ def band_of_left(given: Ends, left: np.ndarray) -> np.ndarray:
     return found
 
 
-def seconds_used(given: Ends, last: int, band: np.ndarray, left: np.ndarray, drawn: np.ndarray) -> np.ndarray:
+def kind_of(given: Ends, margin: np.ndarray) -> np.ndarray:
+    """Which kind of ending each chance of the fourth quarter or an overtime has where fouls on
+    purpose are drawn apart, by the margin of the team with the ball."""
+    lows = given.margins[:, 0]
+    found: np.ndarray = 2 + np.clip(np.searchsorted(lows, margin, side="right") - 1, 0, len(lows) - 1)
+    return found
+
+
+def seconds_used(
+    given: Ends, kind: np.ndarray | int, band: np.ndarray, left: np.ndarray, drawn: np.ndarray
+) -> np.ndarray:
     """How long a chance that ends in neither the horn nor a heave takes, up to the start of the next
-    one, of the seconds left as it began, by a number drawn evenly from 0 to 1. ``last`` is 1 in the
-    fourth quarter and overtime and 0 before. It is the league's own spread of them for the band, laid
-    evenly within each part, so a team holds for the last shot as often as the league's do. One that
-    takes them all leaves no time for another."""
-    below = given.used_below[last, band]
+    one, of the seconds left as it began, by a number drawn evenly from 0 to 1. ``kind`` is the kind of
+    ending: 0 before the fourth quarter, 1 in it and in overtime, or one of ``kind_of``. It is the
+    league's own spread of them for the band, laid evenly within each part, so a team holds for the last
+    shot as often as the league's do. One that takes them all leaves no time for another."""
+    below = given.used_below[kind, band]
     parts = below.shape[-1] - 1
     part = np.minimum((drawn[:, None] >= below).sum(axis=1), parts)
     each = np.arange(drawn.size)
@@ -537,9 +553,9 @@ def seconds_used(given: Ends, last: int, band: np.ndarray, left: np.ndarray, dra
     return found
 
 
-def share_past(given: Ends, last: np.ndarray, band: np.ndarray, part: float) -> np.ndarray:
+def share_past(given: Ends, kind: np.ndarray, band: np.ndarray, part: float) -> np.ndarray:
     """How often ``seconds_used`` takes more than a ``part`` of the seconds left."""
-    below = given.used_below[last, band]
+    below = given.used_below[kind, band]
     parts = below.shape[-1] - 1
     whole = min(int(part * parts), parts - 1)
     before = below[..., whole - 1] if whole else np.zeros(below.shape[:-1])

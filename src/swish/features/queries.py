@@ -3263,13 +3263,18 @@ SPENT = f"""(coalesce(
 
 # H7. The chances of some seasons before a day that began with fewer than some seconds left in
 # their period, the preseason's left out, by the season, whether the period was the fourth or an
-# overtime and the whole seconds left as the chance began: how many, how many the horn ended, how
+# overtime, the whole seconds left as the chance began and, in the fourth or an overtime, the margin
+# of the team with the ball as its possession began, held to MOST_MARGIN either way, and whether the
+# defense was charged with a foul not on a shot within some seconds of the chance's start (before the
+# fourth, 0 and false): how many, how many the horn ended, how
 # many ended in a heave and how many heaves went in, how many ended in another field goal attempt
 # and how many of those went in, how many in a turnover and how many at the line, a heave in none of
 # the last four, the seconds they took between them and the points they scored. Then, of those that
 # ended in neither the horn nor a heave, how many took each twentieth of the seconds left, and last
 # how many took all of them, by SPENT. Garbage time is in: a period ends however far apart the teams
-# are. The parameters are the first and last season, the day and the seconds.
+# are. The parameters are the first and last season, the day, the seconds left and the seconds within
+# which a foul is quick.
+MOST_MARGIN = 20
 USED_PARTS = 20
 _USED = f"least(floor({USED_PARTS} * chance.spent / chance.left_at_start + 1e-9), {USED_PARTS})"
 _IN_PLAY = "chance.end_type <> 'period_end' AND NOT chance.is_heave AND chance.left_at_start > 0"
@@ -3285,9 +3290,22 @@ PERIOD_ENDINGS = f"""
             AND chance.game_date < $3
             AND {LEFT_AT_START} < $4
             AND {LEFT_AT_START} >= 0
+    ),
+    quick AS (
+        SELECT DISTINCT chance.chance_id
+        FROM late AS chance, unnest(chance.other_foul_actions) AS listed(action_number)
+        JOIN known_fouls AS foul
+            ON foul.game_id = chance.game_id AND foul.action_number = listed.action_number
+        WHERE chance.period >= 4
+            AND foul.team_id = chance.defense_team_id
+            AND {AN_OTHER_FOUL}
+            AND foul.elapsed_seconds - chance.start_seconds <= $5
     )
     SELECT
         chance.season, chance.period >= 4 AS is_last, floor(chance.left_at_start)::INTEGER AS whole_left,
+        CASE WHEN chance.period >= 4
+            THEN greatest(least(chance.start_margin, {MOST_MARGIN}), -{MOST_MARGIN}) ELSE 0 END AS margin,
+        quick.chance_id IS NOT NULL AS is_quick,
         count(*),
         count(*) FILTER (chance.end_type = 'period_end'),
         count(*) FILTER (chance.is_heave),
@@ -3300,6 +3318,7 @@ PERIOD_ENDINGS = f"""
         sum(CASE WHEN chance.end_type = 'made_fg' THEN chance.shot_value ELSE 0 END + chance.ftm),
         {_USED_COUNTS}
     FROM late AS chance
+    LEFT JOIN quick ON quick.chance_id = chance.chance_id
     GROUP BY ALL
     ORDER BY ALL
 """
@@ -3404,12 +3423,13 @@ PENALTY_CHANCES = f"""
 # a day, the preseason's left out, one row each in the order they were played: the season, the
 # game's date, the team with the ball and the team defending, the margin of the team with the ball
 # as its possession began, the seconds left as the chance began, its place in its possession and
-# how it began, the seconds it took, how it ended, whether it ended in a heave, and whether the
-# defense was charged with a foul not on a shot within some seconds of its start. Garbage time is
+# how it began, the seconds it took, how it ended, whether it ended in a heave, whether it ended at
+# the line with no shooting foul, how many fouls not on a shot the defense was charged with during
+# it, and the seconds from its start to the first of those, null with none. Garbage time is
 # left out, by the design's rule: in the last minutes it is a margin of 20 or more, where the
 # benches are in and pace is the game state's (H1). The parameters are the first and last season,
-# the day, the seconds left from which a chance counts, the seconds within which a foul is quick,
-# and the margin and the seconds of the garbage-time rule.
+# the day, the seconds left from which a chance counts, and the margin and the seconds of the
+# garbage-time rule.
 LATE_CHANCES = f"""
     WITH late AS (
         SELECT chance.*
@@ -3420,23 +3440,26 @@ LATE_CHANCES = f"""
             AND chance.period >= 4
             AND {LEFT_AT_START} <= $4
             AND {LEFT_AT_START} >= 0
-            AND NOT (abs(chance.start_margin) >= $6 AND chance.possession_start_seconds > $7)
+            AND NOT (abs(chance.start_margin) >= $5 AND chance.possession_start_seconds > $6)
     ),
-    quick AS (
-        SELECT DISTINCT chance.chance_id
+    during AS (
+        SELECT
+            chance.chance_id, count(*) AS fouls,
+            min(foul.elapsed_seconds - chance.start_seconds) AS first_after
         FROM late AS chance, unnest(chance.other_foul_actions) AS listed(action_number)
         JOIN known_fouls AS foul
             ON foul.game_id = chance.game_id AND foul.action_number = listed.action_number
-        WHERE foul.team_id = chance.defense_team_id
-            AND {AN_OTHER_FOUL}
-            AND foul.elapsed_seconds - chance.start_seconds <= $5
+        WHERE foul.team_id = chance.defense_team_id AND {AN_OTHER_FOUL}
+        GROUP BY chance.chance_id
     )
     SELECT
         chance.season, chance.game_date, chance.offense_team_id, chance.defense_team_id,
         chance.start_margin, {LEFT_AT_START}, chance.seq, chance.start_type, {CHANCE_SECONDS},
-        chance.end_type, chance.is_heave, quick.chance_id IS NOT NULL
+        chance.end_type, chance.is_heave,
+        chance.end_type = 'free_throws' AND NOT coalesce(chance.is_shooting_foul, false),
+        coalesce(during.fouls, 0), during.first_after
     FROM late AS chance
-    LEFT JOIN quick ON quick.chance_id = chance.chance_id
+    LEFT JOIN during ON during.chance_id = chance.chance_id
     ORDER BY chance.game_date, chance.game_id, chance.start_seconds, chance.seq
 """
 

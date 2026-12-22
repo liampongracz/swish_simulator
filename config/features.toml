@@ -1698,7 +1698,9 @@ Three league tables of the late game, as of the latest Monday from this season a
 a ratio for each of tonight's teams. Intentional fouls: in the last two minutes of the fourth \
 quarter or of an overtime, the share of chances whose defense is behind, or ahead by three, that it \
 fouled on purpose, a foul not on a shot within six seconds of the chance's start, by the offense's \
-margin and the seconds left, each cell pulled toward its margin's share. Milking the clock: in the \
+margin and the seconds left, each cell pulled toward its margin's share, with the seconds such a foul \
+comes after the start, how often a defense whose foul gave no free throws fouls again, and the share \
+of the other chances with a foul not on a shot later on. Milking the clock: in the \
 last five minutes of the fourth quarter or an overtime with more than a shot clock left, how long a \
 possession's first chance takes against what the same start takes away from the end of a period, by \
 the offense's margin, 19 at most either way; a chance fouled on purpose, one the horn ended and a \
@@ -1717,6 +1719,8 @@ game misses, and a coach who does more of each should get more of it."""
 sources = ["known_chances", "known_fouls", "known_coaches", "known_games"]
 window = "This season and last, last season's for half; a team's games under tonight's coach"
 prior = "The league's table: a ratio of 1."
+# Version 2 added when a foul on purpose comes, how often it is followed by another, and the later fouls.
+version = 2
 # A team's ratio is pulled toward 1 by this many expected fouls or two-for-ones, or this many usual
 # first chances' seconds. A starting value.
 k = 5
@@ -2320,12 +2324,16 @@ nothing begins after. \
 The share of heaves among the chances the horn would end comes from the seasons of the game's own \
 rule: 2025-26 on, when a missed heave became the team's and heaves nearly doubled, pulled toward \
 the earlier seasons' share with its odds times heave_change by k chances, and before 2025-26 the \
-earlier seasons' alone. Everything else is pooled over both. The game says which rule it is under."""
+earlier seasons' alone. Everything else is pooled over both. The fourth quarter's and overtime's \
+chances are counted by the margin of the team with the ball too, without those the defense fouled on \
+purpose as E7 has them, each margin pulled toward all of them by ten chances. The game says which \
+rule it is under."""
 purpose = """
 The last seconds of a period are played differently: a team holds for the last shot, throws a \
 heave from far away or lets the horn go. The simulator should end a period as often at the horn and \
-in a heave as real games do, and with the right number of heaves under each rule."""
-sources = ["known_chances"]
+in a heave as real games do, and with the right number of heaves under each rule. At the end of a \
+game a team ahead should let the clock run out, and one behind should shoot at once."""
+sources = ["known_chances", "known_fouls"]
 window = "This season and last; the heave share from the seasons of the game's rule"
 prior = "The seasons before 2025-26: the heave share with its odds times heave_change."
 # The share of heaves of 2025-26 on is pulled toward the earlier share times heave_change by this

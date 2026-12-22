@@ -10,9 +10,12 @@ import numpy as np
 from swish.common import Paths, SimulatorSettings
 from swish.db import transaction, visit
 from swish.features import Context, Value, flow, tables
+from swish.features import penalty as features_penalty
 from swish.features.box_rates import rate_of
 from swish.features.flow import START_TYPES as FLOW_STARTS
 from swish.features.flow import EndOfPeriod, PeriodEnd, StartShifts
+from swish.features.late_game import LateGame
+from swish.features.penalty import Penalty
 from swish.features.rotations import Rotation, Rotations, spells_of
 from swish.features.tables import Given, given
 from swish.simulator import loop, output, seeds
@@ -514,7 +517,7 @@ def start_shifts(**moves: dict[str, tuple[float, ...]]) -> StartShifts:
 def end_of_period(*, after_change: bool = False) -> EndOfPeriod:
     """The end of a period in a made-up league: with under 4 seconds left most chances are cut by the
     horn and some end in a heave, and with more most are played, near the horn. After one in ten of those
-    played no other begins."""
+    played no other begins. A tied game ends as the other periods do."""
 
     def band(horn: float, heave: float, share: float, left: float) -> PeriodEnd:
         """``share`` is how much of the seconds left a chance that is played takes."""
@@ -528,7 +531,50 @@ def end_of_period(*, after_change: bool = False) -> EndOfPeriod:
         )  # fmt: skip
 
     bands = (band(0.6, 0.3, 0.5, 2.0), band(0.2, 0.05, 0.7, 14.0))
-    return EndOfPeriod((0.0, 4.0), 24.0, after_change, bands, bands)
+    # A team behind shoots at once and one ahead lets the clock run out.
+    behind = (band(0.2, 0.7, 0.5, 2.0), band(0.0, 0.05, 0.3, 14.0))
+    ahead = (band(1.0, 0.0, 0.5, 2.0), band(0.6, 0.0, 0.8, 14.0))
+    return EndOfPeriod(
+        (0.0, 4.0), 24.0, after_change, bands, bands, ((-20, -1), (0, 0), (1, 20)), (behind, bands, ahead)
+    )
+
+
+def the_penalty(*, times: float = 1.5) -> Penalty:
+    """The penalty of a made-up league, where every foul in it gives free throws and none outside it
+    does. In it a defense fouls ``times`` as often as with a foul to give."""
+    chances, rate = 1_000_000, 0.08
+
+    def row(overtime: bool, late: bool, fouls: int, lately: int) -> tuple[object, ...]:
+        into = features_penalty.to_give(overtime, late, fouls, lately) == 0
+        charged = int(chances * rate * (times if into else 1.0))
+        return overtime, late, fouls, lately, None, chances, charged, charged * into, 2 * charged * into
+
+    rows = [row(overtime, False, fouls, 0) for overtime in (False, True) for fouls in range(5)]
+    rows += [row(overtime, True, fouls, fouls) for overtime in (False, True) for fouls in range(2)]
+    table = features_penalty.penalty_table(rows, 0.0)
+    assert table is not None
+    return table
+
+
+def late_game(
+    *,
+    fouled: float = 0.0,
+    again: float = 0.0,
+    later: float = 0.08,
+    pace: tuple[float, float, float] = (1.0, 1.0, 1.0),
+    two_for_one: float = 0.5,
+) -> LateGame:
+    """The late game of a made-up league: a defense behind by 1 to 6 fouls on purpose in ``fouled`` of
+    the chances of a game's last minute. ``pace`` is that of a team behind, tied and ahead."""
+    return LateGame(
+        foul_seconds=120.0, quick_seconds=6.0,
+        foul_margins=((1, 6), (7, 15)), foul_left=(0.0, 60.0),
+        fouled=((fouled, 0.0), (0.0, 0.0)), fouled_chances=((100, 100), (100, 100)),
+        foul_after=(2.0, 3.0), again=(again, 0.0), later=((later, later), (later, later)),
+        late_seconds=300.0, pace_margins=((-20, -1), (0, 0), (1, 20)), pace=pace, pace_chances=(100,) * 3,
+        two_for_one_left=(28.0, 38.0), taken_left=26.0, two_for_one=(two_for_one, two_for_one),
+        usual=(0.2, 0.6), two_for_one_chances=(100, 100),
+    )  # fmt: skip
 
 
 # What the features give of stage 3, for the two teams of ``stage_2_context``: Denver runs after a
@@ -553,7 +599,14 @@ SECOND_VALUES: tuple[Value | Given, ...] = (
     Value("E8", "defense_make_shift", team_id=LAKERS, number=0.2),
 )
 END_VALUES: tuple[Value | Given, ...] = (given("H7", end_of_period()),)
-STAGE_3_VALUES = (*FLOW_VALUES, *SECOND_VALUES, *END_VALUES)
+PENALTY_VALUES: tuple[Value | Given, ...] = (given("H3", the_penalty()),)
+LATE_VALUES: tuple[Value | Given, ...] = (
+    given("E7", late_game(fouled=0.6, again=0.7, later=0.2, pace=(0.9, 1.0, 1.15))),
+    Value("E7", "intentional_foul_ratio", team_id=NUGGETS, number=1.2),
+    Value("E7", "clock_milk_ratio", team_id=LAKERS, number=1.05),
+    Value("E7", "two_for_one_ratio", team_id=NUGGETS, number=1.4),
+)
+STAGE_3_VALUES = (*FLOW_VALUES, *SECOND_VALUES, *END_VALUES, *PENALTY_VALUES, *LATE_VALUES)
 
 
 def by_start() -> LeagueRates:

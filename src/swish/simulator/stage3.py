@@ -13,6 +13,10 @@ place. The simulator holds no rule of the possession model: each is ``swish.mode
   of pace and transition (E1, E2), and what the start and the band of the shot clock do to it.
 - ``second`` (E8): what the two teams add to a shot after an offensive rebound.
 - ``ends`` (H7): how a chance that begins with less than a shot clock left ends.
+- ``penalty`` (H3): how often a defense fouls and how often that gives free throws, by its team fouls,
+  which the loop keeps.
+- ``late`` (E7): fouls on purpose, the late game's pace and two-for-ones. With it on, the end of the
+  fourth quarter and of overtime goes by the margin (H7).
 
 A replay at the league's rates (step S2) has them too, with every team at the league's and no second
 chances: ``of_the_league`` gives those.
@@ -24,8 +28,10 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from swish.features import Context
-from swish.models import flow
+from swish.models import flow, late_game
 from swish.models.flow import QUICK, Ends, Shifts
+from swish.models.late_game import LateGame
+from swish.models.penalty import Standings, standings_of
 from swish.simulator.errors import SimulatorError
 from swish.simulator.rates import (
     QUARTER_SECONDS,
@@ -36,7 +42,7 @@ from swish.simulator.rates import (
     Rates,
     chances_by,
 )
-from swish.simulator.record import END_OF_PERIOD, FLOW, SECOND_CHANCES
+from swish.simulator.record import END_OF_PERIOD, FLOW, LATE_GAME, PENALTY, SECOND_CHANCES
 from swish.simulator.rotation import AWAY, HOME
 
 # How finely a chance's length is laid out in ``_after``, and how often ``scale_with`` halves its search.
@@ -95,18 +101,22 @@ class Stage3:
     """One game's stage 3 as the loop reads it. A layer that is None moves nothing. Where ``ends``
     plays a period's last shot clock, ``early`` is what the lengths of the chances before it are drawn
     from, in place of those of every chance, and ``scale`` what they are multiplied by in place of stage
-    2's number (``scale_with``)."""
+    2's number (``scale_with``). ``rule`` is the penalty's table with either ``penalty`` or ``late`` on:
+    the second needs the rule in it to say what a foul on purpose gives."""
 
     flow: Flowing | None = None
     second: SecondChances | None = None
     ends: Ends | None = None
     scale: float | None = None
     early: Early | None = None
+    penalty: Standings | None = None
+    late: LateGame | None = None
+    rule: Standings | None = None
 
     @property
     def draws(self) -> bool:
         """Whether any of them is on."""
-        return self.flow is not None or self.second is not None or self.ends is not None
+        return any(one is not None for one in (self.flow, self.second, self.ends, self.penalty, self.late))
 
 
 @dataclass(frozen=True)
@@ -248,12 +258,19 @@ def stage3_of(
             makes=np.array([flow.second_makes(second, *both) for both in teams]),
         )
     ends = flow.ends_of(context) if END_OF_PERIOD not in off else None
+    # A foul on purpose gives free throws or doesn't by the penalty's rule, whether or not the
+    # penalty moves the other fouls.
+    standings = standings_of(context) if not {PENALTY, LATE_GAME} <= set(off) else None
+    late = late_game.late_game_of(context, team_ids) if LATE_GAME not in off and standings else None
     return Stage3(
         flow=_flowing(given, flow.shifts_of(context), team_ids) if given is not None else None,
         second=added,
         ends=ends,
         scale=scale_with(league, ends) if ends is not None else None,
         early=early_of(league) if ends is not None else None,
+        penalty=standings if PENALTY not in off else None,
+        late=late,
+        rule=standings,
     )
 
 
