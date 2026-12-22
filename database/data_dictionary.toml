@@ -987,7 +987,7 @@ key = ["backtest_run_id", "segment", "metric"]
 
 [output.backtest_scores.columns]
 backtest_run_id = "Backtest, in output.backtest_runs"
-segment = "What the score is of, such as rule=flagged|group=props or cutoff=afternoon|status=large_gap"
+segment = "What the score is of, such as rule=flagged|group=props or cutoff=afternoon|status=large_gap. overrides=with and overrides=without are the scored runs that had an override and the same runs made without it"
 metric = "Such as clv, clv_above_zero, roi, win_rate, mae, bias, coverage_50 or coverage_80"
 value = "Score"
 n = "Number of cases scored"

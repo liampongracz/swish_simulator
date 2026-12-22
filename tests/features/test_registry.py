@@ -8,7 +8,8 @@ import pytest
 from swish.common import Environment, FeaturesSettings, SettingsError
 from swish.common.settings import load_settings
 from swish.db import visit
-from swish.features import FeatureError, feature_set_id, read_registry, record_feature_set
+from swish.features import FeatureError, feature_set_id, queries, read_registry, record_feature_set
+from swish.features.context import OVERRIDE_FEATURES
 from swish.features.define import defined, feature
 from tests.features.helpers import database, entry, one_value, plant, registry_with, repo_registry
 from tests.helpers import copy_component_settings, make_paths
@@ -112,6 +113,20 @@ def test_a_feature_is_built_after_the_ones_it_needs(monkeypatch: pytest.MonkeyPa
     assert all(order.index(needed) < order.index("F6") for needed in ("D8", "P2"))
     others = [name for name in order if name not in ("A9", "A2", "B3", "C12", "F6")]
     assert others == sorted(others, key=lambda name: (name[0], int(name[1:]))) and "G1" in others
+
+
+def test_no_feature_is_built_from_what_the_user_entered_by_hand() -> None:
+    """A shadow run leaves the overrides out by dropping the values of A6 and B12 from the context
+    (``Context.without_overrides``), which is right only while no other feature has them in it."""
+    assert set(defined()) >= OVERRIDE_FEATURES
+    for feature_id, definition in defined().items():
+        assert not OVERRIDE_FEATURES & set(definition.needs), feature_id
+    readers = {
+        name
+        for name, statement in vars(queries).items()
+        if isinstance(statement, str) and "known_overrides" in statement
+    }
+    assert readers == {"AVAILABILITY_OVERRIDES", "MINUTES_OVERRIDES"}
 
 
 def test_a_feature_that_needs_one_it_cannot_have_stops_the_builder(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -863,6 +863,27 @@ GAME_PROJECTIONS = """
     ORDER BY stat_name
 """
 
+# The shadow run of a scored run: the newest that names it as its base and passed its checks. With it,
+# the game and cutoff they share and the overrides the scored run applied.
+SHADOW_OF = """
+    SELECT shadow.run_id, live.game_id, live.cutoff_at, live.override_ids
+    FROM output.projection_runs AS shadow
+    JOIN output.projection_runs AS live ON live.run_id = shadow.base_run_id
+    WHERE shadow.run_type = 'shadow' AND shadow.checks_passed AND live.run_id = ?
+    ORDER BY shadow.run_at DESC, shadow.run_id DESC
+    LIMIT 1
+"""
+
+# What a run projects of the game and of some players over the full game, with each player's share of
+# the simulated games he took the floor in. His mean is over those games alone.
+EXPECTED = """
+    SELECT entity_type, entity_id, stat_name, mean, p_plays
+    FROM output.projections
+    WHERE run_id = $1 AND period = 'full_game'
+      AND (entity_type = 'game' OR (entity_type = 'player' AND entity_id IN (SELECT unnest($2))))
+    ORDER BY entity_type, entity_id, stat_name
+"""
+
 # The record of a backtest and its scores.
 BACKTEST_TABLES = """
     SELECT count(*)

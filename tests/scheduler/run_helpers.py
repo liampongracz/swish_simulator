@@ -61,8 +61,9 @@ class StandIns:
     """Stand in for the feature builder, the league's kept rates and the simulator.
 
     The context it builds holds what the database says of the game at the cutoff: its tip time, its
-    newest injury listings, its posted lineups and its referees. So a game is "changed" exactly when
-    one of those is, as with the real builder, and the hours since the report move with the clock.
+    newest injury listings, its posted lineups, its referees and the overrides entered for its players.
+    So a game is "changed" exactly when one of those is, as with the real builder, and the hours since
+    the report move with the clock.
     The simulator hands back games played once at the stand-in league's rates, under the game's own
     ID, with a record made as the real one makes it."""
 
@@ -73,9 +74,13 @@ class StandIns:
         self.simulations = played(200)
         self.built: list[tuple[str, datetime]] = []
         self.simulated: list[tuple[str, datetime, str | None]] = []
+        # What each run was given: its context and how it was asked for.
+        self.given: list[tuple[Context, RunSettings]] = []
         # Games whose features can't be built, and games whose runs fail the run checks.
         self.unbuildable: set[str] = set()
         self.failing: set[str] = set()
+        # What a shadow run is stopped by, if anything.
+        self.shadow_stops_on: Exception | None = None
         # Each count of the league's rates: the season, its kind, whether afresh, and the database
         # file it read.
         self.counted: list[tuple[int, str, bool, str]] = []
@@ -138,6 +143,16 @@ class StandIns:
             Value("B1", "lineups", text=repr(lineups)),
             Value("E1", "referees", text=repr(referees)),
         ]
+        overrides = db.execute(
+            """
+            SELECT team_id, player_id, override_type, value FROM api.overrides_asof(?, ?)
+            WHERE affects_model ORDER BY ALL
+            """,
+            [game_id, cutoff],
+        ).fetchall()
+        for team_id, player_id, kind, value in overrides:
+            feature, name = ("A6", "chance") if kind == "availability" else ("B12", kind)
+            values.append(Value(feature, name, team_id, player_id, number=value))
         if report and report[0] is not None:
             hours = (cutoff - report[0]).total_seconds() / 3600
             values.append(Value("A1", "report_age_hours", number=hours))
@@ -169,19 +184,23 @@ class StandIns:
         code_commit: str | None = None,
         clock: Any = None,
     ) -> Run:
+        if settings.run_type == "shadow" and self.shadow_stops_on is not None:
+            raise self.shadow_stops_on
         run_at = self.clock.now()
         game_id = context.game.game_id
+        seed = 1 if settings.seed is None else settings.seed
+        self.given.append((context, settings))
         self.simulated.append((game_id, context.cutoff, settings.cutoff_label))
         self.clock.advance(self.seconds)
         record = RunRecord(
-            run_id=run_id_of(game_id, settings.stage, run_at, 1),
+            run_id=run_id_of(game_id, settings.stage, run_at, seed),
             game_id=game_id,
             run_type=settings.run_type,
             cutoff_at=context.cutoff,
             run_at=run_at,
             feature_set_id=context.feature_set_id,
             n_sims=self.simulations.games,
-            seed=1,
+            seed=seed,
             stage=STAGE_NAMES[settings.stage],
             context_hash=context.hash,
             runtime_seconds=self.seconds,
@@ -189,5 +208,6 @@ class StandIns:
             checks={"scoring": 3 if game_id in self.failing else 0},
             code_commit=code_commit,
             cutoff_label=settings.cutoff_label,
+            base_run_id=settings.base_run_id,
         )
         return Run(replace(self.simulations, game_id=game_id), record)

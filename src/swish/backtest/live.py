@@ -24,6 +24,8 @@ What was chosen is in docs/decisions/2026-12-20-closing-line-value.md.
   margin and total, against what happened: the mean's miss and how often the middle 50 and 80
   percent held it. The coverage is counted from the stored percentiles alone, which is rough for a
   statistic that is nearly always 0, 1 or 2 (``_inside``).
+- **With and without the overrides.** A scored run with an override in it has a shadow run, the same
+  run made without it. The two are scored side by side (``swish.backtest.pairs``).
 
 Each day's bets are kept as a Parquet file under the backtests folder and its scores as a row of
 output.backtest_runs with its rows of output.backtest_scores. ``score_to_date`` then scores every
@@ -40,7 +42,7 @@ writes the scores.
 """
 
 from collections import Counter, defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
@@ -49,7 +51,7 @@ from typing import Any
 import duckdb
 import numpy as np
 
-from swish.backtest import queries
+from swish.backtest import pairs, queries
 from swish.backtest.bets import (
     Around,
     Bet,
@@ -64,6 +66,7 @@ from swish.backtest.bets import (
     table_of,
 )
 from swish.backtest.clv import read_closes, read_results
+from swish.backtest.pairs import GAME_STATS
 from swish.backtest.record import (
     LIVE,
     BacktestRun,
@@ -89,8 +92,6 @@ __all__ = ["HYPOTHESIS", "LIVE_ID", "LiveDay", "projection_scores", "score_day",
 # The backtest every live day so far is scored under.
 LIVE_ID = "live"
 HYPOTHESIS = "Flagged bets have positive closing line value."
-# The statistics of a game its projection is scored on, by their names in output.projections.
-GAME_STATS = ("margin", "total")
 
 
 @dataclass
@@ -100,7 +101,9 @@ class LiveDay:
     snapshots that decide their flags, and ``stale`` the runs whose inputs were out of date.
     ``unsettled`` counts the games with no final score yet. ``table`` has the day's bets,
     ``projections`` the rows of its projections set against what happened, and ``file`` where the
-    bets were written, if there were any."""
+    bets were written, if there were any. ``pairs`` counts the runs with an override that have a
+    shadow run beside them, ``shadow`` has the shadow runs' bets, and ``overridden`` what both runs
+    of each pair projected set against what happened."""
 
     day: date
     games: int = 0
@@ -112,6 +115,9 @@ class LiveDay:
     table: Table | None = None
     projections: dict[str, np.ndarray] = field(default_factory=dict)
     file: Path | None = None
+    pairs: int = 0
+    shadow: Table | None = None
+    overridden: dict[str, np.ndarray] = field(default_factory=dict)
     scores: list[Score] = field(default_factory=list)
 
 
@@ -253,7 +259,8 @@ def _read_closes_first(
 @dataclass(frozen=True)
 class _Run:
     """One live run as a day's scoring reads it: its stored edges against the snapshots that decide
-    its flags, each with whether its market was thin and one-sided, and its stored projections."""
+    its flags, each with whether its market was thin and one-sided, its stored projections, and the
+    shadow run beside it, if it has one."""
 
     game_id: str
     label: str
@@ -265,6 +272,7 @@ class _Run:
     edges: list[tuple]
     players: list[tuple]
     game: list[tuple]
+    pair: pairs.Pair | None
 
 
 @dataclass
@@ -302,6 +310,7 @@ def _read_day(
                 continue
             stale = run.stale_inputs is not None
             scored_too = game_id in read.results and not stale
+            decide = reference_snapshots(db, run, config)
             read.runs.append(
                 _Run(
                     game_id=game_id,
@@ -311,11 +320,10 @@ def _read_day(
                     feature_set_id=run.feature_set_id,
                     stale=stale,
                     starters_unconfirmed=starters_unconfirmed(db, run),
-                    edges=db.execute(
-                        queries.STORED_EDGES, [run_id, reference_snapshots(db, run, config)]
-                    ).fetchall(),
+                    edges=db.execute(queries.STORED_EDGES, [run_id, decide]).fetchall(),
                     players=db.execute(queries.PLAYER_PROJECTIONS, [run_id]).fetchall() if scored_too else [],
                     game=db.execute(queries.GAME_PROJECTIONS, [run_id]).fetchall() if scored_too else [],
+                    pair=None if stale else pairs.read_pair(db, run_id, decide, projections=scored_too),
                 )
             )
     return read
@@ -331,6 +339,24 @@ def _projections_file(folder: Path, day: date) -> Path:
 
 def _bets_file(folder: Path, day: date) -> Path:
     return folder / f"{day.isoformat()}.bets.parquet"
+
+
+def _shadow_bets_file(folder: Path, day: date) -> Path:
+    return folder / f"{day.isoformat()}.shadow_bets.parquet"
+
+
+def _overrides_file(folder: Path, day: date) -> Path:
+    return folder / f"{day.isoformat()}.overrides.parquet"
+
+
+def _keep(file: Path, rows: Sequence[object], write: Callable[[Path], None]) -> None:
+    """Write a day's file of one kind, or delete it if the day has no row of it: a day scored again
+    with nothing of a kind left loses that kind's file, so that every day so far, read from these
+    files, never counts what the day no longer has."""
+    if rows:
+        write(file)
+    else:
+        file.unlink(missing_ok=True)
 
 
 def score_day(
@@ -357,42 +383,56 @@ def score_day(
     scored_day.games = len(read.game_ids)
     scored_day.unsettled = sum(game_id not in read.results for game_id in read.game_ids)
     scored_day.missing = read.missing
-    bets: list[Bet] = []
-    projected: list[tuple] = []
-    for run in read.runs:
-        scored_day.runs[run.label] += 1
-        scored_day.stale += run.stale
-        results = read.results.get(run.game_id)
-        before = len(bets)
-        for *edge, is_thin, is_one_sided in run.edges:
+
+    def bets_of(run: _Run, edges: Sequence[tuple]) -> list[Bet]:
+        made: list[Bet] = []
+        for *edge, is_thin, is_one_sided in edges:
             bet = bet_of(
                 day, run.game_id, run.label, _edge(edge), config,
                 is_thin=bool(is_thin), is_one_sided=bool(is_one_sided),
                 starters_unconfirmed=run.starters_unconfirmed, stale=run.stale,
             )  # fmt: skip
             if bet is not None:
-                close = read.closes.get(run.game_id, {})
-                bets.append(scored(bet, close, results, data.markets, kin, around, config))
-        scored_day.unpriced[run.label] += len(bets) == before
+                close, results = read.closes.get(run.game_id, {}), read.results.get(run.game_id)
+                made.append(scored(bet, close, results, data.markets, kin, around, config))
+        return made
+
+    bets: list[Bet] = []
+    without: list[Bet] = []
+    projected: list[tuple] = []
+    overridden: list[tuple] = []
+    for run in read.runs:
+        scored_day.runs[run.label] += 1
+        scored_day.stale += run.stale
+        results = read.results.get(run.game_id)
+        mine = bets_of(run, run.edges)
+        bets.extend(mine)
+        scored_day.unpriced[run.label] += not mine
         if results is not None and not run.stale:
             projected.extend(_projection_rows(day, run.game_id, run.label, run.players, run.game, results))
+        if run.pair is not None:
+            scored_day.pairs += 1
+            without.extend(bets_of(run, run.pair.edges))
+            if results is not None:
+                overridden.extend(pairs.pair_rows(day, run.game_id, run.label, run.pair, results))
     scored_day.table = table_of(bets, data.markets, data.books)
     scored_day.projections = _projection_columns(projected)
+    scored_day.shadow = table_of(without, data.markets, data.books)
+    scored_day.overridden = pairs.pair_columns(overridden)
     folder = _folder(paths)
     folder.mkdir(parents=True, exist_ok=True)
-    # A day scored again with nothing of a kind left loses that kind's file, so that every day so
-    # far, read from these files, never counts what the day no longer has.
-    bets_file, projections_file = _bets_file(folder, day), _projections_file(folder, day)
-    if bets:
-        scored_day.file = bets_file
-        write_bets(scored_day.table, bets_file)
-    else:
-        bets_file.unlink(missing_ok=True)
-    if projected:
-        write_rows(scored_day.projections, projections_file)
-    else:
-        projections_file.unlink(missing_ok=True)
-    scored_day.scores = [*scores_of(scored_day.table), *projection_scores(scored_day.projections)]
+    table, shadow = scored_day.table, scored_day.shadow
+    _keep(_bets_file(folder, day), bets, lambda file: write_bets(table, file))
+    _keep(_shadow_bets_file(folder, day), without, lambda file: write_bets(shadow, file))
+    _keep(_projections_file(folder, day), projected, lambda file: write_rows(scored_day.projections, file))
+    _keep(_overrides_file(folder, day), overridden, lambda file: write_rows(scored_day.overridden, file))
+    scored_day.file = _bets_file(folder, day) if bets else None
+    scored_day.scores = [
+        *scores_of(table),
+        *projection_scores(scored_day.projections),
+        *pairs.bet_scores(table, shadow),
+        *pairs.projection_scores(scored_day.overridden),
+    ]
     sims = {run.n_sims for run in read.runs}
     feature_sets = {run.feature_set_id for run in read.runs}
     row = BacktestRun(
@@ -407,6 +447,7 @@ def score_day(
             "runs": dict(scored_day.runs),
             "missing": dict(scored_day.missing),
             "stale": scored_day.stale,
+            "pairs": scored_day.pairs,
         },
         hypothesis=HYPOTHESIS,
         feature_set_id=next(iter(feature_sets)) if len(feature_sets) == 1 else None,
@@ -417,6 +458,11 @@ def score_day(
     with visit(paths) as db:
         record(db, row, scored_day.scores)
     return scored_day
+
+
+def _together(days: Sequence[Mapping[str, np.ndarray]]) -> dict[str, np.ndarray]:
+    """The same columns of several days, laid end to end."""
+    return {name: np.concatenate([one[name] for one in days]) for name in days[0]}
 
 
 def score_to_date(
@@ -437,20 +483,29 @@ def score_to_date(
         days = [day for (day,) in db.execute(queries.LIVE_DAYS_SCORED, [LIVE_ID]).fetchall()]
     folder = _folder(paths)
     tables: list[Table] = []
+    shadows: list[Table] = []
     projections: list[dict[str, np.ndarray]] = []
+    overridden: list[dict[str, np.ndarray]] = []
     for day in days:
-        if (bets_from is None or day >= bets_from) and _bets_file(folder, day).is_file():
-            tables.append(read_bets(_bets_file(folder, day), data.markets, list(data.books)))
-        if _projections_file(folder, day).is_file():
-            projections.append(read_rows(_projections_file(folder, day)))
+        if bets_from is None or day >= bets_from:
+            for file, bets in ((_bets_file(folder, day), tables), (_shadow_bets_file(folder, day), shadows)):
+                if file.is_file():
+                    bets.append(read_bets(file, data.markets, list(data.books)))
+        for file, rows in (
+            (_projections_file(folder, day), projections),
+            (_overrides_file(folder, day), overridden),
+        ):
+            if file.is_file():
+                rows.append(read_rows(file))
     if not tables and not projections:
         return None, []
     table = joined(tables) if tables else None
     scores = scores_of(table) if table is not None else []
     if projections:
-        scores += projection_scores(
-            {name: np.concatenate([one[name] for one in projections]) for name in projections[0]}
-        )
+        scores += projection_scores(_together(projections))
+    scores += pairs.bet_scores(table, joined(shadows) if shadows else None)
+    if overridden:
+        scores += pairs.projection_scores(_together(overridden))
     row = BacktestRun(
         backtest_run_id=LIVE_ID,
         description="Every live day scored so far, as one: the third part of the edge confirmation test.",

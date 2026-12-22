@@ -16,7 +16,7 @@ from swish.pricer.store import read_run
 from swish.scheduler import projection_runs, queue, refit, request_runs
 from swish.simulator import files
 from swish.simulator.rates import stand_in
-from tests.features.helpers import add_injury_row, add_override
+from tests.features.helpers import add_injury_row, add_override, add_roster_spell
 from tests.helpers import FakeClock
 from tests.scheduler.helpers import daily, jobs_of, minute, runtime_with
 from tests.scheduler.run_helpers import (
@@ -329,14 +329,17 @@ def test_two_programs_never_work_through_the_queue_at_once(runtime: Runtime) -> 
 def test_a_run_records_the_overrides_in_force(runtime: Runtime) -> None:
     clock = FakeClock(at(10, 1))
     pieces = StandIns(clock)
+    add_roster_spell(runtime.paths, 1628973, KNICKS, at(6))
     applies = add_override(runtime.paths, at(9), 1628973, 0.0, game_id=EARLY)
     add_override(runtime.paths, at(9), 203999, 0.0, game_id=LATE)
     add_override(runtime.paths, at(10, 30), 1628973, 1.0, game_id=EARLY)
     ask(runtime, EARLY, "morning", at(10))
     work(runtime, clock, pieces)
     with visit(runtime.paths) as db:
-        (kept,) = db.execute("SELECT override_ids FROM output.projection_runs").fetchone() or (None,)
-    assert list(kept) == [applies]
+        kept = db.execute(
+            "SELECT override_ids FROM output.projection_runs WHERE run_type = 'live'"
+        ).fetchall()
+    assert kept == [([applies],)]
 
     # A new override changes what the game is given, so its news run is made.
     clock.time = at(10, 31)

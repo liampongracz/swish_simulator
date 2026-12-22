@@ -27,7 +27,7 @@ J7): the morning, afternoon and pre-tip run of every game, and a news run when a
 | `awake.py` | Holds the laptop awake with `caffeinate`: after the morning wake, on a game day until the last timed pull, and while a lane runs a daily job. |
 | `queue.py` | The run queue, `ops.run_requests`: asking for a scored run (a news run is asked for through `swish.db.run_queue`, which the overrides and the UI share), taking the next one, closing it, marking a scored run missed, and the queue's state as a file for the readers that don't open the database. |
 | `request_runs.py` | `swish request-runs`: asks for each game's scored runs at their cutoffs and for a news run of a game whose injury listings, lineups, referees or tip time changed. |
-| `projection_runs.py` | `swish run-projections`: takes each waiting request, builds the game's features, simulates it with the database closed, keeps the run and prices it. |
+| `projection_runs.py` | `swish run-projections`: takes each waiting request, builds the game's features, simulates it with the database closed, keeps the run and prices it. A scored run with an override in it is then made once more without it, its shadow run. |
 | `refit.py` | `swish refit`: the Monday check of the week's fits, which makes them the active `fitted_features` version. |
 | `watch.py` | The watch job's checks: what is wrong at this minute. Each reads files only. |
 | `alerts.py` | The alert rules: one alert for one problem, three messages an hour at most, quiet hours. The alerts file, and its copy in `ops.alerts`. |
@@ -119,7 +119,10 @@ after days asleep and skipping are the rules every daily job has.
   a run when it changes goes into that signature. It is built on `Context.inputs_hash`, which
   leaves out the cutoff and the values that only move with the clock.
 - **The database is closed while a game is simulated.** `run_projections` makes one visit to claim
-  and build and one to price and close, and nothing between them may open it.
+  and build and one to price and close, and nothing between them may open it. A game with a shadow
+  run is priced in a visit of its own first, so its prices don't wait for the second simulation.
+- **Which overrides a run applied** is read from `swish.overrides.for_game`, the notes left out. The
+  shadow run is given `Context.without_overrides()` and the scored run's seed.
 - **The builder, the league's rates and the simulator are handed in**, so a test replays a day
   with stand-ins for the three. `tests/scheduler/run_helpers.py` has them.
 - **Scored runs are never late.** One not started `late_after_minutes` after its cutoff is closed as

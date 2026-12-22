@@ -290,35 +290,6 @@ GAMES_RUN = """
 # The game a request is for, as the schedule has it now.
 GAME_OF_REQUEST = "SELECT season, season_type, status, tip_at FROM core.games WHERE game_id = ?"
 
-# The saved overrides in force at a cutoff that bear on a game: the ones that name it, and the ones
-# that name no game and one of its teams or a player on either roster. No draft.
-OVERRIDES_IN_FORCE = """
-    SELECT override.override_id
-    FROM model.overrides AS override
-    JOIN core.games AS game ON game.game_id = $1
-    WHERE NOT override.is_draft
-      AND override.entered_at <= $2
-      AND (override.withdrawn_at IS NULL OR override.withdrawn_at > $2)
-      AND override.expires_at > $2
-      AND (
-          override.game_id = game.game_id
-          OR (
-              override.game_id IS NULL
-              AND (
-                  override.team_id IN (game.home_team_id, game.away_team_id)
-                  OR override.player_id IN (
-                      SELECT roster.player_id
-                      FROM ref.rosters AS roster
-                      WHERE roster.team_id IN (game.home_team_id, game.away_team_id)
-                        AND roster.known_at <= $2
-                        AND (roster.end_known_at IS NULL OR roster.end_known_at > $2)
-                  )
-              )
-          )
-      )
-    ORDER BY override.override_id
-"""
-
 # The newest live run of a game that passed its checks.
 NEWEST_RUN_OF_GAME = "SELECT run_id FROM api.latest_runs WHERE is_newest AND game_id = ?"
 

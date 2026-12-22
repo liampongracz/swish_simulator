@@ -4585,6 +4585,8 @@ def live_command(
                 )
         if one.stale:
             typer.echo(f"  {one.stale:,} runs had inputs that were out of date, and are scored apart.")
+        if one.pairs:
+            typer.echo(f"  {one.pairs:,} runs had an override, and are scored beside the same run without.")
         if one.unsettled:
             typer.echo(f"  {one.unsettled:,} games have no final score yet. They are scored again tomorrow.")
     if table is not None:

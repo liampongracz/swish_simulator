@@ -97,6 +97,7 @@ __all__ = [
     "player_line",
     "scored",
     "scores_of",
+    "segment_scores",
     "segments",
     "settle",
     "summarize",
@@ -955,8 +956,20 @@ def scores_of(table: Table, *, resamples: int = RESAMPLES, seed: int = SEED) -> 
     (``clv_above_zero``); the profit of one unit (``roi``); the share won of the bets that didn't
     push (``win_rate``, with those as its count); the model's mean edge over the break-even
     (``model_edge``); and the void bets (``void``)."""
+    return segment_scores(table, segments(table), resamples=resamples, seed=seed)
+
+
+def segment_scores(
+    table: Table,
+    named: Iterable[tuple[str, np.ndarray]],
+    *,
+    resamples: int = RESAMPLES,
+    seed: int = SEED,
+) -> list[Score]:
+    """The scores of some segments of a table, each a name and the rows it is of, as ``scores_of``
+    gives those of all of them."""
     found: list[Score] = []
-    for name, mask in segments(table):
+    for name, mask in named:
         one = summarize(table, mask, resamples=resamples, seed=seed)
         if one.clv is not None:
             found.append(Score(name, "clv", one.clv, one.closes, one.clv_low, one.clv_high))
