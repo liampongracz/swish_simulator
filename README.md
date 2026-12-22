@@ -192,6 +192,8 @@ prints what the two steps are judged on. Step S5 is built: a pilot of each stage
 shift and one chance-length scale for each team, so that the run lands on a blend of its own scoring
 and pace with the team anchors, weighted 0.7 and 0.8 from 2023-24. On a tenth of 2024-25 the
 reconciled average margin misses by 11.78 against stage 1's 11.60.
+Step S6, stage 3, has begun: a run can be asked for at stage 3, which holds each substitution until
+the ball is dead and is otherwise stage 2. Live runs stay at stage 2.
 See `src/swish/simulator/README.md`.
 
 The pricer is built (steps P1 to P7): each run's projections and priced lines, each odds snapshot's

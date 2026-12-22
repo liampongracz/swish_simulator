@@ -101,8 +101,8 @@ def test_a_run_that_lacks_what_its_stage_needs_is_refused() -> None:
         simulate(stage_1_context(), replace(REPLAY, layers_off=()), SMALL, league=stand_in(), actual=ACTUAL)
     with pytest.raises(SimulatorError, match="needs the league's rates and the game's stints"):
         simulate(stage_1_context(), REPLAY, SMALL, league=stand_in())
-    with pytest.raises(SimulatorError, match="Stage 3 isn't built yet"):
-        simulate(stage_1_context(), RunSettings(stage=3), SMALL)
+    with pytest.raises(SimulatorError, match=f"Stage 3 of game {GAME.game_id} needs"):
+        simulate(stage_2_context(), RunSettings(stage=3), SMALL)
 
 
 @pytest.mark.parametrize(

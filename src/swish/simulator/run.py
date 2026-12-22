@@ -33,7 +33,10 @@ It goes through the design's steps as far as they are built:
   way each chance is drawn from the players' own rates, unless the layer ``players`` is switched
   off, which puts every player at the league's. The league's rates are read for what no model of a
   player gives.
-- Stage 3 isn't built.
+- Stage 3 is the same loop with its own layers on, in both roster modes. The one built so far is
+  held substitutions (``held_subs``): a change of the five waits for a dead ball. A replay holds
+  none, since a real rotation has each change where it was made. With every layer
+  of ``record.STAGE3_LAYERS`` switched off it plays stage 2's games, number for number.
 """
 
 import time
@@ -129,6 +132,9 @@ def _blocks_of_a_replay(
             stage=settings.stage,
             traced=settings.traced if block == 0 else 0,
             fouls_out=False,
+            # A real rotation has each change where it was made: there is nothing to hold.
+            held_subs=False,
+            stage3=seeds.stream(seed, block, seeds.STAGE3) if settings.stage == 3 else None,
         )
         for block, games in enumerate(sizes)
     ]
@@ -275,7 +281,7 @@ def _topped_up(
     )
 
 
-def _blocks_of_stage_2(
+def _blocks_of_a_drawn_game(
     context: Context,
     settings: RunSettings,
     config: SimulatorSettings,
@@ -285,8 +291,8 @@ def _blocks_of_stage_2(
 ) -> tuple[list[Simulations], stage2.Prepared, reconcile.Reconciled | None, dict[str, object] | None]:
     if league is None:
         raise SimulatorError(
-            f"Stage 2 of game {context.game.game_id} needs the league's rates, for what no model of a "
-            "player gives: the lengths of a chance and the misses that go dead."
+            f"Stage {settings.stage} of game {context.game.game_id} needs the league's rates, for "
+            "what no model of a player gives: the lengths of a chance and the misses that go dead."
         )
     prepared = stage2.prepare(
         context,
@@ -294,6 +300,7 @@ def _blocks_of_stage_2(
         league,
         players=PLAYERS not in settings.layers_off,
         off=[layer for layer in settings.layers_off if layer not in (PLAYERS, RECONCILIATION, ANCHOR)],
+        stage=settings.stage,
     )
     reconciled, found = None, None
     unanchored = prepared.players.laid if prepared.players is not None else None
@@ -329,7 +336,8 @@ def simulate(
     league's rates and what really happened in the game. The same context, settings, rates and
     code give the same simulated games, whatever the moment and the machine's cores.
 
-    Raises SimulatorError for a stage that isn't built, and where the run lacks what its stage needs.
+    Raises SimulatorError for a roster mode that isn't built, and where the run lacks what its stage
+    needs.
     """
     clock = clock or SystemClock()
     run_at = clock.now()
@@ -340,19 +348,17 @@ def simulate(
     prepared, reconciled, anchors = None, None, None
     if settings.stage == 1:
         blocks = _blocks_of_stage_1(context, config, sizes, seed)
-    elif settings.stage == 2 and settings.roster_mode == ACTUAL_ROTATION:
+    elif settings.roster_mode == ACTUAL_ROTATION:
         blocks = _blocks_of_a_replay(context, settings, league, actual, sizes, seed)
-    elif settings.stage == 2 and settings.roster_mode == DRAWN:
-        blocks, prepared, reconciled, anchors = _blocks_of_stage_2(
+    elif settings.roster_mode == DRAWN:
+        blocks, prepared, reconciled, anchors = _blocks_of_a_drawn_game(
             context, settings, config, league, sizes, seed
         )
-    elif settings.stage == 2:
-        raise SimulatorError(
-            f"Stage 2 plays a game drawn whole ({DRAWN}) or replays its rotation ({ACTUAL_ROTATION}). "
-            f"The roster mode {settings.roster_mode} isn't built yet."
-        )
     else:
-        raise SimulatorError(f"Stage {settings.stage} isn't built yet. Stages 1 and 2 are.")
+        raise SimulatorError(
+            f"Stage {settings.stage} plays a game drawn whole ({DRAWN}) or replays its rotation "
+            f"({ACTUAL_ROTATION}). The roster mode {settings.roster_mode} isn't built yet."
+        )
     simulations = join(blocks)
     checks = check(simulations)
     measured: dict[str, object] = {one.name: one.failed for one in checks}

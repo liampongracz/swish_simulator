@@ -79,8 +79,8 @@ from swish.simulator.record import (
     NIGHTS,
     RECONCILIATION,
     SHOT_PROFILE,
-    SWITCHES,
 )
+from swish.simulator.record import STAGE2_SWITCHES as SWITCHES
 from swish.simulator.rotation import AWAY, FOULS_OUT, HOME, REGULATION_STEPS, STEP_SECONDS, replayed
 
 # The statistics whose ranges are covered, by their names in the simulated lines and in the real

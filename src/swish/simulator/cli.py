@@ -34,7 +34,7 @@ from swish.simulator.league import (
 )
 from swish.simulator.output import Simulations, join
 from swish.simulator.rates import ZONES, LeagueRates, at_league_rates, stand_in
-from swish.simulator.record import RunSettings
+from swish.simulator.record import STAGE_NAMES, RunSettings
 from swish.simulator.rotation import made_up, roster_of
 from swish.simulator.run import simulate
 
@@ -91,7 +91,7 @@ def game_command(
         ),
     ],
     sims: Annotated[int | None, typer.Option(help="How many games to simulate.")] = None,
-    stage: Annotated[int, typer.Option(help="The stage to simulate at: 1 or 2.")] = 1,
+    stage: Annotated[int, typer.Option(help="The stage to simulate at: 1, 2 or 3.")] = 1,
     keep: Annotated[
         bool, typer.Option("--keep", help="Keep the simulated games in the run's folder.")
     ] = False,
@@ -102,16 +102,17 @@ def game_command(
     and each player's line from them. Stage 2 plays the game chance by chance, with who is in
     uniform, the rotation and every chance drawn, and the league's rates of the season before for
     what no model of a player gives; it shows each player's average minutes beside stage 1's.
+    Stage 3 plays it as stage 2 does, with each change of the five held until the ball is dead.
     Nothing is written without --keep.
     """
     runtime: Runtime = context.obj
-    if stage not in (1, 2):
-        raise SimulatorError(f"The game command simulates at stage 1 or 2, and {stage} was asked for.")
+    if stage not in STAGE_NAMES:
+        raise SimulatorError(f"The game command simulates at stage 1, 2 or 3, and {stage} was asked for.")
     registry = read_registry(runtime.settings.features)
     league = None
     with visit(runtime.paths) as db:
         built = build_context(db, runtime.paths, registry, game_id, _cutoff(at), stage=stage)
-        if stage == 2:
+        if stage > 1:
             league = count_rates(db, built.game.season - 1)
     run = simulate(
         built,
@@ -127,7 +128,7 @@ def game_command(
     )
     for line in _summary(simulations):
         typer.echo(line)
-    if stage == 2:
+    if stage > 1:
         for line in _minutes_lines(built, simulations):
             typer.echo(line)
     broken = ", ".join(
@@ -269,6 +270,9 @@ def league_command(
 def speed_command(
     context: typer.Context,
     sims: Annotated[int, typer.Option(help="How many games to simulate.")] = SPEED_GAMES,
+    stage: Annotated[
+        int, typer.Option(help="The stage the loop plays at: 2, or 3 with held substitutions.")
+    ] = 2,
 ) -> None:
     """Time the loop: 10,000 games of one matchup on one core.
 
@@ -277,6 +281,8 @@ def speed_command(
     The design's target is under a minute on one core of the MacBook. Nothing is read or written.
     """
     runtime: Runtime = context.obj
+    if stage not in (2, 3):
+        raise SimulatorError(f"The speed command times stage 2 or 3, and {stage} was asked for.")
     config = runtime.settings.simulator
     roster = roster_of(1, 2, list(range(101, 111)), list(range(201, 211)))
     plan = made_up(roster.places)
@@ -287,6 +293,8 @@ def speed_command(
         loop.play(
             "speed", rates, roster, plan, size,
             seeds.stream(seed, block, seeds.TIP), seeds.stream(seed, block, seeds.FLOOR),
+            stage=stage, held_subs=stage == 3,
+            stage3=seeds.stream(seed, block, seeds.STAGE3) if stage == 3 else None,
         )
         for block, size in enumerate(seeds.block_sizes(sims, config.block_size))
     ]  # fmt: skip
