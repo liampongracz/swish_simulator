@@ -48,6 +48,8 @@ from swish.common import (
     SwishError,
     collecting_report,
     held,
+    is_paused,
+    read_heartbeat,
 )
 from swish.scheduler import awake, due, run_log
 from swish.scheduler.run_log import Run, Status, Trigger
@@ -56,6 +58,10 @@ from swish.scheduler.run_log import Run, Status, Trigger
 TIMED_OUT_CODE = 124
 
 LaneState = Literal["worked", "busy", "paused", "held", "out_of_time"]
+
+# Reading what a lane left is in ``swish.common``, since the UI reads it too.
+heartbeat = read_heartbeat
+paused = is_paused
 
 
 class SchedulerError(SwishError):
@@ -76,17 +82,6 @@ class LaneReport:
     state: LaneState
     # Every run this start wrote to the run log, with the unfinished ones it closed first.
     runs: list[Run] = field(default_factory=list)
-
-
-@dataclass(frozen=True)
-class Heartbeat:
-    """The last time cron started a lane, and what that start found."""
-
-    lane: Lane
-    at: datetime
-    state: str
-    pid: int | None
-    commit: str | None
 
 
 @functools.cache
@@ -149,25 +144,6 @@ def _beat(runtime: Runtime, lane: Lane, now: datetime, state: str) -> None:
     temporary = file.with_name(f"{file.name}.{os.getpid()}.tmp")
     temporary.write_text(json.dumps(record) + "\n", encoding="utf-8")
     temporary.replace(file)
-
-
-def heartbeat(paths: Paths, lane: Lane) -> Heartbeat | None:
-    """The lane's last heartbeat, or None if it has never started here."""
-    try:
-        record = json.loads(paths.lane_heartbeat_file(lane).read_text(encoding="utf-8"))
-        return Heartbeat(
-            lane=lane,
-            at=datetime.fromisoformat(record["at"]),
-            state=str(record["state"]),
-            pid=record.get("pid"),
-            commit=record.get("commit"),
-        )
-    except (OSError, ValueError, KeyError):
-        return None
-
-
-def paused(paths: Paths, lane: Lane) -> bool:
-    return paths.lane_pause_file(lane).exists()
 
 
 def pause(paths: Paths, lane: Lane, now: datetime, note: str = "") -> bool:

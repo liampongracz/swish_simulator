@@ -53,6 +53,14 @@ class BackupSettings(SettingsModel):
     target: Annotated[Path, Field(strict=False)] | None = None
 
 
+class UiSettings(SettingsModel):
+    """What the user's own pages start with."""
+
+    # The books the user bets at, by their keys in market.books. Unset, the UI starts with its own
+    # two. An empty list means every bettable book.
+    my_books: list[Annotated[str, Field(min_length=1)]] | None = None
+
+
 class LocalSettings(SettingsModel):
     """The outside file, ``settings/config.toml``. Every value is optional until a component needs it."""
 
@@ -60,6 +68,7 @@ class LocalSettings(SettingsModel):
     pushover: PushoverSettings = PushoverSettings()
     healthchecks: HealthchecksSettings = HealthchecksSettings()
     backup: BackupSettings = BackupSettings()
+    ui: UiSettings = UiSettings()
 
     def unset(self) -> list[str]:
         """The names of the values that are not set, such as ``odds_api.key``. Never the values."""

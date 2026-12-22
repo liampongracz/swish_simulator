@@ -3,7 +3,7 @@
 Other components may call what is listed here. They open the database only through ``visit``.
 """
 
-from swish.db import visit_log
+from swish.db import run_queue, visit_log
 from swish.db.connection import (
     LONG_WAIT_SECONDS,
     RECORD_WAIT_SECONDS,
@@ -14,7 +14,7 @@ from swish.db.connection import (
 from swish.db.copies import copy_database, read_copy, refresh_working_copy
 from swish.db.dictionary import TableEntry, check_dictionary, read_dictionary
 from swish.db.door import visit
-from swish.db.errors import DatabaseError, DictionaryError, MigrationError, SeedError
+from swish.db.errors import DatabaseBusyError, DatabaseError, DictionaryError, MigrationError, SeedError
 from swish.db.exports import (
     Export,
     ExportError,
@@ -36,6 +36,7 @@ __all__ = [
     "RECORD_WAIT_SECONDS",
     "SLOW_VISIT_SECONDS",
     "THREADS_VARIABLE",
+    "DatabaseBusyError",
     "DatabaseError",
     "DictionaryError",
     "Export",
@@ -61,6 +62,7 @@ __all__ = [
     "read_export",
     "read_seed",
     "refresh_working_copy",
+    "run_queue",
     "schema_snapshot",
     "transaction",
     "viewing_copy",

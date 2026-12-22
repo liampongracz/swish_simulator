@@ -25,6 +25,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from swish.common.odds import american_of
+
 __all__ = [
     "ABOVE",
     "BELOW",
@@ -128,17 +130,6 @@ class Shares:
     def mirrored(self) -> "Shares":
         """The other side of the same line."""
         return Shares(self.losses, self.pushes, self.wins)
-
-
-def american_of(decimal: float) -> int:
-    """A decimal price in American odds, rounded to the whole number. Even money is +100.
-
-    Raises ValueError for a price of 1 or less, which has none."""
-    if decimal <= 1:
-        raise ValueError(f"A decimal price of {decimal} has no American odds.")
-    if decimal >= 2:
-        return round((decimal - 1) * 100)
-    return round(-100 / (decimal - 1))
 
 
 class Distribution:

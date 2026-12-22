@@ -14,8 +14,8 @@ backtest, `price_reference`, `reference_snapshots` and `starters_unconfirmed` in
 `swish.pricer.price` and one more scope in `swish.parsers.builders.snapshot_labels`.
 
 The development seasons were run on 2026-12-20, and the rule the flag now follows was chosen from
-that run and locked on 2026-12-21: see "The rule locked on 2026-12-21". The season held back has not
-been run.
+that run and locked on 2026-12-21: see "The rule locked on 2026-12-21". The season held back was run
+once on that rule and passed: see "The season held back".
 
 ## A bet
 
@@ -274,6 +274,26 @@ it: `swish backtest edges --from 2025-10-21 --to 2026-04-12 --holdout --workers 
 the flagged props, as one group, have a CLV above zero in at least 95% of the resamples of dates,
 and the bets on the market hold up beside them. No threshold is tuned on what it shows.
 
+## The season held back
+
+Run once, on the locked rule: `edges_20261220T233756`, 2025-26 at the three cutoffs. Part 2 of the edge
+confirmation test **passed**.
+
+| Flagged props, as one group | 2025-26 |
+| --- | --- |
+| Bets | 12,295 |
+| CLV | +1.86% |
+| Resamples of dates with a CLV above zero | 100.0% |
+| ROI, flat stakes | +1.59% |
+
+- **The pass was asked for in advance**: a CLV above zero in at least 95% of the resamples.
+- **The numbers are smaller than the development seasons'**, as was expected of a season that neither
+  the weights nor the rule had seen. These are the ones to plan on.
+- **The look is spent.** Nothing is tuned on it, and a changed rule has only the live test left to
+  prove it. Part 3 of the test, 200 live flagged bets, counts from `live_test_from`.
+- These four figures are as Liam's plan for step 3 records them. The run's other segments are in
+  output.backtest_scores, where it was run.
+
 ## Live scoring
 
 - **`swish backtest live` is step 5 of the morning chain**, the job `morning_chain.score`, which
@@ -390,14 +410,13 @@ The replay has not played a real game at stage 2 here: no database with real sea
 - **Run it on 2023-24 and 2024-25.** Done on 2026-12-20: `edges_20261220T103501`, 268.0 minutes
   with 4 workers.
 - **Choose the rule and lock it.** Done on 2026-12-21, above.
-- **Run the holdout once with `--holdout`**, after a week of development dates on the locked rule
-  (`swish backtest edges --from 2025-03-01 --to 2025-03-07 --no-record`).
+- **Run the holdout once with `--holdout`.** Done: `edges_20261220T233756`, above.
 - **See how many pre-tip runs the history can confirm starters for.** Done on 2026-12-20: all of
   them, from lineups filled in afterward, so the development seasons say nothing of what the hold
   costs. That rests on the live runs.
-- **The blend at the best price's line is not stored.** output.market_edges has the blend at the
-  market's line, and whatever shows a flagged bet has to work the other out with `blend_at`, as
-  the backtest does. A column would save that.
+- **Store the blend at the best price's line.** Done on 2026-12-21, by migration 0025:
+  output.market_edges has `best_blend_prob`, and the expected profit it gives as `blend_ev`. Rows
+  written before it have neither, so the backtest still works the blend out with `blend_at`.
 - **The residual audit**, step 6 of the chain.
 - **Live coverage from the kept simulated games**, for the statistics with few values.
 - **Alternate spreads and totals** are not collected. With them a moved game line could be read from

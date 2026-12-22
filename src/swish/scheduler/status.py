@@ -7,13 +7,10 @@ database.
 
 from datetime import datetime, timedelta
 
-from swish.common import EASTERN, LANES, Runtime, held
+from swish.common import EASTERN, LANE_SILENT_AFTER, LANES, Runtime, held
 from swish.db import RECORD_WAIT_SECONDS, SLOW_VISIT_SECONDS, visit_log
 from swish.scheduler import alerts, due, lanes, phone, queue, run_log
 from swish.scheduler.run_log import Run
-
-# A lane that hasn't started for this long, on a laptop that is awake, has stopped being started.
-LANE_SILENT_AFTER = timedelta(minutes=5)
 
 
 def _ago(span: timedelta) -> str:

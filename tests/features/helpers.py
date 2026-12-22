@@ -676,17 +676,19 @@ def add_referee(
 def add_override(
     paths: Paths,
     entered_at: datetime,
-    player_id: int,
-    value: float,
+    player_id: int | None,
+    value: float | None,
     *,
     game_id: str | None = None,
+    team_id: int | None = None,
+    text: str | None = None,
     expires_at: datetime | None = None,
     withdrawn_at: datetime | None = None,
     kind: str = "availability",
     draft: bool = False,
 ) -> int:
     """Save one manual override as the UI's form would, and give its ID. With no expiry it lasts a
-    day from when it was entered."""
+    day from when it was entered. One for a whole team has no player."""
     with writing(paths) as db:
         [(override_id,)] = db.execute(
             "SELECT coalesce(max(override_id), 0) + 1 FROM model.overrides"
@@ -696,10 +698,10 @@ def add_override(
             INSERT INTO model.overrides (
                 override_id, game_id, team_id, player_id, override_type, value, value_text, reason,
                 entered_at, expires_at, is_active, withdrawn_at, source, is_draft
-            ) VALUES (?, ?, NULL, ?, ?, ?, NULL, 'A beat writer said so.', ?, ?, ?, ?, 'news_report', ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'A beat writer said so.', ?, ?, ?, ?, 'news_report', ?)
             """,
             [
-                override_id, game_id, player_id, kind, value, entered_at,
+                override_id, game_id, team_id, player_id, kind, value, text, entered_at,
                 expires_at or entered_at + timedelta(days=1), withdrawn_at is None, withdrawn_at, draft,
             ],
         )  # fmt: skip

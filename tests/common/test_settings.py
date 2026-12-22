@@ -50,6 +50,18 @@ def test_a_valid_file_loads_and_keeps_its_keys_hidden(home: Path) -> None:
     assert "odds_api.key" not in settings.local.unset()
 
 
+def test_the_users_books_are_unset_until_they_are_given_and_none_can_be_asked_for(home: Path) -> None:
+    local = load_settings(make_paths(home, Environment.DEV)).local
+    assert local.ui.my_books is None and "ui.my_books" in local.unset()
+    write_local(home, '[ui]\nmy_books = ["draftkings", "betmgm"]\n')
+    local = load_settings(make_paths(home, Environment.DEV)).local
+    assert local.ui.my_books == ["draftkings", "betmgm"] and "ui.my_books" not in local.unset()
+    # An empty list is a choice too, of every book.
+    write_local(home, "[ui]\nmy_books = []\n")
+    local = load_settings(make_paths(home, Environment.DEV)).local
+    assert local.ui.my_books == [] and "ui.my_books" not in local.unset()
+
+
 def test_an_unknown_setting_stops_the_program(home: Path) -> None:
     write_local(home, f'[odds_api]\nkee = "{A_KEY}"\n')
     [problem] = problems(home)

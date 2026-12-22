@@ -9,16 +9,17 @@ import logging
 import os
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import IO
 
 import duckdb
 
 from swish.common import Paths
 from swish.db import queries, visit_log
-from swish.db.errors import DatabaseError
+from swish.db.errors import DatabaseBusyError, DatabaseError
 
 _log = logging.getLogger(__name__)
 
@@ -28,6 +29,8 @@ SLOW_VISIT_SECONDS = 5.0
 RECORD_WAIT_SECONDS = 1.0
 # A wait this long is also sent to the program's log, with the name of the program that was waited for.
 LONG_WAIT_SECONDS = 30.0
+# How often a visit that will only wait so long looks again whether the lock is free.
+RETRY_SECONDS = 0.05
 
 # How every connection swish opens is set up.
 #
@@ -96,12 +99,34 @@ def _holder_note(lock_file: Path) -> str | None:
         return None
 
 
+def _wait(take: Callable[[], bool], deadline: float) -> bool:
+    """Try to take a lock until a moment on the monotonic clock. Returns whether it was taken."""
+    while not take():
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return False
+        time.sleep(min(RETRY_SECONDS, left))
+    return True
+
+
+def _try_flock(handle: IO[str]) -> bool:
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
 @contextmanager
-def take_turn(lock_file: Path) -> Iterator[Turn]:
+def take_turn(lock_file: Path, timeout: float | None = None) -> Iterator[Turn]:
     """Hold the lock file until the block ends. A second program or thread waits here.
 
     The program that gets the lock writes in the file who it is. A program that has to wait reads
     that first, so a long wait can name the program that caused it.
+
+    With no ``timeout`` it waits for as long as it takes, which is what a job wants. A page someone is
+    looking at gives the seconds it can wait, for another thread and another program together, and
+    gets DatabaseBusyError once they have passed.
     """
     key = lock_file.resolve()
     me = threading.get_ident()
@@ -115,14 +140,18 @@ def take_turn(lock_file: Path) -> Iterator[Turn]:
     started = time.monotonic()
     if not thread_lock.acquire(blocking=False):
         turn.waited_for = "another thread of this program"
-        thread_lock.acquire()
+        if not thread_lock.acquire(timeout=-1 if timeout is None else max(timeout, 0.0)):
+            raise DatabaseBusyError(time.monotonic() - started, turn.waited_for)
     try:
         with lock_file.open("a") as handle:
-            try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
+            if not _try_flock(handle):
                 turn.waited_for = _holder_note(lock_file)
-                fcntl.flock(handle, fcntl.LOCK_EX)
+                if timeout is None:
+                    fcntl.flock(handle, fcntl.LOCK_EX)
+                elif not _wait(lambda: _try_flock(handle), started + timeout):
+                    # The lock may have passed to another program since. The one that has it now is
+                    # the one to name.
+                    raise DatabaseBusyError(time.monotonic() - started, _holder_note(lock_file))
             turn.waited = time.monotonic() - started
             handle.truncate(0)
             handle.write(f"{visit_log.this_program()} (process {os.getpid()})\n")
@@ -138,39 +167,51 @@ def take_turn(lock_file: Path) -> Iterator[Turn]:
 
 
 @contextmanager
-def connect(paths: Paths) -> Iterator[duckdb.DuckDBPyConnection]:
-    """Open this environment's database for one visit, without checking its schema."""
+def connect(paths: Paths, timeout: float | None = None) -> Iterator[duckdb.DuckDBPyConnection]:
+    """Open this environment's database for one visit, without checking its schema. ``timeout`` is how
+    many seconds to wait for a turn, as ``take_turn`` has it. A visit that gives up is written down
+    with the others that waited long."""
     # The write guard: a program in dev can't open the live database, and the other way round.
     file = paths.writable(paths.database_file)
     if not file.parent.is_dir():
         raise DatabaseError(f"The folder {file.parent} doesn't exist. Run `swish doctor` to create it.")
-    with take_turn(paths.database_lock_file) as turn:
-        if turn.waited > LONG_WAIT_SECONDS:
-            _log.warning(
-                "Waited %.1f seconds for the database at %s, held by %s.",
-                turn.waited,
-                file,
-                turn.waited_for or "a program that didn't say",
-            )
-        opened = time.monotonic()
-        try:
-            connection = duckdb.connect(str(file), config=config())
-        except duckdb.IOException as error:
-            raise DatabaseError(
-                f"The database at {file} can't be opened. Another program may have it open without going "
-                "through swish, such as the DuckDB shell or a database viewer. Close it and try again. "
-                f"To look at the database, use `swish db view`, which opens a copy. {error}"
-            ) from error
-        try:
-            connection.execute(queries.SET_UTC)
+    try:
+        with take_turn(paths.database_lock_file, timeout) as turn, _opened(paths, file, turn) as connection:
             yield connection
-        finally:
-            connection.close()
-            held = time.monotonic() - opened
-            if held > SLOW_VISIT_SECONDS:
-                _log.warning("A visit to the database at %s took %.1f seconds.", file, held)
-            if held > SLOW_VISIT_SECONDS or turn.waited >= RECORD_WAIT_SECONDS:
-                visit_log.record(paths, turn.waited, held, turn.waited_for)
+    except DatabaseBusyError as error:
+        visit_log.record(paths, error.waited, 0.0, error.holder)
+        raise
+
+
+@contextmanager
+def _opened(paths: Paths, file: Path, turn: Turn) -> Iterator[duckdb.DuckDBPyConnection]:
+    """The file opened for the one whose turn it is, and closed at the end of the block."""
+    if turn.waited > LONG_WAIT_SECONDS:
+        _log.warning(
+            "Waited %.1f seconds for the database at %s, held by %s.",
+            turn.waited,
+            file,
+            turn.waited_for or "a program that didn't say",
+        )
+    opened = time.monotonic()
+    try:
+        connection = duckdb.connect(str(file), config=config())
+    except duckdb.IOException as error:
+        raise DatabaseError(
+            f"The database at {file} can't be opened. Another program may have it open without going "
+            "through swish, such as the DuckDB shell or a database viewer. Close it and try again. "
+            f"To look at the database, use `swish db view`, which opens a copy. {error}"
+        ) from error
+    try:
+        connection.execute(queries.SET_UTC)
+        yield connection
+    finally:
+        connection.close()
+        held = time.monotonic() - opened
+        if held > SLOW_VISIT_SECONDS:
+            _log.warning("A visit to the database at %s took %.1f seconds.", file, held)
+        if held > SLOW_VISIT_SECONDS or turn.waited >= RECORD_WAIT_SECONDS:
+            visit_log.record(paths, turn.waited, held, turn.waited_for)
 
 
 @contextmanager

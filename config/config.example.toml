@@ -27,3 +27,8 @@
 # Where the backup step copies the archive, the weekly exports and the seed files.
 # [backup]
 # target = "/Volumes/Backup/NBA_SIM"
+
+# The books you bet at, by their keys in database/seeds/market.books.csv. The Edges page of `swish ui`
+# starts with these, and with these two when nothing is set. An empty list means every book.
+# [ui]
+# my_books = ["draftkings", "fanduel"]

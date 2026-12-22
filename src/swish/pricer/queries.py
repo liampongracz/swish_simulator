@@ -213,6 +213,18 @@ OVERTAKEN_SCORED_RUNS = """
     ORDER BY latest.game_id, latest.run_id
 """
 
+# The newest shadow run of each scored cutoff of each of some games, where it passed its checks and
+# kept its simulated games: the scored run made again with its overrides left out. No view of the
+# newest runs has a shadow run, so it is found here, to be priced by the snapshots its scored run is.
+SHADOW_SCORED_RUNS = """
+    SELECT game_id, run_id
+    FROM output.projection_runs
+    WHERE run_type = 'shadow' AND checks_passed AND sims_path IS NOT NULL
+        AND cutoff_label IN ('morning', 'afternoon', 'pre_tip') AND game_id IN (SELECT unnest(?))
+    QUALIFY row_number() OVER (PARTITION BY game_id, cutoff_label ORDER BY run_at DESC, run_id DESC) = 1
+    ORDER BY game_id, run_id
+"""
+
 DELETE_PROJECTIONS = "DELETE FROM output.projections WHERE run_id = ?"
 
 INSERT_PROJECTIONS = _insert_lists(
@@ -249,7 +261,7 @@ INSERT_EDGES = _insert_lists(
         "line DOUBLE", "model_prob DOUBLE", "market_prob DOUBLE", "edge DOUBLE", "blend_prob DOUBLE",
         "best_book_key VARCHAR", "best_line DOUBLE", "best_price_decimal DOUBLE", "best_model_prob DOUBLE",
         "prob_se DOUBLE", "ev DOUBLE", "is_off_market BOOLEAN", "status VARCHAR", "priced_at TIMESTAMPTZ",
-        "code_commit VARCHAR",
+        "code_commit VARCHAR", "best_blend_prob DOUBLE", "blend_ev DOUBLE",
     ),
 )  # fmt: skip
 

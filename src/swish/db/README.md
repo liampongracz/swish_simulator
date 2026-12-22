@@ -10,7 +10,8 @@ The one door to the database, the migration runner and the seed loader.
 | Module | What it does |
 | --- | --- |
 | `door.py` | `visit(paths)`: the only way the rest of swish opens the database. |
-| `connection.py` | Opens the file behind the door: the lock file, the write guard and `transaction`. |
+| `connection.py` | Opens the file behind the door: the lock file, how long to wait for it, the write guard and `transaction`. |
+| `run_queue.py` | Adding a request to the run queue, `ops.run_requests`. The scheduler, the overrides and the UI all ask for runs, and none of them may import another. |
 | `migrations.py` | Reads `database/migrations`, applies what is new and checks the database against the files. |
 | `seeds.py` | Loads the CSV files in `database/seeds` into their tables. |
 | `dictionary.py` | Reads `database/data_dictionary.toml` and compares it with a database. |
@@ -38,6 +39,9 @@ with visit(runtime.paths) as db:
   ends. A visit over 5 seconds or a wait of a second or more is written down in `logs/<day>/database.jsonl`,
   with the program that was waited for, and `swish status` shows the day's worst.
 - **One visit at a time in a program.** A visit opened inside another is refused. A second thread waits.
+- **A page can't wait for ever.** `visit(paths, timeout=5.0)` raises `DatabaseBusyError` if its turn
+  hasn't come in that many seconds, naming the program that has the database. A job gives no timeout and
+  waits its turn. A visit that gave up is written down with the long waits.
 - **A visit is refused on the wrong schema.** The database must have had exactly this checkout's migrations
   applied. If it is behind, the error says to run `swish db migrate`.
 - **A visit can't cross environments.** The door opens `paths.database_file` through `paths.writable`, so
