@@ -17,6 +17,7 @@ from swish.ui.views import game
 from tests.helpers import seeded_database
 from tests.ui.game_day import (
     AFTERNOON_RUN,
+    DOUBTFUL,
     FAILED_RUN,
     FINISHED,
     LATER,
@@ -60,7 +61,9 @@ def titles(app: AppTest) -> list[str]:
 
 
 def links(app: AppTest) -> list[str]:
-    return [one.proto.query_string for one in app.main.get("page_link")]
+    """Where the links to a game go."""
+    found = [one.proto.query_string for one in app.main.get("page_link")]
+    return [one for one in found if one]
 
 
 # Slate.
@@ -130,12 +133,14 @@ def test_the_strip_has_the_flags_at_my_books_and_none_of_a_game_that_has_tipped(
     [said] = [one for one in words(app.caption) if one.startswith("The best ")]
     assert said == (
         f"The best {min(len(mine), 6)} of {len(mine)} at my sportsbooks, of {len(flagged)} in all, by "
-        "expected profit on one unit. Edges are unconfirmed until enough live bets have been scored."
+        "expected profit on one unit. Edges are unconfirmed: 34 of 200 live flagged props are scored."
     )
     # A price is at the one of my books that has it.
     prices = [one.value for one in app.main.markdown if ":green[**" in one.value]
     assert len(prices) == len(mine[:6])
     assert all(one.startswith(("DraftKings ", "FanDuel ")) for one in prices)
+    [every] = [one for one in app.main.get("page_link") if one.proto.label == "See every edge"]
+    assert every.proto.page == "edges"
     cards = links(app)
     assert len(cards) == min(len(mine), 6)
     first = mine[0]
@@ -280,8 +285,12 @@ def test_a_full_game_shows_the_newest_run_with_all_there_is(home: Path) -> None:
     news = {row["Player"]: row for row in rows(app.table, "Report")}
     assert news["Jayson Tatum"]["Report"] == "out" and news["Jayson Tatum"]["Plays"] == ""
     assert news["Sam Hauser"]["Lineup"] == "starts (confirmed)"
-    assert news["Jalen Brunson"]["Override"] == "at most 24 min"
-    # The news is what there is before the tip, and the page says the time now.
+    # An override is entered, or changed, from a player's row: the link opens the form with him in it.
+    assert news["Jalen Brunson"]["Override"] == (
+        f"at most 24 min [Change](/overrides?game={TONIGHT}&player={STAR})"
+    )
+    assert news["Sam Hauser"]["Override"] == f"[Enter](/overrides?game={TONIGHT}&player={DOUBTFUL})"
+    # The page asks for the news of the next minute, so that it can keep the answer, and says the time now.
     assert any(one.startswith("As of 6:40 PM. The injury report is of 6:00 PM") for one in words(app.caption))
     assert "**BOS:** Boston flew in this morning." in words(app.info)
     assert titles(app) == ["NYK margin", "Total points", "Points"]
@@ -426,6 +435,15 @@ def test_run_again_asks_for_a_run_and_the_page_waits_for_it(home: Path) -> None:
     assert "Last asked for by hand at 6:40 PM, waiting." in words(app.caption)
 
 
+def test_no_override_can_be_entered_from_a_game_that_has_tipped(home: Path) -> None:
+    game_day(home)
+    for game_id in (STARTED, FINISHED):
+        app = shown(open_app("game", game=game_id))
+        assert words(app.title) and not [
+            one for one in app.table if "/overrides" in one.value.to_csv(index=False)
+        ]
+
+
 def test_a_game_that_has_tipped_is_not_run_again(home: Path) -> None:
     paths = game_day(home)
     app = shown(open_app("game", game=STARTED))
@@ -508,6 +526,16 @@ def test_a_link_to_a_game_has_what_is_known_and_no_day() -> None:
     assert address.of_game(TONIGHT, run_id="r", player_id=101, stat="points") == {
         "game": TONIGHT, "run": "r", "player": "101", "stat": "points",
     }  # fmt: skip
+
+
+def test_a_link_to_the_override_form_has_the_game_and_the_player() -> None:
+    assert address.of_override(TONIGHT) == {"game": TONIGHT}
+    assert address.of_override(TONIGHT, STAR) == {"game": TONIGHT, "player": str(STAR)}
+
+
+def test_an_answer_of_how_things_stand_now_is_asked_for_by_the_minute() -> None:
+    """The app's clock stands at 6:40:12 PM here. What was saved a second ago is before the next minute."""
+    assert data.next_minute() == at(18, 41) > data.now()
 
 
 def test_a_moment_has_its_day_only_where_it_is_another() -> None:

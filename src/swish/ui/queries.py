@@ -17,7 +17,7 @@ from typing import Any
 import duckdb
 
 from swish.common import first_name_first, runs
-from swish.overrides import ActiveOverride, for_game
+from swish.overrides import ActiveOverride, InForceOverride, for_game, in_force
 
 # The Health page (build step U1).
 
@@ -465,6 +465,8 @@ class SlatePage:
     # What each bettable book posts for those, as ``books_posting`` gives it.
     posted: "Posted"
     changes: list[Change]
+    # How far the live part of the edge confirmation test is.
+    test: "LiveTests"
 
 
 _GAMES_ON = f"""
@@ -756,7 +758,12 @@ def todays_changes(db: duckdb.DuckDBPyConnection, day_start: datetime, day_end: 
 
 
 def slate_page(
-    db: duckdb.DuckDBPyConnection, day: date, run_mode: str, day_start: datetime, day_end: datetime
+    db: duckdb.DuckDBPyConnection,
+    day: date,
+    run_mode: str,
+    day_start: datetime,
+    day_end: datetime,
+    live_test_from: date | None = None,
 ) -> SlatePage:
     """Everything the Slate page reads for a day, in one visit."""
     return SlatePage(
@@ -765,6 +772,7 @@ def slate_page(
         flagged=edges_for_day(db, day, run_mode, (FLAGGED,)),
         posted=books_posting(db, day, run_mode, (FLAGGED,)),
         changes=todays_changes(db, day_start, day_end),
+        test=edge_confirmation_progress(db, live_test_from),
     )
 
 
@@ -1249,7 +1257,270 @@ def game_page(db: duckdb.DuckDBPyConnection, day: date, game_id: str | None, run
     return GamePage(games, None if game_id is None else game_view(db, game_id, run_id))
 
 
-# What the books post for the bets of a day.
+# The overrides, which the Overrides page shows (build step U3).
+
+
+@dataclass(frozen=True)
+class EntryGame:
+    """A game an override can still be entered for."""
+
+    game_id: str
+    game: str
+    tip_at: datetime
+    away_team_id: int
+    home_team_id: int
+
+
+@dataclass(frozen=True)
+class EntryPlayer:
+    """A player on a roster now, who an override can be about."""
+
+    player_id: int
+    player: str
+    team_id: int
+    team: str
+
+
+@dataclass(frozen=True)
+class EntryChoices:
+    """What the entry form offers: the games still to come, soonest first, and who is on each team."""
+
+    games: list[EntryGame]
+    players: list[EntryPlayer]
+    # Each team's abbreviation.
+    teams: dict[int, str]
+
+
+@dataclass(frozen=True)
+class Projected:
+    """What one run made of an override's player and of the game. A player who took the floor in no
+    simulated game has none of his own."""
+
+    run_id: str
+    p_plays: float | None
+    minutes: float | None
+    points: float | None
+    margin: float | None
+    total: float | None
+
+
+@dataclass(frozen=True)
+class PairedRuns:
+    """A scored run with an override in it, beside the same run made without it."""
+
+    game: str
+    cutoff_label: str
+    cutoff_at: datetime
+    with_overrides: Projected
+    without: Projected
+
+
+@dataclass(frozen=True)
+class PastOverride:
+    """An override that was entered, whether or not it still stands."""
+
+    override_id: int
+    player: str | None
+    team: str | None
+    # The game it was for, or None for one until a date.
+    game: str | None
+    override_type: str
+    value: float | None
+    value_text: str | None
+    reason: str
+    source: str
+    entered_at: datetime
+    expires_at: datetime
+    withdrawn_at: datetime | None
+    # Its newest scored run that has a shadow run beside it.
+    paired: PairedRuns | None
+
+
+@dataclass(frozen=True)
+class OverridesPage:
+    """Everything the Overrides page reads."""
+
+    in_force: list[InForceOverride]
+    # The overrides that apply now to each coming game that has any, by the game.
+    standing: dict[str, list[ActiveOverride]]
+    choices: EntryChoices
+    recent: list[PastOverride]
+    # How many overrides have been scored with and without, of the 30 a score needs.
+    scored: int
+
+
+def overrides_in_force_view(db: duckdb.DuckDBPyConnection, now: datetime) -> list[InForceOverride]:
+    """The overrides in force, as ``swish.overrides`` reads them."""
+    return in_force(db, now)
+
+
+_ENTRY_GAMES = f"""
+    SELECT game.game_id, {_GAME}, game.tip_at, game.away_team_id, game.home_team_id
+    FROM core.games AS game
+    {_TEAMS}
+    WHERE game.status = 'scheduled' AND game.tip_at > ?
+    ORDER BY game.tip_at, game.game_id
+"""
+
+# The team a player is on is the one swish.overrides takes for him.
+_ENTRY_PLAYERS = """
+    SELECT rosters.player_id, players.full_name, rosters.team_id, teams.abbreviation
+    FROM ref.rosters AS rosters
+    JOIN ref.players AS players USING (player_id)
+    JOIN ref.teams AS teams ON teams.team_id = rosters.team_id
+    WHERE rosters.known_at <= $1 AND (rosters.end_known_at IS NULL OR rosters.end_known_at > $1)
+    QUALIFY row_number() OVER (
+        PARTITION BY rosters.player_id ORDER BY rosters.known_at DESC, rosters.team_id
+    ) = 1
+    ORDER BY players.full_name, rosters.player_id
+"""
+
+
+def scheduled_games_and_rosters(db: duckdb.DuckDBPyConnection, now: datetime) -> EntryChoices:
+    """What an override can be entered for: the games that haven't tipped and the players on a roster."""
+    return EntryChoices(
+        games=[EntryGame(*row) for row in db.execute(_ENTRY_GAMES, [now]).fetchall()],
+        players=[EntryPlayer(*row) for row in db.execute(_ENTRY_PLAYERS, [now]).fetchall()],
+        teams=dict(db.execute("SELECT team_id, abbreviation FROM ref.teams").fetchall()),
+    )
+
+
+# Each scored run that applied an override and has a shadow run that passed its checks beside it, as
+# swish.backtest.pairs takes them.
+_PAIRED = """
+    SELECT
+        live.run_id, live.game_id, live.cutoff_label, live.cutoff_at, live.override_ids,
+        live.stale_inputs, shadow.run_id AS shadow_id
+    FROM output.projection_runs AS live
+    JOIN output.projection_runs AS shadow ON shadow.base_run_id = live.run_id
+    WHERE live.run_type = 'live' AND live.checks_passed AND live.cutoff_label IS NOT NULL
+        AND len(live.override_ids) > 0 AND shadow.run_type = 'shadow' AND shadow.checks_passed
+    QUALIFY row_number() OVER (
+        PARTITION BY live.run_id ORDER BY shadow.run_at DESC, shadow.run_id DESC
+    ) = 1
+"""
+
+
+def _projected(run: str) -> str:
+    """The columns of ``Projected`` for one side of a pair, whose figures are joined as ``{run}_player``
+    and ``{run}_game``."""
+    return (
+        f"{run}_player.p_plays, {run}_player.minutes, {run}_player.points, {run}_game.margin, "
+        f"{run}_game.total"
+    )
+
+
+_RECENT_OVERRIDES = f"""
+    WITH recent AS (
+        SELECT * FROM model.overrides WHERE NOT is_draft ORDER BY entered_at DESC, override_id DESC LIMIT ?
+    ),
+    paired AS ({_PAIRED}),
+    newest AS (
+        SELECT recent.override_id, recent.player_id, paired.*
+        FROM recent
+        JOIN paired ON list_contains(paired.override_ids, recent.override_id)
+        QUALIFY row_number() OVER (
+            PARTITION BY recent.override_id ORDER BY paired.cutoff_at DESC, paired.run_id DESC
+        ) = 1
+    ),
+    figures AS (
+        SELECT
+            run_id, entity_type, entity_id,
+            any_value(p_plays) AS p_plays,
+            any_value(mean) FILTER (WHERE stat_name = 'minutes') AS minutes,
+            any_value(mean) FILTER (WHERE stat_name = 'points') AS points,
+            any_value(mean) FILTER (WHERE stat_name = 'margin') AS margin,
+            any_value(mean) FILTER (WHERE stat_name = 'total') AS total
+        FROM output.projections
+        WHERE run_id IN (SELECT run_id FROM newest UNION ALL SELECT shadow_id FROM newest)
+            AND period = 'full_game' AND entity_type IN ('player', 'game')
+            AND stat_name IN ('minutes', 'points', 'margin', 'total')
+        GROUP BY run_id, entity_type, entity_id
+    ),
+    of_game AS (
+        SELECT game.game_id, {_GAME} AS game
+        FROM core.games AS game
+        {_TEAMS}
+        WHERE game.game_id IN (SELECT game_id FROM recent UNION ALL SELECT game_id FROM newest)
+    )
+    SELECT
+        recent.override_id, players.full_name, teams.abbreviation, named.game, recent.override_type,
+        recent.value, recent.value_text, recent.reason, recent.source, recent.entered_at, recent.expires_at,
+        recent.withdrawn_at,
+        played.game, newest.cutoff_label, newest.cutoff_at,
+        newest.run_id, {_projected("live")},
+        newest.shadow_id, {_projected("shadow")}
+    FROM recent
+    LEFT JOIN ref.players AS players ON players.player_id = recent.player_id
+    LEFT JOIN ref.teams AS teams ON teams.team_id = recent.team_id
+    LEFT JOIN of_game AS named ON named.game_id = recent.game_id
+    LEFT JOIN newest ON newest.override_id = recent.override_id
+    LEFT JOIN of_game AS played ON played.game_id = newest.game_id
+    LEFT JOIN figures AS live_player ON live_player.run_id = newest.run_id
+        AND live_player.entity_type = 'player' AND live_player.entity_id = CAST(newest.player_id AS VARCHAR)
+    LEFT JOIN figures AS live_game ON live_game.run_id = newest.run_id AND live_game.entity_type = 'game'
+    LEFT JOIN figures AS shadow_player ON shadow_player.run_id = newest.shadow_id
+        AND shadow_player.entity_type = 'player'
+        AND shadow_player.entity_id = CAST(newest.player_id AS VARCHAR)
+    LEFT JOIN figures AS shadow_game ON shadow_game.run_id = newest.shadow_id
+        AND shadow_game.entity_type = 'game'
+    ORDER BY recent.entered_at DESC, recent.override_id DESC
+"""
+
+# The overrides that both ways of running a game have been scored for: the game is over, the run's
+# inputs were up to date and the lineups file hadn't overtaken the override by its cutoff.
+_SCORED_OVERRIDES = f"""
+    WITH paired AS ({_PAIRED})
+    SELECT count(DISTINCT stood.override_id)
+    FROM paired
+    JOIN core.games AS game USING (game_id),
+    LATERAL (SELECT * FROM api.overrides_asof(paired.game_id, paired.cutoff_at)) AS stood
+    WHERE game.status = 'final' AND coalesce(len(json_keys(paired.stale_inputs)), 0) = 0
+        AND list_contains(paired.override_ids, stood.override_id) AND NOT stood.is_overtaken
+"""
+
+
+def recent_overrides_and_shadow_deltas(
+    db: duckdb.DuckDBPyConnection, limit: int = 50
+) -> tuple[list[PastOverride], int]:
+    """The overrides entered last, the newest first, each with what its newest scored run projected with
+    it and without it, and how many overrides have been scored both ways so far."""
+    found = []
+    for row in db.execute(_RECENT_OVERRIDES, [limit]).fetchall():
+        said, (game, label, cutoff_at), live, shadow = row[:12], row[12:15], row[15:21], row[21:]
+        paired = None
+        if live[0] is not None:
+            paired = PairedRuns(game, label, cutoff_at, Projected(*live), Projected(*shadow))
+        found.append(PastOverride(*(*said, paired)))
+    ((scored,),) = db.execute(_SCORED_OVERRIDES).fetchall()
+    return found, int(scored)
+
+
+def overrides_page(db: duckdb.DuckDBPyConnection, now: datetime) -> OverridesPage:
+    """Everything the Overrides page reads, in one visit."""
+    standing = overrides_in_force_view(db, now)
+    covered = {game.game_id for one in standing for game in one.games}
+    recent, scored = recent_overrides_and_shadow_deltas(db)
+    return OverridesPage(
+        in_force=standing,
+        standing={game_id: for_game(db, game_id, now) for game_id in sorted(covered)},
+        choices=scheduled_games_and_rosters(db, now),
+        recent=recent,
+        scored=scored,
+    )
+
+
+# Every priced bet of a day, which the Edges page shows (build step U4).
+
+
+@dataclass(frozen=True)
+class Book:
+    """A sportsbook whose odds are collected."""
+
+    book_key: str
+    name: str
+    is_bettable: bool
+    is_sharp: bool
 
 
 @dataclass(frozen=True)
@@ -1265,6 +1536,63 @@ class BookPrice:
 # What each bettable book posts for some bets, by the bet's key, the easiest line first and then the best
 # price.
 type Posted = dict[tuple[Any, ...], tuple[BookPrice, ...]]
+
+
+@dataclass(frozen=True)
+class BookQuote:
+    """The same in full, as one row of the comparison of every book."""
+
+    book_key: str
+    book: str
+    line: float | None
+    price: float
+    price_american: int | None
+    # When the book last changed it, by the odds feed.
+    updated_at: datetime | None
+    is_bettable: bool
+    is_sharp: bool
+
+
+@dataclass(frozen=True)
+class LiveTest:
+    """How far the live part of the edge confirmation test is: the closing line value of the flagged bets
+    so far, those of standard props, which the test is of, or all of them."""
+
+    # The flagged bets that have a close to be set against, and the dates they are of.
+    bets: int
+    dates: int
+    clv: float | None
+    clv_low: float | None
+    clv_high: float | None
+    # The share of resamples of the dates with a closing line value above zero, from two dates on.
+    above_zero: float | None
+    # The profit on one unit a bet.
+    roi: float | None
+    # The model's average edge over the break-even.
+    model_edge: float | None
+
+
+@dataclass(frozen=True)
+class LiveTests:
+    """The live part of the test on the flagged props, which it is read on, and on every flagged bet."""
+
+    props: LiveTest | None
+    every: LiveTest | None
+    # The last day that has been scored.
+    through: date | None
+
+
+@dataclass(frozen=True)
+class EdgesPage:
+    """Everything the Edges page reads for a day."""
+
+    bets: list[PricedBet]
+    posted: Posted
+    games: list[DayGame]
+    books: list[Book]
+    # What each status means, in the pricer's order.
+    statuses: dict[str, str]
+    test: LiveTests
 
 
 # The easiest line to win at first, and the best price among those at the same line: the lowest line for
@@ -1320,6 +1648,102 @@ def books_posting(
     for row in db.execute(_POSTED, asked).fetchall():
         found.setdefault(row[:6], []).append(BookPrice(*row[6:]))
     return {key: tuple(prices) for key, prices in found.items()}
+
+
+_QUOTES = f"""
+    SELECT quote.book_key, coalesce(quote.book_name, quote.book_key), quote.line, quote.price_decimal,
+        quote.price_american, quote.book_updated_at, quote.is_bettable, quote.is_sharp
+    FROM api.snapshot_quotes AS quote
+    WHERE quote.snapshot_id = $1 AND quote.market_key = $2 AND quote.player_id IS NOT DISTINCT FROM $3
+        AND quote.outcome = $4 AND ($5 IS NULL OR quote.line = $5)
+    ORDER BY {_EASIEST_FIRST.format(quote="quote")}
+"""
+
+
+def snapshot_quotes_for_bet(
+    db: duckdb.DuckDBPyConnection,
+    snapshot_id: int,
+    market_key: str,
+    player_id: int | None,
+    outcome: str,
+    line: float | None = None,
+) -> list[BookQuote]:
+    """What every book posts for one side in one snapshot, the easiest line first and then the best price.
+    With a ``line`` only that one, for an alternate line, which is a market of its own."""
+    asked = [snapshot_id, market_key, player_id, outcome, line]
+    return [BookQuote(*row) for row in db.execute(_QUOTES, asked).fetchall()]
+
+
+def bettable_books(db: duckdb.DuckDBPyConnection) -> list[Book]:
+    """The books that are collected, those a bet can be made at first."""
+    found = db.execute(
+        """
+        SELECT book_key, name, is_bettable, is_sharp FROM market.books WHERE is_active
+        ORDER BY is_bettable DESC, name
+        """
+    ).fetchall()
+    return [Book(*row) for row in found]
+
+
+_EDGE_STATUSES = """
+    SELECT code, label FROM ref.codes WHERE code_type = 'edge_status' ORDER BY sort_order
+"""
+
+# The rows swish.backtest.live writes for every live day as one.
+_LIVE_TEST = """
+    SELECT scores.segment, scores.metric, scores.value, scores.n, scores.ci_low, scores.ci_high, runs.end_date
+    FROM output.backtest_runs AS runs
+    JOIN output.backtest_scores AS scores USING (backtest_run_id)
+    WHERE runs.backtest_run_id = 'live' AND ($1 IS NULL OR runs.end_date >= $1)
+        AND scores.segment IN ('rule=flagged|group=props', 'rule=flagged')
+"""
+
+
+def edge_confirmation_progress(db: duckdb.DuckDBPyConnection, live_test_from: date | None) -> LiveTests:
+    """How far the live part of the edge confirmation test is, by the last morning's scoring. Nothing where
+    no day from ``live_test_from`` on has been scored yet."""
+    rows = db.execute(_LIVE_TEST, [live_test_from]).fetchall()
+
+    def of(segment: str) -> LiveTest | None:
+        scores = {metric: rest for name, metric, *rest, _ in rows if name == segment}
+        if "clv" not in scores:
+            return None
+        clv, bets, low, high = scores["clv"]
+        nothing = (None,)
+        return LiveTest(
+            bets=int(bets),
+            dates=int(scores["clv_dates"][0]),
+            clv=clv,
+            clv_low=low,
+            clv_high=high,
+            above_zero=scores.get("clv_above_zero", nothing)[0],
+            roi=scores.get("roi", nothing)[0],
+            model_edge=scores.get("model_edge", nothing)[0],
+        )
+
+    return LiveTests(
+        props=of("rule=flagged|group=props"),
+        every=of("rule=flagged"),
+        through=rows[0][-1] if rows else None,
+    )
+
+
+def edges_page(
+    db: duckdb.DuckDBPyConnection,
+    day: date,
+    run_mode: str,
+    statuses: Sequence[str],
+    live_test_from: date | None,
+) -> EdgesPage:
+    """Everything the Edges page reads for a day, in one visit: the bets of some statuses, or every one."""
+    return EdgesPage(
+        bets=edges_for_day(db, day, run_mode, statuses),
+        posted=books_posting(db, day, run_mode, statuses),
+        games=games_on(db, day),
+        books=bettable_books(db),
+        statuses=dict(db.execute(_EDGE_STATUSES).fetchall()),
+        test=edge_confirmation_progress(db, live_test_from),
+    )
 
 
 # The run files, read through a connection to no database (``swish.ui.sim_charts``).

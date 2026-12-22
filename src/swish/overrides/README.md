@@ -12,7 +12,7 @@ The override rules, and which overrides apply at a cutoff.
 | Module | What it holds |
 | --- | --- |
 | `types.py` | What an override is: `OverrideInput`, which the form sends, `Override`, a row of `model.overrides`, and what each function gives back. The types that can be entered (`ENABLED_TYPES`), the ones that change a run (`MODEL_TYPES`), the sources and the limits. |
-| `rules.py` | What is refused and what is warned of. It reads no database and no clock. |
+| `rules.py` | What is refused and what is warned of. It reads no database and no clock. `warnings_before` says while an entry is typed what `save_override` will say of it. |
 | `store.py` | `save_override`, `withdraw_override`, `for_game` (what applies to a game at a cutoff) and `in_force` (what the Overrides page lists). |
 | `queries.py` | The SQL. |
 | `errors.py` | `OverrideError`, whose words are for the form. |

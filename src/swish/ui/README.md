@@ -29,6 +29,7 @@ Afterwards the pages ask for the command to be stopped and started again.
 | `disk.py` | What the system's own files say of its health: `read_disk_health`. |
 | `sim_charts.py` | The simulated games of one player or one game, read from a run's files, and the charts of them and of the odds. |
 | `bets.py` | How a bet and its price are named, and which bets are at the user's own sportsbooks. |
+| `confirmation.py` | How far the edge confirmation test is, in words. Until it passes every edge is called unconfirmed. |
 | `format.py` | How times, chances, lines and prices are written, and what each color means. |
 
 ## The pages
@@ -37,10 +38,13 @@ Afterwards the pages ask for the command to be stopped and started again.
 | --- | --- |
 | Slate | What is on today, where the model and the market differ, what is flagged at my sportsbooks and what changed. The app opens here |
 | Game | One game and one of its runs: the markets, the simulated box score, how any player's statistic is spread with the market's line on it, the odds through the day and who plays |
+| Edges | Every priced side of the day, the flagged first, at my sportsbooks or at all of them, with every book's price on the bet that is clicked, and how far the live test is |
+| Overrides | Enter what the data doesn't know, see what is in force and withdraw it, and what the last ones changed |
 | Health | What ran, what failed and what waits for a person |
 
 `/game?date=2026-12-21&game=0022600401&run=…&player=1628369&stat=points` opens the Game page as it was
-left. Without a run it shows the newest that passed its checks.
+left. Without a run it shows the newest that passed its checks. `/overrides?game=…&player=…` opens the form
+with both chosen, and `/edges?books=DraftKings&books=BetMGM` the bets at those books.
 
 ## Rules
 

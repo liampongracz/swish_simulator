@@ -149,9 +149,8 @@ def save_override(
         db.execute(queries.INSERT, [getattr(saved, name) for name in queries.COLUMNS])
         games = _covered(db, saved, team_id, now)
         requests = _ask_for_runs(db, saved, games, now, news_days) if enqueue_rerun else ()
-        # The warnings are of the games a run is asked for, or of the next one where none is so near.
-        near = [game for game in games if game.tip_at <= now + timedelta(days=news_days)] or games[:1]
-        standing = {} if saved.is_draft else {game: for_game(db, game.game_id, now) for game in near}
+        near = [] if saved.is_draft else rules.looked_at(games, now, news_days)
+        standing = {game: for_game(db, game.game_id, now) for game in near}
         return SavedOverride(saved, tuple(replaced), requests, rules.warnings_of(saved, replaced, standing))
 
 

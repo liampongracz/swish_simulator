@@ -53,3 +53,20 @@ def test_only_a_word_that_says_how_something_stands_has_a_color() -> None:
     assert format.GREEN in ok and format.RED in failed and other == ""
     alive, paused, silent = format.status_style(["alive", "paused", "not being started"])
     assert format.GREEN in alive and format.AMBER in paused and format.RED in silent
+
+
+def test_a_margin_and_how_often_a_price_must_win() -> None:
+    assert [format.margin(value) for value in (3.24, -1.4, 0, None)] == ["+3.2", "-1.4", "+0.0", ""]
+    assert format.break_even(2.0) == "50.0%" and format.break_even(1.909) == "52.4%"
+
+
+def test_an_override_is_said_as_what_it_does() -> None:
+    said = [
+        format.override(*one)
+        for one in (
+            ("availability", 0.0, None), ("availability", 1.0, None), ("availability", 0.25, None),
+            ("minutes_cap", 24.0, None), ("minutes_target", 32.5, None), ("note", None, "Flew in late."),
+            ("starter", None, None),
+        )
+    ]  # fmt: skip
+    assert said == ["out", "plays", "25% to play", "at most 24 min", "32.5 min", "Flew in late.", "starter"]

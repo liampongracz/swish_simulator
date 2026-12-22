@@ -13,7 +13,7 @@ import pandas as pd
 import streamlit as st
 
 from swish.common import runs
-from swish.ui import address, bets, chrome, data, format, queries
+from swish.ui import address, bets, chrome, confirmation, data, format, queries
 from swish.ui.queries import NEWEST, RUN_MODES, Change, PricedBet, SlateGame, SlatePage
 
 # How often the page draws itself again, in seconds. Its answers are kept for 30.
@@ -22,7 +22,7 @@ _REFRESH_SECONDS = 60
 _STRIP = 6
 # How many changes are shown before the list scrolls.
 _CHANGES = 10
-_RUN = {NEWEST: "Newest", runs.MORNING: "Morning", runs.AFTERNOON: "Afternoon", runs.PRE_TIP: "Pre-tip"}
+RUN_NAMES = {NEWEST: "Newest", runs.MORNING: "Morning", runs.AFTERNOON: "Afternoon", runs.PRE_TIP: "Pre-tip"}
 _MODEL, _MARKET = (
     ["Model spread", "Model total", "Model win"],
     ["Market spread", "Market total", "Market win"],
@@ -56,7 +56,7 @@ def status_line(page: SlatePage, day: date, now: datetime) -> None:
         kind, at = min(coming, key=lambda one: one[1])
         games = sum(one == (kind, at) for one in coming)
         said.append(
-            f"Next scored run: {_RUN[kind].lower()} at {format.clock(at)}, {format.count(games, 'game')}"
+            f"Next scored run: {RUN_NAMES[kind].lower()} at {format.clock(at)}, {format.count(games, 'game')}"
         )
     st.markdown(" · ".join(said))
 
@@ -81,11 +81,12 @@ def flagged_strip(page: SlatePage, day: date, now: datetime) -> None:
     shown = mine[:_STRIP]
     st.caption(
         f"The best {len(shown)} of {len(mine)} at {where}, of {len(flagged)} in all, by expected profit on "
-        "one unit. Edges are unconfirmed until enough live bets have been scored."
+        f"one unit. {confirmation.short(page.test)}"
     )
     for column, bet in zip(st.columns(_STRIP), shown, strict=False):
         with column, st.container(border=True, height="stretch"):
             _card(bet, bets.price(bet, page.posted, books))
+    st.page_link(address.EDGES_PAGE, label="See every edge", icon=":material/arrow_forward:")
 
 
 def _card(bet: PricedBet, price: str) -> None:
@@ -104,11 +105,11 @@ def _card(bet: PricedBet, price: str) -> None:
 def _run_said(game: SlateGame, now: datetime) -> str:
     """The run a row comes from, and what is wrong with it."""
     if game.run_id is not None and game.run_at is not None:
-        kind = _RUN.get(game.cutoff_label or "", "News")
+        kind = RUN_NAMES.get(game.cutoff_label or "", "News")
         said = [f"{kind}, {format.clock(game.run_at)}"]
     else:
         coming = _next_run(game, now)
-        said = ["No run" if coming is None else f"{_RUN[coming[0]]} run at {format.clock(coming[1])}"]
+        said = ["No run" if coming is None else f"{RUN_NAMES[coming[0]]} run at {format.clock(coming[1])}"]
     if game.stale_inputs:
         said.append("Stale")
     if game.failed_at is not None:
@@ -241,7 +242,7 @@ def games_table(page: SlatePage, day: date, now: datetime) -> None:
 def _change_said(change: Change) -> str:
     """What happened, such as ``Jayson Tatum: out (was questionable)``."""
     if change.request.reason is None:
-        return f"{_RUN.get(change.request.kind, change.request.kind)} run came due"
+        return f"{RUN_NAMES.get(change.request.kind, change.request.kind)} run came due"
     if change.listings:
         return ". ".join(
             f"{one.player}: {'no longer listed' if one.now is None else format.words(one.now)}"
@@ -288,7 +289,8 @@ def changes(page: SlatePage, day: date) -> None:
 
 def _slate(day: date, run_mode: str) -> None:
     now = data.now()
-    page = chrome.ask(queries.slate_page, day, run_mode, *format.eastern_day(day))
+    live_test_from = data.runtime().settings.pricer.live_test_from
+    page = chrome.ask(queries.slate_page, day, run_mode, *format.eastern_day(day), live_test_from)
     if page is None:
         return
     if not page.games:
@@ -305,7 +307,7 @@ def render() -> None:
     st.title("Slate")
     st.caption(format.long_day(day))
     run_mode = st.segmented_control(
-        "Run", RUN_MODES, default=NEWEST, required=True, format_func=_RUN.__getitem__, key="show",
+        "Run", RUN_MODES, default=NEWEST, required=True, format_func=RUN_NAMES.__getitem__, key="show",
         bind="query-params", help="Each game's newest run, or its run for one of the three scored times.",
     )  # fmt: skip
     every = _REFRESH_SECONDS if day >= chrome.today() else None

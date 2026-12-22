@@ -13,7 +13,7 @@ stores. The clock stands at 6:40 PM on the day:
 """
 
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -215,6 +215,34 @@ def _requests(paths: Paths) -> dict[str, int]:
     return asked
 
 
+# The last day the live bets have been scored for. The test of the flag rule starts from a day in
+# config/pricer.toml that is a year after this one, so the scores say they are of a day after that.
+SCORED_THROUGH = date(2026, 12, 30)
+
+
+def _live_scores(paths: Paths) -> None:
+    """What the morning's scoring wrote of the flagged bets so far."""
+    with visit(paths) as db:
+        db.execute(
+            """
+            INSERT INTO output.backtest_runs (
+                backtest_run_id, description, start_date, end_date, level, split, roster_mode, created_at
+            ) VALUES ('live', 'Every live day so far.', ?, ?, 'game', 'live', 'live', ?)
+            """,
+            [SCORED_THROUGH - timedelta(days=3), SCORED_THROUGH, NOW],
+        )
+        for segment, bets in (("rule=flagged|group=props", 34), ("rule=flagged", 36)):
+            for metric, value, low, high in (
+                ("clv", 0.0124, -0.0041, 0.0287), ("clv_dates", 4.0, None, None),
+                ("clv_above_zero", 0.89, None, None), ("roi", -0.031, -0.21, 0.15),
+                ("model_edge", 0.052, None, None),
+            ):  # fmt: skip
+                db.execute(
+                    "INSERT INTO output.backtest_scores VALUES ('live', ?, ?, ?, ?, ?, ?)",
+                    [segment, metric, value, bets, low, high],
+                )
+
+
 @cache
 def _built() -> Paths:
     folder = tests.helpers.seeded_database_folder
@@ -236,6 +264,7 @@ def _built() -> Paths:
         text="Boston flew in this morning.",
     )  # fmt: skip
     asked = _requests(paths)
+    _live_scores(paths)
 
     after = _write_odds(paths, TONIGHT, 1, (at(10), 1.0), (at(10, 15), 1.0))
     after = _write_odds(paths, TONIGHT, after, (at(14), 0.5), (at(17), 0.5), (at(17, 15), 0.5))

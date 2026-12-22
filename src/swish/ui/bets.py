@@ -26,10 +26,26 @@ STATUS = {
 }
 
 
+# The sums as the books write them. A bet is named in a table's cell, where the words in full don't fit.
+_SUMS = {
+    "points_rebounds_assists": "pts+reb+ast",
+    "points_rebounds": "pts+reb",
+    "points_assists": "pts+ast",
+    "rebounds_assists": "reb+ast",
+    "blocks_steals": "blk+stl",
+}
+
+
 def my_books(settings: Settings) -> tuple[str, ...]:
     """The user's sportsbooks, by their keys. None at all means every bettable book."""
     chosen = settings.local.ui.my_books
     return DEFAULT_BOOKS if chosen is None else tuple(chosen)
+
+
+def at_books(bet: PricedBet, posted: Posted, books: Sequence[str]) -> BookPrice | None:
+    """What some books post for a bet: the easiest line, and the best price at it. None where none of them
+    posts one."""
+    return next((one for one in posted.get(bet.key, ()) if one.book_key in books), None)
 
 
 def best_book(bet: PricedBet, posted: Posted, books: Sequence[str]) -> BookPrice | None:
@@ -63,7 +79,7 @@ def name(bet: PricedBet) -> str:
     ``Over 221.5 total points``."""
     said = side(bet, bet.line)
     if bet.player is not None:
-        stat = format.stat(bet.stat_name or "").lower()
+        stat = _SUMS.get(bet.stat_name or "") or format.stat(bet.stat_name or "").lower()
         return f"{bet.player} {stat}: {said}" if bet.line is None else f"{bet.player} {said} {stat}"
     return said if bet.outcome in ("home", "away") else f"{said.capitalize()} {format.words(bet.stat_name)}"
 

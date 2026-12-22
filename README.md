@@ -79,7 +79,7 @@ saved in `model.overrides` replaces a player's chance of playing. So is manual m
 B12): a minutes cap lowers a player's ceiling, and a minutes target fixes his minutes with his
 teammates' scaled around them. Which overrides apply to a game at a cutoff is one rule,
 `api.overrides_asof` (migration 0025), and `swish.overrides` saves and withdraws them. The form
-comes with the UI.
+is the UI's Overrides page.
 
 Step 1.4, the roster adjustment, is built: each player's impact on his team's scoring and defense
 (I3), from a regression over three seasons of stints with a prior from his box score, and each team's
@@ -213,16 +213,19 @@ scores the live runs each morning by the same rules, as step 5 of the morning ch
 toward the 200 live flagged bets of the edge confirmation test. Both write output.backtest_runs and
 output.backtest_scores (migration 0024). See `docs/decisions/2026-12-20-closing-line-value.md`.
 
-Step 3 of the post-pricer roadmap, overrides and the first pages of the UI, has its foundation: the
-rule above, the views the pages will read, the blend at the best price's line with its expected profit
-beside each edge, and a visit to the database that gives up after its seconds. Overrides can be saved
-and withdrawn (`swish.overrides`), which asks for the runs they change. A scored run with an override
-in it is made once more without it, and the two are scored side by side each morning. `swish ui`
-serves the pages. The Slate has the day's games with the model beside the market, the flagged bets at
-the user's own sportsbooks and what changed today. The Game page has one game's markets, simulated box
-score, odds and news, and a click on any number of the box score shows how it is spread over the
-simulated games, with the market's line on it. The Health page has what ran, what failed and what waits
-for a person. A health light and a banner that says when the laptop sleeps are on every page. See
+Step 3 of the post-pricer roadmap, overrides and the first pages of the UI, is built: the rule above,
+the views the pages read, the blend at the best price's line with its expected profit beside each edge,
+and a visit to the database that gives up after its seconds. Overrides can be saved and withdrawn
+(`swish.overrides`), which asks for the runs they change. A scored run with an override in it is made
+once more without it, and the two are scored side by side each morning. `swish ui` serves the pages. The
+Slate has the day's games with the model beside the market, the flagged bets at the user's own
+sportsbooks and what changed today. The Game page has one game's markets, simulated box score, odds and
+news, and a click on any number of the box score shows how it is spread over the simulated games, with
+the market's line on it. The Edges page lists every priced side, the flagged ones at the user's books
+first, with every book's price on the one that is clicked, and says how far the live test is that every
+edge is unconfirmed until. The Overrides page has the form, what is in force, and what the last
+overrides changed. The Health page has what ran, what failed and what waits for a person. A health light
+and a banner that says when the laptop sleeps are on every page. See
 `docs/decisions/2026-12-21-overrides-and-the-ui.md` and `src/swish/ui/README.md`.
 
 The daily update is built (step FB5): `swish features update` builds the features of the day's

@@ -18,6 +18,8 @@ page = st.navigation(
     [
         st.Page("views/slate.py", title="Slate", icon=":material/calendar_today:", default=True),
         st.Page("views/game.py", title="Game", icon=":material/sports_basketball:"),
+        st.Page("views/edges.py", title="Edges", icon=":material/trending_up:"),
+        st.Page("views/overrides.py", title="Overrides", icon=":material/edit_note:"),
         st.Page("views/health.py", title="Health", icon=":material/monitor_heart:"),
     ]
 )

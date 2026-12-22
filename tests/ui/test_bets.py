@@ -36,6 +36,9 @@ def test_a_bet_is_named_as_a_person_would() -> None:
         "Jayson Tatum over 26.5 points", "NYK -4.5", "BOS to win", "Under 221.0 total points",
         "Jayson Tatum double-double: yes",
     ]  # fmt: skip
+    # A sum is written as the books write it, since its words in full don't fit a table.
+    sums = replace(OVER, stat_name="points_rebounds_assists", line=38.5)
+    assert bets.name(sums) == "Jayson Tatum over 38.5 pts+reb+ast"
 
 
 def test_a_price_has_its_line_where_that_is_not_the_markets() -> None:
@@ -74,6 +77,22 @@ def test_a_best_price_that_two_books_have_is_at_either_of_them() -> None:
     assert bets.price(named, posted, ["fanduel"]) == "FanDuel -105"
     # With no book of the user's at that price, it is the one the pricer names.
     assert bets.price(named, posted, ["draftkings"]) == bets.price(named) == "BetMGM -105"
+
+
+def test_what_my_books_post_is_the_easiest_line_of_theirs() -> None:
+    posted: Posted = {
+        OVER.key: (
+            BookPrice("betmgm", "BetMGM", 25.5, 1.8), BookPrice("fanduel", "FanDuel", 26.5, 1.91),
+            BookPrice("draftkings", "DraftKings", 27.5, 2.1),
+        ),
+    }  # fmt: skip
+    mine = bets.at_books(OVER, posted, ["draftkings", "fanduel"])
+    assert mine is not None and bets.price_at(OVER, mine) == "FanDuel -110"
+    other = bets.at_books(OVER, posted, ["draftkings"])
+    assert other is not None and bets.price_at(OVER, other) == "DraftKings +110 at 27.5"
+    assert (
+        bets.at_books(OVER, posted, ["espnbet"]) is None and bets.at_books(SPREAD, posted, ["betmgm"]) is None
+    )
 
 
 def test_every_judgment_of_the_pricers_has_words() -> None:
