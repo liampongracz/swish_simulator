@@ -173,3 +173,12 @@ Before then, each can be held against the draws on 2024-25:
   shifts.
 - H7: the simulator's share of periods that end at the horn and in a heave, against real ones, by
   season.
+
+## Version 2 of H7
+
+On 2026-12-22, for the [late game in the loop](2026-12-22-the-penalty-and-the-late-game.md), the end of a
+period got a second reading of the fourth quarter and overtime: the same bands of the seconds left by
+seven bands of the margin of the team with the ball (behind by 9 or more, 4 to 8 and 1 to 3, tied, and ahead
+by 1 to 3, 4 to 6 and 7 or more, 20 at most either way). A chance fouled on purpose is left out, being the
+late game's (E7), and each cell is pulled toward every margin's by 10 chances. The rows of version 1 are
+unchanged, and are what the loop reads with the late game off.

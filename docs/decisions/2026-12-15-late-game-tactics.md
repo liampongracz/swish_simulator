@@ -72,3 +72,12 @@ left in a quarter, 76% of possessions went for two, where the usual pace gives 4
 Once the stage 3 loop runs: the free throws and possessions of the last two minutes of close games,
 the seconds of a possession in the last five minutes by margin, and the possessions at the ends of
 quarters, against real ones, with the league's tables alone and with each team's ratio.
+
+## Version 2
+
+On 2026-12-22 the loop came to draw these ([in the loop](2026-12-22-the-penalty-and-the-late-game.md)),
+and the table had to say three more things about a foul on purpose: how many seconds into the chance it
+comes and how often a defense whose foul gave no free throws fouls again, both by the seconds left, and
+how often a chance that wasn't fouled within 6 seconds has a foul not on a shot later, by the margin and
+the seconds left. Each cell is pulled toward the average of its row by 20 chances, as the table's others
+are. The shares and ratios of version 1 are unchanged.
