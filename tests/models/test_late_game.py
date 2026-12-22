@@ -41,7 +41,8 @@ def test_a_defense_that_trails_late_fouls_on_purpose_by_its_coachs_habit() -> No
     left = np.array([30.0, 90.0, 121.0, 30.0, 30.0, 30.0, 30.0])
 
     def share(side: np.ndarray) -> list[float]:
-        return late_game.on_purpose(given, np.repeat(side, 7), margins, left).tolist()
+        found: list[float] = late_game.on_purpose(given, np.repeat(side, 7), margins, left).tolist()
+        return found
 
     # Up by three with 30 seconds left, and in no other of these spots.
     assert share(HOME) == pytest.approx([0.6, 0, 0, 0, 0, 0, 0])
@@ -80,7 +81,8 @@ def test_a_team_ahead_milks_the_clock_by_its_coachs_habit_and_one_behind_hurries
     left = np.array([200.0, 200.0, 200.0, 301.0, 24.0, 200.0])
 
     def times(side: np.ndarray) -> list[float]:
-        return late_game.pace(given, np.repeat(side, 6), margins, left).tolist()
+        found: list[float] = late_game.pace(given, np.repeat(side, 6), margins, left).tolist()
+        return found
 
     # Not before the last five minutes, within the last shot clock, or at a margin of garbage time.
     assert times(HOME) == pytest.approx([1.32, 0.9, 1.0, 1.0, 1.0, 1.0])
