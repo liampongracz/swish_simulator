@@ -69,6 +69,25 @@ def test_a_running_live_program_is_listed_until_it_ends(home: Path) -> None:
     assert running(paths) == []
 
 
+def test_a_program_that_hands_over_to_another_is_no_longer_listed(home: Path) -> None:
+    """``swish ui`` starts as every live command does and then becomes Streamlit, in the same process.
+    The lock on its file ends there, so an app left running doesn't hold up a deploy."""
+    paths = live(home)
+    after = "import sys; print('handed over', flush=True); sys.stdin.read()"
+    code = _PROGRAM.replace(
+        "sys.stdin.read()", f"import os; os.execv(sys.executable, [sys.executable, '-c', {after!r}])"
+    )
+    program = subprocess.Popen(
+        [sys.executable, "-c", code, str(home)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+    )
+    try:
+        assert program.stdout is not None
+        assert [program.stdout.readline().strip() for _ in range(2)] == ["announced", "handed over"]
+        assert program.poll() is None and running(paths) == []
+    finally:
+        program.communicate("")
+
+
 def test_a_program_that_is_killed_is_no_longer_listed(home: Path) -> None:
     paths = live(home)
     program = start_program(home)
@@ -160,6 +179,10 @@ def test_start_announces_a_live_program_and_looks_at_the_hold_again(
     monkeypatch.setattr("swish.common.runtime.find_checkout", lambda: live_copy, raising=False)
     monkeypatch.setattr("swish.common.paths.find_checkout", lambda: live_copy)
     environ = {"SWISH_ENV": "live", "SWISH_HOME": str(home)}
+
+    # The UI is left running for days, so it says nothing: a deploy would wait for it for ever.
+    assert start(environ, announces=False).environment is Environment.LIVE
+    assert not paths.running.exists()
 
     start(environ)
     assert (paths.running / f"{os.getpid()}.json").is_file()

@@ -1,7 +1,13 @@
-# The UI's server settings. See the UI and overrides tab of the design doc.
+# How the UI is served. See the UI and overrides tab of the design doc. `swish ui` says all of this in
+# its command too, so that it holds whatever folder the app is started from.
 [server]
+# This computer alone can open the pages. There is no login, so this is what keeps others out.
 address = "127.0.0.1"
 headless = true
+showEmailPrompt = false
 
 [browser]
 gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"

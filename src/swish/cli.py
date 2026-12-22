@@ -23,6 +23,7 @@ from swish.parsers import cli as parsers_cli
 from swish.pricer import cli as pricer_cli
 from swish.scheduler import cli as scheduler_cli
 from swish.simulator import cli as simulator_cli
+from swish.ui import cli as ui_cli
 
 # Commands that must run when the setup is broken, because they are how it gets fixed.
 _STARTS_ITSELF = frozenset({"doctor"})
@@ -110,6 +111,7 @@ def create_app() -> typer.Typer:
     new_app.add_typer(backtest_cli.app, name="backtest")
     new_app.add_typer(simulator_cli.app, name="simulate")
     new_app.add_typer(pricer_cli.app, name="pricer")
+    new_app.command("ui")(ui_cli.ui)
     return new_app
 
 

@@ -25,8 +25,12 @@ class Runtime:
         return self.paths.environment
 
 
-def start(environ: Mapping[str, str] | None = None) -> Runtime:
+def start(environ: Mapping[str, str] | None = None, *, announces: bool = True) -> Runtime:
     """Start a program: find the paths, run the guard and check every setting.
+
+    A live program says that it is running, and a deploy waits for it to end. The UI is left running for
+    days, so it doesn't say so (``announces``): it looks out for a deploy itself, and shows a page
+    nothing once the live copy has moved from under it.
 
     Raises StartupError, with a message for a person, if the program must not start.
     """
@@ -35,6 +39,7 @@ def start(environ: Mapping[str, str] | None = None) -> Runtime:
     check_start(paths, checkout, environ)
     # A live program says it is running, so a deploy waits for it. A deploy may have begun between the
     # guard's look at the hold and this, so the hold is looked at once more.
-    announce(paths, SystemClock().now())
+    if announces:
+        announce(paths, SystemClock().now())
     check_hold(paths, environ)
     return Runtime(paths=paths, checkout=checkout, settings=load_settings(paths))

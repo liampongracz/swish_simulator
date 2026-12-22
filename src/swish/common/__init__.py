@@ -4,15 +4,16 @@ Only this folder knows where anything sits on disk. Other components may call wh
 """
 
 from swish.common import cron, runs
-from swish.common.checkout import Checkout
+from swish.common.checkout import Checkout, read_checkout
 from swish.common.clock import EASTERN, Clock, SystemClock
 from swish.common.environment import Environment
 from swish.common.errors import SettingsError, StartupError, SwishError, WrongEnvironmentError
 from swish.common.files import clone_file
 from swish.common.heartbeat import LANE_SILENT_AFTER, Heartbeat, is_paused, read_heartbeat
 from swish.common.jobs import JobReport, collecting_report, report_run
+from swish.common.names import first_name_first
 from swish.common.odds import american_of
-from swish.common.paths import Paths
+from swish.common.paths import Paths, resolve_paths
 from swish.common.programs import DEPLOY_VARIABLE, Program, held, running
 from swish.common.runtime import Runtime, start
 from swish.common.settings import (
@@ -105,10 +106,13 @@ __all__ = [
     "clone_file",
     "collecting_report",
     "cron",
+    "first_name_first",
     "held",
     "is_paused",
+    "read_checkout",
     "read_heartbeat",
     "report_run",
+    "resolve_paths",
     "running",
     "runs",
     "start",

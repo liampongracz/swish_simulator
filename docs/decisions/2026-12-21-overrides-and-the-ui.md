@@ -8,7 +8,7 @@ that can be deployed by itself. This note grows with them.
 | --- | --- | --- |
 | 3.1 | Migration 0025, a visit that gives up, one place that asks for runs, the blend at the best price, shadow runs priced | Built |
 | 3.2 | `swish.overrides`, runs asked for when an override is saved, shadow runs made and scored | Built |
-| 3.3 | The app, its query module and the Health page | To come |
+| 3.3 | The app, its query module and the Health page | Built |
 | 3.4 | The Slate and Game pages | To come |
 | 3.5 | The Overrides and Edges pages | To come |
 
@@ -171,6 +171,52 @@ that can be deployed by itself. This note grows with them.
 - **Each day keeps two more files** beside its bets and projections: `shadow_bets`, and `overrides`, a
   row for each override and statistic with its type and source, for the scores by type and source that
   the Overrides page will show once there are 30.
+
+## The app
+
+- **`swish ui` becomes Streamlit** and doesn't start it as a second program, so stopping the command
+  stops the app. Everything that keeps it private is in the command as well as in
+  `.streamlit/config.toml`, since Streamlit looks for that file in the folder it is started from.
+- **What the design's check of Streamlit left to be confirmed is confirmed**, with version 1.67.0. On
+  127.0.0.1 the app answers this computer and refuses the computer's own network address. With usage
+  statistics off, a page asks for nothing outside this computer; an app without that setting tried
+  data.streamlit.io. The test tool runs the whole app, and a fragment runs again by itself.
+- **Two more settings than the plan had.** Without `showEmailPrompt = false` the first start on a computer
+  stops to ask for an email address. `toolbarMode = "minimal"` leaves out the button that offers to host
+  the app.
+- **The pages are in `ui/views`, and the plan had `ui/pages`.** Streamlit takes a folder called `pages`
+  beside the app for its older way of having pages, until the app has run once. A bookmark opened first
+  after a start then gave the page by itself: no day, no health light, and no look for a deploy.
+- **A deploy doesn't wait for the app.** A live program lists itself and a deploy waits for the list to
+  be empty, which with an app left running is never. The app doesn't list itself. It looks for the hold
+  file and for a live copy that has moved, says so in place of the page, and asks to be started again.
+- **In live the app doesn't watch its files.** Streamlit would have taken up the new code file by file
+  while a deploy was moving it.
+
+## How a page asks
+
+- **One visit a page.** A page has one query function that asks for all it shows, and its answer is kept
+  for 30 seconds.
+- **The last answers are kept for the whole program**, and the plan had each tab keep its own. A tab
+  opened while the database is busy then has something to show too.
+- **A missing database is said, and not made.** Opening one that isn't there makes an empty file.
+- **The health light and the asleep banner read files alone**: the heartbeats, the alerts file and the
+  morning's summary. They are right when the database can't be opened, and look again each minute on a
+  page left open.
+- **A problem that is only logged doesn't color the light**, as `swish status` leaves it out. An alerts
+  file that can't be read does, since the watch job takes one for an empty one.
+- **A page left open on today moves on at midnight.** One left on another day stays there.
+
+## The Health page
+
+- **The day picked changes the summary, the jobs, the ended requests, the pulls and the waits for the
+  database.** What is open, held or waiting is always as it is now.
+- **A name two teams' players share isn't a name to match.** It has no player in `ref.id_map` either, and
+  its `match_method` says why. The health summary counts the same names.
+- **The line for the seed file has the name first name first**, as the file wants it, where the injury
+  report prints the last name first.
+- **When an alert was last seen isn't shown**: the database is only told of an alert when something else
+  about it changes.
 
 ## My sportsbooks
 

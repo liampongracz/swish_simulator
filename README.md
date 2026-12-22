@@ -217,8 +217,10 @@ Step 3 of the post-pricer roadmap, overrides and the first pages of the UI, has 
 rule above, the views the pages will read, the blend at the best price's line with its expected profit
 beside each edge, and a visit to the database that gives up after its seconds. Overrides can be saved
 and withdrawn (`swish.overrides`), which asks for the runs they change. A scored run with an override
-in it is made once more without it, and the two are scored side by side each morning. See
-`docs/decisions/2026-12-21-overrides-and-the-ui.md`.
+in it is made once more without it, and the two are scored side by side each morning. `swish ui`
+serves the pages, of which the Health page is the first: what ran, what failed and what waits for a
+person, under a health light and a banner that says when the laptop sleeps. See
+`docs/decisions/2026-12-21-overrides-and-the-ui.md` and `src/swish/ui/README.md`.
 
 The daily update is built (step FB5): `swish features update` builds the features of the day's
 games and keeps the week's fits on disk, so that a live run reads them and gives the context a
@@ -460,6 +462,7 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish lane NAME` | One start of the fetch, react, run or bulk lane: runs its jobs that are due and not done. Cron runs this every minute |
 | `uv run swish cron install` | Puts the four lines that start the lanes into the crontab, after asking. `cron show` prints them and says what is set, `cron remove` takes them out |
 | `uv run swish live COMMAND` | Runs a swish command in the live copy, as cron does: `uv run swish live status`, `uv run swish live pause --all` |
+| `uv run swish ui` | Serves the pages on this computer and opens them in the browser. `uv run swish live ui` serves the live ones, and can be left running. Nobody else can open them. `--port` picks another port than 8501, `--no-browser` opens nothing |
 | `uv run swish db status` | Where this environment's database is, and which migrations it has had |
 | `uv run swish db migrate` | Applies the migrations the database hasn't had |
 | `uv run swish db seed` | Reloads the lookup tables from `database/seeds` |

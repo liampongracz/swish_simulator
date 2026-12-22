@@ -68,13 +68,6 @@ def without_suffix(cleaned: str) -> str:
     return " ".join(words)
 
 
-def first_name_first(name: str) -> str:
-    """A name printed last name first, as the injury report does, the other way around:
-    ``Ernest Udeh, Jr.`` for ``Udeh, Jr., Ernest``. A name with no comma is returned as it is."""
-    last, comma, first = name.rpartition(",")
-    return f"{first.strip()} {last.strip()}" if comma else name
-
-
 def _cut_short(name: str) -> tuple[str, str] | None:
     """The start of the first name and the rest of the name, both cleaned, when the first name is
     printed cut short: one letter, or a few that end in a period. None for any other name."""

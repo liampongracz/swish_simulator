@@ -69,4 +69,7 @@ so, and nothing changes. The way back is forward: a new commit that undoes the c
   that says why. Cron starts each lane again a minute later.
 - **A deploy waits for live programs.** Each live program lists itself under `data/live/state/running`
   while it works. A deploy starts its move only when that list is empty.
-- **The UI and the database viewer** are live programs too, once they are open. Close them before a deploy.
+- **The database viewer** is a live program too, while it is open. Close it before a deploy.
+- **A deploy doesn't wait for the UI**, which is left running. While the hold file exists its pages say
+  that a deploy is under way and ask the database nothing. Once the live copy has moved they ask for
+  `swish live ui` to be stopped and started again, since the app still has the old code in memory.

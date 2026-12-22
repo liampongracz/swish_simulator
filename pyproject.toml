@@ -12,6 +12,8 @@ dependencies = [
     "duckdb==2.0.0",
     "nba_api==1.12.0",
     "numpy==2.5.5",
+    # The tables of the UI's pages. Streamlit brings it in and is held to the same version here.
+    "pandas==3.1.1",
     "pdfplumber==0.11.10",
     "pydantic==2.14.3",
     # DuckDB needs pytz to hand a TIMESTAMPTZ value to Python.
@@ -83,9 +85,9 @@ warn_unreachable = true
 enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
 plugins = ["pydantic.mypy"]
 
-# nba_api ships no type information, so what it returns is untyped.
+# nba_api and pandas ship no type information, so what they return is untyped.
 [[tool.mypy.overrides]]
-module = ["nba_api.*"]
+module = ["nba_api.*", "pandas.*"]
 ignore_missing_imports = true
 
 # The design asks for strict types on common, db and the data passed between components. Everything is
