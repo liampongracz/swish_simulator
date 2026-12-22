@@ -19,7 +19,9 @@ __all__ = [
     "MINUTES_TARGET",
     "MODEL_TYPES",
     "NOTE",
+    "OFF_THE_BENCH",
     "STARTER",
+    "STARTS",
     "USAGE_SHIFT",
     "VALID_SOURCES",
     "ActiveOverride",
@@ -37,11 +39,11 @@ STARTER, USAGE_SHIFT, NOTE = "starter", "usage_shift", "note"
 
 # Every type the codes have.
 KNOWN_TYPES = (AVAILABILITY, MINUTES_CAP, MINUTES_TARGET, STARTER, USAGE_SHIFT, NOTE)
-# The types that can be saved. No model reads the other two yet, so an entry of one would look in
+# The types that can be saved. No model reads a usage shift yet, so an entry of one would look in
 # force and do nothing.
-ENABLED_TYPES = (AVAILABILITY, MINUTES_CAP, MINUTES_TARGET, NOTE)
+ENABLED_TYPES = (AVAILABILITY, MINUTES_CAP, MINUTES_TARGET, STARTER, NOTE)
 # The types that change a run, and so ask for one when they are saved or withdrawn.
-MODEL_TYPES = (AVAILABILITY, MINUTES_CAP, MINUTES_TARGET)
+MODEL_TYPES = (AVAILABILITY, MINUTES_CAP, MINUTES_TARGET, STARTER)
 # Where the information came from. The scores are reported by it.
 VALID_SOURCES = ("news_report", "team", "own_read", "other")
 
@@ -49,6 +51,8 @@ VALID_SOURCES = ("news_report", "team", "own_read", "other")
 MAX_DATED_DAYS = 30
 # The most minutes a cap or a target can give: a game's regulation.
 MAX_MINUTES = 48.0
+# What a starter override says: that the player starts, or that he comes off the bench.
+STARTS, OFF_THE_BENCH = 1.0, 0.0
 
 
 @dataclass(frozen=True)
@@ -127,7 +131,7 @@ class CoveredGame:
 @dataclass(frozen=True)
 class OverrideWarning:
     """Something the user should know about an entry that was saved all the same. ``kind`` is
-    ``replaced``, ``outranked``, ``target_over_cap`` or ``team_minutes``."""
+    ``replaced``, ``outranked``, ``target_over_cap``, ``team_minutes`` or ``team_starters``."""
 
     kind: str
     message: str
@@ -140,8 +144,9 @@ class InForceOverride:
     ``games`` are the games it covers that haven't tipped, soonest first, and may be none, as where a
     player has no game before it ends. The two marks are of the first of them. ``is_applied`` is false
     where another entry for that game outranks it, ``is_overtaken`` true where the lineups file has
-    changed what it says of the player since the entry, and ``caught_up_by_report`` true where the
-    injury report now says what the override says.
+    changed what it says of the player since the entry, or for a starter override has the team's five
+    confirmed since, and ``caught_up_by_report`` true where the injury report now says what the
+    override says.
     """
 
     override: Override

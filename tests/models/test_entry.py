@@ -98,6 +98,18 @@ def test_a_confirmed_starter_enters_whatever_his_rank() -> None:
     assert entry_chances(bare) == {14: 1.0}
 
 
+def test_a_player_the_user_has_starting_enters_whatever_his_rank() -> None:
+    made = context({})
+    assert entry_chances(made)[14] < 1
+    said = (
+        Value("A6", "starts", team_id=LAKERS, player_id=14, number=1.0),
+        Value("A6", "starts", team_id=LAKERS, player_id=11, number=0.0),
+    )
+    found = entry_chances(replace(made, values=(*made.values, *said)))
+    # One who comes off the bench keeps the chance of his place.
+    assert found[14] == 1.0 and found[11] == entry_chances(made)[11]
+
+
 def test_the_teammate_who_takes_a_scratched_starters_place_enters_as_a_starter_does() -> None:
     made = context({})
     posted = (

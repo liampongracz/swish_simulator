@@ -77,8 +77,9 @@ playing and a confirmed five replaces the projected five, and at `--run pre_tip`
 each with and without them. Manual availability is built too (feature A6): an availability override
 saved in `model.overrides` replaces a player's chance of playing. So is manual minutes (feature
 B12): a minutes cap lowers a player's ceiling, and a minutes target fixes his minutes with his
-teammates' scaled around them. Which overrides apply to a game at a cutoff is one rule,
-`api.overrides_asof` (migration 0025), and `swish.overrides` saves and withdraws them. The form
+teammates' scaled around them. A starter override (A6 too) gives a player a place in the five or
+takes it, until his team confirms its five. Which overrides apply to a game at a cutoff is one rule,
+`api.overrides_asof` (migrations 0025 and 0026), and `swish.overrides` saves and withdraws them. The form
 is the UI's Overrides page.
 
 Step 1.4, the roster adjustment, is built: each player's impact on his team's scoring and defense

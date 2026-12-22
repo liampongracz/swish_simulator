@@ -142,6 +142,27 @@ def test_a_minutes_cap_entered_by_hand_holds_in_every_game() -> None:
     assert stage2.caps_of(stage_2_context(), sims.roster) is None
 
 
+def test_who_the_user_has_starting_opens_every_game_he_is_in_uniform_for() -> None:
+    def said(player_id: int, name: str, number: float) -> Value:
+        return Value("A6", name, team_id=LAKERS, player_id=player_id, number=number)
+
+    usual = [
+        Value("B2", "started_share", team_id=LAKERS, player_id=player_id, number=float(player_id <= 5))
+        for player_id in range(1, 9)
+    ]
+    # The seventh man starts if he plays, which is half the time, and the first comes off the bench.
+    sims = run(*usual, said(7, "starts", 1.0), said(7, "chance", 0.5), said(1, "starts", 0.0))
+    lakers = sims.roster.team_ids.index(LAKERS)
+    place_of = {int(player_id): place for place, player_id in enumerate(sims.roster.player_ids[lakers])}
+    started, dressed = sims.started[:, lakers], sims.active[:, lakers, place_of[7]]
+    assert (started.sum(axis=1) == ON_THE_FLOOR).all() and 0.4 < dressed.mean() < 0.6
+    assert (started[:, place_of[7]] == dressed).all() and not started[:, place_of[1]].any()
+    assert (sims.stat("seconds")[:, lakers, place_of[1]] > 0).mean() > 0.9
+    # The four others start every game, and the sixth man the ones the seventh isn't there for.
+    assert started[:, [place_of[one] for one in (2, 3, 4, 5)]].all()
+    assert (started[:, place_of[6]] == ~dressed).all()
+
+
 def test_a_runs_rosters_give_each_player_his_chance_and_its_templates_dont_grow_with_its_games() -> None:
     # Three of eight in doubt, so no roster is ever short of five and drawn again.
     chances = {6: 0.9, 7: 0.97, 8: 0.5}

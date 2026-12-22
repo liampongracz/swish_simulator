@@ -15,6 +15,11 @@ docs/decisions/2026-12-07-who-starts.md.
 
 ``starting_five`` is that rule. The simulator's sampled rosters will each be handed to it.
 
+The user's word on who starts (A6) comes before all three. A player he has starting takes a place in
+every set in which he can play, and the usual starter who has started least gives his up where there
+is no other. One he has coming off the bench is replaced as a starter who can't play is, and starts
+only where fewer than five others can.
+
 **How a chance of starting is made of it:**
 
 1. A player whose chance of playing (A2) is neither near nothing nor near certain may or may not
@@ -29,8 +34,8 @@ docs/decisions/2026-12-07-who-starts.md.
 
 Once a team has confirmed its five (A5), about 22 minutes before the tip, that five replaces all of
 this: ``swish.models.playing`` reads it. Where the user has ruled one of the five out since (A6),
-his place goes to a teammate by the second step of the rule above, and ``settled_fives`` is the
-five that come of it.
+his place goes to a teammate by the second step of the rule above, and where he has said since who
+starts, the five is changed for that too. ``settled_fives`` is the five that come of it.
 """
 
 import math
@@ -42,7 +47,13 @@ from itertools import product
 from swish.features import Context
 from swish.features.minutes import USUAL_SHARE, starter_of
 from swish.features.player_profile import NO_POSITION, POSITIONS
-from swish.models.playing import UNSURE, chances_of_playing, confirmed_fives, ruled_out_starters
+from swish.models.playing import (
+    UNSURE,
+    chances_of_playing,
+    confirmed_fives,
+    ruled_out_starters,
+    said_to_start,
+)
 
 STARTERS = 5
 # The most questions about a team that are left open: who plays, and which returning starters start.
@@ -56,8 +67,9 @@ DECIMALS = 6
 class Candidate:
     """One player on a roster, as the rule for the five sees him: the share of his games he has
     started, his recent minutes, his chance of playing, the chance that he starts if he is one of the
-    five, which is below 1 only in his first games back, his position scores, and how often he has
-    started in each usual starter's absence."""
+    five, which is below 1 only in his first games back, his position scores, how often he has
+    started in each usual starter's absence, and whether the user has said that he starts or comes off
+    the bench, which is None where he hasn't."""
 
     player_id: int
     share: float = 0.0
@@ -66,6 +78,7 @@ class Candidate:
     returns: float = 1.0
     position: Scores = NO_POSITION.scores
     stood_in: Mapping[int, float] = field(default_factory=dict)
+    said: bool | None = None
 
     @property
     def usual(self) -> bool:
@@ -115,11 +128,14 @@ def _stand_in(bench: Sequence[Candidate], gone: Candidate) -> Candidate:
 
 def _five(order: Sequence[Candidate], active: Collection[int], benched: Collection[int]) -> list[int]:
     """The rule, for candidates already in the order they are looked to."""
-    five: list[int] = []
+    five = [one.player_id for one in order if one.said and one.player_id in active][:STARTERS]
+    benched = {*benched, *(one.player_id for one in order if one.said is False)}
     missing: list[Candidate] = []
     for one in order:
         if not one.usual or len(five) == STARTERS:
             break
+        if one.player_id in five:
+            continue
         if one.player_id in active and one.player_id not in benched:
             five.append(one.player_id)
         else:
@@ -133,7 +149,7 @@ def _five(order: Sequence[Candidate], active: Collection[int], benched: Collecti
         if len(five) == STARTERS or not bench:
             break
         five.append(_stand_in(bench, gone).player_id)
-    # Whoever has started most, and last of all a returning starter who was to come off the bench.
+    # Whoever has started most, and last of all one who was to come off the bench.
     for may_be_benched in (False, True):
         for one in order:
             if len(five) == STARTERS:
@@ -164,7 +180,11 @@ def start_chances(candidates: Sequence[Candidate]) -> dict[int, float]:
     # players who play most are left open.
     plays, returns = "plays", "returns"
     asked = [(one, plays, one.available) for one in candidates if _unsure(one.available)]
-    asked += [(one, returns, one.returns) for one in candidates if one.usual and _unsure(one.returns)]
+    asked += [
+        (one, returns, one.returns)
+        for one in candidates
+        if one.usual and one.said is None and _unsure(one.returns)
+    ]
     asked.sort(key=lambda question: (-question[0].minutes, question[0].player_id, question[1]))
     left_open = asked[:MOST_OPEN]
     settled_in = {one.player_id for one in candidates if one.available >= 0.5} - {
@@ -216,7 +236,7 @@ def _candidates(context: Context) -> dict[int, list[Candidate]]:
         {(value.name, value.player_id): value.number for value in context.of(feature)}
         for feature in ("B1", "A3", "P3")
     )
-    playing = chances_of_playing(context)
+    playing, said = chances_of_playing(context), said_to_start(context)
     stood_in: defaultdict[int, dict[int, float]] = defaultdict(dict)
     rostered: dict[int, tuple[int, float | None]] = {}
     for value in context.of("B2"):
@@ -244,46 +264,60 @@ def _candidates(context: Context) -> dict[int, list[Candidate]]:
                 1.0 if returns is None else returns,
                 scores,
                 stood_in.get(player_id, {}),
+                said.get(player_id),
             )
         )
     return dict(found)
 
 
 def _filled(candidates: Sequence[Candidate], five: frozenset[int], out: frozenset[int]) -> frozenset[int]:
-    """A confirmed five with the place of each starter ruled out since given to a teammate who is
-    expected to play. A place stays open where nobody is left to take it."""
+    """A confirmed five with the user's word since put on it. One he has starting comes in, if he is
+    expected to play, and where nobody has gone the starter who has started least makes room for him.
+    The place of each one ruled out (``out``), or said to come off the bench, goes to a teammate who
+    is expected to play, and stays open where nobody is left to take it."""
     order = _most_started(candidates)
     by_player = {one.player_id: one for one in order}
-    chosen = set(five)
-    for player_id in sorted(out, key=lambda gone: (gone not in by_player, gone)):
-        bench = [
-            one
-            for one in order
-            if one.available >= 0.5 and one.player_id not in chosen and one.player_id not in out
-        ]
-        if not bench:
+    gone = out | {one.player_id for one in order if one.said is False and one.player_id in five}
+    bench = [
+        one for one in order if one.available >= 0.5 and one.player_id not in gone and one.said is not False
+    ]
+    sure = [one.player_id for one in bench if one.said][:STARTERS]
+    # The five as confirmed, the ones who have started most first, after those the user has starting.
+    kept = sorted(five - gone - set(sure), key=lambda one: _place(order, one))
+    chosen = {*sure, *kept[: STARTERS - len(sure)]}
+    for player_id in sorted(gone, key=lambda one: (one not in by_player, one)):
+        free = [one for one in bench if one.player_id not in chosen]
+        if not free or len(chosen) >= STARTERS:
             break
-        chosen.add(_stand_in(bench, by_player.get(player_id, Candidate(player_id))).player_id)
+        chosen.add(_stand_in(free, by_player.get(player_id, Candidate(player_id))).player_id)
     return frozenset(chosen)
+
+
+def _place(order: Sequence[Candidate], player_id: int) -> tuple[int, int]:
+    """Where a player is among the candidates, and after them all where he isn't one."""
+    return next((at for at, one in enumerate(order) if one.player_id == player_id), len(order)), player_id
 
 
 def settled_fives(context: Context) -> dict[int, frozenset[int]]:
     """The five each team that has confirmed one (A5) starts tonight, by team: the five it
-    confirmed, and where the user has ruled one of them out since (A6), a teammate in his place.
-    They are worked out once for a context, and each caller is handed a dictionary of its own."""
+    confirmed, and where the user has since ruled one of them out or said who starts (A6), the five
+    that makes. They are worked out once for a context, and each caller is handed a dictionary of its
+    own."""
     return dict(context.once("settled fives", lambda: _worked_fives(context)))
 
 
 def _worked_fives(context: Context) -> dict[int, frozenset[int]]:
     posted = confirmed_fives(context)
-    out = ruled_out_starters(context)
-    if not out:
+    out, said = ruled_out_starters(context), said_to_start(context)
+    if not posted or not (out or said):
         return posted
     by_team = _candidates(context)
-    return {
-        team_id: _filled(by_team.get(team_id, []), five, out[team_id]) if team_id in out else five
-        for team_id, five in posted.items()
-    }
+    found = {}
+    for team_id, five in posted.items():
+        candidates = by_team.get(team_id, [])
+        moved = team_id in out or any(one.said is not None for one in candidates)
+        found[team_id] = _filled(candidates, five, out.get(team_id, frozenset())) if moved else five
+    return found
 
 
 def projected_starters(context: Context) -> list[PlayerStart]:
@@ -293,7 +327,8 @@ def projected_starters(context: Context) -> list[PlayerStart]:
 
     A team that has confirmed its five (A5) starts that five: each of them is sure to start, and
     nobody else on the team does. One of them the roster doesn't have yet is given all the same.
-    One the user has ruled out since (A6) doesn't start, and the teammate who takes his place does.
+    One the user has ruled out since (A6) doesn't start, and the teammate who takes his place does, and
+    so with one the user has said since comes off the bench.
     """
     found: list[PlayerStart] = []
     posted = settled_fives(context)

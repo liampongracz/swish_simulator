@@ -20,7 +20,7 @@ from swish.models.conditions import condition_shifts
 from swish.models.entry import chance_at, entry_chances
 from swish.models.lines import PlayerLine, player_lines
 from swish.models.margin import margin_chances
-from swish.models.playing import chances_of_playing, confirmed_fives, ruled_out_starters
+from swish.models.playing import chances_of_playing, confirmed_fives, ruled_out_starters, said_to_start
 from swish.models.ranges import Made, PlayerRanges, count_chances, drawn_minutes, made_of, player_ranges
 from swish.models.roster import Shift, roster_shifts, roster_weight
 from swish.models.starters import (
@@ -59,6 +59,7 @@ __all__ = [
     "roster_shifts",
     "roster_weight",
     "ruled_out_starters",
+    "said_to_start",
     "scale_to",
     "settled_fives",
     "start_chances",

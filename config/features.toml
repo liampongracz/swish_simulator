@@ -216,15 +216,20 @@ override applies if it was entered at or before the cutoff, hadn't been withdraw
 then, isn't a draft, and is for this game or for every game until a time at or after the tip. One \
 for this game outranks one for every game, and of two alike the later entry stands. Where the \
 team's posted lineup (A5) changed what it says of the player after the override was entered, the \
-override is marked as overtaken and gives no chance."""
+override is marked as overtaken and gives no chance. Also whether the user has said that the player \
+starts or comes off the bench, as a starter override that applies by the same rule and is overtaken \
+once the team confirms its five after the entry."""
 purpose = """
 Adds news the data doesn't have yet, such as a game-time decision a beat writer reports before the \
 injury report says it. The override replaces the model's chance of playing for that player and \
-game. Runs with an override should score better than the same runs without it, which the live \
-scoring measures. Past seasons have none, so no backtest can."""
+game, and a starter override gives him his place in the five or takes it. Runs with an override \
+should score better than the same runs without it, which the live scoring measures. Past seasons \
+have none, so no backtest can."""
 sources = ["known_overrides", "known_schedule", "known_rosters", "known_lineups"]
 window = "Current: the overrides in force at the cutoff"
 models = ["availability", "minutes"]
+# Version 2 gives the starter override too.
+version = 2
 
 [features.B1]
 name = "Recent minutes"

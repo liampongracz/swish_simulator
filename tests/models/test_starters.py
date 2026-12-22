@@ -271,3 +271,79 @@ def test_a_confirmed_starter_the_user_rules_out_loses_his_place_to_a_teammate() 
     doubted = Context(confirmed.game, confirmed.cutoff, "fs_test", 1, (*values, doubt))
     assert settled_fives(doubted) == {LAKERS: frozenset(five)}
     assert projected_starters(doubted)[CENTER - 1] == PlayerStart(LAKERS, CENTER, 1.0, 0.5, True)
+
+
+def test_a_player_said_to_start_takes_the_place_of_the_starter_who_has_started_least() -> None:
+    team = changed(DEEP, said=True)
+    assert starting_five(team, EVERYONE) == (DEEP, ONE, TWO, THREE, FOUR)
+    # Where a starter is out, the open place is his and nobody else gives theirs up.
+    assert starting_five(team, EVERYONE - {TWO}) == (DEEP, ONE, THREE, FOUR, CENTER)
+    # He doesn't start a game he isn't in uniform for.
+    assert starting_five(team, EVERYONE - {DEEP}) == (ONE, TWO, THREE, FOUR, CENTER)
+    # Of six said to start, the five who have started most do.
+    every = [replace(one, said=one.player_id in (*range(1, 6), DEEP) or None) for one in TEAM]
+    assert starting_five(every, EVERYONE) == (ONE, TWO, THREE, FOUR, CENTER)
+
+
+def test_a_starter_said_to_come_off_the_bench_is_replaced_as_one_who_is_out() -> None:
+    team = changed(CENTER, said=False)
+    assert starting_five(team, EVERYONE) == (ONE, TWO, THREE, FOUR, BACKUP_BIG)
+    # With only four others in uniform somebody has to start, and it is he.
+    assert starting_five(team, {ONE, TWO, THREE, FOUR, CENTER}) == (ONE, TWO, THREE, FOUR, CENTER)
+    # A trade of places: the sixth man for the center.
+    assert starting_five(changed(SIXTH, team, said=True), EVERYONE) == (SIXTH, ONE, TWO, THREE, FOUR)
+
+
+def test_a_player_spoken_for_starts_whenever_he_plays() -> None:
+    # The center is back from a long absence, and three in ten such starters start.
+    team = changed(CENTER, returns=0.3)
+    assert start_chances(team)[CENTER] == pytest.approx(0.3)
+    assert start_chances(changed(CENTER, team, said=True))[CENTER] == 1.0
+    assert start_chances(changed(CENTER, team, said=False))[CENTER] == 0.0
+    # The sixth man is a doubt to play. He starts every game he plays, and the center starts the rest.
+    doubt = start_chances(changed(SIXTH, said=True, available=0.4))
+    assert doubt[SIXTH] == 1.0 and doubt[CENTER] == pytest.approx(0.6)
+
+
+def test_the_users_word_since_a_team_confirmed_its_five_changes_it() -> None:
+    values = []
+    for one in TEAM:
+        values.append(Value("B2", "started_share", team_id=LAKERS, player_id=one.player_id, number=one.share))
+        values.append(Value("B1", "minutes", team_id=LAKERS, player_id=one.player_id, number=one.minutes))
+        for name, score in zip(("guard", "wing", "big"), one.position, strict=True):
+            values.append(Value("P3", name, team_id=LAKERS, player_id=one.player_id, number=score))
+    confirmed = [
+        Value("A5", "five", team_id=LAKERS, text="confirmed"),
+        Value("A5", "active_chance", number=1.0),
+    ]
+    for player_id in sorted(EVERYONE):
+        starter, active = float(player_id <= CENTER), float(player_id != DEEP)
+        confirmed.append(Value("A5", "starter", team_id=LAKERS, player_id=player_id, number=starter))
+        confirmed.append(Value("A5", "active", team_id=LAKERS, player_id=player_id, number=active))
+
+    def five(*said: tuple[int, str, float], posted: Sequence[Value] = confirmed) -> set[int]:
+        manual = [
+            Value("A6", name, team_id=LAKERS, player_id=player_id, number=number)
+            for player_id, name, number in said
+        ]
+        made = (*values, *posted, *manual)
+        context = Context(GAME, eastern(date(2026, 1, 20), 20, 45), "fs_test", 1, made)
+        starting = {one.player_id for one in projected_starters(context) if one.projected}
+        assert settled_fives(context) == ({LAKERS: frozenset(starting)} if posted else {})
+        return starting
+
+    assert five() == {ONE, TWO, THREE, FOUR, CENTER}
+    # One said to start comes in for the confirmed starter who has started least.
+    assert five((SIXTH, "starts", 1.0)) == {ONE, TWO, THREE, FOUR, SIXTH}
+    # One said to come off the bench goes, and the backup big stands in for a center.
+    assert five((CENTER, "starts", 0.0)) == {ONE, TWO, THREE, FOUR, BACKUP_BIG}
+    assert five((ONE, "starts", 0.0), (SIXTH, "starts", 1.0)) == {TWO, THREE, FOUR, CENTER, SIXTH}
+    # A starter ruled out leaves the place for the one said to start.
+    assert five((TWO, "chance", 0.0), (SIXTH, "starts", 1.0)) == {ONE, THREE, FOUR, CENTER, SIXTH}
+    # One said to start who is inactive doesn't, and a word that agrees with the five changes nothing.
+    assert five((DEEP, "starts", 1.0)) == {ONE, TWO, THREE, FOUR, CENTER}
+    assert five((ONE, "starts", 1.0), (SIXTH, "starts", 0.0)) == {ONE, TWO, THREE, FOUR, CENTER}
+    # An entry the confirmed five has overtaken says nothing.
+    assert five((SIXTH, "starts_overtaken", 1.0)) == {ONE, TWO, THREE, FOUR, CENTER}
+    # Before anything is posted the projected five is changed the same way.
+    assert five((SIXTH, "starts", 1.0), posted=()) == {ONE, TWO, THREE, FOUR, SIXTH}
