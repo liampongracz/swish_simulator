@@ -16,11 +16,12 @@ from swish.db.connection import config
 from swish.ui import queries
 from swish.ui.format import eastern_day
 from tests.helpers import seeded_database
+from tests.ui import game_day
 from tests.ui.helpers import DAY, LAST_NIGHT, LATER_TONIGHT, TONIGHT, ago, busy_evening, summary
 
 DAY_START, DAY_END = eastern_day(DAY)
-# Every query, with arguments to call it by.
-QUERIES: dict[Callable[..., Any], tuple[Any, ...]] = {
+# Every query of the Health page, and then of the pages of a game day, with arguments to call it by.
+OF_HEALTH: dict[Callable[..., Any], tuple[Any, ...]] = {
     queries.health_checks: (DAY,),
     queries.open_alerts: (),
     queries.todays_job_runs: (DAY_START, DAY_END),
@@ -30,6 +31,23 @@ QUERIES: dict[Callable[..., Any], tuple[Any, ...]] = {
     queries.pulls_summary: (DAY_START, DAY_END),
     queries.health_page: (DAY, DAY_START, DAY_END),
 }
+OF_A_GAME_DAY: dict[Callable[..., Any], tuple[Any, ...]] = {
+    queries.games_on: (DAY,),
+    queries.slate_games: (DAY,),
+    queries.slate_status_line: (DAY,),
+    queries.edges_for_day: (DAY,),
+    queries.todays_changes: (DAY_START, DAY_END),
+    queries.slate_page: (DAY, queries.NEWEST, DAY_START, DAY_END),
+    queries.game_header_and_runs: (game_day.TONIGHT,),
+    queries.game_markets: (game_day.NEWS_RUN,),
+    queries.game_odds_timeline: (game_day.TONIGHT,),
+    queries.game_availability: (game_day.TONIGHT,),
+    queries.game_player_box_score: (game_day.NEWS_RUN,),
+    queries.game_view: (game_day.TONIGHT,),
+    queries.game_page: (DAY, game_day.TONIGHT, None),
+    queries.books_posting: (DAY,),
+}
+QUERIES = {**OF_HEALTH, **OF_A_GAME_DAY}
 
 
 @contextmanager
@@ -48,14 +66,21 @@ def test_every_query_of_the_module_is_tried_here() -> None:
 
 
 @pytest.mark.parametrize("query", QUERIES, ids=lambda query: query.__name__)
-@pytest.mark.parametrize("home_of", [seeded_database, busy_evening])
-def test_a_query_reads_and_never_writes(
-    home: Path, home_of: Callable[[Path], Paths], query: Callable[..., Any]
+def test_a_query_reads_and_never_writes(home: Path, query: Callable[..., Any]) -> None:
+    filled = busy_evening(home) if query in OF_HEALTH else game_day.game_day(home)
+    with reading(filled) as db:
+        found = query(db, *QUERIES[query])
+    assert found
+
+
+@pytest.mark.parametrize("query", QUERIES, ids=lambda query: query.__name__)
+def test_a_query_of_a_database_with_nothing_in_it_finds_nothing(
+    home: Path, query: Callable[..., Any]
 ) -> None:
-    with reading(home_of(home)) as db:
+    with reading(seeded_database(home)) as db:
         found = query(db, *QUERIES[query])
     if isinstance(found, list):
-        assert bool(found) is (home_of is busy_evening)
+        assert found == []
 
 
 @pytest.fixture

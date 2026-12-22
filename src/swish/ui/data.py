@@ -133,6 +133,19 @@ def live_query[T](paths: Paths, ask: Callable[..., T], *args: Any) -> Answer[T]:
     return answer
 
 
+def change[T](paths: Paths, write: Callable[..., T], *args: Any, **how: Any) -> T:
+    """Make one change to the live database in a short visit of its own, and give what ``write`` gives. It
+    is a function of ``swish.overrides`` or ``swish.db.run_queue``: the pages change nothing else.
+
+    The answers kept are dropped, so the page shows the change at once. Raises DatabaseBusyError when
+    another program keeps the database for 5 seconds, and nothing is changed then.
+    """
+    with visit(paths, timeout=WAIT_SECONDS) as db:
+        done = write(db, *args, **how)
+    _visited.clear()
+    return done
+
+
 @st.cache_data(max_entries=KEPT_ANSWERS, show_spinner=False)
 def _copied(name: str, copy: str, made: int, args: tuple[Any, ...], _paths: Paths, _ask: Any) -> Answer[Any]:
     with read_copy(_paths) as db:

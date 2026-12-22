@@ -13,13 +13,18 @@ import streamlit as st
 
 from swish.common import EASTERN, Environment, Runtime, StartupError, held
 from swish.db import DatabaseBusyError, DatabaseError
-from swish.ui import data, format
+from swish.ui import address, data, format
 from swish.ui.disk import DiskHealth, read_disk_health
 
-DAY = "date"
+DAY = address.DAY
 _TODAY = "today"
 # The light and the banner look at the files again this often, so a page left open stays right.
 _LOOK_SECONDS = 60
+
+
+def _command(runtime: Runtime) -> str:
+    """The command that started the app, which is the one to start it with again."""
+    return "swish live ui" if runtime.environment is Environment.LIVE else "swish ui"
 
 
 def started() -> Runtime:
@@ -35,15 +40,15 @@ def started() -> Runtime:
         st.stop()
     if held(runtime.paths):
         st.warning(
-            "A deploy is moving the live copy to a new commit. When it has finished, stop `swish ui` and "
-            "start it again.",
+            "A deploy is moving the live copy to a new commit. When it has finished, stop "
+            f"`{_command(runtime)}` and start it again.",
             icon=":material/deployed_code_update:",
         )
         st.stop()
     if data.moved(runtime):
         st.warning(
-            "The live copy has moved to a new commit since this app was started. Stop `swish ui` and "
-            "start it again.",
+            "The live copy has moved to a new commit since this app was started. Stop "
+            f"`{_command(runtime)}` and start it again.",
             icon=":material/deployed_code_update:",
         )
         st.stop()
@@ -64,7 +69,9 @@ def day_picker() -> None:
     if was is not None and was != now and state.get(DAY) == was:
         state[DAY] = now
     state[_TODAY] = now
-    st.date_input("Day", value=now, key=DAY, bind="query-params", format="YYYY-MM-DD")
+    st.date_input(
+        "Day", value=now, key=DAY, bind="query-params", format="YYYY-MM-DD", on_change=address.leave_game
+    )
 
 
 def picked_day() -> date:
@@ -127,6 +134,12 @@ def ask[T](query: Callable[..., T], *args: Any, history: bool = False) -> T | No
             icon=":material/hourglass:",
         )
     return answer.value
+
+
+def room() -> None:
+    """Take some of the empty space from around the page, which Streamlit leaves even on a wide one: the
+    tables need the width."""
+    st.html("<style>.stMainBlockContainer { padding: 3rem 2.5rem 4rem }</style>")
 
 
 def sidebar() -> None:

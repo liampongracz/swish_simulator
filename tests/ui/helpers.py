@@ -8,6 +8,7 @@ import json
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 from streamlit.testing.v1 import AppTest
 
@@ -205,6 +206,29 @@ def _loads_names_and_pulls(paths: Paths) -> None:
             )
 
 
-def open_app() -> AppTest:
-    """The app as the browser would load it, at the page it opens on."""
-    return AppTest.from_file(str(APP), default_timeout=30)
+def open_app(page: str | None = None, **address: str) -> AppTest:
+    """The app as the browser would load it: at the page it opens on, or at another by the name of its
+    file, with some values in the address."""
+    app = AppTest.from_file(str(APP), default_timeout=30)
+    if page is not None:
+        app.switch_page(f"views/{page}.py")
+    app.query_params.update(address)
+    return app
+
+
+def shown(app: AppTest) -> AppTest:
+    """The app once it has run, with nothing gone wrong."""
+    app.run()
+    assert [one.value for one in app.exception] == []
+    return app
+
+
+def words(found: Any) -> list[str]:
+    """What some elements of a page say."""
+    return [str(one.value) for one in found]
+
+
+def rows(found: Any, column: str) -> list[dict[str, Any]]:
+    """The rows of the first table that has a column, among a page's tables or its data frames."""
+    frames = [one.value for one in found if column in one.value.columns]
+    return [dict(row) for row in frames[0].to_dict("records")]

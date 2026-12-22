@@ -2,7 +2,7 @@
 
 It only shows. A problem is put right with a command or a line in a file, and the page says which. The
 lanes, the credits and the waits for the database come from the system's own files, so they are here
-when the database can't be opened.
+when the database can't be opened. The open alerts are read from their file then.
 """
 
 from collections.abc import Iterable, Sequence
@@ -14,8 +14,8 @@ import streamlit as st
 
 from swish.db import SLOW_VISIT_SECONDS
 from swish.ui import chrome, data, format, queries
-from swish.ui.disk import DiskHealth, read_disk_health
-from swish.ui.queries import HealthPage, JobRun
+from swish.ui.disk import Alert, DiskHealth, read_disk_health
+from swish.ui.queries import HealthPage, JobRun, OpenAlert
 
 # How a job run can end that means its work wasn't done.
 _JOB_FAILED = ("failed", "timed_out", "partial")
@@ -56,11 +56,17 @@ def summary(page: HealthPage) -> None:
     )
 
 
-def alerts(page: HealthPage, now: datetime) -> None:
+def alerts(disk: DiskHealth, page: HealthPage | None, now: datetime) -> None:
+    """The open alerts by the database's copy, or by the file it is made from where the database can't be
+    opened."""
     st.subheader("Open alerts")
-    if not page.alerts:
+    found: Sequence[OpenAlert | Alert] | None = disk.alerts if page is None else page.alerts
+    if found is None:
+        _nothing("The alerts file can't be read.")
+        return
+    if not found:
         _nothing("Nothing is open.")
-    for alert in page.alerts:
+    for alert in found:
         with st.container(border=True):
             st.badge(_LEVEL.get(alert.level, alert.level), color=_LEVEL_COLOR.get(alert.level, "gray"))  # type: ignore[arg-type]
             st.write(alert.message)
@@ -99,7 +105,8 @@ def _by_job(runs: Sequence[JobRun], now: datetime) -> list[dict[str, Any]]:
 
 def lanes(disk: DiskHealth, page: HealthPage | None, now: datetime) -> None:
     st.subheader("Lanes and jobs")
-    working = {run.lane: run for run in (page.jobs if page else []) if run.status == "running"}
+    # The jobs come newest first. A run left behind as running by a crash gives way to a newer one.
+    working = {run.lane: run for run in reversed(page.jobs if page else []) if run.status == "running"}
     rows = []
     for one in disk.lanes:
         beat, run = one.heartbeat, working.get(one.lane)
@@ -286,7 +293,7 @@ def render() -> None:
     page = chrome.ask(queries.health_page, day, *format.eastern_day(day))
     if page is not None:
         summary(page)
-        alerts(page, now)
+    alerts(disk, page, now)
     lanes(disk, page, now)
     if page is not None:
         run_queue(page)

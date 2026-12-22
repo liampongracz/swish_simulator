@@ -7,7 +7,7 @@ import pytest
 
 from swish.common.clock import EASTERN
 from swish.common.errors import SwishError
-from swish.common.runs import AFTERNOON, MORNING, PRE_TIP, RUNS, cutoff_of
+from swish.common.runs import AFTERNOON, MORNING, PRE_TIP, RUNS, cutoff_of, next_run
 
 DAY = date(2026, 1, 19)
 EVENING_TIP = datetime(2026, 1, 19, 19, 30, tzinfo=EASTERN)
@@ -31,6 +31,18 @@ def test_the_afternoon_run_is_at_five_or_an_hour_before_an_early_tip() -> None:
 
 def test_the_pre_tip_run_is_fifteen_minutes_before_the_tip() -> None:
     assert cutoff_of(PRE_TIP, DAY, EVENING_TIP) == datetime(2026, 1, 19, 19, 15, tzinfo=EASTERN)
+
+
+def test_the_next_run_is_the_first_whose_moment_has_not_come() -> None:
+    def coming(tip: datetime, hour: int, minute: int = 0) -> tuple[str, datetime] | None:
+        return next_run(DAY, tip, datetime(2026, 1, 19, hour, minute, tzinfo=EASTERN))
+
+    assert coming(EVENING_TIP, 9) == (MORNING, datetime(2026, 1, 19, 10, tzinfo=EASTERN))
+    # At the moment itself the run is due, and the one to wait for is the next.
+    assert coming(EVENING_TIP, 10) == (AFTERNOON, datetime(2026, 1, 19, 17, tzinfo=EASTERN))
+    assert coming(MATINEE_TIP, 11) == (AFTERNOON, datetime(2026, 1, 19, 12, tzinfo=EASTERN))
+    assert coming(MATINEE_TIP, 12) == (PRE_TIP, datetime(2026, 1, 19, 12, 45, tzinfo=EASTERN))
+    assert coming(MATINEE_TIP, 12, 45) is None and coming(EVENING_TIP, 23) is None
 
 
 def test_every_run_has_a_cutoff_and_a_run_there_isnt_is_refused() -> None:

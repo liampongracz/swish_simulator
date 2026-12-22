@@ -16,9 +16,12 @@ st.set_page_config(page_title="Swish", page_icon=":material/sports_basketball:",
 chrome.started()
 page = st.navigation(
     [
-        st.Page("views/health.py", title="Health", icon=":material/monitor_heart:", default=True),
+        st.Page("views/slate.py", title="Slate", icon=":material/calendar_today:", default=True),
+        st.Page("views/game.py", title="Game", icon=":material/sports_basketball:"),
+        st.Page("views/health.py", title="Health", icon=":material/monitor_heart:"),
     ]
 )
+chrome.room()
 chrome.sidebar()
 chrome.asleep_banner()
 page.run()

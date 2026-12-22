@@ -9,13 +9,15 @@ A function named for a page, such as ``health_page``, asks for everything the pa
 """
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any
 
 import duckdb
 
-from swish.common import first_name_first
+from swish.common import first_name_first, runs
+from swish.overrides import ActiveOverride, for_game
 
 # The Health page (build step U1).
 
@@ -307,3 +309,1031 @@ def health_page(
         names=unmatched_names(db),
         pulls=pulls_summary(db, day_start, day_end),
     )
+
+
+# The day's games and their bets, which the Slate page shows (build step U2).
+
+NEWEST = "newest"
+# What the switch at the top of the Slate page shows: each game's newest live run, or its newest of one
+# of the three scored cutoffs.
+RUN_MODES = (NEWEST, *runs.RUNS)
+# The status of a bet the pricer found worth its price.
+FLAGGED = "flagged"
+
+
+@dataclass(frozen=True)
+class DayGame:
+    """A game on the schedule."""
+
+    game_id: str
+    # Such as BOS at NYK.
+    game: str
+    tip_at: datetime | None
+    status: str
+
+
+@dataclass(frozen=True)
+class SlateGame:
+    """One game of a day: the run shown for it beside the market, and the news."""
+
+    game_id: str
+    game: str
+    home: str
+    away: str
+    game_date: date
+    tip_at: datetime | None
+    # One of the game_status codes, such as scheduled.
+    status: str
+    home_score: int | None
+    away_score: int | None
+    # The newest run of the kind asked for that passed its checks, and None before there is one.
+    run_id: str | None
+    run_at: datetime | None
+    cutoff_label: str | None
+    # What the run read that was out of date, each with why.
+    stale_inputs: dict[str, str]
+    # When a run after it failed its checks, if one did. Its numbers aren't shown.
+    failed_at: datetime | None
+    # The home team's line, the total and the home team's chance, by the run and by the market. The
+    # market is the odds the run's bets are read at, and the newest odds for a game with no run.
+    model_spread: float | None
+    model_total: float | None
+    model_win: float | None
+    market_spread: float | None
+    market_total: float | None
+    market_win: float | None
+    flagged: int
+    # The most a flagged bet is expected to earn on one unit staked, by the blend.
+    best_ev: float | None
+    players_out: int
+    players_doubtful: int
+    players_questionable: int
+    overrides_in_force: int
+    starters_confirmed: bool
+    referees_posted: bool
+
+
+@dataclass(frozen=True)
+class SlateStatus:
+    """How new what the page rests on is."""
+
+    games: int
+    odds_at: datetime | None
+    injury_report_at: datetime | None
+
+
+@dataclass(frozen=True)
+class PricedBet:
+    """One side of one line, as the pricer stored it for a run against a snapshot."""
+
+    run_id: str
+    game_id: str
+    game: str
+    home: str
+    away: str
+    tip_at: datetime | None
+    snapshot_id: int
+    snapshot_at: datetime
+    market_key: str
+    # game or player.
+    scope: str
+    stat_name: str | None
+    collect_group: str
+    market: str
+    player_id: int | None
+    player: str | None
+    # home, away, over, under, yes or no.
+    outcome: str
+    line: float | None
+    # At the market's line: the model's chance, the market's with the margin taken out, the gap between
+    # them, and the blend of the two.
+    model_prob: float
+    market_prob: float
+    edge: float
+    blend_prob: float | None
+    # The bettable book with the best price, and the same at its line.
+    book_key: str | None
+    book: str | None
+    best_line: float | None
+    best_price: float | None
+    best_model_prob: float | None
+    best_blend_prob: float | None
+    prob_se: float | None
+    ev: float | None
+    blend_ev: float | None
+    is_off_market: bool
+    # One of the edge_status codes, such as flagged.
+    status: str
+    n_books: int | None
+
+    @property
+    def is_alternate(self) -> bool:
+        """Whether its line is one of a ladder of them, each a market of its own."""
+        return self.collect_group == "props_alternate"
+
+    @property
+    def key(self) -> tuple[str, int, str, int | None, str, float | None]:
+        """What tells it from every other bet."""
+        return self.run_id, self.snapshot_id, self.market_key, self.player_id, self.outcome, self.line
+
+
+@dataclass(frozen=True)
+class ListingChange:
+    """A player whose place on the injury report changed. A status is None where he wasn't listed."""
+
+    player: str
+    was: str | None
+    now: str | None
+
+
+@dataclass(frozen=True)
+class Change:
+    """Something that caused a run, or a scored run's time coming, and what became of it."""
+
+    request: QueuedRun
+    # What the injury report changed, for a run it caused.
+    listings: tuple[ListingChange, ...]
+
+
+@dataclass(frozen=True)
+class SlatePage:
+    """Everything the Slate page reads."""
+
+    status: SlateStatus
+    games: list[SlateGame]
+    flagged: list[PricedBet]
+    # What each bettable book posts for those, as ``books_posting`` gives it.
+    posted: "Posted"
+    changes: list[Change]
+
+
+_GAMES_ON = f"""
+    SELECT game.game_id, {_GAME}, game.tip_at, game.status
+    FROM core.games AS game
+    {_TEAMS}
+    WHERE game.game_date = ?
+    ORDER BY game.tip_at, game.game_id
+"""
+
+
+def games_on(db: duckdb.DuckDBPyConnection, day: date) -> list[DayGame]:
+    """The games of a day, the first to tip first."""
+    return [DayGame(*row) for row in db.execute(_GAMES_ON, [day]).fetchall()]
+
+
+# The snapshot each run of ``shown`` is read at, by market: the newest it was priced against that a flag
+# can stand on. A run is priced against its game's close too, once the game has started, and against
+# the odds of its cutoff, but both for scoring alone. Those are read only where there is nothing else.
+_PRICED = """
+    priced AS (
+        SELECT run_id, market_key, snapshot_id
+        FROM (
+            SELECT edges.run_id, edges.market_key, edges.snapshot_id,
+                bool_and(edges.status = 'scoring_only') AS for_scoring
+            FROM output.market_edges AS edges
+            WHERE edges.run_id IN (SELECT run_id FROM shown)
+            GROUP BY edges.run_id, edges.market_key, edges.snapshot_id
+        )
+        JOIN market.odds_snapshots AS snapshots USING (snapshot_id)
+        QUALIFY row_number() OVER (
+            PARTITION BY run_id, market_key
+            ORDER BY for_scoring, snapshots.snapshot_at DESC, snapshot_id DESC
+        ) = 1
+    )
+"""
+
+# The runs of a day's games that the switch shows, for a statement given the day as $day and the scored
+# cutoff as $label, which is empty for the newest. ``shown`` is the newest that passed its checks and
+# ``newest`` the newest of all.
+_SHOWN_RUNS = f"""
+    made AS (
+        SELECT made.*
+        FROM output.projection_runs AS made
+        JOIN core.games AS game USING (game_id)
+        WHERE game.game_date = $day AND made.run_type = 'live'
+            AND ($label IS NULL OR made.cutoff_label = $label)
+    ),
+    shown AS (
+        SELECT *
+        FROM made
+        WHERE checks_passed
+        QUALIFY row_number() OVER (PARTITION BY game_id ORDER BY run_at DESC, run_id DESC) = 1
+    ),
+    newest AS (
+        SELECT game_id, run_at, checks_passed
+        FROM made
+        QUALIFY row_number() OVER (PARTITION BY game_id ORDER BY run_at DESC, run_id DESC) = 1
+    ),
+    {_PRICED.strip()}
+"""
+
+# The market's line and chance are those of the first side, home or over. The starters are confirmed
+# when both teams have posted five, and only what was posted before the tip counts.
+_SLATE_GAMES = f"""
+    WITH {_SHOWN_RUNS},
+    fair AS (
+        SELECT
+            shown.game_id,
+            any_value(stored.mean) FILTER (WHERE stored.stat_name = 'fair_spread') AS spread,
+            any_value(stored.mean) FILTER (WHERE stored.stat_name = 'fair_total') AS total,
+            any_value(stored.mean) FILTER (WHERE stored.stat_name = 'win') AS win
+        FROM shown
+        JOIN core.games AS game USING (game_id)
+        JOIN output.projections AS stored USING (run_id)
+        WHERE stored.period = 'full_game' AND (
+            (stored.entity_type = 'game' AND stored.stat_name IN ('fair_spread', 'fair_total'))
+            OR (
+                stored.entity_type = 'team' AND stored.stat_name = 'win'
+                AND stored.entity_id = CAST(game.home_team_id AS VARCHAR)
+            )
+        )
+        GROUP BY shown.game_id
+    ),
+    posted AS (
+        SELECT snapshots.game_id, lines.market_key, lines.line, lines.market_prob
+        FROM market.consensus AS lines
+        JOIN market.odds_snapshots AS snapshots USING (snapshot_id)
+        JOIN core.games AS game USING (game_id)
+        LEFT JOIN shown ON shown.game_id = snapshots.game_id
+        LEFT JOIN priced ON priced.run_id = shown.run_id AND priced.market_key = lines.market_key
+        WHERE game.game_date = $day
+            AND lines.market_key IN ('spreads', 'totals', 'h2h') AND lines.outcome IN ('home', 'over')
+            AND (priced.snapshot_id IS NULL OR priced.snapshot_id = snapshots.snapshot_id)
+        QUALIFY row_number() OVER (
+            PARTITION BY snapshots.game_id, lines.market_key
+            ORDER BY snapshots.snapshot_at DESC, snapshots.snapshot_id DESC
+        ) = 1
+    ),
+    market_lines AS (
+        SELECT
+            game_id,
+            any_value(line) FILTER (WHERE market_key = 'spreads') AS spread,
+            any_value(line) FILTER (WHERE market_key = 'totals') AS total,
+            any_value(market_prob) FILTER (WHERE market_key = 'h2h') AS win
+        FROM posted
+        GROUP BY game_id
+    ),
+    flags AS (
+        SELECT edges.run_id, count(*) AS flagged, max(coalesce(edges.blend_ev, edges.ev)) AS best_ev
+        FROM output.market_edges AS edges
+        JOIN priced USING (run_id, market_key, snapshot_id)
+        WHERE edges.status = 'flagged' AND edges.run_id IN (SELECT run_id FROM shown)
+        GROUP BY edges.run_id
+    ),
+    fives AS (
+        SELECT lineups.game_id, lineups.team_id
+        FROM pregame.lineups AS lineups
+        JOIN core.games AS game USING (game_id)
+        WHERE game.game_date = $day AND lineups.lineup_type = 'confirmed' AND lineups.known_at < game.tip_at
+        GROUP BY lineups.game_id, lineups.team_id, lineups.known_at
+        HAVING count(*) FILTER (WHERE lineups.is_starter) >= 5
+        QUALIFY row_number() OVER (
+            PARTITION BY lineups.game_id, lineups.team_id ORDER BY lineups.known_at DESC
+        ) = 1
+    ),
+    confirmed AS (
+        SELECT game_id FROM fives GROUP BY game_id HAVING count(*) = 2
+    ),
+    crews AS (
+        SELECT DISTINCT referees.game_id
+        FROM pregame.referee_assignments AS referees
+        JOIN core.games AS game USING (game_id)
+        WHERE game.game_date = $day AND NOT referees.is_backfill AND referees.known_at < game.tip_at
+    )
+    SELECT
+        game.game_id, game.away_abbreviation || ' at ' || game.home_abbreviation, game.home_abbreviation,
+        game.away_abbreviation, game.game_date, game.tip_at, game.status, game.home_score, game.away_score,
+        shown.run_id, shown.run_at, shown.cutoff_label, shown.stale_inputs,
+        CASE WHEN NOT newest.checks_passed THEN newest.run_at END,
+        fair.spread, fair.total, fair.win, market_lines.spread, market_lines.total, market_lines.win,
+        coalesce(flags.flagged, 0), flags.best_ev,
+        game.players_out, game.players_doubtful, game.players_questionable, game.overrides_in_force,
+        confirmed.game_id IS NOT NULL, crews.game_id IS NOT NULL
+    FROM api.slate_games AS game
+    LEFT JOIN shown ON shown.game_id = game.game_id
+    LEFT JOIN newest ON newest.game_id = game.game_id
+    LEFT JOIN fair ON fair.game_id = game.game_id
+    LEFT JOIN market_lines ON market_lines.game_id = game.game_id
+    LEFT JOIN flags ON flags.run_id = shown.run_id
+    LEFT JOIN confirmed ON confirmed.game_id = game.game_id
+    LEFT JOIN crews ON crews.game_id = game.game_id
+    WHERE game.game_date = $day
+    ORDER BY game.tip_at, game.game_id
+"""
+
+
+def _label(run_mode: str) -> str | None:
+    """The scored cutoff a run mode shows, and None for the newest run whatever it is."""
+    if run_mode not in RUN_MODES:
+        raise ValueError(f"There is no {run_mode} run to show. There are {', '.join(RUN_MODES)}.")
+    return None if run_mode == NEWEST else run_mode
+
+
+def slate_games(db: duckdb.DuckDBPyConnection, day: date, run_mode: str = NEWEST) -> list[SlateGame]:
+    """A day's games, the first to tip first, each with the newest run of the kind asked for that passed
+    its checks, beside the market it was last priced against."""
+    found = db.execute(_SLATE_GAMES, {"day": day, "label": _label(run_mode)}).fetchall()
+    return [SlateGame(*(*row[:12], _parsed(row[12]) or {}, *row[13:])) for row in found]
+
+
+_SLATE_STATUS = """
+    WITH games AS (
+        SELECT game_id FROM core.games WHERE game_date = ?
+    )
+    SELECT
+        (SELECT count(*) FROM games),
+        (SELECT max(snapshot_at) FROM market.odds_snapshots WHERE game_id IN (FROM games)),
+        (SELECT max(report_at) FROM pregame.injury_reports WHERE game_id IN (FROM games))
+"""
+
+
+def slate_status_line(db: duckdb.DuckDBPyConnection, day: date) -> SlateStatus:
+    """How many games a day has, and when its newest odds and its newest injury report are from."""
+    games, odds_at, report_at = db.execute(_SLATE_STATUS, [day]).fetchone() or (0, None, None)
+    return SlateStatus(games, odds_at, report_at)
+
+
+# A bet as a page shows it, from api.run_edges as ``bet``, in the order of PricedBet's fields.
+_BET = f"""
+    bet.run_id, bet.game_id, {_GAME}, home.abbreviation, away.abbreviation, game.tip_at,
+    bet.snapshot_id, bet.snapshot_at, bet.market_key, bet.scope, bet.stat_name, bet.collect_group,
+    bet.market_description, bet.player_id, bet.player_name, bet.outcome, bet.line,
+    bet.model_prob, bet.market_prob, bet.edge, bet.blend_prob,
+    bet.best_book_key, bet.best_book_name, bet.best_line, bet.best_price_decimal, bet.best_model_prob,
+    bet.best_blend_prob, bet.prob_se, bet.ev, bet.blend_ev, bet.is_off_market, bet.status, bet.n_books
+"""
+
+# The best first. The blend decides a flag, and rows from before it was kept have the model's alone.
+_BEST_FIRST = """
+    coalesce(bet.blend_ev, bet.ev) DESC NULLS LAST, bet.game_id, bet.market_key, bet.player_id, bet.outcome,
+    bet.line
+"""
+
+# $statuses is the ones asked for, or empty for all of them.
+_DAYS_BETS = f"""
+    WITH {_SHOWN_RUNS}
+    SELECT {_BET}
+    FROM api.run_edges AS bet
+    JOIN priced ON priced.run_id = bet.run_id AND priced.market_key = bet.market_key
+        AND priced.snapshot_id = bet.snapshot_id
+    JOIN core.games AS game ON game.game_id = bet.game_id
+    {_TEAMS}
+    WHERE len(CAST($statuses AS VARCHAR[])) = 0 OR list_contains(CAST($statuses AS VARCHAR[]), bet.status)
+    ORDER BY {_BEST_FIRST}
+"""
+
+
+def edges_for_day(
+    db: duckdb.DuckDBPyConnection, day: date, run_mode: str = NEWEST, statuses: Sequence[str] = ()
+) -> list[PricedBet]:
+    """Every bet priced for a day's games by the runs the switch shows, or those of some statuses, the
+    most expected profit first. Each run is read at the newest odds a flag of its can stand on."""
+    asked = {"day": day, "label": _label(run_mode), "statuses": list(statuses)}
+    return [PricedBet(*row) for row in db.execute(_DAYS_BETS, asked).fetchall()]
+
+
+_CHANGES = f"""
+    SELECT request.request_id, request.game_id, {_GAME}, game.tip_at, request.kind, request.reason,
+           request.due_at, request.requested_at, request.requested_by, request.status, request.run_id,
+           request.finished_at, request.message
+    FROM ops.run_requests AS request
+    LEFT JOIN core.games AS game USING (game_id)
+    {_TEAMS}
+    WHERE request.kind <> 'what_if' AND request.requested_at >= ? AND request.requested_at < ?
+    ORDER BY request.requested_at DESC, request.request_id DESC
+"""
+
+# What the injury report said of each player of a game when it caused a run, beside what the report
+# before it said. Every report lists all the games of its day, so a player who was taken off is found
+# by his absence. The day's first report has none before it and gives nothing.
+_LISTING_CHANGES = """
+    WITH asked AS (
+        SELECT request.request_id, request.game_id, request.requested_at, game.game_date
+        FROM ops.run_requests AS request
+        JOIN core.games AS game USING (game_id)
+        WHERE request.reason = 'injury_report' AND request.requested_at >= ? AND request.requested_at < ?
+    ),
+    printed AS (
+        SELECT DISTINCT game.game_date, reports.report_at
+        FROM pregame.injury_reports AS reports
+        JOIN core.games AS game USING (game_id)
+        WHERE game.game_date IN (SELECT game_date FROM asked)
+    ),
+    last_two AS (
+        SELECT
+            asked.request_id, asked.game_id, printed.report_at,
+            row_number() OVER (PARTITION BY asked.request_id ORDER BY printed.report_at DESC) AS place
+        FROM asked
+        JOIN printed ON printed.game_date = asked.game_date AND printed.report_at <= asked.requested_at
+        QUALIFY place <= 2
+    ),
+    said AS (
+        SELECT last_two.request_id, last_two.place, reports.player_name_raw, reports.status
+        FROM last_two
+        JOIN pregame.injury_reports AS reports USING (game_id, report_at)
+        WHERE reports.status <> 'not_submitted'
+    )
+    SELECT
+        request_id, player_name_raw,
+        any_value(status) FILTER (WHERE place = 2) AS was,
+        any_value(status) FILTER (WHERE place = 1) AS now
+    FROM said
+    WHERE request_id IN (SELECT request_id FROM last_two WHERE place = 2)
+    GROUP BY request_id, player_name_raw
+    HAVING was IS DISTINCT FROM now
+    ORDER BY request_id, player_name_raw
+"""
+
+
+def todays_changes(db: duckdb.DuckDBPyConnection, day_start: datetime, day_end: datetime) -> list[Change]:
+    """What caused a run on an Eastern day and what became of it, the last first: each scored run as its
+    time came, and each change in the news, with the players the injury report changed."""
+    listings: dict[int, list[ListingChange]] = {}
+    for request_id, printed, was, now in db.execute(_LISTING_CHANGES, [day_start, day_end]).fetchall():
+        listings.setdefault(request_id, []).append(ListingChange(first_name_first(printed), was, now))
+    requests = [QueuedRun(*row) for row in db.execute(_CHANGES, [day_start, day_end]).fetchall()]
+    return [Change(one, tuple(listings.get(one.request_id, ()))) for one in requests]
+
+
+def slate_page(
+    db: duckdb.DuckDBPyConnection, day: date, run_mode: str, day_start: datetime, day_end: datetime
+) -> SlatePage:
+    """Everything the Slate page reads for a day, in one visit."""
+    return SlatePage(
+        status=slate_status_line(db, day),
+        games=slate_games(db, day, run_mode),
+        flagged=edges_for_day(db, day, run_mode, (FLAGGED,)),
+        posted=books_posting(db, day, run_mode, (FLAGGED,)),
+        changes=todays_changes(db, day_start, day_end),
+    )
+
+
+# One game in depth, which the Game page shows (build step U2).
+
+
+@dataclass(frozen=True)
+class GameHeader:
+    """A game with its teams, where it is played, how rested the teams are and who referees it."""
+
+    game_id: str
+    game: str
+    game_date: date
+    tip_at: datetime | None
+    status: str
+    home_team_id: int
+    home: str
+    home_name: str
+    away_team_id: int
+    away: str
+    away_name: str
+    home_score: int | None
+    away_score: int | None
+    venue: str | None
+    city: str | None
+    is_neutral_site: bool
+    home_rest_days: int | None
+    home_is_back_to_back: bool | None
+    away_rest_days: int | None
+    away_is_back_to_back: bool | None
+    # Each referee's name, the crew chief first.
+    referees: tuple[str, ...]
+    # The last request for a run that a change in the news or a person made.
+    last_request: QueuedRun | None
+
+
+@dataclass(frozen=True)
+class GameRun:
+    """One run of a game, as its record has it."""
+
+    run_id: str
+    # live, what_if, shadow or backtest.
+    run_type: str
+    # morning, afternoon or pre_tip, and None for a run between them.
+    cutoff_label: str | None
+    # Why it was asked for, such as lineups, for a run the news made.
+    reason: str | None
+    cutoff_at: datetime
+    run_at: datetime
+    stage: str
+    n_sims: int
+    seed: int
+    checks_passed: bool
+    # Each check and what it found: a count of what is wrong, or a figure.
+    checks: dict[str, Any]
+    stale_inputs: dict[str, str]
+    model_versions: dict[str, str]
+    feature_set_id: str
+    override_ids: tuple[int, ...]
+    # The run a shadow or a what-if run repeats.
+    base_run_id: str | None
+    # The folder of its simulated games, below the data folder. None once they have been dropped.
+    sims_path: str | None
+    runtime_seconds: float
+    code_commit: str | None
+
+    @property
+    def is_pickable(self) -> bool:
+        """Whether the run picker offers it. A shadow run is never shown as a projection, and a
+        backtest's run belongs to the backtest, but the address can name either."""
+        return self.run_type in ("live", "what_if")
+
+
+@dataclass(frozen=True)
+class StatSummary:
+    """One statistic over a run's simulated games. A chance has a mean alone."""
+
+    mean: float
+    sd: float | None
+    p10: float | None
+    p25: float | None
+    p50: float | None
+    p75: float | None
+    p90: float | None
+    is_bimodal: bool
+
+
+@dataclass(frozen=True)
+class GameMarkets:
+    """A run's view of the spread, the total and the winner, and the bets on them."""
+
+    # The game's own statistics over the run: margin, total, fair_spread, fair_total and the rest.
+    projected: dict[str, StatSummary]
+    # Each team's chance to win, by its ID.
+    win: dict[int, float]
+    bets: list[PricedBet]
+
+
+@dataclass(frozen=True)
+class OddsPoint:
+    """The market's reading of one game market in one snapshot, from the home or the over side."""
+
+    snapshot_at: datetime
+    # One of the snapshot_label codes, such as closing.
+    label: str
+    # spreads, totals or h2h.
+    market_key: str
+    line: float | None
+    market_prob: float
+    n_books: int
+
+
+@dataclass(frozen=True)
+class PlayerNews:
+    """What was known of one player's chance of playing at a moment, beside what a run made of it."""
+
+    team_id: int
+    # None for a name on the injury report that no player was found for.
+    player_id: int | None
+    player: str
+    # out, doubtful, questionable, probable or available, and None for a player not on the report.
+    status: str | None
+    reason: str | None
+    # expected or confirmed, once a lineup that names him is posted.
+    lineup: str | None
+    is_starter: bool | None
+    is_active: bool | None
+    # The share of the run's simulated games he took the floor in, and his minutes in those.
+    p_plays: float | None
+    minutes: float | None
+
+
+@dataclass(frozen=True)
+class Availability:
+    """Both rosters and the overrides, as they stood at a moment."""
+
+    as_of: datetime
+    injury_report_at: datetime | None
+    # The teams that hadn't filed by that report.
+    not_submitted: tuple[int, ...]
+    players: list[PlayerNews]
+    overrides: list[ActiveOverride]
+
+
+@dataclass(frozen=True)
+class PlayerLine:
+    """One player's line of the simulated box score."""
+
+    player_id: int
+    player: str
+    # None for a player on neither roster at the run's cutoff.
+    team_id: int | None
+    p_plays: float | None
+    # Each statistic over the games he took the floor in, by its name in output.projections.
+    stats: dict[str, StatSummary]
+    # The bets on him, by the statistic, the market's own line before the alternate ones.
+    bets: dict[str, list[PricedBet]]
+
+
+@dataclass(frozen=True)
+class GameView:
+    """One game and one of its runs, with everything the page shows of them."""
+
+    header: GameHeader
+    runs: list[GameRun]
+    # The run shown: the one asked for, or the newest live run that passed its checks.
+    run: GameRun | None
+    markets: GameMarkets | None
+    odds: list[OddsPoint]
+    availability: Availability
+    box_score: list[PlayerLine]
+
+
+@dataclass(frozen=True)
+class GamePage:
+    """Everything the Game page reads."""
+
+    # The day's games, to pick from.
+    games: list[DayGame]
+    # None for a day with no games, and for a game that isn't there.
+    view: GameView | None
+
+
+_GAME_HEADER = f"""
+    SELECT
+        game.game_id, {_GAME}, game.game_date, game.tip_at, game.status, game.home_team_id,
+        home.abbreviation, home.city || ' ' || home.name, game.away_team_id, away.abbreviation,
+        away.city || ' ' || away.name, scores.home_score, scores.away_score, game.venue_name,
+        game.venue_city, game.is_neutral_site, game.home_rest_days, game.home_is_back_to_back,
+        game.away_rest_days, game.away_is_back_to_back
+    FROM api.game_context AS game
+    JOIN core.games AS scores USING (game_id)
+    {_TEAMS}
+    WHERE game.game_id = ?
+"""
+
+_REFEREES = """
+    SELECT official_name_raw
+    FROM pregame.referee_assignments
+    WHERE game_id = $1 AND known_at = (
+        SELECT max(known_at) FROM pregame.referee_assignments WHERE game_id = $1
+    )
+    ORDER BY CASE role WHEN 'crew_chief' THEN 0 WHEN 'referee' THEN 1 WHEN 'umpire' THEN 2 ELSE 3 END,
+        official_name_raw
+"""
+
+_LAST_REQUEST = f"""
+    SELECT request.request_id, request.game_id, {_GAME}, game.tip_at, request.kind, request.reason,
+           request.due_at, request.requested_at, request.requested_by, request.status, request.run_id,
+           request.finished_at, request.message
+    FROM ops.run_requests AS request
+    JOIN core.games AS game USING (game_id)
+    {_TEAMS}
+    WHERE request.game_id = ? AND request.kind = 'news'
+    ORDER BY request.request_id DESC
+    LIMIT 1
+"""
+
+_GAME_RUNS = """
+    SELECT
+        runs.run_id, runs.run_type, runs.cutoff_label, request.reason, runs.cutoff_at, runs.run_at,
+        runs.stage, runs.n_sims, runs.seed, runs.checks_passed, runs.checks, runs.stale_inputs,
+        runs.model_versions, runs.feature_set_id, runs.override_ids, runs.base_run_id, runs.sims_path,
+        runs.runtime_seconds, runs.code_commit
+    FROM output.projection_runs AS runs
+    LEFT JOIN ops.run_requests AS request ON request.request_id = runs.request_id
+    WHERE runs.game_id = ?
+    ORDER BY runs.run_at DESC, runs.run_id DESC
+"""
+
+
+def _run(row: Sequence[Any]) -> GameRun:
+    checks, stale_inputs, model_versions = (_parsed(value) or {} for value in row[10:13])
+    feature_set_id, override_ids, *rest = row[13:]
+    found = (checks, stale_inputs, model_versions, feature_set_id, tuple(override_ids or ()))
+    return GameRun(*(*row[:10], *found, *rest))
+
+
+def game_header_and_runs(
+    db: duckdb.DuckDBPyConnection, game_id: str
+) -> tuple[GameHeader, list[GameRun]] | None:
+    """A game and every run made of it, the newest first. None where there is no such game."""
+    found = db.execute(_GAME_HEADER, [game_id]).fetchone()
+    if found is None:
+        return None
+    referees = tuple(str(name) for (name,) in db.execute(_REFEREES, [game_id]).fetchall())
+    request = db.execute(_LAST_REQUEST, [game_id]).fetchone()
+    header = GameHeader(*(*found, referees, None if request is None else QueuedRun(*request)))
+    return header, [_run(row) for row in db.execute(_GAME_RUNS, [game_id]).fetchall()]
+
+
+_PROJECTED = """
+    SELECT entity_type, entity_id, stat_name, p_plays, mean, sd, p10, p25, p50, p75, p90, is_bimodal
+    FROM output.projections
+    WHERE run_id = ? AND period = 'full_game' AND entity_type IN (SELECT unnest(?))
+"""
+
+# A run's bets on the game or on its players. A market's own line comes before its alternate lines.
+_RUNS_BETS = f"""
+    WITH shown AS (SELECT CAST($run AS VARCHAR) AS run_id),
+    {_PRICED.strip()}
+    SELECT {_BET}
+    FROM api.run_edges AS bet
+    JOIN priced ON priced.run_id = bet.run_id AND priced.market_key = bet.market_key
+        AND priced.snapshot_id = bet.snapshot_id
+    JOIN core.games AS game ON game.game_id = bet.game_id
+    {_TEAMS}
+    WHERE bet.run_id = $run AND bet.scope = $scope
+    ORDER BY bet.collect_group DESC,
+        CASE bet.market_key WHEN 'spreads' THEN 0 WHEN 'totals' THEN 1 ELSE 2 END, bet.market_key,
+        bet.player_id, CASE WHEN bet.scope = 'player' THEN bet.line END,
+        CASE WHEN bet.outcome IN ('home', 'over', 'yes') THEN 0 ELSE 1 END
+"""
+
+
+def game_markets(db: duckdb.DuckDBPyConnection, run_id: str) -> GameMarkets:
+    """A run's margin, total and chances to win, with its fair lines, and every bet on the game."""
+    projected: dict[str, StatSummary] = {}
+    win: dict[int, float] = {}
+    for kind, entity, stat, _plays, *summary in db.execute(_PROJECTED, [run_id, ["game", "team"]]).fetchall():
+        if kind == "game":
+            projected[stat] = StatSummary(*summary)
+        elif stat == "win":
+            win[int(entity)] = summary[0]
+    bets = [PricedBet(*row) for row in db.execute(_RUNS_BETS, {"run": run_id, "scope": "game"}).fetchall()]
+    return GameMarkets(projected, win, bets)
+
+
+_ODDS_TIMELINE = """
+    SELECT snapshots.snapshot_at, snapshots.snapshot_label, lines.market_key, lines.line,
+           lines.market_prob, lines.n_books
+    FROM market.odds_snapshots AS snapshots
+    JOIN market.consensus AS lines USING (snapshot_id)
+    WHERE snapshots.game_id = ? AND lines.market_key IN ('spreads', 'totals', 'h2h')
+        AND lines.outcome IN ('home', 'over')
+    ORDER BY snapshots.snapshot_at, snapshots.snapshot_id, lines.market_key
+"""
+
+
+def game_odds_timeline(db: duckdb.DuckDBPyConnection, game_id: str) -> list[OddsPoint]:
+    """The market's spread, total and moneyline in every snapshot of a game, the first first."""
+    return [OddsPoint(*row) for row in db.execute(_ODDS_TIMELINE, [game_id]).fetchall()]
+
+
+# The moment a game's news is read at: the one given, or now, or just before the tip of a game that has
+# tipped. api.slate_games counts the news at the same one.
+_MOMENT = """
+    SELECT coalesce(
+        CAST($2 AS TIMESTAMPTZ),
+        least(
+            (SELECT tip_at FROM core.games WHERE game_id = $1) - INTERVAL 1 MICROSECOND, current_timestamp
+        )
+    )
+"""
+
+_NEWS_AT = """
+    WITH asked AS (
+        SELECT game_id, game_date, home_team_id, away_team_id, CAST($at AS TIMESTAMPTZ) AS at
+        FROM core.games
+        WHERE game_id = $game
+    ),
+    printed AS (
+        SELECT max(reports.report_at) AS report_at
+        FROM asked
+        JOIN core.games AS same_day ON same_day.game_date = asked.game_date
+        JOIN pregame.injury_reports AS reports
+            ON reports.game_id = same_day.game_id AND reports.report_at <= asked.at
+    )
+"""
+
+_REPORT_AT = f"{_NEWS_AT} SELECT report_at FROM printed"
+
+# Everyone on either roster at the moment, and everyone the newest report lists for the game, so a name
+# with no player yet and a player signed too late for the roster are here too.
+_AVAILABILITY = f"""
+    {_NEWS_AT},
+    rostered AS (
+        SELECT DISTINCT rosters.player_id, rosters.team_id
+        FROM asked
+        JOIN ref.rosters AS rosters
+            ON rosters.team_id IN (asked.home_team_id, asked.away_team_id)
+            AND rosters.known_at <= asked.at
+            AND (rosters.end_known_at IS NULL OR rosters.end_known_at > asked.at)
+    ),
+    listed AS (
+        SELECT reports.player_id, reports.player_name_raw, reports.team_id, reports.status, reports.reason
+        FROM asked
+        CROSS JOIN printed
+        JOIN pregame.injury_reports AS reports
+            ON reports.game_id = asked.game_id AND reports.report_at = printed.report_at
+    ),
+    posted AS (
+        SELECT lineups.player_id, lineups.lineup_type, lineups.is_starter, lineups.is_active
+        FROM asked
+        JOIN pregame.lineups AS lineups
+            ON lineups.game_id = asked.game_id AND lineups.known_at <= asked.at
+        WHERE lineups.lineup_type <> 'actual' AND NOT lineups.is_backfill
+        QUALIFY rank() OVER (PARTITION BY lineups.team_id ORDER BY lineups.known_at DESC) = 1
+    ),
+    played AS (
+        SELECT CAST(entity_id AS INTEGER) AS player_id, p_plays, mean AS minutes
+        FROM output.projections
+        WHERE run_id = $run AND entity_type = 'player' AND stat_name = 'minutes' AND period = 'full_game'
+    )
+    SELECT
+        coalesce(rostered.team_id, listed.team_id) AS of_team,
+        coalesce(rostered.player_id, listed.player_id) AS found_id,
+        players.full_name, listed.player_name_raw, listed.status, listed.reason,
+        posted.lineup_type, posted.is_starter, posted.is_active, played.p_plays, played.minutes
+    FROM rostered
+    FULL JOIN listed ON listed.player_id = rostered.player_id
+    LEFT JOIN ref.players AS players ON players.player_id = coalesce(rostered.player_id, listed.player_id)
+    LEFT JOIN posted ON posted.player_id = coalesce(rostered.player_id, listed.player_id)
+    LEFT JOIN played ON played.player_id = coalesce(rostered.player_id, listed.player_id)
+    ORDER BY of_team, played.p_plays * played.minutes DESC NULLS LAST, players.full_name,
+        listed.player_name_raw
+"""
+
+
+def game_availability(
+    db: duckdb.DuckDBPyConnection, game_id: str, cutoff_at: datetime | None = None, run_id: str | None = None
+) -> Availability:
+    """Both teams' players with what the injury report, the posted lineups and the overrides said at a
+    cutoff, and the chance of playing a run gave each. With no cutoff it is as things stand now, or as
+    they stood just before the tip of a game that has tipped."""
+    [(at,)] = db.execute(_MOMENT, [game_id, cutoff_at]).fetchall()
+    [(report_at,)] = db.execute(_REPORT_AT, {"game": game_id, "at": at}).fetchall()
+    players: list[PlayerNews] = []
+    not_submitted: list[int] = []
+    asked = {"game": game_id, "at": at, "run": run_id}
+    for team_id, player_id, name, printed, status, *rest in db.execute(_AVAILABILITY, asked).fetchall():
+        if status == "not_submitted":
+            not_submitted.append(team_id)
+            continue
+        said = name or (first_name_first(printed) if printed else f"Player {player_id}")
+        players.append(PlayerNews(team_id, player_id, said, status, *rest))
+    return Availability(at, report_at, tuple(not_submitted), players, for_game(db, game_id, at))
+
+
+# The players a run has a projection for, each with the team he was on at its cutoff.
+_BOX_SCORE_PLAYERS = """
+    SELECT DISTINCT CAST(stored.entity_id AS INTEGER) AS player_id, players.full_name, rosters.team_id
+    FROM output.projections AS stored
+    JOIN output.projection_runs AS runs USING (run_id)
+    JOIN core.games AS game USING (game_id)
+    LEFT JOIN ref.players AS players ON players.player_id = CAST(stored.entity_id AS INTEGER)
+    LEFT JOIN ref.rosters AS rosters
+        ON rosters.player_id = CAST(stored.entity_id AS INTEGER)
+        AND rosters.team_id IN (game.home_team_id, game.away_team_id)
+        AND rosters.known_at <= runs.cutoff_at
+        AND (rosters.end_known_at IS NULL OR rosters.end_known_at > runs.cutoff_at)
+    WHERE stored.run_id = ? AND stored.entity_type = 'player' AND stored.stat_name = 'minutes'
+        AND stored.period = 'full_game'
+"""
+
+
+def game_player_box_score(db: duckdb.DuckDBPyConnection, run_id: str) -> list[PlayerLine]:
+    """Each player's average line over the simulated games he took the floor in, with the percentiles,
+    his chance of playing and the bets on him, the most minutes first."""
+    stats: dict[int, dict[str, StatSummary]] = {}
+    plays: dict[int, float | None] = {}
+    for _kind, entity, stat, p_plays, *summary in db.execute(_PROJECTED, [run_id, ["player"]]).fetchall():
+        stats.setdefault(int(entity), {})[stat] = StatSummary(*summary)
+        plays[int(entity)] = p_plays
+    bets: dict[int, dict[str, list[PricedBet]]] = {}
+    for row in db.execute(_RUNS_BETS, {"run": run_id, "scope": "player"}).fetchall():
+        bet = PricedBet(*row)
+        if bet.player_id is not None and bet.stat_name is not None:
+            bets.setdefault(bet.player_id, {}).setdefault(bet.stat_name, []).append(bet)
+    lines = [
+        PlayerLine(
+            player_id,
+            name or f"Player {player_id}",
+            team_id,
+            plays[player_id],
+            stats[player_id],
+            bets.get(player_id, {}),
+        )
+        for player_id, name, team_id in db.execute(_BOX_SCORE_PLAYERS, [run_id]).fetchall()
+    ]
+    return sorted(lines, key=lambda one: (-one.stats["minutes"].mean, one.player))
+
+
+def _run_to_show(made: list[GameRun], run_id: str | None) -> GameRun | None:
+    """The run a page shows: the one asked for, or the newest live run that passed its checks."""
+    asked = [run for run in made if run.run_id == run_id]
+    passing = [run for run in made if run.run_type == "live" and run.checks_passed]
+    return next(iter(asked or passing), None)
+
+
+def game_view(db: duckdb.DuckDBPyConnection, game_id: str, run_id: str | None = None) -> GameView | None:
+    """A game and one of its runs, the newest that passed its checks unless another is named. None where
+    there is no such game.
+
+    The news is as it stands now beside the newest run, and as it stood at its cutoff beside any other,
+    so an old run is shown with what it knew.
+    """
+    found = game_header_and_runs(db, game_id)
+    if found is None:
+        return None
+    header, made = found
+    run, newest = _run_to_show(made, run_id), _run_to_show(made, None)
+    cutoff_at = None if run is None or run == newest else run.cutoff_at
+    return GameView(
+        header=header,
+        runs=made,
+        run=run,
+        markets=None if run is None else game_markets(db, run.run_id),
+        odds=game_odds_timeline(db, game_id),
+        availability=game_availability(db, game_id, cutoff_at, None if run is None else run.run_id),
+        box_score=[] if run is None else game_player_box_score(db, run.run_id),
+    )
+
+
+def game_page(db: duckdb.DuckDBPyConnection, day: date, game_id: str | None, run_id: str | None) -> GamePage:
+    """Everything the Game page reads, in one visit: a day's games, and the one asked for, which may be of
+    another day. With none asked for it is the day's first game still to be played, or its first."""
+    games = games_on(db, day)
+    if game_id is None:
+        coming = [game for game in games if game.status == "scheduled"]
+        game_id = next((game.game_id for game in coming or games), None)
+    return GamePage(games, None if game_id is None else game_view(db, game_id, run_id))
+
+
+# What the books post for the bets of a day.
+
+
+@dataclass(frozen=True)
+class BookPrice:
+    """The line and the price one book posts for a side."""
+
+    book_key: str
+    book: str
+    line: float | None
+    price: float
+
+
+# What each bettable book posts for some bets, by the bet's key, the easiest line first and then the best
+# price.
+type Posted = dict[tuple[Any, ...], tuple[BookPrice, ...]]
+
+
+# The easiest line to win at first, and the best price among those at the same line: the lowest line for
+# an over, and the highest for an under, or for a team with the points.
+_EASIEST_FIRST = """
+    CASE WHEN {quote}.outcome = 'over' THEN {quote}.line ELSE -{quote}.line END NULLS FIRST,
+    {quote}.price_decimal DESC, {quote}.book_key
+"""
+
+# The quotes are the largest table there is, and lie in the order they came in. So the snapshots a day's
+# runs are priced against are found first, and only that stretch of the table is read.
+_PRICED_AGAINST = f"""
+    WITH {_SHOWN_RUNS}
+    SELECT min(snapshot_id), max(snapshot_id) FROM priced
+"""
+
+# Each alternate line is a market of its own, so a book is looked up at that line alone.
+_POSTED = f"""
+    WITH {_SHOWN_RUNS},
+    bets AS (
+        SELECT edges.run_id, edges.snapshot_id, edges.market_key, edges.player_id, edges.outcome, edges.line,
+            markets.collect_group = 'props_alternate' AS is_alternate
+        FROM output.market_edges AS edges
+        JOIN priced USING (run_id, market_key, snapshot_id)
+        JOIN market.markets AS markets USING (market_key)
+        WHERE len(CAST($statuses AS VARCHAR[])) = 0
+            OR list_contains(CAST($statuses AS VARCHAR[]), edges.status)
+    )
+    SELECT
+        bets.run_id, bets.snapshot_id, bets.market_key, bets.player_id, bets.outcome, bets.line,
+        quote.book_key, coalesce(quote.book_name, quote.book_key), quote.line, quote.price_decimal
+    FROM bets
+    JOIN api.snapshot_quotes AS quote
+        ON quote.snapshot_id = bets.snapshot_id AND quote.market_key = bets.market_key
+        AND quote.player_id IS NOT DISTINCT FROM bets.player_id AND quote.outcome = bets.outcome
+        AND (NOT bets.is_alternate OR quote.line = bets.line)
+    WHERE quote.is_bettable AND quote.snapshot_id BETWEEN $first AND $last
+    ORDER BY {_EASIEST_FIRST.format(quote="quote")}
+"""
+
+
+def books_posting(
+    db: duckdb.DuckDBPyConnection, day: date, run_mode: str = NEWEST, statuses: Sequence[str] = ()
+) -> Posted:
+    """What each bettable book posts for the bets that ``edges_for_day`` gives for the same asking, in the
+    snapshot each was priced against."""
+    runs = {"day": day, "label": _label(run_mode)}
+    [(first, last)] = db.execute(_PRICED_AGAINST, runs).fetchall()
+    if first is None:
+        return {}
+    asked = {**runs, "statuses": list(statuses), "first": first, "last": last}
+    found: dict[tuple[Any, ...], list[BookPrice]] = {}
+    for row in db.execute(_POSTED, asked).fetchall():
+        found.setdefault(row[:6], []).append(BookPrice(*row[6:]))
+    return {key: tuple(prices) for key, prices in found.items()}
+
+
+# The run files, read through a connection to no database (``swish.ui.sim_charts``).
+
+# One player's line in every simulated game he took the floor in.
+SIMULATED_LINES = "SELECT * FROM read_parquet(?) WHERE player_id = ? AND seconds > 0 ORDER BY sim"
+
+# Both teams' points in every simulated game. Team 0 is the home team.
+SIMULATED_SCORES = """
+    SELECT
+        CAST(home.points AS INTEGER) - CAST(away.points AS INTEGER) AS margin,
+        CAST(home.points AS INTEGER) + CAST(away.points AS INTEGER) AS total
+    FROM read_parquet($1) AS home
+    JOIN read_parquet($1) AS away ON away.sim = home.sim AND away.team = 1
+    WHERE home.team = 0
+    ORDER BY home.sim
+"""

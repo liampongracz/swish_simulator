@@ -26,6 +26,8 @@ from swish.db.visit_log import VisitNote
 
 Color = Literal["green", "amber", "red"]
 
+# How soon a problem is said: on the phone, in the morning message, or in the log alone.
+_LEVELS = {"now": 0, "morning": 1, "log": 2}
 # The morning's summary is looked for this many days back.
 _LOOK_BACK_DAYS = 7
 
@@ -50,6 +52,7 @@ class Alert:
     level: str
     message: str
     opened_at: datetime
+    sent_at: datetime | None
 
 
 @dataclass(frozen=True)
@@ -144,13 +147,21 @@ class DiskHealth:
 
 
 def _alerts(paths: Paths) -> tuple[Alert, ...] | None:
+    """The open problems in the order the database's copy is listed in: those that went to the phone, then
+    those for the morning, and the oldest first."""
     try:
         record = json.loads(paths.alerts_file.read_text(encoding="utf-8"))
-        return tuple(
-            Alert(str(one["level"]), str(one["message"]), datetime.fromisoformat(one["opened_at"]))
+        found = [
+            Alert(
+                level=str(one["level"]),
+                message=str(one["message"]),
+                opened_at=datetime.fromisoformat(one["opened_at"]),
+                sent_at=datetime.fromisoformat(one["sent_at"]) if one.get("sent_at") else None,
+            )
             for one in record["alerts"]
             if one.get("closed_at") is None
-        )
+        ]
+        return tuple(sorted(found, key=lambda one: (_LEVELS.get(one.level, len(_LEVELS)), one.opened_at)))
     except FileNotFoundError:
         return ()
     except (OSError, ValueError, KeyError, TypeError):

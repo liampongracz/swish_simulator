@@ -5,8 +5,10 @@ from pathlib import Path
 import pytest
 
 from swish.common import LANES
+from swish.db import visit
 from swish.scheduler.health import Item
 from swish.ui.disk import read_disk_health
+from swish.ui.queries import open_alerts
 from tests.helpers import repo_paths, seeded_database
 from tests.ui.helpers import DAY, MINUTE, NOW, ago, beat, busy_evening, open_problem, quiet_evening, summary
 
@@ -101,6 +103,24 @@ def test_an_alerts_file_that_cant_be_read_is_not_taken_for_an_empty_one(home: Pa
     health = read_disk_health(paths, NOW)
     assert health.alerts is None
     assert (health.light.color, health.light.reasons) == ("amber", ("The alerts file can't be read.",))
+
+
+def test_the_open_alerts_are_in_the_order_of_the_databases_copy(home: Path) -> None:
+    paths = quiet_evening(home)
+    open_problem(paths, "queue/slow", "log", "A run waited 3 minutes.", ago(50))
+    open_problem(paths, "backup/old", "morning", "The backup is 3 days old.", ago(40))
+    open_problem(paths, "disk/full", "now", "The disk is full.", ago(20))
+    open_problem(paths, "lane/quiet", "now", "The bulk lane is quiet.", ago(30))
+    found = read_disk_health(paths, NOW).alerts
+    with visit(paths) as db:
+        stored = open_alerts(db)
+    assert found is not None and [one.message for one in found] == [
+        "The bulk lane is quiet.", "The disk is full.", "The backup is 3 days old.",
+        "A run waited 3 minutes.",
+    ]  # fmt: skip
+    assert [(one.level, one.message, one.opened_at, one.sent_at) for one in found] == [
+        (one.level, one.message, one.opened_at, one.sent_at) for one in stored
+    ]
 
 
 def test_the_rest_of_what_the_files_say(home: Path) -> None:

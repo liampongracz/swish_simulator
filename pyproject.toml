@@ -9,6 +9,8 @@ classifiers = ["Private :: Do Not Upload"]
 # Every direct dependency is pinned to one version. To upgrade, change the pin, run `uv lock`, and
 # commit both files. uv.lock then pins everything these packages bring in.
 dependencies = [
+    # The charts of the UI's pages. Streamlit brings it in and is held to the same version here.
+    "altair==6.3.0",
     "duckdb==2.0.0",
     "nba_api==1.12.0",
     "numpy==2.5.5",
