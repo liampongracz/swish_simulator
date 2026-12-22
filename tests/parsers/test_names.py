@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from swish.common import first_name_first
 from swish.parsers.errors import ParserError
 from swish.parsers.names import (
     EXACT,
@@ -15,7 +16,6 @@ from swish.parsers.names import (
     PlayerNames,
     TeamNames,
     clean,
-    first_name_first,
     without_suffix,
 )
 from tests.parsers.helpers import SCHEDULE_2023, SCHEDULE_2026, database, raw, rows, team_names

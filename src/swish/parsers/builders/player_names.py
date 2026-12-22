@@ -31,10 +31,10 @@ from dataclasses import dataclass, field
 
 import duckdb
 
-from swish.common import Paths
+from swish.common import Paths, first_name_first
 from swish.db import transaction, visit
 from swish.parsers import queries
-from swish.parsers.names import MANUAL, MATCH_METHODS, SHARED, PlayerNames, first_name_first
+from swish.parsers.names import MANUAL, MATCH_METHODS, SHARED, PlayerNames
 from swish.parsers.sources import injury_reports, odds
 
 INJURIES, ODDS = injury_reports.SOURCE, odds.SOURCE
