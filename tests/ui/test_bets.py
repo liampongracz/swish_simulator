@@ -52,6 +52,15 @@ def test_a_bets_value_is_by_the_blend_and_before_there_was_one_by_the_model() ->
     assert bets.value(OVER) == 0.03 and bets.value(replace(OVER, blend_ev=None)) == 0.07
 
 
+def test_the_bet_worth_the_most_may_be_one_at_break_even() -> None:
+    even, losing = replace(OVER, blend_ev=0.0), replace(OVER, outcome="under", blend_ev=-0.05)
+    unpriced = replace(OVER, blend_ev=None, ev=None, best_price=None, best_line=None)
+    for listed in ([even, losing, unpriced], [unpriced, losing, even]):
+        assert bets.worth_most(listed) == even
+    assert bets.worth_most([unpriced, losing]) == losing and bets.worth_most([OVER, even]) == OVER
+    assert bets.worth_most([unpriced]) == unpriced and bets.worth_most([]) is None
+
+
 def test_my_books_are_the_settings_files_or_the_two_there_are_accounts_with() -> None:
     def of(books: list[str] | None) -> tuple[str, ...]:
         local = LocalSettings(ui=UiSettings(my_books=books))

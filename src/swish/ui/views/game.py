@@ -523,6 +523,12 @@ def picked_cell(lines: Sequence[PlayerLine], cells: Sequence[Sequence[Any]]) -> 
     return lines[row].player_id, stat
 
 
+def _table_key(view: GameView, name: str) -> str:
+    """The name Streamlit keeps one team's box score under. The game is in it, or the cell clicked in one
+    game would still be marked in the team's next one."""
+    return f"box_{view.header.game_id}_{name}"
+
+
 def _follow_cell(key: str, lines: Sequence[PlayerLine]) -> None:
     found = picked_cell(lines, st.session_state[key].selection.cells)
     if found is not None:
@@ -557,13 +563,13 @@ def box_score(view: GameView) -> None:
     header = view.header
     sides = {header.away_team_id: header.away, header.home_team_id: header.home, None: "Team not known"}
     numbers = [format.STATS[stat][0] for stat in _BOX]
-    st.session_state[_TABLES] = [f"box_{name}" for name in sides.values()]
+    st.session_state[_TABLES] = [_table_key(view, name) for name in sides.values()]
     for team_id, name in sides.items():
         lines = [line for line in view.box_score if line.team_id == team_id]
         if not lines:
             continue
         st.markdown(f"**{name}**")
-        key = f"box_{name}"
+        key = _table_key(view, name)
         frame = _box_frame(lines)
         frame[["Plays", *numbers]] = frame[["Plays", *numbers]].astype(float)
         # Neither says anything where it is empty all the way down.
@@ -631,7 +637,7 @@ def _distribution(
     view: GameView, line: PlayerLine, stat: str, summary: StatSummary, main: Sequence[PricedBet]
 ) -> None:
     prop_line = main[0].line if main else None
-    best = max(main, key=lambda bet: bets.value(bet) or -1.0, default=None)
+    best = bets.worth_most(main)
     folder = None if view.run is None else _folder(view.run)
     values = _player_games(folder, line.player_id, stat)
     if values is not None:

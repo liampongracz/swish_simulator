@@ -325,6 +325,33 @@ def test_a_click_on_a_number_puts_the_player_and_the_statistic_in_the_address(
     assert len(written) == 3
 
 
+def test_a_cell_clicked_in_one_game_is_not_marked_in_the_teams_next_one(home: Path) -> None:
+    """New York and Boston meet on both days, so only the game tells their tables apart."""
+    game_day(home)
+    app = shown(open_app("game", game=TONIGHT))
+    tonight = list(app.session_state[game._TABLES])
+    app.query_params["game"] = FINISHED
+    app = shown(app)
+    assert words(app.title) == ["NYK at BOS"] and rows(app.dataframe, "PTS")
+    before = list(app.session_state[game._TABLES])
+    assert len(before) == len(tonight) == 3 and not set(before) & set(tonight)
+
+
+def test_the_best_price_drawn_is_of_the_bet_at_break_even_and_not_of_the_one_that_loses(home: Path) -> None:
+    paths = game_day(home)
+    with visit(paths) as db:
+        for outcome, value, line in (("over", 0.0, 20.5), ("under", -0.05, 29.5)):
+            db.execute(
+                "UPDATE output.market_edges SET blend_ev = ?, best_line = ? WHERE run_id = ? "
+                "AND player_id = ? AND market_key = 'player_points' AND outcome = ?",
+                [value, line, NEWS_RUN, STAR, outcome],
+            )
+    app = shown(open_app("game", game=TONIGHT, player=str(STAR), stat="points"))
+    # A line's name goes to the browser with the chart's data and not in its description.
+    drawn = b"".join(one.data.data for one in app.get("vega_lite_chart")[2].proto.datasets)
+    assert b"Best price 20.5" in drawn and b"Best price 29.5" not in drawn
+
+
 def test_the_player_and_the_statistic_of_the_address_are_the_ones_drawn(home: Path) -> None:
     game_day(home)
     app = shown(open_app("game", game=TONIGHT, player=str(VISITING_STAR), stat="rebounds"))

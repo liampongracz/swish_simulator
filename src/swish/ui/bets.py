@@ -105,3 +105,14 @@ def value(bet: PricedBet) -> float | None:
     """The expected profit on one unit staked at the best price: by the blend, which the flag stands on,
     or by the model alone for a bet priced before the blend's was kept."""
     return bet.ev if bet.blend_ev is None else bet.blend_ev
+
+
+def worth_most(bets: Iterable[PricedBet]) -> PricedBet | None:
+    """The bet with the highest expected profit. One at break even comes before one that loses, and one
+    with no value comes last."""
+
+    def worth(bet: PricedBet) -> float:
+        found = value(bet)
+        return float("-inf") if found is None else found
+
+    return max(bets, key=worth, default=None)
