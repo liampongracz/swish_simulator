@@ -235,8 +235,8 @@ def league_command(
     what the real ones did. The step passes when every run check passes and pace, scoring, the
     free throw rate and the rebound rate match. With --stage 3 the games are played with stage 3's
     layers for two average teams, as the features have the league at the season's end: how a
-    possession began and the shot clock, the end of a period and held substitutions, none of which
-    may move the league's rates. It reads the working copy of the database, so run
+    possession began and the shot clock, and the end of a period, neither of which may move the
+    league's rates. A real rotation holds no substitution. It reads the working copy of the database, so run
     `swish db copy` first. Nothing is written.
     """
     runtime: Runtime = context.obj

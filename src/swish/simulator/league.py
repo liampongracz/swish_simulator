@@ -533,7 +533,8 @@ def replay(
     later: Stage3 | None = None,
 ) -> tuple[Simulations, Roster, Plan]:
     """One block of simulated games on a real game's rotation, every player at the league's rates.
-    With ``later`` it is played at stage 3, with what that says of an average team."""
+    With ``later`` it is played at stage 3, with what that says of an average team, and still holds no
+    substitution: a real rotation has each change where it was made."""
     roster, plan = replayed(played.home_team_id, played.away_team_id, played.stints)
     rates = at_league_rates(league, roster.places)
     sims = loop.play(
@@ -546,7 +547,6 @@ def replay(
         seeds.stream(seed, block, seeds.FLOOR),
         stage=2 if later is None else 3,
         fouls_out=False,
-        held_subs=later is not None,
         later=later,
         stage3=seeds.stream(seed, block, seeds.STAGE3) if later is not None else None,
     )
