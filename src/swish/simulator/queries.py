@@ -57,7 +57,8 @@ CHANCES = f"""
             chances.fta,
             chances.ftm,
             len(chances.other_foul_actions) AS other_fouls,
-            chances.start_seconds < 2880 AS is_regulation
+            chances.start_seconds < 2880 AS is_regulation,
+            chances.is_heave
         FROM core.chances AS chances
         JOIN games ON games.game_id = chances.game_id
         LEFT JOIN core.chances AS later
@@ -65,7 +66,8 @@ CHANCES = f"""
     )
     SELECT
         end_type, has_player, zone, shot_value, is_made, is_shooting_foul, turnover_type, is_assisted,
-        is_blocked, rebound_type, is_kept, fta, ftm, other_fouls, is_regulation, count(*) AS chances
+        is_blocked, rebound_type, is_kept, fta, ftm, other_fouls, is_regulation, is_heave,
+        count(*) AS chances
     FROM described
     GROUP BY ALL
     ORDER BY ALL

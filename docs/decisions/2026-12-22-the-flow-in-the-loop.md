@@ -1,0 +1,81 @@
+# The flow of a possession in the loop
+
+Decided 2026-12-22, building part 4.2 of the post-pricer roadmap (the simulator's step S6). It puts
+step 3.1's three features into the stage 3 loop and gives them a backtest: how a possession began and
+the shot clock (H6), second chances (E8) and the end of a period (H7). What the features give is in
+[the flow of a possession](2026-12-15-the-flow-of-a-possession.md).
+
+The draws are in `swish.models.flow`, what the loop reads of a game in `swish.simulator.stage3`, the
+draws themselves in `swish.simulator.loop`, and the scoring in `swish.backtest.flow`. Each of the three
+is a layer a run can switch off: `flow`, `second_chances` and `end_of_period`.
+
+## How a possession began, and how long it takes
+
+- **Whether a chance won in play is in transition is drawn first, from its own start's share.** Stage 2
+  has one share for a defensive rebound and a steal together. The length is then drawn from the league's
+  lengths for that start, from those of 8 seconds or less if it runs and from the longer ones if not.
+  The two therefore always agree, and so does the band of the shot clock the length ends in.
+- **A chance in transition keeps the league's length.** The rest are stretched or shortened past the 8
+  seconds by whatever makes the start's average come to the two teams' own seconds for it. A team that
+  runs more often without being any quicker on average therefore takes longer when it doesn't run.
+- **That stretch is held between 0.25 and 1.75**, and a team's seconds for a start within half of the
+  league's, as stage 2 holds its pace.
+- **Any other start's length is multiplied by the teams' seconds over the league's**, as in stage 2.
+- **Lineup pace (F8) is added only to the first chance of a possession**, which is what it was fitted on.
+- **A chance kept after a trip to the line has the dead ball's seconds and shifts.** H6 counts none of
+  them, as they are 0.15% of chances.
+
+## What the start and the shot clock do
+
+- **The shifts go on top of everything stage 2 adds**, in log odds: on who ends the chance (the team's
+  own turnovers, by start and band), the turnover, the zone, the make and the assist.
+- **What transition does is not added to the zone**, because the player's shot mix (C2) is already
+  split by transition. His turnovers, makes and assists aren't split, so a chance in transition is moved
+  one way and the others the opposite way, by as much as leaves the average chance where it was. Adding
+  the whole of it to the chances that run would have counted transition twice, once in his rate.
+- **The league's shift for a second chance is H6's**, and E8 adds only what the two teams do, so the
+  shift is in once.
+
+## The end of a period
+
+- **A chance that begins with less than 24 seconds left ends as the league's do by the seconds left**: at
+  the horn with nothing, in a heave at the horn, or in play. Stage 2 draws a length as usual and cuts it
+  at the horn.
+- **One in play takes a share of the seconds left**, drawn from a power of a uniform number whose average
+  is the league's for that band. A share near 1 gives a draw that leans toward the horn, which is what
+  holding for the last shot looks like. The backtest counts how often a real one took 0.8 of the seconds
+  left against how often this gives it.
+- **H7 replaces the share of periods that end with a chance unfinished.** Stage 2 draws whether the last
+  chance counted as a possession. At stage 3 it is known: a chance that began before the horn is one, and
+  nothing begins at the horn.
+- **A heave is a three from above the break** with the league's chance of going in, no foul, no block and
+  no rebound. Under the rule of 2025-26 a missed one is charged to nobody.
+
+## Nothing counted twice
+
+Two sums had to change for the league to stay where it was.
+
+- **The chances in a quarter.** Stage 2 multiplies every length by one number, so that chances laid end
+  to end come to the league's count in 12 minutes. The league's last chances are shorter than the rest,
+  so with H7 on that number gave too many: about 0.4 a quarter on the made-up league. `scale_with` works
+  the number out again with the last 24 seconds ending as H7 has them, and the count comes back.
+- **The heaves in the league's shooting.** The league's rates count a heave as a three from above the
+  break. A replay of the league that also throws H7's heaves has them twice, which took about 0.9 of a
+  point from each team on the made-up league. `simulate league --stage 3` counts the rates without them.
+  A game played from its players' own rates never had the problem, as those leave heaves out.
+
+## How it is scored
+
+    swish backtest flow --from 2022-10-18 --to 2025-04-13
+
+Each game's context is built from what was known at the run's cutoff, and every chance it really had is
+scored twice, as stage 2 draws it and with the part in. Stage 2 here is all of stage 2: the five on the
+floor, the defenders and the teams' own tendencies.
+
+- **How long a chance takes** is scored by each team's average seconds for each start over a game, in
+  absolute error, and **transition** by log loss.
+- **The shifts** are scored by the log loss of the five draws they move, together, for every chance.
+- **Second chances** are scored on top of H6, on the zone and the make after an offensive rebound.
+- **The end of a period** is scored on whether the horn ended the chance.
+- **A part is kept** where it is better in 95% of 2,000 resamples of the dates and in two seasons of the
+  three. Of the values of k that can't be told apart, the larger is taken.

@@ -1,0 +1,351 @@
+"""How a possession began, second chances and the end of a period in the loop, at stage 3."""
+
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from swish.features import flow as features
+from swish.features.flow import START_TYPES as FLOW_STARTS
+from swish.features.tables import given
+from swish.models import flow
+from swish.simulator import loop, output, seeds, stage2
+from swish.simulator.checks import all_passed, broken, check
+from swish.simulator.errors import SimulatorError
+from swish.simulator.loop import END_TYPES, NOBODY, Trace
+from swish.simulator.output import Simulations
+from swish.simulator.rates import START_TYPES, ZONES, LeagueRates, at_league_rates, length_scale, stand_in
+from swish.simulator.record import END_OF_PERIOD, FLOW, SECOND_CHANCES, RunSettings
+from swish.simulator.rotation import AWAY, HOME
+from swish.simulator.run import simulate
+from swish.simulator.stage3 import (
+    IN_FLOW,
+    WON_IN_PLAY,
+    Stage3,
+    halves_of,
+    of_the_league,
+    scale_with,
+    stage3_of,
+)
+from tests.features.helpers import LAKERS, NUGGETS
+from tests.simulator.helpers import (
+    CONFIG,
+    END_VALUES,
+    FLOW_VALUES,
+    STAGE_3_VALUES,
+    by_start,
+    end_of_period,
+    matchup,
+    played,
+    stage_2_context,
+    start_shifts,
+)
+from tests.simulator.test_stage2 import SMALL
+
+TEAMS = (NUGGETS, LAKERS)
+MADE, BOARD, STEAL, SECOND = (
+    START_TYPES.index(one) for one in ("made_shot", "defensive_rebound", "live_turnover", "offensive_rebound")
+)
+RIM, HEAVES_FROM = ZONES.index("restricted_area"), ZONES.index("above_break_three")
+MADE_FG, MISSED_FG, TURNOVER, PERIOD_END = (
+    END_TYPES.index(one) for one in ("made_fg", "missed_fg", "turnover", "period_end")
+)
+
+
+def read(*off: str) -> Stage3:
+    """What the made-up context says of stage 3, but the layers named."""
+    return stage3_of(stage_2_context(*STAGE_3_VALUES), TEAMS, by_start(), off)
+
+
+def traced(later: Stage3 | None, games: int = 400, league: LeagueRates | None = None) -> Simulations:
+    rates = at_league_rates(league or by_start(), matchup()[0].places)
+    sims = played(games, traced=games, rates=rates, later=later)
+    assert all_passed(check(sims))
+    return sims
+
+
+def columns(sims: Simulations, *names: str) -> tuple[np.ndarray, ...]:
+    assert isinstance(sims.trace, Trace)
+    return tuple(sims.trace.column(name) for name in names)
+
+
+def left_of(sims: Simulations) -> np.ndarray:
+    """The seconds left in the period as each chance traced began."""
+    period, start = columns(sims, "period", "start_seconds")
+    left: np.ndarray = np.where(period <= 4, 720.0, 300.0) - start
+    return left
+
+
+# Reading the context.
+
+
+def test_a_context_is_read_by_team_and_by_the_loops_starts() -> None:
+    later = read()
+    assert later.flow is not None and later.second is not None and later.ends is not None
+    assert [FLOW_STARTS[place] for place in IN_FLOW] == list(START_TYPES)
+    assert later.flow.league[[MADE, BOARD, STEAL]].tolist() == [16.0, 12.0, 10.0]
+    # Denver is at home: a second quicker after a rebound and slower after a made shot.
+    assert later.flow.added[HOME, [MADE, BOARD, STEAL]] == pytest.approx([1.0, -1.0, 0.0])
+    assert not later.flow.added[AWAY].any()
+    assert later.flow.runs[HOME, [MADE, BOARD, STEAL]] == pytest.approx([0.0, 0.4, 0.5])
+    assert later.flow.runs[AWAY, BOARD] == pytest.approx(0.3)
+    assert later.second.shots[HOME] == pytest.approx([0.0, 0.4])
+    assert later.second.makes == pytest.approx([0.2, 0.0])
+
+
+def test_each_layer_is_left_out_by_name_or_where_the_context_hasnt_got_it() -> None:
+    assert (
+        read(FLOW).flow is None and read(SECOND_CHANCES).second is None and read(END_OF_PERIOD).ends is None
+    )
+    assert read(FLOW).second is not None and read(FLOW).ends is not None
+    assert not stage3_of(stage_2_context(), TEAMS, by_start()).draws
+    prepared = stage2.prepare(stage_2_context(*STAGE_3_VALUES), CONFIG, by_start(), stage=3, off=(FLOW,))
+    assert prepared.later.flow is None and prepared.later.second is not None
+    assert not stage2.prepare(stage_2_context(*STAGE_3_VALUES), CONFIG, by_start()).later.draws
+
+
+def test_the_league_has_no_team_in_it() -> None:
+    later = of_the_league(stage_2_context(*STAGE_3_VALUES), by_start())
+    assert later.flow is not None and later.second is None and later.ends is not None
+    assert not later.flow.added.any()
+    assert later.flow.runs[HOME, BOARD] == later.flow.runs[AWAY, BOARD] == pytest.approx(0.3)
+
+
+def test_stage_3_has_a_stream_to_draw_from() -> None:
+    roster, plan, rates = matchup()
+    with pytest.raises(SimulatorError, match="stream of their own"):
+        loop.play(
+            "x", rates, roster, plan, 2, seeds.stream(1, 0, seeds.TIP), seeds.stream(1, 0, seeds.FLOOR),
+            later=read(),
+        )  # fmt: skip
+
+
+# How long a chance takes, and transition.
+
+
+def test_the_leagues_lengths_are_split_at_eight_seconds() -> None:
+    rates = at_league_rates(by_start(), matchup()[0].places)
+    halves = halves_of(rates)
+    whole = halves.within * halves.quick + (1 - halves.within) * halves.slow
+    assert whole == pytest.approx(halves.whole)
+    assert (halves.quick < 8.0).all() and (halves.slow > 8.0).all()
+    assert (halves.last * rates.scale / 10 <= 8.0).all() and ((halves.last + 1) * rates.scale / 10 > 8).all()
+    # Without the lengths by start every start has the league's.
+    alone = halves_of(replace(rates, lengths_below_by_start=None))
+    assert alone.whole == pytest.approx(alone.whole[0]) and halves.whole[STEAL] < halves.whole[BOARD]
+
+
+def test_a_chance_is_as_long_as_its_start_and_the_two_teams_have_it() -> None:
+    later = read(END_OF_PERIOD, SECOND_CHANCES)
+    sims = traced(later, 1500)
+    assert later.flow is not None
+    halves = halves_of(at_league_rates(by_start(), matchup()[0].places))
+    start, end, began, offense, kind = columns(
+        sims, "start_seconds", "end_seconds", "start_type", "offense", "end_type"
+    )
+    # Away from the horn, where a long chance is cut.
+    whole = (left_of(sims) > 60) & (kind != PERIOD_END)
+    for side in (HOME, AWAY):
+        for place in range(len(START_TYPES)):
+            rows = whole & (began == place) & (offense == side)
+            if rows.sum() < 3000:
+                continue
+            lengths = (end - start)[rows]
+            scale = 1 + later.flow.added[side, place] / later.flow.league[place]
+            error = lengths.std() / np.sqrt(rows.sum())
+            assert abs(lengths.mean() - scale * halves.whole[place]) < 4 * error, (side, place)
+            if WON_IN_PLAY[place]:
+                quick = (lengths <= 8.0 + 1e-9).mean()
+                assert quick == pytest.approx(later.flow.runs[side, place], abs=0.02)
+
+
+def test_transition_the_length_and_the_band_of_the_shot_clock_always_agree(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = []
+    chance = loop._Block._chance
+
+    def watched(self: loop._Block, games: np.ndarray) -> None:
+        length = self.ends[games] - self.starts[games]
+        seen.append(np.column_stack([self.began[games], self.running[games], self.band[games], length]))
+        chance(self, games)
+
+    monkeypatch.setattr(loop._Block, "_chance", watched)
+    traced(read(), 200)
+    began, running, band, length = np.concatenate(seen).T
+    won = WON_IN_PLAY[began.astype(int)]
+    assert 0.2 < running[won].mean() < 0.6 and not running[~won].any()
+    assert np.array_equal(running[won].astype(bool), length[won] <= 8.0 + 1e-9)
+    assert (band[running.astype(bool)] == 0).all() and (band[won & (running == 0)] > 0).all()
+    second = began == SECOND
+    assert np.array_equal(band[second] == 2, length[second] >= 14 * 5 / 6 - 1e-9)
+
+
+# What the start and the shot clock do.
+
+
+def test_a_shift_moves_the_chances_of_its_start_and_no_others() -> None:
+    more = tuple(1.0 if start == "live_turnover" else 0.0 for start in FLOW_STARTS)
+    table = start_shifts(by_start={features.TURNOVER: more, features.MAKE: more, features.THREE: more})
+    values = [one for one in FLOW_VALUES if one.feature == "H6" and not hasattr(one, "table")]
+    moved, usual = (
+        traced(
+            stage3_of(stage_2_context(*values, given("H6", one)), TEAMS, by_start(), (END_OF_PERIOD,)), 800
+        )
+        for one in (table, start_shifts())
+    )
+
+    def share(sims: Simulations, place: int, what: str) -> float:
+        began, kind, player, zone, fouled = columns(
+            sims, "start_type", "end_type", "player", "zone", "is_shooting_foul"
+        )
+        mine = (began == place) & (player != NOBODY)
+        shot = mine & np.isin(kind, (MADE_FG, MISSED_FG)) & ~fouled.astype(bool)
+        if what == "turnover":
+            return float((kind[mine] == TURNOVER).mean())
+        return float((kind[shot] == MADE_FG).mean() if what == "make" else (zone[shot] >= 3).mean())
+
+    for what in ("turnover", "make", "three"):
+        assert share(moved, STEAL, what) > share(usual, STEAL, what) + 0.08, what
+        assert share(moved, MADE, what) == pytest.approx(share(usual, MADE, what), abs=0.015), what
+
+
+def test_a_late_chance_is_more_often_the_teams_turnover() -> None:
+    sims = traced(read(END_OF_PERIOD), 800)
+    start, end, began, kind, player = columns(
+        sims, "start_seconds", "end_seconds", "start_type", "end_type", "player"
+    )
+    by_team = (kind == TURNOVER) & (player == NOBODY)
+    first = (began == MADE) & (kind != PERIOD_END)
+    late = first & (end - start >= 20.0)
+    assert by_team[late].mean() == pytest.approx(0.03, abs=0.006)
+    assert by_team[first & (end - start > 8.1) & (end - start < 19.9)].mean() == pytest.approx(
+        0.004, abs=0.002
+    )
+
+
+def test_transition_leaves_the_league_where_it_was() -> None:
+    # A table with nothing in it but what transition does, which is centered on the average chance.
+    table = replace(
+        start_shifts(),
+        by_band={one: dict.fromkeys(features.CLOCKS, (0.0, 0.0, 0.0)) for one in features.OUTCOMES},
+        transition={features.TURNOVER: 0.8, features.THREE: 0.1, features.RIM: 0.8},
+    )
+    league = by_start()
+    shifts = flow.shifts_of(stage_2_context(given("H6", table)))
+    assert shifts is not None
+    later = of_the_league(stage_2_context(*FLOW_VALUES), by_start(), (END_OF_PERIOD,))
+    assert later.flow is not None
+    # As many chances in transition as the table was counted over.
+    sims = [traced(one, 1200, league) for one in (None, Stage3(replace(later.flow, shifts=shifts)))]
+    lost, made = (
+        [float(one.stat(name).sum() / one.stat(over).sum()) for one in sims]
+        for name, over in ((output.TOV, output.FGA), (output.FGM, output.FGA))
+    )
+    assert made[1] == pytest.approx(made[0], abs=0.006)
+    assert lost[1] == pytest.approx(lost[0], abs=0.012)
+
+
+# Second chances.
+
+
+def test_a_second_chance_moves_only_the_shots_after_an_offensive_rebound() -> None:
+    context = stage_2_context(*STAGE_3_VALUES)
+    settings = SMALL.model_copy(update={"sims": 1000, "block_size": 1000})
+    with_it, without = (
+        simulate(
+            context, RunSettings(stage=3, traced=1000, layers_off=(END_OF_PERIOD, "anchor", *off)), settings,
+            league=by_start(),
+        ).simulations
+        for off in ((), (SECOND_CHANCES,))
+    )  # fmt: skip
+
+    def at_the_rim(sims: Simulations, again: bool) -> float:
+        began, offense, zone = columns(sims, "start_type", "offense", "zone")
+        rows = (offense == HOME) & (zone >= 0) & (zone < 3) & ((began == SECOND) == again)
+        return float((zone[rows] == RIM).mean())
+
+    assert at_the_rim(with_it, True) > at_the_rim(without, True) + 0.04
+    assert at_the_rim(with_it, False) == pytest.approx(at_the_rim(without, False), abs=0.02)
+
+
+# The end of a period.
+
+
+@pytest.mark.parametrize("after_change", [False, True], ids=["before", "after"])
+def test_a_period_ends_as_the_league_has_it(after_change: bool) -> None:
+    table = end_of_period(after_change=after_change)
+    later = Stage3(ends=flow.ends_of(stage_2_context(given("H7", table))))
+    sims = traced(later, 1500)
+    assert not any(broken(sims, one.name).any() for one in check(sims))
+    start, end, kind, heave, player, zone = columns(
+        sims, "start_seconds", "end_seconds", "end_type", "is_heave", "player", "zone"
+    )
+    left, thrown = left_of(sims), heave.astype(bool)
+    for near, one in (
+        ((left < 4) & (left > 0), table.quarters[0]),
+        ((left >= 4) & (left < 24), table.quarters[1]),
+    ):
+        assert (kind[near] == PERIOD_END).mean() == pytest.approx(one.horn, abs=0.02)
+        assert thrown[near].mean() == pytest.approx(one.heave, abs=0.02)
+        in_play = near & (kind != PERIOD_END) & ~thrown
+        used = ((end - start) / np.where(left > 0, left, 1.0))[in_play]
+        share = {2.0: 0.5, 14.0: 0.7}[one.left]
+        assert abs(used.mean() - share) < 4 * used.std() / np.sqrt(used.size) and used.max() <= 1.0
+    # A heave is a three at the horn itself, and goes in as often as the league's.
+    assert (zone[thrown] == HEAVES_FROM).all() and (end[thrown] == start[thrown] + left[thrown]).all()
+    made = kind[thrown] == MADE_FG
+    assert made.mean() == pytest.approx(0.25, abs=0.03)
+    # A miss is the shooter's before 2025-26, and nobody's after it. A make is his either way.
+    assert (player[thrown][made] != NOBODY).all()
+    assert ((player[thrown][~made] == NOBODY) == after_change).all()
+    tried = np.isin(kind, (MADE_FG, MISSED_FG)) & (player != NOBODY)
+    assert sims.stat(output.FGA).sum() == tried.sum()
+    assert sims.stat(output.FG3A).sum() == (tried & (zone >= 3)).sum()
+
+
+def test_a_quarter_holds_as_many_chances_as_the_leagues_however_it_ends() -> None:
+    league = stand_in()
+    ends = flow.ends_of(stage_2_context(*END_VALUES))
+    assert ends is not None
+
+    def held(later: Stage3) -> tuple[float, float]:
+        """How many chances a quarter has that end before or at the horn, and how surely."""
+        period, kind = columns(traced(later, 2000, league), "period", "end_type")
+        ended = int(((period <= 4) & (kind != PERIOD_END)).sum())
+        return ended / 8000, np.sqrt(ended) / 8000
+
+    # The chances of the last shot clock are short, so with the league's own scale there are more of
+    # them than it has. The scale that counts them gives the league's number back.
+    more, _ = held(Stage3(ends=ends))
+    right, near = held(Stage3(ends=ends, scale=scale_with(league, ends)))
+    assert more > league.chances_per_quarter + 0.2
+    assert abs(right - league.chances_per_quarter) < 2 * near
+    assert scale_with(league, ends) > length_scale(league)
+    assert read().scale == scale_with(league, ends) and read(END_OF_PERIOD).scale is None
+    with pytest.raises(SimulatorError, match="No scale from"):
+        scale_with(replace(league, chances_per_quarter=90.0), ends)
+
+
+def test_no_possession_starts_at_the_horn() -> None:
+    ends = flow.ends_of(stage_2_context(*END_VALUES))
+    assert ends is not None
+    always = replace(ends, horn=np.zeros_like(ends.horn), heave=np.ones_like(ends.heave))
+    sims = traced(Stage3(ends=always), 300)
+    kind, fresh, offense, game = columns(sims, "end_type", "starts_possession", "offense", "game")
+    # Every chance that begins within the shot clock is a heave, so the horn cuts only those that began
+    # before it and ran long, and nothing follows a heave.
+    left = left_of(sims)
+    assert (left > 0).all() and (left[kind == PERIOD_END] >= 24).all()
+    counted = np.zeros((300, 2), dtype=int)
+    np.add.at(counted, (game.astype(int), offense.astype(int)), fresh.astype(int))
+    assert sims.possessions is not None
+    assert np.array_equal(sims.possessions.sum(axis=2), counted)
+
+
+def test_a_whole_run_of_stage_3_passes_its_checks_and_repeats() -> None:
+    context = stage_2_context(*STAGE_3_VALUES)
+    settings = SMALL.model_copy(update={"sims": 400})
+    one, again = (simulate(context, RunSettings(stage=3), settings, league=by_start()) for _ in range(2))
+    assert one.record.checks_passed
+    assert one.simulations.digest() == again.simulations.digest()

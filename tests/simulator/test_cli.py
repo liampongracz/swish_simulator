@@ -69,6 +69,16 @@ def test_the_league_command_counts_a_seasons_rates_and_replays_it(paths: Paths) 
     assert lines[-1] == "Step S2's check passes."
 
 
+def test_the_league_command_replays_at_stage_3(paths: Paths) -> None:
+    season(paths, 10, seed=SEED + 1)
+    run("db", "copy")
+    asked = ("simulate", "league", "--season", "2025-26", "--sims", "150", "--holdout", "--stage")
+    # The season is too short for a Monday to have fitted anything, so only the changes of the five
+    # are stage 3's, and at the league's rates they move nothing.
+    assert run(*asked, "3").splitlines()[-1] == "Step S2's check passes."
+    assert "replays at stage 2 or 3" in run(*asked, "1", code=1)
+
+
 def test_the_league_command_fails_where_the_loop_doesnt_match_the_league(
     paths: Paths, monkeypatch: pytest.MonkeyPatch
 ) -> None:

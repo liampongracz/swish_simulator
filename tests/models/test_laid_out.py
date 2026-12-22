@@ -232,6 +232,45 @@ def test_without_a_defenders_rate_every_chance_is_the_players_own() -> None:
     assert laid_out.stealer(laid, defense) == pytest.approx(np.full((CHANCES, 5), 0.2))
 
 
+def test_the_team_can_have_a_share_of_its_own_in_each_chance() -> None:
+    laid = laid_out.of(*made_up_models(), ORDER)
+    five, _, _, _ = some_chances()
+    usual = laid_out.who_ends(laid, five)
+    same = laid_out.who_ends(laid, five, team_share=np.full(CHANCES, laid.team_share))
+    assert same == pytest.approx(usual)
+    shares = np.linspace(0.0, 0.5, CHANCES)
+    moved = laid_out.who_ends(laid, five, team_share=shares)
+    assert moved.sum(axis=1) == pytest.approx(np.ones(CHANCES)) and np.array_equal(moved[:, -1], shares)
+    # What is left is the players', who keep their shares of each other.
+    assert moved[:, :-1] / (1 - shares)[:, None] == pytest.approx(usual[:, :-1] / (1 - laid.team_share))
+
+
+def test_a_mix_is_moved_by_its_threes_and_by_its_twos_at_the_rim() -> None:
+    mixes = np.array([[0.3, 0.1, 0.2, 0.1, 0.3], [0.0, 0.0, 0.0, 0.4, 0.6], [0.5, 0.2, 0.3, 0.0, 0.0]])
+    none, some = np.zeros(3), np.full(3, 0.7)
+    three = [place for place, zone in enumerate(ZONES) if value_of(zone) == 3]
+    rim = ZONES.index("restricted_area")
+
+    def odds(share: np.ndarray) -> np.ndarray:
+        found: np.ndarray = share / (1 - share)
+        return found
+
+    assert laid_out.moved_zones(mixes, none, none) == pytest.approx(mixes)
+    threes, rims = laid_out.moved_zones(mixes, some, none), laid_out.moved_zones(mixes, none, some)
+    for moved in (threes, rims):
+        assert moved.sum(axis=1) == pytest.approx(np.ones(3)) and (moved[mixes == 0] == 0).all()
+    # More of one are threes, and both kinds of shot keep their shares within the kind.
+    was, now = mixes[0, three].sum(), threes[0, three].sum()
+    assert odds(now) == pytest.approx(odds(was) * np.exp(0.7))
+    assert threes[0, three] / now == pytest.approx(mixes[0, three] / was)
+    assert np.delete(threes[0], three) / (1 - now) == pytest.approx(np.delete(mixes[0], three) / (1 - was))
+    # And more twos at the rim leave the threes as they were.
+    assert rims[0, three] == pytest.approx(mixes[0, three])
+    assert odds(rims[0, rim] / (1 - was)) == pytest.approx(odds(mixes[0, rim] / (1 - was)) * np.exp(0.7))
+    # A shooter of nothing but threes, or of nothing but twos, stays one.
+    assert threes[1] == pytest.approx(mixes[1]) and threes[2] == pytest.approx(mixes[2])
+
+
 def test_a_context_is_laid_out_as_its_three_models_are() -> None:
     held = held_with(
         *SHARES,

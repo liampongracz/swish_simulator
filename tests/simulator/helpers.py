@@ -9,10 +9,12 @@ import numpy as np
 
 from swish.common import Paths, SimulatorSettings
 from swish.db import transaction, visit
-from swish.features import Context, Value, tables
+from swish.features import Context, Value, flow, tables
 from swish.features.box_rates import rate_of
+from swish.features.flow import START_TYPES as FLOW_STARTS
+from swish.features.flow import EndOfPeriod, PeriodEnd, StartShifts
 from swish.features.rotations import Rotation, Rotations, spells_of
-from swish.features.tables import Given
+from swish.features.tables import Given, given
 from swish.simulator import loop, output, seeds
 from swish.simulator.loop import END_TYPES, NOBODY, Trace
 from swish.simulator.output import Simulations
@@ -37,6 +39,7 @@ from swish.simulator.rotation import (
     made_up,
     roster_of,
 )
+from swish.simulator.stage3 import Stage3
 from tests.features.helpers import HOME_OF, LAKERS, NUGGETS
 from tests.models.test_against import DEFENDERS
 from tests.models.test_baseline import ANCHORS, GAME, context, roster
@@ -71,13 +74,15 @@ def played(
     rates: Rates | None = None,
     plan: Plan | None = None,
     game_id: str = GAME.game_id,
+    later: Stage3 | None = None,
 ) -> Simulations:
-    """One block of the made-up matchup."""
+    """One block of the made-up matchup, with stage 3's layers where ``later`` has them."""
     players, usual, league_rates = matchup()
     return loop.play(
         game_id, rates or league_rates, players, plan or usual, games,
         seeds.stream(seed, block, seeds.TIP), seeds.stream(seed, block, seeds.FLOOR),
-        traced=traced, fouls_out=fouls_out,
+        traced=traced, fouls_out=fouls_out, later=later, stage=2 if later is None else 3,
+        stage3=seeds.stream(seed, block, seeds.STAGE3),
     )  # fmt: skip
 
 
@@ -434,3 +439,125 @@ def stage_2_context(
         *OFFENSE, THROUGH_A_THREE, *CREDITS, *DEFENDERS, rotations or library(), *more, chances=chances
     )
     return replace(held, stage=2)
+
+
+def write_possessions(paths: Paths, sims: Simulations) -> None:
+    """Add the possessions of a season ``write_season`` wrote, which has chances without them: who had
+    the ball in each, from the loop's trace, with nothing of its box score."""
+    trace = sims.trace
+    assert isinstance(trace, Trace)
+    order = np.argsort(trace.column("game").astype(np.intp), kind="stable")
+    offense = trace.column("offense")[order].astype(np.intp)
+    teams = np.asarray(_TEAMS, dtype=np.int64)
+    rows = {
+        "place": np.arange(len(order)),
+        "offense": teams[offense],
+        "defense": teams[1 - offense],
+        "period": trace.column("period")[order].astype(np.int64),
+    }
+    with visit(paths) as db:
+        _insert(
+            db,
+            """
+            INSERT INTO core.possessions (
+                possession_id, game_id, stint_id, period, start_seconds, end_seconds, offense_team_id,
+                defense_team_id, start_type, end_type, points, fga, fg3a, fta, oreb, tov, start_margin,
+                is_defense_in_bonus, source, source_file_id, parser_version, loaded_at
+            )
+            SELECT
+                chance.possession_id, chance.game_id, chance.stint_id, rows.period, chance.start_seconds,
+                chance.end_seconds, rows.offense, rows.defense, chance.start_type, chance.end_type,
+                0, 0, 0, 0, 0, 0, 0, FALSE, chance.source, chance.source_file_id, chance.parser_version,
+                chance.loaded_at
+            FROM (
+                SELECT *, row_number() OVER (ORDER BY game_id, possession_id, seq) - 1 AS place
+                FROM core.chances
+            ) AS chance
+            JOIN rows USING (place)
+            WHERE chance.seq = 1
+            """,
+            rows,
+        )
+
+
+# Stage 3's context.
+
+
+def start_shifts(**moves: dict[str, tuple[float, ...]]) -> StartShifts:
+    """What the start and the shot clock do in a made-up league. By outcome, ``moves`` has the shift of
+    each of ``swish.features.flow.START_TYPES``; the rest is nothing, or the same for every start."""
+    nothing = (0.0,) * len(FLOW_STARTS)
+    outcomes = (flow.TURNOVER, flow.THREE, flow.RIM, flow.MAKE, flow.ASSISTED)
+    late: dict[str, float] = {flow.TURNOVER: 0.3, flow.MAKE: -0.2, flow.ASSISTED: -0.2}
+    won = ("defensive_rebound", "live_turnover")
+    return StartShifts(
+        starts=FLOW_STARTS,
+        bands=flow.BANDS,
+        early_share=1 / 3,
+        late_share=5 / 6,
+        by_start={one: moves.get("by_start", {}).get(one, nothing) for one in outcomes},
+        by_band={one: dict.fromkeys(flow.CLOCKS, (0.0, 0.0, late.get(one, 0.0))) for one in outcomes},
+        trials=dict.fromkeys(outcomes, (1000.0,) * len(FLOW_STARTS)),
+        transition={flow.TURNOVER: -0.1, flow.THREE: 0.1, flow.RIM: 0.8},
+        transition_by_zone={
+            flow.MAKE: dict.fromkeys(ZONES, 0.15),
+            flow.ASSISTED: dict.fromkeys(ZONES, -0.1),
+        },
+        team_turnovers=dict.fromkeys(FLOW_STARTS, (0.002, 0.004, 0.03)),
+        chances={one: (400, 500, 100) if one in won else (100, 700, 200) for one in FLOW_STARTS},
+    )
+
+
+def end_of_period(*, after_change: bool = False) -> EndOfPeriod:
+    """The end of a period in a made-up league: with under 4 seconds left most chances are cut by the
+    horn and some end in a heave, and with more most are played, near the horn."""
+
+    def band(horn: float, heave: float, share: float, left: float) -> PeriodEnd:
+        """``share`` is how much of the seconds left a chance that is played takes."""
+        seconds = (horn + heave) * left + (1 - horn - heave) * share * left
+        return PeriodEnd(1000, horn, heave, 1 - horn - heave, 0.0, 0.0, 0.25, 0.4, seconds, left, 0.8)
+
+    bands = (band(0.6, 0.3, 0.5, 2.0), band(0.2, 0.05, 0.7, 14.0))
+    return EndOfPeriod((0.0, 4.0), 24.0, after_change, bands, bands)
+
+
+# What the features give of stage 3, for the two teams of ``stage_2_context``: Denver runs after a
+# defensive rebound and is slow after a made shot, and shoots more at the rim after its own misses.
+FLOW_VALUES: tuple[Value | Given, ...] = (
+    *(
+        Value("H6", f"league_seconds_{start}", number=seconds)
+        for start, seconds in (
+            ("made_shot", 16.0), ("defensive_rebound", 12.0), ("live_turnover", 10.0),
+            ("dead_ball", 14.0), ("period_start", 14.0), ("offensive_rebound", 8.0),
+        )
+    ),
+    Value("H6", "league_transition_share_defensive_rebound", number=0.3),
+    Value("H6", "league_transition_share_live_turnover", number=0.5),
+    Value("H6", "offense_seconds_defensive_rebound", team_id=NUGGETS, number=11.0),
+    Value("H6", "offense_seconds_made_shot", team_id=NUGGETS, number=17.0),
+    Value("H6", "offense_transition_share_defensive_rebound", team_id=NUGGETS, number=0.4),
+    given("H6", start_shifts()),
+)  # fmt: skip
+SECOND_VALUES: tuple[Value | Given, ...] = (
+    Value("E8", "offense_rim_shift", team_id=NUGGETS, number=0.4),
+    Value("E8", "defense_make_shift", team_id=LAKERS, number=0.2),
+)
+END_VALUES: tuple[Value | Given, ...] = (given("H7", end_of_period()),)
+STAGE_3_VALUES = (*FLOW_VALUES, *SECOND_VALUES, *END_VALUES)
+
+
+def by_start() -> LeagueRates:
+    """The made-up league with its chance lengths counted by how a chance starts: after the ball is won
+    in play they are shorter, and after an offensive rebound shorter still."""
+    rates = stand_in()
+    lengths = np.asarray(rates.lengths)
+    tenths = np.arange(len(lengths))
+
+    def quicker(times: float) -> tuple[float, ...]:
+        """The league's lengths with every one multiplied by ``times``."""
+        to = np.minimum(np.rint(tenths * times).astype(int), len(lengths) - 1)
+        found = np.bincount(to, weights=lengths, minlength=len(lengths))
+        return tuple(float(share) for share in found / found.sum())
+
+    times = {"defensive_rebound": 0.85, "live_turnover": 0.7, "offensive_rebound": 0.6}
+    return replace(rates, lengths_by_start=tuple(quicker(times.get(start, 1.1)) for start in START_TYPES))

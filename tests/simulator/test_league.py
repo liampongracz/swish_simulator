@@ -143,6 +143,7 @@ def row(end_type: str, chances: int, **told: object) -> tuple[object, ...]:
         "has_player": True, "zone": None, "shot_value": None, "is_made": False, "is_shooting_foul": False,
         "turnover_type": None, "is_assisted": False, "is_blocked": False, "rebound_type": None,
         "is_kept": False, "fta": 0, "ftm": 0, "other_fouls": 0, "is_regulation": True,
+        "is_heave": False,
     }  # fmt: skip
     assert set(told) <= set(line)
     line.update(told)
@@ -205,6 +206,24 @@ BOX = [
     (0, 0, 0, 0, 0, 0, 20, 30, 0, 0, 0, 0, 0, 0, 25),
     (0, 0, 0, 0, 0, 0, 16, 27, 0, 0, 0, 0, 0, 0, 25),
 ]
+
+
+def test_heaves_can_be_left_out_of_every_rate_but_the_count_of_chances() -> None:
+    thrown = [
+        shot("above_break_three", 1, made=True, is_heave=True),
+        shot("above_break_three", 29, rebound_type=None, is_heave=True),
+    ]
+
+    def counted(heaves: bool, *more: tuple[object, ...]) -> LeagueRates:
+        lengths = [(100, 150), (140, 60)]
+        return rates_from([*COUNTS, *more], lengths, BOX, games=2, periods=8, source="", heaves=heaves)
+
+    none, without, among = counted(False), counted(False, *thrown), counted(True, *thrown)
+    # Thirty more chances over two games of four quarters, and nothing else of them.
+    assert without.chances_per_quarter == pytest.approx(none.chances_per_quarter + 30 / 8)
+    assert replace(without, chances_per_quarter=none.chances_per_quarter) == none
+    assert among.chances_per_quarter == without.chances_per_quarter
+    assert among.make[ZONES.index("above_break_three")] < without.make[ZONES.index("above_break_three")]
 
 
 def test_the_lengths_are_counted_by_how_each_chance_started_too() -> None:

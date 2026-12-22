@@ -42,7 +42,15 @@ from swish.simulator.rotation import (
 from swish.simulator.run import Actual, simulate
 from tests.features.helpers import LAKERS
 from tests.helpers import repo_paths
-from tests.simulator.helpers import AWAY_PLAYERS, CONFIG, HOME_PLAYERS, SEED, matchup, stage_2_context
+from tests.simulator.helpers import (
+    AWAY_PLAYERS,
+    CONFIG,
+    HOME_PLAYERS,
+    SEED,
+    STAGE_3_VALUES,
+    matchup,
+    stage_2_context,
+)
 from tests.simulator.test_run import ACTUAL
 from tests.simulator.test_stage2 import GAME_STATE_VALUES, GARBAGE_TIME_VALUES, SMALL, nights, played
 
@@ -65,6 +73,8 @@ BUSY: tuple[Value, ...] = (
     Value("B12", "cap", team_id=LAKERS, player_id=1, number=20.0),
     Value("A2", "chance", team_id=LAKERS, player_id=7, number=0.5),
 )
+# And everything stage 3 reads, for its layers to be switched off with something in them.
+LATER = (*BUSY, *STAGE_3_VALUES)
 NIGHTLY = SMALLER.model_copy(
     update={
         "team_night_spread": 3.0,
@@ -96,13 +106,17 @@ def same_games(one: Simulations, other: Simulations) -> None:
 
 @pytest.mark.parametrize("off", [(), (ANCHOR, RECONCILIATION), (PLAYERS,)], ids=["held", "loose", "league"])
 def test_stage_3_with_its_layers_off_is_stage_2_bit_for_bit(off: tuple[str, ...]) -> None:
-    context = stage_2_context(*BUSY)
+    # Each stage plays from a context of its own: stage 2's hasn't what only stage 3 reads.
     second, third = (
         simulate(
-            context, RunSettings(stage=stage, layers_off=layers_off, traced=20), NIGHTLY, league=stand_in()
+            context, RunSettings(stage=context.stage, layers_off=layers_off, traced=20), NIGHTLY,
+            league=stand_in(),
         )
-        for stage, layers_off in ((2, off), (3, (*off, *STAGE3_LAYERS)))
-    )
+        for context, layers_off in (
+            (stage_2_context(*BUSY), off),
+            (replace(stage_2_context(*LATER), stage=3), (*off, *STAGE3_LAYERS)),
+        )
+    )  # fmt: skip
     assert second.simulations.stage == 2 and third.simulations.stage == 3
     same_games(second.simulations, third.simulations)
     assert second.record.checks == third.record.checks
@@ -113,17 +127,32 @@ def test_stage_3_with_its_layers_off_is_stage_2_bit_for_bit(off: tuple[str, ...]
         assert np.array_equal(one.column(name), other.column(name)), name
 
 
+def test_stage_2_leaves_what_only_stage_3_reads() -> None:
+    without, given = (
+        simulate(stage_2_context(*values), RunSettings(stage=2), SMALLER, league=stand_in()).simulations
+        for values in (BUSY, LATER)
+    )
+    same_games(without, given)
+
+
 @pytest.mark.parametrize("actual", [ACTUAL, MID_QUARTER], ids=["at the half", "mid-quarter"])
-def test_a_replay_is_the_same_at_stage_3(actual: Actual) -> None:
+def test_a_replay_is_the_same_at_stage_3_with_nothing_of_its_own_to_draw(actual: Actual) -> None:
     # A real game's rotation has each change where it was made, so nothing in it is held.
-    second, third = (
+    second, third, off, on = (
         simulate(
-            stage_2_context(), RunSettings(stage=stage, roster_mode=ACTUAL_ROTATION), SMALLER,
+            context, RunSettings(stage=stage, roster_mode=ACTUAL_ROTATION, layers_off=layers), SMALLER,
             league=stand_in(), actual=actual,
         ).simulations
-        for stage in (2, 3)
+        for context, stage, layers in (
+            (stage_2_context(), 2, ()),
+            (stage_2_context(), 3, ()),
+            (stage_2_context(*STAGE_3_VALUES), 3, STAGE3_LAYERS),
+            (stage_2_context(*STAGE_3_VALUES), 3, ()),
+        )
     )  # fmt: skip
     same_games(second, third)
+    same_games(second, off)
+    assert not np.array_equal(second.points, on.points)
 
 
 def test_the_layers_of_stage_3_are_switched_by_name_and_stage_2_has_none_of_them() -> None:
@@ -132,7 +161,7 @@ def test_the_layers_of_stage_3_are_switched_by_name_and_stage_2_has_none_of_them
     assert not stage2.prepare(context, CONFIG, stand_in()).held_subs
     assert stage2.prepare(context, CONFIG, stand_in(), stage=3).held_subs
     assert not stage2.prepare(context, CONFIG, stand_in(), stage=3, off=(HELD_SUBS,)).held_subs
-    # A layer that isn't built yet moves nothing.
+    # A layer whose numbers the context hasn't, or that isn't built yet, moves nothing.
     whole, without = (
         simulate(context, RunSettings(stage=3, layers_off=off), SMALLER, league=stand_in()).simulations
         for off in ((), STAGE3_LAYERS[1:])

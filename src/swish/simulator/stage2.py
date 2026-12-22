@@ -51,9 +51,10 @@ budget, as the team's own would be, so the minutes are its players' own. Where t
 step-by-step model would answer this, the decision note says why it isn't built.
 
 **Stage 3** is the same preparation and the same loop with its own layers on (step S6,
-``record.STAGE3_LAYERS``). The first is held substitutions: a change of the five waits for a dead
-ball. What stage 3 draws comes from the block's ``stage3`` stream and nothing else does, so with
-every one of its layers off a stage 3 run is stage 2's, number for number.
+``record.STAGE3_LAYERS``). One is held substitutions: a change of the five waits for a dead ball. The
+others are read from the context by ``swish.simulator.stage3``. Every draw they add comes from the
+block's ``stage3`` stream and nothing else does, so with all of the layers off a stage 3 run is stage
+2's, number for number.
 
 The rosters and each template are drawn from the run's ``scenarios`` stream, so a 2,000 run plays
 the rosters and templates of a 10,000 run. A block draws which roster each game plays from its
@@ -102,6 +103,7 @@ from swish.simulator.rotation import (
     Roster,
     TeamNights,
 )
+from swish.simulator.stage3 import Stage3, stage3_of
 
 SECONDS_A_MINUTE = 60
 # How many times a roster is drawn again for a team left with fewer than five, at most.
@@ -157,6 +159,8 @@ class Prepared:
     # stage 3 has it.
     stage: int = 2
     held_subs: bool = False
+    # What stage 3's models say of the game (``swish.simulator.stage3``): nothing at stage 2.
+    later: Stage3 = field(default_factory=Stage3)
     # What a set of players in uniform gives a team, worked out once for the run: its templates'
     # choices, its closing fives and its bench five, by team and set.
     choices: dict[tuple[int, tuple[bool, ...]], Choices] = field(default_factory=dict, compare=False)
@@ -256,6 +260,7 @@ def prepare(
         boards_spread=0.0 if NIGHTS in off or not players else config.rebounding_night_spread,
         stage=stage,
         held_subs=stage == 3 and HELD_SUBS not in off,
+        later=stage3_of(context, roster.team_ids, league, off) if stage == 3 and players else Stage3(),
     )
 
 
@@ -541,6 +546,7 @@ def draw(prepared: Prepared, games: int, seed: int, block: int, *, traced: int =
         stage=prepared.stage,
         traced=traced,
         held_subs=prepared.held_subs,
+        later=prepared.later,
         stage3=seeds.stream(seed, block, seeds.STAGE3) if prepared.stage == 3 else None,
     )
 

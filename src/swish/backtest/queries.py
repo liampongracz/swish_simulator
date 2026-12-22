@@ -13,13 +13,17 @@ from collections.abc import Sequence
 
 from swish.features.queries import (
     A_FIRST_CHANCE,
+    A_FRESH_START,
     A_REBOUND,
     A_SHOT,
     A_TRY,
     AN_OFFENSIVE_FOUL,
     AN_OTHER_FOUL,
+    CHANCE_SECONDS,
     ENDED_BY_SOMEBODY,
     IN_TRANSITION,
+    LEFT_AT_START,
+    NOT_AT_THE_HORN,
     RIM,
     SHOT_ZONES,
     WON_IN_PLAY,
@@ -531,6 +535,51 @@ FIRST_CHANCES_PLAYED = f"""
         AND {A_FIRST_CHANCE}
     GROUP BY chance.game_id, chance.offense_team_id, chance.defense_team_id
     ORDER BY chance.game_id, chance.offense_team_id
+"""
+
+# The flow of a possession. Run through the feature builder's reader, opened the day after the games,
+# as CHANCES_PLAYED is. The chances of the games named whose start says how their shot clock began,
+# but those the horn ended and heaves, in the order they were played: the game, the team with the
+# ball and the team defending, the two fives, how the chance began, whether it was the first of its
+# possession, the seconds it took, whether it was in transition, whether somebody ended it, whether it
+# is outside garbage time, who ended it and how, the kind of turnover, the zone, whether the shot went
+# in, whether it drew a shooting foul, and whether it was assisted. Pace and transition are scored on
+# all of them and the rest only outside garbage time, as the features count each. The parameters are
+# the games, and the margin and the seconds of the garbage-time rule.
+FLOW_PLAYED = f"""
+    SELECT
+        chance.game_id, chance.offense_team_id, chance.defense_team_id,
+        chance.offense_player_ids, chance.defense_player_ids,
+        chance.start_type, chance.seq = 1,
+        {CHANCE_SECONDS},
+        {IN_TRANSITION},
+        {ENDED_BY_SOMEBODY},
+        {counted("$2", "$3")},
+        chance.player_id, chance.end_type, chance.turnover_type, chance.zone, chance.is_made,
+        chance.is_shooting_foul, chance.assist_player_id IS NOT NULL
+    FROM known_chances AS chance
+    WHERE chance.game_id IN (SELECT unnest($1))
+        AND {A_FRESH_START}
+        AND {NOT_AT_THE_HORN}
+        AND NOT chance.is_heave
+    ORDER BY chance.chance_id
+"""
+
+# And the chances of the same games that began with less than a shot clock left in their period: the
+# game, the period, how the chance began, the seconds left as it did, the seconds it took, whether the
+# horn ended it with no shot, whether it was a heave and whether it went in. The parameters are the
+# games and the shot clock.
+PERIOD_ENDS_PLAYED = f"""
+    SELECT
+        chance.game_id, chance.period, chance.start_type,
+        {LEFT_AT_START},
+        {CHANCE_SECONDS},
+        chance.end_type = 'period_end', chance.is_heave, chance.end_type = 'made_fg'
+    FROM known_chances AS chance
+    WHERE chance.game_id IN (SELECT unnest($1))
+        AND {LEFT_AT_START} < $2
+        AND {LEFT_AT_START} >= 0
+    ORDER BY chance.chance_id
 """
 
 # Crashing the glass. Run through the feature builder's reader, opened the day after the games, as

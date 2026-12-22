@@ -33,9 +33,10 @@ It goes through the design's steps as far as they are built:
   way each chance is drawn from the players' own rates, unless the layer ``players`` is switched
   off, which puts every player at the league's. The league's rates are read for what no model of a
   player gives.
-- Stage 3 is the same loop with its own layers on, in both roster modes. The one built so far is
-  held substitutions (``held_subs``): a change of the five waits for a dead ball. A replay holds
-  none, since a real rotation has each change where it was made. With every layer
+- Stage 3 is the same loop with its own layers on, in both roster modes. Those built so far are held
+  substitutions (``held_subs``), how a possession began and the shot clock (``flow``), second chances
+  (``second_chances``) and the end of a period (``end_of_period``). A replay holds no substitution,
+  since a real rotation has each change where it was made. With every layer
   of ``record.STAGE3_LAYERS`` switched off it plays stage 2's games, number for number.
 """
 
@@ -69,6 +70,7 @@ from swish.simulator.record import (
     run_id_of,
 )
 from swish.simulator.rotation import Stint, replayed
+from swish.simulator.stage3 import Stage3, stage3_of
 
 
 @dataclass(frozen=True)
@@ -119,6 +121,11 @@ def _blocks_of_a_replay(
             profile=SHOT_PROFILE not in settings.layers_off,
         )
     )
+    later = (
+        stage3_of(context, roster.team_ids, league, settings.layers_off)
+        if settings.stage == 3 and players is not None
+        else Stage3()
+    )
     return [
         loop.play(
             game.game_id,
@@ -134,6 +141,7 @@ def _blocks_of_a_replay(
             fouls_out=False,
             # A real rotation has each change where it was made: there is nothing to hold.
             held_subs=False,
+            later=later,
             stage3=seeds.stream(seed, block, seeds.STAGE3) if settings.stage == 3 else None,
         )
         for block, games in enumerate(sizes)

@@ -1,0 +1,339 @@
+"""How a possession flows: how it began, how much of the shot clock it used, and the period's end."""
+
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from swish.features import Context, Value, tables
+from swish.features.context import make_value
+from swish.features.flow import (
+    ASSISTED,
+    BANDS,
+    MAKE,
+    RIM,
+    START_TYPES,
+    THREE,
+    TURNOVER,
+    ZONES,
+    EndOfPeriod,
+    PeriodEnd,
+    StartShifts,
+    changed,
+)
+from swish.features.offense import ZONES as MIX_ZONES
+from swish.features.offense import ShotMix
+from swish.features.tables import Table
+from swish.models import flow
+from swish.models.errors import ModelError
+from tests.features.helpers import CELTICS, LAKERS, NUGGETS, context_of, eastern
+from tests.models.test_baseline import GAME
+
+MADE, BOARD, STEAL, DEAD, TIP, SECOND = (
+    START_TYPES.index(one)
+    for one in (
+        "made_shot", "defensive_rebound", "live_turnover", "dead_ball", "period_start", "offensive_rebound",
+    )
+)  # fmt: skip
+EARLY, MIDDLE, LATE = range(len(BANDS))
+FEATURE_OF: dict[type[Table], str] = {StartShifts: "H6", ShotMix: "C2", EndOfPeriod: "H7"}
+LEAGUE = (
+    make_value("H6", "league_seconds_made_shot", number=16.0),
+    make_value("H6", "league_seconds_live_turnover", number=10.0),
+    make_value("H6", "league_transition_share_live_turnover", number=0.5),
+    make_value("H6", "league_transition_share_defensive_rebound", number=0.25),
+)
+
+
+def team(team_id: int, feature_id: str, name: str, number: float) -> Value:
+    return make_value(feature_id, name, team_id, None, number)
+
+
+def context(*held: Value, laid: tuple[Table, ...] = ()) -> Context:
+    found = context_of(GAME, eastern(GAME.game_date, 17), held, stage=3)
+    return replace(found, tables=tuple(tables.given(FEATURE_OF[type(one)], one) for one in laid))
+
+
+def start_shifts() -> StartShifts:
+    """Shifts told apart by their numbers: the start's place in tenths, and the band's in hundredths."""
+    outcomes = (TURNOVER, THREE, RIM, MAKE, ASSISTED)
+    return StartShifts(
+        starts=START_TYPES,
+        bands=BANDS,
+        early_share=1 / 3,
+        late_share=5 / 6,
+        by_start={one: tuple(0.1 * place for place in range(len(START_TYPES))) for one in outcomes},
+        by_band={one: {24: (0.03, 0.0, -0.05), 14: (0.01, 0.0, -0.02)} for one in outcomes},
+        trials={one: (100.0,) * len(START_TYPES) for one in outcomes},
+        transition={TURNOVER: -0.4, THREE: 0.7, RIM: 0.9},
+        transition_by_zone={
+            MAKE: dict.fromkeys(ZONES, 0.2) | {ZONES[0]: 0.5},
+            ASSISTED: dict.fromkeys(ZONES, -0.3),
+        },
+        team_turnovers={one: (0.001 * place, 0.004, 0.02) for place, one in enumerate(START_TYPES)},
+        # A fifth of the league's chances are won in play and end early.
+        chances={
+            one: (100, 100, 50) if one in ("defensive_rebound", "live_turnover") else (50, 100, 37)
+            for one in START_TYPES[:4]
+        }
+        | {"period_start": (0, 20, 6), "offensive_rebound": (50, 100, 0)},
+    )
+
+
+def test_the_zones_and_starts_are_the_ones_the_rest_of_the_model_has() -> None:
+    from swish.simulator import rates
+
+    assert ZONES == MIX_ZONES == rates.ZONES
+    assert set(START_TYPES) == set(rates.START_TYPES)
+
+
+# How long a chance takes, and transition.
+
+
+def test_a_chance_takes_the_leagues_seconds_for_its_start_and_what_each_team_adds_to_them() -> None:
+    given = flow.flow(
+        context(
+            *LEAGUE,
+            team(LAKERS, "H6", "offense_seconds_live_turnover", 9.0),
+            team(NUGGETS, "H6", "defense_seconds_live_turnover", 10.4),
+            team(LAKERS, "H6", "offense_seconds_made_shot", 17.0),
+        )
+    )
+    assert given is not None
+    assert flow.first_chance_seconds(given, LAKERS, NUGGETS, "live_turnover") == pytest.approx(9.4)
+    assert flow.length_scale(given, LAKERS, NUGGETS, "live_turnover") == pytest.approx(0.94)
+    # A team's pace after a steal says nothing of its pace after a made shot.
+    assert flow.first_chance_seconds(given, LAKERS, NUGGETS, "made_shot") == pytest.approx(17.0)
+    assert flow.first_chance_seconds(given, NUGGETS, LAKERS, "made_shot") == pytest.approx(16.0)
+    assert flow.length_scale(given, CELTICS, CELTICS, "live_turnover") == 1.0
+    # What the five on offense add comes on top of the two teams.
+    assert flow.first_chance_seconds(given, LAKERS, NUGGETS, "live_turnover", 0.6) == pytest.approx(10.0)
+    league = flow.of_the_league(given)
+    assert flow.first_chance_seconds(league, LAKERS, NUGGETS, "live_turnover") == 10.0
+    # The league has no number for a start it hasn't had yet, and its chances keep their length.
+    assert flow.first_chance_seconds(given, LAKERS, NUGGETS, "dead_ball") is None
+    assert flow.length_scale(given, LAKERS, NUGGETS, "dead_ball") == 1.0
+
+
+def test_no_pair_of_teams_is_taken_to_be_out_of_all_measure() -> None:
+    given = flow.flow(
+        context(
+            *LEAGUE,
+            team(LAKERS, "H6", "offense_seconds_live_turnover", 1.0),
+            team(LAKERS, "H6", "offense_transition_share_live_turnover", 1.4),
+            team(NUGGETS, "H6", "defense_transition_share_live_turnover", 0.9),
+        )
+    )
+    assert given is not None
+    assert flow.length_scale(given, LAKERS, CELTICS, "live_turnover") == pytest.approx(0.5)
+    assert flow.length_scale(given, CELTICS, CELTICS, "live_turnover", 90.0) == pytest.approx(1.5)
+    assert flow.runs(given, LAKERS, NUGGETS, "live_turnover") == pytest.approx(0.99)
+
+
+def test_a_possession_won_in_play_runs_by_how_it_was_won() -> None:
+    given = flow.flow(
+        context(
+            *LEAGUE,
+            team(LAKERS, "H6", "offense_transition_share_live_turnover", 0.6),
+            team(NUGGETS, "H6", "defense_transition_share_live_turnover", 0.45),
+        )
+    )
+    assert given is not None
+    assert flow.runs(given, LAKERS, NUGGETS, "live_turnover") == pytest.approx(0.55)
+    assert flow.runs(given, LAKERS, NUGGETS, "defensive_rebound") == pytest.approx(0.25)
+    # A possession that began any other way is never in transition.
+    assert flow.runs(given, LAKERS, NUGGETS, "made_shot") == 0.0
+
+
+def test_a_context_from_before_stage_3_has_no_flow() -> None:
+    bare = context()
+    assert flow.flow(bare) is None
+    assert flow.shifts_of(bare) is None
+    assert flow.second_chance(bare) is None
+    assert flow.ends_of(bare) is None
+
+
+# What the start and the shot clock do.
+
+
+def test_the_band_of_the_shot_clock_is_by_the_clock_the_start_gave() -> None:
+    given = flow.shifts_of(context(laid=(start_shifts(),)))
+    assert given is not None
+    start = np.array([MADE, MADE, MADE, MADE, BOARD, STEAL, BOARD, SECOND, SECOND, SECOND])
+    seconds = np.array([7.9, 8.0, 19.9, 20.0, 8.0, 8.1, 2.0, 4.0, 5.0, 12.0])
+    # A chance won in play is in transition to the eighth second and with it.
+    assert flow.bands_of(given, start, seconds).tolist() == [
+        EARLY, MIDDLE, MIDDLE, LATE, EARLY, MIDDLE, EARLY, EARLY, MIDDLE, LATE,
+    ]  # fmt: skip
+
+
+def test_a_shot_is_moved_by_its_start_and_its_band_and_not_by_transition() -> None:
+    given = flow.shifts_of(context(laid=(start_shifts(),)))
+    assert given is not None
+    start, band = np.array([STEAL, MADE, SECOND]), np.array([EARLY, LATE, LATE])
+    more = flow.more_shots(given, start, band)
+    assert more[:, 0] == pytest.approx([0.1 * STEAL + 0.03, 0.1 * MADE - 0.05, 0.1 * SECOND - 0.02])
+    assert more[:, 1] == pytest.approx(more[:, 0])
+
+
+def test_what_transition_does_leaves_the_average_chance_where_it_was() -> None:
+    table = start_shifts()
+    given = flow.shifts_of(context(laid=(table,)))
+    assert given is not None
+    total = sum(sum(counted) for counted in table.chances.values())
+    share = 200 / total
+    # The gap between a chance in transition and one that isn't is the feature's own.
+    slow, ran = given.running
+    assert ran - slow == pytest.approx(-0.4)
+    assert (1 - share) * slow + share * ran == pytest.approx(0.0)
+    both = np.array([False, True])
+    start, band = np.array([STEAL, STEAL]), np.array([EARLY, EARLY])
+    lost = flow.more_turnovers(given, start, band, both)
+    assert lost == pytest.approx(0.1 * STEAL + 0.03 + given.running)
+    makes = flow.more_makes(given, start, band, both)
+    assert makes.shape == (2, len(ZONES))
+    assert makes[1] - makes[0] == pytest.approx([0.5, 0.2, 0.2, 0.2, 0.2])
+    assert (1 - share) * given.running_makes[0] + share * given.running_makes[1] == pytest.approx(0.0)
+    helped = flow.more_assisted(given, start, band, both)
+    assert helped[1] - helped[0] == pytest.approx([-0.3] * len(ZONES))
+
+
+def test_a_zone_shot_more_in_transition_has_more_of_its_attempts_there() -> None:
+    table = start_shifts()
+    mix = ShotMix(
+        half_court=dict(zip(ZONES, (0.2, 0.2, 0.2, 0.1, 0.3), strict=True)),
+        transition=dict(zip(ZONES, (0.5, 0.1, 0.0, 0.1, 0.3), strict=True)),
+        attempts=(800, 200),
+    )
+    given = flow.shifts_of(context(laid=(table, mix)))
+    assert given is not None
+    share = 200 / sum(sum(counted) for counted in table.chances.values())
+    rim = share * 0.5 / (share * 0.5 + (1 - share) * 0.2)
+    assert given.running_makes[:, 0] == pytest.approx([-rim * 0.5, (1 - rim) * 0.5])
+    # No attempt from the mid-range is in transition, so the ones that aren't are the average.
+    assert given.running_makes[:, 2] == pytest.approx([0.0, 0.2])
+
+
+def test_a_team_loses_the_ball_by_the_start_and_the_band() -> None:
+    given = flow.shifts_of(context(laid=(start_shifts(),)))
+    assert given is not None
+    found = flow.team_share(given, np.array([STEAL, MADE, TIP]), np.array([EARLY, LATE, MIDDLE]))
+    assert found == pytest.approx([0.001 * STEAL, 0.02, 0.004])
+
+
+def test_shifts_for_other_starts_than_the_models_are_refused() -> None:
+    other = replace(start_shifts(), starts=START_TYPES[::-1])
+    with pytest.raises(ModelError, match="other starts or bands"):
+        flow.shifts_of(context(laid=(other,)))
+
+
+# Second chances.
+
+
+def test_both_teams_add_to_a_second_chance() -> None:
+    given = flow.second_chance(
+        context(
+            team(LAKERS, "E8", "offense_three_shift", 0.2),
+            team(NUGGETS, "E8", "defense_three_shift", -0.05),
+            team(NUGGETS, "E8", "offense_three_shift", 9.0),
+            team(LAKERS, "E8", "offense_make_shift", 0.1),
+        )
+    )
+    assert given is not None
+    assert flow.second_shots(given, LAKERS, NUGGETS) == pytest.approx((0.15, 0.0))
+    assert flow.second_makes(given, LAKERS, NUGGETS) == pytest.approx(0.1)
+    assert flow.second_shots(given, CELTICS, CELTICS) == (0.0, 0.0)
+
+
+# The end of a period.
+
+
+def ending(**numbers: float) -> PeriodEnd:
+    usual = dict.fromkeys(
+        ("horn", "heave", "shot", "turnover", "line", "heave_made", "shot_made", "seconds", "left", "points"),
+        0.0,
+    )
+    return PeriodEnd(chances=100, **(usual | numbers))
+
+
+def end_of_period() -> EndOfPeriod:
+    return EndOfPeriod(
+        edges=(0.0, 4.0, 18.0),
+        window=24.0,
+        after_change=False,
+        quarters=(
+            ending(horn=0.7, heave=0.3, heave_made=0.02, seconds=1.5, left=1.5),
+            ending(horn=0.2, heave=0.2, heave_made=0.04, seconds=8.4, left=12.0),
+            ending(horn=0.1, seconds=14.7, left=21.0),
+        ),
+        last=(ending(horn=1.0), ending(horn=0.5, seconds=9.0, left=12.0), ending(seconds=30.0, left=21.0)),
+    )
+
+
+def test_the_end_of_a_period_is_laid_out_by_the_period_and_the_seconds_left() -> None:
+    given = flow.ends_of(context(laid=(end_of_period(),)))
+    assert given is not None
+    assert flow.band_of_left(given, np.array([0.0, 3.9, 4.0, 17.9, 18.0, 23.9])).tolist() == [
+        0,
+        0,
+        1,
+        1,
+        2,
+        2,
+    ]
+    assert given.horn.tolist() == [[0.7, 0.2, 0.1], [1.0, 0.5, 0.0]]
+    assert given.heave[0].tolist() == [0.3, 0.2, 0.0]
+    assert given.heave_made[0].tolist() == [0.02, 0.04, 0.0]
+    assert given.window == 24.0 and not given.after_change
+
+
+def test_a_chance_that_ends_in_play_takes_what_the_horn_and_the_heaves_leave_of_the_seconds() -> None:
+    given = flow.ends_of(context(laid=(end_of_period(),)))
+    assert given is not None
+    # From 12 seconds, 4 in 10 take all 12 and the mean is 8.4, so the other 6 take 6 seconds.
+    assert given.share_used[0, 1] == pytest.approx(0.5)
+    # No chance ends in play from the last few seconds, so none is asked how long it takes.
+    assert given.share_used[0, 0] == 1.0 and given.share_used[1, 0] == 1.0
+    # And none takes longer than there is.
+    assert given.share_used[1, 2] == 1.0
+
+
+def test_the_seconds_drawn_keep_the_average_and_lean_toward_the_horn() -> None:
+    given = flow.ends_of(context(laid=(end_of_period(),)))
+    assert given is not None
+    drawn = (np.arange(100_000) + 0.5) / 100_000
+    for last, band, left in ((0, 1, 12.0), (0, 2, 21.0), (1, 1, 12.0)):
+        share = given.share_used[last, band]
+        used = flow.seconds_used(given, last, np.full(drawn.size, band), np.full(drawn.size, left), drawn)
+        assert used.mean() == pytest.approx(share * left, rel=1e-3)
+        assert used.min() >= 0 and used.max() <= left
+        past = flow.share_past(given, np.array([last]), np.array([band]), 0.8)
+        assert past[0] == pytest.approx((used > 0.8 * left).mean(), abs=1e-3)
+    # Where every chance in play lasts to the horn, each takes all there is.
+    assert flow.seconds_used(given, 1, np.array([0]), np.array([3.0]), np.array([0.1]))[0] == 3.0
+
+
+def test_the_chances_that_dont_run_take_what_is_left_of_the_average() -> None:
+    quick, slow = np.array([5.0]), np.array([14.0])
+    # Half run and take 5 seconds, and the league's others 14, for 9.5 on average.
+    assert flow.beyond_scale(np.array([9.5]), np.array([0.5]), quick, slow) == pytest.approx([1.0])
+    # A team as quick to run whose chances take a second longer spends it on the others.
+    [more] = flow.beyond_scale(np.array([10.5]), np.array([0.5]), quick, slow)
+    assert 0.5 * 5.0 + 0.5 * (8 + more * 6.0) == pytest.approx(10.5)
+    # And no chance goes back below 8 seconds or out of all measure.
+    assert flow.beyond_scale(np.array([1.0]), np.array([0.5]), quick, slow) == pytest.approx([0.25])
+    assert flow.beyond_scale(np.array([90.0]), np.array([0.5]), quick, slow) == pytest.approx([1.75])
+
+
+def test_many_chances_are_scaled_as_one_is() -> None:
+    given = flow.flow(context(*LEAGUE, team(LAKERS, "H6", "offense_seconds_live_turnover", 9.0)))
+    assert given is not None
+    added = flow.added_seconds(given, LAKERS, CELTICS, "live_turnover")
+    more = np.array([-20.0, -0.5, 0.0, 0.6, 20.0])
+    each = [flow.length_scale(given, LAKERS, CELTICS, "live_turnover", float(one)) for one in more]
+    assert flow.scales(np.full(more.size, 10.0), added + more) == pytest.approx(each)
+    assert flow.added_seconds(given, LAKERS, CELTICS, "dead_ball") == 0.0
+
+
+def test_more_heaves_after_the_change_leave_a_share_a_share() -> None:
+    assert changed(0.2, 2.0) == pytest.approx(1 / 3)

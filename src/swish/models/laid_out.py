@@ -51,6 +51,7 @@ __all__ = [
     "fouler",
     "lay_out",
     "makes",
+    "moved_zones",
     "of",
     "rebound",
     "stealer",
@@ -229,9 +230,15 @@ def _among(rates: np.ndarray) -> np.ndarray:
     return shared
 
 
-def who_ends(laid: LaidOut, five: np.ndarray, leans: np.ndarray | None = None) -> np.ndarray:
+def who_ends(
+    laid: LaidOut,
+    five: np.ndarray,
+    leans: np.ndarray | None = None,
+    team_share: np.ndarray | None = None,
+) -> np.ndarray:
     """The chance that each of the five on offense ends the chance, and in the last column that it
-    is a turnover charged to the team: n by 6.
+    is a turnover charged to the team: n by 6. ``team_share`` is that chance for each row, as
+    ``swish.models.flow.team_share`` gives it, and without it every row has the league's.
 
     ``leans`` is what is added to the log of each player's strength, n by 5 in the order of
     ``five``, as ``swish.models.handling.leans`` gives it. Without it the strengths stand alone.
@@ -239,6 +246,9 @@ def who_ends(laid: LaidOut, five: np.ndarray, leans: np.ndarray | None = None) -
     strengths = laid.strength[five]
     if leans is not None:
         strengths = strengths * np.exp(leans)
+    if team_share is not None:
+        players = (1 - team_share)[:, None] * strengths / strengths.sum(axis=1, keepdims=True)
+        return np.column_stack([players, team_share])
     players = (1 - laid.team_share) * strengths / strengths.sum(axis=1, keepdims=True)
     return np.column_stack([players, np.full(len(five), laid.team_share)])
 
@@ -321,24 +331,25 @@ def zones(
     team = _team_shots(more_shots, len(slow))
     more_threes = slow * _beside(beside, THREE, len(slow)) + team[:, 0]
     more_at_rim = slow * _beside(beside, RIM_OF_TWOS, len(slow)) + team[:, 1]
-    alone = laid.mix[shooter, np.asarray(in_transition).astype(int)]
+    return moved_zones(
+        laid.mix[shooter, np.asarray(in_transition).astype(int)],
+        laid.three_weight * laid.three_deterrence[defenders].sum(axis=1) + more_threes,
+        laid.rim_weight * protection(laid.rim_deterrence[defenders], laid.rim_rest) + more_at_rim,
+    )
+
+
+def moved_zones(alone: np.ndarray, more_threes: np.ndarray, more_at_rim: np.ndarray) -> np.ndarray:
+    """Mixes of zones, n by 5, with a number added to the log odds that each one's attempt is a three
+    and another to those that a two is at the rim. The threes keep their shares of each other, and so
+    do the twos away from the rim."""
     whole = alone.sum(axis=1, keepdims=True)
     mix = alone / np.where(whole > 0, whole, 1.0)
     threes = mix[:, _THREES].sum(axis=1)
     at_rim = mix[:, _RIM]
     twos = 1 - threes
     others = twos - at_rim
-    from_three = shifted(
-        threes, laid.three_weight * laid.three_deterrence[defenders].sum(axis=1) + more_threes
-    )
-    rim_of_twos = np.where(
-        twos > 0,
-        shifted(
-            at_rim / np.where(twos > 0, twos, 1.0),
-            laid.rim_weight * protection(laid.rim_deterrence[defenders], laid.rim_rest) + more_at_rim,
-        ),
-        0.0,
-    )
+    from_three = shifted(threes, more_threes)
+    rim_of_twos = np.where(twos > 0, shifted(at_rim / np.where(twos > 0, twos, 1.0), more_at_rim), 0.0)
     moved = np.empty_like(mix)
     moved[:, _THREES] = np.where(
         (threes > 0)[:, None],
