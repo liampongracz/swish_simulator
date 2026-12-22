@@ -3237,9 +3237,9 @@ def role_priors_command(
     This walks the finished regular season games from --from to --to once and scores every draw
     of a chance twice, with the switch off in all ten and with it on in all ten, each player
     given his own rates as known at the run's cutoff. For each draw it prints the log loss
-    without and with, and the difference with the dates resampled. Most chances are ended by
-    players with a season behind them, whom the switch hardly moves, so a small gain is the most
-    there is to see.
+    without and with, the difference with the dates resampled, and in how many of the seasons it
+    was better with it on. Most chances are ended by players with a season behind them, whom the
+    switch hardly moves, so a small gain is the most there is to see.
 
     It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
     Dates in the season held back are refused without --holdout.
@@ -3256,15 +3256,15 @@ def role_priors_command(
     )
     typer.echo("Log loss with each player given his own rates. Lower is better:")
     for draw in (*DRAWS, *DEFENDED):
-        compared = compare_sums(
-            with_them.draws[draw].players, without.draws[draw].players, with_them.draws[draw].rows
-        )
+        new, old = with_them.draws[draw].players, without.draws[draw].players
+        compared = compare_sums(new, old, with_them.draws[draw].rows)
         if compared is None:
             continue
+        better, seasons = _seasons_lower(new, old)
         typer.echo(
             f"  {draw}, over {compared.rows:,}: {compared.old:.5f} without, {compared.new:.5f} with: "
             f"{compared.difference:+.5f} ({compared.low:+.5f} to {compared.high:+.5f} in 90% of resamples "
-            f"of the dates). Better in {compared.wins:.1%} of them."
+            f"of the dates). Better in {compared.wins:.1%} of them, and in {better} of {seasons} seasons."
         )
     typer.echo(
         f"{without.without_rates:,} games had no rate yet, {without.without_shares:,} no share and "
@@ -4206,20 +4206,25 @@ def _season_of(day: date) -> int:
     return day.year if day.month >= 7 else day.year - 1
 
 
+def _seasons_lower(new: Mapping[date, float], old: Mapping[date, float]) -> tuple[int, int]:
+    """In how many seasons the new version's losses add up to less than the old one's on the same rows,
+    and how many seasons there are, from each version's losses added up by date."""
+    seasons: defaultdict[int, float] = defaultdict(float)
+    for day, loss in new.items():
+        seasons[_season_of(day)] += loss - old[day]
+    return sum(difference < 0 for difference in seasons.values()), len(seasons)
+
+
 def _backward_cell(draw: Draw, places: int) -> str:
     """Everything in against a switch flipped on one score: the difference, the middle 90% of the
     resamples of the dates, the share of them everything in won, and the seasons it was lower in."""
     compared = draw.compared()
     if compared is None:
         return "nothing to score"
-    seasons: defaultdict[int, list[float]] = defaultdict(lambda: [0.0, 0.0, 0.0])
-    for day, rows in draw.rows.items():
-        kept = seasons[_season_of(day)]
-        kept[0], kept[1], kept[2] = kept[0] + draw.players[day], kept[1] + draw.league[day], kept[2] + rows
-    lower = sum(1 for mine, theirs, rows in seasons.values() if rows and mine < theirs)
+    lower, seasons = _seasons_lower(draw.players, draw.league)
     return (
         f"{compared.difference:+.{places}f} ({compared.low:+.{places}f} to {compared.high:+.{places}f}), "
-        f"{compared.wins:.0%}, {lower} of {len(seasons)}"
+        f"{compared.wins:.0%}, {lower} of {seasons}"
     )
 
 

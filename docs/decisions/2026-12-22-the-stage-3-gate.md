@@ -61,3 +61,13 @@ The code is `swish.backtest.stage3_gate`, `swish.backtest.fourth_quarter` and
   where the penalty, the late game and the end of a period should show.
 - **The candidates of part 4.4 aren't among the switches.** They are layers by name, and the loop has
   nothing of them until one passes.
+
+## The role prior
+
+- **It has no switch in the backward pass**, as it is in the rates themselves: what a player with little
+  behind him starts from, the players of his roles or the league. Turning it off means building every
+  rate again.
+- **It is scored on past chances over the three seasons** by `swish backtest role-priors`, which has been
+  there since the switch was built and was run on 2024-25 alone. It now says in how many of the seasons
+  each draw was better too. The plan had this as an option on `swish backtest draws`; the command that
+  does the same thing was kept in place of a second one.
