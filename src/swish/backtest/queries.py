@@ -69,6 +69,16 @@ PLAYER_RESULTS = """
     ORDER BY game_id, team_id, player_id
 """
 
+# Each team's points by period in the games named, for the fourth quarters. A game whose sources had
+# none is left out.
+PERIOD_POINTS = """
+    SELECT lines.game_id, lines.team_id = games.home_team_id, lines.period_points
+    FROM core.team_games AS lines
+    JOIN core.games AS games ON games.game_id = lines.game_id
+    WHERE lines.game_id IN (SELECT unnest(?)) AND lines.period_points IS NOT NULL
+    ORDER BY lines.game_id, lines.team_id
+"""
+
 # Every finished regular season game each player played in the seasons named, by date, with his
 # points, rebounds, assists, steals and blocks: what the gate's reference for double-doubles and
 # triple-doubles learns from, every game before the day and not only those walked.

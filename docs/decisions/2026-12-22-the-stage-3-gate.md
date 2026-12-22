@@ -1,0 +1,63 @@
+# The stage 3 gate
+
+Decided 2026-12-22, building the first half of part 4.5 of step 4 (the simulator's step S6) from the plan
+written for it. The design's rule is that stage 3 "beats stage 2 on totals and on fourth-quarter scoring
+in close games, with no stage 2 score getting worse".
+
+**Not run on real seasons yet.** What follows is how it is scored. The calibration, the backward pass
+and the sign-off come once parts 4.2 to 4.4 are scored, and their numbers go here.
+
+The code is `swish.backtest.stage3_gate`, `swish.backtest.fourth_quarter` and
+`swish.backtest.simulator`, and the tests are in `tests/backtest/test_stage3_gate.py`.
+
+## What is played
+
+- **`swish backtest simulator --stage 3`** plays each game at stage 3 and again at stage 2, from one
+  context, one seed and one count of games. Both sets are scored on the same players, so what is left
+  between them is what stage 3 does.
+- **Stage 2 is played with its own settings.** Part 4.5 fits the reconciliation's weights and the nights
+  again for stage 3. Stage 2 is held to those it was signed off with (`STAGE_2_SETTINGS`), whatever
+  `config/simulator.toml` comes to hold, as it is what stage 3 would take the place of.
+- **A stage 2 feature the backward pass drops is dropped from both**, as both read one context. Stage 2 is
+  then a little other than what runs live, by what the backward pass found not to matter.
+
+## What the gate holds
+
+- **Better on the total's CRPS**, in 95% of the resamples of the dates. The design's primary score of a
+  total from stage 2 on is CRPS. The absolute miss of the average is held to no worse, and not to
+  better: the reconciliation lands both stages' averages near one target, so there is next to nothing
+  between them to win.
+- **Better on the fourth quarter of close games**, by CRPS and by the absolute miss, each in 95% of the
+  resamples. A game is close when the teams are 8 points apart or less after the third quarter, and the
+  score is of the points both score in the fourth, overtime left out.
+- **Each stage's simulated games are held to the same condition.** A close fourth quarter has more fouls
+  and more stoppages than another, so a simulated range over every margin is a range of something else.
+  Each stage is scored on those of its simulated games that were 8 apart or less after three quarters. A
+  game with fewer than 10 of them at either stage is counted and left out.
+- **No worse on everything stage 2 was held to**, by its own bar (within 1% of stage 2's in 95% of the
+  resamples): minutes, the seven statistics and the margin by the absolute miss and by CRPS, and the
+  props' log loss at the closing line.
+- **The ten ranges** within 3 points of 50% and 80%, as at stage 2.
+
+## What is shown beside it
+
+- **The fourth quarters of games stage 1 had within 6 points before the tip**, on every simulated game.
+  The gate's own set is picked by something that happens in the game, and by each simulator's own games.
+  This one is picked before the tip and conditions on nothing, so a gain that shows only in the first
+  is one to look at twice.
+- **The fourth quarters of every game**: the average against the real one, for how high or low they run,
+  and the share inside the middle 50 and 80 percent.
+- The double-doubles, the closing line and the market weight test, as at stage 2.
+
+## The backward pass
+
+- **At stage 3 the switches are stage 2's, stage 3's layers and six features of a chance**: crashing the
+  glass (E3), the usage load, spacing and creation (F1 to F3), lineup pace (F8) and the referees (G5). The
+  six were kept on 2024-25 alone, and stage 2's own backward pass left them out because nothing could
+  switch them.
+- **Stage 2 doesn't offer them.** Its sign-off is over, and a run of it with every switch would take half
+  as long again.
+- **Each switch is also scored on the fourth quarters**, of close games and of every game, as that is
+  where the penalty, the late game and the end of a period should show.
+- **The candidates of part 4.4 aren't among the switches.** They are layers by name, and the loop has
+  nothing of them until one passes.

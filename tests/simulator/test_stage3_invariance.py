@@ -22,6 +22,7 @@ from swish.simulator.rates import DEFENSIVE, OFFENSIVE, stand_in
 from swish.simulator.record import (
     ACTUAL_ROTATION,
     ANCHOR,
+    FEATURE_SWITCHES,
     HELD_SUBS,
     PLAYERS,
     RECONCILIATION,
@@ -156,7 +157,8 @@ def test_a_replay_is_the_same_at_stage_3_with_nothing_of_its_own_to_draw(actual:
 
 
 def test_the_layers_of_stage_3_are_switched_by_name_and_stage_2_has_none_of_them() -> None:
-    assert (*STAGE2_SWITCHES, *STAGE3_LAYERS) == SWITCHES and HELD_SUBS in STAGE3_LAYERS
+    assert set(SWITCHES) == {*STAGE2_SWITCHES, *FEATURE_SWITCHES, *STAGE3_LAYERS}
+    assert HELD_SUBS in STAGE3_LAYERS and len(set(SWITCHES)) == len(SWITCHES)
     context = stage_2_context()
     assert not stage2.prepare(context, CONFIG, stand_in()).held_subs
     assert stage2.prepare(context, CONFIG, stand_in(), stage=3).held_subs

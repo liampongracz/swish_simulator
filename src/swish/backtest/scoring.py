@@ -250,6 +250,20 @@ def mean(rows: Iterable[Scored], loss: Loss) -> float | None:
     return math.fsum(losses) / len(losses) if losses else None
 
 
+def placed(real: float, simulated: np.ndarray, uniform: float) -> float:
+    """Where a real count falls among simulated ones, between 0 and 1: the share of them below it,
+    and a uniform share of those equal to it."""
+    below = float((simulated < real).mean())
+    level = float((simulated == real).mean())
+    return below + uniform * level
+
+
+def in_middle(where: float) -> tuple[bool, bool]:
+    """Whether a place among simulated games, as ``placed`` gives it, is inside the middle 50 and
+    the middle 80 percent."""
+    return 0.25 <= where < 0.75, 0.1 <= where < 0.9
+
+
 @dataclass(frozen=True)
 class Compared:
     """Two versions scored on the rows both projected.

@@ -34,6 +34,10 @@ with the league's rates of the season before for what no model of a player gives
   each statistic, the margin and the total) are kept with everything in against the same game
   with the switch flipped, and the ranges with each, by season: the design's "each kept feature is
   turned off once in the finished model".
+- **Stage 3.** With ``stage`` 3 each game is played at stage 3 and again at stage 2, with stage 2's
+  own settings, and the gate's scores are stage 3's against stage 2's, the fourth quarters of close
+  games among them (``swish.backtest.stage3_gate``). The rest of the walk is as above, of stage 3's
+  games, and the backward pass can also switch stage 3's layers and stage 2's other features.
 - **The reconciliation (S5).** For each game, the bottom-up, top-down, target and landed scoring
   rates and pace its run recorded, beside what happened, and the weights those games ask for: what
   the walk-forward regression of the design fits, of what happened less the bottom-up figure on the
@@ -54,9 +58,11 @@ import numpy as np
 
 from swish.backtest import queries
 from swish.backtest.errors import BacktestError
+from swish.backtest.fourth_quarter import Fourth, add_fourth, fourth_of, join_fourths
 from swish.backtest.gate import GateRows, add_closing, add_game, learn, real_lines
 from swish.backtest.market import Closing, closing_markets
-from swish.backtest.scoring import crps
+from swish.backtest.scoring import crps, in_middle, placed
+from swish.backtest.stage3_gate import stage_2_settings
 from swish.backtest.walk import HOLDOUT_SEASON, cutoff_of
 from swish.common import PricerSettings, SimulatorSettings, SwishError
 from swish.features import Context, Registry, context_from
@@ -72,15 +78,27 @@ from swish.simulator.record import (
     BACKTEST,
     BENCHING,
     CLOSING,
+    CRASHING,
+    CREATION,
     EARLY_EXITS,
+    END_OF_PERIOD,
+    FLOW,
     FOUL_TROUBLE,
     GAME_STATE,
     GARBAGE_TIME,
+    HELD_SUBS,
+    LATE_GAME,
+    LINEUP_PACE,
     NIGHTS,
+    PENALTY,
     RECONCILIATION,
+    REFEREES,
+    SECOND_CHANCES,
     SHOT_PROFILE,
+    SPACING,
+    SWITCHES,
+    USAGE_LOAD,
 )
-from swish.simulator.record import STAGE2_SWITCHES as SWITCHES
 from swish.simulator.rotation import AWAY, FOULS_OUT, HOME, REGULATION_STEPS, STEP_SECONDS, replayed
 
 # The statistics whose ranges are covered, by their names in the simulated lines and in the real
@@ -93,10 +111,29 @@ DECIDED_BY = 20
 ALL_IN = "all_in"
 
 
-def event_words(config: SimulatorSettings) -> dict[str, str]:
-    """The switches the season check plays the games with, each switched the other way, and its
-    name for each: off, or for foul trouble, on for every foul where the settings sit a player for
-    none. The nights, the team's and the players', are switched only where any is drawn."""
+# The backward pass of stage 3: its layers that the loop plays, and the features of a chance stage 2
+# kept on one season. The candidates (D8, F6 and F7) join them if they are ever wired in.
+_STAGE_3_WORDS = {
+    HELD_SUBS: "No held subs",
+    FLOW: "No flow",
+    SECOND_CHANCES: "No 2nd chance",
+    END_OF_PERIOD: "No period end",
+    PENALTY: "No penalty",
+    LATE_GAME: "No late game",
+    CRASHING: "No crashing",
+    USAGE_LOAD: "No load",
+    SPACING: "No spacing",
+    CREATION: "No creation",
+    LINEUP_PACE: "No five pace",
+    REFEREES: "No referees",
+}
+
+
+def event_words(config: SimulatorSettings, stage: int = 2) -> dict[str, str]:
+    """The switches the season check plays the games of a stage with, each switched the other way,
+    and its name for each: off, or for foul trouble, on for every foul where the settings sit a
+    player for none. The nights, the team's and the players', are switched only where any is drawn.
+    Stage 3 adds its own layers and the features of a chance stage 2 kept on one season."""
     fouls = "No fouls" if config.foul_trouble_from < FOULS_OUT else "All fouls"
     spreads = (
         config.team_night_spread,
@@ -117,6 +154,7 @@ def event_words(config: SimulatorSettings) -> dict[str, str]:
         BENCHING: "No benching",
         FOUL_TROUBLE: fouls,
         EARLY_EXITS: "No exits",
+        **(_STAGE_3_WORDS if stage == 3 else {}),
     }
 
 
@@ -177,12 +215,14 @@ class Ranged:
 
 @dataclass
 class Simulated:
-    """What a walk of stage 2's simulated games gives. ``realism`` and ``spreads`` are each a pair:
-    real, then simulated. ``coverage`` is, by statistic, the counts inside the middle 50 and 80
-    percent and how many were placed. ``team_games`` are the rows of the table for 2.6b.
-    ``skipped`` counts the games that couldn't be played, by the reason, with the first of each."""
+    """What a walk of a stage's simulated games gives: stage 2's, or with ``stage`` 3 stage 3's.
+    ``realism`` and ``spreads`` are each a pair: real, then simulated. ``coverage`` is, by statistic,
+    the counts inside the middle 50 and 80 percent and how many were placed. ``team_games`` are the
+    rows of the table for 2.6b. ``skipped`` counts the games that couldn't be played, by the reason,
+    with the first of each."""
 
     run: str
+    stage: int = 2
     sims: int = 0
     games: int = 0
     dates: int = 0
@@ -237,7 +277,7 @@ class Simulated:
     # for each 100 possessions and the possessions a team has.
     reconciled: list[dict[str, Any]] = field(default_factory=list)
     stocked: int = 0
-    # What the stage 2 gate scores (``swish.backtest.gate``).
+    # What the stage's gate scores (``swish.backtest.gate`` and ``swish.backtest.stage3_gate``).
     gate: GateRows = field(default_factory=GateRows)
     # The backward pass, by switch: the gate's losses with everything in, as the new version, against
     # the same games with the switch flipped, as the old. Under ALL_IN and each switch, by season and
@@ -326,7 +366,7 @@ def pieces_of(
 def joined(parts: Sequence[Simulated]) -> Simulated:
     """Walks of dates apart, as one: what each counted, added up, and its rows, laid end to end. The
     time is the longest's, as the walks ran side by side."""
-    whole = Simulated(parts[0].run, sims=parts[0].sims)
+    whole = Simulated(parts[0].run, stage=parts[0].stage, sims=parts[0].sims)
     for part in parts:
         whole.games += part.games
         whole.dates += part.dates
@@ -394,19 +434,14 @@ def _join_gate(whole: GateRows, part: GateRows) -> None:
         (whole.props, part.props),
     ):
         for name, draw in more.items():
-            mine = kept[name]
-            for day, loss in draw.players.items():
-                mine.players[day] += loss
-            for day, loss in draw.league.items():
-                mine.league[day] += loss
-            for day, rows in draw.rows.items():
-                mine.rows[day] += rows
+            kept[name].join(draw)
     for name, rows_of in part.milestones.items():
         whole.milestones[name].extend(rows_of)
     for market_key, lines in part.markets.items():
         whole.markets[market_key].extend(lines)
     whole.pushes.update(part.pushes)
     whole.thin.update(part.thin)
+    join_fourths(whole.fourths, part.fourths)
 
 
 def portable(walked: Simulated) -> Simulated:
@@ -698,20 +733,6 @@ def enough(entered: np.ndarray) -> bool:
     return count >= LEAST_GAMES and count >= LEAST_SHARE * entered.size
 
 
-def placed(real: float, simulated: np.ndarray, uniform: float) -> float:
-    """Where a real count falls among simulated ones, between 0 and 1: the share of them below it,
-    and a uniform share of those equal to it."""
-    below = float((simulated < real).mean())
-    level = float((simulated == real).mean())
-    return below + uniform * level
-
-
-def in_middle(where: float) -> tuple[bool, bool]:
-    """Whether a place among simulated games, as ``placed`` gives it, is inside the middle 50 and
-    the middle 80 percent."""
-    return 0.25 <= where < 0.75, 0.1 <= where < 0.9
-
-
 def score_game(
     simulated: Simulated,
     sims: Simulations,
@@ -843,6 +864,7 @@ def walk_simulator(
     registry: Registry,
     config: SimulatorSettings,
     *,
+    stage: int = 2,
     sims: int = 100,
     traced: int = 10,
     every: int = 1,
@@ -853,13 +875,16 @@ def walk_simulator(
     progress: Callable[[int, int], None] | None = None,
 ) -> Simulated:
     """Play every ``every``-th finished regular season game from ``first`` to ``last`` ``sims``
-    times at stage 2, each from what was known at the run's cutoff, and set the simulated games
-    against the real ones. With ``events`` each game is played again with each of the game's
-    events switched off in turn, to say what each does to the minutes and the rotations, and with
-    ``switches`` only with those of ``SWITCHES``; either way the backward pass scores each against
-    everything in. The closing lines the pricer read (``swish.backtest.market``) are priced from
-    each stage's simulated games for the gate, by ``pricer``'s settings or the defaults.
-    ``progress`` is told how many games are done, of how many.
+    times at ``stage``, 2 or 3, each from what was known at the run's cutoff, and set the simulated
+    games against the real ones. The gate sets stage 2 against stage 1's lines and simulated games,
+    and stage 3 against stage 2's games of the same context.
+
+    With ``events`` each game is played again with each of the game's events switched off in turn, to
+    say what each does to the minutes and the rotations, and with ``switches`` only with those of
+    ``SWITCHES``; either way the backward pass scores each against everything in. The closing lines
+    the pricer read (``swish.backtest.market``) are priced from both stages' simulated games for the
+    gate, by ``pricer``'s settings or the defaults. ``progress`` is told how many games are done, of
+    how many.
 
     Raises BacktestError if the dates reach into the holdout season without ``holdout``, or the
     season before a game's has no games to count the league's rates from.
@@ -873,7 +898,7 @@ def walk_simulator(
     )
     for game_date, game_id, tip_at, season in chosen:
         by_date[game_date][cutoff_of(run, game_date, tip_at)].append((game_id, int(season)))
-    simulated = Simulated(run, sims=sims)
+    simulated = Simulated(run, stage=stage, sims=sims)
     leagues: dict[int, LeagueRates] = {}
     plans: dict[str, tuple[np.ndarray, list[int]] | None] = {}
     boxes: dict[str, list[tuple]] = defaultdict(list)
@@ -884,6 +909,7 @@ def walk_simulator(
     # reference, which learns each date's before the date is scored.
     history: list[tuple] = []
     closing: dict[str, list[Closing]] = {}
+    by_period: defaultdict[str, dict[bool, Sequence[int]]] = defaultdict(dict)
     if chosen:
         named = [[game_id for _, game_id, _, _ in chosen]]
         closing = closing_markets(db, named[0], pricer or PricerSettings())
@@ -891,6 +917,8 @@ def walk_simulator(
             lines[row[0]].append(row)
         for game_id, team_id, count in db.execute(queries.FOULED_OUT, named).fetchall():
             fouled_out[game_id][int(team_id)] = int(count)
+        for game_id, is_home, points in db.execute(queries.PERIOD_POINTS, named).fetchall():
+            by_period[game_id][bool(is_home)] = points
         walked = {int(season) for *_, season in chosen}
         history = db.execute(
             queries.SEASONS_PLAYED, [sorted(walked | {one - 1 for one in walked})]
@@ -900,9 +928,13 @@ def walk_simulator(
     # The backward pass places its ranges with numbers of its own, so the rest of the walk is the
     # same with it or without.
     backward_random = np.random.default_rng(config.base_seed + 1)
+    fourth_random = np.random.default_rng(config.base_seed + 2)
     flips = (
-        [event for event in event_words(config) if switches is None or event in switches] if events else []
+        [event for event in event_words(config, stage) if switches is None or event in switches]
+        if events
+        else []
     )
+    settings = RunSettings(stage=stage, sims=sims, traced=traced, run_type=BACKTEST)
     fits: dict[Hashable, Any] = {}
     done = 0
     for game_date in sorted(by_date):
@@ -925,15 +957,21 @@ def walk_simulator(
                             leagues[season - 1] = count_rates(db, season - 1)
                         except SwishError as error:
                             raise BacktestError(
-                                f"Stage 2 reads the league's rates of the season before a game's. {error}"
+                                f"Stage {stage} reads the league's rates of the season before a game's. "
+                                f"{error}"
                             ) from None
                     try:
-                        context = context_from(known, registry, game_id, stage=2)
-                        made = simulate(
-                            context,
-                            RunSettings(stage=2, sims=sims, traced=traced, run_type=BACKTEST),
-                            config,
-                            league=leagues[season - 1],
+                        context = context_from(known, registry, game_id, stage=stage)
+                        made = simulate(context, settings, config, league=leagues[season - 1])
+                        second = (
+                            simulate(
+                                context,
+                                RunSettings(stage=2, sims=sims, run_type=BACKTEST),
+                                stage_2_settings(config),
+                                league=leagues[season - 1],
+                            ).simulations
+                            if stage == 3
+                            else None
                         )
                     except SwishError as error:
                         reason = type(error).__name__
@@ -960,16 +998,26 @@ def walk_simulator(
                         (scores.margin, scores.total) if scores is not None else None,
                         random,
                     )
-                    # Stage 1's simulated games of the same context, for the CRPS of its ranges.
-                    try:
-                        baseline = simulate(
-                            context, RunSettings(stage=1, sims=sims, run_type=BACKTEST), config
-                        ).simulations
-                    except SwishError:
-                        baseline = None
-                    gated(simulated.gate, game_date, season, context, made.simulations, baseline,
-                          lines.get(game_id, []), boxes.get(game_id, []),
-                          closing.get(game_id, []))  # fmt: skip
+                    fourth = fourth_of(
+                        by_period.get(game_id, {}),
+                        scores.margin if scores is not None else None,
+                        float(fourth_random.random()),
+                    )
+                    if second is not None:
+                        gated_on_stage_2(simulated.gate, game_date, season, made.simulations, second,
+                                         lines.get(game_id, []), boxes.get(game_id, []),
+                                         closing.get(game_id, []), fourth)  # fmt: skip
+                    else:
+                        # Stage 1's simulated games of the same context, for the CRPS of its ranges.
+                        try:
+                            baseline = simulate(
+                                context, RunSettings(stage=1, sims=sims, run_type=BACKTEST), config
+                            ).simulations
+                        except SwishError:
+                            baseline = None
+                        gated(simulated.gate, game_date, season, context, made.simulations, baseline,
+                              lines.get(game_id, []), boxes.get(game_id, []),
+                              closing.get(game_id, []))  # fmt: skip
                     written = made.record.checks.get("reconciliation")
                     if isinstance(written, dict):
                         forecasts = reconciled_row(game_date, written, boxes.get(game_id, []))
@@ -985,7 +1033,6 @@ def walk_simulator(
                     both = (real[True] - real[False], real[True] + real[False]) if len(real) == 2 else None
                     if both is not None:
                         simulated.ranged[ALL_IN].append(ranged_of(made.simulations, *both, random))
-                    settings = RunSettings(stage=2, sims=sims, traced=traced, run_type=BACKTEST)
                     if flips:
                         covered(simulated, ALL_IN, season, made.simulations, lines.get(game_id, []),
                                 backward_random)  # fmt: skip
@@ -1002,6 +1049,7 @@ def walk_simulator(
                             without.simulations,
                             lines.get(game_id, []),
                             boxes.get(game_id, []),
+                            fourth,
                         )
                         covered(simulated, event, season, without.simulations, lines.get(game_id, []),
                                 backward_random)  # fmt: skip
@@ -1040,12 +1088,13 @@ def backward_scored(
     without: Simulations,
     results: Sequence[tuple],
     box: Sequence[tuple],
+    fourth: Fourth | None = None,
 ) -> None:
     """Add one game to a switch's backward pass: by the gate's scores, the losses of the simulated
     games with everything in (``sims``), as the new version, and of the same game played with the
     switch flipped (``without``), as the old. Each player who played is scored where both had him
     enter enough of their simulated games, on the absolute miss of his average and the CRPS of his
-    range, and the game on its margin and total."""
+    range, and the game on its margin and total, and on its fourth quarter where ``fourth`` has it."""
     mine, theirs = drawn_of(sims), drawn_of(without)
     for _game_id, team_id, player_id, played, *counts in results:
         key = (int(team_id), int(player_id))
@@ -1070,6 +1119,38 @@ def backward_scored(
                 day, abs(float(first.mean()) - value), abs(float(second.mean()) - value)
             )
             rows.ranged[name].add_losses(day, crps(first, value), crps(second, value))
+    if fourth is not None:
+        add_fourth(rows.fourths, day, sims, without, fourth)
+
+
+def gated_on_stage_2(
+    rows: GateRows,
+    day: date,
+    season: int,
+    sims: Simulations,
+    second: Simulations,
+    results: Sequence[tuple],
+    box: Sequence[tuple],
+    closing: Sequence[Closing] = (),
+    fourth: Fourth | None = None,
+) -> None:
+    """Add one game to what the stage 3 gate scores: stage 3's simulated games (``sims``) against
+    stage 2's of the same context (``second``), as ``backward_scored`` sets two versions of a game
+    against each other, each player's double-double and triple-double chances, and each closing line
+    priced from both."""
+    backward_scored(rows, day, sims, second, results, box, fourth)
+    add_game(rows, day, season, (), {}, milestone_chances(sims), results, None)
+    if closing:
+        points = {bool(is_home): float(line[0] or 0) for _, _, is_home, _, *line in box}
+        add_closing(
+            rows,
+            day,
+            closing,
+            Model(sims),
+            Model(second),
+            real_lines(results),
+            (points[True] - points[False], points[True] + points[False]) if len(points) == 2 else None,
+        )
 
 
 def covered(

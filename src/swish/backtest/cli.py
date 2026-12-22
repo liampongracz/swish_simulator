@@ -123,14 +123,15 @@ from swish.backtest.flow import PACE as FLOW_PACE
 from swish.backtest.flow import PART_OF as FLOW_PART_OF
 from swish.backtest.flow import SCORED as FLOW_SCORED
 from swish.backtest.flow import Flowed, flow_settings, walk_flow
+from swish.backtest.fourth_quarter import CLOSE, CLOSE_AFTER_THREE, EVEN, EVEN_BEFORE, EVERY_GAME
 from swish.backtest.game_state import CLOCKS, MARGIN_WORDS, game_state_registry, walk_game_state
 from swish.backtest.gate import (
+    BEFORE_CLOSE,
     FAILED,
     INCOMPLETE,
+    NEW_CLOSE,
     NO_WORSE_MARGIN,
     PASSED,
-    STAGE_1_CLOSE,
-    STAGE_2_CLOSE,
     Gate,
     gate_of,
 )
@@ -219,6 +220,7 @@ from swish.backtest.scoring import (
     compare_by_date,
     compare_sums,
     counts_missing,
+    in_middle,
     log_loss,
     mean,
     signed_error,
@@ -240,7 +242,6 @@ from swish.backtest.simulator import (
     Simulated,
     event_words,
     figures_of,
-    in_middle,
     joined,
     nights_asked,
     pieces_of,
@@ -252,6 +253,7 @@ from swish.backtest.simulator import (
 from swish.backtest.sizes import BANDS as SIZE_BANDS
 from swish.backtest.sizes import FEATURES as SIZE_FEATURES
 from swish.backtest.sizes import SIZES, Rebounded, sizes_registry, walk_sizes, walk_sizes_each
+from swish.backtest.stage3_gate import BETTER, Stage3Gate, stage3_gate_of
 from swish.backtest.starters import (
     FIVE,
     fives,
@@ -327,7 +329,7 @@ from swish.models.draws import ZONES
 from swish.models.rotation import STEPS_A_MINUTE
 from swish.models.shares import BLOCK_ZONES
 from swish.pricer.store import market_data, pricer_version
-from swish.simulator.record import STAGE2_SWITCHES as SWITCHES
+from swish.simulator.record import FEATURE_SWITCHES, STAGE2_SWITCHES, STAGE3_LAYERS
 
 app = typer.Typer(
     help="The backtest: past dates projected one at a time, each from what was known then, and scored.",
@@ -3966,22 +3968,28 @@ def stage_2_command(
         raise typer.Exit(1)
 
 
-def _switches_of(switch: str | None, events: bool, config: SimulatorSettings) -> list[str] | None:
+def _switches_of(
+    switch: str | None, events: bool, config: SimulatorSettings, stage: int = 2
+) -> list[str] | None:
     """The switches --switch names, as the season check plays them: once each and in its own order,
     so the same ones named in another order are the same run. None plays every one."""
     if switch is None:
         return None
+    offered = (*STAGE2_SWITCHES, *((*FEATURE_SWITCHES, *STAGE3_LAYERS) if stage == 3 else ()))
     named = {one.strip() for one in switch.split(",") if one.strip()}
-    if not named or not named <= set(SWITCHES):
-        raise BacktestError(f"--switch names some of {', '.join(SWITCHES)}, and {switch!r} was given.")
+    if not named or not named <= set(offered):
+        raise BacktestError(
+            f"--switch names some of {', '.join(offered)} at stage {stage}, and {switch!r} was given."
+        )
     if not events:
         raise BacktestError("--switch plays the games again with each switched, and --no-events says not to.")
-    played = [one for one in event_words(config) if one in named]
-    # The nights are played only where the settings draw any.
+    played = [one for one in event_words(config, stage) if one in named]
+    # The nights are played only where the settings draw any, and a layer only where the loop has it.
     idle = sorted(named - set(played))
     if idle:
         raise BacktestError(
-            f"--switch names {', '.join(idle)}, which the settings leave off, so there is nothing to switch."
+            f"--switch names {', '.join(idle)}, which the settings or the loop leave off, so there is "
+            "nothing to switch."
         )
     return played
 
@@ -4041,30 +4049,45 @@ def _walk_stretch(paths: Paths, first: date, last: date, asked: dict[str, Any]) 
     with read_copy(paths) as db:
         walked = walk_simulator(
             db, first, last, asked["run"], asked["registry"], asked["config"],
-            sims=asked["sims"], traced=asked["traced"], every=asked["every"], holdout=asked["holdout"],
-            events=asked["events"], switches=asked["switches"], pricer=asked["pricer"],
+            stage=asked["stage"], sims=asked["sims"], traced=asked["traced"], every=asked["every"],
+            holdout=asked["holdout"], events=asked["events"], switches=asked["switches"],
+            pricer=asked["pricer"],
         )  # fmt: skip
     return portable(walked)
 
 
 def _gate(walked: Simulated) -> None:
-    """The stage 2 gate, and the double-doubles and triple-doubles."""
+    """The stage's gate, and the double-doubles and triple-doubles."""
     coverage = {"minutes": tuple(walked.minutes_coverage)} | {
         stat: tuple(counts) for stat, counts in walked.coverage.items()
     }
     for name in ("margin", "total"):
         inside = [in_middle(getattr(one, f"{name}_at")) for one in walked.ranged[ALL_IN]]
         coverage[name] = (sum(one[0] for one in inside), sum(one[1] for one in inside), len(inside))
-    gate = gate_of(walked.gate, {name: (one[0], one[1], one[2]) for name, one in coverage.items()})
+    counts = {name: (one[0], one[1], one[2]) for name, one in coverage.items()}
+    gate = stage3_gate_of(walked.gate, counts) if walked.stage == 3 else gate_of(walked.gate, counts)
     typer.echo("")
-    typer.echo(
-        "The stage 2 gate: stage 2, its players anchored to stage 1's lines, is no worse than stage 1\n"
-        "on each absolute miss and each CRPS of minutes, statistics, margins and totals, and on the log\n"
-        "loss of the props at the closing line (worse by no more than "
-        f"{NO_WORSE_MARGIN:.0%} of stage 1's in\n"
-        "95% of resamples of the dates), and its ranges hold within 3 points of 50% and 80%. Lower is\n"
-        "better."
-    )
+    if walked.stage == 3:
+        typer.echo(
+            "The stage 3 gate: stage 3 beats stage 2, played on the same games with its own settings, on\n"
+            "the CRPS of the totals and on the CRPS and the absolute miss of the points in the fourth\n"
+            f"quarters of games within {CLOSE_AFTER_THREE} after the third (each lower in {BETTER:.0%} of "
+            "resamples of the dates).\n"
+            "It is no worse on each absolute miss and each CRPS of minutes, statistics and margins, on the\n"
+            "absolute miss of the totals and on the log loss of the props at the closing line (worse by no\n"
+            f"more than {NO_WORSE_MARGIN:.0%} of stage 2's in 95% of the resamples), and its ranges hold "
+            "within 3 points\n"
+            "of 50% and 80%. Lower is better."
+        )
+    else:
+        typer.echo(
+            "The stage 2 gate: stage 2, its players anchored to stage 1's lines, is no worse than stage 1\n"
+            "on each absolute miss and each CRPS of minutes, statistics, margins and totals, and on the log\n"
+            "loss of the props at the closing line (worse by no more than "
+            f"{NO_WORSE_MARGIN:.0%} of stage 1's in\n"
+            "95% of resamples of the dates), and its ranges hold within 3 points of 50% and 80%. Lower is\n"
+            "better."
+        )
     for verdict in gate.verdicts:
         mark = {True: "pass", False: "FAIL", None: "--"}[verdict.passed]
         typer.echo(f"  {mark:<6}{verdict.what:<44}{verdict.shown}")
@@ -4074,7 +4097,9 @@ def _gate(walked: Simulated) -> None:
         INCOMPLETE: "passes everything it scored, and is incomplete: a verdict above wasn't scored",
     }
     typer.echo(f"  The gate {said[gate.status]} on these games.")
-    _closing_lines(gate)
+    if isinstance(gate, Stage3Gate):
+        _fourths(gate)
+    _closing_lines(gate, walked.stage)
     for name, scored in gate.milestones.items():
         words = name.replace("_", "-")
         typer.echo("")
@@ -4094,7 +4119,38 @@ def _gate(walked: Simulated) -> None:
             typer.echo(f"  {low:>13.0%}{rows:>10,}{expected:>10.1%}{happened:>10.1%}")
 
 
-def _closing_lines(gate: Gate) -> None:
+def _fourths(gate: Stage3Gate) -> None:
+    """The fourth quarters of each set of games, stage 3's simulated games against stage 2's."""
+    if not gate.fourths:
+        return
+    typer.echo("")
+    typer.echo(
+        "The points both teams score in the fourth quarter, stage 3 against stage 2. In the games close\n"
+        "after the third, each is scored on its simulated games that were as close; in the rest, on them\n"
+        "all. Only the first set is held by the gate."
+    )
+    words = {
+        CLOSE: f"within {CLOSE_AFTER_THREE} after the third",
+        EVEN: f"stage 1's margin {EVEN_BEFORE:.0f} or less",
+        EVERY_GAME: "every game",
+    }
+    for name, one in gate.fourths.items():
+        typer.echo(f"  {words[name]}: {one.games:,} games, {one.real:.1f} points real")
+        for shown, compared in (("CRPS", one.ranged), ("absolute miss", one.miss)):
+            typer.echo(
+                f"    {shown:<15}{compared.new:.3f} against {compared.old:.3f}, {compared.difference:+.3f} "
+                f"({compared.low:+.3f} to {compared.high:+.3f}), better in {compared.wins:.1%}"
+            )
+        typer.echo(
+            f"    {'average':<15}{one.new:.1f} against {one.old:.1f}\n"
+            f"    {'middle 50, 80':<15}{one.new_inside[0]:.1%}, {one.new_inside[1]:.1%} against "
+            f"{one.old_inside[0]:.1%}, {one.old_inside[1]:.1%}"
+        )
+        if gate.left_out.get(name):
+            typer.echo(f"    {gate.left_out[name]:,} more had too few simulated games as close to score.")
+
+
+def _closing_lines(gate: Gate, stage: int) -> None:
     """The props against the closing line, and the market weight test of each market."""
     typer.echo("")
     if not gate.closing:
@@ -4108,7 +4164,7 @@ def _closing_lines(gate: Gate) -> None:
             "the closing line's own, on the same props of players who played. Below zero the model was the\n"
             "better forecaster, which is rare and isn't needed for an edge."
         )
-        for name, words in ((STAGE_2_CLOSE, "stage 2"), (STAGE_1_CLOSE, "stage 1")):
+        for name, words in ((NEW_CLOSE, f"stage {stage}"), (BEFORE_CLOSE, f"stage {stage - 1}")):
             compared = gate.closing.get(name)
             if compared is not None:
                 typer.echo(
@@ -4120,9 +4176,9 @@ def _closing_lines(gate: Gate) -> None:
     typer.echo("")
     typer.echo(
         "The market weight test: by market, the results fitted on the closing line's log odds and stage\n"
-        "2's together. A model weight whose middle 90% over resamples of the dates is above zero says\n"
-        "the model knows something the market doesn't. The blend is the weight on the model, from 0 to\n"
-        "1, with the lowest log loss: what config/pricer.toml's [blend] takes once it is trusted."
+        f"{stage}'s together. A model weight whose middle 90% over resamples of the dates is above zero "
+        "says\nthe model knows something the market doesn't. The blend is the weight on the model, from 0 "
+        "to\n1, with the lowest log loss: what config/pricer.toml's [blend] takes once it is trusted."
     )
     typer.echo(
         f"  {'':<34}{'Lines':>8}{'Pushes':>8}{'Model':>8}{'Market':>8}{'Market w':>10}{'Model w':>9}"
@@ -4139,8 +4195,9 @@ def _closing_lines(gate: Gate) -> None:
     if gate.thin:
         thin = ", ".join(f"{count:,} {market_key}" for market_key, count in gate.thin.items())
         typer.echo(
-            "  Thin closes, fewer than 3 books posting both sides, left out above and scored only stage 2\n"
-            f"  against stage 1: {thin}."
+            "  Thin closes, fewer than 3 books posting both sides, left out above and scored only stage "
+            f"{stage}\n"
+            f"  against stage {stage - 1}: {thin}."
         )
 
 
@@ -4202,6 +4259,12 @@ def _backward(walked: Simulated, words_of: dict[str, str]) -> None:
                 )
             crps_cell = _backward_cell(rows.ranged[name], places)
             typer.echo(f"    {name:<11}{_backward_cell(miss, places):<46}{crps_cell:<46}{ranges}")
+        for name, shown in ((CLOSE, "close 4th"), (EVERY_GAME, "every 4th")):
+            fourth = rows.fourths.sets[name]
+            if fourth.games:
+                typer.echo(
+                    f"    {shown:<11}{_backward_cell(fourth.miss, 3):<46}{_backward_cell(fourth.ranged, 3)}"
+                )
 
 
 def _inside(inside: int, of: int) -> str:
@@ -4372,16 +4435,19 @@ def simulator_command(
         str | None,
         typer.Option(
             help="Play each game again only with these switched, comma-separated, of: "
-            + ", ".join(SWITCHES)
+            + ", ".join(STAGE2_SWITCHES)
+            + ". With --stage 3 also: "
+            + ", ".join((*FEATURE_SWITCHES, *STAGE3_LAYERS))
             + "."
         ),
     ] = None,
+    stage: Annotated[int, typer.Option(help="The stage each game is played at, 2 or 3.")] = 2,
 ) -> None:
-    """Play each game at stage 2 and set the simulated games against the real ones.
+    """Play each game at stage 2 or 3 and set the simulated games against the real ones.
 
     These are the checks of the simulator's steps S3 and S4. For each finished regular season game
     from --from to --to with its play-by-play loaded, the game's context at the run's cutoff is
-    built for stage 2 and the game is played --sims times with everything drawn: who is in
+    built for the stage and the game is played --sims times with everything drawn: who is in
     uniform, the rotation and every chance, from the players' own rates. What no model of a
     player gives, such as the lengths of a chance, is the league's of the season before.
 
@@ -4408,6 +4474,11 @@ def simulator_command(
     prints each forecast's miss of what happened, where the runs landed against their targets and
     the weights the games ask for.
 
+    With --stage 3 each game is played at stage 3, and again at stage 2 with stage 2's own weights
+    and nights. The gate is then stage 3's: better than stage 2 on the totals and on the fourth
+    quarters of games within 8 points after the third, and no worse on the rest. The backward pass
+    can switch stage 3's layers too, and the features of a chance stage 2 kept on one season.
+
     The margin and the total of each game are set against the simulated ones: how far what
     happened fell from the simulated average, each game's own simulated spread, and the share of
     what happened inside the middle 50 and 80 percent of the simulated games.
@@ -4428,6 +4499,8 @@ def simulator_command(
     start, end = _day(first, "--from"), _day(last, "--to")
     if sims < 1 or every < 1 or traced < 0 or pilot < 1 or workers < 1:
         raise BacktestError("--sims, --every, --pilot and --workers are 1 or more, and --traced 0 or more.")
+    if stage not in (2, 3):
+        raise BacktestError("--stage is 2 or 3.")
     registry = read_registry(runtime.settings.features)
     weights = {"rate_weight": rate_weight, "pace_weight": pace_weight}
     if any(weight is not None and not 0 <= weight <= 1 for weight in weights.values()):
@@ -4435,7 +4508,7 @@ def simulator_command(
     config_used = runtime.settings.simulator.model_copy(
         update={"reconcile_sims": pilot, **{name: one for name, one in weights.items() if one is not None}}
     )
-    switches = _switches_of(switch, events, config_used)
+    switches = _switches_of(switch, events, config_used, stage)
 
     def progress(done: int, of: int) -> None:
         if done % 50 == 0 or done == of:
@@ -4445,15 +4518,15 @@ def simulator_command(
         with read_copy(runtime.paths) as db:
             walked = walk_simulator(
                 db, start, end, _run(run), registry, config_used,
-                sims=sims, traced=min(traced, sims), every=every, holdout=holdout, events=events,
-                switches=switches, pricer=runtime.settings.pricer, progress=progress,
+                stage=stage, sims=sims, traced=min(traced, sims), every=every, holdout=holdout,
+                events=events, switches=switches, pricer=runtime.settings.pricer, progress=progress,
             )  # fmt: skip
     else:
         began = time.perf_counter()
         with read_copy(runtime.paths) as db:
             pieces = pieces_of(db, start, end, workers, every, holdout=holdout)
         settings_of = {
-            "run": _run(run), "registry": registry, "config": config_used, "sims": sims,
+            "run": _run(run), "registry": registry, "config": config_used, "stage": stage, "sims": sims,
             "traced": min(traced, sims), "every": every, "holdout": holdout, "events": events,
             "switches": switches, "pricer": runtime.settings.pricer,
         }  # fmt: skip
@@ -4483,7 +4556,8 @@ def simulator_command(
         walked.seconds = time.perf_counter() - began
     typer.echo(
         f"Played {walked.games:,} games on {walked.dates:,} dates, {start} to {end}, {walked.sims:,} times "
-        f"each at stage 2, from what was known at the {walked.run} run, in {walked.seconds / 60:.1f} minutes."
+        f"each at stage {stage}, from what was known at the {walked.run} run, in "
+        f"{walked.seconds / 60:.1f} minutes."
     )
     for reason, count in walked.skipped.items():
         typer.echo(f"  {count:,} couldn't be played ({reason}). The first: {walked.first_skip[reason]}")
@@ -4537,7 +4611,7 @@ def simulator_command(
         if real and drawn:
             templates = f"{np.mean(alone):>11.2f}" if alone else f"{'':>11}"
             typer.echo(f"  {words:<58}{np.mean(real):>9.2f}{templates}{np.mean(drawn):>11.2f}")
-    words_of = event_words(config_used)
+    words_of = event_words(config_used, stage)
     if any(walked.without_minutes[event] for event in words_of):
         typer.echo("")
         typer.echo(
@@ -4670,8 +4744,9 @@ def simulator_command(
             f"  {asked.simulated_together:.1f}, which asks for a game's night of {asked.game_night:.2f} "
             "points for each 100 possessions, shared by both teams."
         )
+    table = "team-games" if stage == 2 else f"team-games-stage-{stage}"
     file = runtime.paths.writable(
-        runtime.paths.backtests / "simulator" / f"team-games-{start}-to-{end}-{walked.run}.csv"
+        runtime.paths.backtests / "simulator" / f"{table}-{start}-to-{end}-{walked.run}.csv"
     )
     write_team_games(walked, file)
     typer.echo("")
