@@ -208,6 +208,11 @@ def test_a_replay_of_dates_with_no_game_plays_none(paths: Paths) -> None:
     assert "No side had a price on offer, so there is no bet to score." in shown
     few = run("backtest", "edges", *dates, "--sims", "500", "--run", "pre_tip,morning", "--no-record", code=1)
     assert "at the morning, pre_tip cutoffs, 500 times each" in few and "flagged from 3.0% above" in few
+    third = run("backtest", "edges", *dates, "--stage", "3", "--no-record", code=1)
+    assert "2,000 times each at stage 3" in third
+    assert "--stage is 2 or 3, and 1 was asked for" in run(
+        "backtest", "edges", *dates, "--stage", "1", code=1
+    )
     # With workers the dates are cut into pieces, and no game makes no piece.
     assert "Replayed 0 games on 0 dates" in run(
         "backtest", "edges", *dates, "--workers", "2", "--no-record", code=1
@@ -240,8 +245,9 @@ def test_a_replay_refuses_dates_that_reach_into_the_season_held_back() -> None:
         )  # fmt: skip
 
 
+@pytest.mark.parametrize("stage", edges.STAGES)
 def test_a_game_is_replayed_at_each_cutoff_and_its_priced_sides_scored(
-    paths: Paths, monkeypatch: pytest.MonkeyPatch
+    paths: Paths, monkeypatch: pytest.MonkeyPatch, stage: int
 ) -> None:
     # A game of 2024-25 that tipped at 7:30 PM Eastern: the home team won 110 to 100, and four of
     # its players have a line in the box score.
@@ -281,12 +287,15 @@ def test_a_game_is_replayed_at_each_cutoff_and_its_priced_sides_scored(
     # is the cutoffs, the snapshots and the scoring.
     built: list[tuple[str, datetime]] = []
 
+    asked = stage
+
     def context_from(known: Any, registry: Any, game_id: str, *, stage: int) -> Any:
+        assert stage == asked
         built.append((game_id, known.cutoff))
         return SimpleNamespace(game_id=game_id, cutoff=known.cutoff)
 
     def simulate(context: Any, settings: Any, config: Any, *, league: Any) -> Run:
-        assert (settings.stage, settings.sims, settings.run_type) == (2, 400, "backtest")
+        assert (settings.stage, settings.sims, settings.run_type) == (stage, 400, "backtest")
         record = replace(
             record_of(sims, settings.cutoff_label, "backtest"),
             run_id=f"{context.game_id}_{settings.cutoff_label}",
@@ -302,7 +311,7 @@ def test_a_game_is_replayed_at_each_cutoff_and_its_priced_sides_scored(
     with visit(paths) as db:
         replayed = walk_edges(
             db, day, day, ("morning", "afternoon", "pre_tip"), read_registry(repo_registry()), SIMULATOR,
-            CONFIG, Around([]), sims=400, progress=lambda done, of: told.append((done, of)),
+            CONFIG, Around([]), stage=stage, sims=400, progress=lambda done, of: told.append((done, of)),
         )  # fmt: skip
         nothing_written = db.execute("SELECT count(*) FROM output.projection_runs").fetchall()
 
@@ -312,7 +321,8 @@ def test_a_game_is_replayed_at_each_cutoff_and_its_priced_sides_scored(
         (GAME_ID, eastern(day, 17)),
         (GAME_ID, eastern(day, 19, 15)),
     ]
-    assert (replayed.games, replayed.dates, told) == (1, 1, [(1, 3), (2, 3), (3, 3)])
+    assert (replayed.stage, replayed.games, replayed.dates) == (stage, 1, 1)
+    assert told == [(1, 3), (2, 3), (3, 3)]
     assert replayed.played == Counter(morning=1, afternoon=1, pre_tip=1) and not replayed.failed
     # The afternoon run has no pull to decide its flags, so it has no bet.
     assert replayed.priced == Counter(

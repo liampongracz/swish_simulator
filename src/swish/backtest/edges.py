@@ -1,5 +1,5 @@
-"""Past seasons replayed at the three cutoffs: stage 2 and the pricer, and every priced side scored
-as a bet against the close and against what happened.
+"""Past seasons replayed at the three cutoffs: the simulator, at stage 2 or 3, and the pricer, with every
+priced side scored as a bet against the close and against what happened.
 
 The design is in the Backtest and scoring tab, under "Cutoff times" and "Scoring against the
 market". What was chosen is in docs/decisions/2026-12-20-closing-line-value.md.
@@ -7,7 +7,7 @@ market". What was chosen is in docs/decisions/2026-12-20-closing-line-value.md.
 ``walk_edges`` walks the dates as every backtest does. For each game and each of the morning,
 afternoon and pre-tip runs asked for:
 
-1. The game's context is built for stage 2 from what was known at the run's cutoff
+1. The game's context is built for the stage from what was known at the run's cutoff
    (``swish.common.runs.cutoff_of``, the instants the live runs are made at) and the game is played
    ``sims`` times, as ``swish backtest simulator`` plays it.
 2. The pricer sets the simulated games beside the snapshots that decide the run's flags
@@ -53,7 +53,10 @@ from swish.simulator.league import count_rates
 from swish.simulator.rates import LeagueRates
 from swish.simulator.record import BACKTEST
 
-__all__ = ["Replayed", "check_dates", "joined_replays", "walk_edges"]
+__all__ = ["STAGES", "Replayed", "check_dates", "joined_replays", "walk_edges"]
+
+# The stages a replay can be played at. Stage 1 has no props, so it has no bets worth a replay.
+STAGES = (2, 3)
 
 
 @dataclass
@@ -65,10 +68,11 @@ class Replayed:
     price for, by cutoff. ``unconfirmed`` counts the pre-tip runs priced with fewer than two
     teams' starters confirmed by the cutoff, whose flags the pricer holds back. ``skipped`` counts
     the games that couldn't be played, by the reason, with the first of each. ``table`` has the
-    bets."""
+    bets, and ``stage`` is the stage the games were played at."""
 
     runs: tuple[str, ...]
     sims: int
+    stage: int = 2
     games: int = 0
     dates: int = 0
     seconds: float = 0.0
@@ -86,7 +90,7 @@ class Replayed:
 def joined_replays(parts: Sequence[Replayed]) -> Replayed:
     """Replays of dates apart, as one: what each counted, added up, and their bets, laid end to
     end. The time is the longest's, as the walks ran side by side."""
-    whole = Replayed(parts[0].runs, parts[0].sims)
+    whole = Replayed(parts[0].runs, parts[0].sims, parts[0].stage)
     for part in parts:
         whole.games += part.games
         whole.dates += part.dates
@@ -154,21 +158,24 @@ def walk_edges(
     pricer: PricerSettings,
     around: Around,
     *,
+    stage: int = 2,
     sims: int = 2000,
     every: int = 1,
     holdout: bool = False,
     progress: Callable[[int, int], None] | None = None,
 ) -> Replayed:
-    """Play every ``every``-th finished regular season game from ``first`` to ``last`` at stage 2
+    """Play every ``every``-th finished regular season game from ``first`` to ``last`` at ``stage``
     at each of ``runs``, price each run against the snapshots that decide its flags, and score
     every priced side as a bet. ``around`` is how results have fallen around closing lines
     (``swish.backtest.clv.read_around``), which a bet whose line has moved by the close is scored
     with. ``progress`` is told how many runs are done, of how many.
 
-    Raises BacktestError for a run there isn't, if the dates reach into the holdout season
-    without ``holdout``, or the season before a game's has no games to count the league's rates
-    from.
+    Raises BacktestError for a run or a stage there isn't, if the dates reach into the holdout
+    season without ``holdout``, or the season before a game's has no games to count the league's
+    rates from.
     """
+    if stage not in STAGES:
+        raise BacktestError(f"A replay is played at stage 2 or 3, and {stage} was asked for.")
     unknown = [run for run in runs if run not in RUNS]
     if unknown or not runs:
         raise BacktestError(
@@ -178,7 +185,7 @@ def walk_edges(
     found = db.execute(queries.SIMULATED_GAMES, [first, last]).fetchall()
     hold_back(found, first, last, holdout)
     chosen = found[::every]
-    replayed = Replayed(tuple(runs), sims)
+    replayed = Replayed(tuple(runs), sims, stage)
     data = market_data(db)
     markets: Mapping[str, Market] = data.markets
     kin = kin_of(markets)
@@ -207,13 +214,14 @@ def walk_edges(
                             leagues[season - 1] = count_rates(db, season - 1)
                         except SwishError as error:
                             raise BacktestError(
-                                f"Stage 2 reads the league's rates of the season before a game's. {error}"
+                                f"Stage {stage} reads the league's rates of the season before a game's. "
+                                f"{error}"
                             ) from None
                     try:
-                        context = context_from(known, registry, game_id, stage=2)
+                        context = context_from(known, registry, game_id, stage=stage)
                         made = simulate(
                             context,
-                            RunSettings(stage=2, sims=sims, run_type=BACKTEST, cutoff_label=run),
+                            RunSettings(stage=stage, sims=sims, run_type=BACKTEST, cutoff_label=run),
                             config,
                             league=leagues[season - 1],
                         )

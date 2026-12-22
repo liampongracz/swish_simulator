@@ -434,8 +434,9 @@ class RunsSettings(SettingsModel):
     """The run queue: the stage the live runs simulate at, and when a request is made, started and
     given up."""
 
-    # The stage every live run simulates at: 1 the baseline, 2 the stint simulator.
-    stage: Literal[1, 2] = 2
+    # The stage every live run simulates at: 1 the baseline, 2 the stint simulator, 3 the possession
+    # simulator.
+    stage: Literal[1, 2, 3] = 2
     # A change in what a game depends on asks for a run of the game if it tips within this many days.
     news_days: Annotated[int, Field(ge=0, le=7)] = 2
     # A scored run starts once the files pulled for its cutoff are read, and no later than this

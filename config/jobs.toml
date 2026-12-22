@@ -84,7 +84,8 @@ keep_news_days = 2
 # adds them and the run lane's projection_runs job works through them.
 #
 #   stage                  the stage every live run simulates at: 1 the baseline, 2 the stint
-#                          simulator
+#                          simulator, 3 the possession simulator. The daily update below builds the
+#                          features of the same stage, so the two change together
 #   news_days              a change in what a game depends on asks for a run of the game if it tips
 #                          within this many days
 #   start_within_minutes   a scored run starts once the files pulled for its cutoff are read, and no

@@ -108,6 +108,7 @@ from swish.backtest.draws import (
     with_rest,
     with_role_priors,
 )
+from swish.backtest.edges import STAGES as REPLAY_STAGES
 from swish.backtest.edges import Replayed, check_dates, joined_replays, walk_edges
 from swish.backtest.entry import (
     ALWAYS,
@@ -4778,7 +4779,7 @@ def _replay_stretch(paths: Paths, first: date, last: date, asked: dict[str, Any]
     with read_copy(paths) as db:
         return walk_edges(
             db, first, last, asked["runs"], asked["registry"], asked["config"], asked["pricer"], around,
-            sims=asked["sims"], every=asked["every"], holdout=asked["holdout"],
+            stage=asked["stage"], sims=asked["sims"], every=asked["every"], holdout=asked["holdout"],
         )  # fmt: skip
 
 
@@ -4811,11 +4812,12 @@ def edges_command(
             help="Write the run and its scores to output.backtest_runs and output.backtest_scores.",
         ),
     ] = True,
+    stage: Annotated[int, typer.Option(help="The stage each game is played at, 2 or 3.")] = 2,
 ) -> None:
-    """Replay stage 2 and the pricer at past cutoffs, and score every priced side as a bet.
+    """Replay the simulator and the pricer at past cutoffs, and score every priced side as a bet.
 
     For each finished regular season game from --from to --to, and each of the morning, afternoon
-    and pre-tip runs, the game is played --sims times at stage 2 from what was known at the run's
+    and pre-tip runs, the game is played --sims times at --stage from what was known at the run's
     cutoff, and the pricer sets it beside the odds snapshots that decide the run's flags: the pull
     made 15 minutes after a morning or afternoon cutoff, and the pull made for the pre-tip cutoff.
     Every side a bettable book had a price for is a bet at the best price, and is scored against
@@ -4852,6 +4854,8 @@ def edges_command(
     start, end = _day(first, "--from"), _day(last, "--to")
     if sims < 1 or every < 1 or pilot < 1 or workers < 1:
         raise BacktestError("--sims, --every, --pilot and --workers are 1 or more.")
+    if stage not in REPLAY_STAGES:
+        raise BacktestError(f"--stage is 2 or 3, and {stage} was asked for.")
     runs = _runs_of(run)
     registry = read_registry(runtime.settings.features)
     config_used = runtime.settings.simulator.model_copy(update={"reconcile_sims": pilot})
@@ -4874,7 +4878,7 @@ def edges_command(
         around = read_around(db, start - timedelta(days=1) if holdout else end, markets)
         if workers == 1:
             replayed = walk_edges(
-                db, start, end, runs, registry, config_used, pricer, around,
+                db, start, end, runs, registry, config_used, pricer, around, stage=stage,
                 sims=sims, every=every, holdout=holdout, progress=progress,
             )  # fmt: skip
         else:
@@ -4884,7 +4888,7 @@ def edges_command(
     if workers > 1:
         settings_of = {
             "run": ",".join(runs), "runs": runs, "registry": registry, "config": config_used,
-            "sims": sims, "every": every, "holdout": holdout, "pricer": pricer,
+            "stage": stage, "sims": sims, "every": every, "holdout": holdout, "pricer": pricer,
         }  # fmt: skip
         kept = _pieces_kept(settings_of, runtime, start, end, workers, under="edges")
         if kept is None:
@@ -4911,11 +4915,12 @@ def edges_command(
                         _keep_piece(kept, pieces[at], piece)
                     typer.echo(f"  {done} of {len(pieces)} pieces walked")
         walked = [part for _, part in sorted(parts.items()) if part is not None]
-        replayed = joined_replays(walked) if walked else Replayed(runs, sims)
+        replayed = joined_replays(walked) if walked else Replayed(runs, sims, stage)
         replayed.seconds = time.perf_counter() - began
     typer.echo(
         f"Replayed {replayed.games:,} games on {replayed.dates:,} dates, {start} to {end}, at the "
-        f"{', '.join(runs)} cutoffs, {sims:,} times each at stage 2, in {replayed.seconds / 60:.1f} minutes."
+        f"{', '.join(runs)} cutoffs, {sims:,} times each at stage {stage}, in "
+        f"{replayed.seconds / 60:.1f} minutes."
     )
     for reason, count in replayed.skipped.items():
         typer.echo(
@@ -4959,7 +4964,8 @@ def edges_command(
         typer.echo(line)
     folder = runtime.paths.writable(runtime.paths.backtests / "edges")
     folder.mkdir(parents=True, exist_ok=True)
-    file = folder / f"bets-{start}-to-{end}-{created:%Y%m%dT%H%M%S}.parquet"
+    at_stage = "" if stage == 2 else f"stage-{stage}-"
+    file = folder / f"bets-{at_stage}{start}-to-{end}-{created:%Y%m%dT%H%M%S}.parquet"
     write_bets(table, file)
     typer.echo("")
     typer.echo(f"Each bet is in {file}")
@@ -4971,15 +4977,20 @@ def edges_command(
                 BacktestRun(
                     backtest_run_id=backtest_run_id,
                     description=(
-                        "Stage 2 and the pricer replayed at past cutoffs, every priced side scored against "
-                        "the close and what happened."
+                        f"Stage {stage} and the pricer replayed at past cutoffs, every priced side scored "
+                        "against the close and what happened."
                     ),
                     start_date=start,
                     end_date=end,
                     split=HOLDOUT if holdout else DEVELOPMENT,
                     created_at=created,
                     cutoff_rule=", ".join(runs),
-                    layers={"stage": 2, "every": every, "pilot": pilot, "pricer": pricer_version(pricer)},
+                    layers={
+                        "stage": stage,
+                        "every": every,
+                        "pilot": pilot,
+                        "pricer": pricer_version(pricer),
+                    },
                     hypothesis=hypothesis,
                     feature_set_id=registry.feature_set_id,
                     n_sims=sims,
