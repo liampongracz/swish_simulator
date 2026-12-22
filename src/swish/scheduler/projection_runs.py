@@ -45,7 +45,7 @@ from swish.db import visit
 from swish.features import Context, read_registry, record_feature_set
 from swish.features.builder import live_context
 from swish.features.known import refit_day
-from swish.overrides import for_game
+from swish.overrides import MODEL_TYPES, for_game
 from swish.pricer.price import Priced, price_run
 from swish.pricer.store import read_run
 from swish.scheduler import queries, queue, refit, request_runs
@@ -268,8 +268,12 @@ def run_projections(
                         context = build(
                             db, paths, registry, request.game_id, request.cutoff_at, stage=rules.stage
                         )
+                        # A type no model reads yet can't be saved. One put in the table by hand would
+                        # change nothing in the run, so it isn't recorded and asks for no shadow.
                         applying = for_game(db, request.game_id, request.cutoff_at)
-                        override_ids = tuple(sorted(one.override_id for one in applying if one.affects_model))
+                        override_ids = tuple(
+                            sorted(one.override_id for one in applying if one.override_type in MODEL_TYPES)
+                        )
                         versions, stale = _stale_inputs(
                             runtime, db, registry.feature_set_id, request.cutoff_at
                         )

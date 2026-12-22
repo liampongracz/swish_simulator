@@ -12,7 +12,7 @@ import pytest
 from swish.common import Runtime, SwishError
 from swish.db import visit
 from swish.features import Context, Value
-from swish.overrides import OverrideInput, save_override, withdraw_override
+from swish.overrides import OverrideInput, for_game, save_override, withdraw_override
 from swish.pricer.model import Model
 from swish.pricer.price import price_run, update
 from swish.pricer.store import read_run
@@ -20,7 +20,7 @@ from swish.scheduler import projection_runs, queue
 from swish.simulator import files
 from swish.simulator.rates import stand_in
 from swish.simulator.record import RunRecord
-from tests.features.helpers import add_player, add_roster_spell, batch, eastern
+from tests.features.helpers import add_override, add_player, add_roster_spell, batch, eastern
 from tests.helpers import FakeClock
 from tests.pricer.helpers import MARKETS, US_BOOKS, two_sided, write_snapshot
 from tests.scheduler.run_helpers import EARLY, EARLY_TEAMS, StandIns, at, game_day, requests
@@ -142,6 +142,31 @@ def test_only_a_scored_run_with_an_override_that_changes_the_model_has_a_shadow(
     newest = records(runtime)[-1]
     assert (newest.run_type, newest.cutoff_label, newest.override_ids) == ("live", None, (entered,))
     assert len(records(runtime)) == 3
+
+
+def test_an_override_of_a_type_no_model_reads_is_in_no_runs_record_and_makes_no_shadow(
+    runtime: Runtime,
+) -> None:
+    """``save_override`` refuses one, so this is a row put in the table by hand. It would change nothing
+    in the run, and a shadow of the same run would be scored as if the override had been tried."""
+    clock = FakeClock(at(17, 1))
+    pieces = StandIns(clock)
+    for kind, value in (("starter", 1.0), ("usage_shift", -15.0)):
+        add_override(
+            runtime.paths,
+            at(9),
+            STAR,
+            value,
+            game_id=EARLY,
+            team_id=CELTICS,
+            kind=kind,
+            expires_at=at(19, 30),
+        )
+    with visit(runtime.paths) as db:
+        assert {one.override_type for one in for_game(db, EARLY, at(17))} == {"starter", "usage_shift"}
+    ask(runtime, EARLY, "afternoon", at(17))
+    assert work(runtime, clock, pieces).message == "1 made"
+    assert [(record.run_type, record.override_ids) for record in records(runtime)] == [("live", ())]
 
 
 def test_an_override_withdrawn_before_the_cutoff_leaves_no_shadow(runtime: Runtime) -> None:

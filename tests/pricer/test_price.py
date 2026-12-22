@@ -394,6 +394,39 @@ def test_a_scored_run_a_news_run_has_overtaken_is_still_priced_at_its_pricing_ti
     assert again.priced == []
 
 
+def test_a_pre_tip_run_a_news_run_has_overtaken_is_priced_by_the_pull_for_its_cutoff_read_late(
+    tmp_path: Path,
+) -> None:
+    """The pull made for a pre-tip run's cutoff is mostly read before the run is priced. Here it is read
+    after, and a news run was made in between. The shadow of the pre-tip run is priced by that pull
+    too, so the two can be scored side by side."""
+    paths = seeded_database(tmp_path)
+    sims = played(400)
+    scored = files.read_record(files.keep(paths, sims, record_of(sims, label="pre_tip")))
+    made = replace(record_of(sims, "pre_tip", "shadow"), run_id="shadow_test", base_run_id=scored.run_id)
+    shadow = files.read_record(files.keep(paths, sims, made))
+    after = CUTOFF + timedelta(minutes=5)
+    news = replace(
+        record_of(sims, label=None), run_id="news_test", cutoff_at=after, run_at=after + timedelta(minutes=1)
+    )
+    news = files.read_record(files.keep(paths, sims, news))
+    model = Model(sims)
+    with visit(paths) as db:
+        for record in (scored, shadow, news):
+            price_run(db, paths, MODEL_ALONE, sims, record, NOW)
+        write_snapshot(db, 1, lines_at(1, model), CUTOFF, label="pre_tip")
+        write_snapshot(db, 2, lines_at(2, model), CUTOFF + timedelta(minutes=10))
+        done = update(db, paths, MODEL_ALONE, CUTOFF - timedelta(days=1), NOW)
+        again = update(db, paths, MODEL_ALONE, CUTOFF - timedelta(days=1), NOW)
+    # The pre-tip run takes no stand-in, so the pull ten minutes on is the news run's alone.
+    assert {one.run_id: set(one.edges) for one in done.priced} == {
+        news.run_id: {2},
+        scored.run_id: {1},
+        shadow.run_id: {1},
+    }
+    assert again.priced == []
+
+
 def test_a_shadow_run_is_priced_when_the_pull_that_decides_its_scored_runs_flags_arrives(
     tmp_path: Path,
 ) -> None:
@@ -432,6 +465,32 @@ def test_a_shadow_run_is_priced_when_the_pull_that_decides_its_scored_runs_flags
         [row for row in edges_of(paths, run_id) if row[0] == 2] for run_id in (scored.run_id, "shadow_test")
     ]
     assert of_two[0] == of_two[1] != []
+
+
+def test_a_shadow_of_a_scored_run_that_was_made_again_is_priced_no_more(tmp_path: Path) -> None:
+    """A scored run made again by hand, with its overrides withdrawn, has no shadow of its own. The old
+    one's shadow is still the newest of its cutoff, and has nothing to be scored beside."""
+    paths = seeded_database(tmp_path)
+    sims = played(400)
+    first = files.read_record(files.keep(paths, sims, record_of(sims)))
+    made = replace(record_of(sims, run_type="shadow"), run_id="shadow_test", base_run_id=first.run_id)
+    shadow = files.read_record(files.keep(paths, sims, made))
+    second = replace(first, run_id="made_again", run_at=first.run_at + timedelta(minutes=5))
+    second = files.read_record(files.keep(paths, sims, second))
+    model = Model(sims)
+    with visit(paths) as db:
+        for record in (first, shadow, second):
+            price_run(db, paths, MODEL_ALONE, sims, record, NOW)
+        write_snapshot(db, 1, lines_at(1, model), CUTOFF + timedelta(minutes=15), label="afternoon")
+        done = update(db, paths, MODEL_ALONE, CUTOFF - timedelta(days=1), NOW)
+        assert [one.run_id for one in done.priced] == [second.run_id]
+        # With a shadow of its own, that one is priced and the old one still isn't.
+        own = replace(made, run_id="shadow_again", base_run_id=second.run_id)
+        own = files.read_record(files.keep(paths, sims, own))
+        price_run(db, paths, MODEL_ALONE, sims, own, NOW)
+        write_snapshot(db, 2, lines_at(2, model), CUTOFF + timedelta(minutes=16), label="afternoon")
+        done = update(db, paths, MODEL_ALONE, CUTOFF - timedelta(days=1), NOW)
+    assert {one.run_id for one in done.priced} == {second.run_id, own.run_id}
 
 
 def test_a_pre_tip_runs_shadow_takes_the_pull_made_for_its_cutoff_and_no_stand_in(tmp_path: Path) -> None:

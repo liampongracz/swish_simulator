@@ -36,6 +36,9 @@ that can be deployed by itself. This note grows with them.
 - **Availability, minutes cap, minutes target and note.** Nothing in the models reads `starter` or
   `usage_shift` yet. The table, the codes and the macro know them, and the form will show them switched
   off, so that no one can enter an override that does nothing.
+- **The rule is in `swish.overrides`, and not in the form alone.** `save_override` refuses the two, and
+  the run lane passes over one put in the table by hand: it is in no run's record and makes no shadow,
+  though the macro would list it.
 - **They wait for step 4 because wiring one in changes the feature set's ID.** That would leave the
   week's kept fits unused and mark runs stale in the middle of the live test.
 
@@ -123,6 +126,12 @@ that can be deployed by itself. This note grows with them.
 - **A pre-tip shadow run is looked for too**, which the plan didn't ask for. Its odds are nearly always
   read before it is made. When they are late the scored run, being the newest, is priced against them a
   minute later, and without this its shadow would have had nothing to be compared by.
+- **So is a pre-tip run that a news run overtook** in the minute its odds were late. The review of part
+  3.1 found that its shadow would have been priced there and the run itself not. The pull has to be the
+  one made for its cutoff, since a pre-tip run takes no stand-in.
+- **A shadow run is priced only while the run it repeats is the newest of its cutoff**, also from that
+  review. A scored run made again by hand would have left the old one's shadow being priced, with
+  nothing to be scored beside.
 
 ## Shadow runs, made
 

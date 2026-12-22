@@ -460,11 +460,12 @@ def update(
 
     A morning or afternoon run is priced 15 minutes after its cutoff, and a news run made in those
     minutes becomes the game's newest. The scored run is then priced against the new snapshots made
-    for its pricing time too, since they are what decides its flags.
+    for its pricing time too, since they are what decides its flags. A pre-tip run is priced at its
+    cutoff, so that happens to one only where the pull made for its cutoff was read late.
 
     A shadow run is a scored run made again with its overrides left out, and is never a game's newest.
     It is priced against the snapshots that decide its scored run's flags and no others, which is what
-    the two are scored side by side on."""
+    the two are scored side by side on, and only while that scored run is the newest of its cutoff."""
     data = store.market_data(db)
     new = store.without_consensus(db, since)
     updated = Updated(len(new), build_consensus(db, new, data, config, code_commit))
