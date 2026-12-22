@@ -41,8 +41,12 @@ season at stage 2.
 Step 2.6b's team's night and game's pace are built and sized at 0, as the simulated games are
 already as wide as the real misses. Garbage time's league adjustment, early exits and the minutes
 cap are built, and the stage 2 gate runs at the end of `swish backtest simulator`, where it passes
-on a tenth of 2024-25 with each player anchored to stage 1's line. Not built:
-stage 3. The choices made are in [the simulator's shell](../../../docs/decisions/2026-12-11-the-simulators-shell.md),
+on a tenth of 2024-25 with each player anchored to stage 1's line.
+
+Stage 3 (step S6) has begun: a run can ask for it, and its first layer, substitutions held until the
+ball is dead, is built. The rest of its layers are named and do nothing yet. Live runs stay at stage 2.
+
+The choices made are in [the simulator's shell](../../../docs/decisions/2026-12-11-the-simulators-shell.md),
 [the loop at league rates](../../../docs/decisions/2026-12-11-the-loop-at-league-rates.md),
 [stage 2 in the loop](../../../docs/decisions/2026-12-13-stage-2-in-the-loop.md),
 [the game state](../../../docs/decisions/2026-12-13-the-game-state.md),
@@ -50,8 +54,9 @@ stage 3. The choices made are in [the simulator's shell](../../../docs/decisions
 [fatigue and early exits](../../../docs/decisions/2026-12-13-fatigue-and-early-exits.md),
 [the stage 2 gate](../../../docs/decisions/2026-12-13-the-stage-2-gate.md),
 [the reconciliation](../../../docs/decisions/2026-12-13-the-reconciliation.md),
-[the players' anchor](../../../docs/decisions/2026-12-14-the-players-anchor.md) and
-[the team's night and the game's pace](../../../docs/decisions/2026-12-13-the-teams-night-and-the-games-pace.md).
+[the players' anchor](../../../docs/decisions/2026-12-14-the-players-anchor.md),
+[the team's night and the game's pace](../../../docs/decisions/2026-12-13-the-teams-night-and-the-games-pace.md) and
+[held substitutions](../../../docs/decisions/2026-12-22-held-substitutions.md).
 
 ## How it works
 
@@ -104,6 +109,14 @@ keep(runtime.paths, run.simulations, run.record)  # data/<env>/runs/<game>/<run>
   each simulated game, by a draw whose log has a spread of `usage_night_spread` and
   `rebounding_night_spread` and whose average is 1, which widens his points and rebounds without
   moving his team's (`stage2.nights_of`). They switch off with the team's night (`nights`).
+- **Stage 3 is stage 2 with layers of its own**, each of which a run can switch off
+  (`STAGE3_LAYERS` in `record.py`). With all of them off it is stage 2 number for number, which
+  `tests/simulator/test_stage3_invariance.py` holds it to. Its draws come from a stream of their own.
+- **At stage 3 a substitution waits for a dead ball.** The rotation still says every half minute which
+  five a team wants. The change is made at the next foul, dead turnover, technical foul or miss nobody
+  rebounded, and after a minute without one, as a timeout would. A period's first five, a player at
+  his minutes cap and one who fouls out or is sat for a foul don't wait. Seconds are counted to the
+  second he comes on and goes off. It is the layer `held_subs`.
 - **A team with no rotation of its own** in this season and last is given a stock one (its
   starters spelled by the next five), fitted to its players' minutes, and the run's record names it.
 - **A chance is drawn in the Possession model tab's order:** how long it takes, who ends it,
@@ -149,6 +162,6 @@ keep(runtime.paths, run.simulations, run.record)  # data/<env>/runs/<game>/<run>
 | Command | What it does |
 | --- | --- |
 | `uv run swish simulate league --season 2024-25` | Step S2's check. Counts the league's rates from the season, replays each game's rotation 100 times at them, and prints each figure for the real league and the simulated one. It passes when every run check passes and pace, scoring, the free throw rate and the rebound rate match. `--games 200` replays that many games, spread over the season, and `--sims` sets how many times each. It reads the working copy, so run `swish db copy` first |
-| `uv run swish simulate speed` | Times 10,000 games of a made-up matchup on one core against the target of a minute, and checks them |
+| `uv run swish simulate speed` | Times 10,000 games of a made-up matchup on one core against the target of a minute, and checks them. `--stage 3` times them with substitutions held until the ball is dead |
 | `uv run swish simulate game 0022600315 --at '2026-12-05 17:00'` | Builds the game's context at the cutoff and runs stage 1 from it. `--keep` keeps the run in its folder |
-| `uv run swish simulate game 0022600315 --at '2026-12-05 17:00' --stage 2 --sims 10000` | The same at stage 2, with the league's rates of the season before. It prints each player's simulated minutes beside stage 1's and the time the run took |
+| `uv run swish simulate game 0022600315 --at '2026-12-05 17:00' --stage 2 --sims 10000` | The same at stage 2, with the league's rates of the season before. It prints each player's simulated minutes beside stage 1's and the time the run took. `--stage 3` holds the substitutions until the ball is dead |
