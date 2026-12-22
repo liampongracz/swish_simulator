@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
 import numpy as np
 import pandas as pd
@@ -394,22 +395,31 @@ def _lineup_said(player: PlayerNews) -> str:
     return f"{place} ({player.lineup})"
 
 
-def _override_said(kind: str, value: float | None, text: str | None, is_overtaken: bool) -> str:
-    said = {
-        "availability": lambda: f"plays {format.percent(value)}",
-        "minutes_cap": lambda: f"at most {value:g} min",
-        "minutes_target": lambda: f"{value:g} min",
-    }.get(kind, lambda: text or format.words(kind))()
-    return f"{said}, overtaken by the lineup" if is_overtaken else said
+def _enter(header: GameHeader, player: PlayerNews, now: datetime, label: str = "Enter") -> str:
+    """A link that opens the override form with this game and player chosen, or nothing once the game has
+    tipped. It opens beside this page, which stays as it is."""
+    if (
+        player.player_id is None
+        or header.status != "scheduled"
+        or has_tipped(header.tip_at, header.status, now)
+    ):
+        return ""
+    return f"[{label}](/overrides?{urlencode(address.of_override(header.game_id, player.player_id))})"
 
 
-def _who_plays(players: Sequence[PlayerNews]) -> list[dict[str, Any]]:
+def _override_cell(entered: Sequence[str], header: GameHeader, player: PlayerNews, now: datetime) -> str:
+    said = "; ".join(entered)
+    return f"{said} {_enter(header, player, now, 'Change')}".strip() if said else _enter(header, player, now)
+
+
+def _who_plays(players: Sequence[PlayerNews], header: GameHeader, now: datetime) -> list[dict[str, Any]]:
     return [
         {
             "Player": player.player,
             "Lineup": _lineup_said(player),
             "Plays": format.percent(player.p_plays),
             "Minutes": format.average(player.minutes),
+            "Override": _enter(header, player, now),
         }
         for player in players
     ]
@@ -435,7 +445,8 @@ def availability(view: GameView, now: datetime) -> None:
             st.info(note, icon=":material/sticky_note_2:")
             continue
         entered.setdefault(one.player_id, []).append(
-            _override_said(one.override_type, one.value, one.value_text or one.reason, one.is_overtaken)
+            format.override(one.override_type, one.value, one.value_text or one.reason)
+            + (", overtaken by the lineup" if one.is_overtaken else "")
         )
     told = [
         player
@@ -453,7 +464,7 @@ def availability(view: GameView, now: datetime) -> None:
                     "Lineup": _lineup_said(player),
                     "Plays": format.percent(player.p_plays),
                     "Minutes": format.average(player.minutes),
-                    "Override": "; ".join(entered.get(player.player_id or 0, ())),
+                    "Override": _override_cell(entered.get(player.player_id or 0, ()), header, player, now),
                 }
                 for player in sorted(told, key=lambda one: one.team_id != header.away_team_id)
             ],
@@ -471,7 +482,7 @@ def availability(view: GameView, now: datetime) -> None:
             players = [player for player in news.players if player.team_id == team_id]
             with column:
                 if players:
-                    _table(_who_plays(players))
+                    _table(_who_plays(players, header, now))
                 else:
                     st.caption("No roster is known for this moment.")
 
@@ -512,6 +523,12 @@ def picked_cell(lines: Sequence[PlayerLine], cells: Sequence[Sequence[Any]]) -> 
     return lines[row].player_id, stat
 
 
+def _table_key(view: GameView, name: str) -> str:
+    """The name Streamlit keeps one team's box score under. The game is in it, or the cell clicked in one
+    game would still be marked in the team's next one."""
+    return f"box_{view.header.game_id}_{name}"
+
+
 def _follow_cell(key: str, lines: Sequence[PlayerLine]) -> None:
     found = picked_cell(lines, st.session_state[key].selection.cells)
     if found is not None:
@@ -546,13 +563,13 @@ def box_score(view: GameView) -> None:
     header = view.header
     sides = {header.away_team_id: header.away, header.home_team_id: header.home, None: "Team not known"}
     numbers = [format.STATS[stat][0] for stat in _BOX]
-    st.session_state[_TABLES] = [f"box_{name}" for name in sides.values()]
+    st.session_state[_TABLES] = [_table_key(view, name) for name in sides.values()]
     for team_id, name in sides.items():
         lines = [line for line in view.box_score if line.team_id == team_id]
         if not lines:
             continue
         st.markdown(f"**{name}**")
-        key = f"box_{name}"
+        key = _table_key(view, name)
         frame = _box_frame(lines)
         frame[["Plays", *numbers]] = frame[["Plays", *numbers]].astype(float)
         # Neither says anything where it is empty all the way down.
@@ -620,7 +637,7 @@ def _distribution(
     view: GameView, line: PlayerLine, stat: str, summary: StatSummary, main: Sequence[PricedBet]
 ) -> None:
     prop_line = main[0].line if main else None
-    best = max(main, key=lambda bet: bets.value(bet) or -1.0, default=None)
+    best = bets.worth_most(main)
     folder = None if view.run is None else _folder(view.run)
     values = _player_games(folder, line.player_id, stat)
     if values is not None:

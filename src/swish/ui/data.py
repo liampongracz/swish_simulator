@@ -13,7 +13,7 @@ import threading
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import streamlit as st
@@ -64,6 +64,12 @@ class LastAnswers:
 def now() -> datetime:
     """The time now. The one place the pages take it from, so a test can set it."""
     return SystemClock().now()
+
+
+def next_minute() -> datetime:
+    """The next whole minute, for a query that is asked how things stand now. Its answer can be kept, where
+    one asked for by the second never could, and it has what was saved a moment ago."""
+    return now().replace(second=0, microsecond=0) + timedelta(minutes=1)
 
 
 @st.cache_resource(show_spinner=False)

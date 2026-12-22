@@ -10,7 +10,7 @@ that can be deployed by itself. This note grows with them.
 | 3.2 | `swish.overrides`, runs asked for when an override is saved, shadow runs made and scored | Built |
 | 3.3 | The app, its query module and the Health page | Built |
 | 3.4 | The Slate and Game pages | Built |
-| 3.5 | The Overrides and Edges pages | To come |
+| 3.5 | The Overrides and Edges pages | Built |
 
 ## Which overrides apply
 
@@ -34,7 +34,7 @@ that can be deployed by itself. This note grows with them.
 ## The types that can be entered
 
 - **Availability, minutes cap, minutes target and note.** Nothing in the models reads `starter` or
-  `usage_shift` yet. The table, the codes and the macro know them, and the form will show them switched
+  `usage_shift` yet. The table, the codes and the macro know them, and the form shows them switched
   off, so that no one can enter an override that does nothing.
 - **The rule is in `swish.overrides`, and not in the form alone.** `save_override` refuses the two, and
   the run lane passes over one put in the table by hand: it is in no run's record and makes no shadow,
@@ -257,6 +257,61 @@ that can be deployed by itself. This note grows with them.
   line and price, and the pricer names the first of them by its letters. Going by the name alone left out
   bets that could be made at the very same price. On the made-up game day of the tests it was 4 bets where
   12 were right.
+- **On the Edges page the books are in the address**, and a change there lasts for that tab. The settings
+  file has what every page starts with.
+
+## The Edges page
+
+- **It has every side the pricer priced for the day's games, and opens on what is flagged at my books.**
+  The other statuses are a filter away, and what was held back has a button: the thin markets, the starters
+  not confirmed, the markets that moved and the large gaps.
+- **Which statuses to read is asked of the database**, since a full day is thousands of bets and the flagged
+  are a few dozen. The other filters work on the rows that came back.
+- **The bets are in order of `blend_ev`**, the expected profit by the number the flag stands on, and the
+  model's own is the last column. The filter for the least value is on it too. The plan had one on the
+  blend's edge, which isn't stored, and a page works nothing out.
+- **Three ways to read "my books".** The best price of all is at one of them, one of them posts the bet at
+  some price, or every bettable book. In the second the price at my books has a column: their easiest line
+  and the best price at it, and no value, since the pricer worked that out at the best price alone.
+- **A click on a bet opens every book's price on it**, in the snapshot it was priced against, under the
+  table. Streamlit's tables have no notes on their cells, so what the plan had in tooltips is there too: the
+  blend at the market's line, and what the status means.
+- **The click is kept by the bet, and not by its row**, since the rows move when prices do.
+- **An alternate line is set beside the same line at other books**, since each is a market of its own.
+- **A price is old after 20 minutes**, as odds are read every 15. A game that has tipped is grey.
+- **The quotes are read by the stretch of snapshots the day needs.** On 46 million made-up quotes the page
+  took 1.8 seconds, nearly all of it reading that table from end to end, and 0.4 seconds with the stretch
+  given.
+- **No stake is suggested and no bet is recorded.** That is a later step.
+
+## Until the edges are confirmed
+
+- **Every flagged bet is called unconfirmed**, on the Slate as well, until the live part of the edge
+  confirmation test has passed: 200 flagged props with a close, on 10 dates, and a closing line value above
+  zero in 95 percent of the resamples.
+- **The numbers are the ones `swish backtest live` stores each morning.** The page doesn't score anything.
+- **The rule is written twice**, in `ui/confirmation.py` and in `backtest/bets_report.py`, since the UI may
+  not import the backtest. `tests/ui/test_edges_page.py` puts the same cases to both.
+- **Scores of before `live_test_from` don't count**, as in the morning's own report.
+
+## The Overrides page
+
+- **The form isn't one of Streamlit's forms.** Those hold everything back until they are sent, and this one
+  shows the fields of the type that is picked and warns while an entry is typed.
+- **It warns before saving and in the same words as after.** `rules.warnings_before` is what
+  `save_override` uses, given what is in force. A test puts the same entries to both. Nothing it says stops
+  a save.
+- **What was typed stays when a save fails**, whether the database was busy or a reason was missing.
+- **The time of entry is read at the click**, so a game that tipped while the form was open is refused.
+- **Until a date means through that day.** The entry ends at the midnight after. The last day that can be
+  picked is 29 days ahead, within the 30 that are allowed.
+- **A note is for a team in the form.** The table takes one for a player, and that has no use yet.
+- **The Availability table of the Game page opens the form with the player in it**, in a tab of its own, so
+  that the game stays where it was. A game that has tipped has no such link.
+- **What an override did is shown as the two runs' projections side by side**, his minutes and points and the
+  game's margin and total, as stored. The page doesn't take one from the other.
+- **The count toward 30 is of overrides the morning's scoring takes**: the game is over, both runs passed
+  their checks, no input was out of date, and the lineups hadn't overtaken it.
 
 ## Still to do
 

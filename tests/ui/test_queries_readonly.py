@@ -17,7 +17,7 @@ from swish.ui import queries
 from swish.ui.format import eastern_day
 from tests.helpers import seeded_database
 from tests.ui import game_day
-from tests.ui.helpers import DAY, LAST_NIGHT, LATER_TONIGHT, TONIGHT, ago, busy_evening, summary
+from tests.ui.helpers import DAY, LAST_NIGHT, LATER_TONIGHT, NOW, TONIGHT, ago, busy_evening, summary
 
 DAY_START, DAY_END = eastern_day(DAY)
 # Every query of the Health page, and then of the pages of a game day, with arguments to call it by.
@@ -45,7 +45,15 @@ OF_A_GAME_DAY: dict[Callable[..., Any], tuple[Any, ...]] = {
     queries.game_player_box_score: (game_day.NEWS_RUN,),
     queries.game_view: (game_day.TONIGHT,),
     queries.game_page: (DAY, game_day.TONIGHT, None),
+    queries.overrides_in_force_view: (NOW,),
+    queries.scheduled_games_and_rosters: (NOW,),
+    queries.recent_overrides_and_shadow_deltas: (),
+    queries.overrides_page: (NOW,),
     queries.books_posting: (DAY,),
+    queries.snapshot_quotes_for_bet: (1, "spreads", None, "home"),
+    queries.bettable_books: (),
+    queries.edge_confirmation_progress: (None,),
+    queries.edges_page: (DAY, queries.NEWEST, (queries.FLAGGED,), None),
 }
 QUERIES = {**OF_HEALTH, **OF_A_GAME_DAY}
 
@@ -79,7 +87,8 @@ def test_a_query_of_a_database_with_nothing_in_it_finds_nothing(
 ) -> None:
     with reading(seeded_database(home)) as db:
         found = query(db, *QUERIES[query])
-    if isinstance(found, list):
+    # The books come with the migrations.
+    if isinstance(found, list) and query is not queries.bettable_books:
         assert found == []
 
 

@@ -14,7 +14,7 @@ The design is in the UI and overrides tab, under "Override rules".
 """
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -47,6 +47,8 @@ __all__ = [
     "check_withdrawal",
     "end_of",
     "is_caught_up",
+    "looked_at",
+    "warnings_before",
     "warnings_of",
 ]
 
@@ -181,6 +183,12 @@ def _words(override: Override | ActiveOverride) -> str:
     return f"{kind} of {override.value:g}"
 
 
+def looked_at(games: Sequence[CoveredGame], now: datetime, news_days: int) -> list[CoveredGame]:
+    """The games an entry's warnings are of, among those it covers, soonest first: the ones a run is asked
+    for, or the next one where none is so near."""
+    return [game for game in games if game.tip_at <= now + timedelta(days=news_days)] or list(games[:1])
+
+
 def warnings_of(
     saved: Override,
     replaced: Sequence[Override],
@@ -192,9 +200,7 @@ def warnings_of(
     found: dict[str, str] = {}
     if replaced:
         older = replaced[-1]
-        found["replaced"] = (
-            f"It took the place of the {_words(older)} entered before, which has been withdrawn."
-        )
+        found["replaced"] = f"It takes the place of the {_words(older)} entered before, which is withdrawn."
     for game, rows in standing.items():
         mine = next((row for row in rows if row.override_id == saved.override_id), None)
         if mine is None:
@@ -238,3 +244,54 @@ def warnings_of(
                     f"{TEAM_MINUTES:g}.",
                 )
     return tuple(OverrideWarning(kind, message) for kind, message in found.items())
+
+
+def warnings_before(
+    entry: OverrideInput,
+    team_id: int,
+    expires_at: datetime,
+    now: datetime,
+    in_force: Iterable[Override],
+    standing: Mapping[CoveredGame, Sequence[ActiveOverride]],
+) -> tuple[OverrideWarning, ...]:
+    """What ``warnings_of`` would say of an entry if it were saved now, for a form to show while it is being
+    filled in. ``team_id`` is its player's team or its own. ``in_force`` has the saved overrides, and
+    ``standing`` those that apply now to each game it would cover (``looked_at``)."""
+    as_saved = Override(
+        override_id=0,
+        game_id=entry.game_id,
+        team_id=entry.team_id,
+        player_id=entry.player_id,
+        override_type=entry.override_type,
+        value=entry.value,
+        value_text=entry.value_text,
+        reason=entry.reason,
+        entered_at=now,
+        expires_at=expires_at,
+        is_active=True,
+        withdrawn_at=None,
+        source=entry.source,
+        is_draft=False,
+    )
+    subject = (entry.player_id, entry.team_id, entry.game_id, entry.override_type)
+    replaced = [
+        one for one in in_force if (one.player_id, one.team_id, one.game_id, one.override_type) == subject
+    ]
+    applying = ActiveOverride(
+        0, entry.game_id, team_id, entry.player_id, entry.override_type, entry.value, entry.value_text,
+        entry.reason, entry.source, now, expires_at, entry.override_type != NOTE, False,
+    )  # fmt: skip
+    after: dict[CoveredGame, list[ActiveOverride]] = {}
+    for game, rows in standing.items():
+        rivals = [
+            row
+            for row in rows
+            if (row.override_type, row.player_id) == (entry.override_type, entry.player_id)
+            and (entry.player_id is not None or row.team_id == team_id)
+        ]
+        # An entry for one game outranks one until a date, and otherwise the later one stands.
+        if entry.game_id is None and any(row.game_id is not None for row in rivals):
+            after[game] = list(rows)
+        else:
+            after[game] = [*(row for row in rows if row not in rivals), applying]
+    return warnings_of(as_saved, replaced, after)

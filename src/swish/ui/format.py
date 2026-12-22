@@ -116,6 +116,11 @@ def average(value: float | None) -> str:
     return "" if value is None else f"{value:.1f}"
 
 
+def margin(value: float | None) -> str:
+    """How many points a team is expected to win by, such as ``+3.2``, or lose by, such as ``-1.4``."""
+    return "" if value is None else f"{value:+.1f}"
+
+
 def line(value: float | None, *, signed: bool = False) -> str:
     """A line to the half point, such as ``27.5``, or ``-3.5`` and ``+3.5`` for a spread."""
     if value is None:
@@ -131,6 +136,11 @@ def american(decimal: float | None) -> str:
     return "" if decimal is None else f"{american_of(decimal):+d}"
 
 
+def break_even(decimal: float) -> str:
+    """How often a bet at a decimal price has to win to pay for itself, such as ``52.4%``."""
+    return percent(1 / decimal)
+
+
 def count(number: int, thing: str, things: str | None = None) -> str:
     """Such as ``1 game`` and ``12 games``."""
     return f"{number:,} {thing if number == 1 else things or thing + 's'}"
@@ -139,6 +149,16 @@ def count(number: int, thing: str, things: str | None = None) -> str:
 def stat(name: str) -> str:
     """A statistic in full, such as ``Threes made``."""
     return STATS[name][1] if name in STATS else words(name).capitalize()
+
+
+def override(kind: str, value: float | None, text: str | None) -> str:
+    """What an override says: ``out``, ``25% to play``, ``at most 24 min``, ``30 min``, or a note's own
+    words."""
+    if kind == "availability" and value is not None:
+        return {0.0: "out", 1.0: "plays"}.get(value, f"{100 * value:g}% to play")
+    if kind in ("minutes_cap", "minutes_target") and value is not None:
+        return f"{'at most ' if kind == 'minutes_cap' else ''}{value:g} min"
+    return text or words(kind)
 
 
 def words(key: Any) -> str:

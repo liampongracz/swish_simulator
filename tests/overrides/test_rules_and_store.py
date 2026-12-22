@@ -1,5 +1,6 @@
 """What can be entered as an override, what saving and withdrawing one does, and what is in force."""
 
+import random
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import date, datetime, timedelta
@@ -14,6 +15,7 @@ from swish.overrides import (
     ENABLED_TYPES,
     KNOWN_TYPES,
     VALID_SOURCES,
+    CoveredGame,
     InForceOverride,
     OverrideError,
     OverrideInput,
@@ -21,9 +23,12 @@ from swish.overrides import (
     WithdrawnOverride,
     for_game,
     in_force,
+    looked_at,
     save_override,
+    warnings_before,
     withdraw_override,
 )
+from swish.overrides import queries as override_queries
 from tests.features.helpers import (
     CELTICS,
     KNICKS,
@@ -326,6 +331,41 @@ def test_an_entry_for_one_game_outranks_one_until_a_date_and_the_user_is_told(pa
     assert standing(paths, NOW + timedelta(hours=2), SOON) == [2]
     by_id = {one.override.override_id: one for one in listed(paths, NOW + timedelta(hours=2))}
     assert (by_id[1].is_applied, by_id[2].is_applied) == (True, False)
+
+
+def test_what_the_form_warns_of_before_is_what_saving_warns_of(paths: Paths) -> None:
+    """The form says it while the entry is being typed, from what is in force, with nothing written."""
+    teams = {STAR: CELTICS, GUARD: CELTICS, VISITOR: KNICKS}
+    ends = NOW + timedelta(days=9)
+    note = out(None, team_id=CELTICS, override_type="note", value=None, value_text="Rest night")
+    pick = random.Random(3)
+    entries = [
+        minutes(
+            pick.choice(list(teams)),
+            pick.choice(("minutes_cap", "minutes_target")),
+            pick.choice((20, 30, 48)),
+            **pick.choice(({}, {}, {"game_id": None, "expires_at": ends})),
+        )
+        for _ in range(40)
+    ]
+    entries += [out(), out(value=0.5), out(game_id=None, expires_at=ends), note] * 2
+    seen: set[str] = set()
+    for number, entry in enumerate(entries):
+        now = NOW + timedelta(minutes=number)
+        team_id = entry.team_id or teams[entry.player_id or 0]
+        with visit(paths) as db:
+            games = [
+                CoveredGame(*row)
+                for row in db.execute(
+                    override_queries.GAMES_AHEAD, [now, entry.expires_at or TIP, team_id, entry.game_id]
+                ).fetchall()
+            ]
+            near = {game: for_game(db, game.game_id, now) for game in looked_at(games, now, 2)}
+            stands = [one.override for one in in_force(db, now)]
+            before = warnings_before(entry, team_id, entry.expires_at or TIP, now, stands, near)
+            assert before == save_override(db, entry, now).warnings
+        seen |= {one.kind for one in before}
+    assert seen == {"replaced", "outranked", "target_over_cap"}
 
 
 def test_saving_asks_for_a_run_of_each_game_that_tips_soon(paths: Paths) -> None:
