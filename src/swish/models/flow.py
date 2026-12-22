@@ -118,7 +118,6 @@ _FEWEST = 1e-6
 # this, as a share of what the league's go past it, nor less far.
 _FARTHEST = 0.75
 _EARLY, _MIDDLE, _LATE = range(len(BANDS))
-_WON_IN_PLAY = np.array([start in WON_IN_PLAY for start in START_TYPES])
 _SECOND = START_TYPES.index(SECOND_CHANCE)
 
 
@@ -276,7 +275,7 @@ def _centered(move: float, share: float) -> tuple[float, float]:
     return -share * move, (1 - share) * move
 
 
-def _shifts(table: StartShifts, mixes: np.ndarray | None) -> Shifts:
+def _shifts(table: StartShifts, given: Flow | None, mixes: np.ndarray | None) -> Shifts:
     if table.starts != START_TYPES or table.bands != BANDS or set(CLOCKS) != {24, 14}:
         raise ModelError("The start shifts are for other starts or bands than the model's.")
     clocks = [clock_of(start) for start in START_TYPES]
@@ -290,14 +289,22 @@ def _shifts(table: StartShifts, mixes: np.ndarray | None) -> Shifts:
         )
 
     counted = np.array([table.chances[start] for start in START_TYPES], dtype=float)
-    # A chance won in play that ended in the early band is one in transition: both end at 8 seconds.
+    # The league's share of chances in transition. The early band alone would miss those that took 8
+    # seconds to the tenth, so it is used only for a start the league's share isn't known for.
     total = counted.sum()
-    share = float(counted[_WON_IN_PLAY, _EARLY].sum() / total) if total else 0.0
+    ran = [
+        counted[place].sum() * given.league_transition[start]
+        if given is not None and start in given.league_transition
+        else counted[place, _EARLY]
+        for place, start in enumerate(START_TYPES)
+        if start in WON_IN_PLAY
+    ]
+    share = float(sum(ran) / total) if total else 0.0
     in_zone = np.full(len(ZONES), share)
     if mixes is not None and share > 0:
         # A zone the league shoots more from in transition has more of its attempts there.
-        ran, slow = share * mixes[1], (1 - share) * mixes[0]
-        in_zone = np.where(ran + slow > 0, ran / np.where(ran + slow > 0, ran + slow, 1.0), share)
+        fast, slow = share * mixes[1], (1 - share) * mixes[0]
+        in_zone = np.where(fast + slow > 0, fast / np.where(fast + slow > 0, fast + slow, 1.0), share)
 
     def by_zone(outcome: str) -> np.ndarray:
         moves = table.transition_by_zone[outcome]
@@ -320,13 +327,15 @@ def _shifts(table: StartShifts, mixes: np.ndarray | None) -> Shifts:
     )
 
 
-def shifts_of(context: Context) -> Shifts | None:
+def shifts_of(context: Context, *, by_zone: bool = True) -> Shifts | None:
     """The start's and the shot clock's shifts of a context, laid out once for the context. None
     where the context has none. The league's shot mixes (C2) say how many of a zone's attempts are in
-    transition, and without them every zone has the league's share."""
+    transition, and without them every zone has the league's share. ``by_zone`` off is for a loop that
+    draws the zone from one mix, in transition or not, where that is what every zone has."""
 
     def read() -> Shifts | None:
-        table, mix = context.table("H6", StartShifts), context.table("C2", ShotMix)
+        table = context.table("H6", StartShifts)
+        mix = context.table("C2", ShotMix) if by_zone else None
         if table is None:
             return None
         mixes = (
@@ -334,17 +343,18 @@ def shifts_of(context: Context) -> Shifts | None:
             if mix is None
             else np.array([[each[zone] for zone in ZONES] for each in (mix.half_court, mix.transition)])
         )
-        return _shifts(table, mixes)
+        return _shifts(table, flow(context), mixes)
 
-    return context.once("start shifts", read)
+    return context.once("start shifts" if by_zone else "start shifts in one mix", read)
 
 
 def bands_of(given: Shifts, start: np.ndarray, seconds: np.ndarray) -> np.ndarray:
-    """The band of the shot clock each chance ended in, from how it began and how long it took. A
-    chance won in play that took as long as the early band is long to the second is in transition,
-    and so in the early band."""
-    early = np.where(_WON_IN_PLAY[start], seconds <= given.early[start], seconds < given.early[start])
-    found: np.ndarray = np.where(early, _EARLY, np.where(seconds >= given.late[start], _LATE, _MIDDLE))
+    """The band of the shot clock each chance ended in, from how it began and how long it took, as the
+    shifts were counted. A chance won in play that took 8 seconds to the tenth is in transition and in
+    the middle band."""
+    found: np.ndarray = np.where(
+        seconds < given.early[start], _EARLY, np.where(seconds >= given.late[start], _LATE, _MIDDLE)
+    )
     return found
 
 

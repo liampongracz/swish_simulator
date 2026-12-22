@@ -21,6 +21,10 @@ is a layer a run can switch off: `flow`, `second_chances` and `end_of_period`.
 - **That stretch is held between 0.25 and 1.75**, and a team's seconds for a start within half of the
   league's, as stage 2 holds its pace.
 - **Any other start's length is multiplied by the teams' seconds over the league's**, as in stage 2.
+- **Transition and the bands are read in the league's own seconds.** Stage 2 multiplies every length by
+  one number to fill a quarter, 1.09 on 2024-25, as the time a miss is in the air belongs to no chance.
+  That now comes after the start's length, its transition and its band are settled. The first version
+  read them off the longer length, which put chances of 19 seconds among the late ones.
 - **Lineup pace (F8) is added only to the first chance of a possession**, which is what it was fitted on.
 - **A chance kept after a trip to the line has the dead ball's seconds and shifts.** H6 counts none of
   them, as they are 0.15% of chances.
@@ -32,7 +36,8 @@ is a layer a run can switch off: `flow`, `second_chances` and `end_of_period`.
 - **What transition does is not added to the zone**, because the player's shot mix (C2) is already
   split by transition. His turnovers, makes and assists aren't split, so a chance in transition is moved
   one way and the others the opposite way, by as much as leaves the average chance where it was. Adding
-  the whole of it to the chances that run would have counted transition twice, once in his rate.
+  the whole of it to the chances that run would have counted transition twice, once in his rate. The
+  share of chances in transition is H6's, by the start.
 - **The league's shift for a second chance is H6's**, and E8 adds only what the two teams do, so the
   shift is in once.
 
@@ -53,7 +58,7 @@ is a layer a run can switch off: `flow`, `second_chances` and `end_of_period`.
 
 ## Nothing counted twice
 
-Two sums had to change for the league to stay where it was.
+Three sums had to change for the league to stay where it was.
 
 - **The chances in a quarter.** Stage 2 multiplies every length by one number, so that chances laid end
   to end come to the league's count in 12 minutes. The league's last chances are shorter than the rest,
@@ -63,6 +68,15 @@ Two sums had to change for the league to stay where it was.
   break. A replay of the league that also throws H7's heaves has them twice, which took about 0.9 of a
   point from each team on the made-up league. `simulate league --stage 3` counts the rates without them.
   A game played from its players' own rates never had the problem, as those leave heaves out.
+- **Transition by zone in a replay of the league.** A player's zone is drawn from his mix in transition
+  or in the half court, so more of the attempts at the rim are in transition than of the rest, and what
+  transition does to a make is evened out zone by zone. A replay draws every zone from the league's one
+  mix, where each has the same share in transition, and is evened out by that.
+
+The season check found the last of these and the bands. On 300 games of 2024-25 the first version scored
+1.0 point per 100 possessions fewer than the league, where the check allows 0.5, and on 100 of those
+games the shifts were what took it. A made-up league whose lengths are whole seconds and have to be
+stretched shows it too, and the tests now play one. The league they had needed no stretching, which hid it.
 
 ## How it is scored
 

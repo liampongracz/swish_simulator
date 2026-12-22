@@ -102,7 +102,8 @@ class Stage3:
 class Halves:
     """The league's chance lengths on either side of ``QUICK`` seconds, by how a chance starts: the
     last tenth within them, the share of chances that take no longer, and the average seconds of
-    those, of the others and of all."""
+    those, of the others and of all. They are the league's own seconds, before the scale that fits its
+    chances to a quarter (``Rates.scale``)."""
 
     last: np.ndarray
     within: np.ndarray
@@ -117,7 +118,7 @@ def halves_of(rates: Rates) -> Halves:
     if below is None:
         below = np.tile(rates.lengths_below, (len(START_TYPES), 1))
     share = np.diff(below, axis=1, prepend=0.0)
-    seconds = np.arange(below.shape[1]) * (rates.scale / TENTHS)
+    seconds = np.arange(below.shape[1]) / TENTHS
     last = max(int(np.searchsorted(seconds, QUICK, side="right")) - 1, 0)
     within = below[:, last]
     beyond = below[:, -1] - within
@@ -239,4 +240,6 @@ def of_the_league(context: Context, league: LeagueRates, off: Collection[str] = 
     found = stage3_of(context, (0, 0), league, (*off, FLOW, SECOND_CHANCES))
     if given is None:
         return found
-    return replace(found, flow=_flowing(flow.of_the_league(given), flow.shifts_of(context), (0, 0)))
+    # A replay draws a zone from the league's one mix, in transition or not.
+    shifts = flow.shifts_of(context, by_zone=False)
+    return replace(found, flow=_flowing(flow.of_the_league(given), shifts, (0, 0)))

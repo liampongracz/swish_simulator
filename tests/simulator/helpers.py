@@ -19,12 +19,14 @@ from swish.simulator import loop, output, seeds
 from swish.simulator.loop import END_TYPES, NOBODY, Trace
 from swish.simulator.output import Simulations
 from swish.simulator.rates import (
+    QUARTER_SECONDS,
     REBOUND_OUTCOMES,
     START_TYPES,
     ZONES,
     LeagueRates,
     Rates,
     at_league_rates,
+    chances_by,
     stand_in,
 )
 from swish.simulator.rotation import (
@@ -561,3 +563,23 @@ def by_start() -> LeagueRates:
 
     times = {"defensive_rebound": 0.85, "live_turnover": 0.7, "offensive_rebound": 0.6}
     return replace(rates, lengths_by_start=tuple(quicker(times.get(start, 1.1)) for start in START_TYPES))
+
+
+def stretched(times: float = 1.09) -> LeagueRates:
+    """The made-up league of ``by_start`` as the real one's feed has it: every chance takes whole
+    seconds, and laid end to end they leave some of a quarter over, so that the loop stretches them all
+    by about ``times`` to fill it."""
+    rates = by_start()
+
+    def whole(lengths: tuple[float, ...]) -> tuple[float, ...]:
+        found = np.zeros(len(lengths))
+        np.add.at(found, np.arange(len(lengths)) // 10 * 10, np.asarray(lengths))
+        return tuple(float(share) for share in found / found.sum())
+
+    lengths = whole(rates.lengths)
+    return replace(
+        rates,
+        lengths=lengths,
+        lengths_by_start=tuple(whole(one) for one in rates.lengths_by_start),
+        chances_per_quarter=float(chances_by(lengths, QUARTER_SECONDS / times)[-1]),
+    )

@@ -161,9 +161,10 @@ def test_the_band_of_the_shot_clock_is_by_the_clock_the_start_gave() -> None:
     assert given is not None
     start = np.array([MADE, MADE, MADE, MADE, BOARD, STEAL, BOARD, SECOND, SECOND, SECOND])
     seconds = np.array([7.9, 8.0, 19.9, 20.0, 8.0, 8.1, 2.0, 4.0, 5.0, 12.0])
-    # A chance won in play is in transition to the eighth second and with it.
+    # As the shifts were counted, a chance of 8 seconds to the tenth is in the middle band, whether it
+    # is in transition, as one won in play is, or not.
     assert flow.bands_of(given, start, seconds).tolist() == [
-        EARLY, MIDDLE, MIDDLE, LATE, EARLY, MIDDLE, EARLY, EARLY, MIDDLE, LATE,
+        EARLY, MIDDLE, MIDDLE, LATE, MIDDLE, MIDDLE, EARLY, EARLY, MIDDLE, LATE,
     ]  # fmt: skip
 
 
@@ -212,6 +213,34 @@ def test_a_zone_shot_more_in_transition_has_more_of_its_attempts_there() -> None
     assert given.running_makes[:, 0] == pytest.approx([-rim * 0.5, (1 - rim) * 0.5])
     # No attempt from the mid-range is in transition, so the ones that aren't are the average.
     assert given.running_makes[:, 2] == pytest.approx([0.0, 0.2])
+
+
+def test_the_leagues_share_in_transition_counts_those_that_took_eight_seconds() -> None:
+    # The early band has 100 of the 250 chances after a defensive rebound. The league runs on half.
+    half = Value("H6", "league_transition_share_defensive_rebound", number=0.5)
+    seconds = Value("H6", "league_seconds_defensive_rebound", number=11.0)
+    table = start_shifts()
+    given = flow.shifts_of(context(half, seconds, laid=(table,)))
+    assert given is not None
+    share = (125 + 100) / sum(sum(counted) for counted in table.chances.values())
+    assert given.running == pytest.approx([share * 0.4, -(1 - share) * 0.4])
+
+
+def test_a_loop_with_one_mix_has_the_same_share_of_every_zone_in_transition() -> None:
+    mix = ShotMix(
+        half_court=dict(zip(ZONES, (0.2, 0.2, 0.2, 0.1, 0.3), strict=True)),
+        transition=dict(zip(ZONES, (0.5, 0.1, 0.0, 0.1, 0.3), strict=True)),
+        attempts=(800, 200),
+    )
+    with_it, without = (context(laid=(start_shifts(), mix)), context(laid=(start_shifts(),)))
+    usual, one_mix, bare = (
+        flow.shifts_of(with_it), flow.shifts_of(with_it, by_zone=False), flow.shifts_of(without),
+    )  # fmt: skip
+    assert usual is not None and one_mix is not None and bare is not None
+    assert np.array_equal(one_mix.running_makes, bare.running_makes)
+    assert not np.array_equal(one_mix.running_makes, usual.running_makes)
+    # Asked for again, each is still its own.
+    assert flow.shifts_of(with_it) is usual
 
 
 def test_a_team_loses_the_ball_by_the_start_and_the_band() -> None:

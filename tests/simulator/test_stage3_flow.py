@@ -5,8 +5,10 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from swish.features import Value
 from swish.features import flow as features
 from swish.features.flow import START_TYPES as FLOW_STARTS
+from swish.features.offense import ShotMix
 from swish.features.tables import given
 from swish.models import flow
 from swish.simulator import loop, output, seeds, stage2
@@ -39,6 +41,7 @@ from tests.simulator.helpers import (
     played,
     stage_2_context,
     start_shifts,
+    stretched,
 )
 from tests.simulator.test_stage2 import SMALL
 
@@ -124,12 +127,16 @@ def test_stage_3_has_a_stream_to_draw_from() -> None:
 
 
 def test_the_leagues_lengths_are_split_at_eight_seconds() -> None:
-    rates = at_league_rates(by_start(), matchup()[0].places)
+    rates = at_league_rates(stretched(), matchup()[0].places)
+    assert rates.scale == pytest.approx(1.09, abs=0.005)
     halves = halves_of(rates)
     whole = halves.within * halves.quick + (1 - halves.within) * halves.slow
     assert whole == pytest.approx(halves.whole)
     assert (halves.quick < 8.0).all() and (halves.slow > 8.0).all()
-    assert (halves.last * rates.scale / 10 <= 8.0).all() and ((halves.last + 1) * rates.scale / 10 > 8).all()
+    # The league's own eight seconds, not the loop's, which are longer.
+    assert (halves.last == 80).all()
+    lengths = np.asarray(stretched().lengths_by_start)
+    assert halves.whole == pytest.approx(lengths @ np.arange(lengths.shape[1]) / 10)
     # Without the lengths by start every start has the league's.
     alone = halves_of(replace(rates, lengths_below_by_start=None))
     assert alone.whole == pytest.approx(alone.whole[0]) and halves.whole[STEAL] < halves.whole[BOARD]
@@ -137,9 +144,10 @@ def test_the_leagues_lengths_are_split_at_eight_seconds() -> None:
 
 def test_a_chance_is_as_long_as_its_start_and_the_two_teams_have_it() -> None:
     later = read(END_OF_PERIOD, SECOND_CHANCES)
-    sims = traced(later, 1500)
+    sims = traced(later, 1500, stretched())
     assert later.flow is not None
-    halves = halves_of(at_league_rates(by_start(), matchup()[0].places))
+    rates = at_league_rates(stretched(), matchup()[0].places)
+    halves = halves_of(rates)
     start, end, began, offense, kind = columns(
         sims, "start_seconds", "end_seconds", "start_type", "offense", "end_type"
     )
@@ -150,7 +158,8 @@ def test_a_chance_is_as_long_as_its_start_and_the_two_teams_have_it() -> None:
             rows = whole & (began == place) & (offense == side)
             if rows.sum() < 3000:
                 continue
-            lengths = (end - start)[rows]
+            # In the league's own seconds.
+            lengths = (end - start)[rows] / rates.scale
             scale = 1 + later.flow.added[side, place] / later.flow.league[place]
             error = lengths.std() / np.sqrt(rows.sum())
             assert abs(lengths.mean() - scale * halves.whole[place]) < 4 * error, (side, place)
@@ -159,26 +168,36 @@ def test_a_chance_is_as_long_as_its_start_and_the_two_teams_have_it() -> None:
                 assert quick == pytest.approx(later.flow.runs[side, place], abs=0.02)
 
 
+@pytest.mark.parametrize("off", [(), (END_OF_PERIOD,)], ids=["to the horn", "without the horn"])
 def test_transition_the_length_and_the_band_of_the_shot_clock_always_agree(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, off: tuple[str, ...]
 ) -> None:
     seen = []
+    league, later = stretched(), stage3_of(stage_2_context(*STAGE_3_VALUES), TEAMS, stretched(), off)
+    scale = later.scale or length_scale(league)
+    assert scale > 1.08
     chance = loop._Block._chance
 
     def watched(self: loop._Block, games: np.ndarray) -> None:
-        length = self.ends[games] - self.starts[games]
+        # The league's own seconds, but in a period's last shot clock, whose table counts the clock's.
+        horn = np.where(self.horn - self.starts[games] < 24, 1.0, scale) if not off else scale
+        length = np.round((self.ends[games] - self.starts[games]) / horn, 6)
         seen.append(np.column_stack([self.began[games], self.running[games], self.band[games], length]))
         chance(self, games)
 
     monkeypatch.setattr(loop._Block, "_chance", watched)
-    traced(read(), 200)
+    traced(later, 200, league)
     began, running, band, length = np.concatenate(seen).T
     won = WON_IN_PLAY[began.astype(int)]
     assert 0.2 < running[won].mean() < 0.6 and not running[~won].any()
-    assert np.array_equal(running[won].astype(bool), length[won] <= 8.0 + 1e-9)
-    assert (band[running.astype(bool)] == 0).all() and (band[won & (running == 0)] > 0).all()
-    second = began == SECOND
-    assert np.array_equal(band[second] == 2, length[second] >= 14 * 5 / 6 - 1e-9)
+    assert np.array_equal(running[won].astype(bool), length[won] <= 8.0)
+    assert (band[running == 1] < 2).all() and (band[won & (running == 0)] > 0).all()
+    clock = np.where(began == SECOND, 14, 24)
+    assert np.array_equal(band == 0, length < clock / 3) and np.array_equal(
+        band == 2, length >= clock * 5 / 6
+    )
+    # A chance of 19 seconds isn't late, though it takes the loop more than 20 of a quarter's.
+    assert ((length == 19) & (band == 1)).any() and ((length == 20) & (band == 2)).any()
 
 
 # What the start and the shot clock do.
@@ -222,6 +241,44 @@ def test_a_late_chance_is_more_often_the_teams_turnover() -> None:
     assert by_team[first & (end - start > 8.1) & (end - start < 19.9)].mean() == pytest.approx(
         0.004, abs=0.002
     )
+
+
+def test_shifts_that_even_out_over_the_leagues_chances_leave_it_where_it_was() -> None:
+    # Late in the clock far fewer go in, and as many more on the rest of the league's own chances as
+    # make up for it. The loop has to put as many of its chances late as the league's.
+    league = stretched()
+    lengths = np.asarray(league.lengths_by_start)
+    seconds = np.arange(lengths.shape[1]) / 10
+    clock = np.array([features.clock_of(start) for start in START_TYPES])
+    late = (lengths * (seconds >= clock[:, None] * 5 / 6)).sum(axis=1)
+    more = {start: 0.5 * float(late[START_TYPES.index(start)]) for start in FLOW_STARTS}
+    table = start_shifts(by_start={features.MAKE: tuple(more[start] for start in FLOW_STARTS)})
+    table = replace(
+        table,
+        by_band={
+            one: dict.fromkeys(features.CLOCKS, (0.0, 0.0, -0.5 if one == features.MAKE else 0.0))
+            for one in features.OUTCOMES
+        },
+        team_turnovers=dict.fromkeys(FLOW_STARTS, (league.team_turnover,) * 3),
+        transition=dict.fromkeys(table.transition, 0.0),
+        # What transition does at the rim evens out too, where the zone is drawn from one mix.
+        transition_by_zone={
+            one: dict.fromkeys(ZONES, 0.0) | ({ZONES[0]: 0.4} if one == features.MAKE else {})
+            for one in table.transition_by_zone
+        },
+    )
+    mix = ShotMix(
+        half_court=dict(zip(ZONES, (0.22, 0.2, 0.14, 0.08, 0.36), strict=True)),
+        transition=dict(zip(ZONES, (0.5, 0.1, 0.03, 0.12, 0.25), strict=True)),
+        attempts=(800, 200),
+    )
+    values = [one for one in FLOW_VALUES if isinstance(one, Value)]
+    context = stage_2_context(*values, given("H6", table), given("C2", mix))
+    later = of_the_league(context, league, (END_OF_PERIOD,))
+    assert later.flow is not None
+    usual, moved = (traced(one, 3000, league) for one in (Stage3(replace(later.flow, shifts=None)), later))
+    makes = [float(one.stat(output.FGM).sum() / one.stat(output.FGA).sum()) for one in (usual, moved)]
+    assert makes[1] == pytest.approx(makes[0], abs=0.003)
 
 
 def test_transition_leaves_the_league_where_it_was() -> None:

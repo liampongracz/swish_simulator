@@ -494,7 +494,10 @@ class _Block:
         chance won in play is in transition is known by now, and its length is one of the league's
         within 8 seconds or past them, as it is or isn't: the first is kept, and the others are
         scaled for the two teams' chances to take what they do on average. The band of the shot
-        clock it ends in is read off this length, so the two always agree."""
+        clock it ends in is read off this length, so the two always agree. Both are in the league's own
+        seconds, which the features count bands and transition in. The scale that fits the league's
+        chances to a quarter comes last: on 2024-25 it is 1.09, and read off the scaled length a
+        chance of 19 seconds would count as late in the clock."""
         halves = self.halves
         assert halves is not None
         offense, began, running = self.ball[games], self.began[games], self.running[games]
@@ -514,7 +517,7 @@ class _Block:
                     np.searchsorted(starting, place[rows], side="right"), len(starting) - 1
                 )
         tenths = np.where(won & running, np.minimum(tenths, halves.last[began]), tenths)
-        seconds = tenths * (self.rates.scale / TENTHS)
+        seconds = tenths / TENTHS
         beyond = flow.beyond_scale(
             scales * halves.whole[began], flowing.runs[offense, began], halves.quick[began],
             halves.slow[began],
@@ -526,7 +529,8 @@ class _Block:
         )
         if flowing.shifts is not None:
             self.band[games] = flow.bands_of(flowing.shifts, IN_FLOW[began], seconds)
-        return seconds
+        scaled: np.ndarray = seconds * self.rates.scale
+        return scaled
 
     def _at_the_end(self, games: np.ndarray, drawn: np.ndarray, ends: flow.Ends) -> None:
         """How each chance that starts with less than a shot clock left in its period ends (H7): cut
