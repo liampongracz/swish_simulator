@@ -26,6 +26,12 @@ argument what the shooter's teammates add to his log odds: what ``swish.models.l
 gives for the same chances, n by 5 in the order of ``swish.features.lineups.OUTCOMES``. Without
 it a draw is its namesake's. With it the defenders move the player's own chance first and the
 teammates what comes of that, and a chance in transition keeps its zones.
+
+**Who is guarding him.** The five on defense count alike: a sum over the five is what the slopes were
+fitted on. ``Guarding``, where it is given, says how many times each of them counts on each chance
+instead, for each thing they do, as ``swish.models.matchups.guarding`` works it out from who guards
+whom (D8). A row of it adds up to 5, so the five between them keep the size of their effect and the
+one on the shooter has more of it. What it leaves at None is stage 2's.
 """
 
 from collections.abc import Sequence
@@ -44,6 +50,7 @@ from swish.models.errors import ModelError
 from swish.models.shares import Shares
 
 __all__ = [
+    "Guarding",
     "LaidOut",
     "assist",
     "block",
@@ -123,6 +130,29 @@ class LaidOut:
     three_weight: float
     rim_rest: float = 1.0
     rim_make_rest: float = 1.0
+
+
+@dataclass(frozen=True)
+class Guarding:
+    """How many times each of the five defenders counts on each chance, n by 5 in the order of
+    ``defenders``, each row adding up to 5: for their steals (D4) and their shooting fouls (D7), the
+    chance of one and who of the five it is charged to, and for what they do to a three (D5), to a
+    two at the rim (D1) and to a make there (D2). Where one is None each defender counts once."""
+
+    steals: np.ndarray | None = None
+    fouls: np.ndarray | None = None
+    threes: np.ndarray | None = None
+    rim: np.ndarray | None = None
+    rim_makes: np.ndarray | None = None
+
+
+_ALIKE = Guarding()
+
+
+def _of_the_five(numbers: np.ndarray, defenders: np.ndarray, times: np.ndarray | None) -> np.ndarray:
+    """A number of each of the five defenders, n by 5, counted as many times as each counts."""
+    each: np.ndarray = numbers[defenders]
+    return each if times is None else each * times
 
 
 def protection(effects: np.ndarray, rest: float) -> np.ndarray:
@@ -214,10 +244,12 @@ def shifted(chance: np.ndarray, shift: np.ndarray) -> np.ndarray:
     return moved
 
 
-def _log_ratio(rates: np.ndarray, defenders: np.ndarray, league: float) -> tuple[np.ndarray, np.ndarray]:
+def _log_ratio(
+    rates: np.ndarray, defenders: np.ndarray, league: float, times: np.ndarray | None = None
+) -> tuple[np.ndarray, np.ndarray]:
     """How often each five does something as a multiple of what five average defenders do, as a
     log, and whether it does it at all: a five that never does moves nothing."""
-    ratio = rates[defenders].sum(axis=1) / (defenders.shape[1] * league)
+    ratio = _of_the_five(rates, defenders, times).sum(axis=1) / (defenders.shape[1] * league)
     some = ratio > 0
     return np.log(np.where(some, ratio, 1.0)), some
 
@@ -268,13 +300,17 @@ def _beside(beside: np.ndarray | None, outcome: str, chances: int) -> np.ndarray
 
 
 def turnover(
-    laid: LaidOut, shooter: np.ndarray, defenders: np.ndarray, beside: np.ndarray | None = None
+    laid: LaidOut,
+    shooter: np.ndarray,
+    defenders: np.ndarray,
+    beside: np.ndarray | None = None,
+    guarding: Guarding = _ALIKE,
 ) -> np.ndarray:
     """The chance that a chance each player ends is a turnover with a steal, and without one,
     against these defenders: n by 2. With the five on offense given, the chance of a turnover of
     either kind is moved, and the two keep their shares of it."""
     live, dead = laid.turnovers[shooter, 0], laid.turnovers[shooter, 1]
-    log_ratio, some = _log_ratio(laid.steals, defenders, laid.league_steals)
+    log_ratio, some = _log_ratio(laid.steals, defenders, laid.league_steals, guarding.steals)
     stolen = np.where(some, shifted(live, laid.steal_weight * log_ratio), live)
     rest = np.where(live < 1, dead * (1 - stolen) / np.where(live < 1, 1 - live, 1.0), 0.0)
     if beside is not None:
@@ -284,16 +320,16 @@ def turnover(
     return np.column_stack([stolen, rest])
 
 
-def stealer(laid: LaidOut, defenders: np.ndarray) -> np.ndarray:
+def stealer(laid: LaidOut, defenders: np.ndarray, guarding: Guarding = _ALIKE) -> np.ndarray:
     """The chance that each of the five defenders is the one who stole the ball, on a turnover
     with a steal: n by 5."""
-    return _among(laid.steals[defenders])
+    return _among(_of_the_five(laid.steals, defenders, guarding.steals))
 
 
-def fouler(laid: LaidOut, defenders: np.ndarray) -> np.ndarray:
+def fouler(laid: LaidOut, defenders: np.ndarray, guarding: Guarding = _ALIKE) -> np.ndarray:
     """The chance that each of the five defenders is the one charged with a shooting foul: n by
     5."""
-    return _among(laid.fouls_committed[defenders])
+    return _among(_of_the_five(laid.fouls_committed, defenders, guarding.fouls))
 
 
 def _team_shots(more_shots: np.ndarray | tuple[float, float] | None, chances: int) -> np.ndarray:
@@ -317,6 +353,7 @@ def zones(
     in_transition: np.ndarray,
     beside: np.ndarray | None = None,
     more_shots: np.ndarray | tuple[float, float] | None = None,
+    guarding: Guarding = _ALIKE,
 ) -> np.ndarray:
     """The chance that each player's field goal attempt comes from each zone, against these
     defenders: n by 5, in the order of ``ZONES``. With the five on offense given, an attempt in
@@ -333,8 +370,11 @@ def zones(
     more_at_rim = slow * _beside(beside, RIM_OF_TWOS, len(slow)) + team[:, 1]
     return moved_zones(
         laid.mix[shooter, np.asarray(in_transition).astype(int)],
-        laid.three_weight * laid.three_deterrence[defenders].sum(axis=1) + more_threes,
-        laid.rim_weight * protection(laid.rim_deterrence[defenders], laid.rim_rest) + more_at_rim,
+        laid.three_weight * _of_the_five(laid.three_deterrence, defenders, guarding.threes).sum(axis=1)
+        + more_threes,
+        laid.rim_weight
+        * protection(_of_the_five(laid.rim_deterrence, defenders, guarding.rim), laid.rim_rest)
+        + more_at_rim,
     )
 
 
@@ -372,6 +412,7 @@ def fouled(
     shooter: np.ndarray,
     defenders: np.ndarray,
     more_fouls: np.ndarray | float | None = None,
+    guarding: Guarding = _ALIKE,
 ) -> np.ndarray:
     """The chance that each player's try from each zone draws a shooting foul, against these
     defenders: n by 5.
@@ -381,7 +422,7 @@ def fouled(
     gives it. Without it the players' rates stand alone.
     """
     alone = laid.fouled[shooter]
-    log_ratio, some = _log_ratio(laid.fouls_committed, defenders, laid.league_fouls)
+    log_ratio, some = _log_ratio(laid.fouls_committed, defenders, laid.league_fouls, guarding.fouls)
     moved: np.ndarray = np.where(
         some[:, None], shifted(alone, (laid.foul_weight * log_ratio)[:, None]), alone
     )
@@ -400,20 +441,25 @@ def tries(
     beside: np.ndarray | None = None,
     more_fouls: np.ndarray | float | None = None,
     more_shots: np.ndarray | tuple[float, float] | None = None,
+    guarding: Guarding = _ALIKE,
 ) -> np.ndarray:
     """The chance that each player's try comes from each zone, against these defenders: his
     attempts against them with the fouled misses put back. n by 5. The five on offense, where
     given, are in as they are in ``zones``, the defending team's fouls beyond its defenders as
     they are in ``fouled``, and its shot profile as it is in ``zones``."""
-    mix = zones(laid, shooter, defenders, in_transition, beside, more_shots)
-    back = mix / (1 - fouled(laid, shooter, defenders, more_fouls) * (1 - laid.through[shooter]))
+    mix = zones(laid, shooter, defenders, in_transition, beside, more_shots, guarding)
+    back = mix / (1 - fouled(laid, shooter, defenders, more_fouls, guarding) * (1 - laid.through[shooter]))
     total = back.sum(axis=1, keepdims=True)
     whole: np.ndarray = np.where(total > 0, back / np.where(total > 0, total, 1.0), mix)
     return whole
 
 
 def makes(
-    laid: LaidOut, shooter: np.ndarray, defenders: np.ndarray, beside: np.ndarray | None = None
+    laid: LaidOut,
+    shooter: np.ndarray,
+    defenders: np.ndarray,
+    beside: np.ndarray | None = None,
+    guarding: Guarding = _ALIKE,
 ) -> np.ndarray:
     """The chance that each player's attempt from each zone goes in, where it draws no foul,
     against these defenders: n by 5. The defenders move only the rim's. The five on offense,
@@ -427,7 +473,8 @@ def makes(
     )
     made[:, _RIM] = shifted(
         laid.accuracy[shooter, _RIM],
-        laid.rim_make_weight * protection(laid.rim_accuracy[defenders], laid.rim_make_rest)
+        laid.rim_make_weight
+        * protection(_of_the_five(laid.rim_accuracy, defenders, guarding.rim_makes), laid.rim_make_rest)
         + _beside(beside, RIM_MAKE, chances),
     )
     return made

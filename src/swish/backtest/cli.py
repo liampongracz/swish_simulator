@@ -117,6 +117,8 @@ from swish.backtest.entry import (
     moved_for_blowouts,
 )
 from swish.backtest.errors import BacktestError
+from swish.backtest.familiarity import SCORED as FAMILIAR_SCORED
+from swish.backtest.familiarity import familiar_settings, walk_familiarity
 from swish.backtest.flow import PACE as FLOW_PACE
 from swish.backtest.flow import PART_OF as FLOW_PART_OF
 from swish.backtest.flow import SCORED as FLOW_SCORED
@@ -165,6 +167,10 @@ from swish.backtest.market_reference import (
     favorites,
     walk_market_reference,
 )
+from swish.backtest.matchups import LEANING, matchup_settings, walk_matchups
+from swish.backtest.matchups import SCORED as MATCHUP_SCORED
+from swish.backtest.matchups import WHO as MATCHUP_WHO
+from swish.backtest.matchups import WHO_SHARES as MATCHUP_WHO_SHARES
 from swish.backtest.other_fouls import BANDS as OTHER_FOUL_BANDS
 from swish.backtest.other_fouls import CHARGED as WHO_IS_CHARGED
 from swish.backtest.other_fouls import DRAWER as WHO_DREW_IT
@@ -3392,12 +3398,13 @@ def _flowed(
 
 def _show_flowed(
     flowed: Flowed, scores: Sequence[str], own: Mapping[str, float], *, errors: Mapping[str, str],
-    before: Mapping[str, str], alone: str = "it in",
+    before: Mapping[str, str], alone: str = "it in", named: Mapping[str, str] | None = None,
 ) -> None:  # fmt: skip
     """The scores of a walk of stage 3's draws, each under every value of its part's number and by the
     season, and then what was expected and what happened. ``own`` has the registry's own value of
     each score's number, ``errors`` what the scores that aren't a log loss are, ``before`` what each is
-    set against where that isn't stage 2, and ``alone`` names a score with no value of a number."""
+    set against where that isn't stage 2, ``alone`` names a score with no value of a number, and
+    ``named`` is what a score's number is called where that isn't k."""
     seasons = sorted(set(flowed.seasons.values()))
     for scored in scores:
         values = sorted(
@@ -3416,7 +3423,10 @@ def _show_flowed(
             f"{before.get(scored, 'at stage 2')}:"
         )
         for value, compared in shown:
-            words = alone if value is None else f"k {value:g}" + ("*" if value == own.get(scored) else "")
+            number = (named or {}).get(scored, "k")
+            words = (
+                alone if value is None else f"{number} {value:g}" + ("*" if value == own.get(scored) else "")
+            )
             typer.echo(_with_the_five(words, compared))
             by_season = []
             for season in seasons:
@@ -3443,6 +3453,11 @@ def _show_flowed(
                 f"  {scored + ', ' + words:<58}{one.rows:>10,}{one.league / one.rows:>10.3f}"
                 f"{one.players / one.rows:>10.3f}{one.happened / one.rows:>10.3f}"
             )
+    if flowed.slopes:
+        typer.echo("")
+        typer.echo("The slopes, on average over the games, under the registry's own numbers:")
+        for name, (summed, games) in sorted(flowed.slopes.items()):
+            typer.echo(f"  {name:<40}{summed / games:>+10.4f}")
     typer.echo("")
     typer.echo(
         f"{flowed.without_numbers:,} games had no numbers to start from and {flowed.without_chances:,} had "
@@ -3599,6 +3614,100 @@ def late_game_command(
         },
         alone="the league's table alone",
     )  # fmt: skip
+
+
+@app.command("matchups")
+def matchups_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+    every: Annotated[int, _EVERY] = 1,
+    workers: Annotated[int, _WORKERS] = 1,
+    meeting_ks: Annotated[
+        str, typer.Option("--meeting-k", help="D8's meeting_k to try, separated by commas.")
+    ] = "20,50,200",
+    shares_ks: Annotated[
+        str, typer.Option("--shares-k", help="D8's k to try, separated by commas.")
+    ] = "100,300,1000",
+    size_ks: Annotated[
+        str, typer.Option("--size-k", help="F6's k to try, separated by commas.")
+    ] = "1000,30000,100000",
+) -> None:
+    """Score two candidates: who guards whom (D8), and the size mismatch it makes (F6).
+
+    This is part of step 3.4 of the possession model. For each finished regular season game from
+    --from to --to, everything stage 2's draws read and the two candidates are built from what was
+    known at the run's cutoff, and the game's own chances are set against them twice: as stage 2 has
+    them, where each of the five defenders counts alike, and with a candidate in, all by log loss.
+
+    D8 is scored first on who guarded each player, from the matchup box score, against any of the five
+    alike, under each value of --meeting-k and --shares-k. Then on what the defenders do, with a
+    quarter, half and all of their effect put on the player each guards: the turnover and who stole
+    it (D4), the shooting foul and who was charged (D7), the three (D5), and, by themselves, the two at
+    the rim (D1) and the make there (D2). F6 is scored on the zone and the make of an attempt under each
+    value of --size-k. The registry's own values are marked by a star.
+
+    A candidate is kept only where it is better in 99 percent of resamples of the game dates, in at
+    least two seasons of three, and with the sign its purpose says.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    settings = matchup_settings(
+        runtime.settings.features,
+        _numbers(meeting_ks, "--meeting-k"),
+        _numbers(shares_ks, "--shares-k"),
+        _numbers(size_ks, "--size-k"),
+    )
+    flowed = _flowed(
+        walk_matchups, runtime, start, end, _run(run), settings, every, workers, holdout,
+        "who guards whom and the size mismatch",
+    )  # fmt: skip
+    _show_flowed(
+        flowed, MATCHUP_SCORED, settings.own, errors={},
+        before=dict.fromkeys((MATCHUP_WHO, MATCHUP_WHO_SHARES), "with any of the five alike"),
+        named={MATCHUP_WHO: "meeting_k", **dict.fromkeys(LEANING, "a lean of")},
+    )  # fmt: skip
+
+
+@app.command("familiarity")
+def familiarity_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+    every: Annotated[int, _EVERY] = 1,
+    workers: Annotated[int, _WORKERS] = 1,
+    ks: Annotated[str, typer.Option("--k", help="F7's k to try, separated by commas.")] = "1000,30000,100000",
+) -> None:
+    """Score a candidate: how long the five on offense have played together (F7).
+
+    This is part of step 3.4 of the possession model. For each finished regular season game from
+    --from to --to, everything stage 2's draws read and the candidate are built from what was known at
+    the run's cutoff, and the game's own chances are set against them twice, by log loss: as stage 2 has
+    them, and with what the five's possessions together add to a turnover, a three, a two at the rim
+    and the makes. It is judged on the fives that had played fewer than 50 possessions together this
+    season, which are scored first, and then every five is.
+
+    F7 is scored under each value of --k, with the registry's own marked by a star. A candidate is kept
+    only where it is better in 99 percent of resamples of the game dates, in at least two seasons of
+    three, and with the sign its purpose says: the slopes are listed last.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    settings = familiar_settings(runtime.settings.features, _numbers(ks, "--k"))
+    flowed = _flowed(
+        walk_familiarity, runtime, start, end, _run(run), settings, every, workers, holdout, "familiarity"
+    )
+    _show_flowed(flowed, FAMILIAR_SCORED, dict.fromkeys(FAMILIAR_SCORED, settings.own), errors={}, before={})
 
 
 @app.command("market-reference")

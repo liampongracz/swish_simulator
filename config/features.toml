@@ -1952,18 +1952,30 @@ status = "candidate"
 [features.F7]
 name = "Familiarity"
 stage = 3
+version = 2
 definition = """
 The possessions players of tonight's two rosters have played together this season, at both ends of \
 the floor, from the stints of their teams' games whose results were known, the preseason's left \
 out: for each five whose players are all on tonight's roster, and for each pair. With them, for \
 each team, its possessions this season and how many of tonight's fives have played together. No \
-table is given before a five or a pair of the two rosters has played together."""
+table is given before a five or a pair of the two rosters has played together. With them what it \
+does to a chance, for the five things the usage sum (F1) is fitted for: how far the log odds move for \
+each 1 that the average over a five's ten pairs of the log of 1 plus their possessions together is \
+above what the player usually has around him, and for each 1 that the log of 1 plus the five's own \
+is, on top of that. The slopes are fitted across the league on this season and last as of the latest \
+Monday, each five as it was before the game, on top of each player's own rate of a season and of the \
+usage sum's and spacing's parts. Each player on the two rosters has what he usually has around him \
+this season. Heaves, garbage time and the preseason are left out of the chances."""
 purpose = """
 A lineup that has played together a lot may do better than its players' own numbers add up to, \
 and one thrown together may do worse, most of all early in a season and after a trade. If it does, \
-a five's possessions together should lift its points for each 100 possessions beyond its players."""
-sources = ["known_schedule", "known_rosters", "known_games", "known_stints"]
-window = "This season"
+a five's possessions together should lift its points for each 100 possessions beyond its players: the \
+slopes should be above 0 for a make and below 0 for a turnover."""
+sources = ["known_schedule", "known_rosters", "known_games", "known_stints", "known_chances"]
+window = "This season for the possessions together. The slopes, this season and the one before"
+prior = "No effect."
+# A slope is pulled toward nothing by this many tries. A starting value.
+k = 1000
 models = ["possession", "lineup_effects"]
 status = "candidate"
 

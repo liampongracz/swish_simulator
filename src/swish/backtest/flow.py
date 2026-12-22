@@ -115,6 +115,9 @@ class Flowed:
     start and band of the chance, or the period and the seconds left, under the registry's own
     setting. ``seasons`` has which season each date is in.
 
+    ``slopes`` has the numbers a part was fitted at, where it is a slope: each one's sum over the
+    games and how many games had it.
+
     ``games`` counts the games walked, ``without_numbers`` those whose context lacked what stage 2 or
     a part reads, ``without_chances`` those with no chance loaded, and ``short_handed`` the chances
     left out for other than five listed on a side, or a player who wasn't among them.
@@ -124,6 +127,7 @@ class Flowed:
     draws: defaultdict[tuple[str, float | None], Draw] = field(default_factory=lambda: defaultdict(Draw))
     by: defaultdict[tuple[str, str], Expected] = field(default_factory=lambda: defaultdict(Expected))
     seasons: dict[date, int] = field(default_factory=dict)
+    slopes: defaultdict[str, list[float]] = field(default_factory=lambda: defaultdict(lambda: [0.0, 0.0]))
     games: int = 0
     dates: int = 0
     without_numbers: int = 0
@@ -142,12 +146,20 @@ class Flowed:
             kept.players += one.players
             kept.league += one.league
             kept.happened += one.happened
+        for name, (summed, games) in other.slopes.items():
+            self.slope(name, summed, games)
         self.seasons |= other.seasons
         self.games += other.games
         self.dates += other.dates
         self.without_numbers += other.without_numbers
         self.without_chances += other.without_chances
         self.short_handed += other.short_handed
+
+    def slope(self, name: str, summed: float, games: float = 1.0) -> None:
+        """Take in a slope of one game, or the sum of it over several."""
+        kept = self.slopes[name]
+        kept[0] += summed
+        kept[1] += games
 
     def of_season(self, scored: str, value: float | None, season: int) -> Draw:
         """One score over the dates of one season."""
@@ -321,7 +333,7 @@ def laid_chances(played: Sequence[Sequence[Any]], home_team: int, away_team: int
     ), roster  # fmt: skip
 
 
-def _beside(players: Players, shooter: np.ndarray, five: np.ndarray) -> np.ndarray:
+def beside_of(players: Players, shooter: np.ndarray, five: np.ndarray) -> np.ndarray:
     """What the five on offense add to a chance, as the loop adds it up."""
     beside = np.zeros((len(shooter), len(OUTCOMES)))
     if players.lineups is not None:
@@ -437,7 +449,7 @@ def score_shifts(
         return
 
     # A turnover by the player with the ball.
-    beside = _beside(players, shooter[his], five[his])
+    beside = beside_of(players, shooter[his], five[his])
     moved = beside.copy()
     moved[:, OUTCOMES.index(BESIDE_TURNOVER)] += flow.more_turnovers(
         given, start[his], band[his], running[his]
@@ -454,7 +466,7 @@ def score_shifts(
     zone = rows.zone[at]
     shot = his & (zone >= 0)
     if shot.any():
-        beside_shot = _beside(players, shooter[shot], five[shot])
+        beside_shot = beside_of(players, shooter[shot], five[shot])
         profile = players.more_shots[offense[shot]]
         shifted = profile + flow.more_shots(given, start[shot], band[shot])
         three, places = zone[shot] >= 3, np.arange(int(shot.sum()))
@@ -470,7 +482,7 @@ def score_shifts(
         if clean.any():
             places = np.arange(int(clean.sum()))
             alone = laid_out.makes(
-                laid, shooter[clean], against[clean], _beside(players, shooter[clean], five[clean])
+                laid, shooter[clean], against[clean], beside_of(players, shooter[clean], five[clean])
             )[places, zone[clean]]
             more = flow.more_makes(given, start[clean], band[clean], running[clean])[places, zone[clean]]
             goes_in = laid_out.shifted(alone, more)
@@ -522,7 +534,7 @@ def score_seconds(
         shots[side], makes[side] = flow.second_shots(given, *teams), flow.second_makes(whole_make, *teams)
         used[side] = flow.second_makes(given, *teams)
     each = np.arange(at.size)
-    beside = _beside(players, shooter, five)
+    beside = beside_of(players, shooter, five)
     league = players.more_shots[offense] + flow.more_shots(shifts, start, band)
     part, usual = (
         laid_out.zones(laid, shooter, against, running, beside, more)

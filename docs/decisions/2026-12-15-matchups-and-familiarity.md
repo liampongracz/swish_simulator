@@ -107,3 +107,11 @@ fives and 178 pairs of the two rosters.
   slopes, on 2024-25.
 - F7: the lineup effects' error on lineups with fewer than 50 possessions together, with and
   without familiarity.
+
+## Version 2 of F7
+
+On 2026-12-22 the candidates came to be scored on the draws of a chance
+([the stage 3 candidates](2026-12-22-the-stage-3-candidates.md)), and F7 gained what its counts do to one:
+for each of the five things the usage load is fitted for, a slope for the familiarity of a five's pairs
+and one for the five's own, fitted each Monday on this season and last, with what each player on the two
+rosters usually has around him this season. The counts are unchanged. D8 and F6 are as they were.
