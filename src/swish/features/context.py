@@ -12,7 +12,7 @@ import hashlib
 import json
 import math
 from collections.abc import Callable, Hashable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from functools import cached_property
 from itertools import pairwise
@@ -138,6 +138,11 @@ def checked(values: Iterable[Value]) -> tuple[Value, ...]:
 # the clock alone and no model reads them, so they are no part of what a context gives a run.
 CLOCK_VALUES = frozenset({("A1", "report_age_hours")})
 
+# The features that hold what the user entered by hand: a chance of playing (A6), and a cap or a target
+# on minutes (B12). No other feature may be built from them, so that a context with them left out is
+# what the game's features say with no word of the user's in them.
+OVERRIDE_FEATURES = frozenset({"A6", "B12"})
+
 
 @dataclass(frozen=True)
 class Context:
@@ -201,6 +206,14 @@ class Context:
         # numbers always give the same text.
         text = json.dumps(whole, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
         return hashlib.sha256(text.encode("ascii")).hexdigest()
+
+    def without_overrides(self) -> "Context":
+        """The same context with what the user entered by hand left out, for the shadow run a scored
+        run is compared with. It is still of the same feature set, whose tables and kept fits it
+        reads: a feature that gives nothing for a game is no change to the set."""
+        return replace(
+            self, values=tuple(value for value in self.values if value.feature not in OVERRIDE_FEATURES)
+        )
 
     def of(self, feature: str) -> tuple[Value, ...]:
         """The values one feature gave."""

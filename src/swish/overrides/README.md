@@ -7,11 +7,30 @@ The override rules, and which overrides apply at a cutoff.
 - May import from: common and db.
 - Reads nothing from the market schema, and no view or macro built on it. The models never see betting lines, and `tests/test_market_wall.py` holds that.
 
-## What exists so far
+## The modules
 
-The table `model.overrides` (migration 0020), with its types and sources in the codes file, and the
-rule for which of its rows apply (migration 0025). The package itself, which saves and withdraws
-overrides, comes next. Nothing writes to the table yet.
+| Module | What it holds |
+| --- | --- |
+| `types.py` | What an override is: `OverrideInput`, which the form sends, `Override`, a row of `model.overrides`, and what each function gives back. The types that can be entered (`ENABLED_TYPES`), the ones that change a run (`MODEL_TYPES`), the sources and the limits. |
+| `rules.py` | What is refused and what is warned of. It reads no database and no clock. |
+| `store.py` | `save_override`, `withdraw_override`, `for_game` (what applies to a game at a cutoff) and `in_force` (what the Overrides page lists). |
+| `queries.py` | The SQL. |
+| `errors.py` | `OverrideError`, whose words are for the form. |
+
+```python
+with visit(paths, timeout=5.0) as db:
+    saved = save_override(
+        db,
+        OverrideInput("availability", "In a boot", "team", player_id=2544, game_id="0022600401", value=0),
+        clock.now(),
+    )
+```
+
+Saving and withdrawing ask for a news run of each covered game that tips within two days, in the same
+transaction. The types `starter` and `usage_shift` are known and refused: no model reads them yet.
+
+At each scored cutoff a game with an override is run a second time without it, and the two are scored
+side by side the next morning: `swish.scheduler.projection_runs` and `swish.backtest.pairs`.
 
 ## Which overrides apply: `api.overrides_asof`
 

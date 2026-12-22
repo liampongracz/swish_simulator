@@ -7,7 +7,7 @@ that can be deployed by itself. This note grows with them.
 | Part | What it adds | State |
 | --- | --- | --- |
 | 3.1 | Migration 0025, a visit that gives up, one place that asks for runs, the blend at the best price, shadow runs priced | Built |
-| 3.2 | `swish.overrides`, runs asked for when an override is saved, shadow runs made and scored | To come |
+| 3.2 | `swish.overrides`, runs asked for when an override is saved, shadow runs made and scored | Built |
 | 3.3 | The app, its query module and the Health page | To come |
 | 3.4 | The Slate and Game pages | To come |
 | 3.5 | The Overrides and Edges pages | To come |
@@ -24,8 +24,8 @@ that can be deployed by itself. This note grows with them.
 - **A value out of range is passed over before the winner is picked.** A6 and B12 filter first, so an
   earlier entry in range stands. Filtering after would have dropped the player.
 - **The scheduler's own statement was a third rule, and a wrong one.** `OVERRIDES_IN_FORCE` counted
-  every entry and not the one that stands, took one that ended before the tip, and took notes. Part 3.2
-  has it read the macro.
+  every entry and not the one that stands, took one that ended before the tip, and took notes. It is
+  gone, and `projection_runs` reads the macro.
 - **Only a note may be for a whole team**, and it is given for the two teams that play.
 - **`affects_model` is false for a note.** Saving a note must never cause a run.
 - **It isn't in the data dictionary**, whose test lists tables and views and would refuse an entry with
@@ -36,8 +36,36 @@ that can be deployed by itself. This note grows with them.
 - **Availability, minutes cap, minutes target and note.** Nothing in the models reads `starter` or
   `usage_shift` yet. The table, the codes and the macro know them, and the form will show them switched
   off, so that no one can enter an override that does nothing.
+- **The rule is in `swish.overrides`, and not in the form alone.** `save_override` refuses the two, and
+  the run lane passes over one put in the table by hand: it is in no run's record and makes no shadow,
+  though the macro would list it.
 - **They wait for step 4 because wiring one in changes the feature set's ID.** That would leave the
   week's kept fits unused and mark runs stale in the middle of the live test.
+
+## Saving and withdrawing
+
+- **`swish.overrides` has the rules and the two writes**: `save_override` and `withdraw_override`, each
+  in one transaction on a connection the page opened, so the page decides how long to wait.
+- **The entry time is the page's clock, read when the row is saved.** `OverrideInput` has no field for
+  it, so the form can't send one.
+- **An entry for one game ends at its tip and takes no other end.** One with no game needs a date, at
+  most 30 days away. A game with no tip time yet takes none of its own, since it would have no end.
+- **A new entry withdraws the old one of the same player, game and type.** The old row gets the time and
+  nothing else in it changes. An entry until a date and one for a game stand side by side, and the one
+  for the game outranks the other.
+- **A player has to be on a roster now.** The macro gives nothing for a player on neither roster, so an
+  entry for one would look saved and do nothing.
+- **A run is asked for at once for each covered game that tips within `news_days`**, 2 as for all news. A
+  game further away has the override by its first scored run. A note asks for none.
+- **Warnings stop nothing.** The plan's three: it replaced an older entry, a target is above the same
+  player's cap, and a team's targets come to more than 240 minutes. One more: an entry until a date is
+  told of a game where an entry for that game outranks it.
+- **"Now in the report" is said of a chance of 0 or 1 alone**, where the newest report has the player out
+  or available. The report gives no chance in between, and says nothing of minutes.
+- **The newest report is the last one that lists any game of that day**, as the feature builder has it. A
+  report leaves out a game with nobody to list. The review of part 3.2 found that the mark went by the
+  last report to list the game itself, so it would have stayed on after the player was taken off.
+- **An override that covers no coming game is still listed**, last, so that it can be seen and withdrawn.
 
 ## The blend at the best price
 
@@ -93,7 +121,7 @@ that can be deployed by itself. This note grows with them.
 ## Shadow runs, priced
 
 - **A shadow run is the scored run made again without its overrides**, with the same seed and with
-  `base_run_id` naming the scored run. Part 3.2 makes them. This part prices them.
+  `base_run_id` naming the scored run. Part 3.1 prices them and part 3.2 makes them.
 - **It is priced against the snapshots that decide its scored run's flags, and no others.** The pull
   that decides a morning or afternoon run's flags is made 15 minutes after the run, and
   `swish pricer update` found runs through `api.latest_runs`, which has live runs alone, so a shadow run
@@ -101,8 +129,58 @@ that can be deployed by itself. This note grows with them.
 - **A pre-tip shadow run is looked for too**, which the plan didn't ask for. Its odds are nearly always
   read before it is made. When they are late the scored run, being the newest, is priced against them a
   minute later, and without this its shadow would have had nothing to be compared by.
+- **So is a pre-tip run that a news run overtook** in the minute its odds were late. The review of part
+  3.1 found that its shadow would have been priced there and the run itself not. The pull has to be the
+  one made for its cutoff, since a pre-tip run takes no stand-in.
+- **A shadow run is priced only while the run it repeats is the newest of its cutoff**, also from that
+  review. A scored run made again by hand would have left the old one's shadow being priced, with
+  nothing to be scored beside.
+
+## Shadow runs, made
+
+- **The features aren't built again.** `Context.without_overrides` drops the values of A6 and B12, which
+  no other feature reads: a test holds that. It keeps the feature set's ID and tables. Dropping the two
+  from the registry would have made another feature set, with none of the week's kept fits.
+- **It is the run there would have been.** With the simulator itself, a game's shadow run came out the
+  same, draw for draw, as a run of the game with nothing entered.
+- **After the scored run is priced, and before its request is closed.** The scored run's prices don't
+  wait for it. A lane stopped in between takes the request up again and makes both.
+- **A shadow run that can't be made fails nothing.** The request is done, and its message and the job's
+  log say why there is none.
+- **Only a scored run has one, and only for an override that changes the run.** A run's record lists
+  those overrides alone, so saving a note doesn't make a game be run again.
+- **One the lineups file has overtaken isn't among them.** That is the common evening: a player is ruled
+  out by hand and by the pre-tip run his team's own list has him out. The features leave the override out,
+  so the shadow would be the same run made twice. The review of part 3.2 found that it was being made.
+- **It costs a second simulation** at each scored time of a game with an override, and its folder is
+  kept as the scored run's is.
+
+## With and without, scored
+
+- **The two are scored each morning** by `swish backtest live`, under `overrides=with` and
+  `overrides=without`: the flagged bets' closing line value and profit, over everything, by group and by
+  cutoff, and the absolute and signed miss of the projections, by statistic.
+- **Only the players an override is about are scored, and the game's margin and total**, as the design
+  says. Teammates' projections move too, and what that is worth shows in the bets.
+- **What a run expects of a player is his mean if he plays times his chance of playing**, against 0 if he
+  didn't. The usual scores take the mean if he plays, of those who did. By that measure the commonest
+  override, a player ruled out, would never be scored.
+- **Bets are compared where both runs were priced.** An override the lineups file had overtaken did
+  nothing in either run and isn't scored. A run with no other override has no pair, or its bets would be
+  counted on both sides as if one had been tried. A run with inputs out of date has its pair left out.
+- **Each day keeps two more files** beside its bets and projections: `shadow_bets`, and `overrides`, a
+  row for each override and statistic with its type and source, for the scores by type and source that
+  the Overrides page will show once there are 30.
 
 ## My sportsbooks
 
 - **`[ui] my_books` in the outside settings file**, since where a person has accounts is their own.
   Unset, the UI starts with DraftKings and FanDuel. An empty list means every bettable book.
+
+## Still to do
+
+- **An override for a game whose tip is moved later ends at the old tip.** The design has it end at the
+  tip, and the row keeps the time it was saved with. A pre-tip run whose cutoff is after the old tip
+  wouldn't have it. Until that is changed, enter it again when a tip moves.
+- **The feature builder and the macro would both have to change** for that, or a tip that moves would
+  have to replace the row.

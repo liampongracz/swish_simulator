@@ -1022,6 +1022,21 @@ def test_an_override_in_force_gives_the_chance_the_user_entered(paths: Paths) ->
     assert overrides(build(paths, MORNING)) == {}
 
 
+def test_a_context_without_its_overrides_is_the_one_there_would_have_been_with_none_entered(
+    paths: Paths,
+) -> None:
+    before = build(paths)
+    add_override(paths, eastern(GAME_DAY, 16), LEBRON, 0.0, game_id=GAME, expires_at=TIP)
+    add_override(paths, eastern(GAME_DAY, 16), RUI, 24.0, game_id=GAME, expires_at=TIP, kind="minutes_cap")
+    entered = build(paths)
+    assert entered != before and {value.player_id for value in entered.of("A6")} == {LEBRON}
+    assert {value.player_id for value in entered.of("B12")} == {RUI}
+    # The same feature set, values and tables, and so the same name.
+    without = entered.without_overrides()
+    assert without == before and without.hash == before.hash
+    assert before.without_overrides() == before
+
+
 def test_an_override_that_was_withdrawn_or_is_a_draft_or_of_another_kind_gives_nothing(paths: Paths) -> None:
     entered = eastern(GAME_DAY, 16)
     add_override(

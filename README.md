@@ -78,7 +78,8 @@ each with and without them. Manual availability is built too (feature A6): an av
 saved in `model.overrides` replaces a player's chance of playing. So is manual minutes (feature
 B12): a minutes cap lowers a player's ceiling, and a minutes target fixes his minutes with his
 teammates' scaled around them. Which overrides apply to a game at a cutoff is one rule,
-`api.overrides_asof` (migration 0025). Nothing writes overrides yet: the form comes with the UI.
+`api.overrides_asof` (migration 0025), and `swish.overrides` saves and withdraws them. The form
+comes with the UI.
 
 Step 1.4, the roster adjustment, is built: each player's impact on his team's scoring and defense
 (I3), from a regression over three seasons of stints with a prior from his box score, and each team's
@@ -214,8 +215,10 @@ output.backtest_scores (migration 0024). See `docs/decisions/2026-12-20-closing-
 
 Step 3 of the post-pricer roadmap, overrides and the first pages of the UI, has its foundation: the
 rule above, the views the pages will read, the blend at the best price's line with its expected profit
-beside each edge, a visit to the database that gives up after its seconds, and shadow runs priced with
-the scored runs they repeat. See `docs/decisions/2026-12-21-overrides-and-the-ui.md`.
+beside each edge, and a visit to the database that gives up after its seconds. Overrides can be saved
+and withdrawn (`swish.overrides`), which asks for the runs they change. A scored run with an override
+in it is made once more without it, and the two are scored side by side each morning. See
+`docs/decisions/2026-12-21-overrides-and-the-ui.md`.
 
 The daily update is built (step FB5): `swish features update` builds the features of the day's
 games and keeps the week's fits on disk, so that a live run reads them and gives the context a

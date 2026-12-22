@@ -200,15 +200,15 @@ NEWEST_RUNS = """
     ORDER BY latest.game_id
 """
 
-# The newest morning run and the newest afternoon run of each of some games that a later run has
-# overtaken, where they kept their simulated games. A news run made between such a run's cutoff and
-# its pricing time becomes the game's newest, and the scored run still waits for the snapshots that
-# decide its flags.
+# The newest run of each scored cutoff of each of some games that a later run has overtaken, where it
+# kept its simulated games. A news run made between such a run's cutoff and the pull that decides its
+# flags becomes the game's newest, and the scored run still waits for that pull. For a morning or
+# afternoon run that is minutes, by design. A pre-tip run waits only where its pull was read late.
 OVERTAKEN_SCORED_RUNS = """
     SELECT latest.game_id, latest.run_id
     FROM api.latest_runs AS latest
     JOIN output.projection_runs AS runs USING (run_id)
-    WHERE NOT latest.is_newest AND latest.cutoff_label IN ('morning', 'afternoon')
+    WHERE NOT latest.is_newest AND latest.cutoff_label IN ('morning', 'afternoon', 'pre_tip')
         AND latest.game_id IN (SELECT unnest(?)) AND runs.sims_path IS NOT NULL
     ORDER BY latest.game_id, latest.run_id
 """
@@ -216,13 +216,20 @@ OVERTAKEN_SCORED_RUNS = """
 # The newest shadow run of each scored cutoff of each of some games, where it passed its checks and
 # kept its simulated games: the scored run made again with its overrides left out. No view of the
 # newest runs has a shadow run, so it is found here, to be priced by the snapshots its scored run is.
+# The run it repeats has to be the newest of its cutoff still. A scored run made again by hand leaves
+# the old one's shadow with nothing to be scored beside.
 SHADOW_SCORED_RUNS = """
-    SELECT game_id, run_id
-    FROM output.projection_runs
-    WHERE run_type = 'shadow' AND checks_passed AND sims_path IS NOT NULL
-        AND cutoff_label IN ('morning', 'afternoon', 'pre_tip') AND game_id IN (SELECT unnest(?))
-    QUALIFY row_number() OVER (PARTITION BY game_id, cutoff_label ORDER BY run_at DESC, run_id DESC) = 1
-    ORDER BY game_id, run_id
+    SELECT shadow.game_id, shadow.run_id
+    FROM output.projection_runs AS shadow
+    JOIN api.latest_runs AS latest
+        ON latest.run_id = shadow.base_run_id AND latest.cutoff_label = shadow.cutoff_label
+    WHERE shadow.run_type = 'shadow' AND shadow.checks_passed AND shadow.sims_path IS NOT NULL
+        AND shadow.cutoff_label IN ('morning', 'afternoon', 'pre_tip')
+        AND shadow.game_id IN (SELECT unnest(?))
+    QUALIFY row_number() OVER (
+        PARTITION BY shadow.game_id, shadow.cutoff_label ORDER BY shadow.run_at DESC, shadow.run_id DESC
+    ) = 1
+    ORDER BY shadow.game_id, shadow.run_id
 """
 
 DELETE_PROJECTIONS = "DELETE FROM output.projections WHERE run_id = ?"

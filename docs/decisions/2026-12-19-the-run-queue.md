@@ -121,7 +121,8 @@ additions to `watch`, `health`, `status` and `tidy`. Outside the scheduler: `Con
   update or the check is done.
 - **Shadow runs are not built.** The plan's dormant hook for a second run without overrides needs a
   way to build a context that ignores them, and the builder has none. The overrides in force are
-  recorded on each run. The shadow run arrives with the overrides package.
+  recorded on each run. The shadow run arrives with the overrides package. Built on 2026-12-21:
+  [overrides and the UI](2026-12-21-overrides-and-the-ui.md).
 
 ## The update and the refit
 
