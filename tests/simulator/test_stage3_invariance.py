@@ -323,15 +323,51 @@ def test_a_minute_of_live_play_forces_a_change_and_every_second_is_counted_once(
     assert seconds.tolist() == [now] * 5 + [0] * 5
 
 
-def test_a_change_the_rotation_takes_back_stops_waiting() -> None:
+def test_a_spell_the_rotation_has_is_played_where_no_whistle_came_in_time() -> None:
     block, alive = by_hand()
     block._want(alive, 0, 0, opens=True)
+    first = set(block.lineup[0, HOME].tolist())
     change = first_change(block, alive)
     block._want(alive, change, change * STEP_SECONDS, opens=False)
-    assert block.waiting[0, HOME] >= 0
-    # The five it has is wanted again before the ball is dead.
+    second = set(block.wanted[0, HOME].tolist())
+    assert block.waiting[0, HOME] >= 0 and set(block.lineup[0, HOME].tolist()) == first != second
+    # The rotation has the first five back on before the ball was dead: the second plays a half minute,
+    # and only then does the change back wait.
     block._want(alive, 0, (change + 1) * STEP_SECONDS, opens=False)
+    assert set(block.lineup[0, HOME].tolist()) == second
     assert block.waiting[0, HOME] == loop._NOT_WAITING
+    block._want(alive, 0, (change + 2) * STEP_SECONDS, opens=False)
+    assert set(block.lineup[0, HOME].tolist()) == second
+    assert block.waiting[0, HOME] == (change + 2) * STEP_SECONDS
+    # The time is the five's that had the floor.
+    seconds = block.box[0, HOME, :, loop._SEC]
+    assert seconds.sum() == 5 * (change + 2) * STEP_SECONDS
+    assert all(seconds[one] == STEP_SECONDS for one in second - first)
+
+
+def test_a_change_back_with_one_of_its_five_done_since_is_no_spell_to_play() -> None:
+    block, alive = by_hand()
+    block._want(alive, 0, 0, opens=True)
+    first = set(block.lineup[0, HOME].tolist())
+    change = first_change(block, alive)
+    block._want(alive, change, change * STEP_SECONDS, opens=False)
+    [comes_on] = sorted(set(block.wanted[0, HOME].tolist()) - first)[:1]
+    block.done[0, HOME, comes_on] = True
+    block._want(alive, 0, (change + 1) * STEP_SECONDS, opens=False)
+    assert set(block.lineup[0, HOME].tolist()) == first
+    assert block.waiting[0, HOME] == loop._NOT_WAITING
+
+
+def test_a_change_for_the_last_half_minute_of_a_period_is_made_at_once() -> None:
+    block, alive = by_hand()
+    block.period = 1
+    block._want(alive, 0, 0, opens=True)
+    change = first_change(block, alive)
+    last = (QUARTER_STEPS - 1) * STEP_SECONDS
+    block._want(alive, change, last, opens=False)
+    assert set(block.lineup[0, HOME].tolist()) == set(block.wanted[0, HOME].tolist())
+    assert block.waiting[0, HOME] == loop._NOT_WAITING
+    assert block.box[0, HOME, :, loop._SEC].sum() == 5 * last
 
 
 def test_a_period_break_makes_the_change_that_waits() -> None:

@@ -43,8 +43,14 @@ waits for the ball to be dead.
   the foul that sits him is itself a whistle. The plan has the first three.
 - **When a team stops for one of these, every change it is waiting to make is made too.**
 - **A player who leaves early (B14) waits for the dead ball**, as he would for any change.
-- **A change the rotation takes back is forgotten.** Two fives are compared as sets of players, so
-  a different order of the same five is no change.
+- **No short spell is dropped.** A change can still be waiting when the rotation already wants somebody
+  it was to send on off again. It is then made at that half minute, as if for a timeout, and its five
+  plays the half minute before the change back starts to wait. The first version forgot such a change,
+  and the numbers below say what that did. A change is still forgotten where one of its five has been
+  sat or is done since.
+- **A change for the last half minute of a period is made at once.** The next period starts with a five
+  of its own, so waiting would mostly mean never.
+- **Two fives are compared as sets of players**, so a different order of the same five is no change.
 
 ## Seconds
 

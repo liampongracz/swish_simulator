@@ -49,12 +49,14 @@ foul trouble late in the fourth quarter is back.
 doing. At stage 3 the rules above say, at each half minute, the five a team wants, and where that
 isn't the five it has the change waits for the ball to be dead: a foul, a violation or another
 turnover nobody stole, a ball lost with nothing charged, a miss that goes out of bounds or to a team,
-or a technical foul. The ball is live after a made shot, a steal and a player's rebound. A change
-that has waited ``LONGEST_WAIT`` seconds is made on the half minute anyway, which stands in for a
-timeout. Three things don't wait: the five that starts a period, a player who would pass his minutes
-cap, for whom the coach calls time, and a player who fouls out or is sat for a foul, as the foul is
-itself a whistle. Everyone's seconds are then counted to the second he comes on and goes off, and
-each team's still add up to five players for every second played.
+or a technical foul. The ball is live after a made shot, a steal and a player's rebound. Three things
+don't wait: the five that starts a period, a player who would pass his minutes cap, for whom the coach
+calls time, and a player who fouls out or is sat for a foul, as the foul is itself a whistle. And
+three waits end on the half minute, which stands in for a timeout: a change that has waited
+``LONGEST_WAIT`` seconds, one for the last half minute of a period, and one that was to send on
+somebody the rotation already wants off again. His short spell would never be played otherwise, and
+is played for the next half minute. Everyone's seconds are then counted to the second he comes on and
+goes off, and each team's still add up to five players for every second played.
 
 **A chance** is drawn from one of two sets of numbers:
 
@@ -622,15 +624,23 @@ class _Block:
 
     def _want(self, alive: np.ndarray, step: int, now: int, opens: bool) -> None:
         """The start of a step with changes held. Each team wants the five its rotation and the
-        game's events give it. It has it at once where the step opens a period, where one of the
-        five it has would pass his minutes cap, and where the change has waited its longest.
-        Otherwise a change waits for the ball to be dead."""
+        game's events give it. It has it at once where the step opens a period or is its last, where
+        one of the five it has would pass his minutes cap, and where the change has waited its
+        longest. Otherwise a change waits for the ball to be dead. One that waits is made now, and its
+        five plays the half minute, where the team already wants another without somebody it was to
+        send on, who would never play the spell he was meant to."""
         self.step_began = now
         each = np.arange(alive.size)[:, None]
+        steps = QUARTER_STEPS if self.period <= QUARTERS else OVERTIME_STEPS
+        ends = now >= (steps - 1) * STEP_SECONDS
         for team in (HOME, AWAY):
             self._count(alive, team, now)
             capped = self._time_up(alive, team)
             wanted = self._replaced(alive, team, self._planned(alive, team, step), step)
+            if not opens:
+                skipped = self._skipped(alive, team, wanted, step)
+                self._change(alive[skipped], team, now)
+                wanted = np.where(skipped[:, None], self.lineup[alive, team], wanted)
             self.wanted[alive, team] = wanted
             if opens:
                 self._change(alive, team, now)
@@ -640,11 +650,27 @@ class _Block:
             waiting = self.waiting[alive, team]
             waiting = np.where(changes, np.where(waiting == _NOT_WAITING, now, waiting), _NOT_WAITING)
             self.waiting[alive, team] = waiting
-            due = changes & (now - waiting >= LONGEST_WAIT)
+            due = changes & (ends | (now - waiting >= LONGEST_WAIT))
             if capped is not None:
                 due |= changes & capped[each, has].any(axis=1)
             self._change(alive[due], team, now)
         self.middle[alive] = self.lineup[alive]
+
+    def _skipped(self, alive: np.ndarray, team: int, wanted: np.ndarray, step: int) -> np.ndarray:
+        """Whether a change that waits was to send on somebody who isn't in the five the team wants
+        now. Its five must all still be free to play: with one of them sat or done since then, the
+        change is no longer to be made."""
+        before, has = self.wanted[alive, team], self.lineup[alive, team]
+        comes_on = ~(before[:, :, None] == has[:, None, :]).any(axis=2)
+        stays_off = ~(before[:, :, None] == wanted[:, None, :]).any(axis=2)
+        each = alive[:, None]
+        free = ~self.done[each, team, before] & (self.sits_until[each, team, before] <= step)
+        found: np.ndarray = (
+            (self.waiting[alive, team] != _NOT_WAITING)
+            & (comes_on & stays_off).any(axis=1)
+            & free.all(axis=1)
+        )
+        return found
 
     def _change(self, games: np.ndarray, team: int, now: int | np.ndarray) -> None:
         """Send on the five a team wants in each of ``games``."""

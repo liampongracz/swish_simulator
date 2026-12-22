@@ -114,7 +114,8 @@ keep(runtime.paths, run.simulations, run.record)  # data/<env>/runs/<game>/<run>
   `tests/simulator/test_stage3_invariance.py` holds it to. Its draws come from a stream of their own.
 - **At stage 3 a substitution waits for a dead ball.** The rotation still says every half minute which
   five a team wants. The change is made at the next foul, dead turnover, technical foul or miss nobody
-  rebounded, and after a minute without one, as a timeout would. A period's first five, a player at
+  rebounded, and after a minute without one, as a timeout would, or sooner where a short spell would
+  otherwise be skipped or the period is about to end. A period's first five, a player at
   his minutes cap and one who fouls out or is sat for a foul don't wait. Seconds are counted to the
   second he comes on and goes off. It is the layer `held_subs`.
 - **A team with no rotation of its own** in this season and last is given a stock one (its
