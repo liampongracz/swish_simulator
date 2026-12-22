@@ -265,10 +265,12 @@ def _quote_rows(
     quotes: Sequence[BookQuote], bet: PricedBet, books: Sequence[str], now: datetime, live: bool
 ) -> list[dict[str, str]]:
     mine = next((quote for quote in quotes if quote.is_bettable and quote.book_key in books), None)
+    best = (bet.best_line, bet.best_price)
     rows = []
     for quote in quotes:
         marks = [
-            (quote.book_key == bet.book_key and quote.line == bet.best_line, "best price"),
+            # Books often post the same line and price, and the bet names only the first of them.
+            (quote.is_bettable and (quote.line, quote.price) == best, "best price"),
             (quote is mine, "best of my books"),
             (quote.book_key in books and quote is not mine, "my book"),
             (quote.is_sharp, "sharp"),

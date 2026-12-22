@@ -16,7 +16,7 @@ from swish.backtest.bets_report import confirmed
 from swish.common import Paths
 from swish.db import visit
 from swish.ui import bets, confirmation, data, format, queries
-from swish.ui.queries import LiveTest, LiveTests, PricedBet
+from swish.ui.queries import BookQuote, LiveTest, LiveTests, PricedBet
 from swish.ui.views import edges
 from tests.helpers import seeded_database
 from tests.ui.game_day import LATER, NEWS_RUN, SCORED_THROUGH, STAR, STARTED, TONIGHT, YESTERDAY, at, game_day
@@ -329,6 +329,23 @@ def test_the_bet_that_is_clicked_is_shown_at_every_book(home: Path) -> None:
     assert link.proto.query_string == (f"game={TONIGHT}&run={NEWS_RUN}&player={bet.player_id}&stat=rebounds")
     app.button(key="close_bet").click()
     assert not [one for one in shown(app).table if "Break-even" in one.value.columns]
+
+
+def test_every_bettable_book_with_the_best_line_and_price_is_marked_so() -> None:
+    def quote(key: str, line: float, price: float, *, is_bettable: bool = True) -> BookQuote:
+        return BookQuote(key, key, line, price, None, None, is_bettable, not is_bettable)
+
+    bet = _bet()
+    quotes = [
+        quote("betmgm", -4.0, 1.95), quote("fanduel", -4.0, 1.95),
+        quote("pinnacle", -4.0, 1.95, is_bettable=False), quote("caesars", -4.0, 1.91),
+        quote("draftkings", -4.5, 1.95),
+    ]  # fmt: skip
+    found = edges._quote_rows(quotes, bet, ["fanduel", "draftkings"], NOW, live=True)
+    assert {row["Book"]: row[""] for row in found} == {
+        "betmgm": "best price", "fanduel": "best price, best of my books", "pinnacle": "sharp, for reference",
+        "caesars": "", "draftkings": "my book",
+    }  # fmt: skip
 
 
 def test_a_click_is_kept_by_the_bet_and_not_by_its_place(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -276,6 +276,8 @@ that can be deployed by itself. This note grows with them.
 - **A click on a bet opens every book's price on it**, in the snapshot it was priced against, under the
   table. Streamlit's tables have no notes on their cells, so what the plan had in tooltips is there too: the
   blend at the market's line, and what the status means.
+- **Every bettable book with the best line and price is marked "best price" there**, and not only the one the
+  pricer names.
 - **The click is kept by the bet, and not by its row**, since the rows move when prices do.
 - **An alternate line is set beside the same line at other books**, since each is a market of its own.
 - **A price is old after 20 minutes**, as odds are read every 15. A game that has tipped is grey.
@@ -307,7 +309,8 @@ that can be deployed by itself. This note grows with them.
   picked is 29 days ahead, within the 30 that are allowed.
 - **A note is for a team in the form.** The table takes one for a player, and that has no use yet.
 - **The Availability table of the Game page opens the form with the player in it**, in a tab of its own, so
-  that the game stays where it was. A game that has tipped has no such link.
+  that the game stays where it was. A game that has tipped has no such link, and neither has one with no tip
+  time yet.
 - **What an override did is shown as the two runs' projections side by side**, his minutes and points and the
   game's margin and total, as stored. The page doesn't take one from the other.
 - **The count toward 30 is of overrides the morning's scoring takes**: the game is over, both runs passed
