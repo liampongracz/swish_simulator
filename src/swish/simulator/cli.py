@@ -293,7 +293,8 @@ def speed_command(
         loop.play(
             "speed", rates, roster, plan, size,
             seeds.stream(seed, block, seeds.TIP), seeds.stream(seed, block, seeds.FLOOR),
-            stage=stage, held_subs=stage == 3, stage3=seeds.stream(seed, block, seeds.STAGE3),
+            stage=stage, held_subs=stage == 3,
+            stage3=seeds.stream(seed, block, seeds.STAGE3) if stage == 3 else None,
         )
         for block, size in enumerate(seeds.block_sizes(sims, config.block_size))
     ]  # fmt: skip

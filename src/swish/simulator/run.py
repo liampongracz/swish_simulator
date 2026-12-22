@@ -34,7 +34,8 @@ It goes through the design's steps as far as they are built:
   off, which puts every player at the league's. The league's rates are read for what no model of a
   player gives.
 - Stage 3 is the same loop with its own layers on, in both roster modes. The one built so far is
-  held substitutions (``held_subs``): a change of the five waits for a dead ball. With every layer
+  held substitutions (``held_subs``): a change of the five waits for a dead ball. A replay holds
+  none, since a real rotation has each change where it was made. With every layer
   of ``record.STAGE3_LAYERS`` switched off it plays stage 2's games, number for number.
 """
 
@@ -59,7 +60,6 @@ from swish.simulator.record import (
     DRAWN,
     GAME_STATE,
     GARBAGE_TIME,
-    HELD_SUBS,
     PLAYERS,
     RECONCILIATION,
     SHOT_PROFILE,
@@ -132,7 +132,8 @@ def _blocks_of_a_replay(
             stage=settings.stage,
             traced=settings.traced if block == 0 else 0,
             fouls_out=False,
-            held_subs=settings.stage == 3 and HELD_SUBS not in settings.layers_off,
+            # A real rotation has each change where it was made: there is nothing to hold.
+            held_subs=False,
             stage3=seeds.stream(seed, block, seeds.STAGE3) if settings.stage == 3 else None,
         )
         for block, games in enumerate(sizes)

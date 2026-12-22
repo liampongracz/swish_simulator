@@ -115,9 +115,10 @@ keep(runtime.paths, run.simulations, run.record)  # data/<env>/runs/<game>/<run>
 - **At stage 3 a substitution waits for a dead ball.** The rotation still says every half minute which
   five a team wants. The change is made at the next foul, dead turnover, technical foul or miss nobody
   rebounded, and after a minute without one, as a timeout would, or sooner where a short spell would
-  otherwise be skipped or the period is about to end. A period's first five, a player at
+  otherwise be skipped or the period is about to end. A short spell gives way to the period's last half
+  minute, the closing five and an emptied bench. A period's first five, a player at
   his minutes cap and one who fouls out or is sat for a foul don't wait. Seconds are counted to the
-  second he comes on and goes off. It is the layer `held_subs`.
+  second he comes on and goes off. It is the layer `held_subs`. A replay of a real rotation holds nothing.
 - **A team with no rotation of its own** in this season and last is given a stock one (its
   starters spelled by the next five), fitted to its players' minutes, and the run's record names it.
 - **A chance is drawn in the Possession model tab's order:** how long it takes, who ends it,

@@ -12,6 +12,7 @@ import pytest
 from swish.features import Value
 from swish.features.context import make_value
 from swish.models.benching import Benching
+from swish.models.closing import Closing
 from swish.models.foul_trouble import Trouble
 from swish.simulator import files, loop, seeds, stage2
 from swish.simulator.checks import all_passed, check
@@ -29,15 +30,32 @@ from swish.simulator.record import (
     SWITCHES,
     RunSettings,
 )
-from swish.simulator.rotation import AWAY, HOME, ON_THE_FLOOR, QUARTER_STEPS, REGULATION_STEPS, STEP_SECONDS
-from swish.simulator.run import simulate
+from swish.simulator.rotation import (
+    AWAY,
+    HOME,
+    ON_THE_FLOOR,
+    QUARTER_STEPS,
+    REGULATION_STEPS,
+    STEP_SECONDS,
+    Stint,
+)
+from swish.simulator.run import Actual, simulate
 from tests.features.helpers import LAKERS
 from tests.helpers import repo_paths
-from tests.simulator.helpers import CONFIG, SEED, matchup, stage_2_context
+from tests.simulator.helpers import AWAY_PLAYERS, CONFIG, HOME_PLAYERS, SEED, matchup, stage_2_context
 from tests.simulator.test_run import ACTUAL
 from tests.simulator.test_stage2 import GAME_STATE_VALUES, GARBAGE_TIME_VALUES, SMALL, nights, played
 
 SMALLER = SMALL.model_copy(update={"sims": 200})
+# A real rotation that changes in the middle of a quarter: halfway through the first, and again two and
+# a half minutes later.
+MID_QUARTER = Actual(
+    (
+        Stint(0.0, 360.0, HOME_PLAYERS[:5], AWAY_PLAYERS[:5]),
+        Stint(360.0, 510.0, HOME_PLAYERS[1:6], AWAY_PLAYERS[2:7]),
+        Stint(510.0, 2880.0, HOME_PLAYERS[5:], AWAY_PLAYERS[5:]),
+    )
+)
 # Everything of stage 2 that moves a game: its state, garbage time, early exits, a minutes cap, a
 # player in doubt and each kind of night.
 BUSY: tuple[Value, ...] = (
@@ -95,12 +113,13 @@ def test_stage_3_with_its_layers_off_is_stage_2_bit_for_bit(off: tuple[str, ...]
         assert np.array_equal(one.column(name), other.column(name)), name
 
 
-def test_a_replay_is_the_same_at_stage_3() -> None:
-    # A real game's rotation changes at the second it changed, so nothing in it is held.
+@pytest.mark.parametrize("actual", [ACTUAL, MID_QUARTER], ids=["at the half", "mid-quarter"])
+def test_a_replay_is_the_same_at_stage_3(actual: Actual) -> None:
+    # A real game's rotation has each change where it was made, so nothing in it is held.
     second, third = (
         simulate(
             stage_2_context(), RunSettings(stage=stage, roster_mode=ACTUAL_ROTATION), SMALLER,
-            league=stand_in(), actual=ACTUAL,
+            league=stand_in(), actual=actual,
         ).simulations
         for stage in (2, 3)
     )  # fmt: skip
@@ -356,6 +375,103 @@ def test_a_change_back_with_one_of_its_five_done_since_is_no_spell_to_play() -> 
     block._want(alive, 0, (change + 1) * STEP_SECONDS, opens=False)
     assert set(block.lineup[0, HOME].tolist()) == first
     assert block.waiting[0, HOME] == loop._NOT_WAITING
+
+
+# A sub who waits gives way to what the end of a period and the game's events call for. The fourth
+# quarter's steps begin at 72. The made-up plan sends place 9 on for place 4 at step 76, and place 4 back
+# on at step 84.
+
+
+def test_a_sub_who_waits_gives_way_to_the_five_of_the_last_half_minute() -> None:
+    last = (QUARTER_STEPS - 1) * STEP_SECONDS
+    # The rotation has the first five back on, or a five that is neither.
+    for step, five in ((72, {0, 1, 2, 3, 4}), (84, {0, 1, 4, 7, 8})):
+        block, alive = by_hand()
+        block.period = 4
+        block._want(alive, 72, 0, opens=True)
+        block._want(alive, 76, last - STEP_SECONDS, opens=False)
+        assert set(block.wanted[0, HOME].tolist()) == {0, 1, 2, 3, 9} and block.waiting[0, HOME] >= 0
+        block._want(alive, step, last, opens=False)
+        assert set(block.lineup[0, HOME].tolist()) == set(block.wanted[0, HOME].tolist()) == five
+        assert block.waiting[0, HOME] == loop._NOT_WAITING
+
+
+@pytest.mark.parametrize("holds", [True, False], ids=["holds", "plays on"])
+def test_a_sub_who_waits_gives_way_to_the_closing_five(holds: bool) -> None:
+    late = np.array([0, 1, 2, 5, 6])
+    block, alive = by_hand(closing=late, rule=Closing((), late[None], np.ones(1), 5.0, 77), holds=holds)
+    block.period = 4
+    block._want(alive, 72, 0, opens=True)
+    block._want(alive, 76, 120, opens=False)
+    assert set(block.wanted[0, HOME].tolist()) == {0, 1, 2, 3, 9} and block.waiting[0, HOME] == 120
+    # The finish is close from the next half minute on. A team that plays on has its rotation's five
+    # there still, and its sub goes on waiting.
+    block._want(alive, 77, 150, opens=False)
+    assert block.closing[0, HOME]
+    assert set(block.lineup[0, HOME].tolist()) == {0, 1, 2, 3, 4}
+    five = set(late.tolist()) if holds else {0, 1, 2, 3, 9}
+    assert set(block.wanted[0, HOME].tolist()) == five
+    # The team has waited since the first change was wanted, and stops for the five it wants now.
+    assert block.waiting[0, HOME] == 120
+    block._want(alive, 78, 180, opens=False)
+    assert set(block.lineup[0, HOME].tolist()) == five
+
+
+def emptying(first_step: int) -> Benching:
+    """A bench that is emptied for certain from a step on, at a margin of ten or more, and whose
+    regulars are back under eight."""
+    chances = np.zeros((2, 1, REGULATION_STEPS))
+    chances[:, :, first_step:] = 1.0
+    return Benching(chances, np.array([10]), 8.0)
+
+
+def test_a_sub_who_waits_gives_way_to_an_emptied_bench() -> None:
+    block, alive = by_hand(benching=emptying(85))
+    block.period = 4
+    block.score[:, HOME] = 20
+    block._want(alive, 83, 0, opens=True)
+    before = {0, 1, 7, 8, 9}
+    assert set(block.lineup[0, HOME].tolist()) == before
+    block._want(alive, 84, 30, opens=False)
+    assert set(block.wanted[0, HOME].tolist()) == {0, 1, 4, 7, 8} and block.waiting[0, HOME] == 30
+    block._want(alive, 85, 60, opens=False)
+    assert block.emptied[0, HOME]
+    assert set(block.lineup[0, HOME].tolist()) == before
+    assert set(block.wanted[0, HOME].tolist()) == {5, 6, 7, 8, 9} and block.waiting[0, HOME] == 30
+    block._want(alive, 86, 90, opens=False)
+    assert set(block.lineup[0, HOME].tolist()) == {5, 6, 7, 8, 9}
+
+
+def test_an_emptied_bench_that_waits_gives_way_to_the_regulars() -> None:
+    block, alive = by_hand(benching=emptying(77))
+    block.period = 4
+    block.score[:, HOME] = 20
+    block._want(alive, 76, 0, opens=True)
+    regulars = {0, 1, 2, 3, 9}
+    assert set(block.lineup[0, HOME].tolist()) == regulars
+    block._want(alive, 77, 30, opens=False)
+    assert set(block.wanted[0, HOME].tolist()) == {5, 6, 7, 8, 9} and block.waiting[0, HOME] == 30
+    # The other team is back in it before the ball was dead: the bench has no spell to play.
+    block.score[:, HOME] = 5
+    block._want(alive, 78, 60, opens=False)
+    assert not block.emptied[0, HOME]
+    assert set(block.lineup[0, HOME].tolist()) == set(block.wanted[0, HOME].tolist()) == regulars
+    assert block.waiting[0, HOME] == loop._NOT_WAITING
+
+
+def test_the_second_a_chance_ends_at_is_never_before_the_last_count_or_past_the_horn() -> None:
+    block, alive = by_hand(3)
+    block.period = 4
+    block._want(alive, 72, 0, opens=True)
+    block._count(alive, AWAY, 100)
+    block.ends[:] = 98.7, 300.4, 733.0
+    assert block._now(alive).tolist() == [100, 300, 720]
+    assert block._now(alive[1:]).tolist() == [300, 720]
+    block._count(alive, HOME, block._now(alive))
+    assert block.box[:, HOME, :, loop._SEC].sum(axis=1).tolist() == [500, 1500, 3600]
+    # An overtime is five minutes.
+    block.period, block.counted_to[:] = 5, 0
+    assert block._now(alive).tolist() == [99, 300, 300]
 
 
 def test_a_change_for_the_last_half_minute_of_a_period_is_made_at_once() -> None:

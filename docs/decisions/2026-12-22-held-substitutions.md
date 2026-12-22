@@ -21,7 +21,9 @@ The code is `swish.simulator.loop` (`_want`, `_whistle` and `_change`), the name
   by its place, so adding it anywhere else would have changed every kept run. Nothing draws from it
   yet: holding a substitution needs no draw.
 - **A replay of a real rotation is the same at both stages for now.** Its fives are the real game's at
-  each half minute, so there is nothing to hold.
+  each half minute, so a replay never holds a change, whatever layers are on. The first version did hold
+  them, and the review of the pull request caught it: the test had only a rotation that changes at the
+  half, where nothing waits. It now has one that changes in the middle of a quarter too.
 - **`swish backtest simulator` still plays stage 2**, and its `--switch` still names stage 2's layers.
   `--stage` comes with the stage 3 gate in part 4.5.
 
@@ -48,6 +50,11 @@ waits for the ball to be dead.
   plays the half minute before the change back starts to wait. The first version forgot such a change,
   and the numbers below say what that did. A change is still forgotten where one of its five has been
   sat or is done since.
+- **Only the rotation's own short spells are played that way.** In the last half minute of a period, and
+  where the closing five or an emptied bench is what the team wants now, a sub who still waits is
+  forgotten and the team gets that five. The second version sent the sub on first, which held those
+  fives back by half a minute or more. The review caught it. The same goes the other way: a bench that
+  is still waiting to come on when the regulars are called back has no spell to play.
 - **A change for the last half minute of a period is made at once.** The next period starts with a five
   of its own, so waiting would mostly mean never.
 - **Two fives are compared as sets of players**, so a different order of the same five is no change.
@@ -58,9 +65,10 @@ waits for the ball to be dead.
   going off are given the whole seconds since then. The counts run on from one another, so a team's
   seconds come to exactly 14,400 in regulation and 1,500 more for each overtime, however often it
   changes.
-- **A change's time is the end of the chance rounded to the nearest second.** The plan limits it to
-  lie between the last count and the end of the period. A chance ends after the one before it and by
-  the horn, and rounding keeps that order, so the limit never does anything and isn't there.
+- **A change's time is the end of the chance rounded to the nearest second**, kept between the last
+  count and the end of the period as the plan has it. A chance ends after the one before it and by the
+  horn, and rounding keeps that order, so the limit does nothing yet. It is there for the later parts
+  that change how the clock runs near the horn.
 - **A player who fouls out is counted to the second of his sixth foul.** His seconds and
   `fouled_out_at` are the same number, which the players check asks for.
 - **The minutes by half minute (`on_floor`) and the traced fives have the five on the floor at the
@@ -72,7 +80,9 @@ waits for the ball to be dead.
 
 On Liam's MacBook, 123 games of 2024-25 (every tenth from 22 October to 13 April) were each played 100
 times at stage 2 and at stage 3, from what was known at the pre-tip run, all from the same seeds. The
-first version is the one that forgot a short spell. Every run check passed in every run.
+first version is the one that forgot a short spell. Every run check passed in every run. The stage 3
+column is from the second version, which sent on a waiting sub ahead of the closing five, an emptied
+bench and the last half minute's five.
 
 | A team-game | Real | Stage 2 | First version | Stage 3 |
 | --- | --- | --- | --- | --- |

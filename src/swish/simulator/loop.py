@@ -55,8 +55,9 @@ calls time, and a player who fouls out or is sat for a foul, as the foul is itse
 three waits end on the half minute, which stands in for a timeout: a change that has waited
 ``LONGEST_WAIT`` seconds, one for the last half minute of a period, and one that was to send on
 somebody the rotation already wants off again. His short spell would never be played otherwise, and
-is played for the next half minute. Everyone's seconds are then counted to the second he comes on and
-goes off, and each team's still add up to five players for every second played.
+is played for the next half minute, unless the period is in its last half minute or a close finish or
+an emptied bench calls for a five of its own. Everyone's seconds are then counted to the second he
+comes on and goes off, and each team's still add up to five players for every second played.
 
 **A chance** is drawn from one of two sets of numbers:
 
@@ -617,28 +618,37 @@ class _Block:
         self.counted_to[games, team] = now
 
     def _now(self, games: np.ndarray) -> np.ndarray:
-        """The whole second nearest the end of the chance just played in each of ``games``. A chance
-        ends after the step's start, which is a whole second, and after the chance before it, so
-        this is never before the second a five's time is counted to."""
-        return np.rint(self.ends[games]).astype(np.int64)
+        """The whole second nearest the end of the chance just played in each of ``games``, never
+        before a second either five's time is counted to and never past the horn. A chance ends after
+        the one before it and by the horn as it is, so the limits hold only against a later layer that
+        moves the clock."""
+        nearest = np.rint(self.ends[games]).astype(np.int64)
+        horn = self._steps_of_the_period() * STEP_SECONDS
+        return np.asarray(np.clip(nearest, self.counted_to[games].max(axis=1), horn))
+
+    def _steps_of_the_period(self) -> int:
+        """How many half minutes the period being played has."""
+        return QUARTER_STEPS if self.period <= QUARTERS else OVERTIME_STEPS
 
     def _want(self, alive: np.ndarray, step: int, now: int, opens: bool) -> None:
         """The start of a step with changes held. Each team wants the five its rotation and the
         game's events give it. It has it at once where the step opens a period or is its last, where
         one of the five it has would pass his minutes cap, and where the change has waited its
         longest. Otherwise a change waits for the ball to be dead. One that waits is made now, and its
-        five plays the half minute, where the team already wants another without somebody it was to
-        send on, who would never play the spell he was meant to."""
+        five plays the half minute, where the rotation already wants another without somebody it was
+        to send on, who would never play the spell he was meant to. The period's last half minute and
+        a five the game's events call for come before a spell like that."""
         self.step_began = now
         each = np.arange(alive.size)[:, None]
-        steps = QUARTER_STEPS if self.period <= QUARTERS else OVERTIME_STEPS
-        ends = now >= (steps - 1) * STEP_SECONDS
+        ends = now >= (self._steps_of_the_period() - 1) * STEP_SECONDS
         for team in (HOME, AWAY):
             self._count(alive, team, now)
             capped = self._time_up(alive, team)
+            called = self._called_for(alive, team)
             wanted = self._replaced(alive, team, self._planned(alive, team, step), step)
-            if not opens:
-                skipped = self._skipped(alive, team, wanted, step)
+            called |= self._called_for(alive, team)
+            if not opens and not ends:
+                skipped = self._skipped(alive, team, wanted, step) & ~called
                 self._change(alive[skipped], team, now)
                 wanted = np.where(skipped[:, None], self.lineup[alive, team], wanted)
             self.wanted[alive, team] = wanted
@@ -655,6 +665,15 @@ class _Block:
                 due |= changes & capped[each, has].any(axis=1)
             self._change(alive[due], team, now)
         self.middle[alive] = self.lineup[alive]
+
+    def _called_for(self, alive: np.ndarray, team: int) -> np.ndarray:
+        """Whether the game's events, and not the team's rotation, say which five it wants, as they
+        stand at the last step ``_planned`` was asked about: its closing five plays out a close
+        finish, or its bench is emptied."""
+        if self.nights is None:
+            return np.zeros(alive.size, dtype=bool)
+        closes = self.closing[alive, team] & self.nights.teams[team].holds[alive]
+        return np.asarray(closes | self.emptied[alive, team])
 
     def _skipped(self, alive: np.ndarray, team: int, wanted: np.ndarray, step: int) -> np.ndarray:
         """Whether a change that waits was to send on somebody who isn't in the five the team wants
