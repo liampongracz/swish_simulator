@@ -15,7 +15,7 @@ import pickle
 import time
 import traceback
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import replace
 from datetime import date, datetime, timedelta
@@ -121,7 +121,6 @@ from swish.backtest.flow import PACE as FLOW_PACE
 from swish.backtest.flow import PART_OF as FLOW_PART_OF
 from swish.backtest.flow import SCORED as FLOW_SCORED
 from swish.backtest.flow import Flowed, flow_settings, walk_flow
-from swish.backtest.flow import Settings as FlowSettings
 from swish.backtest.game_state import CLOCKS, MARGIN_WORDS, game_state_registry, walk_game_state
 from swish.backtest.gate import (
     FAILED,
@@ -136,6 +135,10 @@ from swish.backtest.gate import (
 from swish.backtest.handling import BANDS as HANDLING_BANDS
 from swish.backtest.handling import FEATURES as HANDLING_FEATURES
 from swish.backtest.handling import HANDLING, Handled, handling_registry, walk_handling, walk_handling_each
+from swish.backtest.late_game import COACHED as LATE_COACHED
+from swish.backtest.late_game import PACE as LATE_PACE
+from swish.backtest.late_game import SCORED as LATE_SCORED
+from swish.backtest.late_game import late_settings, walk_late_game
 from swish.backtest.lineup_pace import BANDS as LINEUP_PACE_BANDS
 from swish.backtest.lineup_pace import FEATURES as LINEUP_PACE_FEATURES
 from swish.backtest.lineup_pace import (
@@ -166,6 +169,9 @@ from swish.backtest.other_fouls import CHARGED as WHO_IS_CHARGED
 from swish.backtest.other_fouls import DRAWER as WHO_DREW_IT
 from swish.backtest.other_fouls import FOULS as FOULS_DRAWN
 from swish.backtest.other_fouls import other_fouls_registry, walk_other_fouls
+from swish.backtest.penalty import FREE_THROWS as PENALTY_SHOTS
+from swish.backtest.penalty import SCORED as PENALTY_SCORED
+from swish.backtest.penalty import penalty_settings, walk_penalty
 from swish.backtest.ranges import (
     coverage,
     end_names,
@@ -3324,6 +3330,10 @@ def _with_the_five(version: str, compared: Compared) -> str:
     )
 
 
+_EVERY = typer.Option(help="Score every this-many-th game, for a quicker look.")
+_WORKERS = typer.Option(help="How many processes walk the dates side by side, each a stretch of its own.")
+
+
 def _numbers(asked: str, name: str) -> list[float]:
     """The values an option lists, separated by commas."""
     try:
@@ -3335,12 +3345,109 @@ def _numbers(asked: str, name: str) -> list[float]:
     return values
 
 
-def _flow_stretch(
-    paths: Paths, first: date, last: date, run: str, settings: FlowSettings, every: int, holdout: bool
-) -> Flowed:
-    """One stretch of the dates walked, in a process of its own."""
+def _flowed_stretch(
+    walk: Callable[..., Flowed], paths: Paths, first: date, last: date, run: str, settings: object,
+    every: int, holdout: bool,
+) -> Flowed:  # fmt: skip
+    """One stretch of the dates walked by a walk of stage 3's draws, in a process of its own."""
     with read_copy(paths) as db:
-        return walk_flow(db, first, last, run, settings, every=every, holdout=holdout)
+        return walk(db, first, last, run, settings, every=every, holdout=holdout)
+
+
+def _flowed(
+    walk: Callable[..., Flowed], runtime: Runtime, first: date, last: date, run: str, settings: object,
+    every: int, workers: int, holdout: bool, what: str,
+) -> Flowed:  # fmt: skip
+    """The dates walked by a walk of stage 3's draws, in ``workers`` processes, with a line that says
+    ``what`` was scored."""
+    if every < 1 or workers < 1:
+        raise BacktestError("--every and --workers are 1 or more.")
+    began = time.perf_counter()
+    if workers == 1:
+        flowed = _flowed_stretch(walk, runtime.paths, first, last, run, settings, every, holdout)
+    else:
+        with read_copy(runtime.paths) as db:
+            pieces = pieces_of(db, first, last, workers, every, holdout=holdout)
+        parts: dict[int, Flowed] = {}
+        with ProcessPoolExecutor(max_workers=min(workers, len(pieces))) as pool:
+            running = {
+                pool.submit(
+                    _flowed_stretch, walk, runtime.paths, *piece, run, settings, every, holdout
+                ): at
+                for at, piece in enumerate(pieces)
+            }  # fmt: skip
+            for done, part in enumerate(as_completed(running), start=1):
+                parts[running[part]] = part.result()
+                typer.echo(f"  {done} of {len(pieces)} pieces walked")
+        flowed = Flowed(run)
+        for _, walked in sorted(parts.items()):
+            flowed.add(walked)
+    typer.echo(
+        f"Scored {what} in {flowed.games:,} games on {flowed.dates:,} dates, {first} to {last}, each game as "
+        f"known at the {flowed.run} run, in {(time.perf_counter() - began) / 60:.1f} minutes."
+    )
+    return flowed
+
+
+def _show_flowed(
+    flowed: Flowed, scores: Sequence[str], own: Mapping[str, float], *, errors: Mapping[str, str],
+    before: Mapping[str, str], alone: str = "it in",
+) -> None:  # fmt: skip
+    """The scores of a walk of stage 3's draws, each under every value of its part's number and by the
+    season, and then what was expected and what happened. ``own`` has the registry's own value of
+    each score's number, ``errors`` what the scores that aren't a log loss are, ``before`` what each is
+    set against where that isn't stage 2, and ``alone`` names a score with no value of a number."""
+    seasons = sorted(set(flowed.seasons.values()))
+    for scored in scores:
+        values = sorted(
+            (value for name, value in flowed.draws if name == scored),
+            key=lambda one: -1.0 if one is None else one,
+        )
+        found = [(value, flowed.draws[scored, value].compared()) for value in values]
+        shown = [(value, compared) for value, compared in found if compared is not None]
+        if not shown:
+            continue
+        typer.echo("")
+        first_one = shown[0][1]
+        typer.echo(
+            f"{scored[0].upper()}{scored[1:]}, over {first_one.rows:,} rows. "
+            f"{errors.get(scored, 'Log loss')}, lower is better, {first_one.old:.5f} "
+            f"{before.get(scored, 'at stage 2')}:"
+        )
+        for value, compared in shown:
+            words = alone if value is None else f"k {value:g}" + ("*" if value == own.get(scored) else "")
+            typer.echo(_with_the_five(words, compared))
+            by_season = []
+            for season in seasons:
+                one_season = flowed.of_season(scored, value, season).compared()
+                if one_season is not None:
+                    by_season.append(f"{season}-{(season + 1) % 100:02d} {one_season.difference:+.5f}")
+            if len(by_season) > 1:
+                typer.echo(f"    by season: {', '.join(by_season)}")
+            its_own = own.get(scored)
+            if value not in (None, its_own) and (scored, its_own) in flowed.draws:
+                mine, its = flowed.draws[scored, value], flowed.draws[scored, its_own]
+                beside = compare_sums(mine.players, its.players, mine.rows)
+                if beside is not None:
+                    typer.echo(
+                        f"    against k {its_own:g}: {beside.difference:+.5f} ({beside.low:+.5f} to "
+                        f"{beside.high:+.5f}), better in {beside.wins:.1%}"
+                    )
+    typer.echo("")
+    typer.echo("What was expected and what happened, for each row, under the registry's own numbers:")
+    typer.echo(f"  {'':<58}{'rows':>10}{'without':>10}{'with it':>10}{'happened':>10}")
+    for (scored, words), one in sorted(flowed.by.items()):
+        if one.rows:
+            typer.echo(
+                f"  {scored + ', ' + words:<58}{one.rows:>10,}{one.league / one.rows:>10.3f}"
+                f"{one.players / one.rows:>10.3f}{one.happened / one.rows:>10.3f}"
+            )
+    typer.echo("")
+    typer.echo(
+        f"{flowed.without_numbers:,} games had no numbers to start from and {flowed.without_chances:,} had "
+        f"no chance loaded. {flowed.short_handed:,} chances had other than five listed on a side, or were "
+        "ended by a player who wasn't among them, and are left out."
+    )
 
 
 @app.command("flow")
@@ -3350,11 +3457,8 @@ def flow_command(
     last: Annotated[str, _TO],
     run: Annotated[str, _RUN] = PRE_TIP,
     holdout: Annotated[bool, _HOLDOUT] = False,
-    every: Annotated[int, typer.Option(help="Score every this-many-th game, for a quicker look.")] = 1,
-    workers: Annotated[
-        int,
-        typer.Option(help="How many processes walk the dates side by side, each a stretch of its own."),
-    ] = 1,
+    every: Annotated[int, _EVERY] = 1,
+    workers: Annotated[int, _WORKERS] = 1,
     start_ks: Annotated[
         str, typer.Option("--start-k", help="H6's start_k to try, separated by commas.")
     ] = "1,3,5,10",
@@ -3391,87 +3495,108 @@ def flow_command(
     """
     runtime: Runtime = context.obj
     start, end = _day(first, "--from"), _day(last, "--to")
-    if every < 1 or workers < 1:
-        raise BacktestError("--every and --workers are 1 or more.")
     settings = flow_settings(
         runtime.settings.features,
         _numbers(start_ks, "--start-k"),
         _numbers(shift_ks, "--shift-k"),
         _numbers(second_ks, "--second-k"),
     )
-    began = time.perf_counter()
-    if workers == 1:
-        flowed = _flow_stretch(runtime.paths, start, end, _run(run), settings, every, holdout)
-    else:
-        with read_copy(runtime.paths) as db:
-            pieces = pieces_of(db, start, end, workers, every, holdout=holdout)
-        parts: dict[int, Flowed] = {}
-        with ProcessPoolExecutor(max_workers=min(workers, len(pieces))) as pool:
-            running = {
-                pool.submit(
-                    _flow_stretch, runtime.paths, *piece, _run(run), settings, every, holdout
-                ): at
-                for at, piece in enumerate(pieces)
-            }  # fmt: skip
-            for done, part in enumerate(as_completed(running), start=1):
-                parts[running[part]] = part.result()
-                typer.echo(f"  {done} of {len(pieces)} pieces walked")
-        flowed = Flowed(_run(run))
-        for _, walked in sorted(parts.items()):
-            flowed.add(walked)
-    typer.echo(
-        f"Scored how a possession flows in {flowed.games:,} games on {flowed.dates:,} dates, {start} to "
-        f"{end}, each game as known at the {flowed.run} run, in {(time.perf_counter() - began) / 60:.1f} "
-        "minutes."
+    flowed = _flowed(
+        walk_flow, runtime, start, end, _run(run), settings, every, workers, holdout,
+        "how a possession flows",
+    )  # fmt: skip
+    own = {scored: settings.own[part] for scored, part in FLOW_PART_OF.items() if part in settings.own}
+    _show_flowed(
+        flowed, FLOW_SCORED, own, errors={FLOW_PACE: "Absolute error in seconds"}, before={},
+    )  # fmt: skip
+
+
+@app.command("penalty")
+def penalty_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+    every: Annotated[int, _EVERY] = 1,
+    workers: Annotated[int, _WORKERS] = 1,
+    ks: Annotated[str, typer.Option("--k", help="H3's k to try, separated by commas.")] = "200,500,1000",
+) -> None:
+    """Score the penalty: how a defense fouls, and what its fouls give, by its fouls in the quarter.
+
+    This is step 3.2 of the possession model. For each finished regular season game from --from to
+    --to, what stage 2 draws a foul not on a shot from and the penalty (H3) are built from what was
+    known at the run's cutoff, and the game's own chances are set against them twice: as stage 2 has
+    them, the same however many fouls the defense has, and by its standing toward the penalty.
+
+    The step is judged by what each chance's foul not on a shot was, none, one it went on after or one
+    that ended it at the line, by log loss, and by the free throws those gave each team in each quarter,
+    by absolute error. The two parts of the first are scored too. It is kept where it is better in
+    95 percent of resamples of the game dates and in at least two seasons of three.
+
+    H3 is scored under each value of --k, with the registry's own marked by a star. A table then sets how
+    often each thing was expected against how often it happened, by the standing and the quarter.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    settings = penalty_settings(runtime.settings.features, _numbers(ks, "--k"))
+    flowed = _flowed(
+        walk_penalty, runtime, start, end, _run(run), settings, every, workers, holdout, "the penalty"
     )
-    seasons = sorted(set(flowed.seasons.values()))
-    for scored in FLOW_SCORED:
-        values = sorted((value for name, value in flowed.draws if name == scored), key=lambda one: one or 0.0)
-        found = [(value, flowed.draws[scored, value].compared()) for value in values]
-        shown = [(value, compared) for value, compared in found if compared is not None]
-        if not shown:
-            continue
-        typer.echo("")
-        error = "Absolute error in seconds" if scored == FLOW_PACE else "Log loss"
-        first_one = shown[0][1]
-        typer.echo(
-            f"{scored[0].upper()}{scored[1:]}, over {first_one.rows:,} rows. {error}, lower is better, "
-            f"{first_one.old:.5f} at stage 2:"
-        )
-        own = settings.own.get(FLOW_PART_OF[scored])
-        for value, compared in shown:
-            words = "it in" if value is None else f"k {value:g}" + ("*" if value == own else "")
-            typer.echo(_with_the_five(words, compared))
-            by_season = []
-            for season in seasons:
-                alone = flowed.of_season(scored, value, season).compared()
-                if alone is not None:
-                    by_season.append(f"{season}-{(season + 1) % 100:02d} {alone.difference:+.5f}")
-            if len(by_season) > 1:
-                typer.echo(f"    by season: {', '.join(by_season)}")
-            if own is not None and value not in (None, own):
-                mine, its = flowed.draws[scored, value], flowed.draws[scored, own]
-                beside = compare_sums(mine.players, its.players, mine.rows)
-                if beside is not None:
-                    typer.echo(
-                        f"    against k {own:g}: {beside.difference:+.5f} ({beside.low:+.5f} to "
-                        f"{beside.high:+.5f}), better in {beside.wins:.1%}"
-                    )
-    typer.echo("")
-    typer.echo("What was expected and what happened, a row a chance, under the registry's own numbers:")
-    typer.echo(f"  {'':<48}{'rows':>10}{'stage 2':>10}{'with it':>10}{'happened':>10}")
-    for (scored, words), one in sorted(flowed.by.items()):
-        if one.rows:
-            typer.echo(
-                f"  {scored + ', ' + words:<48}{one.rows:>10,}{one.league / one.rows:>10.3f}"
-                f"{one.players / one.rows:>10.3f}{one.happened / one.rows:>10.3f}"
-            )
-    typer.echo("")
-    typer.echo(
-        f"{flowed.without_numbers:,} games had no numbers to start from and {flowed.without_chances:,} had "
-        f"no chance loaded. {flowed.short_handed:,} chances had other than five listed on a side, or were "
-        "ended by a player who wasn't among them, and are left out."
+    own = dict.fromkeys(PENALTY_SCORED, settings.own)
+    _show_flowed(
+        flowed, PENALTY_SCORED, own, errors={PENALTY_SHOTS: "Absolute error in free throws"}, before={},
+    )  # fmt: skip
+
+
+@app.command("late-game")
+def late_game_command(
+    context: typer.Context,
+    first: Annotated[str, _FROM],
+    last: Annotated[str, _TO],
+    run: Annotated[str, _RUN] = PRE_TIP,
+    holdout: Annotated[bool, _HOLDOUT] = False,
+    every: Annotated[int, _EVERY] = 1,
+    workers: Annotated[int, _WORKERS] = 1,
+    ks: Annotated[str, typer.Option("--k", help="E7's k to try, separated by commas.")] = "3,5,10,20",
+) -> None:
+    """Score the late game: fouls on purpose, the pace of the last five minutes and two-for-ones.
+
+    This is step 3.3 of the possession model. For each finished regular season game from --from to
+    --to, the late game (E7) and what it is drawn on top of are built from what was known at the run's
+    cutoff, and the game's own chances are set against them with it and without.
+
+    The parts are the fouls of a game's last two minutes, by log loss against the penalty's (H3); the
+    seconds a first chance of its last five minutes takes, by absolute error against the two teams'
+    usual (H6); whether a possession with 28 to 48 seconds left in an earlier quarter goes for two, by
+    log loss against the usual lengths; and how a game's last chances end by the margin, by log
+    loss against the end of a period (H7) whatever the margin. The first three are scored with the
+    league's table alone, and with each team's own ratio under each value of --k, the registry's
+    own marked by a star. Then the ratio is set against the table alone. A part is kept where it is
+    better in 95 percent of resamples of the game dates and in at least two seasons of three.
+
+    It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
+    Dates in the season held back are refused without --holdout.
+    """
+    runtime: Runtime = context.obj
+    start, end = _day(first, "--from"), _day(last, "--to")
+    settings = late_settings(runtime.settings.features, _numbers(ks, "--k"))
+    flowed = _flowed(
+        walk_late_game, runtime, start, end, _run(run), settings, every, workers, holdout, "the late game"
     )
+    seconds = "Absolute error in seconds"
+    _show_flowed(
+        flowed, LATE_SCORED, dict.fromkeys(LATE_SCORED, settings.own),
+        errors={LATE_PACE: seconds, LATE_COACHED[LATE_PACE]: seconds},
+        before={
+            **dict.fromkeys(LATE_SCORED, "without it"),
+            **dict.fromkeys(LATE_COACHED.values(), "with the league's table alone"),
+        },
+        alone="the league's table alone",
+    )  # fmt: skip
 
 
 @app.command("market-reference")

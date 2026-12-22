@@ -71,7 +71,7 @@ from swish.simulator.league import count_rates
 from swish.simulator.players import Players, players_of
 from swish.simulator.rates import START_TYPES as LOOP_STARTS
 from swish.simulator.rates import ZONES, LeagueRates, length_scale
-from swish.simulator.rotation import AWAY, HOME, ON_THE_FLOOR, roster_of
+from swish.simulator.rotation import AWAY, HOME, ON_THE_FLOOR, Roster, roster_of
 
 PACE, TRANSITION = "chance length by start", "transition by start"
 TEAM_TURNOVER, TURNOVER, ZONE = "a turnover by the team", "a turnover by a player", "shot zone"
@@ -171,6 +171,17 @@ class Settings:
     own: Mapping[str, float]
 
 
+def registries(
+    features: FeaturesSettings, built: Sequence[str], name: str, values: Sequence[float]
+) -> tuple[dict[float, Registry], float]:
+    """A registry for each value of the number called ``name`` of the first feature of ``built``, the
+    registry's own among them, with only those features in it, and which value is its own."""
+    settings = settings_to_try(only(features, built), built[0], {name: list(values)})
+    found = {float(dict(one.numbers)[name] or 0.0): one for one in settings}
+    [own] = [value for value, one in found.items() if one.is_registered]
+    return {value: one.registry for value, one in found.items()}, own
+
+
 def flow_settings(
     features: FeaturesSettings,
     start_ks: Sequence[float] = START_KS,
@@ -180,18 +191,10 @@ def flow_settings(
     """What to walk: every value of each part's number, one part at a time, with the registry's own
     among them."""
 
-    def tried(feature_id: str, name: str, values: Sequence[float]) -> tuple[dict[float, Registry], float]:
-        # The shifts read the league's shot mixes (C2) for how many of a zone's attempts are in
-        # transition.
-        built = only(features, (feature_id, "C2") if name == SHIFT_K else (feature_id,))
-        settings = settings_to_try(built, feature_id, {name: list(values)})
-        found = {float(dict(one.numbers)[name] or 0.0): one for one in settings}
-        [own] = [value for value, one in found.items() if one.is_registered]
-        return {value: one.registry for value, one in found.items()}, own
-
-    starts, start_k = tried("H6", START_K, start_ks)
-    shifts, shift_k = tried("H6", SHIFT_K, shift_ks)
-    seconds, second_k = tried("E8", K, second_ks)
+    starts, start_k = registries(features, ("H6",), START_K, start_ks)
+    # The shifts read the league's shot mixes (C2) for how many of a zone's attempts are in transition.
+    shifts, shift_k = registries(features, ("H6", "C2"), SHIFT_K, shift_ks)
+    seconds, second_k = registries(features, ("E8",), K, second_ks)
     return Settings(
         read_registry(only(features, (*STAGE_2, "H7"))), starts, shifts, seconds,
         {PACE: start_k, TRANSITION: start_k, SHIFTS: shift_k, SECOND: second_k},
@@ -210,19 +213,19 @@ class Known3:
     seconds: dict[float, SecondChance | None]
 
 
-def _losses(chances: np.ndarray) -> np.ndarray:
+def losses_of(chances: np.ndarray) -> np.ndarray:
     """The penalty for the chance given to each thing that happened, as
     ``swish.backtest.scoring`` holds it off 0 and 1."""
     found: np.ndarray = -np.log(np.clip(chances, PROBABILITY_FLOOR, 1 - PROBABILITY_FLOOR))
     return found
 
 
-def _of(chances: np.ndarray, happened: np.ndarray) -> np.ndarray:
+def chance_given(chances: np.ndarray, happened: np.ndarray) -> np.ndarray:
     """The chance given to what happened, of something that did or didn't."""
     return np.where(happened, chances, 1 - chances)
 
 
-def _add(draw: Draw, day: date, losses: np.ndarray, rows: int) -> None:
+def add_rows(draw: Draw, day: date, losses: np.ndarray, rows: int) -> None:
     """Add some rows' penalties to a score: a row for each, the part's and stage 2's."""
     part, before = losses.sum(axis=0)
     draw.add_losses(day, float(part), float(before), rows)
@@ -252,25 +255,29 @@ class Chances:
     assisted: np.ndarray
 
 
-def laid_chances(played: Sequence[Sequence[Any]], home_team: int, away_team: int) -> tuple[Chances, Any]:
-    """A game's rows as arrays, and the roster of everyone in them. A chance with other than five on a
-    side, or ended by a player who wasn't one of his five, isn't ``placed``, and its players are the
-    first five, to be left out."""
+def laid_fives(
+    played: Sequence[tuple[int, Sequence[int], Sequence[int], int | None]], home_team: int, away_team: int
+) -> tuple[Roster, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """The fives of some chances by the models' places, and the roster of everyone in them. A chance
+    is the team with the ball, the five on offense, the five on defense and the player who ended it,
+    or None. With the roster come each chance's five on offense and on defense, that player's seat
+    among his five, and whether the chance is placed. One with other than five on a side, or ended
+    by a player who wasn't one of his five, isn't, and its players are the first five, to be left
+    out."""
     sides: tuple[dict[int, int], dict[int, int]] = ({}, {})
-    for row in played:
-        offense = AWAY if int(row[1]) == away_team else HOME
-        for side, five in ((offense, row[3]), (1 - offense, row[4])):
-            for one in five:
+    for team, attacking, defending, _ in played:
+        offense = AWAY if team == away_team else HOME
+        for side, one_five in ((offense, attacking), (1 - offense, defending)):
+            for one in one_five:
                 sides[side].setdefault(int(one), len(sides[side]))
     roster = roster_of(home_team, away_team, list(sides[HOME]), list(sides[AWAY]))
     count, places = len(played), roster.places
     five, against = np.zeros((count, 5), dtype=np.intp), np.zeros((count, 5), dtype=np.intp)
     five[:], against[:] = np.arange(5), np.arange(5)
     seat, placed = np.zeros(count, dtype=np.intp), np.zeros(count, dtype=bool)
-    start = np.array([START_TYPES.index(row[5]) for row in played], dtype=np.intp)
-    for at, row in enumerate(played):
-        offense = AWAY if int(row[1]) == away_team else HOME
-        attackers, defenders, player = [int(one) for one in row[3]], [int(one) for one in row[4]], row[11]
+    for at, (team, attacking, defending, player) in enumerate(played):
+        offense = AWAY if team == away_team else HOME
+        attackers, defenders = [int(one) for one in attacking], [int(one) for one in defending]
         if len(set(attackers)) != ON_THE_FLOOR or len(set(defenders)) != ON_THE_FLOOR:
             continue
         if len(attackers) != ON_THE_FLOOR or len(defenders) != ON_THE_FLOOR:
@@ -280,6 +287,17 @@ def laid_chances(played: Sequence[Sequence[Any]], home_team: int, away_team: int
         if player is None or int(player) in attackers:
             placed[at] = True
             seat[at] = attackers.index(int(player)) if player is not None else 0
+    return roster, five, against, seat, placed
+
+
+def laid_chances(played: Sequence[Sequence[Any]], home_team: int, away_team: int) -> tuple[Chances, Roster]:
+    """A game's rows as arrays, and the roster of everyone in them, its fives as ``laid_fives`` has
+    them."""
+    roster, five, against, seat, placed = laid_fives(
+        [(int(row[1]), row[3], row[4], row[11]) for row in played], home_team, away_team
+    )
+    count = len(played)
+    start = np.array([START_TYPES.index(row[5]) for row in played], dtype=np.intp)
     each = np.arange(count)
 
     def flag(column: int) -> np.ndarray:
@@ -359,15 +377,15 @@ def score_lengths(
                 pooled = float(players.runs[side])
                 flowed.draws[TRANSITION, value].add_losses(
                     day,
-                    float(_losses(_of(np.full(count, mine_runs), ran)).sum()),
-                    float(_losses(_of(np.full(count, pooled), ran)).sum()),
+                    float(losses_of(chance_given(np.full(count, mine_runs), ran)).sum()),
+                    float(losses_of(chance_given(np.full(count, pooled), ran)).sum()),
                     count,
                 )
                 if own:
-                    _expect(flowed, TRANSITION, start, np.full(count, mine_runs), np.full(count, pooled), ran)
+                    expect(flowed, TRANSITION, start, np.full(count, mine_runs), np.full(count, pooled), ran)
 
 
-def _expect(
+def expect(
     flowed: Flowed, scored: str, shown: str, part: np.ndarray, before: np.ndarray, happened: np.ndarray
 ) -> None:
     kept = flowed.by[scored, shown]
@@ -396,9 +414,9 @@ def score_shifts(
 
     def score(scored: str, which: np.ndarray, part: np.ndarray, before: np.ndarray) -> None:
         """The chance each gave to what happened, over some of the rows."""
-        both = np.column_stack([_losses(part), _losses(before)])
+        both = np.column_stack([losses_of(part), losses_of(before)])
         whole[which] += both
-        _add(flowed.draws[scored, value], day, both, int(which.sum()))
+        add_rows(flowed.draws[scored, value], day, both, int(which.sum()))
 
     def shown(
         scored: str, which: np.ndarray, part: np.ndarray, before: np.ndarray, happened: np.ndarray
@@ -407,15 +425,15 @@ def score_shifts(
             for name, inside in named.items():
                 mine = inside[which]
                 if mine.any():
-                    _expect(flowed, scored, name, part[mine], before[mine], happened[mine])
+                    expect(flowed, scored, name, part[mine], before[mine], happened[mine])
 
     # A turnover charged to the team.
     everyone = np.ones(at.size, dtype=bool)
     team, usual = flow.team_share(given, start, band), np.full(at.size, laid.team_share)
-    score(TEAM_TURNOVER, everyone, _of(team, ~his), _of(usual, ~his))
+    score(TEAM_TURNOVER, everyone, chance_given(team, ~his), chance_given(usual, ~his))
     shown(TEAM_TURNOVER, everyone, team, usual, ~his)
     if not his.any():
-        _add(flowed.draws[SHIFTS, value], day, whole, at.size)
+        add_rows(flowed.draws[SHIFTS, value], day, whole, at.size)
         return
 
     # A turnover by the player with the ball.
@@ -456,7 +474,7 @@ def score_shifts(
             )[places, zone[clean]]
             more = flow.more_makes(given, start[clean], band[clean], running[clean])[places, zone[clean]]
             goes_in = laid_out.shifted(alone, more)
-            score(MAKE, clean, _of(goes_in, made[clean]), _of(alone, made[clean]))
+            score(MAKE, clean, chance_given(goes_in, made[clean]), chance_given(alone, made[clean]))
             shown(MAKE, clean, goes_in, alone, made[clean])
         # And whether a make was assisted.
         makes = shot & made
@@ -471,9 +489,9 @@ def score_shifts(
             without = alone if helped is None else laid_out.shifted(alone, helped)
             with_it = laid_out.shifted(alone, more if helped is None else more + helped)
             happened = rows.assisted[at][makes]
-            score(ASSISTED, makes, _of(with_it, happened), _of(without, happened))
+            score(ASSISTED, makes, chance_given(with_it, happened), chance_given(without, happened))
             shown(ASSISTED, makes, with_it, without, happened)
-    _add(flowed.draws[SHIFTS, value], day, whole, at.size)
+    add_rows(flowed.draws[SHIFTS, value], day, whole, at.size)
 
 
 def score_seconds(
@@ -510,11 +528,11 @@ def score_seconds(
         laid_out.zones(laid, shooter, against, running, beside, more)
         for more in (league + shots[offense], league)
     )
-    whole = np.column_stack([_losses(mix[each, zone]) for mix in (part, usual)])
-    _add(flowed.draws[SECOND_ZONE, value], day, whole, at.size)
+    whole = np.column_stack([losses_of(mix[each, zone]) for mix in (part, usual)])
+    add_rows(flowed.draws[SECOND_ZONE, value], day, whole, at.size)
     if own:
-        _expect(flowed, SECOND_ZONE, "threes", part[:, 3:].sum(axis=1), usual[:, 3:].sum(axis=1), zone >= 3)
-        _expect(flowed, SECOND_ZONE, "at the rim", part[:, 0], usual[:, 0], zone == 0)
+        expect(flowed, SECOND_ZONE, "threes", part[:, 3:].sum(axis=1), usual[:, 3:].sum(axis=1), zone >= 3)
+        expect(flowed, SECOND_ZONE, "at the rim", part[:, 0], usual[:, 0], zone == 0)
     clean = ~rows.fouled[at]
     if clean.any():
         alone = laid_out.shifted(
@@ -523,12 +541,12 @@ def score_seconds(
         )[clean]
         made = rows.made[at][clean]
         goes_in, drawn = (laid_out.shifted(alone, one[offense][clean]) for one in (makes, used))
-        lost, wired, before = (_losses(_of(one, made)) for one in (goes_in, drawn, alone))
+        lost, wired, before = (losses_of(chance_given(one, made)) for one in (goes_in, drawn, alone))
         whole[clean] += np.column_stack([wired, before])
-        _add(flowed.draws[SECOND_MAKE, value], day, np.column_stack([lost, before]), int(clean.sum()))
+        add_rows(flowed.draws[SECOND_MAKE, value], day, np.column_stack([lost, before]), int(clean.sum()))
         if own:
-            _expect(flowed, SECOND_MAKE, "every attempt", goes_in, alone, made)
-    _add(flowed.draws[SECOND, value], day, whole, at.size)
+            expect(flowed, SECOND_MAKE, "every attempt", goes_in, alone, made)
+    add_rows(flowed.draws[SECOND, value], day, whole, at.size)
 
 
 def past_the_horn(league: LeagueRates) -> np.ndarray:
@@ -558,8 +576,8 @@ def score_ends(
     before = past[start, np.minimum(np.rint(left * 10).astype(int), past.shape[1] - 1)]
     flowed.draws[HORN, None].add_losses(
         day,
-        float(_losses(_of(ended, horn)).sum()),
-        float(_losses(_of(before, horn)).sum()),
+        float(losses_of(chance_given(ended, horn)).sum()),
+        float(losses_of(chance_given(before, horn)).sum()),
         len(played),
     )
     none = np.zeros(len(played))
@@ -569,11 +587,11 @@ def score_ends(
             if not mine.any():
                 continue
             shown = f"{'fourth and overtime' if is_last else 'first three'}, from {edge:g}"
-            _expect(flowed, HORN, shown, ended[mine], before[mine], horn[mine])
-            _expect(flowed, _HEAVE, shown, given.heave[last, band][mine], none[mine], heave[mine])
+            expect(flowed, HORN, shown, ended[mine], before[mine], horn[mine])
+            expect(flowed, _HEAVE, shown, given.heave[last, band][mine], none[mine], heave[mine])
             thrown = mine & heave
             if thrown.any():
-                _expect(
+                expect(
                     flowed, _HEAVE_MADE, shown, given.heave_made[last, band][thrown], none[thrown],
                     went_in[thrown],
                 )  # fmt: skip
@@ -584,7 +602,7 @@ def score_ends(
                 kept.players += float(given.share_used[last, band][other].sum())
                 kept.happened += float((took[other] / left[other]).sum())  # type: ignore[assignment]
                 held = flow.share_past(given, last, band, _HELD_FOR)[other]
-                _expect(
+                expect(
                     flowed, _HELD, shown, held, none[other], (took / np.maximum(left, 0.1))[other] > _HELD_FOR
                 )
 
@@ -639,6 +657,26 @@ def score_game(
         score_ends(flowed, day, endings, given.ends, past)
 
 
+def games_to_score(
+    db: duckdb.DuckDBPyConnection, first: date, last: date, flowed: Flowed, every: int, holdout: bool
+) -> dict[date, dict[datetime, list[str]]]:
+    """Every ``every``-th finished regular season game from ``first`` to ``last``, by its date and the
+    cutoff of the run ``flowed`` is for, which takes the season of each date. Raises BacktestError if
+    the dates reach into the holdout season without ``holdout``."""
+    found = db.execute(queries.SIMULATED_GAMES, [first, last]).fetchall()
+    hold_back(found, first, last, holdout)
+    by_date: defaultdict[date, defaultdict[datetime, list[str]]] = defaultdict(lambda: defaultdict(list))
+    for game_date, game_id, tip_at, season in found[::every]:
+        by_date[game_date][cutoff_of(flowed.run, game_date, tip_at)].append(game_id)
+        flowed.seasons[game_date] = int(season)
+    return {day: dict(by_cutoff) for day, by_cutoff in by_date.items()}
+
+
+def day_after(game_date: date) -> datetime:
+    """When a date's games are read back: noon in the East the day after, once they are loaded."""
+    return datetime.combine(game_date + timedelta(days=1), _READ_AT, tzinfo=EASTERN)
+
+
 def walk_flow(
     db: duckdb.DuckDBPyConnection,
     first: date,
@@ -659,13 +697,8 @@ def walk_flow(
 
     Raises BacktestError if the dates reach into the holdout season without ``holdout``.
     """
-    found = db.execute(queries.SIMULATED_GAMES, [first, last]).fetchall()
-    hold_back(found, first, last, holdout)
-    by_date: defaultdict[date, defaultdict[datetime, list[str]]] = defaultdict(lambda: defaultdict(list))
     flowed = Flowed(run)
-    for game_date, game_id, tip_at, season in found[::every]:
-        by_date[game_date][cutoff_of(run, game_date, tip_at)].append(game_id)
-        flowed.seasons[game_date] = int(season)
+    by_date = games_to_score(db, first, last, flowed, every, holdout)
     past: dict[int, np.ndarray] = {}
     fits: dict[Hashable, Any] = {}
     for game_date in sorted(by_date):
@@ -679,10 +712,9 @@ def walk_flow(
                     given[game_id] = _known(known, settings, game_id)
         # Only now is the date's truth read.
         games = sorted(given)
-        after = datetime.combine(game_date + timedelta(days=1), _READ_AT, tzinfo=EASTERN)
-        with Known(db, after) as known:
-            played = _by_game(known.rows(queries.FLOW_PLAYED, [games, *garbage_time_rule()]))
-            endings = _by_game(known.rows(queries.PERIOD_ENDS_PLAYED, [games, WINDOW_SECONDS]))
+        with Known(db, day_after(game_date)) as known:
+            played = by_game(known.rows(queries.FLOW_PLAYED, [games, *garbage_time_rule()]))
+            endings = by_game(known.rows(queries.PERIOD_ENDS_PLAYED, [games, WINDOW_SECONDS]))
         flowed.dates += 1
         for game_id in games:
             flowed.games += 1
@@ -698,7 +730,8 @@ def walk_flow(
     return flowed
 
 
-def _by_game(rows: Iterable[tuple[Any, ...]]) -> dict[str, list[tuple[Any, ...]]]:
+def by_game(rows: Iterable[tuple[Any, ...]]) -> dict[str, list[tuple[Any, ...]]]:
+    """The rows of each game, the game's id being a row's first."""
     found: defaultdict[str, list[tuple[Any, ...]]] = defaultdict(list)
     for row in rows:
         found[str(row[0])].append(row)

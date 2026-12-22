@@ -3334,39 +3334,33 @@ OVERTIME_FOULS = 3
 LATE_SECONDS = 120
 LATE_FOULS = 1
 
-# H3. The chances of some seasons before a day, the preseason's, heaves and garbage time left out,
-# by the defense's standing toward the penalty as each began: whether the period was an overtime,
-# whether two minutes or fewer were left in it, how many fouls toward the penalty the defense had
-# in the period before the chance, and how many of them in its last two minutes, with whether the
-# possession builder had the defense in the penalty as the possession began, for a chance that
-# began it. For each: how many chances, how many fouls not on a shot the defense was charged with
-# during them, how many ended at the line with no shooting foul, and the free throws those gave. A
-# foul at the second a chance began is before it, unless it is one of the chance's own: a foul not
-# on a shot it lists, or the shooting foul it ended in, by its fouler at the second it ended (a
-# chance with no fouler on file has none to leave out). The
-# parameters are the first and last season, the day, and the margin and the seconds of the
-# garbage-time rule.
-PENALTY_CHANCES = f"""
-    WITH chances AS (
+
+def with_standings(chances: str, fouls: str, columns: str = "") -> str:
+    """The common tables that give each of some chances the defense's standing toward the penalty as it
+    began. ``chances`` has them, ``before`` how many fouls toward the penalty the defense had in the
+    period by then and how many of those in its last two minutes, and ``during`` the fouls not on a
+    shot it was charged with in the chance and the seconds from the chance's start to the first.
+
+    A foul at the second a chance began is before it, unless it is one of the chance's own: a foul
+    not on a shot it lists, or the shooting foul it ended in, by its fouler at the second it ended (a
+    chance with no fouler on file has none to leave out). ``chances`` and ``fouls`` are the
+    conditions on the rows ``chance`` and ``foul`` that are read, and ``columns`` what else of a
+    chance to keep, each with a comma before it."""
+    return f"""chances AS (
         SELECT
             chance.chance_id, chance.game_id, chance.period, chance.defense_team_id,
             chance.start_seconds, chance.end_seconds, chance.other_foul_actions, chance.end_type,
             chance.is_shooting_foul, chance.foul_player_id, chance.fta, chance.seq,
-            chance.is_defense_in_bonus, {LEFT_AT_START} AS left_at_start
+            chance.is_defense_in_bonus, {LEFT_AT_START} AS left_at_start{columns}
         FROM known_chances AS chance
-        WHERE chance.season BETWEEN $1 AND $2
-            AND chance.season_type <> 'preseason'
-            AND chance.game_date < $3
-            AND {counted("$4", "$5")}
+        WHERE {chances}
     ),
     team_fouls AS (
         SELECT
             foul.game_id, foul.period, foul.team_id, foul.player_id, foul.action_number,
             foul.elapsed_seconds, {period_end("foul.period")} - foul.elapsed_seconds AS left_at_foul
         FROM known_fouls AS foul
-        WHERE foul.season BETWEEN $1 AND $2
-            AND foul.season_type <> 'preseason'
-            AND foul.game_date < $3
+        WHERE {fouls}
             AND {one_of("foul.sub_type", TEAM_FOULS)}
     ),
     before AS (
@@ -3395,13 +3389,36 @@ PENALTY_CHANCES = f"""
         GROUP BY chances.chance_id
     ),
     during AS (
-        SELECT chances.chance_id, count(*) AS fouls
+        SELECT
+            chances.chance_id, count(*) AS fouls,
+            min(foul.elapsed_seconds - chances.start_seconds) AS first_after
         FROM chances, unnest(chances.other_foul_actions) AS listed(action_number)
         JOIN known_fouls AS foul
             ON foul.game_id = chances.game_id AND foul.action_number = listed.action_number
         WHERE foul.team_id = chances.defense_team_id AND {AN_OTHER_FOUL}
         GROUP BY chances.chance_id
+    )"""
+
+
+# H3. The chances of some seasons before a day, the preseason's, heaves and garbage time left out,
+# by the defense's standing toward the penalty as each began: whether the period was an overtime,
+# whether two minutes or fewer were left in it, how many fouls toward the penalty the defense had
+# in the period before the chance, and how many of them in its last two minutes, with whether the
+# possession builder had the defense in the penalty as the possession began, for a chance that
+# began it. For each: how many chances, how many fouls not on a shot the defense was charged with
+# during them, how many ended at the line with no shooting foul, and the free throws those gave. The
+# parameters are the first and last season, the day, and the margin and the seconds of the
+# garbage-time rule.
+_NOT_PRESEASON_BEFORE = (
+    "{0}.season BETWEEN $1 AND $2 AND {0}.season_type <> 'preseason' AND {0}.game_date < $3"
+)
+PENALTY_CHANCES = f"""
+    WITH {
+    with_standings(
+        f"{_NOT_PRESEASON_BEFORE.format('chance')} AND {counted('$4', '$5')}",
+        _NOT_PRESEASON_BEFORE.format("foul"),
     )
+}
     SELECT
         chances.period > 4 AS is_overtime,
         chances.left_at_start <= {LATE_SECONDS} AS is_late,

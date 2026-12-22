@@ -486,6 +486,102 @@ def write_possessions(paths: Paths, sims: Simulations) -> None:
         )
 
 
+def write_fouls(paths: Paths) -> None:
+    """Add the fouls of a season with its possessions written, and the margin each possession began with.
+    A chance's fouls not on a shot come one second apart from its start on, but the one that ended it
+    at the line, and a shooting foul, come as it ends. Each is charged to the chance's fouler or to a
+    player of the defense's five, and numbered in its game by the order of the chances."""
+    with visit(paths) as db, transaction(db):
+        db.execute(
+            """
+            CREATE TEMP TABLE called AS
+            WITH chance AS (
+                SELECT
+                    chance.*, possession.period, possession.defense_team_id,
+                    row_number() OVER (PARTITION BY chance.game_id ORDER BY chance.chance_id) AS place,
+                    chance.end_type = 'free_throws' AND NOT chance.is_shooting_foul AS is_trip,
+                    CASE WHEN possession.defense_team_id = game.home_team_id THEN stint.home_player_ids[1]
+                        ELSE stint.away_player_ids[1] END AS defender
+                FROM core.chances AS chance
+                JOIN core.possessions AS possession USING (possession_id)
+                JOIN core.games AS game ON game.game_id = chance.game_id
+                JOIN core.stints AS stint ON stint.stint_id = chance.stint_id
+            )
+            SELECT
+                chance_id, game_id, 100 * place + which AS action_number, period, defense_team_id,
+                CASE WHEN which = 0 THEN 'shooting' ELSE 'personal' END AS sub_type,
+                coalesce(foul_player_id, defender) AS player_id, possession_id, stint_id,
+                CASE WHEN which = 0 OR (is_trip AND which = len(other_foul_actions)) THEN end_seconds
+                    ELSE least(start_seconds + which, end_seconds) END AS elapsed_seconds
+            FROM chance, unnest(
+                range(CASE WHEN is_shooting_foul THEN 0 ELSE 1 END, len(other_foul_actions) + 1)
+            ) AS each_one(which)
+            """
+        )
+        db.execute(
+            """
+            INSERT INTO core.events (
+                game_id, action_number, order_number, period, clock_seconds, elapsed_seconds, team_id,
+                action_type, sub_type, qualifiers, player_id, home_score, away_score, possession_id,
+                stint_id, source, source_file_id, parser_version, loaded_at
+            )
+            SELECT
+                game_id, action_number, action_number, period,
+                CASE WHEN period <= 4 THEN 720 * period ELSE 2880 + 300 * (period - 4) END
+                    - elapsed_seconds,
+                elapsed_seconds, defense_team_id, 'foul', sub_type, [], player_id, 0, 0, possession_id,
+                stint_id, 'nba_stats', 1, 1, ?
+            FROM called
+            """,
+            [LOADED],
+        )
+        db.execute(
+            """
+            UPDATE core.chances SET other_foul_actions = coalesce(
+                (
+                    SELECT list(action_number ORDER BY action_number) FROM called
+                    WHERE called.chance_id = chances.chance_id AND called.sub_type = 'personal'
+                ),
+                []
+            )
+            """
+        )
+        db.execute(
+            """
+            CREATE TEMP TABLE margins AS
+            WITH scored AS (
+                SELECT
+                    chance.possession_id, any_value(possession.game_id) AS game_id,
+                    any_value(possession.offense_team_id) AS offense,
+                    any_value(game.home_team_id) AS home,
+                    sum(chance.ftm + CASE WHEN chance.is_made THEN chance.shot_value ELSE 0 END) AS points
+                FROM core.chances AS chance
+                JOIN core.possessions AS possession USING (possession_id)
+                JOIN core.games AS game ON game.game_id = chance.game_id
+                GROUP BY chance.possession_id
+            )
+            SELECT
+                possession_id,
+                (CASE WHEN offense = home THEN 1 ELSE -1 END) * coalesce(
+                    sum(CASE WHEN offense = home THEN points ELSE -points END) OVER (
+                        PARTITION BY game_id ORDER BY possession_id
+                        ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+                    ),
+                    0
+                ) AS margin
+            FROM scored
+            """
+        )
+        db.execute(
+            """
+            UPDATE core.possessions SET start_margin = margins.margin
+            FROM margins WHERE margins.possession_id = possessions.possession_id
+            """
+        )
+        db.execute("DROP TABLE called")
+        db.execute("DROP TABLE margins")
+
+
 # Stage 3's context.
 
 

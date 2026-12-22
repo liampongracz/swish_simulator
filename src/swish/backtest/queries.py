@@ -33,6 +33,7 @@ from swish.features.queries import (
     fouls_counted,
     one_of,
     was_available,
+    with_standings,
 )
 
 # The harness.
@@ -581,6 +582,40 @@ PERIOD_ENDS_PLAYED = f"""
         AND {LEFT_AT_START} < $2
         AND {LEFT_AT_START} >= 0
     ORDER BY chance.chance_id
+"""
+
+# The penalty and the late game. Through the same reader, opened the day after the games: every chance of
+# the games named, in the order they were played, with the defense's standing toward the penalty as it
+# began. The game, the period, the team with the ball, the five on offense and the five on defense,
+# the margin of the team with the ball as its possession began, the seconds left as the chance began
+# and as it ended, its place in its possession and how it began, how it ended, whether it ended in a
+# heave, whether it was in garbage time, whether it ended at the line with no shooting foul and with
+# how many free throws, the defense's fouls toward the penalty before it and those of them in the last
+# two minutes, and the fouls not on a shot in it with the seconds to the first, null with none. The
+# parameters are the games, and the margin and the seconds of the garbage-time rule.
+STANDINGS_PLAYED = f"""
+    WITH {
+    with_standings(
+        "chance.game_id IN (SELECT unnest($1))",
+        "foul.game_id IN (SELECT unnest($1))",
+        ''',
+            chance.offense_team_id, chance.offense_player_ids, chance.defense_player_ids,
+            chance.start_margin, chance.possession_start_seconds, chance.start_type, chance.is_heave''',
+    )
+}
+    SELECT
+        chances.game_id, chances.period, chances.offense_team_id, chances.offense_player_ids,
+        chances.defense_player_ids, chances.start_margin, chances.left_at_start,
+        chances.left_at_start - (chances.end_seconds - chances.start_seconds), chances.seq,
+        chances.start_type, chances.end_type, chances.is_heave,
+        abs(chances.start_margin) >= $2 AND chances.possession_start_seconds > $3,
+        chances.end_type = 'free_throws' AND NOT coalesce(chances.is_shooting_foul, false),
+        coalesce(chances.fta, 0), before.fouls, before.late, coalesce(during.fouls, 0), during.first_after
+    FROM chances
+    JOIN before ON before.chance_id = chances.chance_id
+    LEFT JOIN during ON during.chance_id = chances.chance_id
+    WHERE chances.left_at_start >= 0
+    ORDER BY chances.game_id, chances.start_seconds, chances.chance_id
 """
 
 # Crashing the glass. Run through the feature builder's reader, opened the day after the games, as
