@@ -22,6 +22,11 @@ _TODAY = "today"
 _LOOK_SECONDS = 60
 
 
+def _command(runtime: Runtime) -> str:
+    """The command that started the app, which is the one to start it with again."""
+    return "swish live ui" if runtime.environment is Environment.LIVE else "swish ui"
+
+
 def started() -> Runtime:
     """The runtime of the app, or a page that says why the app can't run and nothing more.
 
@@ -35,15 +40,15 @@ def started() -> Runtime:
         st.stop()
     if held(runtime.paths):
         st.warning(
-            "A deploy is moving the live copy to a new commit. When it has finished, stop `swish ui` and "
-            "start it again.",
+            "A deploy is moving the live copy to a new commit. When it has finished, stop "
+            f"`{_command(runtime)}` and start it again.",
             icon=":material/deployed_code_update:",
         )
         st.stop()
     if data.moved(runtime):
         st.warning(
-            "The live copy has moved to a new commit since this app was started. Stop `swish ui` and "
-            "start it again.",
+            "The live copy has moved to a new commit since this app was started. Stop "
+            f"`{_command(runtime)}` and start it again.",
             icon=":material/deployed_code_update:",
         )
         st.stop()

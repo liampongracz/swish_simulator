@@ -217,6 +217,9 @@ that can be deployed by itself. This note grows with them.
   report prints the last name first.
 - **When an alert was last seen isn't shown**: the database is only told of an alert when something else
   about it changes.
+- **The open alerts come from the alerts file where the database can't be opened.** Their copy in the
+  database is made from that file. The review of part 3.3 asked for it, since the block was left out then
+  while the health light still named them.
 
 ## What the pages of a game show
 

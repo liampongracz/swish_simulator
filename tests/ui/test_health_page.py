@@ -1,6 +1,7 @@
 """The app and its Health page, run as the browser would run them: with nothing stored, with something in
 every block, with the laptop asleep, and with the database busy."""
 
+from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -8,8 +9,9 @@ import pytest
 import streamlit as st
 from streamlit.testing.v1 import AppTest
 
-from swish.common import LANES, Runtime, StartupError
+from swish.common import LANES, Environment, Runtime, StartupError
 from swish.db import refresh_working_copy, visit
+from swish.scheduler import job_runs, run_log
 from swish.ui import chrome, data
 from tests.helpers import repo_paths, seeded_database
 from tests.ui.helpers import (
@@ -23,6 +25,7 @@ from tests.ui.helpers import (
     open_problem,
     quiet_evening,
     rows,
+    runtime_of,
     shown,
     words,
 )
@@ -161,8 +164,34 @@ def test_a_busy_database_nothing_was_read_from_leaves_what_the_files_say(
         app = shown(open_app("health"))
     [said] = words(app.warning)
     assert "The database is busy, held by" in said
-    assert words(app.subheader) == ["Lanes and jobs", "Pulls and credits", "Waits for the database"]
+    assert words(app.subheader) == [
+        "Open alerts", "Lanes and jobs", "Pulls and credits", "Waits for the database",
+    ]  # fmt: skip
     assert app.metric[0].value == "81,234" and "orange" in light(app)
+    # The alerts file is what the database's copy is made from, so the page can still say what is open.
+    assert "The backup is 3 days old. Plug in the drive." in words(app.main.markdown)
+    assert any(one.startswith("Open since Wed Nov 19, 7:00 AM ET.") for one in words(app.caption))
+
+
+def test_with_no_database_an_alerts_file_that_cant_be_read_is_not_taken_for_an_empty_one(home: Path) -> None:
+    paths = quiet_evening(home)
+    paths.alerts_file.parent.mkdir(parents=True, exist_ok=True)
+    paths.alerts_file.write_text("{half")
+    paths.database_file.unlink()
+    said = words(shown(open_app("health")).main.caption)
+    assert "The alerts file can't be read." in said and "Nothing is open." not in said
+
+
+def test_a_run_a_crash_left_as_running_gives_way_to_the_one_running_now(home: Path) -> None:
+    paths = busy_evening(home)
+    left = run_log.start(
+        paths, job_name="price_odds", lane=LANES[2], target=None, due_at=ago(300), attempt=1,
+        trigger="schedule", started_at=ago(300), code_commit="abc1234def",
+    )  # fmt: skip
+    job_runs.load(paths)
+    assert left is not None
+    found = {row["Lane"]: row["Running"] for row in rows(shown(open_app("health")).table, "Found")}
+    assert found[LANES[2]] == "run projections, 60 s"
 
 
 def test_a_home_with_no_database_says_how_to_make_one(home: Path) -> None:
@@ -207,19 +236,25 @@ def test_an_alert_on_the_phone_turns_the_light_red(home: Path) -> None:
     assert "red" in light(app) and "The disk is full. Run `swish tidy`." in words(app.sidebar.caption)
 
 
-@pytest.mark.parametrize("which", ["held", "moved"])
+@pytest.mark.parametrize(
+    ("which", "environment", "command"),
+    [("held", Environment.LIVE, "swish live ui"), ("moved", Environment.LIVE, "swish live ui"),
+     ("moved", Environment.TEST, "swish ui")],
+)  # fmt: skip
 def test_a_deploy_stops_the_pages_until_the_app_is_started_again(
-    home: Path, monkeypatch: pytest.MonkeyPatch, which: str
+    home: Path, monkeypatch: pytest.MonkeyPatch, which: str, environment: Environment, command: str
 ) -> None:
     """A deploy doesn't wait for the app, so the app must not ask a database made for other code."""
-    quiet_evening(home)
+    paths = quiet_evening(home)
+    runtime = replace(runtime_of(paths), paths=replace(paths, environment=environment))
+    monkeypatch.setattr(data, "runtime", lambda: runtime)
     if which == "held":
         monkeypatch.setattr(chrome, "held", lambda paths: True)
     else:
         monkeypatch.setattr(data, "moved", lambda runtime: True)
     app = shown(open_app("health"))
     [said] = words(app.warning)
-    assert "Stop `swish ui` and start it again" in said or "stop `swish ui` and start it again" in said
+    assert f"stop `{command}` and start it again" in said.replace("Stop", "stop")
     assert words(app.title) == [] and len(app.date_input) == 0
 
 

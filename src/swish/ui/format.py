@@ -20,8 +20,12 @@ GREEN, AMBER, RED = "#16a34a", "#d97706", "#dc2626"
 BADGE = {"green": "green", "amber": "orange", "red": "red"}
 # The color of each word a status column can hold. A word that isn't here has none.
 _STATUS_COLOR = {
-    **dict.fromkeys(("ok", "success", "done", "unchanged", "probable", "available", "Flagged"), GREEN),
-    **dict.fromkeys(("warn", "morning", "partial", "waiting", "running", "missed", "unavailable"), AMBER),
+    **dict.fromkeys(
+        ("ok", "success", "done", "unchanged", "probable", "available", "Flagged", "alive"), GREEN
+    ),
+    **dict.fromkeys(
+        ("warn", "morning", "partial", "waiting", "running", "missed", "unavailable", "paused"), AMBER
+    ),
     **dict.fromkeys(("doubtful", "questionable"), AMBER),
     **dict.fromkeys(("fail", "failed", "now", "timed_out", "not being started", "out"), RED),
 }

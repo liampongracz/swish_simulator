@@ -51,3 +51,5 @@ def test_counts_and_keys_as_words() -> None:
 def test_only_a_word_that_says_how_something_stands_has_a_color() -> None:
     ok, failed, other = format.status_style(["ok", "failed", "replaced"])
     assert format.GREEN in ok and format.RED in failed and other == ""
+    alive, paused, silent = format.status_style(["alive", "paused", "not being started"])
+    assert format.GREEN in alive and format.AMBER in paused and format.RED in silent
