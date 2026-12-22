@@ -265,6 +265,7 @@ def write_season(paths: Paths, sims: Simulations, plan: Plan, season: int = SEAS
         "ftm": of("ftm").astype(np.int32),
         "rebound_type": _REBOUND_NAMES[np.where(of("rebound") == NOBODY, 4, of("rebound")).astype(np.intp)],
         "rebound_player_id": player("rebound_player", np.where(of("rebound") == 0, offense, defense)),
+        "is_heave": of("is_heave").astype(bool),
     }
     assert len(rows["chance_id"]) == len(trace)
     box = {name: sims.stat(name).astype(np.int64) for name in sims.stats}
@@ -323,7 +324,7 @@ def write_season(paths: Paths, sims: Simulations, plan: Plan, season: int = SEAS
                 start_type, end_type, player_id, zone, shot_value, is_made, is_shooting_foul,
                 turnover_type, assist_player_id, block_player_id, steal_player_id, foul_player_id,
                 CAST(range(other_fouls) AS INTEGER[]), fta, ftm, rebound_type, rebound_player_id,
-                FALSE, FALSE, 'nba_stats', 1, 1, ?
+                FALSE, is_heave, 'nba_stats', 1, 1, ?
             FROM rows
             """,
             rows,
@@ -512,12 +513,19 @@ def start_shifts(**moves: dict[str, tuple[float, ...]]) -> StartShifts:
 
 def end_of_period(*, after_change: bool = False) -> EndOfPeriod:
     """The end of a period in a made-up league: with under 4 seconds left most chances are cut by the
-    horn and some end in a heave, and with more most are played, near the horn."""
+    horn and some end in a heave, and with more most are played, near the horn. After one in ten of those
+    played no other begins."""
 
     def band(horn: float, heave: float, share: float, left: float) -> PeriodEnd:
         """``share`` is how much of the seconds left a chance that is played takes."""
         seconds = (horn + heave) * left + (1 - horn - heave) * share * left
-        return PeriodEnd(1000, horn, heave, 1 - horn - heave, 0.0, 0.0, 0.25, 0.4, seconds, left, 0.8)
+        # One in ten takes them all, some about 0.875 of them and the rest about 0.275.
+        used = np.zeros(21)
+        used[[5, 17, 20]] = 0.9 - (share - 0.3475) / 0.6, (share - 0.3475) / 0.6, 0.1
+        return PeriodEnd(
+            1000, horn, heave, 1 - horn - heave, 0.0, 0.0, 0.25, 0.4, seconds, left, 0.8,
+            tuple(used.tolist()),
+        )  # fmt: skip
 
     bands = (band(0.6, 0.3, 0.5, 2.0), band(0.2, 0.05, 0.7, 14.0))
     return EndOfPeriod((0.0, 4.0), 24.0, after_change, bands, bands)

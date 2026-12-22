@@ -3363,7 +3363,7 @@ def flow_command(
     ] = "50,100,300",
     second_ks: Annotated[
         str, typer.Option("--second-k", help="E8's k to try, separated by commas.")
-    ] = "100,200,500",
+    ] = "200,500,1000,2000",
 ) -> None:
     """Score how a possession flows: the start, the shot clock, second chances and the end of a period.
 
@@ -3380,7 +3380,10 @@ def flow_command(
     better in 95 percent of resamples of the game dates and in at least two seasons of three.
 
     A part with a number to tune is scored under each value of --start-k, --shift-k and --second-k,
-    one part at a time, with the registry's own marked by a star. Tables then set how often each
+    one part at a time, with the registry's own marked by a star. Each other value is set against the
+    registry's own, as a larger one is taken where the two can't be told apart. What an offensive
+    rebound does to the zone and to the make are each scored whole, and the two together as the
+    registry's make_weight has the simulator use them. Tables then set how often each
     thing was expected against how often it happened, under the registry's own numbers.
 
     It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
@@ -3446,6 +3449,14 @@ def flow_command(
                     by_season.append(f"{season}-{(season + 1) % 100:02d} {alone.difference:+.5f}")
             if len(by_season) > 1:
                 typer.echo(f"    by season: {', '.join(by_season)}")
+            if own is not None and value not in (None, own):
+                mine, its = flowed.draws[scored, value], flowed.draws[scored, own]
+                beside = compare_sums(mine.players, its.players, mine.rows)
+                if beside is not None:
+                    typer.echo(
+                        f"    against k {own:g}: {beside.difference:+.5f} ({beside.low:+.5f} to "
+                        f"{beside.high:+.5f}), better in {beside.wins:.1%}"
+                    )
     typer.echo("")
     typer.echo("What was expected and what happened, a row a chance, under the registry's own numbers:")
     typer.echo(f"  {'':<48}{'rows':>10}{'stage 2':>10}{'with it':>10}{'happened':>10}")

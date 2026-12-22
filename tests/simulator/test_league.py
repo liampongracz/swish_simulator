@@ -16,6 +16,7 @@ from swish.db import visit
 from swish.simulator import league
 from swish.simulator.errors import SimulatorError
 from swish.simulator.league import REQUIRED, compare, count_rates, games_of, rates_from
+from swish.simulator.loop import END_TYPES, Trace
 from swish.simulator.output import Simulations
 from swish.simulator.rates import START_TYPES, ZONES, LeagueRates, stand_in
 from swish.simulator.rotation import made_up
@@ -238,6 +239,28 @@ def test_the_lengths_are_counted_by_how_each_chance_started_too() -> None:
     assert (
         rates_from(COUNTS, [(100, 150), (140, 60)], BOX, games=2, periods=8, source="").lengths_by_start == ()
     )
+
+
+def test_the_lengths_before_the_last_shot_clock_are_counted_apart(played: tuple[Paths, Simulations]) -> None:
+    lengths = [(100, 150), (140, 60)]
+    early = [("made_shot", 140, 60), ("defensive_rebound", 100, 90)]
+    rates = rates_from(COUNTS, lengths, BOX, games=2, periods=8, source="", early=early)
+    assert rates.early_lengths[100] == 0.6 and rates.lengths[100] == pytest.approx(150 / 210)
+    by_start = dict(zip(START_TYPES, rates.early_lengths_by_start, strict=True))
+    assert by_start["made_shot"][140] == 1.0 and by_start["dead_ball"] == rates.early_lengths
+    assert rates_from(COUNTS, lengths, BOX, games=2, periods=8, source="").early_lengths == ()
+    # In a season they are those of the chances that began with 24 seconds or more left, overtime's too.
+    paths, sims = played
+    assert isinstance(sims.trace, Trace)
+    period, start, end, kind = (
+        sims.trace.column(name) for name in ("period", "start_seconds", "end_seconds", "end_type")
+    )
+    is_early = (np.where(period <= 4, 720, 300) - start >= 24) & (kind != END_TYPES.index("period_end"))
+    counted = np.bincount(np.rint((end - start)[is_early] * 10).astype(int), minlength=len(rates.lengths))
+    with visit(paths) as db:
+        found = count_rates(db, SEASON)
+    assert (period > 4).any() and found.early_lengths != found.lengths
+    assert found.early_lengths == pytest.approx(tuple(counted / counted.sum()), abs=2e-5)
 
 
 def test_each_rate_is_one_count_over_another() -> None:

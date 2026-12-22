@@ -26,6 +26,7 @@ from swish.features.queries import (
     NOT_AT_THE_HORN,
     RIM,
     SHOT_ZONES,
+    SPENT,
     WON_IN_PLAY,
     clean_by_zone,
     counted,
@@ -566,14 +567,14 @@ FLOW_PLAYED = f"""
 """
 
 # And the chances of the same games that began with less than a shot clock left in their period: the
-# game, the period, how the chance began, the seconds left as it did, the seconds it took, whether the
-# horn ended it with no shot, whether it was a heave and whether it went in. The parameters are the
-# games and the shot clock.
+# game, the period, how the chance began, the seconds left as it did, the seconds to the start of the next
+# one or the horn, whether the horn ended it with no shot, whether it was a heave and whether it went in.
+# The parameters are the games and the shot clock.
 PERIOD_ENDS_PLAYED = f"""
     SELECT
         chance.game_id, chance.period, chance.start_type,
         {LEFT_AT_START},
-        {CHANCE_SECONDS},
+        {SPENT},
         chance.end_type = 'period_end', chance.is_heave, chance.end_type = 'made_fg'
     FROM known_chances AS chance
     WHERE chance.game_id IN (SELECT unnest($1))

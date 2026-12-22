@@ -271,18 +271,34 @@ def test_both_teams_add_to_a_second_chance() -> None:
     assert given is not None
     assert flow.second_shots(given, LAKERS, NUGGETS) == pytest.approx((0.15, 0.0))
     assert flow.second_makes(given, LAKERS, NUGGETS) == pytest.approx(0.1)
+    # As much of what they add to a make is used as the feature's weight says.
+    for weight in (0.0, 0.5):
+        less = flow.second_chance(
+            context(team(LAKERS, "E8", "offense_make_shift", 0.1), Value("E8", "make_weight", number=weight))
+        )
+        assert less is not None
+        assert flow.second_makes(less, LAKERS, NUGGETS) == pytest.approx(0.1 * weight)
     assert flow.second_shots(given, CELTICS, CELTICS) == (0.0, 0.0)
 
 
 # The end of a period.
 
 
-def ending(**numbers: float) -> PeriodEnd:
+def ending(used: tuple[float, ...] = (), **numbers: float) -> PeriodEnd:
     usual = dict.fromkeys(
         ("horn", "heave", "shot", "turnover", "line", "heave_made", "shot_made", "seconds", "left", "points"),
         0.0,
     )
-    return PeriodEnd(chances=100, **(usual | numbers))
+    return PeriodEnd(chances=100, used=used, **(usual | numbers))
+
+
+def in_parts(**shares: float) -> tuple[float, ...]:
+    """The share of chances that take each twentieth of the seconds left, named by where it begins in
+    hundredths, and all of them."""
+    found = [0.0] * 21
+    for name, share in shares.items():
+        found[20 if name == "whole" else int(name[1:]) // 5] = share
+    return tuple(found)
 
 
 def end_of_period() -> EndOfPeriod:
@@ -292,10 +308,10 @@ def end_of_period() -> EndOfPeriod:
         after_change=False,
         quarters=(
             ending(horn=0.7, heave=0.3, heave_made=0.02, seconds=1.5, left=1.5),
-            ending(horn=0.2, heave=0.2, heave_made=0.04, seconds=8.4, left=12.0),
-            ending(horn=0.1, seconds=14.7, left=21.0),
+            ending(in_parts(_20=0.5, _80=0.3, whole=0.2), horn=0.2, heave=0.2, heave_made=0.04, left=12.0),
+            ending(in_parts(_95=1.0), horn=0.1, left=21.0),
         ),
-        last=(ending(horn=1.0), ending(horn=0.5, seconds=9.0, left=12.0), ending(seconds=30.0, left=21.0)),
+        last=(ending(horn=1.0), ending(in_parts(_00=1.0), horn=0.5, left=12.0), ending(left=21.0)),
     )
 
 
@@ -316,30 +332,39 @@ def test_the_end_of_a_period_is_laid_out_by_the_period_and_the_seconds_left() ->
     assert given.window == 24.0 and not given.after_change
 
 
-def test_a_chance_that_ends_in_play_takes_what_the_horn_and_the_heaves_leave_of_the_seconds() -> None:
-    given = flow.ends_of(context(laid=(end_of_period(),)))
-    assert given is not None
-    # From 12 seconds, 4 in 10 take all 12 and the mean is 8.4, so the other 6 take 6 seconds.
-    assert given.share_used[0, 1] == pytest.approx(0.5)
-    # No chance ends in play from the last few seconds, so none is asked how long it takes.
-    assert given.share_used[0, 0] == 1.0 and given.share_used[1, 0] == 1.0
-    # And none takes longer than there is.
-    assert given.share_used[1, 2] == 1.0
-
-
-def test_the_seconds_drawn_keep_the_average_and_lean_toward_the_horn() -> None:
+def test_the_seconds_drawn_are_spread_as_the_leagues_are() -> None:
     given = flow.ends_of(context(laid=(end_of_period(),)))
     assert given is not None
     drawn = (np.arange(100_000) + 0.5) / 100_000
-    for last, band, left in ((0, 1, 12.0), (0, 2, 21.0), (1, 1, 12.0)):
-        share = given.share_used[last, band]
-        used = flow.seconds_used(given, last, np.full(drawn.size, band), np.full(drawn.size, left), drawn)
-        assert used.mean() == pytest.approx(share * left, rel=1e-3)
-        assert used.min() >= 0 and used.max() <= left
-        past = flow.share_past(given, np.array([last]), np.array([band]), 0.8)
-        assert past[0] == pytest.approx((used > 0.8 * left).mean(), abs=1e-3)
-    # Where every chance in play lasts to the horn, each takes all there is.
-    assert flow.seconds_used(given, 1, np.array([0]), np.array([3.0]), np.array([0.1]))[0] == 3.0
+
+    def used(last: int, band: int, left: float) -> np.ndarray:
+        return flow.seconds_used(given, last, np.full(drawn.size, band), np.full(drawn.size, left), drawn)
+
+    # From 12 seconds half take a fifth to a quarter of them, 3 in 10 take 0.8 to 0.85 and 2 in 10 all 12.
+    found = used(0, 1, 12.0) / 12
+    assert ((found >= 0.2) & (found < 0.25)).mean() == pytest.approx(0.5, abs=1e-4)
+    assert ((found >= 0.8) & (found < 0.85)).mean() == pytest.approx(0.3, abs=1e-4)
+    assert (found == 1.0).mean() == pytest.approx(0.2, abs=1e-4)
+    assert given.share_used[0, 1] == pytest.approx(found.mean(), abs=1e-4)
+    # Evenly within a part.
+    assert found[found < 0.5].mean() == pytest.approx(0.225, abs=1e-4)
+    # Those that all take nearly all of them still leave some.
+    assert used(0, 2, 21.0).min() >= 0.95 * 21 and used(0, 2, 21.0).max() < 21
+    assert used(1, 1, 12.0).min() >= 0 and used(1, 1, 12.0).max() <= 0.6 + 1e-9
+    # Where the league had none in play, one takes all there is.
+    assert given.share_used[0, 0] == 1.0 and (used(0, 0, 3.0) == 3.0).all()
+    assert given.share_used[1, 2] == 1.0
+
+
+def test_how_often_a_chance_is_held_is_read_off_the_same_spread() -> None:
+    given = flow.ends_of(context(laid=(end_of_period(),)))
+    assert given is not None
+    drawn = (np.arange(100_000) + 0.5) / 100_000
+    for last, band in ((0, 0), (0, 1), (0, 2), (1, 1), (1, 2)):
+        used = flow.seconds_used(given, last, np.full(drawn.size, band), np.ones(drawn.size), drawn)
+        for part in (0.02, 0.21, 0.8, 0.83, 0.97):
+            past = flow.share_past(given, np.array([last]), np.array([band]), part)
+            assert past[0] == pytest.approx((used > part).mean(), abs=1e-3), (last, band, part)
 
 
 def test_the_chances_that_dont_run_take_what_is_left_of_the_average() -> None:

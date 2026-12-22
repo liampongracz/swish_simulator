@@ -1,19 +1,24 @@
 """How a possession began, second chances and the end of a period in the loop, at stage 3."""
 
 from dataclasses import replace
+from datetime import date
+from pathlib import Path
 
 import numpy as np
 import pytest
 
-from swish.features import Value
+from swish.db import visit
+from swish.features import Value, queries
 from swish.features import flow as features
 from swish.features.flow import START_TYPES as FLOW_STARTS
+from swish.features.known import Known
 from swish.features.offense import ShotMix
-from swish.features.tables import given
+from swish.features.tables import Given, given
 from swish.models import flow
 from swish.simulator import loop, output, seeds, stage2
 from swish.simulator.checks import all_passed, broken, check
 from swish.simulator.errors import SimulatorError
+from swish.simulator.league import count_rates
 from swish.simulator.loop import END_TYPES, NOBODY, Trace
 from swish.simulator.output import Simulations
 from swish.simulator.rates import START_TYPES, ZONES, LeagueRates, at_league_rates, length_scale, stand_in
@@ -24,16 +29,18 @@ from swish.simulator.stage3 import (
     IN_FLOW,
     WON_IN_PLAY,
     Stage3,
+    early_of,
     halves_of,
     of_the_league,
     scale_with,
     stage3_of,
 )
-from tests.features.helpers import LAKERS, NUGGETS
+from tests.features.helpers import LAKERS, NUGGETS, database, eastern
 from tests.simulator.helpers import (
     CONFIG,
     END_VALUES,
     FLOW_VALUES,
+    SEASON,
     STAGE_3_VALUES,
     by_start,
     end_of_period,
@@ -42,6 +49,8 @@ from tests.simulator.helpers import (
     stage_2_context,
     start_shifts,
     stretched,
+    write_possessions,
+    write_season,
 )
 from tests.simulator.test_stage2 import SMALL
 
@@ -179,9 +188,8 @@ def test_transition_the_length_and_the_band_of_the_shot_clock_always_agree(
     chance = loop._Block._chance
 
     def watched(self: loop._Block, games: np.ndarray) -> None:
-        # The league's own seconds, but in a period's last shot clock, whose table counts the clock's.
-        horn = np.where(self.horn - self.starts[games] < 24, 1.0, scale) if not off else scale
-        length = np.round((self.ends[games] - self.starts[games]) / horn, 6)
+        # In the league's own seconds, to the horn too.
+        length = np.round((self.ends[games] - self.starts[games]) / scale, 6)
         seen.append(np.column_stack([self.began[games], self.running[games], self.band[games], length]))
         chance(self, games)
 
@@ -349,6 +357,8 @@ def test_a_period_ends_as_the_league_has_it(after_change: bool) -> None:
         used = ((end - start) / np.where(left > 0, left, 1.0))[in_play]
         share = {2.0: 0.5, 14.0: 0.7}[one.left]
         assert abs(used.mean() - share) < 4 * used.std() / np.sqrt(used.size) and used.max() <= 1.0
+        # After one in ten of them nothing begins, whatever was left.
+        assert (used == 1.0).mean() == pytest.approx(0.1, abs=0.02)
     # A heave is a three at the horn itself, and goes in as often as the league's.
     assert (zone[thrown] == HEAVES_FROM).all() and (end[thrown] == start[thrown] + left[thrown]).all()
     made = kind[thrown] == MADE_FG
@@ -362,9 +372,17 @@ def test_a_period_ends_as_the_league_has_it(after_change: bool) -> None:
 
 
 def test_a_quarter_holds_as_many_chances_as_the_leagues_however_it_ends() -> None:
-    league = stand_in()
+    # The chances of the last shot clock are over in a moment, and the others are those of a league whose
+    # chances take a little longer before it.
+    lengths = stretched(1.0).lengths
+    longer = tuple(np.roll(lengths, 10).tolist())
+    league = replace(
+        stand_in(), lengths=lengths, early_lengths=longer, early_lengths_by_start=(longer,) * len(START_TYPES)
+    )
     ends = flow.ends_of(stage_2_context(*END_VALUES))
     assert ends is not None
+    ends = replace(ends, used_below=np.ones_like(ends.used_below))
+    early = early_of(league)
 
     def held(later: Stage3) -> tuple[float, float]:
         """How many chances a quarter has that end before or at the horn, and how surely."""
@@ -372,16 +390,92 @@ def test_a_quarter_holds_as_many_chances_as_the_leagues_however_it_ends() -> Non
         ended = int(((period <= 4) & (kind != PERIOD_END)).sum())
         return ended / 8000, np.sqrt(ended) / 8000
 
-    # The chances of the last shot clock are short, so with the league's own scale there are more of
-    # them than it has. The scale that counts them gives the league's number back.
-    more, _ = held(Stage3(ends=ends))
-    right, near = held(Stage3(ends=ends, scale=scale_with(league, ends)))
-    assert more > league.chances_per_quarter + 0.2
-    assert abs(right - league.chances_per_quarter) < 2 * near
-    assert scale_with(league, ends) > length_scale(league)
-    assert read().scale == scale_with(league, ends) and read(END_OF_PERIOD).scale is None
+    # With the league's own scale there are other than its number of them. The scale that counts both
+    # kinds gives that back.
+    scale = scale_with(league, ends)
+    other, _ = held(Stage3(ends=ends, early=early))
+    right, near = held(Stage3(ends=ends, early=early, scale=scale))
+    assert abs(other - league.chances_per_quarter) > 0.5
+    assert abs(right - league.chances_per_quarter) < 3 * near
+    # Drawn from every chance's lengths, the ones before it would be too short.
+    assert scale < scale_with(replace(league, early_lengths=(), early_lengths_by_start=()), ends)
+    later = stage3_of(stage_2_context(*END_VALUES), TEAMS, league)
+    assert later.scale is not None and later.early is not None
+    assert np.array_equal(later.early.below, np.cumsum(longer))
+    without = stage3_of(stage_2_context(*END_VALUES), TEAMS, league, (END_OF_PERIOD,))
+    assert without.scale is None and without.early is None and read().early is None
     with pytest.raises(SimulatorError, match="No scale from"):
         scale_with(replace(league, chances_per_quarter=90.0), ends)
+
+
+@pytest.mark.parametrize("values", [END_VALUES, STAGE_3_VALUES], ids=["alone", "with the start"])
+def test_a_chance_before_the_last_shot_clock_takes_as_long_as_those_that_began_there(
+    values: tuple[Value | Given, ...],
+) -> None:
+    # The league's chances take 10 seconds before a period's last shot clock, whatever they start with.
+    ten = tuple((np.arange(len(by_start().lengths)) == 100).astype(float).tolist())
+    league = replace(by_start(), early_lengths=ten, early_lengths_by_start=(ten,) * len(START_TYPES))
+    later = of_the_league(stage_2_context(*values), league)
+    sims = traced(later, 100, league)
+    start, end = columns(sims, "start_seconds", "end_seconds")
+    left = left_of(sims)
+    assert later.scale is not None
+    before = ((end - start) / later.scale)[left >= 24]
+    if later.flow is None:
+        assert before == pytest.approx(10.0)
+    else:
+        # One in transition ends at 8 seconds, as these have none that is over sooner, and those that
+        # aren't take a little longer for it, by how they began.
+        assert {8.0, 10.0} < set(np.round(before, 6)) and np.unique(np.round(before, 6)).size <= 4
+    assert np.unique(np.round((end - start)[left < 24], 1)).size > 50
+
+
+def test_a_season_counted_and_replayed_ends_its_periods_as_it_was_played(home: Path) -> None:
+    # A league that holds for the last shot in most periods, so that what is left after it is too little
+    # for a heave, which most chances that begin with 2 to 6 seconds left end in.
+    held, both = np.zeros(21), (2, 3)
+    held[[2, 19, 20]] = 0.2, 0.7, 0.1
+    planted = flow.Ends(
+        edges=np.array([0.0, 2.0, 6.0]),
+        window=24.0,
+        after_change=True,
+        horn=np.broadcast_to([0.9, 0.3, 0.05], both),
+        heave=np.broadcast_to([0.05, 0.6, 0.0], both),
+        heave_made=np.full(both, 0.03),
+        used_below=np.broadcast_to(np.cumsum(held), (*both, 21)),
+    )
+    roster, plan, _ = matchup()
+    league = at_league_rates(by_start(), roster.places)
+    truth = played(500, traced=500, fouls_out=False, rates=league, later=Stage3(ends=planted))
+    paths = database(home)
+    write_season(paths, truth, plan)
+    write_possessions(paths, truth)
+    with visit(paths) as db:
+        # The rates and the table are counted from the season as the real ones are, and nothing else is
+        # told of how it was played.
+        rates, bare = count_rates(db, SEASON), count_rates(db, SEASON, heaves=False)
+        with Known(db, eastern(date(2026, 6, 30), 12)) as known:
+            rows = known.rows(queries.PERIOD_ENDINGS, [SEASON, SEASON, date(2026, 6, 30), 24.0])
+    table = features.end_of_period_table(rows, SEASON, 1.9, 200)
+    assert table is not None
+    later = stage3_of(stage_2_context(given("H7", table)), TEAMS, rates)
+    again = played(1500, traced=1500, rates=at_league_rates(bare, roster.places), later=later)
+
+    def a_period(sims: Simulations) -> dict[str, float]:
+        kind, heave = columns(sims, "end_type", "is_heave")
+        periods, cut = 4 * sims.games + int(sims.overtimes.sum()), kind == PERIOD_END
+        return {
+            "cut by the horn": cut.sum() / periods,
+            "heaves": heave.sum() / periods,
+            "played": (~cut & ~heave.astype(bool)).sum() / periods,
+        }
+
+    was, now = a_period(truth), a_period(again)
+    # 2,000 periods played and 6,000 replayed. Had a chance taken its share of the seconds left around the
+    # average alone, more would leave a few seconds to the next and it would throw four times the heaves.
+    assert now["heaves"] == pytest.approx(was["heaves"], rel=0.25)
+    assert now["cut by the horn"] == pytest.approx(was["cut by the horn"], rel=0.05)
+    assert now["played"] == pytest.approx(was["played"], rel=0.005)
 
 
 def test_no_possession_starts_at_the_horn() -> None:

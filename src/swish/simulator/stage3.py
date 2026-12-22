@@ -82,15 +82,26 @@ class SecondChances:
 
 
 @dataclass(frozen=True)
+class Early:
+    """The lengths of the league's chances that began before a period's last shot clock, as the loop
+    reads them: the share no longer than each tenth, over every start and by how a chance starts."""
+
+    below: np.ndarray
+    below_by_start: np.ndarray
+
+
+@dataclass(frozen=True)
 class Stage3:
-    """One game's stage 3 as the loop reads it. A layer that is None moves nothing. ``scale`` is what
-    the league's chance lengths are multiplied by in place of stage 2's number, where ``ends`` adds the
-    short chances of a period's last seconds to its count of them (``scale_with``)."""
+    """One game's stage 3 as the loop reads it. A layer that is None moves nothing. Where ``ends``
+    plays a period's last shot clock, ``early`` is what the lengths of the chances before it are drawn
+    from, in place of those of every chance, and ``scale`` what they are multiplied by in place of stage
+    2's number (``scale_with``)."""
 
     flow: Flowing | None = None
     second: SecondChances | None = None
     ends: Ends | None = None
     scale: float | None = None
+    early: Early | None = None
 
     @property
     def draws(self) -> bool:
@@ -172,13 +183,13 @@ def _after(ends: Ends, last: int) -> np.ndarray:
 def scale_with(league: LeagueRates, ends: Ends) -> float:
     """What every chance length is multiplied by for a quarter to hold as many chances as the league's
     do, as ``swish.simulator.rates.length_scale`` works it out, where the chances of its last shot
-    clock end as ``ends`` has them. Those are shorter than the rest, so there are more of them than
-    the league's lengths laid end to end give, and all the others take a little longer for it.
+    clock end as ``ends`` has them. The others are of the lengths the league's have before it, where
+    the league has them counted.
 
     Raises SimulatorError where no scale between ``SCALES`` does it.
     """
     low, high = SCALES
-    share = np.asarray(league.lengths, dtype=float)
+    share = np.asarray(league.early_lengths or league.lengths, dtype=float)
     ended = chances_by(share, QUARTER_SECONDS / low)
     starts = np.diff(ended, prepend=0.0)
     starts[0] += 1.0
@@ -210,6 +221,17 @@ def scale_with(league: LeagueRates, ends: Ends) -> float:
     return (low + high) / 2
 
 
+def early_of(league: LeagueRates) -> Early | None:
+    """The lengths of the league's chances before a period's last shot clock, or None where they
+    weren't counted."""
+    if not league.early_lengths:
+        return None
+    return Early(
+        np.cumsum(league.early_lengths),
+        np.cumsum(np.asarray(league.early_lengths_by_start, dtype=float), axis=1),
+    )
+
+
 def stage3_of(
     context: Context, team_ids: tuple[int, int], league: LeagueRates, off: Collection[str] = ()
 ) -> Stage3:
@@ -231,6 +253,7 @@ def stage3_of(
         second=added,
         ends=ends,
         scale=scale_with(league, ends) if ends is not None else None,
+        early=early_of(league) if ends is not None else None,
     )
 
 

@@ -100,6 +100,28 @@ CHANCE_LENGTHS_BY_START = f"""
     ORDER BY chances.start_type, tenths
 """
 
+# The same of the chances that began with some seconds or more left in their period. The parameters
+# are the season, the season type and the seconds.
+EARLY_LENGTHS_BY_START = f"""
+    WITH games AS ({_GAMES}), timed AS (
+        SELECT
+            chances.start_type, chances.start_seconds, chances.end_seconds,
+            CASE WHEN chances.start_seconds < 2880
+                THEN 720 - chances.start_seconds % 720
+                ELSE 300 - (chances.start_seconds - 2880) % 300 END AS left_at_start
+        FROM core.chances AS chances
+        JOIN games ON games.game_id = chances.game_id
+        WHERE chances.end_type <> 'period_end'
+    )
+    SELECT
+        start_type, CAST(round(greatest(end_seconds - start_seconds, 0) * 10) AS INTEGER) AS tenths,
+        count(*) AS chances
+    FROM timed
+    WHERE left_at_start >= ?
+    GROUP BY start_type, tenths
+    ORDER BY start_type, tenths
+"""
+
 # Each team's box score line in each of those games, with whether it was at home and how many periods
 # the game went to.
 TEAM_LINES = f"""

@@ -38,7 +38,8 @@ shift for one, which is H6's.
 **The end of a period** (H7): ``ends_of`` lays out, for chances that begin with less than a shot clock
 left, how often the horn ends one with no shot, how often it ends in a heave and how long the others
 take, by the seconds left, and ``band_of_left`` says which row of it a chance reads. ``seconds_used``
-draws the length of one that ends in play, and ``share_past`` says how often that is long.
+draws how long after one that ends in play the next can begin, and ``share_past`` says how often that is
+long.
 """
 
 from dataclasses import dataclass, replace
@@ -53,6 +54,7 @@ from swish.features.flow import (
     CLOCKS,
     DEFENSE,
     MAKE,
+    MAKE_WEIGHT,
     OFFENSE,
     RIM,
     SECOND_CHANCE,
@@ -69,7 +71,7 @@ from swish.features.flow import (
     transition_name,
 )
 from swish.features.offense import ShotMix
-from swish.features.queries import TRANSITION_SECONDS
+from swish.features.queries import TRANSITION_SECONDS, USED_PARTS
 from swish.models.errors import ModelError
 
 __all__ = [
@@ -112,7 +114,8 @@ QUICK = float(TRANSITION_SECONDS)
 # ``swish.models.tempo`` has both.
 _MOST = 0.5
 _SUREST = 0.99
-# The least share of chances that ends in play for their seconds to be worked out from the rest.
+# The least the league's chances of a start that aren't in transition go past ``QUICK``, in seconds, for
+# a stretch of them to be worked out.
 _FEWEST = 1e-6
 # A chance that isn't in transition goes no further past ``QUICK`` than the league's by more than
 # this, as a share of what the league's go past it, nor less far.
@@ -399,9 +402,10 @@ def team_share(given: Shifts, start: np.ndarray, band: np.ndarray) -> np.ndarray
 class SecondChance:
     """What each team adds to the log odds of a three, of a two at the rim and of a make after an
     offensive rebound (E8), beyond the league's shift for one, by the side, the team and the
-    outcome."""
+    outcome, and how much of what they add to a make is used."""
 
     effects: dict[tuple[str, int, str], float]
+    make_weight: float = 1.0
 
 
 def second_chance(context: Context) -> SecondChance | None:
@@ -418,7 +422,8 @@ def second_chance(context: Context) -> SecondChance | None:
             for value in context.of("E8")
             if value.team_id is not None and value.number is not None and value.name in named
         }
-        return SecondChance(effects) if effects else None
+        weight = context.number("E8", MAKE_WEIGHT)
+        return SecondChance(effects, 1.0 if weight is None else weight) if effects else None
 
     return context.once("second chances", read)
 
@@ -440,8 +445,8 @@ def second_shots(given: SecondChance, offense_team_id: int, defense_team_id: int
 
 def second_makes(given: SecondChance, offense_team_id: int, defense_team_id: int) -> float:
     """What the two teams add after an offensive rebound to the log odds that an attempt that drew no
-    foul goes in."""
-    return _both(given, offense_team_id, defense_team_id, MAKE)
+    foul goes in, as much of it as is used."""
+    return given.make_weight * _both(given, offense_team_id, defense_team_id, MAKE)
 
 
 # The end of a period.
@@ -451,10 +456,11 @@ def second_makes(given: SecondChance, offense_team_id: int, defense_team_id: int
 class Ends:
     """H7's table laid out, each array by whether the period is the fourth or an overtime and by the
     band of the seconds left as the chance began: the chance that the horn ends it with no shot, the
-    chance that it ends in a heave, how often a heave goes in, and how long a chance that ends in
-    neither takes, as a share of the seconds left. ``edges`` is where each band begins and ``window``
-    where the last ends. ``after_change`` says whether a missed heave is the team's and not the
-    shooter's, as from 2025-26 on."""
+    chance that it ends in a heave and how often a heave goes in. ``used_below`` is of a chance that ends
+    in neither: the chance that it takes no more than each equal part of the seconds left, up to the
+    start of the next chance, and last that it takes them all. ``edges`` is where each band begins and
+    ``window`` where the last ends. ``after_change`` says whether a missed heave is the team's and not
+    the shooter's, as from 2025-26 on."""
 
     edges: np.ndarray
     window: float
@@ -462,17 +468,25 @@ class Ends:
     horn: np.ndarray
     heave: np.ndarray
     heave_made: np.ndarray
-    share_used: np.ndarray
+    used_below: np.ndarray
+
+    @property
+    def share_used(self) -> np.ndarray:
+        """How much of the seconds left a chance that ends in play takes, on average, by period and
+        band."""
+        each = np.diff(self.used_below, axis=-1, prepend=0.0)
+        parts = each.shape[-1] - 1
+        found: np.ndarray = each @ np.append((np.arange(parts) + 0.5) / parts, 1.0)
+        return found
 
 
-def _share_used(one: PeriodEnd) -> float:
-    """How much of the seconds left a chance that ends in neither the horn nor a heave takes, on
-    average. One the horn or a heave ends takes all of them."""
-    played = 1 - one.horn - one.heave
-    if one.left <= 0 or played < _FEWEST:
-        return 1.0
-    seconds = (one.seconds - (1 - played) * one.left) / played
-    return min(max(seconds / one.left, 0.0), 1.0)
+def _used_below(one: PeriodEnd) -> np.ndarray:
+    """The running total of a band's ``used``. Where no chance ended in play, one would take all the
+    seconds left."""
+    if not one.used:
+        return np.append(np.zeros(USED_PARTS), 1.0)
+    found: np.ndarray = np.cumsum(one.used) / sum(one.used)
+    return found
 
 
 def ends_of(context: Context) -> Ends | None:
@@ -494,7 +508,7 @@ def ends_of(context: Context) -> Ends | None:
             horn=each("horn"),
             heave=each("heave"),
             heave_made=each("heave_made"),
-            share_used=np.array([[_share_used(one) for one in bands] for bands in both]),
+            used_below=np.array([[_used_below(one) for one in bands] for bands in both]),
         )
 
     return context.once("the end of a period", read)
@@ -507,17 +521,27 @@ def band_of_left(given: Ends, left: np.ndarray) -> np.ndarray:
 
 
 def seconds_used(given: Ends, last: int, band: np.ndarray, left: np.ndarray, drawn: np.ndarray) -> np.ndarray:
-    """How long a chance that ends in neither the horn nor a heave takes, of the seconds left as it
-    began, by a number drawn evenly from 0 to 1. ``last`` is 1 in the fourth quarter and overtime and
-    0 before. The league's average for the band is kept, and the lengths lean toward the horn where
-    that average is more than half of the seconds left, as a team holding for the last shot has it."""
-    share = np.clip(given.share_used[last, band], _FEWEST, 1.0)
-    found: np.ndarray = left * drawn ** ((1 - share) / share)
+    """How long a chance that ends in neither the horn nor a heave takes, up to the start of the next
+    one, of the seconds left as it began, by a number drawn evenly from 0 to 1. ``last`` is 1 in the
+    fourth quarter and overtime and 0 before. It is the league's own spread of them for the band, laid
+    evenly within each part, so a team holds for the last shot as often as the league's do. One that
+    takes them all leaves no time for another."""
+    below = given.used_below[last, band]
+    parts = below.shape[-1] - 1
+    part = np.minimum((drawn[:, None] >= below).sum(axis=1), parts)
+    each = np.arange(drawn.size)
+    before = np.where(part > 0, below[each, np.maximum(part - 1, 0)], 0.0)
+    within = below[each, part] - before
+    into = np.where(within > 0, (drawn - before) / np.where(within > 0, within, 1.0), 0.0)
+    found: np.ndarray = left * np.where(part == parts, 1.0, np.minimum((part + into) / parts, 1.0))
     return found
 
 
 def share_past(given: Ends, last: np.ndarray, band: np.ndarray, part: float) -> np.ndarray:
     """How often ``seconds_used`` takes more than a ``part`` of the seconds left."""
-    share = np.clip(given.share_used[last, band], _FEWEST, 1 - _FEWEST)
-    found: np.ndarray = 1 - part ** (share / (1 - share))
+    below = given.used_below[last, band]
+    parts = below.shape[-1] - 1
+    whole = min(int(part * parts), parts - 1)
+    before = below[..., whole - 1] if whole else np.zeros(below.shape[:-1])
+    found: np.ndarray = 1 - before - (part * parts - whole) * (below[..., whole] - before)
     return found

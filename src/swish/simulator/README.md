@@ -123,11 +123,13 @@ keep(runtime.paths, run.simulations, run.record)  # data/<env>/runs/<game>/<run>
   second he comes on and goes off. It is the layer `held_subs`. A replay of a real rotation holds nothing.
 - **At stage 3 a chance knows how it began** (`flow`, H6). Its length and whether it is in transition
   are drawn by its start, and the start and how much of the shot clock it used move its turnover, zone,
-  make and assist. A shot after an offensive rebound also has what the two teams add (`second_chances`,
-  E8).
+  make and assist. The zone of a shot after an offensive rebound also has what the two teams add
+  (`second_chances`, E8).
 - **At stage 3 a period ends as the league's do** (`end_of_period`, H7). A chance that begins with less
   than a shot clock left ends at the horn, in a heave or in play by the league's shares for the seconds
-  left. The scale on the lengths is worked out again for it, so a quarter keeps the league's count.
+  left, and one in play uses them up as the league's do. Before that a chance is drawn from the lengths of
+  the league's that began there, and the scale on them is worked out again, so a quarter keeps the
+  league's count.
 - **A team with no rotation of its own** in this season and last is given a stock one (its
   starters spelled by the next five), fitted to its players' minutes, and the run's record names it.
 - **A chance is drawn in the Possession model tab's order:** how long it takes, who ends it,

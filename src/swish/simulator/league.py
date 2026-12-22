@@ -53,6 +53,7 @@ import numpy as np
 
 from swish.common import EASTERN, Paths
 from swish.features import Context, Registry, context_from
+from swish.features.flow import WINDOW_SECONDS
 from swish.features.known import Known
 from swish.simulator import loop, output, queries, seeds
 from swish.simulator.checks import Check, check
@@ -122,6 +123,26 @@ def _spread(known: np.ndarray, unknown: Sequence[float], like: np.ndarray) -> np
     return whole
 
 
+def _shares_of(counts: np.ndarray) -> tuple[float, ...]:
+    return tuple(float(share) for share in counts / counts.sum())
+
+
+def _lengths_by_start(
+    starts: Sequence[tuple[str, int, int]], usual: np.ndarray | None = None
+) -> tuple[np.ndarray, np.ndarray]:
+    """Counts of chances by how each started and how many tenths it took, as arrays: over every start,
+    and for each of ``START_TYPES``, where one with none is given ``usual``, or those over every
+    start."""
+    by_start = np.zeros((len(START_TYPES), MOST_TENTHS + 1))
+    place_of = {name: place for place, name in enumerate(START_TYPES)}
+    for start_type, tenths, chances in starts:
+        if start_type in place_of:
+            by_start[place_of[start_type], min(max(int(tenths), 0), MOST_TENTHS)] += chances
+    whole = by_start.sum(axis=0)
+    by_start[by_start.sum(axis=1) == 0] = whole if usual is None else usual
+    return whole, by_start
+
+
 def rates_from(
     chances: Sequence[tuple],
     lengths: Sequence[tuple[int, int]],
@@ -130,12 +151,14 @@ def rates_from(
     periods: int,
     source: str,
     starts: Sequence[tuple[str, int, int]] = (),
+    early: Sequence[tuple[str, int, int]] = (),
     heaves: bool = True,
 ) -> LeagueRates:
     """The league's rates from the counts ``queries.CHANCES`` and ``queries.CHANCE_LENGTHS`` give,
     the box score lines of the same games, and how many games and periods they are. ``starts`` are
     the lengths by how each chance started, as ``queries.CHANCE_LENGTHS_BY_START`` gives them; a
-    start type with none is given the lengths of every chance. Without ``heaves`` a chance that ended
+    start type with none is given the lengths of every chance. ``early`` are the same of the chances
+    that began before their period's last shot clock. Without ``heaves`` a chance that ended
     in one is among those a period holds and in no other rate, for a loop that draws them apart, as
     stage 3's end of a period does.
 
@@ -246,17 +269,14 @@ def rates_from(
     histogram = np.zeros(MOST_TENTHS + 1)
     for tenths, chances_counted in lengths:
         histogram[min(max(int(tenths), 0), MOST_TENTHS)] += chances_counted
-    by_start = np.zeros((len(START_TYPES), MOST_TENTHS + 1))
-    place_of = {name: place for place, name in enumerate(START_TYPES)}
-    for start_type, tenths, chances_counted in starts:
-        if start_type in place_of:
-            by_start[place_of[start_type], min(max(int(tenths), 0), MOST_TENTHS)] += chances_counted
-    by_start[by_start.sum(axis=1) == 0] = histogram
+    of_early, early_by_start = _lengths_by_start(early)
     return LeagueRates(
-        lengths=tuple(float(share) for share in histogram / histogram.sum()),
-        lengths_by_start=tuple(tuple(float(share) for share in one / one.sum()) for one in by_start)
+        lengths=_shares_of(histogram),
+        lengths_by_start=tuple(_shares_of(one) for one in _lengths_by_start(starts, histogram)[1])
         if starts
         else (),
+        early_lengths=_shares_of(of_early) if of_early.any() else (),
+        early_lengths_by_start=tuple(_shares_of(one) for one in early_by_start) if of_early.any() else (),
         chances_per_quarter=count["in_regulation"] / (QUARTERS * games),
         leftover=_ratio(count["cut"], periods, "unfinished chances"),
         team_turnover=count["team_turnover"] / count["chances"],
@@ -343,6 +363,7 @@ def count_rates(
         periods=sum(int(game[4]) for game in games),
         source=f"counted from the {len(games):,} {season_type} games of the season starting in {season}",
         starts=db.execute(queries.CHANCE_LENGTHS_BY_START, [season, season_type]).fetchall(),
+        early=db.execute(queries.EARLY_LENGTHS_BY_START, [season, season_type, WINDOW_SECONDS]).fetchall(),
         heaves=heaves,
     )
 

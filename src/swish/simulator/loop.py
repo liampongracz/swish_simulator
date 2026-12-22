@@ -338,6 +338,12 @@ class _Block:
             raise SimulatorError("Stage 3's layers draw from a stream of their own, and none was given.")
         if self.later.scale is not None:
             rates = self.rates = replace(rates, scale=self.later.scale)
+        if self.later.early is not None:
+            rates = self.rates = replace(
+                rates,
+                lengths_below=self.later.early.below,
+                lengths_below_by_start=self.later.early.below_by_start,
+            )
         self.halves = halves_of(rates) if self.later.flow is not None else None
         # The box score so far, by game, team, place and statistic. A player's seconds and fouls
         # are in it.
@@ -535,7 +541,9 @@ class _Block:
     def _at_the_end(self, games: np.ndarray, drawn: np.ndarray, ends: flow.Ends) -> None:
         """How each chance that starts with less than a shot clock left in its period ends (H7): cut
         by the horn, in a heave at the horn, or in play before it. One in play takes its share of the
-        seconds left, and is in transition and in its band of the shot clock by that."""
+        seconds left, up to the start of the next chance. The chance itself is shorter by what the rest
+        of the period's are, the scale that fits them to a quarter, and it is in transition and in its
+        band of the shot clock by that."""
         assert self.stage3 is not None
         self.heaving[games] = False
         left = self.horn - self.starts[games]
@@ -558,10 +566,10 @@ class _Block:
         )
         flowing = self.later.flow
         if flowing is not None:
-            began = self.began[late]
-            self.running[late] = WON_IN_PLAY[began] & (seconds <= flow.QUICK)
+            began, own = self.began[late], seconds / self.rates.scale
+            self.running[late] = WON_IN_PLAY[began] & (own <= flow.QUICK)
             if flowing.shifts is not None:
-                self.band[late] = flow.bands_of(flowing.shifts, IN_FLOW[began], seconds)
+                self.band[late] = flow.bands_of(flowing.shifts, IN_FLOW[began], own)
 
     def start_period(self, alive: np.ndarray, starts_with: np.ndarray) -> None:
         self.period += 1

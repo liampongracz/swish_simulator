@@ -418,6 +418,8 @@ def test_every_statement_a_feature_runs_names_only_the_readers_views() -> None:
     # says how its clock began.
     parts |= {"LEFT_AT_START", "LEFT_AT_END", "CHANCE_SECONDS", "SHOT_CLOCK", "EXACT_SECONDS"}
     parts |= {"NOT_AT_THE_HORN", "A_FRESH_START"}
+    # And how much of the seconds left a chance used, which reads the chances its statement lists.
+    parts |= {"SPENT", "_USED", "_USED_COUNTS", "_IN_PLAY"}
     statements = {
         name: value
         for name, value in vars(queries).items()

@@ -3250,17 +3250,44 @@ SECOND_CHANCE_SHOTS = f"""
     ORDER BY ALL
 """
 
+# The seconds from the start of a chance to the start of the next one of its period, or to the horn where
+# none began after it, in a statement that has every later chance of the period. It has the time a miss
+# is in the air and the ball is brought in, which belongs to no chance.
+SPENT = f"""(coalesce(
+            lead(chance.start_seconds) OVER (
+                PARTITION BY chance.game_id, chance.period
+                ORDER BY chance.start_seconds, chance.possession_start_seconds, chance.chance_id
+            ),
+            {period_end("chance.period")}
+        ) - chance.start_seconds)"""
+
 # H7. The chances of some seasons before a day that began with fewer than some seconds left in
 # their period, the preseason's left out, by the season, whether the period was the fourth or an
 # overtime and the whole seconds left as the chance began: how many, how many the horn ended, how
 # many ended in a heave and how many heaves went in, how many ended in another field goal attempt
 # and how many of those went in, how many in a turnover and how many at the line, a heave in none of
-# the last four, the seconds they took between them and the points they scored. Garbage time is in:
-# a period ends however far apart the teams are. The parameters are the first and last season, the
-# day and the seconds.
+# the last four, the seconds they took between them and the points they scored. Then, of those that
+# ended in neither the horn nor a heave, how many took each twentieth of the seconds left, and last
+# how many took all of them, by SPENT. Garbage time is in: a period ends however far apart the teams
+# are. The parameters are the first and last season, the day and the seconds.
+USED_PARTS = 20
+_USED = f"least(floor({USED_PARTS} * chance.spent / chance.left_at_start + 1e-9), {USED_PARTS})"
+_IN_PLAY = "chance.end_type <> 'period_end' AND NOT chance.is_heave AND chance.left_at_start > 0"
+_USED_COUNTS = ",\n        ".join(
+    f"count(*) FILTER ({_IN_PLAY} AND {_USED} = {part})" for part in range(USED_PARTS + 1)
+)
 PERIOD_ENDINGS = f"""
+    WITH late AS (
+        SELECT chance.*, {LEFT_AT_START} AS left_at_start, {SPENT} AS spent
+        FROM known_chances AS chance
+        WHERE chance.season BETWEEN $1 AND $2
+            AND chance.season_type <> 'preseason'
+            AND chance.game_date < $3
+            AND {LEFT_AT_START} < $4
+            AND {LEFT_AT_START} >= 0
+    )
     SELECT
-        chance.season, chance.period >= 4 AS is_last, floor({LEFT_AT_START})::INTEGER AS left_at_start,
+        chance.season, chance.period >= 4 AS is_last, floor(chance.left_at_start)::INTEGER AS whole_left,
         count(*),
         count(*) FILTER (chance.end_type = 'period_end'),
         count(*) FILTER (chance.is_heave),
@@ -3270,13 +3297,9 @@ PERIOD_ENDINGS = f"""
         count(*) FILTER (NOT chance.is_heave AND chance.end_type = 'turnover'),
         count(*) FILTER (NOT chance.is_heave AND chance.end_type = 'free_throws'),
         {EXACT_SECONDS},
-        sum(CASE WHEN chance.end_type = 'made_fg' THEN chance.shot_value ELSE 0 END + chance.ftm)
-    FROM known_chances AS chance
-    WHERE chance.season BETWEEN $1 AND $2
-        AND chance.season_type <> 'preseason'
-        AND chance.game_date < $3
-        AND {LEFT_AT_START} < $4
-        AND {LEFT_AT_START} >= 0
+        sum(CASE WHEN chance.end_type = 'made_fg' THEN chance.shot_value ELSE 0 END + chance.ftm),
+        {_USED_COUNTS}
+    FROM late AS chance
     GROUP BY ALL
     ORDER BY ALL
 """

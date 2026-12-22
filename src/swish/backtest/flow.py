@@ -25,13 +25,16 @@ stage 2 has of the five on the floor and the two teams:
 - ``SHIFTS``: the five together, a row a chance.
 
 **Second chances** (E8), by log loss, on top of the same and of H6's shifts: ``SECOND_ZONE``,
-``SECOND_MAKE`` and ``SECOND``, the two together, over the attempts after an offensive rebound.
+``SECOND_MAKE`` and ``SECOND``, over the attempts after an offensive rebound. The first two have all of
+what the teams add, and ``SECOND`` is what the simulator draws from: the zone, with as much of the make
+as the registry's ``make_weight`` leaves in.
 
 **The end of a period** (H7): ``HORN``, whether the horn ended a chance that began with less than a
 shot clock left with no shot, by log loss. Stage 2 cuts a chance whose length is past the horn, and
 H7 has the league's share by the seconds left. How often each was expected and happened is counted
 by the seconds left, with the heaves, which stage 2 has none of, and with how much of the seconds
-left a chance that ended in play took: its average, and how often it was 0.8 or more.
+left a chance that ended in play took, up to the start of the next one: its average, and how often it was
+0.8 or more.
 
 A part with a number to tune is scored under each setting of it, the others as the registry has
 them. The simulator reads the same numbers through the same functions, so what is scored is what it
@@ -40,7 +43,7 @@ would draw from.
 
 from collections import defaultdict
 from collections.abc import Hashable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
@@ -93,7 +96,7 @@ STAGE = 3
 # The values tried of each part's number when none are given.
 START_KS = (1.0, 3.0, 5.0, 10.0)
 SHIFT_KS = (50.0, 100.0, 300.0)
-SECOND_KS = (100.0, 200.0, 500.0)
+SECOND_KS = (200.0, 500.0, 1000.0, 2000.0)
 K = "k"
 _READ_AT = time(12)
 _HEAVE, _HEAVE_MADE, _USED = "heave", "heave made", "share of the seconds left used"
@@ -494,10 +497,12 @@ def score_seconds(
     band = flow.bands_of(shifts, start, rows.seconds[at])
     shooter, five, against, zone = rows.shooter[at], rows.five[at], rows.against[at], rows.zone[at]
     offense = np.where(rows.home[at], HOME, AWAY)
-    shots, makes = np.zeros((2, 2)), np.zeros(2)
+    shots, makes, used = np.zeros((2, 2)), np.zeros(2), np.zeros(2)
+    whole_make = replace(given, make_weight=1.0)
     for side in (HOME, AWAY):
         teams = players.team_ids[side], players.team_ids[1 - side]
-        shots[side], makes[side] = flow.second_shots(given, *teams), flow.second_makes(given, *teams)
+        shots[side], makes[side] = flow.second_shots(given, *teams), flow.second_makes(whole_make, *teams)
+        used[side] = flow.second_makes(given, *teams)
     each = np.arange(at.size)
     beside = _beside(players, shooter, five)
     league = players.more_shots[offense] + flow.more_shots(shifts, start, band)
@@ -516,10 +521,11 @@ def score_seconds(
             laid_out.makes(laid, shooter, against, beside)[each, zone],
             flow.more_makes(shifts, start, band, running)[each, zone],
         )[clean]
-        goes_in, made = laid_out.shifted(alone, makes[offense][clean]), rows.made[at][clean]
-        both = np.column_stack([_losses(_of(one, made)) for one in (goes_in, alone)])
-        whole[clean] += both
-        _add(flowed.draws[SECOND_MAKE, value], day, both, int(clean.sum()))
+        made = rows.made[at][clean]
+        goes_in, drawn = (laid_out.shifted(alone, one[offense][clean]) for one in (makes, used))
+        lost, wired, before = (_losses(_of(one, made)) for one in (goes_in, drawn, alone))
+        whole[clean] += np.column_stack([wired, before])
+        _add(flowed.draws[SECOND_MAKE, value], day, np.column_stack([lost, before]), int(clean.sum()))
         if own:
             _expect(flowed, SECOND_MAKE, "every attempt", goes_in, alone, made)
     _add(flowed.draws[SECOND, value], day, whole, at.size)

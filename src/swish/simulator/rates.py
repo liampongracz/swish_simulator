@@ -37,7 +37,7 @@ the league's. It is the same kind of number as the scale the reconciliation step
 
 import json
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from functools import lru_cache
 from typing import Any
 
@@ -139,6 +139,11 @@ class LeagueRates:
     # is far shorter than one after a make, which ties a game's pace to its misses. Empty where they
     # weren't counted, and every chance is drawn from ``lengths``.
     lengths_by_start: tuple[tuple[float, ...], ...] = ()
+    # Both of the chances that began with a shot clock or more left in their period, for a loop that
+    # draws the others apart, as stage 3's end of a period does: those are shorter, and drawn from
+    # ``lengths`` as well they would be in twice. Empty where they weren't counted.
+    early_lengths: tuple[float, ...] = ()
+    early_lengths_by_start: tuple[tuple[float, ...], ...] = ()
     # What these were counted from, in words, for the run record.
     source: str = field(default="", compare=False)
 
@@ -147,14 +152,28 @@ class LeagueRates:
             raise SimulatorError("The league's chance lengths are shares of a whole, one for each tenth.")
         if len(self.lengths) < 2 or self.lengths[0] >= 1.0:
             raise SimulatorError("Every chance of the league takes no time, so no period would ever end.")
-        if self.lengths_by_start and (
-            len(self.lengths_by_start) != len(START_TYPES)
-            or any(len(one) != len(self.lengths) for one in self.lengths_by_start)
-            or any(min(one) < 0 or abs(sum(one) - 1.0) > 1e-6 for one in self.lengths_by_start)
+        for by_start in (self.lengths_by_start, self.early_lengths_by_start):
+            if by_start and (
+                len(by_start) != len(START_TYPES)
+                or any(len(one) != len(self.lengths) for one in by_start)
+                or any(min(one) < 0 or abs(sum(one) - 1.0) > 1e-6 for one in by_start)
+            ):
+                raise SimulatorError(
+                    "The league's chance lengths by how a chance starts are shares of a whole, one for each "
+                    f"tenth, for each of {', '.join(START_TYPES)}."
+                )
+        if bool(self.early_lengths) != bool(self.early_lengths_by_start) or (
+            self.early_lengths
+            and (
+                len(self.early_lengths) != len(self.lengths)
+                or min(self.early_lengths) < 0
+                or abs(sum(self.early_lengths) - 1.0) > 1e-6
+                or self.early_lengths[0] >= 1.0
+            )
         ):
             raise SimulatorError(
-                "The league's chance lengths by how a chance starts are shares of a whole, one for each "
-                f"tenth, for each of {', '.join(START_TYPES)}."
+                "The lengths of the chances that began before a period's last shot clock are shares of a "
+                "whole, one for each tenth, with the same by how a chance starts."
             )
         if self.chances_per_quarter <= 0:
             raise SimulatorError(f"A period of the league holds {self.chances_per_quarter} chances.")
@@ -188,10 +207,13 @@ class LeagueRates:
     def read(cls, text: str) -> "LeagueRates":
         """The rates a file's text holds, checked as counted ones are.
 
-        Raises SimulatorError for a text that isn't a set of rates.
+        Raises SimulatorError for a text that isn't a set of rates, or was written before one of them
+        was counted.
         """
         try:
             whole = json.loads(text)
+            if missing := {one.name for one in fields(cls)} - set(whole):
+                raise ValueError(f"it has no {', '.join(sorted(missing))}")
             return cls(**{name: _as_tuples(value) for name, value in whole.items()})
         except (ValueError, TypeError, AttributeError) as error:
             raise SimulatorError(f"The text doesn't hold the league's rates: {error}") from error

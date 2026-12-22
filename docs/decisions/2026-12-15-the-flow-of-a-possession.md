@@ -107,7 +107,9 @@ a chance began, in bands that start at 0, 2, 4, 6, 9, 13 and 18 seconds, for the
 quarters and for the fourth quarter and overtime apart: the share that end at the horn, in a heave,
 in another shot, a turnover or a trip to the line, how often heaves and other shots go in, the
 points, and how long the chance took. In dev, chances that begin with under 4 seconds left end at
-the horn 57% of the time and in a heave 21%. Two-for-ones are E7's (step 3.3), as a team's choice.
+the horn 57% of the time and in a heave 21%. Two-for-ones are E7's (step 3.3), as a team's choice. Since
+version 2 it also has how the seconds left are used up to the start of the next chance, in twentieths,
+which [the loop](2026-12-22-the-flow-in-the-loop.md) draws from.
 
 **Heaves changed in 2025-26.** From that season the NBA stopped charging a missed heave to the
 shooter's field goals, and heaves nearly doubled. In dev, the share of the chances the horn would

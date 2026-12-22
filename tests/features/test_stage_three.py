@@ -312,6 +312,26 @@ def test_a_fouled_heave_is_a_heave_and_not_a_trip_to_the_line(paths: Paths) -> N
     assert band.heave == pytest.approx(0.75, abs=1e-6)
 
 
+def test_the_seconds_left_are_used_up_to_the_start_of_the_next_chance(paths: Paths) -> None:
+    game = Played(paths, "0022500501", date(2026, 1, 6), NUGGETS, LAKERS)
+    # Twenty seconds left in the first quarter: 12 to a miss, whose rebound is a second and a half later.
+    game.add(LAKERS, start_seconds=700.0, seconds=12.0)
+    # Six and a half left, 5 of them to a make, and the last second and a half has no shot in it.
+    game.add(NUGGETS, start_seconds=713.5, seconds=5.0, end_type="made_fg")
+    game.add(LAKERS, player=None, start_seconds=718.5, seconds=1.5, end_type="period_end")
+    # In the second quarter nothing begins after a shot with 3 of 16 seconds left.
+    game.add(LAKERS, start_seconds=1424.0, seconds=13.0, period=2)
+    table = build(paths, H7={"k": BARELY}).table("H7", EndOfPeriod)
+    assert table is not None
+    under_2, _, _, from_6, _, from_13, from_18 = table.quarters
+    # 13.5 of 20 seconds are 0.675 of them and 5 of 6.5 are 0.77, each in its twentieth.
+    assert from_18.used.index(1.0) == 13 and from_6.used.index(1.0) == 15
+    assert from_13.used[-1] == 1.0
+    # The chance itself is the shorter one, and what the horn ends is in the horn's share alone.
+    assert from_18.seconds == 12.0 and under_2.horn == 1.0 and under_2.used == ()
+    assert all(len(one.used) in (0, 21) for one in (*table.quarters, *table.last))
+
+
 def test_a_game_before_the_change_reads_its_heaves_from_the_seasons_before_it(paths: Paths) -> None:
     end_of_quarters(paths, "0022300501", date(2024, 1, 6), heaves=1)
     end_of_quarters(paths, "0022400501", date(2025, 1, 6), heaves=3)

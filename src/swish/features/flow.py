@@ -26,8 +26,9 @@ is in docs/decisions/2026-12-15-the-flow-of-a-possession.md.
   ones.
 - **H7, the end of a period.** ``EndOfPeriod``: for the chances that begin with less than a shot
   clock left in a period, by the seconds left, how often the horn ends them, how often they end in
-  a heave and in each other way, how long they take and what they score, for the first three
-  quarters and for the fourth and overtime apart. How often a heave is thrown is fitted from
+  a heave and in each other way, how long they take, how much of what is left they leave to the
+  next chance and what they score, for the first three quarters and for the fourth and overtime
+  apart. How often a heave is thrown is fitted from
   2025-26 on for a game of that season or later, since the NBA stopped charging a missed heave to
   the shooter then and heaves doubled; an earlier game reads the seasons before.
 
@@ -722,7 +723,12 @@ def _fit_second_chances(asked: Asked) -> _Second:
     return _Second(effects, behind, _second_chance_table(rows))
 
 
-@feature("E8")
+# E8's tuned number: how much of what the teams add to a make the possession model uses, 0 for none of
+# it and 1 for all.
+MAKE_WEIGHT = "make_weight"
+
+
+@feature("E8", tuned=(MAKE_WEIGHT,))
 def second_chances(asked: Asked) -> Iterator[Value | Given]:
     """Second-chance shots (E8): on a chance after an offensive rebound, what the team with the ball
     and the team defending add to the log odds of a three (``three``), of a two at the rim (``rim``)
@@ -734,8 +740,8 @@ def second_chances(asked: Asked) -> Iterator[Value | Given]:
 
     Each team has ``offense_<outcome>_shift`` and ``defense_<outcome>_shift`` with the attempts
     behind each as its sample: a team's effect is pulled toward nothing by k attempts. A team with no
-    second chance in the window has 0. Each is missing before the league has one. With them the
-    table ``SecondChances``.
+    second chance in the window has 0. Each is missing before the league has one. With them is the
+    weight the possession model gives the makes, ``make_weight``, and the table ``SecondChances``.
     """
     fitted = fits.fitted_once(asked, _fit_second_chances)
     game = asked.game
@@ -752,6 +758,7 @@ def second_chances(asked: Asked) -> Iterator[Value | Given]:
                     team_id=team,
                     sample=fitted.behind[outcome].get(term, 0.0),
                 )
+    yield asked.value(MAKE_WEIGHT, asked.tuned(MAKE_WEIGHT))
     if fitted.table is not None:
         yield asked.table(fitted.table)
 
@@ -775,7 +782,9 @@ class PeriodEnd:
     of them the share the horn ended with no shot, the share that ended in a heave, in another
     field goal attempt, in a turnover and at the line, the share of heaves and of other attempts
     that went in, the seconds a chance took and the seconds left as it began, on average, and the
-    points a chance scored."""
+    points a chance scored. ``used`` is of the chances that ended in neither the horn nor a heave: the
+    share that took each twentieth of the seconds left, up to the start of the next chance, and last
+    the share that nothing began after. It is empty where the band has none."""
 
     chances: int
     horn: float
@@ -788,6 +797,7 @@ class PeriodEnd:
     seconds: float
     left: float
     points: float
+    used: tuple[float, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -833,25 +843,28 @@ def end_of_period_table(
     regime to wait for.
     """
     after = season >= HEAVES_CHANGED
-    sums: dict[tuple[bool, int, str], list[float]] = defaultdict(lambda: [0.0] * 12)
+    # What a row counts, how much was left in it, and what its chances in play took.
+    counted, width = 10, 11 + queries.USED_PARTS + 1
+    sums: dict[tuple[bool, int, str], list[float]] = defaultdict(lambda: [0.0] * width)
     for year, is_last, left, *counts in rows:
         assert isinstance(year, int) and isinstance(left, int)
         regime = "this" if (year >= HEAVES_CHANGED) == after else "other"
         kept = sums[bool(is_last), _band_of_left(left), regime]
         for place, count in enumerate(counts):
-            kept[place] += float(Decimal(count)) if isinstance(count, Decimal) else float(count or 0)  # type: ignore[arg-type]
-        kept[10] += float(counts[0]) * (left + 0.5)  # type: ignore[arg-type]
+            kept[place + (place >= counted)] += float(cast(Any, count) or 0)
+        kept[counted] += float(cast(Any, counts[0])) * (left + 0.5)
     if not sums:
         return None
 
     def band(is_last: bool, place: int) -> PeriodEnd:
         this, other = sums.get((is_last, place, "this")), sums.get((is_last, place, "other"))
-        both = [a + b for a, b in zip(this or [0.0] * 12, other or [0.0] * 12, strict=True)]
-        chances, horn, heaves, heaves_made, shots, made, turnovers, line, seconds, points, left, _ = both
+        none = [0.0] * width
+        both = [a + b for a, b in zip(this or none, other or none, strict=True)]
+        chances, horn, heaves, heaves_made, shots, made, turnovers, line, seconds, points, left, *used = both
         if chances <= 0:
             return PeriodEnd(0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
         ended = horn + heaves
-        own = this or [0.0] * 12
+        own = this or none
         own_ended = own[1] + own[2]
         if after and other is not None and other[1] + other[2] > 0:
             prior = changed(other[2] / (other[1] + other[2]), change)
@@ -866,6 +879,7 @@ def end_of_period_table(
             int(chances), share(ended * (1 - heave_part)), share(ended * heave_part), share(shots),
             share(turnovers), share(line), round(_over(heaves_made, heaves), fits.DECIMALS),
             round(_over(made, shots), fits.DECIMALS), share(seconds), share(left), share(points),
+            tuple(round(count / sum(used), fits.DECIMALS) for count in used) if sum(used) else (),
         )  # fmt: skip
 
     return EndOfPeriod(

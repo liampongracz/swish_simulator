@@ -130,8 +130,15 @@ def test_the_parts_judged_together_are_the_sum_of_what_they_score(walked: Flowed
         total = walked.draws[whole, value]
         for day in total.rows:
             for side in ("players", "league"):
-                each = [getattr(walked.draws[one, value], side)[day] for one in parts]
+                # What the teams add to a make after an offensive rebound is scored by itself, and the
+                # simulator draws none of it: in the total its makes are stage 2's.
+                each = [
+                    getattr(walked.draws[one, value], "league" if one == SECOND_MAKE else side)[day]
+                    for one in parts
+                ]
                 assert getattr(total, side)[day] == pytest.approx(sum(each))
+    makes = walked.draws[SECOND_MAKE, SETTINGS.own[SECOND]]
+    assert any(makes.players[day] != pytest.approx(makes.league[day]) for day in makes.rows)
 
 
 def test_what_happened_is_counted_from_the_chances(walked: Flowed, paths: Paths) -> None:
@@ -289,6 +296,8 @@ def test_the_flow_command_gives_each_part_and_what_was_expected(paths: Paths, le
     heads = [line for line in lines if "lower is better" in line]
     assert len(heads) == len(scored.SCORED)
     assert heads[0].startswith("Chance length by start, over ") and "Absolute error in seconds" in heads[0]
+    # A value other than the registry's own is set against it.
+    assert sum(line.startswith("    against k 500: ") for line in lines) == 3
     assert "What was expected and what happened, a row a chance, under the registry's own numbers:" in lines
     assert lines[-1].startswith("0 games had no numbers to start from and 0 had no chance loaded. 0 chances")
     assert "the season held back" in run("backtest", "flow", *dates, code=1)
