@@ -73,9 +73,9 @@ _SUREST = 0.98
 class LateGame:
     """``LateGame`` of the features laid out as the draws read it, for the two teams of ``team_ids``.
     ``fouled`` and ``later`` are by band of margins and band of the seconds left, ``foul_after`` and
-    ``again`` by the second alone, ``pace`` and ``fourth_pace`` by band of margins, ``quarter_pace`` by
-    quarter and ``two_for_one`` by band of the seconds left. ``fouls``, ``milk`` and ``twos`` are each
-    team's ratios, in the order of ``team_ids``."""
+    ``again`` by the second alone, ``pace`` by band of ``pace_margins``, ``fourth_pace`` by band of
+    ``fourth_margins``, ``quarter_pace`` by quarter and ``two_for_one`` by band of the seconds left.
+    ``fouls``, ``milk`` and ``twos`` are each team's ratios, in the order of ``team_ids``."""
 
     team_ids: tuple[int, ...]
     foul_seconds: float
@@ -89,6 +89,7 @@ class LateGame:
     late_seconds: float
     pace_margins: np.ndarray
     pace: np.ndarray
+    fourth_margins: np.ndarray
     fourth_pace: np.ndarray
     quarter_pace: np.ndarray
     two_for_one_left: np.ndarray
@@ -135,6 +136,7 @@ def late_game_of(
         table.late_seconds,
         np.array(table.pace_margins),
         np.array(table.pace),
+        np.array(table.fourth_margins),
         np.array(table.fourth_pace),
         np.array(table.quarter_pace),
         np.array(table.two_for_one_left),
@@ -215,7 +217,8 @@ def pace(
     band, there = _margin(margin, given.pace_margins)
     late = np.where(there, given.pace[band] * np.where(margin > 0, given.milk[side], 1.0), 1.0)
     # Before then the bands at either end have every wider margin too.
-    band = np.where(there, band, np.where(margin > 0, len(given.pace_margins) - 1, 0))
+    widest = given.fourth_margins
+    band, _ = _margin(np.clip(margin, widest[0, 0], widest[-1, 1]), widest)
     fourth = np.where(left <= given.late_seconds, late, given.fourth_pace[band])
     early = given.quarter_pace[np.minimum(period, EARLY_QUARTERS[-1]) - 1]
     times = np.where(np.greater(period, EARLY_QUARTERS[-1]), fourth, early)

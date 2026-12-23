@@ -32,10 +32,11 @@ ratios the possession model uses.
   counted are 9 to 19 either way, and a game in garbage time takes none of E7's pace. A team's ratio
   is over its first chances on offense while leading.
 - **The pace of each quarter.** The same for the rest of the game, for the league alone: the first three
-  quarters, whatever the margin, and the fourth before its last five minutes, by the margin. Teams slow
-  down as the fourth begins, and not only once they lead late. Every one of these paces is over
-  the same usual seconds, those of all the game's first chances, so together they leave a game as long
-  as it was.
+  quarters, whatever the margin, and the fourth before its last five minutes, by the margin, with one
+  of 20 or more by itself: until garbage time begins, eight minutes before the end, a team so far ahead
+  plays on. Teams slow down as the fourth begins, and not only once they lead late. Every one of these
+  paces is over the same usual seconds, those of all the game's first chances, so together they leave a
+  game as long as it was.
 - **Two-for-ones.** In the first three quarters, a possession that begins with 28 to 48 seconds left
   goes for two where its first chance ends with ``TAKEN_LEFT`` seconds or more left, so the other
   team's next possession leaves time for one more. The table is the share that did, by the seconds
@@ -71,6 +72,12 @@ FOUL_MARGINS = ((-3, -3), (1, 3), (4, 6), (7, 10), (11, 15))
 # time's.
 _WIDEST = GARBAGE_TIME_MARGIN - 1
 PACE_MARGINS = ((-_WIDEST, -9), (-8, -4), (-3, -1), (0, 0), (1, 3), (4, 8), (9, _WIDEST))
+# Those the fourth quarter before then is counted by, a margin past the last held to it.
+FOURTH_MARGINS = (
+    (-GARBAGE_TIME_MARGIN, -GARBAGE_TIME_MARGIN),
+    *PACE_MARGINS,
+    (GARBAGE_TIME_MARGIN, GARBAGE_TIME_MARGIN),
+)
 # A first chance's length is counted only with more than a shot clock left.
 SHOT_CLOCK = 24.0
 # The quarters whose pace is counted whatever the margin.
@@ -117,8 +124,9 @@ class LateGame(Table):
     the fourth quarter or an overtime that the defense fouled on purpose within ``quick_seconds``.
     ``pace`` is, for each band of the offense's margin in ``pace_margins``, how long a first chance
     in the last ``late_seconds`` took over what the same start takes over the whole game, with more than
-    a shot clock left. ``fourth_pace`` is the same of the fourth quarter before then, where the bands at
-    either end have every wider margin too, and ``quarter_pace`` of each of the first three quarters.
+    a shot clock left. ``fourth_pace`` is the same of the fourth quarter before then, by the bands of
+    ``fourth_margins``, where those at either end have every wider margin too, and ``quarter_pace`` of
+    each of the first three quarters.
     ``usual_seconds`` is what all of these are over: the seconds of a first chance by how it began.
     ``foul_after`` is, for each band of the seconds left, how many seconds after the
     chance's start a foul on purpose came, and ``again`` how often a defense whose foul on purpose
@@ -145,6 +153,7 @@ class LateGame(Table):
     pace_margins: tuple[tuple[int, int], ...]
     pace: tuple[float, ...]
     pace_chances: tuple[int, ...]
+    fourth_margins: tuple[tuple[int, int], ...]
     fourth_pace: tuple[float, ...]
     fourth_chances: tuple[int, ...]
     quarter_pace: tuple[float, ...]
@@ -236,7 +245,8 @@ def _fit_late_game(asked: Asked) -> _Late:
     late = asked.known.rows(queries.LATE_CHANCES, [*seasons, LATE_SECONDS, *garbage_time_rule()])
     usually = _usual_lengths(asked.known.rows(queries.FIRST_CHANCE_LENGTHS, [*seasons, SHOT_CLOCK]))
     quarters = asked.known.rows(
-        queries.QUARTER_LENGTHS, [*seasons, SHOT_CLOCK, LATE_SECONDS, *garbage_time_rule(), _WIDEST]
+        queries.QUARTER_LENGTHS,
+        [*seasons, SHOT_CLOCK, LATE_SECONDS, *garbage_time_rule(), GARBAGE_TIME_MARGIN],
     )
     twos = asked.known.rows(queries.TWO_FOR_ONE_CHANCES, [*seasons, TWO_FOR_ONE_EDGES[0], TWO_FOR_ONE_TO])
     if not late and not twos:
@@ -309,7 +319,7 @@ def _fit_late_game(asked: Asked) -> _Late:
     fourth: defaultdict[int, list[float]] = defaultdict(lambda: [0.0, 0.0, 0.0])
     for year, period, margin, start, many, seconds in quarters:
         usual = usually.seconds(int(year), str(start))
-        place = margin_band(int(margin), PACE_MARGINS)
+        place = margin_band(int(margin), FOURTH_MARGINS)
         if usual and place is not None:
             counted = fourth[place] if int(period) > EARLY_QUARTERS[-1] else early[int(period)]
             counted[0] += weight(int(year)) * float(seconds)
@@ -372,8 +382,9 @@ def _fit_late_game(asked: Asked) -> _Late:
         LATE_SECONDS, PACE_MARGINS,
         tuple(rounded(pace.get(place, 1.0)) for place in range(len(PACE_MARGINS))),
         tuple(int(paced[place][2]) for place in range(len(PACE_MARGINS))),
-        tuple(rounded(fourth_pace.get(place, 1.0)) for place in range(len(PACE_MARGINS))),
-        tuple(int(fourth[place][2]) for place in range(len(PACE_MARGINS))),
+        FOURTH_MARGINS,
+        tuple(rounded(fourth_pace.get(place, 1.0)) for place in range(len(FOURTH_MARGINS))),
+        tuple(int(fourth[place][2]) for place in range(len(FOURTH_MARGINS))),
         tuple(rounded(quarter_pace.get(quarter, 1.0)) for quarter in EARLY_QUARTERS),
         tuple(int(early[quarter][2]) for quarter in EARLY_QUARTERS),
         {start: rounded(_over(*both)) for start, both in sorted(whole.items())},

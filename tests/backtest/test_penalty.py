@@ -193,7 +193,7 @@ def test_the_free_throws_are_counted_again_as_the_late_game_leaves_them() -> Non
     rest = {quarter: flowed.by[scored.REST, quarter_of(quarter)] for quarter in (1, 4)}
     assert [one.happened for one in whole.values()] == [2, 4]
     assert [one.happened for one in rest.values()] == [2, 2]
-    # In the first quarter's last two minutes a foul is as likely as in the rest of a period in the penalty.
+    # The first quarter's last two minutes are at the rates of their own.
     _, more, line = standing_of(given, rows, np.array([0]), apart=True)
     expected = 2 * fouling.chances(rows, np.array([0]), more) * line
     assert rest[1].players == pytest.approx(float(expected[0]))

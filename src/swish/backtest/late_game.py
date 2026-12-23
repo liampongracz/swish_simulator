@@ -181,7 +181,7 @@ def score_fouls(
     chased, _ = late_game.more_fouls(league, margin, left, fouling.given.fouls)
     later = fouling.chances(rows, at, chased)
     again = late_game.again(league, left)
-    into = again + (1 - again) * later * given.standings.apart_line[0]
+    into = again + (1 - again) * later * given.standings.apart_line[0, 0]
     after = np.where(give == 0, 1.0, into)
     quick = rows.quick[at] <= league.quick_seconds
     usual = late_game.on_purpose(league, defense, margin, left)
@@ -263,16 +263,19 @@ def _score_seconds(
             )  # fmt: skip
         if value is not None:
             continue
-        bands = one.pace_margins
         if name == REST:
             quarter = quarter_of(int(period[0]))
             if period[0] in EARLY_QUARTERS:
                 shown = [(quarter, np.ones(at.size, dtype=bool))]
             else:
+                bands = one.fourth_margins
                 held = np.clip(margin, bands[0, 0], bands[-1, 1])
                 shown = [(f"{quarter}, {words}", mine) for words, mine in _within(held, bands)]
+                # The bands at either end have every wider margin too.
+                for end in (0, -1):
+                    shown[end] = (f"{shown[end][0]} or more", shown[end][1])
         else:
-            shown = _within(margin, bands)
+            shown = _within(margin, one.pace_margins)
         for words, mine in shown:
             if mine.any():
                 kept = flowed.by[name, words]

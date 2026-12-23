@@ -3402,7 +3402,8 @@ def with_standings(chances: str, fouls: str, columns: str = "") -> str:
 
 # H3. The chances of some seasons before a day, the preseason's, heaves and garbage time left out,
 # by the defense's standing toward the penalty as each began: whether the period was an overtime,
-# whether two minutes or fewer were left in it, how many fouls toward the penalty the defense had
+# whether two minutes or fewer were left in it, whether it was one of the first three quarters, how
+# many fouls toward the penalty the defense had
 # in the period before the chance, and how many of them in its last two minutes, with whether the
 # possession builder had the defense in the penalty as the possession began, for a chance that
 # began it. For each: how many chances, how many fouls not on a shot the defense was charged with
@@ -3422,6 +3423,7 @@ PENALTY_CHANCES = f"""
     SELECT
         chances.period > 4 AS is_overtime,
         chances.left_at_start <= {LATE_SECONDS} AS is_late,
+        chances.period < 4 AS is_early,
         before.fouls,
         before.late,
         CASE WHEN chances.seq = 1 THEN chances.is_defense_in_bonus END AS said_in_bonus,

@@ -478,12 +478,13 @@ class _Block:
         players' own rates, by the reconciliation's scale for the team with the ball, the game's
         pace drawn for it, garbage time's pace where both benches are emptied, and the pace of the
         two teams and of the five with the ball. At stage 3 that last pace is the one for how the
-        chance started (``_by_start``), and a possession's first chance is moved by the quarter and,
-        late in the game, by the margin (E7)."""
+        chance started (``_by_start``). Then a possession's first chance is moved by the quarter and,
+        in the fourth, by the margin (E7). That comes after the transition and the band of the shot
+        clock are read off the length, as they do off the night's pace: the league's shares of both,
+        and what a chance is worth in them, are over whole games."""
         players, flowing = self.players, self.later.flow
-        slower = self._game_pace(games)
         if flowing is not None:
-            seconds = self._by_start(games, drawn, flowing, slower)
+            seconds = self._by_start(games, drawn, flowing)
         else:
             below = self.rates.lengths_below
             by_start = self.rates.lengths_below_by_start
@@ -500,8 +501,9 @@ class _Block:
                             np.searchsorted(starting, drawn[rows], side="right"), len(starting) - 1
                         )
             seconds = tenths * (self.rates.scale / TENTHS)
-            if slower is not None:
-                seconds *= slower
+        slower = self._game_pace(games)
+        if slower is not None:
+            seconds *= slower
         if players is None:
             return seconds
         offense = self.ball[games]
@@ -547,9 +549,7 @@ class _Block:
         found: np.ndarray = np.where(self.fresh[games] & ~self._garbage_time(games), times, 1.0)
         return found
 
-    def _by_start(
-        self, games: np.ndarray, drawn: np.ndarray, flowing: Flowing, slower: np.ndarray | None = None
-    ) -> np.ndarray:
+    def _by_start(self, games: np.ndarray, drawn: np.ndarray, flowing: Flowing) -> np.ndarray:
         """The same by how each chance started (H6), before anything of the night moves it. Whether a
         chance won in play is in transition is known by now, and its length is one of the league's
         within 8 seconds or past them, as it is or isn't: the first is kept, and the others are
@@ -557,8 +557,7 @@ class _Block:
         clock it ends in is read off this length, so the two always agree. Both are in the league's own
         seconds, which the features count bands and transition in. The scale that fits the league's
         chances to a quarter comes last: on 2024-25 it is 1.09, and read off the scaled length a
-        chance of 19 seconds would count as late in the clock. ``slower`` is E7's pace, which the
-        average is multiplied by."""
+        chance of 19 seconds would count as late in the clock."""
         halves = self.halves
         assert halves is not None
         offense, began, running = self.ball[games], self.began[games], self.running[games]
@@ -566,8 +565,6 @@ class _Block:
         # The five's own pace was fitted on the first chances of possessions, and is theirs alone.
         more = np.where(self.fresh[games], self._more_seconds(games, offense), 0.0)
         scales = flowing.scales(offense, began, more)
-        if slower is not None:
-            scales = scales * slower
         within = halves.within[began]
         place = np.where(won, np.where(running, drawn * within, within + drawn * (1 - within)), drawn)
         below = self.rates.lengths_below_by_start
@@ -1134,14 +1131,13 @@ class _Block:
             return None
         defense = 1 - offense
         left = self.horn - self.starts[games]
-        overtime = self.period > QUARTERS
         give = penalty.to_give(
-            rule, overtime, left, self.team_fouls[games, defense], self.late_fouls[games, defense]
+            rule, self.period, left, self.team_fouls[games, defense], self.late_fouls[games, defense]
         )
         more, line = np.zeros(games.size), np.full(games.size, at_the_line)
         if self.later.penalty is not None:
-            more = penalty.more_fouls(rule, overtime, left, give, late is not None)
-            line = penalty.to_the_line(rule, overtime, left, give, late is not None)
+            more = penalty.more_fouls(rule, self.period, left, give, late is not None)
+            line = penalty.to_the_line(rule, self.period, left, give, late is not None)
         if late is not None and self.period >= QUARTERS:
             margin = self.score[games, offense] - self.score[games, defense]
             chased, there = late_game.more_fouls(late, margin, left, usual)

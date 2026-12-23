@@ -104,6 +104,16 @@ def test_each_quarter_has_its_pace_and_the_fourth_goes_by_the_margin() -> None:
     assert times.tolist() == pytest.approx([0.97, 0.98, 0.99, 1.0, 1.02, 1.04, 1.06, 1.06, 1.2])
 
 
+def test_a_margin_past_the_last_is_in_the_fourth_quarters_widest_band() -> None:
+    given = replace(
+        read(), fourth_margins=np.array([(-20, -20), (-19, -1), (0, 0), (1, 19), (20, 20)]),
+        fourth_pace=np.array([0.95, 1.0, 1.01, 1.08, 1.03]),
+    )  # fmt: skip
+    margins = np.array([-41, -20, -19, 0, 19, 20, 35])
+    times = late_game.pace(given, 4, np.repeat(HOME, 7), margins, np.full(7, 600.0))
+    assert times.tolist() == pytest.approx([0.95, 0.95, 1.0, 1.01, 1.08, 1.03, 1.03])
+
+
 def test_a_coachs_ratios_are_used_as_far_as_their_weight_goes() -> None:
     ratios = [Value("E7", f"{name}_ratio", team_id=NUGGETS, number=1.4) for name in
               ("intentional_foul", "clock_milk", "two_for_one")]  # fmt: skip

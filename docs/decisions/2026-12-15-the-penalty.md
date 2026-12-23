@@ -4,7 +4,9 @@ Decided 2026-12-15, while building step 3.2: what the league has to say about th
 and how the reader exposes the possession builder's own mark of it. The code is in
 `swish.features.penalty`, with its statement in `swish.features.queries`.
 
-**Nothing here has been run on real seasons yet.** H3 is a candidate and its k is a starting value.
+**Since scored and kept, with k at 200**: see
+[the penalty and the late game in the loop](2026-12-22-the-penalty-and-the-late-game.md). What follows is as
+it was built, and version 2 is at the end.
 
 ## What is built
 
@@ -67,3 +69,11 @@ Once the simulator keeps team fouls: the free throws per game from fouls not on 
 fouls in the last two minutes of close games, against real ones, with and without the relative
 rates. Before then, log loss on whether a chance has a foul not on a shot, by standing, against
 the league's one rate.
+
+## Version 2
+
+A cell of the last two minutes has every quarter's in it, and the fourth's hold the fouls on purpose of the
+end of a game. The simulator draws those by themselves (E7), so version 2 counts the last two minutes of the
+first three quarters once more, by themselves, by whether the defense has a foul to give (`quarter_ends`).
+The other cells are as they were. See
+[the penalty and the late game in the loop](2026-12-22-the-penalty-and-the-late-game.md).

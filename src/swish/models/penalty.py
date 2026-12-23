@@ -21,8 +21,10 @@ What the league does at each standing (H3's table) moves the fouls that aren't o
 
 **In the last two minutes** the league's rates hold its fouls on purpose, whatever the score and
 whichever the period, since the table pools both. Where those fouls are drawn by themselves
-(``swish.models.late_game``) every chance of a last two minutes reads the rates of the rest of a
-period, in the penalty or out of it, so that no such foul is counted twice. ``apart`` says so.
+(``swish.models.late_game``) a chance in the last two minutes of the fourth quarter or an overtime
+reads the rates of the rest of a period, in the penalty or out of it, so that no such foul is counted
+twice. One in the last two minutes of the first three quarters reads the league's of those minutes
+alone, where there are none. ``apart`` says so.
 """
 
 from dataclasses import dataclass
@@ -36,6 +38,7 @@ __all__ = ["MOST_TO_GIVE", "Standings", "more_fouls", "standings_of", "to_give",
 
 # The most fouls a defense can have to give: a quarter with none yet.
 MOST_TO_GIVE = 4
+_QUARTERS = 4
 # A standing's share of fouls that send the offense to the line is pulled toward the share of every
 # standing on its side of the penalty by this many fouls, as some have only a few.
 _FOULS = 50.0
@@ -46,8 +49,9 @@ class Standings:
     """``Penalty`` laid out as the draws read it. ``moved`` is what is added to the log odds of a foul
     not on a shot and ``line`` the share of such fouls that end at the line, both by whether the
     period is an overtime, whether it is in its last two minutes and the fouls to give. ``apart_moved``
-    and ``apart_line`` are the same outside the last two minutes, by whether the defense has a foul
-    to give. The rest is the rule."""
+    and ``apart_line`` are the same for the last two minutes with the fouls on purpose drawn by
+    themselves: those of the rest of every period, and those of the first three quarters' last two
+    minutes, by whether the defense has a foul to give. The rest is the rule."""
 
     moved: np.ndarray
     line: np.ndarray
@@ -78,7 +82,7 @@ def _laid_out(table: Penalty) -> Standings:
         side = pooled[give == 0]
         cell = table.cells.get((is_overtime, is_late, give), side)
         moved[place], lined[place] = _shift(cell.relative), line(cell, side)
-    apart_moved, apart_line = np.empty(2), np.empty(2)
+    apart_moved, apart_line = np.empty((2, 2)), np.empty((2, 2))
     for free in (False, True):
         # The rest of every period, weighing each standing by its chances.
         early = [
@@ -87,9 +91,12 @@ def _laid_out(table: Penalty) -> Standings:
         chances, fouls = sum(cell.chances for cell in early), sum(cell.fouls for cell in early)
         side = pooled[not free]
         rate = sum(cell.rate * cell.chances for cell in early) / chances if chances else side.rate
-        apart_moved[int(free)] = _shift(rate / table.overall if table.overall > 0 else 1.0)
+        apart_moved[0, int(free)] = _shift(rate / table.overall if table.overall > 0 else 1.0)
         share = sum(cell.line_share * cell.fouls for cell in early)
-        apart_line[int(free)] = (share + _FOULS * side.line_share) / (fouls + _FOULS)
+        apart_line[0, int(free)] = (share + _FOULS * side.line_share) / (fouls + _FOULS)
+        # A defense has one foul to give at most in a last two minutes.
+        ending = table.quarter_ends.get(table.late_fouls if free else 0, side)
+        apart_moved[1, int(free)], apart_line[1, int(free)] = _shift(ending.relative), line(ending, side)
     return Standings(
         moved, lined, apart_moved, apart_line, table.quarter_fouls, table.overtime_fouls,
         float(table.late_seconds), table.late_fouls,
@@ -108,12 +115,12 @@ def standings_of(context: Context) -> Standings | None:
 
 
 def to_give(
-    given: Standings, overtime: bool, left: np.ndarray, fouls: np.ndarray, late: np.ndarray
+    given: Standings, period: int, left: np.ndarray, fouls: np.ndarray, late: np.ndarray
 ) -> np.ndarray:
     """How many fouls each defense can commit before the next gives free throws, with ``left`` seconds
-    left in the period, from its fouls toward the penalty in the period and those of them in its last
+    left in ``period``, from its fouls toward the penalty in the period and those of them in its last
     two minutes."""
-    limit = given.overtime_fouls if overtime else given.quarter_fouls
+    limit = given.overtime_fouls if period > _QUARTERS else given.quarter_fouls
     give = np.maximum(limit - fouls, 0)
     found: np.ndarray = np.where(
         left <= given.late_seconds, np.minimum(give, np.maximum(given.late_fouls - late, 0)), give
@@ -124,29 +131,29 @@ def to_give(
 def _read(
     by_standing: np.ndarray,
     outside: np.ndarray,
-    overtime: bool,
+    period: int,
     late: np.ndarray,
     give: np.ndarray,
     apart: bool,
 ) -> np.ndarray:
-    found: np.ndarray = by_standing[int(overtime), late.astype(int), give]
+    found: np.ndarray = by_standing[int(period > _QUARTERS), late.astype(int), give]
     if not apart:
         return found
-    others: np.ndarray = np.where(late, outside[(give > 0).astype(int)], found)
+    others: np.ndarray = np.where(late, outside[int(period < _QUARTERS), (give > 0).astype(int)], found)
     return others
 
 
 def more_fouls(
-    given: Standings, overtime: bool, left: np.ndarray, give: np.ndarray, apart: bool = False
+    given: Standings, period: int, left: np.ndarray, give: np.ndarray, apart: bool = False
 ) -> np.ndarray:
-    """What is added to the log odds that each chance has a foul not on a shot, from the seconds left in
-    its period and the fouls its defense has to give. ``apart`` says that fouls on purpose are drawn
+    """What is added to the log odds that each chance of ``period`` has a foul not on a shot, from the
+    seconds left in it and the fouls its defense has to give. ``apart`` says that fouls on purpose are drawn
     by themselves."""
-    return _read(given.moved, given.apart_moved, overtime, left <= given.late_seconds, give, apart)
+    return _read(given.moved, given.apart_moved, period, left <= given.late_seconds, give, apart)
 
 
 def to_the_line(
-    given: Standings, overtime: bool, left: np.ndarray, give: np.ndarray, apart: bool = False
+    given: Standings, period: int, left: np.ndarray, give: np.ndarray, apart: bool = False
 ) -> np.ndarray:
     """Given such a foul, the chance that it sends the offense to the line, by the same."""
-    return _read(given.line, given.apart_line, overtime, left <= given.late_seconds, give, apart)
+    return _read(given.line, given.apart_line, period, left <= given.late_seconds, give, apart)

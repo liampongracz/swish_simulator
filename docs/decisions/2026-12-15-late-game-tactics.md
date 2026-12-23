@@ -6,7 +6,7 @@ code is in `swish.features.late_game`, with its statements in `swish.features.qu
 
 **Since scored and kept, without the coach's ratios**: see
 [the penalty and the late game in the loop](2026-12-22-the-penalty-and-the-late-game.md). What follows is
-as it was built, and versions 2 and 3 are at the end.
+as it was built, and versions 2 to 4 are at the end.
 
 ## What is built
 
@@ -93,3 +93,7 @@ began in a period's last minute. Now every pace is over the lengths of all the s
 more than a shot clock left, to the tenth of a second, each season against its own. The table has a pace
 for each of the first three quarters and, by the margin, for the fourth before its last five minutes. With
 the ratios comes `coach_weight`, how much of them the possession model uses, which is 0.
+
+Version 4 gives the fourth quarter before its last five minutes two more bands, for margins of 20 or more
+either way. Until garbage time begins, with eight minutes left, such a game is counted, and version 3 had
+it with those of 9 to 19.

@@ -190,9 +190,11 @@ def test_transition_the_length_and_the_band_of_the_shot_clock_always_agree(
 
     def watched(self: loop._Block, games: np.ndarray) -> None:
         # A foul on purpose (E7) cuts a chance off before any of the three. In the league's own seconds,
-        # to the horn too.
+        # to the horn too, before the quarter's pace (E7) stretches them.
         one = games[~self.on_purpose[games]]
-        length = np.round((self.ends[one] - self.starts[one]) / scale, 6)
+        pace = self._game_pace(one)
+        assert pace is not None
+        length = np.round((self.ends[one] - self.starts[one]) / (scale * pace), 6)
         seen.append(np.column_stack([self.began[one], self.running[one], self.band[one], length]))
         chance(self, games)
 

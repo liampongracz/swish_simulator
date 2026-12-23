@@ -643,7 +643,8 @@ def the_penalty(*, times: float = 1.5) -> Penalty:
     def row(overtime: bool, late: bool, fouls: int, lately: int) -> tuple[object, ...]:
         into = features_penalty.to_give(overtime, late, fouls, lately) == 0
         charged = int(chances * rate * (times if into else 1.0))
-        return overtime, late, fouls, lately, None, chances, charged, charged * into, 2 * charged * into
+        where = overtime, late, not overtime, fouls, lately, None
+        return *where, chances, charged, charged * into, 2 * charged * into
 
     rows = [row(overtime, False, fouls, 0) for overtime in (False, True) for fouls in range(5)]
     rows += [row(overtime, True, fouls, fouls) for overtime in (False, True) for fouls in range(2)]
@@ -672,7 +673,8 @@ def late_game(
         fouled=((fouled, 0.0), (0.0, 0.0)), fouled_chances=((100, 100), (100, 100)),
         foul_after=(2.0, 3.0), again=(again, 0.0), later=((later, later), (later, later)),
         late_seconds=300.0, pace_margins=((-20, -1), (0, 0), (1, 20)), pace=pace, pace_chances=(100,) * 3,
-        fourth_pace=fourth, fourth_chances=(100,) * 3, quarter_pace=quarters, quarter_chances=(100,) * 3,
+        fourth_margins=((-20, -1), (0, 0), (1, 20)), fourth_pace=fourth, fourth_chances=(100,) * 3,
+        quarter_pace=quarters, quarter_chances=(100,) * 3,
         usual_seconds=dict.fromkeys(FLOW_STARTS, 14.0),
         two_for_one_left=(28.0, 38.0), taken_left=26.0, two_for_one=(two_for_one, two_for_one),
         usual=(0.2, 0.6), two_for_one_chances=(100, 100),

@@ -213,7 +213,7 @@ def test_the_players_fouls_go_by_the_standing_and_by_purpose(monkeypatch: pytest
         )  # fmt: skip
         return chance
 
-    watched_run(monkeypatch, 200, "_of_the_players", watch)
+    watched_run(monkeypatch, 400, "_of_the_players", watch)
     give, purpose, trip, another, stopped, shots, shot, kept = np.concatenate(seen).T
     # In this league a foul gives free throws in the penalty alone, on purpose or not.
     assert np.array_equal(trip, another * (give == 0)) and (trip > 0).any()
@@ -367,6 +367,24 @@ def test_each_quarters_first_chances_take_what_the_league_has_them_take() -> Non
         for period, margin, times in ((1, 5, 0.9), (3, -5, 1.1), (4, -5, 1.0), (4, 0, 1.1), (4, 25, 1.2)):
             assert took(period, margin) / usual == pytest.approx(times, abs=0.02), (layers, period, margin)
         assert took(1, 0, fresh=False) / usual == pytest.approx(1.0, abs=0.02), layers
+
+
+def test_a_quarters_pace_leaves_transition_and_the_shot_clock_as_they_were() -> None:
+    given = only(FLOW, LATE_GAME)
+    assert given.late is not None
+    for period, margin in ((1, 0), (4, 5)):
+        found = []
+        for times in (0.9, 1.0, 1.2):
+            late = replace(given.late, quarter_pace=np.full(3, times), fourth_pace=np.full(3, times))
+            block, every = put(replace(given, late=late), period=period, left=500.0, margin=margin)
+            block.began[:] = BOARD
+            block.running[:] = every % 2 == 0
+            block.begin(every)
+            found.append(((block.ends - block.starts) / times, block.band.copy(), block.running.copy()))
+        for seconds, band, running in found:
+            assert np.allclose(seconds, found[1][0])
+            assert np.array_equal(band, found[1][1]) and np.array_equal(running, found[1][2])
+        assert np.unique(found[1][1]).size > 1
 
 
 def test_quarters_of_their_own_pace_leave_a_game_as_many_possessions() -> None:

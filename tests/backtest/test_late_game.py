@@ -130,7 +130,7 @@ def test_a_foul_on_purpose_is_expected_by_the_margin_the_standing_and_the_coach(
     score_fouls(flowed, DAY, rows, even, given, 5.0)
     # 0.6 of such chances are fouled on purpose, and a fifth of the others later. The Nuggets foul 1.2
     # times as often as the league.
-    apart = given.standings.apart_line
+    apart = given.standings.apart_line[0]
     league = [
         loss(0.6 + 0.4 * 0.2 * apart[0]),
         loss(0.4 * 0.8),
@@ -192,7 +192,7 @@ def test_the_pace_of_the_rest_of_the_game_is_expected_by_the_quarter() -> None:
     assert draw.league[DAY] == pytest.approx(2 * abs(usual - 10) + abs(usual - 10))
     assert draw.players[DAY] == pytest.approx(2 * abs(0.95 * usual - 10) + abs(1.1 * usual - 10))
     assert flowed.by[REST, "first quarter"].rows == 2
-    shown = flowed.by[REST, "fourth and overtime quarter, ahead by 1 to 20"]
+    shown = flowed.by[REST, "fourth and overtime quarter, ahead by 1 to 20 or more"]
     assert shown.rows == 1 and shown.happened == pytest.approx(10.0)
 
 

@@ -41,9 +41,13 @@ draws themselves in `swish.simulator.loop`, and the scoring in `swish.backtest.p
   seconds still fouls later in the chance far more often: 24 in 100 when down 4 to 6 with 24 to 60
   seconds left, against 3 to 8 in 100 elsewhere. It chases the ball first and fouls when it can't get it.
   The rate of the rest of a period would have left out a good part of a close game's late free throws.
-- **Every other chance of a period's last two minutes reads the penalty's rate of the rest of a period**
-  while fouls on purpose are drawn. H3's own rates for those two minutes hold them, whatever the margin,
-  and would count them twice.
+- **Every other chance of the last two minutes of the fourth quarter or an overtime reads the penalty's
+  rate of the rest of a period** while fouls on purpose are drawn. H3's own rates for those two minutes
+  hold them, whatever the margin, and would count them twice.
+- **The last two minutes of the first three quarters have rates of their own.** Nobody fouls on purpose
+  there, so version 2 of H3 counts them by themselves. The first version of this step gave them the rate
+  of the rest of a period as well, which expected 0.63 free throws a team in the first quarter from fouls
+  not on a shot where there were 0.44.
 
 ## The end of a game goes by the margin
 
@@ -71,9 +75,17 @@ otherwise, since only the late game draws the fouls the rows leave out.
   - The late paces were too low. E7 compared a late chance with the usual one, and took the usual one to
     be half a second longer than it is: the feed's clock is in whole seconds until a period's last minute,
     and each length had been moved to the middle of its second.
+- **In the fourth quarter a margin of 20 or more has a pace of its own**, from the four minutes before
+  garbage time begins by the design's rule. The first version held such a margin to 9 to 19, and gave the
+  fourth quarter of a game 16 or more apart 48.4 possessions where the league has 49.7.
 - **All of these paces are over the same usual lengths**, those of every first chance of the season with
   more than a shot clock left, which are the lengths the loop draws from. So they come to 1 between them,
   and a game keeps its possessions while its quarters share them out as the league's do.
+- **The paces come after how a chance ends is settled.** Whether a chance is in transition, and the band
+  of the shot clock it ends in, are read off its length before E7's pace, as they are before the night's
+  own pace. What each is worth is fitted over whole games, so it goes with the lengths of whole games. The
+  first version of the paces was in the length both are read from, which moved the league's shares of both.
+  Over the season check it took the steals from 0.055 above the league's to 0.132, past the 0.1 allowed.
 - **A two-for-one moves the length a possession draws and draws nothing new.** The league's lengths are
   split at the last second that leaves 26 on the clock, and the number the length is drawn by is moved so
   that the league's share falls before it. A possession that goes for two is
@@ -118,10 +130,10 @@ resamples, where 95% is asked:
 
 | k | Fouls on purpose | The pace of a team ahead | Two-for-ones |
 | --- | --- | --- | --- |
-| 3 | 8.2% | 0.1% | 19.1% |
-| 5 | 22.2% | 0.4% | 30.5% |
-| 10 | 57.7% | 0.7% | 52.8% |
-| 20 | 89.2% | 1.7% | 77.0% |
+| 3 | 8.2% | 0.0% | 19.1% |
+| 5 | 22.2% | 0.0% | 30.5% |
+| 10 | 57.7% | 0.0% | 52.8% |
+| 20 | 89.2% | 0.0% | 77.0% |
 
 The more it is pulled toward the league the better it does, and for the pace it was worse in every
 season at every k. So `coach_weight`, how much of the ratios the draws use, is 0. The feature still gives

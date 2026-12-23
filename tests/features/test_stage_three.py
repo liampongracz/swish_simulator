@@ -504,11 +504,29 @@ def test_a_foul_at_the_second_a_chance_with_no_fouler_on_file_began_is_before_it
 
 
 def test_a_cell_never_sends_the_offense_to_the_line_more_often_than_it_fouls() -> None:
-    rows = [(False, False, 4, 0, False, 10, 1, 2, 4)]
+    rows = [(False, False, True, 4, 0, False, 10, 1, 2, 4)]
     table = penalty_table(rows, BARELY)
     assert table is not None
     cell = table.cells[False, False, 0]
     assert cell.trips == 2 and cell.line_share == 1.0 and cell.free_throws == 2.0
+
+
+def test_the_last_two_minutes_of_the_first_three_quarters_are_counted_by_themselves(paths: Paths) -> None:
+    game = Played(paths, "0022500501", date(2026, 1, 6), NUGGETS, LAKERS)
+    # With 90 seconds left in the first quarter Denver doesn't foul, and in the fourth it does each time.
+    game.add(LAKERS, 6, start_seconds=630.0, seconds=8.0, zone="midrange")
+    for number in range(1, 5):
+        fouled = game.add(
+            LAKERS, start_seconds=2790.0, seconds=8.0, period=4, zone="midrange", other_fouls=(number,)
+        )
+        add_foul(paths, game.game_id, number, NUGGETS, 21, 2795.0, period=4, possession=fouled, stint=1)
+    table = build(paths, H3={"k": BARELY}).table("H3", Penalty)
+    assert table is not None
+    both, first = table.cells[False, True, 1], table.quarter_ends[1]
+    assert (both.chances, both.fouls) == (10, 4) and (first.chances, first.fouls) == (6, 0)
+    # Each is over the league's rate over every chance.
+    assert both.relative == pytest.approx(1.0, abs=1e-6) and first.relative == pytest.approx(0.0, abs=1e-6)
+    assert set(table.quarter_ends) == {1}
 
 
 def test_fouls_to_give_follow_the_rule() -> None:
@@ -662,9 +680,10 @@ def test_every_quarters_pace_is_against_the_whole_games(paths: Paths) -> None:
 
     assert table.quarter_pace == pytest.approx([pulled(one) for one in (12.0, 13.0, 14.0)], abs=1e-6)
     assert table.quarter_chances == (many,) * 3
-    # Up by thirty with eleven minutes left is no garbage time yet, and is in the widest band.
+    # Up by thirty with eleven minutes left is no garbage time yet, and the band past the last is for it.
+    assert table.fourth_margins == ((-20, -20), *table.pace_margins, (20, 20))
     assert table.fourth_pace[-1] == pytest.approx(pulled(15.4), abs=1e-6)
-    assert table.fourth_chances == (0, 0, 0, 0, 0, 0, many)
+    assert table.fourth_chances == (0,) * 8 + (many,)
     assert table.pace[table.pace_margins.index((4, 8))] == pytest.approx(pulled(17.0), abs=1e-6)
     # Between them they leave the game as long as it was, but for the pull.
     paces = [*table.quarter_pace, table.fourth_pace[-1], table.pace[table.pace_margins.index((4, 8))]]

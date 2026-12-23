@@ -19,9 +19,10 @@ What was expected and what happened are counted by the standing and by the quart
 a period's last two minutes hold the fouls on purpose of the ends of games, so by themselves they
 expect too many free throws in the first three quarters and too few in the fourth. ``REST`` counts the
 free throws by the quarter again as the simulator has them with the late game (E7) drawn too: the
-rates of the rest of a period in every last two minutes, and the spots a defense may foul on purpose in
-left out, which ``swish.backtest.late_game`` scores. A heave and garbage
-time are left out, as H3 leaves them out. H3's k is scored under each value of it.
+first three quarters' last two minutes at rates of their own, the fourth's and an overtime's at those of
+the rest of a period, and the spots a defense may foul on purpose in left out, which
+``swish.backtest.late_game`` scores. A heave and garbage time are left out, as H3 leaves them out. H3's
+k is scored under each value of it.
 """
 
 from collections.abc import Hashable, Mapping, Sequence
@@ -165,13 +166,13 @@ def standing_of(
     """The fouls each defense had to give in the chances of ``at``, what that adds to the log odds of a
     foul not on a shot, and the chance that one ends at the line, as the loop reads them."""
     give, more, line = np.zeros(at.size, dtype=np.int64), np.zeros(at.size), np.zeros(at.size)
-    for overtime in (False, True):
-        mine = (rows.period[at] > QUARTERS) == overtime
+    for period in np.unique(rows.period[at]):
+        mine = rows.period[at] == period
         here = at[mine]
         left = rows.left[here]
-        give[mine] = penalty.to_give(given, overtime, left, rows.fouls[here], rows.late[here])
-        more[mine] = penalty.more_fouls(given, overtime, left, give[mine], apart)
-        line[mine] = penalty.to_the_line(given, overtime, left, give[mine], apart)
+        give[mine] = penalty.to_give(given, int(period), left, rows.fouls[here], rows.late[here])
+        more[mine] = penalty.more_fouls(given, int(period), left, give[mine], apart)
+        line[mine] = penalty.to_the_line(given, int(period), left, give[mine], apart)
     return give, more, line
 
 
