@@ -15,7 +15,18 @@ from swish.common import FeaturesSettings, Paths
 from swish.db import visit
 from swish.features import Context, build_context, queries, read_registry
 from swish.features.familiarity import Familiarity, familiarity
-from swish.features.flow import EndOfPeriod, SecondChances, StartShifts
+from swish.features.fits import chance_of
+from swish.features.flow import (
+    ASSISTED,
+    TURNOVER,
+    EndOfPeriod,
+    FlowRows,
+    SecondChances,
+    StartShifts,
+    fit_shifts,
+    own_rates,
+    shift_rows,
+)
 from swish.features.late_game import LateGame
 from swish.features.matchups import Assignments, assignments, defender_shares, pooled, week_of
 from swish.features.penalty import Penalty, penalty_table, to_give
@@ -216,6 +227,38 @@ def test_transition_is_in_every_outcomes_own_rate_and_in_no_shift(paths: Paths) 
     assert table.transition_by_zone["make"]["midrange"] == pytest.approx(gap, abs=1e-6)
     # And the same for his turnovers: none either way.
     assert table.transition["turnover"] == 0.0
+
+
+def test_the_players_own_rates_come_to_what_the_league_did() -> None:
+    # Five players make 200 shots after each start and are assisted on 3 in 10. A hundred make 10 and are
+    # assisted on 8 in 10, and turn it over twice as often. The start does nothing.
+    many = [(player, 200, 60, 40) for player in range(5)]
+    few = [(100 + player, 10, 8, 4) for player in range(100)]
+    starts = ("made_shot", "dead_ball")
+    rows = FlowRows(
+        tuple(
+            (2025, player, start, 1, False, made * 2, turnovers)
+            for player, made, _, turnovers in (*many, *few)
+            for start in starts
+        ),
+        tuple(
+            (2025, player, start, 1, False, "restricted_area", made * 2, made * 2, made, made, helped)
+            for player, made, helped, _ in (*many, *few)
+            for start in starts
+        ),
+    )
+    rates = own_rates(rows)
+    # Pulled toward the league's, the hundred's rates come down by far more than the five's go up. The
+    # rates are moved back to the 1,100 assists on 2,000 makes there were after each start.
+    given = sum(
+        made * chance_of(rates.assisted[2025, player, "restricted_area", False])
+        for player, made, _, _ in (*many, *few)
+    )
+    assert given == pytest.approx(1100, abs=1)
+    grouped = shift_rows(rows, rates, 2025)
+    for outcome in (TURNOVER, ASSISTED):
+        shifts = fit_shifts(grouped[outcome], rates.league[outcome], 100)
+        assert all(abs(shift) < 0.002 for shift in shifts.values()), outcome
 
 
 def test_a_later_chance_after_a_dead_ball_is_in_no_count_by_start(paths: Paths) -> None:

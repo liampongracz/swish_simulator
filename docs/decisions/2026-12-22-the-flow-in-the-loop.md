@@ -64,7 +64,7 @@ is a layer a run can switch off: `flow`, `second_chances` and `end_of_period`.
 
 ## Nothing counted twice
 
-Five sums had to change for the league to stay where it was.
+Six sums had to change for the league to stay where it was.
 
 - **The chances in a quarter.** Stage 2 multiplies every length by one number, so that chances laid end
   to end come to the league's count in 12 minutes. With H7 on the last ones end by its table, so
@@ -88,13 +88,18 @@ Five sums had to change for the league to stay where it was.
   or in the half court, so more of the attempts at the rim are in transition than of the rest, and what
   transition does to a make is evened out zone by zone. A replay draws every zone from the league's one
   mix, where each has the same share in transition, and is evened out by that.
+- **The players' own rates behind the shifts.** A start's shift is what is left beyond the players' own
+  rates, and those, pulled toward the league's, came to fewer assists than there were. The shifts made up
+  for it, and the loop had 0.4 of an assist a team-game too many. The rates now come to what the league
+  did, which raises H6 to version 2 ([the flow of a possession](2026-12-15-the-flow-of-a-possession.md)).
 
-The season check found the bands and the last three of these. On 300 games of 2024-25 the first version
-scored 1.00 point per 100 possessions fewer than the league, where the check allows 0.5, and with the
-bands and transition put right 0.55 fewer. A made-up league whose lengths are whole seconds and have to be
-stretched shows the first, and the tests now play one: the league they had needed no stretching, which hid
-it. For the rest a test plays a season with its ends of periods known, counts its rates and H7's table from
-it as from a real one, and replays it, and the horns, the heaves and the chances have to come back.
+The season check found the bands and the last four of these. On 300 games of 2024-25 the first version
+scored 1.00 point per 100 possessions fewer than the league, where the check allows 0.5, with the bands
+and transition put right 0.55 fewer, and with the ends of periods put right 0.16 fewer. A made-up league
+whose lengths are whole seconds and have to be stretched shows the first, and the tests now play one: the
+league they had needed no stretching, which hid it. For the rest a test plays a season with its ends of
+periods known, counts its rates and H7's table from it as from a real one, and replays it, and the horns,
+the heaves and the chances have to come back.
 
 ## How it is scored
 
@@ -116,21 +121,27 @@ floor, the defenders and the teams' own tendencies.
 
 ## What it scored on 2022-23 to 2024-25
 
-Every one of the 3,690 games, with the first version of the draws (2e7370d). Lower is better.
+Every one of the 3,690 games, before the players' own rates were put right (341b8db). Lower is better.
 
 | Part | Stage 2 | With it | Better in | Seasons |
 |---|---|---|---|---|
 | Seconds a chance takes, by its start (H6, start_k 3) | 1.00435 | 0.98266 | 100% | 3 of 3 |
 | In transition or not (H6, start_k 3) | 0.68422 | 0.66624 | 100% | 3 of 3 |
-| The start and the shot clock (H6, shift_k 100) | 2.29996 | 2.25754 | 100% | 3 of 3 |
-| Second chances, zone and make (E8, k 200) | 1.79849 | 1.79874 | 21.9% | 1 of 3 |
-| Second chances, zone and make (E8, k 500) | 1.79849 | 1.79800 | 98.8% | 3 of 3 |
+| The start and the shot clock (H6, shift_k 100) | 2.29996 | 2.25760 | 100% | 3 of 3 |
+| Second chances, the zone alone (E8, k 200) | 1.79850 | 1.79842 | 62.6% | not kept |
+| Second chances, the zone alone (E8, k 500) | 1.79850 | 1.79789 | 99.9% | 3 of 3 |
+| Second chances, the zone alone (E8, k 1,000) | 1.79850 | 1.79779 | 100% | 3 of 3 |
+| Second chances, the zone alone (E8, k 2,000) | 1.79850 | 1.79792 | 100% | 3 of 3 |
 | Ended by the horn (H7) | 1.15858 | 0.41860 | 100% | 3 of 3 |
 
-- **H6 and H7 are kept.** A start_k of 1 scored 0.98237, and 5 and 10 were worse than 3. A shift_k of 50,
-  100 and 300 came within 0.0002 of one another.
-- **E8 is kept for the zone, with k 500.** All of its gain was in the zone. 500 was the largest value tried,
-  so the command now tries 1,000 and 2,000 too.
+- **H6 and H7 are kept.** A larger start_k helped transition a little and made the lengths worse. A shift_k
+  of 50 was better than 100 by 0.00003, which is too little to act on.
+- **E8 is kept for the zone, with k 1,000.** With the makes in too, 200 was worse than stage 2 and 500
+  better, and no k made the makes better in 95% of resamples. On the zone alone 1,000 was better than 500
+  in 95.2% of resamples and better than 2,000 in every season.
+- **The seconds left are used as the league uses them.** In the first three quarters a chance was expected
+  to take 0.8 of them or more 61.3% of the time and did 60.7%, and in the fourth and overtime 18.3% for
+  both. Heaves were 6.8% expected and 6.9% real.
 - **Where it is still off.** After a steal, a shot 8 seconds or more into the chance is a three 42% of the
   time. Stage 2 has 40% and the shifts 32%, as the start has one shift whether or not the chance is in
   transition, and most after a steal are. The whole of the shifts still gains by far more than that

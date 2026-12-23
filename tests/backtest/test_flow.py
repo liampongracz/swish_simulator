@@ -297,7 +297,7 @@ def test_the_flow_command_gives_each_part_and_what_was_expected(paths: Paths, le
     assert len(heads) == len(scored.SCORED)
     assert heads[0].startswith("Chance length by start, over ") and "Absolute error in seconds" in heads[0]
     # A value other than the registry's own is set against it.
-    assert sum(line.startswith("    against k 500: ") for line in lines) == 3
+    assert sum(line.startswith("    against k 1000: ") for line in lines) == 3
     assert "What was expected and what happened, a row a chance, under the registry's own numbers:" in lines
     assert lines[-1].startswith("0 games had no numbers to start from and 0 had no chance loaded. 0 chances")
     assert "the season held back" in run("backtest", "flow", *dates, code=1)

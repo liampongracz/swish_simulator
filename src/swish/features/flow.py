@@ -167,8 +167,9 @@ class OwnRates:
     over twos, and by zone makes over attempts that drew no foul and assisted makes over makes. A
     rate in the half court is pulled toward the league's in the half court by a few trials, and one
     in transition toward the player's own in the half court moved as the league's moves in
-    transition, so a player who seldom runs keeps his own habits. ``league`` has the league's rate of
-    each outcome over every row, ``moves`` what transition does to the league's log odds of each of
+    transition, so a player who seldom runs keeps his own habits. Over everybody's trials of a season
+    the rates in each state come to what happened. ``league`` has the league's rate of each outcome over
+    every row, ``moves`` what transition does to the league's log odds of each of
     ``TURNOVER``, ``THREE`` and ``RIM``, and ``zone_moves`` the same for ``MAKE`` and ``ASSISTED`` in
     each zone."""
 
@@ -198,9 +199,10 @@ def _move(states: Mapping[bool, float]) -> float:
 def _own[Key: tuple[Any, ...]](
     counts: Mapping[Key, tuple[int, int]], states: Mapping[bool, float]
 ) -> dict[Key, float]:
-    """Each key's own log odds from its successes and trials, its last place saying whether it is in
-    transition: in the half court pulled toward the league's rate there (``states``), and in
-    transition toward the key's own rate in the half court moved by the league's move."""
+    """Each key's own log odds from its successes and trials, its first place saying the season and
+    its last whether it is in transition: in the half court pulled toward the league's rate there
+    (``states``), in transition toward the key's own rate in the half court moved by the league's move,
+    and then levelled (``_levelled``)."""
     move = _move(states)
     rates: dict[Key, float] = {
         key: _logit(won, tried, states[False]) for key, (won, tried) in counts.items() if not key[-1]
@@ -210,7 +212,28 @@ def _own[Key: tuple[Any, ...]](
             slow = cast(Key, (*key[:-1], False))
             half_court = rates.get(slow, fits.log_odds(states[False]))
             rates[key] = _logit(won, tried, fits.chance_of(half_court + move))
-    return rates
+    return _levelled(counts, states, rates)
+
+
+def _levelled[Key: tuple[Any, ...]](
+    counts: Mapping[Key, tuple[int, int]], states: Mapping[bool, float], rates: Mapping[Key, float]
+) -> dict[Key, float]:
+    """The rates moved by one number for each season and state, so that over everybody's trials they
+    come to what happened.
+
+    The pull moves the players with few trials most, and those aren't like the ones with many: they
+    are assisted on more of their makes. So the pulled rates came to fewer assists than there were, and
+    every start's shift made up for it, on top of a player's rate that has nothing to make up for."""
+    keys = [key for key, (_, tried) in counts.items() if tried > 0]
+    level: dict[Key, fits.Term] = {key: ("level", str(key[0]), str(key[-1])) for key in keys}
+    moves = fits.logistic(
+        [[level[key]] for key in keys],
+        [counts[key][0] for key in keys],
+        [counts[key][1] for key in keys],
+        [rates[key] for key in keys],
+        {level[key]: _OWN_K * max(states[key[-1]] * (1 - states[key[-1]]), 1e-3) for key in keys},
+    )
+    return {key: rate + moves.get(("level", str(key[0]), str(key[-1])), 0.0) for key, rate in rates.items()}
 
 
 def _states(counts: Mapping[tuple[Any, ...], Sequence[int]], won: int, tried: int) -> dict[bool, float]:
@@ -441,7 +464,7 @@ class StartShifts(Table):
 Grouped = dict[tuple[object, ...], list[float]]
 
 
-def _shift_rows(rows: FlowRows, rates: OwnRates, season: int) -> dict[str, Grouped]:
+def shift_rows(rows: FlowRows, rates: OwnRates, season: int) -> dict[str, Grouped]:
     """For each outcome, its trials grouped by everything that sets the offset and the terms: the
     offset, the start and the band, each with the successes and the trials, last season's counted
     for ``LAST_SEASON``."""
@@ -546,7 +569,7 @@ def _fit_start_shifts(asked: Asked) -> StartShifts | None:
     if not rows.endings and not rows.shots:
         return None
     rates = own_rates(rows)
-    grouped = _shift_rows(rows, rates, asked.game.season)
+    grouped = shift_rows(rows, rates, asked.game.season)
     k = asked.tuned(SHIFT_K)
     by_start: dict[str, tuple[float, ...]] = {}
     by_band: dict[str, dict[int, tuple[float, float, float]]] = {}
