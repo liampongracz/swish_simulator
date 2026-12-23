@@ -95,11 +95,12 @@ Six sums had to change for the league to stay where it was.
 
 The season check found the bands and the last four of these. On 300 games of 2024-25 the first version
 scored 1.00 point per 100 possessions fewer than the league, where the check allows 0.5, with the bands
-and transition put right 0.55 fewer, and with the ends of periods put right 0.16 fewer. A made-up league
-whose lengths are whole seconds and have to be stretched shows the first, and the tests now play one: the
-league they had needed no stretching, which hid it. For the rest a test plays a season with its ends of
-periods known, counts its rates and H7's table from it as from a real one, and replays it, and the horns,
-the heaves and the chances have to come back.
+and transition put right 0.55 fewer, and with the ends of periods put right 0.16 fewer. Assists were
+still 0.41 a team-game too many there, over the 0.3 the check allows, which the players' own rates put
+right. A made-up league whose lengths are whole seconds and have to be stretched shows the first, and the
+tests now play one: the league they had needed no stretching, which hid it. For the rest a test plays a
+season with its ends of periods known, counts its rates and H7's table from it as from a real one, and
+replays it, and the horns, the heaves and the chances have to come back.
 
 ## How it is scored
 
@@ -121,24 +122,24 @@ floor, the defenders and the teams' own tendencies.
 
 ## What it scored on 2022-23 to 2024-25
 
-Every one of the 3,690 games, before the players' own rates were put right (341b8db). Lower is better.
+Every one of the 3,690 games, with the draws as they are now (64d9ab0). Lower is better.
 
 | Part | Stage 2 | With it | Better in | Seasons |
 |---|---|---|---|---|
 | Seconds a chance takes, by its start (H6, start_k 3) | 1.00435 | 0.98266 | 100% | 3 of 3 |
 | In transition or not (H6, start_k 3) | 0.68422 | 0.66624 | 100% | 3 of 3 |
-| The start and the shot clock (H6, shift_k 100) | 2.29996 | 2.25760 | 100% | 3 of 3 |
-| Second chances, the zone alone (E8, k 200) | 1.79850 | 1.79842 | 62.6% | not kept |
-| Second chances, the zone alone (E8, k 500) | 1.79850 | 1.79789 | 99.9% | 3 of 3 |
-| Second chances, the zone alone (E8, k 1,000) | 1.79850 | 1.79779 | 100% | 3 of 3 |
-| Second chances, the zone alone (E8, k 2,000) | 1.79850 | 1.79792 | 100% | 3 of 3 |
+| The start and the shot clock (H6, shift_k 100) | 2.29996 | 2.25786 | 100% | 3 of 3 |
+| Second chances, the zone alone (E8, k 1,000) | 1.79852 | 1.79781 | 100% | 3 of 3 |
 | Ended by the horn (H7) | 1.15858 | 0.41860 | 100% | 3 of 3 |
 
 - **H6 and H7 are kept.** A larger start_k helped transition a little and made the lengths worse. A shift_k
   of 50 was better than 100 by 0.00003, which is too little to act on.
-- **E8 is kept for the zone, with k 1,000.** With the makes in too, 200 was worse than stage 2 and 500
-  better, and no k made the makes better in 95% of resamples. On the zone alone 1,000 was better than 500
-  in 95.2% of resamples and better than 2,000 in every season.
+- **E8 is kept for the zone, with k 1,000.** It was better than 500 in 95.6% of resamples and than 2,000 in
+  98.8%, and 200 wasn't enough better than stage 2 to be kept. No k made the makes better in 95% of them.
+- **Putting the players' own rates right cost the assists a little on the real chances**, 0.50967 against
+  0.50907, where stage 2 has 0.54254. It gave the makes back most of what the shifts had taken: a shot with
+  no foul was expected to go in 45.3% of the time and now is 45.6%, where stage 2 has 45.7% and it did
+  45.9%. It is kept, as the league's average chance has to stay where it was.
 - **The seconds left are used as the league uses them.** In the first three quarters a chance was expected
   to take 0.8 of them or more 61.3% of the time and did 60.7%, and in the fourth and overtime 18.3% for
   both. Heaves were 6.8% expected and 6.9% real.
@@ -146,3 +147,15 @@ Every one of the 3,690 games, before the players' own rates were put right (341b
   time. Stage 2 has 40% and the shifts 32%, as the start has one shift whether or not the chance is in
   transition, and most after a steal are. The whole of the shifts still gains by far more than that
   loses. One shift for each of the two would be H6's to add.
+
+**The season check passes.** Over 300 games of 2024-25, 100 replays each (0b97da6), all twelve lines match
+and all six run checks pass. The three that were out or closest to it:
+
+| | Real | Stage 3 | Apart | Limit |
+|---|---|---|---|---|
+| Points for each 100 possessions | 113.81 | 114.06 | +0.26 | 0.5 |
+| Assists a team, for each 48 minutes | 26.41 | 26.57 | +0.16 | 0.3 |
+| Steals a team, for each 48 minutes | 8.16 | 8.23 | +0.069 | 0.1 |
+
+**10,000 plays of a real game** took 26.7 and 25.9 seconds at stage 3 and 23.0 and 23.3 at stage 2, on one
+core of a MacBook. The plan allows 55 with the penalty and the late game in too.

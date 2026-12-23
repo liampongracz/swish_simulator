@@ -1746,8 +1746,7 @@ sources = ["known_chances"]
 window = "This season and last, last season's for half"
 prior = "No effect beyond the league's shift after an offensive rebound, which is H6's."
 # A team's effect is pulled toward nothing by this many attempts. Scored on 2022-25, what the teams add
-# to the zone was better with 1,000 than with 500 in 95.2% of resamples, and than with 2,000 in all
-# three seasons.
+# to the zone was better with 1,000 than with 500 in 95.6% of resamples, and than with 2,000 in 98.8%.
 k = 1000
 models = ["possession"]
 status = "kept"
