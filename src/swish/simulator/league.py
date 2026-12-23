@@ -176,6 +176,14 @@ def rates_from(
         chances_counted,
     ) in chances:  # fmt: skip
         n = float(chances_counted)
+        # A make with a free throw after it is an and-one, whatever the foul was called.
+        and_one = end_type == "made_fg" and fta > 0 and not is_shooting_foul
+        if is_heave and not heaves:
+            count["in_regulation"] += n * bool(is_regulation)
+            count["heave_fta"] += n * fta
+            count["heave_ftm"] += n * ftm
+            count["heave_pf"] += n * (other_fouls + bool(is_shooting_foul) + (and_one and not other_fouls))
+            continue
         count["fta"] += n * fta
         count["ftm"] += n * ftm
         count["other_fouls"] += n * other_fouls
@@ -183,8 +191,6 @@ def rates_from(
             count["cut"] += n
             continue
         count["in_regulation"] += n * bool(is_regulation)
-        if is_heave and not heaves:
-            continue
         count["chances"] += n
         fouled_miss = end_type == "free_throws" and is_shooting_foul
         trip = end_type == "free_throws" and not is_shooting_foul
@@ -203,8 +209,6 @@ def rates_from(
             # The foul that sent him to the line is among the chance's other fouls.
             count["other_fouls"] -= n * (other_fouls > 0)
         elif shot:
-            # A make with a free throw after it is an and-one, whatever the foul was called.
-            and_one = end_type == "made_fg" and fta > 0 and not is_shooting_foul
             fouled = bool(is_shooting_foul) or and_one
             # A foul that wasn't a shooting foul is among the chance's other fouls, like a trip's.
             count["other_fouls"] -= n * (and_one and other_fouls > 0)
@@ -264,6 +268,10 @@ def rates_from(
 
     his = count["chances"] - count["lost"] - count["team_turnover"]
     box_total = {name: float(sum(line[place] or 0 for line in box)) for place, name in enumerate(BOX_STATS)}
+    # A heave left out takes its free throws and fouls with it, or they would pass for technicals and
+    # offensive fouls below.
+    for name in ("fta", "ftm", "pf"):
+        box_total[name] -= count[f"heave_{name}"]
     by_defense = float(fouled.sum()) + count["trip"] + max(count["other_fouls"], 0.0)
     technicals = max(box_total["fta"] - count["fta"], 0.0)
     histogram = np.zeros(MOST_TENTHS + 1)

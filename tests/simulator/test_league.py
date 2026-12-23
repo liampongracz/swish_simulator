@@ -5,6 +5,7 @@ the parser writes a real one. Counting must give those rates back, and replaying
 counted rates must match it.
 """
 
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
@@ -215,9 +216,9 @@ def test_heaves_can_be_left_out_of_every_rate_but_the_count_of_chances() -> None
         shot("above_break_three", 29, rebound_type=None, is_heave=True),
     ]
 
-    def counted(heaves: bool, *more: tuple[object, ...]) -> LeagueRates:
+    def counted(heaves: bool, *more: tuple[object, ...], box: Sequence[tuple[int, ...]] = BOX) -> LeagueRates:
         lengths = [(100, 150), (140, 60)]
-        return rates_from([*COUNTS, *more], lengths, BOX, games=2, periods=8, source="", heaves=heaves)
+        return rates_from([*COUNTS, *more], lengths, box, games=2, periods=8, source="", heaves=heaves)
 
     none, without, among = counted(False), counted(False, *thrown), counted(True, *thrown)
     # Thirty more chances over two games of four quarters, and nothing else of them.
@@ -225,6 +226,25 @@ def test_heaves_can_be_left_out_of_every_rate_but_the_count_of_chances() -> None
     assert replace(without, chances_per_quarter=none.chances_per_quarter) == none
     assert among.chances_per_quarter == without.chances_per_quarter
     assert among.make[ZONES.index("above_break_three")] < without.make[ZONES.index("above_break_three")]
+    # Two that went in and two that were missed with a foul, with their nine free throws and five fouls in the
+    # box scores: none of those passes for a technical or an offensive foul.
+    fouled = [
+        shot("above_break_three", 1, made=True, is_heave=True, is_shooting_foul=True, fta=1, ftm=0),
+        shot("above_break_three", 1, made=True, is_heave=True, other_fouls=1, fta=1, ftm=1),
+        row(
+            "free_throws", 1, zone="above_break_three", shot_value=3, is_shooting_foul=True, is_heave=True,
+            fta=3, ftm=3,
+        ),
+        row(
+            "free_throws", 1, zone="above_break_three", shot_value=3, is_shooting_foul=True, is_heave=True,
+            fta=4, ftm=1, other_fouls=1,
+        ),
+    ]  # fmt: skip
+    fta, ftm, pf = (league.BOX_STATS.index(name) for name in ("fta", "ftm", "pf"))
+    line = list(BOX[0])
+    line[fta], line[ftm], line[pf] = line[fta] + 9, line[ftm] + 5, line[pf] + 5
+    apart = counted(False, *fouled, box=[tuple(line), BOX[1]])
+    assert replace(apart, chances_per_quarter=none.chances_per_quarter) == none
 
 
 def test_the_lengths_are_counted_by_how_each_chance_started_too() -> None:
