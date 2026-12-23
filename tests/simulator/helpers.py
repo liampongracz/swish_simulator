@@ -658,16 +658,22 @@ def late_game(
     again: float = 0.0,
     later: float = 0.08,
     pace: tuple[float, float, float] = (1.0, 1.0, 1.0),
+    fourth: tuple[float, float, float] = (1.0, 1.0, 1.0),
+    quarters: tuple[float, float, float] = (1.0, 1.0, 1.0),
     two_for_one: float = 0.5,
 ) -> LateGame:
     """The late game of a made-up league: a defense behind by 1 to 6 fouls on purpose in ``fouled`` of
-    the chances of a game's last minute. ``pace`` is that of a team behind, tied and ahead."""
+    the chances of a game's last minute. ``pace`` is that of a team behind, tied and ahead in the last
+    five minutes, ``fourth`` the same earlier in the fourth quarter and ``quarters`` that of the first
+    three. A first chance usually takes 14 seconds, however it begins."""
     return LateGame(
         foul_seconds=120.0, quick_seconds=6.0,
         foul_margins=((1, 6), (7, 15)), foul_left=(0.0, 60.0),
         fouled=((fouled, 0.0), (0.0, 0.0)), fouled_chances=((100, 100), (100, 100)),
         foul_after=(2.0, 3.0), again=(again, 0.0), later=((later, later), (later, later)),
         late_seconds=300.0, pace_margins=((-20, -1), (0, 0), (1, 20)), pace=pace, pace_chances=(100,) * 3,
+        fourth_pace=fourth, fourth_chances=(100,) * 3, quarter_pace=quarters, quarter_chances=(100,) * 3,
+        usual_seconds=dict.fromkeys(FLOW_STARTS, 14.0),
         two_for_one_left=(28.0, 38.0), taken_left=26.0, two_for_one=(two_for_one, two_for_one),
         usual=(0.2, 0.6), two_for_one_chances=(100, 100),
     )  # fmt: skip

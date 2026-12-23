@@ -3501,20 +3501,50 @@ TWO_FOR_ONE_CHANCES = f"""
     ORDER BY chance.game_date, chance.game_id, chance.start_seconds
 """
 
-# E7. How long the first chances of the same games took away from the ends of periods: how the
-# possession began, the whole seconds the chance took, and how many took them. A chance that began
-# with a minute or less left in its period, one the horn cut and one that ended in a heave are
-# left out. The parameters are the first and last season and the day.
+# E7. How long the first chances of the same games took, by the season and how the possession began: the
+# tenths of a second the chance took, and how many took them. Outside a period's last minute the feed's
+# clock is in whole seconds, so a length is counted as it is and never moved to the middle of its
+# second. A chance that began within a shot clock of the end of its period, one the horn cut and one
+# that ended in a heave are left out. Garbage time is in: these are the lengths the simulator draws a
+# chance from, which every pace of the table is a multiple of. The parameters are the first and last
+# season, the day and the seconds of the shot clock.
 FIRST_CHANCE_LENGTHS = f"""
-    SELECT chance.start_type, floor({CHANCE_SECONDS})::INTEGER, count(*)
+    SELECT chance.season, chance.start_type, round(10 * {CHANCE_SECONDS})::INTEGER, count(*)
     FROM known_chances AS chance
     WHERE chance.season BETWEEN $1 AND $2
         AND chance.season_type <> 'preseason'
         AND chance.game_date < $3
         AND {A_FIRST_CHANCE}
-        AND {LEFT_AT_START} > 60
-        AND {NOT_AT_THE_HORN}
-        AND NOT chance.is_heave
+        AND {LEFT_AT_START} > $4
+    GROUP BY ALL
+    ORDER BY ALL
+"""
+
+# E7. The same chances of the first three quarters, and of the fourth before its last minutes with
+# garbage time left out, by the season, the quarter, the margin of the team with the ball as its
+# possession began, held to some points either way (0 before the fourth), and how the possession began:
+# how many, and the seconds they took between them. The parameters are the first and last season, the
+# day, the seconds of the shot clock, the seconds left where the fourth's last minutes begin, the
+# margin and the seconds of the garbage-time rule, and the most points a margin is held to.
+QUARTER_LENGTHS = f"""
+    SELECT
+        chance.season, chance.period,
+        CASE WHEN chance.period = 4 THEN greatest(least(chance.start_margin, $8), -$8) ELSE 0 END AS margin,
+        chance.start_type, count(*), {EXACT_SECONDS}
+    FROM known_chances AS chance
+    WHERE chance.season BETWEEN $1 AND $2
+        AND chance.season_type <> 'preseason'
+        AND chance.game_date < $3
+        AND {A_FIRST_CHANCE}
+        AND {LEFT_AT_START} > $4
+        AND (
+            chance.period <= 3
+            OR (
+                chance.period = 4
+                AND {LEFT_AT_START} > $5
+                AND NOT (abs(chance.start_margin) >= $6 AND chance.possession_start_seconds > $7)
+            )
+        )
     GROUP BY ALL
     ORDER BY ALL
 """

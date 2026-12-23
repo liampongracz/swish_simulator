@@ -137,6 +137,7 @@ from swish.backtest.handling import FEATURES as HANDLING_FEATURES
 from swish.backtest.handling import HANDLING, Handled, handling_registry, walk_handling, walk_handling_each
 from swish.backtest.late_game import COACHED as LATE_COACHED
 from swish.backtest.late_game import PACE as LATE_PACE
+from swish.backtest.late_game import REST as LATE_REST
 from swish.backtest.late_game import SCORED as LATE_SCORED
 from swish.backtest.late_game import late_settings, walk_late_game
 from swish.backtest.lineup_pace import BANDS as LINEUP_PACE_BANDS
@@ -3570,12 +3571,13 @@ def late_game_command(
     cutoff, and the game's own chances are set against them with it and without.
 
     The parts are the fouls of a game's last two minutes, by log loss against the penalty's (H3); the
-    seconds a first chance of its last five minutes takes, by absolute error against the two teams'
-    usual (H6); whether a possession with 28 to 48 seconds left in an earlier quarter goes for two, by
-    log loss against the usual lengths; and how a game's last chances end by the margin, by log
-    loss against the end of a period (H7) whatever the margin. The first three are scored with the
-    league's table alone, and with each team's own ratio under each value of --k, the registry's
-    own marked by a star. Then the ratio is set against the table alone. A part is kept where it is
+    seconds a first chance of its last five minutes takes, and one of each quarter before then, by
+    absolute error against the usual at the two teams' pace (H6); whether a possession with 28 to 48
+    seconds left in an earlier quarter goes for two, by log loss against the usual lengths; and how a
+    game's last chances end by the margin, by log loss against the end of a period (H7) whatever the
+    margin. Each is scored with the league's table alone. The fouls, the last five minutes and the
+    two-for-ones are scored with each team's own ratio too, under each value of --k, the registry's own
+    marked by a star, and the ratio is then set against the table alone. A part is kept where it is
     better in 95 percent of resamples of the game dates and in at least two seasons of three.
 
     It reads the working copy of the database, so run `swish db copy` first. Nothing is written.
@@ -3590,7 +3592,7 @@ def late_game_command(
     seconds = "Absolute error in seconds"
     _show_flowed(
         flowed, LATE_SCORED, dict.fromkeys(LATE_SCORED, settings.own),
-        errors={LATE_PACE: seconds, LATE_COACHED[LATE_PACE]: seconds},
+        errors={LATE_PACE: seconds, LATE_REST: seconds, LATE_COACHED[LATE_PACE]: seconds},
         before={
             **dict.fromkeys(LATE_SCORED, "without it"),
             **dict.fromkeys(LATE_COACHED.values(), "with the league's table alone"),

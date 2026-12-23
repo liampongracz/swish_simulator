@@ -137,7 +137,8 @@ keep(runtime.paths, run.simulations, run.record)  # data/<env>/runs/<game>/<run>
 - **At stage 3 the end of a game is played as teams play it** (`late_game`, E7). A defense that trails
   late fouls on purpose, before anything else of the chance is drawn; a team ahead takes longer over a
   possession and one behind less; a quarter's last possession but one goes for two; and the last chances of
-  a game end by the margin. Garbage time has none of it.
+  a game end by the margin. Each quarter has the league's pace for it, as teams slow down in the fourth.
+  Garbage time has none of it.
 - **A team with no rotation of its own** in this season and last is given a stock one (its
   starters spelled by the next five), fitted to its players' minutes, and the run's record names it.
 - **A chance is drawn in the Possession model tab's order:** how long it takes, who ends it,

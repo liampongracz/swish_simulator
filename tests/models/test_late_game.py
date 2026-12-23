@@ -17,7 +17,10 @@ HOME, AWAY = np.array([0]), np.array([1])
 
 def context(*values: Value, table: bool = True) -> Context:
     found = context_of(GAME, eastern(GAME.game_date, 17), values, stage=3)
-    laid = helpers.late_game(fouled=0.4, again=0.7, later=0.2, pace=(0.9, 1.0, 1.2), two_for_one=0.6)
+    laid = helpers.late_game(
+        fouled=0.4, again=0.7, later=0.2, pace=(0.9, 1.0, 1.2), fourth=(1.02, 1.04, 1.06),
+        quarters=(0.97, 0.98, 0.99), two_for_one=0.6,
+    )  # fmt: skip
     return replace(found, tables=(tables.given("E7", laid),) if table else ())
 
 
@@ -81,12 +84,38 @@ def test_a_team_ahead_milks_the_clock_by_its_coachs_habit_and_one_behind_hurries
     left = np.array([200.0, 200.0, 200.0, 301.0, 24.0, 200.0])
 
     def times(side: np.ndarray) -> list[float]:
-        found: list[float] = late_game.pace(given, np.repeat(side, 6), margins, left).tolist()
+        found: list[float] = late_game.pace(given, 4, np.repeat(side, 6), margins, left).tolist()
         return found
 
-    # Not before the last five minutes, within the last shot clock, or at a margin of garbage time.
-    assert times(HOME) == pytest.approx([1.32, 0.9, 1.0, 1.0, 1.0, 1.0])
-    assert times(AWAY) == pytest.approx([1.2, 0.9, 1.0, 1.0, 1.0, 1.0])
+    # Not within the last shot clock, or at a margin of garbage time. Before the last five minutes the
+    # pace is the league's for the fourth quarter.
+    assert times(HOME) == pytest.approx([1.32, 0.9, 1.0, 1.06, 1.0, 1.0])
+    assert times(AWAY) == pytest.approx([1.2, 0.9, 1.0, 1.06, 1.0, 1.0])
+
+
+def test_each_quarter_has_its_pace_and_the_fourth_goes_by_the_margin() -> None:
+    given = read(clock_milk=1.1)
+    # The first three quarters whatever the margin, and the start of the fourth with every wide margin in
+    # the band at its end. An overtime is all last five minutes.
+    period = np.array([1, 2, 3, 3, 4, 4, 4, 4, 5])
+    margins = np.array([0, 9, -9, 9, -30, 0, 9, 30, 9])
+    left = np.array([600.0, 600.0, 600.0, 20.0, 600.0, 600.0, 600.0, 600.0, 200.0])
+    times = late_game.pace(given, period, np.repeat(AWAY, 9), margins, left)
+    assert times.tolist() == pytest.approx([0.97, 0.98, 0.99, 1.0, 1.02, 1.04, 1.06, 1.06, 1.2])
+
+
+def test_a_coachs_ratios_are_used_as_far_as_their_weight_goes() -> None:
+    ratios = [Value("E7", f"{name}_ratio", team_id=NUGGETS, number=1.4) for name in
+              ("intentional_foul", "clock_milk", "two_for_one")]  # fmt: skip
+    for weight, ratio in ((0.0, 1.0), (0.5, 1.2), (1.0, 1.4)):
+        given = context(*ratios, Value("E7", "coach_weight", number=weight))
+        found = late_game.late_game_of(given, TEAMS)
+        assert found is not None
+        for one in (found.fouls, found.milk, found.twos):
+            assert one.tolist() == pytest.approx([ratio, 1.0])
+        # A backtest scores them whole, whatever the registry has.
+        whole = late_game.late_game_of(given, TEAMS, coach_weight=1.0)
+        assert whole is not None and whole.milk.tolist() == pytest.approx([1.4, 1.0])
 
 
 def test_a_possession_may_go_for_two_by_the_seconds_left_and_the_coach() -> None:

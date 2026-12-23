@@ -11,8 +11,10 @@ docs/decisions/2026-12-22-the-penalty-and-the-late-game.md.
   line. Without the step it is the penalty's (H3), whose rates of the last two minutes hold the
   fouls on purpose whatever the margin.
 - ``PACE``: the seconds each team's first chances of the last five minutes took, on average over the
-  game, by absolute error, those with more than a shot clock left. Without it they are the two
-  teams' own for how the chance began (H6).
+  game, by absolute error, those with more than a shot clock left. Without it they are the
+  league's usual ones for how the chance began, at the two teams' pace (H6), as the simulator draws
+  them.
+- ``REST``: the same of the rest of the game, by the quarter, and in the fourth by the margin.
 - ``TWO``: whether a possession that began with 28 to 48 seconds left in one of the first three quarters
   ended its first chance with 26 or more left, by log loss. Without it that is how often the league's
   chances are over by then, at the two teams' pace.
@@ -20,13 +22,15 @@ docs/decisions/2026-12-22-the-penalty-and-the-late-game.md.
   weren't fouled on purpose, by log loss: cut by the horn, in a heave, or in play. The end of a
   period (H7) has it by the seconds left alone, and with the late game drawn by the margin too.
 
-The first three are the league's table, scored alone (a value of None), and with each team's ratio, its
-coach's habit, under each value of E7's k. ``COACHED`` sets the second against the first, over
-the chances a coach has a say in. The three are judged apart, and so is the coach.
+Each is the league's table, scored alone (a value of None). ``FOULS``, ``PACE`` and ``TWO`` are also
+scored with each team's ratio, its coach's habit, under each value of E7's k and with the whole of the
+ratio used, whatever the registry's ``coach_weight``. ``COACHED`` sets the second against the first,
+over the chances a coach has a say in. The parts are judged apart, and so is the coach.
 
 What was expected and what happened are counted by the margin and the seconds left, with how long the
 last chances that ended in play took, of the seconds left, and the free throws of the last two
-minutes. Garbage time is in none of it.
+minutes, all by the league's tables alone, and the fouls on purpose by the coach's ratio too. Garbage
+time is in none of it.
 """
 
 from collections.abc import Hashable, Mapping, Sequence
@@ -52,11 +56,20 @@ from swish.backtest.flow import (
     registries,
 )
 from swish.backtest.penalty import STAGE_2 as FOULS_FROM
-from swish.backtest.penalty import Fouling, Standing, fouling_of, laid_standings, of_three, standing_of
+from swish.backtest.penalty import (
+    Fouling,
+    Standing,
+    fouling_of,
+    laid_standings,
+    of_three,
+    quarter_of,
+    standing_of,
+)
 from swish.common import FeaturesSettings
 from swish.features import Context, Registry, context_from, read_registry
 from swish.features.known import Known
-from swish.features.late_game import SHOT_CLOCK
+from swish.features.late_game import EARLY_QUARTERS, SHOT_CLOCK
+from swish.features.late_game import LateGame as LateGameTable
 from swish.features.offense import garbage_time_rule
 from swish.models import flow, late_game, penalty
 from swish.models.flow import START_TYPES, Ends, Flow
@@ -67,8 +80,11 @@ from swish.simulator.league import count_rates
 from swish.simulator.rotation import AWAY, HOME, QUARTERS
 
 FOULS, PACE = "fouls in the last two minutes", "the pace of the last five minutes"
+REST = "the pace of the rest of the game"
 TWO, ENDS = "two-for-ones", "how a game's last chances end"
-JUDGED = (FOULS, PACE, TWO, ENDS)
+JUDGED = (FOULS, PACE, REST, TWO, ENDS)
+# Those the coach has no say in, which are scored with the league's table alone.
+OF_THE_LEAGUE = (REST, ENDS)
 # Each with the coach's ratio, against the league's table alone.
 COACHED = {
     FOULS: "fouls on purpose, by the coach",
@@ -101,13 +117,15 @@ def late_settings(features: FeaturesSettings, ks: Sequence[float] = KS) -> LateS
 @dataclass(frozen=True)
 class Known4:
     """What one game's contexts gave before it was played. ``tactics`` has the late game under each
-    value of its k, and the league's alone under None."""
+    value of its k, and the league's alone under None. ``usual`` are the seconds of the league's first
+    chances by how each began."""
 
     context: Context
     standings: Standings
     flow: Flow
     ends: Ends
     tactics: dict[float | None, LateGame]
+    usual: Mapping[str, float]
 
 
 def _known(known: Known, settings: LateSettings, game_id: str) -> tuple[Context, Known4 | None]:
@@ -116,14 +134,17 @@ def _known(known: Known, settings: LateSettings, game_id: str) -> tuple[Context,
     teams = context.game.home_team_id, context.game.away_team_id
     standings, flowing, ends = penalty.standings_of(context), flow.flow(context), flow.ends_of(context)
     tactics: dict[float | None, LateGame] = {}
+    usual: Mapping[str, float] = {}
     for value, registry in settings.tactics.items():
-        one = late_game.late_game_of(context_from(known, registry, game_id, stage=STAGE), teams)
-        if one is not None:
+        late = context_from(known, registry, game_id, stage=STAGE)
+        one, table = late_game.late_game_of(late, teams, coach_weight=1.0), late.table("E7", LateGameTable)
+        if one is not None and table is not None:
             tactics[value] = one
             tactics[None] = late_game.of_the_league(one)
+            usual = table.usual_seconds
     if standings is None or flowing is None or ends is None or not tactics:
         return context, None
-    return context, Known4(context, standings, flowing, ends, tactics)
+    return context, Known4(context, standings, flowing, ends, tactics, usual)
 
 
 def _band(numbers: tuple[int, int]) -> str:
@@ -172,14 +193,18 @@ def score_fouls(
         if value is not None:
             both = [losses_of(chance_given(each, quick)) for each in (does, usual)]
             add_rows(flowed.draws[COACHED[FOULS], value], day, np.column_stack(both), at.size)
-        if value == own:
+        if value in (None, own):
             for name, inside in _within(margin, one.foul_margins):
                 for low, high in zip(one.foul_left, (*one.foul_left[1:], one.foul_seconds + 1), strict=True):
                     mine = inside & (left >= low) & (left < high)
-                    if mine.any():
-                        shown = f"{name}, from {low:g} left"
+                    if not mine.any():
+                        continue
+                    shown = f"{name}, from {low:g} left"
+                    if value is None:
                         expect(flowed, FOULS, shown, has_one[mine], alone[mine], fouled[mine])
+                    else:
                         expect(flowed, COACHED[FOULS], shown, does[mine], usual[mine], quick[mine])
+        if value is None:
             kept = flowed.by[_FREE_THROWS, "a game"]
             kept.rows += 1
             kept.players += PENALTY_FREE_THROWS * float(at_line.sum())
@@ -187,51 +212,77 @@ def score_fouls(
             kept.happened += int(rows.shots[at].sum())
 
 
-def score_pace(flowed: Flowed, day: date, rows: Standing, given: Known4, own: float) -> None:
-    """Score how long the first chances of a game's last five minutes took. One fouled on purpose, one
-    the horn cut and a heave are left out."""
+def score_pace(flowed: Flowed, day: date, rows: Standing, given: Known4) -> None:
+    """Score how long the first chances of a game took, those of the last five minutes and the rest by
+    the quarter. One fouled on purpose, one the horn cut and a heave are left out."""
     league = given.tactics[None]
-    counted = rows.first & (rows.period >= QUARTERS) & ~rows.garbage & ~rows.heave & ~rows.horn
-    counted &= (rows.left <= league.late_seconds) & (rows.left > SHOT_CLOCK)
-    counted &= rows.quick > league.quick_seconds
+    last = rows.period >= QUARTERS
+    counted = rows.first & ~(last & rows.garbage) & ~rows.heave & ~rows.horn & (rows.left > SHOT_CLOCK)
+    late = last & (rows.left <= league.late_seconds)
+    counted &= ~late | (rows.quick > league.quick_seconds)
     teams = given.context.game.home_team_id, given.context.game.away_team_id
-    for side in (HOME, AWAY):
-        usual = np.array(
+    usual = np.array(
+        [
             [
-                flow.first_chance_seconds(given.flow, teams[side], teams[1 - side], start) or 0.0
+                given.usual.get(start, 0.0)
+                * flow.length_scale(given.flow, teams[side], teams[1 - side], start)
                 for start in START_TYPES
             ]
-        )[rows.start]
-        at = np.flatnonzero(counted & (rows.offense == side) & (usual > 0))
-        if not at.size:
-            continue
-        took, base = (rows.left - rows.left_after)[at], usual[at]
-        sides, margin, left = rows.offense[at], rows.margin[at], rows.left[at]
-        alone = base * late_game.pace(league, sides, margin, left)
-        ahead = margin > 0
-        for value, one in given.tactics.items():
-            expected = base * late_game.pace(one, sides, margin, left)
-            flowed.draws[PACE, value].add_losses(
-                day, abs(float((expected - took).sum())), abs(float((base - took).sum())), at.size
-            )
-            if value is not None and ahead.any():
-                flowed.draws[COACHED[PACE], value].add_losses(
-                    day, abs(float((expected - took)[ahead].sum())), abs(float((alone - took)[ahead].sum())),
-                    int(ahead.sum()),
-                )  # fmt: skip
-            if value == own:
-                for name, mine in _within(margin, one.pace_margins):
-                    if mine.any():
-                        kept = flowed.by[PACE, name]
-                        kept.rows += int(mine.sum())
-                        kept.players += float(expected[mine].sum())
-                        kept.league += float(base[mine].sum())
-                        kept.happened += float(took[mine].sum())  # type: ignore[assignment]
+            for side in (HOME, AWAY)
+        ]
+    )[rows.offense, rows.start]
+    # The last five minutes are one stretch, and each quarter before them another.
+    stretches = [(PACE, late), *((REST, ~late & (rows.period == one)) for one in range(1, QUARTERS + 1))]
+    for name, stretch in stretches:
+        for side in (HOME, AWAY):
+            at = np.flatnonzero(counted & stretch & (rows.offense == side) & (usual > 0))
+            if at.size:
+                _score_seconds(flowed, day, rows, given, name, at, usual[at])
 
 
-def score_twos(
-    flowed: Flowed, day: date, rows: Standing, given: Known4, past: np.ndarray, own: float
+def _score_seconds(
+    flowed: Flowed, day: date, rows: Standing, given: Known4, name: str, at: np.ndarray, base: np.ndarray
 ) -> None:
+    """Score the seconds one team's first chances ``at`` took between them. ``base`` are the usual ones."""
+    took, period = (rows.left - rows.left_after)[at], rows.period[at]
+    sides, margin, left = rows.offense[at], rows.margin[at], rows.left[at]
+    league = given.tactics[None]
+    alone = base * late_game.pace(league, period, sides, margin, left)
+    ahead = margin > 0
+    for value, one in given.tactics.items():
+        if name in OF_THE_LEAGUE and value is not None:
+            continue
+        expected = base * late_game.pace(one, period, sides, margin, left)
+        flowed.draws[name, value].add_losses(
+            day, abs(float((expected - took).sum())), abs(float((base - took).sum())), at.size
+        )
+        if value is not None and ahead.any():
+            flowed.draws[COACHED[name], value].add_losses(
+                day, abs(float((expected - took)[ahead].sum())), abs(float((alone - took)[ahead].sum())),
+                int(ahead.sum()),
+            )  # fmt: skip
+        if value is not None:
+            continue
+        bands = one.pace_margins
+        if name == REST:
+            quarter = quarter_of(int(period[0]))
+            if period[0] in EARLY_QUARTERS:
+                shown = [(quarter, np.ones(at.size, dtype=bool))]
+            else:
+                held = np.clip(margin, bands[0, 0], bands[-1, 1])
+                shown = [(f"{quarter}, {words}", mine) for words, mine in _within(held, bands)]
+        else:
+            shown = _within(margin, bands)
+        for words, mine in shown:
+            if mine.any():
+                kept = flowed.by[name, words]
+                kept.rows += int(mine.sum())
+                kept.players += float(expected[mine].sum())
+                kept.league += float(base[mine].sum())
+                kept.happened += float(took[mine].sum())  # type: ignore[assignment]
+
+
+def score_twos(flowed: Flowed, day: date, rows: Standing, given: Known4, past: np.ndarray) -> None:
     """Score whether each possession that could have gone for two did. ``past`` is how often the
     league's chances of each start run past each tenth of a second."""
     league = given.tactics[None]
@@ -257,7 +308,7 @@ def score_twos(
         if value is not None:
             both = [losses_of(chance_given(each, went)) for each in (does, alone)]
             add_rows(flowed.draws[COACHED[TWO], value], day, np.column_stack(both), at.size)
-        if value == own:
+        if value is None:
             edges = one.two_for_one_left
             for low, high in zip(edges, (*edges[1:], np.inf), strict=True):
                 mine = (left >= low) & (left < high)
@@ -351,7 +402,7 @@ def walk_late_game(
                 flowed.without_numbers += 1
                 continue
             score_fouls(flowed, game_date, rows, fouling, one, settings.own)
-            score_pace(flowed, game_date, rows, one, settings.own)
-            score_twos(flowed, game_date, rows, one, past[season], settings.own)
+            score_pace(flowed, game_date, rows, one)
+            score_twos(flowed, game_date, rows, one, past[season])
             score_ends(flowed, game_date, rows, one)
     return flowed

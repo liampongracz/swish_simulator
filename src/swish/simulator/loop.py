@@ -478,10 +478,10 @@ class _Block:
         players' own rates, by the reconciliation's scale for the team with the ball, the game's
         pace drawn for it, garbage time's pace where both benches are emptied, and the pace of the
         two teams and of the five with the ball. At stage 3 that last pace is the one for how the
-        chance started (``_by_start``), and the first chances of the late game take longer for a team
-        that leads and less for one behind (E7)."""
+        chance started (``_by_start``), and a possession's first chance is moved by the quarter and,
+        late in the game, by the margin (E7)."""
         players, flowing = self.players, self.later.flow
-        slower = self._late_pace(games)
+        slower = self._game_pace(games)
         if flowing is not None:
             seconds = self._by_start(games, drawn, flowing, slower)
         else:
@@ -534,17 +534,16 @@ class _Block:
                 more[rows] = lineup_pace.more_seconds(players.paced, players.team_ids[side], five)
         return more
 
-    def _late_pace(self, games: np.ndarray) -> np.ndarray | None:
-        """What the late game's pace (E7) multiplies the length of the chance starting in each of
-        ``games`` by, or None where it is on in none: a possession's first chances in the last five
-        minutes of the fourth quarter and of overtime, but not in garbage time, whose pace is its
-        own."""
+    def _game_pace(self, games: np.ndarray) -> np.ndarray | None:
+        """What the quarter and the late game's margin (E7) multiply the length of the chance starting in
+        each of ``games`` by, or None where the late game is off. It moves a possession's first
+        chance only, and none in garbage time, whose pace is its own."""
         late = self.later.late
-        if late is None or self.period < QUARTERS:
+        if late is None:
             return None
         offense = self.ball[games]
         margin = self.score[games, offense] - self.score[games, 1 - offense]
-        times = late_game.pace(late, offense, margin, self.horn - self.starts[games])
+        times = late_game.pace(late, self.period, offense, margin, self.horn - self.starts[games])
         found: np.ndarray = np.where(self.fresh[games] & ~self._garbage_time(games), times, 1.0)
         return found
 
@@ -558,8 +557,8 @@ class _Block:
         clock it ends in is read off this length, so the two always agree. Both are in the league's own
         seconds, which the features count bands and transition in. The scale that fits the league's
         chances to a quarter comes last: on 2024-25 it is 1.09, and read off the scaled length a
-        chance of 19 seconds would count as late in the clock. ``slower`` is the late game's pace,
-        which the average is multiplied by."""
+        chance of 19 seconds would count as late in the clock. ``slower`` is E7's pace, which the
+        average is multiplied by."""
         halves = self.halves
         assert halves is not None
         offense, began, running = self.ball[games], self.began[games], self.running[games]
@@ -654,7 +653,8 @@ class _Block:
         left = self.horn - self.starts[going]
         share = late_game.goes_for_two(late, offense, left)
         # The league's own seconds a chance may take, before the scale and the night's paces multiply them.
-        within = (left - late.taken_left) / (self._night_paces(going, offense) * self.rates.scale)
+        paces = self._night_paces(going, offense) * late.quarter_pace[self.period - 1]
+        within = (left - late.taken_left) / (paces * self.rates.scale)
         by_start = self.rates.lengths_below_by_start
         below = by_start if by_start is not None else self.rates.lengths_below[None]
 

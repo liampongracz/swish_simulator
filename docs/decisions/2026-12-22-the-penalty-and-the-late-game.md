@@ -6,6 +6,8 @@ tactics (E7), which are fouls on purpose, the pace of the last five minutes and 
 features give is in [the penalty](2026-12-15-the-penalty.md) and
 [late-game tactics](2026-12-15-late-game-tactics.md).
 
+Both are kept, with the league's tables alone: what a coach does beyond them told the simulator nothing.
+
 The draws are in `swish.models.penalty` and `swish.models.late_game`, the state they read and the
 draws themselves in `swish.simulator.loop`, and the scoring in `swish.backtest.penalty` and
 `swish.backtest.late_game`. The two are layers a run can switch off: `penalty` and `late_game`.
@@ -28,7 +30,7 @@ draws themselves in `swish.simulator.loop`, and the scoring in `swish.backtest.p
 ## Fouls on purpose
 
 - **They are drawn before anything else of a chance**, as it begins, in the last two minutes of the
-  fourth quarter and of an overtime, by the margin, the seconds left and the defense's coach. One comes
+  fourth quarter and of an overtime, by the margin and the seconds left. One comes
   1.6 to 2.5 seconds in, as the league's do, and ends the chance or stops it.
 - **In the penalty it is two free throws. With a foul to give the offense keeps the ball**, and the
   defense, now in the penalty, does it again as often as the league's do: about 3 times in 4 with under
@@ -58,11 +60,23 @@ otherwise, since only the late game draws the fouls the rows leave out.
 ## The clock
 
 - **The pace of the last five minutes multiplies a first chance's seconds** by the league's number for the
-  margin, for a team ahead, tied or behind, and by the coach's own ratio while his team is ahead. It is
-  on only with more than a shot clock left, where H7 hasn't taken over.
+  margin, for a team ahead, tied or behind. It is on only with more than a shot clock left, where H7
+  hasn't taken over.
+- **Every other quarter has its pace too**, the fourth before its last five minutes by the same margins.
+  The first version of this step had the last five minutes only. In 100 games of 2024-25 it played the
+  fourth quarter of a close game with 50.0 possessions where the league has 47.9, and gave it 2.4 points
+  too many, with the points for each possession right. There were two reasons:
+  - Teams slow down as the fourth quarter begins. Over 2022-23 to 2024-25 a first chance took 13.7
+    seconds in its first seven minutes and 12.9 in the first three quarters. No feature had that.
+  - The late paces were too low. E7 compared a late chance with the usual one, and took the usual one to
+    be half a second longer than it is: the feed's clock is in whole seconds until a period's last minute,
+    and each length had been moved to the middle of its second.
+- **All of these paces are over the same usual lengths**, those of every first chance of the season with
+  more than a shot clock left, which are the lengths the loop draws from. So they come to 1 between them,
+  and a game keeps its possessions while its quarters share them out as the league's do.
 - **A two-for-one moves the length a possession draws and draws nothing new.** The league's lengths are
   split at the last second that leaves 26 on the clock, and the number the length is drawn by is moved so
-  that the league's share, times the coach's ratio, falls before it. A possession that goes for two is
+  that the league's share falls before it. A possession that goes for two is
   therefore as long as one that would have been over in time anyway, and in transition as often.
 - **Garbage time has none of it.** With both benches in, the game state's pace and makes (H1) are the
   ones that count, and nobody fouls on purpose.
@@ -85,8 +99,8 @@ scored with the part and without it.
   against stage 2's fouls by the players, the teams and the crew.
 - **Fouls on purpose** by the same log loss, over the spots a defense may foul in, against the penalty
   alone.
-- **The pace** by each team's average seconds over the game's late first chances, against the two teams'
-  usual for the same starts.
+- **The pace** by the seconds each team's first chances of the last five minutes took, and those of each
+  quarter before then, against the usual for the same starts at the two teams' pace.
 - **Two-for-ones** by whether the first chance left 26 seconds or more, against how often the league's
   lengths would.
 - **The margin at the end** by whether the horn, a heave or a play ended each chance, against every
@@ -95,6 +109,23 @@ scored with the part and without it.
   against the table alone.
 - **A part is kept** where it is better in 95% of 2,000 resamples of the dates and in two seasons of the
   three. Of the values of k that can't be told apart, the larger is taken.
+
+## The coach's own ratio
+
+E7 has a ratio for each team: how much more than the league its coach fouls on purpose, milks the clock
+or goes for two. Over the 3,690 games it was better than the league's table alone in this share of
+resamples, where 95% is asked:
+
+| k | Fouls on purpose | The pace of a team ahead | Two-for-ones |
+| --- | --- | --- | --- |
+| 3 | 8.2% | 0.1% | 19.1% |
+| 5 | 22.2% | 0.4% | 30.5% |
+| 10 | 57.7% | 0.7% | 52.8% |
+| 20 | 89.2% | 1.7% | 77.0% |
+
+The more it is pulled toward the league the better it does, and for the pace it was worse in every
+season at every k. So `coach_weight`, how much of the ratios the draws use, is 0. The feature still gives
+them, and the backtest scores them whole.
 
 ## What is watched
 

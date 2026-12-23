@@ -632,9 +632,43 @@ def test_garbage_time_is_no_late_game_pace(paths: Paths) -> None:
     assert table.pace_margins[-1] == (9, 19) and table.pace_margins[0] == (-19, -9)
     widest = len(table.pace_margins) - 1
     assert table.pace_chances[widest] == 5
-    # The five chances of the close game, 20 seconds against 14.5, pulled by ten usual chances.
-    expected = (5 * 20.0 + 10 * 14.0) / (5 * 14.5 + 10 * 14.0)
+    # A chance usually takes what all thirty do, and the five of the close game are pulled toward that by
+    # ten usual chances.
+    usual = (5 * 20.0 + 5 * 8.0 + 20 * 14.0) / 30
+    assert table.usual_seconds == {"made_shot": pytest.approx(usual, abs=1e-6)}
+    expected = (5 * 20.0 + 10 * 14.0) / (5 * usual + 10 * 14.0)
     assert table.pace[widest] == pytest.approx(expected, abs=1e-6)
+
+
+def test_every_quarters_pace_is_against_the_whole_games(paths: Paths) -> None:
+    game = Played(paths, "0022500501", date(2026, 1, 6), NUGGETS, LAKERS)
+    # How many chances of each quarter, their seconds, and the seconds from the tip they began at.
+    many = 200
+    for period, start, seconds, margin in (
+        (1, 100.0, 12.0, 5), (2, 800.0, 13.0, -5), (3, 1600.0, 14.0, 0), (4, 2200.0, 15.4, 30),
+        (4, 2700.0, 17.0, 5),
+    ):  # fmt: skip
+        game.add(LAKERS, many, start_seconds=start, seconds=seconds, start_margin=margin, period=period,
+                 zone="midrange")  # fmt: skip
+    # One that began within a shot clock of the end of its quarter is in none of them.
+    game.add(LAKERS, many, start_seconds=700.0, seconds=3.0, zone="midrange")
+    table = build(paths, E7={"k": BARELY}).table("E7", LateGame)
+    assert table is not None
+    usual = (12.0 + 13.0 + 14.0 + 15.4 + 17.0) / 5
+    assert table.usual_seconds["made_shot"] == pytest.approx(usual, abs=1e-6)
+
+    def pulled(seconds: float) -> float:
+        return (many * seconds + 10 * 14.0) / (many * usual + 10 * 14.0)
+
+    assert table.quarter_pace == pytest.approx([pulled(one) for one in (12.0, 13.0, 14.0)], abs=1e-6)
+    assert table.quarter_chances == (many,) * 3
+    # Up by thirty with eleven minutes left is no garbage time yet, and is in the widest band.
+    assert table.fourth_pace[-1] == pytest.approx(pulled(15.4), abs=1e-6)
+    assert table.fourth_chances == (0, 0, 0, 0, 0, 0, many)
+    assert table.pace[table.pace_margins.index((4, 8))] == pytest.approx(pulled(17.0), abs=1e-6)
+    # Between them they leave the game as long as it was, but for the pull.
+    paces = [*table.quarter_pace, table.fourth_pace[-1], table.pace[table.pace_margins.index((4, 8))]]
+    assert sum(paces) / 5 == pytest.approx(1.0, abs=1e-3)
 
 
 def test_a_team_that_shoots_early_with_40_seconds_left_goes_for_two(paths: Paths) -> None:

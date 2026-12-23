@@ -4,7 +4,9 @@ Decided 2026-12-15, while building step 3.3: what a team does late in a game or 
 players' rates don't say, as the league does it and as tonight's coach does it more or less. The
 code is in `swish.features.late_game`, with its statements in `swish.features.queries`.
 
-**Nothing here has been run on real seasons yet.** E7 is a candidate and its k is a starting value.
+**Since scored and kept, without the coach's ratios**: see
+[the penalty and the late game in the loop](2026-12-22-the-penalty-and-the-late-game.md). What follows is
+as it was built, and versions 2 and 3 are at the end.
 
 ## What is built
 
@@ -81,3 +83,13 @@ comes and how often a defense whose foul gave no free throws fouls again, both b
 how often a chance that wasn't fouled within 6 seconds has a foul not on a shot later, by the margin and
 the seconds left. Each cell is pulled toward the average of its row by 20 chances, as the table's others
 are. The shares and ratios of version 1 are unchanged.
+
+## Version 3
+
+Scored the next day, the late paces came out 5% too quick at every margin, and the fourth quarter as a
+whole too fast. Version 1 had measured a usual chance as half a second longer than it is, by taking the
+middle of each whole second when the feed's clock is in whole seconds, and had left out the chances that
+began in a period's last minute. Now every pace is over the lengths of all the season's first chances with
+more than a shot clock left, to the tenth of a second, each season against its own. The table has a pace
+for each of the first three quarters and, by the margin, for the fourth before its last five minutes. With
+the ratios comes `coach_weight`, how much of them the possession model uses, which is 0.

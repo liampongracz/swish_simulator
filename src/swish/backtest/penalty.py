@@ -15,7 +15,12 @@ docs/decisions/2026-12-22-the-penalty-and-the-late-game.md.
 - ``FOUL``, whether a chance had one at all, and ``LINE``, whether one that did ended at the line:
   the two that ``PENALTY`` is made of.
 
-What was expected and what happened are counted by the standing and by the quarter. A heave and garbage
+What was expected and what happened are counted by the standing and by the quarter. The league's rates of
+a period's last two minutes hold the fouls on purpose of the ends of games, so by themselves they
+expect too many free throws in the first three quarters and too few in the fourth. ``REST`` counts the
+free throws by the quarter again as the simulator has them with the late game (E7) drawn too: the
+rates of the rest of a period in every last two minutes, and the spots a defense may foul on purpose in
+left out, which ``swish.backtest.late_game`` scores. A heave and garbage
 time are left out, as H3 leaves them out. H3's k is scored under each value of it.
 """
 
@@ -44,6 +49,7 @@ from swish.backtest.flow import (
 from swish.common import FeaturesSettings
 from swish.features import Context, Registry, context_from, read_registry
 from swish.features.known import Known
+from swish.features.late_game import FOUL_MARGINS, FOUL_SECONDS
 from swish.features.offense import garbage_time_rule
 from swish.models import other_fouls, penalty, referees, team_fouls
 from swish.models.flow import START_TYPES
@@ -55,6 +61,7 @@ from swish.simulator.rotation import AWAY, HOME, QUARTERS, Roster
 FOUL, LINE = "a foul not on a shot", "at the line after one"
 PENALTY, FREE_THROWS = "the penalty", "free throws from one, by the quarter"
 SCORED = (FOUL, LINE, PENALTY, FREE_THROWS)
+REST = "the same with the late game drawn apart"
 # What stage 2 draws such a foul from: the players' rates (C6, D7), the team's (E5) and the crew's (G5).
 STAGE_2 = ("C6", "D7", "E5", "G5")
 STAGE = 3
@@ -230,6 +237,7 @@ def score_penalty(
                 kept.league += expected[1]
                 kept.happened += int(taken)
     if own:
+        _count_the_rest(flowed, rows, fouling, given, at)
         late = rows.left[at] <= given.late_seconds
         for is_late in (False, True):
             for to_give in range(penalty.MOST_TO_GIVE + 1):
@@ -240,6 +248,28 @@ def score_penalty(
                     if (mine & fouled).any():
                         mine = mine & fouled
                         expect(flowed, LINE, shown, line[mine], flat[mine], sent[mine])
+
+
+def _count_the_rest(
+    flowed: Flowed, rows: Standing, fouling: Fouling, given: Standings, at: np.ndarray
+) -> None:
+    """Count the free throws by the quarter as the simulator has them with the late game on."""
+    margin = rows.margin[at]
+    chased = np.any([(margin >= low) & (margin <= high) for low, high in FOUL_MARGINS], axis=0)
+    chased &= (rows.period[at] >= QUARTERS) & (rows.left[at] <= FOUL_SECONDS)
+    at = at[~chased]
+    _, more, line = standing_of(given, rows, at, apart=True)
+    moved, usual = fouling.chances(rows, at, more) * line, fouling.chances(rows, at) * fouling.line
+    quarters = np.minimum(rows.period[at], QUARTERS)
+    for side in (HOME, AWAY):
+        for quarter in range(1, QUARTERS + 1):
+            mine = (rows.offense[at] == side) & (quarters == quarter)
+            if mine.any():
+                kept = flowed.by[REST, quarter_of(quarter)]
+                kept.rows += 1
+                kept.players += PENALTY_FREE_THROWS * float(moved[mine].sum())
+                kept.league += PENALTY_FREE_THROWS * float(usual[mine].sum())
+                kept.happened += int(rows.shots[at][mine].sum())
 
 
 @dataclass(frozen=True)

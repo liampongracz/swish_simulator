@@ -2,6 +2,7 @@
 on purpose, the clock late in a game and two-for-ones. The rare states are set up by hand."""
 
 from collections.abc import Callable, Collection
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -260,7 +261,7 @@ def test_nobody_fouls_on_purpose_or_milks_the_clock_with_both_benches_in() -> No
         assert block.on_purpose.any() != garbage
         block, every = put(only(LATE_GAME), period=4, left=200.0, margin=3, games=500)
         block.emptied[:] = garbage
-        pace = block._late_pace(every)
+        pace = block._game_pace(every)
         assert pace is not None and np.allclose(pace, 1.0 if garbage else 1.15)
 
 
@@ -344,6 +345,48 @@ def test_a_team_ahead_takes_longer_late_and_one_behind_less() -> None:
             took[name] = float((block.ends - block.starts).mean())
         assert took["ahead"] / took["before"] == pytest.approx(1.15, abs=0.02), layers
         assert took["behind"] / took["before"] == pytest.approx(0.9, abs=0.02), layers
+
+
+def test_each_quarters_first_chances_take_what_the_league_has_them_take() -> None:
+    for layers in ((LATE_GAME,), (FLOW, LATE_GAME)):
+        given = only(*layers)
+        assert given.late is not None
+        slower = replace(
+            given.late, quarter_pace=np.array([0.9, 1.0, 1.1]), fourth_pace=np.array([1.0, 1.1, 1.2])
+        )
+        given = replace(given, late=slower)
+
+        def took(period: int, margin: int, *, fresh: bool = True, given: Stage3 = given) -> float:
+            block, every = put(given, period=period, left=500.0, margin=margin, games=20_000)
+            block.fresh[:] = fresh
+            block.begin(every)
+            return float((block.ends - block.starts).mean())
+
+        usual = took(2, 0)
+        # The margin matters in the fourth quarter alone, and a chance after the first is the league's.
+        for period, margin, times in ((1, 5, 0.9), (3, -5, 1.1), (4, -5, 1.0), (4, 0, 1.1), (4, 25, 1.2)):
+            assert took(period, margin) / usual == pytest.approx(times, abs=0.02), (layers, period, margin)
+        assert took(1, 0, fresh=False) / usual == pytest.approx(1.0, abs=0.02), layers
+
+
+def test_quarters_of_their_own_pace_leave_a_game_as_many_possessions() -> None:
+    given = only(LATE_GAME)
+    assert given.late is not None
+    even = replace(
+        given.late, fouled=np.zeros_like(given.late.fouled), pace=np.ones(3), milk=np.ones(2),
+        two_for_one=np.full_like(given.late.two_for_one, 0.5), twos=np.ones(2),
+    )  # fmt: skip
+    slower = replace(
+        even, quarter_pace=np.array([0.95, 0.98, 1.0]), fourth_pace=np.full(3, 1.07), pace=np.full(3, 1.07)
+    )
+    held = []
+    for late in (even, slower):
+        sims = played(1500, later=replace(given, late=late))
+        assert sims.possessions is not None
+        held.append(sims.possessions.sum(axis=1).mean(axis=0)[:4])
+    before, after = held
+    assert (np.diff(after) < 0).all() and after[3] / before[3] == pytest.approx(1 / 1.06, abs=0.015)
+    assert after.sum() / before.sum() == pytest.approx(1.0, abs=0.006)
 
 
 @pytest.mark.parametrize("began", [MADE, BOARD], ids=["made shot", "rebound"])

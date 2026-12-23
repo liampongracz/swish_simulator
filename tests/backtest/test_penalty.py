@@ -21,6 +21,7 @@ from swish.backtest.penalty import (
     of_three,
     penalty_settings,
     quarter_of,
+    score_penalty,
     standing_of,
     walk_penalty,
 )
@@ -47,7 +48,7 @@ from tests.simulator.helpers import (
 
 GAMES = 32
 FIRST, LAST = date(2025, 10, 27), date(2025, 10, 28)
-SETTINGS = penalty_settings(repo_registry(), (200.0,))
+SETTINGS = penalty_settings(repo_registry(), (500.0,))
 OWN = SETTINGS.own
 
 
@@ -90,7 +91,7 @@ def test_the_standing_beats_one_share_for_every_foul(walked: Flowed) -> None:
     assert (walked.games, walked.dates) == (8, 2)
     assert (walked.without_numbers, walked.without_chances, walked.short_handed) == (0, 0, 0)
     for name in scored.SCORED:
-        assert {value for which, value in walked.draws if which == name} == {200.0, OWN}
+        assert {value for which, value in walked.draws if which == name} == {500.0, OWN}
     # In the made-up season every foul in the penalty gives free throws and no other does.
     for name in (LINE, PENALTY, FREE_THROWS):
         compared = walked.draws[name, OWN].compared()
@@ -172,6 +173,33 @@ def test_a_chance_is_scored_by_the_standing_it_began_with() -> None:
     assert three == pytest.approx([1 - chances[0], 0.25 * chances[1], 0.75 * chances[2], 1 - chances[3]])
 
 
+def test_the_free_throws_are_counted_again_as_the_late_game_leaves_them() -> None:
+    context = stage_2_context(*PENALTY_VALUES, *fouls_of())
+    late = {"end": "free_throws", "during": 1, "first": 5.0, "fta": 2}
+    rows, roster = laid_standings(
+        [
+            a_row(1, 100.0, LAKERS, fouls=5, late=2, **late),  # type: ignore[arg-type]
+            a_row(4, 400.0, LAKERS, fouls=5, **late),  # type: ignore[arg-type]
+            # Up by three with a minute left a team may be fouled on purpose, which is the late game's.
+            a_row(4, 60.0, LAKERS, fouls=5, late=2, **late),  # type: ignore[arg-type]
+        ],
+        NUGGETS, LAKERS,
+    )  # fmt: skip
+    given, fouling = penalty.standings_of(context), fouling_of(context, roster)
+    assert given is not None and fouling is not None
+    flowed = Flowed("pre_tip")
+    score_penalty(flowed, FIRST, rows, fouling, given, 500.0, True)
+    whole = {quarter: flowed.by[FREE_THROWS, quarter_of(quarter)] for quarter in (1, 4)}
+    rest = {quarter: flowed.by[scored.REST, quarter_of(quarter)] for quarter in (1, 4)}
+    assert [one.happened for one in whole.values()] == [2, 4]
+    assert [one.happened for one in rest.values()] == [2, 2]
+    # In the first quarter's last two minutes a foul is as likely as in the rest of a period in the penalty.
+    _, more, line = standing_of(given, rows, np.array([0]), apart=True)
+    expected = 2 * fouling.chances(rows, np.array([0]), more) * line
+    assert rest[1].players == pytest.approx(float(expected[0]))
+    assert rest[4].league == pytest.approx(whole[4].league / 2)
+
+
 def test_the_season_held_back_is_refused(paths: Paths) -> None:
     with visit(paths) as db, pytest.raises(BacktestError, match="held back"):
         walk_penalty(db, FIRST, LAST, "pre_tip", SETTINGS)
@@ -185,4 +213,4 @@ def test_the_penalty_command_gives_each_score(paths: Paths) -> None:
     heads = [line for line in lines if "lower is better" in line]
     assert len(heads) == len(scored.SCORED) and all("at stage 2" in line for line in heads)
     assert heads[-1].startswith("Free throws from one") and "Absolute error in free throws" in heads[-1]
-    assert sum("with k 500*" in line for line in lines) == len(heads)
+    assert sum(f"with k {OWN:g}*" in line for line in lines) == len(heads)

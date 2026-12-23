@@ -17,13 +17,17 @@ it is:
 - ``more_fouls``: what is added to the log odds of a foul not on a shot in the other chances of the same
   spots. A defense that chases the ball first fouls on purpose too, later in the chance, and there
   such fouls are far more frequent than in the rest of a period.
-- ``pace``: what the length of a first chance is multiplied by in the last five minutes of the same
-  periods, by the same margin: longer for a team that leads and shorter for one that trails. The
-  team with the ball adds its own ratio while it leads, which is what a coach chooses.
+- ``pace``: what the length of a first chance is multiplied by. In the last five minutes of the same
+  periods it goes by the same margin, longer for a team that leads and shorter for one that trails,
+  and the team with the ball adds its own ratio while it leads, which is what a coach chooses. Before
+  then it is the league's for the quarter: teams slow down as the fourth begins.
 - ``goes_for_two``: the chance that a possession which begins with 28 to 48 seconds left in one of the
   first three quarters ends its first chance with 26 or more left, so that the other team can't hold
   the ball to the horn. ``aimed`` moves the number a chance's length is drawn by, so that this share
   of chances is over by then and the others aren't.
+
+``coach_weight`` is how much of a team's own ratios is used, E7's number. On the seasons they were
+scored over they told the simulator nothing the league's tables didn't, so it is 0.
 
 Garbage time is the game state's (H1), whose pace and makes take the place of all of this. The tables
 stop at the margins of the design's rule for it, and the caller leaves out a game whose benches are
@@ -36,7 +40,15 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from swish.features import Context
-from swish.features.late_game import FOULS, MILK, SHOT_CLOCK, TWO_FOR_ONE, TWO_FOR_ONE_TO
+from swish.features.late_game import (
+    COACH_WEIGHT,
+    EARLY_QUARTERS,
+    FOULS,
+    MILK,
+    SHOT_CLOCK,
+    TWO_FOR_ONE,
+    TWO_FOR_ONE_TO,
+)
 from swish.features.late_game import LateGame as LateGameTable
 
 __all__ = [
@@ -61,9 +73,9 @@ _SUREST = 0.98
 class LateGame:
     """``LateGame`` of the features laid out as the draws read it, for the two teams of ``team_ids``.
     ``fouled`` and ``later`` are by band of margins and band of the seconds left, ``foul_after`` and
-    ``again`` by the second alone, ``pace`` by band of margins and ``two_for_one`` by band of the
-    seconds left. ``fouls``, ``milk`` and ``twos`` are each team's ratios, in the order of
-    ``team_ids``."""
+    ``again`` by the second alone, ``pace`` and ``fourth_pace`` by band of margins, ``quarter_pace`` by
+    quarter and ``two_for_one`` by band of the seconds left. ``fouls``, ``milk`` and ``twos`` are each
+    team's ratios, in the order of ``team_ids``."""
 
     team_ids: tuple[int, ...]
     foul_seconds: float
@@ -77,6 +89,8 @@ class LateGame:
     late_seconds: float
     pace_margins: np.ndarray
     pace: np.ndarray
+    fourth_pace: np.ndarray
+    quarter_pace: np.ndarray
     two_for_one_left: np.ndarray
     taken_left: float
     two_for_one: np.ndarray
@@ -85,9 +99,12 @@ class LateGame:
     twos: np.ndarray
 
 
-def late_game_of(context: Context, team_ids: Sequence[int]) -> LateGame | None:
+def late_game_of(
+    context: Context, team_ids: Sequence[int], coach_weight: float | None = None
+) -> LateGame | None:
     """What a context has of its teams' late game. None where it has none: one built for an earlier
-    stage, or for a game before the league has played a late one."""
+    stage, or for a game before the league has played a late one. ``coach_weight`` is how much of the
+    teams' own ratios is used, the context's where it isn't given."""
     table = context.table("E7", LateGameTable)
     if table is None:
         return None
@@ -97,8 +114,13 @@ def late_game_of(context: Context, team_ids: Sequence[int]) -> LateGame | None:
         if value.team_id is not None and value.number is not None
     }
 
+    weight = context.number("E7", COACH_WEIGHT) if coach_weight is None else coach_weight
+    weight = 1.0 if weight is None else weight
+
     def ratio(kind: str) -> np.ndarray:
-        return np.array([ratios.get((f"{kind}_ratio", team), 1.0) for team in team_ids])
+        his = np.array([ratios.get((f"{kind}_ratio", team), 1.0) for team in team_ids])
+        found: np.ndarray = 1 + weight * (his - 1)
+        return found
 
     return LateGame(
         tuple(team_ids),
@@ -113,6 +135,8 @@ def late_game_of(context: Context, team_ids: Sequence[int]) -> LateGame | None:
         table.late_seconds,
         np.array(table.pace_margins),
         np.array(table.pace),
+        np.array(table.fourth_pace),
+        np.array(table.quarter_pace),
         np.array(table.two_for_one_left),
         table.taken_left,
         np.array(table.two_for_one),
@@ -183,14 +207,19 @@ def more_fouls(
     return np.where(there, moved, 0.0), there
 
 
-def pace(given: LateGame, side: np.ndarray, margin: np.ndarray, left: np.ndarray) -> np.ndarray:
-    """What the length of each first chance of the fourth quarter or an overtime is multiplied by.
-    ``side`` is the team with the ball. 1 before the last five minutes, within the last shot clock,
-    and at a margin of garbage time."""
+def pace(
+    given: LateGame, period: int | np.ndarray, side: np.ndarray, margin: np.ndarray, left: np.ndarray
+) -> np.ndarray:
+    """What the length of each first chance of ``period`` is multiplied by. ``side`` is the team with the
+    ball. 1 within the last shot clock, and in the last five minutes at a margin of garbage time."""
     band, there = _margin(margin, given.pace_margins)
-    times = given.pace[band] * np.where(margin > 0, given.milk[side], 1.0)
-    late = (left <= given.late_seconds) & (left > SHOT_CLOCK)
-    found: np.ndarray = np.where(there & late, times, 1.0)
+    late = np.where(there, given.pace[band] * np.where(margin > 0, given.milk[side], 1.0), 1.0)
+    # Before then the bands at either end have every wider margin too.
+    band = np.where(there, band, np.where(margin > 0, len(given.pace_margins) - 1, 0))
+    fourth = np.where(left <= given.late_seconds, late, given.fourth_pace[band])
+    early = given.quarter_pace[np.minimum(period, EARLY_QUARTERS[-1]) - 1]
+    times = np.where(np.greater(period, EARLY_QUARTERS[-1]), fourth, early)
+    found: np.ndarray = np.where(left > SHOT_CLOCK, times, 1.0)
     return found
 
 

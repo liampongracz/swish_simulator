@@ -15,7 +15,9 @@ from swish.backtest.late_game import (
     ENDS,
     FOULS,
     JUDGED,
+    OF_THE_LEAGUE,
     PACE,
+    REST,
     SCORED,
     TWO,
     Known4,
@@ -77,7 +79,7 @@ def test_every_part_is_scored_with_the_league_and_with_the_coach(walked: Flowed)
     assert (walked.games, walked.dates) == (8, 2)
     assert (walked.without_numbers, walked.without_chances) == (0, 0)
     for name in JUDGED:
-        expected = {None} if name == ENDS else {None, 20.0, OWN}
+        expected = {None} if name in OF_THE_LEAGUE else {None, 20.0, OWN}
         assert {value for which, value in walked.draws if which == name} == expected, name
     for name in COACHED.values():
         assert {value for which, value in walked.draws if which == name} == {20.0, OWN}, name
@@ -99,8 +101,9 @@ def rows_of(*rows: tuple[object, ...]) -> tuple[Standing, Known4]:
     tactics = late_game.late_game_of(CONTEXT, (NUGGETS, LAKERS))
     assert standings is not None and flowing is not None and ends is not None and tactics is not None
     return laid, Known4(
-        CONTEXT, standings, flowing, ends, {None: late_game.of_the_league(tactics), 5.0: tactics}
-    )
+        CONTEXT, standings, flowing, ends, {None: late_game.of_the_league(tactics), 5.0: tactics},
+        dict.fromkeys(START_TYPES, 14.0),
+    )  # fmt: skip
 
 
 def loss(chance: float) -> float:
@@ -141,20 +144,23 @@ def test_a_foul_on_purpose_is_expected_by_the_margin_the_standing_and_the_coach(
     assert coached.league[DAY] == pytest.approx(loss(0.6) + loss(0.4) + loss(0.6), abs=1e-3)
     shown = flowed.by[COACHED[FOULS], "ahead by 1 to 6, from 0 left"]
     assert (shown.rows, shown.happened) == (3, 2) and shown.players == pytest.approx(0.72 * 2 + 0.6)
+    # The tables of the parts themselves are the league's alone.
+    alone = flowed.by[FOULS, "ahead by 1 to 6, from 0 left"]
+    assert alone.rows == 3 and alone.players == pytest.approx(3 * (0.6 + 0.4 * 0.2), abs=1e-3)
 
 
 def test_the_pace_of_the_last_five_minutes_is_expected_by_the_margin_and_the_coach() -> None:
     rows, given = rows_of(
         a_row(4, 200.0, LAKERS, fouls=0),
         a_row(4, 100.0, LAKERS, fouls=0),
-        # Not before the last five minutes, and not one fouled at once.
-        a_row(4, 400.0, LAKERS, fouls=0),
+        # Not one fouled at once, or within a shot clock of the horn.
         a_row(4, 100.0, LAKERS, fouls=0, during=1, first=2.0),
+        a_row(4, 20.0, LAKERS, fouls=0),
     )
     flowed = Flowed("pre_tip")
-    score_pace(flowed, DAY, rows, given, 5.0)
-    usual = flow.first_chance_seconds(given.flow, LAKERS, NUGGETS, "made_shot")
-    assert usual is not None
+    score_pace(flowed, DAY, rows, given)
+    # The seconds the simulator draws from, at the two teams' pace.
+    usual = 14.0 * flow.length_scale(given.flow, LAKERS, NUGGETS, "made_shot")
     draw = flowed.draws[PACE, None]
     # Each took ten seconds. A team ahead takes 1.15 times the usual, and the Lakers 1.05 times that.
     assert draw.rows[DAY] == 2
@@ -162,6 +168,32 @@ def test_the_pace_of_the_last_five_minutes_is_expected_by_the_margin_and_the_coa
     assert draw.players[DAY] == pytest.approx(2 * abs(1.15 * usual - 10))
     assert flowed.draws[COACHED[PACE], 5.0].players[DAY] == pytest.approx(2 * abs(1.05 * 1.15 * usual - 10))
     assert flowed.by[PACE, "ahead by 1 to 20"].happened == pytest.approx(20.0)
+    assert not [name for name, _ in flowed.draws if name == REST]
+
+
+def test_the_pace_of_the_rest_of_the_game_is_expected_by_the_quarter() -> None:
+    rows, given = rows_of(
+        a_row(1, 400.0, NUGGETS, fouls=0),
+        a_row(1, 100.0, NUGGETS, fouls=0),
+        a_row(1, 20.0, NUGGETS, fouls=0),
+        # Up by three, before the last five minutes.
+        a_row(4, 400.0, NUGGETS, fouls=0),
+    )
+    slower = replace(
+        given.tactics[None],
+        quarter_pace=np.array([0.95, 1.0, 1.0]), fourth_pace=np.array([1.0, 1.0, 1.1]),
+    )  # fmt: skip
+    flowed = Flowed("pre_tip")
+    score_pace(flowed, DAY, rows, replace(given, tactics={None: slower, 5.0: slower}))
+    usual = 14.0 * flow.length_scale(given.flow, NUGGETS, LAKERS, "made_shot")
+    assert usual > 14.5
+    draw = flowed.draws[REST, None]
+    assert draw.rows[DAY] == 3 and set(flowed.draws) == {(REST, None)}
+    assert draw.league[DAY] == pytest.approx(2 * abs(usual - 10) + abs(usual - 10))
+    assert draw.players[DAY] == pytest.approx(2 * abs(0.95 * usual - 10) + abs(1.1 * usual - 10))
+    assert flowed.by[REST, "first quarter"].rows == 2
+    shown = flowed.by[REST, "fourth and overtime quarter, ahead by 1 to 20"]
+    assert shown.rows == 1 and shown.happened == pytest.approx(10.0)
 
 
 def test_a_two_for_one_is_expected_by_the_coach_and_by_the_usual_lengths() -> None:
@@ -175,7 +207,7 @@ def test_a_two_for_one_is_expected_by_the_coach_and_by_the_usual_lengths() -> No
     past = np.ones((len(START_TYPES), 241))
     past[:, 130:] = 0.0
     flowed = Flowed("pre_tip")
-    score_twos(flowed, DAY, rows, given, past, 5.0)
+    score_twos(flowed, DAY, rows, given, past)
     draw = flowed.draws[TWO, 5.0]
     # The league goes for two half the time and Denver 0.7. The first did, with 30 left, and the
     # second, with 22, didn't.
