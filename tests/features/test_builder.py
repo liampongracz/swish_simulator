@@ -167,8 +167,9 @@ def test_a_context_for_a_stage_holds_the_features_that_have_entered_by_then(
     # and G7 enter at stage 2 and give their values for any game. B14 enters at stage 2 and gives
     # nothing before a stint is loaded. E9 is dropped. D8, E7, E8, F6, F7, H3, H6 and H7 enter at
     # stage 3, where H6 gives the league's numbers for the game, missing as they are, H7 the rule its
-    # heaves are under, F6 its slopes and F7 each team's possessions together. D8 gives its table
-    # alone for rosters with nobody on them, and E7, E8 and H3 nothing before a chance is loaded.
+    # heaves are under, F6 its slopes, F7 each team's possessions together and E8 the weight the makes
+    # have for what the teams add. D8 gives its table alone for rosters with nobody on them, and E7
+    # and H3 nothing before a chance is loaded.
     stage_3 = {"D8", "E7", "E8", "F6", "F7", "H3", "H6", "H7"}
     first = (
         set(repo_registry().features)
@@ -265,7 +266,7 @@ def test_a_context_for_a_stage_holds_the_features_that_have_entered_by_then(
         "B11",
         "H1",
     }
-    for stage, features in ((1, first), (2, second), (3, second | {"H9", "F6", "F7", "H6", "H7"})):
+    for stage, features in ((1, first), (2, second), (3, second | {"H9", "E8", "F6", "F7", "H6", "H7"})):
         context = build(paths, settings, stage=stage)
         assert {value.feature for value in context.values} == features and context.stage == stage
     with pytest.raises(FeatureError, match="There is no stage 4"):

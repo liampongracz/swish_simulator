@@ -15,7 +15,18 @@ from swish.common import FeaturesSettings, Paths
 from swish.db import visit
 from swish.features import Context, build_context, queries, read_registry
 from swish.features.familiarity import Familiarity, familiarity
-from swish.features.flow import EndOfPeriod, SecondChances, StartShifts
+from swish.features.fits import chance_of
+from swish.features.flow import (
+    ASSISTED,
+    TURNOVER,
+    EndOfPeriod,
+    FlowRows,
+    SecondChances,
+    StartShifts,
+    fit_shifts,
+    own_rates,
+    shift_rows,
+)
 from swish.features.late_game import LateGame
 from swish.features.matchups import Assignments, assignments, defender_shares, pooled, week_of
 from swish.features.penalty import Penalty, penalty_table, to_give
@@ -218,6 +229,38 @@ def test_transition_is_in_every_outcomes_own_rate_and_in_no_shift(paths: Paths) 
     assert table.transition["turnover"] == 0.0
 
 
+def test_the_players_own_rates_come_to_what_the_league_did() -> None:
+    # Five players make 200 shots after each start and are assisted on 3 in 10. A hundred make 10 and are
+    # assisted on 8 in 10, and turn it over twice as often. The start does nothing.
+    many = [(player, 200, 60, 40) for player in range(5)]
+    few = [(100 + player, 10, 8, 4) for player in range(100)]
+    starts = ("made_shot", "dead_ball")
+    rows = FlowRows(
+        tuple(
+            (2025, player, start, 1, False, made * 2, turnovers)
+            for player, made, _, turnovers in (*many, *few)
+            for start in starts
+        ),
+        tuple(
+            (2025, player, start, 1, False, "restricted_area", made * 2, made * 2, made, made, helped)
+            for player, made, helped, _ in (*many, *few)
+            for start in starts
+        ),
+    )
+    rates = own_rates(rows)
+    # Pulled toward the league's, the hundred's rates come down by far more than the five's go up. The
+    # rates are moved back to the 1,100 assists on 2,000 makes there were after each start.
+    given = sum(
+        made * chance_of(rates.assisted[2025, player, "restricted_area", False])
+        for player, made, _, _ in (*many, *few)
+    )
+    assert given == pytest.approx(1100, abs=1)
+    grouped = shift_rows(rows, rates, 2025)
+    for outcome in (TURNOVER, ASSISTED):
+        shifts = fit_shifts(grouped[outcome], rates.league[outcome], 100)
+        assert all(abs(shift) < 0.002 for shift in shifts.values()), outcome
+
+
 def test_a_later_chance_after_a_dead_ball_is_in_no_count_by_start(paths: Paths) -> None:
     game = Played(paths, "0022500501", date(2026, 1, 6), NUGGETS, LAKERS)
     # The Lakers kept the ball after free throws ten times: a dead ball, but the possession's second
@@ -310,6 +353,26 @@ def test_a_fouled_heave_is_a_heave_and_not_a_trip_to_the_line(paths: Paths) -> N
     assert band.chances == 4 and band.line == 0.0
     assert band.heave + band.horn + band.shot + band.turnover + band.line == pytest.approx(1.0, abs=1e-6)
     assert band.heave == pytest.approx(0.75, abs=1e-6)
+
+
+def test_the_seconds_left_are_used_up_to_the_start_of_the_next_chance(paths: Paths) -> None:
+    game = Played(paths, "0022500501", date(2026, 1, 6), NUGGETS, LAKERS)
+    # Twenty seconds left in the first quarter: 12 to a miss, whose rebound is a second and a half later.
+    game.add(LAKERS, start_seconds=700.0, seconds=12.0)
+    # Six and a half left, 5 of them to a make, and the last second and a half has no shot in it.
+    game.add(NUGGETS, start_seconds=713.5, seconds=5.0, end_type="made_fg")
+    game.add(LAKERS, player=None, start_seconds=718.5, seconds=1.5, end_type="period_end")
+    # In the second quarter nothing begins after a shot with 3 of 16 seconds left.
+    game.add(LAKERS, start_seconds=1424.0, seconds=13.0, period=2)
+    table = build(paths, H7={"k": BARELY}).table("H7", EndOfPeriod)
+    assert table is not None
+    under_2, _, _, from_6, _, from_13, from_18 = table.quarters
+    # 13.5 of 20 seconds are 0.675 of them and 5 of 6.5 are 0.77, each in its twentieth.
+    assert from_18.used.index(1.0) == 13 and from_6.used.index(1.0) == 15
+    assert from_13.used[-1] == 1.0
+    # The chance itself is the shorter one, and what the horn ends is in the horn's share alone.
+    assert from_18.seconds == 12.0 and under_2.horn == 1.0 and under_2.used == ()
+    assert all(len(one.used) in (0, 21) for one in (*table.quarters, *table.last))
 
 
 def test_a_game_before_the_change_reads_its_heaves_from_the_seasons_before_it(paths: Paths) -> None:

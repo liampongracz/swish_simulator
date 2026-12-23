@@ -24,7 +24,7 @@
 # only words does not. `swish features registry` shows the ID this file makes.
 
 # What changed from the registry before. It is written beside the feature set in model.feature_sets.
-description = "Step 2.6a added, at stage 2: other fouls drawn (C6), each player's fouls not on a shot drawn over his team's chances while he was on the floor, with the league's such fouls for each chance, the share of chances that end at the line with no shooting foul and the share that end with the offense's own foul. D7 gained its other half, the fouls not on a shot a player is charged with, which raised it to version 2, and then the share of a player's turnovers nobody stole that were his own offensive foul, which raises it to version 3. Step 2.6b's first part added, at stage 2: the game-to-game swing (C13), how far apart a player's nights are in usage and in accuracy beyond what chance alone produces, with the league's. Step 2.5's first part added, at stage 2: the usage sum (F1), what the sum of a five's usage strengths does to a player's shot zone, his makes and his turnovers for each 1 it is above the sum he usually plays in, and spacing (F2), each player's made threes for each attempt, what his four teammates' usually add up to, and what the spacing around him does to his shot zone and his makes. A switch added to C2, C4, C5, C8, C9, C10, D3, D4, D6 and D7, role_prior, off in each: with it on, the oldest layer of a player's rate is pulled toward what the players of his roles do in place of the league's rate. With it off every value is what it was, so no version is raised. Step 2.3b's first part added, at stage 2: crashing the glass (E3), what each team adds to the log odds that a rebounded miss goes to the offense, on its own misses and on its opponents', beyond what the ten players' rebounding shares give, with the weight the rebound draw uses of it, and the team foul tendency (E5), what each team's defense adds to the log odds of a shooting foul on a try and of a foul not on a shot in a chance, beyond what its five defenders' rates give, with the weight the foul draws use of it. Step 2.5 added, at stage 2: creation (F3), each player's assists for each of his teammates' makes this season, what his four teammates' usually add up to, and what the passing around him does to his turnovers and to whether his makes are assisted, and rebounding size (F5), three slopes for what the two fives' combined rebounding and their heights add to the log odds that a rebounded miss goes to the offense, with each roster player's height. Step 2.3 added, at stage 2: lineup pace (F8), each player's effect on the seconds a possession takes to the end of its first chance, beyond his team's pace, and each team's usual sum of the five's effects. Step 2.6a added, at stage 2: the referee crew (G5), what the game's officials add to the log odds of a shooting foul on a try and of a foul not on a shot in a chance, beyond what the teams and the players on the floor would draw, with how many officials the crew has and the weight the foul draws use of it. Step 2.5 added, at stage 2: ball handling (C11), each player's touches and passes for each minute he plays, from the tracking box scores, the sum of touches of the fives he usually plays in, and the slope that who ends a chance leans by toward the ball handlers of a five short of its usual touches. Scored on 2024-25: the role prior was switched on in C2, C4, C5, C8, C9, C10, D3, D4, D6 and D7, the team foul tendency's (E5) weight was set to 0, and ball handling (C11), the game-to-game swing (C13) and rebounding size (F5) were dropped. A second run of the closing five set the closing role (B8) to close with the fives the team has closed with, held for half its close finishes. Rim protection (F4) added to D1 and D2: rest_weight, how much each rim protector of a five after the strongest counts, at 1 to start, which leaves every draw as it was and raises both to version 2. Step 2.3b's last part added, at stage 2: the shot profile allowed (E4), what each team's defense adds to the log odds that an attempt against it is a three and that a two against it is at the rim, beyond what the shooter and the five defenders give, with the weight the zone draw uses of it. Scored on 2024-25: rim protection's rest_weight stays 1 in D1 and D2, and the shot profile allowed (E4) is kept. The game state (H1 and H2) added, at stage 2: for each band of the clock, how many more points for each 100 possessions a team scores for each point it leads by, beyond what the ten players' impacts (I3) give, with what moving every attempt's log odds by 1 adds to a possession and the weight the make draw uses of it. Scored on 2024-25: the game state (H1) is kept. Foul-trouble policy (E6) gained the caution of a player holding each number of fouls, how often he is charged with another against his own rate, which raises it to version 2. Step 2.1e added, at stage 2: rotation depth (B11), the share of each team's minutes that went to its top eight in the regular season and apart from it in the postseason, with how far a rotation tightens in a team's first postseason game and the games that halve it; the season phase (G6), each team's days into the season and, in the regular season, its games left, whether it is out of the play-in or settled in its seed and how far behind the tenth seed it is for each game left, with the power its minutes are raised to when it has nothing to play for; and the game type (G7), whether the game is in the playoffs, the play-in or the Cup, each team's postseason games so far and the playoff series so far. Coach tenure (E9) was built and dropped. The game state (H1) gained garbage time, the points for each 100 possessions and the pace once both benches are emptied, beyond the ten players and the regression, which raises it to version 2. Step 2.1f added, at stage 2: early exits (B14), the league's chance each minute on the floor that a player leaves a game for good before it is decided, read off the minutes of this season and last. Early exits (B14) read the margin a player left at from his own last stint where no stint of his team starts as it ends, which raises it to version 2. The rotation model's spread_scale (B13) was set to 0.9, as the whole of a player's night-to-night spread made the simulated minutes too wide. Stage 3's four feature steps added, as candidates: the start type and the shot clock (H6), pace and transition by how a possession began with what the start and the band of the shot clock do to a chance's turnover, zone, make and assist; second-chance shots (E8); the end of a period (H7), with heaves read under the rule of the game's season; the penalty (H3); late-game tactics (E7), intentional fouls, milking the clock and two-for-ones; defensive assignments (D8); the size mismatch (F6); and familiarity (F7). The reader gained known_matchups, and known_chances each chance's period, the penalty mark and its fouls not on a shot. No stage 2 feature changed. Nothing else changed."
+description = "Step 2.6a added, at stage 2: other fouls drawn (C6), each player's fouls not on a shot drawn over his team's chances while he was on the floor, with the league's such fouls for each chance, the share of chances that end at the line with no shooting foul and the share that end with the offense's own foul. D7 gained its other half, the fouls not on a shot a player is charged with, which raised it to version 2, and then the share of a player's turnovers nobody stole that were his own offensive foul, which raises it to version 3. Step 2.6b's first part added, at stage 2: the game-to-game swing (C13), how far apart a player's nights are in usage and in accuracy beyond what chance alone produces, with the league's. Step 2.5's first part added, at stage 2: the usage sum (F1), what the sum of a five's usage strengths does to a player's shot zone, his makes and his turnovers for each 1 it is above the sum he usually plays in, and spacing (F2), each player's made threes for each attempt, what his four teammates' usually add up to, and what the spacing around him does to his shot zone and his makes. A switch added to C2, C4, C5, C8, C9, C10, D3, D4, D6 and D7, role_prior, off in each: with it on, the oldest layer of a player's rate is pulled toward what the players of his roles do in place of the league's rate. With it off every value is what it was, so no version is raised. Step 2.3b's first part added, at stage 2: crashing the glass (E3), what each team adds to the log odds that a rebounded miss goes to the offense, on its own misses and on its opponents', beyond what the ten players' rebounding shares give, with the weight the rebound draw uses of it, and the team foul tendency (E5), what each team's defense adds to the log odds of a shooting foul on a try and of a foul not on a shot in a chance, beyond what its five defenders' rates give, with the weight the foul draws use of it. Step 2.5 added, at stage 2: creation (F3), each player's assists for each of his teammates' makes this season, what his four teammates' usually add up to, and what the passing around him does to his turnovers and to whether his makes are assisted, and rebounding size (F5), three slopes for what the two fives' combined rebounding and their heights add to the log odds that a rebounded miss goes to the offense, with each roster player's height. Step 2.3 added, at stage 2: lineup pace (F8), each player's effect on the seconds a possession takes to the end of its first chance, beyond his team's pace, and each team's usual sum of the five's effects. Step 2.6a added, at stage 2: the referee crew (G5), what the game's officials add to the log odds of a shooting foul on a try and of a foul not on a shot in a chance, beyond what the teams and the players on the floor would draw, with how many officials the crew has and the weight the foul draws use of it. Step 2.5 added, at stage 2: ball handling (C11), each player's touches and passes for each minute he plays, from the tracking box scores, the sum of touches of the fives he usually plays in, and the slope that who ends a chance leans by toward the ball handlers of a five short of its usual touches. Scored on 2024-25: the role prior was switched on in C2, C4, C5, C8, C9, C10, D3, D4, D6 and D7, the team foul tendency's (E5) weight was set to 0, and ball handling (C11), the game-to-game swing (C13) and rebounding size (F5) were dropped. A second run of the closing five set the closing role (B8) to close with the fives the team has closed with, held for half its close finishes. Rim protection (F4) added to D1 and D2: rest_weight, how much each rim protector of a five after the strongest counts, at 1 to start, which leaves every draw as it was and raises both to version 2. Step 2.3b's last part added, at stage 2: the shot profile allowed (E4), what each team's defense adds to the log odds that an attempt against it is a three and that a two against it is at the rim, beyond what the shooter and the five defenders give, with the weight the zone draw uses of it. Scored on 2024-25: rim protection's rest_weight stays 1 in D1 and D2, and the shot profile allowed (E4) is kept. The game state (H1 and H2) added, at stage 2: for each band of the clock, how many more points for each 100 possessions a team scores for each point it leads by, beyond what the ten players' impacts (I3) give, with what moving every attempt's log odds by 1 adds to a possession and the weight the make draw uses of it. Scored on 2024-25: the game state (H1) is kept. Foul-trouble policy (E6) gained the caution of a player holding each number of fouls, how often he is charged with another against his own rate, which raises it to version 2. Step 2.1e added, at stage 2: rotation depth (B11), the share of each team's minutes that went to its top eight in the regular season and apart from it in the postseason, with how far a rotation tightens in a team's first postseason game and the games that halve it; the season phase (G6), each team's days into the season and, in the regular season, its games left, whether it is out of the play-in or settled in its seed and how far behind the tenth seed it is for each game left, with the power its minutes are raised to when it has nothing to play for; and the game type (G7), whether the game is in the playoffs, the play-in or the Cup, each team's postseason games so far and the playoff series so far. Coach tenure (E9) was built and dropped. The game state (H1) gained garbage time, the points for each 100 possessions and the pace once both benches are emptied, beyond the ten players and the regression, which raises it to version 2. Step 2.1f added, at stage 2: early exits (B14), the league's chance each minute on the floor that a player leaves a game for good before it is decided, read off the minutes of this season and last. Early exits (B14) read the margin a player left at from his own last stint where no stint of his team starts as it ends, which raises it to version 2. The rotation model's spread_scale (B13) was set to 0.9, as the whole of a player's night-to-night spread made the simulated minutes too wide. Stage 3's four feature steps added, as candidates: the start type and the shot clock (H6), pace and transition by how a possession began with what the start and the band of the shot clock do to a chance's turnover, zone, make and assist; second-chance shots (E8); the end of a period (H7), with heaves read under the rule of the game's season; the penalty (H3); late-game tactics (E7), intentional fouls, milking the clock and two-for-ones; defensive assignments (D8); the size mismatch (F6); and familiarity (F7). The reader gained known_matchups, and known_chances each chance's period, the penalty mark and its fouls not on a shot. Scored on 2022-23 to 2024-25: the start type and the shot clock (H6) and the end of a period (H7) are kept, the players' own rates behind H6's shifts now coming to what the league did, which raises it to version 2, and second-chance shots (E8) are kept for the shot zone with k at 1000, with make_weight, how much of what the teams add to a make the possession model uses, at 0, which raises it to version 2. The end of a period (H7) gained how the seconds left are spread up to the start of the next chance, which raises it to version 2. No stage 2 feature changed. Nothing else changed."
 
 [features.A1]
 name = "Injury status"
@@ -1726,6 +1726,7 @@ status = "candidate"
 [features.E8]
 name = "Second-chance shots"
 stage = 3
+version = 2
 definition = """
 On a chance after an offensive rebound, what the team with the ball and the team defending add to \
 the log odds of a three, of a two at the rim and of a make on an attempt that drew no foul, beyond \
@@ -1734,8 +1735,9 @@ the league's by 20 attempts, and beyond the league's own shift after an offensiv
 shift is fitted with them and given by H6 alone, with the bands of the 14-second clock. Fitted each \
 Monday on the attempts of this season and last, last season's for half, with each team's effects \
 pulled toward nothing by k attempts. Heaves, garbage time and the preseason are left out, and so is \
-a later chance after a dead ball, which follows no miss. With them the league's table of the shot \
-mix and accuracy on first chances and after an offensive rebound, by zone."""
+a later chance after a dead ball, which follows no miss. With them is the weight the possession model \
+gives what the teams add to a make, and the league's table of the shot mix and accuracy on first \
+chances and after an offensive rebound, by zone."""
 purpose = """
 A shot after an offensive rebound comes against a scrambled defense close to the rim: more of them \
 should be at the rim and fewer threes than in the half court, and those at the rim should go in \
@@ -1743,10 +1745,17 @@ more often. A team that crashes for putbacks should lean further that way."""
 sources = ["known_chances"]
 window = "This season and last, last season's for half"
 prior = "No effect beyond the league's shift after an offensive rebound, which is H6's."
-# A team's effect is pulled toward nothing by this many attempts. A starting value.
-k = 200
+# A team's effect is pulled toward nothing by this many attempts. Scored on 2022-25, what the teams add
+# to the zone was better with 1,000 than with 500 in 95.6% of resamples, and than with 2,000 in 98.8%.
+k = 1000
 models = ["possession"]
-status = "candidate"
+status = "kept"
+
+[features.E8.tuned]
+# How much of what the teams add to a make the possession model uses: 0 is none of it and 1 all of it. 0
+# since 2022-25, where no k made a team's effect on a make better than the shooter's own rate. It is
+# still built and scored. docs/decisions/2026-12-22-the-flow-in-the-loop.md.
+make_weight = 0.0
 
 [features.E9]
 name = "Coach tenure"
@@ -2250,6 +2259,8 @@ status = "candidate"
 [features.H6]
 name = "Start type and clock"
 stage = 3
+# Version 2 moves the players' own rates behind the shifts so that they come to what the league did.
+version = 2
 definition = """
 Pace (E1) and transition (E2) by how the possession or chance began: after a made shot, a \
 defensive rebound, a live-ball turnover, a dead ball, the start of a period, or an offensive \
@@ -2261,9 +2272,10 @@ for each start on top of that by start_k. With them a table of how the start and
 reached on its shot clock (24 seconds, or 14 after an offensive rebound, read in thirds and the \
 last sixth) shift the log odds of a turnover, a three, a two at the rim, a make and an assisted \
 make, beyond the player's own rates of the season in the half court or in transition, as the chance \
-was, and what transition does to the league's log odds of each beside them, with the team's \
-turnovers no player is charged with, the shot-clock violations among them, by start and band. The \
-shift after an offensive rebound is the league's for a second chance; E8 adds only each team's. \
+was, which over every player come to what the league did, and what transition does to the league's \
+log odds of each beside them, with the team's turnovers no player is charged with, the shot-clock \
+violations among them, by start and band. The shift after an offensive rebound is the league's for a \
+second chance; E8 adds only each team's. \
 Heaves, garbage time and the preseason are left out, and so is a later chance of a possession \
 after a dead ball, mostly one the offense kept the ball for after free throws."""
 purpose = """
@@ -2279,7 +2291,7 @@ prior = "The league's average for the start, and each team's effect over every s
 # as in E1.
 k = 5
 models = ["possession"]
-status = "candidate"
+status = "kept"
 
 [features.H6.tuned]
 # E1's and E2's.
@@ -2289,17 +2301,22 @@ offseason_games = 12
 # effects for one start against what chance alone gives matched a pull of 60 to 740 chances: 2.5 to
 # 4 games for the three commonest starts. A starting value.
 start_k = 3
-# The table's shifts are pulled toward nothing by this many trials. A starting value.
+# The table's shifts are pulled toward nothing by this many trials. Scored on 2022-25, 50, 100 and 300
+# came within 0.0002 of one another.
 shift_k = 100
 
 [features.H7]
 name = "The end of a period"
 stage = 3
+version = 2
 definition = """
 The league's table of chances that begin with less than a shot clock left in a period, as of the \
 latest Monday from this season and last, by the seconds left in bands and whether it is the fourth \
 quarter or an overtime: the share that end at the horn, in a heave, in another shot, a turnover or a \
-trip to the line, a fouled heave being a heave, how often each kind of shot goes in, the points, and how long a chance takes. \
+trip to the line, a fouled heave being a heave, how often each kind of shot goes in, the points, and \
+how long a chance takes. For the chances that end in neither the horn nor a heave, it has the share \
+that take each twentieth of the seconds left, up to the start of the next chance, and the share that \
+nothing begins after. \
 The share of heaves among the chances the horn would end comes from the seasons of the game's own \
 rule: 2025-26 on, when a missed heave became the team's and heaves nearly doubled, pulled toward \
 the earlier seasons' share with its odds times heave_change by k chances, and before 2025-26 the \
@@ -2315,7 +2332,7 @@ prior = "The seasons before 2025-26: the heave share with its odds times heave_c
 # many chances. A starting value.
 k = 200
 models = ["possession"]
-status = "candidate"
+status = "kept"
 
 [features.H7.tuned]
 # How many times the odds of a heave over the horn after the rule's change of 2025-26 are those

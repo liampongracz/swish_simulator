@@ -1,6 +1,7 @@
 """The league's rates: what a set of them must hold, and the scale that fits its chance lengths to
 its periods."""
 
+import json
 from dataclasses import replace
 
 import numpy as np
@@ -107,3 +108,8 @@ def test_rates_written_to_a_file_are_read_back_as_they_were() -> None:
         LeagueRates.read("half a file")
     with pytest.raises(SimulatorError, match="doesn't hold the league's rates"):
         LeagueRates.read('{"zones": [0.5]}')
+    # A file kept before a rate was counted is counted again, not read without it.
+    older = json.loads(rates.written())
+    del older["early_lengths"]
+    with pytest.raises(SimulatorError, match="it has no early_lengths"):
+        LeagueRates.read(json.dumps(older))

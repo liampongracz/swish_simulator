@@ -29,14 +29,16 @@ from swish.simulator.league import (
     box_scores,
     compare,
     count_rates,
+    end_of_season,
     games_of,
     player_seconds,
 )
 from swish.simulator.output import Simulations, join
-from swish.simulator.rates import ZONES, LeagueRates, at_league_rates, stand_in
+from swish.simulator.rates import ZONES, LeagueRates, at_league_rates, length_scale, stand_in
 from swish.simulator.record import STAGE_NAMES, RunSettings
 from swish.simulator.rotation import made_up, roster_of
 from swish.simulator.run import simulate
+from swish.simulator.stage3 import of_the_league
 
 app = typer.Typer(
     help="The simulator: a game played thousands of times, and the checks that the loop plays it right.",
@@ -160,12 +162,11 @@ def _minutes_lines(built: Context, sims: Simulations) -> list[str]:
     return lines
 
 
-def _rates_lines(league: LeagueRates) -> list[str]:
+def _rates_lines(league: LeagueRates, scale: float) -> list[str]:
     by_zone = ", ".join(
         f"{zone.replace('_', ' ')} {share:.1%} of shots at {make:.1%}"
         for zone, share, make in zip(ZONES, league.zones, league.make, strict=True)
     )
-    scale = at_league_rates(league, 5).scale
     return [
         f"The league's rates, {league.source}:",
         f"  A chance takes {league.mean_length:.2f} seconds and a quarter holds "
@@ -225,17 +226,23 @@ def league_command(
     holdout: Annotated[
         bool, typer.Option(help="Allow the season held back, once a stage is finished.")
     ] = False,
+    stage: Annotated[int, typer.Option(help="The stage the games are replayed at: 2 or 3.")] = 2,
 ) -> None:
     """Check the loop against the league: step S2 of the simulator.
 
     The league's rates are counted from the season's chances. Each game's real rotation is then
     replayed with every player at those rates, and what the simulated teams did is set against
     what the real ones did. The step passes when every run check passes and pace, scoring, the
-    free throw rate and the rebound rate match. It reads the working copy of the database, so run
+    free throw rate and the rebound rate match. With --stage 3 the games are played with stage 3's
+    layers for two average teams, as the features have the league at the season's end: how a
+    possession began and the shot clock, and the end of a period, neither of which may move the
+    league's rates. A real rotation holds no substitution. It reads the working copy of the database, so run
     `swish db copy` first. Nothing is written.
     """
     runtime: Runtime = context.obj
     year = _season(season)
+    if stage not in (2, 3):
+        raise SimulatorError(f"The league command replays at stage 2 or 3, and {stage} was asked for.")
     if year == HOLDOUT_SEASON and not holdout:
         raise SimulatorError(
             f"{season} is the season held back. It is played once, when a stage is finished, and never to "
@@ -246,7 +253,15 @@ def league_command(
         played = games_of(db, year, season_type)
         box = box_scores(db, year, season_type)
         seconds = player_seconds(db, year, season_type)
-    for line in _rates_lines(league):
+        later = None
+        if stage == 3:
+            registry = read_registry(runtime.settings.features)
+            later = of_the_league(end_of_season(db, registry, year, season_type), league)
+            if later.ends is not None:
+                # The end of a period throws its own heaves, so the league's shots go without them.
+                league = count_rates(db, year, season_type, heaves=False)
+    scale = later.scale if later is not None and later.scale is not None else length_scale(league)
+    for line in _rates_lines(league, scale):
         typer.echo(line)
     if games is not None and 0 < games < len(played):
         played = [played[round(place)] for place in np.linspace(0, len(played) - 1, games)]
@@ -257,7 +272,7 @@ def league_command(
 
     found = compare(
         league, played, box, sims, runtime.settings.simulator.base_seed,
-        seconds_played=seconds, progress=progress,
+        seconds_played=seconds, later=later, progress=progress,
     )  # fmt: skip
     for line in _compared_lines(found):
         typer.echo(line)

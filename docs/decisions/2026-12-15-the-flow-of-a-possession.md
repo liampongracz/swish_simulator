@@ -82,6 +82,14 @@ outcome, by zone for a make and an assist, is in `StartShifts` beside the shifts
 with no transition in it adds it on a chance in transition, and one that has it, as C2's shot mix
 does, doesn't.
 
+**The players' own rates come to what the league did.** Pulling each toward the league's moves the
+players with few shots most, and they are assisted on more of theirs than the ones with many. So the
+pulled rates came to fewer assists than there were, and every start's shift was a little too high to
+make up for it. Added to the simulator's own rates, which have nothing to make up for, that gave a
+team 0.4 of an assist a game too many. Since 2026-12-22 the pulled rates are moved by one number for
+each season, in transition and not, so that over everybody's chances they add up to what happened
+(`_levelled`), which raises H6 to version 2.
+
 The turnovers no player is charged with, the shot clock violations among them, are their own
 table: about 2,100 a season in dev. The simulator can draw them for the team without picking a
 player.
@@ -107,7 +115,9 @@ a chance began, in bands that start at 0, 2, 4, 6, 9, 13 and 18 seconds, for the
 quarters and for the fourth quarter and overtime apart: the share that end at the horn, in a heave,
 in another shot, a turnover or a trip to the line, how often heaves and other shots go in, the
 points, and how long the chance took. In dev, chances that begin with under 4 seconds left end at
-the horn 57% of the time and in a heave 21%. Two-for-ones are E7's (step 3.3), as a team's choice.
+the horn 57% of the time and in a heave 21%. Two-for-ones are E7's (step 3.3), as a team's choice. Since
+version 2 it also has how the seconds left are used up to the start of the next chance, in twentieths,
+which [the loop](2026-12-22-the-flow-in-the-loop.md) draws from.
 
 **Heaves changed in 2025-26.** From that season the NBA stopped charging a missed heave to the
 shooter's field goals, and heaves nearly doubled. In dev, the share of the chances the horn would

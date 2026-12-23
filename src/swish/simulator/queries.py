@@ -57,7 +57,8 @@ CHANCES = f"""
             chances.fta,
             chances.ftm,
             len(chances.other_foul_actions) AS other_fouls,
-            chances.start_seconds < 2880 AS is_regulation
+            chances.start_seconds < 2880 AS is_regulation,
+            chances.is_heave
         FROM core.chances AS chances
         JOIN games ON games.game_id = chances.game_id
         LEFT JOIN core.chances AS later
@@ -65,7 +66,8 @@ CHANCES = f"""
     )
     SELECT
         end_type, has_player, zone, shot_value, is_made, is_shooting_foul, turnover_type, is_assisted,
-        is_blocked, rebound_type, is_kept, fta, ftm, other_fouls, is_regulation, count(*) AS chances
+        is_blocked, rebound_type, is_kept, fta, ftm, other_fouls, is_regulation, is_heave,
+        count(*) AS chances
     FROM described
     GROUP BY ALL
     ORDER BY ALL
@@ -96,6 +98,28 @@ CHANCE_LENGTHS_BY_START = f"""
     WHERE chances.end_type <> 'period_end'
     GROUP BY chances.start_type, tenths
     ORDER BY chances.start_type, tenths
+"""
+
+# The same of the chances that began with some seconds or more left in their period. The parameters
+# are the season, the season type and the seconds.
+EARLY_LENGTHS_BY_START = f"""
+    WITH games AS ({_GAMES}), timed AS (
+        SELECT
+            chances.start_type, chances.start_seconds, chances.end_seconds,
+            CASE WHEN chances.start_seconds < 2880
+                THEN 720 - chances.start_seconds % 720
+                ELSE 300 - (chances.start_seconds - 2880) % 300 END AS left_at_start
+        FROM core.chances AS chances
+        JOIN games ON games.game_id = chances.game_id
+        WHERE chances.end_type <> 'period_end'
+    )
+    SELECT
+        start_type, CAST(round(greatest(end_seconds - start_seconds, 0) * 10) AS INTEGER) AS tenths,
+        count(*) AS chances
+    FROM timed
+    WHERE left_at_start >= ?
+    GROUP BY start_type, tenths
+    ORDER BY start_type, tenths
 """
 
 # Each team's box score line in each of those games, with whether it was at home and how many periods

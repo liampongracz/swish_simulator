@@ -45,11 +45,16 @@ import time
 from collections import defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import datetime
+from datetime import time as time_of_day
 
 import duckdb
 import numpy as np
 
-from swish.common import Paths
+from swish.common import EASTERN, Paths
+from swish.features import Context, Registry, context_from
+from swish.features.flow import WINDOW_SECONDS
+from swish.features.known import Known
 from swish.simulator import loop, output, queries, seeds
 from swish.simulator.checks import Check, check
 from swish.simulator.errors import SimulatorError
@@ -77,6 +82,7 @@ from swish.simulator.rotation import (
     Stint,
     replayed,
 )
+from swish.simulator.stage3 import Stage3
 
 REGULAR = "regular"
 # The longest chance counted by its own length. The few longer ones are counted as this long.
@@ -117,6 +123,26 @@ def _spread(known: np.ndarray, unknown: Sequence[float], like: np.ndarray) -> np
     return whole
 
 
+def _shares_of(counts: np.ndarray) -> tuple[float, ...]:
+    return tuple(float(share) for share in counts / counts.sum())
+
+
+def _lengths_by_start(
+    starts: Sequence[tuple[str, int, int]], usual: np.ndarray | None = None
+) -> tuple[np.ndarray, np.ndarray]:
+    """Counts of chances by how each started and how many tenths it took, as arrays: over every start,
+    and for each of ``START_TYPES``, where one with none is given ``usual``, or those over every
+    start."""
+    by_start = np.zeros((len(START_TYPES), MOST_TENTHS + 1))
+    place_of = {name: place for place, name in enumerate(START_TYPES)}
+    for start_type, tenths, chances in starts:
+        if start_type in place_of:
+            by_start[place_of[start_type], min(max(int(tenths), 0), MOST_TENTHS)] += chances
+    whole = by_start.sum(axis=0)
+    by_start[by_start.sum(axis=1) == 0] = whole if usual is None else usual
+    return whole, by_start
+
+
 def rates_from(
     chances: Sequence[tuple],
     lengths: Sequence[tuple[int, int]],
@@ -125,11 +151,16 @@ def rates_from(
     periods: int,
     source: str,
     starts: Sequence[tuple[str, int, int]] = (),
+    early: Sequence[tuple[str, int, int]] = (),
+    heaves: bool = True,
 ) -> LeagueRates:
     """The league's rates from the counts ``queries.CHANCES`` and ``queries.CHANCE_LENGTHS`` give,
     the box score lines of the same games, and how many games and periods they are. ``starts`` are
     the lengths by how each chance started, as ``queries.CHANCE_LENGTHS_BY_START`` gives them; a
-    start type with none is given the lengths of every chance.
+    start type with none is given the lengths of every chance. ``early`` are the same of the chances
+    that began before their period's last shot clock. Without ``heaves`` a chance that ended
+    in one is among those a period holds and in no other rate, for a loop that draws them apart, as
+    stage 3's end of a period does.
 
     Raises SimulatorError where the games have too little to count a rate from.
     """
@@ -141,17 +172,26 @@ def rates_from(
     trip_shots = np.zeros(MOST_TRIP_SHOTS)
     for (
         end_type, has_player, zone, shot_value, is_made, is_shooting_foul, turnover_type, is_assisted,
-        is_blocked, rebound_type, is_kept, fta, ftm, other_fouls, is_regulation, chances_counted,
+        is_blocked, rebound_type, is_kept, fta, ftm, other_fouls, is_regulation, is_heave,
+        chances_counted,
     ) in chances:  # fmt: skip
         n = float(chances_counted)
+        # A make with a free throw after it is an and-one, whatever the foul was called.
+        and_one = end_type == "made_fg" and fta > 0 and not is_shooting_foul
+        if is_heave and not heaves:
+            count["in_regulation"] += n * bool(is_regulation)
+            count["heave_fta"] += n * fta
+            count["heave_ftm"] += n * ftm
+            count["heave_pf"] += n * (other_fouls + bool(is_shooting_foul) + (and_one and not other_fouls))
+            continue
         count["fta"] += n * fta
         count["ftm"] += n * ftm
         count["other_fouls"] += n * other_fouls
         if end_type == "period_end":
             count["cut"] += n
             continue
-        count["chances"] += n
         count["in_regulation"] += n * bool(is_regulation)
+        count["chances"] += n
         fouled_miss = end_type == "free_throws" and is_shooting_foul
         trip = end_type == "free_throws" and not is_shooting_foul
         shot = (end_type in _SHOT_ENDS and has_player) or fouled_miss
@@ -169,8 +209,6 @@ def rates_from(
             # The foul that sent him to the line is among the chance's other fouls.
             count["other_fouls"] -= n * (other_fouls > 0)
         elif shot:
-            # A make with a free throw after it is an and-one, whatever the foul was called.
-            and_one = end_type == "made_fg" and fta > 0 and not is_shooting_foul
             fouled = bool(is_shooting_foul) or and_one
             # A foul that wasn't a shooting foul is among the chance's other fouls, like a trip's.
             count["other_fouls"] -= n * (and_one and other_fouls > 0)
@@ -230,22 +268,23 @@ def rates_from(
 
     his = count["chances"] - count["lost"] - count["team_turnover"]
     box_total = {name: float(sum(line[place] or 0 for line in box)) for place, name in enumerate(BOX_STATS)}
+    # A heave left out takes its free throws and fouls with it, or they would pass for technicals and
+    # offensive fouls below.
+    for name in ("fta", "ftm", "pf"):
+        box_total[name] -= count[f"heave_{name}"]
     by_defense = float(fouled.sum()) + count["trip"] + max(count["other_fouls"], 0.0)
     technicals = max(box_total["fta"] - count["fta"], 0.0)
     histogram = np.zeros(MOST_TENTHS + 1)
     for tenths, chances_counted in lengths:
         histogram[min(max(int(tenths), 0), MOST_TENTHS)] += chances_counted
-    by_start = np.zeros((len(START_TYPES), MOST_TENTHS + 1))
-    place_of = {name: place for place, name in enumerate(START_TYPES)}
-    for start_type, tenths, chances_counted in starts:
-        if start_type in place_of:
-            by_start[place_of[start_type], min(max(int(tenths), 0), MOST_TENTHS)] += chances_counted
-    by_start[by_start.sum(axis=1) == 0] = histogram
+    of_early, early_by_start = _lengths_by_start(early)
     return LeagueRates(
-        lengths=tuple(float(share) for share in histogram / histogram.sum()),
-        lengths_by_start=tuple(tuple(float(share) for share in one / one.sum()) for one in by_start)
+        lengths=_shares_of(histogram),
+        lengths_by_start=tuple(_shares_of(one) for one in _lengths_by_start(starts, histogram)[1])
         if starts
         else (),
+        early_lengths=_shares_of(of_early) if of_early.any() else (),
+        early_lengths_by_start=tuple(_shares_of(one) for one in early_by_start) if of_early.any() else (),
         chances_per_quarter=count["in_regulation"] / (QUARTERS * games),
         leftover=_ratio(count["cut"], periods, "unfinished chances"),
         team_turnover=count["team_turnover"] / count["chances"],
@@ -309,8 +348,11 @@ def box_scores(db: duckdb.DuckDBPyConnection, season: int, season_type: str = RE
     return db.execute(queries.TEAM_LINES, [season, season_type]).fetchall()
 
 
-def count_rates(db: duckdb.DuckDBPyConnection, season: int, season_type: str = REGULAR) -> LeagueRates:
-    """The league's rates over one season's games of one type.
+def count_rates(
+    db: duckdb.DuckDBPyConnection, season: int, season_type: str = REGULAR, *, heaves: bool = True
+) -> LeagueRates:
+    """The league's rates over one season's games of one type, with its heaves among the shots or, as
+    ``rates_from`` has it, without them.
 
     Raises SimulatorError where the season has no game with its play-by-play loaded.
     """
@@ -329,6 +371,8 @@ def count_rates(db: duckdb.DuckDBPyConnection, season: int, season_type: str = R
         periods=sum(int(game[4]) for game in games),
         source=f"counted from the {len(games):,} {season_type} games of the season starting in {season}",
         starts=db.execute(queries.CHANCE_LENGTHS_BY_START, [season, season_type]).fetchall(),
+        early=db.execute(queries.EARLY_LENGTHS_BY_START, [season, season_type, WINDOW_SECONDS]).fetchall(),
+        heaves=heaves,
     )
 
 
@@ -492,10 +536,34 @@ def box_totals(box: Sequence[tuple]) -> dict[str, float]:
     return dict(actual)
 
 
+def end_of_season(
+    db: duckdb.DuckDBPyConnection, registry: Registry, season: int, season_type: str = REGULAR
+) -> Context:
+    """The stage 3 context of the season's last game, as known at noon on its date: what the features
+    say of a league that has played its season. Nothing is kept.
+
+    Raises SimulatorError where the season has no game with its play-by-play loaded.
+    """
+    games = db.execute(queries.GAMES, [season, season_type]).fetchall()
+    if not games:
+        raise SimulatorError(f"The season starting in {season} has no {season_type} game to end with.")
+    game_id, game_date = games[-1][:2]
+    with Known(db, datetime.combine(game_date, time_of_day(12), tzinfo=EASTERN)) as known:
+        return context_from(known, registry, game_id, stage=3)
+
+
 def replay(
-    played: Played, league: LeagueRates, games: int, seed: int, *, block: int = 0
+    played: Played,
+    league: LeagueRates,
+    games: int,
+    seed: int,
+    *,
+    block: int = 0,
+    later: Stage3 | None = None,
 ) -> tuple[Simulations, Roster, Plan]:
-    """One block of simulated games on a real game's rotation, every player at the league's rates."""
+    """One block of simulated games on a real game's rotation, every player at the league's rates.
+    With ``later`` it is played at stage 3, with what that says of an average team, and still holds no
+    substitution: a real rotation has each change where it was made."""
     roster, plan = replayed(played.home_team_id, played.away_team_id, played.stints)
     rates = at_league_rates(league, roster.places)
     sims = loop.play(
@@ -506,7 +574,10 @@ def replay(
         games,
         seeds.stream(seed, block, seeds.TIP),
         seeds.stream(seed, block, seeds.FLOOR),
+        stage=2 if later is None else 3,
         fouls_out=False,
+        later=later,
+        stage3=seeds.stream(seed, block, seeds.STAGE3) if later is not None else None,
     )
     return sims, roster, plan
 
@@ -519,6 +590,7 @@ def compare(
     base_seed: int,
     *,
     seconds_played: dict[tuple[str, int], int] | None = None,
+    later: Stage3 | None = None,
     progress: Callable[[int], None] | None = None,
     timer: Callable[[], float] | None = None,
 ) -> Compared:
@@ -528,7 +600,7 @@ def compare(
     ``box`` is the team lines of the games the rates were counted from, as ``box_scores`` gives
     them, and the real side is all of them. ``played`` may be only some of those games: at the
     league's rates a team does the same whoever is on the floor, so some of the season's rotations
-    stand for all of them, with more noise.
+    stand for all of them, with more noise. With ``later`` the games are played at stage 3.
 
     A game whose stints can't be replayed raises SimulatorError and names the game.
     """
@@ -545,7 +617,9 @@ def compare(
     sim_totals: list[np.ndarray] = []
     for place, game in enumerate(played):
         try:
-            sims, roster, plan = replay(game, league, sims_each, seeds.run_seed(base_seed, game.game_id))
+            sims, roster, plan = replay(
+                game, league, sims_each, seeds.run_seed(base_seed, game.game_id), later=later
+            )
         except SimulatorError as error:
             raise SimulatorError(f"Game {game.game_id} can't be replayed. {error}") from None
         for name, number in totals_of(sims).items():
