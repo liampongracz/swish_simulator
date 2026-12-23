@@ -96,6 +96,20 @@ scored with the part and without it.
 - **A part is kept** where it is better in 95% of 2,000 resamples of the dates and in two seasons of the
   three. Of the values of k that can't be told apart, the larger is taken.
 
+## What is watched
+
+A team ahead that takes longer has more of its chances late in the shot clock, where H6 has them go in
+less. The game state (H1) already takes points off a team that leads late, 0.70 to 0.85 for each 100
+possessions and each point of the lead. The two may overlap, so the fourth quarter is measured by itself:
+100 games spread evenly over 2024-25, each drawn 500 times at stage 3 from its afternoon context, with
+the late game on and with it off, against what the season's real games did. A game counts by its margin
+after three quarters, and the figures are:
+
+- the spread of what the fourth quarter did to that margin, as a standard deviation,
+- the points for each possession of the fourth quarter of the team that led, for leads of 1 to 8, 9 to 15
+  and 16 or more,
+- the two teams' points in the fourth quarter of the games within 8, which is what stage 3's gate scores.
+
 ## Left as they are
 
 Two things the same counts showed are in no feature, and the step doesn't add them. A team behind late
