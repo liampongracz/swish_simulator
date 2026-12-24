@@ -10,9 +10,12 @@ import numpy as np
 from swish.common import Paths, SimulatorSettings
 from swish.db import transaction, visit
 from swish.features import Context, Value, flow, tables
+from swish.features import penalty as features_penalty
 from swish.features.box_rates import rate_of
 from swish.features.flow import START_TYPES as FLOW_STARTS
 from swish.features.flow import EndOfPeriod, PeriodEnd, StartShifts
+from swish.features.late_game import LateGame
+from swish.features.penalty import Penalty
 from swish.features.rotations import Rotation, Rotations, spells_of
 from swish.features.tables import Given, given
 from swish.simulator import loop, output, seeds
@@ -483,6 +486,102 @@ def write_possessions(paths: Paths, sims: Simulations) -> None:
         )
 
 
+def write_fouls(paths: Paths) -> None:
+    """Add the fouls of a season with its possessions written, and the margin each possession began with.
+    A chance's fouls not on a shot come one second apart from its start on, but the one that ended it
+    at the line, and a shooting foul, come as it ends. Each is charged to the chance's fouler or to a
+    player of the defense's five, and numbered in its game by the order of the chances."""
+    with visit(paths) as db, transaction(db):
+        db.execute(
+            """
+            CREATE TEMP TABLE called AS
+            WITH chance AS (
+                SELECT
+                    chance.*, possession.period, possession.defense_team_id,
+                    row_number() OVER (PARTITION BY chance.game_id ORDER BY chance.chance_id) AS place,
+                    chance.end_type = 'free_throws' AND NOT chance.is_shooting_foul AS is_trip,
+                    CASE WHEN possession.defense_team_id = game.home_team_id THEN stint.home_player_ids[1]
+                        ELSE stint.away_player_ids[1] END AS defender
+                FROM core.chances AS chance
+                JOIN core.possessions AS possession USING (possession_id)
+                JOIN core.games AS game ON game.game_id = chance.game_id
+                JOIN core.stints AS stint ON stint.stint_id = chance.stint_id
+            )
+            SELECT
+                chance_id, game_id, 100 * place + which AS action_number, period, defense_team_id,
+                CASE WHEN which = 0 THEN 'shooting' ELSE 'personal' END AS sub_type,
+                coalesce(foul_player_id, defender) AS player_id, possession_id, stint_id,
+                CASE WHEN which = 0 OR (is_trip AND which = len(other_foul_actions)) THEN end_seconds
+                    ELSE least(start_seconds + which, end_seconds) END AS elapsed_seconds
+            FROM chance, unnest(
+                range(CASE WHEN is_shooting_foul THEN 0 ELSE 1 END, len(other_foul_actions) + 1)
+            ) AS each_one(which)
+            """
+        )
+        db.execute(
+            """
+            INSERT INTO core.events (
+                game_id, action_number, order_number, period, clock_seconds, elapsed_seconds, team_id,
+                action_type, sub_type, qualifiers, player_id, home_score, away_score, possession_id,
+                stint_id, source, source_file_id, parser_version, loaded_at
+            )
+            SELECT
+                game_id, action_number, action_number, period,
+                CASE WHEN period <= 4 THEN 720 * period ELSE 2880 + 300 * (period - 4) END
+                    - elapsed_seconds,
+                elapsed_seconds, defense_team_id, 'foul', sub_type, [], player_id, 0, 0, possession_id,
+                stint_id, 'nba_stats', 1, 1, ?
+            FROM called
+            """,
+            [LOADED],
+        )
+        db.execute(
+            """
+            UPDATE core.chances SET other_foul_actions = coalesce(
+                (
+                    SELECT list(action_number ORDER BY action_number) FROM called
+                    WHERE called.chance_id = chances.chance_id AND called.sub_type = 'personal'
+                ),
+                []
+            )
+            """
+        )
+        db.execute(
+            """
+            CREATE TEMP TABLE margins AS
+            WITH scored AS (
+                SELECT
+                    chance.possession_id, any_value(possession.game_id) AS game_id,
+                    any_value(possession.offense_team_id) AS offense,
+                    any_value(game.home_team_id) AS home,
+                    sum(chance.ftm + CASE WHEN chance.is_made THEN chance.shot_value ELSE 0 END) AS points
+                FROM core.chances AS chance
+                JOIN core.possessions AS possession USING (possession_id)
+                JOIN core.games AS game ON game.game_id = chance.game_id
+                GROUP BY chance.possession_id
+            )
+            SELECT
+                possession_id,
+                (CASE WHEN offense = home THEN 1 ELSE -1 END) * coalesce(
+                    sum(CASE WHEN offense = home THEN points ELSE -points END) OVER (
+                        PARTITION BY game_id ORDER BY possession_id
+                        ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+                    ),
+                    0
+                ) AS margin
+            FROM scored
+            """
+        )
+        db.execute(
+            """
+            UPDATE core.possessions SET start_margin = margins.margin
+            FROM margins WHERE margins.possession_id = possessions.possession_id
+            """
+        )
+        db.execute("DROP TABLE called")
+        db.execute("DROP TABLE margins")
+
+
 # Stage 3's context.
 
 
@@ -514,7 +613,7 @@ def start_shifts(**moves: dict[str, tuple[float, ...]]) -> StartShifts:
 def end_of_period(*, after_change: bool = False) -> EndOfPeriod:
     """The end of a period in a made-up league: with under 4 seconds left most chances are cut by the
     horn and some end in a heave, and with more most are played, near the horn. After one in ten of those
-    played no other begins."""
+    played no other begins. A tied game ends as the other periods do."""
 
     def band(horn: float, heave: float, share: float, left: float) -> PeriodEnd:
         """``share`` is how much of the seconds left a chance that is played takes."""
@@ -528,7 +627,58 @@ def end_of_period(*, after_change: bool = False) -> EndOfPeriod:
         )  # fmt: skip
 
     bands = (band(0.6, 0.3, 0.5, 2.0), band(0.2, 0.05, 0.7, 14.0))
-    return EndOfPeriod((0.0, 4.0), 24.0, after_change, bands, bands)
+    # A team behind shoots at once and one ahead lets the clock run out.
+    behind = (band(0.2, 0.7, 0.5, 2.0), band(0.0, 0.05, 0.3, 14.0))
+    ahead = (band(1.0, 0.0, 0.5, 2.0), band(0.6, 0.0, 0.8, 14.0))
+    return EndOfPeriod(
+        (0.0, 4.0), 24.0, after_change, bands, bands, ((-20, -1), (0, 0), (1, 20)), (behind, bands, ahead)
+    )
+
+
+def the_penalty(*, times: float = 1.5) -> Penalty:
+    """The penalty of a made-up league, where every foul in it gives free throws and none outside it
+    does. In it a defense fouls ``times`` as often as with a foul to give."""
+    chances, rate = 1_000_000, 0.08
+
+    def row(overtime: bool, late: bool, fouls: int, lately: int) -> tuple[object, ...]:
+        into = features_penalty.to_give(overtime, late, fouls, lately) == 0
+        charged = int(chances * rate * (times if into else 1.0))
+        where = overtime, late, not overtime, fouls, lately, None
+        return *where, chances, charged, charged * into, 2 * charged * into
+
+    rows = [row(overtime, False, fouls, 0) for overtime in (False, True) for fouls in range(5)]
+    rows += [row(overtime, True, fouls, fouls) for overtime in (False, True) for fouls in range(2)]
+    table = features_penalty.penalty_table(rows, 0.0)
+    assert table is not None
+    return table
+
+
+def late_game(
+    *,
+    fouled: float = 0.0,
+    again: float = 0.0,
+    later: float = 0.08,
+    pace: tuple[float, float, float] = (1.0, 1.0, 1.0),
+    fourth: tuple[float, float, float] = (1.0, 1.0, 1.0),
+    quarters: tuple[float, float, float] = (1.0, 1.0, 1.0),
+    two_for_one: float = 0.5,
+) -> LateGame:
+    """The late game of a made-up league: a defense behind by 1 to 6 fouls on purpose in ``fouled`` of
+    the chances of a game's last minute. ``pace`` is that of a team behind, tied and ahead in the last
+    five minutes, ``fourth`` the same earlier in the fourth quarter and ``quarters`` that of the first
+    three. A first chance usually takes 14 seconds, however it begins."""
+    return LateGame(
+        foul_seconds=120.0, quick_seconds=6.0,
+        foul_margins=((1, 6), (7, 15)), foul_left=(0.0, 60.0),
+        fouled=((fouled, 0.0), (0.0, 0.0)), fouled_chances=((100, 100), (100, 100)),
+        foul_after=(2.0, 3.0), again=(again, 0.0), later=((later, later), (later, later)),
+        late_seconds=300.0, pace_margins=((-20, -1), (0, 0), (1, 20)), pace=pace, pace_chances=(100,) * 3,
+        fourth_margins=((-20, -1), (0, 0), (1, 20)), fourth_pace=fourth, fourth_chances=(100,) * 3,
+        quarter_pace=quarters, quarter_chances=(100,) * 3,
+        usual_seconds=dict.fromkeys(FLOW_STARTS, 14.0),
+        two_for_one_left=(28.0, 38.0), taken_left=26.0, two_for_one=(two_for_one, two_for_one),
+        usual=(0.2, 0.6), two_for_one_chances=(100, 100),
+    )  # fmt: skip
 
 
 # What the features give of stage 3, for the two teams of ``stage_2_context``: Denver runs after a
@@ -553,7 +703,14 @@ SECOND_VALUES: tuple[Value | Given, ...] = (
     Value("E8", "defense_make_shift", team_id=LAKERS, number=0.2),
 )
 END_VALUES: tuple[Value | Given, ...] = (given("H7", end_of_period()),)
-STAGE_3_VALUES = (*FLOW_VALUES, *SECOND_VALUES, *END_VALUES)
+PENALTY_VALUES: tuple[Value | Given, ...] = (given("H3", the_penalty()),)
+LATE_VALUES: tuple[Value | Given, ...] = (
+    given("E7", late_game(fouled=0.6, again=0.7, later=0.2, pace=(0.9, 1.0, 1.15))),
+    Value("E7", "intentional_foul_ratio", team_id=NUGGETS, number=1.2),
+    Value("E7", "clock_milk_ratio", team_id=LAKERS, number=1.05),
+    Value("E7", "two_for_one_ratio", team_id=NUGGETS, number=1.4),
+)
+STAGE_3_VALUES = (*FLOW_VALUES, *SECOND_VALUES, *END_VALUES, *PENALTY_VALUES, *LATE_VALUES)
 
 
 def by_start() -> LeagueRates:

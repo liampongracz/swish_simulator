@@ -28,6 +28,10 @@ offense to the line is held at 1. A cell's rate of fouls is pulled toward the ra
 the penalty, or of every cell out of it, by k chances. ``relative`` is a cell's rate over the
 league's rate over every chance, which is what C6's and D7's rates, counted over every chance, are
 moved by.
+
+The last two minutes of the first three quarters are counted once more by themselves
+(``quarter_ends``). Nobody fouls on purpose in them, and a cell of the last two minutes has those of
+the fourth quarter in it.
 """
 
 from collections import defaultdict
@@ -69,9 +73,10 @@ class Penalty(Table):
     the rule (``quarter_fouls``, ``overtime_fouls``, ``late_seconds``, ``late_fouls``), the league's
     rate of fouls not on a shot for each chance, a ``PenaltyCell`` for each standing, keyed by
     whether the period is an overtime, whether two minutes or fewer are left and the fouls to give,
-    one for every chance in the penalty and one for every chance out of it, and the share of a
-    possession's first chances on which the count and the possession builder agree whether the
-    defense was in the penalty."""
+    one for every chance in the penalty and one for every chance out of it, one for the last two
+    minutes of the first three quarters by the fouls to give, and the share of a possession's first
+    chances on which the count and the possession builder agree whether the defense was in the
+    penalty."""
 
     quarter_fouls: int
     overtime_fouls: int
@@ -81,6 +86,7 @@ class Penalty(Table):
     cells: dict[Cell, PenaltyCell]
     in_penalty: PenaltyCell
     out_of_penalty: PenaltyCell
+    quarter_ends: dict[int, PenaltyCell]
     flag_agrees: float
 
 
@@ -111,12 +117,16 @@ def _cell(counts: Sequence[int], prior: float, k: float, overall: float) -> Pena
 def penalty_table(rows: Sequence[Sequence[object]], k: float) -> Penalty | None:
     """The table from ``queries.PENALTY_CHANCES``'s rows."""
     counted: defaultdict[Cell, list[int]] = defaultdict(lambda: [0, 0, 0, 0])
+    ends: defaultdict[int, list[int]] = defaultdict(lambda: [0, 0, 0, 0])
     agree = flagged = 0
-    for is_overtime, is_late, fouls, late, said, chances, others, trips, free_throws in rows:
+    for is_overtime, is_late, is_early, fouls, late, said, chances, others, trips, free_throws in rows:
         give = to_give(bool(is_overtime), bool(is_late), int(fouls), int(late))  # type: ignore[call-overload]
-        kept = counted[bool(is_overtime), bool(is_late), give]
+        kept = [counted[bool(is_overtime), bool(is_late), give]]
+        if is_early and is_late:
+            kept.append(ends[give])
         for place, count in enumerate((chances, others, trips, free_throws)):
-            kept[place] += int(count or 0)  # type: ignore[call-overload]
+            for counts in kept:
+                counts[place] += int(count or 0)  # type: ignore[call-overload]
         if said is not None:
             flagged += int(chances)  # type: ignore[call-overload]
             agree += int(chances) * (bool(said) == (give == 0))  # type: ignore[call-overload]
@@ -139,6 +149,7 @@ def penalty_table(rows: Sequence[Sequence[object]], k: float) -> Penalty | None:
         cells,
         _cell(pooled[True], rates[True], 0.0, overall),
         _cell(pooled[False], rates[False], 0.0, overall),
+        {give: _cell(counts, rates[give == 0], k, overall) for give, counts in sorted(ends.items())},
         round(agree / flagged, fits.DECIMALS) if flagged else 1.0,
     )
 

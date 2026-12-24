@@ -43,9 +43,9 @@ already as wide as the real misses. Garbage time's league adjustment, early exit
 cap are built, and the stage 2 gate runs at the end of `swish backtest simulator`, where it passes
 on a tenth of 2024-25 with each player anchored to stage 1's line.
 
-Stage 3 (step S6) has begun: a run can ask for it, and its first four layers are built: substitutions
-held until the ball is dead, how a possession began with the shot clock, second chances and the end of
-a period. The rest of its layers are named and do nothing yet. Live runs stay at stage 2.
+Stage 3 (step S6) has begun: a run can ask for it, and its first six layers are built: substitutions
+held until the ball is dead, how a possession began with the shot clock, second chances, the end of a
+period, the penalty and the late game. The rest of its layers are named and do nothing yet. Live runs stay at stage 2.
 
 The choices made are in [the simulator's shell](../../../docs/decisions/2026-12-11-the-simulators-shell.md),
 [the loop at league rates](../../../docs/decisions/2026-12-11-the-loop-at-league-rates.md),
@@ -57,8 +57,9 @@ The choices made are in [the simulator's shell](../../../docs/decisions/2026-12-
 [the reconciliation](../../../docs/decisions/2026-12-13-the-reconciliation.md),
 [the players' anchor](../../../docs/decisions/2026-12-14-the-players-anchor.md),
 [the team's night and the game's pace](../../../docs/decisions/2026-12-13-the-teams-night-and-the-games-pace.md),
-[held substitutions](../../../docs/decisions/2026-12-22-held-substitutions.md) and
-[the flow in the loop](../../../docs/decisions/2026-12-22-the-flow-in-the-loop.md).
+[held substitutions](../../../docs/decisions/2026-12-22-held-substitutions.md),
+[the flow in the loop](../../../docs/decisions/2026-12-22-the-flow-in-the-loop.md) and
+[the penalty and the late game](../../../docs/decisions/2026-12-22-the-penalty-and-the-late-game.md).
 
 ## How it works
 
@@ -130,6 +131,14 @@ keep(runtime.paths, run.simulations, run.record)  # data/<env>/runs/<game>/<run>
   left, and one in play uses them up as the league's do. Before that a chance is drawn from the lengths of
   the league's that began there, and the scale on them is worked out again, so a quarter keeps the
   league's count.
+- **At stage 3 a foul gives free throws by the rule** (`penalty`, H3). The loop keeps each team's fouls in
+  the period and in its last two minutes, and a defense's standing moves how often a chance has a foul not
+  on a shot and whether it ends at the line.
+- **At stage 3 the end of a game is played as teams play it** (`late_game`, E7). A defense that trails
+  late fouls on purpose, before anything else of the chance is drawn; a team ahead takes longer over a
+  possession and one behind less; a quarter's last possession but one goes for two; and the last chances of
+  a game end by the margin. Each quarter has the league's pace for it, as teams slow down in the fourth.
+  Garbage time has none of it.
 - **A team with no rotation of its own** in this season and last is given a stock one (its
   starters spelled by the next five), fitted to its players' minutes, and the run's record names it.
 - **A chance is drawn in the Possession model tab's order:** how long it takes, who ends it,
@@ -161,7 +170,7 @@ keep(runtime.paths, run.simulations, run.record)  # data/<env>/runs/<game>/<run>
 | `rotation.py` | `Roster`, `Plan`, a plan from a real game's stints, a made-up plan for tests and timing, and `Nights`, the rotations drawn before the tip |
 | `players.py` | `Players`: every number the players' draws of a chance read, laid out by place for both teams |
 | `stage2.py` | Stage 2 from a game's context: who is in uniform, the templates, closing fives and benches, and the stock rotation |
-| `stage3.py` | Stage 3 from a game's context: what `swish.models.flow` says of the two teams by how a chance began, their second chances and the end of a period, and the scale on the lengths that goes with it |
+| `stage3.py` | Stage 3 from a game's context: what `swish.models.flow` says of the two teams by how a chance began, their second chances and the end of a period, with the scale on the lengths that goes with it, and what `swish.models.penalty` and `swish.models.late_game` say of the penalty and the late game |
 | `anchor.py` | The players' anchor: `lines_of` reads stage 1's minutes and line a game for each player, `pilot_of` what a pilot gave him, `anchors_of` how far his minutes move and the number each of his draws is multiplied by, `refined` the rest of the way from a second pilot, and `anchored` the draws with them applied |
 | `loop.py` | One block of games played chance by chance, with the trace of the games asked for |
 | `output.py` | `Simulations`: the arrays every stage hands over, and how blocks are joined |

@@ -312,6 +312,8 @@ def end_of_period() -> EndOfPeriod:
             ending(in_parts(_95=1.0), horn=0.1, left=21.0),
         ),
         last=(ending(horn=1.0), ending(in_parts(_00=1.0), horn=0.5, left=12.0), ending(left=21.0)),
+        margins=((-20, -1), (0, 0), (1, 20)),
+        by_margin=tuple((ending(horn=share), ending(), ending()) for share in (0.1, 0.2, 0.9)),
     )
 
 
@@ -326,7 +328,10 @@ def test_the_end_of_a_period_is_laid_out_by_the_period_and_the_seconds_left() ->
         2,
         2,
     ]
-    assert given.horn.tolist() == [[0.7, 0.2, 0.1], [1.0, 0.5, 0.0]]
+    assert given.horn[:2].tolist() == [[0.7, 0.2, 0.1], [1.0, 0.5, 0.0]]
+    # With fouls on purpose apart, the end of a game goes by the margin, the widest band beyond them all.
+    margins = flow.kind_of(given, np.array([-45, -20, -1, 0, 1, 20, 45]))
+    assert given.horn[margins, 0].tolist() == [0.1, 0.1, 0.1, 0.2, 0.9, 0.9, 0.9]
     assert given.heave[0].tolist() == [0.3, 0.2, 0.0]
     assert given.heave_made[0].tolist() == [0.02, 0.04, 0.0]
     assert given.window == 24.0 and not given.after_change

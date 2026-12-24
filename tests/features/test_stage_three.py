@@ -8,6 +8,7 @@ import math
 from collections.abc import Mapping
 from datetime import date, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -391,6 +392,39 @@ def test_a_game_before_the_change_reads_its_heaves_from_the_seasons_before_it(pa
     assert table.quarters[1].heave == pytest.approx(4 / 20, abs=1e-4)
 
 
+def test_the_end_of_a_game_is_counted_by_the_margin_without_the_fouls_on_purpose(paths: Paths) -> None:
+    game = Played(paths, "0022500501", date(2026, 1, 6), NUGGETS, LAKERS)
+    # With ten seconds left the Lakers let the clock run out up by five, and shoot down by five.
+    late: dict[str, Any] = {"start_seconds": 2870.0, "period": 4}
+    game.add(LAKERS, 30, player=None, seconds=10.0, end_type="period_end", start_margin=5, **late)
+    game.add(LAKERS, 30, seconds=4.0, zone="midrange", start_margin=-5, **late)
+    # Ten times more they are fouled on purpose up by five, which is E7's to count.
+    for number in range(1, 11):
+        chance = game.add(
+            LAKERS, seconds=2.0, end_type="free_throws", fta=2, start_margin=5, other_fouls=(number,), **late
+        )
+        add_foul(paths, game.game_id, number, NUGGETS, FIVES[NUGGETS][0], 2872.0, possession=chance, stint=1)
+    table = build(paths, H7={"k": BARELY}).table("H7", EndOfPeriod)
+    assert table is not None
+    place = table.edges.index(9.0)
+    by_margin = {
+        margin: table.by_margin[band][place]
+        for band, (low, high) in enumerate(table.margins)
+        for margin in (-5, 0, 5)
+        if low <= margin <= high
+    }
+    ahead, behind = by_margin[5], by_margin[-5]
+    # Each of its own chances and ten more that ended as all sixty did.
+    assert (ahead.chances, behind.chances) == (30, 30)
+    assert ahead.horn == pytest.approx((30 + 5) / 40, abs=1e-6) and ahead.line == 0.0
+    assert behind.horn == pytest.approx(5 / 40, abs=1e-6)
+    assert behind.shot == pytest.approx((30 + 5) / 40, abs=1e-6)
+    # Every margin together keeps the fouls, for a game played without E7.
+    assert table.last[place].chances == 70 and table.last[place].line == pytest.approx(1 / 7, abs=1e-6)
+    # A margin with no chance of its own has everyone's.
+    assert by_margin[0].chances == 0 and by_margin[0].horn == pytest.approx(0.5, abs=1e-6)
+
+
 # H3: the penalty.
 
 
@@ -470,11 +504,29 @@ def test_a_foul_at_the_second_a_chance_with_no_fouler_on_file_began_is_before_it
 
 
 def test_a_cell_never_sends_the_offense_to_the_line_more_often_than_it_fouls() -> None:
-    rows = [(False, False, 4, 0, False, 10, 1, 2, 4)]
+    rows = [(False, False, True, 4, 0, False, 10, 1, 2, 4)]
     table = penalty_table(rows, BARELY)
     assert table is not None
     cell = table.cells[False, False, 0]
     assert cell.trips == 2 and cell.line_share == 1.0 and cell.free_throws == 2.0
+
+
+def test_the_last_two_minutes_of_the_first_three_quarters_are_counted_by_themselves(paths: Paths) -> None:
+    game = Played(paths, "0022500501", date(2026, 1, 6), NUGGETS, LAKERS)
+    # With 90 seconds left in the first quarter Denver doesn't foul, and in the fourth it does each time.
+    game.add(LAKERS, 6, start_seconds=630.0, seconds=8.0, zone="midrange")
+    for number in range(1, 5):
+        fouled = game.add(
+            LAKERS, start_seconds=2790.0, seconds=8.0, period=4, zone="midrange", other_fouls=(number,)
+        )
+        add_foul(paths, game.game_id, number, NUGGETS, 21, 2795.0, period=4, possession=fouled, stint=1)
+    table = build(paths, H3={"k": BARELY}).table("H3", Penalty)
+    assert table is not None
+    both, first = table.cells[False, True, 1], table.quarter_ends[1]
+    assert (both.chances, both.fouls) == (10, 4) and (first.chances, first.fouls) == (6, 0)
+    # Each is over the league's rate over every chance.
+    assert both.relative == pytest.approx(1.0, abs=1e-6) and first.relative == pytest.approx(0.0, abs=1e-6)
+    assert set(table.quarter_ends) == {1}
 
 
 def test_fouls_to_give_follow_the_rule() -> None:
@@ -541,6 +593,51 @@ def test_a_team_that_fouls_on_purpose_more_than_the_league_has_a_ratio_above_1(p
     assert nuggets == pytest.approx(3.0, abs=1e-4) and lakers == pytest.approx(0.0, abs=1e-4)
 
 
+def test_a_foul_on_purpose_is_followed_and_a_later_one_is_counted_apart(paths: Paths) -> None:
+    game = Played(paths, "0022500501", date(2026, 1, 6), NUGGETS, LAKERS)
+    number = 0
+
+    def fouled(*after: float, end_type: str) -> None:
+        """A chance with 50 seconds left, the Lakers up by five, with a foul after each of ``after``."""
+        nonlocal number
+        numbers = tuple(range(number + 1, number + 1 + len(after)))
+        number += len(after)
+        trip: dict[str, Any] = {"end_type": end_type, "fta": 2 if end_type == "free_throws" else 0}
+        chance = game.add(
+            LAKERS, start_seconds=2830.0, seconds=14.0, start_margin=5, period=4, other_fouls=numbers,
+            zone=None if end_type == "free_throws" else "midrange", **trip,
+        )  # fmt: skip
+        for one, seconds in zip(numbers, after, strict=True):
+            add_foul(
+                paths, game.game_id, one, NUGGETS, FIVES[NUGGETS][0], 2830.0 + seconds, possession=chance,
+                stint=1,
+            )  # fmt: skip
+
+    # Forty in the penalty after 2 seconds, thirty with a foul to give, fouled again, and ten not.
+    for _ in range(40):
+        fouled(2.0, end_type="free_throws")
+    for _ in range(30):
+        fouled(3.0, 5.0, end_type="free_throws")
+    for _ in range(10):
+        fouled(4.0, end_type="missed_fg")
+    # Of forty more, ten are fouled once the ball has been chased for ten seconds.
+    for _ in range(10):
+        fouled(10.0, end_type="free_throws")
+    for _ in range(30):
+        fouled(end_type="missed_fg")
+    table = build(paths, E7={"k": BARELY}).table("E7", LateGame)
+    assert table is not None
+    up_by_five, a_minute = 2, table.foul_left.index(24.0)
+    assert table.fouled[up_by_five][a_minute] == pytest.approx(80 / 120, abs=1e-6)
+    # With every foul in one band, what the band is pulled toward is itself.
+    assert table.foul_after[a_minute] == pytest.approx((40 * 2 + 30 * 3 + 10 * 4) / 80, abs=1e-6)
+    assert table.again[a_minute] == pytest.approx(30 / 40, abs=1e-6)
+    assert table.later[up_by_five][a_minute] == pytest.approx(10 / 40, abs=1e-6)
+    # The other bands of the seconds left have none of their own.
+    assert table.foul_after[0] == table.foul_after[a_minute] and table.again[0] == table.again[a_minute]
+    assert table.later[0][a_minute] == 0.0
+
+
 def test_garbage_time_is_no_late_game_pace(paths: Paths) -> None:
     game = Played(paths, "0022500501", date(2026, 1, 6), NUGGETS, LAKERS)
     # Up by 12 with four minutes left the Lakers take 20 seconds; up by 25, in garbage time, 8.
@@ -553,9 +650,44 @@ def test_garbage_time_is_no_late_game_pace(paths: Paths) -> None:
     assert table.pace_margins[-1] == (9, 19) and table.pace_margins[0] == (-19, -9)
     widest = len(table.pace_margins) - 1
     assert table.pace_chances[widest] == 5
-    # The five chances of the close game, 20 seconds against 14.5, pulled by ten usual chances.
-    expected = (5 * 20.0 + 10 * 14.0) / (5 * 14.5 + 10 * 14.0)
+    # A chance usually takes what all thirty do, and the five of the close game are pulled toward that by
+    # ten usual chances.
+    usual = (5 * 20.0 + 5 * 8.0 + 20 * 14.0) / 30
+    assert table.usual_seconds == {"made_shot": pytest.approx(usual, abs=1e-6)}
+    expected = (5 * 20.0 + 10 * 14.0) / (5 * usual + 10 * 14.0)
     assert table.pace[widest] == pytest.approx(expected, abs=1e-6)
+
+
+def test_every_quarters_pace_is_against_the_whole_games(paths: Paths) -> None:
+    game = Played(paths, "0022500501", date(2026, 1, 6), NUGGETS, LAKERS)
+    # How many chances of each quarter, their seconds, and the seconds from the tip they began at.
+    many = 200
+    for period, start, seconds, margin in (
+        (1, 100.0, 12.0, 5), (2, 800.0, 13.0, -5), (3, 1600.0, 14.0, 0), (4, 2200.0, 15.4, 30),
+        (4, 2700.0, 17.0, 5),
+    ):  # fmt: skip
+        game.add(LAKERS, many, start_seconds=start, seconds=seconds, start_margin=margin, period=period,
+                 zone="midrange")  # fmt: skip
+    # One that began within a shot clock of the end of its quarter is in none of them.
+    game.add(LAKERS, many, start_seconds=700.0, seconds=3.0, zone="midrange")
+    table = build(paths, E7={"k": BARELY}).table("E7", LateGame)
+    assert table is not None
+    usual = (12.0 + 13.0 + 14.0 + 15.4 + 17.0) / 5
+    assert table.usual_seconds["made_shot"] == pytest.approx(usual, abs=1e-6)
+
+    def pulled(seconds: float) -> float:
+        return (many * seconds + 10 * 14.0) / (many * usual + 10 * 14.0)
+
+    assert table.quarter_pace == pytest.approx([pulled(one) for one in (12.0, 13.0, 14.0)], abs=1e-6)
+    assert table.quarter_chances == (many,) * 3
+    # Up by thirty with eleven minutes left is no garbage time yet, and the band past the last is for it.
+    assert table.fourth_margins == ((-20, -20), *table.pace_margins, (20, 20))
+    assert table.fourth_pace[-1] == pytest.approx(pulled(15.4), abs=1e-6)
+    assert table.fourth_chances == (0,) * 8 + (many,)
+    assert table.pace[table.pace_margins.index((4, 8))] == pytest.approx(pulled(17.0), abs=1e-6)
+    # Between them they leave the game as long as it was, but for the pull.
+    paces = [*table.quarter_pace, table.fourth_pace[-1], table.pace[table.pace_margins.index((4, 8))]]
+    assert sum(paces) / 5 == pytest.approx(1.0, abs=1e-3)
 
 
 def test_a_team_that_shoots_early_with_40_seconds_left_goes_for_two(paths: Paths) -> None:

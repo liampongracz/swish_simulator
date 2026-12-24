@@ -12,6 +12,7 @@ from swish.features import Value, queries
 from swish.features import flow as features
 from swish.features.flow import START_TYPES as FLOW_STARTS
 from swish.features.known import Known
+from swish.features.late_game import QUICK_SECONDS
 from swish.features.offense import ShotMix
 from swish.features.tables import Given, given
 from swish.models import flow
@@ -188,9 +189,13 @@ def test_transition_the_length_and_the_band_of_the_shot_clock_always_agree(
     chance = loop._Block._chance
 
     def watched(self: loop._Block, games: np.ndarray) -> None:
-        # In the league's own seconds, to the horn too.
-        length = np.round((self.ends[games] - self.starts[games]) / scale, 6)
-        seen.append(np.column_stack([self.began[games], self.running[games], self.band[games], length]))
+        # A foul on purpose (E7) cuts a chance off before any of the three. In the league's own seconds,
+        # to the horn too, before the quarter's pace (E7) stretches them.
+        one = games[~self.on_purpose[games]]
+        pace = self._game_pace(one)
+        assert pace is not None
+        length = np.round((self.ends[one] - self.starts[one]) / (scale * pace), 6)
+        seen.append(np.column_stack([self.began[one], self.running[one], self.band[one], length]))
         chance(self, games)
 
     monkeypatch.setattr(loop._Block, "_chance", watched)
@@ -408,7 +413,7 @@ def test_a_quarter_holds_as_many_chances_as_the_leagues_however_it_ends() -> Non
         scale_with(replace(league, chances_per_quarter=90.0), ends)
 
 
-@pytest.mark.parametrize("values", [END_VALUES, STAGE_3_VALUES], ids=["alone", "with the start"])
+@pytest.mark.parametrize("values", [END_VALUES, (*FLOW_VALUES, *END_VALUES)], ids=["alone", "with the start"])
 def test_a_chance_before_the_last_shot_clock_takes_as_long_as_those_that_began_there(
     values: tuple[Value | Given, ...],
 ) -> None:
@@ -443,6 +448,7 @@ def test_a_season_counted_and_replayed_ends_its_periods_as_it_was_played(home: P
         heave=np.broadcast_to([0.05, 0.6, 0.0], both),
         heave_made=np.full(both, 0.03),
         used_below=np.broadcast_to(np.cumsum(held), (*both, 21)),
+        margins=np.zeros((0, 2)),
     )
     roster, plan, _ = matchup()
     league = at_league_rates(by_start(), roster.places)
@@ -455,7 +461,8 @@ def test_a_season_counted_and_replayed_ends_its_periods_as_it_was_played(home: P
         # told of how it was played.
         rates, bare = count_rates(db, SEASON), count_rates(db, SEASON, heaves=False)
         with Known(db, eastern(date(2026, 6, 30), 12)) as known:
-            rows = known.rows(queries.PERIOD_ENDINGS, [SEASON, SEASON, date(2026, 6, 30), 24.0])
+            asked = [SEASON, SEASON, date(2026, 6, 30), 24.0, QUICK_SECONDS]
+            rows = known.rows(queries.PERIOD_ENDINGS, asked)
     table = features.end_of_period_table(rows, SEASON, 1.9, 200)
     assert table is not None
     later = stage3_of(stage_2_context(given("H7", table)), TEAMS, rates)
