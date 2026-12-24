@@ -52,17 +52,21 @@ reconcile_sims = 1000
 # it plays, and 1 takes it all the way to the anchors. One weight for the two teams' points for each
 # 100 possessions, and one for the pace. Fitted on 2023-24, every third game played 200 times: what
 # happened less the bottom-up figure, regressed on the top-down less the bottom-up, asked 0.72 for
-# the rates (0.50 to 0.92 over resamples of the dates) and 0.80 for the pace (0.57 to 1.05). See
-# docs/decisions/2026-12-13-the-reconciliation.md.
-rate_weight = 0.7
+# the rates (0.50 to 0.92 over resamples of the dates) and 0.80 for the pace (0.57 to 1.05), and
+# stage 2 was signed off with 0.70 and 0.80. Fitted again at stage 3 on every third game of 2022-23
+# to 2024-25, 0.79 (0.70 to 0.88) and 0.79 (0.64 to 0.95). See
+# docs/decisions/2026-12-13-the-reconciliation.md and docs/decisions/2026-12-22-the-stage-3-gate.md.
+rate_weight = 0.8
 pace_weight = 0.8
 
 # What moving the log odds of every attempt of a team by 1 adds to its points for each possession,
-# and what moving both teams' by 1 adds to each team's possessions, as more makes leave fewer second
-# chances. Measured on six games of 2025-01-15 played 1,500 times again with every make moved by 0.2,
-# on the same random numbers: 0.42 to 0.47 points and 3.6 to 6.8 possessions.
+# and what moving both teams' by 1 adds to each team's possessions: fewer than nothing, as more makes
+# leave fewer second chances. Measured on six games of 2025-01-15 played 1,500 times again with every
+# make moved by 0.2, on the same random numbers: 0.44 points (0.41 to 0.48) and -6.2 possessions
+# (-7.4 to -4.5) at stage 3. The second was 5.0 through stage 2, which had its sign wrong; the
+# reconciliation's later rounds corrected for it.
 reconcile_points_per_log_odds = 0.44
-reconcile_possessions_per_log_odds = 5.0
+reconcile_possessions_per_log_odds = -6.0
 
 # The players' anchor. After a pilot of its own, each player's minutes in tonight's templates and
 # his draws are moved so that his line, over the simulated games he enters, lands on stage 1's: his
@@ -89,11 +93,12 @@ anchor_pseudo_count = 3.0
 # 50.2% and 78.6% inside the middle 50 and 80 (44.4% and 72.5% without the two) and the margins
 # 50.9% and 80.3%, and the two teams' simulated points moved together by +0.29 against +0.31 real:
 # docs/decisions/2026-12-14-the-stage-2-audit.md. The same games at the pre-tip run ask for the
-# same, so every run draws these: docs/decisions/2026-12-15-the-end-of-stage-2.md. `swish backtest
-# simulator` prints what a season asks for.
+# same, so every run draws these: docs/decisions/2026-12-15-the-end-of-stage-2.md. At stage 3 every
+# third game of the three seasons asks for the same pace and a game's night of 5.24:
+# docs/decisions/2026-12-22-the-stage-3-gate.md. `swish backtest simulator` prints what a season asks for.
 team_night_spread = 0.0
 game_pace_spread = 0.022
-game_night_spread = 4.85
+game_night_spread = 5.25
 
 # A player's night, drawn for each player of each simulated game: how far his usage strength moves
 # (who ends the chances), and his rebounding shares, each as the standard deviation of the log of a
