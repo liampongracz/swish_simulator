@@ -591,16 +591,18 @@ PERIOD_ENDS_PLAYED = f"""
 # and as it ended, its place in its possession and how it began, how it ended, whether it ended in a
 # heave, whether it was in garbage time, whether it ended at the line with no shooting foul and with
 # how many free throws, the defense's fouls toward the penalty before it and those of them in the last
-# two minutes, and the fouls not on a shot in it with the seconds to the first, null with none. The
-# parameters are the games, and the margin and the seconds of the garbage-time rule.
+# two minutes, the fouls not on a shot in it with the seconds to the first, null with none, and the
+# seconds from its start to the start of the next one or the horn, by SPENT. The parameters are the
+# games, and the margin and the seconds of the garbage-time rule.
 STANDINGS_PLAYED = f"""
     WITH {
     with_standings(
         "chance.game_id IN (SELECT unnest($1))",
         "foul.game_id IN (SELECT unnest($1))",
-        ''',
+        f''',
             chance.offense_team_id, chance.offense_player_ids, chance.defense_player_ids,
-            chance.start_margin, chance.possession_start_seconds, chance.start_type, chance.is_heave''',
+            chance.start_margin, chance.possession_start_seconds, chance.start_type, chance.is_heave,
+            {SPENT} AS spent''',
     )
 }
     SELECT
@@ -610,7 +612,8 @@ STANDINGS_PLAYED = f"""
         chances.start_type, chances.end_type, chances.is_heave,
         abs(chances.start_margin) >= $2 AND chances.possession_start_seconds > $3,
         chances.end_type = 'free_throws' AND NOT coalesce(chances.is_shooting_foul, false),
-        coalesce(chances.fta, 0), before.fouls, before.late, coalesce(during.fouls, 0), during.first_after
+        coalesce(chances.fta, 0), before.fouls, before.late, coalesce(during.fouls, 0), during.first_after,
+        chances.spent
     FROM chances
     JOIN before ON before.chance_id = chances.chance_id
     LEFT JOIN during ON during.chance_id = chances.chance_id

@@ -75,7 +75,8 @@ class Standing:
     """One game's chances as arrays, a row for each of ``queries.STANDINGS_PLAYED``: which side had the
     ball, the fives by the models' places, the margin, the clock, how the chance began and ended, and
     the fouls before it and in it. ``fouled`` says whether it had a foul not on a shot, ``sent`` whether
-    one ended it at the line, and ``quick`` how many seconds after its start the first came."""
+    one ended it at the line, ``quick`` how many seconds after its start the first came, and ``spent`` how
+    many seconds after it the next chance began or the horn went."""
 
     period: np.ndarray
     offense: np.ndarray
@@ -96,6 +97,7 @@ class Standing:
     late: np.ndarray
     fouled: np.ndarray
     quick: np.ndarray
+    spent: np.ndarray
 
 
 def laid_standings(
@@ -126,6 +128,7 @@ def laid_standings(
         garbage=flags(12), sent=sent, shots=np.where(sent, counts(14), 0), fouls=counts(15),
         late=counts(16), fouled=(counts(17) > 0) | sent,
         quick=np.array([np.inf if row[18] is None else float(row[18]) for row in played]),
+        spent=numbers(19),
     ), roster  # fmt: skip
 
 

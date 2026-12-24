@@ -27,10 +27,10 @@ scored with each team's ratio, its coach's habit, under each value of E7's k and
 ratio used, whatever the registry's ``coach_weight``. ``COACHED`` sets the second against the first,
 over the chances a coach has a say in. The parts are judged apart, and so is the coach.
 
-What was expected and what happened are counted by the margin and the seconds left, with how long the
-last chances that ended in play took, of the seconds left, and the free throws of the last two
-minutes, all by the league's tables alone, and the fouls on purpose by the coach's ratio too. Garbage
-time is in none of it.
+What was expected and what happened are counted by the margin and the seconds left, with how much of the
+seconds left the last chances that ended in play used, up to the start of the next chance as H7 has it,
+and the free throws of the last two minutes, all by the league's tables alone, and the fouls on purpose
+by the coach's ratio too. Garbage time is in none of it.
 """
 
 from collections.abc import Hashable, Mapping, Sequence
@@ -342,7 +342,7 @@ def score_ends(flowed: Flowed, day: date, rows: Standing, given: Known4) -> None
 
     add_rows(flowed.draws[ENDS, None], day, np.column_stack([given_to(kind), given_to(1)]), at.size)
     in_play = ~horn & ~heave
-    used = (left - rows.left_after[at]) / left
+    used = np.minimum(rows.spent[at] / left, 1.0)
     for name, inside in _within(np.clip(margin, ends.margins[0, 0], ends.margins[-1, 1]), ends.margins):
         for place, edge in enumerate(ends.edges):
             mine = inside & (band == place)

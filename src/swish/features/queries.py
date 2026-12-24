@@ -3506,10 +3506,10 @@ TWO_FOR_ONE_CHANCES = f"""
 # E7. How long the first chances of the same games took, by the season and how the possession began: the
 # tenths of a second the chance took, and how many took them. Outside a period's last minute the feed's
 # clock is in whole seconds, so a length is counted as it is and never moved to the middle of its
-# second. A chance that began within a shot clock of the end of its period, one the horn cut and one
-# that ended in a heave are left out. Garbage time is in: these are the lengths the simulator draws a
-# chance from, which every pace of the table is a multiple of. The parameters are the first and last
-# season, the day and the seconds of the shot clock.
+# second. A chance that began within a shot clock of the end of its period is left out, and so, by
+# A_FIRST_CHANCE, are one the horn cut and one that ended in a heave. Garbage time is in: these are the
+# lengths the simulator draws a chance from, which every pace of the table is a multiple of. The
+# parameters are the first and last season, the day and the seconds of the shot clock.
 FIRST_CHANCE_LENGTHS = f"""
     SELECT chance.season, chance.start_type, round(10 * {CHANCE_SECONDS})::INTEGER, count(*)
     FROM known_chances AS chance

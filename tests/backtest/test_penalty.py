@@ -133,13 +133,14 @@ def test_what_happened_is_counted_by_the_standing_and_the_quarter(walked: Flowed
 
 
 def a_row(period: int, left: float, team: int, *, fouls: int, late: int = 0, end: str = "made_fg",
-          during: int = 0, first: float | None = None, fta: int = 0) -> tuple[Any, ...]:  # fmt: skip
+          during: int = 0, first: float | None = None, fta: int = 0,
+          spent: float = 12.0) -> tuple[Any, ...]:  # fmt: skip
     lakers, nuggets = [1, 2, 3, 4, 5], [6, 7, 8, 9, 10]
     five, against = (lakers, nuggets) if team == LAKERS else (nuggets, lakers)
     trip = end == "free_throws"
     return (
         "0022500001", period, team, five, against, 3, left, left - 10.0, 1, "made_shot", end, False, False,
-        trip, fta, fouls, late, during, first,
+        trip, fta, fouls, late, during, first, spent,
     )  # fmt: skip
 
 

@@ -8,8 +8,9 @@ import numpy as np
 import pytest
 
 from swish.backtest import late_game as scored
+from swish.backtest import queries
 from swish.backtest.errors import BacktestError
-from swish.backtest.flow import Flowed
+from swish.backtest.flow import Flowed, day_after
 from swish.backtest.late_game import (
     COACHED,
     ENDS,
@@ -31,6 +32,9 @@ from swish.backtest.late_game import (
 from swish.backtest.penalty import Standing, fouling_of, laid_standings
 from swish.common import Paths
 from swish.db import visit
+from swish.features.known import Known
+from swish.features.late_game import SHOT_CLOCK
+from swish.features.offense import garbage_time_rule
 from swish.models import flow, late_game, penalty
 from swish.models.flow import START_TYPES
 from swish.simulator.rates import stand_in
@@ -220,7 +224,8 @@ def test_a_two_for_one_is_expected_by_the_coach_and_by_the_usual_lengths() -> No
 def test_a_games_last_chances_are_expected_by_the_margin() -> None:
     rows, given = rows_of(
         a_row(4, 12.0, LAKERS, fouls=0, end="period_end"),
-        a_row(5, 12.0, LAKERS, fouls=0),
+        # It took ten seconds, and the next chance began one after it ended.
+        a_row(5, 12.0, LAKERS, fouls=0, spent=11.0),
         a_row(4, 12.0, LAKERS, fouls=0, during=1, first=1.0),
         a_row(3, 12.0, LAKERS, fouls=0, end="period_end"),
     )
@@ -232,6 +237,19 @@ def test_a_games_last_chances_are_expected_by_the_margin() -> None:
     assert draw.rows[DAY] == 2
     assert draw.players[DAY] == pytest.approx(loss(0.6) + loss(0.4))
     assert draw.league[DAY] == pytest.approx(loss(0.2) + loss(0.75))
+    [used] = [one for (name, _), one in flowed.by.items() if name == scored._USED]
+    assert used.rows == 1 and used.happened == pytest.approx(11 / 12)
+
+
+def test_the_seconds_a_chance_uses_are_the_end_of_a_periods(paths: Paths) -> None:
+    with visit(paths) as db, Known(db, day_after(LAST)) as known:
+        games = [game_id for (game_id,) in known.rows("SELECT DISTINCT game_id FROM known_chances", [])]
+        ends = known.rows(queries.PERIOD_ENDS_PLAYED, [games, SHOT_CLOCK])
+        played = known.rows(queries.STANDINGS_PLAYED, [games, *garbage_time_rule()])
+    # The game, the period, the seconds left and the seconds to the next chance or the horn.
+    of_the_end = sorted((row[0], row[1], row[3], row[4]) for row in ends)
+    assert of_the_end == sorted((row[0], row[1], row[6], row[19]) for row in played if row[6] < SHOT_CLOCK)
+    assert len(of_the_end) > 50 and any(spent < left for _, _, left, spent in of_the_end)
 
 
 def test_the_season_held_back_is_refused(paths: Paths) -> None:
