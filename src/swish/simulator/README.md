@@ -141,10 +141,6 @@ keep(runtime.paths, run.simulations, run.record)  # data/<env>/runs/<game>/<run>
   Garbage time has none of it.
 - **At stage 3 a shooting foul goes more often to the man on the shooter** (`matchups`, D8), of the five on
   the floor. How many fouls there are, and the rest of what the five do, is still theirs together.
-- **At stage 3 it matters who is on whom.** A shooting foul goes more often to the defender likelier to be
-  guarding the shooter, and what the five do to his twos at the rim leans to him (`matchups`, D8); and the
-  shooter's height against theirs moves his threes and his makes (`mismatch`, F6). Both go with the ten on
-  the floor.
 - **Six features of a chance can be switched off** for the backward pass (`FEATURE_SWITCHES` in
   `record.py`): `crashing` (E3), `usage_load`, `spacing` and `creation` (F1 to F3), `lineup_pace` (F8)
   and `referees` (G5).
