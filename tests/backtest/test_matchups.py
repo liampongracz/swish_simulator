@@ -18,6 +18,7 @@ from swish.backtest.matchups import (
     RIM_MAKE,
     SCORED,
     SIZE,
+    SIZE_IN_THE_BOX,
     SIZE_MAKE,
     SIZE_ZONE,
     STEALER,
@@ -138,6 +139,7 @@ def test_every_score_is_under_each_value_of_its_number(walked: Flowed) -> None:
             WHO: {20.0, OWN[WHO]},
             WHO_SHARES: {300.0, OWN[WHO_SHARES]},
             **{one: {30000.0, OWN[SIZE]} for one in (SIZE, SIZE_MAKE, SIZE_ZONE)},
+            SIZE_IN_THE_BOX: {OWN[SIZE]},
         }.get(name, set(LEANS))
         assert {value for which, value in walked.draws if which == name} == expected, name
 

@@ -45,6 +45,12 @@ by was set down before it, under "The second scoring".
 - **The edge is worked out for the five on the floor**: the shooter's height less each defender's by his
   chance of being the one on him, less the edge the shooter usually has. A switch or a substitution moves
   it, where the feature's own number is one for the whole game.
+- **What is usual has to come from the same place** (since the second scoring). The matchup box score has a
+  center guarded by the other center more often than D8's shares do, which give every one of the five a
+  part of him. So over D8's defenders a center has an edge above the box score's usual one on most
+  nights, and a guard one below, with nobody small or tall on the floor. His usual edge is now his height
+  less that of whoever D8's own shares put on players of his roles across the league. The slopes are
+  still fitted on the box score alone, each game's edge against the player's own usual one in it.
 - **It is added to what the five on offense do**, on top of the defenders' own effects, the usage load,
   spacing and creation. The slopes were fitted against the shooter's own rates alone, so part of what they
   hold may be the defenders' own effects at the rim. Scored on top of those, only what is new counts.
@@ -122,6 +128,9 @@ again on every game, with what the first scoring moved:
 - `meeting_k` is 500 and D8's k is 100, each with a value tried on either side of it.
 - The size mismatch has no slope for a two at the rim (F6, version 2). Its purpose says now that a make
   elsewhere should go up with the edge too, which was written before its slope was looked at.
+- A player's usual edge is as D8 would have it, for the reason under "The size mismatch". This is a
+  change of what the plan asked for, and it wasn't prompted by a score. The mismatch is scored with the box
+  score's usual edge too, at the registry's k, and that one is taken if it does better.
 - A k of 10,000 is tried for the mismatch in place of 100,000.
 
 What it is read by is as before: 99% of resamples, two seasons of three and the sign. The mismatch passes

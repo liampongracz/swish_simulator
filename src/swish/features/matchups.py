@@ -19,9 +19,10 @@ chosen is in docs/decisions/2026-12-15-matchups-and-familiarity.md.
 - **F6, size mismatch.** For each player on the two rosters, how many inches taller he is than the
   defenders D8 expects on him (``height_edge``), and than the likeliest of them, from P2's heights.
   With them the player's usual edge, from the defenders the matchup box score had on him this season
-  and last, and three slopes fitted each Monday on every player's games: how far the log odds of a
-  three, of a make at the rim and of a make elsewhere move for each inch a game's edge is above the
-  player's usual one, beyond his own rates of the season. A fourth, for a two at the rim, didn't have
+  and last, his usual edge as D8 would expect it, which is what tonight's is set against, and three slopes
+  each Monday on every player's games: how far the log odds of a three, of a make at the rim and of a
+  make elsewhere move for each inch a game's edge is above the player's usual one, beyond his own rates
+  of the season. A fourth, for a two at the rim, didn't have
   the sign it should in two seasons of three and is left out since version 2.
 """
 
@@ -72,12 +73,17 @@ class Assignments(Table):
     who has guarded anybody this season or last with the chance that he is the one guarding him over
     a game, the likeliest first. On the floor the simulator takes the five's chances from it and
     scales them to add to 1.
+
+    ``usual`` has, for players on offense of each role, what the same shares say of the league as a
+    whole: how much of the league's guarding is of them, and the average height of whoever does it. It
+    is empty where no defender with a height has guarded anybody.
     """
 
     roles: tuple[str, ...]
     league: tuple[tuple[float, ...], ...]
     shares: dict[int, tuple[float, ...]]
     guarded_by: dict[int, tuple[tuple[int, float], ...]]
+    usual: tuple[tuple[float, float], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -143,6 +149,27 @@ def defender_shares(
     prior = np.asarray(_role(scores, defender)) @ np.asarray(week.league, dtype=float)
     shares = (np.asarray(by_role) + k * prior) / (behind + k)
     return tuple(round(float(one), fits.DECIMALS) + 0.0 for one in shares), round(behind, fits.DECIMALS)
+
+
+def usual_heights(
+    week: _Week, scores: Mapping[int, Position], heights: Mapping[int, float], k: float
+) -> tuple[tuple[float, float], ...]:
+    """For players on offense of each role, the share of the league's guarding that is of them and the
+    average height of whoever does it: every defender with a height by his possessions and his shares, as
+    ``defender_shares`` has them. Nothing where there is no such defender."""
+    known = [defender for defender in sorted(week.seen) if defender in heights and week.seen[defender][1] > 0]
+    if not known:
+        return ()
+    by_role = np.array(
+        [np.multiply(*defender_shares(week, scores, defender, k)) for defender in known], dtype=float
+    )
+    tall = np.array([heights[defender] for defender in known], dtype=float)
+    of_role = by_role.sum(axis=0)
+    average = tall @ by_role / np.where(of_role > 0, of_role, 1.0)
+    return tuple(
+        (round(float(part), fits.DECIMALS), round(float(height), fits.DECIMALS))
+        for part, height in zip(of_role / of_role.sum(), average, strict=True)
+    )
 
 
 def pooled(by_season: Mapping[int, Sequence[float]], season: int) -> tuple[float, float] | None:
@@ -231,6 +258,12 @@ def defensive_assignments(asked: Asked) -> Iterator[Value | Given]:
         return week_of([(int(y), int(d), int(o), _number(pp)) for y, d, o, pp, _, _ in rows], scores, season)
 
     week = asked.known.weekly(("who guards whom", season), read)
+    usual = asked.known.weekly(
+        ("how tall who guards each role is", season, k),
+        lambda: usual_heights(
+            week, scores, {int(one): float(tall) for one, tall in asked.known.rows(queries.HEIGHTS)}, k
+        ),
+    )
     teams, presence = _presence(asked)
     shares = {player: defender_shares(week, scores, player, k) for player in sorted(teams)}
     for player, team in sorted(teams.items(), key=lambda pair: (pair[1], pair[0])):
@@ -248,7 +281,9 @@ def defensive_assignments(asked: Asked) -> Iterator[Value | Given]:
     guarded_by = assignments(
         teams, {p: s for p, (s, _) in shares.items()}, presence, week.guarded, scores, asked.tuned(MEETING_K)
     )
-    yield asked.table(Assignments(POSITIONS, week.league, {p: s for p, (s, _) in shares.items()}, guarded_by))
+    yield asked.table(
+        Assignments(POSITIONS, week.league, {p: s for p, (s, _) in shares.items()}, guarded_by, usual)
+    )
 
 
 # F6: the size mismatch.
@@ -335,7 +370,19 @@ def _fit_mismatch(asked: Asked) -> _Mismatch:
     return _Mismatch(slopes, usual, pooled_edges)
 
 
-@feature("F6", needs=("D8", "P2"))
+def expected_height(usual: Sequence[Sequence[float]], role: Sequence[float]) -> float | None:
+    """How tall whoever guards a player of some roles usually is, from ``Assignments.usual``. None where
+    it has nothing for them."""
+    if not usual:
+        return None
+    parts = [score * part for score, (part, _) in zip(role, usual, strict=True)]
+    whole = math.fsum(parts)
+    if whole <= 0:
+        return None
+    return math.fsum(part * height for part, (_, height) in zip(parts, usual, strict=True)) / whole
+
+
+@feature("F6", needs=("D8", "P2", "P3"))
 def size_mismatch(asked: Asked) -> Iterator[Value]:
     """Size mismatch (F6): for each player on the two rosters with a height, ``height_edge``, how many
     inches taller he is than the defenders D8 expects on him, each by his chance of being the one,
@@ -344,6 +391,11 @@ def size_mismatch(asked: Asked) -> Iterator[Value]:
     this season and last, last season's possessions counting for half, with the possessions behind
     it: a first game of a season moves it only by its share. The slopes are read from each season's
     own usual edge.
+
+    ``usual_expected_edge`` is his edge over whoever D8's shares put on players of his roles across the
+    league. The box score's usual edge can't be set against what D8 expects: D8 spreads a big's defenders
+    over the whole five more than the box score does, so he would have an edge above his usual every
+    night, and a guard one below. An edge on the floor is set against this one, which is spread alike.
 
     The game has ``three_per_inch``, ``rim_make_per_inch`` and ``other_make_per_inch``: how far the log
     odds of a three, of a make at the rim and of a make elsewhere move for each inch a game's edge is
@@ -360,6 +412,10 @@ def size_mismatch(asked: Asked) -> Iterator[Value]:
             teams[value.player_id] = value.team_id
             if value.number is not None:
                 heights[value.player_id] = value.number
+    roles: defaultdict[int, dict[str, float]] = defaultdict(dict)
+    for value in asked.built.get("P3", ()):
+        if value.name in POSITIONS and value.player_id is not None and value.number is not None:
+            roles[value.player_id][value.name] = value.number
     for player, team in sorted(teams.items(), key=lambda pair: (pair[1], pair[0])):
         own = heights.get(player)
         guarded = table.guarded_by.get(player, ()) if table is not None else ()
@@ -371,6 +427,14 @@ def size_mismatch(asked: Asked) -> Iterator[Value]:
             primary = round(own - heights[known[0][0]], fits.DECIMALS)
         yield asked.value("height_edge", edge, team_id=team, player_id=player)
         yield asked.value("primary_height_edge", primary, team_id=team, player_id=player)
+        role = [roles[player].get(name, 1 / len(POSITIONS)) for name in POSITIONS]
+        across = expected_height(table.usual, role) if table is not None else None
+        yield asked.value(
+            "usual_expected_edge",
+            None if own is None or across is None else round(own - across, fits.DECIMALS),
+            team_id=team,
+            player_id=player,
+        )
         usual = fitted.pooled.get(player)
         yield asked.value(
             "usual_height_edge",

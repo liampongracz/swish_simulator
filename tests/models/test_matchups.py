@@ -13,6 +13,8 @@ from swish.features.tables import Given
 from swish.models import laid_out
 from swish.models.laid_out import Guarding
 from swish.models.matchups import (
+    EXPECTED,
+    IN_THE_BOX,
     Leans,
     Matchups,
     edges,
@@ -67,8 +69,9 @@ def context(*, table: bool = True) -> Context:
             Value("P2", "height_in", team_id=team[one], player_id=one, number=tall)
             for one, tall in HEIGHTS.items()
         ),
-        Value("F6", "usual_height_edge", team_id=LAKERS, player_id=GUARD, number=-1.0),
-        Value("F6", "usual_height_edge", team_id=LAKERS, player_id=BIG, number=2.0),
+        Value("F6", EXPECTED, team_id=LAKERS, player_id=GUARD, number=-1.0),
+        Value("F6", EXPECTED, team_id=LAKERS, player_id=BIG, number=2.0),
+        Value("F6", IN_THE_BOX, team_id=LAKERS, player_id=GUARD, number=0.5),
         Value("F6", "three_per_inch", number=-0.02),
         Value("F6", "rim_make_per_inch", number=0.04),
         Value("F6", "other_make_per_inch", number=0.01),
@@ -140,6 +143,11 @@ def test_an_edge_is_set_against_the_one_he_usually_has() -> None:
     assert found[1] == pytest.approx(84 - (74 + 6 * 85) / 7 - 2)
     # The second guard has no usual edge.
     assert np.isnan(found[2])
+    # The box score has another usual edge for the guard, and none for the big.
+    in_the_box = matchups_of(context(), PLAYERS, IN_THE_BOX)
+    assert in_the_box is not None
+    other = edges(in_the_box, shooter, against)
+    assert other[0] == pytest.approx(found[0] - 1.5) and np.isnan(other[1])
     moved = size_shifts(given(), shooter, against)
     assert moved.shape == (3, len(OUTCOMES))
     # A two at the rim has no slope, and neither has the turnover.

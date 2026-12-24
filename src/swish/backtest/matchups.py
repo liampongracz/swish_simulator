@@ -24,7 +24,9 @@ It is scored under each value of D8's ``meeting_k``, and as ``WHO_SHARES`` under
   foul went in (D2). Those may be help more than the man on him, so they are judged by themselves.
 
 **The size mismatch** (F6), by log loss under each value of its k: ``SIZE_ZONE``, the zone of an attempt,
-``SIZE_MAKE``, whether one that drew no foul went in, and ``SIZE``, the two together.
+``SIZE_MAKE``, whether one that drew no foul went in, and ``SIZE``, the two together. ``SIZE_IN_THE_BOX`` is
+the two together with the edge set against the player's usual one in the matchup box score, in place of
+the one D8 would expect.
 
 What was expected and what happened are counted by the chance a defender was given, and by how many
 inches the shooter's edge was above his usual one. Heaves and garbage time are in none of it but the
@@ -74,10 +76,10 @@ FOULS, FOULER = "a shooting foul, by who guards him", "who fouled the shooter"
 THREES = "a three, by who guards him"
 RIM, RIM_MAKE = "a two at the rim, by who guards him", "a make at the rim, by who guards him"
 SIZE_ZONE, SIZE_MAKE = "shot zone, by the size mismatch", "make or miss, by the size mismatch"
-SIZE = "the size mismatch"
+SIZE, SIZE_IN_THE_BOX = "the size mismatch", "the size mismatch, from the box score's usual edge"
 LEANING = (STEALS, STEALER, FOULS, FOULER, THREES, RIM, RIM_MAKE)
 SIZED = (SIZE_ZONE, SIZE_MAKE)
-SCORED = (WHO, WHO_SHARES, *LEANING, *SIZED, SIZE)
+SCORED = (WHO, WHO_SHARES, *LEANING, *SIZED, SIZE, SIZE_IN_THE_BOX)
 # How far a defender's effect is put on the player he guards. Stage 2 is a lean of 0.
 LEANS = (0.25, 0.5, 1.0)
 MEETING_KS = (200.0, 500.0, 1000.0)
@@ -120,7 +122,7 @@ def matchup_settings(
     sizes, size_k = registries(features, SIZE_READS, K, size_ks)
     return MatchupSettings(
         read_registry(only(features, (*STAGE_2, *SIZE_READS))), meetings, shares, sizes,
-        {WHO: meeting_k, WHO_SHARES: shares_k, **dict.fromkeys((*SIZED, SIZE), size_k)},
+        {WHO: meeting_k, WHO_SHARES: shares_k, **dict.fromkeys((*SIZED, SIZE, SIZE_IN_THE_BOX), size_k)},
     )  # fmt: skip
 
 
@@ -338,9 +340,10 @@ def _of(guarding: Guarding, which: np.ndarray) -> Guarding:
 
 def score_size(
     flowed: Flowed, day: date, rows: Ended, players: Players, beside: np.ndarray, given: Matchups,
-    value: float, own: bool,
+    value: float, own: bool, whole: str = SIZE,
 ) -> None:  # fmt: skip
-    """Score what the shooter's size against the five adds to his zone and his makes."""
+    """Score what the shooter's size against the five adds to his zone and his makes. ``whole`` is what the
+    two together are scored as, and by another name than ``SIZE`` nothing else of it is."""
     at = np.flatnonzero(rows.zone >= 0)
     if not at.size:
         return
@@ -352,12 +355,15 @@ def score_size(
     makes = [laid_out.makes(*who, one)[each, zone] for one in (sized, beside[at])]
     from_there = np.column_stack([losses_of(mix[each, zone]) for mix in mixes])
     went_in = np.column_stack([losses_of(chance_given(one, made)) for one in makes])[clean]
+    # An attempt is one row of the two together, whichever of them it has.
+    add_rows(flowed.draws[whole, value], day, from_there, at.size)
+    if clean.any():
+        add_rows(flowed.draws[whole, value], day, went_in, 0)
+    if whole != SIZE:
+        return
     add_rows(flowed.draws[SIZE_ZONE, value], day, from_there, at.size)
-    add_rows(flowed.draws[SIZE, value], day, from_there, at.size)
     if clean.any():
         add_rows(flowed.draws[SIZE_MAKE, value], day, went_in, int(clean.sum()))
-        # An attempt is one row of the two together, whichever of them it has.
-        add_rows(flowed.draws[SIZE, value], day, went_in, 0)
     if not own:
         return
     edge = matchups.edges(given, rows.shooter[at], rows.against[at])
@@ -457,6 +463,11 @@ def walk_matchups(
                 own = value == settings.own[scored]
                 if scored == SIZE:
                     score_size(flowed, game_date, rows, players, beside, found, value, own)
+                    in_the_box = matchups.matchups_of(one, ids, matchups.IN_THE_BOX) if own else None
+                    if in_the_box is not None:
+                        score_size(
+                            flowed, game_date, rows, players, beside, in_the_box, value, own, SIZE_IN_THE_BOX
+                        )
                 else:
                     score_who(flowed, game_date, rows, found, guarded, scored, value, own and scored == WHO)
             for outcome in SLOPES:
