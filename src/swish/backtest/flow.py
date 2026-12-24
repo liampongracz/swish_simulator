@@ -127,7 +127,7 @@ class Flowed:
     draws: defaultdict[tuple[str, float | None], Draw] = field(default_factory=lambda: defaultdict(Draw))
     by: defaultdict[tuple[str, str], Expected] = field(default_factory=lambda: defaultdict(Expected))
     seasons: dict[date, int] = field(default_factory=dict)
-    slopes: defaultdict[str, list[float]] = field(default_factory=lambda: defaultdict(lambda: [0.0, 0.0]))
+    slopes: dict[str, tuple[float, float]] = field(default_factory=dict)
     games: int = 0
     dates: int = 0
     without_numbers: int = 0
@@ -157,9 +157,8 @@ class Flowed:
 
     def slope(self, name: str, summed: float, games: float = 1.0) -> None:
         """Take in a slope of one game, or the sum of it over several."""
-        kept = self.slopes[name]
-        kept[0] += summed
-        kept[1] += games
+        before = self.slopes.get(name, (0.0, 0.0))
+        self.slopes[name] = (before[0] + summed, before[1] + games)
 
     def of_season(self, scored: str, value: float | None, season: int) -> Draw:
         """One score over the dates of one season."""

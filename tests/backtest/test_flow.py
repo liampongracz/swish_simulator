@@ -1,5 +1,6 @@
 """Scoring how a possession flows on a season the simulator made up."""
 
+import pickle
 from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from datetime import date
@@ -207,7 +208,9 @@ def test_dates_walked_apart_add_up_to_the_dates_walked_together(
     together = Flowed("pre_tip")
     with visit(paths) as db:
         for day in (FIRST, LAST):
-            together.add(walk_flow(db, day, day, "pre_tip", SETTINGS, holdout=True))
+            # A run with workers has each stretch of dates back from a process of its own.
+            part = walk_flow(db, day, day, "pre_tip", SETTINGS, holdout=True)
+            together.add(pickle.loads(pickle.dumps(part)))
     assert (together.games, together.dates, together.seasons) == (8, 2, walked.seasons)
     assert set(together.draws) == set(walked.draws) and set(together.by) == set(walked.by)
     for key, draw in walked.draws.items():

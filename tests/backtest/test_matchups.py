@@ -1,6 +1,7 @@
 """Scoring who guards whom and the size mismatch on a season the simulator made up, whose matchup box
 score has each player guarded by the one across from him."""
 
+import pickle
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -171,7 +172,9 @@ def test_dates_walked_apart_add_up_to_the_dates_walked_together(walked: Flowed, 
     together = Flowed("pre_tip")
     with visit(paths) as db:
         for day in (FIRST, LAST):
-            together.add(walk_matchups(db, day, day, "pre_tip", SETTINGS, holdout=True))
+            # A run with workers has each stretch of dates back from a process of its own.
+            part = walk_matchups(db, day, day, "pre_tip", SETTINGS, holdout=True)
+            together.add(pickle.loads(pickle.dumps(part)))
     assert set(together.draws) == set(walked.draws)
     for key, draw in walked.draws.items():
         assert together.draws[key].rows == draw.rows

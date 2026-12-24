@@ -1,5 +1,6 @@
 """Scoring how long a five has played together on a season the simulator made up."""
 
+import pickle
 from datetime import date
 from pathlib import Path
 
@@ -95,13 +96,13 @@ def test_dates_walked_apart_add_up_to_the_dates_walked_together(walked: Flowed, 
     together = Flowed("pre_tip")
     with visit(paths) as db:
         for day in (FIRST, LAST):
-            together.add(walk_familiarity(db, day, day, "pre_tip", SETTINGS, holdout=True))
+            # A run with workers has each stretch of dates back from a process of its own.
+            part = walk_familiarity(db, day, day, "pre_tip", SETTINGS, holdout=True)
+            together.add(pickle.loads(pickle.dumps(part)))
     for key, draw in walked.draws.items():
         assert together.draws[key].rows == draw.rows
         assert together.draws[key].players == pytest.approx(draw.players)
-    assert {name: tuple(one) for name, one in together.slopes.items()} == {
-        name: pytest.approx(tuple(one)) for name, one in walked.slopes.items()
-    }
+    assert together.slopes == {name: pytest.approx(one) for name, one in walked.slopes.items()}
 
 
 def test_a_five_that_knows_each_other_makes_more_where_the_slope_says_so() -> None:
