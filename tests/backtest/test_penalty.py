@@ -15,7 +15,9 @@ from swish.backtest.penalty import (
     FOUL,
     FREE_THROWS,
     LINE,
+    OTHERS,
     PENALTY,
+    SHOOTING,
     fouling_of,
     laid_standings,
     of_three,
@@ -90,8 +92,11 @@ def paths(built: Paths, home: Path) -> Paths:
 def test_the_standing_beats_one_share_for_every_foul(walked: Flowed) -> None:
     assert (walked.games, walked.dates) == (8, 2)
     assert (walked.without_numbers, walked.without_chances, walked.short_handed) == (0, 0, 0)
-    for name in scored.SCORED:
+    for name in (FOUL, LINE, PENALTY, FREE_THROWS):
         assert {value for which, value in walked.draws if which == name} == {500.0, OWN}
+    # What the clock adds has no number of its own.
+    for name in (OTHERS, SHOOTING):
+        assert {value for which, value in walked.draws if which == name} == {None}
     # In the made-up season every foul in the penalty gives free throws and no other does.
     for name in (LINE, PENALTY, FREE_THROWS):
         compared = walked.draws[name, OWN].compared()
@@ -212,6 +217,11 @@ def test_the_penalty_command_gives_each_score(paths: Paths) -> None:
     lines = run("backtest", "penalty", *dates, "--k", "500", "--every", "4").splitlines()
     assert lines[0].startswith("Scored the penalty in 2 games on 2 dates, 2025-10-27 to 2025-10-28")
     heads = [line for line in lines if "lower is better" in line]
-    assert len(heads) == len(scored.SCORED) and all("at stage 2" in line for line in heads)
-    assert heads[-1].startswith("Free throws from one") and "Absolute error in free throws" in heads[-1]
-    assert sum(f"with k {OWN:g}*" in line for line in lines) == len(heads)
+    assert len(heads) == len(scored.SCORED)
+    *by_standing, on_shots, off_shots = heads
+    assert all("at stage 2" in line for line in (*by_standing, on_shots))
+    assert "by the standing alone" in off_shots
+    assert by_standing[-1].startswith("Free throws from one")
+    assert "Absolute error in free throws" in by_standing[-1]
+    assert sum(f"with k {OWN:g}*" in line for line in lines) == len(by_standing)
+    assert sum("with it in" in line for line in lines) == 2

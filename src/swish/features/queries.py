@@ -3500,6 +3500,42 @@ PENALTY_CHANCES = f"""
     ORDER BY ALL
 """
 
+# H3. The same chances with five listed on defense, by the clock: the period, with every overtime as the
+# fifth, which stretch of ``STRETCH_SECONDS`` of it the chance began in (an overtime is one stretch),
+# whether that was in its last two minutes, the defense's fouls toward the penalty before the chance and
+# those of them in the last two minutes, and the five. For each: how many chances, how many tries and how
+# many of those drew a shooting foul by one of the five, and how many fouls not on a shot the defense was
+# charged with. The parameters are the same.
+STRETCH_SECONDS = 240
+FOULS_BY_CLOCK = f"""
+    WITH {
+    with_standings(
+        f"{_NOT_PRESEASON_BEFORE.format('chance')} AND len(chance.defense_player_ids) = 5 "
+        f"AND {counted('$4', '$5')}",
+        _NOT_PRESEASON_BEFORE.format("foul"),
+        f''', list_sort(chance.defense_player_ids) AS five, {A_TRY} AS is_try,
+            {A_FOUL_CHARGED} AND list_contains(chance.defense_player_ids, chance.foul_player_id)
+                AS is_fouled''',
+    )
+}
+    SELECT
+        least(chances.period, 5) AS period,
+        CASE WHEN chances.period > 4 THEN 0
+            ELSE CAST(least(greatest(floor((720 - chances.left_at_start) / {STRETCH_SECONDS}), 0), 2)
+                AS INTEGER) END AS stretch,
+        chances.left_at_start <= {LATE_SECONDS} AS is_late,
+        before.fouls, before.late, chances.five,
+        count(*),
+        count(*) FILTER (chances.is_try),
+        count(*) FILTER (chances.is_try AND chances.is_fouled),
+        sum(coalesce(during.fouls, 0))
+    FROM chances
+    JOIN before ON before.chance_id = chances.chance_id
+    LEFT JOIN during ON during.chance_id = chances.chance_id
+    GROUP BY ALL
+    ORDER BY ALL
+"""
+
 # E7. The chances of the last minutes of the fourth quarter and of overtime of some seasons before
 # a day, the preseason's left out, one row each in the order they were played: the season, the
 # game's date, the team with the ball and the team defending, the margin of the team with the ball

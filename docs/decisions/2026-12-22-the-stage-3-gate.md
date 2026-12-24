@@ -4,8 +4,9 @@ Decided 2026-12-22, building the first half of part 4.5 of step 4 (the simulator
 written for it. The design's rule is that stage 3 "beats stage 2 on totals and on fourth-quarter scoring
 in close games, with no stage 2 score getting worse".
 
-**Not run on real seasons yet.** What follows is how it is scored, and under "The runs" what is run and what
-each run settles, set down before the first of them. Their numbers go here.
+**The first run is in** ("What the calibration gave"), and the backward pass and the sign-off aren't yet.
+What follows is how it is scored, and under "The runs" what is run and what each run settles, set down
+before the first of them.
 
 The code is `swish.backtest.stage3_gate`, `swish.backtest.fourth_quarter` and
 `swish.backtest.simulator`, and the tests are in `tests/backtest/test_stage3_gate.py`. One of them, a
@@ -75,7 +76,7 @@ slow one, plays the whole command over five made-up games, from the walk to the 
 
 ## The runs
 
-All on 2022-23 to 2024-25, every third game, at the afternoon run. The season held back is in none of them.
+As they were set down before the first of them. All on 2022-23 to 2024-25, every third game, at the afternoon run. The season held back is in none of them.
 
 **1. The calibration.** Everything stage 3 draws is in, with the weights and the nights still stage 2's.
 
@@ -118,3 +119,70 @@ it in 89% of the resamples at stage 2, is the one to look at first.
 **3. The sign-off**, on the settings and the features that are left: the calibration's command at 10,000 games.
 The gate is read from this run alone. If it fails, what fails is told, and nothing is set again to pass it
 without saying so here.
+
+## What the calibration gave
+
+Run at 36a63c0 on 1,231 games, 2,000 simulated games each.
+
+| Setting | Stage 2's | Asked for, with the middle 90% of the resamples | Set to |
+| --- | --- | --- | --- |
+| `rate_weight` | 0.70 | 0.79 (0.70 to 0.88) | 0.80 |
+| `pace_weight` | 0.80 | 0.79 (0.64 to 0.95) | 0.80 |
+| `game_pace_spread` | 0.022 | 0.022 | 0.022 |
+| `game_night_spread` | 4.85 | 5.24 | 5.25 |
+| `team_night_spread` | 0 | 1.86 | 0, as the margin's ranges hold 52.5% and 80.3% |
+| `reconcile_points_per_log_odds` | 0.44 | 0.442 (0.409 to 0.480) | 0.44 |
+| `reconcile_possessions_per_log_odds` | 5.0 | -6.21 (-7.43 to -4.45) | -6.0 |
+
+- **The possessions' answer had the wrong sign.** More makes mean fewer possessions, as a miss is what an
+  offensive rebound and a short second chance come from, and stage 2 measured again gives -7.03. The number had been
+  5.0 since the reconciliation was built. It did little harm: it only says how large the first step of the
+  blend is, and the rounds after it correct what is left. Stage 2 keeps the 5.0 it was signed off with here.
+- **The role prior stays on.** All 11 draws it moves are better with it, in 99.4% to 100% of the resamples,
+  and in three seasons of three but for who steals the ball, which has two.
+- **None of the 88,064 values of a stage 3 context changed** in the leak check.
+
+This run is not the sign-off, and stage 3 played it with stage 2's weights. What the gate says of it is told
+all the same, as it is what the next runs are read against:
+
+| Held to better | Stage 3 | Stage 2 | Better in |
+| --- | --- | --- | --- |
+| The total's CRPS | 10.59 | 10.59 | 41.4% of the resamples |
+| Close fourth quarters, CRPS (569 games) | 5.052 | 5.136 | 93.6% |
+| Close fourth quarters, the average's miss | 7.154 | 7.139 | 42.8% |
+
+Nothing is worse than stage 2 by the gate's bar, and all ten ranges hold. Close fourth quarters had 54.8 points
+on average, and the simulated ones have 54.5 at stage 3 and 56.6 at stage 2. The miss can hardly see that: moving every one of stage
+2's averages by those two points is better in only 55% of the resamples.
+
+## The first quarter's fouls
+
+The two things left from part 4.3 were measured again on this run's settings.
+
+**Free throws from fouls not on a shot**, a team, by quarter:
+
+| | First | Second | Third | Fourth and overtime |
+| --- | --- | --- | --- | --- |
+| The seasons | 0.43 | 0.74 | 0.84 | 1.51 |
+| The 100 games | 0.49 | 0.66 | 0.77 | 1.09 |
+| Simulated | 0.82 | 0.80 | 0.79 | 1.29 |
+
+**It is the clock.** Real teams commit 0.55 shooting fouls in a game's first four minutes and 0.80 in the
+second quarter's, and the simulator has 0.86 in both. A team reaches the penalty too early, and the fouls
+after it give free throws. The standing toward the penalty can't say so, as every quarter begins with no
+fouls, and the players' own rates have only the part that comes from starters fouling less.
+
+So version 3 of H3 has the fouls go by the clock. For each four minutes of each quarter, and for overtime
+as one, the league's shooting fouls on tries and fouls not on a shot are set against what the five on defense
+would commit at their own rates (E5's count), the second times its standing's rate as well. What is left over is
+added to the log odds of the foul, in the loop and in the scoring. The last two minutes of a period keep
+their own rates for a foul not on a shot. It is part of the `penalty` layer and draws nothing new.
+
+`swish backtest penalty` scores each of the two by itself, against the draw without it. It is kept where a
+draw is better with it in 95% of the resamples and in two seasons of three.
+
+**The fourth quarter of a blowout is not about garbage time.** Games 16 or more apart after the third have
+48.75 possessions in the fourth where there were 49.67, and 48.42 with the garbage time's pace switched off.
+Where neither bench was emptied they had 49.46, and 48.37 simulated. So the pace of garbage time isn't what is short, and
+what is hasn't been found. The other margins are right: 47.90 for 47.86 within 8, and 48.06 for 48.05 from 9
+to 15.

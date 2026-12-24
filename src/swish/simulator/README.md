@@ -133,7 +133,8 @@ keep(runtime.paths, run.simulations, run.record)  # data/<env>/runs/<game>/<run>
   league's count.
 - **At stage 3 a foul gives free throws by the rule** (`penalty`, H3). The loop keeps each team's fouls in
   the period and in its last two minutes, and a defense's standing moves how often a chance has a foul not
-  on a shot and whether it ends at the line.
+  on a shot and whether it ends at the line. Both that and a shooting foul go by the clock as well, as a
+  defense fouls less in a game's first minutes.
 - **At stage 3 the end of a game is played as teams play it** (`late_game`, E7). A defense that trails
   late fouls on purpose, before anything else of the chance is drawn; a team ahead takes longer over a
   possession and one behind less; a quarter's last possession but one goes for two; and the last chances of

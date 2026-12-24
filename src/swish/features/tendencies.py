@@ -505,6 +505,55 @@ def shot_profile(asked: Asked) -> Iterator[Value]:
 # E5: the team's foul tendency.
 
 
+@dataclass(frozen=True)
+class FoulRates:
+    """How often each defender fouls, over this season and last: the league's shooting fouls for each try
+    (``on_a_try``) and fouls not on a shot for each chance (``in_a_chance``), and each defender's
+    fouls of each kind with the tries and the chances he defended."""
+
+    on_a_try: float
+    in_a_chance: float
+    counted: dict[int, tuple[int, int, int, int]]
+
+    def of(self, player_id: int) -> tuple[float, float]:
+        """A defender's own rate of each, pulled toward the league's by ``_OWN_FOUL_K``."""
+        fouls, tries, charged, chances = self.counted.get(player_id, (0, 0, 0, 0))
+        return (
+            (fouls + _OWN_FOUL_K * self.on_a_try / ON_THE_FLOOR) / (tries + _OWN_FOUL_K),
+            (charged + _OWN_FOUL_K * self.in_a_chance / ON_THE_FLOOR) / (chances + _OWN_FOUL_K),
+        )
+
+
+def foul_rates(asked: Asked) -> FoulRates:
+    """How often each defender fouls, as of the latest Monday: what a five would, by the possession
+    model's rule, is what its five defenders' rates add up to."""
+    season = asked.game.season
+
+    def read() -> FoulRates:
+        league = shares.league_totals(asked, SEASONS)
+        others = other_fouls.league_fouls(asked)
+        shooters = shares.totals_by_player(asked, SEASONS)
+        charged = {
+            int(player_id): (int(fouls), int(chances))
+            for player_id, chances, fouls in asked.known.rows(
+                queries.OTHER_FOUL_TOTALS_BY_PLAYER,
+                [season - SEASONS + 1, season, refit_day(asked.cutoff), *garbage_time_rule()],
+            )
+        }
+        counted = {}
+        for player_id in {*shooters, *charged}:
+            mine = shooters.get(player_id)
+            on_shots = (0, 0) if mine is None else (mine.fouls, mine.tries_against)
+            counted[player_id] = (*on_shots, *charged.get(player_id, (0, 0)))
+        return FoulRates(
+            league.fouls / league.tries if league.tries else 0.0,
+            others.charged / others.chances if others.chances else 0.0,
+            counted,
+        )
+
+    return asked.known.weekly(("foul rates of the defenders", season), read)
+
+
 def fouls_beyond(asked: Asked) -> tuple[Beyond | None, Beyond | None]:
     """For each team's chances with the ball in each game the fit reads, by the game and that
     team: how far the log odds of a foul by its opponent's defense were from what the five
@@ -521,27 +570,13 @@ def fouls_beyond(asked: Asked) -> tuple[Beyond | None, Beyond | None]:
 
     def read() -> tuple[Beyond | None, Beyond | None]:
         parameters = [season - SEASONS + 1, season, refit_day(asked.cutoff), *garbage_time_rule()]
-        league = shares.league_totals(asked, SEASONS)
-        others = other_fouls.league_fouls(asked)
-        on_a_try = league.fouls / league.tries if league.tries else 0.0
-        in_a_chance = others.charged / others.chances if others.chances else 0.0
-        shooters = shares.totals_by_player(asked, SEASONS)
-        defenders = {
-            int(player_id): (int(fouls), int(chances))
-            for player_id, chances, fouls in asked.known.rows(queries.OTHER_FOUL_TOTALS_BY_PLAYER, parameters)
-        }
-        rates: dict[int, tuple[float, float]] = {}
+        rates = foul_rates(asked)
+        own: dict[int, tuple[float, float]] = {}
 
         def rates_of(player_id: int) -> tuple[float, float]:
-            if player_id not in rates:
-                mine = shooters.get(player_id)
-                fouls, tries = (0, 0) if mine is None else (mine.fouls, mine.tries_against)
-                charged, chances = defenders.get(player_id, (0, 0))
-                rates[player_id] = (
-                    (fouls + _OWN_FOUL_K * on_a_try / ON_THE_FLOOR) / (tries + _OWN_FOUL_K),
-                    (charged + _OWN_FOUL_K * in_a_chance / ON_THE_FLOOR) / (chances + _OWN_FOUL_K),
-                )
-            return rates[player_id]
+            if player_id not in own:
+                own[player_id] = rates.of(player_id)
+            return own[player_id]
 
         shooting: defaultdict[tuple[str, int], list[float]] = defaultdict(lambda: [0.0, 0.0])
         other: defaultdict[tuple[str, int], list[float]] = defaultdict(lambda: [0.0, 0.0])
@@ -551,8 +586,8 @@ def fouls_beyond(asked: Asked) -> tuple[Beyond | None, Beyond | None]:
             of_the_five = [rates_of(int(player_id)) for player_id in five]
             key = (game_id, int(team_id))
             for total, league_rate, place, trials, happened in (
-                (shooting, on_a_try, 0, int(tries), int(shot_fouls)),
-                (other, in_a_chance, 1, int(chances), int(other_fouls_charged)),
+                (shooting, rates.on_a_try, 0, int(tries), int(shot_fouls)),
+                (other, rates.in_a_chance, 1, int(chances), int(other_fouls_charged)),
             ):
                 if not 0 < league_rate < 1 or not trials:
                     continue

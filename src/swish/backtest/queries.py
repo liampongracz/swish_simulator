@@ -1043,7 +1043,7 @@ GUARDED_PLAYED = f"""
         chance.game_id, chance.offense_team_id, chance.offense_player_ids, chance.defense_player_ids,
         chance.player_id, chance.end_type, chance.turnover_type, chance.zone, chance.is_made,
         chance.is_shooting_foul, {IN_TRANSITION}, chance.steal_player_id, chance.foul_player_id,
-        chance.shot_value
+        chance.shot_value, chance.period, {LEFT_AT_START}
     FROM known_chances AS chance
     WHERE chance.game_id IN (SELECT unnest($1))
         AND {ENDED_BY_SOMEBODY}

@@ -178,6 +178,7 @@ from swish.backtest.other_fouls import DRAWER as WHO_DREW_IT
 from swish.backtest.other_fouls import FOULS as FOULS_DRAWN
 from swish.backtest.other_fouls import other_fouls_registry, walk_other_fouls
 from swish.backtest.penalty import FREE_THROWS as PENALTY_SHOTS
+from swish.backtest.penalty import OTHERS as PENALTY_BY_CLOCK
 from swish.backtest.penalty import SCORED as PENALTY_SCORED
 from swish.backtest.penalty import penalty_settings, walk_penalty
 from swish.backtest.ranges import (
@@ -3556,8 +3557,9 @@ def penalty_command(
 
     The step is judged by what each chance's foul not on a shot was, none, one it went on after or one
     that ended it at the line, by log loss, and by the free throws those gave each team in each quarter,
-    by absolute error. The two parts of the first are scored too. It is kept where it is better in
-    95 percent of resamples of the game dates and in at least two seasons of three.
+    by absolute error. The two parts of the first are scored too, and so is what the clock adds to the
+    shooting fouls and to the others: a defense fouls less as a game begins. It is kept where it is
+    better in 95 percent of resamples of the game dates and in at least two seasons of three.
 
     H3 is scored under each value of --k, with the registry's own marked by a star. A table then sets how
     often each thing was expected against how often it happened, by the standing and the quarter.
@@ -3573,7 +3575,8 @@ def penalty_command(
     )
     own = dict.fromkeys(PENALTY_SCORED, settings.own)
     _show_flowed(
-        flowed, PENALTY_SCORED, own, errors={PENALTY_SHOTS: "Absolute error in free throws"}, before={},
+        flowed, PENALTY_SCORED, own, errors={PENALTY_SHOTS: "Absolute error in free throws"},
+        before={PENALTY_BY_CLOCK: "by the standing alone"},
     )  # fmt: skip
 
 
