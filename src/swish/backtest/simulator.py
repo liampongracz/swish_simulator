@@ -89,6 +89,7 @@ from swish.simulator.record import (
     HELD_SUBS,
     LATE_GAME,
     LINEUP_PACE,
+    MATCHUPS,
     NIGHTS,
     PENALTY,
     RECONCILIATION,
@@ -112,7 +113,7 @@ ALL_IN = "all_in"
 
 
 # The backward pass of stage 3: its layers that the loop plays, and the features of a chance stage 2
-# kept on one season. The candidates (D8, F6 and F7) join them if they are ever wired in.
+# kept on one season.
 _STAGE_3_WORDS = {
     HELD_SUBS: "No held subs",
     FLOW: "No flow",
@@ -120,6 +121,7 @@ _STAGE_3_WORDS = {
     END_OF_PERIOD: "No period end",
     PENALTY: "No penalty",
     LATE_GAME: "No late game",
+    MATCHUPS: "No matchups",
     CRASHING: "No crashing",
     USAGE_LOAD: "No load",
     SPACING: "No spacing",

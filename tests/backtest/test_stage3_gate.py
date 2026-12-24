@@ -233,14 +233,15 @@ def test_the_gate_is_printed_for_the_stage_walked(capsys: pytest.CaptureFixture[
 
 def test_stage_3_offers_its_layers_and_stage_2s_features_to_the_backward_pass() -> None:
     two, three = event_words(CONFIG), event_words(CONFIG, 3)
-    assert set(three) - set(two) >= {FLOW, *FEATURE_SWITCHES} and set(two) < set(three) <= set(SWITCHES)
-    # The candidates aren't in the loop, so there is nothing of them to switch.
-    assert set(STAGE3_LAYERS) - set(three) == {MATCHUPS, "mismatch", "familiarity"}
+    assert set(three) - set(two) >= {FLOW, MATCHUPS, *FEATURE_SWITCHES}
+    assert set(two) < set(three) <= set(SWITCHES)
+    # What was dropped before the loop had it has nothing to switch.
+    assert set(STAGE3_LAYERS) - set(three) == {"mismatch", "familiarity"}
     assert _switches_of("spacing,flow", True, CONFIG, 3) == [FLOW, SPACING]
     with pytest.raises(BacktestError, match=r"names some of .* at stage 2"):
         _switches_of("flow", True, CONFIG)
-    with pytest.raises(BacktestError, match="names matchups, which the settings or the loop leave off"):
-        _switches_of("matchups,flow", True, CONFIG, 3)
+    with pytest.raises(BacktestError, match="names mismatch, which the settings or the loop leave off"):
+        _switches_of("mismatch,flow", True, CONFIG, 3)
 
 
 @pytest.mark.slow

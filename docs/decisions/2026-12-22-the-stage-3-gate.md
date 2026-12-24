@@ -4,8 +4,8 @@ Decided 2026-12-22, building the first half of part 4.5 of step 4 (the simulator
 written for it. The design's rule is that stage 3 "beats stage 2 on totals and on fourth-quarter scoring
 in close games, with no stage 2 score getting worse".
 
-**Not run on real seasons yet.** What follows is how it is scored. The calibration, the backward pass
-and the sign-off come once parts 4.2 to 4.4 are scored, and their numbers go here.
+**Not run on real seasons yet.** What follows is how it is scored, and under "The runs" what is run and what
+each run settles, set down before the first of them. Their numbers go here.
 
 The code is `swish.backtest.stage3_gate`, `swish.backtest.fourth_quarter` and
 `swish.backtest.simulator`, and the tests are in `tests/backtest/test_stage3_gate.py`. One of them, a
@@ -60,8 +60,8 @@ slow one, plays the whole command over five made-up games, from the walk to the 
   as long again.
 - **Each switch is also scored on the fourth quarters**, of close games and of every game, as that is
   where the penalty, the late game and the end of a period should show.
-- **The candidates of part 4.4 aren't among the switches.** They are layers by name, and the loop has
-  nothing of them until one passes.
+- **Who guards whom (D8) is among the switches**, as it is the one candidate of part 4.4 that passed. The
+  size mismatch and familiarity are layers by name, and the loop has nothing of them.
 
 ## The role prior
 
@@ -72,3 +72,49 @@ slow one, plays the whole command over five made-up games, from the walk to the 
   there since the switch was built and was run on 2024-25 alone. It now says in how many of the seasons
   each draw was better too. The plan had this as an option on `swish backtest draws`; the command that
   does the same thing was kept in place of a second one.
+
+## The runs
+
+All on 2022-23 to 2024-25, every third game, at the afternoon run. The season held back is in none of them.
+
+**1. The calibration.** Everything stage 3 draws is in, with the weights and the nights still stage 2's.
+
+    swish backtest simulator --stage 3 --from 2022-10-18 --to 2025-04-13 --every 3 --sims 2000 \
+        --pilot 1000 --workers 4 --run afternoon --no-events
+    swish backtest role-priors --from 2022-10-18 --to 2025-04-13 --run afternoon
+    swish features leaks --stage 3
+
+The first prints what these games ask for, and the settings are set to it:
+
+- `rate_weight` and `pace_weight` to the weights asked, to the nearest 0.05, as stage 2's 0.72 was set to 0.70.
+- `game_pace_spread` to the nearest 0.001 and `game_night_spread` to the nearest 0.05. The team's night stays at
+  0, which widened the margins past the gate at stage 2, unless the margin's own ranges come out too narrow.
+- `reconcile_points_per_log_odds` and `reconcile_possessions_per_log_odds` are measured as stage 2's were: six
+  games of 2025-01-15 played 1,500 times each with no reconciliation and no anchor, and again on the same
+  random numbers with every make's log odds moved by 0.2. Points are set to the nearest 0.01 and
+  possessions to the nearest 0.5.
+
+The role prior stays on in a rate unless a draw it moves is worse with it in 95% of the resamples and in two
+seasons of three.
+
+Two things part 4.3 left are measured again on the calibration's settings, on the 100 games of 2024-25 it
+used, 500 times each: the free throws a team has in each quarter from fouls not on a shot (0.59 expected in
+the first where there were 0.44), and the possessions of the fourth in games 16 or more apart after the third
+(48.73 where there were 49.67), with the garbage time of those games switched off beside them to see whether
+its pace is what is short.
+
+**2. The backward pass**, on the settings the calibration gave.
+
+    swish backtest simulator --stage 3 --from 2022-10-18 --to 2025-04-13 --every 3 --sims 2000 \
+        --pilot 1000 --workers 4 --run afternoon --switch held_subs,flow,second_chances,end_of_period,\
+        penalty,late_game,matchups,shot_profile,crashing,usage_load,spacing,creation,lineup_pace,referees
+
+Each was kept on past chances, which tell more of a draw than a game's score does, so one that doesn't show
+here stays. One is dropped where some score of the gate or of the fourth quarters is better without it in 95%
+of the resamples and in two seasons of three, and none is better with it by as much. One that costs and
+helps at once is decided by what it was built for, and is told here. E4's cost on the margin, better without
+it in 89% of the resamples at stage 2, is the one to look at first.
+
+**3. The sign-off**, on the settings and the features that are left: the calibration's command at 10,000 games.
+The gate is read from this run alone. If it fails, what fails is told, and nothing is set again to pass it
+without saying so here.
