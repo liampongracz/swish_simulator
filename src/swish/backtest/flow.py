@@ -115,8 +115,8 @@ class Flowed:
     start and band of the chance, or the period and the seconds left, under the registry's own
     setting. ``seasons`` has which season each date is in.
 
-    ``slopes`` has the numbers a part was fitted at, where it is a slope: each one's sum over the
-    games and how many games had it.
+    ``slopes`` has the numbers a part was fitted at, where it is a slope, by its name and the season:
+    each one's sum over the games and how many games had it.
 
     ``games`` counts the games walked, ``without_numbers`` those whose context lacked what stage 2 or
     a part reads, ``without_chances`` those with no chance loaded, and ``short_handed`` the chances
@@ -127,7 +127,7 @@ class Flowed:
     draws: defaultdict[tuple[str, float | None], Draw] = field(default_factory=lambda: defaultdict(Draw))
     by: defaultdict[tuple[str, str], Expected] = field(default_factory=lambda: defaultdict(Expected))
     seasons: dict[date, int] = field(default_factory=dict)
-    slopes: dict[str, tuple[float, float]] = field(default_factory=dict)
+    slopes: dict[tuple[str, int], tuple[float, float]] = field(default_factory=dict)
     games: int = 0
     dates: int = 0
     without_numbers: int = 0
@@ -146,8 +146,8 @@ class Flowed:
             kept.players += one.players
             kept.league += one.league
             kept.happened += one.happened
-        for name, (summed, games) in other.slopes.items():
-            self.slope(name, summed, games)
+        for (name, season), (summed, games) in other.slopes.items():
+            self.slope(name, season, summed, games)
         self.seasons |= other.seasons
         self.games += other.games
         self.dates += other.dates
@@ -155,10 +155,10 @@ class Flowed:
         self.without_chances += other.without_chances
         self.short_handed += other.short_handed
 
-    def slope(self, name: str, summed: float, games: float = 1.0) -> None:
-        """Take in a slope of one game, or the sum of it over several."""
-        before = self.slopes.get(name, (0.0, 0.0))
-        self.slopes[name] = (before[0] + summed, before[1] + games)
+    def slope(self, name: str, season: int, summed: float, games: float = 1.0) -> None:
+        """Take in a slope of one game, or the sum of it over several of a season."""
+        before = self.slopes.get((name, season), (0.0, 0.0))
+        self.slopes[name, season] = (before[0] + summed, before[1] + games)
 
     def of_season(self, scored: str, value: float | None, season: int) -> Draw:
         """One score over the dates of one season."""

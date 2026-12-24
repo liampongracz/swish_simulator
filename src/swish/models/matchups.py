@@ -19,8 +19,8 @@ a lean of its own, in the shape ``swish.models.laid_out`` takes.
 **The size mismatch** (F6). ``size_shifts`` gives what the shooter's height does to his chance: a slope
 for each inch that his edge over the five, each by the chance that he is on him, is above the edge he
 usually has. It is added to what the five on offense do, a column for each of
-``swish.features.lineups.OUTCOMES``, and has none for the turnover. A player with no height or no
-usual edge, or a five with no height among them, is moved by nothing.
+``swish.features.lineups.OUTCOMES``, and has none for the turnover or for a two at the rim. A player
+with no height or no usual edge, or a five with no height among them, is moved by nothing.
 """
 
 from collections.abc import Sequence

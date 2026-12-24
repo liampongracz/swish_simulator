@@ -3422,8 +3422,8 @@ def _show_flowed(
             f"{errors.get(scored, 'Log loss')}, lower is better, {first_one.old:.5f} "
             f"{before.get(scored, 'at stage 2')}:"
         )
+        number = (named or {}).get(scored, "k")
         for value, compared in shown:
-            number = (named or {}).get(scored, "k")
             words = (
                 alone if value is None else f"{number} {value:g}" + ("*" if value == own.get(scored) else "")
             )
@@ -3441,7 +3441,7 @@ def _show_flowed(
                 beside = compare_sums(mine.players, its.players, mine.rows)
                 if beside is not None:
                     typer.echo(
-                        f"    against k {its_own:g}: {beside.difference:+.5f} ({beside.low:+.5f} to "
+                        f"    against {number} {its_own:g}: {beside.difference:+.5f} ({beside.low:+.5f} to "
                         f"{beside.high:+.5f}), better in {beside.wins:.1%}"
                     )
     typer.echo("")
@@ -3455,9 +3455,16 @@ def _show_flowed(
             )
     if flowed.slopes:
         typer.echo("")
-        typer.echo("The slopes, on average over the games, under the registry's own numbers:")
-        for name, (summed, games) in sorted(flowed.slopes.items()):
-            typer.echo(f"  {name:<40}{summed / games:>+10.4f}")
+        typer.echo("The slopes, on average over each season's games, under the registry's own numbers:")
+        typer.echo(
+            f"  {'':<40}" + "".join(f"{season}-{(season + 1) % 100:02d}".rjust(10) for season in seasons)
+        )
+        for name in sorted({name for name, _ in flowed.slopes}):
+            each = (flowed.slopes.get((name, season)) for season in seasons)
+            typer.echo(
+                f"  {name:<40}"
+                + "".join(f"{one[0] / one[1]:>+10.4f}" if one else f"{'none':>10}" for one in each)
+            )
     typer.echo("")
     typer.echo(
         f"{flowed.without_numbers:,} games had no numbers to start from and {flowed.without_chances:,} had "
@@ -3627,13 +3634,13 @@ def matchups_command(
     workers: Annotated[int, _WORKERS] = 1,
     meeting_ks: Annotated[
         str, typer.Option("--meeting-k", help="D8's meeting_k to try, separated by commas.")
-    ] = "20,50,200",
+    ] = "200,500,1000",
     shares_ks: Annotated[
         str, typer.Option("--shares-k", help="D8's k to try, separated by commas.")
-    ] = "100,300,1000",
+    ] = "30,100,300",
     size_ks: Annotated[
         str, typer.Option("--size-k", help="F6's k to try, separated by commas.")
-    ] = "1000,30000,100000",
+    ] = "1000,10000,30000",
 ) -> None:
     """Score two candidates: who guards whom (D8), and the size mismatch it makes (F6).
 

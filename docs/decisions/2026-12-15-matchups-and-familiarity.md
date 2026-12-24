@@ -114,4 +114,9 @@ On 2026-12-22 the candidates came to be scored on the draws of a chance
 ([the stage 3 candidates](2026-12-22-the-stage-3-candidates.md)), and F7 gained what its counts do to one:
 for each of the five things the usage load is fitted for, a slope for the familiarity of a five's pairs
 and one for the five's own, fitted each Monday on this season and last, with what each player on the two
-rosters usually has around him this season. The counts are unchanged. D8 and F6 are as they were.
+rosters usually has around him this season. The counts are unchanged. It is dropped since its scores.
+
+## Version 2 of F6, and D8's numbers
+
+The same scores took out F6's slope for a two at the rim, which had the wrong sign in two seasons of three,
+and set D8's `meeting_k` to 500 and its k to 100.

@@ -80,9 +80,9 @@ SIZED = (SIZE_ZONE, SIZE_MAKE)
 SCORED = (WHO, WHO_SHARES, *LEANING, *SIZED, SIZE)
 # How far a defender's effect is put on the player he guards. Stage 2 is a lean of 0.
 LEANS = (0.25, 0.5, 1.0)
-MEETING_KS = (20.0, 50.0, 200.0)
-SHARES_KS = (100.0, 300.0, 1000.0)
-SIZE_KS = (1000.0, 30000.0, 100000.0)
+MEETING_KS = (200.0, 500.0, 1000.0)
+SHARES_KS = (30.0, 100.0, 300.0)
+SIZE_KS = (1000.0, 10000.0, 30000.0)
 K = "k"
 STAGE = 3
 WHO_READS = ("D8", "P3")
@@ -462,5 +462,5 @@ def walk_matchups(
             for outcome in SLOPES:
                 slope = context.number("F6", f"{outcome}_per_inch")
                 if slope is not None:
-                    flowed.slope(f"{outcome} for each inch", slope)
+                    flowed.slope(f"{outcome} for each inch", context.game.season, slope)
     return flowed

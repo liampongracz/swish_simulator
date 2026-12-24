@@ -33,7 +33,7 @@ from swish.backtest.matchups import (
 )
 from swish.common import Paths
 from swish.db import visit
-from swish.features.matchups import SLOPES
+from swish.features.matchups import MEETING_K, SLOPES
 from swish.models.matchups import Matchups
 from swish.simulator.players import ids_of, players_of
 from swish.simulator.rotation import REGULATION_STEPS, Plan
@@ -46,8 +46,8 @@ from tests.features.helpers import (
     batch,
     database,
     eastern,
-    repo_registry,
 )
+from tests.features.test_team_strength import settings
 from tests.helpers import copy_of
 from tests.simulator.helpers import (
     AWAY_PLAYERS,
@@ -60,8 +60,9 @@ from tests.simulator.helpers import (
 
 GAMES = 32
 FIRST, LAST = date(2025, 10, 27), date(2025, 10, 28)
-# One value of each number beside the registry's own.
-SETTINGS = matchup_settings(repo_registry(), (20.0,), (100.0,), (30000.0,))
+# One value of each number beside the registry's own. The made-up season has 100 possessions or so of each
+# player's meetings, so a small meeting_k is what holds his chances to them.
+SETTINGS = matchup_settings(settings(D8={MEETING_K: 50}), (20.0,), (300.0,), (30000.0,))
 OWN = SETTINGS.own
 
 
@@ -135,7 +136,7 @@ def test_every_score_is_under_each_value_of_its_number(walked: Flowed) -> None:
     for name in SCORED:
         expected = {
             WHO: {20.0, OWN[WHO]},
-            WHO_SHARES: {100.0, OWN[WHO_SHARES]},
+            WHO_SHARES: {300.0, OWN[WHO_SHARES]},
             **{one: {30000.0, OWN[SIZE]} for one in (SIZE, SIZE_MAKE, SIZE_ZONE)},
         }.get(name, set(LEANS))
         assert {value for which, value in walked.draws if which == name} == expected, name
@@ -179,7 +180,7 @@ def test_dates_walked_apart_add_up_to_the_dates_walked_together(walked: Flowed, 
     for key, draw in walked.draws.items():
         assert together.draws[key].rows == draw.rows
         assert together.draws[key].players == pytest.approx(draw.players)
-    assert set(together.slopes) == {f"{outcome} for each inch" for outcome in SLOPES}
+    assert set(together.slopes) == {(f"{outcome} for each inch", 2025) for outcome in SLOPES}
     assert all(games == 8 for _, games in together.slopes.values())
 
 
@@ -197,9 +198,11 @@ def test_the_matchups_command_gives_each_score(paths: Paths) -> None:
     heads = [line for line in lines if "lower is better" in line]
     assert len(heads) == len(SCORED)
     assert "with any of the five alike:" in heads[0] and "at stage 2:" in heads[-1]
-    assert any(line.startswith("  with meeting_k 50*: ") for line in lines)
+    assert any(line.startswith("  with meeting_k 500*: ") for line in lines)
+    assert any(line.startswith("    against meeting_k 500: ") for line in lines)
     assert sum(line.startswith("  with a lean of 0.5: ") for line in lines) == len(LEANING)
-    assert "The slopes, on average over the games, under the registry's own numbers:" in lines
+    slopes = lines.index("The slopes, on average over each season's games, under the registry's own numbers:")
+    assert lines[slopes + 1].split() == ["2025-26"] and len(lines[slopes + 2].split()) == 5
 
 
 HOME_FIVE, AWAY_FIVE = HOME_PLAYERS[:5], AWAY_PLAYERS[:5]

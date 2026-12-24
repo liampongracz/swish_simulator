@@ -70,7 +70,6 @@ def context(*, table: bool = True) -> Context:
         Value("F6", "usual_height_edge", team_id=LAKERS, player_id=GUARD, number=-1.0),
         Value("F6", "usual_height_edge", team_id=LAKERS, player_id=BIG, number=2.0),
         Value("F6", "three_per_inch", number=-0.02),
-        Value("F6", "rim_per_inch", number=0.03),
         Value("F6", "rim_make_per_inch", number=0.04),
         Value("F6", "other_make_per_inch", number=0.01),
     ]
@@ -143,7 +142,8 @@ def test_an_edge_is_set_against_the_one_he_usually_has() -> None:
     assert np.isnan(found[2])
     moved = size_shifts(given(), shooter, against)
     assert moved.shape == (3, len(OUTCOMES))
-    assert moved[0] == pytest.approx(found[0] * np.array([-0.02, 0.03, 0.04, 0.01, 0.0]))
+    # A two at the rim has no slope, and neither has the turnover.
+    assert moved[0] == pytest.approx(found[0] * np.array([-0.02, 0.0, 0.04, 0.01, 0.0]))
     assert moved[2].tolist() == [0.0] * 5
 
 

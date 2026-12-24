@@ -62,8 +62,8 @@ def test_the_registry_command_lists_each_feature_and_names_the_feature_set(paths
         "  G1  Rest                        stage 1  candidate  version 4  Current, and three seasons for "
         "the effects, k 100, effects 0"
     ) in lines
-    # The registry has dropped five features, B5, C11, C13, E9 and F5, which are listed and not built.
-    assert lines[-1] == f"{len(registry.features)} built, 5 dropped."
+    # The registry has dropped six features, B5, C11, C13, E9, F5 and F7, which are listed and not built.
+    assert lines[-1] == f"{len(registry.features)} built, 6 dropped."
 
 
 def test_the_build_command_says_what_it_built_and_writes_the_feature_set_down(paths: Paths) -> None:

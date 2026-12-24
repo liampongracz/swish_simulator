@@ -15,7 +15,9 @@ line that doesn't know who guards him.
 The draws are in `swish.models.matchups` and `swish.models.familiarity`, and the scoring in
 `swish.backtest.matchups` and `swish.backtest.familiarity`.
 
-**Not scored on real seasons yet.** The bar and the versions tried are set down here before the scores.
+They were scored twice. The bar and the versions tried were set down before the first scores, which
+dropped familiarity and most of who guards whom, and moved three numbers; what the second would be read
+by was set down before it, under "The second scoring".
 
 ## Who guards whom
 
@@ -47,7 +49,7 @@ The draws are in `swish.models.matchups` and `swish.models.familiarity`, and the
   spacing and creation. The slopes were fitted against the shooter's own rates alone, so part of what they
   hold may be the defenders' own effects at the rim. Scored on top of those, only what is new counts.
 - **The slopes read two seasons of shots**, several hundred thousand, so a k of 1,000 hardly pulls them.
-  1,000, 30,000 and 100,000 are tried.
+  1,000, 30,000 and 100,000 were tried.
 
 ## Familiarity
 
@@ -65,6 +67,68 @@ The draws are in `swish.models.matchups` and `swish.models.familiarity`, and the
 - **Only the offense's five is in it.** A five that defends better for knowing each other would show in the
   other team's chances. The purpose in the registry is about the points a five scores, and the design's
   test is of the lineup effects, which are the offense's.
+
+## The first scoring
+
+On all 3,690 regular season games of 2022-23 to 2024-25, in log loss, where less is better. The last
+column is how many of the three seasons were better.
+
+**Familiarity is dropped.** On the new fives, a chance as a whole:
+
+| k | change | better in | seasons |
+|---|---|---|---|
+| 1,000 | +0.00010 | 0.0% | 1 of 3 |
+| 30,000 | +0.00008 | 0.0% | 1 of 3 |
+| 100,000 | +0.00006 | 0.0% | 1 of 3 |
+
+Most of it is the two at the rim: the slope says that a familiar five takes fewer, and it doesn't. Makes at
+the rim are better over every five, in all resamples and seasons, and on the new ones in 85% of
+resamples, which isn't enough.
+
+**Who was on whom is well told**, 2.051 against 2.109 with any of the five alike, better in every
+resample. `meeting_k` was best at 200, the largest tried, and better than the 50 it had in every resample.
+On every 20th game (186 of them) 200 came to 2.0075, 500 to 2.0074, 1,000 to 2.0126 and 3,000 to 2.0202,
+against 2.0486 at 50. 200 and 500 can't be told apart, and as elsewhere the larger is taken, 500. A
+defender's own k was best at 100, the smallest tried, and is set to it.
+
+**What a defender does is mostly not on the player he guards.** The best lean of each, of the three:
+
+| | lean | change | better in | at 99% |
+|---|---|---|---|---|
+| a turnover (D4) | 0.25 | +0.00001 | 15.8% | no |
+| who stole it | 0.25 | +0.00889 | 0.0% | no |
+| a shooting foul (D7) | 0.25 | +0.00003 | 0.0% | no |
+| who fouled | 0.25 | -0.01637 | 100% | yes |
+| a three (D5) | 0.25 | -0.00000 | 50.2% | no |
+| a two at the rim (D1) | 0.25 | -0.00004 | 99.9% | yes |
+| a make at the rim (D2) | 0.25 | +0.00000 | 30.5% | no |
+
+A steal doesn't go with the matchup at all: a defender with a 65% chance of being on the player who lost the
+ball has 20% of the steals, as any of the five has. A steal is as often the work of whoever is in the passing
+lane. A foul on the shooter is the work of whoever is on him, and yet how often there is one goes with the
+five's rates together.
+
+**The size mismatch passes**, at a k of 1,000: the zone by 0.00014 and the make by 0.00003, 0.00017 together,
+better in 100%, 99.5% and 100% of resamples and in all three seasons. But one slope had the wrong sign: a
+two at the rim, which should go up with the edge, had +0.0043, -0.0019 and -0.0026 for each inch in the three
+seasons, on about 14 games of each. The three and the make at the rim had theirs in all three.
+
+## The second scoring
+
+The size mismatch and the leans were scored with `meeting_k` at 50, and at 200 on every 20th game the
+mismatch gained 0.00008 in place of 0.00014, and who fouled was best at a lean of 0.5. So they are scored
+again on every game, with what the first scoring moved:
+
+- `meeting_k` is 500 and D8's k is 100, each with a value tried on either side of it.
+- The size mismatch has no slope for a two at the rim (F6, version 2). Its purpose says now that a make
+  elsewhere should go up with the edge too, which was written before its slope was looked at.
+- A k of 10,000 is tried for the mismatch in place of 100,000.
+
+What it is read by is as before: 99% of resamples, two seasons of three and the sign. The mismatch passes
+on the zone and the make together, with each of its three slopes having its sign in two seasons of three.
+Of the seven things a defender does, each that passes at one lean or more goes into the loop at the lean
+that does best, and the rest stay the five's together. The turnover, the steal, the shooting foul and
+the three would have to turn around to pass.
 
 ## How they are scored
 

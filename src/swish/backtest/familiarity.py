@@ -212,5 +212,5 @@ def walk_familiarity(
                 ):
                     slope = tried[settings.own].number("F7", name_of(outcome))
                     if slope is not None:
-                        flowed.slope(f"{outcome}, {words}", slope)
+                        flowed.slope(f"{outcome}, {words}", context.game.season, slope)
     return flowed

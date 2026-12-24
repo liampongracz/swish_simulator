@@ -19,9 +19,10 @@ chosen is in docs/decisions/2026-12-15-matchups-and-familiarity.md.
 - **F6, size mismatch.** For each player on the two rosters, how many inches taller he is than the
   defenders D8 expects on him (``height_edge``), and than the likeliest of them, from P2's heights.
   With them the player's usual edge, from the defenders the matchup box score had on him this season
-  and last, and four slopes fitted each Monday on every player's games: how far the log odds of a
-  three, of a two at the rim, of a make at the rim and of a make elsewhere move for each inch a
-  game's edge is above the player's usual one, beyond his own rates of the season.
+  and last, and three slopes fitted each Monday on every player's games: how far the log odds of a
+  three, of a make at the rim and of a make elsewhere move for each inch a game's edge is above the
+  player's usual one, beyond his own rates of the season. A fourth, for a two at the rim, didn't have
+  the sign it should in two seasons of three and is left out since version 2.
 """
 
 import math
@@ -48,8 +49,8 @@ MEETING_K = "meeting_k"
 # A player's own rate of a season is pulled toward the league's by this many trials in F6's fit.
 _OWN_K = 20.0
 # What F6's slopes are on, as in the five on offense (F2).
-THREE, RIM, RIM_MAKE, OTHER_MAKE = "three", "rim", "rim_make", "other_make"
-SLOPES = (THREE, RIM, RIM_MAKE, OTHER_MAKE)
+THREE, RIM_MAKE, OTHER_MAKE = "three", "rim_make", "other_make"
+SLOPES = (THREE, RIM_MAKE, OTHER_MAKE)
 
 
 def share_name(role: str) -> str:
@@ -309,9 +310,9 @@ def _fit_mismatch(asked: Asked) -> _Mismatch:
     for year, _, player, *counts in shots:
         own[int(year), int(player)] += np.asarray(counts, dtype=float)
     league = np.sum(list(own.values()), axis=0) if own else np.zeros(8)
-    # The trials and successes of each slope, as places in the counts: attempts, threes, twos, rim,
+    # The successes and trials of each slope, as places in the counts: attempts, threes, twos, rim,
     # clean at the rim, made, clean elsewhere, made.
-    places = {THREE: (1, 0), RIM: (3, 2), RIM_MAKE: (5, 4), OTHER_MAKE: (7, 6)}
+    places = {THREE: (1, 0), RIM_MAKE: (5, 4), OTHER_MAKE: (7, 6)}
     slopes: dict[str, float] = {}
     for outcome, (won_at, tried_at) in places.items():
         usual_rate = league[won_at] / league[tried_at] if league[tried_at] > 0 else 0.5
@@ -344,9 +345,9 @@ def size_mismatch(asked: Asked) -> Iterator[Value]:
     it: a first game of a season moves it only by its share. The slopes are read from each season's
     own usual edge.
 
-    The game has ``three_per_inch``, ``rim_per_inch``, ``rim_make_per_inch`` and
-    ``other_make_per_inch``: how far the log odds of a three, of a two at the rim, of a make at the
-    rim and of a make elsewhere move for each inch a game's edge is above the player's usual one.
+    The game has ``three_per_inch``, ``rim_make_per_inch`` and ``other_make_per_inch``: how far the log
+    odds of a three, of a make at the rim and of a make elsewhere move for each inch a game's edge is
+    above the player's usual one.
     """
     fitted = fits.fitted_once(asked, _fit_mismatch)
     for outcome in SLOPES:
