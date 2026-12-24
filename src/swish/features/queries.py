@@ -1432,9 +1432,13 @@ def _shooter_counts() -> str:
 # made field goals and how many of them were assisted, as C4 counts them. A chance with other
 # than five on offense, or ended by a player not among them, is left out, with heaves and garbage
 # time. The parameters are the first and last season, the day, and the margin and the seconds of
-# the garbage-time rule.
+# the garbage-time rule. SHOTS_BY_FIVES_AND_GAMES is the same for each game, whose id comes last (F7).
 _A_SLOW_SHOT = f"{A_SHOT} AND {one_of('chance.zone', SHOT_ZONES)} AND NOT {IN_TRANSITION}"
-SHOTS_BY_FIVES = f"""
+
+
+def _shots_by_fives(more: str = "") -> str:
+    """What each player did beside each four teammates, for each of the columns named besides."""
+    return f"""
     WITH ended AS (
         SELECT chance.*, list_sort(chance.offense_player_ids) AS five
         FROM known_chances AS chance
@@ -1456,11 +1460,15 @@ SHOTS_BY_FIVES = f"""
         count(*) FILTER ({_A_SLOW_SHOT} AND chance.shot_value = 3),
         count(*) FILTER ({_A_SLOW_SHOT} AND chance.zone = '{RIM}'),
         {clean_by_zone(f"{A_SHOT} AND NOT chance.is_shooting_foul AND ")},
-        {_shooter_counts()}
+        {_shooter_counts()}{more}
     FROM ended AS chance
     GROUP BY ALL
     ORDER BY ALL
 """
+
+
+SHOTS_BY_FIVES = _shots_by_fives()
+SHOTS_BY_FIVES_AND_GAMES = _shots_by_fives(", chance.game_id")
 
 # F3. What each player did for his teammates in each of some seasons before a day, the preseason's
 # left out: the season, the player, his teammates' made field goals while he was on the floor and
@@ -3673,4 +3681,73 @@ STINTS_OF_THE_TEAMS = """
     JOIN known_stints AS stints ON stints.game_id = sides.game_id
     WHERE stints.home_possessions + stints.away_possessions > 0
     ORDER BY sides.team_id, stints.game_id, stints.seq
+"""
+
+# F7. How long each five had played together before each game it was on the floor in, over the games of
+# some seasons before a day, the preseason's left out: the game, the five from the lowest id up, the
+# possessions of both teams it had been on the floor for in its team's games of the season on earlier
+# dates, and the same for each of its ten pairs, in the order of their ids. A stint with other than five
+# on a side has no five. The parameters are the first and last season and the day.
+TOGETHER_BEFORE = """
+    WITH games AS (
+        SELECT game_id, season, game_date, home_team_id, away_team_id
+        FROM known_games
+        WHERE season BETWEEN $1 AND $2
+            AND season_type <> 'preseason'
+            AND game_date < $3
+    ),
+    sides AS (
+        SELECT games.*, games.home_team_id AS team_id, list_sort(stints.home_player_ids) AS five,
+            stints.home_possessions + stints.away_possessions AS possessions
+        FROM games
+        JOIN known_stints AS stints ON stints.game_id = games.game_id
+        UNION ALL
+        SELECT games.*, games.away_team_id AS team_id, list_sort(stints.away_player_ids) AS five,
+            stints.home_possessions + stints.away_possessions AS possessions
+        FROM games
+        JOIN known_stints AS stints ON stints.game_id = games.game_id
+    ),
+    fives AS (
+        SELECT season, team_id, game_date, game_id, five, sum(possessions) AS played
+        FROM sides
+        WHERE len(list_distinct(five)) = 5 AND len(five) = 5
+        GROUP BY ALL
+    ),
+    pairs AS (
+        SELECT
+            fives.season, fives.team_id, fives.game_date, fives.game_id,
+            one.player_id AS first_id, other.player_id AS second_id, sum(fives.played) AS played
+        FROM fives, unnest(fives.five) AS one(player_id), unnest(fives.five) AS other(player_id)
+        WHERE one.player_id < other.player_id
+        GROUP BY ALL
+    ),
+    fives_before AS (
+        SELECT
+            game_id, team_id, five,
+            coalesce(sum(played) OVER (
+                PARTITION BY season, team_id, five ORDER BY game_date
+                RANGE BETWEEN UNBOUNDED PRECEDING AND INTERVAL 1 DAY PRECEDING
+            ), 0) AS before
+        FROM fives
+    ),
+    pairs_before AS (
+        SELECT
+            game_id, team_id, first_id, second_id,
+            coalesce(sum(played) OVER (
+                PARTITION BY season, team_id, first_id, second_id ORDER BY game_date
+                RANGE BETWEEN UNBOUNDED PRECEDING AND INTERVAL 1 DAY PRECEDING
+            ), 0) AS before
+        FROM pairs
+    )
+    SELECT
+        fives_before.game_id, fives_before.five, CAST(any_value(fives_before.before) AS BIGINT),
+        list(CAST(pairs_before.before AS BIGINT) ORDER BY pairs_before.first_id, pairs_before.second_id)
+    FROM fives_before
+    JOIN pairs_before
+        ON pairs_before.game_id = fives_before.game_id
+        AND pairs_before.team_id = fives_before.team_id
+        AND list_contains(fives_before.five, pairs_before.first_id)
+        AND list_contains(fives_before.five, pairs_before.second_id)
+    GROUP BY fives_before.game_id, fives_before.team_id, fives_before.five
+    ORDER BY fives_before.game_id, fives_before.five
 """

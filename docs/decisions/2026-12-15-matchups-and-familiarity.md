@@ -107,3 +107,17 @@ fives and 178 pairs of the two rosters.
   slopes, on 2024-25.
 - F7: the lineup effects' error on lineups with fewer than 50 possessions together, with and
   without familiarity.
+
+## Version 2 of F7
+
+On 2026-12-22 the candidates came to be scored on the draws of a chance
+([the stage 3 candidates](2026-12-22-the-stage-3-candidates.md)), and F7 gained what its counts do to one:
+for each of the five things the usage load is fitted for, a slope for the familiarity of a five's pairs
+and one for the five's own, fitted each Monday on this season and last, with what each player on the two
+rosters usually has around him this season. The counts are unchanged. It is dropped since its scores.
+
+## Version 2 of F6 and of D8
+
+The same scores took out F6's slope for a two at the rim, which had the wrong sign in two seasons of three,
+and F6 is dropped since. They set D8's `meeting_k` to 500 and its k to 30, and D8 gained `fouler_lean`, how
+far who is charged with a shooting foul leans to the one guarding the shooter, which is what it is kept for.

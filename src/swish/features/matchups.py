@@ -1,5 +1,5 @@
-"""D8 and F6 of the catalog, at stage 3: who guards whom, and the size mismatch it makes. Step 3.4,
-candidates.
+"""D8 and F6 of the catalog, at stage 3: who guards whom, and the size mismatch it makes. Step 3.4.
+D8 is kept and F6 dropped.
 
 The design is in the Features tab, rows D8 and F6, and in the Possession model tab, where defensive
 effects "apply to the whole opposing lineup until defensive assignments (D8) are tested at stage
@@ -19,9 +19,10 @@ chosen is in docs/decisions/2026-12-15-matchups-and-familiarity.md.
 - **F6, size mismatch.** For each player on the two rosters, how many inches taller he is than the
   defenders D8 expects on him (``height_edge``), and than the likeliest of them, from P2's heights.
   With them the player's usual edge, from the defenders the matchup box score had on him this season
-  and last, and four slopes fitted each Monday on every player's games: how far the log odds of a
-  three, of a two at the rim, of a make at the rim and of a make elsewhere move for each inch a
-  game's edge is above the player's usual one, beyond his own rates of the season.
+  and last, and three slopes fitted each Monday on every player's games: how far the log odds of a
+  three, of a make at the rim and of a make elsewhere move for each inch a game's edge is above the
+  player's usual one, beyond his own rates of the season. A fourth, for a two at the rim, didn't have
+  the sign it should in two seasons of three and is left out since version 2.
 """
 
 import math
@@ -45,11 +46,14 @@ LAST_SEASON = 0.5
 # D8's tuned number: how many possessions of past meetings weigh as much as the expectation from
 # the defenders' roles and time on the floor.
 MEETING_K = "meeting_k"
+# And how far the possession model leans who of the five on defense is charged with a shooting foul (D7) to
+# the one guarding the shooter: 0 is the five by their own fouls alone and 1 all of it by who guards him.
+FOULER_LEAN = "fouler_lean"
 # A player's own rate of a season is pulled toward the league's by this many trials in F6's fit.
 _OWN_K = 20.0
 # What F6's slopes are on, as in the five on offense (F2).
-THREE, RIM, RIM_MAKE, OTHER_MAKE = "three", "rim", "rim_make", "other_make"
-SLOPES = (THREE, RIM, RIM_MAKE, OTHER_MAKE)
+THREE, RIM_MAKE, OTHER_MAKE = "three", "rim_make", "other_make"
+SLOPES = (THREE, RIM_MAKE, OTHER_MAKE)
 
 
 def share_name(role: str) -> str:
@@ -212,14 +216,16 @@ def assignments(
     return found
 
 
-@feature("D8", tuned=(MEETING_K,))
+@feature("D8", tuned=(MEETING_K, FOULER_LEAN))
 def defensive_assignments(asked: Asked) -> Iterator[Value | Given]:
     """Defensive assignments (D8): for each player on the two rosters, ``guards_guard_share``,
     ``guards_wing_share`` and ``guards_big_share``, the shares of the possessions he guards against
     each role, with the possessions behind them as their sample, and ``guarded_per_game``, the
     possessions he guards in a game, with its games as its sample, missing for a player the matchup
     box score hasn't had this season or last. Both read this season and last, last season's for half,
-    so a first game of a season moves them only by its share. With them the table ``Assignments``."""
+    so a first game of a season moves them only by its share. With them the table ``Assignments``, and
+    for the game ``fouler_lean``, how far the possession model leans who is charged with a shooting foul to
+    the one guarding the shooter."""
     season, k = asked.game.season, fits.penalty_of(asked)
     scores = positions(asked)
 
@@ -244,6 +250,7 @@ def defensive_assignments(asked: Asked) -> Iterator[Value | Given]:
             player_id=player,
             sample=None if here is None else here[1],
         )
+    yield asked.value(FOULER_LEAN, asked.tuned(FOULER_LEAN))
     guarded_by = assignments(
         teams, {p: s for p, (s, _) in shares.items()}, presence, week.guarded, scores, asked.tuned(MEETING_K)
     )
@@ -309,9 +316,9 @@ def _fit_mismatch(asked: Asked) -> _Mismatch:
     for year, _, player, *counts in shots:
         own[int(year), int(player)] += np.asarray(counts, dtype=float)
     league = np.sum(list(own.values()), axis=0) if own else np.zeros(8)
-    # The trials and successes of each slope, as places in the counts: attempts, threes, twos, rim,
+    # The successes and trials of each slope, as places in the counts: attempts, threes, twos, rim,
     # clean at the rim, made, clean elsewhere, made.
-    places = {THREE: (1, 0), RIM: (3, 2), RIM_MAKE: (5, 4), OTHER_MAKE: (7, 6)}
+    places = {THREE: (1, 0), RIM_MAKE: (5, 4), OTHER_MAKE: (7, 6)}
     slopes: dict[str, float] = {}
     for outcome, (won_at, tried_at) in places.items():
         usual_rate = league[won_at] / league[tried_at] if league[tried_at] > 0 else 0.5
@@ -344,9 +351,9 @@ def size_mismatch(asked: Asked) -> Iterator[Value]:
     it: a first game of a season moves it only by its share. The slopes are read from each season's
     own usual edge.
 
-    The game has ``three_per_inch``, ``rim_per_inch``, ``rim_make_per_inch`` and
-    ``other_make_per_inch``: how far the log odds of a three, of a two at the rim, of a make at the
-    rim and of a make elsewhere move for each inch a game's edge is above the player's usual one.
+    The game has ``three_per_inch``, ``rim_make_per_inch`` and ``other_make_per_inch``: how far the log
+    odds of a three, of a make at the rim and of a make elsewhere move for each inch a game's edge is
+    above the player's usual one.
     """
     fitted = fits.fitted_once(asked, _fit_mismatch)
     for outcome in SLOPES:

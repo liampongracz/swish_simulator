@@ -17,20 +17,23 @@ place. The simulator holds no rule of the possession model: each is ``swish.mode
   which the loop keeps.
 - ``late`` (E7): fouls on purpose, the late game's pace and two-for-ones. With it on, the end of the
   fourth quarter and of overtime goes by the margin (H7).
+- ``guards`` (D8): who guards whom, which leans who is charged with a shooting foul to the one guarding
+  the shooter.
 
-A replay at the league's rates (step S2) has them too, with every team at the league's and no second
-chances: ``of_the_league`` gives those.
+A replay at the league's rates (step S2) has them too, with every team at the league's, no second
+chances and nobody guarding anybody: ``of_the_league`` gives those.
 """
 
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, replace
 
 import numpy as np
 
 from swish.features import Context
-from swish.models import flow, late_game
+from swish.models import flow, late_game, matchups
 from swish.models.flow import QUICK, Ends, Shifts
 from swish.models.late_game import LateGame
+from swish.models.matchups import Leans, Matchups
 from swish.models.penalty import Standings, standings_of
 from swish.simulator.errors import SimulatorError
 from swish.simulator.rates import (
@@ -42,7 +45,14 @@ from swish.simulator.rates import (
     Rates,
     chances_by,
 )
-from swish.simulator.record import END_OF_PERIOD, FLOW, LATE_GAME, PENALTY, SECOND_CHANCES
+from swish.simulator.record import (
+    END_OF_PERIOD,
+    FLOW,
+    LATE_GAME,
+    MATCHUPS,
+    PENALTY,
+    SECOND_CHANCES,
+)
 from swish.simulator.rotation import AWAY, HOME
 
 # How finely a chance's length is laid out in ``_after``, and how often ``scale_with`` halves its search.
@@ -112,11 +122,13 @@ class Stage3:
     penalty: Standings | None = None
     late: LateGame | None = None
     rule: Standings | None = None
+    guards: Matchups | None = None
 
     @property
     def draws(self) -> bool:
         """Whether any of them is on."""
-        return any(one is not None for one in (self.flow, self.second, self.ends, self.penalty, self.late))
+        layers = (self.flow, self.second, self.ends, self.penalty, self.late, self.guards)
+        return any(one is not None for one in layers)
 
 
 @dataclass(frozen=True)
@@ -243,11 +255,16 @@ def early_of(league: LeagueRates) -> Early | None:
 
 
 def stage3_of(
-    context: Context, team_ids: tuple[int, int], league: LeagueRates, off: Collection[str] = ()
+    context: Context,
+    team_ids: tuple[int, int],
+    league: LeagueRates,
+    off: Collection[str] = (),
+    player_ids: Sequence[int] = (),
 ) -> Stage3:
     """Read a game's context for stage 3's layers, but those ``off`` names. A context that hasn't what
     a layer reads, as one built for stage 2 hasn't, leaves the layer out. ``league`` is the league's
-    rates the loop plays with."""
+    rates the loop plays with, and ``player_ids`` both teams' players in the order of
+    ``swish.simulator.players.ids_of``, without whom nobody guards anybody."""
     given = flow.flow(context) if FLOW not in off else None
     second = flow.second_chance(context) if SECOND_CHANCES not in off else None
     added = None
@@ -262,6 +279,7 @@ def stage3_of(
     # penalty moves the other fouls.
     standings = standings_of(context) if not {PENALTY, LATE_GAME} <= set(off) else None
     late = late_game.late_game_of(context, team_ids) if LATE_GAME not in off and standings else None
+    guards = matchups.matchups_of(context, player_ids) if len(player_ids) else None
     return Stage3(
         flow=_flowing(given, flow.shifts_of(context), team_ids) if given is not None else None,
         second=added,
@@ -271,6 +289,7 @@ def stage3_of(
         penalty=standings if PENALTY not in off else None,
         late=late,
         rule=standings,
+        guards=guards if MATCHUPS not in off and guards is not None and guards.leans != Leans() else None,
     )
 
 

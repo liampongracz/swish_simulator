@@ -1021,3 +1021,34 @@ def write_rows(file: str, dates: Sequence[str] = ()) -> str:
 
 
 READ_ROWS = "SELECT * FROM read_parquet(?)"
+
+# The stage 3 candidates. Through the same reader, opened the day after the games: every chance of the
+# games named that somebody ended, heaves and garbage time left out, in the order they were played. The
+# game, the team with the ball, the five on offense, the five on defense, who ended it, how, the kind of
+# turnover, the zone, whether the shot went in, whether it drew a shooting foul, whether the chance was in
+# transition, and who was credited with the steal and with the shooting foul. The parameters are the
+# games, and the margin and the seconds of the garbage-time rule.
+GUARDED_PLAYED = f"""
+    SELECT
+        chance.game_id, chance.offense_team_id, chance.offense_player_ids, chance.defense_player_ids,
+        chance.player_id, chance.end_type, chance.turnover_type, chance.zone, chance.is_made,
+        chance.is_shooting_foul, {IN_TRANSITION}, chance.steal_player_id, chance.foul_player_id,
+        chance.shot_value
+    FROM known_chances AS chance
+    WHERE chance.game_id IN (SELECT unnest($1))
+        AND {ENDED_BY_SOMEBODY}
+        AND {counted("$2", "$3")}
+    ORDER BY chance.chance_id
+"""
+
+# And who guarded whom in the same games, from the matchup box score: the game, the player on offense, the
+# defender, and the possessions he guarded him for. The parameter is the games.
+MATCHUPS_PLAYED = """
+    SELECT
+        matchup.game_id, matchup.off_player_id, matchup.def_player_id,
+        CAST(matchup.partial_possessions AS DOUBLE)
+    FROM known_matchups AS matchup
+    WHERE matchup.game_id IN (SELECT unnest($1))
+        AND matchup.partial_possessions > 0
+    ORDER BY matchup.game_id, matchup.off_player_id, matchup.def_player_id
+"""

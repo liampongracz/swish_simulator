@@ -79,6 +79,11 @@ rotation is the one a real game had, and a sixth foul would take a player off th
 game kept on it, so in a replay a player with five fouls is charged no more and the foul goes to a
 teammate.
 
+**Who guards whom** (step S6). At stage 2 the five on defense count alike in every draw. At stage 3 a
+shooting foul is charged more often to the one likelier to be guarding the shooter (D8), of the five on
+the floor, so a substitution changes it. How many fouls there are, and everything else the five do, is
+still theirs together.
+
 **The game state.** At stage 2 the score moves the rotation and, through the game state (H1, H2),
 the makes of the team with the ball: by its margin as the chance ends and the half minute it is
 in, as ``swish.models.game_state`` gives it, on every attempt, fouled or not.
@@ -117,6 +122,7 @@ from swish.models import (
     late_game,
     lineup_pace,
     lineups,
+    matchups,
     other_fouls,
     penalty,
     tempo,
@@ -1376,7 +1382,8 @@ class _Block:
         if second is not None:
             more_shots = more_shots + np.where(again[:, None], second.shots[offense], 0.0)
         zone = _choose(
-            laid_out.tries(laid, shooter, against, running, beside, more_fouls, more_shots), drawn[:, _P_ZONE]
+            laid_out.tries(laid, shooter, against, running, beside, more_fouls, more_shots),
+            drawn[:, _P_ZONE],
         )
         zone = np.where(heave, _HEAVE_ZONE, zone)
         three = zone >= 3
@@ -1491,6 +1498,14 @@ class _Block:
             )
         kept = keeps | stopped
         kept |= loose & ((fell == OFFENSIVE) | (fell == TEAM_OFFENSIVE) | (fell == DEAD_KEPT))
+
+        # Whose foul it is, which leans to whoever is on the shooter (D8) where there is one.
+        whistled_on = laid_out.fouler(laid, against)
+        guards = self.later.guards
+        if guards is not None:
+            rows = np.flatnonzero(fouled)
+            on_him = matchups.on_him(guards, shooter[rows], against[rows])
+            whistled_on[rows] = laid_out.fouler(laid, against[rows], matchups.guarding(on_him, guards.leans))
         return _Chance(
             offense=offense, defense=defense, attackers=attackers, defenders=defenders, his=his | trip,
             who=who, team_turnover=team_turnover, turned=turned, stolen=stolen, stealer=stealer, trip=trip,
@@ -1498,7 +1513,7 @@ class _Block:
             blocked=blocked, blocker=blocker, shots=shots, free_throws_made=free_throws_made,
             last_missed=last_missed, heave=heave, uncharged=self._uncharged(heave, made), loose=loose,
             fell=fell, rebounder=rebounder, kept=kept,
-            whistled=fouled, whistled_on=laid_out.fouler(laid, against),
+            whistled=fouled, whistled_on=whistled_on,
             stopped=stopped, another=another, another_on=another_on,
             own=own | offensive_foul, own_fouler=np.where(own, own_fouler, who),
             technical=drawn[:, _U_TECHNICAL : _U_TECHNICAL + 3],

@@ -762,7 +762,7 @@ def test_the_usual_edge_reads_last_season_for_half(paths: Paths) -> None:
         add_matchup(paths, f"00224005{place:02d}", 1, 22, 30.0)
     add_game(paths, "0022500501", date(2026, 1, 6), NUGGETS, LAKERS)
     add_matchup(paths, "0022500501", 1, 21, 30.0)
-    context = build(paths)
+    context = build(paths, F6={})
     usual = [v for v in context.of("F6") if v.name == "usual_height_edge" and v.player_id == 1]
     # Ten games of -10 inches at half weight and one of -1: not -1 after one game.
     assert usual[0].number == pytest.approx((150 * -10 + 30 * -1) / 180, abs=1e-4)
@@ -777,7 +777,7 @@ def test_assignments_and_the_size_mismatch_on_a_game(paths: Paths) -> None:
     add_game(paths, "0022500501", date(2026, 1, 6), NUGGETS, LAKERS)
     for defender, attacker, possessions in ((21, 1, 30.0), (22, 2, 30.0), (21, 2, 4.0), (22, 1, 6.0)):
         add_matchup(paths, "0022500501", attacker, defender, possessions)
-    context = build(paths, D8={"meeting_k": 1e-9})
+    context = build(paths, D8={"meeting_k": 1e-9}, F6={})
     table = context.table("D8", Assignments)
     assert table is not None
     guarded_by = dict(table.guarded_by[1])
@@ -801,8 +801,9 @@ def test_assignments_and_the_size_mismatch_on_a_game(paths: Paths) -> None:
     assert context.number("F6", "usual_height_edge", team_id=LAKERS, player_id=1) == pytest.approx(
         74 - (75 * 30 + 84 * 6) / 36, abs=1e-4
     )
-    for outcome in ("three", "rim", "rim_make", "other_make"):
+    for outcome in ("three", "rim_make", "other_make"):
         assert context.number("F6", f"{outcome}_per_inch") is not None
+    assert context.number("F6", "rim_per_inch") is None
 
 
 # F7: familiarity.
@@ -826,7 +827,7 @@ def test_familiarity_counts_the_possessions_of_each_five_and_pair_on_tonights_ro
 
 
 def test_familiarity_gives_no_table_before_a_team_has_played(paths: Paths) -> None:
-    context = build(paths)
+    context = build(paths, F7={})
     assert context.number("F7", "possessions", team_id=LAKERS) == 0
     assert context.table("F7", Familiarity) is None
 
@@ -840,7 +841,7 @@ def test_familiarity_reads_this_seasons_stints_of_the_two_teams(paths: Paths) ->
     # Last season's game isn't this season's.
     add_game(paths, "0022400501", date(2025, 1, 6), CELTICS, LAKERS, season=2024)
     add_stint(paths, "0022400501", 1, FIVES[LAKERS], FIVES[CELTICS])
-    context = build(paths)
+    context = build(paths, F7={})
     assert context.number("F7", "possessions", team_id=LAKERS) == 59
     assert context.number("F7", "possessions", team_id=NUGGETS) == 0
     assert context.number("F7", "fives_played", team_id=LAKERS) == 1
@@ -890,7 +891,10 @@ def test_stage_3_leaves_every_stage_2_value_and_table_as_it_was(paths: Paths) ->
 
 def test_a_stage_3_context_is_the_same_each_time_it_is_built(paths: Paths) -> None:
     planted(paths)
+    # The size mismatch (F6) and familiarity (F7) are dropped, and what the registry builds of stage 3 is
+    # the rest.
     first, second = build(paths, registry=repo_registry()), build(paths, registry=repo_registry())
-    assert {value.feature for value in first.values} >= {"D8", "F6", "F7", "H6", "H7"}
-    assert {given.feature for given in first.tables} >= {"D8", "F7", "H6", "H7"}
+    assert {value.feature for value in first.values} >= {"D8", "H6", "H7"}
+    assert {given.feature for given in first.tables} >= {"D8", "H6", "H7"}
+    assert not {"F6", "F7"} & {value.feature for value in first.values}
     assert first.hash == second.hash

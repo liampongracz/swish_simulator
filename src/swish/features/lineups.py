@@ -37,8 +37,9 @@ part already in, so spacing is what is left once the load is known. A weight in 
 how much of its slopes the possession model uses.
 """
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 
@@ -118,6 +119,38 @@ class Rows:
     assisted: np.ndarray
 
 
+def laid_rows(rows: Sequence[Sequence[Any]]) -> Rows:
+    """What ``queries.SHOTS_BY_FIVES`` gives, as arrays: one row or more, in its order."""
+    counted = np.array(rows, dtype=np.int64).reshape(len(rows), -1)
+    played, five, player = counted[:, 0], counted[:, 1:6], counted[:, 6]
+    # A player's season as one number, so that each has a place.
+    span = int(counted[:, 1:7].max()) + 1
+    own, shooter = np.unique(played * span + player, return_inverse=True)
+    five_at = np.searchsorted(own, played[:, None] * span + five)
+    inside = np.minimum(five_at, len(own) - 1)
+    five_at = np.where(own[inside] == played[:, None] * span + five, inside, -1)
+    width = 2 * len(ZONES)
+    zones = counted[:, 12 : 12 + width].reshape(len(rows), len(ZONES), 2).astype(np.float64)
+    credits = counted[:, 12 + width :].reshape(len(rows), len(ZONES), 2).astype(np.float64)
+    ended, turnovers, attempts, threes, at_rim = (
+        counted[:, place].astype(np.float64) for place in range(7, 12)
+    )
+    return Rows(
+        np.column_stack([own % span, own // span]),
+        shooter.ravel(),
+        five_at,
+        ended,
+        turnovers,
+        attempts,
+        threes,
+        at_rim,
+        zones[:, :, 0],
+        zones[:, :, 1],
+        credits[:, :, 0],
+        credits[:, :, 1],
+    )
+
+
 def rows_of(asked: Asked) -> Rows | None:
     """The rows of this season and last, as of the refit day. None before any chance. They are
     read once for a reader and not kept from week to week: what is kept is each fit."""
@@ -128,36 +161,7 @@ def rows_of(asked: Asked) -> Rows | None:
             queries.SHOTS_BY_FIVES,
             [season - SEASONS + 1, season, refit_day(asked.cutoff), *garbage_time_rule()],
         )
-        if not rows:
-            return None
-        counted = np.array(rows, dtype=np.int64).reshape(len(rows), -1)
-        played, five, player = counted[:, 0], counted[:, 1:6], counted[:, 6]
-        # A player's season as one number, so that each has a place.
-        span = int(counted[:, 1:7].max()) + 1
-        own, shooter = np.unique(played * span + player, return_inverse=True)
-        five_at = np.searchsorted(own, played[:, None] * span + five)
-        inside = np.minimum(five_at, len(own) - 1)
-        five_at = np.where(own[inside] == played[:, None] * span + five, inside, -1)
-        width = 2 * len(ZONES)
-        zones = counted[:, 12 : 12 + width].reshape(len(rows), len(ZONES), 2).astype(np.float64)
-        credits = counted[:, 12 + width :].reshape(len(rows), len(ZONES), 2).astype(np.float64)
-        ended, turnovers, attempts, threes, at_rim = (
-            counted[:, place].astype(np.float64) for place in range(7, 12)
-        )
-        return Rows(
-            np.column_stack([own % span, own // span]),
-            shooter.ravel(),
-            five_at,
-            ended,
-            turnovers,
-            attempts,
-            threes,
-            at_rim,
-            zones[:, :, 0],
-            zones[:, :, 1],
-            credits[:, :, 0],
-            credits[:, :, 1],
-        )
+        return laid_rows(rows) if rows else None
 
     return asked.known.once(("shots by fives", season), read)
 
@@ -211,7 +215,7 @@ def tried_for(rows: Rows, outcome: str) -> Tried:
     return Tried(rows.shooter, won, tried, _own_rate(rows.shooter, won, tried, many), every)
 
 
-def _from_usual(rows: Rows, around: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def from_usual(rows: Rows, around: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """A number of each row's five, as its distance from what its player usually had around him
     in his season, and each player's usual: the average over his rows, by the chances he ended."""
     many = len(rows.own)
@@ -306,7 +310,7 @@ def _fit_load(asked: Asked) -> Slopes:
     rows = rows_of(asked)
     if rows is None:
         return _NO_SLOPES
-    apart, _ = _from_usual(rows, load_of(asked, rows))
+    apart, _ = from_usual(rows, load_of(asked, rows))
     k = fits.penalty_of(asked)
     slopes, tries = {}, {}
     for outcome in OUTCOMES:
@@ -357,8 +361,8 @@ def _fit_spacing(asked: Asked, load: dict[str, float]) -> Spaced:
     if rows is None:
         return _NOT_SPACED
     room = spacing_of(rows)
-    apart, usual = _from_usual(rows, around(rows, room))
-    loaded, _ = _from_usual(rows, load_of(asked, rows))
+    apart, usual = from_usual(rows, around(rows, room))
+    loaded, _ = from_usual(rows, load_of(asked, rows))
     k = fits.penalty_of(asked)
     slopes, tries = {}, {}
     for outcome in SPACED:
@@ -481,8 +485,8 @@ def _fit_creation(asked: Asked, load: float) -> Created:
     if rows is None:
         return _NOT_CREATED
     passing = creation_of(asked, rows)
-    apart, usual = _from_usual(rows, around(rows, passing))
-    loaded, _ = _from_usual(rows, load_of(asked, rows))
+    apart, usual = from_usual(rows, around(rows, passing))
+    loaded, _ = from_usual(rows, load_of(asked, rows))
     k = fits.penalty_of(asked)
     slopes, tries = {}, {}
     for outcome in CREATED:

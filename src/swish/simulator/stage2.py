@@ -80,7 +80,7 @@ from swish.models.rotation import TEMPLATES, Choices, Night, choices_for, templa
 from swish.simulator import loop, seeds, stage1
 from swish.simulator.errors import SimulatorError
 from swish.simulator.output import Simulations
-from swish.simulator.players import Players, players_of
+from swish.simulator.players import Players, ids_of, players_of
 from swish.simulator.rates import LeagueRates, Rates, at_league_rates
 from swish.simulator.record import (
     BENCHING,
@@ -260,7 +260,11 @@ def prepare(
         boards_spread=0.0 if NIGHTS in off or not players else config.rebounding_night_spread,
         stage=stage,
         held_subs=stage == 3 and HELD_SUBS not in off,
-        later=stage3_of(context, roster.team_ids, league, off) if stage == 3 and players else Stage3(),
+        later=(
+            stage3_of(context, roster.team_ids, league, off, ids_of(roster))
+            if stage == 3 and players
+            else Stage3()
+        ),
     )
 
 
