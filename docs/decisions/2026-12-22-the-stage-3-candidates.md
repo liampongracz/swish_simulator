@@ -203,7 +203,7 @@ what the draws scored.
   simulator that could be seen. It wasn't run there by itself.
 - **`mismatch` and `familiarity`** were declared with the layers in 4.1 and move nothing.
 - **What it costs** is too little to measure: 1,000 plays of the made-up game took 5.8 seconds with it and
-  6.0 without.
+  6.0 without. Who is on the shooter is worked out only for the chances with a shooting foul.
 
 ## How they are scored
 

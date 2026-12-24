@@ -1499,10 +1499,13 @@ class _Block:
         kept = keeps | stopped
         kept |= loose & ((fell == OFFENSIVE) | (fell == TEAM_OFFENSIVE) | (fell == DEAD_KEPT))
 
-        # Whose foul it is, which leans to whoever is on the shooter (D8).
-        guards, guarding = self.later.guards, laid_out.Guarding()
+        # Whose foul it is, which leans to whoever is on the shooter (D8) where there is one.
+        whistled_on = laid_out.fouler(laid, against)
+        guards = self.later.guards
         if guards is not None:
-            guarding = matchups.guarding(matchups.on_him(guards, shooter, against), guards.leans)
+            rows = np.flatnonzero(fouled)
+            on_him = matchups.on_him(guards, shooter[rows], against[rows])
+            whistled_on[rows] = laid_out.fouler(laid, against[rows], matchups.guarding(on_him, guards.leans))
         return _Chance(
             offense=offense, defense=defense, attackers=attackers, defenders=defenders, his=his | trip,
             who=who, team_turnover=team_turnover, turned=turned, stolen=stolen, stealer=stealer, trip=trip,
@@ -1510,7 +1513,7 @@ class _Block:
             blocked=blocked, blocker=blocker, shots=shots, free_throws_made=free_throws_made,
             last_missed=last_missed, heave=heave, uncharged=self._uncharged(heave, made), loose=loose,
             fell=fell, rebounder=rebounder, kept=kept,
-            whistled=fouled, whistled_on=laid_out.fouler(laid, against, guarding),
+            whistled=fouled, whistled_on=whistled_on,
             stopped=stopped, another=another, another_on=another_on,
             own=own | offensive_foul, own_fouler=np.where(own, own_fouler, who),
             technical=drawn[:, _U_TECHNICAL : _U_TECHNICAL + 3],
