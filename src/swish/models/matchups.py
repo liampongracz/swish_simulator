@@ -1,5 +1,5 @@
 """Who guards the player with the ball, and how much bigger he is: step 3.4 of the possession model,
-the candidates D8 and F6.
+D8 and F6. The loop has D8, and only the backtest reads F6, which is dropped.
 
 The design is in the Possession model tab, under "Build steps and tests". What was chosen here is in
 docs/decisions/2026-12-22-the-stage-3-candidates.md.
@@ -16,18 +16,15 @@ is the one guarding the player with the ball, which adds up to 5 as well, so the
 the size their effects were fitted at. ``guarding`` gives it for each of the things they do, each with
 a lean of its own, in the shape ``swish.models.laid_out`` takes.
 
-Two of them lean in the loop, as much as D8's ``fouler_lean`` and ``rim_lean`` say: which of the five is
-charged with a shooting foul, and what they do to how many of the twos are at the rim. The rest did
-nothing or harm on past chances and stay the sum.
+One of them leans in the loop, as much as D8's ``fouler_lean`` says: which of the five is charged with a
+shooting foul. The rest did nothing, harm or next to nothing on past chances and stay the sum.
 
 **The size mismatch** (F6). ``size_shifts`` gives what the shooter's height does to his chance: a slope
 for each inch that his edge over the five, each by the chance that he is on him, is above the edge he
-usually has. That is his edge over whoever D8's own shares have on players of his roles across the league
-(``EXPECTED``): D8 spreads a player's defenders over the five more than the matchup box score does, so
-set against the edge the box score gives him (``IN_THE_BOX``), a big would have one above his usual on
-most nights and a guard one below. It is added to what the five on offense do, a column for each of
+usually has. It is added to what the five on offense do, a column for each of
 ``swish.features.lineups.OUTCOMES``, and has none for the turnover or for a two at the rim. A player
-with no height or no usual edge, or a five with no height among them, is moved by nothing.
+with no height or no usual edge, or a five with no height among them, is moved by nothing. It did better
+on past chances and nothing for the players' averages in the simulator, so the loop leaves it out.
 """
 
 from collections.abc import Sequence
@@ -37,24 +34,10 @@ import numpy as np
 
 from swish.features import Context
 from swish.features.lineups import OUTCOMES
-from swish.features.matchups import FOULER_LEAN, RIM_LEAN, SLOPES, Assignments
+from swish.features.matchups import FOULER_LEAN, SLOPES, Assignments
 from swish.models.laid_out import Guarding
 
-__all__ = [
-    "EXPECTED",
-    "IN_THE_BOX",
-    "Leans",
-    "Matchups",
-    "edges",
-    "guarding",
-    "matchups_of",
-    "on_him",
-    "size_shifts",
-    "times",
-]
-
-# F6's two usual edges.
-EXPECTED, IN_THE_BOX = "usual_expected_edge", "usual_height_edge"
+__all__ = ["Leans", "Matchups", "edges", "guarding", "matchups_of", "on_him", "size_shifts", "times"]
 
 
 @dataclass(frozen=True)
@@ -77,9 +60,9 @@ class Matchups:
     ``weight`` has a row for each player on offense and a column for each defender: how much the
     defender is on him while both are on the floor, against the others there. Two players of one team
     have 0. ``height`` is each player's in inches and ``usual_edge`` how many inches taller he is than
-    whoever is usually expected on him, neither a number where it isn't known. ``per_inch`` is how far each
-    of ``OUTCOMES``' log odds moves for each inch above it, 0 for each without F6. ``leans`` is how
-    far the possession model leans what the five do to the one on the player with the ball.
+    whoever usually guards him, neither a number where it isn't known. ``per_inch`` is how far each
+    of ``OUTCOMES``' log odds moves for each inch above it, 0 for each without F6. ``leans`` is how far
+    the possession model leans what the five do to the one on the player with the ball.
     """
 
     player_ids: tuple[int, ...]
@@ -98,9 +81,9 @@ def _by_player(context: Context, feature: str, name: str) -> dict[int, float]:
     }
 
 
-def matchups_of(context: Context, player_ids: Sequence[int], usual_edge: str = EXPECTED) -> Matchups | None:
-    """What a context says of who guards whom among these players (D8), and of their sizes (F6), with the
-    usual edge of that name. None where it has no table of it."""
+def matchups_of(context: Context, player_ids: Sequence[int]) -> Matchups | None:
+    """What a context says of who guards whom among these players (D8), and of their sizes (F6). None
+    where it has no table of it."""
     table = context.table("D8", Assignments)
     if table is None:
         return None
@@ -135,7 +118,7 @@ def matchups_of(context: Context, player_ids: Sequence[int], usual_edge: str = E
                 weight[row, place[defender]] = chances[defender] / a_game[defender]
             elif defender in by_role:
                 weight[row, place[defender]] = by_role[defender] / among if among > 0 else by_role[defender]
-    height, usual = _by_player(context, "P2", "height_in"), _by_player(context, "F6", usual_edge)
+    height, usual = _by_player(context, "P2", "height_in"), _by_player(context, "F6", "usual_height_edge")
     return Matchups(
         ids,
         weight,
@@ -147,7 +130,7 @@ def matchups_of(context: Context, player_ids: Sequence[int], usual_edge: str = E
                 for outcome in OUTCOMES
             ]
         ),
-        Leans(fouler=context.number("D8", FOULER_LEAN) or 0.0, rim=context.number("D8", RIM_LEAN) or 0.0),
+        Leans(fouler=context.number("D8", FOULER_LEAN) or 0.0),
     )
 
 

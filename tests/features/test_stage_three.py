@@ -29,15 +29,7 @@ from swish.features.flow import (
     shift_rows,
 )
 from swish.features.late_game import LateGame
-from swish.features.matchups import (
-    Assignments,
-    assignments,
-    defender_shares,
-    expected_height,
-    pooled,
-    usual_heights,
-    week_of,
-)
+from swish.features.matchups import Assignments, assignments, defender_shares, pooled, week_of
 from swish.features.penalty import Penalty, penalty_table, to_give
 from swish.features.player_profile import Position
 from swish.parsers import game_state
@@ -751,22 +743,6 @@ def test_a_defender_who_guards_guards_is_expected_on_the_guards() -> None:
     assert [defender for defender, _ in alone[2]] == [21]
 
 
-def test_whoever_guards_a_role_is_as_tall_as_the_shares_have_him() -> None:
-    scores = {1: GUARD, 2: BIG, 21: GUARD, 22: BIG, 23: BIG}
-    # Each of the two guards his own kind three possessions in four, and the big plays twice as much. A
-    # third has no height on file.
-    rows = [(2025, 21, 1, 30.0), (2025, 21, 2, 10.0), (2025, 22, 1, 20.0), (2025, 22, 2, 60.0)]
-    week = week_of([*rows, (2025, 23, 1, 50.0)], scores, 2025)
-    usual = usual_heights(week, scores, {21: 75.0, 22: 84.0, 1: 90.0}, 1e-9)
-    assert usual[0][1] == pytest.approx((30 * 75 + 20 * 84) / 50, abs=1e-5)
-    assert usual[2][1] == pytest.approx((10 * 75 + 60 * 84) / 70, abs=1e-5)
-    assert sum(part for part, _ in usual) == pytest.approx(1.0, abs=1e-5)
-    guard, big = expected_height(usual, GUARD.scores), expected_height(usual, BIG.scores)
-    assert guard is not None and big is not None and 75 < guard < big < 84
-    # Nobody to go by.
-    assert usual_heights(week, scores, {}, 1.0) == () and expected_height((), GUARD.scores) is None
-
-
 def test_one_game_of_a_new_season_moves_a_defenders_possessions_by_its_share() -> None:
     # Forty possessions a game in ten games last season, and eight in the first of this one.
     found = pooled({2024: [40.0] * 10, 2025: [8.0]}, 2025)
@@ -786,7 +762,7 @@ def test_the_usual_edge_reads_last_season_for_half(paths: Paths) -> None:
         add_matchup(paths, f"00224005{place:02d}", 1, 22, 30.0)
     add_game(paths, "0022500501", date(2026, 1, 6), NUGGETS, LAKERS)
     add_matchup(paths, "0022500501", 1, 21, 30.0)
-    context = build(paths)
+    context = build(paths, F6={})
     usual = [v for v in context.of("F6") if v.name == "usual_height_edge" and v.player_id == 1]
     # Ten games of -10 inches at half weight and one of -1: not -1 after one game.
     assert usual[0].number == pytest.approx((150 * -10 + 30 * -1) / 180, abs=1e-4)
@@ -801,7 +777,7 @@ def test_assignments_and_the_size_mismatch_on_a_game(paths: Paths) -> None:
     add_game(paths, "0022500501", date(2026, 1, 6), NUGGETS, LAKERS)
     for defender, attacker, possessions in ((21, 1, 30.0), (22, 2, 30.0), (21, 2, 4.0), (22, 1, 6.0)):
         add_matchup(paths, "0022500501", attacker, defender, possessions)
-    context = build(paths, D8={"meeting_k": 1e-9})
+    context = build(paths, D8={"meeting_k": 1e-9}, F6={})
     table = context.table("D8", Assignments)
     assert table is not None
     guarded_by = dict(table.guarded_by[1])
@@ -824,10 +800,6 @@ def test_assignments_and_the_size_mismatch_on_a_game(paths: Paths) -> None:
     )
     assert context.number("F6", "usual_height_edge", team_id=LAKERS, player_id=1) == pytest.approx(
         74 - (75 * 30 + 84 * 6) / 36, abs=1e-4
-    )
-    # Every defender guards players of his roles alike here, so it is by how much each of them guards.
-    assert context.number("F6", "usual_expected_edge", team_id=LAKERS, player_id=1) == pytest.approx(
-        74 - (75 * 34 + 84 * 36) / 70, abs=1e-4
     )
     for outcome in ("three", "rim_make", "other_make"):
         assert context.number("F6", f"{outcome}_per_inch") is not None
@@ -919,9 +891,10 @@ def test_stage_3_leaves_every_stage_2_value_and_table_as_it_was(paths: Paths) ->
 
 def test_a_stage_3_context_is_the_same_each_time_it_is_built(paths: Paths) -> None:
     planted(paths)
-    # Familiarity (F7) is dropped, and what the registry builds of stage 3 is the rest.
+    # The size mismatch (F6) and familiarity (F7) are dropped, and what the registry builds of stage 3 is
+    # the rest.
     first, second = build(paths, registry=repo_registry()), build(paths, registry=repo_registry())
-    assert {value.feature for value in first.values} >= {"D8", "F6", "H6", "H7"}
+    assert {value.feature for value in first.values} >= {"D8", "H6", "H7"}
     assert {given.feature for given in first.tables} >= {"D8", "H6", "H7"}
-    assert "F7" not in {value.feature for value in first.values}
+    assert not {"F6", "F7"} & {value.feature for value in first.values}
     assert first.hash == second.hash

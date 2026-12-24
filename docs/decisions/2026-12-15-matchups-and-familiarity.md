@@ -116,7 +116,8 @@ for each of the five things the usage load is fitted for, a slope for the famili
 and one for the five's own, fitted each Monday on this season and last, with what each player on the two
 rosters usually has around him this season. The counts are unchanged. It is dropped since its scores.
 
-## Version 2 of F6, and D8's numbers
+## Version 2 of F6 and of D8
 
 The same scores took out F6's slope for a two at the rim, which had the wrong sign in two seasons of three,
-and set D8's `meeting_k` to 500 and its k to 100.
+and F6 is dropped since. They set D8's `meeting_k` to 500 and its k to 30, and D8 gained `fouler_lean`, how
+far who is charged with a shooting foul leans to the one guarding the shooter, which is what it is kept for.

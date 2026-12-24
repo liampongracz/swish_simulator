@@ -80,10 +80,9 @@ game kept on it, so in a replay a player with five fouls is charged no more and 
 teammate.
 
 **Who guards whom** (step S6). At stage 2 the five on defense count alike in every draw. At stage 3 a
-shooting foul is charged more often to the one likelier to be guarding the shooter (D8), and what the
-five do to his twos at the rim leans to him a little. The shooter's height against theirs, each by the
-chance that he is on him, moves his threes and his makes (F6). Both are of the ten on the floor, so a
-substitution changes them.
+shooting foul is charged more often to the one likelier to be guarding the shooter (D8), of the five on
+the floor, so a substitution changes it. How many fouls there are, and everything else the five do, is
+still theirs together.
 
 **The game state.** At stage 2 the score moves the rotation and, through the game state (H1, H2),
 the makes of the team with the ball: by its margin as the chance ends and the half minute it is
@@ -1355,17 +1354,6 @@ class _Block:
             creation = lineups.creation_shifts(players.created, shooter, five)
             beside = creation if beside is None else beside + creation
 
-        # Who is on him (D8), and what his size against them adds (F6).
-        guards, sizes = self.later.guards, self.later.sizes
-        guarding, met = laid_out.Guarding(), sizes if guards is None else guards
-        if met is not None:
-            on_him = matchups.on_him(met, shooter, against)
-            if guards is not None:
-                guarding = matchups.guarding(on_him, guards.leans)
-            if sizes is not None:
-                taller = matchups.size_shifts(sizes, shooter, against, on_him)
-                beside = taller if beside is None else beside + taller
-
         # What the start and the shot clock add to his turnovers.
         running = self.running[games]
         if clock is not None:
@@ -1394,7 +1382,7 @@ class _Block:
         if second is not None:
             more_shots = more_shots + np.where(again[:, None], second.shots[offense], 0.0)
         zone = _choose(
-            laid_out.tries(laid, shooter, against, running, beside, more_fouls, more_shots, guarding),
+            laid_out.tries(laid, shooter, against, running, beside, more_fouls, more_shots),
             drawn[:, _P_ZONE],
         )
         zone = np.where(heave, _HEAVE_ZONE, zone)
@@ -1510,6 +1498,11 @@ class _Block:
             )
         kept = keeps | stopped
         kept |= loose & ((fell == OFFENSIVE) | (fell == TEAM_OFFENSIVE) | (fell == DEAD_KEPT))
+
+        # Whose foul it is, which leans to whoever is on the shooter (D8).
+        guards, guarding = self.later.guards, laid_out.Guarding()
+        if guards is not None:
+            guarding = matchups.guarding(matchups.on_him(guards, shooter, against), guards.leans)
         return _Chance(
             offense=offense, defense=defense, attackers=attackers, defenders=defenders, his=his | trip,
             who=who, team_turnover=team_turnover, turned=turned, stolen=stolen, stealer=stealer, trip=trip,

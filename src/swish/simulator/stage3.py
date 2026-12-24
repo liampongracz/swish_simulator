@@ -17,10 +17,8 @@ place. The simulator holds no rule of the possession model: each is ``swish.mode
   which the loop keeps.
 - ``late`` (E7): fouls on purpose, the late game's pace and two-for-ones. With it on, the end of the
   fourth quarter and of overtime goes by the margin (H7).
-- ``guards`` (D8): who guards whom, which leans who is charged with a shooting foul, and what the five on
-  defense do to the twos at the rim, to the one guarding the player with the ball.
-- ``sizes`` (F6): what his height against the five, each by the chance that he is the one guarding him,
-  does to his threes and his makes.
+- ``guards`` (D8): who guards whom, which leans who is charged with a shooting foul to the one guarding
+  the shooter.
 
 A replay at the league's rates (step S2) has them too, with every team at the league's, no second
 chances and nobody guarding anybody: ``of_the_league`` gives those.
@@ -52,7 +50,6 @@ from swish.simulator.record import (
     FLOW,
     LATE_GAME,
     MATCHUPS,
-    MISMATCH,
     PENALTY,
     SECOND_CHANCES,
 )
@@ -126,12 +123,11 @@ class Stage3:
     late: LateGame | None = None
     rule: Standings | None = None
     guards: Matchups | None = None
-    sizes: Matchups | None = None
 
     @property
     def draws(self) -> bool:
         """Whether any of them is on."""
-        layers = (self.flow, self.second, self.ends, self.penalty, self.late, self.guards, self.sizes)
+        layers = (self.flow, self.second, self.ends, self.penalty, self.late, self.guards)
         return any(one is not None for one in layers)
 
 
@@ -294,7 +290,6 @@ def stage3_of(
         late=late,
         rule=standings,
         guards=guards if MATCHUPS not in off and guards is not None and guards.leans != Leans() else None,
-        sizes=guards if MISMATCH not in off and guards is not None and guards.per_inch.any() else None,
     )
 
 
