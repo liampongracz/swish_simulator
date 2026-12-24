@@ -80,7 +80,7 @@ LEANING = (STEALS, STEALER, FOULS, FOULER, THREES, RIM, RIM_MAKE)
 SIZED = (SIZE_ZONE, SIZE_MAKE)
 SCORED = (WHO, WHO_SHARES, *LEANING, *SIZED, SIZE)
 # How far a defender's effect is put on the player he guards. Stage 2 is a lean of 0.
-LEANS = (0.25, 0.5, 1.0)
+LEANS = (0.25, 0.5, 0.6, 1.0)
 MEETING_KS = (200.0, 500.0, 1000.0)
 SHARES_KS = (30.0, 100.0, 300.0)
 SIZE_KS = (1000.0, 10000.0, 30000.0)

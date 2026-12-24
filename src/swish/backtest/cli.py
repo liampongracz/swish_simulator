@@ -3651,7 +3651,7 @@ def matchups_command(
 
     D8 is scored first on who guarded each player, from the matchup box score, against any of the five
     alike, under each value of --meeting-k and --shares-k. Then on what the defenders do, with a
-    quarter, half and all of their effect put on the player each guards: the turnover and who stole
+    quarter, half, 0.6 and all of their effect put on the player each guards: the turnover and who stole
     it (D4), the shooting foul and who was charged (D7), the three (D5), and, by themselves, the two at
     the rim (D1) and the make there (D2). F6 is scored on the zone and the make of an attempt under each
     value of --size-k. The registry's own values are marked by a star.

@@ -1490,7 +1490,7 @@ prior = "What defenders of his roles do, from the league's table of who guards w
 # to 30 was 0.0007 in 2.007, and nothing smaller was tried.
 k = 30
 models = ["possession"]
-# Kept on 2022-23 to 2024-25 for who is charged with a shooting foul, better by 0.0265 in every resample.
+# Kept on 2022-23 to 2024-25 for who is charged with a shooting foul, better by 0.0277 in every resample.
 # How often there is one, the turnovers, the steals, the threes and the makes at the rim did no better by who
 # guards whom, and stay the five's: docs/decisions/2026-12-22-the-stage-3-candidates.md.
 status = "kept"
@@ -1501,8 +1501,9 @@ status = "kept"
 # every one: docs/decisions/2026-12-22-the-stage-3-candidates.md.
 meeting_k = 500
 # How far who is charged with a shooting foul leans to the one guarding the shooter: 0 is the five by their
-# own fouls alone and 1 all of it by who guards him. 0.25, 0.5 and 1 were tried, and 0.5 did best.
-fouler_lean = 0.5
+# own fouls alone and 1 all of it by who guards him. Of 0.25, 0.4, 0.5, 0.6, 0.75 and 1 it did best at 0.6,
+# better than 0.5 in every resample of 2022-23 to 2024-25 and in each season.
+fouler_lean = 0.6
 
 [features.E1]
 name = "Pace"

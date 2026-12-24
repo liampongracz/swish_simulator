@@ -137,7 +137,7 @@ that does best, and the rest stay the five's together.
 **Who was on whom** is told best with `meeting_k` at 500: better than 200 in 99.4% of resamples and than
 1,000 in every one. D8's own k did best at 30, the smallest tried, better than 100 in every resample, by
 0.0007 in 2.007. It is set to 30. Each step down has gained less than the one before, and nothing smaller
-was tried. What follows was scored with it at 100 and not again at 30.
+was tried. What follows was scored with it at 100.
 
 **What a defender does** came out as before:
 
@@ -148,6 +148,23 @@ was tried. What follows was scored with it at 100 and not again at 30.
 | a two at the rim (D1) | 0.5 | -0.00004 | 99.8% | 3 of 3 |
 
 The turnover, who stole it, the shooting foul, the three and the make at the rim fail at every lean.
+
+**Who fouled was scored once more** with D8's k at 30, on the same games, with 0.4, 0.6 and 0.75 beside the
+three leans set down before:
+
+| lean | against none | against 0.5 | better than 0.5 in |
+|---|---|---|---|
+| 0.25 | -0.01830 | +0.00844 | 0% |
+| 0.4 | -0.02443 | +0.00231 | 0% |
+| 0.5 | -0.02674 | | |
+| 0.6 | -0.02768 | -0.00094 | 100% |
+| 0.75 | -0.02651 | +0.00024 | 23.6% |
+| 1 | -0.01708 | +0.00966 | 0% |
+
+0.6 is better than 0.5 in all three seasons, and by about as much with k at 100, so it comes from trying what
+lies between a half and all and not from the new k. `fouler_lean` is set to 0.6, which `swish backtest
+matchups` tries too since. At a lean of 0.5 a k of 30 is better than 100 here as well, by 0.00023 in every
+resample. The games played for the anchor below had the lean at 0.5.
 
 **The size mismatch passes again**, better by 0.00018 in every resample and in all three seasons, and all
 three of its slopes have their sign in each. The usual edge was tried in another form too, over the
@@ -194,7 +211,7 @@ what the draws scored.
 ## In the loop
 
 - **One layer, `matchups`.** Which of the five is charged with a shooting foul leans to the one likelier to be
-  on the shooter, by `fouler_lean`, 0.5, among the five on the floor at that moment. How many fouls there are
+  on the shooter, by `fouler_lean`, 0.6, among the five on the floor at that moment. How many fouls there are
   is still the five's together, as is everything else they do. It draws no number of its own, so with it off
   a run is what it was number for number, and with it on the first chance to differ is the first with a
   shooting foul.
