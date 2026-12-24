@@ -53,7 +53,7 @@ from swish.simulator import anchor, loop, reconcile, seeds, stage1, stage2
 from swish.simulator.checks import all_passed, check
 from swish.simulator.errors import SimulatorError
 from swish.simulator.output import Simulations, join
-from swish.simulator.players import players_of
+from swish.simulator.players import ids_of, players_of
 from swish.simulator.rates import LeagueRates, at_league_rates
 from swish.simulator.record import (
     ACTUAL_ROTATION,
@@ -122,7 +122,7 @@ def _blocks_of_a_replay(
         )
     )
     later = (
-        stage3_of(context, roster.team_ids, league, settings.layers_off)
+        stage3_of(context, roster.team_ids, league, settings.layers_off, ids_of(roster))
         if settings.stage == 3 and players is not None
         else Stage3()
     )

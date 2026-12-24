@@ -308,7 +308,7 @@ def score_leans(
 
     before = chances(Guarding())
     for lean in leans:
-        after = chances(matchups.guarding(on, Leans(lean, lean, lean, lean, lean)))
+        after = chances(matchups.guarding(on, Leans(lean, lean, lean, lean, lean, lean)))
         for scored, (which, happened) in after.items():
             if which.any():
                 losses = np.column_stack([losses_of(happened), losses_of(before[scored][1])])
@@ -319,7 +319,8 @@ def score_leans(
         (FOULER, charged, rows.whistled, laid_out.fouler),
     ):
         if which.any():
-            whole = rates(laid, rows.against, matchups.guarding(on, Leans(1.0, 1.0)))[which].ravel()
+            leaning = matchups.guarding(on, Leans(steals=1.0, fouler=1.0))
+            whole = rates(laid, rows.against, leaning)[which].ravel()
             usual = rates(laid, rows.against)[which].ravel()
             was = (np.arange(on.shape[1]) == credited[which][:, None]).ravel()
             for shown, inside in _shown(on[which].ravel(), _CHANCES, "guards him with a chance of"):
@@ -333,8 +334,8 @@ def _of(guarding: Guarding, which: np.ndarray) -> Guarding:
         return None if times is None else times[which]
 
     return Guarding(
-        some(guarding.steals), some(guarding.fouls), some(guarding.threes), some(guarding.rim),
-        some(guarding.rim_makes),
+        some(guarding.steals), some(guarding.fouls), some(guarding.fouler), some(guarding.threes),
+        some(guarding.rim), some(guarding.rim_makes),
     )  # fmt: skip
 
 

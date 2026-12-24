@@ -69,6 +69,8 @@ def context(*, table: bool = True) -> Context:
             Value("P2", "height_in", team_id=team[one], player_id=one, number=tall)
             for one, tall in HEIGHTS.items()
         ),
+        Value("D8", "fouler_lean", number=0.5),
+        Value("D8", "rim_lean", number=0.25),
         Value("F6", EXPECTED, team_id=LAKERS, player_id=GUARD, number=-1.0),
         Value("F6", EXPECTED, team_id=LAKERS, player_id=BIG, number=2.0),
         Value("F6", IN_THE_BOX, team_id=LAKERS, player_id=GUARD, number=0.5),
@@ -134,6 +136,14 @@ def test_a_five_counts_five_times_between_them_however_it_leans() -> None:
     assert leaning.threes is not None and leaning.threes[0, 0] == pytest.approx(2.0)
 
 
+def test_the_context_says_which_draws_lean() -> None:
+    assert given().leans == Leans(fouler=0.5, rim=0.25)
+    counted = guarding(np.full((1, 5), 0.2), given().leans)
+    assert counted.fouler is not None and counted.rim is not None
+    # How many fouls there are, and the rest of what the five do, stays the sum of the five.
+    assert (counted.steals, counted.fouls, counted.threes, counted.rim_makes) == (None,) * 4
+
+
 def test_an_edge_is_set_against_the_one_he_usually_has() -> None:
     shooter = places(GUARD, BIG, SECOND)
     against = np.tile(places(THEIR_GUARD, THEIR_BIG), (3, 1))
@@ -190,7 +200,7 @@ def test_all_on_one_defender_is_a_five_of_him() -> None:
     only = np.zeros(defenders.shape)
     only[:, 2] = 5.0
     his = np.repeat(defenders[:, 2:3], 5, axis=1)
-    on_one = Guarding(only, only, only, only, only)
+    on_one = Guarding(only, only, only, only, only, only)
     assert laid_out.turnover(laid, shooter, defenders, guarding=on_one) == pytest.approx(
         laid_out.turnover(laid, shooter, his)
     )

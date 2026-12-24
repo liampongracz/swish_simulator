@@ -139,6 +139,10 @@ keep(runtime.paths, run.simulations, run.record)  # data/<env>/runs/<game>/<run>
   possession and one behind less; a quarter's last possession but one goes for two; and the last chances of
   a game end by the margin. Each quarter has the league's pace for it, as teams slow down in the fourth.
   Garbage time has none of it.
+- **At stage 3 it matters who is on whom.** A shooting foul goes more often to the defender likelier to be
+  guarding the shooter, and what the five do to his twos at the rim leans to him (`matchups`, D8); and the
+  shooter's height against theirs moves his threes and his makes (`mismatch`, F6). Both go with the ten on
+  the floor.
 - **A team with no rotation of its own** in this season and last is given a stock one (its
   starters spelled by the next five), fitted to its players' minutes, and the run's record names it.
 - **A chance is drawn in the Possession model tab's order:** how long it takes, who ends it,
@@ -170,7 +174,7 @@ keep(runtime.paths, run.simulations, run.record)  # data/<env>/runs/<game>/<run>
 | `rotation.py` | `Roster`, `Plan`, a plan from a real game's stints, a made-up plan for tests and timing, and `Nights`, the rotations drawn before the tip |
 | `players.py` | `Players`: every number the players' draws of a chance read, laid out by place for both teams |
 | `stage2.py` | Stage 2 from a game's context: who is in uniform, the templates, closing fives and benches, and the stock rotation |
-| `stage3.py` | Stage 3 from a game's context: what `swish.models.flow` says of the two teams by how a chance began, their second chances and the end of a period, with the scale on the lengths that goes with it, and what `swish.models.penalty` and `swish.models.late_game` say of the penalty and the late game |
+| `stage3.py` | Stage 3 from a game's context: what `swish.models.flow` says of the two teams by how a chance began, their second chances and the end of a period, with the scale on the lengths that goes with it, and what `swish.models.penalty` and `swish.models.late_game` say of the penalty and the late game, with who guards whom and the size mismatch from `swish.models.matchups` |
 | `anchor.py` | The players' anchor: `lines_of` reads stage 1's minutes and line a game for each player, `pilot_of` what a pilot gave him, `anchors_of` how far his minutes move and the number each of his draws is multiplied by, `refined` the rest of the way from a second pilot, and `anchored` the draws with them applied |
 | `loop.py` | One block of games played chance by chance, with the trace of the games asked for |
 | `output.py` | `Simulations`: the arrays every stage hands over, and how blocks are joined |

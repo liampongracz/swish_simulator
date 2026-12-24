@@ -16,6 +16,10 @@ is the one guarding the player with the ball, which adds up to 5 as well, so the
 the size their effects were fitted at. ``guarding`` gives it for each of the things they do, each with
 a lean of its own, in the shape ``swish.models.laid_out`` takes.
 
+Two of them lean in the loop, as much as D8's ``fouler_lean`` and ``rim_lean`` say: which of the five is
+charged with a shooting foul, and what they do to how many of the twos are at the rim. The rest did
+nothing or harm on past chances and stay the sum.
+
 **The size mismatch** (F6). ``size_shifts`` gives what the shooter's height does to his chance: a slope
 for each inch that his edge over the five, each by the chance that he is on him, is above the edge he
 usually has. That is his edge over whoever D8's own shares have on players of his roles across the league
@@ -27,13 +31,13 @@ with no height or no usual edge, or a five with no height among them, is moved b
 """
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
 from swish.features import Context
 from swish.features.lineups import OUTCOMES
-from swish.features.matchups import SLOPES, Assignments
+from swish.features.matchups import FOULER_LEAN, RIM_LEAN, SLOPES, Assignments
 from swish.models.laid_out import Guarding
 
 __all__ = [
@@ -54,6 +58,19 @@ EXPECTED, IN_THE_BOX = "usual_expected_edge", "usual_height_edge"
 
 
 @dataclass(frozen=True)
+class Leans:
+    """How far each thing the defenders do leans to the one guarding the player with the ball: 0 is
+    stage 2's sum of the five, and 1 is all of it by who guards him. In the order of ``Guarding``."""
+
+    steals: float = 0.0
+    fouls: float = 0.0
+    fouler: float = 0.0
+    threes: float = 0.0
+    rim: float = 0.0
+    rim_makes: float = 0.0
+
+
+@dataclass(frozen=True)
 class Matchups:
     """Who guards whom among some players, by place in ``player_ids``.
 
@@ -61,7 +78,8 @@ class Matchups:
     defender is on him while both are on the floor, against the others there. Two players of one team
     have 0. ``height`` is each player's in inches and ``usual_edge`` how many inches taller he is than
     whoever is usually expected on him, neither a number where it isn't known. ``per_inch`` is how far each
-    of ``OUTCOMES``' log odds moves for each inch above it, 0 for each without F6.
+    of ``OUTCOMES``' log odds moves for each inch above it, 0 for each without F6. ``leans`` is how
+    far the possession model leans what the five do to the one on the player with the ball.
     """
 
     player_ids: tuple[int, ...]
@@ -69,18 +87,7 @@ class Matchups:
     height: np.ndarray
     usual_edge: np.ndarray
     per_inch: np.ndarray
-
-
-@dataclass(frozen=True)
-class Leans:
-    """How far each thing the defenders do leans to the one guarding the player with the ball: 0 is
-    stage 2's sum of the five, and 1 is all of it by who guards him. In the order of ``Guarding``."""
-
-    steals: float = 0.0
-    fouls: float = 0.0
-    threes: float = 0.0
-    rim: float = 0.0
-    rim_makes: float = 0.0
+    leans: Leans = field(default_factory=Leans)
 
 
 def _by_player(context: Context, feature: str, name: str) -> dict[int, float]:
@@ -140,6 +147,7 @@ def matchups_of(context: Context, player_ids: Sequence[int], usual_edge: str = E
                 for outcome in OUTCOMES
             ]
         ),
+        Leans(fouler=context.number("D8", FOULER_LEAN) or 0.0, rim=context.number("D8", RIM_LEAN) or 0.0),
     )
 
 
@@ -168,6 +176,7 @@ def guarding(chances: np.ndarray, leans: Leans) -> Guarding:
     return Guarding(
         times(chances, leans.steals),
         times(chances, leans.fouls),
+        times(chances, leans.fouler),
         times(chances, leans.threes),
         times(chances, leans.rim),
         times(chances, leans.rim_makes),

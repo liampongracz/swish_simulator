@@ -139,6 +139,34 @@ Of the seven things a defender does, each that passes at one lean or more goes i
 that does best, and the rest stay the five's together. The turnover, the steal, the shooting foul and
 the three would have to turn around to pass.
 
+## In the loop
+
+- **Two layers**, `matchups` and `mismatch`, each switched off by its name. `familiarity` was declared with
+  them in 4.1 and moves nothing. Neither draws a number of its own, so with both off a run is what it was
+  number for number, and with one off the draws before a foul are the same.
+- **`matchups`** leans two draws to the one likelier to be on the shooter: which of the five is charged with
+  the foul, by `fouler_lean`, and what the five do to his twos at the rim, by `rim_lean`. How many shooting
+  fouls there are is still the five's together, as is everything else they do.
+- **`mismatch`** adds the edge in inches times its slopes to what the five on offense do, for a three in the
+  half court and for the makes, with the ten that are on the floor at that moment.
+- **What it costs**: 1,000 plays of the made-up game take about 9% longer, some 3 seconds on 10,000.
+
+## The players' anchor
+
+The anchor moves each player so that what he averages lands on stage 1's line, his threes and turnovers all
+the way and his points half of it. That line knows nothing of who guards him, so the anchor takes back some
+of what the mismatch adds to his average, and leaves what it does from one five to the next. How much is
+measured like this, on every 20th game of 2024-25 with 2,000 plays each, at the afternoon's cutoff:
+
+- Eight runs of each game: `mismatch` on and off, with the anchor on and off, on two seeds.
+- For each player with 10 minutes or more on average, what the layer adds to his points and to his made threes
+  with the anchor off and with it on.
+- The share that is left is the slope of the second on the first. A run's own noise would pull it down, so
+  what the layer adds with the anchor off on the other seed stands in for it: the covariance of that with
+  the change with the anchor on, over its covariance with the change with the anchor off.
+- Beside it, how far the players' average points and threes were from what they really had in the four
+  settings, and the same for their fouls with `matchups` on and off, which the anchor doesn't touch.
+
 ## How they are scored
 
     swish backtest matchups --from 2022-10-18 --to 2025-04-13

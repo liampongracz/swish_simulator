@@ -15,6 +15,7 @@ from swish.features.box_rates import rate_of
 from swish.features.flow import START_TYPES as FLOW_STARTS
 from swish.features.flow import EndOfPeriod, PeriodEnd, StartShifts
 from swish.features.late_game import LateGame
+from swish.features.matchups import Assignments
 from swish.features.penalty import Penalty
 from swish.features.rotations import Rotation, Rotations, spells_of
 from swish.features.tables import Given, given
@@ -710,7 +711,50 @@ LATE_VALUES: tuple[Value | Given, ...] = (
     Value("E7", "clock_milk_ratio", team_id=LAKERS, number=1.05),
     Value("E7", "two_for_one_ratio", team_id=NUGGETS, number=1.4),
 )
-STAGE_3_VALUES = (*FLOW_VALUES, *SECOND_VALUES, *END_VALUES, *PENALTY_VALUES, *LATE_VALUES)
+
+
+def who_guards_whom() -> Assignments:
+    """Each of the two teams' eights guarded by the other's in his place: over a game for 0.65 of the
+    possessions, and by each of the other seven for 0.05."""
+    eights = LAKERS_EIGHT, NUGGETS_EIGHT
+    alike = (1 / 3, 1 / 3, 1 / 3)
+    return Assignments(
+        roles=("guard", "wing", "big"),
+        league=(alike, alike, alike),
+        shares=dict.fromkeys((*LAKERS_EIGHT, *NUGGETS_EIGHT), alike),
+        guarded_by={
+            player_id: tuple((other, 0.65 if at == place else 0.05) for at, other in enumerate(others))
+            for mine, others in (eights, eights[::-1])
+            for place, player_id in enumerate(mine)
+        },
+        usual=((1 / 3, 78.0),) * 3,
+    )
+
+
+# Every player is 78 inches but the first Laker, who is 84 and has the edge on whoever guards him.
+MATCHUP_VALUES: tuple[Value | Given, ...] = (
+    given("D8", who_guards_whom()),
+    Value("D8", "fouler_lean", number=0.8),
+    Value("D8", "rim_lean", number=0.4),
+    *(
+        value
+        for team_id, eight in ((LAKERS, LAKERS_EIGHT), (NUGGETS, NUGGETS_EIGHT))
+        for player_id in eight
+        for value in (
+            Value("D8", "guarded_per_game", team_id=team_id, player_id=player_id, number=40.0),
+            Value(
+                "P2", "height_in", team_id=team_id, player_id=player_id, number=78.0 + 6 * (player_id == 1)
+            ),
+            Value("F6", "usual_expected_edge", team_id=team_id, player_id=player_id, number=0.0),
+        )
+    ),
+    Value("F6", "three_per_inch", number=-0.1),
+    Value("F6", "rim_make_per_inch", number=0.1),
+    Value("F6", "other_make_per_inch", number=0.05),
+)
+STAGE_3_VALUES = (
+    *FLOW_VALUES, *SECOND_VALUES, *END_VALUES, *PENALTY_VALUES, *LATE_VALUES, *MATCHUP_VALUES,
+)  # fmt: skip
 
 
 def by_start() -> LeagueRates:

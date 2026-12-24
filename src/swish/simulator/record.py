@@ -63,9 +63,9 @@ SHOT_PROFILE = "shot_profile"
 # What stage 3 adds to stage 2, each a layer a stage 3 run can switch off. With all of them off a
 # stage 3 run is stage 2's, number for number. Changes of the five held until the ball is dead:
 HELD_SUBS = "held_subs"
-# The rest are declared here and move nothing until their steps are built: how a possession began
-# and the shot clock (H6), second-chance shots (E8), the end of a period (H7), the penalty (H3),
-# late-game tactics (E7), who guards whom (D8), the size mismatch (F6) and familiarity (F7).
+# How a possession began and the shot clock (H6), second-chance shots (E8), the end of a period (H7), the
+# penalty (H3), late-game tactics (E7), who guards whom (D8) and the size mismatch (F6). Familiarity (F7)
+# was dropped before it was built into the loop, and its name moves nothing.
 FLOW, SECOND_CHANCES, END_OF_PERIOD = "flow", "second_chances", "end_of_period"
 PENALTY, LATE_GAME = "penalty", "late_game"
 MATCHUPS, MISMATCH, FAMILIARITY = "matchups", "mismatch", "familiarity"

@@ -135,12 +135,14 @@ class LaidOut:
 @dataclass(frozen=True)
 class Guarding:
     """How many times each of the five defenders counts on each chance, n by 5 in the order of
-    ``defenders``, each row adding up to 5: for their steals (D4) and their shooting fouls (D7), the
-    chance of one and who of the five it is charged to, and for what they do to a three (D5), to a
-    two at the rim (D1) and to a make there (D2). Where one is None each defender counts once."""
+    ``defenders``, each row adding up to 5: for their steals (D4), the chance of one and whose it is;
+    for their shooting fouls (D7), the chance of one, and apart from it who of the five is charged
+    (``fouler``); and for what they do to a three (D5), to a two at the rim (D1) and to a make there
+    (D2). Where one is None each defender counts once."""
 
     steals: np.ndarray | None = None
     fouls: np.ndarray | None = None
+    fouler: np.ndarray | None = None
     threes: np.ndarray | None = None
     rim: np.ndarray | None = None
     rim_makes: np.ndarray | None = None
@@ -329,7 +331,7 @@ def stealer(laid: LaidOut, defenders: np.ndarray, guarding: Guarding = _ALIKE) -
 def fouler(laid: LaidOut, defenders: np.ndarray, guarding: Guarding = _ALIKE) -> np.ndarray:
     """The chance that each of the five defenders is the one charged with a shooting foul: n by
     5."""
-    return _among(_of_the_five(laid.fouls_committed, defenders, guarding.fouls))
+    return _among(_of_the_five(laid.fouls_committed, defenders, guarding.fouler))
 
 
 def _team_shots(more_shots: np.ndarray | tuple[float, float] | None, chances: int) -> np.ndarray:
