@@ -271,3 +271,14 @@ answered it, as the pilot's noise would have stayed.
 What the gate said, which isn't read from this run: the total's CRPS 10.60 for 10.59 (better in 26.2%), close
 fourth quarters by CRPS 5.045 for 5.136 (97.1%) and by the average's miss 7.122 for 7.139 (59.6%). Nothing was
 worse by its bar and the ten ranges held. Close fourth quarters average 54.8 points, as the real ones do.
+
+**The usage load stays.** On the 1,230 other games, run at 6e8b6ba, the total's CRPS is better without it in
+37.5% of the resamples and in one season of three, where dropping it took 95% and two. It is lower with it by
+0.004. There the margin is better with it, by 0.020 in CRPS (98%), and so are close fourth quarters, by 0.025
+(99%), both in every season, and nothing is better without it in 95%. The two runs together, 2,461 games,
+still lean the other way on the total, by 0.012 (92.4%), and that has the first run in it, which is what
+raised the question.
+
+**The weights fall on either side.** These games ask for 0.93 on the rates (0.85 to 1.02) and 0.69 on the pace
+(0.52 to 0.87), and the first 1,231 for 0.77 and 0.85. What is set is between them, so it stays. The nights
+are 0.018 for the pace and 5.17 for the game, and none for a team's.
