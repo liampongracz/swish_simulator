@@ -4,7 +4,8 @@ Decided 2026-12-22, building the first half of part 4.5 of step 4 (the simulator
 written for it. The design's rule is that stage 3 "beats stage 2 on totals and on fourth-quarter scoring
 in close games, with no stage 2 score getting worse".
 
-**The first run is in** ("What the calibration gave"), and the backward pass and the sign-off aren't yet.
+**The first two runs are in** ("What the calibration gave" and "What the backward pass gave"), and the
+sign-off isn't yet.
 What follows is how it is scored, and under "The runs" what is run and what each run settles, set down
 before the first of them.
 
@@ -216,3 +217,54 @@ right all the same, so nothing is moved for it.
 Where neither bench was emptied they had 49.46, and 48.37 simulated. So the pace of garbage time isn't what is
 short, and what is hasn't been found. The other margins are right: 47.90 for 47.86 within 8, and 48.06 for
 48.05 from 9 to 15.
+
+## What the backward pass gave
+
+Run at cdf1fab, with the settings above and the fouls by the clock, on the calibration's 1,231 games, 2,000
+simulated games each.
+
+**The settings hold.** The games ask for a rate weight of 0.77 (0.68 to 0.85), a pace weight of 0.85 (0.70 to
+1.00), a pace of 0.022 and a game's night of 5.43. What was set is well inside each range, so nothing is set
+again: following each run's last digit would be following its noise.
+
+**Thirteen of the fourteen stay.** Nine cost nothing by the rule. E4, the one to look at first, no longer
+costs the margin anything (+0.004 on the miss, better with it in 41% of the resamples). Four cost and help at
+once, and each is kept for what it was built for:
+
+| Switch | Better with it | Better without it |
+| --- | --- | --- |
+| `flow` | minutes CRPS, 98.1% | assists miss by 0.0012, 98.4% |
+| `end_of_period` | close fourth quarters' miss by 0.053, 99.2%; threes, 99.6% | the total's CRPS by 0.025, 97.4% |
+| `penalty` | every fourth quarter's miss, 95.8%; minutes miss, 99.7% | rebounds miss by 0.0018, 98.9%; assists miss by 0.0013, 99.1% |
+| `spacing` | threes, 99.6% | the total's CRPS by 0.022, 95.5% |
+
+`flow` was built for how long a chance takes and what its start does to it, which past chances score far better
+than a player's assists do, and the cost is a thousandth of them.
+
+**The usage load (F1) fails the rule as it was written, and is tried once more before it is dropped.** The
+total's CRPS is better without it by 0.029, in 98.3% of the resamples and in three seasons of three, and
+nothing is better with it by as much. There are three reasons to think that is chance:
+
+- **The total's CRPS is better without 12 of the 14**, by 0.014 on average. Each switch is set against the same
+  one run with everything in, so what that run drew badly is in all of them.
+- **What a total's score moves by from run to run is mostly the pilot's noise.** The reconciliation reads where
+  a run lands from 1,000 games, whose average total is off by about 0.6 points either way, and the 2,000 games
+  scored add 0.4. Two runs of one and the same model over 1,231 games, with that noise and no random numbers in
+  common, come out 0.018 apart (worked out on made-up totals). The resamples have 0.013 for a switch, whose
+  runs have some in common.
+- **There are 14 switches and more than 20 scores of each.** At 95% about one in twenty is better without a
+  switch by chance.
+
+So it is played again on games that were in neither run, which have none of that noise in common: every third
+game counted from 2022-10-19, a night later, which are none of the first 1,231.
+
+    swish backtest simulator --stage 3 --from 2022-10-19 --to 2025-04-13 --every 3 --sims 2000 \
+        --pilot 1000 --workers 4 --run afternoon --switch usage_load
+
+This was set down before that run: F1 is dropped if the total's CRPS is again better without it in 95% of the
+resamples and in two seasons of three, and stays if not. More simulated games of the first 1,231 wouldn't have
+answered it, as the pilot's noise would have stayed.
+
+What the gate said, which isn't read from this run: the total's CRPS 10.60 for 10.59 (better in 26.2%), close
+fourth quarters by CRPS 5.045 for 5.136 (97.1%) and by the average's miss 7.122 for 7.139 (59.6%). Nothing was
+worse by its bar and the ten ranges held. Close fourth quarters average 54.8 points, as the real ones do.
