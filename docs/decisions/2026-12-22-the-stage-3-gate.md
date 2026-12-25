@@ -179,9 +179,34 @@ added to the log odds of the foul, in the loop and in the scoring. The last two 
 their own rates for a foul not on a shot. It is part of the `penalty` layer and draws nothing new.
 
 `swish backtest penalty` scores each of the two by itself, against the draw without it. It is kept where a
-draw is better with it in 95% of the resamples and in two seasons of three.
+draw is better with it in 95% of the resamples and in two seasons of three. On 3,690 games of 2022-23 to
+2024-25, by log loss:
 
-**The fourth quarter of a blowout is not about garbage time.** Games 16 or more apart after the third have
+| | Without | With | Difference, with the middle 90% | Better in | Seasons |
+| --- | --- | --- | --- | --- | --- |
+| A shooting foul on a try | 0.29259 | 0.29183 | -0.00076 (-0.00083 to -0.00070) | 100% | 3 of 3 |
+| A foul not on a shot, against the standing alone | 0.23376 | 0.23295 | -0.00081 (-0.00087 to -0.00074) | 100% | 3 of 3 |
+
+**Both are kept.** In a game's first four minutes 7.2% of the tries drew a shooting foul, where 10.2% were
+expected without the clock and 7.5% are with it. Of the chances, 3.7% had a foul not on a shot, for 6.6% and
+4.4%. On the 100 games again, played 500 times each at the settings above, the free throws from fouls not
+on a shot are
+
+| | First | Second | Third | Fourth and overtime |
+| --- | --- | --- | --- | --- |
+| The seasons | 0.43 | 0.74 | 0.84 | 1.51 |
+| Simulated before | 0.82 | 0.80 | 0.79 | 1.29 |
+| Simulated with it | 0.53 | 0.79 | 0.89 | 1.51 |
+
+A team has 9.75 shooting fouls in regulation, where the season had 9.72, and 18.64 fouls of every kind in a
+game, for 18.60.
+
+**What is left:** a foul not on a shot is expected in 6.8% of the chances where 6.3% had one. It was so before
+the clock was in, in every stretch but the last four minutes of the fourth and overtime, where the fouls on
+purpose are. That is about half a foul a team in a game by this count, and the simulated games' fouls come out
+right all the same, so nothing is moved for it.
+
+**The fourth quarter of a blowout is not about garbage time.** Games 16 or more apart after the third had
 48.75 possessions in the fourth where there were 49.67, and 48.42 with the garbage time's pace switched off.
 Where neither bench was emptied they had 49.46, and 48.37 simulated. So the pace of garbage time isn't what is short, and
 what is hasn't been found. The other margins are right: 47.90 for 47.86 within 8, and 48.06 for 48.05 from 9
