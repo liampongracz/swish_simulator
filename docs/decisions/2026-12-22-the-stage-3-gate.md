@@ -256,10 +256,13 @@ nothing is better with it by as much. There are three reasons to think that is c
   switch by chance.
 
 So it is played again on games that were in neither run, which have none of that noise in common: every third
-game counted from 2022-10-19, a night later, which are none of the first 1,231.
+game counted from 2022-10-19, a night later, with three processes in place of four. Each process counts its
+own stretch of the dates from its first game, so with four of them only the first stretch would have moved
+and 920 of the games would have been the same. With three, none of the 1,230 is among the first 1,231, 410 of
+them from each season.
 
     swish backtest simulator --stage 3 --from 2022-10-19 --to 2025-04-13 --every 3 --sims 2000 \
-        --pilot 1000 --workers 4 --run afternoon --switch usage_load
+        --pilot 1000 --workers 3 --run afternoon --switch usage_load
 
 This was set down before that run: F1 is dropped if the total's CRPS is again better without it in 95% of the
 resamples and in two seasons of three, and stays if not. More simulated games of the first 1,231 wouldn't have
