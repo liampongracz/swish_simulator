@@ -7,7 +7,7 @@ import pytest
 
 from swish.features import Context, tables
 from swish.features import penalty as features
-from swish.features.penalty import penalty_table
+from swish.features.penalty import StretchCell, penalty_table
 from swish.models import penalty
 from tests.features.helpers import context_of, eastern
 from tests.models.test_baseline import GAME
@@ -120,6 +120,33 @@ def test_the_first_three_quarters_last_two_minutes_have_rates_of_their_own_with_
         # With them in, every quarter's last two minutes are together.
         together = np.exp(penalty.more_fouls(given, period, left, give)) * overall
         assert together[:2] == pytest.approx([60 / 500, 130 / 500], rel=1e-3)
+
+
+def test_the_clock_moves_a_foul_by_the_four_minutes_it_comes_in() -> None:
+    table = penalty_table(ROWS, 0.0)
+    assert table is not None
+    by_clock = {
+        (1, 0): StretchCell(100, 5, 10.0, 200, 8, 16.0, -0.7, -0.6),
+        (4, 2): StretchCell(100, 12, 10.0, 200, 18, 16.0, 0.2, 0.1),
+        (5, 0): StretchCell(100, 11, 10.0, 200, 17, 16.0, 0.3, 0.4),
+    }
+    given = penalty.standings_of(context(replace(table, by_clock=by_clock)))
+    assert given is not None
+    left = np.array([720.0, 480.1, 480.0, 240.0, 0.0])
+    assert penalty.stretch_of(1, left).tolist() == [0, 0, 1, 2, 2]
+    assert penalty.more_shooting(given, 1, left).tolist() == [-0.7, -0.7, 0, 0, 0]
+    assert penalty.more_shooting(given, 4, left).tolist() == [0, 0, 0, 0.2, 0.2]
+    # An overtime is one stretch, and every one after the first is the same.
+    assert penalty.more_shooting(given, 5, left[2:]).tolist() == [0.3] * 3
+    assert penalty.more_shooting(given, 7, left[2:]).tolist() == [0.3] * 3
+    # A foul not on a shot has the clock's with its standing's, but in a period's last two minutes.
+    late, give = np.array([240.0, 120.1, 120.0]), np.full(3, 1)
+    for period, more in ((4, [0.1, 0.1, 0.0]), (2, [0.0, 0.0, 0.0]), (6, [0.4, 0.4, 0.0])):
+        alone = penalty.more_fouls(standings(), period, late, give)
+        assert penalty.more_fouls(given, period, late, give) - alone == pytest.approx(more), period
+    assert penalty.more_fouls(given, 1, left[:1], np.array([4])) == pytest.approx(
+        penalty.more_fouls(standings(), 1, left[:1], np.array([4])) - 0.6
+    )
 
 
 def test_a_context_without_the_penalty_has_none() -> None:

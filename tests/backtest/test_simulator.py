@@ -13,8 +13,9 @@ import pytest
 
 from swish.backtest.cli import _pieces_kept, _switches_of
 from swish.backtest.errors import BacktestError
-from swish.backtest.gate import AGAINST_STAGE_1, STAGE_1_CLOSE, STAGE_2_CLOSE, GateRows, learn
+from swish.backtest.gate import AGAINST_BEFORE, BEFORE_CLOSE, NEW_CLOSE, GateRows, learn
 from swish.backtest.market import Closing
+from swish.backtest.scoring import in_middle, placed
 from swish.backtest.simulator import (
     ALL_IN,
     COVERED,
@@ -27,11 +28,9 @@ from swish.backtest.simulator import (
     event_words,
     figures_of,
     gated,
-    in_middle,
     joined,
     nights_asked,
     pieces_of,
-    placed,
     portable,
     ranged_of,
     realism_of,
@@ -222,7 +221,7 @@ def test_the_switches_named_are_played_once_each_in_their_own_order() -> None:
     )
     dark = CONFIG.model_copy(update={f"{name}_spread": 0.0 for name in spreads})
     assert _switches_of("nights", True, drawn) == [NIGHTS]
-    with pytest.raises(BacktestError, match="names nights, which the settings leave off"):
+    with pytest.raises(BacktestError, match="names nights, which the settings or the loop leave off"):
         _switches_of("game_state,nights", True, dark)
 
 
@@ -366,10 +365,10 @@ def test_the_gate_prices_each_closing_line_from_both_stages_simulated_games() ->
     # Stage 1's games are of the same teams and players, each line drawn by itself.
     gated(rows, day, 2024, context, sims, stage_one(400), lines, box, closing)
     # His points went over the line: only he is priced, by both stages.
-    assert rows.props[AGAINST_STAGE_1].rows[day] == 1
-    assert rows.props[STAGE_2_CLOSE].league[day] == pytest.approx(-np.log(0.55))
-    assert rows.props[STAGE_1_CLOSE].players[day] == pytest.approx(rows.props[AGAINST_STAGE_1].league[day])
-    assert rows.props[STAGE_2_CLOSE].players[day] == pytest.approx(rows.props[AGAINST_STAGE_1].players[day])
+    assert rows.props[AGAINST_BEFORE].rows[day] == 1
+    assert rows.props[NEW_CLOSE].league[day] == pytest.approx(-np.log(0.55))
+    assert rows.props[BEFORE_CLOSE].players[day] == pytest.approx(rows.props[AGAINST_BEFORE].league[day])
+    assert rows.props[NEW_CLOSE].players[day] == pytest.approx(rows.props[AGAINST_BEFORE].players[day])
     assert set(rows.markets) == {"player_points", "h2h"}
     [(_, chance, market, won)] = rows.markets["h2h"]
     assert chance == pytest.approx(float((sims.margin > 0).mean())) and market == 0.5 and won == (home > away)
@@ -614,7 +613,7 @@ def test_walks_of_stretches_apart_are_joined_into_one() -> None:
         part.failed["minutes"] += 1
         part.gate.lines["points"].add_losses(day, 1.0, 2.0)
         part.gate.milestones["double_double"].append((day, 0.5, 0.4, True))
-        part.gate.props[AGAINST_STAGE_1].add_losses(day, 0.6, 0.7)
+        part.gate.props[AGAINST_BEFORE].add_losses(day, 0.6, 0.7)
         part.gate.markets["h2h"].append((day, 0.6, 0.55, True))
         part.gate.pushes["spreads"] += 1
         part.ranged[ALL_IN].append(ranged_of_numbers())
@@ -632,7 +631,7 @@ def test_walks_of_stretches_apart_are_joined_into_one() -> None:
     assert whole.gate.lines["points"].compared() is not None
     assert list(whole.gate.lines["points"].rows) == [date(2025, 1, 2), date(2025, 1, 9)]
     assert len(whole.gate.milestones["double_double"]) == 2
-    assert list(whole.gate.props[AGAINST_STAGE_1].rows) == [date(2025, 1, 2), date(2025, 1, 9)]
+    assert list(whole.gate.props[AGAINST_BEFORE].rows) == [date(2025, 1, 2), date(2025, 1, 9)]
     assert len(whole.gate.markets["h2h"]) == 2 and whole.gate.pushes["spreads"] == 2
     assert list(whole.backward[GAME_STATE].lines["points"].rows) == [date(2025, 1, 2), date(2025, 1, 9)]
     assert whole.seasons_covered[ALL_IN][2024]["points"] == [2, 4, 7]

@@ -32,11 +32,21 @@ moved by.
 The last two minutes of the first three quarters are counted once more by themselves
 (``quarter_ends``). Nobody fouls on purpose in them, and a cell of the last two minutes has those of
 the fourth quarter in it.
+
+**By the clock** (``by_clock``, version 3). A defense fouls less as a game begins than at any time
+after, on a shot and off it, which the standing can't say: it is the same with no foul before the chance
+at the start of every quarter. For each four minutes of each quarter, and for overtime, the table has
+the shooting fouls on its tries and the fouls not on a shot in its chances, against what the five
+defenders' own rates would give (``swish.features.tendencies.foul_rates``), the second times the standing's
+rate over the league's. Starters begin a game and foul less than the bench, and the five's rates have
+that part. What is left is turned into log odds. The last two minutes are left out of the second, as
+their cells are their own.
 """
 
+import math
 from collections import defaultdict
-from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass, field, replace
 
 from swish.features import fits, queries
 from swish.features.context import Value
@@ -44,11 +54,17 @@ from swish.features.define import Asked, feature
 from swish.features.known import refit_day
 from swish.features.offense import garbage_time_rule
 from swish.features.tables import Given, Table
+from swish.features.tendencies import foul_rates
 
 SEASONS = 2
 # Where a defense stands: whether the period is an overtime, whether it is in its last two minutes,
 # and how many fouls it can commit before the next gives free throws.
 Cell = tuple[bool, bool, int]
+# A stretch of the clock: the period, with every overtime as ``OVERTIME``, and which four minutes of it.
+Stretch = tuple[int, int]
+OVERTIME, STRETCHES = 5, 3
+# A stretch's fouls and what was expected of it each have this many more, a hundredth or so of a season's.
+_STRETCH_FOULS = 50.0
 
 
 @dataclass(frozen=True)
@@ -68,15 +84,31 @@ class PenaltyCell:
 
 
 @dataclass(frozen=True)
+class StretchCell:
+    """One stretch of the clock: its tries, the shooting fouls on them and how many the five defenders'
+    rates give, its chances before the last two minutes, the fouls not on a shot in them and how many
+    those rates and the standings give, and what each comes to as an addition to the log odds of one."""
+
+    tries: int
+    shooting: int
+    shooting_expected: float
+    chances: int
+    others: int
+    others_expected: float
+    more_shooting: float
+    more_others: float
+
+
+@dataclass(frozen=True)
 class Penalty(Table):
     """The penalty, as the league's chances of this season and last as of the latest Monday have it:
     the rule (``quarter_fouls``, ``overtime_fouls``, ``late_seconds``, ``late_fouls``), the league's
     rate of fouls not on a shot for each chance, a ``PenaltyCell`` for each standing, keyed by
     whether the period is an overtime, whether two minutes or fewer are left and the fouls to give,
     one for every chance in the penalty and one for every chance out of it, one for the last two
-    minutes of the first three quarters by the fouls to give, and the share of a possession's first
+    minutes of the first three quarters by the fouls to give, the share of a possession's first
     chances on which the count and the possession builder agree whether the defense was in the
-    penalty."""
+    penalty, and a ``StretchCell`` for each stretch of the clock."""
 
     quarter_fouls: int
     overtime_fouls: int
@@ -88,6 +120,7 @@ class Penalty(Table):
     out_of_penalty: PenaltyCell
     quarter_ends: dict[int, PenaltyCell]
     flag_agrees: float
+    by_clock: dict[Stretch, StretchCell] = field(default_factory=dict)
 
 
 def to_give(is_overtime: bool, is_late: bool, fouls: int, late: int) -> int:
@@ -154,12 +187,69 @@ def penalty_table(rows: Sequence[Sequence[object]], k: float) -> Penalty | None:
     )
 
 
+def _more(happened: float, expected: float, usual: float) -> float:
+    """What is added to the log odds of a foul whose usual chance is ``usual``, where ``happened`` came
+    in place of ``expected``."""
+    chance = min(usual * (happened + _STRETCH_FOULS) / (expected + _STRETCH_FOULS), 0.5)
+    if not 0 < usual < 1:
+        return 0.0
+    return round(math.log(chance / (1 - chance)) - math.log(usual / (1 - usual)), fits.DECIMALS)
+
+
+def stretches(
+    rows: Sequence[Sequence[object]], rates: Callable[[int], tuple[float, float]], table: Penalty
+) -> dict[Stretch, StretchCell]:
+    """The fouls of each stretch of the clock from ``queries.FOULS_BY_CLOCK``'s rows, against the
+    defenders' ``rates`` of a shooting foul on a try and of a foul not on a shot in a chance, and the
+    standings of ``table``. What was expected is brought to what the league did over every stretch
+    together first, so the stretches say when it fouls and not how often."""
+    own: dict[int, tuple[float, float]] = {}
+    counts: defaultdict[Stretch, list[int]] = defaultdict(lambda: [0, 0, 0, 0])
+    expected: defaultdict[Stretch, list[float]] = defaultdict(lambda: [0.0, 0.0])
+    for period, stretch, is_late, fouls, late, five, chances, tries, shooting, others in rows:
+        at = int(period), int(stretch)  # type: ignore[call-overload]
+        on_a_try = in_a_chance = 0.0
+        for player in five:  # type: ignore[attr-defined]
+            if player not in own:
+                own[player] = rates(int(player))
+            on_a_try += own[player][0]
+            in_a_chance += own[player][1]
+        counted, given = counts[at], expected[at]
+        counted[0] += int(tries)  # type: ignore[call-overload]
+        counted[1] += int(shooting)  # type: ignore[call-overload]
+        given[0] += int(tries) * on_a_try  # type: ignore[call-overload]
+        if is_late:
+            continue
+        overtime = at[0] == OVERTIME
+        give = to_give(overtime, False, int(fouls), int(late))  # type: ignore[call-overload]
+        cell = table.cells.get(
+            (overtime, False, give), table.in_penalty if give == 0 else table.out_of_penalty
+        )
+        counted[2] += int(chances)  # type: ignore[call-overload]
+        counted[3] += int(others or 0)  # type: ignore[call-overload]
+        given[1] += int(chances) * in_a_chance * cell.relative  # type: ignore[call-overload]
+    whole = [sum(one[place] for one in counts.values()) for place in range(4)]
+    usual = [whole[1] / whole[0] if whole[0] else 0.0, whole[3] / whole[2] if whole[2] else 0.0]
+    in_all = [sum(one[place] for one in expected.values()) for place in range(2)]
+    level = [whole[2 * place + 1] / total if total else 0.0 for place, total in enumerate(in_all)]
+    found = {}
+    for at, (tried, fouled, had, off_it) in sorted(counts.items()):
+        on_shots, off_shots = (one * level[place] for place, one in enumerate(expected[at]))
+        found[at] = StretchCell(
+            tried, fouled, round(on_shots, fits.DECIMALS), had, off_it, round(off_shots, fits.DECIMALS),
+            _more(fouled, on_shots, usual[0]), _more(off_it, off_shots, usual[1]),
+        )  # fmt: skip
+    return found
+
+
 def _fit_penalty(asked: Asked) -> Penalty | None:
     season = asked.game.season
-    rows = asked.known.rows(
-        queries.PENALTY_CHANCES, [season - SEASONS + 1, season, refit_day(asked.cutoff), *garbage_time_rule()]
-    )
-    return penalty_table(rows, fits.penalty_of(asked))
+    asks = [season - SEASONS + 1, season, refit_day(asked.cutoff), *garbage_time_rule()]
+    table = penalty_table(asked.known.rows(queries.PENALTY_CHANCES, asks), fits.penalty_of(asked))
+    if table is None:
+        return None
+    by_clock = stretches(asked.known.rows(queries.FOULS_BY_CLOCK, asks), foul_rates(asked).of, table)
+    return replace(table, by_clock=by_clock)
 
 
 @feature("H3")

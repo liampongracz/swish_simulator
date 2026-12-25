@@ -217,7 +217,7 @@ def a_row(player: int | None, end: str, **more: Any) -> tuple[Any, ...]:
     return (
         "0022500001", NUGGETS, columns["five"], AWAY_FIVE, player, end,
         *(columns[name] for name in ("turnover", "zone", "made", "fouled", "running")),
-        *(columns[name] for name in ("thief", "charged", "value")),
+        *(columns[name] for name in ("thief", "charged", "value")), 1, 700.0,
     )  # fmt: skip
 
 

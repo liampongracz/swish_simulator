@@ -55,8 +55,8 @@ from swish.backtest.flow import (
     past_the_horn,
     registries,
 )
-from swish.backtest.penalty import STAGE_2 as FOULS_FROM
 from swish.backtest.penalty import (
+    FOULS_FROM,
     Fouling,
     Standing,
     fouling_of,

@@ -88,6 +88,7 @@ K = "k"
 STAGE = 3
 WHO_READS = ("D8", "P3")
 SIZE_READS = ("F6", "D8", "P2", "P3")
+_ALIKE = Guarding()
 _THREES = np.array([value_of(zone) == 3 for zone in ZONES])
 _RIM_AT = ZONES.index(AT_THE_RIM)
 # The bands of the chance a defender was given, and of the inches of an edge above the usual.
@@ -129,8 +130,9 @@ class Ended:
     """One game's chances that somebody ended, a row for each of ``queries.GUARDED_PLAYED`` with five
     on each side and its player among his: the places of the player, his five and the five defenders,
     and what became of the chance. ``value`` is what a try was worth and 0 where it wasn't one,
-    ``zone`` an attempt's and -1 where it wasn't one, and ``thief`` and ``whistled`` the place among
-    the five defenders of the one credited, -1 where nobody or none of them was."""
+    ``zone`` an attempt's and -1 where it wasn't one, ``thief`` and ``whistled`` the place among
+    the five defenders of the one credited, -1 where nobody or none of them was, and ``left`` the
+    seconds left in its ``period`` as it began."""
 
     home: np.ndarray
     shooter: np.ndarray
@@ -145,6 +147,8 @@ class Ended:
     running: np.ndarray
     thief: np.ndarray
     whistled: np.ndarray
+    period: np.ndarray
+    left: np.ndarray
 
     @property
     def offense(self) -> np.ndarray:
@@ -181,6 +185,7 @@ def laid_ended(played: Sequence[Sequence[Any]], home_team: int, away_team: int) 
         fouled=fouled, zone=np.where(shot, zone, -1),
         made=np.array([row[5] == "made_fg" for row in played], dtype=bool), running=flag(10),
         thief=np.where(turned, among(11), -1), whistled=np.where(fouled, among(12), -1),
+        period=np.array([int(row[14]) for row in played]), left=np.array([float(row[15]) for row in played]),
     )  # fmt: skip
     kept = {name: getattr(rows, name)[placed] for name in rows.__dataclass_fields__}
     return Ended(**kept), roster, int((~placed).sum())
@@ -251,13 +256,19 @@ def _of_twos(mix: np.ndarray) -> np.ndarray:
 
 
 def fouled_on(
-    rows: Ended, at: np.ndarray, players: Players, beside: np.ndarray, guarding: Guarding
+    rows: Ended,
+    at: np.ndarray,
+    players: Players,
+    beside: np.ndarray,
+    guarding: Guarding = _ALIKE,
+    more: np.ndarray | float = 0.0,
 ) -> np.ndarray:
     """The chance that each try draws a shooting foul, by what it was worth: a fouled miss has no
-    zone on file, so it is each zone's chance by how often a try worth that comes from it."""
+    zone on file, so it is each zone's chance by how often a try worth that comes from it. ``more`` is
+    added to the log odds of one."""
     laid, offense = players.laid, rows.offense[at]
     who = (laid, rows.shooter[at], rows.against[at])
-    more_fouls, more_shots = players.more_shooting_fouls[offense], players.more_shots[offense]
+    more_fouls, more_shots = players.more_shooting_fouls[offense] + more, players.more_shots[offense]
     tries = laid_out.tries(*who, rows.running[at], beside[at], more_fouls, more_shots, guarding)
     worth = tries * ((rows.value[at] == 3)[:, None] == _THREES)
     total = worth.sum(axis=1)

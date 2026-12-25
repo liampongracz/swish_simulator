@@ -25,6 +25,11 @@ whichever the period, since the table pools both. Where those fouls are drawn by
 reads the rates of the rest of a period, in the penalty or out of it, so that no such foul is counted
 twice. One in the last two minutes of the first three quarters reads the league's of those minutes
 alone, where there are none. ``apart`` says so.
+
+**By the clock.** A defense fouls less in the first minutes of a game than in any after, whatever its
+standing. ``more_fouls`` has it with the standing's, but in a period's last two minutes, whose rates are
+their own; ``more_shooting`` is the same for the shooting fouls, which ``swish.models.laid_out`` draws and
+the standing doesn't move.
 """
 
 from dataclasses import dataclass
@@ -32,9 +37,19 @@ from dataclasses import dataclass
 import numpy as np
 
 from swish.features import Context
-from swish.features.penalty import Penalty, PenaltyCell
+from swish.features.penalty import OVERTIME, STRETCHES, Penalty, PenaltyCell
+from swish.features.queries import STRETCH_SECONDS
 
-__all__ = ["MOST_TO_GIVE", "Standings", "more_fouls", "standings_of", "to_give", "to_the_line"]
+__all__ = [
+    "MOST_TO_GIVE",
+    "Standings",
+    "more_fouls",
+    "more_shooting",
+    "standings_of",
+    "stretch_of",
+    "to_give",
+    "to_the_line",
+]
 
 # The most fouls a defense can have to give: a quarter with none yet.
 MOST_TO_GIVE = 4
@@ -51,7 +66,9 @@ class Standings:
     period is an overtime, whether it is in its last two minutes and the fouls to give. ``apart_moved``
     and ``apart_line`` are the same for the last two minutes with the fouls on purpose drawn by
     themselves: those of the rest of every period, and those of the first three quarters' last two
-    minutes, by whether the defense has a foul to give. The rest is the rule."""
+    minutes, by whether the defense has a foul to give. ``by_clock`` is what the clock adds to the log
+    odds of a shooting foul on a try and of a foul not on a shot, by the period, the last being an
+    overtime, and the stretch of it. The rest is the rule."""
 
     moved: np.ndarray
     line: np.ndarray
@@ -61,6 +78,7 @@ class Standings:
     overtime_fouls: int
     late_seconds: float
     late_fouls: int
+    by_clock: np.ndarray
 
 
 def _shift(relative: float) -> float:
@@ -97,9 +115,12 @@ def _laid_out(table: Penalty) -> Standings:
         # A defense has one foul to give at most in a last two minutes.
         ending = table.quarter_ends.get(table.late_fouls if free else 0, side)
         apart_moved[1, int(free)], apart_line[1, int(free)] = _shift(ending.relative), line(ending, side)
+    by_clock = np.zeros((2, OVERTIME, STRETCHES))
+    for (period, stretch), found in table.by_clock.items():
+        by_clock[:, period - 1, stretch] = found.more_shooting, found.more_others
     return Standings(
         moved, lined, apart_moved, apart_line, table.quarter_fouls, table.overtime_fouls,
-        float(table.late_seconds), table.late_fouls,
+        float(table.late_seconds), table.late_fouls, by_clock,
     )  # fmt: skip
 
 
@@ -149,7 +170,29 @@ def more_fouls(
     """What is added to the log odds that each chance of ``period`` has a foul not on a shot, from the
     seconds left in it and the fouls its defense has to give. ``apart`` says that fouls on purpose are drawn
     by themselves."""
-    return _read(given.moved, given.apart_moved, period, left <= given.late_seconds, give, apart)
+    late = left <= given.late_seconds
+    by_standing = _read(given.moved, given.apart_moved, period, late, give, apart)
+    return by_standing + np.where(late, 0.0, _by_the_clock(given.by_clock[1], period, left))
+
+
+def stretch_of(period: int, left: np.ndarray) -> np.ndarray:
+    """Which stretch of ``period`` each chance began in, with ``left`` seconds left in it: which four
+    minutes of a quarter, from 0, and 0 for the whole of an overtime."""
+    if period > _QUARTERS:
+        return np.zeros(np.shape(left), dtype=np.intp)
+    gone = (STRETCHES * STRETCH_SECONDS - np.asarray(left, dtype=float)) // STRETCH_SECONDS
+    return np.clip(gone, 0, STRETCHES - 1).astype(np.intp)
+
+
+def _by_the_clock(shifts: np.ndarray, period: int, left: np.ndarray) -> np.ndarray:
+    found: np.ndarray = shifts[min(period, OVERTIME) - 1, stretch_of(period, left)]
+    return found
+
+
+def more_shooting(given: Standings, period: int, left: np.ndarray) -> np.ndarray:
+    """What the clock adds to the log odds that a try in each chance of ``period`` draws a shooting foul,
+    from the seconds left in it as the chance began."""
+    return _by_the_clock(given.by_clock[0], period, left)
 
 
 def to_the_line(

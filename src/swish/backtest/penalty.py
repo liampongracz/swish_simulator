@@ -14,6 +14,8 @@ docs/decisions/2026-12-22-the-penalty-and-the-late-game.md.
   overtime with the fourth.
 - ``FOUL``, whether a chance had one at all, and ``LINE``, whether one that did ended at the line:
   the two that ``PENALTY`` is made of.
+- ``SHOOTING`` and ``OTHERS``, what the clock adds, by log loss: whether a try drew a shooting foul
+  against stage 2, and whether a chance had one not on a shot against the standing alone.
 
 What was expected and what happened are counted by the standing and by the quarter. The league's rates of
 a period's last two minutes hold the fouls on purpose of the ends of games, so by themselves they
@@ -26,7 +28,7 @@ k is scored under each value of it.
 """
 
 from collections.abc import Hashable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from typing import Any
 
@@ -36,8 +38,10 @@ import numpy as np
 from swish.backtest import queries
 from swish.backtest.draws import only
 from swish.backtest.flow import (
+    STAGE_2,
     Flowed,
     add_rows,
+    beside_of,
     by_game,
     chance_given,
     day_after,
@@ -47,24 +51,27 @@ from swish.backtest.flow import (
     losses_of,
     registries,
 )
+from swish.backtest.matchups import Ended, fouled_on, laid_ended
 from swish.common import FeaturesSettings
 from swish.features import Context, Registry, context_from, read_registry
 from swish.features.known import Known
 from swish.features.late_game import FOUL_MARGINS, FOUL_SECONDS
 from swish.features.offense import garbage_time_rule
-from swish.models import other_fouls, penalty, referees, team_fouls
+from swish.models import laid_out, other_fouls, penalty, referees, team_fouls
 from swish.models.flow import START_TYPES
 from swish.models.other_fouls import PENALTY_FREE_THROWS, OtherFouls
 from swish.models.penalty import Standings
-from swish.simulator.players import ids_of
+from swish.simulator.players import Players, ids_of, players_of
 from swish.simulator.rotation import AWAY, HOME, QUARTERS, Roster
 
 FOUL, LINE = "a foul not on a shot", "at the line after one"
 PENALTY, FREE_THROWS = "the penalty", "free throws from one, by the quarter"
-SCORED = (FOUL, LINE, PENALTY, FREE_THROWS)
+SHOOTING, OTHERS = "a shooting foul, by the clock", "a foul not on a shot, by the clock"
+SCORED = (FOUL, LINE, PENALTY, FREE_THROWS, SHOOTING, OTHERS)
 REST = "the same with the late game drawn apart"
-# What stage 2 draws such a foul from: the players' rates (C6, D7), the team's (E5) and the crew's (G5).
-STAGE_2 = ("C6", "D7", "E5", "G5")
+# What stage 2 draws a foul not on a shot from: the players' rates (C6, D7), the team's (E5) and the
+# crew's (G5).
+FOULS_FROM = ("C6", "D7", "E5", "G5")
 STAGE = 3
 KS = (200.0, 500.0, 1000.0)
 K = "k"
@@ -191,6 +198,58 @@ def quarter_of(period: int) -> str:
     return ("first", "second", "third", "fourth and overtime")[min(period, QUARTERS) - 1] + " quarter"
 
 
+def stretch_named(period: int, stretch: int) -> str:
+    """How the tables name four minutes of a quarter, or an overtime."""
+    if period > QUARTERS:
+        return "an overtime"
+    quarter = ("first", "second", "third", "fourth")[period - 1]
+    return f"{period}: {quarter} quarter, minutes {4 * stretch + 1} to {4 * stretch + 4}"
+
+
+def _by_stretch(period: np.ndarray, left: np.ndarray) -> list[tuple[str, np.ndarray]]:
+    """The chances of each stretch of the clock, by its name."""
+    found = []
+    for one in np.unique(period):
+        mine = period == one
+        stretch = penalty.stretch_of(int(one), left)
+        found += [
+            (stretch_named(int(one), int(at)), mine & (stretch == at)) for at in np.unique(stretch[mine])
+        ]
+    return found
+
+
+def score_clock(flowed: Flowed, day: date, rows: Ended, players: Players, given: Standings) -> None:
+    """Score what the clock adds to the shooting fouls on one game's tries, against stage 2's."""
+    at = np.flatnonzero(rows.value > 0)
+    if not at.size:
+        return
+    period, left, fouled = rows.period[at], rows.left[at], rows.fouled[at]
+    more = np.zeros(at.size)
+    for one in np.unique(period):
+        mine = period == one
+        more[mine] = penalty.more_shooting(given, int(one), left[mine])
+    beside = beside_of(players, rows.shooter, rows.five)
+    usual = fouled_on(rows, at, players, beside)
+    moved = fouled_on(rows, at, players, beside, more=more)
+    losses = [losses_of(chance_given(one, fouled)) for one in (moved, usual)]
+    add_rows(flowed.draws[SHOOTING, None], day, np.column_stack(losses), at.size)
+    for shown, which in _by_stretch(period, left):
+        expect(flowed, SHOOTING, shown, moved[which], usual[which], fouled[which])
+
+
+def _score_others(
+    flowed: Flowed, day: date, rows: Standing, at: np.ndarray, fouling: Fouling, given: Standings
+) -> None:
+    """Score what the clock adds to the fouls not on a shot, against the standing alone."""
+    alone = replace(given, by_clock=np.zeros_like(given.by_clock))
+    moved, usual = (fouling.chances(rows, at, standing_of(one, rows, at)[1]) for one in (given, alone))
+    fouled = rows.fouled[at]
+    losses = [losses_of(chance_given(one, fouled)) for one in (moved, usual)]
+    add_rows(flowed.draws[OTHERS, None], day, np.column_stack(losses), at.size)
+    for shown, which in _by_stretch(rows.period[at], rows.left[at]):
+        expect(flowed, OTHERS, shown, moved[which], usual[which], fouled[which])
+
+
 def _spot(give: int, late: bool) -> str:
     fouls = "in it" if give == 0 else f"{give} to give"
     return f"{'last two minutes' if late else 'before them'}, {fouls}"
@@ -241,6 +300,7 @@ def score_penalty(
                 kept.league += expected[1]
                 kept.happened += int(taken)
     if own:
+        _score_others(flowed, day, rows, at, fouling, given)
         _count_the_rest(flowed, rows, fouling, given, at)
         late = rows.left[at] <= given.late_seconds
         for is_late in (False, True):
@@ -278,8 +338,8 @@ def _count_the_rest(
 
 @dataclass(frozen=True)
 class PenaltySettings:
-    """The registries a walk builds: ``stage_2`` with what stage 2 draws such a foul from, and H3 under
-    each value of its k. ``own`` is the registry's own k."""
+    """The registries a walk builds: ``stage_2`` with everything stage 2's draws read, and H3 under each
+    value of its k. ``own`` is the registry's own k."""
 
     stage_2: Registry
     penalties: Mapping[float, Registry]
@@ -323,7 +383,9 @@ def walk_penalty(
                         },
                     )
         with Known(db, day_after(game_date)) as known:
-            played = by_game(known.rows(queries.STANDINGS_PLAYED, [sorted(given), *garbage_time_rule()]))
+            asks = [sorted(given), *garbage_time_rule()]
+            played = by_game(known.rows(queries.STANDINGS_PLAYED, asks))
+            ended = by_game(known.rows(queries.GUARDED_PLAYED, asks))
         flowed.dates += 1
         for game_id, (context, penalties) in sorted(given.items()):
             flowed.games += 1
@@ -341,4 +403,10 @@ def walk_penalty(
             for value, one in penalties.items():
                 if one is not None:
                     score_penalty(flowed, game_date, rows, fouling, one, value, value == settings.own)
+            own = penalties[settings.own]
+            if own is not None and game_id in ended and laid_out.lay_out(context, (0,)) is not None:
+                tries, everyone, _ = laid_ended(
+                    ended[game_id], context.game.home_team_id, context.game.away_team_id
+                )
+                score_clock(flowed, game_date, tries, players_of(context, everyone), own)
     return flowed

@@ -207,7 +207,8 @@ And in the fourth, by the margin after three quarters:
   into.
 - **The first quarter still has 0.15 too many free throws a team** from fouls not on a shot, 0.59 where
   there were 0.44. The second has 0.89 for 0.80, the third 0.91 for 0.88, and the fourth and overtime 0.70
-  for 0.68.
+  for 0.68. Part 4.5 has since looked into it and has the fouls go by the clock:
+  [the stage 3 gate](2026-12-22-the-stage-3-gate.md).
 
 Two more things the counts showed are in no feature, and the step doesn't add them. A team behind late
 takes a three on 65 to 72 in 100 of its shots, against 38 usually. And a team ahead by 11 to 15 with 24

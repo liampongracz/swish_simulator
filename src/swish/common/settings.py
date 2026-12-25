@@ -613,7 +613,7 @@ class SimulatorSettings(SettingsModel):
     rate_weight: Annotated[float, Field(ge=0, le=1)] = 0.5
     pace_weight: Annotated[float, Field(ge=0, le=1)] = 0.5
     reconcile_points_per_log_odds: Annotated[float, Field(gt=0)] = 0.44
-    reconcile_possessions_per_log_odds: float = 5.0
+    reconcile_possessions_per_log_odds: float = -6.0
     # The players' anchor: the share of a player's minutes and of his points held to the pilot's, the
     # rest to stage 1's line, and the count added to both sides of each of his ratios, so a player
     # with little in the pilot is barely moved.

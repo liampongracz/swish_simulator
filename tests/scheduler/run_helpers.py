@@ -146,13 +146,15 @@ class StandIns:
         overrides = db.execute(
             """
             SELECT team_id, player_id, override_type, value FROM api.overrides_asof(?, ?)
-            WHERE override_type IN ('availability', 'minutes_cap', 'minutes_target') AND NOT is_overtaken
+            WHERE override_type IN ('availability', 'minutes_cap', 'minutes_target', 'starter')
+              AND NOT is_overtaken
             ORDER BY ALL
             """,
             [game_id, cutoff],
         ).fetchall()
         for team_id, player_id, kind, value in overrides:
-            feature, name = ("A6", "chance") if kind == "availability" else ("B12", kind)
+            by_hand = {"availability": ("A6", "chance"), "starter": ("A6", "starts")}
+            feature, name = by_hand.get(kind, ("B12", kind))
             values.append(Value(feature, name, team_id, player_id, number=value))
         if report and report[0] is not None:
             hours = (cutoff - report[0]).total_seconds() / 3600

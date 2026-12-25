@@ -87,11 +87,8 @@ from swish.simulator.record import (
     CLOSING,
     EARLY_EXITS,
     FOUL_TROUBLE,
-    GAME_STATE,
-    GARBAGE_TIME,
     HELD_SUBS,
     NIGHTS,
-    SHOT_PROFILE,
 )
 from swish.simulator.rotation import (
     AWAY,
@@ -209,7 +206,8 @@ def prepare(
     periods that end with one unfinished, a miss that goes dead and the technical fouls. Without
     ``players`` every chance is drawn at the league's rates, and only the rotation is the game's
     own. ``off`` names what is switched off, of ``record.SWITCHES``: the game state, which then
-    moves no make, the shot profile a defense allows, which then moves no attempt's zone, the game's
+    moves no make, the shot profile a defense allows, which then moves no attempt's zone, the other
+    features of a chance the backward pass switches (``record.FEATURE_SWITCHES``), the game's
     events, which then don't change a team's rotation, the nights, which are then not drawn, and
     stage 3's own layers, which stage 2 never has. A player is sat for his fouls only from the foul
     ``config.foul_trouble_from`` says.
@@ -231,17 +229,7 @@ def prepare(
         roster=roster,
         playing=first.playing,
         rates=at_league_rates(league, roster.places),
-        players=(
-            players_of(
-                context,
-                roster,
-                state=GAME_STATE not in off,
-                garbage=GARBAGE_TIME not in off,
-                profile=SHOT_PROFILE not in off,
-            )
-            if players
-            else None
-        ),
+        players=(players_of(context, roster, off) if players else None),
         benching=None if BENCHING in off else benching_of(context),
         trouble=_trouble(context, config.foul_trouble_from) if FOUL_TROUBLE not in off else None,
         closes=CLOSING not in off,

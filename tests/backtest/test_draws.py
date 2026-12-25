@@ -418,6 +418,7 @@ def test_the_role_priors_command_scores_every_draw_with_the_switch_off_and_on(ea
     scored = {line.strip().split(",")[0]: line for line in lines[2:-1]}
     assert {"who ends it", "turnover", "shot zone", "make or miss"} <= set(scored)
     assert ": +0.00000 (" in scored["shot zone"]
+    assert scored["shot zone"].endswith("of them, and in 0 of 1 seasons.")
     assert lines[-1].startswith("0 games had no rate yet")
     switched = with_role_priors(repo_registry())
     assert {switched.features[feature].tuned["role_prior"] for feature in ROLE_PRIORS} == {1.0}

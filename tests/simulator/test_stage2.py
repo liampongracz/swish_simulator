@@ -26,15 +26,22 @@ from swish.simulator.rates import DEFENSIVE, stand_in
 from swish.simulator.record import (
     ANCHOR,
     BENCHING,
+    CRASHING,
+    CREATION,
     DRAWN,
     EARLY_EXITS,
     EVENTS,
+    FEATURE_SWITCHES,
     FOUL_TROUBLE,
     GAME_STATE,
     GARBAGE_TIME,
+    LINEUP_PACE,
     NIGHTS,
     PLAYERS,
+    REFEREES,
     SHOT_PROFILE,
+    SPACING,
+    USAGE_LOAD,
     RunSettings,
 )
 from swish.simulator.rotation import (
@@ -133,6 +140,27 @@ def test_a_minutes_cap_entered_by_hand_holds_in_every_game() -> None:
     )
     assert caps is not None and np.isfinite(caps).sum() == 1
     assert stage2.caps_of(stage_2_context(), sims.roster) is None
+
+
+def test_who_the_user_has_starting_opens_every_game_he_is_in_uniform_for() -> None:
+    def said(player_id: int, name: str, number: float) -> Value:
+        return Value("A6", name, team_id=LAKERS, player_id=player_id, number=number)
+
+    usual = [
+        Value("B2", "started_share", team_id=LAKERS, player_id=player_id, number=float(player_id <= 5))
+        for player_id in range(1, 9)
+    ]
+    # The seventh man starts if he plays, which is half the time, and the first comes off the bench.
+    sims = run(*usual, said(7, "starts", 1.0), said(7, "chance", 0.5), said(1, "starts", 0.0))
+    lakers = sims.roster.team_ids.index(LAKERS)
+    place_of = {int(player_id): place for place, player_id in enumerate(sims.roster.player_ids[lakers])}
+    started, dressed = sims.started[:, lakers], sims.active[:, lakers, place_of[7]]
+    assert (started.sum(axis=1) == ON_THE_FLOOR).all() and 0.4 < dressed.mean() < 0.6
+    assert (started[:, place_of[7]] == dressed).all() and not started[:, place_of[1]].any()
+    assert (sims.stat("seconds")[:, lakers, place_of[1]] > 0).mean() > 0.9
+    # The four others start every game, and the sixth man the ones the seventh isn't there for.
+    assert started[:, [place_of[one] for one in (2, 3, 4, 5)]].all()
+    assert (started[:, place_of[6]] == ~dressed).all()
 
 
 def test_a_runs_rosters_give_each_player_his_chance_and_its_templates_dont_grow_with_its_games() -> None:
@@ -495,9 +523,63 @@ def test_the_shot_profile_a_defense_allows_is_read_for_the_team_with_the_ball() 
     assert players.more_shots[side[NUGGETS]] == pytest.approx([0.0, -0.2])
     # A context without the shot profile moves nothing, nor does a run with it switched off.
     assert not players_of(stage_2_context(), roster).more_shots.any()
-    assert not players_of(context, roster, profile=False).more_shots.any()
+    assert not players_of(context, roster, (SHOT_PROFILE,)).more_shots.any()
     off = stage2.prepare(context, CONFIG, stand_in(), off=(SHOT_PROFILE,)).players
     assert off is not None and not off.more_shots.any()
+
+
+FEATURE_VALUES = (
+    make_value("E3", "weight", number=1.0),
+    make_value("E3", "league_rebounds_beyond", number=0.0),
+    make_value("E3", "offense_rebounds_beyond", LAKERS, None, 0.5),
+    make_value("G5", "weight", number=1.0),
+    make_value("G5", "crew_shooting_fouls", number=0.4),
+    make_value("G5", "crew_other_fouls", number=0.3),
+    make_value("F1", "lineup_weight", number=1.0),
+    make_value("F1", "load_effect_on_turnover", number=0.6),
+    make_value("F2", "lineup_weight", number=1.0),
+    make_value("F2", "league_spacing", number=0.1),
+    make_value("F2", "spacing_effect_on_three", number=2.0),
+    make_value("F3", "lineup_weight", number=1.0),
+    make_value("F3", "league_creation", number=0.1),
+    make_value("F3", "creation_effect_on_turnover", number=-2.0),
+    make_value("F8", "lineup_weight", number=1.0),
+    make_value("F8", "usual_lineup_pace", LAKERS, None, 3.0),
+)
+
+
+def test_the_backward_pass_switches_each_feature_of_a_chance_and_nothing_else() -> None:
+    context = stage_2_context(*FEATURE_VALUES)
+    roster = stage2.prepare(context, CONFIG, stand_in()).roster
+
+    def moved(*off: str) -> dict[str, bool]:
+        """What each feature still moves with some switched off."""
+        players = stage2.prepare(context, CONFIG, stand_in(), off=off).players
+        assert players is not None
+        five = players.lineups
+        return {
+            CRASHING: bool(players.more_offensive.any()),
+            USAGE_LOAD: five is not None and bool(five.load.any()),
+            SPACING: five is not None and bool(five.room.any()),
+            CREATION: players.created is not None and players.created.turnover != 0,
+            LINEUP_PACE: players.paced is not None and players.paced.weight != 0,
+            REFEREES: bool(players.more_shooting_fouls.any() and players.more_other_fouls.any()),
+        }
+
+    everything = dict.fromkeys(FEATURE_SWITCHES, True)
+    assert moved() == everything
+    for one in FEATURE_SWITCHES:
+        assert moved(one) == everything | {one: False}, one
+    assert moved(*FEATURE_SWITCHES) == dict.fromkeys(FEATURE_SWITCHES, False)
+    assert players_of(context, roster, FEATURE_SWITCHES).lineups is None
+    # With them all off a run is the one of a context without them, number for number.
+    settings = RunSettings(stage=2, layers_off=(*FEATURE_SWITCHES, ANCHOR))
+    without, plain = (
+        simulate(given, settings, SMALL, league=stand_in()).simulations
+        for given in (context, stage_2_context())
+    )
+    np.testing.assert_array_equal(without.lines, plain.lines)
+    np.testing.assert_array_equal(without.points, plain.points)
 
 
 def threes_of(sims: Simulations, team: int) -> float:

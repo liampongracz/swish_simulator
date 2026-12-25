@@ -34,7 +34,7 @@ from swish.features.minutes import (
     in_order,
     margin_names,
 )
-from swish.models.playing import chances_of_playing
+from swish.models.playing import chances_of_playing, said_to_start
 from swish.models.starters import settled_fives
 
 DECIMALS = 6
@@ -56,7 +56,7 @@ def entry_chances(context: Context, margins: Sequence[float] | None = None) -> d
     """Each rostered player's chance of entering tonight's game if he is available, by player. Where
     the context has no table of the chance of entering by rank, which is where the registry has it
     switched off or the league has no game yet, it holds only the players of a confirmed five, as
-    ``settled_fives`` has it.
+    ``settled_fives`` has it, and those the user has starting.
 
     ``margins`` is the chance that the game ends in each band of margin, closest first. With it, and
     where the table says how much likelier a deep reserve is to enter in each, his chance is moved
@@ -70,8 +70,10 @@ def entry_chances(context: Context, margins: Sequence[float] | None = None) -> d
         if value.team_id is not None and value.player_id is not None:
             stood[value.team_id].setdefault(value.player_id, {})[value.name] = value.number
     # A player in his team's confirmed five (A5) enters, whatever his rank. So does the teammate who
-    # takes the place of one the user has ruled out since (A6): he starts.
+    # takes the place of one the user has ruled out since (A6): he starts. So does one the user has
+    # said starts.
     starting = {player_id: 1.0 for five in settled_fives(context).values() for player_id in five}
+    starting |= {player_id: 1.0 for player_id, starts in said_to_start(context).items() if starts}
     if table is None:
         return starting
     playing = chances_of_playing(context)

@@ -116,7 +116,8 @@ def waiting(paths: Paths) -> list[tuple[Any, ...]]:
 
 REFUSED: tuple[tuple[str, dict[str, Any], str], ...] = (
     ("a type there isn't", {"override_type": "pace"}, "no override type"),
-    ("a place in the five", {"override_type": "starter", "value": 1}, "isn't read by the model yet"),
+    ("half a place in the five", {"override_type": "starter", "value": 0.5}, "0.5 is neither"),
+    ("no word on whether he starts", {"override_type": "starter", "value": None}, "needs whether"),
     ("a share of the chances", {"override_type": "usage_shift", "value": -15}, "isn't read by the model"),
     ("no reason", {"reason": "  "}, "needs a reason"),
     ("a source there isn't", {"source": "a friend"}, "source is one of"),
@@ -318,6 +319,46 @@ def test_targets_past_what_a_game_holds_are_saved_with_a_warning(paths: Paths) -
     assert warning.kind == "team_minutes" and "add up to 241 in NYK @ BOS" in warning.message
 
 
+def test_a_starter_entry_is_saved_asks_for_a_run_and_says_what_it_replaces(paths: Paths) -> None:
+    def starter(player_id: int, value: float, **change: Any) -> OverrideInput:
+        return out(player_id, override_type="starter", value=value, **change)
+
+    saved = save(paths, starter(STAR, 1))
+    assert (saved.override.value, saved.warnings) == (1.0, ())
+    assert waiting(paths) == [(GAME, "news", "override", "ui", NOW)]
+    [warning] = save(paths, starter(STAR, 0), NOW + timedelta(minutes=1)).warnings
+    assert warning.kind == "replaced" and "the starter override (starts) entered before" in warning.message
+    # Whether he plays is another entry's to say, and neither takes the other's place.
+    assert save(paths, out(value=0.5), NOW + timedelta(minutes=2)).replaced == ()
+    assert sorted(standing(paths, NOW + timedelta(minutes=2))) == [2, 3]
+
+
+def test_a_sixth_player_said_to_start_is_saved_with_a_warning(paths: Paths) -> None:
+    with batch(paths):
+        for player_id in range(101, 107):
+            add_player(paths, player_id)
+            add_roster_spell(paths, player_id, CELTICS, JOINED)
+    for player_id in range(101, 106):
+        assert save(paths, out(player_id, override_type="starter", value=1)).warnings == ()
+    # One who comes off the bench takes no place, and the other team has five of its own.
+    assert save(paths, out(STAR, override_type="starter", value=0)).warnings == ()
+    assert save(paths, out(VISITOR, override_type="starter", value=1)).warnings == ()
+    [warning] = save(paths, out(106, override_type="starter", value=1)).warnings
+    assert warning.kind == "team_starters" and "6 of the team's players" in warning.message
+
+
+def test_a_starter_entry_is_marked_once_the_team_confirms_its_five(paths: Paths) -> None:
+    save(paths, out(GUARD, override_type="starter", value=1))
+    [one] = listed(paths, NOW)
+    assert (one.is_applied, one.is_overtaken, one.caught_up_by_report) == (True, False, False)
+    # The five leaves him on the bench and says nothing new of whether he plays.
+    for player_id in (STAR, WING):
+        add_lineup_row(paths, eastern(DAY, 19, 8), GAME, CELTICS, player_id, "confirmed")
+    add_lineup_row(paths, eastern(DAY, 19, 8), GAME, CELTICS, GUARD, "confirmed", starter=False)
+    [one] = listed(paths, eastern(DAY, 19, 10))
+    assert (one.is_applied, one.is_overtaken) == (True, True)
+
+
 def test_an_entry_for_one_game_outranks_one_until_a_date_and_the_user_is_told(paths: Paths) -> None:
     save(paths, minutes(STAR, "minutes_cap", 20))
     dated = save(
@@ -348,6 +389,7 @@ def test_what_the_form_warns_of_before_is_what_saving_warns_of(paths: Paths) -> 
         )
         for _ in range(40)
     ]
+    entries += [out(override_type="starter", value=value) for value in (1, 0)]
     entries += [out(), out(value=0.5), out(game_id=None, expires_at=ends), note] * 2
     seen: set[str] = set()
     for number, entry in enumerate(entries):
