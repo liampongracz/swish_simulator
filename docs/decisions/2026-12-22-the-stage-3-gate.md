@@ -76,7 +76,8 @@ slow one, plays the whole command over five made-up games, from the walk to the 
 
 ## The runs
 
-As they were set down before the first of them. All on 2022-23 to 2024-25, every third game, at the afternoon run. The season held back is in none of them.
+As they were set down before the first of them. All on 2022-23 to 2024-25, every third game but for the
+sign-off, at the afternoon run. The season held back is in none of them.
 
 **1. The calibration.** Everything stage 3 draws is in, with the weights and the nights still stage 2's.
 
@@ -116,7 +117,10 @@ of the resamples and in two seasons of three, and none is better with it by as m
 helps at once is decided by what it was built for, and is told here. E4's cost on the margin, better without
 it in 89% of the resamples at stage 2, is the one to look at first.
 
-**3. The sign-off**, on the settings and the features that are left: the calibration's command at 10,000 games.
+**3. The sign-off**, on the settings and the features that are left: the calibration's command at 10,000 games,
+and on every game of the three seasons in place of every third. That was settled on 2026-12-24, after the
+calibration's scores and before the backward pass's: the gate stays as it is above, and three times the games
+give a real gain a fair chance to show.
 The gate is read from this run alone. If it fails, what fails is told, and nothing is set again to pass it
 without saying so here.
 
@@ -135,9 +139,10 @@ Run at 36a63c0 on 1,231 games, 2,000 simulated games each.
 | `reconcile_possessions_per_log_odds` | 5.0 | -6.21 (-7.43 to -4.45) | -6.0 |
 
 - **The possessions' answer had the wrong sign.** More makes mean fewer possessions, as a miss is what an
-  offensive rebound and a short second chance come from, and stage 2 measured again gives -7.03. The number had been
-  5.0 since the reconciliation was built. It did little harm: it only says how large the first step of the
-  blend is, and the rounds after it correct what is left. Stage 2 keeps the 5.0 it was signed off with here.
+  offensive rebound and a short second chance come from, and stage 2 measured again gives -7.03. The number
+  had been 5.0 since the reconciliation was built. It did little harm: it only says how large the first step
+  of the blend is, and the rounds after it correct what is left. Stage 2 keeps the 5.0 it was signed off with
+  here.
 - **The role prior stays on.** All 11 draws it moves are better with it, in 99.4% to 100% of the resamples,
   and in three seasons of three but for who steals the ball, which has two.
 - **None of the 88,064 values of a stage 3 context changed** in the leak check.
@@ -151,9 +156,9 @@ all the same, as it is what the next runs are read against:
 | Close fourth quarters, CRPS (569 games) | 5.052 | 5.136 | 93.6% |
 | Close fourth quarters, the average's miss | 7.154 | 7.139 | 42.8% |
 
-Nothing is worse than stage 2 by the gate's bar, and all ten ranges hold. Close fourth quarters had 54.8 points
-on average, and the simulated ones have 54.5 at stage 3 and 56.6 at stage 2. The miss can hardly see that: moving every one of stage
-2's averages by those two points is better in only 55% of the resamples.
+Nothing is worse than stage 2 by the gate's bar, and all ten ranges hold. Close fourth quarters had 54.8
+points on average, and the simulated ones have 54.5 at stage 3 and 56.6 at stage 2. The miss can hardly see
+that: moving every one of stage 2's averages by those two points is better in only 55% of the resamples.
 
 ## The first quarter's fouls
 
@@ -208,6 +213,6 @@ right all the same, so nothing is moved for it.
 
 **The fourth quarter of a blowout is not about garbage time.** Games 16 or more apart after the third had
 48.75 possessions in the fourth where there were 49.67, and 48.42 with the garbage time's pace switched off.
-Where neither bench was emptied they had 49.46, and 48.37 simulated. So the pace of garbage time isn't what is short, and
-what is hasn't been found. The other margins are right: 47.90 for 47.86 within 8, and 48.06 for 48.05 from 9
-to 15.
+Where neither bench was emptied they had 49.46, and 48.37 simulated. So the pace of garbage time isn't what is
+short, and what is hasn't been found. The other margins are right: 47.90 for 47.86 within 8, and 48.06 for
+48.05 from 9 to 15.
