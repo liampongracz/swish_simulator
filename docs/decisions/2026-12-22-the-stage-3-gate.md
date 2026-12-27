@@ -352,3 +352,7 @@ isn't set again, as what passed the gate is what goes on to the season held back
 Beside the gate, a team has 19.38 fouls for 18.98 as played, and 0.283 players foul out for 0.100, which was
 so at stage 2. Totals average 227.5 for 228.5, the home margin 1.7 for 2.1, and 18.4% of the games are decided
 by 20 or more for 18.6%.
+
+Two checks were run again on the same commit, with the fouls by the clock in. None of the 88,376 values of a
+stage 3 context changed in the leak check. And 10,000 simulated games of one real game, with their pilots,
+take 29 seconds on one core at stage 3 and 24 at stage 2, for 60 at most.
