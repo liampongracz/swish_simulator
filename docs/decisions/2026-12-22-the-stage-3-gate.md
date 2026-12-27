@@ -123,7 +123,9 @@ and on every game of the three seasons in place of every third. That was settled
 calibration's scores and before the backward pass's: the gate stays as it is above, and three times the games
 give a real gain a fair chance to show.
 The gate is read from this run alone. If it fails, what fails is told, and nothing is set again to pass it
-without saying so here.
+without saying so here. Where close fourth quarters pass by CRPS and nothing is worse, but the total's CRPS or
+the close fourth quarters' miss falls short of 95%, what to do is Liam's to decide before the season held back
+is opened. That was settled on 2026-12-27, before the run ended.
 
 ## What the calibration gave
 
@@ -278,6 +280,10 @@ worse by its bar and the ten ranges held. Close fourth quarters average 54.8 poi
 (99%), both in every season, and nothing is better without it in 95%. The two runs together, 2,461 games,
 still lean the other way on the total, by 0.012 (92.4%), and that has the first run in it, which is what
 raised the question.
+
+**For the next backward pass:** the switches should share less of one run's luck. The pilots are what to make
+larger (`--pilot`), as more simulated games leave their noise in, or every switch should be given the pilots
+of the run with everything in. A cost that shows for most of the switches at once is that run's.
 
 **The weights fall on either side.** These games ask for 0.93 on the rates (0.85 to 1.02) and 0.69 on the pace
 (0.52 to 0.87), and the first 1,231 for 0.77 and 0.85. What is set is between them, so it stays. The nights

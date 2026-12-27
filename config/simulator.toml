@@ -42,6 +42,11 @@ roster_scenarios = 64
 # is a rule of the game and is played either way.
 foul_trouble_from = 5
 
+# From here on the settings are stage 3's since its calibration, and a run at stage 2 reads them too. Stage
+# 2 was signed off with a rate_weight of 0.7, 5.0 possessions for each log odds and a game's night of 4.85,
+# which the stage 3 gate plays it with. So the live copy stays at the commit it is pinned to until
+# stage 3 takes over: deployed from here before that, it would play stage 2 with stage 3's numbers.
+
 # The reconciliation (S5, step 2.7). A stage 2 run first plays a pilot of this many games, which say
 # what the run's own scoring rates and pace are (the bottom-up figures), and moves each team's makes
 # and the length of every chance so that the run lands on a blend of those and the team anchors'
