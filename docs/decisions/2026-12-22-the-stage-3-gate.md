@@ -4,10 +4,9 @@ Decided 2026-12-22, building the first half of part 4.5 of step 4 (the simulator
 written for it. The design's rule is that stage 3 "beats stage 2 on totals and on fourth-quarter scoring
 in close games, with no stage 2 score getting worse".
 
-**The first two runs are in** ("What the calibration gave" and "What the backward pass gave"), and the
-sign-off isn't yet.
-What follows is how it is scored, and under "The runs" what is run and what each run settles, set down
-before the first of them.
+**Stage 3 passes the gate**, on every game of 2022-23 to 2024-25 at 10,000 simulated games each ("The
+sign-off"). The season held back is still closed. What follows is how it is scored, and under "The runs" what
+is run and what each run settles, set down before the first of them.
 
 The code is `swish.backtest.stage3_gate`, `swish.backtest.fourth_quarter` and
 `swish.backtest.simulator`, and the tests are in `tests/backtest/test_stage3_gate.py`. One of them, a
@@ -288,3 +287,68 @@ of the run with everything in. A cost that shows for most of the switches at onc
 **The weights fall on either side.** These games ask for 0.93 on the rates (0.85 to 1.02) and 0.69 on the pace
 (0.52 to 0.87), and the first 1,231 for 0.77 and 0.85. What is set is between them, so it stays. The nights
 are 0.018 for the pace and 5.17 for the game, and none for a team's.
+
+## The sign-off
+
+Run at 6e8b6ba, whose code is this part's as merged, on all 3,690 games, 10,000 simulated games each. Every run's
+checks passed. **Stage 3 passes all 33 lines.**
+
+| Held to better, in 95% | Stage 3 | Stage 2 | Difference, with the middle 90% | Better in |
+| --- | --- | --- | --- | --- |
+| The total's CRPS | 10.323 | 10.339 | -0.016 (-0.032 to -0.001) | 96.2% |
+| Close fourth quarters, CRPS (1,713 games) | 4.901 | 5.046 | -0.145 (-0.190 to -0.102) | 100% |
+| Close fourth quarters, the average's miss | 6.907 | 7.078 | -0.172 (-0.241 to -0.104) | 100% |
+
+All three are better in every season. The other twenty are held to no worse, and these are their differences,
+below nothing being better:
+
+| | Miss | Better in | CRPS | Better in | Allowed, miss and CRPS |
+| --- | --- | --- | --- | --- | --- |
+| Minutes | -0.014 | 100% | -0.006 | 100% | 0.047, 0.034 |
+| Points | -0.003 | 98.2% | -0.001 | 89.3% | 0.045, 0.031 |
+| Rebounds | -0.001 | 100% | -0.000 | 92.2% | 0.019, 0.013 |
+| Assists | -0.001 | 97.8% | -0.001 | 100% | 0.013, 0.009 |
+| Threes | +0.0004 | 1.7% | +0.000 | 37.2% | 0.009, 0.006 |
+| Steals | +0.0005 | 1.1% | -0.000 | 71.6% | 0.007, 0.004 |
+| Blocks | -0.000 | 96.2% | -0.000 | 56.0% | 0.005, 0.003 |
+| Turnovers | +0.000 | 50.3% | -0.000 | 89.1% | 0.009, 0.006 |
+| Margin | -0.04 | 100% | -0.03 | 100% | 0.11, 0.08 |
+| Total | -0.03 | 98.0% | above | | 0.15 |
+| Props, log loss | -0.0002 | 93.0% | | | 0.0068 |
+
+And the ten ranges, each within 3 points of 50% and 80%:
+
+| | Middle 50 | Middle 80 |
+| --- | --- | --- |
+| Minutes | 51.5% | 80.6% |
+| Points | 50.7% | 80.9% |
+| Rebounds | 51.9% | 81.5% |
+| Assists | 49.1% | 79.0% |
+| Threes | 49.7% | 79.3% |
+| Steals | 49.6% | 79.4% |
+| Blocks | 49.7% | 79.0% |
+| Turnovers | 51.6% | 81.5% |
+| Margin | 52.7% | 81.1% |
+| Total | 51.5% | 81.2% |
+
+- **Close fourth quarters are the clear gain.** They average 54.8 points at stage 3, 56.6 at stage 2 and 54.7
+  as played. The games stage 1 had within 6 points say the same, by 0.097 of CRPS, and so does every game, by
+  0.099, so the gain isn't from how the gate's set is picked.
+- **The gain on totals is small**, 0.016 in 10.3. Both stages are pulled toward one target, so more wasn't
+  expected.
+- **Threes and steals miss by a very little more than at stage 2**, in every season, a twentieth of what is
+  allowed.
+- **The margin's middle half is the range nearest its limit**, 52.7% for 53%. It was over it by itself on the
+  1,230 games of the usage load's replay.
+- **The fourth quarters' own ranges are a little narrow**, 47.1% and 76.4% in close games, for stage 2's 45.8%
+  and 73.1%. The gate shows them and doesn't hold them.
+- **It isn't a clean test.** The settings and the features were chosen on these three seasons. The season held
+  back is the clean one, and it is played once, in part 4.6.
+
+These games ask for a rate weight of 0.81 (0.76 to 0.86), a pace weight of 0.71 (0.62 to 0.80), a pace of
+0.018, a game's night of 5.01 and none for a team's. The pace weight is at the edge of what they ask for. It
+isn't set again, as what passed the gate is what goes on to the season held back.
+
+Beside the gate, a team has 19.38 fouls for 18.98 as played, and 0.283 players foul out for 0.100, which was
+so at stage 2. Totals average 227.5 for 228.5, the home margin 1.7 for 2.1, and 18.4% of the games are decided
+by 20 or more for 18.6%.

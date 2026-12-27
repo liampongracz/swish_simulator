@@ -43,9 +43,11 @@ already as wide as the real misses. Garbage time's league adjustment, early exit
 cap are built, and the stage 2 gate runs at the end of `swish backtest simulator`, where it passes
 on a tenth of 2024-25 with each player anchored to stage 1's line.
 
-Stage 3 (step S6) has begun: a run can ask for it, and its first six layers are built: substitutions
-held until the ball is dead, how a possession began with the shot clock, second chances, the end of a
-period, the penalty and the late game. The rest of its layers are named and do nothing yet. Live runs stay at stage 2.
+Stage 3 (step S6) is built: a run can ask for it, and its seven layers are substitutions held until the
+ball is dead, how a possession began with the shot clock, second chances, the end of a period, the penalty,
+the late game and who guards whom. The size mismatch and familiarity are named and do nothing, as they
+were dropped. It passed [its gate](../../../docs/decisions/2026-12-22-the-stage-3-gate.md) against
+stage 2 on 2022-23 to 2024-25. Live runs stay at stage 2 until it has been scored on the season held back.
 
 The choices made are in [the simulator's shell](../../../docs/decisions/2026-12-11-the-simulators-shell.md),
 [the loop at league rates](../../../docs/decisions/2026-12-11-the-loop-at-league-rates.md),

@@ -193,11 +193,12 @@ prints what the two steps are judged on. Step S5 is built: a pilot of each stage
 shift and one chance-length scale for each team, so that the run lands on a blend of its own scoring
 and pace with the team anchors, weighted 0.7 and 0.8 from 2023-24. On a tenth of 2024-25 the
 reconciled average margin misses by 11.78 against stage 1's 11.60.
-Step S6, stage 3, has begun: a run can be asked for at stage 3, which holds each substitution until
+Step S6, stage 3, is built: a run can be asked for at stage 3, which holds each substitution until
 the ball is dead, draws a chance by how the possession began and how much of the shot clock it used, ends
 a period with the league's heaves and held shots, counts the team fouls that put a defense in the
 penalty, and plays the last minutes as teams do, with fouls on purpose, the clock run down and
-two-for-ones. Live runs stay at stage 2.
+two-for-ones. It passed its gate against stage 2 on 2022-23 to 2024-25. Live runs stay at stage 2 until it
+has been scored on the season held back.
 See `src/swish/simulator/README.md`.
 
 The pricer is built (steps P1 to P7): each run's projections and priced lines, each odds snapshot's
