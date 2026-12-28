@@ -15,7 +15,8 @@ from swish.backtest.bets import PROPS, RULES, SAME_LINE, VOID, Around, kin_of, s
 from swish.backtest.bets_report import report_lines
 from swish.backtest.edges import Replayed, bets_of_run, joined_replays, walk_edges
 from swish.backtest.errors import BacktestError
-from swish.common import Paths, PricerSettings, PricingRules
+from swish.backtest.stage3_gate import STAGE_2_SETTINGS
+from swish.common import Paths, PricerSettings, PricingRules, SimulatorSettings
 from swish.db import visit
 from swish.features import read_registry
 from swish.pricer import store
@@ -198,9 +199,9 @@ def test_a_replay_of_dates_with_no_game_plays_none(paths: Paths) -> None:
         "2,000 times each at stage 2"
     )
     # A flag needs the blend above the break-even by 3 points and by 3 of its sampling errors. The
-    # blend's are at most 0.30 of the model's 1.1 points, so the 3 points decide.
+    # blend's are at most 0.34 of the model's 1.1 points, so the 3 points decide.
     assert (
-        "a chance near even has a sampling error of 1.1%, and its blend with the market at most 0.30" in shown
+        "a chance near even has a sampling error of 1.1%, and its blend with the market at most 0.34" in shown
     )
     assert (
         "a prop is flagged from 3.0% above the break-even, where a live run's 10,000 flag from 3.0%" in shown
@@ -223,6 +224,27 @@ def test_a_replay_of_dates_with_no_game_plays_none(paths: Paths) -> None:
     assert "--sims, --every, --pilot and --workers are 1 or more" in run(
         "backtest", "edges", *dates, "--sims", "0", code=1
     )
+
+
+def test_a_replay_at_stage_2_is_played_with_the_settings_it_was_signed_off_with(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    played_with: dict[int, SimulatorSettings] = {}
+
+    def walked(*given: Any, stage: int, **_: Any) -> Replayed:
+        played_with[stage] = next(one for one in given if isinstance(one, SimulatorSettings))
+        return Replayed(("morning",), 2000, stage)
+
+    monkeypatch.setattr(backtest_cli, "walk_edges", walked)
+    run("db", "copy")
+    dates = ("--from", "2024-11-01", "--to", "2024-11-03", "--run", "morning", "--no-record")
+    for stage in ("2", "3"):
+        run("backtest", "edges", *dates, "--stage", stage, code=1)
+
+    # The settings file holds stage 3's, and a replay's pilots are --pilot's at either stage.
+    in_the_file = played_with[3]
+    assert in_the_file.reconcile_sims == 200
+    assert played_with[2] == in_the_file.model_copy(update=STAGE_2_SETTINGS) != in_the_file
 
 
 def test_a_replay_refuses_dates_that_reach_into_the_season_held_back() -> None:

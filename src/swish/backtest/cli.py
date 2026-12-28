@@ -255,7 +255,7 @@ from swish.backtest.simulator import (
 from swish.backtest.sizes import BANDS as SIZE_BANDS
 from swish.backtest.sizes import FEATURES as SIZE_FEATURES
 from swish.backtest.sizes import SIZES, Rebounded, sizes_registry, walk_sizes, walk_sizes_each
-from swish.backtest.stage3_gate import BETTER, Stage3Gate, stage3_gate_of
+from swish.backtest.stage3_gate import BETTER, Stage3Gate, stage3_gate_of, stage_2_settings
 from swish.backtest.starters import (
     FIVE,
     fives,
@@ -4839,12 +4839,16 @@ def edges_command(
 
     A flag needs the blend of model and market above the break-even by 3 points and by 3 of its
     sampling errors, which are the model's times the market's blend weight. With no weight above
-    0.30 the 3 points decide from a few hundred simulated games up, so --sims moves a flag only by
+    0.34 the 3 points decide from a few hundred simulated games up, so --sims moves a flag only by
     what it moves the model's chance. 2,000 is kept because the run the rule was chosen on was
     played at it, and the season held back is to be played the same way.
 
     --workers, --every and --pilot are `swish backtest simulator`'s, and the pieces of a run with
     workers are kept and read back the same way.
+
+    At stage 2 the games are played with the settings stage 2 was signed off with, as the stage 3
+    gate plays them. The blend weights are config/pricer.toml's at either stage, and those are stage
+    3's, so a replay at stage 2 flags a little differently than the one the rule was locked on.
 
     It reads the working copy of the database, so run `swish db copy` first. It writes the bets to
     a Parquet file under the backtests folder and, unless --no-record, the run and its scores to
@@ -4859,6 +4863,9 @@ def edges_command(
     runs = _runs_of(run)
     registry = read_registry(runtime.settings.features)
     config_used = runtime.settings.simulator.model_copy(update={"reconcile_sims": pilot})
+    if stage == 2:
+        # The settings are stage 3's since its calibration, and stage 2 is played as it was signed off.
+        config_used = stage_2_settings(config_used)
     pricer = runtime.settings.pricer
     created = datetime.now().astimezone()
     if record_run:

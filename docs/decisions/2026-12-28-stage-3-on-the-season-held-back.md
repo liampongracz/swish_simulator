@@ -1,0 +1,104 @@
+# Stage 3 on the season held back
+
+Started 2026-12-28, building part 4.6 of step 4, the last: the pricer's blend weights set again for stage 3, the
+pricer replayed on the development seasons with them, every setting frozen, and then the season held back,
+2025-26, played once. What each run has to show is set down here before the run.
+
+The code is `swish backtest edges --stage 3` (`swish.backtest.edges`, `cli`) and `RunsSettings.stage`, which
+can now be 3. The gate is [the stage 3 gate](2026-12-22-the-stage-3-gate.md)'s, and the edge confirmation test
+is [closing line value](2026-12-20-closing-line-value.md)'s.
+
+## The blend, set again
+
+The weights are the market weight test's in [stage 3's sign-off](2026-12-22-the-stage-3-gate.md), at 6e8b6ba:
+all 2,460 games of 2023-24 and 2024-25, which are the seasons with closing lines, at the afternoon run, 10,000
+simulated games each. The model's weight is shown with its middle 90% over resamples of the dates, and the
+blend is the weight on the model with the lowest log loss.
+
+| Market | Lines | Model | Market | Market w | Model w | Middle 90% | Blend | Stage 2's | Set |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| h2h | 2,460 | 0.5993 | 0.5804 | 0.95 | 0.03 | -0.20 to +0.27 | 0.06 | | |
+| spreads | 2,427 | 0.7082 | 0.6933 | 0.63 | 0.02 | -0.16 to +0.21 | 0.03 | | |
+| totals | 2,406 | 0.7091 | 0.6931 | 0.97 | 0.02 | -0.14 to +0.19 | 0.02 | | |
+| player_assists | 30,458 | 0.6955 | 0.6835 | 0.82 | 0.18 | +0.13 to +0.22 | 0.18 | 0.18 | 0.18 |
+| player_blocks | 22,910 | 0.6264 | 0.6194 | 0.84 | 0.21 | +0.15 to +0.28 | 0.24 | 0.21 | 0.24 |
+| player_blocks_steals | 17,035 | 0.6829 | 0.6750 | 0.81 | 0.24 | +0.17 to +0.30 | 0.24 | 0.23 | 0.24 |
+| player_double_double | 8,697 | 0.5472 | 0.5373 | 0.96 | 0.18 | +0.08 to +0.28 | 0.24 | 0.20 | 0.24 |
+| player_points | 34,178 | 0.7051 | 0.6916 | 1.17 | 0.13 | +0.09 to +0.18 | 0.13 | 0.16 | 0.13 |
+| player_points_assists | 30,299 | 0.7106 | 0.6920 | 1.31 | 0.10 | +0.06 to +0.14 | 0.10 | 0.14 | 0.10 |
+| player_points_rebounds | 32,261 | 0.7092 | 0.6922 | 1.28 | 0.12 | +0.09 to +0.16 | 0.12 | 0.14 | 0.12 |
+| player_points_rebounds_assists | 32,517 | 0.7146 | 0.6920 | 1.31 | 0.08 | +0.05 to +0.12 | 0.08 | 0.10 | 0.08 |
+| player_rebounds | 34,144 | 0.6964 | 0.6865 | 1.00 | 0.21 | +0.17 to +0.24 | 0.21 | 0.19 | 0.21 |
+| player_rebounds_assists | 30,142 | 0.7065 | 0.6906 | 0.89 | 0.16 | +0.12 to +0.21 | 0.16 | 0.16 | 0.16 |
+| player_steals | 24,361 | 0.6744 | 0.6705 | 0.72 | 0.34 | +0.29 to +0.40 | 0.34 | 0.30 | 0.34 |
+| player_threes | 30,789 | 0.6804 | 0.6713 | 1.05 | 0.12 | +0.06 to +0.19 | 0.14 | 0.15 | 0.14 |
+| player_triple_double | 426 | 0.5393 | 0.5272 | 0.39 | 0.44 | +0.01 to +0.82 | 0.24 | | |
+| player_turnovers | 19,471 | 0.6841 | 0.6767 | 0.80 | 0.25 | +0.17 to +0.32 | 0.25 | 0.18 | 0.25 |
+
+- **The same thirteen prop markets have a weight as at stage 2.** Points and its sums lean a little less on the
+  model than before, and rebounds, steals, blocks, turnovers and double-doubles a little more.
+- **The triple-double is left out, and by the rule it would be in.** The rule gives a weight to a market whose
+  middle 90% is above zero, and its low end is +0.01. That is on 426 lines, a twentieth of the next smallest
+  market's, and with seventeen markets tested, one clearing the bar by luck would be no surprise. Leaving it out
+  is the careful side: it can't be flagged. This was decided on the table above, before any replay.
+- **No game line has a weight.** The plan would add totals if the low end were above zero, and it is -0.14.
+- **The sign-off's table stands in for the plan's own run**, which was the same test on the same games at 500
+  simulated games. Fewer games only add noise, which pulls a weight toward zero.
+- **Stage 2's weights came from the pre-tip run and 500 simulated games** (P6), so what moved isn't all stage 3's
+  doing.
+
+## A replay at stage 2
+
+`config/simulator.toml` and now `[blend]` hold stage 3's numbers, so a replay at stage 2 from here would have
+played stage 2 on them. `swish backtest edges --stage 2` plays stage 2 with the settings it was signed off
+with, as the gate does. Its blend weights are still the file's, so the replay the flag's rule was locked on is
+repeated by checking out its own commit and not from here.
+
+A live run at stage 2 has no such guard. The live copy stays at the commit it is pinned to until stage 3 takes
+over: deployed from here before that, it would play stage 2 with stage 3's settings and flag on stage 3's
+weights.
+
+## The runs
+
+As they are set down before the first of them.
+
+**1. The development seasons.** The flag's rule is as it was locked on 2026-12-21, with stage 3's weights: the
+blend 3 points above the break-even of the best price, the model at most 30 points from the market, and every
+hold.
+
+    swish backtest edges --stage 3 --from 2023-10-24 --to 2025-04-13 --sims 2000 --workers 4
+
+It passes when the flagged props, as one group, have a closing line value above zero in at least 95% of the
+resamples of dates. The weights were fitted on these seasons, so it is a check that nothing broke more than it
+is evidence. No threshold and no weight is set again on what it shows. Stage 2's replay of the same games,
+`edges_20261220T103501`, is read beside it, and stage 3 isn't held to beating it.
+
+**2. The freeze.** `config/features.toml`, `config/simulator.toml` and `config/pricer.toml` are committed, and
+nothing in them changes until both runs below are read.
+
+**3. The season held back**, once, after Liam says so.
+
+    swish backtest simulator --stage 3 --from 2025-10-21 --to 2026-04-12 --sims 10000 --pilot 1000 \
+        --workers 4 --run afternoon --no-events --holdout
+    swish backtest edges --stage 3 --from 2025-10-21 --to 2026-04-12 --sims 2000 --workers 4 --holdout
+
+The plan has the first at 500 simulated games. It is run at 10,000 as the sign-off was and as the design says
+of the season held back: with 500 each stage's draws add noise of their own to a difference of 0.016.
+
+## What one season can show
+
+The development sign-off read three seasons as one. Each of them alone, stage 3 less stage 2, with the middle
+90% over resamples of the season's dates and the share of them stage 3 is better in:
+
+| Season | The total's CRPS | Close fourth quarters, CRPS | Close fourth quarters, miss |
+| --- | --- | --- | --- |
+| 2022-23 | -0.019 (-0.042 to +0.005), 90.4% | -0.171 (-0.253 to -0.087), 99.9% | -0.243 (-0.368 to -0.118), 99.8% |
+| 2023-24 | -0.014 (-0.044 to +0.014), 79.9% | -0.132 (-0.210 to -0.053), 99.8% | -0.124 (-0.240 to -0.002), 95.2% |
+| 2024-25 | -0.015 (-0.042 to +0.012), 82.7% | -0.128 (-0.194 to -0.064), 99.9% | -0.133 (-0.236 to -0.029), 98.5% |
+
+- **None of the three passes the gate by itself.** The total's CRPS falls short of 95% in each, and 2022-23 also
+  has 55.4% of its margins in the middle half and 83.8% in the middle 80, for 53% and 83% at most.
+- **A season as good as these would pass the total's line about one time in four**, by drawing seasons of dates
+  at random from the three: 26% for the total's CRPS, 77% for the fourth quarters' miss and 92% for their CRPS.
+- **So the gate as written would most likely fail a stage 3 that is every bit as good as it was here**, and what
+  2025-26 is held to has to be settled before it is opened. That is Liam's to settle.
