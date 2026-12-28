@@ -197,8 +197,8 @@ Step S6, stage 3, is built: a run can be asked for at stage 3, which holds each 
 the ball is dead, draws a chance by how the possession began and how much of the shot clock it used, ends
 a period with the league's heaves and held shots, counts the team fouls that put a defense in the
 penalty, and plays the last minutes as teams do, with fouls on purpose, the clock run down and
-two-for-ones. It passed its gate against stage 2 on 2022-23 to 2024-25. Live runs stay at stage 2 until it
-has been scored on the season held back.
+two-for-ones. It passed its gate against stage 2 on 2022-23 to 2024-25, and on 2025-26, opened once, it held
+every line it was held to. Live runs stay at stage 2 until the switch, which waits for stage 2's days live.
 See `src/swish/simulator/README.md`.
 
 The pricer is built (steps P1 to P7): each run's projections and priced lines, each odds snapshot's
@@ -212,8 +212,10 @@ Step 2 of the post-pricer roadmap is built, and was run on 2023-24 and 2024-25 o
 flag rule was chosen from that run and locked on 2026-12-21, before the one look at 2025-26: a
 standard prop is flagged when the blend of model and market at the best price's line beats the
 break-even by 3 points, and game lines and alternate lines aren't flagged. On 2025-26 it passed, with
-a closing line value of +1.86% over 12,295 flagged props. `swish backtest
-edges` replays stage 2 and the pricer at the morning, afternoon and pre-tip cutoffs of past seasons
+a closing line value of +1.86% over 12,295 flagged props. Stage 3, with blend weights of its own, passed the
+same two parts: +1.25% on 2023-24 and 2024-25 and +1.81% on 2025-26
+(`docs/decisions/2026-12-28-stage-3-on-the-season-held-back.md`). `swish backtest
+edges` replays stage 2 or 3 and the pricer at the morning, afternoon and pre-tip cutoffs of past seasons
 and scores every priced side as a bet, by closing line value and by the profit of flat stakes, by
 cutoff, market and hold status, with the ways of choosing bets side by side. `swish backtest live`
 scores the live runs each morning by the same rules, as step 5 of the morning chain, and counts

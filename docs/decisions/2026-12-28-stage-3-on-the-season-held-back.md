@@ -163,3 +163,75 @@ replay passes.
 A stage 3 as good as on development would pass this about nine times in ten. Whatever the season shows is
 recorded here, nothing is set again on it, and a line that fails is Liam's to decide on before stage 3 goes
 live.
+
+## The season held back
+
+Opened once, at 9e5c421, on 2026-12-28.
+
+**Stage 3 passes everything it was held to**, in both runs.
+
+**The gate.** All 1,230 games, 10,000 simulated games each at each stage, and every run check passed.
+
+| Held to | Stage 3 | Stage 2 | Difference, with the middle 90% | Better in | |
+| --- | --- | --- | --- | --- | --- |
+| Close fourth quarters, CRPS (546 games), better | 5.044 | 5.283 | -0.239 (-0.317 to -0.161) | 100.0% | holds |
+| Close fourth quarters, miss, no worse | 7.138 | 7.509 | -0.371 (-0.477 to -0.261) | 100.0% | holds |
+| The total's CRPS, no worse | 10.56 | 10.58 | -0.02 (-0.05 to +0.01), 0.106 allowed | 86.2% | holds |
+| The gate's twenty lines held to no worse | | | | | all hold |
+| The players' ranges, within 3 points | | | 2.0 and 1.9 at the furthest | | hold |
+| The margin's ranges | 51.9%, 78.6% | | 44.2 to 55.8%, 74.8 to 85.2% | | hold |
+| The total's ranges | 50.8%, 80.2% | | the same | | hold |
+
+- **The gate as written doesn't pass on it.** The printout says so: it asks for the total's CRPS to be better in
+  95% of the resamples, and it is in 86.2%. The gain is the size it was on development, 0.02, and one season was
+  known to be too short to show it. Every other line of the thirty-three passes as written, the margin's and the
+  total's ranges among them, so the wider band they were given wasn't needed.
+- **The fourth quarters gain more than on development**, 0.239 of CRPS for 0.145. They average 55.4 points in
+  close games at stage 3 and 57.2 at stage 2, for 54.5 as played.
+- **The margin is better too**, its miss by 0.07 and its CRPS by 0.04, both in over 99% of the resamples.
+- **Threes and steals miss by a very little more than at stage 2**, 0.001 each, as on development, for 0.009 and
+  0.007 allowed.
+- **The run also prints what this season would ask for, and none of it is used.** On the rates it is 0.85 for
+  the 0.80 set, and on the pace 0.64 (0.47 to 0.80) for 0.80. Of the blends, assists, double-doubles, points
+  and points-assists come out about as set, rebounds at 0.09 for 0.21, points-rebounds and
+  points-rebounds-assists at 0.05 and 0.03 for 0.12 and 0.08, blocks at 0.00 for 0.24 on 1,296 lines, and
+  threes and steals at 0.27 and 0.42 for 0.14 and 0.34. Blocks-steals and turnovers have too few solid closes
+  to say. One season's weights are rough, and this one joins development when 2026-27 is complete.
+
+**The edges.** `edges_20261228T090017`: the three cutoffs, 2,000 simulated games each, and no run failed its
+checks. **The flagged props have a closing line value of +1.81% (+1.72 to +1.90), above zero in 100% of the
+resamples.** Stage 2's one run on the same games, `edges_20261220T233756`, is beside it.
+
+| Flagged props | Bets | CLV | ROI | Stage 2's bets | CLV | ROI |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2025-26 | 12,130 | +1.81% | +2.52% | 12,295 | +1.86% | +1.59% |
+| Morning | 2,677 | +1.60% | +0.71% | 2,708 | +1.65% | +0.91% |
+| Afternoon | 3,464 | +1.48% | +2.00% | 3,566 | +1.54% | +1.02% |
+| Pre-tip | 5,989 | +2.08% | +3.64% | 6,021 | +2.12% | +2.23% |
+| Steals | 401 | +1.93% | +2.74% | 350 | +2.26% | -6.94% |
+
+- **It is level with stage 2.** Its closing line value is lower by 0.05 points (-0.11 to +0.01) and its profit
+  higher by 0.94 (-0.31 to +2.14), and neither is clear of noise. So stage 3 isn't a better bettor of props
+  than stage 2 on this. What it is better at is fourth quarters and margins.
+- **Every cutoff passes by itself**, above zero in 100% of the resamples. The profit is above zero in 98.2%
+  overall, and by cutoff only the pre-tip's is clear of zero.
+- **Steals beat the close here**, by 1.93% where they lost to it by 0.60% on development.
+- **Turnovers weren't tested.** The season has 330 priced sides of them and a hold kept every one, so the
+  development seasons' -0.61% on 730 flags is all there is to go on.
+- **Two flags in three are the same bet at both stages**, 8,498 of them.
+
+**The look is spent.** Nothing is tuned on it. Parts 1 and 2 of the edge confirmation test are done for stage 3,
+and part 3, 200 live flagged bets, begins the day after it goes live.
+
+## The switch to live
+
+Not in this part. It waits for stage 2's own 14 days live, which end no sooner than 2027-01-05, and its 200
+flagged bets. Then one commit changes three things together: `[runs] stage` in `config/jobs.toml` to 3, the
+morning chain's `features update` to `--stage 3`, and `live_test_from` in `config/pricer.toml` to the day after
+the deploy.
+
+**The way back isn't the earlier tag.** The plan has a bad switch undone by deploying the commit live is pinned
+to. That can't be done once 0026 is applied: [a rollback can't cross a migration](../deploying.md), and the
+pinned commit is from before it. So the way back is a commit on main that puts stage 2 back, with the settings
+it was signed off with and its blend weights, and it is to be written and tested before the switch and not
+after a bad morning.
