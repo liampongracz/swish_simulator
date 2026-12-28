@@ -119,7 +119,7 @@ def game_command(
     run = simulate(
         built,
         RunSettings(stage=stage, sims=sims, run_type="what_if"),
-        runtime.settings.simulator,
+        runtime.settings.simulator.at_stage(stage),
         league=league,
         code_commit=runtime.checkout.commit,
     )

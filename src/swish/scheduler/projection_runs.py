@@ -364,7 +364,7 @@ def _kept(
     run = simulator(
         ready.context,
         how,
-        runtime.settings.simulator,
+        runtime.settings.simulator.at_stage(how.stage),
         league=ready.league,
         code_commit=runtime.checkout.commit,
         clock=clock,

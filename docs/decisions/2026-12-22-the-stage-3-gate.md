@@ -18,8 +18,8 @@ slow one, plays the whole command over five made-up games, from the walk to the 
   context, one seed and one count of games. Both sets are scored on the same players, so what is left
   between them is what stage 3 does.
 - **Stage 2 is played with its own settings.** Part 4.5 fits the reconciliation's weights and the nights
-  again for stage 3. Stage 2 is held to those it was signed off with (`STAGE_2_SETTINGS`), whatever
-  `config/simulator.toml` comes to hold, as it is what stage 3 would take the place of.
+  again for stage 3. Stage 2 is held to those it was signed off with, `[stage_2]` in `config/simulator.toml`,
+  whatever stage 3's become, as it is what stage 3 would take the place of.
 - **A stage 2 feature the backward pass drops is dropped from both**, as both read one context. Stage 2 is
   then a little other than what runs live, by what the backward pass found not to matter.
 

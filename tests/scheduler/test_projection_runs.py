@@ -30,7 +30,7 @@ from tests.scheduler.run_helpers import (
     requests,
 )
 from tests.scheduler.test_request_runs import update_ran
-from tests.simulator.helpers import stage_2_context
+from tests.simulator.helpers import STAGE_3_VALUES, stage_2_context
 
 KNICKS, CELTICS = EARLY_TEAMS
 
@@ -390,16 +390,45 @@ def test_a_run_says_which_of_its_inputs_were_out_of_date(home: Path) -> None:
     assert request_runs.UPDATE_JOB in runtime.settings.jobs.jobs
 
 
-def test_the_real_builder_seams_fit_the_real_simulator(runtime: Runtime) -> None:
+def at_stage(runtime: Runtime, stage: int, **simulator: object) -> Runtime:
+    """The same runtime with its live runs made at a stage, and some of the simulator's settings."""
+    settings = runtime.settings
+    runs = settings.jobs.runs.model_copy(update={"stage": stage})
+    return replace(
+        runtime,
+        settings=settings.model_copy(
+            update={
+                "jobs": settings.jobs.model_copy(update={"runs": runs}),
+                "simulator": settings.simulator.model_copy(update=simulator),
+            }
+        ),
+    )
+
+
+@pytest.mark.parametrize("stage", [2, 3])
+def test_a_live_run_is_played_with_its_stages_own_settings(runtime: Runtime, stage: int) -> None:
+    # Going back to stage 2 is the one setting, and brings back the numbers it was signed off with.
+    clock = FakeClock(at(10, 1))
+    pieces = StandIns(clock)
+    ask(runtime, EARLY, "morning", at(10))
+    work(at_stage(runtime, stage), clock, pieces)
+
+    [(_, how)], [config] = pieces.given, pieces.played_with
+    assert how.stage == stage and config == runtime.settings.simulator.at_stage(stage)
+    assert (config.rate_weight, config.game_night_spread) == {2: (0.7, 4.85), 3: (0.8, 5.25)}[stage]
+
+
+@pytest.mark.parametrize(("stage", "name"), [(2, "stint"), (3, "possession")])
+def test_the_real_builder_seams_fit_the_real_simulator(runtime: Runtime, stage: int, name: str) -> None:
     """One run with the simulator itself, on the simulator tests' own context, so the stand-ins of
     the other tests can't hide a call the real pieces wouldn't take."""
     clock = FakeClock(at(10, 1))
-    context = stage_2_context()
-    quick = runtime.settings.simulator.model_copy(update={"sims": 100})
-    runtime = replace(runtime, settings=runtime.settings.model_copy(update={"simulator": quick}))
+    context = replace(stage_2_context(*(STAGE_3_VALUES if stage == 3 else ())), stage=stage)
+    runtime = at_stage(runtime, stage, sims=100)
     ask(runtime, EARLY, "morning", at(10))
 
     def build(db, paths, registry, game_id, cutoff, *, stage):  # type: ignore[no-untyped-def]
+        assert stage == context.stage
         return replace(context, game=replace(context.game, game_id=game_id), cutoff=cutoff)
 
     done = projection_runs.run_projections(
@@ -411,4 +440,4 @@ def test_the_real_builder_seams_fit_the_real_simulator(runtime: Runtime) -> None
         request = queue.read(db, 1)
         assert request is not None and request.run_id is not None
         record = read_run(db, request.run_id)
-    assert record is not None and record.n_sims == 100 and record.checks_passed and record.stage == "stint"
+    assert record is not None and record.n_sims == 100 and record.checks_passed and record.stage == name

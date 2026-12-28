@@ -255,7 +255,7 @@ from swish.backtest.simulator import (
 from swish.backtest.sizes import BANDS as SIZE_BANDS
 from swish.backtest.sizes import FEATURES as SIZE_FEATURES
 from swish.backtest.sizes import SIZES, Rebounded, sizes_registry, walk_sizes, walk_sizes_each
-from swish.backtest.stage3_gate import BETTER, Stage3Gate, stage3_gate_of, stage_2_settings
+from swish.backtest.stage3_gate import BETTER, Stage3Gate, stage3_gate_of
 from swish.backtest.starters import (
     FIVE,
     fives,
@@ -4514,7 +4514,9 @@ def simulator_command(
     weights = {"rate_weight": rate_weight, "pace_weight": pace_weight}
     if any(weight is not None and not 0 <= weight <= 1 for weight in weights.values()):
         raise BacktestError("--rate-weight and --pace-weight are from 0 to 1.")
-    config_used = runtime.settings.simulator.model_copy(
+    # A weight asked for here is the run's own at either stage. The stage 2 a stage 3 run plays beside
+    # itself keeps what it was signed off with.
+    config_used = runtime.settings.simulator.at_stage(stage).model_copy(
         update={"reconcile_sims": pilot, **{name: one for name, one in weights.items() if one is not None}}
     )
     switches = _switches_of(switch, events, config_used, stage)
@@ -4846,9 +4848,8 @@ def edges_command(
     --workers, --every and --pilot are `swish backtest simulator`'s, and the pieces of a run with
     workers are kept and read back the same way.
 
-    At stage 2 the games are played with the settings stage 2 was signed off with, as the stage 3
-    gate plays them. The blend weights are config/pricer.toml's at either stage, and those are stage
-    3's, so a replay at stage 2 flags a little differently than the one the rule was locked on.
+    Each stage is played with its own settings and flagged on its own blend weights: stage 2's are
+    [stage_2] in config/simulator.toml and [blend_stage_2] in config/pricer.toml.
 
     It reads the working copy of the database, so run `swish db copy` first. It writes the bets to
     a Parquet file under the backtests folder and, unless --no-record, the run and its scores to
@@ -4862,11 +4863,8 @@ def edges_command(
         raise BacktestError(f"--stage is 2 or 3, and {stage} was asked for.")
     runs = _runs_of(run)
     registry = read_registry(runtime.settings.features)
-    config_used = runtime.settings.simulator.model_copy(update={"reconcile_sims": pilot})
-    if stage == 2:
-        # The settings are stage 3's since its calibration, and stage 2 is played as it was signed off.
-        config_used = stage_2_settings(config_used)
-    pricer = runtime.settings.pricer
+    config_used = runtime.settings.simulator.at_stage(stage).model_copy(update={"reconcile_sims": pilot})
+    pricer = runtime.settings.pricer.at_stage(stage)
     created = datetime.now().astimezone()
     if record_run:
         with visit(runtime.paths) as db:
@@ -4996,7 +4994,8 @@ def edges_command(
                         "stage": stage,
                         "every": every,
                         "pilot": pilot,
-                        "pricer": pricer_version(pricer),
+                        # The settings file's own version, as a live run registers it.
+                        "pricer": pricer_version(runtime.settings.pricer),
                     },
                     hypothesis=hypothesis,
                     feature_set_id=registry.feature_set_id,

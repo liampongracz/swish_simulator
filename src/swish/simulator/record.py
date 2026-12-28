@@ -21,6 +21,7 @@ from swish.simulator.errors import SimulatorError
 BASELINE, STINT, POSSESSION = "baseline", "stint", "possession"
 # A stage's number and its name in output.projection_runs.
 STAGE_NAMES = {1: BASELINE, 2: STINT, 3: POSSESSION}
+STAGE_NUMBERS = {name: number for number, name in STAGE_NAMES.items()}
 
 LIVE, SHADOW, BACKTEST, WHAT_IF = "live", "shadow", "backtest", "what_if"
 RUN_TYPES = (LIVE, SHADOW, BACKTEST, WHAT_IF)
@@ -154,6 +155,11 @@ class RunRecord:
     cutoff_label: str | None = None
     request_id: int | None = None
     stale_inputs: dict[str, Any] | None = None
+
+    @property
+    def stage_number(self) -> int:
+        """The stage the run was made at, as a number."""
+        return STAGE_NUMBERS[self.stage]
 
     def written(self) -> str:
         """The record as the text of its file."""

@@ -23,7 +23,7 @@ then says:
 
 **What stage 2 is played with.** Stage 3 may ask for other weights of the reconciliation and other
 nights than stage 2 was signed off with. Stage 2 is what stage 3 would replace, so it is played with
-its own settings (``STAGE_2_SETTINGS``) whatever ``config/simulator.toml`` has come to hold.
+its own settings, ``[stage_2]`` of ``config/simulator.toml``, beside whatever stage 3's have become.
 """
 
 from dataclasses import dataclass, field
@@ -40,26 +40,13 @@ from swish.backtest.gate import (
     scored_beside,
 )
 from swish.backtest.scoring import Compared
-from swish.common import SimulatorSettings
 
-__all__ = ["BETTER", "STAGE_2_SETTINGS", "Stage3Gate", "better", "stage3_gate_of", "stage_2_settings"]
+__all__ = ["BETTER", "Stage3Gate", "better", "stage3_gate_of"]
 
 # The share of resamples of the dates a score must be lower in to be better: the design's bar for a
 # part of the model that isn't a candidate.
 BETTER = 0.95
 _BEFORE = "stage 2"
-
-# What stage 2 was signed off with on 2022-25 and run live with from 2026-12-21, of the settings
-# stage 3 may ask to be sized again: docs/decisions/2026-12-15-the-end-of-stage-2.md.
-STAGE_2_SETTINGS = {
-    "rate_weight": 0.7,
-    "pace_weight": 0.8,
-    "reconcile_points_per_log_odds": 0.44,
-    "reconcile_possessions_per_log_odds": 5.0,
-    "team_night_spread": 0.0,
-    "game_pace_spread": 0.022,
-    "game_night_spread": 4.85,
-}
 
 
 @dataclass(frozen=True)
@@ -70,12 +57,6 @@ class Stage3Gate(Gate):
 
     fourths: dict[str, FourthScored] = field(default_factory=dict)
     left_out: dict[str, int] = field(default_factory=dict)
-
-
-def stage_2_settings(config: SimulatorSettings) -> SimulatorSettings:
-    """The settings stage 2 is played with beside a stage 3 run of ``config``: its own, with the
-    run's seed, blocks and pilots."""
-    return config.model_copy(update=STAGE_2_SETTINGS)
 
 
 def better(compared: Compared) -> bool:

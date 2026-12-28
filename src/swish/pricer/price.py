@@ -237,6 +237,8 @@ def _edges(
     # Props the pricer read, not a props snapshot that gave none, as of first baskets alone.
     has_props = bool(by_set["props"])
     unconfirmed = _starters_unconfirmed(db, chosen.timed_by)
+    # A stored run is priced again by the stage it was made at, whatever new runs are made at.
+    config = config.at_stage(record.stage_number)
     edges: dict[int, list[Edge]] = {}
     for snapshot in found:
         held = _held(record, snapshot, chosen, by_set, has_props, unconfirmed)

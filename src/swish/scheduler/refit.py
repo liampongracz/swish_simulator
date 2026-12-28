@@ -151,7 +151,7 @@ def refit(
         run = simulator(
             context,
             RunSettings(stage=stage, sims=CHECK_SIMS, run_type="what_if"),
-            settings.simulator,
+            settings.simulator.at_stage(stage),
             league=league,
             code_commit=runtime.checkout.commit,
         )

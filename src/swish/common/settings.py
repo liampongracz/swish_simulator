@@ -582,6 +582,19 @@ class FeaturesSettings(SettingsModel):
     features: dict[Annotated[str, Field(pattern=_FEATURE_ID)], FeatureSettings] = {}
 
 
+class Stage2Numbers(SettingsModel):
+    """``[stage_2]`` of ``config/simulator.toml``: the settings stage 2 was signed off with, for each
+    one stage 3's calibration set again or may."""
+
+    rate_weight: Annotated[float, Field(ge=0, le=1)]
+    pace_weight: Annotated[float, Field(ge=0, le=1)]
+    reconcile_points_per_log_odds: Annotated[float, Field(gt=0)]
+    reconcile_possessions_per_log_odds: float
+    team_night_spread: Annotated[float, Field(ge=0)]
+    game_pace_spread: Annotated[float, Field(ge=0, le=0.5)]
+    game_night_spread: Annotated[float, Field(ge=0)]
+
+
 class SimulatorSettings(SettingsModel):
     """``config/simulator.toml``: the seed every run's own seed is made from, how many games a run
     simulates and in what blocks, stage 1's starting value for the spread of a total, how many
@@ -633,6 +646,16 @@ class SimulatorSettings(SettingsModel):
     usage_night_spread: Annotated[float, Field(ge=0, le=1)] = 0.0
     # The same for his rebounding shares.
     rebounding_night_spread: Annotated[float, Field(ge=0, le=1)] = 0.0
+    # What stage 2 is played with in place of the numbers above, which are stage 3's. Without it the
+    # two stages share them.
+    stage_2: Stage2Numbers | None = None
+
+    def at_stage(self, stage: int) -> "SimulatorSettings":
+        """The settings a run at ``stage`` is played with: these, with stage 2's own numbers in place
+        where there are some and the run is at stage 2."""
+        if stage != 2 or self.stage_2 is None:
+            return self
+        return self.model_copy(update=self.stage_2.model_dump())
 
 
 # How the vig is taken out of a book's two prices: in proportion to each, or by raising both to the
@@ -705,6 +728,15 @@ class PricerSettings(SettingsModel):
     # logit(market). A market without one has no blend, and no flag. The backtest's market weight
     # test fits them.
     blend: dict[Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]*$")], _Share] = {}
+    # The same for the runs of stage 2, where ``blend`` is stage 3's. Without it the two share one.
+    blend_stage_2: dict[Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]*$")], _Share] | None = None
+
+    def at_stage(self, stage: int) -> "PricerSettings":
+        """The settings a run made at ``stage`` is priced with: these, with stage 2's own blend in
+        place where there is one and the run is at stage 2."""
+        if stage != 2 or self.blend_stage_2 is None:
+            return self
+        return self.model_copy(update={"blend": self.blend_stage_2})
 
     @model_validator(mode="after")
     def _uncertain_in_order(self) -> "PricerSettings":
