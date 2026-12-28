@@ -4994,7 +4994,8 @@ def edges_command(
                         "stage": stage,
                         "every": every,
                         "pilot": pilot,
-                        "pricer": pricer_version(pricer),
+                        # The settings file's own version, as a live run registers it.
+                        "pricer": pricer_version(runtime.settings.pricer),
                     },
                     hypothesis=hypothesis,
                     feature_set_id=registry.feature_set_id,
