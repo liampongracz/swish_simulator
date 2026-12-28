@@ -34,8 +34,9 @@ line_range = 6.0
 # another rule. Each day is still scored by itself. Set it to the first day whose morning runs were
 # priced by the live copy with the rule deployed, and move it whenever the rule or a threshold changes.
 # The rule locked on 2026-12-21 (docs/decisions/2026-12-20-closing-line-value.md) counts from the day
-# after it is deployed.
-live_test_from = 2026-12-22
+# after it is deployed. It counts again from the day after live runs move to stage 3, so that no day of
+# stage 2's is in stage 3's 200 bets (docs/decisions/2026-12-28-the-way-back-to-stage-2.md).
+live_test_from = 2027-01-06
 
 # Two peaks: a player's statistic is marked when one uncertain teammate's availability moves its
 # average by more than this many of its standard deviations. A teammate is uncertain when he is in

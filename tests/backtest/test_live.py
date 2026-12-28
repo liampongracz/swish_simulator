@@ -378,7 +378,7 @@ def test_the_morning_command_scores_the_last_days_and_every_day_so_far(
     live_game(paths, played(400))
     # The settings count the live test from a day after this game's: the day is scored, and its
     # bets are left out of every day as one.
-    assert load_settings(paths).pricer.live_test_from == date(2026, 12, 22)
+    assert load_settings(paths).pricer.live_test_from == date(2027, 1, 6)
     lines = run("backtest", "live", "2025-11-21", "--days", "2").splitlines()
     assert lines[1].startswith("2025-11-20: 1 games. Runs scored: 0 morning, 1 afternoon, 0 pre_tip. ")
     assert not any(line.startswith("Every live day") for line in lines)

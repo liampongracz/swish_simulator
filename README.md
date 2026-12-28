@@ -198,7 +198,7 @@ the ball is dead, draws a chance by how the possession began and how much of the
 a period with the league's heaves and held shots, counts the team fouls that put a defense in the
 penalty, and plays the last minutes as teams do, with fouls on purpose, the clock run down and
 two-for-ones. It passed its gate against stage 2 on 2022-23 to 2024-25, and on 2025-26, opened once, it held
-every line it was held to. Live runs stay at stage 2 until the switch, which waits for stage 2's days live.
+every line it was held to. Live runs are at stage 3 from January 2027.
 See `src/swish/simulator/README.md`.
 
 The pricer is built (steps P1 to P7): each run's projections and priced lines, each odds snapshot's

@@ -216,8 +216,9 @@ def _requests(paths: Paths) -> dict[str, int]:
 
 
 # The last day the live bets have been scored for. The test of the flag rule starts from a day in
-# config/pricer.toml that is a year after this one, so the scores say they are of a day after that.
-SCORED_THROUGH = date(2026, 12, 30)
+# config/pricer.toml that is after this one and moves with every change of the rule, so the scores say
+# they are of a day long after it.
+SCORED_THROUGH = date(2027, 6, 30)
 
 
 def _live_scores(paths: Paths) -> None:

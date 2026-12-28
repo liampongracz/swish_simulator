@@ -95,7 +95,7 @@ keep_news_days = 2
 #   stop_after_seconds     the projection job takes no new request once it has worked this long, so
 #                          the run it is on ends before the run lane's time limit
 [runs]
-stage = 2
+stage = 3
 news_days = 2
 start_within_minutes = 5
 late_after_minutes = 15
@@ -238,7 +238,7 @@ at = "06:00"
 command = ["parse", "daily"]
 waits_for = ["morning_chain.collect"]
 
-# Step 4. The daily update: builds the features of the day's games at stage 2 and keeps the week's
+# Step 4. The daily update: builds the features of the day's games at stage 3 and keeps the week's
 # fits, which the day's runs read back, then makes a fresh working copy of the database for the
 # programs that read for a long time: backtests, model fits, the UI's history pages and notebooks.
 # The first update of a week is the week's refit. A run made before it has finished says in its
@@ -247,7 +247,7 @@ waits_for = ["morning_chain.collect"]
 lane = "bulk"
 due = "daily"
 at = "06:00"
-command = ["features", "update", "{date}", "--stage", "2"]
+command = ["features", "update", "{date}", "--stage", "3"]
 waits_for = ["morning_chain.parse"]
 
 # Step 5. Scores the live runs of the last three days' games against the close and what happened:
