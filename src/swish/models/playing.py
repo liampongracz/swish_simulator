@@ -25,6 +25,10 @@ lineup is scored against, and one without A6 gives the model alone.
 and its players are sure to enter the game. A starter the user has ruled out since, a late scratch
 in the warmup, is no longer one of them: ``ruled_out_starters`` has him, and
 ``swish.models.starters`` gives his place to a teammate.
+
+``said_to_start`` is the user's word on who starts, a starter override (A6). It says nothing of
+whether the player plays: ``swish.models.starters`` gives him his place in the games he is in uniform
+for.
 """
 
 from collections import defaultdict
@@ -61,6 +65,17 @@ def _worked_chances(context: Context) -> dict[int, float]:
         if value.name == "chance" and value.number is not None and value.player_id is not None:
             found[value.player_id] = value.number
     return found
+
+
+def said_to_start(context: Context) -> dict[int, bool]:
+    """By player, whether the user has said that he starts, true, or comes off the bench, false: the
+    starter overrides in force (A6). The feature builder leaves out one the team has overtaken by
+    confirming its five since. A player with none isn't in it."""
+    return {
+        value.player_id: value.number > 0
+        for value in context.of("A6")
+        if value.name == "starts" and value.number is not None and value.player_id is not None
+    }
 
 
 def _posted_fives(context: Context) -> dict[int, set[int]]:

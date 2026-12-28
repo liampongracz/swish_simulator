@@ -41,6 +41,8 @@ that can be deployed by itself. This note grows with them.
   though the macro would list it.
 - **They wait for step 4 because wiring one in changes the feature set's ID.** That would leave the
   week's kept fits unused and mark runs stale in the middle of the live test.
+- **Since part 4.5 of step 4 the starter override is read too**, and `usage_shift` is the one still switched
+  off: see [The starter override](2026-12-22-the-starter-override.md).
 
 ## Saving and withdrawing
 

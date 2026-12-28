@@ -18,6 +18,8 @@ from swish.overrides import (
     MAX_DATED_DAYS,
     MAX_MINUTES,
     MODEL_TYPES,
+    OFF_THE_BENCH,
+    STARTS,
     CoveredGame,
     InForceOverride,
     OverrideError,
@@ -33,13 +35,17 @@ from swish.ui import address, chrome, data, format, queries
 from swish.ui.queries import EntryChoices, EntryGame, OverridesPage, PastOverride, Projected
 
 _ONE_GAME, _DATED = "One game", "Until a date"
-_AVAILABILITY, _CAP, _TARGET, _NOTE = "availability", "minutes_cap", "minutes_target", "note"
+_AVAILABILITY, _CAP, _TARGET, _STARTER, _NOTE = (
+    "availability", "minutes_cap", "minutes_target", "starter", "note",
+)  # fmt: skip
 _TYPES = {
-    _AVAILABILITY: "Availability", _CAP: "Minutes cap", _TARGET: "Minutes target", _NOTE: "Note",
+    _AVAILABILITY: "Availability", _CAP: "Minutes cap", _TARGET: "Minutes target", _STARTER: "Starter",
+    _NOTE: "Note",
 }  # fmt: skip
-# Shown and switched off: nothing in the models reads them yet.
-_LATER = ("Starter", "Usage shift")
-_NOT_YET = "Not yet wired into the rotation and possession models. Coming in step 4."
+# Shown and switched off: nothing in the models reads it yet.
+_LATER = ("Usage shift",)
+_NOT_YET = "No model reads it yet, so an entry would change nothing."
+_PLACES = {STARTS: "Starts", OFF_THE_BENCH: "Comes off the bench"}
 _SOURCES = {
     "news_report": "News report", "team": "Team announcement", "own_read": "Own read", "other": "Other",
 }  # fmt: skip
@@ -49,8 +55,8 @@ SCORES_NEEDED = 30
 _SCOPE, _GAME, _UNTIL, _TYPE, _PLAYER, _TEAM = (
     "entry_scope", "entry_game", "entry_until", "entry_type", "entry_player", "entry_team",
 )  # fmt: skip
-_CHANCE, _MINUTES, _WORDS, _REASON, _SOURCE = (
-    "entry_chance", "entry_minutes", "entry_words", "entry_reason", "entry_source",
+_CHANCE, _MINUTES, _PLACE, _WORDS, _REASON, _SOURCE = (
+    "entry_chance", "entry_minutes", "entry_place", "entry_words", "entry_reason", "entry_source",
 )  # fmt: skip
 _ASKED, _PROBLEM, _DONE = "entry_asked", "entry_problem", "entry_done"
 
@@ -94,6 +100,8 @@ def _entry() -> OverrideInput:
         value = None if chance is None else chance / 100
     elif kind in (_CAP, _TARGET):
         value = state.get(_MINUTES)
+    elif kind == _STARTER:
+        value = state.get(_PLACE)
     return OverrideInput(
         override_type=kind,
         reason=state.get(_REASON) or "",
@@ -140,7 +148,7 @@ def _save(choices: EntryChoices) -> None:
     runs = "" if entry.override_type == _NOTE else f" {_runs_said(saved.requests, choices)}"
     state[_DONE] = (f"Saved.{runs}", saved.warnings)
     # Ready for the next one of the same game.
-    state[_CHANCE] = state[_MINUTES] = state[_PLAYER] = None
+    state[_CHANCE] = state[_MINUTES] = state[_PLACE] = state[_PLAYER] = None
     state[_WORDS] = state[_REASON] = ""
 
 
@@ -221,6 +229,12 @@ def _value(kind: str) -> None:
         st.number_input(
             "Chance of playing, percent", 0, 100, value=None, step=5, key=_CHANCE,
             placeholder="0 is out, 100 plays",
+        )  # fmt: skip
+    elif kind == _STARTER:
+        st.pills(
+            "In the starting five", list(_PLACES), format_func=_PLACES.__getitem__, key=_PLACE,
+            help="It stands until his team confirms its five, about 20 minutes before the tip. Whether he "
+            "plays is the availability override's to say.",
         )  # fmt: skip
     elif kind == _NOTE:
         st.text_area("Note", key=_WORDS, placeholder="Shown with the game. The model doesn't read it.")

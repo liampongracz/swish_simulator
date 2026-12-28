@@ -1,6 +1,7 @@
 """What the simulator's tests share: a matchup nobody played, contexts for stages 1 and 2, and a
 season written into a database from the loop's own trace."""
 
+from collections.abc import Mapping
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 
@@ -16,7 +17,7 @@ from swish.features.flow import START_TYPES as FLOW_STARTS
 from swish.features.flow import EndOfPeriod, PeriodEnd, StartShifts
 from swish.features.late_game import LateGame
 from swish.features.matchups import Assignments
-from swish.features.penalty import Penalty
+from swish.features.penalty import Penalty, StretchCell
 from swish.features.rotations import Rotation, Rotations, spells_of
 from swish.features.tables import Given, given
 from swish.simulator import loop, output, seeds
@@ -636,9 +637,12 @@ def end_of_period(*, after_change: bool = False) -> EndOfPeriod:
     )
 
 
-def the_penalty(*, times: float = 1.5) -> Penalty:
+def the_penalty(
+    *, times: float = 1.5, by_clock: Mapping[tuple[int, int], tuple[float, float]] | None = None
+) -> Penalty:
     """The penalty of a made-up league, where every foul in it gives free throws and none outside it
-    does. In it a defense fouls ``times`` as often as with a foul to give."""
+    does. In it a defense fouls ``times`` as often as with a foul to give. ``by_clock`` has what is added
+    to the log odds of a shooting foul and of another, by the period and the four minutes of it."""
     chances, rate = 1_000_000, 0.08
 
     def row(overtime: bool, late: bool, fouls: int, lately: int) -> tuple[object, ...]:
@@ -651,7 +655,10 @@ def the_penalty(*, times: float = 1.5) -> Penalty:
     rows += [row(overtime, True, fouls, fouls) for overtime in (False, True) for fouls in range(2)]
     table = features_penalty.penalty_table(rows, 0.0)
     assert table is not None
-    return table
+    stretches = {
+        at: StretchCell(1000, 100, 100.0, 1000, 80, 80.0, *more) for at, more in (by_clock or {}).items()
+    }
+    return replace(table, by_clock=stretches)
 
 
 def late_game(

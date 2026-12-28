@@ -1125,6 +1125,60 @@ AVAILABILITY_OVERRIDES = """
     ORDER BY applying.team_id, applying.player_id
 """
 
+# A6. The starter override that applies to each player on the two rosters of one game, 1 for starts and
+# 0 for comes off the bench, and whether his team's confirmed five has overtaken it. An override
+# applies, and one outranks another, as with a chance of playing. It is overtaken if the team
+# confirmed its five after the entry, or changed the one it had confirmed: a confirmed five settles
+# every place, whether or not it names the player.
+STARTER_OVERRIDES = """
+    WITH fives AS (
+        SELECT
+            team_id, known_at,
+            list(player_id ORDER BY player_id)
+                FILTER (WHERE lineup_type = 'confirmed' AND coalesce(is_starter, FALSE)) AS five
+        FROM known_lineups
+        WHERE game_id = $1 AND lineup_type <> 'actual'
+        GROUP BY team_id, known_at
+    ),
+    changes AS (
+        SELECT
+            team_id, known_at, five,
+            five IS DISTINCT FROM lag(five) OVER (PARTITION BY team_id ORDER BY known_at) AS is_change
+        FROM fives
+    ),
+    settled AS (
+        SELECT
+            team_id,
+            max(known_at) FILTER (WHERE is_change) AS changed_at,
+            arg_max(five IS NOT NULL, known_at) AS is_confirmed
+        FROM changes
+        GROUP BY team_id
+    ),
+    applying AS (
+        SELECT roster.team_id, roster.player_id, override.value, override.entered_at
+        FROM known_schedule AS game
+        JOIN known_rosters AS roster ON roster.team_id IN (game.home_team_id, game.away_team_id)
+        JOIN known_overrides AS override ON override.player_id = roster.player_id
+        WHERE game.game_id = $1
+          AND override.override_type = 'starter'
+          AND override.value IN (0, 1)
+          AND (
+              override.game_id = game.game_id
+              OR (override.game_id IS NULL AND (game.tip_at IS NULL OR override.expires_at >= game.tip_at))
+          )
+        QUALIFY row_number() OVER (
+            PARTITION BY roster.player_id
+            ORDER BY override.game_id IS NOT NULL DESC, override.entered_at DESC, override.override_id DESC
+        ) = 1
+    )
+    SELECT
+        applying.team_id, applying.player_id, applying.value,
+        coalesce(settled.is_confirmed AND settled.changed_at > applying.entered_at, FALSE) AS is_overtaken
+    FROM applying
+    LEFT JOIN settled USING (team_id)
+    ORDER BY applying.team_id, applying.player_id
+"""
+
 # C12. For each player on a roster of the games named: every game he played of the games' season
 # and the one before, the preseason's left out, oldest first, with its season, his seconds and his
 # counts in the order of swish.features.box_rates.STATS. A line that lacks one of the counts is left
@@ -3439,6 +3493,42 @@ PENALTY_CHANCES = f"""
         sum(coalesce(during.fouls, 0)),
         count(*) FILTER (chances.end_type = 'free_throws' AND NOT chances.is_shooting_foul),
         sum(chances.fta) FILTER (chances.end_type = 'free_throws' AND NOT chances.is_shooting_foul)
+    FROM chances
+    JOIN before ON before.chance_id = chances.chance_id
+    LEFT JOIN during ON during.chance_id = chances.chance_id
+    GROUP BY ALL
+    ORDER BY ALL
+"""
+
+# H3. The same chances with five listed on defense, by the clock: the period, with every overtime as the
+# fifth, which stretch of ``STRETCH_SECONDS`` of it the chance began in (an overtime is one stretch),
+# whether that was in its last two minutes, the defense's fouls toward the penalty before the chance and
+# those of them in the last two minutes, and the five. For each: how many chances, how many tries and how
+# many of those drew a shooting foul by one of the five, and how many fouls not on a shot the defense was
+# charged with. The parameters are the same.
+STRETCH_SECONDS = 240
+FOULS_BY_CLOCK = f"""
+    WITH {
+    with_standings(
+        f"{_NOT_PRESEASON_BEFORE.format('chance')} AND len(chance.defense_player_ids) = 5 "
+        f"AND {counted('$4', '$5')}",
+        _NOT_PRESEASON_BEFORE.format("foul"),
+        f''', list_sort(chance.defense_player_ids) AS five, {A_TRY} AS is_try,
+            {A_FOUL_CHARGED} AND list_contains(chance.defense_player_ids, chance.foul_player_id)
+                AS is_fouled''',
+    )
+}
+    SELECT
+        least(chances.period, 5) AS period,
+        CASE WHEN chances.period > 4 THEN 0
+            ELSE CAST(least(greatest(floor((720 - chances.left_at_start) / {STRETCH_SECONDS}), 0), 2)
+                AS INTEGER) END AS stretch,
+        chances.left_at_start <= {LATE_SECONDS} AS is_late,
+        before.fouls, before.late, chances.five,
+        count(*),
+        count(*) FILTER (chances.is_try),
+        count(*) FILTER (chances.is_try AND chances.is_fouled),
+        sum(coalesce(during.fouls, 0))
     FROM chances
     JOIN before ON before.chance_id = chances.chance_id
     LEFT JOIN during ON during.chance_id = chances.chance_id

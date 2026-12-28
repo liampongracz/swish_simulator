@@ -152,12 +152,14 @@ def stat(name: str) -> str:
 
 
 def override(kind: str, value: float | None, text: str | None) -> str:
-    """What an override says: ``out``, ``25% to play``, ``at most 24 min``, ``30 min``, or a note's own
-    words."""
+    """What an override says: ``out``, ``25% to play``, ``at most 24 min``, ``30 min``, ``starts``, or a
+    note's own words."""
     if kind == "availability" and value is not None:
         return {0.0: "out", 1.0: "plays"}.get(value, f"{100 * value:g}% to play")
     if kind in ("minutes_cap", "minutes_target") and value is not None:
         return f"{'at most ' if kind == 'minutes_cap' else ''}{value:g} min"
+    if kind == "starter" and value is not None:
+        return "starts" if value else "off the bench"
     return text or words(kind)
 
 

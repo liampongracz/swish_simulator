@@ -242,12 +242,28 @@ def test_what_the_news_did_to_an_override_is_marked(home: Path) -> None:
     assert ["Now in the report" in marks[0], "Overtaken by the lineup" in marks[1]] == [True, True]
 
 
-def test_the_two_types_no_model_reads_are_shown_switched_off(home: Path) -> None:
+def test_who_starts_is_entered_as_one_of_two_choices(home: Path) -> None:
+    paths = game_day(home)
+    app = shown(open_app("overrides", game=TONIGHT, player=str(DOUBTFUL)))
+    app.button_group(key="entry_type").set_value("starter")
+    app.text_input(key="entry_reason").set_value("Coach said so at shootaround")
+    app = save(shown(app))
+    assert len(stored(paths)) == 2 and "needs whether the player starts" in words(app.error)[0]
+    app.button_group(key="entry_place").set_value(1.0)
+    app = save(shown(app))
+    assert stored(paths)[-1] == (DOUBTFUL, "starter", 1.0, None)
+    assert [one[0] for one in asked(paths)] == [TONIGHT]
+    assert cards(app)[0] == "**Sam Hauser** (BOS) · Starter: **starts**"
+    # The next entry starts with nothing chosen.
+    assert app.button_group(key="entry_place").value is None
+
+
+def test_the_type_no_model_reads_is_shown_switched_off(home: Path) -> None:
     game_day(home)
     app = shown(open_app("overrides"))
     later = app.button_group(key="entry_later")
-    assert later.disabled and later.options == ["Starter", "Usage shift"] and "step 4" in later.help
+    assert later.disabled and later.options == ["Usage shift"] and "No model reads it" in later.help
     assert set(app.button_group(key="entry_type").options) == {
-        "Availability", "Minutes cap", "Minutes target", "Note",
+        "Availability", "Minutes cap", "Minutes target", "Starter", "Note",
     }  # fmt: skip
     assert set(overrides._SOURCES) == set(VALID_SOURCES)

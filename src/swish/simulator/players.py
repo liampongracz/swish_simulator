@@ -25,6 +25,7 @@ and the game-to-game swing (C13) were dropped on 2024-25 and are not asked for. 
 and the game's pace (2.6b) aren't sized yet.
 """
 
+from collections.abc import Collection
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -49,6 +50,17 @@ from swish.models.lineups import Created, Lineups
 from swish.models.other_fouls import OtherFouls
 from swish.models.tempo import Tempo
 from swish.simulator.errors import SimulatorError
+from swish.simulator.record import (
+    CRASHING,
+    CREATION,
+    GAME_STATE,
+    GARBAGE_TIME,
+    LINEUP_PACE,
+    REFEREES,
+    SHOT_PROFILE,
+    SPACING,
+    USAGE_LOAD,
+)
 from swish.simulator.rotation import AWAY, HOME, Roster
 
 
@@ -125,12 +137,23 @@ def ids_of(roster: Roster) -> tuple[int, ...]:
     return tuple(int(player_id) for player_id in roster.player_ids.ravel())
 
 
-def players_of(
-    context: Context, roster: Roster, *, state: bool = True, garbage: bool = True, profile: bool = True
-) -> Players:
-    """Read a game's context for the loop. Without ``state`` the margin moves no make, without
-    ``garbage`` garbage time moves nothing, and without ``profile`` the defense moves no attempt's
-    zone beyond its five on the floor (E4).
+def _five_on_offense(context: Context, ids: tuple[int, ...], off: Collection[str]) -> Lineups | None:
+    """The usage load (F1) and the spacing (F2) of the five on offense, without the one switched
+    off, and None with both."""
+    if USAGE_LOAD in off and SPACING in off:
+        return None
+    given = lineups.lineups_of(context, ids)
+    if USAGE_LOAD in off:
+        return lineups.spacing_alone(given)
+    return lineups.load_alone(given) if SPACING in off else given
+
+
+def players_of(context: Context, roster: Roster, off: Collection[str] = ()) -> Players:
+    """Read a game's context for the loop. ``off`` names what is switched off, of
+    ``record.SWITCHES``, and what isn't about the players is passed over. Without the game state
+    the margin moves no make, without garbage time it moves nothing, without the shot profile the
+    defense moves no attempt's zone beyond its five on the floor (E4), and without one of
+    ``record.FEATURE_SWITCHES`` that feature moves nothing.
 
     Raises SimulatorError where the context has no rate for the offense or no share to draw the
     credits from, as one built for stage 1 hasn't.
@@ -145,11 +168,11 @@ def players_of(
     teams = roster.team_ids
     fouls, crew, crash, pace = (
         team_fouls.team_fouls(context),
-        referees.crew(context),
-        crashing.crashing(context),
+        referees.crew(context) if REFEREES not in off else None,
+        crashing.crashing(context) if CRASHING not in off else None,
         tempo.tempo(context),
     )
-    allowed = shot_profile.shot_profile(context) if profile else None
+    allowed = shot_profile.shot_profile(context) if SHOT_PROFILE not in off else None
     shooting, others, offensive, runs = _nothing(), _nothing(), _nothing(), _nothing()
     shots = _no_shots()
     for side in (HOME, AWAY):
@@ -174,15 +197,15 @@ def players_of(
         places=roster.places,
         laid=laid,
         other=other_fouls.other_fouls_of(context, ids),
-        lineups=lineups.lineups_of(context, ids),
-        created=lineups.created_of(context, ids),
-        paced=lineup_pace.lineup_pace_of(context, ids),
+        lineups=_five_on_offense(context, ids, off),
+        created=lineups.created_of(context, ids) if CREATION not in off else None,
+        paced=lineup_pace.lineup_pace_of(context, ids) if LINEUP_PACE not in off else None,
         tempo=pace,
         more_shooting_fouls=shooting,
         more_other_fouls=others,
         more_offensive=offensive,
         runs=runs,
         more_shots=shots,
-        state=game_state.game_state(context) if state else None,
-        garbage=game_state.garbage_time(context) if garbage else None,
+        state=game_state.game_state(context) if GAME_STATE not in off else None,
+        garbage=game_state.garbage_time(context) if GARBAGE_TIME not in off else None,
     )

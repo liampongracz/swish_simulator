@@ -1,14 +1,17 @@
 """The team fouls the loop keeps at stage 3 and what a game's state does with them: the penalty, fouls
 on purpose, the clock late in a game and two-for-ones. The rare states are set up by hand."""
 
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
 import numpy as np
 import pytest
 
+from swish.features import Value
 from swish.features import penalty as features
+from swish.features.tables import Given
+from swish.features.tables import given as table_given
 from swish.models.penalty import Standings
 from swish.simulator import loop, output, seeds, stage2
 from swish.simulator.checks import all_passed, check
@@ -31,6 +34,7 @@ from tests.features.helpers import LAKERS, NUGGETS
 from tests.models.test_other_fouls import values as other_fouls
 from tests.simulator.helpers import (
     CONFIG,
+    PENALTY_VALUES,
     SEED,
     STAGE_3_VALUES,
     by_start,
@@ -158,12 +162,38 @@ def test_a_defense_in_the_penalty_fouls_as_the_league_does_there() -> None:
         assert share[give] == pytest.approx(odds / (1 + odds), abs=0.006), give
 
 
-def watched_run(monkeypatch: pytest.MonkeyPatch, sims: int, name: str, watch: Watch) -> Simulations:
+def with_the_clock(by_clock: Mapping[tuple[int, int], tuple[float, float]]) -> list[Value | Given]:
+    """What the made-up context says of stage 3, with fouls that go by the clock."""
+    rest = [one for one in STAGE_3_VALUES if one not in PENALTY_VALUES]
+    return [*rest, table_given("H3", the_penalty(by_clock=by_clock))]
+
+
+def test_a_defense_fouls_less_as_a_game_begins() -> None:
+    """By what the league's clock says, on a shot and off it, and in no other stretch."""
+    context = stage_2_context(*with_the_clock({(1, 0): (-1.0, -1.0)}))
+    later = stage3_of(context, TEAMS, by_start(), [one for one in EVERY if one != PENALTY])
+    share = {}
+    for left in (700.0, 400.0):
+        block, every = put(later, period=1, left=left, games=40_000)
+        block.begin(every)
+        chance = block._at_league_rates(every, block.ball, block.floor.random((every.size, 28)))
+        share[left] = [float(one.mean()) for one in (chance.fouled, chance.trip | chance.another)]
+    for early, after in zip(share[700.0], share[400.0], strict=True):
+        assert early / (1 - early) == pytest.approx(np.exp(-1.0) * after / (1 - after), rel=0.12)
+
+
+def watched_run(
+    monkeypatch: pytest.MonkeyPatch,
+    sims: int,
+    name: str,
+    watch: Watch,
+    values: Sequence[Value | Given] = STAGE_3_VALUES,
+) -> Simulations:
     """A run from the players' own rates, with ``watch`` called around the loop's function ``name``."""
     usual = getattr(loop._Block, name)
     monkeypatch.setattr(loop._Block, name, lambda self, *given: watch(self, usual, *given))
     # With the fouls not on a shot, which the made-up context leaves out.
-    context = stage_2_context(*STAGE_3_VALUES, *other_fouls())
+    context = stage_2_context(*values, *other_fouls())
     settings = SMALL.model_copy(update={"sims": sims})
     run = simulate(context, RunSettings(stage=3), settings, league=by_start())
     assert run.record.checks_passed
@@ -225,6 +255,25 @@ def test_the_players_fouls_go_by_the_standing_and_by_purpose(monkeypatch: pytest
     usual = ~on_purpose & (shots >= 0)
     rate = [another[usual & into].mean() for into in (give == 0, give > 0)]
     assert rate[0] / rate[1] > 1.2
+
+
+def test_the_players_shooting_fouls_go_by_the_clock_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = []
+
+    def watch(
+        block: loop._Block, draw: Loop, players: object, games: np.ndarray, *more: np.ndarray
+    ) -> loop._Chance:
+        chance: loop._Chance = draw(block, players, games, *more)
+        seen.append(np.column_stack([np.full(games.size, block.period), chance.shot, chance.fouled]))
+        return chance
+
+    # In the first quarter a try has a seventh of the odds of a foul on it, and after it the usual.
+    clock = with_the_clock({(1, one): (-2.0, 0.0) for one in range(3)})
+    watched_run(monkeypatch, 200, "_of_the_players", watch, clock)
+    period, shot, fouled = np.concatenate(seen).T
+    share = [fouled[(shot == 1) & which].mean() for which in (period == 1, period > 1)]
+    odds = [one / (1 - one) for one in share]
+    assert odds[0] == pytest.approx(np.exp(-2.0) * odds[1], rel=0.25)
 
 
 # Fouls on purpose.

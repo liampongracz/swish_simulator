@@ -242,6 +242,14 @@ class Draw:
         self.league[day] += league
         self.rows[day] += rows
 
+    def join(self, other: "Draw") -> None:
+        """Add the rows of ``other``, by their dates."""
+        for mine, more in ((self.players, other.players), (self.league, other.league)):
+            for day, loss in more.items():
+                mine[day] += loss
+        for day, rows in other.rows.items():
+            self.rows[day] += rows
+
     def compared(self) -> Compared | None:
         """The players' rates against the league's, with the game dates resampled. None with no
         row."""

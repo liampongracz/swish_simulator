@@ -77,8 +77,9 @@ playing and a confirmed five replaces the projected five, and at `--run pre_tip`
 each with and without them. Manual availability is built too (feature A6): an availability override
 saved in `model.overrides` replaces a player's chance of playing. So is manual minutes (feature
 B12): a minutes cap lowers a player's ceiling, and a minutes target fixes his minutes with his
-teammates' scaled around them. Which overrides apply to a game at a cutoff is one rule,
-`api.overrides_asof` (migration 0025), and `swish.overrides` saves and withdraws them. The form
+teammates' scaled around them. A starter override (A6 too) gives a player a place in the five or
+takes it, until his team confirms its five. Which overrides apply to a game at a cutoff is one rule,
+`api.overrides_asof` (migrations 0025 and 0026), and `swish.overrides` saves and withdraws them. The form
 is the UI's Overrides page.
 
 Step 1.4, the roster adjustment, is built: each player's impact on his team's scoring and defense
@@ -192,11 +193,12 @@ prints what the two steps are judged on. Step S5 is built: a pilot of each stage
 shift and one chance-length scale for each team, so that the run lands on a blend of its own scoring
 and pace with the team anchors, weighted 0.7 and 0.8 from 2023-24. On a tenth of 2024-25 the
 reconciled average margin misses by 11.78 against stage 1's 11.60.
-Step S6, stage 3, has begun: a run can be asked for at stage 3, which holds each substitution until
+Step S6, stage 3, is built: a run can be asked for at stage 3, which holds each substitution until
 the ball is dead, draws a chance by how the possession began and how much of the shot clock it used, ends
 a period with the league's heaves and held shots, counts the team fouls that put a defense in the
 penalty, and plays the last minutes as teams do, with fouls on purpose, the clock run down and
-two-for-ones. Live runs stay at stage 2.
+two-for-ones. It passed its gate against stage 2 on 2022-23 to 2024-25. Live runs stay at stage 2 until it
+has been scored on the season held back.
 See `src/swish/simulator/README.md`.
 
 The pricer is built (steps P1 to P7): each run's projections and priced lines, each odds snapshot's
@@ -521,7 +523,7 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish simulate speed` | Times 10,000 simulated games of a made-up matchup on one core, against the target of a minute |
 | `uv run swish simulate game 0022600315 --at '2026-12-05 17:00'` | Runs stage 1 for one game from what was known at the cutoff. `--keep` keeps the run in its folder |
 | `uv run swish simulate game 0022600315 --at '2026-12-05 17:00' --stage 2` | Runs stage 2 for the same game, and prints each player's simulated minutes beside stage 1's |
-| `uv run swish backtest simulator --from 2024-10-22 --to 2025-04-13` | Steps S3 to S5's check: plays each game of the dates 100 times at stage 2, reconciled from a pilot of `--pilot` games, and prints minutes beside stage 1, the four realism checks, the league's figures, the reconciliation's forecasts and weights, and the 50 and 80 percent ranges. `--every 10` takes every tenth game. It writes the team-game table and prints the sizes of 2.6b's team's night and game's pace |
+| `uv run swish backtest simulator --from 2024-10-22 --to 2025-04-13` | Steps S3 to S5's check: plays each game of the dates 100 times at stage 2, reconciled from a pilot of `--pilot` games, and prints minutes beside stage 1, the four realism checks, the league's figures, the reconciliation's forecasts and weights, and the 50 and 80 percent ranges. `--every 10` takes every tenth game, and `--stage 3` plays stage 3 against stage 2 and ends with the stage 3 gate. It writes the team-game table and prints the sizes of 2.6b's team's night and game's pace |
 | `uv run swish backtest market-reference --from 2023-10-24 --to 2025-04-13` | The pricer's step P5: the closing game lines read again with the vig taken off in proportion and by the power method and Pinnacle counted once and twice, each scored by log loss against results, and the moneylines by the favorite's chance. It reads the working copy, so run `swish db copy` first |
 | `uv run swish backtest edges --from 2023-10-24 --to 2025-04-13 --workers 4` | Replays stage 2 and the pricer at the morning, afternoon and pre-tip cutoffs, 2,000 simulated games each, and scores every priced side as a bet against the close (closing line value) and the box score (profit of flat stakes): flagged bets by cutoff, market and group with the edge confirmation test, each hold status, and the ways of choosing bets side by side. Writes the bets to `backtests/edges/` and the scores to output.backtest_runs and output.backtest_scores. It reads the working copy, so run `swish db migrate` and `swish db copy` first. `--every 5` is a quicker look, and `--holdout` is for the season held back once the rule is locked |
 | `uv run swish backtest live` | Scores the live runs of the last three days against the close and what happened, and every live day so far as one. Step 5 of the morning chain runs it each morning |

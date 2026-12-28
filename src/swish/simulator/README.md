@@ -43,9 +43,11 @@ already as wide as the real misses. Garbage time's league adjustment, early exit
 cap are built, and the stage 2 gate runs at the end of `swish backtest simulator`, where it passes
 on a tenth of 2024-25 with each player anchored to stage 1's line.
 
-Stage 3 (step S6) has begun: a run can ask for it, and its first six layers are built: substitutions
-held until the ball is dead, how a possession began with the shot clock, second chances, the end of a
-period, the penalty and the late game. The rest of its layers are named and do nothing yet. Live runs stay at stage 2.
+Stage 3 (step S6) is built: a run can ask for it, and its seven layers are substitutions held until the
+ball is dead, how a possession began with the shot clock, second chances, the end of a period, the penalty,
+the late game and who guards whom. The size mismatch and familiarity are named and do nothing, as they
+were dropped. It passed [its gate](../../../docs/decisions/2026-12-22-the-stage-3-gate.md) against
+stage 2 on 2022-23 to 2024-25. Live runs stay at stage 2 until it has been scored on the season held back.
 
 The choices made are in [the simulator's shell](../../../docs/decisions/2026-12-11-the-simulators-shell.md),
 [the loop at league rates](../../../docs/decisions/2026-12-11-the-loop-at-league-rates.md),
@@ -133,7 +135,8 @@ keep(runtime.paths, run.simulations, run.record)  # data/<env>/runs/<game>/<run>
   league's count.
 - **At stage 3 a foul gives free throws by the rule** (`penalty`, H3). The loop keeps each team's fouls in
   the period and in its last two minutes, and a defense's standing moves how often a chance has a foul not
-  on a shot and whether it ends at the line.
+  on a shot and whether it ends at the line. Both that and a shooting foul go by the clock as well, as a
+  defense fouls less in a game's first minutes.
 - **At stage 3 the end of a game is played as teams play it** (`late_game`, E7). A defense that trails
   late fouls on purpose, before anything else of the chance is drawn; a team ahead takes longer over a
   possession and one behind less; a quarter's last possession but one goes for two; and the last chances of
@@ -141,6 +144,9 @@ keep(runtime.paths, run.simulations, run.record)  # data/<env>/runs/<game>/<run>
   Garbage time has none of it.
 - **At stage 3 a shooting foul goes more often to the man on the shooter** (`matchups`, D8), of the five on
   the floor. How many fouls there are, and the rest of what the five do, is still theirs together.
+- **Six features of a chance can be switched off** for the backward pass (`FEATURE_SWITCHES` in
+  `record.py`): `crashing` (E3), `usage_load`, `spacing` and `creation` (F1 to F3), `lineup_pace` (F8)
+  and `referees` (G5).
 - **A team with no rotation of its own** in this season and last is given a stock one (its
   starters spelled by the next five), fitted to its players' minutes, and the run's record names it.
 - **A chance is drawn in the Possession model tab's order:** how long it takes, who ends it,

@@ -52,6 +52,7 @@ from datetime import date
 import numpy as np
 
 from swish.backtest.draws import Draw
+from swish.backtest.fourth_quarter import Fourths
 from swish.backtest.market import Closing
 from swish.backtest.scoring import SEED, Compared
 from swish.models import PlayerLine
@@ -62,15 +63,15 @@ from swish.pricer.settle import ABOVE
 from swish.pricer.stats import COMBINATIONS
 
 __all__ = [
-    "AGAINST_STAGE_1",
+    "AGAINST_BEFORE",
     "BANDS",
+    "BEFORE_CLOSE",
     "COVERAGE_TOLERANCE",
     "FAILED",
     "INCOMPLETE",
+    "NEW_CLOSE",
     "NO_WORSE_MARGIN",
     "PASSED",
-    "STAGE_1_CLOSE",
-    "STAGE_2_CLOSE",
     "WEIGHT_RESAMPLES",
     "Gate",
     "GateRows",
@@ -81,8 +82,13 @@ __all__ = [
     "gate_of",
     "learn",
     "no_worse",
+    "no_worse_verdict",
+    "player_verdicts",
+    "prop_verdict",
+    "range_verdicts",
     "reached",
     "real_lines",
+    "scored_beside",
     "weighed",
 ]
 
@@ -100,9 +106,10 @@ PRIOR_GAMES = 10
 STATS = ("points", "rebounds", "assists", "threes", "steals", "blocks", "turnovers")
 # What a gate says: every verdict passed, one failed, or none failed and one couldn't be scored.
 PASSED, FAILED, INCOMPLETE = "passed", "failed", "incomplete"
-# The props' log losses, each pair on the same props: stage 2's against stage 1's, which the gate
-# holds, and each stage's against the closing line's.
-AGAINST_STAGE_1, STAGE_2_CLOSE, STAGE_1_CLOSE = "stage 2, stage 1", "stage 2, close", "stage 1, close"
+# The props' log losses, each pair on the same props: the stage's own against those of the stage
+# before it, which the gate holds, and each of the two against the closing line's. At this gate the
+# two are stages 2 and 1, and at the stage 3 gate (``swish.backtest.stage3_gate``) stages 3 and 2.
+AGAINST_BEFORE, NEW_CLOSE, BEFORE_CLOSE = "new, before", "new, close", "before, close"
 # A player's real line by the names of market.markets, in ``PLAYER_RESULTS``'s order after the
 # seconds.
 _REAL_STATS = ("points", "rebounds", "assists", "threes_made", "steals", "blocks", "turnovers")
@@ -121,11 +128,13 @@ class GateRows:
     happened. ``seen`` counts, by season and player, his games and double-doubles and triple-doubles
     before the day being scored, for the reference, and ``league`` the league's by season.
     ``props`` has each date's log losses of the props at the close, by the pair compared
-    (``AGAINST_STAGE_1``, ``STAGE_2_CLOSE`` and ``STAGE_1_CLOSE``). ``markets`` has, by market, each
+    (``AGAINST_BEFORE``, ``NEW_CLOSE`` and ``BEFORE_CLOSE``). ``markets`` has, by market, each
     closing line's date, stage 2's chance of its first side, the market's and whether it won, for
     the market weight test, and ``pushes`` the lines that pushed, which neither scores. ``thin``
     counts by market the closing lines of a thin market, which only the comparison of stage 2 with
-    stage 1 scores."""
+    stage 1 scores. ``fourths`` has the fourth quarters, which stage 1 doesn't play, so only two
+    later versions are scored on them. The stage 3 gate collects the same with stage 3 where this
+    says stage 2, and stage 2 where it says stage 1."""
 
     lines: dict[str, Draw] = field(default_factory=lambda: defaultdict(Draw))
     ranged: dict[str, Draw] = field(default_factory=lambda: defaultdict(Draw))
@@ -141,6 +150,7 @@ class GateRows:
     )
     pushes: Counter[str] = field(default_factory=Counter)
     thin: Counter[str] = field(default_factory=Counter)
+    fourths: Fourths = field(default_factory=Fourths)
 
 
 def reached(counts: Sequence[float | None]) -> int:
@@ -293,10 +303,10 @@ def add_closing(
         if first is None:
             continue
         losses = _log_loss(second, won), _log_loss(first, won), _log_loss(one.chance, won)
-        rows.props[AGAINST_STAGE_1].add_losses(day, losses[0], losses[1])
+        rows.props[AGAINST_BEFORE].add_losses(day, losses[0], losses[1])
         if not one.is_thin:
-            rows.props[STAGE_2_CLOSE].add_losses(day, losses[0], losses[2])
-            rows.props[STAGE_1_CLOSE].add_losses(day, losses[1], losses[2])
+            rows.props[NEW_CLOSE].add_losses(day, losses[0], losses[2])
+            rows.props[BEFORE_CLOSE].add_losses(day, losses[1], losses[2])
 
 
 @dataclass(frozen=True)
@@ -389,7 +399,7 @@ def weighed(
 @dataclass(frozen=True)
 class Gate:
     """The gate's verdicts in order, the two milestones scored, the props' log losses against the
-    closing line's by stage (``STAGE_2_CLOSE`` and ``STAGE_1_CLOSE``), the market weight test
+    closing line's by stage (``NEW_CLOSE`` and ``BEFORE_CLOSE``), the market weight test
     by market, and the closing lines of thin markets left out of both, by market."""
 
     verdicts: tuple[Verdict, ...]
@@ -419,7 +429,8 @@ def no_worse(compared: Compared) -> bool:
     return compared.high <= NO_WORSE_MARGIN * compared.old
 
 
-def _no_worse_verdict(what: str, compared: Compared | None, places: int) -> Verdict:
+def no_worse_verdict(what: str, compared: Compared | None, places: int) -> Verdict:
+    """The verdict that holds a score to ``no_worse``."""
     if compared is None:
         return Verdict(what, "nothing to score", None)
     allowed = NO_WORSE_MARGIN * compared.old
@@ -452,16 +463,22 @@ def _milestones(rows: list[tuple[date, float, float, bool]]) -> Milestones:
     return Milestones(len(rows), draw.compared(), tuple(shown))
 
 
-def gate_of(rows: GateRows, coverage: dict[str, tuple[int, int, int]]) -> Gate:
-    """The gate from what the season check collected, with stage 2's coverage of minutes, each
-    statistic, the margin and the total: the counts inside the middle 50 and 80 percent and how many
-    were placed."""
+def player_verdicts(rows: GateRows, before: str) -> list[Verdict]:
+    """Minutes and each statistic, by the absolute miss and by CRPS, no worse than ``before``, the
+    stage they are held to."""
     verdicts = []
     for name in ("minutes", *STATS):
         compared = rows.lines[name].compared() if name in rows.lines else None
-        verdicts.append(_no_worse_verdict(f"{name}: no worse than stage 1", compared, 3))
+        verdicts.append(no_worse_verdict(f"{name}: no worse than {before}", compared, 3))
         compared = rows.ranged[name].compared() if name in rows.ranged else None
-        verdicts.append(_no_worse_verdict(f"{name}: CRPS no worse than stage 1", compared, 3))
+        verdicts.append(no_worse_verdict(f"{name}: CRPS no worse than {before}", compared, 3))
+    return verdicts
+
+
+def range_verdicts(coverage: dict[str, tuple[int, int, int]]) -> list[Verdict]:
+    """Each range's coverage against its stated rate, from the counts inside the middle 50 and 80
+    percent and how many were placed."""
+    verdicts = []
     for name, (fifty, eighty, placed) in coverage.items():
         if not placed:
             verdicts.append(Verdict(f"{name}: ranges", "nothing placed", None))
@@ -474,20 +491,27 @@ def gate_of(rows: GateRows, coverage: dict[str, tuple[int, int, int]]) -> Gate:
                 abs(shares[0] - 0.5) <= COVERAGE_TOLERANCE and abs(shares[1] - 0.8) <= COVERAGE_TOLERANCE,
             )
         )
-    for name in ("margin", "total"):
-        compared = rows.games[name].compared() if name in rows.games else None
-        verdicts.append(_no_worse_verdict(f"{name}: no worse than stage 1", compared, 2))
-        compared = rows.ranged[name].compared() if name in rows.ranged else None
-        verdicts.append(_no_worse_verdict(f"{name}: CRPS no worse than stage 1", compared, 2))
-    compared = rows.props[AGAINST_STAGE_1].compared() if AGAINST_STAGE_1 in rows.props else None
-    verdict = _no_worse_verdict("props: log loss no worse than stage 1", compared, 4)
+    return verdicts
+
+
+def prop_verdict(rows: GateRows, before: str) -> Verdict:
+    """The props' log loss at the closing line, no worse than ``before``'s on the same props."""
+    what = f"props: log loss no worse than {before}"
+    compared = rows.props[AGAINST_BEFORE].compared() if AGAINST_BEFORE in rows.props else None
     if compared is None:
-        verdict = Verdict(verdict.what, "nothing to score: no closing props the pricer read", None)
-    verdicts.append(verdict)
+        return Verdict(what, "nothing to score: no closing props the pricer read", None)
+    return no_worse_verdict(what, compared, 4)
+
+
+def scored_beside(
+    rows: GateRows,
+) -> tuple[dict[str, Milestones], dict[str, Compared], dict[str, Weighed], dict[str, int]]:
+    """What a gate shows beside its verdicts and doesn't hold: the milestones, the props against the
+    closing line, the market weight test, and the closing lines of thin markets."""
     milestones = {name: _milestones(found) for name, found in rows.milestones.items()}
     closing = {
         name: found
-        for name in (STAGE_2_CLOSE, STAGE_1_CLOSE)
+        for name in (NEW_CLOSE, BEFORE_CLOSE)
         if name in rows.props and (found := rows.props[name].compared()) is not None
     }
     weights = {
@@ -495,4 +519,18 @@ def gate_of(rows: GateRows, coverage: dict[str, tuple[int, int, int]]) -> Gate:
         for market_key, lines in sorted(rows.markets.items())
         if (weight := weighed(lines, rows.pushes.get(market_key, 0))) is not None
     }
-    return Gate(tuple(verdicts), milestones, closing, weights, dict(sorted(rows.thin.items())))
+    return milestones, closing, weights, dict(sorted(rows.thin.items()))
+
+
+def gate_of(rows: GateRows, coverage: dict[str, tuple[int, int, int]]) -> Gate:
+    """The gate from what the season check collected, with stage 2's coverage of minutes, each
+    statistic, the margin and the total: the counts inside the middle 50 and 80 percent and how many
+    were placed."""
+    verdicts = [*player_verdicts(rows, "stage 1"), *range_verdicts(coverage)]
+    for name in ("margin", "total"):
+        compared = rows.games[name].compared() if name in rows.games else None
+        verdicts.append(no_worse_verdict(f"{name}: no worse than stage 1", compared, 2))
+        compared = rows.ranged[name].compared() if name in rows.ranged else None
+        verdicts.append(no_worse_verdict(f"{name}: CRPS no worse than stage 1", compared, 2))
+    verdicts.append(prop_verdict(rows, "stage 1"))
+    return Gate(tuple(verdicts), *scored_beside(rows))

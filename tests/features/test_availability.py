@@ -1098,6 +1098,34 @@ def test_an_override_entered_after_the_lineup_said_its_word_stands(paths: Paths)
     assert overrides(build(paths, PRE_TIP)) == {LEBRON: ("overtaken", 1.0), RUI: ("chance", 0.0)}
 
 
+def starts(context: Context) -> dict[int | None, tuple[str, float | None]]:
+    return {one.player_id: (one.name, one.number) for one in context.of("A6") if "starts" in one.name}
+
+
+def test_who_the_user_has_starting_is_given_until_the_team_confirms_its_five(paths: Paths) -> None:
+    before = build(paths, PRE_TIP)
+    post(paths, eastern(GAME_DAY, 9), LAKERS, availability.EXPECTED, (LEBRON, AUSTIN))
+    expected = build(paths, PRE_TIP)
+    entered = eastern(GAME_DAY, 16)
+    add_override(paths, entered, RUI, 1.0, game_id=GAME, expires_at=TIP, kind="starter")
+    add_override(paths, entered, LEBRON, 0.0, game_id=GAME, expires_at=TIP, kind="starter")
+    add_override(paths, entered, NIKOLA, 1.0, game_id=GAME, expires_at=TIP, kind="starter")
+    # He may start and still be a doubt to play: each is an entry of its own.
+    add_override(paths, entered, RUI, 0.5, game_id=GAME, expires_at=TIP)
+    context = build(paths, PRE_TIP)
+    assert starts(context) == {RUI: ("starts", 1.0), LEBRON: ("starts", 0.0), NIKOLA: ("starts", 1.0)}
+    assert context.number("A6", "chance", team_id=LAKERS, player_id=RUI) == 0.5
+    assert context.without_overrides() == expected != before
+    # The Lakers confirm a five with neither change in it. The Nuggets haven't confirmed theirs.
+    post(paths, eastern(GAME_DAY, 19, 8), LAKERS, CONFIRMED, (LEBRON, AUSTIN))
+    late = build(paths, PRE_TIP)
+    gone = ("starts_overtaken", 1.0)
+    assert starts(late) == {RUI: gone, LEBRON: gone, NIKOLA: ("starts", 1.0)}
+    # The user has seen it and says all the same that Rui starts.
+    add_override(paths, eastern(GAME_DAY, 19, 10), RUI, 1.0, game_id=GAME, expires_at=TIP, kind="starter")
+    assert starts(build(paths, PRE_TIP)) == {RUI: ("starts", 1.0), LEBRON: gone, NIKOLA: ("starts", 1.0)}
+
+
 def test_manual_availability_reads_nothing_from_after_the_cutoff(paths: Paths) -> None:
     last_week(paths)
     add_override(paths, eastern(GAME_DAY, 15), LEBRON, 0.2, game_id=GAME, expires_at=TIP)

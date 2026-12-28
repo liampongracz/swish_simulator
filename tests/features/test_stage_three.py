@@ -30,7 +30,7 @@ from swish.features.flow import (
 )
 from swish.features.late_game import LateGame
 from swish.features.matchups import Assignments, assignments, defender_shares, pooled, week_of
-from swish.features.penalty import Penalty, penalty_table, to_give
+from swish.features.penalty import Penalty, penalty_table, stretches, to_give
 from swish.features.player_profile import Position
 from swish.parsers import game_state
 from tests.features.helpers import (
@@ -545,6 +545,70 @@ def test_the_penalty_rule_is_the_parsers() -> None:
         game_state.OVERTIME_FOULS,
     )
     assert (queries.LATE_SECONDS, queries.LATE_FOULS) == (game_state.LATE_SECONDS, game_state.LATE_FOULS)
+
+
+def test_the_first_minutes_fouls_are_counted_against_the_fives_own(paths: Paths) -> None:
+    game = Played(paths, "0022500501", date(2026, 1, 6), NUGGETS, LAKERS)
+    # Denver fouls no shot in the first four minutes of the first quarter and every other one after them.
+    for start in range(0, 240, 10):
+        game.add(LAKERS, start_seconds=float(start), seconds=8.0, zone="midrange")
+    for start in range(240, 480, 20):
+        game.add(LAKERS, start_seconds=float(start), seconds=8.0, zone="midrange")
+        game.add(
+            LAKERS, start_seconds=start + 10.0, seconds=8.0, end_type="free_throws", fta=2,
+            is_shooting_foul=True, fouler=21,
+        )  # fmt: skip
+    # A foul not on a shot in overtime, before its last two minutes and in them.
+    for number, second in ((1, 2900.0), (2, 3100.0)):
+        fouled = game.add(
+            LAKERS, start_seconds=second, seconds=8.0, period=5, zone="midrange", other_fouls=(number,)
+        )
+        add_foul(paths, game.game_id, number, NUGGETS, 22, second + 3.0, period=5, possession=fouled, stint=1)
+    table = build(paths, H3={"k": BARELY}).table("H3", Penalty)
+    assert table is not None
+    assert set(table.by_clock) == {(1, 0), (1, 1), (5, 0)}
+    first, after, overtime = (table.by_clock[at] for at in ((1, 0), (1, 1), (5, 0)))
+    assert (first.tries, first.shooting, first.chances, first.others) == (24, 0, 24, 0)
+    assert (after.tries, after.shooting, after.chances, after.others) == (24, 12, 24, 0)
+    # Its last two minutes are in the shooting fouls' count and out of the others'.
+    assert (overtime.tries, overtime.chances, overtime.others) == (2, 1, 1)
+    # The same five played all of it, so half the fouls on shots are expected of each.
+    assert first.shooting_expected == pytest.approx(after.shooting_expected)
+    assert sum(one.shooting_expected for one in table.by_clock.values()) == pytest.approx(12, abs=1e-4)
+    assert first.more_shooting < 0 < after.more_shooting
+    # The one foul not on a shot is the standing's own rate, so the clock has nothing to add.
+    assert overtime.others_expected == pytest.approx(1) and overtime.more_others == 0
+
+
+def test_what_the_five_and_the_standing_give_is_no_part_of_the_clocks() -> None:
+    rows = [
+        (False, False, True, 0, 0, None, 1000, 50, 0, 0),
+        (False, False, True, 4, 0, None, 1000, 100, 99, 198),
+    ]
+    table = penalty_table(rows, 0.0)
+    assert table is not None
+    rates = {1: (0.02, 0.01), 2: (0.04, 0.02)}
+    calm, rough = (1,) * 5, (2,) * 5
+    # The starters begin with no fouls and the bench ends in the penalty, each at its own rate exactly, and
+    # with half as many again as the league has it over the whole quarter.
+    share = 0.05 / 0.075, 0.1 / 0.075
+    played = [
+        (1, 0, False, 0, 0, calm, 100_000, 60_000, 9_000, round(7_500 * share[0])),
+        (1, 1, False, 4, 0, rough, 100_000, 60_000, 18_000, round(15_000 * share[1])),
+        # The last two minutes have the shooting fouls alone.
+        (1, 2, True, 4, 0, rough, 100_000, 60_000, 18_000, 90_000),
+    ]
+    found = stretches(played, rates.__getitem__, table)
+    for at in ((1, 0), (1, 1)):
+        assert found[at].more_shooting == pytest.approx(0, abs=1e-3), at
+        assert found[at].more_others == pytest.approx(0, abs=1e-3), at
+    assert (found[1, 2].chances, found[1, 2].others, found[1, 2].more_others) == (0, 0, 0)
+    assert found[1, 2].more_shooting == pytest.approx(0, abs=1e-3)
+    # Half the fouls of the first stretch: less by the odds of half the chance, and more in the others.
+    less = [(1, 0, False, 0, 0, calm, 100_000, 60_000, 4_500, 2_500), *played[1:]]
+    found = stretches(less, rates.__getitem__, table)
+    assert found[1, 0].more_shooting < -0.5 and found[1, 0].more_others < -0.5
+    assert found[1, 1].more_shooting > 0 and found[1, 1].more_others > 0
 
 
 # E7: late-game tactics.

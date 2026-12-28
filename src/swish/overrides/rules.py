@@ -6,11 +6,12 @@ The design is in the UI and overrides tab, under "Override rules".
   schedule as coming.
 - **An end.** One for a game ends at its tip. One with no game of its own ends at the date given, at
   most 30 days away.
-- **Limits.** A chance of playing is from 0 to 1, minutes are above 0 and at most 48, and a note has
-  words. Every entry has a reason and one of the four sources.
+- **Limits.** A chance of playing is from 0 to 1, minutes are above 0 and at most 48, a starter
+  override is 1 or 0, and a note has words. Every entry has a reason and one of the four sources.
 - **One subject.** An override is for one player. Only a note may be for a team instead.
 - **Warnings** never stop an entry: it took an older one's place, another one outranks it, a target
-  is above the same player's cap, or a team's targets add up to more minutes than a game holds.
+  is above the same player's cap, a team's targets add up to more minutes than a game holds, or more
+  than five of a team are said to start.
 """
 
 import math
@@ -28,6 +29,9 @@ from swish.overrides.types import (
     MINUTES_CAP,
     MINUTES_TARGET,
     NOTE,
+    OFF_THE_BENCH,
+    STARTER,
+    STARTS,
     VALID_SOURCES,
     ActiveOverride,
     CoveredGame,
@@ -41,6 +45,7 @@ __all__ = [
     "PLAYS",
     "SCHEDULED",
     "TEAM_MINUTES",
+    "TEAM_STARTERS",
     "GameState",
     "check_entry",
     "check_game",
@@ -53,8 +58,9 @@ __all__ = [
 ]
 
 SCHEDULED = "scheduled"
-# The minutes a team has to give in regulation, five players at a time.
-TEAM_MINUTES = 5 * MAX_MINUTES
+# The players a team starts, and the minutes it has to give in regulation, five players at a time.
+TEAM_STARTERS = 5
+TEAM_MINUTES = TEAM_STARTERS * MAX_MINUTES
 # What the injury report says of a player that settles whether he plays, and the chance that says it.
 OUT, PLAYS = "out", "available"
 _SETTLED = {OUT: 0.0, PLAYS: 1.0}
@@ -89,6 +95,14 @@ def _check_value(entry: OverrideInput) -> None:
         chance = _number(entry, "a chance of playing")
         if not 0 <= chance <= 1:
             raise OverrideError(f"A chance of playing is from 0 to 1, and {chance:g} isn't.")
+        return
+    if entry.override_type == STARTER:
+        said = _number(entry, "whether the player starts")
+        if said not in (STARTS, OFF_THE_BENCH):
+            raise OverrideError(
+                f"A starter override is {STARTS:g} for starts or {OFF_THE_BENCH:g} for off the bench, and "
+                f"{said:g} is neither."
+            )
         return
     minutes = _number(entry, "a number of minutes")
     if not 0 < minutes <= MAX_MINUTES:
@@ -180,6 +194,8 @@ def _words(override: Override | ActiveOverride) -> str:
     kind = override.override_type.replace("_", " ")
     if override.override_type == NOTE:
         return kind
+    if override.override_type == STARTER:
+        return f"starter override ({'starts' if override.value == STARTS else 'off the bench'})"
     return f"{kind} of {override.value:g}"
 
 
@@ -221,6 +237,17 @@ def warnings_of(
                     "apply to that game.",
                 )
             continue
+        if saved.override_type == STARTER and saved.value == STARTS:
+            starting = sum(
+                row.override_type == STARTER and row.value == STARTS and row.team_id == mine.team_id
+                for row in rows
+            )
+            if starting > TEAM_STARTERS:
+                found.setdefault(
+                    "team_starters",
+                    f"{starting} of the team's players are said to start in {game.matchup}, and "
+                    f"{TEAM_STARTERS} do. The ones who have started most take the places.",
+                )
         if saved.override_type not in (MINUTES_CAP, MINUTES_TARGET):
             continue
         both = {row.override_type: row.value for row in rows if row.player_id == saved.player_id}

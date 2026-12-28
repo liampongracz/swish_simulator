@@ -9,8 +9,9 @@ night of a back-to-back, with an adjustment of its own for each team and each pl
 steps 1.2a to 1.2c. A3, and A1's share of minutes played through a listing, are part of step 1.3d,
 the minutes model's adjustments: the shares are fitted together at the end of this module. A5 is what
 the NBA's lineups file says of tonight's game: the five a team has posted and its active list.
-A6 is the user's own word on a player, an availability override. ``swish.models.playing`` puts both
-on the chance of playing.
+A6 is the user's own word on a player: a chance of playing, and whether he starts.
+``swish.models.playing`` puts A5 and A6 on the chance of playing, and ``swish.models.starters`` on who
+starts.
 
 One statement gives a player's status and history, for tonight's game and for the past games the
 chance is fitted on. A fit and a projection that read a player differently would be wrong in a way no
@@ -355,8 +356,8 @@ def posted_lineup(asked: Asked) -> Iterator[Value]:
 
 @feature("A6")
 def manual_availability(asked: Asked) -> Iterator[Value]:
-    """Manual availability: the availability override in force for each player on the two rosters, as
-    the user entered it in ``model.overrides``.
+    """Manual availability: the availability override and the starter override in force for each
+    player on the two rosters, as the user entered them in ``model.overrides``.
 
     ``chance`` is the chance of playing the override gives, from 0 to 1. It is of the override that
     applies to tonight's game at the cutoff: entered by then, not withdrawn or expired, for this game
@@ -367,6 +368,10 @@ def manual_availability(asked: Asked) -> Iterator[Value]:
     of the player after the override was entered: he went on the active list as in or out, or into
     the confirmed five. The team's own word, said later, is taken over the user's. What the lineup
     said before the entry the user could see, so an override entered after it stands.
+
+    ``starts`` is 1 where the user has said that the player starts, and 0 where he comes off the
+    bench, of the starter override that applies by the same rule. ``starts_overtaken`` is 1, and
+    ``starts`` isn't given, where his team confirmed its five, or changed it, after the entry.
     """
     for team_id, player_id, value, is_overtaken in asked.known.rows(
         queries.AVAILABILITY_OVERRIDES, [asked.game.game_id]
@@ -375,6 +380,13 @@ def manual_availability(asked: Asked) -> Iterator[Value]:
             yield asked.value("overtaken", 1.0, team_id=team_id, player_id=player_id)
         else:
             yield asked.value("chance", value, team_id=team_id, player_id=player_id)
+    for team_id, player_id, value, is_overtaken in asked.known.rows(
+        queries.STARTER_OVERRIDES, [asked.game.game_id]
+    ):
+        if is_overtaken:
+            yield asked.value("starts_overtaken", 1.0, team_id=team_id, player_id=player_id)
+        else:
+            yield asked.value("starts", value, team_id=team_id, player_id=player_id)
 
 
 def _dressed(asked: Asked) -> Tally:

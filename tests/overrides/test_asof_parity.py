@@ -38,7 +38,7 @@ JOINED = eastern(date(2025, 10, 1), 12)
 # Two rosters of four, a player of another team and one on no roster.
 HOME, AWAY = (11, 12, 13, 14), (21, 22, 23, 24)
 ELSEWHERE, NOBODY = 31, 99
-KINDS = ("availability", "minutes_cap", "minutes_target")
+KINDS = ("availability", "minutes_cap", "minutes_target", "starter")
 WEEK_ON = eastern(date(2025, 12, 12), 12)
 
 
@@ -60,9 +60,11 @@ def by_the_features(db: duckdb.DuckDBPyConnection, game_id: str, cutoff: datetim
     with Known(db, cutoff) as known:
         chances = known.rows(queries.AVAILABILITY_OVERRIDES, [game_id])
         minutes = known.rows(queries.MINUTES_OVERRIDES, [game_id, MOST_MINUTES])
+        starts = known.rows(queries.STARTER_OVERRIDES, [game_id])
     return sorted(
         [(team, player, "availability", value, overtaken) for team, player, value, overtaken in chances]
         + [(team, player, kind, value, False) for team, player, kind, value in minutes]
+        + [(team, player, "starter", value, overtaken) for team, player, value, overtaken in starts]
     )
 
 
@@ -72,7 +74,7 @@ def by_the_macro(db: duckdb.DuckDBPyConnection, game_id: str, cutoff: datetime) 
             """
             SELECT team_id, player_id, override_type, value, is_overtaken
             FROM api.overrides_asof(?, ?)
-            WHERE override_type IN ('availability', 'minutes_cap', 'minutes_target')
+            WHERE override_type IN ('availability', 'minutes_cap', 'minutes_target', 'starter')
             """,
             [game_id, cutoff],
         ).fetchall()
@@ -177,6 +179,9 @@ def test_a_player_is_covered_with_the_team_he_was_on_at_the_cutoff(paths: Paths)
         ("minutes_cap", 12.0, 0.0),
         ("minutes_target", 30.0, -5.0),
         ("minutes_target", 30.0, None),
+        ("starter", 1.0, 0.5),
+        ("starter", 0.0, 2.0),
+        ("starter", 1.0, None),
     ],
 )
 def test_a_value_out_of_range_is_passed_over_and_the_entry_before_it_stands(
@@ -210,6 +215,37 @@ def test_a_posted_lineup_that_changes_its_word_overtakes_a_chance_and_no_minutes
     }
 
 
+def test_a_five_confirmed_or_changed_after_the_entry_overtakes_whoever_it_was_said_of(paths: Paths) -> None:
+    def post(at: datetime, team_id: int, kind: str, five: tuple[int, ...]) -> None:
+        for player_id in HOME if team_id == HOME_TEAM else AWAY:
+            add_lineup_row(paths, at, GAME, team_id, player_id, kind, starter=player_id in five, active=True)
+
+    def starts(at: datetime, player_id: int, value: float) -> None:
+        add_override(paths, at, player_id, value, game_id=GAME, expires_at=TIP, kind="starter")
+
+    post(eastern(DAY, 9), HOME_TEAM, "expected", (11, 12))
+    post(eastern(DAY, 9), AWAY_TEAM, "expected", (21, 22))
+    # Two of the home team before it confirms, one the five has and one it leaves on the bench. An
+    # expected five that changes settles nothing.
+    starts(eastern(DAY, 14), 11, 0.0)
+    starts(eastern(DAY, 14), 13, 1.0)
+    post(eastern(DAY, 18), HOME_TEAM, "expected", (11, 14))
+    post(eastern(DAY, 19, 8), HOME_TEAM, "confirmed", (11, 12))
+    # One after it, which a version that says the same again leaves standing.
+    starts(eastern(DAY, 19, 10), 14, 1.0)
+    post(eastern(DAY, 19, 12), HOME_TEAM, "confirmed", (11, 12))
+    # The visitors never confirm theirs.
+    starts(eastern(DAY, 14), 23, 1.0)
+    before, confirmed, again = at_each(paths, eastern(DAY, 18, 30), eastern(DAY, 19, 9), eastern(DAY, 19, 13))
+    assert [row[-1] for row in before] == [False] * 3
+    assert {player: gone for _, player, _, _, gone in confirmed} == {11: True, 13: True, 23: False}
+    assert {player: gone for _, player, _, _, gone in again} == {11: True, 13: True, 14: False, 23: False}
+    # A late scratch changes the five it confirmed, and that settles the places afresh.
+    post(eastern(DAY, 19, 15), HOME_TEAM, "confirmed", (11, 13))
+    [changed] = at_each(paths, eastern(DAY, 19, 16))
+    assert {player: gone for _, player, _, _, gone in changed} == {11: True, 13: True, 14: True, 23: False}
+
+
 def test_any_rows_give_both_the_same_answer(paths: Paths) -> None:
     """Three hundred entries and sixty lineup rows made at random, read at a dozen cutoffs. What is
     written above by hand covers each rule alone. This covers the rules together."""
@@ -224,7 +260,9 @@ def test_any_rows_give_both_the_same_answer(paths: Paths) -> None:
     with batch(paths):
         for _ in range(300):
             kind = draw.choice(KINDS)
-            in_range = [0.0, 0.25, 1.0] if kind == "availability" else [0.5, 24.0, 48.0]
+            in_range = {"availability": [0.0, 0.25, 1.0], "starter": [0.0, 1.0, 1.0]}.get(
+                kind, [0.5, 24.0, 48.0]
+            )
             entered = moment()
             game_id = draw.choice([GAME, GAME, OTHER_GAME, None])
             add_override(

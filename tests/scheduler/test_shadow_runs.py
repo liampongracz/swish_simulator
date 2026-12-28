@@ -151,6 +151,26 @@ def test_only_a_scored_run_with_an_override_that_changes_the_model_has_a_shadow(
     assert len(records(runtime)) == 3
 
 
+def test_a_starter_override_has_a_shadow_until_the_team_confirms_its_five(runtime: Runtime) -> None:
+    clock = FakeClock(at(17, 1))
+    pieces = StandIns(clock)
+    entered = enter(runtime, 12, "starter", 1.0)
+    ask(runtime, EARLY, "afternoon", at(17))
+    assert work(runtime, clock, pieces).message == "1 made"
+    assert [(one.run_type, one.override_ids) for one in records(runtime)] == [
+        ("live", (entered,)), ("shadow", ()),
+    ]  # fmt: skip
+    # The five has the guard in it and not the star. The pre-tip run goes by it, with nothing of the
+    # user's left to be made without.
+    with batch(runtime.paths):
+        add_lineup_row(runtime.paths, at(19, 8), EARLY, CELTICS, GUARD, "confirmed")
+        add_lineup_row(runtime.paths, at(19, 8), EARLY, CELTICS, STAR, "confirmed", starter=False)
+    clock.time = at(19, 16)
+    ask(runtime, EARLY, "pre_tip", at(19, 15))
+    assert work(runtime, clock, pieces).message == "1 made"
+    assert [(one.run_type, one.override_ids) for one in records(runtime)][2:] == [("live", ())]
+
+
 def test_an_override_of_a_type_no_model_reads_is_in_no_runs_record_and_makes_no_shadow(
     runtime: Runtime,
 ) -> None:
@@ -158,19 +178,12 @@ def test_an_override_of_a_type_no_model_reads_is_in_no_runs_record_and_makes_no_
     in the run, and a shadow of the same run would be scored as if the override had been tried."""
     clock = FakeClock(at(17, 1))
     pieces = StandIns(clock)
-    for kind, value in (("starter", 1.0), ("usage_shift", -15.0)):
-        add_override(
-            runtime.paths,
-            at(9),
-            STAR,
-            value,
-            game_id=EARLY,
-            team_id=CELTICS,
-            kind=kind,
-            expires_at=at(19, 30),
-        )
+    add_override(
+        runtime.paths, at(9), STAR, -15.0, game_id=EARLY, team_id=CELTICS, kind="usage_shift",
+        expires_at=at(19, 30),
+    )  # fmt: skip
     with visit(runtime.paths) as db:
-        assert {one.override_type for one in for_game(db, EARLY, at(17))} == {"starter", "usage_shift"}
+        assert [one.override_type for one in for_game(db, EARLY, at(17))] == ["usage_shift"]
     ask(runtime, EARLY, "afternoon", at(17))
     assert work(runtime, clock, pieces).message == "1 made"
     assert [(record.run_type, record.override_ids) for record in records(runtime)] == [("live", ())]

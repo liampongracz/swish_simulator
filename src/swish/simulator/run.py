@@ -59,11 +59,8 @@ from swish.simulator.record import (
     ACTUAL_ROTATION,
     ANCHOR,
     DRAWN,
-    GAME_STATE,
-    GARBAGE_TIME,
     PLAYERS,
     RECONCILIATION,
-    SHOT_PROFILE,
     STAGE_NAMES,
     RunRecord,
     RunSettings,
@@ -110,17 +107,7 @@ def _blocks_of_a_replay(
         )
     roster, plan = replayed(game.home_team_id, game.away_team_id, actual.stints)
     rates = at_league_rates(league, roster.places)
-    players = (
-        None
-        if PLAYERS in settings.layers_off
-        else players_of(
-            context,
-            roster,
-            state=GAME_STATE not in settings.layers_off,
-            garbage=GARBAGE_TIME not in settings.layers_off,
-            profile=SHOT_PROFILE not in settings.layers_off,
-        )
-    )
+    players = None if PLAYERS in settings.layers_off else players_of(context, roster, settings.layers_off)
     later = (
         stage3_of(context, roster.team_ids, league, settings.layers_off, ids_of(roster))
         if settings.stage == 3 and players is not None

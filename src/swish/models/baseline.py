@@ -75,7 +75,7 @@ from swish.features.player_profile import NO_POSITION, POSITIONS
 from swish.models.conditions import condition_shifts
 from swish.models.entry import entry_chances
 from swish.models.margin import margin_chances
-from swish.models.playing import chances_of_playing
+from swish.models.playing import chances_of_playing, said_to_start
 from swish.models.roster import roster_shifts, roster_weight
 from swish.models.starters import projected_starters, settled_fives
 
@@ -412,6 +412,7 @@ def _worked_minutes(context: Context, *, full_strength: bool, margin: bool) -> t
     # A team that has confirmed its five has settled who starts for it tonight. Where the user has
     # ruled one of them out since, the teammate who takes his place has a starter's ceiling.
     posted = settled_fives(context) if full_strength else {}
+    said = said_to_start(context) if full_strength else {}
     starting = _starts(context, full_strength)
     for (name, player_id), value in manual.items():
         if name == "target" and value.number is not None and player_id not in starting:
@@ -422,7 +423,9 @@ def _worked_minutes(context: Context, *, full_strength: bool, margin: bool) -> t
         if team_id in posted:
             started: float | bool | None = player_id in posted[team_id]
         else:
-            started = role.get(("started_last", player_id)) if five is None else player_id in five
+            last = role.get(("started_last", player_id)) if five is None else player_id in five
+            # The user's word on who starts gives a player a starter's ceiling or a reserve's too.
+            started = said.get(player_id, last)
         of_role = role.get(("starter_high_minutes" if started else "reserve_high_minutes", None))
         highs = (recent.get(("high_minutes", player_id)), of_role, level)
         ceiling = min(max(LEAST_MINUTES, *(high for high in highs if high is not None)), length)

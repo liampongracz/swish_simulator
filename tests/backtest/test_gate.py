@@ -9,12 +9,12 @@ import numpy as np
 import pytest
 
 from swish.backtest.gate import (
-    AGAINST_STAGE_1,
+    AGAINST_BEFORE,
+    BEFORE_CLOSE,
     FAILED,
     INCOMPLETE,
+    NEW_CLOSE,
     PASSED,
-    STAGE_1_CLOSE,
-    STAGE_2_CLOSE,
     Gate,
     GateRows,
     Verdict,
@@ -242,13 +242,13 @@ def test_props_at_the_close_are_scored_against_stage_1_and_the_closing_line() ->
     assert rows.markets["player_double_double"][0] == (DAY, 0.7, 0.3, True)
     # Only the points were priced by both stages.
     gate = gate_of(rows, {})
-    compared = rows.props[AGAINST_STAGE_1].compared()
+    compared = rows.props[AGAINST_BEFORE].compared()
     assert compared is not None and compared.rows == 40
     assert compared.new == pytest.approx(-math.log(0.7)) and compared.old == pytest.approx(-math.log(0.55))
     shown = {verdict.what: verdict for verdict in gate.verdicts}
     assert shown["props: log loss no worse than stage 1"].passed is True
-    assert gate.closing[STAGE_2_CLOSE].old == pytest.approx(math.log(2))
-    assert gate.closing[STAGE_1_CLOSE].difference == pytest.approx(-math.log(0.55) - math.log(2))
+    assert gate.closing[NEW_CLOSE].old == pytest.approx(math.log(2))
+    assert gate.closing[BEFORE_CLOSE].difference == pytest.approx(-math.log(0.55) - math.log(2))
     assert set(gate.weights) == {"player_points", "player_double_double", "h2h", "spreads"}
     assert gate.weights["player_points"].rows == 40 and gate.weights["player_points"].model_loss < math.log(2)
 
@@ -313,6 +313,6 @@ def test_a_thin_close_is_scored_for_stage_2_against_stage_1_and_left_out_of_the_
     closing = [Closing(POINTS, 1, "over", 19.5, 0.35, is_thin=True)]
     add_closing(rows, DAY, closing, Says(0.7), Says(0.55), players, None)
     assert rows.thin == {"player_points": 1} and not rows.markets
-    assert set(rows.props) == {AGAINST_STAGE_1}
+    assert set(rows.props) == {AGAINST_BEFORE}
     gate = gate_of(rows, {})
     assert gate.thin == {"player_points": 1} and not gate.weights and not gate.closing

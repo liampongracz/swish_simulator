@@ -60,6 +60,12 @@ NIGHTS = "nights"
 # The shot profile a defense allows (E4): how much more often the attempts against it are threes,
 # and its twos at the rim, than its five on the floor give.
 SHOT_PROFILE = "shot_profile"
+# The rest of stage 2's features that move a chance and were kept on one season, each switched off by
+# the backward pass of stage 3: crashing the glass (E3), the usage load, spacing and creation of the
+# five on offense (F1 to F3), lineup pace (F8) and the referees (G5).
+CRASHING, LINEUP_PACE, REFEREES = "crashing", "lineup_pace", "referees"
+USAGE_LOAD, SPACING, CREATION = "usage_load", "spacing", "creation"
+FEATURE_SWITCHES = (CRASHING, USAGE_LOAD, SPACING, CREATION, LINEUP_PACE, REFEREES)
 # What stage 3 adds to stage 2, each a layer a stage 3 run can switch off. With all of them off a
 # stage 3 run is stage 2's, number for number. Changes of the five held until the ball is dead:
 HELD_SUBS = "held_subs"
@@ -72,9 +78,10 @@ MATCHUPS, MISMATCH, FAMILIARITY = "matchups", "mismatch", "familiarity"
 STAGE3_LAYERS = (
     HELD_SUBS, FLOW, SECOND_CHANCES, END_OF_PERIOD, PENALTY, LATE_GAME, MATCHUPS, MISMATCH, FAMILIARITY,
 )  # fmt: skip
-# What the backtest switches off one at a time, to see what each does: at stage 2, and at stage 3.
+# What the backtest switches off one at a time, to see what each does: at stage 2, and at stage 3 all
+# of ``SWITCHES``.
 STAGE2_SWITCHES = (RECONCILIATION, ANCHOR, NIGHTS, GAME_STATE, GARBAGE_TIME, SHOT_PROFILE, *EVENTS)
-SWITCHES = (*STAGE2_SWITCHES, *STAGE3_LAYERS)
+SWITCHES = (*STAGE2_SWITCHES, *FEATURE_SWITCHES, *STAGE3_LAYERS)
 LAYERS = (PLAYERS, *SWITCHES)
 
 

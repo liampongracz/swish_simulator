@@ -1221,7 +1221,12 @@ class _Block:
         )
         zone = np.where(heave, _HEAVE_ZONE, zone)
         three = zone >= 3
-        fouled = shot & ~heave & (drawn[:, _U_FOULED] < rates.shooting_foul[offense, who, zone])
+        shooting = rates.shooting_foul[offense, who, zone]
+        if self.later.penalty is not None:
+            left_then = self.horn - self.starts[games]
+            by_clock = penalty.more_shooting(self.later.penalty, self.period, left_then)
+            shooting = laid_out.shifted(shooting, by_clock)
+        fouled = shot & ~heave & (drawn[:, _U_FOULED] < shooting)
         clean, helped = rates.make[offense, who, zone], rates.assisted[offense, who, zone]
         if clock is not None:
             clean = laid_out.shifted(clean, flow.more_makes(*clock, running)[each, zone])
@@ -1374,6 +1379,9 @@ class _Block:
         # A try: its zone, a foul on it, and whether it goes in.
         shot = his & ~turned
         more_fouls = players.more_shooting_fouls[offense]
+        if self.later.penalty is not None:
+            left_then = self.horn - self.starts[games]
+            more_fouls = more_fouls + penalty.more_shooting(self.later.penalty, self.period, left_then)
         more_shots = players.more_shots[offense]
         second = self.later.second
         again = self.began[games] == _OFFENSIVE_REBOUND
