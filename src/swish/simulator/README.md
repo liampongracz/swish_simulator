@@ -47,7 +47,8 @@ Stage 3 (step S6) is built: a run can ask for it, and its seven layers are subst
 ball is dead, how a possession began with the shot clock, second chances, the end of a period, the penalty,
 the late game and who guards whom. The size mismatch and familiarity are named and do nothing, as they
 were dropped. It passed [its gate](../../../docs/decisions/2026-12-22-the-stage-3-gate.md) against
-stage 2 on 2022-23 to 2024-25. Live runs stay at stage 2 until it has been scored on the season held back.
+stage 2 on 2022-23 to 2024-25, and [held up on 2025-26](../../../docs/decisions/2026-12-28-stage-3-on-the-season-held-back.md),
+opened once. Live runs stay at stage 2 until the switch.
 
 The choices made are in [the simulator's shell](../../../docs/decisions/2026-12-11-the-simulators-shell.md),
 [the loop at league rates](../../../docs/decisions/2026-12-11-the-loop-at-league-rates.md),
