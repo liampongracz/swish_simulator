@@ -76,7 +76,7 @@ is evidence. No threshold and no weight is set again on what it shows. Stage 2's
 **2. The freeze.** `config/features.toml`, `config/simulator.toml` and `config/pricer.toml` are committed, and
 nothing in them changes until both runs below are read.
 
-**3. The season held back**, once, after Liam says so.
+**3. The season held back**, once, after the development replay passes. Liam gave the word on 2026-12-27.
 
     swish backtest simulator --stage 3 --from 2025-10-21 --to 2026-04-12 --sims 10000 --pilot 1000 \
         --workers 4 --run afternoon --no-events --holdout
@@ -101,10 +101,13 @@ The development sign-off read three seasons as one. Each of them alone, stage 3 
 - **A season as good as these would pass the total's line about one time in four**, by drawing seasons of dates
   at random from the three: 26% for the total's CRPS, 77% for the fourth quarters' miss and 92% for their CRPS.
 - **So the gate as written would most likely fail a stage 3 that is every bit as good as it was here**, and what
-  2025-26 is held to has to be settled before it is opened. That is Liam's to settle.
+  2025-26 is held to has to be settled before it is opened.
 
-**What was put to Liam**, on 2026-12-27, beside holding it to the gate as written and beside leaving the season
-closed for now:
+## What 2025-26 is held to
+
+Chosen by Liam on 2026-12-27, before the season was opened and before the development replay was in, over
+holding it to the gate as written and over leaving it closed for now. It is opened once, after the development
+replay passes.
 
 - **Better in 95% of the resamples:** close fourth quarters' CRPS, which is what stage 3 was built for and what
   one season can show.
