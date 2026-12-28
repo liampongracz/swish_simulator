@@ -44,8 +44,8 @@ blend is the weight on the model with the lowest log loss.
 - **No game line has a weight.** The plan would add totals if the low end were above zero, and it is -0.14.
 - **The sign-off's table stands in for the plan's own run**, which was the same test on the same games at 500
   simulated games. Fewer games only add noise, which pulls a weight toward zero.
-- **Stage 2's weights came from the pre-tip run and 500 simulated games** (P6), so what moved isn't all stage 3's
-  doing.
+- **Stage 2's weights came from the pre-tip run and 500 simulated games** (P6), so what moved isn't all stage
+  3's doing.
 
 ## A replay at stage 2
 
@@ -102,3 +102,21 @@ The development sign-off read three seasons as one. Each of them alone, stage 3 
   at random from the three: 26% for the total's CRPS, 77% for the fourth quarters' miss and 92% for their CRPS.
 - **So the gate as written would most likely fail a stage 3 that is every bit as good as it was here**, and what
   2025-26 is held to has to be settled before it is opened. That is Liam's to settle.
+
+**What was put to Liam**, on 2026-12-27, beside holding it to the gate as written and beside leaving the season
+closed for now:
+
+- **Better in 95% of the resamples:** close fourth quarters' CRPS, which is what stage 3 was built for and what
+  one season can show.
+- **No worse, as the gate has it,** by more than 1% in 95% of the resamples: the total's CRPS and the close
+  fourth quarters' miss, along with the twenty lines the gate already holds that way.
+- **The players' ranges** within 3 points, as in the gate. **The margin's and the total's** may be outside that
+  by two standard errors of a season's 1,230 games: 44.2% to 55.8% in the middle half, and 74.8% to 85.2% in
+  the middle 80. The margin's middle half was 52.7% on development, so a season of the same model would be over
+  53% nearly as often as not.
+- **The edge test as at stage 2:** the flagged props, as one group, with a closing line value above zero in at
+  least 95% of the resamples of dates.
+
+A stage 3 as good as on development would pass this about nine times in ten. Whatever the season shows is
+recorded here, nothing is set again on it, and a line that fails is Liam's to decide on before stage 3 goes
+live.
