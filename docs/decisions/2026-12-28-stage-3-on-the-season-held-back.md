@@ -82,8 +82,48 @@ nothing in them changes until both runs below are read.
         --workers 4 --run afternoon --no-events --holdout
     swish backtest edges --stage 3 --from 2025-10-21 --to 2026-04-12 --sims 2000 --workers 4 --holdout
 
+The first run's printout isn't read before the second has started.
+
 The plan has the first at 500 simulated games. It is run at 10,000 as the sign-off was and as the design says
 of the season held back: with 500 each stage's draws add noise of their own to a difference of 0.016.
+
+## The development seasons
+
+Run at 0c13b4c: `edges_20261227T211652`, all 2,460 games of 2023-24 and 2024-25 at the three cutoffs, 2,000
+simulated games each. No run failed its checks. **It passes:** the flagged props have a closing line value of
++1.25% (+1.16 to +1.34), above zero in 100% of the resamples.
+
+Stage 2's replay of the same games is beside it. It was made the day before the flag's rule was locked, so
+today's rule is applied to its own blend here, as in the closing line value note.
+
+| Flagged props | Bets | CLV | ROI | Stage 2's bets | CLV | ROI |
+| --- | --- | --- | --- | --- | --- | --- |
+| Both seasons | 32,595 | +1.25% | +3.49% | 31,768 | +1.52% | +4.39% |
+| 2023-24 | 14,852 | +0.78% | +4.34% | 14,511 | +1.11% | +5.18% |
+| 2024-25 | 17,743 | +1.66% | +2.77% | 17,257 | +1.87% | +3.73% |
+| Morning | 6,200 | +0.94% | +2.74% | 5,911 | +1.19% | +4.70% |
+| Afternoon | 9,032 | +0.74% | +3.55% | 8,741 | +0.92% | +3.59% |
+| Pre-tip | 17,363 | +1.62% | +3.73% | 17,116 | +1.92% | +4.70% |
+
+The closing line value is above zero in 100% of the resamples in every row, for both.
+
+- **It is lower than stage 2's, by 0.26 points (0.22 to 0.31), and that is the weights' doing.** With stage 2's
+  weights on both, stage 3 has +1.55% and stage 2 +1.52%. With stage 3's on both, +1.25% and +1.24%.
+- **The profit doesn't say the old weights are better.** Stage 3 made +3.49% with its own weights and about
+  +3.2% with stage 2's. Beside stage 2 it is lower with either, by 0.5 points with stage 3's weights, which
+  could be noise, and by 1.2 (0.4 to 2.1) with stage 2's.
+- **Steals and turnovers are flagged against the close.** Steals have 3,898 flags at -0.60%, for stage 2's 2,830
+  at -0.10%, and turnovers 730 at -0.61%, for 203 at +2.59%. Both had their weights raised, and both made money,
+  +6.1% and +7.2%. The more the model knows that the close doesn't, the less the close can say of its bets, and
+  steals have the most weight of any market. But the live test is read by the close too, so these two are the
+  ones to watch.
+- **The rule was locked on stage 2's replay of these games**, which gives stage 2 a head start here.
+
+Nothing is set again on this, as was set down before the run. Stage 3 wasn't held to beating stage 2, and to go
+back on the weights now would be choosing them on the same games a second time.
+
+The settings are frozen as they are in this commit: `config/features.toml`, `config/simulator.toml` and
+`config/pricer.toml`.
 
 ## What one season can show
 
