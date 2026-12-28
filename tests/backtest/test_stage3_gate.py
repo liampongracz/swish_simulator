@@ -27,13 +27,8 @@ from swish.backtest.fourth_quarter import (
 from swish.backtest.gate import AGAINST_BEFORE, FAILED, INCOMPLETE, GateRows
 from swish.backtest.market import Closing
 from swish.backtest.simulator import Simulated, event_words, gated_on_stage_2, joined
-from swish.backtest.stage3_gate import (
-    STAGE_2_SETTINGS,
-    Stage3Gate,
-    better,
-    stage3_gate_of,
-    stage_2_settings,
-)
+from swish.backtest.stage3_gate import Stage3Gate, better, stage3_gate_of
+from swish.common.settings import load_settings
 from swish.db import visit
 from swish.features import Context
 from swish.pricer.settle import Market
@@ -43,7 +38,7 @@ from swish.simulator.rates import stand_in
 from swish.simulator.record import FEATURE_SWITCHES, FLOW, MATCHUPS, SPACING, STAGE3_LAYERS, SWITCHES
 from swish.simulator.rotation import AWAY, HOME
 from tests.backtest.test_baseline import run
-from tests.helpers import seeded_database
+from tests.helpers import repo_paths, seeded_database
 from tests.simulator.helpers import CONFIG, STAGE_3_VALUES, by_start, season, stage_2_context
 
 DAY = date(2025, 1, 2)
@@ -189,11 +184,22 @@ def test_better_is_lower_in_95_percent_of_the_resamples() -> None:
     assert better(replace(compared, wins=0.95)) and not better(replace(compared, wins=0.949))
 
 
-def test_stage_2_is_played_with_its_own_settings() -> None:
-    moved = CONFIG.model_copy(update={"rate_weight": 0.2, "game_night_spread": 1.0, "base_seed": 7})
-    second = stage_2_settings(moved)
-    assert (second.rate_weight, second.game_night_spread, second.base_seed) == (0.7, 4.85, 7)
-    assert set(STAGE_2_SETTINGS) <= set(type(CONFIG).model_fields)
+def test_stage_2_keeps_what_it_was_signed_off_with(home: Path) -> None:
+    settings = load_settings(repo_paths(home))
+    second = settings.simulator.at_stage(2)
+    assert (second.rate_weight, second.pace_weight, second.team_night_spread) == (0.7, 0.8, 0.0)
+    assert (second.reconcile_points_per_log_odds, second.reconcile_possessions_per_log_odds) == (0.44, 5.0)
+    assert (second.game_pace_spread, second.game_night_spread) == (0.022, 4.85)
+    assert settings.simulator.at_stage(3) == settings.simulator != second
+    # The rest is the run's own, its pilots and its seed among them.
+    moved = settings.simulator.model_copy(update={"rate_weight": 0.2, "base_seed": 7, "reconcile_sims": 40})
+    third = moved.at_stage(2)
+    assert (third.rate_weight, third.base_seed, third.reconcile_sims) == (0.7, 7, 40)
+
+    third_blend, second_blend = settings.pricer.blend, settings.pricer.at_stage(2).blend
+    assert settings.pricer.at_stage(3) == settings.pricer and set(second_blend) == set(third_blend)
+    assert (second_blend["player_points"], second_blend["player_steals"]) == (0.16, 0.30)
+    assert (third_blend["player_points"], third_blend["player_steals"]) == (0.13, 0.34)
 
 
 def test_a_game_is_collected_with_stage_3_in_the_new_ones_place(games: Simulations) -> None:

@@ -62,7 +62,6 @@ from swish.backtest.fourth_quarter import Fourth, add_fourth, fourth_of, join_fo
 from swish.backtest.gate import GateRows, add_closing, add_game, learn, real_lines
 from swish.backtest.market import Closing, closing_markets
 from swish.backtest.scoring import crps, in_middle, placed
-from swish.backtest.stage3_gate import stage_2_settings
 from swish.backtest.walk import HOLDOUT_SEASON, cutoff_of
 from swish.common import PricerSettings, SimulatorSettings, SwishError
 from swish.features import Context, Registry, context_from
@@ -969,7 +968,7 @@ def walk_simulator(
                             simulate(
                                 context,
                                 RunSettings(stage=2, sims=sims, run_type=BACKTEST),
-                                stage_2_settings(config),
+                                config.at_stage(2),
                                 league=leagues[season - 1],
                             ).simulations
                             if stage == 3

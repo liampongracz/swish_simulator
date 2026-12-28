@@ -683,6 +683,21 @@ def test_a_run_is_set_beside_the_snapshots_that_decide_its_flags_with_nothing_wr
     ] == [(row[0], row[1], row[2], row[3], row[4], row[10]) for row in stored]
 
 
+def test_a_run_is_blended_by_the_weights_of_the_stage_it_was_made_at(tmp_path: Path) -> None:
+    # So a stage 2 run that is priced again after live runs have moved to stage 3 keeps its own.
+    paths = seeded_database(tmp_path)
+    sims = played(400)
+    made_at_2 = setup(paths, sims, record_of(sims, run_type="backtest"))
+    config = MODEL_ALONE.model_copy(update={"blend_stage_2": dict.fromkeys(MARKETS, 0.0)})
+    with visit(paths) as db:
+        for record, weight in ((made_at_2, 0.0), (replace(made_at_2, stage="possession"), 1.0)):
+            edges = price_reference(db, config, sims, record).edges
+            assert edges and {
+                edge.blend_prob == pytest.approx(edge.model_prob if weight else edge.market_prob)
+                for edge in edges
+            } == {True}
+
+
 def test_a_pre_tip_run_is_set_beside_the_pull_made_for_its_cutoff_and_held_without_starters(
     tmp_path: Path,
 ) -> None:

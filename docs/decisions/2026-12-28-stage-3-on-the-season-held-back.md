@@ -54,9 +54,10 @@ played stage 2 on them. `swish backtest edges --stage 2` plays stage 2 with the 
 with, as the gate does. Its blend weights are still the file's, so the replay the flag's rule was locked on is
 repeated by checking out its own commit and not from here.
 
-A live run at stage 2 has no such guard. The live copy stays at the commit it is pinned to until stage 3 takes
-over: deployed from here before that, it would play stage 2 with stage 3's settings and flag on stage 3's
-weights.
+A live run at stage 2 had no such guard when this was written: deployed from here, the live copy would have played
+stage 2 with stage 3's settings and flagged on stage 3's weights. Since
+[the way back to stage 2](2026-12-28-the-way-back-to-stage-2.md) every stage 2 run has its own of both, a replay
+too.
 
 ## The runs
 
@@ -232,6 +233,5 @@ the deploy.
 
 **The way back isn't the earlier tag.** The plan has a bad switch undone by deploying the commit live is pinned
 to. That can't be done once 0026 is applied: [a rollback can't cross a migration](../deploying.md), and the
-pinned commit is from before it. So the way back is a commit on main that puts stage 2 back, with the settings
-it was signed off with and its blend weights, and it is to be written and tested before the switch and not
-after a bad morning.
+pinned commit is from before it. So the way back is a commit on main that puts stage 2 back, written and tested
+before the switch and not after a bad morning: [the way back to stage 2](2026-12-28-the-way-back-to-stage-2.md).

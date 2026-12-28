@@ -265,6 +265,7 @@ class _Run:
     game_id: str
     label: str
     run_id: str
+    stage: int
     n_sims: int
     feature_set_id: str
     stale: bool
@@ -316,6 +317,7 @@ def _read_day(
                     game_id=game_id,
                     label=label,
                     run_id=run_id,
+                    stage=run.stage_number,
                     n_sims=run.n_sims,
                     feature_set_id=run.feature_set_id,
                     stale=stale,
@@ -388,7 +390,7 @@ def score_day(
         made: list[Bet] = []
         for *edge, is_thin, is_one_sided in edges:
             bet = bet_of(
-                day, run.game_id, run.label, _edge(edge), config,
+                day, run.game_id, run.label, _edge(edge), config.at_stage(run.stage),
                 is_thin=bool(is_thin), is_one_sided=bool(is_one_sided),
                 starters_unconfirmed=run.starters_unconfirmed, stale=run.stale,
             )  # fmt: skip

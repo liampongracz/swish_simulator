@@ -100,8 +100,7 @@ moved_line = 1.0
 # sign-off, at 10,000 simulated games, for the prop markets whose model weight was clearly above zero
 # but the triple-double, which has too few lines
 # (docs/decisions/2026-12-28-stage-3-on-the-season-held-back.md). The alternate lines have none: the
-# test reads only the standard line. Stage 2's own are in docs/decisions/2026-12-16-the-pricer.md, and
-# the live copy flags on those until stage 3 takes over.
+# test reads only the standard line. A run made at stage 2 is priced with [blend_stage_2] below.
 [blend]
 player_assists = 0.18
 player_blocks = 0.24
@@ -116,3 +115,21 @@ player_rebounds_assists = 0.16
 player_steals = 0.34
 player_threes = 0.14
 player_turnovers = 0.25
+
+# Stage 2's own weights, which build step P6 fitted on the same two seasons at 500 simulated games
+# (docs/decisions/2026-12-16-the-pricer.md) and its flags were confirmed with. A run is priced by the stage
+# it was made at, so a stored stage 2 run keeps these after live runs have moved to stage 3.
+[blend_stage_2]
+player_assists = 0.18
+player_blocks = 0.21
+player_blocks_steals = 0.23
+player_double_double = 0.20
+player_points = 0.16
+player_points_assists = 0.14
+player_points_rebounds = 0.14
+player_points_rebounds_assists = 0.10
+player_rebounds = 0.19
+player_rebounds_assists = 0.16
+player_steals = 0.30
+player_threes = 0.15
+player_turnovers = 0.18

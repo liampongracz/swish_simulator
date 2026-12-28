@@ -42,10 +42,8 @@ roster_scenarios = 64
 # is a rule of the game and is played either way.
 foul_trouble_from = 5
 
-# From here on the settings are stage 3's since its calibration, and a run at stage 2 reads them too. Stage
-# 2 was signed off with a rate_weight of 0.7, 5.0 possessions for each log odds and a game's night of 4.85,
-# which the stage 3 gate plays it with. So the live copy stays at the commit it is pinned to until
-# stage 3 takes over: deployed from here before that, it would play stage 2 with stage 3's numbers.
+# From here on the settings are stage 3's since its calibration. Where stage 2 was signed off with others,
+# they are in [stage_2] at the end, and a run at stage 2 is played with those.
 
 # The reconciliation (S5, step 2.7). A stage 2 run first plays a pilot of this many games, which say
 # what the run's own scoring rates and pace are (the bottom-up figures), and moves each team's makes
@@ -115,3 +113,16 @@ game_night_spread = 5.25
 # docs/decisions/2026-12-14-the-players-anchor.md.
 usage_night_spread = 0.25
 rebounding_night_spread = 0.25
+
+# What stage 2 is played with in place of the numbers above: what it was signed off with on 2022-25 and
+# has run live with since 2026-12-21 (docs/decisions/2026-12-15-the-end-of-stage-2.md). The stage 3
+# gate plays stage 2 with them, and so does a live run while config/jobs.toml says stage 2, so going back
+# to stage 2 is a matter of that one setting. They aren't tuned any more.
+[stage_2]
+rate_weight = 0.7
+pace_weight = 0.8
+reconcile_points_per_log_odds = 0.44
+reconcile_possessions_per_log_odds = 5.0
+team_night_spread = 0.0
+game_pace_spread = 0.022
+game_night_spread = 4.85

@@ -76,6 +76,8 @@ class StandIns:
         self.simulated: list[tuple[str, datetime, str | None]] = []
         # What each run was given: its context and how it was asked for.
         self.given: list[tuple[Context, RunSettings]] = []
+        # The simulator's settings each run was played with.
+        self.played_with: list[SimulatorSettings] = []
         # Games whose features can't be built, and games whose runs fail the run checks.
         self.unbuildable: set[str] = set()
         self.failing: set[str] = set()
@@ -193,6 +195,7 @@ class StandIns:
         game_id = context.game.game_id
         seed = 1 if settings.seed is None else settings.seed
         self.given.append((context, settings))
+        self.played_with.append(config)
         self.simulated.append((game_id, context.cutoff, settings.cutoff_label))
         self.clock.advance(self.seconds)
         record = RunRecord(
