@@ -114,12 +114,15 @@ REPLACE_NEWS_BEFORE = """
 """
 
 # The request the run lane takes next: a what-if run first, since someone is waiting for it, then
-# the scored runs by when each should start, then the news runs with the earliest tip first.
+# the scored runs by when each should start, then the news runs with the earliest tip first. Given as
+# well are the games to leave waiting, and the moment a news run's game must tip before, or none.
 NEXT_REQUEST = f"""
     {_REQUESTS}
     FROM ops.run_requests AS requests
     LEFT JOIN core.games AS games ON games.game_id = requests.game_id
     WHERE requests.status = 'waiting' AND requests.due_at <= ?
+      AND NOT list_contains(?::VARCHAR[], requests.game_id)
+      AND (requests.kind <> 'news' OR coalesce(games.tip_at < ?::TIMESTAMPTZ, true))
     ORDER BY
         CASE requests.kind WHEN 'what_if' THEN 0 WHEN 'news' THEN 2 ELSE 1 END,
         CASE WHEN requests.kind = 'news' THEN games.tip_at ELSE requests.due_at END NULLS LAST,

@@ -48,8 +48,9 @@ awake_after_last_pull_minutes = 10
 #                             backup is older than this
 #   pulse_from                on a game day the fetch lane signals healthchecks.io from this Eastern
 #   pulse_every_minutes       time to the last tip, this often
-#   queue_wait_minutes        a projection run still waiting this long after it was due to start is
-#                             a problem: the run lane is stopped, or slower than the queue fills
+#   scored_wait_minutes       a scored projection run still waiting this long after it was due to
+#   queue_wait_minutes        start is a problem, and so is a news run still waiting this long: the
+#                             run lane is stopped, or slower than the queue fills
 [alerts]
 quiet_from = "23:00"
 quiet_until = "07:30"
@@ -63,7 +64,8 @@ min_free_gb = 20
 backup_old_hours = 36
 pulse_from = "09:00"
 pulse_every_minutes = 5
-queue_wait_minutes = 10
+scored_wait_minutes = 5
+queue_wait_minutes = 15
 
 # The weekly tidy step.
 #
@@ -93,13 +95,19 @@ keep_news_days = 2
 #   late_after_minutes     a scored run not started this long after its cutoff is missed: it is left
 #                          out of live scoring, and a news run is made in its place
 #   stop_after_seconds     the projection job takes no new request once it has worked this long, so
-#                          the run it is on ends before the run lane's time limit
+#                          the runs it is on end before the run lane's time limit
+#   games_at_once          the projection job plays this many games at once, each in a process of its
+#                          own on a core of its own. 1 plays them one after the other
+#   stand_by_seconds       around a scored cutoff, a projection job with nothing to do waits this long
+#                          for the cutoff's runs to be asked for, and ends before cron's next start
 [runs]
 stage = 2
 news_days = 2
 start_within_minutes = 5
 late_after_minutes = 15
 stop_after_seconds = 900
+games_at_once = 4
+stand_by_seconds = 50
 
 # The rules every daily job shares.
 #
@@ -204,7 +212,7 @@ command = ["morning-message", "{date}"]
 # The run lane.
 
 # Works through the run queue: builds each waiting game's features, simulates it with the database
-# closed, keeps the run and prices it. A news run of a game that hasn't changed since its last run is
+# closed, keeps the run and prices it, with several games simulated at once. A news run of a game that hasn't changed since its last run is
 # skipped. It takes requests until none waits or the time under [runs] is up, and the next minute's
 # start goes on from there.
 [jobs.projection_runs]

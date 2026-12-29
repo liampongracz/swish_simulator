@@ -285,8 +285,8 @@ def morning_chain(runtime: Runtime, day: date, now: datetime) -> Item:
 
 def run_queue(runtime: Runtime, day: date, now: datetime) -> Item:
     """Yesterday's run queue: how the scored runs and the news runs ended, which are still open, and
-    the longest a run waited to start after it was due. What-if runs are counted apart and judged by
-    nobody here: a person asked for each and saw how it ended."""
+    the longest a run of each kind waited to start after it was due. What-if runs are counted apart
+    and judged by nobody here: a person asked for each and saw how it ended."""
     yesterday = day - timedelta(days=1)
     if not runtime.paths.database_file.exists():
         return Item("runs", "ok", {"day": str(yesterday)})
@@ -295,18 +295,18 @@ def run_queue(runtime: Runtime, day: date, now: datetime) -> Item:
     with visit(runtime.paths) as db:
         found = db.execute(queries.REQUESTS_OF_DAY, [start, end]).fetchall()
     families: dict[str, Counter[str]] = {"scored": Counter(), "news": Counter(), "what_if": Counter()}
-    longest = 0.0
+    longest = {"scored": 0.0, "news": 0.0, "what_if": 0.0}
     for family, status, count, waited in found:
         families[str(family)][str(status)] += int(count)
-        if family != "what_if":
-            longest = max(longest, float(waited or 0.0))
+        longest[str(family)] = max(longest[str(family)], float(waited or 0.0))
     scored, news = families["scored"], families["news"]
     value = {
         "day": str(yesterday),
         "scored": dict(scored),
         "news": dict(news),
         "what_if": dict(families["what_if"]),
-        "longest_wait_seconds": round(longest),
+        "longest_wait_seconds": round(max(longest["scored"], longest["news"])),
+        "longest_scored_wait_seconds": round(longest["scored"]),
     }
     wrong = []
     if scored[queue.MISSED]:
@@ -324,9 +324,10 @@ def run_queue(runtime: Runtime, day: date, now: datetime) -> Item:
     open_now = sum(family[status] for family in (scored, news) for status in (queue.WAITING, queue.RUNNING))
     if open_now:
         notes.append(f"{_many(open_now, 'run')} {'is' if open_now == 1 else 'are'} still waiting or running")
-    limit = runtime.settings.jobs.alerts.queue_wait_minutes
-    if longest > limit * 60:
-        notes.append(f"a run waited {longest / 60:.0f} minutes to start")
+    alerts = runtime.settings.jobs.alerts
+    for family, limit in (("scored", alerts.scored_wait_minutes), ("news", alerts.queue_wait_minutes)):
+        if longest[family] > limit * 60:
+            notes.append(f"a {family} run waited {longest[family] / 60:.0f} minutes to start")
     if notes:
         return Item("runs", "warn", value, f"Yesterday {' and '.join(notes)}.")
     return Item("runs", "ok", value)

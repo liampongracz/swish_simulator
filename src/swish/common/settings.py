@@ -410,8 +410,10 @@ class AlertSettings(SettingsModel):
     # The game-day pulse to healthchecks.io: from this Eastern time to the last tip, this often.
     pulse_from: Annotated[str, Field(pattern=_CLOCK_TIME)] = "09:00"
     pulse_every_minutes: Annotated[int, Field(ge=1, le=60)] = 5
-    # A run request that has waited this long past its time is a problem.
-    queue_wait_minutes: Annotated[int, Field(ge=1, le=240)] = 10
+    # A news run's request that has waited this long past its time is a problem, and a scored run's
+    # that has waited this long.
+    queue_wait_minutes: Annotated[int, Field(ge=1, le=240)] = 15
+    scored_wait_minutes: Annotated[int, Field(ge=1, le=240)] = 5
 
 
 class TidySettings(SettingsModel):
@@ -448,6 +450,12 @@ class RunsSettings(SettingsModel):
     # The projection job takes no new request once it has worked this long, so that the run it is on
     # ends before its lane's time limit. The next minute's start takes up what is left.
     stop_after_seconds: Annotated[int, Field(ge=1, le=86400)] = 900
+    # The projection job plays this many games at once, each in a process of its own. With 1 it plays
+    # them itself, one after the other.
+    games_at_once: Annotated[int, Field(ge=1, le=16)] = 1
+    # Around a scored cutoff a projection job with nothing to do waits this long for the cutoff's runs
+    # to be asked for. Cron would start the next one only at the next minute.
+    stand_by_seconds: Annotated[int, Field(ge=0, le=300)] = 0
 
 
 class JobsSettings(SettingsModel):
