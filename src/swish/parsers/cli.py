@@ -49,6 +49,12 @@ app = typer.Typer(
 NAMED = 20
 
 
+# What `swish parse status` calls a file a parser has to read, and one that was read and is left alone
+# until a schedule has been loaded, since it lists a game the last one lacked.
+_TO_READ = "to read"
+_WAITS = "waiting for the schedule"
+
+
 def new_now() -> datetime:
     """The time written on the rows a command loads. The tests put a fixed time here."""
     return SystemClock().now()
@@ -1119,9 +1125,9 @@ def status_command(context: typer.Context) -> None:
     """Show how far the parsers have got: the files each one has read or still has to read, and what
     the tables hold. Nothing is changed."""
     runtime: Runtime = context.obj
-    versions = runtime.settings.parsers.versions
+    versions, now = runtime.settings.parsers.versions, new_now()
     with visit(runtime.paths) as db:
-        files = db.execute(queries.FILE_COUNTS).fetchall()
+        files = db.execute(queries.FILE_STANDING, [worklist.waits_since(now), now]).fetchall()
         games = db.execute(queries.GAME_COUNTS).fetchall()
         [(players, with_birth_date, with_wingspan)] = db.execute(queries.PLAYER_COUNTS).fetchall()
         [(seasons, season_rows)] = db.execute(queries.PLAYER_SEASON_COUNTS).fetchall()
@@ -1141,19 +1147,22 @@ def status_command(context: typer.Context) -> None:
 
     counts: dict[str, Counter[str]] = {name: Counter() for name in dict.fromkeys(PARSERS.values())}
     no_parser = 0
-    for source, endpoint, status, parser, version, count in files:
+    for source, endpoint, status, parser, version, waits, count, _ in files:
         name = PARSERS.get((source, endpoint))
         if name is None:
             no_parser += count if status == worklist.PENDING else 0
             continue
-        behind = parser == name and (version or 0) < getattr(versions, name)
-        counts[name]["to read" if status == worklist.PENDING or behind else status] += count
+        if worklist.is_due(status, waits, parser, version, name, getattr(versions, name)):
+            status = _TO_READ
+        elif waits:
+            status = _WAITS
+        counts[name][status] += count
     typer.echo("Files:")
     width = max(len(name) for name in counts) + 1
     for name, found in counts.items():
         listed = ", ".join(
             f"{found[word]:,} {word}"
-            for word in ("to read", worklist.PARSED, worklist.SKIPPED, worklist.FAILED)
+            for word in (_TO_READ, _WAITS, worklist.PARSED, worklist.SKIPPED, worklist.FAILED)
             if found[word]
         )
         typer.echo(f"  {name:<{width}} {listed or 'none in the archive'}")

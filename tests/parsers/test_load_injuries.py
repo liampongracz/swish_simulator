@@ -80,7 +80,7 @@ def team(paths: Paths, name: str) -> int:
     return team_id
 
 
-def schedule(paths: Paths, matchup: str, game_id: str, day: date) -> None:
+def schedule(paths: Paths, matchup: str, game_id: str, day: date, loaded_at: datetime = NOW) -> None:
     """Put a game into core.games, as the schedule parser would."""
     away, home = (team(paths, code) for code in matchup.split("@"))
     row: dict[str, Any] = {
@@ -97,17 +97,17 @@ def schedule(paths: Paths, matchup: str, game_id: str, day: date) -> None:
         "source": "nba_live",
         "source_file_id": 0,
         "parser_version": 1,
-        "loaded_at": NOW,
+        "loaded_at": loaded_at,
     }
     marks = ", ".join("?" * len(row))
     with visit(paths) as db:
         db.execute(f"INSERT INTO core.games ({', '.join(row)}) VALUES ({marks})", list(row.values()))
 
 
-def schedule_all(paths: Paths, but: str | None = None) -> None:
+def schedule_all(paths: Paths, but: str | None = None, loaded_at: datetime = NOW) -> None:
     for matchup, (game_id, day) in GAMES.items():
         if matchup != but:
-            schedule(paths, matchup, game_id, day)
+            schedule(paths, matchup, game_id, day, loaded_at)
 
 
 def save_report(paths: Paths, clock: FakeClock, name: str = REPORT_2026, content: bytes | None = None) -> int:
@@ -194,22 +194,31 @@ def test_rows_of_a_game_that_isnt_on_the_schedule_are_left_out_and_the_file_says
 
 def test_a_report_with_a_game_that_may_still_be_put_on_the_schedule_is_read_again(home: Path) -> None:
     paths = database(home)
-    schedule_all(paths, but="SAS@MIN")
-    file_id = save_report(paths, FakeClock(FETCHED))
-    # The evening of 7 May: the game of 8 May is tomorrow's.
+    # The evening of 7 May: the game of 8 May is tomorrow's, and the schedule is this morning's.
     that_evening = datetime(2026, 5, 7, 18, 30, tzinfo=EASTERN)
+    an_hour = timedelta(hours=1)
+    schedule_all(paths, but="SAS@MIN", loaded_at=that_evening - 12 * an_hour)
+    file_id = save_report(paths, FakeClock(that_evening))
 
     report = load_injury_reports(paths, 1, that_evening)
     assert (report.loaded, report.rows, len(report.waiting)) == (1, 12, 1)
     note = "Left out, not on the schedule: 2026-05-08 SAS@MIN (4 rows)."
     assert statuses(paths)[file_id] == ("pending", "injury_reports", 1, note)
 
-    # Still not there on the day of the game, though a schedule was loaded.
-    report = load_injury_reports(paths, 1, that_evening + timedelta(days=1))
-    assert (report.rows, len(report.waiting)) == (12, 1)
+    # No schedule has been loaded since, so the report isn't read.
+    assert load_injury_reports(paths, 1, that_evening + an_hour).files == 0
 
-    schedule(paths, "SAS@MIN", *GAMES["SAS@MIN"])
-    report = load_injury_reports(paths, 1, that_evening + timedelta(days=1))
+    # The next morning's schedule doesn't have the game either. The report is read again, and still waits.
+    next_morning = that_evening + 12 * an_hour
+    rows(paths, "UPDATE core.games SET loaded_at = ? RETURNING game_id", next_morning)
+    report = load_injury_reports(paths, 1, next_morning + an_hour)
+    assert (report.rows, len(report.waiting)) == (12, 1)
+    assert statuses(paths)[file_id][0] == "pending"
+    assert load_injury_reports(paths, 1, next_morning + 2 * an_hour).files == 0
+
+    # The one after that has it.
+    schedule(paths, "SAS@MIN", *GAMES["SAS@MIN"], loaded_at=next_morning + 3 * an_hour)
+    report = load_injury_reports(paths, 1, next_morning + 4 * an_hour)
     assert (report.rows, report.waiting, report.left_out) == (16, [], {})
     assert len(loaded(paths)) == 16
     assert statuses(paths)[file_id] == ("parsed", "injury_reports", 1, None)
@@ -217,13 +226,19 @@ def test_a_report_with_a_game_that_may_still_be_put_on_the_schedule_is_read_agai
 
 def test_once_the_day_has_passed_a_game_that_never_came_is_left_out_for_good(home: Path) -> None:
     paths = database(home)
-    schedule_all(paths, but="SAS@MIN")
-    file_id = save_report(paths, FakeClock(FETCHED))
+    # The game is on the report for 8 May, and that morning's schedule doesn't have it.
+    schedule_all(paths, but="SAS@MIN", loaded_at=datetime(2026, 5, 8, 6, 0, tzinfo=EASTERN))
+    file_id = save_report(paths, FakeClock(datetime(2026, 5, 7, 18, 30, tzinfo=EASTERN)))
     load_injury_reports(paths, 1, datetime(2026, 5, 8, 23, 0, tzinfo=EASTERN))
     assert statuses(paths)[file_id][0] == "pending"
-    report = load_injury_reports(paths, 1, datetime(2026, 5, 9, 0, 30, tzinfo=EASTERN))
-    assert not report.waiting
-    assert statuses(paths)[file_id][0] == "parsed"
+
+    # The next morning's doesn't either, and the day has passed.
+    morning = datetime(2026, 5, 9, 6, 0, tzinfo=EASTERN)
+    rows(paths, "UPDATE core.games SET loaded_at = ? RETURNING game_id", morning)
+    report = load_injury_reports(paths, 1, morning + timedelta(minutes=5))
+    assert (report.files, report.waiting) == (1, [])
+    note = "Left out, not on the schedule: 2026-05-08 SAS@MIN (4 rows)."
+    assert statuses(paths)[file_id] == ("parsed", "injury_reports", 1, note)
     assert load_injury_reports(paths, 1, NOW).files == 0
 
 

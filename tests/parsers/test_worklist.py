@@ -6,8 +6,10 @@ from pathlib import Path
 import pytest
 
 from swish.archive import ArchiveError
+from swish.common import ParserVersions
 from swish.db import transaction, visit
 from swish.parsers import worklist
+from swish.parsers.standing import standing
 from swish.parsers.worklist import ListedFile, Record
 from tests.helpers import FakeClock
 from tests.parsers.helpers import NOW, SPURS_ROCKETS, database, rows, save, schedule_game, statuses
@@ -77,6 +79,36 @@ def test_a_file_that_waits_for_the_schedule_is_due_once_one_is_loaded_or_it_has_
     assert due(AT + 2 * minute, version=2) and due(None)
     rows(paths, "UPDATE core.games SET loaded_at = ? RETURNING game_id", AT + 3 * minute)
     assert due(AT + 4 * minute)
+
+
+def test_where_the_parsers_stand_leaves_out_a_file_that_waits_until_it_has_waited_long_enough(
+    home: Path,
+) -> None:
+    paths = database(home)
+    schedule_game(paths, SPURS_ROCKETS, loaded_at=AT)
+    save(paths, FakeClock(AT), "odds", b"{}", source="odds_api", season="2026-27")
+    versions = ParserVersions(odds=3)
+    hours = timedelta(hours=1)
+
+    def files_waiting(now: datetime, versions: ParserVersions = versions) -> dict[str, int]:
+        """The files the health summary would say were passed over."""
+        return standing(paths, versions, now).waiting
+
+    # Nothing has read it for two hours, so it was passed over.
+    assert files_waiting(AT + 2 * hours) == {"odds": 1}
+    with visit(paths) as db, transaction(db):
+        (file,) = worklist.listed(db, [("odds_api", "odds")])
+        worklist.mark(db, [worklist.waiting(file, "Left out.")], "odds", 3, AT + 2 * hours)
+
+    # Read, and left waiting for the schedule: nothing is wrong, for as long as it may wait.
+    assert files_waiting(AT + 3 * hours) == {}
+    assert files_waiting(AT + worklist.WAIT_FOR) == {}
+    # After that it should have been read a last time and marked.
+    assert files_waiting(AT + worklist.WAIT_FOR + hours) == {"odds": 1}
+    # A higher version of the parser has to read it at once, and so does anybody after a new schedule.
+    assert files_waiting(AT + 3 * hours, ParserVersions(odds=4)) == {"odds": 1}
+    rows(paths, "UPDATE core.games SET loaded_at = ? RETURNING game_id", AT + 3 * hours)
+    assert files_waiting(AT + 4 * hours) == {"odds": 1}
 
 
 def test_the_list_holds_the_kinds_asked_for_oldest_first_and_marks_are_written_back(home: Path) -> None:

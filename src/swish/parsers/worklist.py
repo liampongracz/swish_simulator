@@ -41,6 +41,17 @@ WAIT_AHEAD = timedelta(days=14)
 WAIT_FOR = timedelta(hours=48)
 
 
+def is_due(
+    status: str, waits: bool, read_by: str | None, read_version: int | None, parser: str, version: int
+) -> bool:
+    """Whether ``parser``, at ``version``, still has to read a file of this status, last read by
+    ``read_by`` at ``read_version``. One that waits for the schedule isn't due, unless the version has
+    gone up since it was read."""
+    if status == PENDING and not waits:
+        return True
+    return read_by == parser and (read_version or 0) < version
+
+
 @dataclass(frozen=True)
 class ListedFile:
     """One archive file, as the manifest lists it."""
@@ -71,9 +82,7 @@ class ListedFile:
 
     def is_due(self, parser: str, version: int) -> bool:
         """Whether the parser still has to read the file."""
-        if self.status == PENDING and not self.waits:
-            return True
-        return self.parser == parser and (self.parser_version or 0) < version
+        return is_due(self.status, self.waits, self.parser, self.parser_version, parser, version)
 
     def is_good(self, parser: str, version: int) -> bool:
         """Whether the file can be read: a collector kept it, and this version of the parser hasn't

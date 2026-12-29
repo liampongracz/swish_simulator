@@ -114,10 +114,11 @@ RESET_MARKS = """
     WHERE parser IS NOT NULL
 """
 
-# The same counts, with how many of each were fetched before a moment.
+# How many files stand where, by kind: their status, the parser that read them last and its version,
+# whether they wait for the schedule, and how many of them were fetched before a moment.
 FILE_STANDING = f"""
-    SELECT source, endpoint, parse_status, parser, parser_version, count(*),
-           count(*) FILTER (WHERE fetched_at < ? AND NOT {_WAITS})
+    SELECT source, endpoint, parse_status, parser, parser_version, {_WAITS} AS waits, count(*),
+           count(*) FILTER (WHERE fetched_at < ?)
     FROM ops.source_files
     GROUP BY ALL
     ORDER BY ALL
@@ -161,13 +162,6 @@ NOT_TRIED_BEFORE = """
 """
 
 ANY_GAME = "SELECT count(*) FROM (SELECT 1 FROM core.games LIMIT 1)"
-
-FILE_COUNTS = """
-    SELECT source, endpoint, parse_status, parser, parser_version, count(*)
-    FROM ops.source_files
-    GROUP BY ALL
-    ORDER BY ALL
-"""
 
 # The seed tables.
 

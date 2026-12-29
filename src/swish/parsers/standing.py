@@ -98,7 +98,7 @@ def standing(paths: Paths, versions: ParserVersions, now: datetime) -> Standing:
     """Read where the parsers stand from the manifest, the log of game loads and the list of names."""
     since = now - LATELY
     with visit(paths) as db:
-        files = db.execute(queries.FILE_STANDING, [now - WAITING, worklist.waits_since(now)]).fetchall()
+        files = db.execute(queries.FILE_STANDING, [worklist.waits_since(now), now - WAITING]).fetchall()
         held = db.execute(queries.HELD_SINCE, [since]).fetchall()
         [(loaded,)] = db.execute(queries.LOADED_SINCE, [since]).fetchall()
         [(not_tried,)] = db.execute(queries.NOT_TRIED_BEFORE, [since.date()]).fetchall()
@@ -106,12 +106,11 @@ def standing(paths: Paths, versions: ParserVersions, now: datetime) -> Standing:
 
     waiting: dict[str, int] = {}
     failed: dict[str, int] = {}
-    for source, endpoint, status, parser, version, count, older in files:
+    for source, endpoint, status, parser, version, waits, count, older in files:
         name = PARSERS.get((source, endpoint))
         if name is None:
             continue
-        behind = parser == name and (version or 0) < getattr(versions, name)
-        if status == worklist.PENDING or behind:
+        if worklist.is_due(status, waits, parser, version, name, getattr(versions, name)):
             waiting[name] = waiting.get(name, 0) + older
         elif status == worklist.FAILED:
             failed[name] = failed.get(name, 0) + count
