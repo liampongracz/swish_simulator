@@ -80,7 +80,8 @@ class HeldGame:
 class Standing:
     """Where the parsers stand at one moment."""
 
-    # By parser: the files still to read that were fetched more than ``WAITING`` ago.
+    # By parser: the files still to read that were fetched more than ``WAITING`` ago. One that was read
+    # and waits for the schedule isn't among them.
     waiting: dict[str, int]
     # By parser: every file the parser's current version couldn't read.
     failed: dict[str, int]
@@ -97,7 +98,7 @@ def standing(paths: Paths, versions: ParserVersions, now: datetime) -> Standing:
     """Read where the parsers stand from the manifest, the log of game loads and the list of names."""
     since = now - LATELY
     with visit(paths) as db:
-        files = db.execute(queries.FILE_STANDING, [now - WAITING]).fetchall()
+        files = db.execute(queries.FILE_STANDING, [worklist.waits_since(now), now - WAITING]).fetchall()
         held = db.execute(queries.HELD_SINCE, [since]).fetchall()
         [(loaded,)] = db.execute(queries.LOADED_SINCE, [since]).fetchall()
         [(not_tried,)] = db.execute(queries.NOT_TRIED_BEFORE, [since.date()]).fetchall()
@@ -105,12 +106,11 @@ def standing(paths: Paths, versions: ParserVersions, now: datetime) -> Standing:
 
     waiting: dict[str, int] = {}
     failed: dict[str, int] = {}
-    for source, endpoint, status, parser, version, count, older in files:
+    for source, endpoint, status, parser, version, waits, count, older in files:
         name = PARSERS.get((source, endpoint))
         if name is None:
             continue
-        behind = parser == name and (version or 0) < getattr(versions, name)
-        if status == worklist.PENDING or behind:
+        if worklist.is_due(status, waits, parser, version, name, getattr(versions, name)):
             waiting[name] = waiting.get(name, 0) + older
         elif status == worklist.FAILED:
             failed[name] = failed.get(name, 0) + count

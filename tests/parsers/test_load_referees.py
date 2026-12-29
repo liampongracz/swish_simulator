@@ -52,7 +52,7 @@ def game_id(place: int) -> str:
     return f"00226003{place:02d}"
 
 
-def schedule(paths: Paths, matchup: str, new_id: str, day: date = DAY) -> None:
+def schedule(paths: Paths, matchup: str, new_id: str, day: date = DAY, loaded_at: datetime = NOW) -> None:
     """Put a game into core.games, as the schedule parser would."""
     names = team_names(paths)
     away, home = (names.team_id("nba_officials", name) for name in matchup.split(" @ "))
@@ -71,7 +71,7 @@ def schedule(paths: Paths, matchup: str, new_id: str, day: date = DAY) -> None:
         "source": "nba_live",
         "source_file_id": 0,
         "parser_version": 1,
-        "loaded_at": NOW,
+        "loaded_at": loaded_at,
     }
     marks = ", ".join("?" * len(row))
     with visit(paths) as db:
@@ -204,8 +204,13 @@ def test_on_the_day_itself_a_page_with_a_game_that_isnt_on_the_schedule_is_read_
     assert (report.rows, len(report.waiting)) == (30, 1)
     assert statuses(paths)[file_id][0] == "pending"
 
-    schedule(paths, "Toronto @ San Antonio", game_id(10))
-    report = load_referees(paths, 1, that_morning)
+    # A minute later nothing has changed, and the page isn't read.
+    a_minute = timedelta(minutes=1)
+    assert load_referees(paths, 1, that_morning + a_minute).pages == 0
+    assert len(loaded(paths)) == 30
+
+    schedule(paths, "Toronto @ San Antonio", game_id(10), loaded_at=that_morning + 2 * a_minute)
+    report = load_referees(paths, 1, that_morning + 3 * a_minute)
     assert (report.rows, report.waiting) == (33, [])
     assert len(loaded(paths)) == 33
     assert statuses(paths)[file_id] == ("parsed", "referees", 1, None)

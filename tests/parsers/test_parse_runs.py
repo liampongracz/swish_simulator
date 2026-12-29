@@ -137,6 +137,33 @@ def test_the_daily_run_goes_on_after_a_parser_that_ends_badly(paths: Paths) -> N
     assert rows(paths, "SELECT count(*) FROM ref.players") == [(29,)]
 
 
+def test_a_response_with_a_game_that_isnt_on_the_schedule_is_read_once_and_not_every_minute(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    save_archive(paths, FakeClock(NOW - timedelta(hours=2)))
+    run("daily")
+    # Dallas at Sacramento, dated wrong by a book: a game of the next two weeks, and not on the schedule.
+    evening = NOW + timedelta(minutes=1)
+    next_week = (NOW + timedelta(days=9)).strftime("%Y-%m-%dT00:").encode()
+    listed = raw(LINES_EVENING).replace(b"2026-11-19T00:", next_week)
+    file_id = save(paths, FakeClock(evening), "odds", listed, source="odds_api", slot_at=evening)
+    monkeypatch.setattr(cli, "new_now", lambda: evening + timedelta(minutes=1))
+    said = run("pregame", "--limit", "50")
+    assert steps_run(said) == ["odds"]
+    assert "a game that may still be put on the schedule" in said
+    assert statuses(paths)[file_id][0] == "pending"
+
+    for minutes in (2, 3, 600):
+        monkeypatch.setattr(cli, "new_now", lambda minutes=minutes: evening + timedelta(minutes=minutes))
+        assert run("pregame", "--limit", "50") == "No pre-game file is waiting to be read.\n"
+
+    # After two days it is read a last time.
+    monkeypatch.setattr(cli, "new_now", lambda: evening + timedelta(days=2, minutes=1))
+    assert steps_run(run("pregame", "--limit", "50")) == ["odds"]
+    assert statuses(paths)[file_id][0] == "parsed"
+    assert run("pregame", "--limit", "50") == "No pre-game file is waiting to be read.\n"
+
+
 def test_the_pregame_run_reads_only_what_waits_and_keeps_what_it_could_not_read(
     paths: Paths, monkeypatch: pytest.MonkeyPatch
 ) -> None:

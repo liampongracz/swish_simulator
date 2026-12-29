@@ -210,11 +210,12 @@ SCORED_REQUESTS_SINCE = """
     WHERE kind IN ('morning', 'afternoon', 'pre_tip') AND status <> 'replaced' AND cutoff_at >= ?
 """
 
-# How many of the files at these paths the parsers have read, or tried to.
+# How many of the files at these paths the parsers have read, or tried to. One that was read and waits
+# for the schedule is still pending, and its other games' rows are in the tables.
 FILES_READ = """
     SELECT count(*)
     FROM ops.source_files
-    WHERE path IN (SELECT unnest(?)) AND parse_status <> 'pending'
+    WHERE path IN (SELECT unnest(?)) AND (parse_status <> 'pending' OR parsed_at IS NOT NULL)
 """
 
 # What each game's newest injury report says of it: each player listed and his status.

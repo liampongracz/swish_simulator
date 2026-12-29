@@ -3,6 +3,7 @@ the labels the builder gives them."""
 
 import json
 from collections import Counter
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -62,6 +63,7 @@ BOUGHT = datetime(2026, 11, 25, 3, 34, 41, tzinfo=UTC)
 # A run of the loader long after.
 LATER = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
 
+LOADED_AT = "SELECT DISTINCT loaded_at FROM market.odds_snapshots"
 SNAPSHOTS = (
     "SELECT snapshot_id, game_id, market_set, snapshot_label, is_late_close, prices "
     "FROM market.odds_snapshots ORDER BY snapshot_id"
@@ -367,12 +369,13 @@ def test_a_game_of_today_that_isnt_on_the_schedule_keeps_its_response_on_the_wor
         (file_id * ID_STEP + 2, GRIZZLIES_CAVALIERS.game_id, "game_lines", "interval", False, 60)
     ]
 
-    # The next run reads it again, and writes its rows once.
-    assert load(paths, rules, now=that_night).waiting == 1
+    # The next run after a schedule has been loaded reads it again, and writes its rows once.
+    load_schedule_at(paths, that_night + timedelta(minutes=5))
+    assert load(paths, rules, now=that_night + timedelta(minutes=10)).waiting == 1
     assert rows(paths, "SELECT count(*), count(DISTINCT snapshot_id) FROM market.odds") == [(60, 1)]
 
-    # Once the day is over, the games still missing are left out for good.
-    days_later = load(paths, rules, now=LINES_EVENING_AT + timedelta(days=2))
+    # Two days after it was fetched, the games still missing are left out for good.
+    days_later = load(paths, rules, now=LINES_EVENING_AT + timedelta(days=2, minutes=1))
     assert (days_later.files, days_later.waiting, len(days_later.left_out)) == (1, 0, 9)
     status, parser, version, note = statuses(paths)[file_id]
     assert (status, parser, version) == ("parsed", "odds", 1)
@@ -382,6 +385,73 @@ def test_a_game_of_today_that_isnt_on_the_schedule_keeps_its_response_on_the_wor
         (file_id * ID_STEP + 2, GRIZZLIES_CAVALIERS.game_id, "game_lines", "closing", True, 60)
     ]
     assert load(paths, rules, now=LATER).files == 0
+
+
+def load_schedule_at(paths: Paths, now: datetime) -> None:
+    """Leave the schedule as it is, and say that it was loaded again at ``now``."""
+    rows(paths, "UPDATE core.games SET loaded_at = ? RETURNING game_id", now)
+
+
+def test_a_waiting_response_is_left_alone_until_a_schedule_is_loaded(
+    paths: Paths, rules: OddsSettings
+) -> None:
+    listed = datetime(2026, 12, 2, 22, 0, 3, tzinfo=UTC)
+    schedule_game(paths, GRIZZLIES_PISTONS, venue_id=None, loaded_at=listed - timedelta(hours=1))
+    # A second game, a week on, that the schedule doesn't have.
+    file_id = save_odds(paths, made(listing(), listing("2026-12-10T00:10:00Z", id="def456")), "odds", listed)
+    first = listed + timedelta(minutes=1)
+    assert (load(paths, rules, now=first).waiting, rows(paths, LOADED_AT)) == (1, [(first,)])
+    status, parser, version, note = statuses(paths)[file_id]
+    assert (status, parser, version) == ("pending", "odds", 1)
+    assert note == "Left out, not on the schedule: 2026-12-09 Memphis Grizzlies at Detroit Pistons."
+
+    # Every minute after it, nothing is read and nothing is written.
+    for minutes in (2, 3, 60):
+        again = load(paths, rules, now=listed + timedelta(minutes=minutes))
+        assert (again.files, again.waiting) == (0, 0)
+    assert rows(paths, LOADED_AT) == [(first,)]
+    # A higher version of the parser reads it all the same.
+    assert load(paths, rules, now=first, version=2).files == 1
+
+    # A schedule is loaded, and the response is read again. It has the game, so nothing waits.
+    later = listed + timedelta(hours=12)
+    schedule_game(
+        paths,
+        replace(GRIZZLIES_PISTONS, game_id="0022600999", day=date(2026, 12, 9)),
+        venue_id=None,
+        loaded_at=later,
+    )
+    found = load(paths, rules, now=later + timedelta(minutes=1), version=2)
+    assert (found.files, found.snapshots, found.waiting) == (1, 2, 0)
+    assert statuses(paths)[file_id] == ("parsed", "odds", 2, None)
+
+
+@pytest.mark.parametrize(
+    ("start", "fetched_ago"),
+    [
+        # Dallas at Sacramento on 2027-12-23 kept its response on the work list for a year.
+        ("2027-12-03T00:10:00Z", timedelta(minutes=1)),
+        # The first day too far ahead: 15 days after the run's.
+        ("2026-12-18T00:10:00Z", timedelta(minutes=1)),
+        # A game of next week in a response that has waited two days.
+        ("2026-12-10T00:10:00Z", timedelta(hours=48, seconds=1)),
+    ],
+)
+def test_a_game_a_book_dated_wrong_is_left_out_for_good_on_the_first_run(
+    paths: Paths, rules: OddsSettings, start: str, fetched_ago: timedelta
+) -> None:
+    now = datetime(2026, 12, 2, 22, 0, tzinfo=UTC)
+    schedule_game(paths, GRIZZLIES_PISTONS, venue_id=None)
+    file_id = save_odds(paths, made(listing(), listing(start, id="def456")), "odds", now - fetched_ago)
+
+    report = load(paths, rules, now=now)
+
+    assert (report.files, report.snapshots, report.waiting) == (1, 1, 0)
+    status, _, _, note = statuses(paths)[file_id]
+    assert status == "parsed" and note.startswith("Left out, not on the schedule: 202")
+    # The second run writes nothing.
+    assert load(paths, rules, now=now + timedelta(minutes=1)).files == 0
+    assert rows(paths, LOADED_AT) == [(now,)]
 
 
 def test_live_props_are_labeled_for_the_afternoon_and_later_as_the_close(

@@ -709,8 +709,8 @@ def test_the_referees_command_loads_the_page_and_the_crews_of_the_other_games(pa
 
     status = run("status").splitlines()
     # The test's clock is before the page's day, so the page waits for its other nine games.
-    assert said[11].startswith("  1 version lists a game of today that isn't on the schedule.")
-    assert "  referees        1 to read, 1 failed" in status
+    assert said[11].startswith("  1 version lists a game that may still be put on the schedule.")
+    assert "  referees        1 waiting for the schedule, 1 failed" in status
     assert (
         "pregame.referee_assignments: 2 games from the referee page and 1 from the box score, 5 officials "
         "with no match."
@@ -770,8 +770,8 @@ def test_the_lineups_command_loads_each_teams_versions(paths: Paths) -> None:
         "  1 game the file lists isn't on the schedule, so left out:",
         "    0022600054, in 3 copies",
         # The test's clock is before the day, so its copies wait for the third game.
-        "  3 copies list a game of today that isn't on the schedule. The other games are loaded, and the day "
-        "is read again on the next run. Run `swish parse schedule` first if the schedule is behind.",
+        "  3 copies list a game that may still be put on the schedule. The other games are loaded, and the "
+        "day is read again once `swish parse schedule` has loaded a newer one.",
         "Actual lineups from the box score: 0 games, 0 rows.",
         "Confirmed lineups recovered from the box score, for a team whose own wasn't caught before the tip: "
         "0 teams, 0 rows.",
@@ -780,7 +780,7 @@ def test_the_lineups_command_loads_each_teams_versions(paths: Paths) -> None:
     assert "The file has no list of games." in said[-1]
 
     status = run("status").splitlines()
-    assert "  lineups         3 to read, 1 failed" in status
+    assert "  lineups         3 waiting for the schedule, 1 failed" in status
     assert (
         "pregame.lineups: 2 games with an expected lineup, 1 with a confirmed one, 0 with one recovered from "
         "the box score and 0 with the actual one, 90 rows."

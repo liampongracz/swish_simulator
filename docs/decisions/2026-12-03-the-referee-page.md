@@ -41,7 +41,8 @@ laptop: 74 copies from ten game days, 19 November to 2 December 2026.
   backfilled once a page that lists it is loaded.
 - **A game that isn't on the schedule** has its rows left out and noted on the file. If the page is
   today's, the file stays on the work list and is read again on the next run, as with an injury
-  report.
+  report. Since 2026-12-29 for two days at most:
+  [files that wait for the schedule](2026-12-29-files-that-wait-for-the-schedule.md).
 
 ## The table
 

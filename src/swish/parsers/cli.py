@@ -49,6 +49,12 @@ app = typer.Typer(
 NAMED = 20
 
 
+# What `swish parse status` calls a file a parser has to read, and one that was read and is left alone
+# until a schedule has been loaded, since it lists a game the last one lacked.
+_TO_READ = "to read"
+_WAITS = "waiting for the schedule"
+
+
 def new_now() -> datetime:
     """The time written on the rows a command loads. The tests put a fixed time here."""
     return SystemClock().now()
@@ -303,9 +309,9 @@ def _injuries_report(report: InjuriesReport) -> None:
             typer.echo(f"    and {len(report.left_out) - NAMED:,} more")
     if report.waiting:
         typer.echo(
-            f"  {_many(len(report.waiting), 'report lists', 'reports list')} a game of today or later "
-            "that isn't on the schedule. Its other rows are loaded, and it is read again on the next "
-            "run. Run `swish parse schedule` first if the schedule is behind."
+            f"  {_many(len(report.waiting), 'report lists', 'reports list')} a game that may still be put "
+            "on the schedule. Its other rows are loaded, and it is read again once `swish parse schedule` "
+            "has loaded a newer one."
         )
     if report.uncategorized:
         typer.echo(
@@ -387,9 +393,9 @@ def referees_command(context: typer.Context) -> None:
             typer.echo(f"    {game}, on {_many(count, 'version')}")
     if report.waiting:
         typer.echo(
-            f"  {_many(len(report.waiting), 'version lists', 'versions list')} a game of today that "
-            "isn't on the schedule. Its other rows are loaded, and it is read again on the next run. "
-            "Run `swish parse schedule` first if the schedule is behind."
+            f"  {_many(len(report.waiting), 'version lists', 'versions list')} a game that may still be "
+            "put on the schedule. Its other rows are loaded, and it is read again once `swish parse "
+            "schedule` has loaded a newer one."
         )
     if built.matched:
         typer.echo(f"Matched {_many(built.matched, 'official')} a page had named before his first game.")
@@ -446,9 +452,9 @@ def lineups_command(context: typer.Context) -> None:
             typer.echo(f"    {game}, in {_many(count, 'copy', 'copies')}")
     if report.waiting:
         typer.echo(
-            f"  {_many(report.waiting, 'copy lists', 'copies list')} a game of today that isn't on the "
-            "schedule. The other games are loaded, and the day is read again on the next run. Run "
-            "`swish parse schedule` first if the schedule is behind."
+            f"  {_many(report.waiting, 'copy lists', 'copies list')} a game that may still be put on the "
+            "schedule. The other games are loaded, and the day is read again once `swish parse schedule` "
+            "has loaded a newer one."
         )
     typer.echo(
         f"Actual lineups from the box score: {_many(built.games, 'game')}, {_many(built.rows, 'row')}."
@@ -505,9 +511,9 @@ def _odds_report(report: OddsReport) -> None:
             typer.echo(f"    and {len(report.left_out) - NAMED:,} more")
     if report.waiting:
         typer.echo(
-            f"  {_many(report.waiting, 'response lists', 'responses list')} a game of today or later "
-            "that isn't on the schedule. The other games are loaded, and the response is read again on "
-            "the next run. Run `swish parse schedule` first if the schedule is behind."
+            f"  {_many(report.waiting, 'response lists', 'responses list')} a game that may still be put "
+            "on the schedule. The other games are loaded, and the response is read again once `swish "
+            "parse schedule` has loaded a newer one."
         )
     _left_out_prices(
         "a book that isn't in the seed file",
@@ -976,11 +982,12 @@ def pregame_command(
     """
     runtime: Runtime = context.obj
     versions = runtime.settings.parsers.versions
+    now = new_now()
     with visit(runtime.paths) as db:
         [(scheduled,)] = db.execute(queries.ANY_GAME).fetchall()
-        failed = standing.failed_lately(db, new_now())
+        failed = standing.failed_lately(db, now)
         waiting = {
-            name: worklist.due(db, files, parser, getattr(versions, parser))
+            name: worklist.due(db, files, parser, getattr(versions, parser), now)
             for name, (parser, files) in PREGAME.items()
         }
     if not any(waiting.values()) or not scheduled:
@@ -1028,7 +1035,8 @@ def rebuild_command(
     began = new_now()
     with visit(paths) as db:
         waiting = sum(
-            worklist.due(db, [kind], parser, getattr(versions, parser)) for kind, parser in PARSERS.items()
+            worklist.due(db, [kind], parser, getattr(versions, parser), began)
+            for kind, parser in PARSERS.items()
         )
     before = rebuild.states(paths)
     rows = sum(state.rows for state in before.values())
@@ -1117,9 +1125,9 @@ def status_command(context: typer.Context) -> None:
     """Show how far the parsers have got: the files each one has read or still has to read, and what
     the tables hold. Nothing is changed."""
     runtime: Runtime = context.obj
-    versions = runtime.settings.parsers.versions
+    versions, now = runtime.settings.parsers.versions, new_now()
     with visit(runtime.paths) as db:
-        files = db.execute(queries.FILE_COUNTS).fetchall()
+        files = db.execute(queries.FILE_STANDING, [worklist.waits_since(now), now]).fetchall()
         games = db.execute(queries.GAME_COUNTS).fetchall()
         [(players, with_birth_date, with_wingspan)] = db.execute(queries.PLAYER_COUNTS).fetchall()
         [(seasons, season_rows)] = db.execute(queries.PLAYER_SEASON_COUNTS).fetchall()
@@ -1139,19 +1147,22 @@ def status_command(context: typer.Context) -> None:
 
     counts: dict[str, Counter[str]] = {name: Counter() for name in dict.fromkeys(PARSERS.values())}
     no_parser = 0
-    for source, endpoint, status, parser, version, count in files:
+    for source, endpoint, status, parser, version, waits, count, _ in files:
         name = PARSERS.get((source, endpoint))
         if name is None:
             no_parser += count if status == worklist.PENDING else 0
             continue
-        behind = parser == name and (version or 0) < getattr(versions, name)
-        counts[name]["to read" if status == worklist.PENDING or behind else status] += count
+        if worklist.is_due(status, waits, parser, version, name, getattr(versions, name)):
+            status = _TO_READ
+        elif waits:
+            status = _WAITS
+        counts[name][status] += count
     typer.echo("Files:")
     width = max(len(name) for name in counts) + 1
     for name, found in counts.items():
         listed = ", ".join(
             f"{found[word]:,} {word}"
-            for word in ("to read", worklist.PARSED, worklist.SKIPPED, worklist.FAILED)
+            for word in (_TO_READ, _WAITS, worklist.PARSED, worklist.SKIPPED, worklist.FAILED)
             if found[word]
         )
         typer.echo(f"  {name:<{width}} {listed or 'none in the archive'}")
