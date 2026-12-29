@@ -75,7 +75,9 @@ sample, and the feature builder will measure this again over a season.
   for when it is: a finished day's file has the corrections made at the tip, so a backfilled five is
   a little closer to the actual five than a confirmed one really was.
 - **A game that isn't on the schedule** has its rows left out and noted on the copy. If the day is
-  today's or later, its copies stay on the work list and the day is read again on the next run.
+  today's or later, its copies stay on the work list and the day is read again on the next run. Since
+  2026-12-29 for two days at most:
+  [files that wait for the schedule](2026-12-29-files-that-wait-for-the-schedule.md).
 - **The actual lineup** is written from `core.player_games` when a game's box score is loaded, and
   again when it is loaded again: who started, and who dressed. It is known from the tip.
 - **A confirmed lineup is recovered from the box score** for each team whose confirmed five the file

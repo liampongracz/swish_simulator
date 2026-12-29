@@ -2,16 +2,26 @@
 
 # The work list.
 
-_LISTED_FILES = """
+# Whether a file waits for the schedule. It was read, it lists a game that isn't in core.games and may
+# still be put there, and no schedule has been loaded since, so that reading it again would find what it
+# found before. The value is the earliest time such a file can have been fetched: an older one is read a
+# last time and marked.
+_WAITS = """coalesce(
+        parse_status = 'pending' AND fetched_at >= ?
+        AND parsed_at >= (SELECT max(loaded_at) FROM core.games),
+        false)"""
+
+_LISTED_FILES = f"""
     SELECT file_id, source, endpoint, path, fetched_at, parse_status, parser, parser_version, game_id,
-           game_date, is_backfill
+           game_date, is_backfill, {_WAITS}
     FROM ops.source_files
-    WHERE (source, endpoint) IN ({kinds})
+    WHERE (source, endpoint) IN ({{kinds}})
 """
 
 
 def listed_files(kinds: int) -> str:
-    """The manifest's rows for ``kinds`` pairs of a source and an endpoint."""
+    """The manifest's rows for ``kinds`` pairs of a source and an endpoint. The values are the earliest
+    fetch time of a file that waits for the schedule, then the pairs."""
     return _LISTED_FILES.format(kinds=", ".join(["(?, ?)"] * kinds))
 
 
@@ -36,17 +46,19 @@ def mark_files(rows: int) -> str:
     return _MARK_FILES.format(rows=", ".join([_ONE_MARK] * rows))
 
 
-_DUE_FILES = """
+_DUE_FILES = f"""
     SELECT count(*)
     FROM ops.source_files
-    WHERE (source, endpoint) IN ({kinds})
-      AND (parse_status = 'pending' OR (parser = ? AND coalesce(parser_version, 0) < ?))
+    WHERE (source, endpoint) IN ({{kinds}})
+      AND ((parse_status = 'pending' AND NOT {_WAITS})
+           OR (parser = ? AND coalesce(parser_version, 0) < ?))
 """
 
 
 def due_files(kinds: int) -> str:
     """How many files of ``kinds`` pairs of a source and an endpoint a parser still has to read. The
-    values are the pairs, then the parser and its version."""
+    values are the pairs, the earliest fetch time of a file that waits for the schedule, then the parser
+    and its version."""
     return _DUE_FILES.format(kinds=", ".join(["(?, ?)"] * kinds))
 
 
@@ -103,9 +115,9 @@ RESET_MARKS = """
 """
 
 # The same counts, with how many of each were fetched before a moment.
-FILE_STANDING = """
+FILE_STANDING = f"""
     SELECT source, endpoint, parse_status, parser, parser_version, count(*),
-           count(*) FILTER (WHERE fetched_at < ?)
+           count(*) FILTER (WHERE fetched_at < ? AND NOT {_WAITS})
     FROM ops.source_files
     GROUP BY ALL
     ORDER BY ALL

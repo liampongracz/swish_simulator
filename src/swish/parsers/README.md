@@ -86,6 +86,11 @@ source or `all`, the name first name first, and the player's NBA ID. Then run `s
 - **The work list** is the manifest, `ops.source_files`. A file is due while it is pending, and again
   once its parser's version in `config/parsers.toml` is higher than the version that last read it. A
   parser leaves each file parsed, skipped with the reason, or failed with the error.
+- **A file that waits for the schedule** lists a game that isn't in `core.games` and may still be put
+  there. It stays pending, with the time it was read, and is read again only once a schedule has been
+  loaded. Past two days after its fetch, or for a game more than two weeks away, the listing is taken
+  for a mistake and the file is marked parsed with what it left out
+  ([decision](../../../docs/decisions/2026-12-29-files-that-wait-for-the-schedule.md)).
 - **A version** is on every row. Raise a parser's number in `config/parsers.toml` when its rules change,
   and its files are read again on the next run.
 

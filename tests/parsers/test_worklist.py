@@ -1,6 +1,6 @@
 """The work list: which archive files a parser still has to read, and how it leaves them."""
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -10,7 +10,7 @@ from swish.db import transaction, visit
 from swish.parsers import worklist
 from swish.parsers.worklist import ListedFile, Record
 from tests.helpers import FakeClock
-from tests.parsers.helpers import NOW, database, save, statuses
+from tests.parsers.helpers import NOW, SPURS_ROCKETS, database, rows, save, schedule_game, statuses
 
 AT = datetime(2026, 11, 19, tzinfo=UTC)
 
@@ -38,6 +38,45 @@ def test_a_file_is_good_unless_a_collector_turned_it_down_or_this_version_failed
     assert not listed("skipped").is_good("reference", 1)
     assert not listed("failed", "reference", 1).is_good("reference", 1)
     assert listed("failed", "reference", 1).is_good("reference", 2)
+
+
+def test_a_game_may_come_for_two_weeks_ahead_and_two_days_after_the_fetch() -> None:
+    file = listed("pending")
+    # AT is the evening of 18 November in the East.
+    today = date(2026, 11, 18)
+    for days, comes in ((-1, False), (0, True), (14, True), (15, False)):
+        assert worklist.may_come(file, today + timedelta(days=days), AT) is comes
+    next_week = today + timedelta(days=7)
+    assert worklist.may_come(file, next_week, AT + timedelta(hours=48))
+    assert not worklist.may_come(file, next_week, AT + timedelta(hours=48, seconds=1))
+
+
+def test_a_file_that_waits_for_the_schedule_is_due_once_one_is_loaded_or_it_has_waited_long_enough(
+    home: Path,
+) -> None:
+    paths = database(home)
+    schedule_game(paths, SPURS_ROCKETS, loaded_at=AT)
+    kinds = [("nba_stats", "playerindex")]
+    save(paths, FakeClock(AT), "playerindex", b"{}", season="2026-27")
+
+    def due(now: datetime | None, version: int = 1) -> bool:
+        with visit(paths) as db:
+            (file,) = worklist.listed(db, kinds, now)
+            assert worklist.due(db, kinds, "reference", version, now) == file.is_due("reference", version)
+        assert file.status == "pending" and file.is_good("reference", version)
+        return file.is_due("reference", version)
+
+    minute = timedelta(minutes=1)
+    assert due(AT + minute)
+    with visit(paths) as db, transaction(db):
+        (file,) = worklist.listed(db, kinds)
+        worklist.mark(db, [worklist.waiting(file, "Left out.")], "reference", 1, AT + minute)
+    assert not due(AT + 2 * minute) and not due(AT + worklist.WAIT_FOR)
+    assert due(AT + worklist.WAIT_FOR + minute)
+    # Raising the version reads it again, and so does a caller that knows of no file that waits.
+    assert due(AT + 2 * minute, version=2) and due(None)
+    rows(paths, "UPDATE core.games SET loaded_at = ? RETURNING game_id", AT + 3 * minute)
+    assert due(AT + 4 * minute)
 
 
 def test_the_list_holds_the_kinds_asked_for_oldest_first_and_marks_are_written_back(home: Path) -> None:

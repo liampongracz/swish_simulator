@@ -7,18 +7,23 @@ list.
 
 A parser ends each file in one of three ways: parsed, skipped with the reason, or failed with the
 error. A file a collector's check turned down is skipped before any parser sees it, and stays so.
+
+A pre-game file can list a game that isn't in core.games. The schedule may only be behind, so such a
+file can be left waiting for it: its rows are written, it stays pending, and it is read again once a
+schedule has been loaded, and not before. ``may_come`` says how long a file may wait. Past that the
+listing is a mistake, a game a book dated wrong for one, and the file is marked with what it left out.
 """
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime, timedelta
 from itertools import batched
 from typing import Any
 
 import duckdb
 
 from swish.archive import Companion, companion_of, read_content
-from swish.common import Paths
+from swish.common import EASTERN, Paths
 from swish.parsers import queries
 
 PENDING = "pending"
@@ -28,6 +33,12 @@ FAILED = "failed"
 
 # Rows changed by one statement. One statement for many rows is many times faster in DuckDB.
 BATCH_ROWS = 200
+
+# How far ahead a game can be, and how long ago the file can have been fetched, for a game that isn't on
+# the schedule to be waited for. The schedule is fetched every morning, so a game it still lacks two days
+# after a file listed it isn't on its way.
+WAIT_AHEAD = timedelta(days=14)
+WAIT_FOR = timedelta(hours=48)
 
 
 @dataclass(frozen=True)
@@ -49,6 +60,9 @@ class ListedFile:
     game_date: date | None = None
     # True for a file fetched long after the fact, whose fetch time says nothing of when it was known.
     is_backfill: bool = False
+    # True for a pending file that was read and waits for a game to be put on the schedule, while no
+    # schedule has been loaded since.
+    waits: bool = False
 
     @property
     def order(self) -> tuple[datetime, int]:
@@ -57,14 +71,14 @@ class ListedFile:
 
     def is_due(self, parser: str, version: int) -> bool:
         """Whether the parser still has to read the file."""
-        if self.status == PENDING:
+        if self.status == PENDING and not self.waits:
             return True
         return self.parser == parser and (self.parser_version or 0) < version
 
     def is_good(self, parser: str, version: int) -> bool:
         """Whether the file can be read: a collector kept it, and this version of the parser hasn't
         failed on it."""
-        if self.is_due(parser, version):
+        if self.status == PENDING or self.is_due(parser, version):
             return True
         return self.status == PARSED or (self.status == SKIPPED and self.parser == parser)
 
@@ -91,17 +105,47 @@ def failed(file: ListedFile, error: Exception | str) -> Mark:
     return Mark(file.file_id, FAILED, str(error))
 
 
-def listed(db: duckdb.DuckDBPyConnection, files: Sequence[tuple[str, str]]) -> list[ListedFile]:
-    """Every file the manifest has of the given ``(source, endpoint)`` kinds, oldest first."""
+def waiting(file: ListedFile, why: str | None) -> Mark:
+    """The file has been read and waits for the schedule. It is read again once one has been loaded."""
+    return Mark(file.file_id, PENDING, why)
+
+
+def may_come(file: ListedFile, day: date, now: datetime) -> bool:
+    """Whether a game of ``day`` that ``file`` lists and the schedule lacks may still be put on it: a
+    game of today or the next two weeks, in a file fetched in the last two days."""
+    today = now.astimezone(EASTERN).date()
+    return today <= day <= today + WAIT_AHEAD and file.fetched_at >= waits_since(now)
+
+
+def waits_since(now: datetime | None) -> datetime:
+    """The earliest a file can have been fetched and still wait for the schedule. With no time given,
+    none waits."""
+    return now - WAIT_FOR if now is not None else datetime.max.replace(tzinfo=UTC)
+
+
+def listed(
+    db: duckdb.DuckDBPyConnection, files: Sequence[tuple[str, str]], now: datetime | None = None
+) -> list[ListedFile]:
+    """Every file the manifest has of the given ``(source, endpoint)`` kinds, oldest first. A loader
+    that leaves files waiting for the schedule gives ``now``, which those that still wait are told by."""
     values = [value for kind in files for value in kind]
-    rows = db.execute(queries.listed_files(len(files)), values).fetchall()
+    rows = db.execute(queries.listed_files(len(files)), [waits_since(now), *values]).fetchall()
     return sorted((ListedFile(*row) for row in rows), key=lambda file: file.order)
 
 
-def due(db: duckdb.DuckDBPyConnection, files: Sequence[tuple[str, str]], parser: str, version: int) -> int:
-    """How many files of the given ``(source, endpoint)`` kinds the parser still has to read."""
+def due(
+    db: duckdb.DuckDBPyConnection,
+    files: Sequence[tuple[str, str]],
+    parser: str,
+    version: int,
+    now: datetime | None = None,
+) -> int:
+    """How many files of the given ``(source, endpoint)`` kinds the parser still has to read. ``now`` is
+    as in ``listed``."""
     values = [value for kind in files for value in kind]
-    [(count,)] = db.execute(queries.due_files(len(files)), [*values, parser, version]).fetchall()
+    [(count,)] = db.execute(
+        queries.due_files(len(files)), [*values, waits_since(now), parser, version]
+    ).fetchall()
     return int(count)
 
 

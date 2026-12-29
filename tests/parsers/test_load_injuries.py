@@ -201,9 +201,10 @@ def test_a_report_with_a_game_that_may_still_be_put_on_the_schedule_is_read_agai
 
     report = load_injury_reports(paths, 1, that_evening)
     assert (report.loaded, report.rows, len(report.waiting)) == (1, 12, 1)
-    assert statuses(paths)[file_id] == ("pending", None, None, None)
+    note = "Left out, not on the schedule: 2026-05-08 SAS@MIN (4 rows)."
+    assert statuses(paths)[file_id] == ("pending", "injury_reports", 1, note)
 
-    # Still not there on the day of the game.
+    # Still not there on the day of the game, though a schedule was loaded.
     report = load_injury_reports(paths, 1, that_evening + timedelta(days=1))
     assert (report.rows, len(report.waiting)) == (12, 1)
 

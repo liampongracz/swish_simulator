@@ -303,9 +303,9 @@ def _injuries_report(report: InjuriesReport) -> None:
             typer.echo(f"    and {len(report.left_out) - NAMED:,} more")
     if report.waiting:
         typer.echo(
-            f"  {_many(len(report.waiting), 'report lists', 'reports list')} a game of today or later "
-            "that isn't on the schedule. Its other rows are loaded, and it is read again on the next "
-            "run. Run `swish parse schedule` first if the schedule is behind."
+            f"  {_many(len(report.waiting), 'report lists', 'reports list')} a game that may still be put "
+            "on the schedule. Its other rows are loaded, and it is read again once `swish parse schedule` "
+            "has loaded a newer one."
         )
     if report.uncategorized:
         typer.echo(
@@ -387,9 +387,9 @@ def referees_command(context: typer.Context) -> None:
             typer.echo(f"    {game}, on {_many(count, 'version')}")
     if report.waiting:
         typer.echo(
-            f"  {_many(len(report.waiting), 'version lists', 'versions list')} a game of today that "
-            "isn't on the schedule. Its other rows are loaded, and it is read again on the next run. "
-            "Run `swish parse schedule` first if the schedule is behind."
+            f"  {_many(len(report.waiting), 'version lists', 'versions list')} a game that may still be "
+            "put on the schedule. Its other rows are loaded, and it is read again once `swish parse "
+            "schedule` has loaded a newer one."
         )
     if built.matched:
         typer.echo(f"Matched {_many(built.matched, 'official')} a page had named before his first game.")
@@ -446,9 +446,9 @@ def lineups_command(context: typer.Context) -> None:
             typer.echo(f"    {game}, in {_many(count, 'copy', 'copies')}")
     if report.waiting:
         typer.echo(
-            f"  {_many(report.waiting, 'copy lists', 'copies list')} a game of today that isn't on the "
-            "schedule. The other games are loaded, and the day is read again on the next run. Run "
-            "`swish parse schedule` first if the schedule is behind."
+            f"  {_many(report.waiting, 'copy lists', 'copies list')} a game that may still be put on the "
+            "schedule. The other games are loaded, and the day is read again once `swish parse schedule` "
+            "has loaded a newer one."
         )
     typer.echo(
         f"Actual lineups from the box score: {_many(built.games, 'game')}, {_many(built.rows, 'row')}."
@@ -505,9 +505,9 @@ def _odds_report(report: OddsReport) -> None:
             typer.echo(f"    and {len(report.left_out) - NAMED:,} more")
     if report.waiting:
         typer.echo(
-            f"  {_many(report.waiting, 'response lists', 'responses list')} a game of today or later "
-            "that isn't on the schedule. The other games are loaded, and the response is read again on "
-            "the next run. Run `swish parse schedule` first if the schedule is behind."
+            f"  {_many(report.waiting, 'response lists', 'responses list')} a game that may still be put "
+            "on the schedule. The other games are loaded, and the response is read again once `swish "
+            "parse schedule` has loaded a newer one."
         )
     _left_out_prices(
         "a book that isn't in the seed file",
@@ -976,11 +976,12 @@ def pregame_command(
     """
     runtime: Runtime = context.obj
     versions = runtime.settings.parsers.versions
+    now = new_now()
     with visit(runtime.paths) as db:
         [(scheduled,)] = db.execute(queries.ANY_GAME).fetchall()
-        failed = standing.failed_lately(db, new_now())
+        failed = standing.failed_lately(db, now)
         waiting = {
-            name: worklist.due(db, files, parser, getattr(versions, parser))
+            name: worklist.due(db, files, parser, getattr(versions, parser), now)
             for name, (parser, files) in PREGAME.items()
         }
     if not any(waiting.values()) or not scheduled:
@@ -1028,7 +1029,8 @@ def rebuild_command(
     began = new_now()
     with visit(paths) as db:
         waiting = sum(
-            worklist.due(db, [kind], parser, getattr(versions, parser)) for kind, parser in PARSERS.items()
+            worklist.due(db, [kind], parser, getattr(versions, parser), began)
+            for kind, parser in PARSERS.items()
         )
     before = rebuild.states(paths)
     rows = sum(state.rows for state in before.values())
