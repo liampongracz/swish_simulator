@@ -543,6 +543,9 @@ the audit finds something wrong with, and the list has no row for it:
 - **It never lists many files at once.** When more than 40 files are open, none is listed, and the
   morning message says so. That many at once is a change at the NBA or a mistake in a check, and a
   person should look before the list grows by that much.
+- **A corrected rotation brings its box scores along.** When a rotation that was asked for again comes
+  back changed, the box scores with minutes in them (traditional, tracking and hustle) are asked for once
+  more by the next run. Until they are, the parser holds the game: its minutes don't agree.
 - **It never stops the daily run.** If the watch can't read the season's files, the run says so, plans
   and fetches the day's own pulls without it, and the morning check reports the same failure.
 - **It mends what was collected and doesn't backfill.** A game the archive holds nothing of is left to

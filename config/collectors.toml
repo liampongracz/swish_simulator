@@ -87,6 +87,7 @@ transactions_again_at = "16:30"
 # Game files that are missing or incomplete. The daily run finds them with the audit, asks for them
 # again, and lists them as gaps by itself when asking doesn't help. A file listed that way is to be
 # read as missing. docs/decisions/2026-12-01-game-files-that-stay-wrong.md has the reasoning.
+# When a game's rotation comes back corrected, its box scores are asked for once more too.
 #
 #   list_after_days   a file that is missing or incomplete is asked for once a day until it has been
 #                     asked for on this many different days. Still the same then, it is added to the
