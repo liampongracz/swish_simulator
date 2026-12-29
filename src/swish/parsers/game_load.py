@@ -696,6 +696,7 @@ def _fixed(load: GameLoad, files: GameFiles, log: EventLog) -> EventLog:
         )
         return log
     load.checks.append(Check("second_play_by_play", True))
+    stats = event_fixes.credited_to_players(stats, log, {player.player_id for player in box.players})
     fixed = event_fixes.apply_fixes(log, stats, box.home.team_id, box.away.team_id)
     source = {"from": stats_events.PLAY_BY_PLAY}
     load.fixes = [source | fix.as_json() for fix in fixed.fixes]

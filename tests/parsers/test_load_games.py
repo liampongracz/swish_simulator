@@ -479,6 +479,22 @@ def test_a_rotation_the_nba_has_nothing_usable_for_is_not_read(home: Path) -> No
     assert counts(paths, SPURS_ROCKETS)["player_spells"] == 0
 
 
+def test_a_game_can_be_loaded_again_by_name_though_nothing_of_it_has_changed(home: Path) -> None:
+    """A game that was held stays held when only the parser has changed, unless every game is read again."""
+    paths, clock = database(home), FakeClock(FETCHED)
+    for game in (SPURS_ROCKETS, CELTICS_KNICKS):
+        save_game(paths, clock, game, BOX_AND_ROTATION)
+    assert load(paths).loaded == 2
+    assert load(paths, now=LATER).attempted == 0
+
+    report = load_games(paths, ONE, LATER, only=[SPURS_ROCKETS.game_id])
+
+    assert (report.attempted, report.loaded) == (1, 1)
+    assert (len(loads(paths, SPURS_ROCKETS)), len(loads(paths, CELTICS_KNICKS))) == (2, 1)
+    with pytest.raises(ParserError, match="no file of game 0022699999"):
+        load_games(paths, ONE, LATER, only=["0022699999"])
+
+
 def test_a_higher_parser_version_loads_every_game_again(home: Path) -> None:
     paths, clock = database(home), FakeClock(FETCHED)
     saved = save_game(paths, clock, SPURS_ROCKETS)

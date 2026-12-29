@@ -261,6 +261,14 @@ def games_command(
     limit: Annotated[
         int | None, typer.Option(min=1, help="Load at most this many games, oldest first.")
     ] = None,
+    game: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--game",
+            help="Load this game and no other, even if nothing of it has changed. It can be given more "
+            "than once.",
+        ),
+    ] = None,
 ) -> None:
     """Load each finished game's box scores, spells on the floor and events: the player and team
     lines, the tracking, hustle and matchup statistics, the officials, and who was on the floor when.
@@ -273,7 +281,7 @@ def games_command(
     runtime: Runtime = context.obj
     parsers = runtime.settings.parsers.versions
     versions = Versions(box_scores=parsers.box_scores, rotation=parsers.rotation, events=parsers.events)
-    report = load_games(runtime.paths, versions, new_now(), limit)
+    report = load_games(runtime.paths, versions, new_now(), limit, only=game or ())
     if not report.attempted and not report.not_scheduled:
         typer.echo("No game is waiting to be loaded.")
         return

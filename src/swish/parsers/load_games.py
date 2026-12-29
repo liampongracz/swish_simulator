@@ -25,7 +25,7 @@ after `swish parse schedule` loads it.
 
 import json
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import batched
@@ -408,15 +408,23 @@ def _count(report: GamesReport, load: GameLoad, attempt: _Attempt) -> None:
     )
 
 
-def load_games(paths: Paths, versions: Versions, now: datetime, limit: int | None = None) -> GamesReport:
+def load_games(
+    paths: Paths, versions: Versions, now: datetime, limit: int | None = None, only: Collection[str] = ()
+) -> GamesReport:
     """Load every game that is due, oldest first, and then make ref.officials again. ``limit`` stops
-    after that many games. ``now`` is written on the rows as the time they were loaded."""
+    after that many games. ``now`` is written on the rows as the time they were loaded.
+
+    With ``only`` those games are loaded and no other, due or not: it is how a held game is tried again
+    once the parser has learned to read it. Raises ParserError for one with no file in the archive."""
     record = Record(paths)
     report = GamesReport()
     lines = read_corrections(paths)
     with visit(paths) as db:
         known = _known(db, lines)
-    due = sorted(game_id for game_id in known.files if _is_due(game_id, known, versions))
+    unknown = sorted(set(only) - set(known.files))
+    if unknown:
+        raise ParserError(f"The archive has no file of game {', '.join(unknown)}.")
+    due = sorted(set(only) or (game_id for game_id in known.files if _is_due(game_id, known, versions)))
     report.not_scheduled = [game_id for game_id in due if game_id not in known.games]
     ready = sorted(
         (game_id for game_id in due if game_id in known.games),
