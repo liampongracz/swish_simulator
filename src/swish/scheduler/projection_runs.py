@@ -394,15 +394,19 @@ class _Shift:
 
     def _stand_by(self) -> bool:
         """Wait, with nothing else to do, for the runs of a cutoff that is near to be asked for. True
-        once the queue's file has a request waiting, and False where there is no such cutoff or
-        the job has stood by long enough. The next minute's start then takes over."""
+        once the queue's file has a scored request waiting, and False where there is no such cutoff
+        or the job has stood by long enough. The next minute's start then takes over."""
         until = self.started_at + timedelta(seconds=self.rules.stand_by_seconds)
         while self.cutoff_near and self.clock.now() < until:
             self.clock.sleep(STAND_BY_LOOK_SECONDS)
             if held(self.paths):
                 return False
             summary = queue.read_summary(self.paths) or {}
-            if any(one["status"] == queue.WAITING for one in summary.get("open", [])):
+            # News that waits may be a later day's, which isn't taken now, so it wakes nobody.
+            if any(
+                one["status"] == queue.WAITING and one["kind"] in queue.SCORED
+                for one in summary.get("open", [])
+            ):
                 return True
         return False
 

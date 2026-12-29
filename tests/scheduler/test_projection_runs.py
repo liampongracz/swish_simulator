@@ -8,6 +8,7 @@ from concurrent.futures.process import BrokenProcessPool
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import duckdb
 import pytest
@@ -534,12 +535,26 @@ def test_an_idle_job_by_a_cutoff_stands_by_for_its_runs(
     assert clock.slept == []
 
 
-def test_a_job_stands_by_no_longer_than_it_may(runtime: Runtime) -> None:
+def test_a_job_stands_by_no_longer_than_it_may(runtime: Runtime, monkeypatch: pytest.MonkeyPatch) -> None:
     clock = FakeClock(at(10, 2))
     pieces = StandIns(clock)
     crew = OneAtATime(2, pieces)
+    # Tomorrow's news waits meanwhile, and isn't looked for again and again.
+    (tomorrow,) = slate(runtime, 1, DAY + timedelta(days=1))
+    ask(runtime, tomorrow, queue.NEWS, at(10, 1))
+    with visit(runtime.paths) as db:
+        queue.write_summary(runtime.paths, queue.summary(db, at(10, 1)))
+    looks, claim = [], queue.claim_next
+
+    def looked(*given: Any, **more: Any) -> queue.Request | None:
+        looks.append(clock.now())
+        return claim(*given, **more)
+
+    monkeypatch.setattr(queue, "claim_next", looked)
     assert work_with(runtime, clock, pieces, crew, stand_by_seconds=50).message is None
-    assert clock.now() == at(10, 2, 50)
+    assert clock.now() == at(10, 2, 50) and looks == [at(10, 2)]
+    with visit(runtime.paths) as db:
+        queue.drop_for_game(db, tomorrow, "It is out of this test's way.", at(10, 3))
     # Nor away from a cutoff, nor long after one whose runs were never asked for.
     for moment in (at(12), at(10, 7)):
         clock.time = moment
