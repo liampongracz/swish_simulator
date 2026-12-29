@@ -51,6 +51,7 @@ from swish.common import (
     is_paused,
     read_heartbeat,
 )
+from swish.db import visit_log
 from swish.scheduler import awake, due, run_log
 from swish.scheduler.run_log import Run, Status, Trigger
 
@@ -358,7 +359,7 @@ class LaneWork:
             self.current = job
             if always_logged:
                 self._start(job)
-        with collecting_report() as report:
+        with collecting_report() as report, visit_log.working_on(name):
             code = self.runner(self.runtime, job.command, job.log)
         with self.ending:
             if code != 0:

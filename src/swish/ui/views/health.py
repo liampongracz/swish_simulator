@@ -274,14 +274,14 @@ def database_waits(disk: DiskHealth) -> None:
         longest = disk.waits[0]
         st.write(
             f"{format.count(len(disk.waits), 'wait')} of a second or more. The longest was "
-            f"{longest.waited_seconds:.1f} s, by `{longest.command}`, waiting for "
+            f"{longest.waited_seconds:.1f} s, by `{longest.who}`, waiting for "
             f"`{longest.waited_for or 'a program that did not say'}`."
         )
     if disk.slow_visits:
         slowest = disk.slow_visits[0]
         st.write(
             f"{format.count(len(disk.slow_visits), 'visit')} over {SLOW_VISIT_SECONDS:g} seconds. The "
-            f"slowest was {slowest.held_seconds:.1f} s, by `{slowest.command}`."
+            f"slowest was {slowest.held_seconds:.1f} s, by `{slowest.who}`."
         )
 
 

@@ -154,7 +154,7 @@ def take_turn(lock_file: Path, timeout: float | None = None) -> Iterator[Turn]:
                     raise DatabaseBusyError(time.monotonic() - started, _holder_note(lock_file))
             turn.waited = time.monotonic() - started
             handle.truncate(0)
-            handle.write(f"{visit_log.this_program()} (process {os.getpid()})\n")
+            handle.write(f"{visit_log.this_visitor()} (process {os.getpid()})\n")
             handle.flush()
             _owners[key] = me
             try:
@@ -202,16 +202,21 @@ def _opened(paths: Paths, file: Path, turn: Turn) -> Iterator[duckdb.DuckDBPyCon
             "through swish, such as the DuckDB shell or a database viewer. Close it and try again. "
             f"To look at the database, use `swish db view`, which opens a copy. {error}"
         ) from error
+    opening = time.monotonic() - opened
     try:
         connection.execute(queries.SET_UTC)
         yield connection
     finally:
+        done = time.monotonic()
         connection.close()
-        held = time.monotonic() - opened
+        closed = time.monotonic()
+        held = closed - opened
         if held > SLOW_VISIT_SECONDS:
             _log.warning("A visit to the database at %s took %.1f seconds.", file, held)
         if held > SLOW_VISIT_SECONDS or turn.waited >= RECORD_WAIT_SECONDS:
-            visit_log.record(paths, turn.waited, held, turn.waited_for)
+            visit_log.record(
+                paths, turn.waited, held, turn.waited_for, opening=opening, closing=closed - done
+            )
 
 
 @contextmanager

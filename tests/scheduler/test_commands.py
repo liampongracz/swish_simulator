@@ -345,9 +345,11 @@ def test_status_reports_the_days_long_waits_for_the_database(
 
     lines = status.lines(runtime, now)
     database = lines[lines.index("Database") :]
-    assert database[1] == (
-        "  2 waits of a second or more today. The longest was 7.5 s, by swish lane react, waiting for "
-        "swish collect daily (process 80)."
+    here = "in tests.scheduler.test_commands.test_status_reports_the_days_long_waits_for_the_database"
+    said = database[1].replace(f"in {__name__}.", "in tests.scheduler.test_commands.")
+    assert said == (
+        f"  2 waits of a second or more today. The longest was 7.5 s, by swish lane react, {here}, waiting "
+        "for swish collect daily (process 80)."
     )
     assert database[2].startswith(
         "  1 visit over 5 seconds today. The slowest was 9.0 s, by swish lane react"
