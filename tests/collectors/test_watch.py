@@ -70,6 +70,10 @@ def no_away_players(whole: Any) -> None:
     whole["boxScoreMatchups"]["awayTeam"]["players"] = []
 
 
+def no_away_players_tracked(whole: Any) -> None:
+    whole["boxScorePlayerTrack"]["awayTeam"]["players"] = []
+
+
 def a_stint_short(whole: Any) -> None:
     whole["resultSets"][0]["rowSet"].pop()
 
@@ -194,6 +198,32 @@ def test_a_corrected_rotation_has_the_games_box_scores_asked_for_once_more(
         report = morning(home, transport, day)
         assert asking_again(home, day) == []
         assert report.settled.listed == []
+
+
+def test_a_box_score_turned_down_after_the_correction_is_asked_for_again_until_a_good_one_comes(
+    home: Path, transport: SavedResponses
+) -> None:
+    game, _ = thursdays(transport)
+    transport.for_game[ROTATION, game] = stats_file(ROTATION, game, a_stint_short)
+    for day in (13, 14, 15):
+        morning(home, transport, day)
+    del transport.for_game[ROTATION, game]
+    tracking = WITH_MINUTES[1]
+    transport.for_game[tracking, game] = stats_file(tracking, game, no_away_players_tracked)
+    morning(home, transport, 16)
+    morning(home, transport, 16, hour=13)
+    assert asked_for(transport, tracking, game) == 1
+
+    # The other two came whole. This one was turned down, so the next day asks for it alone.
+    report = morning(home, transport, 17)
+    assert asking_again(home, 17) == [(game, tracking, "recheck")]
+    assert asked_for(transport, tracking, game) == 1 and report.settled.listed == []
+
+    del transport.for_game[tracking, game]
+    morning(home, transport, 18)
+    assert asking_again(home, 18) == [(game, tracking, "recheck")]
+    morning(home, transport, 19)
+    assert asking_again(home, 19) == []
 
 
 def test_a_rotation_that_stays_wrong_has_no_box_score_asked_for(

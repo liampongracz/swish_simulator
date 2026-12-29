@@ -239,6 +239,41 @@ def test_the_kept_features_and_models_are_copied_whole_each_week(runtime: Runtim
     assert not (target / "test" / "models.new").exists()
 
 
+@pytest.mark.parametrize("goes_at", ["features", "features.new"])
+def test_a_drive_that_goes_away_while_a_copy_is_put_in_place_leaves_the_last_one_to_restore(
+    runtime: Runtime, target: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, goes_at: str
+) -> None:
+    """The last copy is moved aside before the new one is moved in, and the drive goes at either move."""
+    there = target / "test"
+    keep_fits(runtime, b"fitted")
+    swish(runtime, "backup", "daily")
+    assert swish(runtime, "backup", "weekly").exit_code == 0
+    [fit] = files_in(there / "features")
+
+    keep_fits(runtime, b"fitter")
+    move = Path.replace
+
+    def until_it_goes(self: Path, to: Path) -> Path:
+        if self == there / goes_at:
+            raise OSError("The drive is gone.")
+        return move(self, to)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "replace", until_it_goes)
+        assert swish(runtime, "backup", "weekly").exit_code != 0
+
+    # A restore finds the last whole copy, wherever it was left.
+    second_home = tmp_path / "second"
+    restored = swish(runtime, "backup", "restore", "--to", str(second_home))
+    assert restored.exit_code == 0, restored.output
+    assert (repo_paths(second_home).features / fit).read_bytes() == b"fitted"
+
+    # The next week's copy goes in, and leaves nothing else behind.
+    assert swish(runtime, "backup", "weekly").exit_code == 0
+    assert (there / "features" / fit).read_bytes() == b"fitter"
+    assert not [each.name for each in there.iterdir() if each.suffix in (".new", ".old")]
+
+
 def test_a_checkout_that_cannot_be_bundled_leaves_the_rest_copied(
     home: Path, target: Path, tmp_path: Path, clock: FakeClock
 ) -> None:

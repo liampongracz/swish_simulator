@@ -78,7 +78,9 @@ def _asked_again(
     came = {
         pull.game_id
         for pull in plan.pulls
-        if standings[pull.key].status in (planner.Status.DONE, planner.Status.UNCHANGED)
+        # The day's own files, such as the schedule, are of no game, and their failures are warned of.
+        if pull.game_id is not None
+        and standings[pull.key].status in (planner.Status.DONE, planner.Status.UNCHANGED)
     }
     found = [
         pull

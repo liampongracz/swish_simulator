@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import time
+from concurrent.futures import Future, ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import replace
 from pathlib import Path
@@ -69,6 +70,33 @@ def test_a_game_lost_with_its_process_is_played_once_more(tmp_path: Path) -> Non
         assert played(crew, crew.play(task(Game("a", tmp_path))))
 
 
+@pytest.mark.parametrize("error", [BrokenProcessPool("It is broken."), OSError("No more processes.")])
+def test_the_job_plays_a_game_itself_when_no_crew_will_take_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    asked = []
+
+    def submit(pool: ProcessPoolExecutor, *what: Any) -> Any:
+        asked.append(pool)
+        raise error
+
+    monkeypatch.setattr(ProcessPoolExecutor, "submit", submit)
+    with Crew(2, who_played) as crew:
+        assert played(crew, crew.play(task(Game("a", tmp_path)))) == os.getpid()
+    # Two crews were tried, the second a new one.
+    assert len({id(pool) for pool in asked}) == len(asked) == 2
+
+
+def test_a_game_that_was_waiting_when_its_crew_was_let_go_is_played_by_the_next(tmp_path: Path) -> None:
+    with Crew(2, who_played) as crew:
+        one = crew.play(task(Game("a", tmp_path)))
+        waiting: Future[Any] = Future()
+        waiting.cancel()
+        waiting.set_running_or_notify_cancel()
+        one.run = waiting
+        assert played(crew, one) != os.getpid() and one.again
+
+
 # A job that hands a game to its crew, says which process plays it and ends as a lane at its time
 # limit does: at once, without a word to anyone.
 JOB = """
@@ -89,7 +117,9 @@ if __name__ == "__main__":
 def test_no_process_outlives_a_job_that_is_stopped(tmp_path: Path) -> None:
     job = tmp_path / "job.py"
     job.write_text(JOB, encoding="utf-8")
-    environ = {**os.environ, "PYTHONPATH": str(REPO_ROOT)}
+    # This checkout's code first, which in a git worktree isn't the code that is installed.
+    folders = [str(REPO_ROOT / "src"), str(REPO_ROOT), *filter(None, [os.environ.get("PYTHONPATH")])]
+    environ = {**os.environ, "PYTHONPATH": os.pathsep.join(folders)}
     ended = subprocess.run([sys.executable, str(job), str(tmp_path)], env=environ, check=False, timeout=LONG)
     assert ended.returncode == 124
     process = int((tmp_path / "a").read_text(encoding="utf-8"))

@@ -23,7 +23,7 @@ import logging
 import os
 import threading
 from collections.abc import Callable, Collection
-from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, CancelledError, Future, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field
 from multiprocessing import connection, get_context, parent_process
@@ -113,20 +113,27 @@ class Crew:
             self._pool = None
 
     def play(self, task: Task) -> Playing:
-        """Hand a game over to be played."""
+        """Hand a game over to be played. If a new crew can't take it either, the job plays it itself,
+        there and then: a run that is slow to come is better than none."""
         if self.size == 1:
             return Playing(task, self._by_the_job(task))
+        for _ in range(2):
+            try:
+                return self._hand_over(task)
+            except (BrokenProcessPool, OSError) as error:
+                # It broke while nobody was looking, or the system wouldn't start another process. The
+                # game was never begun, so this isn't its second go.
+                log.warning("A game couldn't be handed to the crew: %s", error)
+                self._let_go(self._pool)
+        return Playing(task, self._by_the_job(task))
+
+    def _hand_over(self, task: Task) -> Playing:
         if self._pool is None:
             # Started afresh and not copied from the job, which may have had the database open.
             self._pool = ProcessPoolExecutor(
                 self.size, mp_context=get_context("spawn"), initializer=_end_with_the_job
             )
-        try:
-            return Playing(task, self._pool.submit(_play, self._simulator, task), self._pool)
-        except BrokenProcessPool:
-            # It broke while nobody was looking. The game was never begun, so this isn't its second go.
-            self._let_go(self._pool)
-            return self.play(task)
+        return Playing(task, self._pool.submit(_play, self._simulator, task), self._pool)
 
     def _by_the_job(self, task: Task) -> Future[Run]:
         played: Future[Run] = Future()
@@ -146,10 +153,11 @@ class Crew:
         """The run of a game that has been played. None where it was lost with its process and is being
         played again, in the same ``Playing``.
 
-        Raises what the simulator raised, and BrokenProcessPool for a game lost twice."""
+        Raises what the simulator raised, and what became of its process for a game lost twice."""
         try:
             return one.run.result()
-        except BrokenProcessPool:
+        except (BrokenProcessPool, CancelledError):
+            # Cancelled is a game that was still waiting to begin when its crew was let go.
             self._let_go(one.pool)
             if one.again:
                 raise

@@ -13,7 +13,7 @@ without a person:
    ``swish collect games``: the watch mends what was collected and doesn't backfill.
 2. **Asking again.** Each day's plan gets a pull for every open file the day doesn't already ask for, up
    to a limit, oldest game first. The pull is tried once, on that day. When a game's rotation comes back
-   changed after its box scores have had their last pull, those are asked for once more too: the NBA has
+   changed after its box scores have had their last pull, those are asked for again too: the NBA has
    corrected who was on the floor, and the minutes in the old box scores no longer agree with it.
 3. **Listing.** A file that has been answered on enough different days and is still open is added to
    swish's own part of the list of known gaps, with the days it was asked for. From then on it is read
@@ -161,10 +161,11 @@ def _corrected_at(copies: Sequence[Companion]) -> datetime | None:
 
 
 def left_behind(paths: Paths, schedules: Sequence[Schedule], first: date, last: date) -> list[Open]:
-    """The box scores nobody has asked for since the NBA corrected their game's rotation, oldest first.
+    """The box scores with no good copy since the NBA corrected their game's rotation, oldest first.
 
-    Such a game is held, because its box score has the minutes of before. One answer settles it,
-    whatever it says: a box score the NBA doesn't correct is asked for once more and not every day.
+    Such a game is held, because its box score has the minutes of before. One good copy settles it,
+    whatever it says: a box score the NBA doesn't correct is asked for once more and not every day. An
+    answer that is turned down doesn't, and the file is asked for again the next day.
     """
     found = []
     for game in games.games_between(schedules, first, last):
@@ -177,7 +178,8 @@ def left_behind(paths: Paths, schedules: Sequence[Schedule], first: date, last: 
             continue
         for file in _WITH_MINUTES:
             copies = answers(paths, file.source, file.endpoint, game.season, game.day, game.game_id)
-            if copies and copies[-1].fetched_at < corrected_at:
+            good = [copy for copy in copies if copy.rejected is None]
+            if good and good[-1].fetched_at < corrected_at:
                 problem = "it is from before the NBA corrected the game's rotation"
                 found.append(Open(game, file, problem, _days(copies), None))
     return found

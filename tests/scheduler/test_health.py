@@ -128,18 +128,19 @@ def test_the_lanes_item_names_a_silent_lane_a_job_that_timed_out_and_a_long_wait
 TRACKING, MATCHUPS, BOX_SCORE = "boxscoreplayertrackv3", "boxscorematchupsv3", "boxscoretraditionalv3"
 
 
-def pulled(runtime: Runtime, ended: dict[tuple[str, str], str]) -> None:
-    """Yesterday's plan with a pull of each game's file here, and how its one try ended."""
+def pulled(runtime: Runtime, ended: dict[tuple[str | None, str], str]) -> None:
+    """Yesterday's plan with a pull of each game's file here, and how its one try ended. A file of no
+    game is one of the day's own."""
     planned = [
         PlannedPull(
             collector="games", source="nba_stats", endpoint=endpoint, game_id=game_id,
-            game_date=YESTERDAY, reason="scheduled", due_at=SEVEN - timedelta(hours=1),
+            game_date=YESTERDAY if game_id else None, reason="scheduled", due_at=SEVEN - timedelta(hours=1),
         )
         for game_id, endpoint in ended
     ]  # fmt: skip
     plan = plans.write_plan(runtime.paths, YESTERDAY, planned, True, SEVEN)
     for pull in plan.pulls:
-        result = ended[str(pull.game_id), pull.endpoint]
+        result = ended[pull.game_id, pull.endpoint]
         path = f"nba_stats/{pull.endpoint}/{pull.game_id}.json.gz" if result == "saved" else None
         if path is not None:
             file = runtime.paths.archive / path
@@ -184,11 +185,20 @@ def test_the_pulls_item_warns_of_a_failure_that_is_no_late_file(runtime: Runtime
     assert item.message == "Of yesterday's 4 pulls, 0 were missed and 2 failed (nba_stats 2)."
 
 
+def test_the_pulls_item_warns_of_a_file_of_no_game_that_is_turned_down_though_others_came(
+    runtime: Runtime,
+) -> None:
+    pulled(runtime, {(None, "commonteamroster"): "saved", (None, "playerindex"): "rejected"})
+    item = health.pulls(runtime, DAY, SEVEN)
+    assert item.status == "warn" and item.value["asked_again"] == 0
+    assert item.message == "Of yesterday's 2 pulls, 0 were missed and 1 failed (nba_stats 1)."
+
+
 def test_the_pulls_item_warns_when_more_files_are_turned_down_than_the_daily_run_takes_on(
     runtime: Runtime,
 ) -> None:
     most = runtime.settings.collectors.gaps.recheck_at_most
-    ended: dict[tuple[str, str], str] = {}
+    ended: dict[tuple[str | None, str], str] = {}
     for number in range(most + 1):
         game_id = f"00226{number:05d}"
         ended |= {(game_id, BOX_SCORE): "saved", (game_id, TRACKING): "rejected"}

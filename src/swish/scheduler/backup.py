@@ -181,6 +181,29 @@ def copy_new_files(source: Path, to: Path) -> Copied:
     return Copied(copied, size / 1e6, already)
 
 
+def _aside(folder: Path) -> Path:
+    """Where the last copy of a folder waits while a new one takes its place."""
+    return folder.with_name(folder.name + ".old")
+
+
+def _put_in_place(staged: Path, to: Path) -> None:
+    """Move a whole new copy of a folder to where the last one is. The last one is deleted only once the
+    new one is there, so a drive that goes away in the middle leaves one or the other."""
+    aside = _aside(to)
+    if to.exists():
+        if aside.exists():
+            shutil.rmtree(aside)
+        to.replace(aside)
+    staged.replace(to)
+    if aside.exists():
+        shutil.rmtree(aside)
+
+
+def _held(folder: Path) -> Path:
+    """A folder of the backup, or its last copy where putting a new one in its place was cut short."""
+    return folder if folder.exists() or not _aside(folder).exists() else _aside(folder)
+
+
 def replace_folder(source: Path, to: Path) -> Copied:
     """Make ``to`` a fresh copy of ``source``, whole or not at all. The kept features and models are
     small, and are written again under the same name, so size says nothing of whether one changed.
@@ -207,9 +230,7 @@ def replace_folder(source: Path, to: Path) -> Copied:
                 continue
             copied += 1
             size += there.stat().st_size
-    if to.exists():
-        shutil.rmtree(to)
-    staged.replace(to)
+    _put_in_place(staged, to)
     return Copied(copied, size / 1e6)
 
 
@@ -285,9 +306,7 @@ def copy_weekly(runtime: Runtime, made: Export, now: datetime) -> WeeklyCopy:
     if staged.exists():
         shutil.rmtree(staged)
     shutil.copytree(made.folder, staged)
-    if there.exists():
-        shutil.rmtree(there)
-    staged.replace(there)
+    _put_in_place(staged, there)
     seeds = sorted(paths.seeds_dir.glob("*.csv"))
     for seed in seeds:
         _copy(seed, place.seeds / seed.name)
@@ -378,7 +397,7 @@ def restore(runtime: Runtime, home: Path, sample: int | None = 200) -> Restored:
         folder.mkdir(parents=True, exist_ok=True)
     archive = copy_new_files(place.archive, paths.archive) if place.archive.is_dir() else Copied()
     kept = [
-        replace_folder(there, here)
+        replace_folder(_held(there), here)
         for there, here in ((place.features, paths.features), (place.models, paths.models))
     ]
     migrate(paths)
