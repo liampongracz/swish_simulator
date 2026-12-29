@@ -36,7 +36,7 @@ from typing import Any, Literal
 from swish.collectors import audit, credits, gaps, planner, plans
 from swish.collectors import watch as game_watch
 from swish.collectors.sources import games, odds, schedule
-from swish.common import EASTERN, LANES, Paths, Runtime, files
+from swish.common import EASTERN, LANES, GapSettings, Paths, Runtime, files
 from swish.db import LONG_WAIT_SECONDS, transaction, visit, visit_log
 from swish.features import read_registry
 from swish.features.known import refit_day
@@ -67,8 +67,33 @@ def _many(count: int, thing: str) -> str:
     return f"{count:,} {thing}" if count == 1 else f"{count:,} {thing}s"
 
 
+def _asked_again(
+    plan: plans.DayPlan, standings: dict[str, planner.Standing], rules: GapSettings
+) -> list[plans.PlannedPull]:
+    """The failed pulls of a day that need nothing from a person: a file or two of a game whose others
+    came, which the source gave part of. The daily run asks for each again by itself, and the
+    game_files item speaks up if a week of asking doesn't bring a whole one. A game with no good file
+    at all isn't among them, and neither is any if there are more than the daily run takes on, which
+    is a change at the source and not a file that came late."""
+    came = {
+        pull.game_id
+        for pull in plan.pulls
+        if standings[pull.key].status in (planner.Status.DONE, planner.Status.UNCHANGED)
+    }
+    found = [
+        pull
+        for pull in plan.pulls
+        if pull.game_id in came
+        and pull.expires_at is None
+        and standings[pull.key].status is planner.Status.FAILED
+        and standings[pull.key].turned_down
+    ]
+    return found if len(found) <= rules.recheck_at_most else []
+
+
 def pulls(runtime: Runtime, day: date, now: datetime) -> Item:
-    """Yesterday's pulls: done, missed or failed, by source."""
+    """Yesterday's pulls: done, missed or failed, by source. The failed ones that are asked for again
+    without anybody's help are counted and not warned of."""
     yesterday = day - timedelta(days=1)
     plan = plans.read_plan(runtime.paths, yesterday)
     if plan is None:
@@ -80,26 +105,26 @@ def pulls(runtime: Runtime, day: date, now: datetime) -> Item:
     total: Counter[str] = Counter()
     for counts in by_source.values():
         total.update(counts)
+    again = Counter(pull.source for pull in _asked_again(plan, standings, runtime.settings.collectors.gaps))
     value = {
         "day": str(yesterday),
         "planned": len(plan.pulls),
         "by_status": dict(total),
         "by_source": {source: dict(counts) for source, counts in sorted(by_source.items())},
+        "asked_again": again.total(),
     }
-    wrong = total["missed"] + total["failed"]
-    if not wrong:
+    wrong = {
+        source: counts["missed"] + counts["failed"] - again[source] for source, counts in by_source.items()
+    }
+    if not any(wrong.values()):
         return Item("pulls", "ok", value)
-    worst = ", ".join(
-        f"{source} {counts['missed'] + counts['failed']}"
-        for source, counts in sorted(by_source.items())
-        if counts["missed"] + counts["failed"]
-    )
+    worst = ", ".join(f"{source} {count}" for source, count in sorted(wrong.items()) if count)
     return Item(
         "pulls",
         "warn",
         value,
         f"Of yesterday's {_many(len(plan.pulls), 'pull')}, {total['missed']:,} were missed and "
-        f"{total['failed']:,} failed ({worst}).",
+        f"{total['failed'] - again.total():,} failed ({worst}).",
     )
 
 
