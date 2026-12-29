@@ -36,7 +36,9 @@ sections that it changes are marked below.
   date. Every fit those builds ask for is worked out and written to a file. The day's runs read
   them back and work out only what changes during the day: who is listed, who is confirmed, what
   was entered by hand. Then the update replaces the working copy of the database, as the design's
-  step does.
+  step does. (Since 2026-12-29 it replaces the working copy first and builds from it, so that the live
+  database isn't held for the minute the fits take:
+  [several games at once](2026-12-29-several-games-at-once.md).)
 
 ## The Monday refit
 

@@ -359,8 +359,9 @@ class _Shift:
             try:
                 record_feature_set(db, self.paths, self.registry, commit, now)
                 context = self.build(
-                    db, self.paths, self.registry, request.game_id, request.cutoff_at, stage=self.rules.stage
-                )
+                    db, self.paths, self.registry, request.game_id, request.cutoff_at,
+                    stage=self.rules.stage, alongside=queue.others_at_cutoff(db, request),
+                )  # fmt: skip
                 # An override that changes nothing in the run isn't recorded and asks for no
                 # shadow: one the lineups file has overtaken, or one of a type no model reads
                 # yet, which can't be saved but could be put in the table by hand.

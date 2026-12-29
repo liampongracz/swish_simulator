@@ -376,6 +376,8 @@ def test_several_games_are_played_at_once_and_each_is_priced_and_closed(runtime:
     done = work_with(runtime, clock, pieces, crew)
 
     assert done.message == "5 made" and len(done.lines) == 5
+    # Each build is told of the games that wait at the same cutoff, so that one reader does for all.
+    assert pieces.alongside == [games[1:], games[2:], games[3:], games[4:], []]
     # Three begin at once, and the next as soon as one of them has ended.
     assert crew.begun == [(game, "live", n) for game, n in zip(games, (1, 2, 3, 3, 3), strict=True)]
     assert requests(runtime.paths) == [(game, "morning", "done") for game in games]
@@ -499,6 +501,8 @@ def test_tomorrows_news_waits_while_a_cutoffs_runs_are_still_to_be_asked_for(run
     ask(runtime, LATE, "morning", at(10))
     assert work(runtime, clock, pieces).message == "3 made"
     assert [game for game, _, _ in pieces.simulated] == [LATE, EARLY, LATE, tomorrow]
+    # A news run's cutoff is its own, so nothing is built alongside it.
+    assert pieces.alongside == [[], [LATE], [], []]
 
 
 def test_an_idle_job_by_a_cutoff_stands_by_for_its_runs(
@@ -657,7 +661,7 @@ def test_the_real_builder_seams_fit_the_real_simulator(runtime: Runtime, stage: 
     runtime = at_stage(runtime, stage, sims=100)
     ask(runtime, EARLY, "morning", at(10))
 
-    def build(db, paths, registry, game_id, cutoff, *, stage):  # type: ignore[no-untyped-def]
+    def build(db, paths, registry, game_id, cutoff, *, stage, alongside):  # type: ignore[no-untyped-def]
         assert stage == context.stage
         return replace(context, game=replace(context.game, game_id=game_id), cutoff=cutoff)
 

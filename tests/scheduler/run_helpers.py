@@ -1,6 +1,7 @@
 """What the run queue's tests share: a game day on the schedule, and stand-ins for the feature
 builder, the league's rates and the simulator, so a test of the queue doesn't wait for a real run."""
 
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
@@ -73,6 +74,8 @@ class StandIns:
         self.seconds = seconds
         self.simulations = played(200)
         self.built: list[tuple[str, datetime]] = []
+        # The games each build was told of that wait at the same cutoff.
+        self.alongside: list[list[str]] = []
         self.simulated: list[tuple[str, datetime, str | None]] = []
         # What each run was given: its context and how it was asked for.
         self.given: list[tuple[Context, RunSettings]] = []
@@ -96,7 +99,9 @@ class StandIns:
         cutoff: datetime,
         *,
         stage: int = 1,
+        alongside: Sequence[str] = (),
     ) -> Context:
+        self.alongside.append(list(alongside))
         if game_id in self.unbuildable:
             raise FeatureError(f"Game {game_id} has no roster.")
         season, season_type, game_date, tip_at, home, away, venue, neutral = (

@@ -27,7 +27,8 @@ J7): the morning, afternoon and pre-tip run of every game, and a news run when a
 | `awake.py` | Holds the laptop awake with `caffeinate`: after the morning wake, on a game day until the last timed pull, and while a lane runs a daily job. |
 | `queue.py` | The run queue, `ops.run_requests`: asking for a scored run (a news run is asked for through `swish.db.run_queue`, which the overrides and the UI share), taking the next one, closing it, marking a scored run missed, and the queue's state as a file for the readers that don't open the database. |
 | `request_runs.py` | `swish request-runs`: asks for each game's scored runs at their cutoffs and for a news run of a game whose injury listings, lineups, referees or tip time changed. |
-| `projection_runs.py` | `swish run-projections`: takes each waiting request, builds the game's features, simulates it with the database closed, keeps the run and prices it. A scored run with an override in it is then made once more without it, its shadow run. |
+| `projection_runs.py` | `swish run-projections`: takes each waiting request, builds the game's features, has it simulated with the database closed, keeps the run and prices it, with several games simulated at once. A scored run with an override in it is then made once more without it, its shadow run. |
+| `crew.py` | The processes that play the run queue's games side by side, and what becomes of a game whose process is stopped. |
 | `refit.py` | `swish refit`: the Monday check of the week's fits, which makes them the active `fitted_features` version. |
 | `watch.py` | The watch job's checks: what is wrong at this minute. Each reads files only. |
 | `alerts.py` | The alert rules: one alert for one problem, three messages an hour at most, quiet hours. The alerts file, and its copy in `ops.alerts`. |
@@ -86,8 +87,8 @@ after days asleep and skipping are the rules every daily job has.
   today only, because after days asleep the morning run has already covered the missed days. The
   `afternoon_parse` job follows it and loads what it brought in.
 - **The update step is `swish features update {date} --stage 2`**, step 4, which waits for the parse
-  step: the day's features and the week's fits, which the day's runs read back, then the working
-  copy. The check step waits for it. A game it can't build ends it with an error, so its lane tries
+  step: the working copy, and from it the day's features and the week's fits, which the day's runs read
+  back. The check step waits for it. A game it can't build ends it with an error, so its lane tries
   again, and a run made before it has finished says in its record that its features were out of
   date. The reasons are in `docs/decisions/2026-12-08-the-daily-update.md`.
 - **The score step is `swish backtest live {date}`**, step 5, which waits for the parse step. It
@@ -118,9 +119,15 @@ after days asleep and skipping are the rules every daily job has.
   signature the game's newest run kept under `inputs` in its checks. Anything new that should force
   a run when it changes goes into that signature. It is built on `Context.inputs_hash`, which
   leaves out the cutoff and the values that only move with the clock.
-- **The database is closed while a game is simulated.** `run_projections` makes one visit to claim
-  and build and one to price and close, and nothing between them may open it. A game with a shadow
-  run is priced in a visit of its own first, so its prices don't wait for the second simulation.
+- **Only the job opens the database, one visit at a time.** The games are simulated by the processes of
+  `crew.py`, which never open it, while the job takes the next request or prices the last. A game with
+  a shadow run is priced first, and its request stays open until the shadow run is priced too.
+  `docs/decisions/2026-12-29-several-games-at-once.md` gives the reasons for this and the next two.
+- **What a run needs goes into its `Task`.** A process of the crew has nothing else: no settings, no
+  paths and no state of the job's. A test plays its stand-ins with a crew of one, which is the job itself.
+- **Around a scored cutoff** the job stands by when idle, builds the features of the whole slate in the
+  first game's visit, and leaves the news of a later day's games waiting. `queue.scored_to_come` says
+  when that is.
 - **Which overrides a run applied** is read from `swish.overrides.for_game`, the notes left out. The
   shadow run is given `Context.without_overrides()` and the scored run's seed.
 - **The builder, the league's rates and the simulator are handed in**, so a test replays a day

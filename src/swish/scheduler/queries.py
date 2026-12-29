@@ -167,6 +167,14 @@ WAITING_OF_GAME = f"""
     ORDER BY requests.request_id
 """
 
+WAITING_AT_CUTOFF = f"""
+    {_REQUESTS}
+    FROM ops.run_requests AS requests
+    WHERE requests.status = 'waiting' AND requests.kind IN ('morning', 'afternoon', 'pre_tip')
+      AND requests.cutoff_at = ? AND requests.request_id <> ?
+    ORDER BY requests.due_at, requests.request_id
+"""
+
 RUNNING_REQUESTS = f"""
     {_REQUESTS}
     FROM ops.run_requests AS requests

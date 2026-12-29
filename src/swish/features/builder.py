@@ -4,7 +4,8 @@ Training, live runs and backtests all call ``build_context``, so a feature is wo
 code whoever asks, from what was known at the cutoff and nothing later.
 """
 
-from collections.abc import Hashable, MutableMapping
+import time
+from collections.abc import Hashable, MutableMapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
@@ -23,6 +24,10 @@ from swish.features.registry import Declared, Registry
 from swish.features.tables import Given
 
 STAGES = (1, 2, 3)
+
+# A live build goes on to the other games it was told of until it has taken this long, which is how
+# long it may keep the other programs from the database for them.
+ALONGSIDE_SECONDS = 10.0
 
 
 @dataclass(frozen=True)
@@ -137,15 +142,41 @@ def live_context(
     cutoff: datetime,
     *,
     stage: int = 1,
+    alongside: Sequence[str] = (),
 ) -> Context:
     """The context a live run asks for: ``build_context`` with the week's fits read from where the
     daily update kept them that morning, so a run doesn't fit the league again for every game.
 
     A fit the update didn't keep is worked out here and kept. The values are those a backtest gives
     at the same cutoff from the same database, since both fit the same games of before the Monday.
+
+    ``alongside`` are other games to be run at the same cutoff. Most of a build reads the past games
+    of every player rostered on the date, which one reader does once for all of them, as a backtest's
+    does. So their contexts are built here too and saved, and each is read back when its own run asks
+    for it. That ends at ``ALONGSIDE_SECONDS``, and one that can't be built is passed over: the run
+    that asks for it is told why.
     """
-    kept = KeptFits(paths, registry.feature_set_id)
-    return build_context(db, paths, registry, game_id, cutoff, stage=stage, fits=kept)
+    _checked_stage(stage)
+    began = time.monotonic()
+    built: list[Context] = []
+    with Known(db, cutoff, KeptFits(paths, registry.feature_set_id)) as known:
+        game = _game_before_its_tip(known, game_id)
+        context = cache.read(paths, registry.feature_set_id, game, known.cutoff, stage)
+        if context is None:
+            context = _work_out(known, registry, game, stage)
+            built.append(context)
+        for other in alongside:
+            if time.monotonic() - began > ALONGSIDE_SECONDS:
+                break
+            try:
+                beside = _game_before_its_tip(known, other)
+                if not cache.is_kept(paths, registry.feature_set_id, beside, known.cutoff, stage):
+                    built.append(_work_out(known, registry, beside, stage))
+            except FeatureError:
+                continue
+    for one in built:
+        cache.write(paths, one)
+    return context
 
 
 def context_from(known: Known, registry: Registry, game_id: str, *, stage: int = 1) -> Context:

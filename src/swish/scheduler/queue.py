@@ -97,6 +97,7 @@ __all__ = [
     "enqueue_scored",
     "expire_late_scored",
     "finish",
+    "others_at_cutoff",
     "read",
     "read_summary",
     "recover",
@@ -191,6 +192,15 @@ def claim_next(
     after = read(db, taken.request_id)
     assert after is not None
     return after
+
+
+def others_at_cutoff(db: duckdb.DuckDBPyConnection, request: Request) -> list[str]:
+    """The games whose own scored request at the same cutoff still waits, in the order they will be
+    taken. None for a news run, whose cutoff is its own."""
+    if not request.scored:
+        return []
+    waiting = _requests(db, queries.WAITING_AT_CUTOFF, [request.cutoff_at, request.request_id])
+    return [one.game_id for one in waiting]
 
 
 def finish(
