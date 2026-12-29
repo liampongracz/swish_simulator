@@ -3,10 +3,12 @@
 - **Every morning** the chain's back up step copies the archive files the backup doesn't have yet.
   Pre-game files can't be fetched again, so this is daily.
 - **Every Monday** the export step writes the ops, model and output schemas to Parquet, and copies
-  them to the backup with the seed files and a bundle of the repository.
+  them to the backup with the seed files, the kept features and models, and a bundle of the
+  repository.
 - **A restore** builds a home folder from the backup: the archive is copied back, and the database
   is built from the migrations, the seed files and the newest export, then compared with what the
-  export says the original held.
+  export says the original held. The features and models are copied back, so the restored machine
+  can simulate once its archive is parsed, without fitting the league again.
 
 The backup target is a folder named in the outside settings file. It must exist already: an external
 drive that isn't plugged in is then a folder that isn't there, and never a new folder on the laptop's
@@ -41,6 +43,8 @@ BUNDLE = "swish.bundle"
 # A file that is being written is skipped, and so is what the archive keeps only while it works: its
 # staging folder, its list of files the manifest hasn't loaded yet, and its lock.
 _PARTIAL = ".part"
+# How the features and the models name a file until it is whole.
+_BEING_WRITTEN = (".tmp", ".new")
 _WORKING_FOLDERS = ("_staging", "_pending")
 _WORKING_FILES = ("_lock",)
 
@@ -97,6 +101,14 @@ class Target:
     @property
     def seeds(self) -> Path:
         return self.folder / "seeds"
+
+    @property
+    def features(self) -> Path:
+        return self.folder / "features"
+
+    @property
+    def models(self) -> Path:
+        return self.folder / "models"
 
     @property
     def repository(self) -> Path:
@@ -169,6 +181,38 @@ def copy_new_files(source: Path, to: Path) -> Copied:
     return Copied(copied, size / 1e6, already)
 
 
+def replace_folder(source: Path, to: Path) -> Copied:
+    """Make ``to`` a fresh copy of ``source``, whole or not at all. The kept features and models are
+    small, and are written again under the same name, so size says nothing of whether one changed.
+
+    The lanes work on while it runs, so a file being written is left out and so is one that has gone
+    by the time its turn comes. A source that isn't there leaves the copy as it is."""
+    if not source.is_dir():
+        return Copied()
+    staged = to.with_name(to.name + ".new")
+    if staged.exists():
+        shutil.rmtree(staged)
+    staged.mkdir(parents=True)
+    copied = size = 0
+    for folder, _, files in os.walk(source):
+        for name in sorted(files):
+            if name.endswith((_PARTIAL, *_BEING_WRITTEN)) or name.startswith("."):
+                continue
+            file = Path(folder) / name
+            there = staged / file.relative_to(source)
+            there.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                shutil.copy2(file, there)
+            except FileNotFoundError:
+                continue
+            copied += 1
+            size += there.stat().st_size
+    if to.exists():
+        shutil.rmtree(to)
+    staged.replace(to)
+    return Copied(copied, size / 1e6)
+
+
 def copy_archive(runtime: Runtime, now: datetime) -> Copied:
     """The daily step: copy the archive files the backup doesn't have yet."""
     place = target(runtime)
@@ -221,12 +265,15 @@ class WeeklyCopy:
 
     export_files: int
     seed_files: int
+    # The kept features and the league's rates.
+    fitted: Copied = field(default_factory=Copied)
     # Why the repository wasn't bundled. None when it was.
     bundle_problem: str | None = None
 
 
 def copy_weekly(runtime: Runtime, made: Export, now: datetime) -> WeeklyCopy:
-    """Copy an export to the backup, with the seed files and a bundle of the repository."""
+    """Copy an export to the backup, with the seed files, the kept features and models, and a bundle
+    of the repository."""
     place = target(runtime)
     if place is None:
         raise BackupError(NOT_SET)
@@ -244,12 +291,14 @@ def copy_weekly(runtime: Runtime, made: Export, now: datetime) -> WeeklyCopy:
     seeds = sorted(paths.seeds_dir.glob("*.csv"))
     for seed in seeds:
         _copy(seed, place.seeds / seed.name)
+    kept = [replace_folder(paths.features, place.features), replace_folder(paths.models, place.models)]
+    fitted = Copied(sum(each.copied for each in kept), sum(each.megabytes for each in kept))
     problem = _bundle(runtime.checkout.root, place.repository / BUNDLE)
     state = read_state(paths)
     _write_state(
         paths, state.model_copy(update={"export_at": now, "export_day": date.fromisoformat(there.name)})
     )
-    return WeeklyCopy(len(list(there.iterdir())), len(seeds), problem)
+    return WeeklyCopy(len(list(there.iterdir())), len(seeds), fitted, problem)
 
 
 def _dated(folder: Path) -> list[Path]:
@@ -299,6 +348,8 @@ class Restored:
     # What the check of the restored archive's files found wrong.
     archive_problems: list[str] = field(default_factory=list)
     archive_hashed: int = 0
+    # The kept features and models. None were in a backup made before they were part of it.
+    fitted: Copied = field(default_factory=Copied)
 
 
 def restore(runtime: Runtime, home: Path, sample: int | None = 200) -> Restored:
@@ -326,6 +377,10 @@ def restore(runtime: Runtime, home: Path, sample: int | None = 200) -> Restored:
     for folder in paths.data_folders:
         folder.mkdir(parents=True, exist_ok=True)
     archive = copy_new_files(place.archive, paths.archive) if place.archive.is_dir() else Copied()
+    kept = [
+        replace_folder(there, here)
+        for there, here in ((place.features, paths.features), (place.models, paths.models))
+    ]
     migrate(paths)
     seeds = load_seeds(paths)
     import_schemas(paths, made)
@@ -346,4 +401,5 @@ def restore(runtime: Runtime, home: Path, sample: int | None = 200) -> Restored:
         newer_files=added,
         archive_problems=report.problems,
         archive_hashed=report.hashed,
+        fitted=Copied(sum(each.copied for each in kept), sum(each.megabytes for each in kept)),
     )

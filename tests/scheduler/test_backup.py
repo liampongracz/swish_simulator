@@ -82,6 +82,19 @@ def files_in(folder: Path) -> list[str]:
     return sorted(str(file.relative_to(folder)) for file in folder.rglob("*") if file.is_file())
 
 
+def keep_fits(runtime: Runtime, content: bytes) -> None:
+    """A week's fit and a season's league rates, as the daily update and a run keep them."""
+    paths = runtime.paths
+    for file in (
+        paths.table_file("fs_1", "E1", "pace", "ab" * 32),
+        paths.league_rates_file(2025, "regular"),
+        # Half written by a lane that is working now.
+        paths.models / "league_rates" / "2025.regular.json.71.tmp",
+    ):
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(content)
+
+
 def backed_up(archive: Path) -> list[str]:
     """The files of an archive that belong in its backup: all but what it keeps only while it works."""
     working = ("_staging", "_pending", "_lock")
@@ -166,6 +179,8 @@ def test_without_a_target_the_commands_say_how_to_set_one(
 def test_the_weekly_step_exports_and_copies_the_export_the_seeds_and_the_repository(
     runtime: Runtime, target: Path, clock: FakeClock
 ) -> None:
+    keep_fits(runtime, b"fitted")
+
     weekly = swish(runtime, "backup", "weekly")
 
     assert weekly.exit_code == 0, weekly.output
@@ -173,7 +188,7 @@ def test_the_weekly_step_exports_and_copies_the_export_the_seeds_and_the_reposit
     lines = weekly.output.splitlines()
     assert lines[0].startswith("Exported ") and lines[0].endswith(f"to {runtime.paths.exports / str(DAY)}.")
     assert lines[1:] == [
-        f"Copied the export and 11 seed files to {there}.",
+        f"Copied the export, 11 seed files and 2 files of kept features and models (0.0 MB) to {there}.",
         f"Bundled the repository to {there / 'repository' / 'swish.bundle'}.",
     ]
     assert files_in(there / "exports" / str(DAY)) == files_in(runtime.paths.exports / str(DAY))
@@ -190,6 +205,8 @@ def test_the_weekly_step_exports_and_copies_the_export_the_seeds_and_the_reposit
         "ref.venue_names.csv",
         "ref.venues.csv",
     ]
+    assert files_in(there / "features") == [f"fs_1/tables/E1.pace.{'ab' * 16}.pickle"]
+    assert files_in(there / "models") == ["league_rates/2025.regular.json"]
     # The bundle is a whole repository: it can be cloned.
     clone = target.parent / "clone"
     git(target.parent, "clone", "--quiet", str(there / "repository" / "swish.bundle"), str(clone))
@@ -203,6 +220,23 @@ def test_the_weekly_step_exports_and_copies_the_export_the_seeds_and_the_reposit
         "Archive last copied: never",
         "Export last copied: Nov 19 at 7:00 AM Eastern, 0 hours ago",
     ]
+
+
+def test_the_kept_features_and_models_are_copied_whole_each_week(runtime: Runtime, target: Path) -> None:
+    there = target / "test" / "models" / "league_rates"
+    keep_fits(runtime, b"fitted")
+    assert swish(runtime, "backup", "weekly").exit_code == 0
+
+    # Written again at the same size, and another season's gone.
+    keep_fits(runtime, b"fitter")
+    (there / "2024.regular.json").write_bytes(b"old")
+    # What a copy that was cut short left behind.
+    (target / "test" / "models.new").mkdir()
+    assert swish(runtime, "backup", "weekly").exit_code == 0
+
+    assert files_in(there) == ["2025.regular.json"]
+    assert (there / "2025.regular.json").read_bytes() == b"fitter"
+    assert not (target / "test" / "models.new").exists()
 
 
 def test_a_checkout_that_cannot_be_bundled_leaves_the_rest_copied(
@@ -224,6 +258,7 @@ def test_a_checkout_that_cannot_be_bundled_leaves_the_rest_copied(
 def test_a_restore_builds_a_home_that_matches_the_original(
     runtime: Runtime, target: Path, clock: FakeClock, tmp_path: Path
 ) -> None:
+    keep_fits(runtime, b"fitted")
     assert swish(runtime, "health").exit_code == 0
     assert swish(runtime, "backup", "daily").exit_code == 0
     assert swish(runtime, "backup", "weekly").exit_code == 0
@@ -240,20 +275,23 @@ def test_a_restore_builds_a_home_that_matches_the_original(
     lines = restored.output.splitlines()
     assert lines[0] == f"Restored to {second_home}"
     assert lines[1] == "  Archive: 10 files, 0.0 MB. 4 of them were compared with their hashes."
-    assert lines[2] == (
+    assert lines[2] == "  Kept features and models: 2 files, 0.0 MB."
+    assert lines[3] == (
         "  Database: built from the migrations, 11 seed files and the export of Nov 19 at 7:00 AM Eastern."
     )
     assert "    ops.source_files                     3 rows" in lines
     assert "    ops.health_checks                   11 rows" in lines
     assert lines[-3:] == [
         "  1 archive files saved since the export were then added to the list of files.",
-        f"Every one of the {len(lines) - 6} tables matches the original as it was at the export.",
+        f"Every one of the {len(lines) - 7} tables matches the original as it was at the export.",
         f"Delete {second_home} when you have looked at it.",
     ]
 
     # The second home has its own archive and database, and nothing of the first was touched.
     there = repo_paths(second_home)
     assert backed_up(there.archive) == backed_up(runtime.paths.archive)
+    assert there.league_rates_file(2025, "regular").read_bytes() == b"fitted"
+    assert files_in(there.features) == files_in(runtime.paths.features)
     with visit(there) as db:
         assert len(db.execute(queries.HEALTH_CHECKS).fetchall()) == 11
     with visit(runtime.paths) as db:

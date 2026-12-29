@@ -35,7 +35,7 @@ J7): the morning, afternoon and pre-tip run of every game, and a news run when a
 | `morning.py` | Builds the morning message from the open alerts and the health summary. |
 | `health.py` | The daily health summary: one item each for pulls, the games loaded and held, the names waiting for a match, credits, lanes, the morning chain, the audit of the last week's game files, yesterday's runs, the week's fits, backups and disk. Kept in a file and in `ops.health_checks`. |
 | `pulse.py` | The two signals to healthchecks.io: the morning chain's, and the game-day pulse with its pause after the last tip. |
-| `backup.py` | The daily copy of new archive files to the backup target, the weekly export with the seed files and a bundle of the repository, and the restore that builds a home folder from the backup and compares it with the original. |
+| `backup.py` | The daily copy of new archive files to the backup target, the weekly export with the seed files, the kept features and models and a bundle of the repository, and the restore that builds a home folder from the backup and compares it with the original. |
 | `tidy.py` | The weekly tidy step: deletes old job logs, exports, what-if runs, news runs and draft overrides, and compares a sample of archive files with their hashes. |
 | `deploy.py` | `swish deploy`: tests a commit in a test copy, rehearses its migrations, then holds, moves and migrates the live copy. |
 | `cli.py` | The scheduler's commands. |
@@ -153,9 +153,9 @@ the code:
 - **The target is never created.** `backup.missing` says why it can't be used. A step with no target
   reports itself as partial with `report_run`, so it is not retried and holds nothing back, and the
   health summary's `backups` item carries the warning.
-- **Only the archive, the exports, the seed files and a bundle of the repository are copied.** A new
-  folder under the data folder that can't be rebuilt needs a line in `backup.py` and in
-  `docs/restoring.md`.
+- **Only the archive, the exports, the seed files, `features/`, `models/` and a bundle of the
+  repository are copied.** A new folder under the data folder that can't be rebuilt needs a line in
+  `backup.py` and in `docs/restoring.md`.
 - **A new table in ops, model or output is exported without any change here.** `swish.db.exports`
   lists the tables from the database. A new schema that can't be rebuilt is added to
   `EXPORTED_SCHEMAS`.

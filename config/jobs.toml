@@ -329,7 +329,8 @@ command = ["refit", "{date}"]
 waits_for = ["morning_chain.update"]
 
 # Step 4. Exports the schemas that can't be rebuilt from the archive (ops, model and output) to
-# Parquet, and copies them to the backup with the seed files and a bundle of the repository.
+# Parquet, and copies them to the backup with the seed files, the kept features and models, and a
+# bundle of the repository.
 [jobs."monday_chain.export"]
 lane = "bulk"
 due = "daily"
