@@ -5,6 +5,7 @@ import json
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -16,7 +17,7 @@ from swish.features.minutes import without
 from swish.features.tables import Given
 from swish.models import player_minutes, team_scores
 from swish.overrides.types import AVAILABILITY, MINUTES_CAP, MINUTES_TARGET, STARTER
-from swish.simulator import adjustments, files, run
+from swish.simulator import adjustments, files, reconcile, run
 from swish.simulator.adjustments import MINUTES_STEPS, PACE_STEPS, SCORING_STEPS
 from swish.simulator.anchor import lines_of
 from swish.simulator.rates import stand_in
@@ -186,6 +187,18 @@ def test_what_the_reconciliation_did_is_what_the_record_says() -> None:
     # With it off there is what the ratings say and nothing held to it.
     alone = account(played(*STRENGTH, layers_off=(ANCHOR, RECONCILIATION)))
     assert "held" not in alone["pace"] and "held" not in alone["scoring"][0]
+
+
+def test_where_a_run_landed_and_its_ratings_are_worked_out_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Adding up every simulated game takes time, and a backtest over seasons does it for each run."""
+    add_up, rate = Mock(wraps=reconcile.bottom_up), Mock(wraps=team_scores)
+    monkeypatch.setattr(reconcile, "bottom_up", add_up)
+    monkeypatch.setattr(adjustments, "team_scores", rate)
+    made = played(*STRENGTH)
+    assert "held" in account(made)["pace"] and rate.call_count == 1
+    # The run is of 200 games, and each of its pilots of 100.
+    games = [call.args[0].games for call in add_up.call_args_list]
+    assert games.count(200) == 1 and set(games) == {100, 200}
 
 
 def test_the_referees_and_the_users_words_are_said() -> None:

@@ -38,7 +38,7 @@ PACE = {
     "away": "{away} pace",
     "length": "Chance of overtime",
 }
-# A step that rounds to nothing isn't shown.
+# A step that rounds to nothing isn't shown, unless it is the one the others start from.
 _LEAST = 0.05
 # How many of the teammates behind a player's extra minutes are named.
 _NAMED = 3
@@ -58,7 +58,7 @@ def _steps(steps: Iterable[Mapping[str, Any]], called: Mapping[str, str], **team
             format.average(one["by"]) if number == 0 else format.margin(one["by"]),
         )
         for number, one in enumerate(steps)
-        if abs(one["by"]) >= _LEAST
+        if number == 0 or abs(one["by"]) >= _LEAST
     ]
 
 

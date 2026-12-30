@@ -366,8 +366,9 @@ def simulate(
     if prepared is not None and prepared.stocked:
         # The teams with no rotation of their own, given the stock one.
         measured["stock_rotation"] = sorted(prepared.stocked)
+    landed = None if reconciled is None else reconcile.bottom_up(simulations)
     if reconciled is not None:
-        measured["reconciliation"] = reconciled.written(reconcile.bottom_up(simulations))
+        measured["reconciliation"] = reconciled.written(landed)
     if anchored is not None:
         measured["anchor"] = anchored.written()
     record = RunRecord(
@@ -391,5 +392,5 @@ def simulate(
     )
     if settings.stage > 1 and settings.roster_mode == ACTUAL_ROTATION:
         return Run(simulations, record)
-    moved = adjustments_of(context, simulations, anchored, reconciled, settings.layers_off)
+    moved = adjustments_of(context, simulations, anchored, reconciled, landed, settings.layers_off)
     return Run(simulations, record, moved)

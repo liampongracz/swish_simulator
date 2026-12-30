@@ -36,6 +36,26 @@ def test_a_players_minutes_go_from_his_usual_to_the_simulated_average() -> None:
     assert adjustments.minutes_rows(why_it_moved(), OUT, NAMES) == []
 
 
+def test_a_player_only_an_override_puts_in_the_game_starts_from_nothing() -> None:
+    """His target reads as what it adds, so the nothing it is added to has to be above it."""
+    found = why_it_moved()
+    [his] = [one for one in found["players"] if one["player_id"] == STAR]
+    his |= {
+        "simulated": 13.8,
+        "minutes": [
+            {"step": "usual", "by": 0.0}, {"step": "teammates", "by": 0.0}, {"step": "share", "by": 0.0},
+            {"step": "override", "by": 14.0}, {"step": "played", "by": -0.2},
+        ],
+        "teammates": [],
+    }  # fmt: skip
+    assert adjustments.minutes_rows(found, STAR, NAMES) == [
+        ("Usual minutes, with everyone available", "0.0"),
+        ("Your cap or target", "+14.0"),
+        ("Fouls, blowouts and overtime as simulated", "-0.2"),
+        ("Simulated average", "13.8"),
+    ]
+
+
 def test_a_teams_scoring_and_the_pace_go_to_where_the_run_landed() -> None:
     assert adjustments.scoring_rows(why_it_moved(), KNICKS, TEAMS) == [
         ("NYK offense", "117.3"),

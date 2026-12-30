@@ -45,6 +45,7 @@ from swish.features import Context
 from swish.features.context import OVERRIDE_FEATURES
 from swish.models import (
     Shift,
+    TeamScores,
     condition_shifts,
     expected_minutes,
     player_minutes,
@@ -77,22 +78,29 @@ _SAID = {
 }  # fmt: skip
 _NOTHING = Shift(0.0, 0.0)
 
+# What the games gave by themselves, what the run was moved to, and where it landed.
+type _Figures = tuple[reconcile.Figures, reconcile.Figures, reconcile.Figures]
+
 
 def adjustments_of(
     context: Context,
     sims: Simulations,
     anchored: Anchored | None = None,
     reconciled: reconcile.Reconciled | None = None,
+    landed: reconcile.Figures | None = None,
     layers_off: Collection[str] = (),
 ) -> dict[str, object]:
     """The account of a run drawn from a game's context, ready to be written as JSON. ``anchored`` and
-    ``reconciled`` are what the run's anchor and reconciliation worked out, where it had them."""
+    ``reconciled`` are what the run's anchor and reconciliation worked out, where it had them, and
+    ``landed`` is where a reconciled run came to (``reconcile.bottom_up``)."""
+    scores = team_scores(context)
+    held = None if reconciled is None or landed is None else (reconciled.bottom_up, reconciled.target, landed)
     return {
         "version": VERSION,
         "stage": sims.stage,
         "players": _players(context, sims, anchored),
-        "scoring": _scoring(context, sims, reconciled),
-        "pace": _pace(context, sims, reconciled),
+        "scoring": _scoring(context, scores, held),
+        "pace": _pace(context, scores, held),
         "fouls": _fouls(context, sims, layers_off),
         "overrides": [
             {
@@ -174,12 +182,10 @@ def _held(own: float, target: float, landed: float) -> dict[str, float]:
     return {"own": _round(own), "target": _round(target), "times": _round(times), "landed": _round(landed)}
 
 
-def _scoring(
-    context: Context, sims: Simulations, reconciled: reconcile.Reconciled | None
-) -> list[dict[str, object]]:
+def _scoring(context: Context, scores: TeamScores | None, held: _Figures | None) -> list[dict[str, object]]:
     """Each team's points for each 100 possessions, the home team first. None where the context lacks
     the team anchors."""
-    if team_scores(context) is None:
+    if scores is None:
         return []
     game = context.game
     sides = (game.home_team_id, game.away_team_id)
@@ -187,7 +193,6 @@ def _scoring(
     edge = context.number("G4", "home_per_100") or 0.0
     lineups = roster_shifts(context, expected_minutes(context))
     came = condition_shifts(context)
-    landed = None if reconciled is None else reconcile.bottom_up(sims)
     found: list[dict[str, object]] = []
     for team_id, other, name, home in ((*sides, "home", True), (*sides[::-1], "away", False)):
         steps = {
@@ -204,19 +209,15 @@ def _scoring(
             "steps": _steps(steps),
             "ratings": _round(math.fsum(steps.values())),
         }
-        if reconciled is not None and landed is not None:
-            figures = (reconciled.bottom_up, reconciled.target, landed)
-            one["held"] = _held(*(getattr(figure, name) for figure in figures))
+        if held is not None:
+            one["held"] = _held(*(getattr(figure, name) for figure in held))
         found.append(one)
     return found
 
 
-def _pace(
-    context: Context, sims: Simulations, reconciled: reconcile.Reconciled | None
-) -> dict[str, object] | None:
+def _pace(context: Context, scores: TeamScores | None, held: _Figures | None) -> dict[str, object] | None:
     """The possessions each team has, from the league's pace over 48 minutes, and what the ratings
     multiply that by."""
-    scores = team_scores(context)
     league = context.number("I2", "league_pace_per_48")
     if scores is None or not league:
         return None
@@ -236,9 +237,8 @@ def _pace(
         "ratings": _round(scores.possessions),
         "times": _round(scores.possessions / league),
     }
-    if reconciled is not None:
-        figures = (reconciled.bottom_up, reconciled.target, reconcile.bottom_up(sims))
-        found["held"] = _held(*(figure.pace for figure in figures))
+    if held is not None:
+        found["held"] = _held(*(figure.pace for figure in held))
     return found
 
 

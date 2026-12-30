@@ -25,7 +25,8 @@ turns on, and what moved a player's minutes and his team's scoring. The code is 
   the team ratings expect. The reconciliation is said as what it multiplies the simulated rate by, and so
   is the pace. The referees are said as what they multiply the odds of a foul by.
 - **A step that rounds to nothing isn't shown.** Rest and travel have no row while the registry has their
-  effects switched off, since they move nothing.
+  effects switched off, since they move nothing. The first step is always shown, since the others are said
+  as what they add to it: a player who is only in the game by an override starts from 0.0.
 - **A run made before this has no such file.** The page says so, and says something else where the run's
   files have been dropped. A file of a later form is left alone rather than misread.
 - **A replay of a real rotation has none**, since no context drew it.
