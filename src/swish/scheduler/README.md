@@ -27,7 +27,8 @@ J7): the morning, afternoon and pre-tip run of every game, and a news run when a
 | `awake.py` | Holds the laptop awake with `caffeinate`: after the morning wake, on a game day until the last timed pull, and while a lane runs a daily job. |
 | `queue.py` | The run queue, `ops.run_requests`: asking for a scored run (a news run is asked for through `swish.db.run_queue`, which the overrides and the UI share), taking the next one, closing it, marking a scored run missed, and the queue's state as a file for the readers that don't open the database. |
 | `request_runs.py` | `swish request-runs`: asks for each game's scored runs at their cutoffs and for a news run of a game whose injury listings, lineups, referees or tip time changed. |
-| `projection_runs.py` | `swish run-projections`: takes each waiting request, builds the game's features, simulates it with the database closed, keeps the run and prices it. A scored run with an override in it is then made once more without it, its shadow run. |
+| `projection_runs.py` | `swish run-projections`: takes each waiting request, builds the game's features, has it simulated with the database closed, keeps the run and prices it, with several games simulated at once. A scored run with an override in it is then made once more without it, its shadow run. |
+| `crew.py` | The processes that play the run queue's games side by side, and what becomes of a game whose process is stopped. |
 | `refit.py` | `swish refit`: the Monday check of the week's fits, which makes them the active `fitted_features` version. |
 | `watch.py` | The watch job's checks: what is wrong at this minute. Each reads files only. |
 | `alerts.py` | The alert rules: one alert for one problem, three messages an hour at most, quiet hours. The alerts file, and its copy in `ops.alerts`. |
@@ -35,7 +36,7 @@ J7): the morning, afternoon and pre-tip run of every game, and a news run when a
 | `morning.py` | Builds the morning message from the open alerts and the health summary. |
 | `health.py` | The daily health summary: one item each for pulls, the games loaded and held, the names waiting for a match, credits, lanes, the morning chain, the audit of the last week's game files, yesterday's runs, the week's fits, backups and disk. Kept in a file and in `ops.health_checks`. |
 | `pulse.py` | The two signals to healthchecks.io: the morning chain's, and the game-day pulse with its pause after the last tip. |
-| `backup.py` | The daily copy of new archive files to the backup target, the weekly export with the seed files and a bundle of the repository, and the restore that builds a home folder from the backup and compares it with the original. |
+| `backup.py` | The daily copy of new archive files to the backup target, the weekly export with the seed files, the kept features and models and a bundle of the repository, and the restore that builds a home folder from the backup and compares it with the original. |
 | `tidy.py` | The weekly tidy step: deletes old job logs, exports, what-if runs, news runs and draft overrides, and compares a sample of archive files with their hashes. |
 | `deploy.py` | `swish deploy`: tests a commit in a test copy, rehearses its migrations, then holds, moves and migrates the live copy. |
 | `cli.py` | The scheduler's commands. |
@@ -86,8 +87,8 @@ after days asleep and skipping are the rules every daily job has.
   today only, because after days asleep the morning run has already covered the missed days. The
   `afternoon_parse` job follows it and loads what it brought in.
 - **The update step is `swish features update {date} --stage 2`**, step 4, which waits for the parse
-  step: the day's features and the week's fits, which the day's runs read back, then the working
-  copy. The check step waits for it. A game it can't build ends it with an error, so its lane tries
+  step: the working copy, and from it the day's features and the week's fits, which the day's runs read
+  back. The check step waits for it. A game it can't build ends it with an error, so its lane tries
   again, and a run made before it has finished says in its record that its features were out of
   date. The reasons are in `docs/decisions/2026-12-08-the-daily-update.md`.
 - **The score step is `swish backtest live {date}`**, step 5, which waits for the parse step. It
@@ -118,9 +119,15 @@ after days asleep and skipping are the rules every daily job has.
   signature the game's newest run kept under `inputs` in its checks. Anything new that should force
   a run when it changes goes into that signature. It is built on `Context.inputs_hash`, which
   leaves out the cutoff and the values that only move with the clock.
-- **The database is closed while a game is simulated.** `run_projections` makes one visit to claim
-  and build and one to price and close, and nothing between them may open it. A game with a shadow
-  run is priced in a visit of its own first, so its prices don't wait for the second simulation.
+- **Only the job opens the database, one visit at a time.** The games are simulated by the processes of
+  `crew.py`, which never open it, while the job takes the next request or prices the last. A game with
+  a shadow run is priced first, and its request stays open until the shadow run is priced too.
+  `docs/decisions/2026-12-29-several-games-at-once.md` gives the reasons for this and the next two.
+- **What a run needs goes into its `Task`.** A process of the crew has nothing else: no settings, no
+  paths and no state of the job's. A test plays its stand-ins with a crew of one, which is the job itself.
+- **Around a scored cutoff** the job stands by when idle, builds the features of the whole slate in the
+  first game's visit, and leaves the news of a later day's games waiting. `queue.scored_to_come` says
+  when that is.
 - **Which overrides a run applied** is read from `swish.overrides.for_game`, the notes left out. The
   shadow run is given `Context.without_overrides()` and the scored run's seed.
 - **The builder, the league's rates and the simulator are handed in**, so a test replays a day
@@ -153,9 +160,9 @@ the code:
 - **The target is never created.** `backup.missing` says why it can't be used. A step with no target
   reports itself as partial with `report_run`, so it is not retried and holds nothing back, and the
   health summary's `backups` item carries the warning.
-- **Only the archive, the exports, the seed files and a bundle of the repository are copied.** A new
-  folder under the data folder that can't be rebuilt needs a line in `backup.py` and in
-  `docs/restoring.md`.
+- **Only the archive, the exports, the seed files, `features/`, `models/` and a bundle of the
+  repository are copied.** A new folder under the data folder that can't be rebuilt needs a line in
+  `backup.py` and in `docs/restoring.md`.
 - **A new table in ops, model or output is exported without any change here.** `swish.db.exports`
   lists the tables from the database. A new schema that can't be rebuilt is added to
   `EXPORTED_SCHEMAS`.

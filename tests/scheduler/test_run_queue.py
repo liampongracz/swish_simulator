@@ -320,7 +320,7 @@ def test_a_scored_run_is_asked_for_once_an_eastern_day_when_the_clocks_change(
     """The day a scored run belongs to runs from one Eastern midnight to the next, which is 23 or 25
     hours on the Sundays the clocks change, both in the regular season."""
     midnight = datetime.combine(day, datetime.min.time(), tzinfo=EASTERN)
-    start, end = queue._eastern_day(midnight + timedelta(hours=12))
+    start, end = queue.eastern_day(midnight + timedelta(hours=12))
     # Measured between instants: Python subtracts two Eastern times by their clocks.
     assert (start, end.astimezone(UTC) - start.astimezone(UTC)) == (midnight, timedelta(hours=hours))
     assert end == datetime.combine(day + timedelta(days=1), datetime.min.time(), tzinfo=EASTERN)

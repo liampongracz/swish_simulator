@@ -91,6 +91,9 @@ additions to `watch`, `health`, `status` and `tidy`. Outside the scheduler: `Con
 
 ## Making a run
 
+Since 2026-12-29 the job plays several games at once, and the visits, the shadow runs and what is taken
+around a cutoff are as [several games at once](2026-12-29-several-games-at-once.md) has them.
+
 - **Two short visits to the database, and none while simulating.** The first claims the request,
   builds the context and reads the league's rates and the overrides in force. The simulation runs
   with the database closed. The second prices the run and closes the request. The fetch and react
@@ -161,7 +164,8 @@ additions to `watch`, `health`, `status` and `tidy`. Outside the scheduler: `Con
 - **Two checks in the watch.** `run_went_wrong` raises one alert for each request that failed or
   was missed in the last twelve hours: a scored run goes to the phone now and a news run waits for
   the morning message. `queue_waiting` goes to the phone when a request has waited longer than
-  `queue_wait_minutes` past the time it was due to start.
+  `queue_wait_minutes` past the time it was due to start. (Since 2026-12-29 a scored run has a limit of
+  its own, `scored_wait_minutes`.)
 - **Two items in the health summary.** `runs` counts yesterday's scored runs made, missed and
   failed, and fails on any missed or failed. It warns on a failed news run, on a run that waited
   too long, and on a request of yesterday still waiting or running in the morning (after review).

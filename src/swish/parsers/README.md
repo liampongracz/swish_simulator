@@ -40,7 +40,7 @@ score lists is still to be run in dev: see
 | `swish parse schedule` | Loads each season's newest schedule file into `core.games`, with a row in `core.team_games` for each team in each game, then works out rest days, travel and time zone change. |
 | `swish parse reference` | Loads `ref.players` from the player index, the draft history, the draft combines, the rosters and the player details, and each completed season's totals into `ref.player_seasons`. Each roster that was fetched live also goes into `ref.roster_pulls`, with its fetch time. |
 | `swish parse transactions` | Loads the NBA's transaction log into `ref.transactions`: one row per player per signing, waiver, trade, waiver claim and change of contract, with the time the move could first be known. Says how many moves each copy added, and names any kind of move or contract it doesn't know. |
-| `swish parse games` | Loads each finished game's box scores and spells: `core.player_games`, each team's line in `core.team_games`, `core.player_game_stats`, `core.player_matchups`, `core.game_officials` and `core.player_spells`, then makes `ref.officials` again. Reads the game's two play-by-plays and, when the game passes the box score test, loads `core.events`, `core.possessions`, `core.chances`, `core.stints` and `core.stint_players`. Logs every attempt in `ops.game_loads`. `--limit` loads that many games, oldest first. |
+| `swish parse games` | Loads each finished game's box scores and spells: `core.player_games`, each team's line in `core.team_games`, `core.player_game_stats`, `core.player_matchups`, `core.game_officials` and `core.player_spells`, then makes `ref.officials` again. Reads the game's two play-by-plays and, when the game passes the box score test, loads `core.events`, `core.possessions`, `core.chances`, `core.stints` and `core.stint_players`. Logs every attempt in `ops.game_loads`. `--limit` loads that many games, oldest first, and `--game` loads the game it names, even if nothing of it has changed. |
 | `swish parse injuries` | Loads each injury report into `pregame.injury_reports`: one row per player per report with his status, the reason as printed and its category, and one row for each team that hadn't filed. Rows of a game that isn't on the schedule are left out and counted. Says how long reading took. `--limit` reads that many reports, oldest first. |
 | `swish parse referees` | Loads each saved version of the referee assignments page into `pregame.referee_assignments`: one row per official per game per version, with his role. Then matches the officials to `ref.officials` and gives every game no saved page lists its crew from the box score. |
 | `swish parse lineups` | Loads what the daily lineups file said of each team into `pregame.lineups`: one row per player each time a team's entry changed, with whether he starts and whether he is active. Then writes the actual lineup of each loaded game, from its box score, and a confirmed lineup from the box score, dated 20 minutes before the tip and marked as a backfill, for each team whose own confirmed five the file doesn't have from before the tip. That is every team of the seasons before collection began. |
@@ -51,7 +51,7 @@ score lists is still to be run in dev: see
 | `swish parse daily` | Runs every command above but `held`, in this order: schedule, reference, transactions, games, injuries, referees, lineups, odds, names, rosters. One that ends badly doesn't stop the rest. Says how long each took. The morning chain's step 3, and how a first load or a catch-up is done. |
 | `swish parse pregame` | Runs the transactions, injuries, referees, lineups and odds commands, each only if it has a file waiting, and the rosters command after the log or an injury report. Quiet when none has. The react lane runs it every minute. `--limit` caps the injury reports and odds responses of one run. |
 | `swish parse rebuild` | Deletes every row of the tables the parsers fill (the ref, core, pregame and market schemas, but for the seeded tables), puts every file back on its work list, runs every parser as `daily` does, and says which tables came back with other rows than before, and in which columns. It labels the odds as of the time it began, so a game that has started since the last load doesn't count as a difference. Asks first unless given `--yes`. |
-| `swish parse status` | Shows the files each parser has read or still has to read, what the tables hold, how many games and injury reports are loaded in each season, how many games are held, and the games that couldn't be loaded. Changes nothing. |
+| `swish parse status` | Shows the files each parser has read or still has to read, and those that wait for the schedule, what the tables hold, how many games and injury reports are loaded in each season, how many games are held, and the games that couldn't be loaded. Changes nothing. |
 
 Run `swish db migrate` and `swish db seed` first: the teams, their names, the arenas and the codes come
 from the seed files in `database/seeds`. In dev, run `swish archive sync` as well, which lists the live
@@ -67,7 +67,8 @@ To read every file again after a parser's rules change, raise its version in `co
 The next run of its command, or of `swish parse daily`, reads them. To load everything again from
 nothing, run `swish parse daily` and then `swish parse rebuild`. In live, `swish pause` first.
 
-To let a held game through, add a line to `database/corrections.toml` and run `swish parse games`.
+To let a held game through, add a line to `database/corrections.toml` and run `swish parse games`. A game
+held by something the parser has since learned to read is tried again with `swish parse games --game ID`.
 `swish parse held` names each held game with its reason, and the newest row of the game in
 `ops.game_loads` has every check with what differed. The file's own first lines say how a line is
 written.
@@ -86,6 +87,11 @@ source or `all`, the name first name first, and the player's NBA ID. Then run `s
 - **The work list** is the manifest, `ops.source_files`. A file is due while it is pending, and again
   once its parser's version in `config/parsers.toml` is higher than the version that last read it. A
   parser leaves each file parsed, skipped with the reason, or failed with the error.
+- **A file that waits for the schedule** lists a game that isn't in `core.games` and may still be put
+  there. It stays pending, with the time it was read, and is read again only once a schedule has been
+  loaded. Past two days after its fetch, or for a game more than two weeks away, the listing is taken
+  for a mistake and the file is marked parsed with what it left out
+  ([decision](../../../docs/decisions/2026-12-29-files-that-wait-for-the-schedule.md)).
 - **A version** is on every row. Raise a parser's number in `config/parsers.toml` when its rules change,
   and its files are read again on the next run.
 
@@ -111,7 +117,8 @@ The schedule and the players are loaded file by file. A game is loaded whole:
   from the play-by-play's substitutions, where those add up to the box score's minutes.
 - The checks that hold nothing are written in `ops.game_loads.checks` with the rest.
 - The live play-by-play is never changed after a game, and the box score is. `event_fixes.py` takes
-  the changes from the NBA's second play-by-play, PlayByPlayV3, and lists each one. They are written in
+  the changes from the NBA's second play-by-play, PlayByPlayV3, and lists each one. A steal or block
+  given to somebody who isn't in the box score, as once to a referee, is left out. They are written in
   `ops.game_loads.corrections`.
 - Step 4 is the corrections kept by hand. `corrections.py` puts the game's lines of
   `database/corrections.toml` on its actions: a reorder before the running score is checked, a set,

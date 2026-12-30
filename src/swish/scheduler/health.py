@@ -36,7 +36,7 @@ from typing import Any, Literal
 from swish.collectors import audit, credits, gaps, planner, plans
 from swish.collectors import watch as game_watch
 from swish.collectors.sources import games, odds, schedule
-from swish.common import EASTERN, LANES, Paths, Runtime, files
+from swish.common import EASTERN, LANES, GapSettings, Paths, Runtime, files
 from swish.db import LONG_WAIT_SECONDS, transaction, visit, visit_log
 from swish.features import read_registry
 from swish.features.known import refit_day
@@ -67,8 +67,35 @@ def _many(count: int, thing: str) -> str:
     return f"{count:,} {thing}" if count == 1 else f"{count:,} {thing}s"
 
 
+def _asked_again(
+    plan: plans.DayPlan, standings: dict[str, planner.Standing], rules: GapSettings
+) -> list[plans.PlannedPull]:
+    """The failed pulls of a day that need nothing from a person: a file or two of a game whose others
+    came, which the source gave part of. The daily run asks for each again by itself, and the
+    game_files item speaks up if a week of asking doesn't bring a whole one. A game with no good file
+    at all isn't among them, and neither is any if there are more than the daily run takes on, which
+    is a change at the source and not a file that came late."""
+    came = {
+        pull.game_id
+        for pull in plan.pulls
+        # The day's own files, such as the schedule, are of no game, and their failures are warned of.
+        if pull.game_id is not None
+        and standings[pull.key].status in (planner.Status.DONE, planner.Status.UNCHANGED)
+    }
+    found = [
+        pull
+        for pull in plan.pulls
+        if pull.game_id in came
+        and pull.expires_at is None
+        and standings[pull.key].status is planner.Status.FAILED
+        and standings[pull.key].turned_down
+    ]
+    return found if len(found) <= rules.recheck_at_most else []
+
+
 def pulls(runtime: Runtime, day: date, now: datetime) -> Item:
-    """Yesterday's pulls: done, missed or failed, by source."""
+    """Yesterday's pulls: done, missed or failed, by source. The failed ones that are asked for again
+    without anybody's help are counted and not warned of."""
     yesterday = day - timedelta(days=1)
     plan = plans.read_plan(runtime.paths, yesterday)
     if plan is None:
@@ -80,26 +107,26 @@ def pulls(runtime: Runtime, day: date, now: datetime) -> Item:
     total: Counter[str] = Counter()
     for counts in by_source.values():
         total.update(counts)
+    again = Counter(pull.source for pull in _asked_again(plan, standings, runtime.settings.collectors.gaps))
     value = {
         "day": str(yesterday),
         "planned": len(plan.pulls),
         "by_status": dict(total),
         "by_source": {source: dict(counts) for source, counts in sorted(by_source.items())},
+        "asked_again": again.total(),
     }
-    wrong = total["missed"] + total["failed"]
-    if not wrong:
+    wrong = {
+        source: counts["missed"] + counts["failed"] - again[source] for source, counts in by_source.items()
+    }
+    if not any(wrong.values()):
         return Item("pulls", "ok", value)
-    worst = ", ".join(
-        f"{source} {counts['missed'] + counts['failed']}"
-        for source, counts in sorted(by_source.items())
-        if counts["missed"] + counts["failed"]
-    )
+    worst = ", ".join(f"{source} {count}" for source, count in sorted(wrong.items()) if count)
     return Item(
         "pulls",
         "warn",
         value,
         f"Of yesterday's {_many(len(plan.pulls), 'pull')}, {total['missed']:,} were missed and "
-        f"{total['failed']:,} failed ({worst}).",
+        f"{total['failed'] - again.total():,} failed ({worst}).",
     )
 
 
@@ -285,8 +312,8 @@ def morning_chain(runtime: Runtime, day: date, now: datetime) -> Item:
 
 def run_queue(runtime: Runtime, day: date, now: datetime) -> Item:
     """Yesterday's run queue: how the scored runs and the news runs ended, which are still open, and
-    the longest a run waited to start after it was due. What-if runs are counted apart and judged by
-    nobody here: a person asked for each and saw how it ended."""
+    the longest a run of each kind waited to start after it was due. What-if runs are counted apart
+    and judged by nobody here: a person asked for each and saw how it ended."""
     yesterday = day - timedelta(days=1)
     if not runtime.paths.database_file.exists():
         return Item("runs", "ok", {"day": str(yesterday)})
@@ -295,18 +322,18 @@ def run_queue(runtime: Runtime, day: date, now: datetime) -> Item:
     with visit(runtime.paths) as db:
         found = db.execute(queries.REQUESTS_OF_DAY, [start, end]).fetchall()
     families: dict[str, Counter[str]] = {"scored": Counter(), "news": Counter(), "what_if": Counter()}
-    longest = 0.0
+    longest = {"scored": 0.0, "news": 0.0, "what_if": 0.0}
     for family, status, count, waited in found:
         families[str(family)][str(status)] += int(count)
-        if family != "what_if":
-            longest = max(longest, float(waited or 0.0))
+        longest[str(family)] = max(longest[str(family)], float(waited or 0.0))
     scored, news = families["scored"], families["news"]
     value = {
         "day": str(yesterday),
         "scored": dict(scored),
         "news": dict(news),
         "what_if": dict(families["what_if"]),
-        "longest_wait_seconds": round(longest),
+        "longest_wait_seconds": round(max(longest["scored"], longest["news"])),
+        "longest_scored_wait_seconds": round(longest["scored"]),
     }
     wrong = []
     if scored[queue.MISSED]:
@@ -324,9 +351,10 @@ def run_queue(runtime: Runtime, day: date, now: datetime) -> Item:
     open_now = sum(family[status] for family in (scored, news) for status in (queue.WAITING, queue.RUNNING))
     if open_now:
         notes.append(f"{_many(open_now, 'run')} {'is' if open_now == 1 else 'are'} still waiting or running")
-    limit = runtime.settings.jobs.alerts.queue_wait_minutes
-    if longest > limit * 60:
-        notes.append(f"a run waited {longest / 60:.0f} minutes to start")
+    alerts = runtime.settings.jobs.alerts
+    for family, limit in (("scored", alerts.scored_wait_minutes), ("news", alerts.queue_wait_minutes)):
+        if longest[family] > limit * 60:
+            notes.append(f"a {family} run waited {longest[family] / 60:.0f} minutes to start")
     if notes:
         return Item("runs", "warn", value, f"Yesterday {' and '.join(notes)}.")
     return Item("runs", "ok", value)

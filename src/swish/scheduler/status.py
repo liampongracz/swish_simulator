@@ -5,12 +5,16 @@ It only reads the files the lanes write, so it works while every lane is busy an
 database.
 """
 
+from collections import Counter
 from datetime import datetime, timedelta
 
 from swish.common import EASTERN, LANE_SILENT_AFTER, LANES, Runtime, held
 from swish.db import RECORD_WAIT_SECONDS, SLOW_VISIT_SECONDS, visit_log
 from swish.scheduler import alerts, due, lanes, phone, queue, run_log
 from swish.scheduler.run_log import Run
+
+# How many of the day's slow visitors to the database are named.
+SLOW_NAMED = 5
 
 
 def _ago(span: timedelta) -> str:
@@ -96,15 +100,24 @@ def _database_lines(runtime: Runtime, now: datetime) -> list[str]:
         longest = max(waits, key=lambda note: note.waited_seconds)
         lines.append(
             f"  {_count(len(waits), 'wait')} of a second or more today. The longest was "
-            f"{longest.waited_seconds:.1f} s, by {longest.command}, "
+            f"{longest.waited_seconds:.1f} s, by {longest.who}, "
             f"waiting for {longest.waited_for or 'a program that did not say'}."
         )
     if slow:
         slowest = max(slow, key=lambda note: note.held_seconds)
         lines.append(
             f"  {_count(len(slow), 'visit')} over {SLOW_VISIT_SECONDS:g} seconds today. The slowest was "
-            f"{slowest.held_seconds:.1f} s, by {slowest.command}."
+            f"{slowest.held_seconds:.1f} s, by {slowest.who}."
         )
+        by_visitor = Counter((note.command, note.job, note.where) for note in slow)
+        if len(by_visitor) > 1:
+            lines.append("  Most of them:")
+            for (command, job, where), count in by_visitor.most_common(SLOW_NAMED):
+                worst = max(
+                    (note for note in slow if (note.command, note.job, note.where) == (command, job, where)),
+                    key=lambda note: note.held_seconds,
+                )
+                lines.append(f"    {count:>4,}  {worst.who}, up to {worst.held_seconds:.1f} s")
     return lines
 
 

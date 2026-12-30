@@ -11,10 +11,11 @@ from typer.testing import CliRunner
 
 from swish.archive import Archive
 from swish.cli import app
-from swish.collectors import gaps
+from swish.collectors import gaps, plans
 from swish.collectors import watch as game_watch
 from swish.collectors.fetcher import Fetcher
 from swish.collectors.gaps import Gaps
+from swish.collectors.plans import Attempt, PlannedPull
 from swish.collectors.sources import games, schedule
 from swish.common import LANES, GapSettings, Runtime, files
 from swish.db import migrate, visit, visit_log
@@ -122,6 +123,88 @@ def test_the_lanes_item_names_a_silent_lane_a_job_that_timed_out_and_a_long_wait
     slow = health.lane_health(runtime, DAY, SEVEN)
     assert (slow.status, slow.message) == ("warn", "Since yesterday morning 1 job ran into the time limit.")
     assert slow.value["timed_out"] == ["morning_chain.parse"]
+
+
+TRACKING, MATCHUPS, BOX_SCORE = "boxscoreplayertrackv3", "boxscorematchupsv3", "boxscoretraditionalv3"
+
+
+def pulled(runtime: Runtime, ended: dict[tuple[str | None, str], str]) -> None:
+    """Yesterday's plan with a pull of each game's file here, and how its one try ended. A file of no
+    game is one of the day's own."""
+    planned = [
+        PlannedPull(
+            collector="games", source="nba_stats", endpoint=endpoint, game_id=game_id,
+            game_date=YESTERDAY if game_id else None, reason="scheduled", due_at=SEVEN - timedelta(hours=1),
+        )
+        for game_id, endpoint in ended
+    ]  # fmt: skip
+    plan = plans.write_plan(runtime.paths, YESTERDAY, planned, True, SEVEN)
+    for pull in plan.pulls:
+        result = ended[pull.game_id, pull.endpoint]
+        path = f"nba_stats/{pull.endpoint}/{pull.game_id}.json.gz" if result == "saved" else None
+        if path is not None:
+            file = runtime.paths.archive / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(b"{}")
+        detail = "" if path else "the away team has no players listed"
+        at = SEVEN - timedelta(minutes=30)
+        plans.record_attempt(
+            runtime.paths,
+            YESTERDAY,
+            Attempt(pull_id=pull.pull_id, at=at, result=result, detail=detail, path=path),
+        )
+
+
+def test_a_file_the_source_gave_part_of_is_counted_and_not_warned_of_while_it_is_asked_for_again(
+    runtime: Runtime,
+) -> None:
+    """The NBA listed no visiting players in the tracking and matchup files of two Lakers home games in
+    December 2026, and the summary warned every morning of what the daily run was already asking for."""
+    pulled(
+        runtime, {(EARLY, BOX_SCORE): "saved", (EARLY, TRACKING): "rejected", (EARLY, MATCHUPS): "rejected"}
+    )
+    item = health.pulls(runtime, DAY, SEVEN)
+    assert (item.status, item.message) == ("ok", None)
+    assert item.value["by_status"] == {"done": 1, "failed": 2} and item.value["asked_again"] == 2
+
+
+def test_the_pulls_item_warns_of_a_failure_that_is_no_late_file(runtime: Runtime) -> None:
+    pulled(
+        runtime,
+        {
+            (EARLY, BOX_SCORE): "saved",
+            (EARLY, TRACKING): "rejected",
+            # The source couldn't be reached.
+            (EARLY, MATCHUPS): "failed",
+            # No good file of this game came at all.
+            (LATE, BOX_SCORE): "rejected",
+        },
+    )
+    item = health.pulls(runtime, DAY, SEVEN)
+    assert item.status == "warn" and item.value["asked_again"] == 1
+    assert item.message == "Of yesterday's 4 pulls, 0 were missed and 2 failed (nba_stats 2)."
+
+
+def test_the_pulls_item_warns_of_a_file_of_no_game_that_is_turned_down_though_others_came(
+    runtime: Runtime,
+) -> None:
+    pulled(runtime, {(None, "commonteamroster"): "saved", (None, "playerindex"): "rejected"})
+    item = health.pulls(runtime, DAY, SEVEN)
+    assert item.status == "warn" and item.value["asked_again"] == 0
+    assert item.message == "Of yesterday's 2 pulls, 0 were missed and 1 failed (nba_stats 1)."
+
+
+def test_the_pulls_item_warns_when_more_files_are_turned_down_than_the_daily_run_takes_on(
+    runtime: Runtime,
+) -> None:
+    most = runtime.settings.collectors.gaps.recheck_at_most
+    ended: dict[tuple[str | None, str], str] = {}
+    for number in range(most + 1):
+        game_id = f"00226{number:05d}"
+        ended |= {(game_id, BOX_SCORE): "saved", (game_id, TRACKING): "rejected"}
+    pulled(runtime, ended)
+    item = health.pulls(runtime, DAY, SEVEN)
+    assert item.status == "warn" and item.value["asked_again"] == 0
 
 
 def test_a_visit_that_waited_long_for_the_database_is_a_warning(

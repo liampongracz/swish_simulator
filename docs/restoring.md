@@ -19,6 +19,7 @@ Each environment has its own folder in the target. The lanes back up only live, 
 | `archive/` | Every raw file the collectors saved, laid out as under `data/live/archive` | Every morning, by the chain's back up step |
 | `exports/<day>/` | The ops, model and output schemas as Parquet, one file a table, and `manifest.json`, which lists every table's row count and a fingerprint of its rows | Every Monday. The newest eight are kept |
 | `seeds/` | The lookup tables' CSV files from `database/seeds` | Every Monday |
+| `features/` and `models/` | The kept feature files with the weeks' fits, and the league's rates | Every Monday, whole. One copy is kept |
 | `repository/swish.bundle` | The repository with its whole history, in one file | Every Monday |
 
 What it doesn't hold, and why:
@@ -28,6 +29,11 @@ What it doesn't hold, and why:
 - **The keys.** `settings/config.toml` is never copied anywhere. After a loss, fetch the keys again
   from The Odds API, Pushover and healthchecks.io.
 - **Logs, plans and the lanes' state.** They describe the laptop that was lost.
+
+The features and models could be worked out again too, by `swish features update` and `swish refit`
+once the archive is parsed. They are about 110 MB, and with them a restored machine can simulate as soon as
+its tables are built. A fit is used only by the feature set that made it, so after a restore onto newer code
+some are worked out again.
 
 What a loss costs: the archive files saved since the last morning's copy, and the changes to the ops,
 model and output tables since the last Monday's export.
@@ -55,7 +61,7 @@ The restore:
 
 1. copies the archive back from the backup,
 2. builds a new database from the migrations and the seed files,
-3. loads the newest export into it,
+3. loads the newest export into it, and copies the kept features and models back,
 4. compares every exported table and every seed table with the row count and fingerprint the export
    wrote down for the original,
 5. adds a row to the list of archive files for each file saved after the export, and

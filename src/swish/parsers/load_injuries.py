@@ -6,9 +6,9 @@ seven columns or has a status it doesn't know. Here every row is tied to a game 
 - **The game** is found by the Eastern date and the two teams the report prints. A game that isn't in
   core.games has its rows left out, and the file's note in the manifest says which game and how many
   rows. That is a game the NBA postponed after the report came out, or the All-Star game.
-- **A game that may still come.** If the game left out is today's or later, the schedule may only be
-  behind, so the file stays on the work list and is read again on the next run. Once the day has
-  passed the file is marked like any other.
+- **A game that may still come.** If the game left out may still be put on the schedule
+  (``worklist.may_come``) the file waits, and is read again once a schedule has been loaded. After two
+  days, or once the game's day has passed, the file is marked like any other.
 - **The team** must be one of the game's two. A team the seed file doesn't know, or one that isn't in
   the game it is printed under, fails the file.
 - **The player** is kept by his printed name. The player names builder gives the row its ``player_id``
@@ -42,7 +42,7 @@ from swish.parsers.errors import ParserError
 from swish.parsers.names import TeamNames
 from swish.parsers.reasons import Reasons
 from swish.parsers.sources import injury_reports
-from swish.parsers.sources.injury_reports import EASTERN, FILES, PARSER, SOURCE, Entry, Report
+from swish.parsers.sources.injury_reports import FILES, PARSER, SOURCE, Entry, Report
 from swish.parsers.worklist import ListedFile, Mark, Record
 
 # Files written between two openings of the database, so that another command gets a turn.
@@ -87,7 +87,7 @@ class InjuriesReport:
     older_copies: int = 0
     # Rows left out because their game isn't on the schedule, by "date AWAY@HOME".
     left_out: Counter[str] = field(default_factory=Counter)
-    # Files left on the work list because a game of today or later isn't on the schedule yet.
+    # Files left waiting because a game they list may still be put on the schedule.
     waiting: list[str] = field(default_factory=list)
     # Reasons that no keyword fits, with how many rows have each.
     uncategorized: Counter[str] = field(default_factory=Counter)
@@ -121,7 +121,7 @@ class Resolved:
 
     rows: list[tuple[Any, ...]]
     left_out: Counter[str]
-    # Whether a game left out is today's or later, so it may yet be put on the schedule.
+    # Whether a game left out may still be put on the schedule.
     may_come: bool
     uncategorized: Counter[str]
     not_submitted: int
@@ -134,15 +134,14 @@ def _team(known: Known, name: str) -> int | None:
 def resolve(report: Report, known: Known, file: ListedFile, version: int, now: datetime) -> Resolved:
     """Tie each row of a report to its game and team. Raises ParserError when the report names a team
     the seed file doesn't know, puts a team under a game it isn't in, or lists a player twice."""
-    today = now.astimezone(EASTERN).date()
     found = Resolved([], Counter(), False, Counter(), 0)
     seen: set[tuple[str, int, str]] = set()
     for entry in report.entries:
         game_id = _game(entry, known)
         if game_id is None:
             found.left_out[f"{entry.game_date} {entry.away_code}@{entry.home_code}"] += 1
-            if entry.game_date >= today and NOT_A_TEAM not in (entry.away_code, entry.home_code):
-                found.may_come = True
+            if NOT_A_TEAM not in (entry.away_code, entry.home_code):
+                found.may_come = found.may_come or worklist.may_come(file, entry.game_date, now)
             continue
         team_id = _team(known, entry.team_name)
         if team_id is None or team_id not in (_team(known, entry.away_code), _team(known, entry.home_code)):
@@ -255,13 +254,11 @@ def _take(
 def _write(paths: Paths, batch: _Batch, version: int, now: datetime, report: InjuriesReport) -> None:
     rows: list[tuple[Any, ...]] = []
     for file, found, rows_joined in batch.winners.values():
+        note = _left_out_note(found.left_out)
         if found.may_come:
-            # No mark: the file stays on the work list until the schedule has the game or the day
-            # has passed.
-            batch.marks.pop(file.file_id, None)
             report.waiting.append(file.path)
+            batch.marks[file.file_id] = worklist.waiting(file, note)
         else:
-            note = _left_out_note(found.left_out)
             batch.marks[file.file_id] = Mark(file.file_id, worklist.PARSED, note)
         rows.extend(found.rows)
         report.loaded += 1
@@ -317,7 +314,7 @@ def load_injury_reports(
     started = time.perf_counter()
     record = Record(paths)
     with visit(paths) as db:
-        files = worklist.listed(db, FILES)
+        files = worklist.listed(db, FILES, now)
         due = [file for file in files if file.is_due(PARSER, version)]
         report = InjuriesReport()
         if not due:

@@ -208,7 +208,7 @@ context.inputs_hash  # the same without the cutoff and the values that only move
 | `swish features registry` | Lists every feature the registry declares, with its stage, status, version and tuning, and names the feature set they make. Says where the registry and the code differ. Changes nothing. |
 | `swish features build GAME_ID --at "2026-12-05 17:00"` | Builds one game's features as they stood at a cutoff and says how many values and tables each feature gave, how many values are missing, and the context's hash. The time is Eastern unless it carries a zone. `--values` prints every value and every entry of every table, `--stage` builds for stage 2 or 3, and `--fresh` works the values out again and replaces the saved file. Writes the feature set's row the first time. |
 | `swish features leaks --at "2026-11-20 17:00"` | Checks on real games that no feature reads the market or past a cutoff. It takes the games of the cutoff's day that hadn't tipped, or the game IDs you give, and says what it took out of its scratch copy and each value that changed. Pick a cutoff some weeks back, so there is something later to take out. It ends with an error if a value changed. The database is only copied, and nothing is saved. |
-| `swish features update` | The daily update, which is the morning chain's update step, run there with `--stage 2`. Builds the features of each of today's games that hasn't tipped, as known now, works out the week's fits afresh and keeps them on disk for the day's runs, says how long that took, and then replaces the working copy as `swish db copy` does. Takes a day, `--at` for another cutoff, `--stage` for the stage to build (1 to start, so stage 2's and stage 3's fits are kept once the chain builds them) and `--no-copy`. Safe to run twice. |
+| `swish features update` | The daily update, which is the morning chain's update step, run there with `--stage 2`. Replaces the working copy as `swish db copy` does, builds from it the features of each of today's games that hasn't tipped, as known now, works out the week's fits afresh and keeps them on disk for the day's runs, and says how long that took. With `--no-copy` it builds from the database itself, which nothing else can open meanwhile. Takes a day, `--at` for another cutoff, `--stage` for the stage to build (1 to start, so stage 2's and stage 3's fits are kept once the chain builds them). Safe to run twice. |
 
 Run them from the working clone, where they read and write the dev database and `data/dev`.
 
@@ -255,7 +255,7 @@ dataclasses. A table with nothing in it isn't given.
 
 | Module | What it holds |
 | --- | --- |
-| `builder.py` | `build_context`, the entry point, and `live_context`, the same for a live run with the week's fits read from where the update kept them. |
+| `builder.py` | `build_context`, the entry point, and `live_context`, the same for a live run with the week's fits read from where the update kept them, which can build a cutoff's other games in the same visit. |
 | `leaks.py` | The leak check: the scratch copy, what it forgets, and the values and the entries of tables that changed. |
 | `known.py` | `Known`, the reader, and the rule for when a game's result counts as known. |
 | `queries.py` | Every SQL statement: the reader's views, the statements the features run, and the leak check's rules for what each table learned after a cutoff. |

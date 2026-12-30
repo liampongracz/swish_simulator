@@ -1,6 +1,7 @@
 """Every program opens the database through one door, one at a time, in its own environment."""
 
 import logging
+import os
 import subprocess
 import sys
 import threading
@@ -136,6 +137,47 @@ def test_a_second_program_waits_its_turn(home: Path) -> None:
         assert db.execute("SELECT 1").fetchall() == [(1,)]
     holder.wait(timeout=10)
     assert waited > 0.3
+
+
+def test_a_slow_visit_is_written_down_with_the_job_and_the_function_that_made_it(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = repo_paths(home)
+    migrate(paths)
+    monkeypatch.setattr(connection, "SLOW_VISIT_SECONDS", 0.05)
+    monkeypatch.setattr(visit_log, "this_program", lambda: "swish lane run")
+
+    def price_a_run() -> str:
+        with visit(paths):
+            time.sleep(0.1)
+            return paths.database_lock_file.read_text(encoding="utf-8")
+
+    with visit_log.working_on("projection_runs"):
+        holder = price_a_run()
+    price_a_run()
+
+    assert holder == f"swish lane run, job projection_runs (process {os.getpid()})\n"
+    in_a_lane, by_hand = visit_log.read(paths, datetime.now(EASTERN).date())
+    assert in_a_lane.job == "projection_runs" and by_hand.job is None
+    assert in_a_lane.where is not None and in_a_lane.where.endswith("<locals>.price_a_run")
+    assert by_hand.where == in_a_lane.where
+    assert in_a_lane.who.startswith("swish lane run, job projection_runs, in ")
+    assert 0 < in_a_lane.opening_seconds < in_a_lane.held_seconds
+    assert 0 < in_a_lane.closing_seconds < in_a_lane.held_seconds
+
+
+def test_a_line_from_before_the_job_was_written_down_is_still_read(home: Path) -> None:
+    paths = repo_paths(home)
+    day = datetime.now(EASTERN).date()
+    file = paths.database_visits_file(day)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(
+        '{"at": "2026-12-23T22:15:11+00:00", "pid": 71, "command": "swish lane run", "waited_seconds": 0.0, '
+        '"held_seconds": 170.1, "waited_for": null}\n',
+        encoding="utf-8",
+    )
+    (note,) = visit_log.read(paths, day)
+    assert (note.who, note.job, note.where, note.closing_seconds) == ("swish lane run", None, None, 0.0)
 
 
 # A program that takes the lock as the door does, says who it is, and keeps it for the seconds given.

@@ -32,6 +32,8 @@ from tests.helpers import FakeClock, make_paths, repo_paths
 
 THURSDAY = date(2026, 11, 12)
 HUSTLE, MATCHUPS = "boxscorehustlev2", "boxscorematchupsv3"
+ROTATION = "gamerotation"
+WITH_MINUTES = ("boxscoretraditionalv3", "boxscoreplayertrackv3", HUSTLE)
 NOT_THERE = "the away team has no players listed"
 
 
@@ -66,6 +68,14 @@ def all_zero(whole: Any) -> None:
 
 def no_away_players(whole: Any) -> None:
     whole["boxScoreMatchups"]["awayTeam"]["players"] = []
+
+
+def no_away_players_tracked(whole: Any) -> None:
+    whole["boxScorePlayerTrack"]["awayTeam"]["players"] = []
+
+
+def a_stint_short(whole: Any) -> None:
+    whole["resultSets"][0]["rowSet"].pop()
 
 
 def thursdays(transport: SavedResponses) -> list[str]:
@@ -162,6 +172,68 @@ def test_a_file_that_comes_whole_is_asked_for_no_more(home: Path, transport: Sav
         report = morning(home, transport, day)
         assert asked_for(transport, HUSTLE, game) == 0 and asking_again(home, day) == []
         assert report.settled.listed == []
+
+
+def test_a_corrected_rotation_has_the_games_box_scores_asked_for_once_more(
+    home: Path, transport: SavedResponses
+) -> None:
+    game, other = thursdays(transport)
+    transport.for_game[ROTATION, game] = stats_file(ROTATION, game, a_stint_short)
+    for day in (13, 14, 15):
+        morning(home, transport, day)
+    assert asking_again(home, 15) == [(game, ROTATION, "recheck")]
+
+    # On Monday the rotation is whole. Its box scores had their last pull on Saturday, so the next run
+    # asks for the three that have minutes, and for nothing of the other game.
+    del transport.for_game[ROTATION, game]
+    morning(home, transport, 16)
+    morning(home, transport, 16, hour=13)
+    for endpoint in WITH_MINUTES:
+        assert (asked_for(transport, endpoint, game), asked_for(transport, endpoint, other)) == (1, 0)
+    assert asked_for(transport, ROTATION, game) == 0
+    assert asking_again(home, 16) == [(game, endpoint, "recheck") for endpoint in (ROTATION, *WITH_MINUTES)]
+
+    # They came as they were. That is an answer too, and they aren't asked for again or listed.
+    for day in (17, 18):
+        report = morning(home, transport, day)
+        assert asking_again(home, day) == []
+        assert report.settled.listed == []
+
+
+def test_a_box_score_turned_down_after_the_correction_is_asked_for_again_until_a_good_one_comes(
+    home: Path, transport: SavedResponses
+) -> None:
+    game, _ = thursdays(transport)
+    transport.for_game[ROTATION, game] = stats_file(ROTATION, game, a_stint_short)
+    for day in (13, 14, 15):
+        morning(home, transport, day)
+    del transport.for_game[ROTATION, game]
+    tracking = WITH_MINUTES[1]
+    transport.for_game[tracking, game] = stats_file(tracking, game, no_away_players_tracked)
+    morning(home, transport, 16)
+    morning(home, transport, 16, hour=13)
+    assert asked_for(transport, tracking, game) == 1
+
+    # The other two came whole. This one was turned down, so the next day asks for it alone.
+    report = morning(home, transport, 17)
+    assert asking_again(home, 17) == [(game, tracking, "recheck")]
+    assert asked_for(transport, tracking, game) == 1 and report.settled.listed == []
+
+    del transport.for_game[tracking, game]
+    morning(home, transport, 18)
+    assert asking_again(home, 18) == [(game, tracking, "recheck")]
+    morning(home, transport, 19)
+    assert asking_again(home, 19) == []
+
+
+def test_a_rotation_that_stays_wrong_has_no_box_score_asked_for(
+    home: Path, transport: SavedResponses
+) -> None:
+    game, _ = thursdays(transport)
+    transport.for_game[ROTATION, game] = stats_file(ROTATION, game, a_stint_short)
+    for day in range(13, 18):
+        morning(home, transport, day)
+    assert asking_again(home, 17) == [(game, ROTATION, "recheck")]
 
 
 def test_a_file_the_nba_never_has_is_asked_for_once_a_day_and_listed_as_unavailable(

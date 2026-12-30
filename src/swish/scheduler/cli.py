@@ -448,8 +448,8 @@ def backup_daily(context: typer.Context) -> None:
 
 @backup_app.command("weekly")
 def backup_weekly(context: typer.Context) -> None:
-    """Export the tables that can't be rebuilt, and copy them to the backup with the seed files and
-    a bundle of the repository. The Monday chain's export step."""
+    """Export the tables that can't be rebuilt, and copy them to the backup with the seed files, the
+    kept features and models, and a bundle of the repository. The Monday chain's export step."""
     runtime: Runtime = context.obj
     now = new_clock().now()
     made = backup.export(runtime, now)
@@ -465,7 +465,10 @@ def backup_weekly(context: typer.Context) -> None:
     copied = backup.copy_weekly(runtime, made, now)
     place = backup.target(runtime)
     assert place is not None
-    typer.echo(f"Copied the export and {copied.seed_files} seed files to {place.folder}.")
+    typer.echo(
+        f"Copied the export, {copied.seed_files} seed files and {copied.fitted.copied:,} files of kept "
+        f"features and models ({copied.fitted.megabytes:.1f} MB) to {place.folder}."
+    )
     if copied.bundle_problem is not None:
         typer.echo(f"The repository was not bundled: {copied.bundle_problem}.")
         report_run(rows=len(made.exported), message="copied, without the repository", partial=True)
@@ -517,6 +520,9 @@ def backup_restore(
     typer.echo(
         f"  Archive: {restored.archive.copied:,} files, {restored.archive.megabytes:.1f} MB. "
         f"{restored.archive_hashed:,} of them were compared with their hashes."
+    )
+    typer.echo(
+        f"  Kept features and models: {restored.fitted.copied:,} files, {restored.fitted.megabytes:.1f} MB."
     )
     typer.echo(
         f"  Database: built from the migrations, {restored.seeds} seed files and the export of "

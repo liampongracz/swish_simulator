@@ -13,8 +13,8 @@ written afresh.
 - **The game** is found by the ID the file gives. A team that isn't one of the game's two fails the
   copy.
 - **A game that isn't in core.games** has its rows left out, and the copy's note in the manifest says
-  so. If the day is today or later the schedule may only be behind, so the copy stays on the work
-  list and is read again on the next run.
+  so. If the game may still be put on the schedule (``worklist.may_come``) the copy waits, and is read
+  again once a schedule has been loaded.
 - **A copy fetched long after the day**, which the archive marks as a backfill, shows only how the
   file ended up. Its entry for a team is written as known 20 minutes before the tip, which is about
   when starters are confirmed, and only where no copy from the day itself has the team's confirmed
@@ -30,7 +30,7 @@ from datetime import date, datetime
 from typing import Any
 
 from swish.archive import ArchiveError
-from swish.common import EASTERN, Paths
+from swish.common import Paths
 from swish.db import transaction, visit
 from swish.parsers import queries, worklist
 from swish.parsers.builders import actual_lineups, recovered_lineups
@@ -62,7 +62,7 @@ class LineupsReport:
     rows: int = 0
     # Games a copy listed that aren't in core.games, with how many copies.
     left_out: Counter[str] = field(default_factory=Counter)
-    # Copies left on the work list because a game of today or later isn't on the schedule yet.
+    # Copies left waiting because a game they list may still be put on the schedule.
     waiting: int = 0
     # Files that couldn't be read or loaded, as "path: what went wrong".
     failures: list[str] = field(default_factory=list)
@@ -157,7 +157,6 @@ def _read_day(
 ) -> Day:
     """Read one day's copies, oldest first, into the versions they show."""
     day = Day()
-    today = now.astimezone(EASTERN).date()
     for file in copies:
         try:
             games = lineups.read_lineups(record.content(file))
@@ -185,10 +184,11 @@ def _read_day(
                         day.confirmed.add(key)
         if not file.is_due(PARSER, version):
             continue
-        if left_out and file.game_date is not None and file.game_date >= today:
+        note = f"Left out, not on the schedule: {', '.join(left_out)}." if left_out else None
+        if note is not None and file.game_date is not None and worklist.may_come(file, file.game_date, now):
             report.waiting += 1
+            day.marks.append(worklist.waiting(file, note))
         else:
-            note = f"Left out, not on the schedule: {', '.join(left_out)}." if left_out else None
             day.marks.append(Mark(file.file_id, worklist.PARSED, note))
     for key, (team, file) in sorted(day.backfilled.items()):
         tip_at = known[key[0]].tip_at
@@ -207,7 +207,7 @@ def load_lineups(paths: Paths, version: int, now: datetime) -> LineupsReport:
     record = Record(paths)
     report = LineupsReport()
     with visit(paths) as db:
-        listed = worklist.listed(db, FILES)
+        listed = worklist.listed(db, FILES, now)
         due = {file.game_date for file in listed if file.is_due(PARSER, version)}
         known = {
             game_id: KnownGame(game_date, home, away, tip_at)

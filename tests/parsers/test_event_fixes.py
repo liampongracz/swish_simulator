@@ -35,6 +35,7 @@ from tests.parsers.helpers import (
 CONNAUGHTON, WHITE, KORNET, PRITCHARD, MIDDLETON = 1626192, 1628401, 1628436, 1630202, 203114
 MCDANIELS, PORTER, JOKIC, RUSSELL, BARTON = 1630183, 1629008, 203999, 1626156, 203115
 CASTLE, SENGUN, THOMPSON, FOX, OKOGIE, BARNES = 1642264, 1630578, 1641708, 1628368, 1629006, 203084
+REFEREE = 1627534
 
 Change = Callable[[list[dict[str, Any]]], None]
 
@@ -174,6 +175,36 @@ def test_a_shot_and_its_rebound_taken_out_and_a_block_moved_to_another_shot() ->
     assert sorted(set(numbers(log)) - set(numbers(found.log))) == [107, 108, 109, 153]
     assert (action(found.log, 152).block_player_id, action(found.log, 155).block_player_id) == (None, RUSSELL)
     assert (action(found.log, 152).player_id, action(found.log, 155).player_id) == (BARTON, BARTON)
+
+
+def test_a_block_or_steal_credited_to_somebody_who_is_no_player_is_not_taken_over() -> None:
+    """The second play-by-play of Toronto at Orlando on 2026-12-26 gave a block to the referee who had
+    called the foul before the shot, and the game was held over a count no box score has."""
+    log, _ = fixed(SPURS_ROCKETS)
+    players = {player.player_id for player in box_of(SPURS_ROCKETS).players}
+    shots = [event for event in log.events if event.action_type == "shot" and not event.is_made]
+    plain = next(event for event in shots if event.block_player_id is None)
+    blocked = next(event for event in shots if event.block_player_id is not None)
+    lost = next(event for event in log.events if event.steal_player_id is not None)
+
+    def to_the_referee(actions: list[dict[str, Any]]) -> None:
+        for number, says in (
+            (plain.action_number, "Nagy BLOCK (1 BLK)"),
+            (blocked.action_number, "Nagy BLOCK (2 BLK)"),
+            (lost.action_number, "Nagy STEAL (1 STL)"),
+        ):
+            theirs = row(actions, number)
+            credit = {**theirs, "actionType": "", "personId": REFEREE, "teamId": 0, "description": says}
+            actions[:] = [one for one in actions if one["actionNumber"] != number or one["actionType"]]
+            actions.insert(actions.index(theirs) + 1, credit)
+
+    stats = read_stats_events(_actions(game_file(SPURS_ROCKETS, SECOND_PLAY_BY_PLAY), to_the_referee))
+    as_it_came = event_fixes.apply_fixes(log, stats, SPURS_ROCKETS.home, SPURS_ROCKETS.away)
+    assert [fix.now for fix in as_it_came.fixes] == [REFEREE] * 3
+
+    # The live feed's own player keeps the credit, and where it has none there is none.
+    checked = event_fixes.credited_to_players(stats, log, players)
+    assert event_fixes.apply_fixes(log, checked, SPURS_ROCKETS.home, SPURS_ROCKETS.away) == Fixed(log, ())
 
 
 def test_a_fix_is_written_down_as_json() -> None:

@@ -7,8 +7,8 @@ posted has no rows and is marked as read.
 - **The game** is found by the day the page shows and the two teams it names. A team name with no line
   in the seed file fails the page.
 - **A game that isn't in core.games** has its rows left out, and the page's note in the manifest says
-  so. If the page is today's or later the schedule may only be behind, so the page stays on the work
-  list and is read again on the next run.
+  so. If the game may still be put on the schedule (``worklist.may_come``) the page waits, and is read
+  again once a schedule has been loaded.
 - **The official** is matched by name to ref.officials. One with no match keeps his name and gets his
   ID later, from the builder.
 
@@ -22,7 +22,7 @@ from datetime import date, datetime
 from typing import Any
 
 from swish.archive import ArchiveError
-from swish.common import EASTERN, Paths
+from swish.common import Paths
 from swish.db import transaction, visit
 from swish.parsers import queries, seeds, worklist
 from swish.parsers.builders import referee_assignments
@@ -44,7 +44,7 @@ class RefereesReport:
     rows: int = 0
     # Games a page listed that aren't in core.games, as "date Away @ Home", with how many pages.
     left_out: Counter[str] = field(default_factory=Counter)
-    # Pages left on the work list because a game of today or later isn't on the schedule yet.
+    # Pages left waiting because a game they list may still be put on the schedule.
     waiting: list[str] = field(default_factory=list)
     # Files that couldn't be read or loaded, as "path: what went wrong".
     failures: list[str] = field(default_factory=list)
@@ -114,8 +114,8 @@ def resolve(page: RefereePage, known: Known, file: ListedFile, version: int, now
 
 def _load(
     record: Record, file: ListedFile, known: Known, version: int, now: datetime, report: RefereesReport
-) -> tuple[list[tuple[Any, ...]], Mark | None]:
-    """One page's rows and how the file is left. No mark leaves the file on the work list."""
+) -> tuple[list[tuple[Any, ...]], Mark]:
+    """One page's rows and how the file is left."""
     try:
         page = referees.read_referee_page(record.content(file))
         found = resolve(page, known, file, version, now)
@@ -126,10 +126,10 @@ def _load(
     report.with_crews += bool(page.crews)
     report.rows += len(found.rows)
     report.left_out.update(found.left_out)
-    if found.left_out and page.day >= now.astimezone(EASTERN).date():
-        report.waiting.append(file.path)
-        return found.rows, None
     note = f"Left out, not on the schedule: {', '.join(found.left_out)}." if found.left_out else None
+    if note is not None and worklist.may_come(file, page.day, now):
+        report.waiting.append(file.path)
+        return found.rows, worklist.waiting(file, note)
     return found.rows, Mark(file.file_id, worklist.PARSED, note)
 
 
@@ -140,7 +140,7 @@ def load_referees(paths: Paths, version: int, now: datetime) -> RefereesReport:
     record = Record(paths)
     report = RefereesReport()
     with visit(paths) as db:
-        due = [file for file in worklist.listed(db, FILES) if file.is_due(PARSER, version)]
+        due = [file for file in worklist.listed(db, FILES, now) if file.is_due(PARSER, version)]
         games = {
             (game_date, away, home): game_id
             for game_date, away, home, game_id in db.execute(queries.GAMES_BY_DAY).fetchall()
@@ -154,11 +154,10 @@ def load_referees(paths: Paths, version: int, now: datetime) -> RefereesReport:
     for file in due:
         some, mark = _load(record, file, known, version, now, report)
         rows.extend(some)
-        if mark is None or mark.status == worklist.PARSED:
+        if mark.status != worklist.FAILED:
             # A page that can't be read keeps the rows an earlier version of the parser gave it.
             read.append(file.file_id)
-        if mark is not None:
-            marks.append(mark)
+        marks.append(mark)
     if due:
         with visit(paths) as db, transaction(db):
             db.execute(queries.DELETE_REFEREE_PAGES, [read])

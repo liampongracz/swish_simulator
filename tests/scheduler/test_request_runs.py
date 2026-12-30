@@ -9,7 +9,9 @@ import pytest
 from swish.collectors import plans
 from swish.collectors.plans import Attempt, PlannedPull
 from swish.common import Runtime
-from swish.db import visit
+from swish.db import transaction, visit
+from swish.parsers import worklist
+from swish.parsers.sources import injury_reports
 from swish.scheduler import queue, request_runs, run_log
 from tests.features.helpers import add_injury_row, add_lineup_row, add_referee
 from tests.scheduler.run_helpers import DAY, EARLY, EARLY_TEAMS, LATE, LATE_TEAMS, at, game_day, requests
@@ -133,6 +135,31 @@ def test_a_scored_run_waits_for_its_cutoffs_files_and_five_minutes_at_most(runti
         ("morning", at(10), at(10, 4)),
         ("morning", at(10), at(10, 4)),
     ]
+
+
+def test_a_scored_run_doesnt_wait_for_a_file_that_was_read_and_waits_for_the_schedule(
+    runtime: Runtime,
+) -> None:
+    pull = planned(runtime)
+    look(runtime, 9, 59)
+    path = "nba_injury/injury_report/2026-12-18/report.pdf"
+    (runtime.paths.archive / path).parent.mkdir(parents=True, exist_ok=True)
+    (runtime.paths.archive / path).write_bytes(b"report")
+    plans.record_attempt(
+        runtime.paths, DAY, Attempt(pull_id=pull.pull_id, at=at(10), result="saved", path=path)
+    )
+    with visit(runtime.paths) as db:
+        db.execute(
+            "INSERT INTO ops.source_files (file_id, source, endpoint, fetched_at, path, content_hash)"
+            " VALUES (1, 'nba_injury', 'injury_report', ?, ?, 'x')",
+            [at(10), f"archive/{path}"],
+        )
+    assert look(runtime, 10, 1).count == 0
+    with visit(runtime.paths) as db, transaction(db):
+        (file,) = worklist.listed(db, injury_reports.FILES)
+        mark = worklist.waiting(file, "Left out, not on the schedule: 2026-12-30 DAL@SAC (3 rows).")
+        worklist.mark(db, [mark], injury_reports.PARSER, 1, at(10, 1))
+    assert len(look(runtime, 10, 2).scored) == 2
 
 
 def test_a_scored_run_starts_five_minutes_after_its_cutoff_whatever_is_still_to_come(

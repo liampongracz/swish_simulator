@@ -10,7 +10,7 @@ from typing import Annotated
 import typer
 
 from swish.common import EASTERN, Runtime, SystemClock, report_run
-from swish.db import refresh_working_copy, visit
+from swish.db import read_copy, refresh_working_copy, visit
 from swish.features.builder import build_context
 from swish.features.context import Value
 from swish.features.errors import FeatureError
@@ -134,19 +134,25 @@ def update_command(
         ),
     ] = None,
     copy: Annotated[
-        bool, typer.Option("--copy/--no-copy", help="Make a fresh working copy of the database after.")
+        bool,
+        typer.Option(
+            "--copy/--no-copy",
+            help="Make a fresh working copy of the database first, and build from it. Without, the "
+            "database itself is held while the features are built.",
+        ),
     ] = True,
     stage: Annotated[
         int, typer.Option(help="The stage to build for: 1, 2 or 3. Its fits are the ones kept for the day.")
     ] = 1,
 ) -> None:  # fmt: skip
-    """The daily update: build the features of the day's games, keep the week's fits, and make a
-    fresh working copy of the database.
+    """The daily update: make a fresh working copy of the database, build the features of the day's
+    games from it, and keep the week's fits.
 
-    Each game of the day that hasn't tipped has its context built as known now and saved. The fits
-    those builds ask for, which are as of the week's Monday, are worked out afresh and kept on disk,
-    where the day's runs read them. It says how long that took. Then the working copy is replaced,
-    as `swish db copy` does.
+    The working copy is replaced first, as `swish db copy` does. Then each game of the day that
+    hasn't tipped has its context built from it, as known now, and saved. The fits those builds ask
+    for, which are as of the week's Monday, are worked out afresh and kept on disk, where the day's
+    runs read them. It says how long that took. The database itself is held for moments, and not for
+    the minute the fits take.
 
     It is safe to run twice. A day whose games have all tipped, or a day with none, builds nothing
     and still makes the working copy.
@@ -160,6 +166,14 @@ def update_command(
         raise FeatureError(f'"{day}" isn\'t a day swish can read. Write it like 2026-12-08.') from None
     with visit(runtime.paths) as db:
         record_feature_set(db, runtime.paths, registry, runtime.checkout.commit, new_now())
+    copied = ""
+    if copy:
+        began = time.monotonic()
+        file = refresh_working_copy(runtime.paths)
+        megabytes, took = file.stat().st_size / 1_000_000, time.monotonic() - began
+        typer.echo(f"The working copy is at {file}: {megabytes:.1f} MB, copied in {took:.2f} seconds.")
+        copied = f", working copy in {took:.2f} s"
+    with (read_copy if copy else visit)(runtime.paths) as db:
         done = update(db, runtime.paths, registry, chosen, now, stage=stage)
     known_at = f"{done.cutoff.astimezone(EASTERN):%Y-%m-%d %H:%M:%S} Eastern"
     values = sum(len(built.values) for built in done.built)
@@ -184,13 +198,7 @@ def update_command(
         )
     if done.weeks_forgotten:
         typer.echo(f"Deleted the fits of {_counted(done.weeks_forgotten, 'earlier week')}.")
-    message = f"{_counted(len(done.built), 'game')} built in {done.seconds:.1f} s"
-    if copy:
-        began = time.monotonic()
-        file = refresh_working_copy(runtime.paths)
-        megabytes, took = file.stat().st_size / 1_000_000, time.monotonic() - began
-        typer.echo(f"The working copy is at {file}: {megabytes:.1f} MB, copied in {took:.2f} seconds.")
-        message += f", working copy in {took:.2f} s"
+    message = f"{_counted(len(done.built), 'game')} built in {done.seconds:.1f} s{copied}"
     if done.held:
         message += f", {_counted(len(done.held), 'game')} not built"
     report_run(rows=values, message=message, partial=bool(done.held))

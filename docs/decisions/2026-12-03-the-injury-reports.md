@@ -84,7 +84,8 @@ Both changed over on the same day, 2 May 2023, between two reports.
 - **A game that may still come is waited for.** If the game left out is today's or later, the
   schedule may only be behind, as when a playoff series is set late. The report's other rows are
   loaded, the file stays on the work list, and it is read again on each run until the game is there
-  or its day has passed.
+  or its day has passed. Since 2026-12-29 it is waited for two days at most:
+  [files that wait for the schedule](2026-12-29-files-that-wait-for-the-schedule.md).
 - **The team** must be one of the game's two. A team name or code with no line in the seed file fails
   the file, as does a team printed under a game it isn't in. Neither happened in any report.
 - **The player** is kept by his printed name. Matching names to players is step R7, and `player_id`

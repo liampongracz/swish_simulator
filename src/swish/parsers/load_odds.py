@@ -8,9 +8,9 @@ every game, and a props response is of one.
   gives. Where no game is on that date, one a day either side is taken, since the books list some
   games under the day before or after. A team name with no line in the seed file fails the file.
 - **A game that isn't in core.games** has no snapshot, and the file's note in the manifest says so:
-  a postponed game is listed for days before the books take it down. If the game was to start today
-  or later the schedule may only be behind, so the file stays on the work list and is read again on
-  the next run.
+  a postponed game is listed for days before the books take it down, and a book now and then lists one
+  under a wrong date. If the game may still be put on the schedule (``worklist.may_come``) the file
+  waits, and is read again once a schedule has been loaded.
 - **A game that had started** has no snapshot: by the start time the response gives it, or by its
   real tip once the play-by-play is loaded.
 - **A game a response lists with no prices** has no snapshot.
@@ -89,7 +89,7 @@ class OddsReport:
     no_prices: int = 0
     # Games a response listed that aren't in core.games, as "date Away at Home", with how many files.
     left_out: Counter[str] = field(default_factory=Counter)
-    # Files left on the work list because a game of today or later isn't on the schedule yet.
+    # Files left waiting because a game they list may still be put on the schedule.
     waiting: int = 0
     # Prices left out, by book, by market and by "market: outcome".
     unknown_books: Counter[str] = field(default_factory=Counter)
@@ -173,7 +173,6 @@ def _take(
     ParserError when the response names a team the seed file doesn't know."""
     market_set = MARKET_SET_OF[file.endpoint]
     credits = _credits(companion)
-    today = now.astimezone(EASTERN).date()
     left_out: list[str] = []
     may_come = False
     snapshots: list[tuple[Any, ...]] = []
@@ -189,7 +188,7 @@ def _take(
         game_id = _game_id(known, day, teams[0], teams[1])
         if game_id is None:
             left_out.append(f"{day} {game.away_team} at {game.home_team}")
-            may_come = may_come or day >= today
+            may_come = may_come or worklist.may_come(file, day, now)
             continue
         batch.games.add(game_id)
         tipped_at = known.tips.get(game_id)
@@ -248,15 +247,16 @@ def _take(
     report.unknown_markets.update(found.unknown_markets)
     report.unknown_outcomes.update(found.unknown_outcomes)
     report.listed_twice += sum(found.listed_twice.values())
-    if may_come:
-        # No mark: the file stays on the work list until the schedule has the game or its day has passed.
-        report.waiting += 1
-        return
     notes = [f"Left out, not on the schedule: {', '.join(left_out)}."] if left_out else []
     unknown = found.unknown_books + found.unknown_markets + found.unknown_outcomes
     if unknown:
         notes.append(f"Not in the seed files: {', '.join(sorted(unknown))}.")
-    batch.marks.append(Mark(file.file_id, worklist.PARSED, " ".join(notes) or None))
+    note = " ".join(notes) or None
+    if may_come:
+        report.waiting += 1
+        batch.marks.append(worklist.waiting(file, note))
+    else:
+        batch.marks.append(Mark(file.file_id, worklist.PARSED, note))
 
 
 def _write(paths: Paths, batch: _Batch, version: int, now: datetime) -> None:
@@ -337,7 +337,7 @@ def load_odds(
     record = Record(paths)
     report = OddsReport()
     with visit(paths) as db:
-        due = [file for file in worklist.listed(db, FILES) if file.is_due(PARSER, version)]
+        due = [file for file in worklist.listed(db, FILES, now) if file.is_due(PARSER, version)]
         known = known_from(db) if due else None
     if limit is not None:
         report.left = max(len(due) - limit, 0)
