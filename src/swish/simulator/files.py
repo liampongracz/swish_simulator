@@ -13,14 +13,18 @@ A run's folder is ``data/<env>/runs/<game>/<run>/`` and holds:
   counted for the team.
 - ``on_floor.parquet``, where the game was played: each player's share of the simulated games on
   the floor at each step.
+- ``adjustments.json``, where the run was drawn from a game's context: what moved each projection, and
+  by how much (``swish.simulator.adjustments``).
 - ``run.json``: the run's record.
 
 The folder appears whole or not at all, and reading it back gives the same simulated games, number
 for number. The traced games are not kept.
 """
 
+import json
 import os
 import shutil
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 
@@ -34,8 +38,8 @@ from swish.simulator.output import COUNT, TEAM_STATS, Simulations
 from swish.simulator.record import STAGE_NAMES, RunRecord
 from swish.simulator.rotation import QUARTERS, Roster
 
-PLAYERS_FILE, TEAMS_FILE, ON_FLOOR_FILE, RECORD_FILE = (
-    "players.parquet", "teams.parquet", "on_floor.parquet", "run.json",
+PLAYERS_FILE, TEAMS_FILE, ON_FLOOR_FILE, ADJUSTMENTS_FILE, RECORD_FILE = (
+    "players.parquet", "teams.parquet", "on_floor.parquet", "adjustments.json", "run.json",
 )  # fmt: skip
 _STAGES = {name: stage for stage, name in STAGE_NAMES.items()}
 
@@ -108,8 +112,11 @@ def _on_floor_rows(sims: Simulations) -> dict[str, np.ndarray]:
     }
 
 
-def keep(paths: Paths, sims: Simulations, record: RunRecord) -> Path:
-    """Write a run's folder and give its path. The record's file names the folder.
+def keep(
+    paths: Paths, sims: Simulations, record: RunRecord, adjustments: Mapping[str, object] | None = None
+) -> Path:
+    """Write a run's folder and give its path. The record's file names the folder. ``adjustments`` is what
+    moved the run's projections, for a run that has it.
 
     Raises SimulatorError where the run already has a folder.
     """
@@ -124,6 +131,10 @@ def keep(paths: Paths, sims: Simulations, record: RunRecord) -> Path:
         _write(_team_rows(sims), temporary / TEAMS_FILE)
         if sims.on_floor is not None:
             _write(_on_floor_rows(sims), temporary / ON_FLOOR_FILE)
+        if adjustments is not None:
+            (temporary / ADJUSTMENTS_FILE).write_text(
+                json.dumps(adjustments, indent=1, allow_nan=False) + "\n", encoding="utf-8"
+            )
         kept = replace(record, sims_path=str(folder))
         (temporary / RECORD_FILE).write_text(kept.written(), encoding="utf-8")
         temporary.replace(folder)

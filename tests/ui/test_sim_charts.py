@@ -3,23 +3,46 @@ shares the pricer stored, and drawn with the market's line where it is."""
 
 import csv
 from dataclasses import replace
+from functools import cache
 from pathlib import Path
 from typing import Any
 
 import duckdb
 import numpy as np
+import pandas as pd
 import pytest
 
-from swish.common import Paths
+from swish.common import Paths, PricerSettings
+from swish.features import Value
+from swish.features.minutes import without
 from swish.pricer import stats
+from swish.pricer.model import Model
 from swish.pricer.stats import NOTHING_DRAWN
+from swish.pricer.summarize import projections
 from swish.simulator import files
+from swish.simulator.rates import stand_in
+from swish.simulator.record import RunSettings
+from swish.simulator.rotation import REGULATION_STEPS
+from swish.simulator.run import Run, simulate
 from swish.ui import format, queries, sim_charts
 from swish.ui.queries import OddsPoint, StatSummary
 from swish.ui.views import game
+from tests.features.helpers import LAKERS, NUGGETS
 from tests.helpers import repo_paths
-from tests.pricer.helpers import AWAY_PLAYERS, HOME_PLAYERS, built, stage_one
-from tests.ui.game_day import MORNING_RUN, NEWS_RUN, STAR, TONIGHT, at, game_day, record, simulated
+from tests.pricer.helpers import AWAY_PLAYERS, HOME_PLAYERS, MARKETS, built, stage_one
+from tests.simulator.helpers import CONFIG, stage_1_context, stage_2_context
+from tests.ui.game_day import (
+    IN_DOUBT,
+    MORNING_RUN,
+    NEWS_RUN,
+    STAR,
+    TONIGHT,
+    at,
+    game_day,
+    in_two_cases,
+    record,
+    simulated,
+)
 from tests.ui.test_queries_readonly import reading
 
 CHARTED = {sim_charts.MINUTES, *sim_charts.STAT_COLUMNS, *sim_charts.COMBINATIONS}
@@ -138,6 +161,148 @@ def test_a_run_whose_files_are_gone_gives_nothing(day: Paths, tmp_path: Path) ->
     for gone in (None, tmp_path / "nowhere"):
         assert sim_charts.read_player_distribution(gone, STAR, "points") is None
         assert sim_charts.read_game_distribution(gone) is None
+        assert sim_charts.read_bimodal_split(gone, STAR, "points", PricerSettings()) == []
+        assert sim_charts.read_on_floor(gone) is None and sim_charts.read_adjustments(gone) is None
+
+
+# The two cases.
+
+
+@cache
+def _in_doubt(stage: int) -> Run:
+    """A game simulated from its context, in which two Lakers and a Nugget may sit. One Laker hands a
+    teammate twelve minutes where he does, and the Nugget hands one his."""
+    context = (stage_1_context if stage == 1 else stage_2_context)(
+        Value("B4", without(2), team_id=LAKERS, player_id=1, number=8.0),
+        Value("B4", without(2), team_id=LAKERS, player_id=3, number=-6.0),
+        Value("A2", "chance", team_id=NUGGETS, player_id=102, number=0.35),
+        Value("B4", without(102), team_id=NUGGETS, player_id=104, number=6.0),
+        chances={2: 0.6, 5: 0.93},
+    )
+    small = CONFIG.model_copy(update={"block_size": 400, "sims": 1200, "reconcile_sims": 200})
+    return simulate(context, RunSettings(stage=stage), small, league=stand_in())
+
+
+@pytest.mark.parametrize("stage", [1, 2, 3])
+def test_a_projection_has_two_cases_here_exactly_where_the_pricer_says_so(home: Path, stage: int) -> None:
+    """The UI may not import the pricer, so it works the two cases out again."""
+    made, config = _in_doubt(stage), PricerSettings()
+    folder = files.keep(repo_paths(home), made.simulations, made.record)
+    flags = {
+        (int(one.entity_id), one.stat_name): one.is_bimodal
+        for one in projections(Model(made.simulations), MARKETS, config)
+        if one.entity_type == "player" and one.stat_name in CHARTED
+    }
+    found = {
+        (player_id, stat): sim_charts.read_bimodal_split(folder, player_id, stat, config)
+        for player_id, stat in flags
+    }
+    assert {key: bool(cases) for key, cases in found.items()} == flags
+    # The baseline draws each player by himself, so nothing of his turns on a teammate.
+    assert len(flags) > 30 and (sum(flags.values()) == 0 if stage == 1 else 1 < sum(flags.values()) < 50)
+    # Each is of a teammate who may sit, on the player's own team.
+    for (player_id, _), cases in found.items():
+        assert {case.teammate_id for case in cases} <= ({102} if player_id > 100 else {2, 5})
+        assert [case.shift for case in cases] == sorted((case.shift for case in cases), reverse=True)
+
+
+def test_the_cases_are_the_games_with_the_teammate_and_those_without_him(home: Path) -> None:
+    sims, config = in_two_cases(), PricerSettings()
+    folder = kept(home, sims)
+    [case] = sim_charts.read_bimodal_split(folder, STAR, "points", config)
+    points, seconds = sims.stat("points")[:, 0, 0], sims.stat("seconds")[:, 0, 0]
+    plays = sims.active[:, 0, HOME_PLAYERS.index(IN_DOUBT)] & (seconds > 0)
+    sits = ~sims.active[:, 0, HOME_PLAYERS.index(IN_DOUBT)] & (seconds > 0)
+    assert case.teammate_id == IN_DOUBT and case.p_plays == 0.6
+    assert case.with_him.tolist() == points[plays].tolist()
+    assert case.without_him.tolist() == points[sits].tolist()
+    assert case.minutes_with.tolist() == (seconds[plays] / 60).tolist()
+    assert case.minutes_without.tolist() == (seconds[sits] / 60).tolist()
+    assert case.shift == pytest.approx(points[sits].mean() - points[plays].mean())
+    # The settings are the pricer's: a higher bar, more games in each case, or a teammate taken as settled.
+    for strict in ({"bimodal_shift": 5.0}, {"bimodal_min_games": 161}, {"uncertain_to": 0.6}):
+        read = sim_charts.read_bimodal_split(folder, STAR, "points", config.model_copy(update=strict))
+        assert read == []
+    assert sim_charts.read_bimodal_split(folder, STAR, "dunks", config) == []
+    assert sim_charts.read_bimodal_split(folder, 999, "points", config) == []
+    # An opponent's numbers don't turn on him.
+    assert sim_charts.read_bimodal_split(folder, AWAY_PLAYERS[0], "points", config) == []
+
+
+def test_the_two_cases_are_drawn_on_the_same_axes_each_with_its_own_shares(home: Path) -> None:
+    [case] = sim_charts.read_bimodal_split(kept(home, in_two_cases()), STAR, "points", PricerSettings())
+    charts = sim_charts.two_case_charts(case, "points", 20.5)
+    axes = [
+        [chart.to_dict()["layer"][0]["encoding"][axis]["scale"]["domain"] for axis in ("x", "y")]
+        for chart in charts
+    ]
+    assert axes[0] == axes[1]
+    for chart, values in zip(charts, (case.with_him, case.without_him), strict=True):
+        assert named(chart) == ["Market 20.5"]
+        assert legend(chart)[0] == f"Over 20.5: {format.percent(float(np.mean(values > 20.5)))}"
+    alone = sim_charts.two_case_charts(case, "minutes")
+    assert [named(chart) for chart in alone] == [[], []]
+
+
+# The rotation.
+
+
+def test_the_shares_on_the_floor_are_the_runs_own(day: Paths) -> None:
+    sims, shares = simulated(), sim_charts.read_on_floor(folder_of(day))
+    assert sims.on_floor is not None and shares is not None
+    assert sim_charts.FLOOR_STEPS == REGULATION_STEPS
+    assert len(shares) == 2 * len(HOME_PLAYERS) * REGULATION_STEPS
+    for team, players in enumerate((HOME_PLAYERS, AWAY_PLAYERS)):
+        for place, player_id in enumerate(players):
+            mine = shares[(shares["team"] == team) & (shares["player_id"] == player_id)]
+            assert mine["step"].tolist() == list(range(REGULATION_STEPS))
+            assert mine["share"].tolist() == sims.on_floor[team, place, :REGULATION_STEPS].tolist()
+
+
+def test_the_rotation_is_drawn_by_the_minute_with_the_most_minutes_at_the_top() -> None:
+    steps = np.arange(sim_charts.FLOOR_STEPS)
+    # Twelve players, the first with the least. The last plays the first half of every game, and half of
+    # the first minute of the second, and one is never on the floor.
+    rows = [
+        pd.DataFrame({"team": 0, "player_id": player, "step": steps, "share": player / 20})
+        for player in range(12)
+    ]
+    rows.append(pd.DataFrame({"team": 0, "player_id": 12, "step": steps, "share": (steps < 49) * 1.0}))
+    rows.append(pd.DataFrame({"team": 1, "player_id": 13, "step": steps, "share": 0.0}))
+    shares = pd.concat(rows, ignore_index=True)
+    chart = sim_charts.rotation_chart(shares, 0, {12: "Josh Hart", 11: "OG Anunoby"})
+    assert chart is not None
+    spec = chart.to_dict()
+    cells, quarters = (spec["datasets"][layer["data"]["name"]] for layer in spec["layer"])
+    order = spec["layer"][0]["encoding"]["y"]["sort"]
+    assert order[:3] == ["OG Anunoby", "Josh Hart", "Player 10"] and len(order) == 10
+    assert len(cells) == 10 * 48 and [one["at"] for one in quarters] == [12, 24, 36]
+    hart = {one["minute"]: one for one in cells if one["player"] == "Josh Hart"}
+    assert [hart[minute]["share"] for minute in (0, 23, 24, 25)] == [1.0, 1.0, 0.5, 0.0]
+    assert hart[0]["covers"] == "Q1, 12:00 to 11:00 left" and hart[47]["covers"] == "Q4, 1:00 to 0:00 left"
+    # Nobody of the other team is on the floor.
+    assert sim_charts.rotation_chart(shares, 1, {}) is None
+    assert sim_charts.rotation_chart(shares[shares["team"] == 1], 0, {}) is None
+
+
+def test_a_run_of_the_baseline_has_no_rotation(home: Path) -> None:
+    assert sim_charts.read_on_floor(kept(home, stage_one(100))) is None
+
+
+# What moved a projection.
+
+
+def test_the_adjustments_read_are_the_ones_the_run_wrote(home: Path) -> None:
+    made = _in_doubt(2)
+    folder = files.keep(repo_paths(home), made.simulations, made.record, made.adjustments)
+    assert made.adjustments is not None and sim_charts.read_adjustments(folder) == made.adjustments
+    file = folder / files.ADJUSTMENTS_FILE
+    # A file of a later form, one cut short and none at all.
+    for text in ('{"version": 2}', '{"version": 1, "pla', "[]"):
+        file.write_text(text)
+        assert sim_charts.read_adjustments(folder) is None
+    file.unlink()
+    assert sim_charts.read_adjustments(folder) is None
 
 
 # What is drawn.

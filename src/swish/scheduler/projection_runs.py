@@ -532,7 +532,7 @@ class _Shift:
             stale_inputs=ready.stale_inputs,
             checks={**run.record.checks, INPUTS: ready.inputs},
         )
-        return files.read_record(files.keep(self.paths, run.simulations, record))
+        return files.read_record(files.keep(self.paths, run.simulations, record, run.adjustments))
 
     def _close(
         self,

@@ -162,7 +162,11 @@ keep(runtime.paths, run.simulations, run.record)  # data/<env>/runs/<game>/<run>
   players and result. A failure is always a bug. Stage 1 is asked only the last two, since its
   lines are drawn one player at a time and don't add up to the drawn score.
 - **A kept run** is a folder with `players.parquet`, `teams.parquet`, `on_floor.parquet` where a
-  game was played, and `run.json`, the run's record. It reads back number for number.
+  game was played, `adjustments.json` with what moved each projection, and `run.json`, the run's
+  record. It reads back number for number.
+- **What moved a projection is told in steps that add up** (`adjustments.py`): a player's usual minutes to
+  his simulated average, and the league's scoring and pace to the game's. It is read off what the run
+  worked out, draws nothing, and changes no simulated game.
 - **The league's rates are counted, not fitted:** every one is a count over another, from a
   season's chances and box scores. The loop is handed those rates, so a gap between the simulated
   league and the real one is a fault in the loop and not in a model.
@@ -181,6 +185,7 @@ keep(runtime.paths, run.simulations, run.record)  # data/<env>/runs/<game>/<run>
 | `stage2.py` | Stage 2 from a game's context: who is in uniform, the templates, closing fives and benches, and the stock rotation |
 | `stage3.py` | Stage 3 from a game's context: what `swish.models.flow` says of the two teams by how a chance began, their second chances and the end of a period, with the scale on the lengths that goes with it, and what `swish.models.penalty` and `swish.models.late_game` say of the penalty and the late game, with who guards whom from `swish.models.matchups` |
 | `anchor.py` | The players' anchor: `lines_of` reads stage 1's minutes and line a game for each player, `pilot_of` what a pilot gave him, `anchors_of` how far his minutes move and the number each of his draws is multiplied by, `refined` the rest of the way from a second pilot, and `anchored` the draws with them applied |
+| `adjustments.py` | `adjustments_of`: what moved each player's minutes, each team's scoring and the pace, for the file a kept run has of it |
 | `loop.py` | One block of games played chance by chance, with the trace of the games asked for |
 | `output.py` | `Simulations`: the arrays every stage hands over, and how blocks are joined |
 | `checks.py` | The six rules checked in every simulated game |

@@ -2115,6 +2115,21 @@ def flagged_misses(db: duckdb.DuckDBPyConnection, day: date, now: datetime) -> l
 # One player's line in every simulated game he took the floor in.
 SIMULATED_LINES = "SELECT * FROM read_parquet(?) WHERE player_id = ? AND seconds > 0 ORDER BY sim"
 
+# Whether each teammate of one player was in uniform in every simulated game, for those who were in some
+# share of them between the two given.
+SIMULATED_TEAMMATES = """
+    SELECT player_id, sim, active, avg(active::INTEGER) OVER (PARTITION BY player_id) AS p_active
+    FROM read_parquet($1)
+    WHERE player_id <> $2 AND team = (SELECT any_value(team) FROM read_parquet($1) WHERE player_id = $2)
+    QUALIFY p_active > $3 AND p_active < $4
+    ORDER BY place, sim
+"""
+
+# Each player's share of the simulated games on the floor at each half minute of regulation.
+SIMULATED_FLOOR = """
+    SELECT team, player_id, step, share FROM read_parquet(?) WHERE step < ? ORDER BY team, place, step
+"""
+
 # Both teams' points in every simulated game. Team 0 is the home team.
 SIMULATED_SCORES = """
     SELECT

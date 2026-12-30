@@ -3,8 +3,9 @@
 The Streamlit app: pages, the query module and charts.
 
 - Design: [UI and overrides](https://docs.google.com/document/d/1dSMqilE7oqz1ozIgC_x8L93159iwZ1p5DiAaTuVWcJY/edit?tab=t.11wtmncyx2ky)
-- Decisions: `docs/decisions/2026-12-21-overrides-and-the-ui.md` and
-  `docs/decisions/2026-12-30-the-residual-audit-and-the-drift-alarm.md`
+- Decisions: `docs/decisions/2026-12-21-overrides-and-the-ui.md`,
+  `docs/decisions/2026-12-30-the-residual-audit-and-the-drift-alarm.md` and
+  `docs/decisions/2026-12-30-why-a-projection-moved.md`
 - May import from: common, db, overrides and the simulator's run files.
 
 ## Starting it
@@ -28,7 +29,8 @@ Afterwards the pages ask for the command to be stopped and started again.
 | `queries.py` | Every query, as plain functions that take an open connection and give back rows. The only SQL in the UI. |
 | `data.py` | How a query reaches the database: `live_query` makes a short visit and keeps the answer for 30 seconds, `history_query` reads the working copy. |
 | `disk.py` | What the system's own files say of its health: `read_disk_health`, and `read_drift` for the drift alarm. |
-| `sim_charts.py` | The simulated games of one player or one game, read from a run's files, and the charts of them and of the odds. |
+| `sim_charts.py` | The simulated games of one player or one game, read from a run's files, the teammate a projection turns on, who is on the floor by the minute, and the charts of them and of the odds. |
+| `adjustments.py` | What moved a projection, in words, from the account the run kept of it. |
 | `score_charts.py` | The chart of the live days' closing line value. |
 | `bets.py` | How a bet and its price are named, and which bets are at the user's own sportsbooks. |
 | `confirmation.py` | How far the edge confirmation test is, in words. Until it passes every edge is called unconfirmed. The past seasons' figures it is read beside are here too. |
@@ -39,7 +41,7 @@ Afterwards the pages ask for the command to be stopped and started again.
 | Page | Answers |
 | --- | --- |
 | Slate | What is on today, where the model and the market differ, what is flagged at my sportsbooks and what changed. The app opens here |
-| Game | One game and one of its runs: the markets, the simulated box score, how any player's statistic is spread with the market's line on it, the odds through the day and who plays |
+| Game | One game and one of its runs: the markets, the simulated box score, how any player's statistic is spread with the market's line on it, the teammate it turns on, why it moved, each team's rotation, the odds through the day and who plays |
 | Edges | Every priced side of the day, the flagged first, at my sportsbooks or at all of them, with every book's price on the bet that is clicked, and how far the live test is |
 | Overrides | Enter what the data doesn't know, see what is in force and withdraw it, what the last ones changed, whether each type and source helps, and who is entered again and again |
 | Performance | How the projections and the flagged bets have done, live or in any recorded backtest: the edge confirmation test, the drift of the last 30 days, the scorecard, and the closing line value day by day |
@@ -63,6 +65,8 @@ the misses of one game, and `/performance?backtest=…` a recorded backtest.
   against the close too, for scoring alone, and a page doesn't take those odds for the ones to bet at.
 - **A run's files may be gone.** What reads them gives nothing then, and the page shows the percentiles
   the database kept.
+- **What the UI may not import it says again, and a test holds the two together**: how a statistic is
+  counted, when a projection has two cases, and what the steps of the adjustments file are called.
 - **The pages write nothing**, but for what `swish.overrides`, `swish.db.run_queue` and
   `swish.db.audit_notes` write.
 - **History comes from the working copy**, with `chrome.ask(..., history=True)`, so that a long look back
