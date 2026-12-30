@@ -397,7 +397,10 @@ def show_alerts(
             "swish: test", "This is a test message from swish. Alerts will look like this."
         )
         delivery = phone.send(runtime, message, now, web())
-        typer.echo("Pushover: sent." if delivery.delivered else f"Pushover: not sent. {delivery.why}.")
+        if phone.set_up(runtime):
+            typer.echo("Pushover: sent." if delivery.delivered else f"Pushover: not sent. {delivery.why}.")
+        else:
+            typer.echo("Pushover: not set up.")
         signals = pulse.test_signals(runtime, web())
         for name, failed in signals.items():
             typer.echo(f"healthchecks.io, {name}: {'sent' if failed is None else f'not sent. {failed}'}.")
@@ -443,6 +446,11 @@ def backup_daily(context: typer.Context) -> None:
         f"{result.copied:,} archive files copied to {place.archive} ({result.megabytes:.1f} MB). "
         f"The backup already had {result.already:,}."
     )
+    if result.evicted:
+        typer.echo(
+            f"Warning: {result.evicted:,} more are only in iCloud, and were not copied again. In Finder, "
+            f"right-click {place.root} and choose Keep Downloaded, so that a restore finds them on this Mac."
+        )
     report_run(rows=result.copied, message=f"{result.copied:,} files copied, {result.megabytes:.1f} MB")
 
 

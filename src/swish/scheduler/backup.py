@@ -25,7 +25,7 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from swish.archive import check_files, sync
-from swish.common import EASTERN, Paths, Runtime, SwishError
+from swish.common import EASTERN, Paths, Runtime, SwishError, files
 from swish.db import (
     Export,
     TableState,
@@ -151,6 +151,8 @@ class Copied:
     megabytes: float = 0.0
     # The files the other side already had.
     already: int = 0
+    # The files the other side has only in iCloud, with a placeholder in their place on this Mac.
+    evicted: int = 0
 
 
 def copy_new_files(source: Path, to: Path) -> Copied:
@@ -158,27 +160,34 @@ def copy_new_files(source: Path, to: Path) -> Copied:
 
     Archive files are written once and never changed, so a file of the same size is the same file. The
     few files the archive keeps for itself, whose names begin with an underscore, are copied every time.
+
+    For the same reason a file that iCloud Drive has taken off this Mac isn't copied again: its
+    placeholder says that iCloud holds it.
     """
-    copied = already = size = 0
-    for folder, folders, files in os.walk(source):
+    copied = already = evicted = size = 0
+    for folder, folders, names in os.walk(source):
         folders[:] = sorted(name for name in folders if name not in _WORKING_FOLDERS)
-        for name in sorted(files):
+        for name in sorted(names):
             if name.endswith(_PARTIAL) or name.startswith(".") or name in _WORKING_FILES:
                 continue
             file = Path(folder) / name
             there = to / file.relative_to(source)
             bytes_here = file.stat().st_size
             try:
-                same = there.stat().st_size == bytes_here and not name.startswith("_")
+                bytes_there = there.stat().st_size
             except OSError:
-                same = False
-            if same:
-                already += 1
-                continue
+                bytes_there = None
+            if not name.startswith("_"):
+                if bytes_there == bytes_here:
+                    already += 1
+                    continue
+                if bytes_there is None and files.icloud_placeholder(there).exists():
+                    evicted += 1
+                    continue
             _copy(file, there)
             copied += 1
             size += bytes_here
-    return Copied(copied, size / 1e6, already)
+    return Copied(copied, size / 1e6, already, evicted)
 
 
 def _aside(folder: Path) -> Path:
@@ -217,8 +226,8 @@ def replace_folder(source: Path, to: Path) -> Copied:
         shutil.rmtree(staged)
     staged.mkdir(parents=True)
     copied = size = 0
-    for folder, _, files in os.walk(source):
-        for name in sorted(files):
+    for folder, _, names in os.walk(source):
+        for name in sorted(names):
             if name.endswith((_PARTIAL, *_BEING_WRITTEN)) or name.startswith("."):
                 continue
             file = Path(folder) / name
@@ -243,10 +252,8 @@ def copy_archive(runtime: Runtime, now: datetime) -> Copied:
         raise BackupError(why)
     result = copy_new_files(runtime.paths.archive, place.archive)
     state = read_state(runtime.paths)
-    _write_state(
-        runtime.paths,
-        state.model_copy(update={"archive_at": now, "archive_files": result.copied + result.already}),
-    )
+    held = result.copied + result.already + result.evicted
+    _write_state(runtime.paths, state.model_copy(update={"archive_at": now, "archive_files": held}))
     return result
 
 
@@ -371,11 +378,30 @@ class Restored:
     fitted: Copied = field(default_factory=Copied)
 
 
+def _only_in_icloud(place: Target, made: Export | None) -> int:
+    """How many of the files a restore would read have only a placeholder on this Mac.
+
+    An export with a file missing is passed over for an older one, so every export newer than the one
+    that was found is looked through too, and all of them when none was.
+    """
+    exports = [each for each in place.exports.iterdir() if each.is_dir()] if place.exports.is_dir() else []
+    return sum(
+        files.count_icloud_placeholders(folder)
+        for folder in (
+            place.archive,
+            *(each for each in exports if made is None or each.name >= made.folder.name),
+            _held(place.features),
+            _held(place.models),
+        )
+    )
+
+
 def restore(runtime: Runtime, home: Path, sample: int | None = 200) -> Restored:
     """Build a home folder from the backup, and compare its database with the original.
 
     The archive is copied back. The database is built from this checkout's migrations and seed files
     and the newest export in the backup. Nothing is read from the home folder the backup was made in.
+    A backup that is partly in iCloud and not on this Mac is refused before anything is copied.
     """
     place = target(runtime)
     if place is None:
@@ -388,6 +414,12 @@ def restore(runtime: Runtime, home: Path, sample: int | None = 200) -> Restored:
     if home.exists() and any(home.iterdir()):
         raise BackupError(f"{home} is not empty. A restore goes to a new or empty folder.")
     made = newest_export(place.exports)
+    if evicted := _only_in_icloud(place, made):
+        raise BackupError(
+            f"{evicted:,} files of the backup are only in iCloud and not on this Mac, so a restore would "
+            f"leave them out. In Finder, right-click {place.root} and choose Keep Downloaded. When the "
+            "download has finished, run `swish backup restore` again."
+        )
     if made is None:
         raise BackupError(
             f"{place.exports} holds no export yet. `swish backup weekly` makes one and copies it there."

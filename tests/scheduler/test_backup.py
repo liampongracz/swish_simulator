@@ -1,5 +1,6 @@
 """Backups: the daily copy of the archive, the weekly export, and a restore that matches the original."""
 
+import shutil
 from datetime import timedelta
 from pathlib import Path
 
@@ -131,6 +132,79 @@ def test_the_daily_copy_takes_only_the_files_the_backup_lacks(runtime: Runtime, 
     victim.write_bytes(b"cut")
     assert backup.copy_archive(runtime, SEVEN).copied == 2
     assert victim.stat().st_size > 3
+
+
+def evict(file: Path) -> None:
+    """Take a file off this Mac as iCloud Drive does up to macOS 13, leaving a placeholder."""
+    file.with_name(f".{file.name}.icloud").write_bytes(b"placeholder")
+    file.unlink()
+
+
+def test_a_file_that_icloud_took_off_this_mac_is_not_copied_again(runtime: Runtime, target: Path) -> None:
+    first = backup.copy_archive(runtime, SEVEN)
+    there = target / "test" / "archive"
+    gone = sorted(there.rglob("*.json.gz"))[:2]
+    for file in (*gone, there / "_next_file_id"):
+        evict(file)
+
+    daily = swish(runtime, "backup", "daily")
+
+    # The counter of file IDs changes, so it is copied whatever the backup has.
+    assert daily.exit_code == 0
+    assert daily.output.splitlines() == [
+        f"1 archive files copied to {there} (0.0 MB). The backup already had 5.",
+        f"Warning: 2 more are only in iCloud, and were not copied again. In Finder, right-click {target} and "
+        "choose Keep Downloaded, so that a restore finds them on this Mac.",
+    ]
+    assert not any(file.exists() for file in gone)
+    assert backup.read_state(runtime.paths).archive_files == first.copied == 8
+
+    # Once they are downloaded again, nothing is said of them.
+    for file in gone:
+        file.with_name(f".{file.name}.icloud").unlink()
+    assert backup.copy_archive(runtime, SEVEN).copied == 3
+    assert "Warning" not in swish(runtime, "backup", "daily").output
+
+
+@pytest.mark.parametrize("part", ["archive", "exports", "manifest", "features", "models"])
+def test_a_restore_is_refused_while_part_of_the_backup_is_only_in_icloud(
+    runtime: Runtime, target: Path, tmp_path: Path, part: str
+) -> None:
+    keep_fits(runtime, b"fitted")
+    there = target / "test"
+    # An older export is whole, and must not be restored in place of this week's.
+    older = there / "exports" / str(DAY - timedelta(weeks=1))
+    for command in ("daily", "weekly"):
+        assert swish(runtime, "backup", command).exit_code == 0
+    shutil.copytree(there / "exports" / str(DAY), older)
+    victims = {
+        "archive": next((there / "archive").rglob("*.json.gz")),
+        "exports": there / "exports" / str(DAY) / "ops.source_files.parquet",
+        "manifest": there / "exports" / str(DAY) / "manifest.json",
+        "features": next((there / "features").rglob("*.pickle")),
+        "models": next((there / "models").rglob("*.json")),
+    }
+    evict(victims[part])
+    second_home = tmp_path / "restored"
+
+    with pytest.raises(BackupError, match="1 files of the backup are only in iCloud") as refused:
+        backup.restore(runtime, second_home)
+
+    assert "choose Keep Downloaded" in str(refused.value)
+    assert not second_home.exists()
+
+
+def test_an_old_export_that_is_only_in_icloud_does_not_stop_a_restore(
+    runtime: Runtime, target: Path, tmp_path: Path
+) -> None:
+    for command in ("daily", "weekly"):
+        assert swish(runtime, "backup", command).exit_code == 0
+    exports = target / "test" / "exports"
+    older = exports / str(DAY - timedelta(weeks=1))
+    shutil.copytree(exports / str(DAY), older)
+    evict(older / "manifest.json")
+
+    assert backup.restore(runtime, tmp_path / "restored").export.folder == exports / str(DAY)
 
 
 def test_a_target_that_is_not_there_is_never_created(
@@ -377,6 +451,13 @@ def test_the_health_summary_reports_the_age_of_the_backup(
     assert (never.status, never.message) == ("warn", "The archive has not been backed up yet.")
 
     backup.copy_archive(runtime, SEVEN)
+    no_export = health.backups(runtime, DAY, SEVEN)
+    assert (no_export.status, no_export.message) == (
+        "warn",
+        "No weekly export has been copied to the backup yet. Run `uv run swish live backup weekly`.",
+    )
+
+    assert swish(runtime, "backup", "weekly").exit_code == 0
     fresh = health.backups(runtime, DAY + timedelta(days=1), SEVEN + timedelta(hours=24))
     assert (fresh.status, fresh.message, fresh.value["archive_age_hours"]) == ("ok", None, 24.0)
 
@@ -385,6 +466,11 @@ def test_the_health_summary_reports_the_age_of_the_backup(
     assert (old.status, old.message) == ("warn", "The newest backup of the archive is 3 days old.")
     older = health.backups(runtime, DAY, SEVEN + timedelta(days=8))
     assert (older.status, older.message) == ("fail", "The newest backup of the archive is 8 days old.")
+
+    # The archive is copied every morning, and the Monday chain's export hasn't gone for ten days.
+    backup.copy_archive(runtime, SEVEN + timedelta(days=10))
+    stale = health.backups(runtime, DAY, SEVEN + timedelta(days=10))
+    assert (stale.status, stale.message) == ("warn", "The last weekly export in the backup is 10 days old.")
 
     no_target = health.backups(runtime_for(home, None, repository), DAY, SEVEN)
     assert no_target.status == "warn" and no_target.value["target_set"] is False

@@ -18,7 +18,8 @@
 # user_key = "your-user-key"
 
 # healthchecks.io, the outside watcher. Each check has its own ping address. The API key lets swish
-# pause the game-day check after the last tip, so it doesn't email every evening.
+# pause the game-day check after the last tip, so it doesn't email every evening. Use the address that
+# ends in the check's long ID (UUID), not the one with its name.
 # [healthchecks]
 # morning_chain_url = "https://hc-ping.com/your-check-id"
 # game_day_pulse_url = "https://hc-ping.com/your-check-id"

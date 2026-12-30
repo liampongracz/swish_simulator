@@ -272,25 +272,33 @@ at = "06:00"
 command = ["backtest", "live", "{date}"]
 waits_for = ["morning_chain.parse"]
 
-# Step 7. The health summary: yesterday's pulls and credits, the games loaded and held, the names
-# waiting for a match, the lanes, this chain, the audit of the last week's game files, yesterday's
-# runs, the week's fits, the backup's age and the disk.
-[jobs."morning_chain.check"]
-lane = "bulk"
-due = "daily"
-at = "06:00"
-command = ["health", "{date}"]
-waits_for = ["morning_chain.collect", "morning_chain.parse", "morning_chain.update", "morning_chain.score"]
-
-# Step 8. Copies the archive files the backup doesn't have yet to the backup target, which is named in
+# Step 7. Copies the archive files the backup doesn't have yet to the backup target, which is named in
 # the settings file outside the repository. With no target, or with its drive unplugged, the step says
-# so and the health summary reports the backup's age.
+# so and counts as done, and the health summary reports the backup's age.
 [jobs."morning_chain.back_up"]
 lane = "bulk"
 due = "daily"
 at = "06:00"
 command = ["backup", "daily"]
 waits_for = ["morning_chain.collect"]
+
+# Step 8. The health summary: yesterday's pulls and credits, the games loaded and held, the names
+# waiting for a match, the lanes, this chain, the audit of the last week's game files, yesterday's
+# runs, the week's fits, the backup's age and the disk. It follows the back up step, so the age it
+# gives is of this morning's copy. A copy that breaks is tried again before the summary and the signal
+# go out, and one that breaks four times leaves the day without either, which brings the email.
+[jobs."morning_chain.check"]
+lane = "bulk"
+due = "daily"
+at = "06:00"
+command = ["health", "{date}"]
+waits_for = [
+    "morning_chain.collect",
+    "morning_chain.parse",
+    "morning_chain.update",
+    "morning_chain.score",
+    "morning_chain.back_up",
+]
 
 # The last step tells healthchecks.io that the chain finished. With no signal by noon, it emails.
 [jobs."morning_chain.signal"]

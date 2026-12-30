@@ -18,7 +18,7 @@ Paths, settings, the clock, logging and the environment guard. Only this folder 
 | `heartbeat.py` | `read_heartbeat` and `is_paused`: when cron last started a lane, and whether it is paused, read from the files the lanes leave. The scheduler and the UI both read them. |
 | `names.py` | `first_name_first`: a name printed last name first, the other way around. The parsers match names with it and the UI prints the line that matches one by hand. |
 | `odds.py` | `american_of`: a decimal price as American odds. |
-| `files.py` | `clone_file`: copies a large file in moments on the Mac's file system. |
+| `files.py` | `clone_file`: copies a large file in moments on the Mac's file system. Also the free disk space, and the placeholders iCloud Drive leaves for files it took off the Mac. |
 | `settings.py` | The settings models and the one loader, which stops on an unknown key or a bad value. |
 | `runtime.py` | `start()`, which does all of the above once and returns a `Runtime`. With `announces=False` a live program doesn't list itself as running, so a deploy doesn't wait for it: the UI alone starts that way. |
 | `cron.py` | The crontab lines that start the four lanes from the live copy, and how to read the Mac's wake schedule. The scheduler's `swish cron` commands write the lines, and the doctor checks them. |

@@ -2,6 +2,8 @@
 
 It creates folders for its own environment only, never changes a file that exists, and can be run as
 often as you like. On the Mac it also checks the crontab lines that start the lanes and the wake time.
+Once the settings file names a backup folder or the checks at healthchecks.io, it checks those too. It
+sends nothing, and never prints an address or a key.
 """
 
 import os
@@ -9,17 +11,20 @@ import platform
 import shutil
 import stat
 import sys
+import tempfile
+import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 
-from swish.common import cron
+from swish.common import cron, files
 from swish.common.checkout import Checkout, read_checkout
 from swish.common.errors import SettingsError, StartupError, SwishError
 from swish.common.guard import check_start
 from swish.common.paths import DATA_FOLDERS, Paths, resolve_paths
-from swish.common.settings import EXAMPLE_FILE, LANES, load_settings
+from swish.common.programs import DEPLOY_VARIABLE
+from swish.common.settings import EXAMPLE_FILE, LANES, HealthchecksSettings, load_settings
 
 # Below this much free disk, the scheduler will send an alert.
 MIN_FREE_GB = 20
@@ -178,6 +183,107 @@ def _settings(paths: Paths) -> list[Check]:
     return checks
 
 
+def check_backup(paths: Paths, target: Path) -> Check:
+    """Whether the backup folder the settings file names can be copied to."""
+    root = target.expanduser()
+    shown = _short(root)
+    resolved, home = root.resolve(), paths.home.resolve()
+    if resolved == home or resolved.is_relative_to(home):
+        return Check(
+            Status.FAIL,
+            "backup",
+            f"{shown} is inside {_short(paths.home)}, so losing one loses both. Name a folder outside it.",
+        )
+    try:
+        if not root.is_dir():
+            return Check(
+                Status.FAIL,
+                "backup",
+                f"{shown} isn't there. swish never creates it, so that an unplugged drive can't turn into "
+                "a folder on this disk. Plug the drive in or, if it is new, create the folder once by hand.",
+            )
+        # Gone again as soon as it is closed, whatever happens in between.
+        with tempfile.TemporaryFile(dir=root):
+            pass
+    except OSError as error:
+        return Check(Status.FAIL, "backup", f"{shown} can't be written to: {error.strerror or error}")
+    # The layout inside the target is swish.scheduler.backup's, which can't be imported from here.
+    evicted = files.count_icloud_placeholders(root / paths.environment.value / "archive")
+    if evicted:
+        return Check(
+            Status.WARN,
+            "backup",
+            f"{evicted:,} archive files in {shown} are only in iCloud, and a restore needs them on this "
+            "Mac. In Finder, right-click the folder and choose Keep Downloaded.",
+        )
+    return Check(Status.OK, "backup", f"{shown} is there and can be written to")
+
+
+def _names_its_check(url: str) -> bool:
+    """Whether a ping address is https and ends in its check's ID, which is what swish pauses it by."""
+    scheme, _, rest = url.partition("://")
+    host, _, path = rest.partition("/")
+    last = path.rstrip("/").rsplit("/", 1)[-1]
+    try:
+        return scheme.lower() == "https" and bool(host) and str(uuid.UUID(last)) == last.lower()
+    except ValueError:
+        return False
+
+
+def check_healthchecks(checks: HealthchecksSettings) -> Check:
+    """Whether the two ping addresses and the API key can do their work. Says which is wrong by its
+    name in the settings file, and never what it holds."""
+    addresses = {
+        "morning_chain_url": checks.morning_chain_url,
+        "game_day_pulse_url": checks.game_day_pulse_url,
+    }
+    wrong = [
+        name
+        for name, url in addresses.items()
+        if url is not None and not _names_its_check(url.get_secret_value())
+    ]
+    if wrong:
+        return Check(
+            Status.FAIL,
+            "healthchecks",
+            f"{' and '.join(wrong)}: not an https address that ends in the check's ID (UUID). swish needs "
+            "the ID to pause the game-day check, so the address with a name in it (slug) won't do. Copy "
+            "the UUID address from the check's page at healthchecks.io.",
+        )
+    notes = []
+    missing = [name for name, url in addresses.items() if url is None]
+    if missing:
+        notes.append(f"not set yet: {' and '.join(missing)}, so nothing is signaled there.")
+    if checks.game_day_pulse_url is not None and checks.api_key is None:
+        notes.append(
+            "api_key isn't set, so swish can't pause the game-day check after the last tip and it will "
+            "email every evening."
+        )
+    if notes:
+        return Check(Status.WARN, "healthchecks", " ".join(notes))
+    return Check(Status.OK, "healthchecks", "both checks have their address, and the API key is set")
+
+
+def _safeguards(paths: Paths, environ: Mapping[str, str]) -> list[Check]:
+    """The backup folder and healthchecks.io, each once the settings file says anything of it."""
+    try:
+        local = load_settings(paths).local
+    except SwishError:
+        return []  # The settings check above has already said what is wrong.
+    checks = []
+    if local.backup.target is not None:
+        checks.append(check_backup(paths, local.backup.target))
+    if local.healthchecks != HealthchecksSettings():
+        checks.append(check_healthchecks(local.healthchecks))
+    if environ.get(DEPLOY_VARIABLE) == "1":
+        # A deploy is undone when its doctor fails. New code has nothing to do with a drive that isn't
+        # plugged in or an address that is wrong, and live runs without either.
+        checks = [
+            replace(check, status=Status.WARN) if check.status is Status.FAIL else check for check in checks
+        ]
+    return checks
+
+
 def _disk(paths: Paths) -> Check:
     free_gb = shutil.disk_usage(_existing(paths.home)).free / 1e9
     if free_gb < MIN_FREE_GB:
@@ -256,6 +362,7 @@ def run_doctor(environ: Mapping[str, str] | None = None) -> list[Check]:
     else:
         checks.append(Check(Status.WARN, "folders", "not checked or created, because of the failure above"))
     checks.extend(_settings(paths))
+    checks.extend(_safeguards(paths, environ))
     checks.append(_disk(paths))
     checks.extend(_laptop(paths))
     return checks

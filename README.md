@@ -411,6 +411,9 @@ for its own environment, and never changes a file or folder that exists. It repo
 - whether the home folder sits somewhere cron can read and no service syncs;
 - whether the settings file is private, and whether every setting is known and valid;
 - which keys are not set yet, by name and never by value;
+- once the settings file names a backup folder, whether it is there, outside the home folder, whole on
+  this Mac and can be written to;
+- once it names a check at healthchecks.io, whether both addresses and the API key can do their work;
 - the free disk space.
 
 It exits with an error if a check fails. Run from the working clone it creates `data/dev`; the folders
@@ -465,7 +468,7 @@ folder, and running `pip install` by hand. With another project's environment ac
 | `uv run swish` | The one command that starts everything; lists what it can do |
 | `uv run swish doctor` | Checks the setup and creates missing folders |
 | `uv run swish deploy` | Tests the newest commit on main, then moves the live copy to it. `--check` tests and changes nothing, `--commit` picks an earlier commit |
-| `uv run swish status` | When each lane last started, what ran today, which daily jobs are not done and which problems are open |
+| `uv run swish status` | When each lane last started, what ran today, which daily jobs are not done, which problems are open and when healthchecks.io was last signaled |
 | `uv run swish alerts` | The problems that are open. `--test` sends a test message to the phone and a signal to each healthchecks.io check |
 | `uv run swish health` | Works out and prints the day's health summary: pulls, credits, lanes, the morning chain, yesterday's runs, the week's fits, backups and disk. The morning chain runs it each day |
 | `uv run swish refit` | The Monday check of the week's fits: simulates the next game with them and, if the run passes its checks, makes them the active version. The Monday chain runs it |

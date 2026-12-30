@@ -1,5 +1,5 @@
-"""What `swish status` shows: the lanes, today's runs, the daily jobs that are not done and the run
-queue.
+"""What `swish status` shows: the lanes, today's runs, the daily jobs that are not done, the run queue,
+the open problems and the outside watcher's signals.
 
 It only reads the files the lanes write, so it works while every lane is busy and never waits for the
 database.
@@ -8,9 +8,10 @@ database.
 from collections import Counter
 from datetime import datetime, timedelta
 
+from swish.collectors import planner
 from swish.common import EASTERN, LANE_SILENT_AFTER, LANES, Runtime, held
 from swish.db import RECORD_WAIT_SECONDS, SLOW_VISIT_SECONDS, visit_log
-from swish.scheduler import alerts, due, lanes, phone, queue, run_log
+from swish.scheduler import alerts, due, lanes, phone, pulse, queue, run_log
 from swish.scheduler.run_log import Run
 
 # How many of the day's slow visitors to the database are named.
@@ -175,6 +176,42 @@ def alert_lines(runtime: Runtime, now: datetime) -> list[str]:
     return found
 
 
+def healthchecks_lines(runtime: Runtime, now: datetime) -> list[str]:
+    """When healthchecks.io last got each signal, and whether the game-day check is paused. The
+    addresses and the key are never shown."""
+    checks = runtime.settings.local.healthchecks
+    if checks.morning_chain_url is None and checks.game_day_pulse_url is None:
+        return ["Healthchecks: not set up."]
+    state = pulse.read(runtime.paths)
+
+    def signaled(at: datetime | None) -> str:
+        if at is None:
+            return "never signaled"
+        return f"last signaled {at.astimezone(EASTERN):%b %-d %H:%M}, {_ago(now - at)}"
+
+    morning = "not set up" if checks.morning_chain_url is None else signaled(state.morning_chain_at)
+    if checks.game_day_pulse_url is None:
+        game_day = "not set up"
+    else:
+        game_day = signaled(state.pulse_at)
+        # The next game day's first signal starts the check again, and the day it was paused for stays
+        # written down.
+        daily = runtime.settings.collectors.daily
+        if (
+            state.paused_for is not None
+            and state.pulse_at is not None
+            and planner.collecting_day(state.pulse_at, daily) <= state.paused_for
+        ):
+            game_day += f", paused for {state.paused_for.isoformat()}"
+    found = ["Healthchecks", f"  morning chain  {morning}", f"  game day       {game_day}"]
+    if checks.game_day_pulse_url is not None and checks.api_key is None:
+        found.append(
+            "  No API key is set, so the game-day check can't be paused after the last tip and will email "
+            "every evening."
+        )
+    return found
+
+
 def lines(runtime: Runtime, now: datetime) -> list[str]:
     """The status report, a line at a time."""
     paths = runtime.paths
@@ -197,6 +234,7 @@ def lines(runtime: Runtime, now: datetime) -> list[str]:
     report += [line for line in open_steps if line is not None] or ["  none"]
     report += queue_lines(runtime, now)
     report += ["", *alert_lines(runtime, now)]
+    report += ["", *healthchecks_lines(runtime, now)]
     report += _database_lines(runtime, now)
     if unreadable:
         report += ["", "Lines of the run log that can't be read, and are passed over"]

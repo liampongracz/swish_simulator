@@ -2,21 +2,31 @@
 `alerts`."""
 
 import json
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
 import pytest
+from pydantic import SecretStr
 from typer.testing import CliRunner, Result
 
 from swish.cli import app
 from swish.common import Runtime
 from swish.common.checkout import Checkout
-from swish.common.settings import load_settings
+from swish.common.settings import HealthchecksSettings, load_settings
 from swish.db import migrate, visit
-from swish.scheduler import alerts, health, pulse, queries
+from swish.scheduler import alerts, awake, health, pulse, queries
 from swish.scheduler import cli as scheduler_cli
 from tests.helpers import REPO_ROOT, FakeClock, repo_paths
-from tests.scheduler.helpers import DAY, MORNING_URL, PULSE_URL, FakeWeb, eastern, with_keys
+from tests.scheduler.helpers import (
+    API_KEY,
+    DAY,
+    MORNING_URL,
+    PULSE_URL,
+    FakeWeb,
+    eastern,
+    with_keys,
+)
 
 NOON = eastern(12, 0, 2)
 LOW = "The Odds API says 1,200 credits remain, under the reserve of 2,000."
@@ -330,7 +340,91 @@ def test_alerts_test_tries_pushover_and_both_checks(runtime: Runtime, plain: Run
     )
 
     assert swish(plain, "alerts", "--test").output.splitlines() == [
-        "Pushover: not sent. Pushover is not set up.",
+        "Pushover: not set up.",
         "healthchecks.io, morning chain: not sent. healthchecks.io is not set up.",
         "healthchecks.io, game day: not sent. healthchecks.io is not set up.",
     ]
+
+
+def test_alerts_test_works_with_pushover_left_unset(plain: Runtime, web: FakeWeb) -> None:
+    """Pushover is optional: healthchecks.io is tried in full without it, and nothing ends badly."""
+    tried = swish(with_keys(plain, pushover=False), "alerts", "--test")
+
+    assert tried.exit_code == 0, tried.output
+    assert tried.output.splitlines() == [
+        "Pushover: not set up.",
+        "healthchecks.io, morning chain: sent.",
+        "healthchecks.io, game day: sent.",
+        "No signal is due now, so the game-day check is paused again until the next game day.",
+    ]
+    assert web.gets == [MORNING_URL, PULSE_URL]
+    assert [(url, headers) for url, _, headers in web.posts] == [
+        (
+            "https://healthchecks.io/api/v3/checks/22222222-fake-fake-fake-222222222222/pause",
+            {"X-Api-Key": API_KEY},
+        )
+    ]
+
+
+def outside_watcher(runtime: Runtime) -> list[str]:
+    """What `swish status` says of healthchecks.io."""
+    lines = swish(runtime, "status").output.splitlines()
+    return lines[next(at for at, line in enumerate(lines) if line.startswith("Healthchecks")) :]
+
+
+def test_status_shows_when_healthchecks_was_last_signaled_and_when_it_is_paused(
+    runtime: Runtime, plain: Runtime, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert outside_watcher(plain) == ["Healthchecks: not set up."]
+    assert outside_watcher(runtime) == [
+        "Healthchecks",
+        "  morning chain  never signaled",
+        "  game day       never signaled",
+    ]
+
+    last_tip = eastern(22, 40)
+    monkeypatch.setattr(awake, "last_timed_pull", lambda runtime, now: last_tip)
+    clock.time = eastern(6, 10)
+    assert swish(runtime, "signal", "morning-chain").exit_code == 0
+    clock.time = eastern(22, 40)
+    assert swish(runtime, "pulse").output == "Sent the game-day signal.\n"
+    clock.advance(120)
+    assert outside_watcher(runtime) == [
+        "Healthchecks",
+        "  morning chain  last signaled Nov 19 06:10, 17 hours ago",
+        "  game day       last signaled Nov 19 22:40, 2 minutes ago",
+    ]
+
+    assert "is paused until tomorrow's first signal" in swish(runtime, "pulse").output
+    clock.advance(3600 * 9)
+    assert outside_watcher(runtime)[2] == (
+        "  game day       last signaled Nov 19 22:40, 9 hours ago, paused for 2026-11-19"
+    )
+
+    # The next game day's first signal starts the check again.
+    last_tip += timedelta(days=1)
+    clock.time = eastern(9, 0, 2) + timedelta(days=1)
+    assert swish(runtime, "pulse").output == "Sent the game-day signal.\n"
+    assert outside_watcher(runtime)[2] == "  game day       last signaled Nov 20 09:00, 0 seconds ago"
+
+
+def test_status_says_what_is_missing_of_healthchecks_and_never_shows_an_address_or_the_key(
+    runtime: Runtime, plain: Runtime
+) -> None:
+    no_key = with_keys(plain, api_key=False)
+    assert outside_watcher(no_key)[-1] == (
+        "  No API key is set, so the game-day check can't be paused after the last tip and will email "
+        "every evening."
+    )
+
+    checks = HealthchecksSettings(morning_chain_url=SecretStr(MORNING_URL))
+    local = plain.settings.local.model_copy(update={"healthchecks": checks})
+    only_morning = replace(plain, settings=plain.settings.model_copy(update={"local": local}))
+    assert outside_watcher(only_morning)[1:] == [
+        "  morning chain  never signaled",
+        "  game day       not set up",
+    ]
+
+    shown = "".join(swish(each, "status").output for each in (runtime, no_key, only_morning))
+    for secret in (MORNING_URL, PULSE_URL, "11111111", "22222222", API_KEY):
+        assert secret not in shown

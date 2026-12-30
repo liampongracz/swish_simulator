@@ -17,6 +17,32 @@ share.
   and once the newest copy is more than 36 hours old. Retrying every few minutes can't plug a drive in.
 - **A copy that breaks part way is a failed step,** retried like any other.
 - **One folder per environment** inside the target, so a drill run from dev can't touch live's backup.
+- **The doctor is stricter than the lanes.** Added 2026-12-30. A target that isn't there, is inside the
+  home folder or can't be written to fails `swish doctor`, since whoever typed it can put it right. The
+  doctor a deploy runs only warns of it: a deploy is undone when its doctor fails, and an unplugged
+  drive is no reason to keep new code off live.
+
+## The copy is made before the health summary
+
+Changed 2026-12-30. The back up step ran after the check step, so the summary always gave the age of
+the day before's copy, and a copy that macOS refused was first spoken of a day later. It now runs
+before, and the check step waits for it. A missing target still holds nothing back, since the step ends
+as partial. A copy that breaks is tried four times like any other step, and then the day has no summary
+and no signal, so healthchecks.io emails at noon.
+
+## Files that iCloud Drive took off this Mac
+
+Added 2026-12-30. With "Optimize Mac Storage" on, macOS takes files that haven't been used off the
+disk. Up to macOS 13 it renames each to a hidden placeholder, `.name.icloud`, so to a program the file
+is gone: the daily copy would have copied it again, and a restore would have left it out and said
+nothing.
+
+- **The daily copy counts a placeholder as a file the backup has.** Archive files never change, so the
+  copy in iCloud is the right one.
+- **A restore is refused while it would meet one,** before it copies anything. An export with a
+  placeholder in it counts too: it would otherwise be passed over for an older week's.
+- **From macOS 14 on there is nothing to find.** The file keeps its name and size and is downloaded when
+  it is read, so the daily copy is right as it is and a restore works, only slower.
 
 ## The daily copy compares names and sizes
 
