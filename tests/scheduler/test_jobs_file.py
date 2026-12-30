@@ -73,7 +73,10 @@ def test_the_run_queues_jobs_stand_where_the_design_puts_them(home: Path) -> Non
     assert settings.runs.stop_after_seconds < settings.lanes["run"].time_limit_seconds
     assert (settings.runs.start_within_minutes, settings.runs.late_after_minutes) == (5, 15)
     assert (settings.tidy.keep_what_if_days, settings.tidy.keep_news_days) == (7, 2)
-    assert settings.alerts.queue_wait_minutes == 10
+    # The gate's five minutes for a scored run to start. A news run goes behind them.
+    assert (settings.alerts.scored_wait_minutes, settings.alerts.queue_wait_minutes) == (5, 15)
+    # Several games are played at once, and an idle job by a cutoff ends before cron's next start.
+    assert settings.runs.games_at_once == 4 and settings.runs.stand_by_seconds < 60
 
 
 def test_jobs_keep_the_order_of_the_file() -> None:

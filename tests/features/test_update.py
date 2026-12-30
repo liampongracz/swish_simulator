@@ -2,17 +2,29 @@
 and a live context that is the one a backtest gives at the same cutoff."""
 
 import pickle
+import shutil
 from collections.abc import Iterable
 from datetime import date, datetime
 from pathlib import Path
+from typing import Any
 
+import duckdb
 import pytest
 from typer.testing import CliRunner
 
 from swish.cli import app
 from swish.common import Environment, Paths, SwishError, WrongEnvironmentError
 from swish.db import visit
-from swish.features import Value, build_context, cache, cli, context_from, live_context, read_registry
+from swish.features import (
+    Value,
+    build_context,
+    builder,
+    cache,
+    cli,
+    context_from,
+    live_context,
+    read_registry,
+)
 from swish.features.builder import work_out_context
 from swish.features.define import Asked
 from swish.features.errors import FeatureError
@@ -176,6 +188,36 @@ def test_a_run_later_in_the_day_reads_the_fits_and_works_none_out(paths: Paths) 
     assert before_tip.hash == afresh.hash
 
 
+def test_games_built_alongside_are_saved_as_their_own_builds_would_give_them(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = read_registry(repo_registry())
+    other = "0022500616"
+    with visit(paths) as db:
+        alone = live_context(db, paths, registry, other, AFTERNOON)
+        shutil.rmtree(paths.features)
+        # A game the schedule lacks is passed over, and is refused when its own turn comes.
+        live_context(db, paths, registry, GAME, AFTERNOON, alongside=["0022599999", other])
+        with Known(db, AFTERNOON) as known:
+            assert cache.is_kept(paths, registry.feature_set_id, known.game(other), AFTERNOON, 1)
+        with pytest.raises(FeatureError, match="no game 0022599999"):
+            live_context(db, paths, registry, "0022599999", AFTERNOON)
+        # Its own build then reads it back, and works nothing out.
+        monkeypatch.setattr(builder, "_work_out", None)
+        assert live_context(db, paths, registry, other, AFTERNOON) == alone
+
+
+def test_a_live_build_goes_on_to_other_games_for_only_so_long(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = read_registry(repo_registry())
+    monkeypatch.setattr(builder, "ALONGSIDE_SECONDS", 0.0)
+    with visit(paths) as db:
+        live_context(db, paths, registry, GAME, AFTERNOON, alongside=["0022500616"])
+        with Known(db, AFTERNOON) as known:
+            assert not cache.is_kept(paths, registry.feature_set_id, known.game("0022500616"), AFTERNOON, 1)
+
+
 def test_a_run_with_no_update_behind_it_works_the_fits_out_and_keeps_them(paths: Paths) -> None:
     registry = read_registry(repo_registry())
     with visit(paths) as db:
@@ -230,18 +272,18 @@ def test_a_game_that_cannot_be_built_is_held_alone(paths: Paths, monkeypatch: py
 def test_the_update_command_says_what_it_built_and_how_long_it_took(paths: Paths) -> None:
     registry = read_registry(repo_registry())
     lines = run("update", "2026-01-20", "--at", "2026-01-20 17:00").splitlines()
-    assert lines[0] == (
+    assert lines[0].startswith(f"The working copy is at {paths.database_working_file}: ")
+    assert lines[1] == (
         "Built the features of 2 games of 2026-01-20, as known at 2026-01-20 17:00:00 Eastern, with "
         f"feature set {registry.feature_set_id}, stage 1."
     )
-    assert lines[1].startswith(f"  0022500616  team {KNICKS} at team {CELTICS}  ")
-    assert lines[2].startswith(f"  {GAME}  team {LAKERS} at team {NUGGETS}  ") and lines[2].endswith(
+    assert lines[2].startswith(f"  0022500616  team {KNICKS} at team {CELTICS}  ")
+    assert lines[3].startswith(f"  {GAME}  team {LAKERS} at team {NUGGETS}  ") and lines[3].endswith(
         " values"
     )
     assert (
-        lines[3].startswith("Worked out and kept ") and " fits as of Monday 2026-01-19. It took " in lines[3]
+        lines[4].startswith("Worked out and kept ") and " fits as of Monday 2026-01-19. It took " in lines[4]
     )
-    assert lines[4].startswith(f"The working copy is at {paths.database_working_file}: ")
     assert len(lines) == 5 and paths.database_working_file.is_file()
     with visit(paths) as db:
         assert db.execute("SELECT feature_set_id FROM model.feature_sets").fetchall() == [
@@ -249,7 +291,29 @@ def test_the_update_command_says_what_it_built_and_how_long_it_took(paths: Paths
         ]
     # With no day and no time it is today's, as known now. Run twice, it says the same.
     again = run("update").splitlines()
-    assert again[:3] == lines[:3] and len(again) == 5
+    assert again[1:4] == lines[1:4] and len(again) == 5
+
+
+def test_the_update_command_builds_from_the_working_copy_and_holds_no_one_up(
+    paths: Paths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fits of a week take about a minute on the real database, and the other lanes and the UI
+    need it meanwhile."""
+    read: list[str] = []
+
+    def updating(db: duckdb.DuckDBPyConnection, *given: Any, **more: Any) -> Updated:
+        found = db.execute("SELECT path FROM duckdb_databases() WHERE database_name = current_database()")
+        read.append(str((found.fetchone() or ("",))[0]))
+        if read[-1] == str(paths.database_working_file):
+            # Another program can have the database while the features are built.
+            with visit(paths, timeout=0) as live:
+                live.execute("SELECT 1")
+        return update(db, *given, **more)
+
+    monkeypatch.setattr(cli, "update", updating)
+    run("update", "2026-01-20", "--at", "2026-01-20 17:00")
+    run("update", "2026-01-20", "--at", "2026-01-20 17:00", "--no-copy")
+    assert read == [str(paths.database_working_file), str(paths.database_file)]
 
 
 def test_the_update_command_builds_the_stage_it_is_given(paths: Paths) -> None:
@@ -266,10 +330,10 @@ def test_the_update_command_builds_the_stage_it_is_given(paths: Paths) -> None:
 def test_the_update_command_makes_the_working_copy_on_a_day_with_nothing_to_build(paths: Paths) -> None:
     lines = run("update", "2026-01-21", "--at", "2026-01-21 06:00").splitlines()
     assert lines == [
+        lines[0],
         "No game of 2026-01-21 was still to tip at 2026-01-21 06:00:00 Eastern, so nothing was built.",
-        lines[1],
     ]
-    assert lines[1].startswith("The working copy is at ") and paths.database_working_file.is_file()
+    assert lines[0].startswith("The working copy is at ") and paths.database_working_file.is_file()
     paths.database_working_file.unlink()
     assert len(run("update", "2026-01-21", "--at", "2026-01-21 06:00", "--no-copy").splitlines()) == 1
     assert not paths.database_working_file.exists()
@@ -296,10 +360,10 @@ def test_the_update_command_fails_when_a_game_was_not_built(
     plant(monkeypatch, "A9", no_boston)
     monkeypatch.setattr(cli, "read_registry", lambda _: read_registry(registry_with({"A9": entry()})))
     lines = run("update", "2026-01-20", "--at", "2026-01-20 17:00", code=1).splitlines()
-    assert lines[0].startswith("Built the features of 1 game of 2026-01-20, ")
-    assert lines[2] == "  0022500616  not built: Nothing is known of Boston."
+    assert lines[1].startswith("Built the features of 1 game of 2026-01-20, ")
+    assert lines[3] == "  0022500616  not built: Nothing is known of Boston."
     # The working copy is still made, for the day's other readers.
-    assert lines[-1].startswith("The working copy is at ")
+    assert lines[0].startswith("The working copy is at ") and paths.database_working_file.is_file()
 
 
 def test_the_update_command_says_plainly_what_it_cannot_read(paths: Paths) -> None:

@@ -30,6 +30,7 @@ The last two read the queue from the file request_runs writes each minute.
 
 from collections.abc import Callable
 from datetime import datetime, timedelta
+from typing import Any
 
 from swish.collectors import planner, plans
 from swish.collectors.hosts import HostState
@@ -458,14 +459,19 @@ def run_went_wrong(runtime: Runtime, now: datetime, book: Book) -> list[Problem]
 
 
 def queue_waiting(runtime: Runtime, now: datetime, book: Book) -> list[Problem]:
-    """Requests that were due to start more than ten minutes ago and still wait, from the queue's
-    file."""
+    """Requests that still wait longer after they were due to start than a run of their kind may, from
+    the queue's file. A scored run may wait less long than a news run, which goes behind it."""
     summary = queue.read_summary(runtime.paths)
-    limit = timedelta(minutes=runtime.settings.jobs.alerts.queue_wait_minutes)
+    alerts = runtime.settings.jobs.alerts
+
+    def is_late(found: dict[str, Any]) -> bool:
+        minutes = alerts.scored_wait_minutes if found["kind"] in queue.SCORED else alerts.queue_wait_minutes
+        return now - datetime.fromisoformat(found["due_at"]) > timedelta(minutes=minutes)
+
     late = [
         found
         for found in (summary or {}).get("open", [])
-        if found["status"] == queue.WAITING and now - datetime.fromisoformat(found["due_at"]) > limit
+        if found["status"] == queue.WAITING and is_late(found)
     ]
     if not late:
         return []
@@ -476,9 +482,10 @@ def queue_waiting(runtime: Runtime, now: datetime, book: Book) -> list[Problem]:
         Problem(
             "queue_waiting",
             "now",
-            f"{count} waited more than {runtime.settings.jobs.alerts.queue_wait_minutes} minutes to "
-            f"start. The oldest is {_game_run(oldest).lower()}, due at {_clock(since)}. The run lane is "
-            "stopped or slow: `uv run swish live status` shows it.",
+            f"{count} waited too long to start. The oldest is {_game_run(oldest).lower()}, due at "
+            f"{_clock(since)}. A scored run should start within {alerts.scored_wait_minutes} minutes and "
+            f"a news run within {alerts.queue_wait_minutes}. The run lane is stopped or slow: "
+            "`uv run swish live status` shows it.",
         )
     ]
 

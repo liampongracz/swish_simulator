@@ -2,9 +2,13 @@
 priced, and an unchanged one skipped."""
 
 import fcntl
+from collections.abc import Callable, Collection
+from concurrent.futures import Future
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import duckdb
 import pytest
@@ -14,16 +18,19 @@ from swish.db import refresh_working_copy, visit
 from swish.features import read_registry
 from swish.pricer.store import read_run
 from swish.scheduler import projection_runs, queue, refit, request_runs
-from swish.simulator import files
+from swish.scheduler.crew import Crew, Playing, Task
+from swish.simulator import Run, files
 from swish.simulator.rates import stand_in
-from tests.features.helpers import add_injury_row, add_override, add_roster_spell
+from tests.features.helpers import add_game, add_injury_row, add_override, add_roster_spell
 from tests.helpers import FakeClock
 from tests.scheduler.helpers import daily, jobs_of, minute, runtime_with
 from tests.scheduler.run_helpers import (
+    DAY,
     EARLY,
     EARLY_TEAMS,
     JOBS,
     LATE,
+    LATE_TEAMS,
     StandIns,
     at,
     game_day,
@@ -52,6 +59,44 @@ def ask(runtime: Runtime, game_id: str, kind: str, moment: datetime, reason: str
             queue.enqueue_news(db, game_id, reason, moment)
         else:
             queue.enqueue_scored(db, game_id, kind, moment, moment, moment)
+
+
+class OneAtATime(Crew):
+    """A crew that ends its games one at a time, the first begun first, each time the job waits for
+    one. So a test sees which games were under way together."""
+
+    def __init__(self, size: int, pieces: StandIns) -> None:
+        super().__init__(size, pieces.simulate)
+        # Each game begun, with the kind of run and how many were under way with it.
+        self.begun: list[tuple[str, str, int]] = []
+        self.under_way: list[Playing] = []
+        # Called each time the job waits, before a game ends.
+        self.meanwhile: Callable[[], None] = lambda: None
+
+    def play(self, task: Task) -> Playing:
+        one = Playing(task, Future())
+        self.under_way.append(one)
+        self.begun.append((task.context.game.game_id, task.how.run_type, len(self.under_way)))
+        return one
+
+    def wait(self, playing: Collection[Playing], seconds: float) -> None:
+        self.meanwhile()
+        one = self.under_way.pop(0)
+        assert one in playing
+        one.run.set_result(super().play(one.task).run.result())
+
+
+def work_with(
+    runtime: Runtime, clock: FakeClock, pieces: StandIns, crew: Crew, **rules: object
+) -> projection_runs.Worked:
+    """The job with a crew of the test's own, and some of the settings under [runs]."""
+    settings = runtime.settings
+    runs = settings.jobs.runs.model_copy(update=rules)
+    jobs = settings.jobs.model_copy(update={"runs": runs})
+    return projection_runs.run_projections(
+        replace(runtime, settings=settings.model_copy(update={"jobs": jobs})),
+        clock, build=pieces.build, rates=pieces.rates, crew=crew,
+    )  # fmt: skip
 
 
 def run_of(db: duckdb.DuckDBPyConnection, request_id: int) -> str:
@@ -313,6 +358,210 @@ def test_a_request_the_lane_was_stopped_on_is_taken_up_again(runtime: Runtime) -
     assert requests(runtime.paths) == [(EARLY, "morning", "done")]
 
 
+def slate(runtime: Runtime, games: int, day: date = DAY, first: int = 501) -> list[str]:
+    """More games of a day, all tipping at 7:30 in the evening."""
+    ids = [f"0022600{number}" for number in range(first, first + games)]
+    for game_id in ids:
+        add_game(runtime.paths, game_id, day, *LATE_TEAMS, status="scheduled", score=None, season=2026)
+    return ids
+
+
+def test_several_games_are_played_at_once_and_each_is_priced_and_closed(runtime: Runtime) -> None:
+    clock = FakeClock(at(10, 1))
+    pieces = StandIns(clock)
+    games = slate(runtime, 5)
+    for game_id in games:
+        ask(runtime, game_id, "morning", at(10))
+    crew = OneAtATime(3, pieces)
+
+    done = work_with(runtime, clock, pieces, crew)
+
+    assert done.message == "5 made" and len(done.lines) == 5
+    # Each build is told of the games that wait at the same cutoff, so that one reader does for all.
+    assert pieces.alongside == [games[1:], games[2:], games[3:], games[4:], []]
+    # Three begin at once, and the next as soon as one of them has ended.
+    assert crew.begun == [(game, "live", n) for game, n in zip(games, (1, 2, 3, 3, 3), strict=True)]
+    assert requests(runtime.paths) == [(game, "morning", "done") for game in games]
+    # Each request has its own game's run, and each run its projections.
+    assert runs_of(runtime) == [(game, "morning", number) for number, game in enumerate(games, start=1)]
+    with visit(runtime.paths) as db:
+        priced = db.execute("SELECT count(DISTINCT run_id) FROM output.projections").fetchone()
+    assert priced == (5,)
+
+
+def test_a_game_with_a_run_under_way_is_not_taken_again_until_it_has_ended(runtime: Runtime) -> None:
+    clock = FakeClock(at(10, 1))
+    pieces = StandIns(clock)
+    ask(runtime, EARLY, "morning", at(10))
+    # News from after the cutoff, which the morning run doesn't read, and that changes nothing.
+    ask(runtime, EARLY, queue.NEWS, at(10, 1))
+    ask(runtime, LATE, queue.NEWS, at(10, 1))
+    crew = OneAtATime(3, pieces)
+
+    done = work_with(runtime, clock, pieces, crew)
+
+    # The other game's news run goes ahead, and this one's is held against the run that was under way.
+    assert [(game, n) for game, _, n in crew.begun] == [(EARLY, 1), (LATE, 2)]
+    assert done.message == "2 made, 1 unchanged"
+
+
+def test_news_that_comes_while_games_are_played_is_taken_by_a_free_place(runtime: Runtime) -> None:
+    clock = FakeClock(at(10, 1))
+    pieces = StandIns(clock)
+    ask(runtime, EARLY, "morning", at(10))
+    crew = OneAtATime(2, pieces)
+
+    def news() -> None:
+        crew.meanwhile = lambda: None
+        ask(runtime, LATE, queue.NEWS, at(10, 1))
+
+    crew.meanwhile = news
+    assert work_with(runtime, clock, pieces, crew).message == "2 made"
+
+
+def test_a_shadow_run_waits_until_every_scored_run_has_started(runtime: Runtime) -> None:
+    clock = FakeClock(at(10, 1))
+    pieces = StandIns(clock)
+    add_roster_spell(runtime.paths, 1628973, KNICKS, at(6))
+    add_override(runtime.paths, at(9), 1628973, 0.0, game_id=EARLY)
+    games = slate(runtime, 2)
+    ask(runtime, EARLY, "morning", at(10))
+    for game_id in games:
+        ask(runtime, game_id, "morning", at(10))
+    ask(runtime, LATE, queue.NEWS, at(10, 1))
+
+    crew = OneAtATime(1, pieces)
+    done = work_with(runtime, clock, pieces, crew)
+
+    # After the scored runs and before the news.
+    assert [(game, kind) for game, kind, _ in crew.begun] == [
+        (EARLY, "live"), *((game, "live") for game in games), (EARLY, "shadow"), (LATE, "live"),
+    ]  # fmt: skip
+    assert done.message == "4 made" and {status for _, _, status in requests(runtime.paths)} == {"done"}
+    assert f"The morning run of game {EARLY}: made, and once more without its overrides." in done.lines
+
+
+def test_games_under_way_are_finished_when_the_job_may_take_no_more(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(at(10, 1))
+    pieces = StandIns(clock)
+    games = slate(runtime, 4)
+    for game_id in games:
+        ask(runtime, game_id, "morning", at(10))
+    # Seven minutes between its looks at its own clock, and it may work for fifteen: two are taken.
+    ticks = iter(range(0, 100_000, 420))
+    monkeypatch.setattr(projection_runs, "_seconds", lambda: float(next(ticks)))
+
+    assert work_with(runtime, clock, pieces, OneAtATime(4, pieces)).message == "2 made"
+    assert [status for _, _, status in requests(runtime.paths)] == ["done", "done", "waiting", "waiting"]
+
+
+def test_a_game_lost_with_its_process_makes_one_run(runtime: Runtime) -> None:
+    clock = FakeClock(at(10, 1))
+    pieces = StandIns(clock)
+    ask(runtime, EARLY, "morning", at(10))
+    ask(runtime, LATE, "morning", at(10))
+
+    class Unlucky(OneAtATime):
+        def wait(self, playing: Collection[Playing], seconds: float) -> None:
+            if len(self.begun) == 2:
+                for one in self.under_way:
+                    one.run.set_exception(BrokenProcessPool("It was stopped."))
+                self.under_way.clear()
+            else:
+                super().wait(playing, seconds)
+
+        def run_of(self, one: Playing) -> Run | None:
+            again = one.again
+            run = super().run_of(one)
+            if one.again and not again:
+                # It is the job's own Playing that is waited for, and not the second go's.
+                self.under_way[-1] = one
+            return run
+
+    crew = Unlucky(2, pieces)
+    assert work_with(runtime, clock, pieces, crew).message == "2 made"
+    assert [game for game, _, _ in crew.begun] == [EARLY, LATE, EARLY, LATE]
+    assert runs_of(runtime) == [(EARLY, "morning", 1), (LATE, "morning", 2)]
+
+
+def test_tomorrows_news_waits_while_a_cutoffs_runs_are_still_to_be_asked_for(runtime: Runtime) -> None:
+    clock = FakeClock(at(9, 59, 30))
+    pieces = StandIns(clock)
+    (tomorrow,) = slate(runtime, 1, DAY + timedelta(days=1))
+    ask(runtime, tomorrow, queue.NEWS, at(9, 58))
+    ask(runtime, LATE, queue.NEWS, at(9, 58))
+
+    # Half a minute before the cutoff today's news is made, and tomorrow's would be in the way.
+    assert work(runtime, clock, pieces).message == "1 made"
+    assert requests(runtime.paths) == [(tomorrow, "news", "waiting"), (LATE, "news", "done")]
+    # Once the cutoff's runs are in the queue they go first, and then it may.
+    clock.time = at(10, 2)
+    ask(runtime, EARLY, "morning", at(10))
+    ask(runtime, LATE, "morning", at(10))
+    assert work(runtime, clock, pieces).message == "3 made"
+    assert [game for game, _, _ in pieces.simulated] == [LATE, EARLY, LATE, tomorrow]
+    # A news run's cutoff is its own, so nothing is built alongside it.
+    assert pieces.alongside == [[], [LATE], [], []]
+
+
+def test_an_idle_job_by_a_cutoff_stands_by_for_its_runs(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(at(10, 2))
+    pieces = StandIns(clock)
+    asleep = FakeClock.sleep
+
+    def react(self: FakeClock, seconds: float) -> None:
+        """The react lane asks for the runs seven seconds into the minute."""
+        asleep(self, seconds)
+        if len(self.slept) == 4:
+            for game_id in (EARLY, LATE):
+                ask(runtime, game_id, "morning", at(10))
+            with visit(runtime.paths) as db:
+                queue.write_summary(runtime.paths, queue.summary(db, self.now()))
+
+    monkeypatch.setattr(FakeClock, "sleep", react)
+    crew = OneAtATime(2, pieces)
+    assert work_with(runtime, clock, pieces, crew, stand_by_seconds=50).message == "2 made"
+    with visit(runtime.paths) as db:
+        (first,) = db.execute("SELECT min(run_at) FROM output.projection_runs").fetchone() or (None,)
+    assert first is not None and first <= at(10, 2, 30)
+
+    # With every run of the cutoff asked for there is nothing to stand by for.
+    clock.slept.clear()
+    assert work_with(runtime, clock, pieces, crew, stand_by_seconds=50).message is None
+    assert clock.slept == []
+
+
+def test_a_job_stands_by_no_longer_than_it_may(runtime: Runtime, monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = FakeClock(at(10, 2))
+    pieces = StandIns(clock)
+    crew = OneAtATime(2, pieces)
+    # Tomorrow's news waits meanwhile, and isn't looked for again and again.
+    (tomorrow,) = slate(runtime, 1, DAY + timedelta(days=1))
+    ask(runtime, tomorrow, queue.NEWS, at(10, 1))
+    with visit(runtime.paths) as db:
+        queue.write_summary(runtime.paths, queue.summary(db, at(10, 1)))
+    looks, claim = [], queue.claim_next
+
+    def looked(*given: Any, **more: Any) -> queue.Request | None:
+        looks.append(clock.now())
+        return claim(*given, **more)
+
+    monkeypatch.setattr(queue, "claim_next", looked)
+    assert work_with(runtime, clock, pieces, crew, stand_by_seconds=50).message is None
+    assert clock.now() == at(10, 2, 50) and looks == [at(10, 2)]
+    with visit(runtime.paths) as db:
+        queue.drop_for_game(db, tomorrow, "It is out of this test's way.", at(10, 3))
+    # Nor away from a cutoff, nor long after one whose runs were never asked for.
+    for moment in (at(12), at(10, 7)):
+        clock.time = moment
+        assert work_with(runtime, clock, pieces, crew, stand_by_seconds=50).message is None
+        assert clock.now() == moment
+
+
 def test_two_programs_never_work_through_the_queue_at_once(runtime: Runtime) -> None:
     clock = FakeClock(at(10, 1))
     pieces = StandIns(clock)
@@ -427,7 +676,7 @@ def test_the_real_builder_seams_fit_the_real_simulator(runtime: Runtime, stage: 
     runtime = at_stage(runtime, stage, sims=100)
     ask(runtime, EARLY, "morning", at(10))
 
-    def build(db, paths, registry, game_id, cutoff, *, stage):  # type: ignore[no-untyped-def]
+    def build(db, paths, registry, game_id, cutoff, *, stage, alongside):  # type: ignore[no-untyped-def]
         assert stage == context.stage
         return replace(context, game=replace(context.game, game_id=game_id), cutoff=cutoff)
 

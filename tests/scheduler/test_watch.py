@@ -446,20 +446,23 @@ def test_a_scored_run_missed_or_failed_is_told_of_at_once_and_a_news_run_in_the_
     assert watch.run_went_wrong(runtime, at(22, 30), book) == []
 
 
-def test_a_run_that_waits_ten_minutes_to_start_is_told_of(home: Path) -> None:
+def test_a_run_that_waits_too_long_to_start_is_told_of(home: Path) -> None:
     runtime = run_helpers.game_day(home)
     book = Book(watched_at=at(17))
     with visit(runtime.paths) as db:
         queue.enqueue_scored(db, EARLY, "afternoon", at(17), at(17, 1), at(17, 1))
-        queue.enqueue_scored(db, LATE, "afternoon", at(17), at(17, 3), at(17, 3))
+        queue.enqueue_news(db, LATE, queue.LINEUPS, at(17, 1))
         queue.write_summary(runtime.paths, queue.summary(db, at(17, 3)))
 
-    assert watch.queue_waiting(runtime, at(17, 11), book) == []
-    (late,) = watch.queue_waiting(runtime, at(17, 12), book)
+    assert watch.queue_waiting(runtime, at(17, 6), book) == []
+    (late,) = watch.queue_waiting(runtime, at(17, 7), book)
     assert (late.key, late.level) == ("queue_waiting", "now")
     assert late.message == (
-        f"1 run has waited more than 10 minutes to start. The oldest is the afternoon run of game {EARLY}, "
-        "due at 5:01 PM. The run lane is stopped or slow: `uv run swish live status` shows it."
+        f"1 run has waited too long to start. The oldest is the afternoon run of game {EARLY}, due at "
+        "5:01 PM. A scored run should start within 5 minutes and a news run within 15. The run lane is "
+        "stopped or slow: `uv run swish live status` shows it."
     )
-    assert watch.queue_waiting(runtime, at(17, 14), book)[0].message.startswith("2 runs have waited")
+    # A news run goes behind the scored ones, and may wait longer.
+    assert watch.queue_waiting(runtime, at(17, 16), book)[0].message.startswith("1 run has waited")
+    assert watch.queue_waiting(runtime, at(17, 17), book)[0].message.startswith("2 runs have waited")
     assert "run_went_wrong" in watch.CHECKS and "queue_waiting" in watch.CHECKS

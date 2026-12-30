@@ -65,6 +65,11 @@ def write(paths: Paths, context: Context) -> Path:
     return target
 
 
+def is_kept(paths: Paths, feature_set_id: str, game: Game, cutoff: datetime, stage: int) -> bool:
+    """Whether a game's context at a cutoff has been saved."""
+    return _file(paths, feature_set_id, game, cutoff, stage).is_file()
+
+
 def read(paths: Paths, feature_set_id: str, game: Game, cutoff: datetime, stage: int) -> Context | None:
     """The saved context of a game at a cutoff, or None if it hasn't been built, or one of the
     tables it names can no longer be read: it is then built again."""

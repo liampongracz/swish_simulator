@@ -21,6 +21,7 @@ officials, the substitutions and the tags. Every change is listed, so a game's l
 Nothing here opens a file or the database.
 """
 
+from collections.abc import Collection
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -327,6 +328,25 @@ def rescored(in_order: list[Event], home_team_id: int, away_team_id: int) -> lis
             event = replace(event, home_score=score[0], away_score=score[1])
         found.append(event)
     return found
+
+
+def credited_to_players(stats: StatsLog, log: EventLog, players: Collection[int]) -> StatsLog:
+    """The second play-by-play with every steal and block it credits to somebody who isn't one of
+    ``players``, those of the box score, as the live feed has it.
+
+    On 2026-12-26 it gave a block to the referee who had called the foul before the shot. That is no fix
+    of the NBA's to follow, and no box score counts it."""
+    live = {event.action_number: event for event in log.events}
+
+    def checked(theirs: StatsEvent) -> StatsEvent:
+        ours = live.get(theirs.action_number)
+        if theirs.steal_player_id is not None and theirs.steal_player_id not in players:
+            theirs = replace(theirs, steal_player_id=ours.steal_player_id if ours else None)
+        if theirs.block_player_id is not None and theirs.block_player_id not in players:
+            theirs = replace(theirs, block_player_id=ours.block_player_id if ours else None)
+        return theirs
+
+    return replace(stats, events=tuple(checked(event) for event in stats.events))
 
 
 def apply_fixes(log: EventLog, stats: StatsLog, home_team_id: int, away_team_id: int) -> Fixed:

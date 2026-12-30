@@ -12,7 +12,9 @@ without a person:
    gaps has no row for it. A game the archive holds nothing of was never collected, and is left to
    ``swish collect games``: the watch mends what was collected and doesn't backfill.
 2. **Asking again.** Each day's plan gets a pull for every open file the day doesn't already ask for, up
-   to a limit, oldest game first. The pull is tried once, on that day.
+   to a limit, oldest game first. The pull is tried once, on that day. When a game's rotation comes back
+   changed after its box scores have had their last pull, those are asked for again too: the NBA has
+   corrected who was on the floor, and the minutes in the old box scores no longer agree with it.
 3. **Listing.** A file that has been answered on enough different days and is still open is added to
    swish's own part of the list of known gaps, with the days it was asked for. From then on it is read
    as missing and no longer asked for. When more files are open at once than a day's limit of asking
@@ -52,6 +54,12 @@ _AFTER_A_SEASON_DAYS = 30
 _ONCE_A_DAY_SECONDS = 86400.0
 
 _FILES = {(file.source, file.endpoint): file for file in games.FILES}
+_ROTATION = _FILES["nba_stats", "gamerotation"]
+# The files that give each player's minutes, which the NBA corrects along with the rotation.
+_WITH_MINUTES = tuple(
+    _FILES["nba_stats", endpoint]
+    for endpoint in ("boxscoretraditionalv3", "boxscoreplayertrackv3", "boxscorehustlev2")
+)
 
 
 @dataclass(frozen=True)
@@ -142,6 +150,41 @@ def open_files(paths: Paths, report: audit.Report) -> list[Open]:
     return sorted(found, key=lambda each: (each.game.day, each.game.game_id, each.file.endpoint))
 
 
+def _corrected_at(copies: Sequence[Companion]) -> datetime | None:
+    """When a file that was asked for again first came with the content it has now, from every copy of
+    it, oldest first. None when it always had that content, or changed before anybody asked again."""
+    good = [copy for copy in copies if copy.rejected is None]
+    if not good or good[-1].reason not in ASKS_AGAIN:
+        return None
+    others = [at for at, copy in enumerate(good) if copy.content_hash != good[-1].content_hash]
+    return good[others[-1] + 1].fetched_at if others else None
+
+
+def left_behind(paths: Paths, schedules: Sequence[Schedule], first: date, last: date) -> list[Open]:
+    """The box scores with no good copy since the NBA corrected their game's rotation, oldest first.
+
+    Such a game is held, because its box score has the minutes of before. One good copy settles it,
+    whatever it says: a box score the NBA doesn't correct is asked for once more and not every day. An
+    answer that is turned down doesn't, and the file is asked for again the next day.
+    """
+    found = []
+    for game in games.games_between(schedules, first, last):
+        if not game.finished:
+            continue
+        corrected_at = _corrected_at(
+            answers(paths, _ROTATION.source, _ROTATION.endpoint, game.season, game.day, game.game_id)
+        )
+        if corrected_at is None:
+            continue
+        for file in _WITH_MINUTES:
+            copies = answers(paths, file.source, file.endpoint, game.season, game.day, game.game_id)
+            good = [copy for copy in copies if copy.rejected is None]
+            if good and good[-1].fetched_at < corrected_at:
+                problem = "it is from before the NBA corrected the game's rotation"
+                found.append(Open(game, file, problem, _days(copies), None))
+    return found
+
+
 def _pull(
     file: GameFile,
     game_id: str,
@@ -201,10 +244,11 @@ def planned(
     room = rules.recheck_at_most - sum(1 for pull in existing if pull.reason == RECHECK)
     span = window(schedules, day)
     if span is not None and room > 0:
-        for each in open_files(paths, audit.audit(paths, *span)):
+        for each in (*open_files(paths, audit.audit(paths, *span)), *left_behind(paths, schedules, *span)):
             file, game = each.file, each.game
             if (file.source, file.endpoint, game.game_id) in asked_today:
                 continue
+            asked_today.add((file.source, file.endpoint, game.game_id))
             if len(each.asked_on) >= rules.list_after_days:
                 # It has had its days. The run lists it once it has fetched what it planned.
                 continue

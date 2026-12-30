@@ -37,7 +37,8 @@ with visit(runtime.paths) as db:
 - **Keep a visit short.** One visit is one small piece of work, such as one game's load or one run's rows.
   DuckDB lets one program hold the file, so every other program waits at the lock file until the visit
   ends. A visit over 5 seconds or a wait of a second or more is written down in `logs/<day>/database.jsonl`,
-  with the program that was waited for, and `swish status` shows the day's worst.
+  with the program that was waited for, the lane's job and the function that opened it, and how much of
+  the time went on opening and closing the file. `swish status` shows the day's worst.
 - **One visit at a time in a program.** A visit opened inside another is refused. A second thread waits.
 - **A page can't wait for ever.** `visit(paths, timeout=5.0)` raises `DatabaseBusyError` if its turn
   hasn't come in that many seconds, naming the program that has the database. A job gives no timeout and

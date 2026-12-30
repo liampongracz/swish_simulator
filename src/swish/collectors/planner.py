@@ -88,6 +88,8 @@ class Standing:
     next_try_at: datetime | None = None
     # What its tries were charged, for a source that charges. None when no try said.
     credits: int | None = None
+    # The source answered with a file that failed its check, and will be asked for a whole one again.
+    turned_down: bool = False
 
     def due(self, now: datetime) -> bool:
         """Whether a run at ``now`` should try the pull."""
@@ -309,7 +311,9 @@ def _judge(
             return Standing(Status.UNAVAILABLE, tried, last_error, finished_at=turned_down[-1].at)
         wait = pull.retry_turned_down_seconds or rules.retry_turned_down_seconds
         again = turned_down[-1].at + timedelta(seconds=wait)
-        return Standing(Status.FAILED, tried, last_error, next_try_at=max(again, pull.due_at))
+        return Standing(
+            Status.FAILED, tried, last_error, next_try_at=max(again, pull.due_at), turned_down=True
+        )
     # A pull whose saved file has since been deleted has tries and no failure. It is simply due again.
     failed = any(attempt.result == Result.FAILED for attempt in attempts)
     return Standing(Status.FAILED if failed else Status.PENDING, tried, last_error, next_try_at=pull.due_at)

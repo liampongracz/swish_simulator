@@ -15,7 +15,7 @@ lives by are in one place:
   make one run. Its cutoff is the moment the run lane takes it, so the run sees everything read by
   then.
 - **The run lane takes** a what-if request first, then the scored ones by when each should start,
-  then the news ones with the earliest tip first.
+  then the news ones with the earliest tip first, so today's games go before tomorrow's.
 - **A scored request not taken within 15 minutes of its cutoff is missed.** It is left out of live
   scoring, and a news request is made in its place, so that what is shown is current.
 - **A game that is postponed, or has tipped, loses its waiting requests.**
@@ -28,13 +28,13 @@ neither opens the database.
 """
 
 import json
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
 import duckdb
 
-from swish.common import EASTERN, Paths
+from swish.common import EASTERN, Paths, runs
 from swish.db import run_queue, transaction
 from swish.db.run_queue import (
     DONE,
@@ -92,16 +92,22 @@ __all__ = [
     "claim_next",
     "drop_for_game",
     "drop_for_games_gone",
+    "eastern_day",
     "enqueue_news",
     "enqueue_scored",
     "expire_late_scored",
     "finish",
+    "others_at_cutoff",
     "read",
     "read_summary",
     "recover",
+    "scored_to_come",
     "summary",
     "write_summary",
 ]
+
+# How long before a cutoff its runs count as near, and how long after the last moment they are asked for.
+_GRACE = timedelta(minutes=1)
 
 # What a request taken up again after its run lane stopped is told. One that is found running with
 # this message has stopped its lane twice.
@@ -118,7 +124,7 @@ def read(db: duckdb.DuckDBPyConnection, request_id: int) -> Request | None:
     return found[0] if found else None
 
 
-def _eastern_day(moment: datetime) -> tuple[datetime, datetime]:
+def eastern_day(moment: datetime) -> tuple[datetime, datetime]:
     """The Eastern day a moment falls on, as its first moment and the next day's."""
     start = moment.astimezone(EASTERN).replace(hour=0, minute=0, second=0, microsecond=0)
     return start, start + timedelta(days=1)
@@ -140,18 +146,44 @@ def enqueue_scored(
     if kind not in SCORED:
         raise ValueError(f"{kind} isn't a scored run. They are {', '.join(SCORED)}.")
     with transaction(db):
-        if db.execute(queries.SCORED_REQUEST, [game_id, kind, *_eastern_day(cutoff_at)]).fetchone():
+        if db.execute(queries.SCORED_REQUEST, [game_id, kind, *eastern_day(cutoff_at)]).fetchone():
             return None
         took = f"The {kind.replace('_', '-')} run took its place."
         db.execute(queries.REPLACE_NEWS_BEFORE, [now, took, game_id, cutoff_at])
         return run_queue.add(db, game_id, kind, None, cutoff_at, due_at, now, SCHEDULER)
 
 
-def claim_next(db: duckdb.DuckDBPyConnection, now: datetime) -> Request | None:
+def scored_to_come(db: duckdb.DuckDBPyConnection, now: datetime, start_within: timedelta) -> bool:
+    """Whether a scored run is about to be asked for: its cutoff is a minute away or less, or has
+    passed, and its request isn't in the queue yet. The react lane asks for it once the cutoff's files
+    are read, ``start_within`` after the cutoff at the latest, and a minute's grace is given on top."""
+    games = db.execute(queries.GAMES_IN_VIEW, [now, now + timedelta(days=1)]).fetchall()
+    near = {
+        (str(game_id), kind)
+        for game_id, game_date, tip_at in games
+        for kind in SCORED
+        if now - start_within - _GRACE <= runs.cutoff_of(kind, game_date, tip_at) <= now + _GRACE
+    }
+    if not near:
+        return False
+    asked = db.execute(queries.SCORED_REQUESTS_SINCE, [now - start_within - _GRACE]).fetchall()
+    return bool(near - {(str(game_id), str(kind)) for game_id, kind in asked})
+
+
+def claim_next(
+    db: duckdb.DuckDBPyConnection,
+    now: datetime,
+    *,
+    besides: Collection[str] = (),
+    news_before: datetime | None = None,
+) -> Request | None:
     """Take the next waiting request whose time has come, and mark it running. None when nothing
-    waits. A news request's cutoff becomes this moment."""
+    waits. A news request's cutoff becomes this moment.
+
+    A request of a game in ``besides`` is left waiting, and so is a news request of a game that tips
+    at ``news_before`` or later, where that is given."""
     with transaction(db):
-        found = _requests(db, queries.NEXT_REQUEST, [now])
+        found = _requests(db, queries.NEXT_REQUEST, [now, sorted(besides), news_before])
         if not found:
             return None
         taken = found[0]
@@ -160,6 +192,15 @@ def claim_next(db: duckdb.DuckDBPyConnection, now: datetime) -> Request | None:
     after = read(db, taken.request_id)
     assert after is not None
     return after
+
+
+def others_at_cutoff(db: duckdb.DuckDBPyConnection, request: Request) -> list[str]:
+    """The games whose own scored request at the same cutoff still waits, in the order they will be
+    taken. None for a news run, whose cutoff is its own."""
+    if not request.scored:
+        return []
+    waiting = _requests(db, queries.WAITING_AT_CUTOFF, [request.cutoff_at, request.request_id])
+    return [one.game_id for one in waiting]
 
 
 def finish(
@@ -264,7 +305,7 @@ def _brief(request: Request) -> dict[str, Any]:
 def summary(db: duckdb.DuckDBPyConnection, now: datetime) -> dict[str, Any]:
     """The queue as it stands: the requests that wait or run, how many of today's ended each way,
     and those missed or failed in the last hours."""
-    today, _ = _eastern_day(now)
+    today, _ = eastern_day(now)
     counts = db.execute(queries.REQUEST_COUNTS, [today]).fetchall()
     return {
         "written_at": now.isoformat(),

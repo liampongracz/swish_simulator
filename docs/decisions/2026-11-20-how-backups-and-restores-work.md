@@ -28,6 +28,21 @@ with their hashes, which is where a damaged copy would show.
 The archive's own working files (its staging folder, its lock, the list of files not yet loaded) are
 left out. Nothing is ever deleted from the backup's archive.
 
+## The kept features and models are copied whole, once a week
+
+Added 2026-12-29. `data/live/features` holds each week's fitted tables and `data/live/models` the
+seasons' league rates. Both are worked out from the archive, so the first backup left them out. But a
+run's record names the exact fit it used, and a restored machine can't simulate until every week it
+needs is fitted again. Together they are about 110 MB, so copying them is cheaper than waiting.
+
+- **They go with the weekly copy, not the daily one.** The fits change on Mondays, and the weekly step
+  runs after the export of the tables that name them.
+- **Each folder is copied whole and then swapped in,** where the archive's copy adds what is missing.
+  These files can be written again under the same name, so a name and a size don't prove a file is the
+  same. The old copy stays until the new one is complete.
+- **Files another lane is still writing are left out,** and one that goes while the copy is made is
+  passed over: the next week's copy has it.
+
 ## The export is Parquet with a manifest of fingerprints
 
 The weekly step exports every table of the ops, model and output schemas, the three that can't be
