@@ -245,7 +245,8 @@ def games_table(page: SlatePage, day: date, now: datetime) -> None:
         game = page.games[row]
         if column == _RESULT and _result_said(game):
             st.switch_page(address.AUDIT_PAGE, query_params=address.of_audit(game.game_id))
-        st.switch_page(address.GAME_PAGE, query_params=address.of_game(game.game_id))
+        else:
+            st.switch_page(address.GAME_PAGE, query_params=address.of_game(game.game_id))
 
 
 def _change_said(change: Change) -> str:

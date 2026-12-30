@@ -83,13 +83,13 @@ def of_player(
         project(paths, player_id, stat, mean, sd, run_id=run_id)
 
 
-def shots(paths: Paths, player_id: int, *line: int, game_id: str = GAME_ID) -> None:
+def shots(paths: Paths, player_id: int, *line: int, game_id: str = GAME_ID, threes_taken: int = 0) -> None:
     """Field goals made and taken, threes, and free throws made and taken."""
     with visit(paths) as db:
         db.execute(
-            "UPDATE core.player_games SET fgm = ?, fga = ?, fg3m = ?, ftm = ?, fta = ? "
+            "UPDATE core.player_games SET fgm = ?, fga = ?, fg3m = ?, ftm = ?, fta = ?, fg3a = ? "
             "WHERE player_id = ? AND game_id = ?",
-            [*line, player_id, game_id],
+            [*line, threes_taken, player_id, game_id],
         )
 
 
@@ -192,6 +192,36 @@ def test_a_scoring_miss_is_structural_where_the_minutes_or_the_shots_were_off(
     )  # fmt: skip
     audit_days(paths, DAY, DAY)
     assert flags(paths) == [(str(STAR), "points", kind)]
+
+
+@pytest.mark.parametrize(
+    ("taken", "threes_taken", "made", "kind"),
+    [
+        # His usual ten shots, and all of them threes where six were expected.
+        (10, 10, 6, STRUCTURAL),
+        # The threes he was expected to take, and they fell.
+        (10, 6, 5, SHOOTING),
+        # Many more shots, and few of the others were threes.
+        (16, 7, 6, SHOOTING),
+        # Fewer threes explain making none, and fewer shots with as many threes don't.
+        (10, 2, 0, STRUCTURAL),
+        (5, 5, 0, SHOOTING),
+        # More threes don't explain making none.
+        (10, 9, 0, SHOOTING),
+    ],
+)
+def test_a_miss_of_his_threes_is_judged_by_the_threes_he_took(
+    paths: Paths, taken: int, threes_taken: int, made: int, kind: str
+) -> None:
+    add_run(paths)
+    add_box_line(paths, GAME_ID, STAR, HOME, 34, threes=made)
+    shots(paths, STAR, made, taken, made, 0, 0, threes_taken=threes_taken)
+    of_player(
+        paths, STAR, minutes=(34.0, 4.0), threes_made=(2.0, 0.8), field_goals_attempted=(10.0, 3.0),
+        threes_attempted=(6.0, 2.0),
+    )  # fmt: skip
+    audit_days(paths, DAY, DAY)
+    assert flags(paths) == [(str(STAR), "threes_made", kind)]
 
 
 def test_minutes_rebounds_and_assists_are_always_structural(paths: Paths) -> None:

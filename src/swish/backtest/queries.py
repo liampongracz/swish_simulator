@@ -1019,7 +1019,8 @@ TEAMS_OF_GAMES = """
 # sat are among them, with their team.
 SHOTS_TAKEN = """
     SELECT game_id, team_id, player_id, coalesce(seconds, 0) > 0 AND fgm IS NOT NULL AND fga IS NOT NULL,
-        coalesce(fgm, 0), coalesce(fga, 0), coalesce(fg3m, 0), coalesce(ftm, 0), coalesce(fta, 0)
+        coalesce(fgm, 0), coalesce(fga, 0), coalesce(fg3m, 0), coalesce(fg3a, 0), coalesce(ftm, 0),
+        coalesce(fta, 0)
     FROM core.player_games
     WHERE game_id IN (SELECT unnest(?))
     ORDER BY game_id, player_id

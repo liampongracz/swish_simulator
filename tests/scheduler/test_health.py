@@ -720,6 +720,13 @@ def test_the_drift_item_says_what_has_drifted_and_how_much_there_is_to_go_by(run
     )  # fmt: skip
     assert health.drift(runtime, DAY, SEVEN).message == "Gathering sample (12/30 games)."
 
+    # Both ranges are of player-games, and the one with the fewest is said, whichever it is.
+    for fewest in ("coverage_50", "coverage_80"):
+        of_fewest = {"check": fewest, "stat": "assists", "gathering": True, "n": 90}
+        _drift_file(runtime, DAY, {"check": "clv", **enough}, *ranges, of_fewest)
+        said = health.drift(runtime, DAY, SEVEN).message
+        assert said == "Gathering sample (90/200 player-games, 0/30 games)."
+
     warned = {
         "check": "bias",
         "stat": "total",
