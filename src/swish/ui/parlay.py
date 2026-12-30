@@ -72,7 +72,7 @@ class Count:
     # The games in which none loses and at least one pushes.
     pushes: int
     # The decimal price at which they break even together, a push taking its leg out. None where they never
-    # all win.
+    # all win, and where what the pushes pay is the stake or more, which leaves no price to break even at.
     fair_decimal: float | None
 
     @property
@@ -144,7 +144,7 @@ class Parlay:
 
     @property
     def fair_decimal(self) -> float | None:
-        """The decimal price at which the parlay breaks even. None where it never wins."""
+        """The decimal price at which the parlay breaks even. None where the legs of a game have none."""
         found = [one.fair_decimal for one in self.games if one.fair_decimal is not None]
         return math.prod(found) if len(found) == len(self.games) else None
 
@@ -242,6 +242,10 @@ def _break_even(marks: np.ndarray) -> float | None:
     that smaller parlay pays, so here it is paid at its own fair price, which is worked out the same way,
     and with no leg left the stake comes back. For one leg this is the pricer's fair price, and for legs that
     tell nothing of each other it is the product of theirs. Where no leg can push it is one over the chance.
+
+    There is none where the legs never all win. There is none either where legs that push in each other's
+    wins are paid the whole stake back by the smaller parlays alone, for some of the legs or for all of them:
+    what is left for a win is then nothing or less, and two such games multiplied would look like a price.
     """
 
     # Each game's wins and losses as one number, a bit for each leg, which makes twelve legs quick to count.
@@ -258,9 +262,11 @@ def _break_even(marks: np.ndarray) -> float | None:
             if still == legs:
                 wins = number
             else:
-                # They all win in these games, so they have a price.
-                paid += number * (price(still) or 0.0)
-        return (len(marks) - paid) / wins if wins else None
+                smaller = price(still)
+                if smaller is None:
+                    return None
+                paid += number * smaller
+        return (len(marks) - paid) / wins if wins and paid < len(marks) else None
 
     return price(int(bits.sum()))
 
@@ -281,7 +287,9 @@ def _as_stored(leg: ParlaySide) -> Count | None:
     if leg.model_prob is None or leg.push_prob is None or not leg.n_games:
         return None
     wins, pushes = round(leg.model_prob * leg.n_games), round(leg.push_prob * leg.n_games)
-    return count(np.repeat([WIN, PUSH, LOSS], [wins, pushes, leg.n_games - wins - pushes])[:, None])
+    # Two shares that are each rounded up can come to a game more than there are.
+    losses = max(leg.n_games - wins - pushes, 0)
+    return count(np.repeat([WIN, PUSH, LOSS], [wins, pushes, losses])[:, None])
 
 
 def of_game(games: SimulatedGames | None, legs: Sequence[ParlaySide]) -> GameLegs:

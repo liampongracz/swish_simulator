@@ -236,6 +236,30 @@ def test_a_push_takes_its_leg_out_and_the_others_stand() -> None:
     assert found.fair_decimal == pytest.approx((10 - 9 / 5 - 1) / 2)
 
 
+def test_legs_whose_pushes_pay_the_stake_back_have_no_price() -> None:
+    """Two legs that push in each other's wins: each alone is worth 55/46, and is paid in 90 games of 100."""
+    marks = np.array([[WIN, PUSH]] * 45 + [[PUSH, WIN]] * 45 + [[WIN, WIN]] + [[LOSS, LOSS]] * 9)
+    found = parlay.count(marks)
+    assert found is not None and found.wins == 1 and 90 * 55 / 46 > 100
+    assert found.fair_decimal is None
+    # Two of them multiplied would have come to a price above zero.
+    game = GameLegs((parlay.count(marks[:, [0]]), parlay.count(marks[:, [1]])), found)
+    whole = parlay.together([game, game])
+    assert whole is not None and whole.chance == pytest.approx(0.0001) and whole.fair_decimal is None
+    # A third leg that pushes where the two win leaves them, and they have no price to be paid at.
+    third = np.array([LOSS] * 90 + [PUSH] + [LOSS] * 9)
+    wider = np.vstack([np.column_stack([marks, third]), [[WIN, WIN, WIN]]])
+    most = parlay.count(wider)
+    assert most is not None and most.wins == 1 and most.fair_decimal is None
+
+
+def test_the_pushes_may_pay_back_nearly_all_of_the_stake() -> None:
+    # Up to there, what is left for a win is a price like any other: 90 games are paid 1.1 and 100 are staked.
+    marks = np.array([[WIN, PUSH]] * 45 + [[PUSH, WIN]] * 45 + [[WIN, WIN]] * 5 + [[LOSS, LOSS]] * 5)
+    found = parlay.count(marks)
+    assert found is not None and found.fair_decimal == pytest.approx((100 - 90 * 55 / 50) / 5)
+
+
 @pytest.mark.parametrize("legs", [2, 3, 4])
 def test_the_price_of_independent_legs_is_the_product_of_theirs_with_pushes_and_all(legs: int) -> None:
     """Every way three endings can fall on each leg, as often as their chances multiplied say."""
@@ -293,6 +317,9 @@ def test_a_run_whose_files_are_gone_has_its_single_legs_as_stored_and_no_more(ho
     two = parlay.of_game(None, sides[:2])
     assert two.is_dropped and None not in two.alone and two.together is None
     assert parlay.together([of(5_000), two]) is None
+    # Two halves of seven games each round up to four, and nothing is lost in fewer than no games.
+    halves = parlay.of_game(None, [replace(sides[0], model_prob=0.5, push_prob=0.5, n_games=7)]).together
+    assert halves is not None and (halves.wins, halves.pushes, halves.fair_decimal) == (4, 4, 1.0)
     # A leg at a line the pricer didn't store has nothing to stand on.
     off = replace(sides[0], model_prob=None, push_prob=None, n_games=None)
     assert parlay.of_game(None, [off]).together is None
