@@ -435,10 +435,12 @@ def _game_run(found: dict[str, object]) -> str:
 
 def run_went_wrong(runtime: Runtime, now: datetime, book: Book) -> list[Problem]:
     """A run that was missed, or that failed, in the last hours, from the queue's file. Each is told
-    of once, by its request."""
+    of once, by its request. A what-if run isn't among them: who asked for it sees how it ended."""
     summary = queue.read_summary(runtime.paths)
     problems = []
     for found in (summary or {}).get("gone_wrong", []):
+        if found["kind"] == queue.WHAT_IF:
+            continue
         scored = found["kind"] in queue.SCORED
         missed = found["status"] == queue.MISSED
         said = found.get("message") or "No reason was kept."

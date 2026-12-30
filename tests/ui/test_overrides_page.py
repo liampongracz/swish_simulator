@@ -296,4 +296,4 @@ def test_the_type_no_model_reads_is_shown_switched_off(home: Path) -> None:
     assert set(app.button_group(key="entry_type").options) == {
         "Availability", "Minutes cap", "Minutes target", "Starter", "Note",
     }  # fmt: skip
-    assert set(overrides._SOURCES) == set(VALID_SOURCES)
+    assert set(overrides.SOURCES) == set(VALID_SOURCES)

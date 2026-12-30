@@ -39,6 +39,8 @@ from tests.ui.helpers import CELTICS, DAY, NOW, beat, open_app, quiet_evening, r
 from tests.ui.test_data import busy
 
 GAME_BLOCKS = ["Game markets", "Simulated box score", "Odds through the day", "Availability"]
+# A game with a run that hasn't tipped has a change to try as well.
+COMING_BLOCKS = [*GAME_BLOCKS[:2], "What if", *GAME_BLOCKS[2:]]
 
 
 def click(app: AppTest, table: str, row: int, column: str) -> AppTest:
@@ -262,7 +264,7 @@ def test_a_game_whose_every_run_failed_has_no_numbers(home: Path) -> None:
 def test_a_full_game_shows_the_newest_run_with_all_there_is(home: Path) -> None:
     paths = game_day(home)
     app = shown(open_app("game", game=TONIGHT))
-    assert words(app.title) == ["BOS at NYK"] and words(app.subheader) == GAME_BLOCKS
+    assert words(app.title) == ["BOS at NYK"] and words(app.subheader) == COMING_BLOCKS
     picker = app.selectbox(key="picked_run")
     assert picker.value == NEWS_RUN and picker.options == [
         "Newest: news run, 6:05 PM, injury report", "Afternoon run, 5:03 PM", "Morning run, 10:03 AM",

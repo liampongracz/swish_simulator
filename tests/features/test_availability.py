@@ -15,6 +15,7 @@ from swish.common import FeaturesSettings, Paths, runs
 from swish.db import visit
 from swish.features import Context, availability, build_context, fits, queries, read_registry
 from swish.features.availability import CONFIRMED, STATUSES
+from swish.features.builder import with_drafts
 from swish.features.known import Known
 from swish.features.leaks import check
 from swish.parsers.sources import box_scores, injury_reports
@@ -1035,6 +1036,36 @@ def test_a_context_without_its_overrides_is_the_one_there_would_have_been_with_n
     without = entered.without_overrides()
     assert without == before and without.hash == before.hash
     assert before.without_overrides() == before
+
+
+def test_a_what_if_run_reads_its_own_drafts_beside_what_was_saved_by_its_cutoff(paths: Paths) -> None:
+    add_override(paths, eastern(GAME_DAY, 16), LEBRON, 0.0, game_id=GAME, expires_at=TIP)
+    add_override(paths, eastern(GAME_DAY, 16), RUI, 24.0, game_id=GAME, expires_at=TIP, kind="minutes_cap")
+    base = build(paths)
+    # Entered after the cutoff: two drafts to try, one of them of a player who has a saved word already,
+    # a draft of another what-if run, one that was dropped, and an override the run came too early for.
+    later = eastern(GAME_DAY, 18)
+    tried = [
+        add_override(paths, later, LEBRON, 0.6, game_id=GAME, expires_at=TIP, draft=True),
+        add_override(
+            paths, later, AUSTIN, 30.0, game_id=GAME, expires_at=TIP, kind="minutes_cap", draft=True
+        ),
+    ]
+    add_override(paths, later, NIKOLA, 0.0, game_id=GAME, expires_at=TIP, draft=True)
+    dropped = add_override(
+        paths, later, NIKOLA, 0.1, game_id=GAME, expires_at=TIP, draft=True, withdrawn_at=later
+    )
+    add_override(paths, later, NIKOLA, 0.2, game_id=GAME, expires_at=TIP)
+
+    with visit(paths) as db:
+        context = with_drafts(db, read_registry(registry(K)), base, [*tried, dropped])
+
+    assert overrides(base) == {LEBRON: ("chance", 0.0)}
+    assert overrides(context) == {LEBRON: ("chance", 0.6)}
+    assert {value.player_id: value.number for value in context.of("B12")} == {RUI: 24.0, AUSTIN: 30.0}
+    # Nothing else has changed, and no other reader sees a draft, before or after.
+    assert context.without_overrides() == base.without_overrides()
+    assert build(paths) == base
 
 
 def test_an_override_that_was_withdrawn_or_is_a_draft_or_of_another_kind_gives_nothing(paths: Paths) -> None:

@@ -121,7 +121,7 @@ NEXT_REQUEST = f"""
     FROM ops.run_requests AS requests
     LEFT JOIN core.games AS games ON games.game_id = requests.game_id
     WHERE requests.status = 'waiting' AND requests.due_at <= ?
-      AND NOT list_contains(?::VARCHAR[], requests.game_id)
+      AND (requests.kind = 'what_if' OR NOT list_contains(?::VARCHAR[], requests.game_id))
       AND (requests.kind <> 'news' OR coalesce(games.tip_at < ?::TIMESTAMPTZ, true))
     ORDER BY
         CASE requests.kind WHEN 'what_if' THEN 0 WHEN 'news' THEN 2 ELSE 1 END,
@@ -131,6 +131,9 @@ NEXT_REQUEST = f"""
 """
 
 TAKE_REQUEST = "UPDATE ops.run_requests SET status = 'running', cutoff_at = ? WHERE request_id = ?"
+
+# A what-if run's first look, while the rest of its games are played.
+NOTE_RUN = "UPDATE ops.run_requests SET run_id = ? WHERE request_id = ?"
 
 FINISH_REQUEST = """
     UPDATE ops.run_requests

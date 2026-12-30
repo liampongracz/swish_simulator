@@ -340,9 +340,7 @@ def test_the_real_simulator_gives_a_shadow_the_run_it_would_have_been(runtime: R
     team_id, player_id = chances[0].team_id, chances[0].player_id
     enter(runtime, 9)
 
-    def build(
-        db: Any, paths: Any, registry: Any, game_id: str, cutoff: Any, *, stage: int, alongside: Any
-    ) -> Context:
+    def build(db: Any, paths: Any, registry: Any, game_id: str, cutoff: Any, **_how: Any) -> Context:
         entered = [Value("A6", "chance", team_id, player_id, 0.0)] if cutoff >= at(9) else []
         return replace(
             context, game=replace(context.game, game_id=game_id), cutoff=cutoff,

@@ -9,10 +9,14 @@ started: an entry is stamped with the moment it is saved, never with one the use
   older one.
 - **Saving and withdrawing ask for the runs at once**, in the same transaction: a news request for
   each game the override covers that tips within ``news_days``. A game further away is run with the
-  override in time, at its scored runs. A note and a draft ask for none, since no run reads either.
+  override in time, at its scored runs. A note and a draft ask for none, since no live run reads either.
+- **A what-if run is asked for with drafts** (``ask_what_if``), which nothing but that run reads. They are
+  then saved, each as an override of its own in force from that moment (``promote_drafts``), or dropped
+  (``drop_drafts``). Either way the draft is stamped as withdrawn, so it is dealt with once.
 """
 
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 import duckdb
@@ -33,7 +37,16 @@ from swish.overrides.types import (
     WithdrawnOverride,
 )
 
-__all__ = ["for_game", "in_force", "save_override", "withdraw_override"]
+__all__ = [
+    "ask_what_if",
+    "drop_drafts",
+    "for_game",
+    "in_force",
+    "open_drafts",
+    "promote_drafts",
+    "save_override",
+    "withdraw_override",
+]
 
 
 def for_game(db: duckdb.DuckDBPyConnection, game_id: str, cutoff_at: datetime) -> list[ActiveOverride]:
@@ -120,38 +133,127 @@ def save_override(
     Raises OverrideError, with words for the form, where the entry can't be saved."""
     rules.check_entry(entry)
     with transaction(db):
-        team_id, tip_at = _checked_subject(db, entry, now)
-        expires_at = rules.end_of(entry, tip_at, now)
-        replaced: list[Override] = []
-        if not entry.is_draft:
-            same = [entry.player_id, entry.team_id, entry.game_id, entry.override_type, now]
-            replaced = [Override(*row) for row in db.execute(queries.SAME_SUBJECT, same).fetchall()]
-            for older in replaced:
-                db.execute(queries.WITHDRAW, [now, older.override_id])
-        (override_id,) = db.execute(queries.NEXT_ID).fetchone() or (1,)
-        words = (entry.value_text or "").strip()
-        saved = Override(
-            override_id=int(override_id),
-            game_id=entry.game_id,
-            team_id=entry.team_id,
-            player_id=entry.player_id,
-            override_type=entry.override_type,
-            value=None if entry.value is None else float(entry.value),
-            value_text=words or None,
-            reason=entry.reason.strip(),
-            entered_at=now,
-            expires_at=expires_at,
-            is_active=True,
-            withdrawn_at=None,
-            source=entry.source,
-            is_draft=entry.is_draft,
-        )
-        db.execute(queries.INSERT, [getattr(saved, name) for name in queries.COLUMNS])
-        games = _covered(db, saved, team_id, now)
-        requests = _ask_for_runs(db, saved, games, now, news_days) if enqueue_rerun else ()
-        near = [] if saved.is_draft else rules.looked_at(games, now, news_days)
-        standing = {game: for_game(db, game.game_id, now) for game in near}
-        return SavedOverride(saved, tuple(replaced), requests, rules.warnings_of(saved, replaced, standing))
+        return _save(db, entry, now, enqueue_rerun, news_days)
+
+
+def _save(
+    db: duckdb.DuckDBPyConnection, entry: OverrideInput, now: datetime, enqueue_rerun: bool, news_days: int
+) -> SavedOverride:
+    """``save_override`` inside a transaction the caller holds, for an entry that has been checked."""
+    team_id, tip_at = _checked_subject(db, entry, now)
+    expires_at = rules.end_of(entry, tip_at, now)
+    replaced: list[Override] = []
+    if not entry.is_draft:
+        same = [entry.player_id, entry.team_id, entry.game_id, entry.override_type, now]
+        replaced = [Override(*row) for row in db.execute(queries.SAME_SUBJECT, same).fetchall()]
+        for older in replaced:
+            db.execute(queries.WITHDRAW, [now, older.override_id])
+    (override_id,) = db.execute(queries.NEXT_ID).fetchone() or (1,)
+    words = (entry.value_text or "").strip()
+    saved = Override(
+        override_id=int(override_id),
+        game_id=entry.game_id,
+        team_id=entry.team_id,
+        player_id=entry.player_id,
+        override_type=entry.override_type,
+        value=None if entry.value is None else float(entry.value),
+        value_text=words or None,
+        reason=entry.reason.strip(),
+        entered_at=now,
+        expires_at=expires_at,
+        is_active=True,
+        withdrawn_at=None,
+        source=entry.source,
+        is_draft=entry.is_draft,
+    )
+    db.execute(queries.INSERT, [getattr(saved, name) for name in queries.COLUMNS])
+    games = _covered(db, saved, team_id, now)
+    requests = _ask_for_runs(db, saved, games, now, news_days) if enqueue_rerun else ()
+    near = [] if saved.is_draft else rules.looked_at(games, now, news_days)
+    standing = {game: for_game(db, game.game_id, now) for game in near}
+    return SavedOverride(saved, tuple(replaced), requests, rules.warnings_of(saved, replaced, standing))
+
+
+def open_drafts(db: duckdb.DuckDBPyConnection, override_ids: Sequence[int]) -> list[Override]:
+    """The drafts among some overrides that have been neither saved nor dropped."""
+    return [Override(*row) for row in db.execute(queries.OPEN_DRAFTS, [list(override_ids)]).fetchall()]
+
+
+def ask_what_if(
+    db: duckdb.DuckDBPyConnection,
+    game_id: str,
+    base_run_id: str,
+    cutoff_at: datetime,
+    entries: Sequence[OverrideInput],
+    now: datetime,
+) -> Request:
+    """Save some changes as drafts and ask for the run that tries them: the run ``base_run_id`` made
+    again, on the data of its cutoff, with the drafts beside its own overrides. All of it is kept or none.
+
+    Raises OverrideError where there is nothing to try, or a change can't be entered. Each is held to the
+    rules of an override for the game, so what is tried can be saved."""
+    if not entries:
+        raise OverrideError("Choose a change to try.")
+    drafts = [replace(entry, is_draft=True) for entry in entries]
+    for entry in drafts:
+        rules.check_entry(entry)
+        if entry.game_id != game_id:
+            raise OverrideError(f"A what-if run is of one game, so each change names game {game_id}.")
+        if entry.override_type not in MODEL_TYPES:
+            raise OverrideError("A note changes no run, so there is nothing to try.")
+    if len({(entry.player_id, entry.override_type) for entry in drafts}) < len(drafts):
+        raise OverrideError("The same thing is said twice of one player. Take one of the two out.")
+    with transaction(db):
+        saved = [_save(db, entry, now, False, 0).override.override_id for entry in drafts]
+        return run_queue.add_what_if(db, game_id, base_run_id, cutoff_at, saved, now)
+
+
+def promote_drafts(
+    db: duckdb.DuckDBPyConnection,
+    override_ids: Sequence[int],
+    now: datetime,
+    news_days: int = 2,
+    *,
+    reason: str | None = None,
+    source: str | None = None,
+) -> tuple[SavedOverride, ...]:
+    """Save a what-if run's drafts as overrides in force from ``now``, each in place of the one there was
+    for the same player, game and type, and ask for a news run of each game they cover. The drafts are
+    withdrawn. ``reason`` and ``source`` are what the user says of them where a draft was entered with
+    none of its own. All of it is kept or none of it.
+
+    Raises OverrideError where one was saved or dropped before, and where the game has tipped."""
+    with transaction(db):
+        drafts = open_drafts(db, override_ids)
+        if not drafts or len(drafts) < len(set(override_ids)):
+            raise OverrideError("These changes were saved or dropped already.")
+        saved = []
+        for draft in drafts:
+            entry = OverrideInput(
+                override_type=draft.override_type,
+                reason=reason or draft.reason,
+                source=source or draft.source,
+                player_id=draft.player_id,
+                team_id=draft.team_id,
+                game_id=draft.game_id,
+                value=draft.value,
+                value_text=draft.value_text,
+                expires_at=None if draft.game_id is not None else draft.expires_at,
+            )
+            rules.check_entry(entry)
+            db.execute(queries.WITHDRAW, [now, draft.override_id])
+            # The games' runs are asked for with the last of them, once for each game.
+            saved.append(_save(db, entry, now, draft is drafts[-1], news_days))
+        return tuple(saved)
+
+
+def drop_drafts(db: duckdb.DuckDBPyConnection, override_ids: Sequence[int], now: datetime) -> int:
+    """Withdraw a what-if run's drafts, which were never in force. Gives how many there were left."""
+    with transaction(db):
+        drafts = open_drafts(db, override_ids)
+        for draft in drafts:
+            db.execute(queries.WITHDRAW, [now, draft.override_id])
+        return len(drafts)
 
 
 def withdraw_override(

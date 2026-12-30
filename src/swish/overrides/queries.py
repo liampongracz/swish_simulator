@@ -31,6 +31,14 @@ SAME_SUBJECT = f"""
 # A saved row is never edited but for this: the moment it stopped applying is stamped on it.
 WITHDRAW = "UPDATE model.overrides SET withdrawn_at = ?, is_active = FALSE WHERE override_id = ?"
 
+# The drafts among some overrides that are still to be saved or dropped.
+OPEN_DRAFTS = f"""
+    SELECT {_COLUMNS}
+    FROM model.overrides
+    WHERE is_draft AND is_active AND list_contains(?::BIGINT[], override_id)
+    ORDER BY override_id
+"""
+
 GAME = "SELECT status, tip_at, home_team_id, away_team_id FROM core.games WHERE game_id = ?"
 
 TEAM = "SELECT abbreviation FROM ref.teams WHERE team_id = ?"

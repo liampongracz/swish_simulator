@@ -26,6 +26,14 @@ plays up to ``games_at_once`` games (``swish.scheduler.crew``):
    shown as the game's projection. One that can't be made is said so and fails nothing. It waits
    until every scored run that is due has started, and the request stays open until it is priced.
 
+A what-if request goes before every other, since somebody waits for it on the Game page. It names a
+live run and some draft overrides, and the game is played again as that run was, at its stage, from the
+data of its cutoff and with its seed, with the drafts beside the run's own overrides. So what differs is
+the drafts and not the draws. It is played twice. The **first look** is one block of games, priced and
+shown within seconds while the request stays open. The whole run has the same first block, and takes its
+place. Neither is ever a game's projection, and neither has a shadow run. See
+docs/decisions/2026-12-30-what-if-runs.md.
+
 Around a scored cutoff two more rules hold, so that the day's runs start as soon as they can. News of
 a later day's game waits until the cutoff's runs have been asked for. And a job that finds nothing to
 do doesn't end at once: it stands by for ``stand_by_seconds``, since cron would start the next one
@@ -41,7 +49,7 @@ import json
 import logging
 import time
 from collections import Counter, deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -55,7 +63,7 @@ from swish.db import visit
 from swish.features import Context, Registry, read_registry, record_feature_set
 from swish.features.builder import live_context
 from swish.features.known import refit_day
-from swish.overrides import MODEL_TYPES, for_game
+from swish.overrides import MODEL_TYPES, Override, for_game, open_drafts
 from swish.pricer.price import Priced, price_run
 from swish.pricer.store import read_run
 from swish.scheduler import queries, queue, refit, request_runs
@@ -63,7 +71,7 @@ from swish.scheduler.crew import Crew, Playing, Simulator, Task
 from swish.scheduler.queue import Request
 from swish.simulator import LeagueRates, Run, RunRecord, RunSettings, files, simulate
 from swish.simulator.league import kept_rates
-from swish.simulator.record import LIVE, SHADOW
+from swish.simulator.record import LIVE, PRELIMINARY, SHADOW, WHAT_IF
 
 log = logging.getLogger(__name__)
 
@@ -131,6 +139,8 @@ class _Ready:
     model_versions: dict[str, str]
     stale_inputs: dict[str, Any] | None
     inputs: str
+    # The live run a what-if run is compared with. None for any other request.
+    changes: RunRecord | None = None
 
 
 @dataclass
@@ -141,6 +151,8 @@ class _UnderWay:
     playing: Playing
     # The scored run a shadow run is compared with. None for the run itself.
     base: RunRecord | None = None
+    # The first games of a what-if run, shown while the rest are played.
+    first_look: bool = False
 
 
 @contextmanager
@@ -206,6 +218,50 @@ def _stale_inputs(
                 f"check. The last that did are {active or 'none'}."
             )
     return versions, stale or None
+
+
+def _override_ids(db: duckdb.DuckDBPyConnection, request: Request) -> tuple[int, ...]:
+    """The overrides that change something in a request's run: those in force at its cutoff, and a what-if
+    run's drafts, each in place of the saved one of its player and type.
+
+    One that changes nothing isn't recorded and asks for no shadow run: one the lineups file has
+    overtaken, or one of a type no model reads yet, which can't be saved but could be put in the table
+    by hand."""
+    drafts = open_drafts(db, request.override_ids) if request.override_ids else []
+    tried = {(one.player_id, one.override_type) for one in drafts}
+    saved = [
+        one.override_id
+        for one in for_game(db, request.game_id, request.cutoff_at)
+        if one.override_type in MODEL_TYPES
+        and not one.is_overtaken
+        and (one.player_id, one.override_type) not in tried
+    ]
+    return tuple(sorted([*saved, *(one.override_id for one in drafts)]))
+
+
+def _cannot_try(
+    request: Request, base: RunRecord | None, drafts: Sequence[Override]
+) -> tuple[str, str] | None:
+    """How a what-if request ends that can't be run, and what is said of it. None for one that can."""
+    if base is None or base.game_id != request.game_id or base.run_type != LIVE:
+        return queue.FAILED, f"There is no live run {request.base_run_id} of this game to compare it with."
+    if not drafts or len(drafts) < len(request.override_ids):
+        return queue.SKIPPED, "Its changes were saved or dropped before it was run."
+    return None
+
+
+def _unlike(base: RunRecord, feature_set_id: str, commit: str | None, versions: dict[str, str]) -> list[str]:
+    """What a run is made with that the run it is compared with wasn't, so that part of the difference
+    between the two may not come from the change."""
+    return [
+        name
+        for name, then, now in (
+            ("code", base.code_commit, commit),
+            ("features", base.feature_set_id, feature_set_id),
+            *((f"{part} fits", base.model_versions.get(part), now) for part, now in versions.items()),
+        )
+        if then != now
+    ]
 
 
 def _last_inputs(db: duckdb.DuckDBPyConnection, game_id: str) -> tuple[str | None, str | None]:
@@ -289,6 +345,7 @@ class _Shift:
             return False
         failed: str | None = None
         season: int | None = None
+        base: RunRecord | None = None
         with visit(self.paths) as db:
             now = self.clock.now()
             if self.first:
@@ -307,9 +364,14 @@ class _Shift:
             if request is None:
                 return False
             self.changed = True
+            if request.kind == queue.WHAT_IF:
+                base = read_run(db, request.base_run_id or "")
+                cannot = _cannot_try(request, base, open_drafts(db, request.override_ids))
+                if cannot is not None:
+                    queue.finish(db, request.request_id, cannot[0], now, message=cannot[1])
+                    self._ended(request, *cannot)
+                    return True
             try:
-                if request.kind == queue.WHAT_IF:
-                    raise SwishError("What-if runs arrive with the overrides page.")
                 game = db.execute(queries.GAME_OF_REQUEST, [request.game_id]).fetchone()
                 if game is None:
                     raise SwishError(f"Game {request.game_id} isn't on the schedule.")
@@ -320,7 +382,7 @@ class _Shift:
         # Stage 2 reads the regular season before the game's, at every kind of game, as the
         # backtests do. Counting them, where they aren't kept, never holds the live database.
         league: LeagueRates | None = None
-        if season is not None and self.rules.stage > 1:
+        if season is not None and self._stage(base) > 1:
             try:
                 if season - 1 not in self.leagues:
                     self.leagues[season - 1] = refit.league_rates(self.paths, self.rates, season - 1)
@@ -332,8 +394,12 @@ class _Shift:
         if failed is not None:
             self._ended(request, queue.FAILED, failed)
             return True
-        self._get_ready(request, league)
+        self._get_ready(request, league, base)
         return True
+
+    def _stage(self, base: RunRecord | None) -> int:
+        """The stage a game is played at: that of the run it is compared with, or the one of the day."""
+        return self.rules.stage if base is None else base.stage_number
 
     def _games(self) -> set[str]:
         """The games with a run under way or a shadow run still to be played."""
@@ -348,9 +414,9 @@ class _Shift:
             return now
         return queue.eastern_day(now)[1] if self.cutoff_near else None
 
-    def _get_ready(self, request: Request, league: LeagueRates | None) -> None:
+    def _get_ready(self, request: Request, league: LeagueRates | None, base: RunRecord | None) -> None:
         """Build a request's features and hand its game to the crew, or close a news request of a game
-        that hasn't changed."""
+        that hasn't changed. ``base`` is the run a what-if run is compared with."""
         commit = self.runtime.checkout.commit
         sims = self.settings.simulator.sims
         ready: _Ready | None = None
@@ -360,21 +426,17 @@ class _Shift:
                 record_feature_set(db, self.paths, self.registry, commit, now)
                 context = self.build(
                     db, self.paths, self.registry, request.game_id, request.cutoff_at,
-                    stage=self.rules.stage, alongside=queue.others_at_cutoff(db, request),
+                    stage=self._stage(base), alongside=queue.others_at_cutoff(db, request),
+                    drafts=request.override_ids if base else (),
                 )  # fmt: skip
-                # An override that changes nothing in the run isn't recorded and asks for no
-                # shadow: one the lineups file has overtaken, or one of a type no model reads
-                # yet, which can't be saved but could be put in the table by hand.
-                override_ids = tuple(
-                    sorted(
-                        one.override_id
-                        for one in for_game(db, request.game_id, request.cutoff_at)
-                        if one.override_type in MODEL_TYPES and not one.is_overtaken
-                    )
-                )
+                override_ids = _override_ids(db, request)
                 versions, stale = _stale_inputs(
                     self.runtime, db, self.registry.feature_set_id, request.cutoff_at
                 )
+                if base is not None:
+                    unlike = _unlike(base, context.feature_set_id, commit, versions)
+                    if unlike:
+                        stale = {**(stale or {}), "compared_with": _UNLIKE.format(" and ".join(unlike))}
                 inputs = inputs_of(context, league, override_ids, sims, commit)
                 last_run, last_inputs = _last_inputs(db, request.game_id)
                 if request.kind == queue.NEWS and last_inputs == inputs:
@@ -382,20 +444,25 @@ class _Shift:
                     words = f"Nothing the game depends on has changed since run {last_run}."
                     queue.finish(db, request.request_id, outcome, now, message=words)
                 else:
-                    ready = _Ready(request, context, league, override_ids, versions, stale, inputs)
+                    ready = _Ready(
+                        request, context, league, override_ids, versions, stale, inputs, base
+                    )  # fmt: skip
             except SwishError as error:
                 outcome, words = queue.FAILED, f"Its features couldn't be built: {error}"
                 queue.finish(db, request.request_id, outcome, now, message=words)
         if ready is None:
             self._ended(request, outcome, words)
             return
+        if base is not None:
+            self._play_what_if(ready, base, first_look=True)
+            return
         label = request.kind if request.scored else None
         self._play(ready, RunSettings(stage=self.rules.stage, run_type=LIVE, cutoff_label=label))
 
     def _stand_by(self) -> bool:
         """Wait, with nothing else to do, for the runs of a cutoff that is near to be asked for. True
-        once the queue's file has a scored request waiting, and False where there is no such cutoff
-        or the job has stood by long enough. The next minute's start then takes over."""
+        once the queue's file has a scored or a what-if request waiting, and False where there is no
+        such cutoff or the job has stood by long enough. The next minute's start then takes over."""
         until = self.started_at + timedelta(seconds=self.rules.stand_by_seconds)
         while self.cutoff_near and self.clock.now() < until:
             self.clock.sleep(STAND_BY_LOOK_SECONDS)
@@ -404,7 +471,7 @@ class _Shift:
             summary = queue.read_summary(self.paths) or {}
             # News that waits may be a later day's, which isn't taken now, so it wakes nobody.
             if any(
-                one["status"] == queue.WAITING and one["kind"] in queue.SCORED
+                one["status"] == queue.WAITING and one["kind"] in (*queue.SCORED, queue.WHAT_IF)
                 for one in summary.get("open", [])
             ):
                 return True
@@ -412,7 +479,9 @@ class _Shift:
 
     # Playing a game.
 
-    def _play(self, ready: _Ready, how: RunSettings, base: RunRecord | None = None) -> None:
+    def _play(
+        self, ready: _Ready, how: RunSettings, base: RunRecord | None = None, first_look: bool = False
+    ) -> None:
         task = Task(
             ready.context,
             how,
@@ -421,7 +490,20 @@ class _Shift:
             self.runtime.checkout.commit,
             self.clock,
         )
-        self.under_way.append(_UnderWay(ready, self.crew.play(task), base))
+        self.under_way.append(_UnderWay(ready, self.crew.play(task), base, first_look))
+
+    def _play_what_if(self, ready: _Ready, base: RunRecord, first_look: bool) -> None:
+        """Play a what-if run, or its first block of games alone, which are those the whole run begins
+        with."""
+        config = self.settings.simulator
+        how = RunSettings(
+            stage=base.stage_number,
+            sims=min(config.block_size, base.n_sims) if first_look else base.n_sims,
+            run_type=WHAT_IF,
+            seed=base.seed,
+            base_run_id=base.run_id,
+        )
+        self._play(ready, how, first_look=first_look)
 
     def _play_shadow(self) -> bool:
         """Play the next shadow run that is owed: the scored run made again with its overrides left
@@ -452,10 +534,39 @@ class _Shift:
     # Once it has been played.
 
     def _land(self, one: _UnderWay) -> None:
-        if one.base is None:
-            self._land_run(one)
-        else:
+        if one.base is not None:
             self._land_shadow(one, one.base)
+        elif one.first_look:
+            self._land_first_look(one)
+        else:
+            self._land_run(one)
+
+    def _land_first_look(self, one: _UnderWay) -> None:
+        """Keep and price a what-if run's first games, give the request their run, and have the rest
+        played. A first look that can't be shown is passed over: the whole run says what is wrong."""
+        ready, request = one.ready, one.ready.request
+        try:
+            run = self.crew.run_of(one.playing)
+            if run is None:
+                return
+            record = self._keep(ready, run, preliminary=True)
+            with visit(self.paths) as db:
+                priced = price_run(
+                    db, self.paths, self.settings.pricer, run.simulations, record, self.clock.now(),
+                    record.code_commit,
+                )  # fmt: skip
+                problem = _failed_checks(record, priced)
+                if problem is None:
+                    queue.note_run(db, request.request_id, record.run_id)
+        except Exception as error:
+            if not isinstance(error, SwishError):
+                log.exception("The first look at %s broke.", request.words)
+            problem = str(error)
+        self.under_way.remove(one)
+        if problem is not None:
+            log.warning("%s has no first look: %s", request.words.capitalize(), problem)
+        if ready.changes is not None:
+            self._play_what_if(ready, ready.changes, first_look=False)
 
     def _land_run(self, one: _UnderWay) -> None:
         """Keep and price a request's run and close the request, or leave it open for its shadow
@@ -522,15 +633,17 @@ class _Shift:
         and_so = "and once more without its overrides" if lacking is None else f"but {_lower(lacking)}"
         self._ended(request, queue.DONE, f"made, {and_so}")
 
-    def _keep(self, ready: _Ready, run: Run) -> RunRecord:
-        """Keep a run's folder. Gives its record as the folder has it."""
+    def _keep(self, ready: _Ready, run: Run, preliminary: bool = False) -> RunRecord:
+        """Keep a run's folder. Gives its record as the folder has it. A what-if run says whether it is
+        the first look, ``preliminary``, or the whole of it."""
+        look = {} if ready.changes is None else {PRELIMINARY: preliminary}
         record = replace(
             run.record,
             request_id=ready.request.request_id,
             override_ids=ready.override_ids,
             model_versions={**run.record.model_versions, **ready.model_versions},
             stale_inputs=ready.stale_inputs,
-            checks={**run.record.checks, INPUTS: ready.inputs},
+            checks={**run.record.checks, INPUTS: ready.inputs, **look},
         )
         return files.read_record(files.keep(self.paths, run.simulations, record, run.adjustments))
 
@@ -556,13 +669,19 @@ def _lower(sentence: str) -> str:
 def _failed_checks(record: RunRecord, priced: Priced) -> str | None:
     """What a run says of the checks it fails, its own or the pricer's. None for one that passes."""
     if not record.checks_passed:
-        broken = [name for name, count in record.checks.items() if isinstance(count, int) and count]
+        broken = [name for name, count in record.checks.items() if type(count) is int and count]
         return f"Run {record.run_id} fails the run checks: {', '.join(broken)}"
     if priced.failed:
         broken = [one.name for one in priced.failed]
         return f"Run {record.run_id} fails the pricing checks: {', '.join(broken)}"
     return None
 
+
+# What a what-if run says where more than the change sets it apart from the run it is compared with.
+_UNLIKE = (
+    "It was made with other {} than the run it is compared with, so not all of the difference between them "
+    "comes from the change."
+)
 
 # What a scored request says where its shadow run couldn't be made. The run itself stands.
 _NO_SHADOW = "The run without its overrides couldn't be made"

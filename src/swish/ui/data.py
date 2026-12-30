@@ -139,6 +139,18 @@ def live_query[T](paths: Paths, ask: Callable[..., T], *args: Any) -> Answer[T]:
     return answer
 
 
+def look[T](paths: Paths, ask: Callable[..., T], *args: Any) -> T:
+    """Ask the live database how things stand this moment, for a page that waits for something. Nothing is
+    kept. Raises DatabaseBusyError when another program keeps the database for 5 seconds."""
+    with visit(paths, timeout=WAIT_SECONDS) as db:
+        return ask(db, *args)
+
+
+def forget() -> None:
+    """Drop the answers of the live database that are kept, so that the pages read it again."""
+    _visited.clear()
+
+
 def change[T](paths: Paths, write: Callable[..., T], *args: Any, **how: Any) -> T:
     """Make one change to the live database in a short visit of its own, and give what ``write`` gives. It
     is a function of ``swish.overrides`` or ``swish.db.run_queue``: the pages change nothing else.

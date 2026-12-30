@@ -6,7 +6,7 @@ code whoever asks, from what was known at the cutoff and nothing later.
 
 import time
 from collections.abc import Hashable, MutableMapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import partial
 from typing import Any
@@ -15,7 +15,7 @@ import duckdb
 
 from swish.common import Paths
 from swish.features import cache, tables
-from swish.features.context import Context, Game, Value, checked
+from swish.features.context import OVERRIDE_FEATURES, Context, Game, Value, checked
 from swish.features.define import Asked, tuning_of
 from swish.features.errors import FeatureError
 from swish.features.kept import KeptFits
@@ -143,6 +143,7 @@ def live_context(
     *,
     stage: int = 1,
     alongside: Sequence[str] = (),
+    drafts: Sequence[int] = (),
 ) -> Context:
     """The context a live run asks for: ``build_context`` with the week's fits read from where the
     daily update kept them that morning, so a run doesn't fit the league again for every game.
@@ -155,6 +156,11 @@ def live_context(
     does. So their contexts are built here too and saved, and each is read back when its own run asks
     for it. That ends at ``ALONGSIDE_SECONDS``, and one that can't be built is passed over: the run
     that asks for it is told why.
+
+    ``drafts`` are the draft overrides of a what-if run, by ID. The context is then the one the run it is
+    compared with had, read back where it is still kept, with the features of what the user entered by
+    hand read again with the drafts among them. No other feature may read an override, so the two differ
+    by the drafts alone. It is never saved: a file holds what a live run at that cutoff is given.
     """
     _checked_stage(stage)
     began = time.monotonic()
@@ -176,7 +182,27 @@ def live_context(
                 continue
     for one in built:
         cache.write(paths, one)
-    return context
+    return with_drafts(db, registry, context, drafts) if drafts else context
+
+
+def with_drafts(
+    db: duckdb.DuckDBPyConnection, registry: Registry, context: Context, drafts: Sequence[int]
+) -> Context:
+    """A context with what the user entered by hand read again, some draft overrides among it."""
+    with Known(db, context.cutoff, drafts=drafts) as known:
+        entered = [
+            value
+            for declared in registry.at_stage(context.stage)
+            if declared.feature_id in OVERRIDE_FEATURES
+            for value in _build_one(
+                declared,
+                Asked(
+                    feature_id=declared.feature_id, game=context.game, cutoff=known.cutoff, known=known,
+                    settings=declared.settings, built={}, tables={},
+                ),
+            ).values
+        ]  # fmt: skip
+    return replace(context, values=checked((*context.without_overrides().values, *entered)))
 
 
 def context_from(known: Known, registry: Registry, game_id: str, *, stage: int = 1) -> Context:

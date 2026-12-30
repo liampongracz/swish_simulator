@@ -39,15 +39,15 @@ _ONE_GAME, _DATED = "One game", "Until a date"
 _AVAILABILITY, _CAP, _TARGET, _STARTER, _NOTE = (
     "availability", "minutes_cap", "minutes_target", "starter", "note",
 )  # fmt: skip
-_TYPES = {
+TYPES = {
     _AVAILABILITY: "Availability", _CAP: "Minutes cap", _TARGET: "Minutes target", _STARTER: "Starter",
     _NOTE: "Note",
 }  # fmt: skip
 # Shown and switched off: nothing in the models reads it yet.
 _LATER = ("Usage shift",)
 _NOT_YET = "No model reads it yet, so an entry would change nothing."
-_PLACES = {STARTS: "Starts", OFF_THE_BENCH: "Comes off the bench"}
-_SOURCES = {
+PLACES = {STARTS: "Starts", OFF_THE_BENCH: "Comes off the bench"}
+SOURCES = {
     "news_report": "News report", "team": "Team announcement", "own_read": "Own read", "other": "Other",
 }  # fmt: skip
 # How many overrides have to be scored before a score of them says anything.
@@ -71,7 +71,7 @@ _ASKED, _PROBLEM, _DONE = "entry_asked", "entry_problem", "entry_done"
 
 def _why(reason: str, source: str) -> str:
     """The reason and the source, such as ``Warmed up with a limp (own read)``."""
-    return f"{reason.rstrip('.')} ({_SOURCES.get(source, source).lower()})"
+    return f"{reason.rstrip('.')} ({SOURCES.get(source, source).lower()})"
 
 
 def _until(expires_at: datetime) -> str:
@@ -83,7 +83,8 @@ def _until(expires_at: datetime) -> str:
 # Saving and withdrawing.
 
 
-def _busy(error: DatabaseBusyError, nothing: str) -> str:
+def busy_said(error: DatabaseBusyError, nothing: str) -> str:
+    """What a button says that found the database held by another program."""
     holder = error.holder or "another program"
     return f"The database is busy, held by {holder}. {nothing} Try again in a moment."
 
@@ -151,7 +152,7 @@ def _save(choices: EntryChoices) -> None:
         state[_PROBLEM] = str(error)
         return
     except DatabaseBusyError as error:
-        state[_PROBLEM] = _busy(error, "Nothing was saved, and what you typed is still here.")
+        state[_PROBLEM] = busy_said(error, "Nothing was saved, and what you typed is still here.")
         return
     runs = "" if entry.override_type == _NOTE else f" {_runs_said(saved.requests, choices)}"
     state[_DONE] = (f"Saved.{runs}", saved.warnings)
@@ -175,7 +176,7 @@ def _withdraw(override_id: int, name: str, choices: EntryChoices) -> None:
         st.toast(str(error), icon=":material/block:")
         return
     except DatabaseBusyError as error:
-        st.toast(_busy(error, "Nothing was withdrawn."), icon=":material/hourglass:")
+        st.toast(busy_said(error, "Nothing was withdrawn."), icon=":material/hourglass:")
         return
     runs = f" {_runs_said(done.requests, choices)}" if done.override.override_type in MODEL_TYPES else ""
     st.toast(f"Withdrew the override of {name}.{runs}", icon=":material/check:")
@@ -232,15 +233,17 @@ def _subject(kind: str, game: EntryGame | None, choices: EntryChoices) -> None:
     )  # fmt: skip
 
 
-def _value(kind: str) -> None:
+def value_field(kind: str, chance: str = _CHANCE, minutes: str = _MINUTES, place: str = _PLACE) -> None:
+    """The field for what an override of a type says, kept under the name given for its kind of value. The
+    Game page asks for the changes of a what-if run with it too."""
     if kind == _AVAILABILITY:
         st.number_input(
-            "Chance of playing, percent", 0, 100, value=None, step=5, key=_CHANCE,
+            "Chance of playing, percent", 0, 100, value=None, step=5, key=chance,
             placeholder="0 is out, 100 plays",
         )  # fmt: skip
     elif kind == _STARTER:
         st.pills(
-            "In the starting five", list(_PLACES), format_func=_PLACES.__getitem__, key=_PLACE,
+            "In the starting five", list(PLACES), format_func=PLACES.__getitem__, key=place,
             help="It stands until his team confirms its five, about 20 minutes before the tip. Whether he "
             "plays is the availability override's to say.",
         )  # fmt: skip
@@ -249,7 +252,7 @@ def _value(kind: str) -> None:
     else:
         st.number_input(
             "Most minutes he plays" if kind == _CAP else "Minutes he plays", 1.0, MAX_MINUTES, value=None,
-            step=1.0, format="%g", key=_MINUTES, placeholder=f"1 to {MAX_MINUTES:g}",
+            step=1.0, format="%g", key=minutes, placeholder=f"1 to {MAX_MINUTES:g}",
         )  # fmt: skip
 
 
@@ -309,13 +312,13 @@ def entry_form(page: OverridesPage, now: datetime) -> None:
                 index=None, placeholder="Choose a game still to come",
             )  # fmt: skip
             game = None if picked is None else games[picked]
-        kind = st.pills("What", list(_TYPES), format_func=_TYPES.__getitem__, key=_TYPE, required=True)
+        kind = st.pills("What", list(TYPES), format_func=TYPES.__getitem__, key=_TYPE, required=True)
         st.pills("Not yet", _LATER, disabled=True, help=_NOT_YET, key="entry_later")
         kind = kind or _AVAILABILITY
         _subject(kind, game, choices)
-        _value(kind)
+        value_field(kind)
         st.text_input("Reason", key=_REASON, placeholder="Warmed up with a limp", max_chars=300)
-        st.pills("Source", list(_SOURCES), format_func=_SOURCES.__getitem__, key=_SOURCE, required=True)
+        st.pills("Source", list(SOURCES), format_func=SOURCES.__getitem__, key=_SOURCE, required=True)
         for warning in _warnings_now(page, now):
             st.warning(warning.message, icon=":material/info:")
         st.button(
@@ -345,7 +348,7 @@ def _card(one: InForceOverride, choices: EntryChoices, today: date) -> None:
         team = f" ({one.team})" if one.player_name and one.team else ""
         words = format.override(override.override_type, override.value, override.value_text)
         left.markdown(
-            f"**{_name(one)}**{team} · {_TYPES.get(override.override_type, override.override_type)}: "
+            f"**{_name(one)}**{team} · {TYPES.get(override.override_type, override.override_type)}: "
             f"**{words}**"
         )
         scope = _until(override.expires_at)
@@ -501,8 +504,8 @@ def scores(page: OverridesPage) -> None:
     for column, (title, prefix, names) in zip(
         st.columns(2, gap="large"),
         (
-            ("By type", "override_type=", {name: said for name, said in _TYPES.items() if name != _NOTE}),
-            ("By source", "override_source=", _SOURCES),
+            ("By type", "override_type=", {name: said for name, said in TYPES.items() if name != _NOTE}),
+            ("By source", "override_source=", SOURCES),
         ),
         strict=True,
     ):
@@ -533,7 +536,7 @@ def repeated(page: OverridesPage) -> None:
         pd.DataFrame(
             {
                 "Who": one.who + (f" ({one.team})" if one.team else ""),
-                "Type": _TYPES.get(one.override_type, one.override_type),
+                "Type": TYPES.get(one.override_type, one.override_type),
                 "Times": f"{one.times:,}",
                 "First": f"{one.first_at.astimezone(EASTERN):%b %-d, %Y}",
                 "Last": f"{one.last_at.astimezone(EASTERN):%b %-d, %Y}",

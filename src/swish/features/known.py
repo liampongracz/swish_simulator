@@ -93,6 +93,9 @@ class Known:
     all of them. A backtest reading a copy can, and hands in a dictionary. A live build hands in
     the fits the daily update kept that morning (``swish.features.kept``). The leak check and a
     build by hand hand in nothing.
+
+    ``drafts`` are the draft overrides of a what-if run, by ID, which are read beside the saved ones. No
+    other reader sees a draft.
     """
 
     def __init__(
@@ -100,6 +103,7 @@ class Known:
         db: duckdb.DuckDBPyConnection,
         cutoff: datetime,
         fits: MutableMapping[Hashable, Any] | None = None,
+        drafts: Sequence[int] = (),
     ) -> None:
         if cutoff.tzinfo is None or cutoff.utcoffset() is None:
             raise FeatureError(
@@ -112,6 +116,7 @@ class Known:
         self._open = False
         self._worked_out: dict[Hashable, Any] = {}
         self._fits = fits
+        self._drafts = list(drafts)
 
     def __enter__(self) -> Self:
         if self._db.execute(queries.OPEN_CUTOFF).fetchall()[0][0] is not None:
@@ -123,6 +128,9 @@ class Known:
         self._db.execute(queries.SET_RESULTS_THROUGH, [results_through(self.cutoff)])
         for view in queries.KNOWN_VIEWS:
             self._db.execute(view.sql)
+        if self._drafts:
+            self._db.execute(queries.SET_DRAFTS, [self._drafts])
+            self._db.execute(queries.DRAFTED_OVERRIDES)
         self._open = True
         return self
 
@@ -134,6 +142,7 @@ class Known:
         # With the cutoff gone, a view left behind on the connection gives no rows.
         self._db.execute(queries.CLEAR_CUTOFF)
         self._db.execute(queries.CLEAR_RESULTS_THROUGH)
+        self._db.execute(queries.CLEAR_DRAFTS)
 
     def rows(self, sql: str, parameters: Sequence[Any] = ()) -> list[tuple[Any, ...]]:
         """Run one statement of ``swish.features.queries`` and return its rows.

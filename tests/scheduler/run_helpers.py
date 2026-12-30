@@ -100,6 +100,7 @@ class StandIns:
         *,
         stage: int = 1,
         alongside: Sequence[str] = (),
+        drafts: Sequence[int] = (),
     ) -> Context:
         self.alongside.append(list(alongside))
         if game_id in self.unbuildable:
@@ -150,16 +151,22 @@ class StandIns:
             Value("B1", "lineups", text=repr(lineups)),
             Value("E1", "referees", text=repr(referees)),
         ]
-        overrides = db.execute(
+        entered = db.execute(
             """
-            SELECT team_id, player_id, override_type, value FROM api.overrides_asof(?, ?)
+            SELECT player_id, override_type, team_id, value FROM api.overrides_asof($1, $2)
             WHERE override_type IN ('availability', 'minutes_cap', 'minutes_target', 'starter')
               AND NOT is_overtaken
-            ORDER BY ALL
+            UNION ALL
+            SELECT drafts.player_id, drafts.override_type, rosters.team_id, drafts.value
+            FROM model.overrides AS drafts
+            JOIN ref.rosters AS rosters USING (player_id)
+            WHERE list_contains($3::BIGINT[], drafts.override_id)
             """,
-            [game_id, cutoff],
+            [game_id, cutoff, list(drafts)],
         ).fetchall()
-        for team_id, player_id, kind, value in overrides:
+        # A draft comes last, and stands over the saved one of its player and type.
+        overrides = {(player_id, kind): (team_id, value) for player_id, kind, team_id, value in entered}
+        for (player_id, kind), (team_id, value) in sorted(overrides.items()):
             by_hand = {"availability": ("A6", "chance"), "starter": ("A6", "starts")}
             feature, name = by_hand.get(kind, ("B12", kind))
             values.append(Value(feature, name, team_id, player_id, number=value))
