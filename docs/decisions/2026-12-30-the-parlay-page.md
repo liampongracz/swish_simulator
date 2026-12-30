@@ -43,6 +43,9 @@ for the usual rule, that a push takes its leg out and the parlay goes on as one 
 - **It agrees with everything it should.** For one leg it is the pricer's fair price. For independent legs it
   is exactly the product of their fair prices, pushes and all. Where no leg can push it is one over the
   chance.
+- **There can be no fair price although the legs win.** Two legs of a game that push in each other's wins
+  can be paid the whole stake back by the smaller parlays alone. What a win would have to pay is then nothing
+  or less, so the page shows no price and says why.
 - **Some books count a push as a loss.** Where a push can happen, the page also says the fair price at one
   of those, which is one over the chance.
 

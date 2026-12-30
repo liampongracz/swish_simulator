@@ -5,6 +5,7 @@ import math
 import shutil
 from pathlib import Path
 
+import pytest
 from streamlit.testing.v1 import AppTest
 
 from swish.common import Paths
@@ -241,6 +242,20 @@ def test_a_push_is_allowed_for_in_the_price_and_said(home: Path) -> None:
     (said,) = [one for one in words(app.caption) if one.startswith("A push takes its leg out")]
     assert said.endswith(f"the fair price is {format.american(1 / found.chance)}.")
     assert not any("A push takes" in one for one in words(page(HOME_WINS, STAR_SCORES).caption))
+
+
+def test_legs_with_no_price_that_do_win_are_not_said_never_to(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    game_day(home)
+    monkeypatch.setattr(parlay, "_break_even", lambda _: None)
+    app = page(HOME_WINS, STAR_SCORES._replace(line=19.0))
+    assert tiles(app)["Fair price"] == "none"
+    said = words(app.caption)
+    assert "What the pushes pay back covers the stake" in said
+    assert "Never wins in a simulated game" not in said
+    # The price at a book where a push loses is there all the same.
+    assert any(one.startswith("A push takes its leg out") for one in said)
 
 
 def test_a_player_who_may_sit_is_counted_where_he_plays(home: Path) -> None:

@@ -159,7 +159,8 @@ def _run_said(game: ParlayGame, now: datetime) -> str:
 
 
 def _price(decimal: float | None) -> str:
-    """A fair price, or that there is none: for what never wins, and for what never loses."""
+    """A fair price, or that there is none: for what never wins, for what never loses, and for what its
+    pushes alone pay for."""
     return "none" if decimal is None or decimal <= 1 else format.american(decimal)
 
 
@@ -232,11 +233,14 @@ def _together(whole: Parlay, legs: int) -> None:
     if whole.chance:
         # A count of none has no error to speak of, and the warning says what it means.
         counted.append(f"sampling error {format.small_percent(whole.sampling_error)}")
+    no_price = (
+        "What the pushes pay back covers the stake" if whole.chance else "Never wins in a simulated game"
+    )
     figures = [
         ("All of them win", format.small_percent(whole.chance), ", ".join(counted).capitalize()),
         (
             "Fair price", _price(whole.fair_decimal),
-            "Never wins in a simulated game" if whole.fair_decimal is None
+            no_price if whole.fair_decimal is None
             else f"{whole.fair_decimal:.2f} in decimal, to break even",
         ),
     ]  # fmt: skip
@@ -252,7 +256,7 @@ def _together(whole: Parlay, legs: int) -> None:
 
 def _pushes_said(whole: Parlay) -> None:
     """What a push does to the price, where one can happen."""
-    if not any(one.pushes for one in whole.games) or whole.fair_decimal is None:
+    if not any(one.pushes for one in whole.games) or not whole.chance:
         return
     st.caption(
         "A push takes its leg out and the others stand, and the fair price allows for it. The chance is of "
