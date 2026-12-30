@@ -982,6 +982,93 @@ EXPECTED = """
     ORDER BY entity_type, entity_id, stat_name
 """
 
+# The residual audit (swish.backtest.audit).
+
+# The run each finished game of some dates is audited on: of its newest live runs at the three cutoffs
+# that passed their checks, one whose inputs were up to date, by the order the cutoffs are given in.
+AUDITED_RUNS = """
+    SELECT games.game_id, latest.run_id
+    FROM core.games AS games
+    JOIN api.latest_runs AS latest ON latest.game_id = games.game_id
+    JOIN output.projection_runs AS runs ON runs.run_id = latest.run_id
+    WHERE games.game_date BETWEEN $1 AND $2
+        AND games.status = 'final' AND games.home_score IS NOT NULL AND games.away_score IS NOT NULL
+        AND latest.cutoff_label IN (SELECT unnest($3))
+        AND coalesce(len(json_keys(runs.stale_inputs)), 0) = 0
+    QUALIFY row_number() OVER (
+        PARTITION BY games.game_id
+        ORDER BY list_position($3, latest.cutoff_label), latest.cutoff_at DESC, latest.run_id DESC
+    ) = 1
+    ORDER BY games.game_id
+"""
+
+# What some runs project over the full game, with how far each figure ranges.
+AUDITED_PROJECTIONS = """
+    SELECT run_id, entity_type, entity_id, stat_name, mean, sd, p_plays
+    FROM output.projections
+    WHERE run_id IN (SELECT unnest(?)) AND period = 'full_game' AND mean IS NOT NULL
+    ORDER BY run_id, entity_type, entity_id, stat_name
+"""
+
+# Each team of some games, with whether it is the home team.
+TEAMS_OF_GAMES = """
+    SELECT game_id, home_team_id, away_team_id FROM core.games WHERE game_id IN (SELECT unnest(?))
+"""
+
+# The shots of everyone in the box scores of some games, and whether he played and has them: those who
+# sat are among them, with their team.
+SHOTS_TAKEN = """
+    SELECT game_id, team_id, player_id, coalesce(seconds, 0) > 0 AND fgm IS NOT NULL AND fga IS NOT NULL,
+        coalesce(fgm, 0), coalesce(fga, 0), coalesce(fg3m, 0), coalesce(ftm, 0), coalesce(fta, 0)
+    FROM core.player_games
+    WHERE game_id IN (SELECT unnest(?))
+    ORDER BY game_id, player_id
+"""
+
+# How many possessions each team had in some games.
+POSSESSIONS_HAD = """
+    SELECT game_id, offense_team_id, count(*)
+    FROM core.possessions
+    WHERE game_id IN (SELECT unnest(?))
+    GROUP BY game_id, offense_team_id
+"""
+
+# The flags of some games that somebody has reviewed or written a note on.
+REVIEWED_FLAGS = """
+    SELECT run_id, entity_id, stat_name
+    FROM output.residual_flags
+    WHERE game_id IN (SELECT unnest(?)) AND (is_reviewed OR note IS NOT NULL)
+"""
+
+# Take away the flags of some games that no longer hold, by the runs, entities and statistics of those
+# that do. One that somebody has reviewed or written a note on stays, whatever the numbers say now.
+DROP_FLAGS = """
+    DELETE FROM output.residual_flags AS flags
+    WHERE flags.game_id IN (SELECT unnest($1)) AND NOT flags.is_reviewed AND flags.note IS NULL
+        AND NOT EXISTS (
+            SELECT 1
+            FROM (
+                SELECT unnest(CAST($2 AS VARCHAR[])) AS run_id, unnest(CAST($3 AS VARCHAR[])) AS entity_id,
+                    unnest(CAST($4 AS VARCHAR[])) AS stat_name
+            ) AS found
+            WHERE found.run_id = flags.run_id AND found.entity_id = flags.entity_id
+                AND found.stat_name = flags.stat_name
+        )
+"""
+
+# Write flags, in place of the numbers a flag had. What a person said of it is never touched.
+WRITE_FLAGS = """
+    INSERT INTO output.residual_flags (
+        run_id, game_id, entity_id, stat_name, projected, actual, z_score, kind
+    )
+    SELECT unnest(CAST($1 AS VARCHAR[])), unnest(CAST($2 AS VARCHAR[])), unnest(CAST($3 AS VARCHAR[])),
+        unnest(CAST($4 AS VARCHAR[])), unnest(CAST($5 AS DOUBLE[])), unnest(CAST($6 AS DOUBLE[])),
+        unnest(CAST($7 AS DOUBLE[])), unnest(CAST($8 AS VARCHAR[]))
+    ON CONFLICT (run_id, entity_id, stat_name) DO UPDATE SET
+        projected = EXCLUDED.projected, actual = EXCLUDED.actual, z_score = EXCLUDED.z_score,
+        kind = EXCLUDED.kind
+"""
+
 # The record of a backtest and its scores.
 BACKTEST_TABLES = """
     SELECT count(*)

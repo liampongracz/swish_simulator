@@ -72,6 +72,13 @@ def test_a_bad_day_lists_the_open_problems_and_the_items_that_are_not_ok(runtime
     assert book.sent == []
 
 
+def test_an_ok_item_with_something_to_say_is_left_out(runtime: Runtime) -> None:
+    items = [*OK, Item("drift", "ok", {}, "Gathering sample (12/30 bets).")]
+    health.write(runtime.paths, DAY, items, eastern(6, 30))
+    message = morning.build(runtime, Book(), HALF_PAST_SEVEN)
+    assert message.text.startswith("All good.") and "Gathering" not in message.text
+
+
 def test_a_morning_without_a_health_summary_says_so(runtime: Runtime) -> None:
     message = morning.build(runtime, Book(), HALF_PAST_SEVEN)
     assert message.text == (

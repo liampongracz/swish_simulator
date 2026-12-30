@@ -3,7 +3,8 @@
 The Streamlit app: pages, the query module and charts.
 
 - Design: [UI and overrides](https://docs.google.com/document/d/1dSMqilE7oqz1ozIgC_x8L93159iwZ1p5DiAaTuVWcJY/edit?tab=t.11wtmncyx2ky)
-- Decisions: `docs/decisions/2026-12-21-overrides-and-the-ui.md`
+- Decisions: `docs/decisions/2026-12-21-overrides-and-the-ui.md` and
+  `docs/decisions/2026-12-30-the-residual-audit-and-the-drift-alarm.md`
 - May import from: common, db, overrides and the simulator's run files.
 
 ## Starting it
@@ -23,13 +24,14 @@ Afterwards the pages ask for the command to be stopped and started again.
 | `app.py` | What Streamlit runs, on every click: the frame around every page, and then the page. |
 | `views/` | The pages, one file each. A page asks for stored rows and shows them, and has no SQL. |
 | `chrome.py` | The frame: the day in the address, the health light, the asleep banner, the look for a deploy, and `ask`, which gets a page its data and says on the page when the data is old. |
-| `address.py` | What the address says of the page beside the day: the game, the run, the player and the statistic. |
+| `address.py` | What the address says of the page beside the day: the game, the run, the player, the statistic and the backtest. |
 | `queries.py` | Every query, as plain functions that take an open connection and give back rows. The only SQL in the UI. |
 | `data.py` | How a query reaches the database: `live_query` makes a short visit and keeps the answer for 30 seconds, `history_query` reads the working copy. |
-| `disk.py` | What the system's own files say of its health: `read_disk_health`. |
+| `disk.py` | What the system's own files say of its health: `read_disk_health`, and `read_drift` for the drift alarm. |
 | `sim_charts.py` | The simulated games of one player or one game, read from a run's files, and the charts of them and of the odds. |
+| `score_charts.py` | The chart of the live days' closing line value. |
 | `bets.py` | How a bet and its price are named, and which bets are at the user's own sportsbooks. |
-| `confirmation.py` | How far the edge confirmation test is, in words. Until it passes every edge is called unconfirmed. |
+| `confirmation.py` | How far the edge confirmation test is, in words. Until it passes every edge is called unconfirmed. The past seasons' figures it is read beside are here too. |
 | `format.py` | How times, chances, lines and prices are written, and what each color means. |
 
 ## The pages
@@ -39,12 +41,15 @@ Afterwards the pages ask for the command to be stopped and started again.
 | Slate | What is on today, where the model and the market differ, what is flagged at my sportsbooks and what changed. The app opens here |
 | Game | One game and one of its runs: the markets, the simulated box score, how any player's statistic is spread with the market's line on it, the odds through the day and who plays |
 | Edges | Every priced side of the day, the flagged first, at my sportsbooks or at all of them, with every book's price on the bet that is clicked, and how far the live test is |
-| Overrides | Enter what the data doesn't know, see what is in force and withdraw it, and what the last ones changed |
+| Overrides | Enter what the data doesn't know, see what is in force and withdraw it, what the last ones changed, whether each type and source helps, and who is entered again and again |
+| Performance | How the projections and the flagged bets have done, live or in any recorded backtest: the edge confirmation test, the drift of the last 30 days, the scorecard, and the closing line value day by day |
+| Audit | A day's finished games beside what was projected, and each miss too large for chance, to mark as reviewed and write a note on |
 | Health | What ran, what failed and what waits for a person |
 
 `/game?date=2026-12-21&game=0022600401&run=…&player=1628369&stat=points` opens the Game page as it was
 left. Without a run it shows the newest that passed its checks. `/overrides?game=…&player=…` opens the form
-with both chosen, and `/edges?books=DraftKings&books=BetMGM` the bets at those books.
+with both chosen, `/edges?books=DraftKings&books=BetMGM` the bets at those books, `/audit?date=…&game=…`
+the misses of one game, and `/performance?backtest=…` a recorded backtest.
 
 ## Rules
 
@@ -58,7 +63,10 @@ with both chosen, and `/edges?books=DraftKings&books=BetMGM` the bets at those b
   against the close too, for scoring alone, and a page doesn't take those odds for the ones to bet at.
 - **A run's files may be gone.** What reads them gives nothing then, and the page shows the percentiles
   the database kept.
-- **The pages write nothing**, but for what `swish.overrides` and `swish.db.run_queue` write.
+- **The pages write nothing**, but for what `swish.overrides`, `swish.db.run_queue` and
+  `swish.db.audit_notes` write.
+- **History comes from the working copy**, with `chrome.ask(..., history=True)`, so that a long look back
+  never holds the live database.
 - **A new page** is a file in `views`, a line in `app.py`, its queries in `queries.py`, and a test that
   loads it with the database empty and with something in it.
 - **A color means something**: blue is the model, grey is the market, and green, amber and red say how

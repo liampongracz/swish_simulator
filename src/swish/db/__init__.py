@@ -3,7 +3,7 @@
 Other components may call what is listed here. They open the database only through ``visit``.
 """
 
-from swish.db import run_queue, visit_log
+from swish.db import audit_notes, run_queue, visit_log
 from swish.db.connection import (
     LONG_WAIT_SECONDS,
     RECORD_WAIT_SECONDS,
@@ -47,6 +47,7 @@ __all__ = [
     "SeedError",
     "TableEntry",
     "TableState",
+    "audit_notes",
     "built_from_the_archive",
     "check_dictionary",
     "copy_database",

@@ -2,7 +2,7 @@
 market differ.
 
 The part below the title draws itself again each minute, but not for a day that is over. Clicking a game
-opens its page.
+opens its page, and clicking the result of one that is over opens its audit.
 """
 
 from collections.abc import Sequence
@@ -23,6 +23,7 @@ _STRIP = 6
 # How many changes are shown before the list scrolls.
 _CHANGES = 10
 RUN_NAMES = {NEWEST: "Newest", runs.MORNING: "Morning", runs.AFTERNOON: "Afternoon", runs.PRE_TIP: "Pre-tip"}
+_RESULT = "Result"
 _MODEL, _MARKET = (
     ["Model spread", "Model total", "Model win"],
     ["Market spread", "Market total", "Market win"],
@@ -162,7 +163,7 @@ def _rows(games: Sequence[SlateGame], now: datetime) -> pd.DataFrame:
             "Market win": game.market_win,
             "Flagged": game.flagged,
             "Best value": game.best_ev,
-            "Result": _result_said(game),
+            _RESULT: _result_said(game),
             "Run": _run_said(game, now),
             "News": _news_said(game),
         }
@@ -170,7 +171,7 @@ def _rows(games: Sequence[SlateGame], now: datetime) -> pd.DataFrame:
     )
     numbers = [*_MODEL, *_MARKET, "Best value"]
     frame[numbers] = frame[numbers].astype(float)
-    return frame if any(frame["Result"]) else frame.drop(columns="Result")
+    return frame if any(frame[_RESULT]) else frame.drop(columns=_RESULT)
 
 
 def _colors(row: "pd.Series[Any]", tipped: Sequence[bool]) -> list[str]:
@@ -222,21 +223,29 @@ def games_table(page: SlatePage, day: date, now: datetime) -> None:
             "Market win": _column("Market", "The home team's chance by the odds, with the margin taken out."),
             "Flagged": _column("Flags", "The flagged bets on the game, at every bettable book."),
             "Best value": _column("Best", "The most a flagged bet is expected to earn on one unit."),
+            _RESULT: _column(
+                _RESULT, "The final score. Click it to see where the projections of the game missed."
+            ),
             "News": _column(
                 "News", "D is doubtful and Q is questionable, by the newest injury report before the tip."
             ),
         },
     )
+    over = _RESULT in frame
     st.caption(
-        "Click a game to open it. Blue is the model and grey is the market, by the odds the run was last "
-        "priced against. Spreads and chances to win are the home team's, the second one named."
+        f"Click a game to open it{', and its result to see where the projections missed' if over else ''}. "
+        "Blue is the model and grey is the market, by the odds the run was last priced against. "
+        "Spreads and chances to win are the home team's, the second one named."
     )
     for game in page.games:
         for reason in game.stale_inputs.values():
             st.caption(f":orange[Stale:] {game.game}. {reason}")
     if picked.selection.cells:
-        row, _ = picked.selection.cells[0]
-        st.switch_page(address.GAME_PAGE, query_params=address.of_game(page.games[row].game_id))
+        row, column = picked.selection.cells[0]
+        game = page.games[row]
+        if column == _RESULT and _result_said(game):
+            st.switch_page(address.AUDIT_PAGE, query_params=address.of_audit(game.game_id))
+        st.switch_page(address.GAME_PAGE, query_params=address.of_game(game.game_id))
 
 
 def _change_said(change: Change) -> str:

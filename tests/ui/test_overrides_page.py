@@ -15,7 +15,7 @@ from swish.ui import data
 from swish.ui.views import overrides
 from tests.features.helpers import CELTICS, add_injury_row, add_lineup_row
 from tests.helpers import seeded_database
-from tests.ui.game_day import DOUBTFUL, LATER, STAR, STARTED, TONIGHT, at, game_day
+from tests.ui.game_day import DOUBTFUL, LATER, STAR, STARTED, TONIGHT, at, game_day, past_days
 from tests.ui.helpers import DAY, KNICKS, NOW, beat, open_app, rows, shown, words
 from tests.ui.test_data import busy
 
@@ -54,7 +54,10 @@ def test_with_nothing_stored_the_page_says_so(home: Path) -> None:
     beat(seeded_database(home), NOW)
     app = shown(open_app("overrides"))
     assert words(app.title) == ["Overrides"]
-    assert words(app.subheader) == ["Enter an override", "In force", "Recent overrides, with and without"]
+    assert words(app.subheader) == [
+        "Enter an override", "In force", "Recent overrides, with and without", "Do they help?",
+        "Entered again and again",
+    ]  # fmt: skip
     said = words(app.caption)
     assert "Nothing is entered for a game still to come." in said
     assert "No override has been entered yet." in said
@@ -79,6 +82,33 @@ def test_the_page_shows_what_is_in_force_and_what_it_changed(home: Path) -> None
     mine, was = cap["Minutes"].split(", was ")
     assert mine == was and float(mine) > 20
     assert (note["Who"], note["Minutes"]) == ("BOS", "")
+
+
+def test_a_type_is_scored_once_there_are_thirty_of_it(home: Path) -> None:
+    past_days(home)
+    app = shown(open_app("overrides"))
+    out, capped = rows(app.table, "By type")
+    assert out == {
+        "By type": "Availability", "Scored": "31", "Closer with it": "64.7%", "Average gain": "+1.90",
+        "Middle 90%": "+1.10 to +2.70",
+    }  # fmt: skip
+    # Three caps say nothing yet, so only their count is there.
+    assert (capped["Scored"], capped["Closer with it"], capped["Average gain"]) == ("3", "27 more to say", "")
+    [source] = rows(app.table, "By source")
+    assert (source["By source"], source["Average gain"]) == ("News report", "+1.60")
+    app.segmented_control(key="scored_on").set_value("points")
+    assert rows(shown(app).table, "By type")[0]["Average gain"] == "+0.76"
+    app.segmented_control(key="scored_on").set_value("assists")
+    assert words(shown(app).caption).count("None has been scored on this.") == 2
+
+
+def test_a_player_entered_three_times_is_listed_for_the_model_to_learn(home: Path) -> None:
+    past_days(home)
+    [one] = rows(shown(open_app("overrides")).table, "Times")
+    assert one == {
+        "Who": "Jaylen Brown (BOS)", "Type": "Availability", "Times": "3", "First": "Nov 10, 2025",
+        "Last": "Nov 16, 2025", "The last one": "out", "Reason": "A beat writer said so.",
+    }  # fmt: skip
 
 
 def test_a_link_fills_in_the_game_and_the_player(home: Path) -> None:

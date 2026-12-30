@@ -12,6 +12,7 @@ The one door to the database, the migration runner and the seed loader.
 | `door.py` | `visit(paths)`: the only way the rest of swish opens the database. |
 | `connection.py` | Opens the file behind the door: the lock file, how long to wait for it, the write guard and `transaction`. |
 | `run_queue.py` | Adding a request to the run queue, `ops.run_requests`. The scheduler, the overrides and the UI all ask for runs, and none of them may import another. |
+| `audit_notes.py` | The reviewed mark and the note on a miss the nightly audit flagged, `output.residual_flags`. The Audit page writes them, and the audit is the backtest's, which the UI may not import. |
 | `migrations.py` | Reads `database/migrations`, applies what is new and checks the database against the files. |
 | `seeds.py` | Loads the CSV files in `database/seeds` into their tables. |
 | `dictionary.py` | Reads `database/data_dictionary.toml` and compares it with a database. |

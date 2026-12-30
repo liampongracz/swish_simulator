@@ -119,7 +119,7 @@ def test_the_last_overrides_come_first_and_the_withdrawn_stay(home: Path) -> Non
         entry = OverrideInput("availability", "Seen", "own_read", player_id=STAR, game_id=TONIGHT, value=0)
         saved = save_override(db, entry, NOW).override
         withdraw_override(db, saved.override_id, NOW + timedelta(minutes=2))
-        page = queries.overrides_page(db, NOW + timedelta(minutes=3))
+        page = queries.overrides_page(db, NOW + timedelta(minutes=3), 3)
         assert len(queries.recent_overrides_and_shadow_deltas(db, limit=1)[0]) == 1
     assert page.recent[0].override_id == saved.override_id
     assert page.recent[0].withdrawn_at == NOW + timedelta(minutes=2)

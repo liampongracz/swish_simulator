@@ -8,7 +8,9 @@ The day is the date picker's, in ``swish.ui.chrome``.
 import streamlit as st
 
 DAY, GAME, RUN, PLAYER, STAT = "date", "game", "run", "player", "stat"
+BACKTEST = "backtest"
 GAME_PAGE, EDGES_PAGE, OVERRIDES_PAGE = "views/game.py", "views/edges.py", "views/overrides.py"
+PERFORMANCE_PAGE, AUDIT_PAGE = "views/performance.py", "views/audit.py"
 
 
 def read(name: str) -> str | None:
@@ -34,6 +36,12 @@ def of_override(game_id: str, player_id: int | None = None) -> dict[str, str]:
     """What a link to the Overrides page puts in its address, to open its form with a game and a player
     already chosen."""
     return {GAME: game_id} | ({} if player_id is None else {PLAYER: str(player_id)})
+
+
+def of_audit(game_id: str | None = None) -> dict[str, str]:
+    """What a link to the Audit page puts in its address, to open it on one game of the day. The day is the
+    date picker's, as on the Game page."""
+    return {} if game_id is None else {GAME: game_id}
 
 
 def of_game(

@@ -4,12 +4,17 @@ Each item is ok, warn or fail, with the counts behind it and, when it isn't ok, 
 morning message. The summary is written to a file under ``state/health`` first and then to
 ``ops.health_checks``, so the morning message has it even when the database doesn't.
 
-The items are pulls, games, names, credits, lanes, morning_chain, game_files, runs, model, backups
-and disk.
+The items are pulls, games, names, credits, lanes, morning_chain, game_files, runs, model, drift,
+backups and disk.
 
 The runs item is yesterday's run queue: the scored runs made, missed and failed, the news runs, and
 the longest a run waited to start. The model item is the week's fits: the version that last passed
 the Monday check, and whether it is this week's.
+
+The drift item is the live results of the last 30 days: the flagged bets' closing line value, the
+coverage of the players' ranges and the bias. The morning's scoring works them out
+(``swish.backtest.drift``) and leaves them in a file, which is all that is read here. While there are
+too few results to judge, the item is ok and says how many there are.
 
 The games item is the parsers' side of the morning: the games loaded, the games held, and the files a
 parser hasn't read or couldn't read. A held game is spoken of on the morning it is first held, and
@@ -59,7 +64,8 @@ class Item:
     status: Status
     # The counts and figures behind the status.
     value: dict[str, Any]
-    # One line for the morning message. None when the item is ok.
+    # One line for the morning message, which leaves out what an ok item says. An ok item has one only
+    # where there is something to say of it.
     message: str | None = None
 
 
@@ -385,6 +391,46 @@ def fitted_model(runtime: Runtime, day: date, now: datetime) -> Item:
     )
 
 
+# The drift file is a morning's. One this many days old means the scoring has stopped writing it.
+_DRIFT_OLD_DAYS = 3
+_DRIFT_WORDS = {"clv": "bets", "coverage_80": "player-games", "bias": "games"}
+
+
+def drift(runtime: Runtime, day: date, now: datetime) -> Item:
+    """Whether the live results of the last 30 days have drifted, by the file the morning's scoring
+    wrote. It fails or warns as its worst check does, and says each that isn't ok."""
+    try:
+        record = json.loads(runtime.paths.drift_file.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return Item("drift", "ok", {}, "Not worked out yet. `swish backtest live` does it each morning.")
+    checks = record["checks"]
+    value = {
+        "day": record["day"],
+        "from": record["from"],
+        "to": record["to"],
+        "checks": [
+            {name: one[name] for name in ("check", "stat", "status", "n", "value") if one[name] is not None}
+            for one in checks
+        ],
+    }
+    if (old := (day - date.fromisoformat(record["day"])).days) >= _DRIFT_OLD_DAYS:
+        return Item("drift", "warn", value, f"The drift alarm was last worked out {old} days ago.")
+    wrong = [one for one in checks if one["status"] != "ok"]
+    if wrong:
+        status: Status = "fail" if any(one["status"] == "fail" for one in wrong) else "warn"
+        return Item("drift", status, value, " ".join(str(one["says"]) for one in wrong))
+    # The fewest there are of each kind of thing a check waits for.
+    waiting: dict[str, dict[str, Any]] = {}
+    for one in checks:
+        word = _DRIFT_WORDS.get(one["check"])
+        if word is not None and one["gathering"] and one["n"] <= waiting.get(word, one)["n"]:
+            waiting[word] = one
+    if not waiting:
+        return Item("drift", "ok", value)
+    counts = ", ".join(f"{one['n']:,}/{one['needed']:,} {word}" for word, one in waiting.items())
+    return Item("drift", "ok", value, f"Gathering sample ({counts}).")
+
+
 def _finding(finding: audit.Finding) -> dict[str, str]:
     game = finding.game
     return {
@@ -609,6 +655,7 @@ ITEMS = (
     game_files,
     run_queue,
     fitted_model,
+    drift,
     backups,
     disk,
 )

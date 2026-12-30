@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from datetime import date, datetime, timedelta
 from typing import Any
 
+import pandas as pd
 import streamlit as st
 
 from swish.common import EASTERN
@@ -51,6 +52,13 @@ _SOURCES = {
 }  # fmt: skip
 # How many overrides have to be scored before a score of them says anything.
 SCORES_NEEDED = 30
+# How many times the same kind of override has to be entered for one player or team to be listed.
+REPEATS_FROM = 3
+# What the scores can be read in: the overridden player's own figures, and the game's.
+_SCORED_ON = {
+    "minutes": "Minutes", "points": "Points", "rebounds": "Rebounds", "assists": "Assists",
+    "margin": "Margin", "total": "Total",
+}  # fmt: skip
 # What the form's widgets are kept under, and what the page keeps beside them.
 _SCOPE, _GAME, _UNTIL, _TYPE, _PLAYER, _TEAM = (
     "entry_scope", "entry_game", "entry_until", "entry_type", "entry_player", "entry_team",
@@ -445,11 +453,108 @@ def recent(page: OverridesPage, now: datetime, today: date) -> None:
     )
 
 
+# Whether they help.
+
+
+def _scores_rows(page: OverridesPage, prefix: str, names: dict[str, str], stat: str) -> list[dict[str, str]]:
+    """The scores of each type or source in one statistic, the most used first. One with fewer than
+    ``SCORES_NEEDED`` scored overrides has its count and nothing more."""
+    found = {(one.segment, one.metric): one for one in page.scores}
+    rows = []
+    for name, said in names.items():
+        segment = f"{prefix}{name}|stat={stat}"
+        scored, gain = found.get((segment, "scored")), found.get((segment, "gain"))
+        if scored is None or gain is None:
+            continue
+        row = {
+            "": said,
+            "Scored": f"{scored.n:,}",
+            "Closer with it": "",
+            "Average gain": "",
+            "Middle 90%": "",
+        }
+        if scored.n < SCORES_NEEDED:
+            row["Closer with it"] = f"{SCORES_NEEDED - scored.n} more to say"
+        else:
+            won = found.get((segment, "win_rate"))
+            row["Closer with it"] = "" if won is None else format.percent(won.value)
+            row["Average gain"] = f"{gain.value:+.2f}"
+            if gain.low is not None and gain.high is not None:
+                row["Middle 90%"] = f"{gain.low:+.2f} to {gain.high:+.2f}"
+        rows.append(row)
+    return sorted(rows, key=lambda row: -int(row["Scored"].replace(",", "")))
+
+
+def scores(page: OverridesPage) -> None:
+    """How often a run was closer with the user's entries than without them, by type and by source."""
+    st.subheader("Do they help?")
+    if not page.scores:
+        st.caption(
+            "No override has been scored yet. Each is scored the morning after its game, by the run with it "
+            "beside the same run without it."
+        )
+        return
+    stat = st.segmented_control(
+        "Scored on", list(_SCORED_ON), format_func=_SCORED_ON.__getitem__, default="minutes", required=True,
+        key="scored_on",
+    ) or "minutes"  # fmt: skip
+    for column, (title, prefix, names) in zip(
+        st.columns(2, gap="large"),
+        (
+            ("By type", "override_type=", {name: said for name, said in _TYPES.items() if name != _NOTE}),
+            ("By source", "override_source=", _SOURCES),
+        ),
+        strict=True,
+    ):
+        with column:
+            rows = _scores_rows(page, prefix, names, stat)
+            if rows:
+                st.table(pd.DataFrame(rows).rename(columns={"": title}), hide_index=True, border="horizontal")
+            else:
+                st.markdown(f"**{title}**")
+                st.caption("None has been scored on this.")
+    st.caption(
+        "The gain is how much closer to what happened the run with the override was, in the statistic's own "
+        "units, and the middle 90% is over resamples of the game dates. The share is of those that moved the "
+        f"projection. A type or a source is scored once it has {SCORES_NEEDED} scored overrides."
+    )
+
+
+def repeated(page: OverridesPage) -> None:
+    """What keeps being entered, which the model might learn to do by itself."""
+    st.subheader("Entered again and again")
+    if not page.repeats:
+        st.caption(
+            f"Nobody has had the same kind of override {REPEATS_FROM} times. One who has is listed here, as "
+            "a candidate for a feature of the model."
+        )
+        return
+    st.table(
+        pd.DataFrame(
+            {
+                "Who": one.who + (f" ({one.team})" if one.team else ""),
+                "Type": _TYPES.get(one.override_type, one.override_type),
+                "Times": f"{one.times:,}",
+                "First": f"{one.first_at.astimezone(EASTERN):%b %-d, %Y}",
+                "Last": f"{one.last_at.astimezone(EASTERN):%b %-d, %Y}",
+                "The last one": format.override(one.override_type, one.value, one.value_text),
+                "Reason": one.reason,
+            }
+            for one in page.repeats
+        ),
+        hide_index=True, border="horizontal",
+    )  # fmt: skip
+    st.caption(
+        f"The same kind of override entered {REPEATS_FROM} times or more for one player or team. Those that "
+        "were withdrawn or replaced aren't counted. Each is a candidate for a feature of the model."
+    )
+
+
 def render() -> None:
     now, today = data.next_minute(), chrome.today()
     st.title("Overrides")
     st.caption("What you know and the model doesn't yet. It counts only if it is entered before the tip.")
-    page = chrome.ask(queries.overrides_page, now)
+    page = chrome.ask(queries.overrides_page, now, REPEATS_FROM)
     if page is None:
         return
     left, right = st.columns([2, 3], gap="large")
@@ -458,6 +563,8 @@ def render() -> None:
     with right:
         in_force(page, today)
     recent(page, now, today)
+    scores(page)
+    repeated(page)
 
 
 if __name__ == "__main__":
