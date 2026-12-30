@@ -86,7 +86,7 @@ after days asleep and skipping are the rules every daily job has.
   hadn't filled in by the morning is tried again the same day. It has `catch_up = false`: it runs for
   today only, because after days asleep the morning run has already covered the missed days. The
   `afternoon_parse` job follows it and loads what it brought in.
-- **The update step is `swish features update {date} --stage 2`**, step 4, which waits for the parse
+- **The update step is `swish features update {date} --stage 3`**, step 4, which waits for the parse
   step: the working copy, and from it the day's features and the week's fits, which the day's runs read
   back. The check step waits for it. A game it can't build ends it with an error, so its lane tries
   again, and a run made before it has finished says in its record that its features were out of
