@@ -105,6 +105,12 @@ def percent(chance: float | None) -> str:
     return "" if chance is None else f"{100 * chance:.1f}%"
 
 
+def small_percent(chance: float | None) -> str:
+    """The same for a chance that may be very small, which has two decimals below one in a hundred, such as
+    ``0.13%``."""
+    return f"{100 * chance:.2f}%" if chance is not None and 0 < chance < 0.01 else percent(chance)
+
+
 def gain(value: float | None) -> str:
     """What a bet is expected to earn on one unit staked, such as ``+4.2%``, or how far apart two chances
     are."""

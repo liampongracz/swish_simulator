@@ -5,6 +5,7 @@ out: every chance, edge and expected profit is the one the pricer stored.
 """
 
 from collections.abc import Iterable, Sequence
+from typing import Protocol
 
 from swish.common import Settings
 from swish.ui import format
@@ -34,6 +35,23 @@ _SUMS = {
     "rebounds_assists": "reb+ast",
     "blocks_steals": "blk+stl",
 }
+
+
+class Named(Protocol):
+    """What it takes to name one side of a market: a stored bet has it, and so has a leg of a parlay."""
+
+    @property
+    def home(self) -> str: ...
+    @property
+    def away(self) -> str: ...
+    @property
+    def stat_name(self) -> str | None: ...
+    @property
+    def player(self) -> str | None: ...
+    @property
+    def outcome(self) -> str: ...
+    @property
+    def line(self) -> float | None: ...
 
 
 def my_books(settings: Settings) -> tuple[str, ...]:
@@ -66,7 +84,7 @@ def best_at(bets: Iterable[PricedBet], posted: Posted, books: Sequence[str]) -> 
     return [bet for bet in bets if not books or best_book(bet, posted, books) is not None]
 
 
-def side(bet: PricedBet, line: float | None) -> str:
+def side(bet: Named, line: float | None) -> str:
     """The side of a bet at a line: ``over 26.5``, ``NYK -4.5``, ``NYK to win`` or ``yes``."""
     if bet.outcome in ("home", "away"):
         team = bet.home if bet.outcome == "home" else bet.away
@@ -74,7 +92,7 @@ def side(bet: PricedBet, line: float | None) -> str:
     return bet.outcome if line is None else f"{bet.outcome} {format.line(line)}"
 
 
-def name(bet: PricedBet) -> str:
+def name(bet: Named) -> str:
     """A bet in full at the market's line: ``Jayson Tatum over 26.5 points``, ``NYK -4.5`` or
     ``Over 221.5 total points``."""
     said = side(bet, bet.line)

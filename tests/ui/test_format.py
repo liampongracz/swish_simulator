@@ -32,6 +32,9 @@ def test_a_length_of_time_is_in_the_unit_that_reads_best(seconds: float, words: 
 
 def test_chances_lines_and_prices() -> None:
     assert (format.percent(0.54321), format.percent(None)) == ("54.3%", "")
+    assert [format.small_percent(chance) for chance in (0.54321, 0.01, 0.00128, 0.0, None)] == [
+        "54.3%", "1.0%", "0.13%", "0.0%", "",
+    ]  # fmt: skip
     assert [format.line(value) for value in (27.5, 27.7, 28, None)] == ["27.5", "27.5", "28.0", ""]
     assert [format.line(value, signed=True) for value in (-3.5, 3.4, 0.1, -0.2)] == [
         "-3.5",
