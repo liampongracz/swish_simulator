@@ -17,6 +17,7 @@ from swish.overrides import (
     MODEL_TYPES,
     OverrideError,
     OverrideInput,
+    SavedOverride,
     ask_what_if,
     check_entry,
     drop_drafts,
@@ -224,6 +225,16 @@ def _wait(one: WhatIf) -> None:
 # What it came to.
 
 
+def _compared(view: GameView, one: WhatIf) -> GameRun | None:
+    """The run of a request that has figures to compare: its first look, or the whole of it. None before
+    either, and for one that failed its checks."""
+    run = next((each for each in view.runs if each.run_id == one.run_id), None)
+    if run is None or not run.checks_passed:
+        return None
+    # A whole run whose prices failed theirs passed its own, and its request says that it failed.
+    return run if run.is_first_look or one.status != run_queue.FAILED else None
+
+
 def _table(rows: Sequence[dict[str, str]]) -> None:
     st.table(pd.DataFrame(rows), hide_index=True, border="horizontal")
 
@@ -310,8 +321,11 @@ def _several(view: GameView, kept: Sequence[WhatIf]) -> None:
     """The what-if runs that are kept, side by side."""
     home, rows = view.header.home, []
     for one in kept:
-        found = one.run_id and chrome.ask(queries.what_if_comparison, one.run_id, one.base_run_id)
-        if not found:
+        run = _compared(view, one)
+        if run is None:
+            continue
+        found = chrome.ask(queries.what_if_comparison, run.run_id, one.base_run_id)
+        if found is None:
             continue
         moves = comparison.game_moves(found.base, found.tried, view.header.home_team_id)
         rows.append(
@@ -327,6 +341,20 @@ def _several(view: GameView, kept: Sequence[WhatIf]) -> None:
 
 
 # Saving and dropping.
+
+
+def _warnings_said(one: WhatIf, saved: Sequence[SavedOverride]) -> list[str]:
+    """What the user should know of the changes just saved, each thing once. One about a player names him,
+    since several are saved together."""
+    names = {draft.player_id: draft.player for draft in one.drafts}
+    said = [
+        warning.message
+        if warning.is_of_team or each.override.player_id is None
+        else f"{names[each.override.player_id]}: {warning.message}"
+        for each in saved
+        for warning in each.warnings
+    ]
+    return list(dict.fromkeys(said))
 
 
 def _save(one: WhatIf) -> None:
@@ -356,8 +384,8 @@ def _save(one: WhatIf) -> None:
         else "The next scored run has it: the game is too far off for a run now."
     )
     st.toast(f"Saved {format.count(len(saved), 'override')}. {run}", icon=":material/check:")
-    for warning in saved[-1].warnings:
-        st.toast(warning.message, icon=":material/info:")
+    for warning in _warnings_said(one, saved):
+        st.toast(warning, icon=":material/info:")
 
 
 def _drop(one: WhatIf) -> None:
@@ -404,16 +432,27 @@ def _shown(kept: Sequence[WhatIf]) -> WhatIf:
     return by_id[picked]
 
 
+def _ended_said(one: WhatIf, run: GameRun | None) -> str:
+    """Why a request has no whole run to show. ``run`` is what is shown of it all the same."""
+    if run is not None:
+        what = "The full run didn't finish."
+    elif one.run_id is not None:
+        what = "Its figures aren't shown."
+    else:
+        what = "It wasn't run."
+    return f"{what} {one.message or ''}".strip()
+
+
 def _result(view: GameView, one: WhatIf) -> None:
-    run = next((each for each in view.runs if each.run_id == one.run_id), None)
+    run = _compared(view, one)
     base = next((each for each in view.runs if each.run_id == one.base_run_id), None)
     with st.container(border=True):
         st.markdown(f"**What if: {changes_said(one)}**")
         if one.status in _OPEN:
             _wait(one)
         elif one.status != run_queue.DONE:
-            st.warning(f"It wasn't run. {one.message or ''}".strip(), icon=":material/error:")
-        if run is not None and run.checks_passed:
+            st.warning(_ended_said(one, run), icon=":material/error:")
+        if run is not None:
             if run.is_first_look:
                 st.badge(f"Preliminary: {run.n_sims:,} games", icon=":material/timelapse:", color="orange")
             against = "" if base is None else f" beside the run of {format.clock(base.run_at)}"

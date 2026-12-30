@@ -114,6 +114,23 @@ def test_saving_the_drafts_puts_them_in_force_from_that_moment_and_asks_for_one_
     assert waiting(paths) == [(GAME, "news", "override", "ui", LATER)]
 
 
+def test_each_draft_is_warned_of_as_things_stand_once_all_are_saved(paths: Paths) -> None:
+    save(paths, minutes(STAR, "minutes_cap", 20), enqueue_rerun=False)
+    # The target is over the cap there was, and the cap saved after it takes that one's place.
+    asked = try_out(paths, minutes(STAR, "minutes_target", 26), minutes(STAR, "minutes_cap", 28))
+    with visit(paths) as db:
+        target, cap = promote_drafts(db, asked.override_ids, LATER)
+    assert target.warnings == ()
+    [replaced] = cap.warnings
+    assert replaced.kind == "replaced" and "minutes cap of 20" in replaced.message
+    assert not replaced.is_of_team
+    # Where the two saved together don't agree, both say so in the same words.
+    asked = try_out(paths, minutes(GUARD, "minutes_target", 30), minutes(GUARD, "minutes_cap", 24))
+    with visit(paths) as db:
+        target, cap = promote_drafts(db, asked.override_ids, LATER)
+    assert [one.kind for one in target.warnings] == ["target_over_cap"] and target.warnings == cap.warnings
+
+
 def test_drafts_dropped_leave_nothing_in_force_and_ask_for_nothing(paths: Paths) -> None:
     asked = try_out(paths, out(), minutes(GUARD, "minutes_cap", 24))
     other = try_out(paths, out(value=0.5))

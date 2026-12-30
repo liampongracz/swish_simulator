@@ -37,6 +37,9 @@ page shows the two side by side. The code is in `swish.overrides.store`, `swish.
   games again. Playing them twice costs a fifth more time and keeps a run one thing: a folder, a row and its
   prices, written once.
 - **A first look that breaks is passed over.** The whole run is played all the same and says what is wrong.
+- **A first look stays where the whole run never came.** The page says that the full run didn't finish, above
+  the first look's figures. A run that failed its checks, or whose prices failed theirs, is compared with
+  nothing.
 - **It never has a shadow run and is never a projection.** `api.latest_runs`, the Slate, the Edges page,
   live scoring and the audit read live runs alone.
 - **Nobody is told of one that fails.** The person who asked sees it on the page, so the watch job leaves it
@@ -56,6 +59,7 @@ direct simulation with the change, and its first look to the first block of them
 - **Saving is saying it for real.** The page asks for the reason and the source then, since a draft has
   neither worth keeping. Each draft is saved as a new override that starts at that moment, in place of the
   one there was, and one news run is asked for. The drafts are withdrawn, and so they are when dropped.
+  What there is to know of each is said, as things stand once all of them are saved.
 - **Several can be kept** and are listed beside each other until each is saved or dropped. The runs stay in
   the run picker for a week, when the tidy step deletes them with the old drafts.
 - **A game that has tipped has no such section**, since nothing can be saved for it any more.

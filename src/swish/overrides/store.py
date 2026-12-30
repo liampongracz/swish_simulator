@@ -33,6 +33,7 @@ from swish.overrides.types import (
     InForceOverride,
     Override,
     OverrideInput,
+    OverrideWarning,
     SavedOverride,
     WithdrawnOverride,
 )
@@ -68,6 +69,14 @@ def _covered(
         return ()
     rows = db.execute(queries.GAMES_AHEAD, [now, override.expires_at, team_id, override.game_id])
     return tuple(CoveredGame(*row) for row in rows.fetchall())
+
+
+def _games_of(db: duckdb.DuckDBPyConnection, override: Override, now: datetime) -> tuple[CoveredGame, ...]:
+    """``_covered``, by the team its player is on now where it is of a player."""
+    team_id = override.team_id
+    if override.player_id is not None:
+        team_id = _team_of(db, override.player_id, now)
+    return _covered(db, override, team_id, now)
 
 
 def _ask_for_runs(
@@ -169,9 +178,21 @@ def _save(
     db.execute(queries.INSERT, [getattr(saved, name) for name in queries.COLUMNS])
     games = _covered(db, saved, team_id, now)
     requests = _ask_for_runs(db, saved, games, now, news_days) if enqueue_rerun else ()
-    near = [] if saved.is_draft else rules.looked_at(games, now, news_days)
-    standing = {game: for_game(db, game.game_id, now) for game in near}
-    return SavedOverride(saved, tuple(replaced), requests, rules.warnings_of(saved, replaced, standing))
+    warnings = () if saved.is_draft else _warnings(db, saved, replaced, games, now, news_days)
+    return SavedOverride(saved, tuple(replaced), requests, warnings)
+
+
+def _warnings(
+    db: duckdb.DuckDBPyConnection,
+    saved: Override,
+    replaced: Sequence[Override],
+    games: Sequence[CoveredGame],
+    now: datetime,
+    news_days: int,
+) -> tuple[OverrideWarning, ...]:
+    """What the user should know of a saved entry beside the overrides that stand now."""
+    near = rules.looked_at(games, now, news_days)
+    return rules.warnings_of(saved, replaced, {game: for_game(db, game.game_id, now) for game in near})
 
 
 def open_drafts(db: duckdb.DuckDBPyConnection, override_ids: Sequence[int]) -> list[Override]:
@@ -220,7 +241,8 @@ def promote_drafts(
     """Save a what-if run's drafts as overrides in force from ``now``, each in place of the one there was
     for the same player, game and type, and ask for a news run of each game they cover. The drafts are
     withdrawn. ``reason`` and ``source`` are what the user says of them where a draft was entered with
-    none of its own. All of it is kept or none of it.
+    none of its own. All of it is kept or none of it. Each one's warnings are of how things stand once all
+    of them are saved.
 
     Raises OverrideError where one was saved or dropped before, and where the game has tipped."""
     with transaction(db):
@@ -244,7 +266,14 @@ def promote_drafts(
             db.execute(queries.WITHDRAW, [now, draft.override_id])
             # The games' runs are asked for with the last of them, once for each game.
             saved.append(_save(db, entry, now, draft is drafts[-1], news_days))
-        return tuple(saved)
+        # A warning of one may no longer be true with the next in force, as of a target over a cap that
+        # is replaced too.
+        judged = []
+        for one in saved:
+            games = _games_of(db, one.override, now)
+            warnings = _warnings(db, one.override, one.replaced, games, now, news_days)
+            judged.append(replace(one, warnings=warnings))
+        return tuple(judged)
 
 
 def drop_drafts(db: duckdb.DuckDBPyConnection, override_ids: Sequence[int], now: datetime) -> int:
@@ -277,10 +306,7 @@ def withdraw_override(
         row = db.execute(queries.ONE, [override_id]).fetchone()
         assert row is not None
         withdrawn = Override(*row)
-        team_id = withdrawn.team_id
-        if withdrawn.player_id is not None:
-            team_id = _team_of(db, withdrawn.player_id, now)
-        games = _covered(db, withdrawn, team_id, now)
+        games = _games_of(db, withdrawn, now)
         requests = _ask_for_runs(db, withdrawn, games, now, news_days) if enqueue_rerun else ()
         return WithdrawnOverride(withdrawn, requests)
 
