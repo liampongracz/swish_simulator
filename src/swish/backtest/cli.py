@@ -5100,6 +5100,11 @@ def live_command(
             typer.echo(f"  {one.pairs:,} runs had an override, and are scored beside the same run without.")
         if one.unsettled:
             typer.echo(f"  {one.unsettled:,} games have no final score yet. They are scored again tomorrow.")
+        if one.unkept:
+            typer.echo(
+                f"  {one.unkept:,} runs no longer have their simulated games. How often their ranges held is "
+                "read from the stored percentiles, which is low for a statistic with few values."
+            )
     if audited.games:
         kinds = ", ".join(f"{audited.kinds[kind]:,} {kind}" for kind in (STRUCTURAL, SHOOTING))
         typer.echo(

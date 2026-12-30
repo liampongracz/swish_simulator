@@ -12,7 +12,7 @@ import pytest
 
 from swish.backtest.audit import PREFERRED
 from swish.backtest.bets import Around, summarize
-from swish.backtest.drift import Check, checks_of, update
+from swish.backtest.drift import COVERED_STATS, Check, checks_of, update
 from swish.backtest.live import score_day
 from swish.backtest.record import write_rows
 from swish.common import Paths
@@ -218,3 +218,10 @@ def test_the_figures_are_the_scorings_own(paths: Paths) -> None:
     mine = day.projections["stat"] == "minutes"
     apart = (day.projections["projected"] - day.projections["actual"])[mine]
     assert one(found.checks, "bias", "minutes").value == pytest.approx(float(apart.mean()))
+    # How far each result fell inside its range is taken as the scoring kept it, a part of one too.
+    for name, column in (("coverage_50", "inside_50"), ("coverage_80", "inside_80")):
+        for stat in COVERED_STATS:
+            kept = day.projections[column][day.projections["stat"] == stat]
+            assert one(found.checks, name, stat).value == pytest.approx(float(kept.mean()))
+    parts = day.projections["inside_80"]
+    assert ((parts > 0) & (parts < 1)).any()
