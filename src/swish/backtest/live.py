@@ -22,8 +22,10 @@ What was chosen is in docs/decisions/2026-12-20-closing-line-value.md.
   and in nothing else.
 - **The projections.** Each run's stored projection of every player who played, and of the game's
   margin and total, against what happened: the mean's miss and how often the middle 50 and 80
-  percent held it. The coverage is counted from the stored percentiles alone, which is rough for a
-  statistic that is nearly always 0, 1 or 2 (``_inside``).
+  percent held it. For that each result is placed among the simulated games kept in the run's folder,
+  as ``swish backtest simulator`` does it, so that a calibrated run reads 50 and 80 whatever the
+  statistic (``_pit_inside``). A run whose folder is gone is counted from its stored percentiles, which
+  reads low for a statistic with few values (``_inside``).
 - **With and without the overrides.** A scored run with an override in it has a shadow run, the same
   run made without it. The two are scored side by side (``swish.backtest.pairs``).
 
@@ -83,9 +85,13 @@ from swish.db import visit
 from swish.pricer import store
 from swish.pricer.compare import Edge
 from swish.pricer.consensus import ConsensusRow
+from swish.pricer.model import Model
 from swish.pricer.price import build_consensus, reference_snapshots, starters_unconfirmed
-from swish.pricer.stats import PLAYER_STATS
+from swish.pricer.stats import PLAYER_STATS, counted
 from swish.pricer.store import MarketData
+from swish.simulator.errors import SimulatorError
+from swish.simulator.files import read_simulations
+from swish.simulator.output import Simulations
 
 __all__ = ["HYPOTHESIS", "LIVE_ID", "LiveDay", "projection_scores", "score_day", "score_to_date"]
 
@@ -99,7 +105,8 @@ class LiveDay:
     """What scoring one day's live runs found. ``runs`` counts the runs scored by cutoff,
     ``missing`` the games with no run at a cutoff, ``unpriced`` the runs with no edge against the
     snapshots that decide their flags, and ``stale`` the runs whose inputs were out of date.
-    ``unsettled`` counts the games with no final score yet. ``table`` has the day's bets,
+    ``unsettled`` counts the games with no final score yet, and ``unkept`` the runs whose simulated
+    games are gone, so that their ranges are read from the percentiles. ``table`` has the day's bets,
     ``projections`` the rows of its projections set against what happened, and ``file`` where the
     bets were written, if there were any. ``pairs`` counts the runs with an override that have a
     shadow run beside them, ``shadow`` has the shadow runs' bets, and ``overridden`` what both runs
@@ -112,6 +119,7 @@ class LiveDay:
     unpriced: Counter[str] = field(default_factory=Counter)
     stale: int = 0
     unsettled: int = 0
+    unkept: int = 0
     table: Table | None = None
     projections: dict[str, np.ndarray] = field(default_factory=dict)
     file: Path | None = None
@@ -148,22 +156,64 @@ def _edge(row: Sequence) -> Edge:
 
 
 def _inside(actual: float, low: float | None, high: float | None) -> float:
-    """Whether a result fell inside a range: 1 inside it, 0 outside, a half on either end, and no
-    answer (NaN) for a range with no width.
+    """Whether a result fell inside a range between two stored percentiles: 1 inside it, 0 outside, a
+    half on either end, and no answer (NaN) for a range with no width.
 
-    Only the percentiles are stored, not the simulated games, so how much of the chance sits on a
-    range's end isn't known and an end is counted as half in. That is right on average for a count
-    with many values and wrong for one with few. Where 9 games in 10 have no block, the 10th, 25th,
-    75th and 90th percentiles are all 0: the range is the one point, a half would score a perfectly
-    calibrated 90 percent as 45, and so such a range isn't counted at all. A range one count wide,
-    as 0 to 1, is counted, and still reads low. So the coverage of blocks, steals, threes and
-    turnovers here is a rough guide, and a calibrated one needs the run's kept simulated games, as
-    ``swish backtest simulator`` places each result among them."""
+    This is for a run whose simulated games are gone. How much of the chance sits on a range's end
+    isn't known from the percentiles, and a half is right on average only for a count with many
+    values. Where a player has no assist in a third of his games, the 10th percentile is 0 and there is
+    nothing below it: his games without one should count as more than half in, and a calibrated 80
+    percent reads low. Where 9 games in 10 have no block, all four percentiles are 0 and a half would
+    score a calibrated 90 percent as 45, so such a range isn't counted at all."""
     if low is None or high is None or low == high:
         return np.nan
     if low < actual < high:
         return 1.0
     return 0.5 if actual in (low, high) else 0.0
+
+
+def _pit_inside(simulated: np.ndarray, actual: float, low_q: float, high_q: float) -> float:
+    """How much of a result's place among its simulated numbers is between two quantiles, from 0 to 1.
+
+    A result the simulated games also had has no one place among them but a stretch, as wide as the
+    share of them equal to it. ``swish.backtest.scoring.placed`` draws a point of the stretch at random.
+    This is the chance that the point is between the two, so it draws nothing and a day scored again
+    says the same. For a calibrated run it averages ``high_q - low_q`` whatever the statistic."""
+    below, level = float((simulated < actual).mean()), float((simulated == actual).mean())
+    if not level:
+        return 1.0 if low_q <= below < high_q else 0.0
+    return max(0.0, min(below + level, high_q) - max(below, low_q)) / level
+
+
+class _Simulated:
+    """A run's simulated numbers of each player, over the games he took the floor in, and of the game,
+    as its stored projections were summed up from them."""
+
+    def __init__(self, sims: Simulations) -> None:
+        self._model = Model(sims)
+        self._stats = {name: counted(sims, name) for name in PLAYER_STATS}
+
+    def game(self, stat: str) -> np.ndarray:
+        sims = self._model.sims
+        return sims.margin if stat == "margin" else sims.total
+
+    def player(self, player_id: int, stat: str) -> np.ndarray:
+        found, at = self._stats[stat], self._model.places.get(player_id)
+        if found is None or at is None:
+            return np.empty(0)
+        kept = self._model.played[:, *at] & found.known[:, *at]
+        numbers: np.ndarray = found.values[:, *at][kept]
+        return numbers
+
+
+def _simulated(paths: Paths, sims_path: str | None) -> _Simulated | None:
+    """The simulated games kept in a run's folder, or None where they are gone."""
+    if sims_path is None:
+        return None
+    try:
+        return _Simulated(read_simulations(store.sims_folder(paths, sims_path)))
+    except SimulatorError:
+        return None
 
 
 def _projection_rows(
@@ -173,29 +223,36 @@ def _projection_rows(
     players: Sequence[tuple],
     game: Sequence[tuple],
     results: Results,
+    simulated: _Simulated | None,
 ) -> list[tuple]:
     """One run's projections set against what happened: for each player who played and each
     statistic the box score has, and for the game's margin and total, the projected mean, the
-    result, and whether the result fell inside the middle 50 and the middle 80 percent.
-    ``players`` and ``game`` are the run's stored rows."""
+    result, and how far the result fell inside the middle 50 and the middle 80 percent. ``players`` and
+    ``game`` are the run's stored rows. The ranges are of its ``simulated`` games, and of the stored
+    percentiles without them."""
+
+    def row(entity: str, stat: str, projected: tuple, actual: float, numbers: np.ndarray | None) -> tuple:
+        mean, p10, p25, p75, p90 = projected
+        if numbers is None or not len(numbers):
+            half, most = _inside(actual, p25, p75), _inside(actual, p10, p90)
+        else:
+            half, most = _pit_inside(numbers, actual, 0.25, 0.75), _pit_inside(numbers, actual, 0.1, 0.9)
+        return (day, game_id, cutoff, entity, stat, float(mean), float(actual), half, most)
+
     rows: list[tuple] = []
-    for entity, stat, mean, p10, p25, p75, p90 in players:
+    for entity, stat, *projected in players:
         if stat not in PLAYER_STATS or not str(entity).lstrip("-").isdigit():
             continue
         actual = results.players.get(int(entity), {}).get(stat)
-        if actual is None or mean is None:
+        if actual is None or projected[0] is None:
             continue
-        rows.append(
-            (day, game_id, cutoff, str(entity), stat, float(mean), float(actual),
-             _inside(actual, p25, p75), _inside(actual, p10, p90))
-        )  # fmt: skip
+        numbers = None if simulated is None else simulated.player(int(entity), stat)
+        rows.append(row(str(entity), stat, tuple(projected), actual, numbers))
     real = {"margin": results.margin, "total": results.total}
-    for stat, mean, p10, p25, p75, p90 in game:
-        if stat in GAME_STATS and mean is not None:
-            rows.append(
-                (day, game_id, cutoff, "game", stat, float(mean), real[stat],
-                 _inside(real[stat], p25, p75), _inside(real[stat], p10, p90))
-            )  # fmt: skip
+    for stat, *projected in game:
+        if stat in GAME_STATS and projected[0] is not None:
+            numbers = None if simulated is None else simulated.game(stat)
+            rows.append(row("game", stat, tuple(projected), real[stat], numbers))
     return rows
 
 
@@ -259,8 +316,8 @@ def _read_closes_first(
 @dataclass(frozen=True)
 class _Run:
     """One live run as a day's scoring reads it: its stored edges against the snapshots that decide
-    its flags, each with whether its market was thin and one-sided, its stored projections, and the
-    shadow run beside it, if it has one."""
+    its flags, each with whether its market was thin and one-sided, its stored projections, where its
+    simulated games are kept, and the shadow run beside it, if it has one."""
 
     game_id: str
     label: str
@@ -273,6 +330,7 @@ class _Run:
     edges: list[tuple]
     players: list[tuple]
     game: list[tuple]
+    sims_path: str | None
     pair: pairs.Pair | None
 
 
@@ -325,6 +383,7 @@ def _read_day(
                     edges=db.execute(queries.STORED_EDGES, [run_id, decide]).fetchall(),
                     players=db.execute(queries.PLAYER_PROJECTIONS, [run_id]).fetchall() if scored_too else [],
                     game=db.execute(queries.GAME_PROJECTIONS, [run_id]).fetchall() if scored_too else [],
+                    sims_path=run.sims_path,
                     pair=None if stale else pairs.read_pair(db, run_id, decide, projections=scored_too),
                 )
             )
@@ -411,7 +470,11 @@ def score_day(
         bets.extend(mine)
         scored_day.unpriced[run.label] += not mine
         if results is not None and not run.stale:
-            projected.extend(_projection_rows(day, run.game_id, run.label, run.players, run.game, results))
+            simulated = _simulated(paths, run.sims_path)
+            scored_day.unkept += simulated is None
+            projected.extend(
+                _projection_rows(day, run.game_id, run.label, run.players, run.game, results, simulated)
+            )
         if run.pair is not None:
             scored_day.pairs += 1
             without.extend(bets_of(run, run.pair.edges))

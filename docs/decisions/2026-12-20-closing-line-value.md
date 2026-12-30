@@ -325,15 +325,16 @@ confirmation test **passed**.
   Scheduler tab says.
 - **The projections are scored too**: each stored projection of a player who played, and of the
   margin and total, by the mean's miss, its bias, and how often the middle 50 and 80 percent held
-  the result, a result on a range's end counted as half inside.
-- **That coverage is rough for the statistics with few values, and reads low** (after review). Only
-  the percentiles are stored, so how much of the chance sits on a range's end isn't known. Where 9
-  games in 10 have no block, every stored percentile is 0 and a half for the end would score a
-  perfectly calibrated 90 percent as 45. A range with no width is therefore not counted. A range
-  one count wide still is, and still reads low. Coverage near 50 on blocks, steals, threes and
-  turnovers is this, not a miscalibrated model. `swish backtest simulator` places each result among
-  the simulated games themselves and is the calibrated measure; doing the same for live runs from
-  their kept games is still to do.
+  the result.
+- **Each result is placed among the run's kept simulated games** (since 2026-12-30), as
+  `swish backtest simulator` does it, so that a calibrated run reads 50 and 80 percent whatever the
+  statistic ([the drift alarm](2026-12-30-the-residual-audit-and-the-drift-alarm.md) has why and how).
+- **A run whose simulated games are gone is read from its stored percentiles**, as every run was at
+  first, with a result on a range's end counted as half inside. That is rough for the statistics with
+  few values, and reads low (after review). How much of the chance sits on a range's end isn't known
+  from the percentiles. Where 9 games in 10 have no block, every stored percentile is 0 and a half for
+  the end would score a perfectly calibrated 90 percent as 45. A range with no width is therefore not
+  counted. A range one count wide still is, and still reads low.
 - **A day with projections and no bet still counts.** Every day so far is joined from the days that
   have a row of their own, read from their files by name, and a day scored again with no bets or no
   projections left loses that file (after review: such a day's projections were dropped, and an old

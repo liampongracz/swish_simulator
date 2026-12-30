@@ -219,8 +219,7 @@ def projections_scorecard(page: PerformancePage) -> None:
     st.table(pd.DataFrame(rows), hide_index=True, border="horizontal")
     st.caption(
         "Bias is above zero where the projections ran high. The middle ranges should hold 50% and 80% of the "
-        "results. Those of the statistics that are nearly always 0, 1 or 2 read low, since only the "
-        "percentiles are stored."
+        "results."
     )
 
 

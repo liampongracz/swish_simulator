@@ -1,6 +1,7 @@
 """The live runs scored the next morning against the close and against what happened."""
 
 import json
+import shutil
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
@@ -26,6 +27,7 @@ from swish.backtest.record import (
     relative,
     write_rows,
 )
+from swish.backtest.scoring import in_middle, placed
 from swish.common import Paths, Settings
 from swish.common.settings import load_settings
 from swish.db import read_copy, visit
@@ -363,13 +365,104 @@ def test_the_bets_of_days_before_the_rule_are_left_out_of_every_day_as_one(paths
     ]
 
 
-def test_a_range_with_no_width_isnt_counted_and_an_end_is_half_in() -> None:
+def test_a_range_of_percentiles_counts_an_end_as_half_in_and_no_width_as_no_answer() -> None:
     # Nine games in ten without a block: every stored percentile is 0, and the range is a point.
     assert np.isnan(live._inside(0.0, 0.0, 0.0)) and np.isnan(live._inside(1.0, 0.0, 0.0))
     assert np.isnan(live._inside(3.0, None, 4.0))
     assert live._inside(1.0, 0.0, 2.0) == 1.0
     assert live._inside(0.0, 0.0, 2.0) == 0.5 and live._inside(2.0, 0.0, 2.0) == 0.5
     assert live._inside(3.0, 0.0, 2.0) == 0.0
+
+
+# The simulated games of a statistic, a hundred of each: how many have 0 of it, 1, 2 and so on.
+COUNTS = {
+    "assists of a reserve": (40, 30, 17, 8, 3, 2),
+    "blocks": (95, 4, 1),
+    "one number": (100,),
+    "points of a starter": (0, 1, 2, 4, 7, 11, 15, 17, 15, 11, 8, 5, 3, 1),
+}
+
+
+@pytest.mark.parametrize("counts", COUNTS.values(), ids=COUNTS)
+def test_a_calibrated_run_holds_half_and_four_fifths_whatever_the_statistic(counts: tuple[int, ...]) -> None:
+    simulated = np.repeat(np.arange(len(counts)), counts)
+    assert len(simulated) == 100
+    # What happens is as likely as the simulated games have it.
+    for low, high in ((0.25, 0.75), (0.1, 0.9)):
+        held = [live._pit_inside(simulated, float(real), low, high) for real in simulated]
+        assert np.mean(held) == pytest.approx(high - low)
+
+
+def test_the_percentiles_alone_read_a_calibrated_small_count_low() -> None:
+    simulated = np.repeat(np.arange(6), COUNTS["assists of a reserve"])
+    p10, p90 = np.percentile(simulated, (10, 90))
+    held = np.mean([live._inside(float(real), p10, p90) for real in simulated])
+    # Past what the drift alarm fails at, with nothing wrong with the run.
+    assert p10 == 0 and held == pytest.approx(0.71)
+
+
+@pytest.mark.parametrize("counts", COUNTS.values(), ids=COUNTS)
+def test_a_results_place_is_what_drawing_one_comes_to_on_average(counts: tuple[int, ...]) -> None:
+    simulated = np.repeat(np.arange(len(counts)), counts)
+    draws = (np.arange(2000) + 0.5) / 2000
+    # The last two are above every simulated number, and between two of them.
+    for real in (*range(len(counts)), len(counts) + 3, 0.5):
+        inside = np.array([in_middle(placed(float(real), simulated, uniform)) for uniform in draws])
+        half, most = inside.mean(axis=0)
+        assert live._pit_inside(simulated, float(real), 0.25, 0.75) == pytest.approx(half, abs=1e-3)
+        assert live._pit_inside(simulated, float(real), 0.1, 0.9) == pytest.approx(most, abs=1e-3)
+
+
+def test_a_days_results_are_placed_among_the_runs_kept_games(paths: Paths) -> None:
+    sims = played(400)
+    run_id = live_game(paths, sims)
+    day = score_day(paths, DAY, CONFIG, Around([]), NOW)
+    held = {
+        (entity, stat): (half, most)
+        for entity, stat, half, most in zip(
+            *(day.projections[name] for name in ("entity", "stat", "inside_50", "inside_80")), strict=True
+        )
+    }
+    team, place = Model(sims).places[HOME_PLAYERS[0]]
+    on_the_floor = sims.stat("seconds")[:, team, place] > 0
+
+    def among(numbers: np.ndarray, actual: float) -> tuple[float, float]:
+        return (
+            live._pit_inside(numbers, actual, 0.25, 0.75),
+            live._pit_inside(numbers, actual, 0.1, 0.9),
+        )
+
+    # He had 20 points, 5 assists and a block, and the home team won by 10 with 210 points in all.
+    player = str(HOME_PLAYERS[0])
+    for stat, column, actual in (("points", "points", 20.0), ("assists", "ast", 5.0), ("blocks", "blk", 1.0)):
+        assert held[player, stat] == among(sims.stat(column)[on_the_floor, team, place], actual)
+    assert held["game", "margin"] == among(sims.margin, 10.0)
+    assert held["game", "total"] == among(sims.total, 210.0)
+    # Every result has a place, a statistic whose percentiles are all 0 too.
+    assert day.unkept == 0 and not any(np.isnan(one).any() for one in held.values())
+
+    # With the run's folder gone, or its path, the ranges are read from the stored percentiles.
+    [(p10, p25, p75, p90)] = stored(
+        paths,
+        "SELECT p10, p25, p75, p90 FROM output.projections WHERE run_id = ? AND entity_id = ? "
+        "AND stat_name = 'points' AND period = 'full_game'",
+        run_id, player,
+    )  # fmt: skip
+    shutil.rmtree(paths.run_folder(GAME_ID, run_id))
+    for forget in (False, True):
+        if forget:
+            with visit(paths) as db:
+                db.execute("UPDATE output.projection_runs SET sims_path = NULL")
+        again = score_day(paths, DAY, CONFIG, Around([]), NOW)
+        mine = (again.projections["entity"] == player) & (again.projections["stat"] == "points")
+        assert again.unkept == 1
+        assert again.projections["inside_50"][mine] == [live._inside(20.0, p25, p75)]
+        assert again.projections["inside_80"][mine] == [live._inside(20.0, p10, p90)]
+        # The rest of the row is the same.
+        for name in ("entity", "stat", "projected", "actual"):
+            assert np.array_equal(again.projections[name], day.projections[name])
+    shown = run("backtest", "live", "2025-11-21", "--days", "1")
+    assert "  1 runs no longer have their simulated games." in shown
 
 
 def test_the_morning_command_scores_the_last_days_and_every_day_so_far(

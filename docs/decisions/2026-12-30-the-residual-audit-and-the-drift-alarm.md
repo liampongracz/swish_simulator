@@ -59,10 +59,42 @@ worked out once.
   The first weeks of a season would otherwise open with an alarm.
 - **It is an item of the health summary**, `drift`. It warns too when the file is three days old, since
   then the scoring has stopped.
-- **The points' coverage is read as the others are.** Points, rebounds and assists are whole numbers, and
-  a range of few values holds more than its share. Five points off leaves room for that, but a season's
-  results have to show it does. If a check warns for that alone, its target should become what
-  development had.
+- **Every statistic's coverage has the same target**, which holds since each result is placed among the
+  simulated games, below.
+
+## Placing a result among the simulated games
+
+The first morning the alarm ran, it failed on the assists: the middle 80% held 72.1% of 1,748 results from
+December 19 to 29. Nothing was wrong with the model. Liam's plan has the finding and the fix, in section 7.
+
+- **What went wrong.** The scoring had only each run's stored percentiles, and counted a result on the end
+  of a range as half inside. In two of three player-games the 10th percentile of the assists is 0, and
+  there is nothing below 0, so a night without an assist should count as more than half in. A calibrated
+  run reads about 72 to 74% that way. The first version of this note left five points of room for whole
+  numbers, and had the error on the wrong side: it expected them to read high.
+- **What is done now.** `swish backtest live` reads the simulated games kept in the run's folder. A result
+  has a stretch among them, from the share of games below it to the share at or below it, and what counts
+  is how much of the stretch is between the 25th and 75th percentiles, or the 10th and 90th. That is what
+  `swish backtest simulator` comes to on average, which draws a point of the stretch at random. Nothing is
+  drawn here, so a day scored again says the same. For a calibrated run it averages 50 and 80 percent
+  exactly, whatever the statistic, one that is nearly always 0 too.
+- **The live runs are calibrated by it.** On those same 80 games, as the plan has them:
+
+  | | Middle 50% | Middle 80% | Middle 80% by the percentiles |
+  | --- | --- | --- | --- |
+  | Minutes | 51.4% | 80.0% | 79.9% |
+  | Points | 50.6% | 80.2% | 78.6% |
+  | Rebounds | 51.4% | 81.8% | 78.9% |
+  | Assists | 49.1% | 78.3% | 72.1% |
+
+- **The percentiles stay as the fallback**, for a run whose folder is gone, and the command says how many
+  runs that was. The tidy job deletes what-if and news runs and never the run of a cutoff, so it should
+  be none.
+- **The files of the days scored before keep the old figures** until they are scored again:
+  `swish backtest live live --days 14` on 2026-12-30 reaches back past the first of them.
+
+The same morning's warning, that the totals ran 5.68 points high, is no such artifact. The plan tracks it,
+and nothing is changed for it here.
 
 ## The overrides by type and source
 
