@@ -136,6 +136,11 @@ class OverrideWarning:
     kind: str
     message: str
 
+    @property
+    def is_of_team(self) -> bool:
+        """Whether it is about a team's entries taken together, and not about the one that was saved."""
+        return self.kind in ("team_minutes", "team_starters")
+
 
 @dataclass(frozen=True)
 class InForceOverride:

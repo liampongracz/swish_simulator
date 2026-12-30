@@ -71,7 +71,14 @@ OF_A_WHAT_IF: dict[Callable[..., Any], tuple[Any, ...]] = {
     queries.what_if_standing: (5,),
     queries.what_if_comparison: ("what-if-5", game_day.NEWS_RUN),
 }
-QUERIES = {**OF_HEALTH, **OF_A_GAME_DAY, **OF_THE_DAYS_BEFORE, **OF_A_WHAT_IF}
+A_LEG = queries.LegKey(game_day.TONIGHT, "h2h", None, "home", None)
+OF_A_PARLAY: dict[Callable[..., Any], tuple[Any, ...]] = {
+    queries.parlay_games: (DAY,),
+    queries.priced_sides: (game_day.NEWS_RUN,),
+    queries.parlay_legs: (DAY, (A_LEG,)),
+    queries.parlay_page: (DAY, NOW, game_day.TONIGHT, (A_LEG,)),
+}
+QUERIES = {**OF_HEALTH, **OF_A_GAME_DAY, **OF_THE_DAYS_BEFORE, **OF_A_WHAT_IF, **OF_A_PARLAY}
 
 
 @contextmanager

@@ -11,10 +11,12 @@ from streamlit.testing.v1 import AppTest
 
 from swish.common import Paths
 from swish.db import DatabaseBusyError, visit
+from swish.overrides import save_override
 from swish.ui import comparison, data, queries
 from swish.ui.comparison import Figure
 from swish.ui.queries import PlayerLine, RunFigures, StatSummary
 from swish.ui.views import what_if
+from tests.pricer.helpers import HOME_PLAYERS
 from tests.ui.game_day import (
     AFTERNOON_RUN,
     CAPPED,
@@ -36,6 +38,8 @@ from tests.ui.helpers import NOW, beat, open_app, rows, shown, words
 from tests.ui.test_data import busy
 
 WAITING = "Waiting for the run lane, which starts every minute."
+# What stands over the figures of a comparison.
+COMPARED = ("**Players it moves the most**", "**Bets it judges otherwise**")
 
 
 def tonight(home: Path) -> Paths:
@@ -302,6 +306,42 @@ def test_saving_puts_the_changes_in_force_and_asks_for_a_run(home: Path) -> None
     assert any("What-if run" in one for one in app.selectbox(key="picked_run").options)
 
 
+def test_saving_says_what_is_to_be_known_of_every_change(home: Path) -> None:
+    paths = tonight(home)
+    with visit(paths) as db:
+        for older in (replace(RULED_OUT, value=0.5), replace(CAPPED, value=20)):
+            save_override(db, older, NOW - timedelta(minutes=2), enqueue_rerun=False)
+    over = replace(CAPPED, override_type="minutes_target", value=30)
+    answer(paths, try_out(paths, RULED_OUT, CAPPED, over))
+    app = opened()
+    app.text_input(key="try_reason").set_value("Seen in a walking boot")
+    press(app, "try_save")
+    place = "It takes the place of the {} entered before, which is withdrawn."
+    assert words(app.toast) == [
+        "Saved 3 overrides. A run was asked for, and starts within a minute.",
+        f"Karl-Anthony Towns: {place.format('availability of 0.5')}",
+        f"Jalen Brunson: {place.format('minutes cap of 20')}",
+        # The cap and the target both say this, and it is said once.
+        "Jalen Brunson: The minutes target of 30 is above the same player's cap of 28 in BOS @ NYK.",
+    ]
+
+
+def test_a_warning_of_the_whole_team_names_nobody(home: Path) -> None:
+    paths = tonight(home)
+    targets = [
+        replace(CAPPED, override_type="minutes_target", player_id=player_id, value=48)
+        for player_id in HOME_PLAYERS[1:7]
+    ]
+    answer(paths, try_out(paths, *targets))
+    app = opened()
+    app.text_input(key="try_reason").set_value("A short bench")
+    press(app, "try_save")
+    # Said once, of all six, and not of the five there were before the last.
+    assert words(app.toast)[1:] == [
+        "The team's minutes targets add up to 288 in BOS @ NYK, and a game holds 240."
+    ]
+
+
 def test_dropping_leaves_nothing_in_force(home: Path) -> None:
     paths = tonight(home)
     try_out(paths)
@@ -317,6 +357,40 @@ def test_a_what_if_that_was_not_run_says_why(home: Path) -> None:
     app = opened()
     assert "It wasn't run. Its features couldn't be built: no roster." in words(app.warning)
     assert has(app, "try_drop")
+
+
+def test_a_first_look_whose_whole_run_broke_says_that_the_rest_is_missing(home: Path) -> None:
+    paths = tonight(home)
+    asked = try_out(paths)
+    answer(paths, asked, first_look=True)
+    set_standing(paths, asked, "failed", message="The run lane stopped twice while it ran.")
+    app = opened()
+    assert words(app.warning) == ["The full run didn't finish. The run lane stopped twice while it ran."]
+    said = words(app.main.markdown)
+    assert any("Preliminary: 2,000 games" in one for one in said) and all(one in said for one in COMPARED)
+
+
+@pytest.mark.parametrize("of_the_run", [True, False], ids=["run checks", "pricing checks"])
+def test_a_what_if_that_failed_its_checks_is_compared_with_nothing(home: Path, of_the_run: bool) -> None:
+    """One whose prices failed theirs has a row that says the run passed, and no figures."""
+    paths = tonight(home)
+    answer(paths, try_out(paths))
+    answer(paths, try_out(paths, CAPPED))
+    asked = try_out(paths, CAPPED, RULED_OUT)
+    broken = answer(paths, asked)
+    if of_the_run:
+        with visit(paths) as db:
+            db.execute(
+                "UPDATE output.projection_runs SET checks_passed = false WHERE run_id = ?", [broken.run_id]
+            )
+    set_standing(paths, asked, "failed", message="Run x fails the checks: scoring")
+    app = opened()
+    assert app.selectbox(key="try_shown").value == asked.request_id
+    assert words(app.warning) == ["Its figures aren't shown. Run x fails the checks: scoring"]
+    assert not any(one in words(app.main.markdown) for one in COMPARED)
+    assert [row["What if"] for row in rows(app.table, "What if")] == [
+        "Jalen Brunson at most 28 min", "Karl-Anthony Towns out",
+    ]  # fmt: skip
 
 
 def test_several_what_ifs_are_kept_side_by_side(home: Path) -> None:

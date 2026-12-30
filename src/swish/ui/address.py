@@ -2,12 +2,18 @@
 
 A page can be bookmarked and linked to because what it shows is in the address: the game, the run, the
 player and the statistic, such as ``/game?date=2026-12-21&game=0022600401&player=1628369&stat=points``.
-The day is the date picker's, in ``swish.ui.chrome``.
+The Parlay page has a ``leg`` for each of its legs. The day is the date picker's, in ``swish.ui.chrome``.
 """
+
+import math
+from collections.abc import Iterable
 
 import streamlit as st
 
+from swish.ui.queries import LegKey
+
 DAY, GAME, RUN, PLAYER, STAT = "date", "game", "run", "player", "stat"
+LEG = "leg"
 BACKTEST = "backtest"
 GAME_PAGE, EDGES_PAGE, OVERRIDES_PAGE = "views/game.py", "views/edges.py", "views/overrides.py"
 PERFORMANCE_PAGE, AUDIT_PAGE = "views/performance.py", "views/audit.py"
@@ -28,8 +34,46 @@ def write(**values: str | None) -> None:
 
 
 def leave_game() -> None:
-    """Take the game and what is shown of it out of the address. Another day has other games."""
-    write(**dict.fromkeys((GAME, RUN, PLAYER)))
+    """Take the game, what is shown of it and the legs of a parlay out of the address. Another day has other
+    games."""
+    write(**dict.fromkeys((GAME, RUN, PLAYER, LEG)))
+
+
+def leg_text(leg: LegKey) -> str:
+    """A leg of a parlay as the address has it: ``0022600401:player_points:1628369:over:26.5``. A part it
+    hasn't is left empty."""
+    line = "" if leg.line is None else f"{leg.line:g}"
+    return f"{leg.game_id}:{leg.market_key}:{leg.player_id or ''}:{leg.outcome}:{line}"
+
+
+def _leg(text: str) -> LegKey | None:
+    """A leg out of the address, or None for something that isn't one."""
+    parts = text.split(":")
+    if len(parts) != 5 or not (parts[0] and parts[1] and parts[3]):
+        return None
+    game_id, market_key, player, outcome, line = parts
+    try:
+        found = LegKey(game_id, market_key, int(player) if player else None, outcome, float(line or 0))
+    except ValueError:
+        return None
+    if found.line is None or not math.isfinite(found.line):
+        return None
+    return found if line else found._replace(line=None)
+
+
+def read_legs() -> list[LegKey]:
+    """The legs of the parlay in the address, each once."""
+    found = (_leg(text) for text in st.query_params.get_all(LEG))
+    return list(dict.fromkeys(leg for leg in found if leg is not None))
+
+
+def write_legs(legs: Iterable[LegKey]) -> None:
+    """Put the legs of the parlay in the address, in place of those there."""
+    said = [leg_text(leg) for leg in legs]
+    if not said:
+        st.query_params.pop(LEG, None)
+    elif st.query_params.get_all(LEG) != said:
+        st.query_params[LEG] = said
 
 
 def of_override(game_id: str, player_id: int | None = None) -> dict[str, str]:

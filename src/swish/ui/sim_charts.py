@@ -88,14 +88,15 @@ def _columns_of(there: Iterable[str], stat_name: str) -> list[str] | None:
     return found
 
 
-def _file(sims_folder: str | Path | None, name: str) -> Path | None:
+def run_file(sims_folder: str | Path | None, name: str) -> Path | None:
     """One of a run's files, or None where it isn't there."""
     if sims_folder is None or not (file := Path(sims_folder) / name).is_file():
         return None
     return file
 
 
-def _read(statement: str, file: Path, *values: float) -> dict[str, np.ndarray]:
+def read_rows(statement: str, file: Path, *values: float) -> dict[str, np.ndarray]:
+    """What a statement of ``queries`` gives of one of a run's files, by column."""
     with duckdb.connect() as scratch:
         found: dict[str, np.ndarray] = scratch.execute(statement, [str(file), *values]).fetchnumpy()
     return found
@@ -107,12 +108,14 @@ def read_player_distribution(
     """One statistic of one player in each simulated game he took the floor in, which are the games his
     projection and his props are counted over. None where the files are gone, or the run has no such
     statistic of his."""
-    file = _file(sims_folder, PLAYERS_FILE)
-    found = None if file is None else _counted(_read(queries.SIMULATED_LINES, file, player_id), stat_name)
+    file = run_file(sims_folder, PLAYERS_FILE)
+    found = (
+        None if file is None else statistic(read_rows(queries.SIMULATED_LINES, file, player_id), stat_name)
+    )
     return None if found is None or not found[1].any() else found[0][found[1]]
 
 
-def _counted(lines: Mapping[str, np.ndarray], stat_name: str) -> tuple[np.ndarray, np.ndarray] | None:
+def statistic(lines: Mapping[str, np.ndarray], stat_name: str) -> tuple[np.ndarray, np.ndarray] | None:
     """One statistic of a player in each game he took the floor in, and which of those games have it. None
     where the run hasn't the statistic."""
     if stat_name == MINUTES:
@@ -149,11 +152,11 @@ def read_bimodal_split(
     may not play tonight, and the player's average differs between the two by more than the pricer's
     threshold. A statistic has one exactly where the pricer stored it as having two cases, which
     tests/ui/test_sim_charts.py holds the two to. None are found where the files are gone."""
-    file = _file(sims_folder, PLAYERS_FILE)
+    file = run_file(sims_folder, PLAYERS_FILE)
     if file is None:
         return []
-    lines = _read(queries.SIMULATED_LINES, file, player_id)
-    counted = _counted(lines, stat_name)
+    lines = read_rows(queries.SIMULATED_LINES, file, player_id)
+    counted = statistic(lines, stat_name)
     if counted is None or not counted[1].any():
         return []
     drawn = counted[1]
@@ -166,7 +169,7 @@ def read_bimodal_split(
     if spread <= 0:
         return []
     settings = pricer_settings
-    others = _read(
+    others = read_rows(
         queries.SIMULATED_TEAMMATES, file, player_id, settings.uncertain_from, settings.uncertain_to
     )
     found = []
@@ -188,14 +191,14 @@ def read_bimodal_split(
 def read_on_floor(sims_folder: str | Path | None) -> pd.DataFrame | None:
     """Each player's share of the simulated games on the floor at each half minute of regulation, by team
     (0 is the home team), player and step. None where the run has no such file."""
-    file = _file(sims_folder, ON_FLOOR_FILE)
-    return None if file is None else pd.DataFrame(_read(queries.SIMULATED_FLOOR, file, FLOOR_STEPS))
+    file = run_file(sims_folder, ON_FLOOR_FILE)
+    return None if file is None else pd.DataFrame(read_rows(queries.SIMULATED_FLOOR, file, FLOOR_STEPS))
 
 
 def read_adjustments(sims_folder: str | Path | None) -> dict[str, Any] | None:
     """What moved each projection of a run, as ``swish.simulator.adjustments`` wrote it. None where the
     files are gone, the run was made before there was such a file, or the file isn't one this can read."""
-    file = _file(sims_folder, ADJUSTMENTS_FILE)
+    file = run_file(sims_folder, ADJUSTMENTS_FILE)
     if file is None:
         return None
     try:
@@ -208,10 +211,10 @@ def read_adjustments(sims_folder: str | Path | None) -> dict[str, Any] | None:
 def read_game_distribution(sims_folder: str | Path | None) -> tuple[np.ndarray, np.ndarray] | None:
     """The home team's margin and both teams' points in every simulated game, or None where the files are
     gone."""
-    file = _file(sims_folder, TEAMS_FILE)
+    file = run_file(sims_folder, TEAMS_FILE)
     if file is None:
         return None
-    scores = _read(queries.SIMULATED_SCORES, file)
+    scores = read_rows(queries.SIMULATED_SCORES, file)
     return scores["margin"], scores["total"]
 
 

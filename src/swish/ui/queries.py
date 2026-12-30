@@ -12,7 +12,7 @@ import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 import duckdb
 
@@ -2277,6 +2277,203 @@ def audited_day(db: duckdb.DuckDBPyConnection, day: date) -> AuditDay:
 def flagged_misses(db: duckdb.DuckDBPyConnection, day: date, now: datetime) -> list[FlaggedMiss]:
     """The misses flagged in a day's games, the largest first."""
     return [FlaggedMiss(*row) for row in db.execute(_FLAGGED_MISSES, [day, now]).fetchall()]
+
+
+# The Parlay page (build step U8).
+
+
+@dataclass(frozen=True)
+class ParlayGame:
+    """A game of the day and the run its legs are counted on: its newest that passed its checks."""
+
+    game_id: str
+    game: str
+    home: str
+    away: str
+    tip_at: datetime | None
+    status: str
+    # None before there is one.
+    run_id: str | None
+    run_at: datetime | None
+    cutoff_label: str | None
+    # The folder of its simulated games, below the data folder. None once they have been dropped.
+    sims_path: str | None
+
+
+class LegKey(NamedTuple):
+    """What a leg of a parlay is, whichever run it is counted on."""
+
+    game_id: str
+    market_key: str
+    player_id: int | None
+    # home, away, over, under, yes or no.
+    outcome: str
+    # From the side of the outcome's team for a spread, and None for a market without one.
+    line: float | None
+
+
+@dataclass(frozen=True)
+class ParlaySide:
+    """One side of one line of a game's market: what can be a leg, with the run's own chance of it."""
+
+    game_id: str
+    home: str
+    away: str
+    market_key: str
+    stat_name: str
+    settle_rule: str
+    player_id: int | None
+    player: str | None
+    outcome: str
+    line: float | None
+    # The run's win and push shares, and the simulated games they are over. None where the pricer stored no
+    # such line of the run.
+    model_prob: float | None
+    push_prob: float | None
+    n_games: int | None
+    # Whether the market's own line is this one, by the odds the run is read at.
+    is_market_line: bool
+
+    @property
+    def key(self) -> LegKey:
+        return LegKey(self.game_id, self.market_key, self.player_id, self.outcome, self.line)
+
+
+@dataclass(frozen=True)
+class ParlayPage:
+    """What the Parlay page shows, in one visit."""
+
+    games: list[ParlayGame]
+    # The game that is picked from, and every side its run was priced at. None where no game of the day has a
+    # run with its simulated games.
+    picked: ParlayGame | None
+    sides: list[ParlaySide]
+    # The legs chosen, in their order, but for any that is of no game of the day or of no market.
+    legs: list[ParlaySide]
+
+
+_PARLAY_GAMES = f"""
+    WITH {_SHOWN_RUNS}
+    SELECT game.game_id, {_GAME}, home.abbreviation, away.abbreviation, game.tip_at, game.status,
+        shown.run_id, shown.run_at, shown.cutoff_label, shown.sims_path
+    FROM core.games AS game
+    {_TEAMS}
+    LEFT JOIN shown ON shown.game_id = game.game_id
+    WHERE game.game_date = $day
+    ORDER BY game.tip_at, game.game_id
+"""
+
+# The market's own line of each market that has one, from the odds the run is read at. An alternate market
+# has a ladder of lines, and none of them is its own.
+_MARKET_LINES = """
+    market_lines AS (
+        SELECT DISTINCT edges.run_id, edges.market_key, edges.player_id, edges.outcome, edges.line
+        FROM output.market_edges AS edges
+        JOIN priced USING (run_id, market_key, snapshot_id)
+        JOIN market.markets AS markets USING (market_key)
+        WHERE markets.collect_group <> 'props_alternate'
+    )
+"""
+
+
+def _side_of(named: str) -> str:
+    """The columns of a ParlaySide, where ``named`` has the market, the player, the side and the line."""
+    return f"""
+        game.game_id, home.abbreviation, away.abbreviation, {named}.market_key, markets.stat_name,
+        markets.settle_rule, {named}.player_id,
+        CASE WHEN {named}.player_id IS NOT NULL
+            THEN coalesce(players.full_name, 'Player ' || {named}.player_id) END,
+        {named}.outcome, {named}.line, stored.model_prob, stored.push_prob, stored.n_games,
+        market_lines.run_id IS NOT NULL
+    """
+
+
+# A market's own lines come before its alternate ones, and the players with the most minutes first.
+_PRICED_SIDES = f"""
+    WITH shown AS (SELECT CAST($run AS VARCHAR) AS run_id),
+    {_PRICED.strip()},
+    {_MARKET_LINES.strip()}
+    SELECT {_side_of("stored")}
+    FROM output.market_projections AS stored
+    JOIN output.projection_runs AS runs USING (run_id)
+    JOIN core.games AS game ON game.game_id = runs.game_id
+    {_TEAMS}
+    JOIN market.markets AS markets USING (market_key)
+    LEFT JOIN ref.players AS players ON players.player_id = stored.player_id
+    LEFT JOIN output.projections AS minutes ON minutes.run_id = stored.run_id
+        AND minutes.entity_type = 'player' AND minutes.entity_id = CAST(stored.player_id AS VARCHAR)
+        AND minutes.stat_name = 'minutes' AND minutes.period = 'full_game'
+    LEFT JOIN market_lines ON market_lines.market_key = stored.market_key
+        AND market_lines.player_id IS NOT DISTINCT FROM stored.player_id
+        AND market_lines.outcome = stored.outcome AND market_lines.line IS NOT DISTINCT FROM stored.line
+    WHERE stored.run_id = $run
+    ORDER BY stored.player_id IS NOT NULL, minutes.mean DESC NULLS LAST, stored.player_id,
+        markets.collect_group DESC, stored.market_key, stored.line,
+        CASE WHEN stored.outcome IN ('home', 'over', 'yes') THEN 0 ELSE 1 END
+"""
+
+# The legs come as a list for each of their parts. A leg of a market nothing is priced on is left out.
+_LEGS = f"""
+    WITH {_SHOWN_RUNS},
+    legs AS (
+        SELECT unnest($games) AS game_id, unnest($markets) AS market_key, unnest($players) AS player_id,
+            unnest($outcomes) AS outcome, unnest($lines) AS line, unnest(range(len($games))) AS place
+    ),
+    {_MARKET_LINES.strip()}
+    SELECT {_side_of("legs")}
+    FROM legs
+    JOIN core.games AS game ON game.game_id = legs.game_id AND game.game_date = $day
+    {_TEAMS}
+    JOIN market.markets AS markets ON markets.market_key = legs.market_key
+        AND markets.collect_group <> 'props_first'
+        AND (markets.scope = 'player') = (legs.player_id IS NOT NULL)
+    LEFT JOIN ref.players AS players ON players.player_id = legs.player_id
+    LEFT JOIN shown ON shown.game_id = legs.game_id
+    LEFT JOIN output.market_projections AS stored ON stored.run_id = shown.run_id
+        AND stored.market_key = legs.market_key AND stored.outcome = legs.outcome
+        AND stored.player_id IS NOT DISTINCT FROM legs.player_id
+        AND stored.line IS NOT DISTINCT FROM legs.line
+    LEFT JOIN market_lines ON market_lines.run_id = shown.run_id
+        AND market_lines.market_key = legs.market_key AND market_lines.outcome = legs.outcome
+        AND market_lines.player_id IS NOT DISTINCT FROM legs.player_id
+        AND market_lines.line IS NOT DISTINCT FROM legs.line
+    ORDER BY legs.place
+"""
+
+
+def parlay_games(db: duckdb.DuckDBPyConnection, day: date) -> list[ParlayGame]:
+    """A day's games, the first to tip first, each with the run its legs are counted on."""
+    return [ParlayGame(*row) for row in db.execute(_PARLAY_GAMES, {"day": day, "label": None}).fetchall()]
+
+
+def priced_sides(db: duckdb.DuckDBPyConnection, run_id: str) -> list[ParlaySide]:
+    """Every side of every line a run was priced at: the game's first, and then each player's."""
+    return [ParlaySide(*row) for row in db.execute(_PRICED_SIDES, {"run": run_id}).fetchall()]
+
+
+def parlay_legs(db: duckdb.DuckDBPyConnection, day: date, legs: Sequence[LegKey]) -> list[ParlaySide]:
+    """The legs chosen, in their order, as each game's run has them. A leg of another day's game or of no
+    market there is is left out."""
+    if not legs:
+        return []
+    parts = zip(("games", "markets", "players", "outcomes", "lines"), zip(*legs, strict=True), strict=True)
+    asked = {"day": day, "label": None} | {name: list(values) for name, values in parts}
+    return [ParlaySide(*row) for row in db.execute(_LEGS, asked).fetchall()]
+
+
+def parlay_page(
+    db: duckdb.DuckDBPyConnection, day: date, now: datetime, game_id: str | None, legs: Sequence[LegKey]
+) -> ParlayPage:
+    """Everything the Parlay page reads, in one visit: the day's games, what can be picked of one of them and
+    the legs chosen. With no game asked for it is the first still to tip that can be picked from, or the
+    first."""
+    games = parlay_games(db, day)
+    held = [game for game in games if game.run_id is not None and game.sims_path is not None]
+    asked = [game for game in held if game.game_id == game_id]
+    coming = [game for game in held if game.tip_at is None or game.tip_at > now]
+    picked = next(iter(asked or coming or held), None)
+    sides = [] if picked is None or picked.run_id is None else priced_sides(db, picked.run_id)
+    return ParlayPage(games, picked, sides, parlay_legs(db, day, legs))
 
 
 # The run files, read through a connection to no database (``swish.ui.sim_charts``).
