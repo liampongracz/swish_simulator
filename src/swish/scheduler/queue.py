@@ -97,6 +97,7 @@ __all__ = [
     "enqueue_scored",
     "expire_late_scored",
     "finish",
+    "note_run",
     "others_at_cutoff",
     "read",
     "read_summary",
@@ -181,7 +182,8 @@ def claim_next(
     waits. A news request's cutoff becomes this moment.
 
     A request of a game in ``besides`` is left waiting, and so is a news request of a game that tips
-    at ``news_before`` or later, where that is given."""
+    at ``news_before`` or later, where that is given. A what-if request waits for neither: somebody is
+    looking at the page, and it is compared with a run that was made before."""
     with transaction(db):
         found = _requests(db, queries.NEXT_REQUEST, [now, sorted(besides), news_before])
         if not found:
@@ -201,6 +203,12 @@ def others_at_cutoff(db: duckdb.DuckDBPyConnection, request: Request) -> list[st
         return []
     waiting = _requests(db, queries.WAITING_AT_CUTOFF, [request.cutoff_at, request.request_id])
     return [one.game_id for one in waiting]
+
+
+def note_run(db: duckdb.DuckDBPyConnection, request_id: int, run_id: str) -> None:
+    """Give a request that is still running the run its first look is in."""
+    with transaction(db):
+        db.execute(queries.NOTE_RUN, [run_id, request_id])
 
 
 def finish(

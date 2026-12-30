@@ -298,7 +298,7 @@ def test_a_simulator_that_breaks_fails_the_request_and_the_queue_moves_on(runtim
     assert failed is not None and failed.message == "It broke: ZeroDivisionError: division by zero"
 
 
-def test_a_what_if_request_fails_until_the_overrides_page_is_built(runtime: Runtime) -> None:
+def test_a_what_if_request_that_names_no_run_fails_and_says_so(runtime: Runtime) -> None:
     clock = FakeClock(at(10, 1))
     with visit(runtime.paths) as db:
         db.execute(
@@ -310,7 +310,7 @@ def test_a_what_if_request_fails_until_the_overrides_page_is_built(runtime: Runt
     assert done.failed == 1
     with visit(runtime.paths) as db:
         failed = queue.read(db, 1)
-    assert failed is not None and failed.message is not None and "What-if runs arrive" in failed.message
+    assert failed is not None and failed.message is not None and "There is no live run" in failed.message
 
 
 def test_a_scored_run_found_too_late_is_missed_and_the_news_run_is_made(runtime: Runtime) -> None:
@@ -676,8 +676,8 @@ def test_the_real_builder_seams_fit_the_real_simulator(runtime: Runtime, stage: 
     runtime = at_stage(runtime, stage, sims=100)
     ask(runtime, EARLY, "morning", at(10))
 
-    def build(db, paths, registry, game_id, cutoff, *, stage, alongside):  # type: ignore[no-untyped-def]
-        assert stage == context.stage
+    def build(db, paths, registry, game_id, cutoff, *, stage, alongside, drafts):  # type: ignore[no-untyped-def]
+        assert stage == context.stage and drafts == ()
         return replace(context, game=replace(context.game, game_id=game_id), cutoff=cutoff)
 
     done = projection_runs.run_projections(

@@ -8,7 +8,7 @@ import pytest
 
 from swish.collectors.hosts import HostState
 from swish.common import LANES, Runtime, files, report_run
-from swish.db import visit
+from swish.db import run_queue, visit
 from swish.parsers import standing
 from swish.parsers.standing import FailedFiles
 from swish.scheduler import alerts, awake, lanes, queue, watch
@@ -444,6 +444,17 @@ def test_a_scored_run_missed_or_failed_is_told_of_at_once_and_a_news_run_in_the_
     with visit(runtime.paths) as db:
         queue.write_summary(runtime.paths, queue.summary(db, at(22, 30)))
     assert watch.run_went_wrong(runtime, at(22, 30), book) == []
+
+
+def test_a_what_if_run_that_failed_is_told_to_nobody_but_who_asked_for_it(home: Path) -> None:
+    runtime = run_helpers.game_day(home)
+    with visit(runtime.paths) as db:
+        asked = run_queue.enqueue_what_if(db, EARLY, "run_1", at(10), [1], at(12))
+        queue.finish(db, asked.request_id, queue.FAILED, at(12, 1), message="There is no live run run_1.")
+        found = queue.summary(db, at(12, 2))
+        queue.write_summary(runtime.paths, found)
+    assert [one["kind"] for one in found["gone_wrong"]] == ["what_if"]
+    assert watch.run_went_wrong(runtime, at(12, 2), Book(watched_at=at(12))) == []
 
 
 def test_a_run_that_waits_too_long_to_start_is_told_of(home: Path) -> None:

@@ -18,6 +18,7 @@ import duckdb
 
 from swish.common import first_name_first, runs
 from swish.overrides import ActiveOverride, InForceOverride, for_game, in_force
+from swish.simulator.record import PRELIMINARY
 
 # The Health page (build step U1).
 
@@ -841,9 +842,15 @@ class GameRun:
 
     @property
     def is_pickable(self) -> bool:
-        """Whether the run picker offers it. A shadow run is never shown as a projection, and a
-        backtest's run belongs to the backtest, but the address can name either."""
-        return self.run_type in ("live", "what_if")
+        """Whether the run picker offers it. A shadow run is never shown as a projection, a backtest's run
+        belongs to the backtest, and the first look of a what-if run gives way to the whole of it, but the
+        address can name any of them."""
+        return self.run_type == "live" or (self.run_type == "what_if" and not self.is_first_look)
+
+    @property
+    def is_first_look(self) -> bool:
+        """Whether it is the first games of a what-if run, shown while the rest were played."""
+        return self.checks.get(PRELIMINARY) is True
 
 
 @dataclass(frozen=True)
@@ -933,6 +940,79 @@ class PlayerLine:
 
 
 @dataclass(frozen=True)
+class Draft:
+    """One change a what-if run tries."""
+
+    override_id: int
+    player_id: int
+    player: str
+    override_type: str
+    value: float | None
+    # Whether it is still to be saved or dropped.
+    is_open: bool
+
+
+@dataclass(frozen=True)
+class WhatIf:
+    """A what-if run that was asked for, with the changes it tries."""
+
+    request_id: int
+    # waiting, running, done, skipped or failed.
+    status: str
+    requested_at: datetime
+    message: str | None
+    # The run it is compared with.
+    base_run_id: str
+    # Its first look while the request runs, then the whole of it. None before either.
+    run_id: str | None
+    # None are left a week later, when old drafts are deleted.
+    drafts: tuple[Draft, ...]
+
+    @property
+    def is_open(self) -> bool:
+        """Whether its changes are still to be saved or dropped."""
+        return bool(self.drafts) and all(draft.is_open for draft in self.drafts)
+
+
+@dataclass(frozen=True)
+class WhatIfStanding:
+    """How a what-if request stands this moment, which the page that waits for it looks at."""
+
+    status: str
+    run_id: str | None
+    # The runs the run lane is on besides, each by its kind and its game.
+    others_running: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
+class RunFigures:
+    """What one run made of the game and of its players."""
+
+    markets: GameMarkets
+    box_score: list[PlayerLine]
+
+
+@dataclass(frozen=True)
+class ChangedBet:
+    """A bet that a what-if run and the run it is compared with judge differently at the same odds."""
+
+    # The bet as the what-if run has it.
+    bet: PricedBet
+    # What the other run made of it.
+    was: str
+    was_model_prob: float
+
+
+@dataclass(frozen=True)
+class Comparison:
+    """A what-if run beside the run it is compared with."""
+
+    tried: RunFigures
+    base: RunFigures
+    changed_bets: list[ChangedBet]
+
+
+@dataclass(frozen=True)
 class GameView:
     """One game and one of its runs, with everything the page shows of them."""
 
@@ -944,6 +1024,8 @@ class GameView:
     odds: list[OddsPoint]
     availability: Availability
     box_score: list[PlayerLine]
+    # The what-if runs that were asked for, the newest first.
+    what_ifs: list[WhatIf]
 
 
 @dataclass(frozen=True)
@@ -1216,6 +1298,92 @@ def game_player_box_score(db: duckdb.DuckDBPyConnection, run_id: str) -> list[Pl
     return sorted(lines, key=lambda one: (-one.stats["minutes"].mean, one.player))
 
 
+_WHAT_IFS = """
+    SELECT request_id, status, requested_at, message, base_run_id, run_id
+    FROM ops.run_requests
+    WHERE game_id = ? AND kind = 'what_if'
+    ORDER BY request_id DESC
+"""
+
+_DRAFTS_TRIED = """
+    WITH tried AS (
+        SELECT request_id, unnest(override_ids) AS override_id
+        FROM ops.run_requests
+        WHERE game_id = ? AND kind = 'what_if'
+    )
+    SELECT
+        tried.request_id, drafts.override_id, drafts.player_id,
+        coalesce(players.full_name, 'Player ' || drafts.player_id), drafts.override_type, drafts.value,
+        drafts.is_active
+    FROM tried
+    JOIN model.overrides AS drafts USING (override_id)
+    LEFT JOIN ref.players AS players USING (player_id)
+    WHERE drafts.is_draft
+    ORDER BY drafts.override_id
+"""
+
+
+def what_ifs_of(db: duckdb.DuckDBPyConnection, game_id: str) -> list[WhatIf]:
+    """The what-if runs that were asked for of a game, the newest first, with the changes each tries."""
+    drafts: dict[int, list[Draft]] = {}
+    for request_id, *draft in db.execute(_DRAFTS_TRIED, [game_id]).fetchall():
+        drafts.setdefault(request_id, []).append(Draft(*draft))
+    asked = db.execute(_WHAT_IFS, [game_id]).fetchall()
+    return [WhatIf(*(*row, tuple(drafts.get(row[0], ())))) for row in asked]
+
+
+_STANDING = "SELECT status, run_id FROM ops.run_requests WHERE request_id = ?"
+
+_RUNNING_BESIDES = f"""
+    SELECT request.kind, {_GAME}
+    FROM ops.run_requests AS request
+    LEFT JOIN core.games AS game USING (game_id)
+    {_TEAMS}
+    WHERE request.status = 'running' AND request.request_id <> ?
+    ORDER BY request.request_id
+"""
+
+
+def what_if_standing(db: duckdb.DuckDBPyConnection, request_id: int) -> WhatIfStanding | None:
+    """How a what-if request stands, and what the run lane is on besides. None where there is no such
+    request."""
+    found = db.execute(_STANDING, [request_id]).fetchone()
+    if found is None:
+        return None
+    others = db.execute(_RUNNING_BESIDES, [request_id]).fetchall()
+    return WhatIfStanding(found[0], found[1], tuple((str(kind), str(game)) for kind, game in others))
+
+
+# The bets a run judges otherwise than the run it is compared with, at the odds both were priced against.
+_CHANGED_BETS = f"""
+    WITH shown AS (SELECT CAST($run AS VARCHAR) AS run_id),
+    {_PRICED.strip()}
+    SELECT {_BET}, before.status, before.model_prob
+    FROM api.run_edges AS bet
+    JOIN priced ON priced.run_id = bet.run_id AND priced.market_key = bet.market_key
+        AND priced.snapshot_id = bet.snapshot_id
+    JOIN output.market_edges AS before
+        ON before.run_id = $base AND before.snapshot_id = bet.snapshot_id
+        AND before.market_key = bet.market_key AND before.outcome = bet.outcome
+        AND before.player_id IS NOT DISTINCT FROM bet.player_id
+        AND before.line IS NOT DISTINCT FROM bet.line
+    JOIN core.games AS game ON game.game_id = bet.game_id
+    {_TEAMS}
+    WHERE bet.run_id = $run AND bet.status <> before.status
+    ORDER BY 'flagged' NOT IN (bet.status, before.status), {_BEST_FIRST}
+"""
+
+
+def what_if_comparison(db: duckdb.DuckDBPyConnection, run_id: str, base_run_id: str) -> Comparison:
+    """A what-if run beside the run it is compared with: both runs' figures, and the bets whose status is
+    another. A bet that is flagged in one of them comes first."""
+    changed = db.execute(_CHANGED_BETS, {"run": run_id, "base": base_run_id}).fetchall()
+    tried, base = (
+        RunFigures(game_markets(db, one), game_player_box_score(db, one)) for one in (run_id, base_run_id)
+    )
+    return Comparison(tried, base, [ChangedBet(PricedBet(*row[:-2]), row[-2], row[-1]) for row in changed])
+
+
 def _run_to_show(made: list[GameRun], run_id: str | None) -> GameRun | None:
     """The run a page shows: the one asked for, or the newest live run that passed its checks."""
     asked = [run for run in made if run.run_id == run_id]
@@ -1244,6 +1412,7 @@ def game_view(db: duckdb.DuckDBPyConnection, game_id: str, run_id: str | None = 
         odds=game_odds_timeline(db, game_id),
         availability=game_availability(db, game_id, cutoff_at, None if run is None else run.run_id),
         box_score=[] if run is None else game_player_box_score(db, run.run_id),
+        what_ifs=what_ifs_of(db, game_id),
     )
 
 

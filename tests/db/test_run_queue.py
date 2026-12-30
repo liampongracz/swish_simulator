@@ -51,3 +51,25 @@ def test_a_request_added_in_the_callers_transaction_goes_with_it(home: Path) -> 
         with transaction(db):
             run_queue.add_news(db, GAME, run_queue.OVERRIDE, NOW, run_queue.UI)
         assert rows(db) == [(1, "news", "override", "ui", "waiting", None)]
+
+
+def test_what_if_requests_name_their_run_and_changes_and_none_takes_anothers_place(home: Path) -> None:
+    cutoff = NOW - timedelta(hours=2)
+    with visit(seeded_database(home)) as db:
+        run_queue.enqueue_news(db, GAME, run_queue.MANUAL, NOW)
+        first = run_queue.enqueue_what_if(db, GAME, "run_1", cutoff, [3, 4], NOW)
+        with transaction(db):
+            second = run_queue.add_what_if(db, GAME, "run_1", cutoff, [5], NOW)
+        kept = db.execute(
+            """
+            SELECT kind, reason, cutoff_at, due_at, requested_by, override_ids, base_run_id, status
+            FROM ops.run_requests ORDER BY request_id
+            """
+        ).fetchall()
+    assert first.override_ids == (3, 4) and second.base_run_id == "run_1"
+    assert first.words == f"the what-if run of game {GAME}"
+    assert kept[0][5:] == (None, None, "waiting")
+    assert kept[1:] == [
+        ("what_if", None, cutoff, NOW, "ui", [3, 4], "run_1", "waiting"),
+        ("what_if", None, cutoff, NOW, "ui", [5], "run_1", "waiting"),
+    ]

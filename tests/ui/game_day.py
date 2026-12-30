@@ -25,12 +25,13 @@ from swish.backtest import drift
 from swish.backtest.audit import audit_days
 from swish.common import Paths
 from swish.db import refresh_working_copy, run_queue, visit
+from swish.overrides import OverrideInput, ask_what_if
 from swish.pricer.model import Model
 from swish.pricer.price import price_run, reprice, update
 from swish.pricer.store import write_run
 from swish.simulator import files
 from swish.simulator.output import Simulations
-from swish.simulator.record import RunRecord
+from swish.simulator.record import PRELIMINARY, RunRecord
 from swish.simulator.rotation import roster_of
 from swish.ui import queries
 from tests.features.helpers import (
@@ -136,12 +137,12 @@ def make_run(
 TWO_CASES_RUN, IN_DOUBT = "tonight-two-cases", 104
 
 
-def in_two_cases() -> Simulations:
-    """The simulated games with a home player out of two in every five, in which the star plays eight
-    minutes more and scores the points that were his."""
+def in_two_cases(of_five: int = 2) -> Simulations:
+    """The simulated games with a home player out of two in every five, or of another number, in which the
+    star plays eight minutes more and scores the points that were his."""
     sims = simulated()
     lines, active, started = sims.lines.copy(), sims.active.copy(), sims.started.copy()
-    out = np.arange(sims.games) % 5 < 2
+    out = np.arange(sims.games) % 5 < of_five
     place, star = HOME_PLAYERS.index(IN_DOUBT), HOME_PLAYERS.index(STAR)
     seconds, points = sims.stats.index("seconds"), sims.stats.index("points")
     lines[out, 0, star, seconds] += 8 * 60
@@ -199,6 +200,45 @@ def two_cases_run(paths: Paths) -> RunRecord:
     """Tonight's newest run: its star's projection turns on a teammate, and it says what moved it."""
     asked = record(TWO_CASES_RUN, TONIGHT, at(18, 32))
     return make_run(paths, asked, in_two_cases(), why_it_moved())
+
+
+# The changes the tests try on tonight's newest run: the home centre ruled out, and the star's minutes capped.
+RULED_OUT = OverrideInput(
+    "availability", "What-if.", "own_read", player_id=IN_DOUBT, game_id=TONIGHT, value=0
+)
+CAPPED = OverrideInput("minutes_cap", "What-if.", "own_read", player_id=STAR, game_id=TONIGHT, value=28)
+
+
+def try_out(paths: Paths, *entries: OverrideInput, when: datetime = NOW) -> run_queue.Request:
+    """Ask for a what-if run of tonight's newest run, as the page does. With no change named it rules the
+    centre out."""
+    with visit(paths) as db:
+        return ask_what_if(db, TONIGHT, NEWS_RUN, at(18, 2), entries or (RULED_OUT,), when)
+
+
+def set_standing(paths: Paths, request: run_queue.Request, status: str, run_id: str | None = None,
+                 message: str | None = None) -> None:  # fmt: skip
+    """Leave a request as the run lane would."""
+    with visit(paths) as db:
+        db.execute(
+            "UPDATE ops.run_requests SET status = ?, run_id = coalesce(?, run_id), message = ? "
+            "WHERE request_id = ?",
+            [status, run_id, message, request.request_id],
+        )
+
+
+def answer(paths: Paths, request: run_queue.Request, *, first_look: bool = False) -> RunRecord:
+    """Make a request's what-if run, the first look of it or the whole, as the run lane does."""
+    run_id = f"what-if-{request.request_id}{'-look' if first_look else ''}"
+    made = record(
+        run_id, TONIGHT, at(18, 2), run_type="what_if",
+        run_at=NOW + timedelta(seconds=10 if first_look else 40), base_run_id=NEWS_RUN,
+        request_id=request.request_id, override_ids=request.override_ids,
+        checks={"scoring": 0, PRELIMINARY: first_look}, n_sims=2000 if first_look else 10000,
+    )  # fmt: skip
+    kept = make_run(paths, made, in_two_cases(of_five=5))
+    set_standing(paths, request, "running" if first_look else "done", kept.run_id)
+    return kept
 
 
 def _write_odds(paths: Paths, game_id: str, first: int, *moments: tuple[datetime, float]) -> int:

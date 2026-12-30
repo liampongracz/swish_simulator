@@ -132,6 +132,10 @@ after days asleep and skipping are the rules every daily job has.
   when that is.
 - **Which overrides a run applied** is read from `swish.overrides.for_game`, the notes left out. The
   shadow run is given `Context.without_overrides()` and the scored run's seed.
+- **A what-if request is played twice**: its first block of games, which the page shows at once, and then
+  all of them. `queue.note_run` points the request at the first while it is still running. It has the base run's
+  cutoff, stage and seed, and the builder is given its drafts. `docs/decisions/2026-12-30-what-if-runs.md`
+  gives the reasons.
 - **The builder, the league's rates and the simulator are handed in**, so a test replays a day
   with stand-ins for the three. `tests/scheduler/run_helpers.py` has them.
 - **Scored runs are never late.** One not started `late_after_minutes` after its cutoff is closed as

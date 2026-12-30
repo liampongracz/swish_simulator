@@ -66,7 +66,12 @@ OF_THE_DAYS_BEFORE: dict[Callable[..., Any], tuple[Any, ...]] = {
     queries.audited_day: (game_day.YESTERDAY,),
     queries.flagged_misses: (game_day.YESTERDAY, NOW),
 }
-QUERIES = {**OF_HEALTH, **OF_A_GAME_DAY, **OF_THE_DAYS_BEFORE}
+OF_A_WHAT_IF: dict[Callable[..., Any], tuple[Any, ...]] = {
+    queries.what_ifs_of: (game_day.TONIGHT,),
+    queries.what_if_standing: (5,),
+    queries.what_if_comparison: ("what-if-5", game_day.NEWS_RUN),
+}
+QUERIES = {**OF_HEALTH, **OF_A_GAME_DAY, **OF_THE_DAYS_BEFORE, **OF_A_WHAT_IF}
 
 
 @contextmanager
@@ -90,6 +95,8 @@ def test_a_query_reads_and_never_writes(home: Path, query: Callable[..., Any]) -
         filled = game_day.past_days(home)
     else:
         filled = busy_evening(home) if query in OF_HEALTH else game_day.game_day(home)
+    if query in OF_A_WHAT_IF:
+        assert game_day.answer(filled, game_day.try_out(filled)).run_id == "what-if-5"
     with reading(filled) as db:
         found = query(db, *QUERIES[query])
     assert found

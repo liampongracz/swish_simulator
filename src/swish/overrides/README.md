@@ -3,8 +3,9 @@
 The override rules, and which overrides apply at a cutoff.
 
 - Design: [UI and overrides](https://docs.google.com/document/d/1dSMqilE7oqz1ozIgC_x8L93159iwZ1p5DiAaTuVWcJY/edit?tab=t.11wtmncyx2ky)
-- What was chosen: [Overrides and the UI](../../../docs/decisions/2026-12-21-overrides-and-the-ui.md) and
-  [the starter override](../../../docs/decisions/2026-12-22-the-starter-override.md)
+- What was chosen: [Overrides and the UI](../../../docs/decisions/2026-12-21-overrides-and-the-ui.md),
+  [the starter override](../../../docs/decisions/2026-12-22-the-starter-override.md) and
+  [what-if runs](../../../docs/decisions/2026-12-30-what-if-runs.md)
 - May import from: common and db.
 - Reads nothing from the market schema, and no view or macro built on it. The models never see betting lines, and `tests/test_market_wall.py` holds that.
 
@@ -14,7 +15,7 @@ The override rules, and which overrides apply at a cutoff.
 | --- | --- |
 | `types.py` | What an override is: `OverrideInput`, which the form sends, `Override`, a row of `model.overrides`, and what each function gives back. The types that can be entered (`ENABLED_TYPES`), the ones that change a run (`MODEL_TYPES`), the sources and the limits. |
 | `rules.py` | What is refused and what is warned of. It reads no database and no clock. `warnings_before` says while an entry is typed what `save_override` will say of it. |
-| `store.py` | `save_override`, `withdraw_override`, `for_game` (what applies to a game at a cutoff) and `in_force` (what the Overrides page lists). |
+| `store.py` | `save_override`, `withdraw_override`, `for_game` (what applies to a game at a cutoff) and `in_force` (what the Overrides page lists). For a what-if run, `ask_what_if` saves drafts with the request that tries them, and `promote_drafts` and `drop_drafts` end them. |
 | `queries.py` | The SQL. |
 | `errors.py` | `OverrideError`, whose words are for the form. |
 
@@ -29,6 +30,9 @@ with visit(paths, timeout=5.0) as db:
 
 Saving and withdrawing ask for a news run of each covered game that tips within two days, in the same
 transaction. The type `usage_shift` is known and refused: no model reads it yet.
+
+A draft is an override that is being tried. Only the what-if run it was saved with reads it.
+`promote_drafts` saves a copy that is in force from then on, and either way the draft is withdrawn.
 
 At each scored cutoff a game with an override is run a second time without it, and the two are scored
 side by side the next morning: `swish.scheduler.projection_runs` and `swish.backtest.pairs`.

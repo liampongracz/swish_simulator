@@ -5,8 +5,9 @@ changed, the overrides when one is saved or withdrawn, and the UI for a run aske
 the three may import another, so what they share is here, next to the door they all use. What a request
 goes through once it is made is the scheduler's (``swish.scheduler.queue``), which has the rules.
 
-``enqueue_news`` writes in one transaction. ``add_news`` is the same inside a transaction the caller
-already holds, so an override and the runs it asks for are saved together or not at all.
+``enqueue_news`` and ``enqueue_what_if`` write in one transaction. ``add_news`` and ``add_what_if`` are the
+same inside a transaction the caller already holds, so an override and the runs it asks for are saved
+together or not at all.
 """
 
 from collections.abc import Sequence
@@ -47,7 +48,9 @@ __all__ = [
     "Request",
     "add",
     "add_news",
+    "add_what_if",
     "enqueue_news",
+    "enqueue_what_if",
     "request_of",
 ]
 
@@ -116,18 +119,21 @@ def add(
     due_at: datetime,
     now: datetime,
     requested_by: str,
+    *,
+    override_ids: Sequence[int] = (),
+    base_run_id: str | None = None,
 ) -> Request:
     """Write a new waiting request. The caller holds the transaction."""
     (request_id,) = db.execute(queries.NEXT_REQUEST_ID).fetchone() or (1,)
     new = Request(
-        int(request_id), game_id, kind, reason, cutoff_at, due_at, now, requested_by, (), None, WAITING,
-        None, None, None,
+        int(request_id), game_id, kind, reason, cutoff_at, due_at, now, requested_by,
+        tuple(override_ids), base_run_id, WAITING, None, None, None,
     )  # fmt: skip
     db.execute(
         queries.INSERT_REQUEST,
         [
             new.request_id, new.game_id, new.kind, new.reason, new.cutoff_at, new.due_at, new.requested_at,
-            new.requested_by, None, None, new.status, None, None, None,
+            new.requested_by, list(new.override_ids) or None, new.base_run_id, new.status, None, None, None,
         ],
     )  # fmt: skip
     return new
@@ -150,3 +156,33 @@ def enqueue_news(
     already waiting for the game is replaced, so a game never has two."""
     with transaction(db):
         return add_news(db, game_id, reason, now, requested_by)
+
+
+def add_what_if(
+    db: duckdb.DuckDBPyConnection,
+    game_id: str,
+    base_run_id: str,
+    cutoff_at: datetime,
+    override_ids: Sequence[int],
+    now: datetime,
+) -> Request:
+    """Ask, inside the caller's transaction, for a run to be made again with some draft overrides added to
+    its own. ``cutoff_at`` is the cutoff of the run it is compared with, whose data it sees. A game can have
+    several of them, and none takes another's place."""
+    return add(
+        db, game_id, WHAT_IF, None, cutoff_at, now, now, UI, override_ids=override_ids,
+        base_run_id=base_run_id,
+    )  # fmt: skip
+
+
+def enqueue_what_if(
+    db: duckdb.DuckDBPyConnection,
+    game_id: str,
+    base_run_id: str,
+    cutoff_at: datetime,
+    override_ids: Sequence[int],
+    now: datetime,
+) -> Request:
+    """Ask for a run to be made again with some draft overrides, already saved, added to its own."""
+    with transaction(db):
+        return add_what_if(db, game_id, base_run_id, cutoff_at, override_ids, now)

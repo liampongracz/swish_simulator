@@ -125,7 +125,10 @@ def test_no_feature_is_built_from_what_the_user_entered_by_hand() -> None:
         for name, statement in vars(queries).items()
         if isinstance(statement, str) and "known_overrides" in statement
     }
-    assert readers == {"AVAILABILITY_OVERRIDES", "MINUTES_OVERRIDES", "STARTER_OVERRIDES"}
+    # The last is the view itself as a what-if run's reader has it, with the drafts in it.
+    assert readers == {
+        "AVAILABILITY_OVERRIDES", "MINUTES_OVERRIDES", "STARTER_OVERRIDES", "DRAFTED_OVERRIDES",
+    }  # fmt: skip
 
 
 def test_a_feature_that_needs_one_it_cannot_have_stops_the_builder(monkeypatch: pytest.MonkeyPatch) -> None:

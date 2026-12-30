@@ -26,6 +26,10 @@ STAGE_NUMBERS = {name: number for number, name in STAGE_NAMES.items()}
 LIVE, SHADOW, BACKTEST, WHAT_IF = "live", "shadow", "backtest", "what_if"
 RUN_TYPES = (LIVE, SHADOW, BACKTEST, WHAT_IF)
 
+# What a what-if run's record keeps among its checks: true for the first look, one block of games shown
+# while the rest are played, and false for the whole run.
+PRELIMINARY = "preliminary"
+
 # How much of a run is drawn and how much is what really happened, for the backtest's runs that
 # split the error: everything drawn, the actual roster, the actual minutes too, and the actual
 # rotation, with which only play on the floor is simulated.

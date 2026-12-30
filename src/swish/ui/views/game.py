@@ -28,6 +28,7 @@ from swish.ui.queries import (
     QueuedRun,
     StatSummary,
 )
+from swish.ui.views import what_if
 from swish.ui.views.slate import has_tipped
 
 _KIND = {"morning": "Morning run", "afternoon": "Afternoon run", "pre_tip": "Pre-tip run"}
@@ -88,13 +89,18 @@ def game_picker(page: queries.GamePage) -> None:
     )  # fmt: skip
 
 
-def run_name(run: GameRun, header: GameHeader) -> str:
-    """A run as the picker lists it: ``News run, 6:32 PM, injury report``."""
+def run_name(run: GameRun, header: GameHeader, tries: str = "") -> str:
+    """A run as the picker lists it: ``News run, 6:32 PM, injury report``. ``tries`` is what a what-if run
+    changes."""
     kind = _TYPE.get(run.run_type) or _KIND.get(run.cutoff_label or "", "News run")
     same_day = run.run_at.astimezone(EASTERN).date() == header.game_date
     said = [kind, format.clock(run.run_at) if same_day else format.day_and_clock(run.run_at)]
     if run.reason is not None:
         said.append(format.words(run.reason))
+    if tries:
+        said.append(tries)
+    if run.is_first_look:
+        said.append("first look")
     return ", ".join(said) + ("" if run.checks_passed else " (checks failed)")
 
 
@@ -104,7 +110,12 @@ def run_picker(view: GameView) -> None:
     if shown is None:
         st.selectbox("Run", [], placeholder="No run yet", disabled=True)
         return
-    names = {run.run_id: run_name(run, view.header) for run in view.runs if run.is_pickable or run == shown}
+    tries = {one.run_id: what_if.changes_said(one) for one in view.what_ifs if one.run_id is not None}
+    names = {
+        run.run_id: run_name(run, view.header, tries.get(run.run_id, ""))
+        for run in view.runs
+        if run.is_pickable or run == shown or run.run_id in tries
+    }
     newest = next((run.run_id for run in view.runs if run.run_type == "live" and run.checks_passed), None)
     if newest is not None:
         names[newest] = f"Newest: {names[newest][0].lower()}{names[newest][1:]}"
@@ -239,6 +250,13 @@ def run_state(view: GameView, now: datetime) -> None:
         )
     if run.run_type in ("shadow", "backtest"):
         st.warning(f"This is a {_TYPE[run.run_type].lower()}, not a projection.", icon=":material/warning:")
+    if run.run_type == "what_if":
+        tried = next((what_if.changes_said(one) for one in view.what_ifs if one.run_id == run.run_id), "")
+        st.info(
+            f"This is a what-if run and not the game's projection.{f' It tries: {tried}.' if tried else ''}"
+            + (f" It is a first look, of {run.n_sims:,} games." if run.is_first_look else ""),
+            icon=":material/science:",
+        )
     for reason in run.stale_inputs.values():
         st.warning(f"This run is stale. {reason}", icon=":material/history:")
 
@@ -869,6 +887,14 @@ def render() -> None:
     game_markets(view)
     box_score(view)
     rotation(view)
+    base = what_if.base_run(view)
+    if (
+        base is not None
+        and view.header.tip_at is not None
+        and view.header.status == "scheduled"
+        and not has_tipped(view.header.tip_at, view.header.status, now)
+    ):
+        what_if.section(view, base, run_name(base, view.header), now)
     odds_through_the_day(view)
     availability(view, now)
 

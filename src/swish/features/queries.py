@@ -28,6 +28,8 @@ SET_UTC = "SET TimeZone = 'UTC'"
 SET_CUTOFF = "SET VARIABLE known_cutoff = CAST(? AS TIMESTAMPTZ)"
 SET_RESULTS_THROUGH = "SET VARIABLE known_results_through = CAST(? AS DATE)"
 CLEAR_CUTOFF = "RESET VARIABLE known_cutoff"
+SET_DRAFTS = "SET VARIABLE known_drafts = CAST(? AS BIGINT[])"
+CLEAR_DRAFTS = "RESET VARIABLE known_drafts"
 CLEAR_RESULTS_THROUGH = "RESET VARIABLE known_results_through"
 OPEN_CUTOFF = "SELECT getvariable('known_cutoff')"
 
@@ -393,6 +395,22 @@ _OVERRIDES = KnownView(
       AND expires_at > getvariable('known_cutoff')
     """,
 )
+
+# The same for a what-if run, with the draft overrides it was asked for beside the saved ones. A draft is
+# entered after the cutoff of the run it is tried on, and names its game, so it stands over a saved one of
+# the same type. Only a reader opened with drafts makes this view, and the next reader on the connection
+# makes the plain one again.
+DRAFTED_OVERRIDES = f"""
+    {_OVERRIDES.sql.rstrip()}
+    UNION ALL
+    SELECT
+        override_id, game_id, team_id, player_id, override_type, value, value_text, entered_at,
+        expires_at
+    FROM model.overrides
+    WHERE is_draft AND is_active
+      AND list_contains(getvariable('known_drafts'), override_id)
+      AND getvariable('known_cutoff') IS NOT NULL
+"""
 
 _PLAYERS = KnownView(
     "known_players",

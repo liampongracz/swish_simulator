@@ -402,6 +402,8 @@ def test_every_statement_a_feature_runs_names_only_the_readers_views() -> None:
     # The statements of the frame itself: the reader's variables and views, the feature sets and the cache.
     frame = {"SET_UTC", "SET_CUTOFF", "SET_RESULTS_THROUGH", "CLEAR_CUTOFF", "CLEAR_RESULTS_THROUGH"}
     frame |= {"OPEN_CUTOFF", "RECORD_FEATURE_SET", "READ_VALUES", "READ_TABLES_NAMED"}
+    # And the drafts of a what-if run: the variable that lists them, and the view that has them in it.
+    frame |= {"SET_DRAFTS", "CLEAR_DRAFTS", "DRAFTED_OVERRIDES"}
     # The leak check's statements, which run on a scratch copy and say the cutoff's rule a second time.
     leak_check = {"SET_FORGET_AFTER", "SET_FORGET_RESULTS_AFTER", "VIEWS_AND_THEIR_STATEMENTS"}
     leak_check |= {"COLUMNS_OF", "ODDS_TABLES", "_LEARNED_LATER", "_RESULT_NOT_KNOWN", "_OF_A_LATER_GAME"}
