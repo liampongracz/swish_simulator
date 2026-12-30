@@ -123,7 +123,13 @@ uv run swish live health           # today's health summary
 - **An hour without a network is one message,** sent when the network is back, since nothing can be
   sent before. healthchecks.io's email is what arrives while it lasts.
 - **A test signal starts the game-day check,** so outside game hours `alerts --test` pauses it again
-  and says so. Use each check's address with the long ID in it, not the one with a name.
+  and says so.
+- **Use each check's address with the long ID in it** (the UUID), not the one with a name (the slug).
+  Signals to a named address arrive, but swish can't pause the check by it. `uv run swish live doctor`
+  says so if one was pasted, and what else of the two checks isn't set.
+- **Pushover can be left out.** The doctor lists its keys as not set and nothing fails.
+- **`uv run swish live status` ends with what healthchecks.io last got:** when the morning chain and the
+  game day were last signaled, and the day the game-day check is paused for.
 - The times and limits are in `config/jobs.toml` under `[alerts]`. Every message made for the phone,
   sent or not, is in `data/live/logs/<day>/messages.jsonl`.
 
@@ -141,12 +147,23 @@ day. Pre-game files can't be fetched again, so this is worth doing before the fi
    mkdir -p "$HOME/Library/Mobile Documents/com~apple~CloudDocs/NBA_SIM_backup"   # iCloud Drive
    ```
 
+   A folder in iCloud Drive must also stay on this Mac: in Finder, right-click it and choose **Keep
+   Downloaded**. Otherwise macOS takes files that haven't been used off the disk when it runs short of
+   room. A restore then has to download each one, and up to macOS 13, where a hidden `.name.icloud` file
+   is left in its place, it is refused until they are all back.
+
+   A folder on this Mac's own disk works too, such as `~/projects/NBA_SIM_backup`. It covers a deleted or
+   damaged file, and not a lost laptop or a failed disk. It must be outside `~/projects/NBA_SIM`.
+
 2. **Name it in `~/projects/NBA_SIM/settings/config.toml`:**
 
    ```toml
    [backup]
    target = "~/Library/Mobile Documents/com~apple~CloudDocs/NBA_SIM_backup"
    ```
+
+   `uv run swish live doctor` then says whether the folder is there, is outside the home folder and can
+   be written to.
 
 3. **Make the first copy and run the restore drill:**
 

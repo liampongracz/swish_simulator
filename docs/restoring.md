@@ -42,7 +42,15 @@ model and output tables since the last Monday's export.
 uv run swish live backup status    # where the backup goes, and when each part was last copied
 ```
 
-The health summary, and so the morning message, warns when the archive hasn't been copied for 36 hours.
+The health summary, and so the morning message, warns when the archive hasn't been copied for 36 hours,
+and when no weekly export has been copied yet or the last is over nine days old.
+
+A backup in iCloud Drive needs **Keep Downloaded** set on its folder: right-click it in Finder. Without
+it macOS may take files off this Mac that haven't been used lately. Up to macOS 13 a hidden
+`.name.icloud` file then stands in for each one. The daily copy knows them and doesn't copy those files
+again, and a restore stops before it copies anything, since it would leave them out. Later versions of
+macOS keep the file's name and size and download it when it is read, so there a restore works but waits
+for each download.
 
 ## The restore drill
 
@@ -106,5 +114,7 @@ rm -rf ~/projects/NBA_SIM_restore_drill
 | `not backed up: no backup target is set` in `swish live status` | The settings file has no `[backup]` table | Add it, as in `deploy/README.md` |
 | `the backup folder ... isn't there` | The drive isn't plugged in, the cloud folder isn't signed in, or the folder was never made. swish never creates it, so a missing drive can't become a folder on the laptop's own disk | Plug the drive in, or create the folder once by hand |
 | `The newest backup of the archive is N days old.` in the morning message | The back up step hasn't copied for more than 36 hours | `uv run swish live backup status`, fix the target, then `uv run swish live backup daily` |
+| `N files of the backup are only in iCloud` from a restore, or a warning like it from the daily copy or the doctor | macOS took files of the backup off this Mac to save room | In Finder, right-click the backup folder, choose Keep Downloaded and wait for the download |
+| `No weekly export has been copied to the backup yet` in the health summary | The target was set after the last Monday chain ran | `uv run swish live backup weekly`, or wait for Monday |
 | `... holds no export yet` from a restore | No Monday has passed with a target set | `uv run swish live backup weekly` |
 | `N problems in the archive` from the tidy step | A sampled archive file no longer matches the hash written when it was saved | `uv run swish live archive check` lists them. Copy the good file back from the backup's `archive/` |

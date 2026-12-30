@@ -1,7 +1,13 @@
 """The doctor creates its own environment's folders, changes nothing that exists, and reports problems."""
 
+import tempfile
 from pathlib import Path
 
+import pytest
+from typer.testing import CliRunner
+
+from swish.cli import app
+from swish.common import DEPLOY_VARIABLE
 from swish.common.doctor import Check, Status, check_location, run_doctor
 from swish.common.paths import DATA_FOLDERS
 from tests.helpers import FAKE_KEY
@@ -125,3 +131,190 @@ def test_a_bad_location_creates_nothing(tmp_path: Path) -> None:
     checks = by_name(run_doctor({**environ(home), "HOME": str(user_home)}))
     assert checks["location"].status is Status.FAIL
     assert not home.exists()
+
+
+# The backup folder and healthchecks.io, once the settings file names them.
+
+MORNING_ID = "11111111-aaaa-4aaa-8aaa-111111111111"
+GAME_DAY_ID = "22222222-bbbb-4bbb-8bbb-222222222222"
+MORNING = f'morning_chain_url = "https://hc-ping.com/{MORNING_ID}"'
+GAME_DAY = f'game_day_pulse_url = "https://hc-ping.com/{GAME_DAY_ID}"'
+API_KEY = f'api_key = "{FAKE_KEY}"'
+
+
+def with_settings(home: Path, *lines: str, **extra: str) -> dict[str, Check]:
+    """What the doctor finds with these lines in the outside settings file."""
+    file = home / "settings" / "config.toml"
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text("\n".join(lines) + "\n")
+    file.chmod(0o600)
+    return by_name(run_doctor({**environ(home), **extra}))
+
+
+@pytest.fixture
+def target(tmp_path: Path) -> Path:
+    folder = tmp_path / "Backup drive" / "NBA_SIM"
+    folder.mkdir(parents=True)
+    return folder
+
+
+def backup_check(home: Path, target: Path, **extra: str) -> Check:
+    return with_settings(home, "[backup]", f'target = "{target}"', **extra)["backup"]
+
+
+def test_nothing_is_said_of_a_backup_or_healthchecks_that_the_settings_do_not_name(home: Path) -> None:
+    checks = with_settings(home, "[odds_api]", f'key = "{FAKE_KEY}"')
+    assert "backup" not in checks and "healthchecks" not in checks
+
+
+def test_a_backup_folder_that_can_be_written_to_is_fine_and_is_left_as_it_was(
+    home: Path, target: Path
+) -> None:
+    check = backup_check(home, target)
+    assert (check.status, check.detail) == (Status.OK, f"{target} is there and can be written to")
+    assert list(target.iterdir()) == []
+
+
+def test_a_backup_folder_that_is_not_there_fails_and_is_not_created(home: Path, tmp_path: Path) -> None:
+    unplugged = tmp_path / "Volumes" / "Backup" / "NBA_SIM"
+    check = backup_check(home, unplugged)
+    assert check.status is Status.FAIL
+    assert "isn't there. swish never creates it" in check.detail
+    assert not (tmp_path / "Volumes").exists()
+
+    a_file = tmp_path / "notes.txt"
+    a_file.write_text("mine")
+    assert backup_check(home, a_file).status is Status.FAIL
+
+
+def test_a_backup_folder_inside_the_home_folder_fails_however_it_is_named(home: Path, tmp_path: Path) -> None:
+    inside = home / "backup"
+    inside.mkdir(parents=True)
+    link = tmp_path / "elsewhere"
+    link.symlink_to(inside)
+    for target in (home, inside, link, home / "not made yet"):
+        check = backup_check(home, target)
+        assert check.status is Status.FAIL and "Name a folder outside it" in check.detail, target
+    # A folder beside the home folder, whose name only begins the same way, is outside it.
+    beside = home.with_name(f"{home.name}_backup")
+    beside.mkdir()
+    assert backup_check(home, beside).status is Status.OK
+
+
+def test_a_home_directory_mark_in_the_backup_folder_is_understood(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "liam"))
+    (tmp_path / "liam" / "NBA_SIM_backup").mkdir(parents=True)
+    check = backup_check(home, Path("~/NBA_SIM_backup"))
+    assert (check.status, check.detail) == (Status.OK, "~/NBA_SIM_backup is there and can be written to")
+
+
+def test_a_backup_folder_that_can_not_be_written_to_fails(
+    home: Path, target: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refused(**where: object) -> None:
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(tempfile, "TemporaryFile", refused)
+    check = backup_check(home, target)
+    assert (check.status, check.detail) == (
+        Status.FAIL,
+        f"{target} can't be written to: Operation not permitted",
+    )
+
+
+def test_archive_files_that_are_only_in_icloud_are_a_warning(home: Path, target: Path) -> None:
+    # Another environment's backup isn't this one's to look at.
+    for environment in ("dev", "live"):
+        day = target / environment / "archive" / "2026-11-19"
+        day.mkdir(parents=True)
+        (day / "whole.json.gz").write_bytes(b"whole")
+        (day / ".DS_Store").write_bytes(b"")
+    (target / "live" / "archive" / ".one.json.gz.icloud").write_bytes(b"")
+    assert backup_check(home, target).status is Status.OK
+
+    (target / "dev" / "archive" / "2026-11-19" / ".one.json.gz.icloud").write_bytes(b"")
+    check = backup_check(home, target)
+    assert check.status is Status.WARN
+    assert check.detail.startswith(f"1 archive files in {target} are only in iCloud")
+    assert "Keep Downloaded" in check.detail
+
+
+def test_healthchecks_with_both_addresses_and_the_key_is_fine(home: Path) -> None:
+    check = with_settings(home, "[healthchecks]", MORNING, GAME_DAY, API_KEY)["healthchecks"]
+    assert check.status is Status.OK
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        # The address with the check's name in it. A signal sent there arrives, and pausing fails.
+        "https://hc-ping.com/abcdefghijklmnopqrstuv/swish-game-day",
+        f"http://hc-ping.com/{GAME_DAY_ID}",
+        f"https://hc-ping.com/{GAME_DAY_ID}/start",
+        f"https://hc-ping.com/{GAME_DAY_ID}?create=1",
+        f"https://hc-ping.com/{GAME_DAY_ID.replace('-', '')}",
+        f"https://{GAME_DAY_ID}",
+        "https://hc-ping.com/",
+        GAME_DAY_ID,
+        "https://[",
+    ],
+)
+def test_an_address_swish_can_not_pause_a_check_by_fails_and_is_not_shown(home: Path, url: str) -> None:
+    lines = ("[healthchecks]", MORNING, f'game_day_pulse_url = "{url}"', API_KEY)
+    check = with_settings(home, *lines)["healthchecks"]
+    assert check.status is Status.FAIL
+    assert check.detail.startswith("game_day_pulse_url: ") and "(slug)" in check.detail
+    for secret in (url, GAME_DAY_ID, MORNING_ID, FAKE_KEY):
+        assert secret not in check.detail
+
+
+def test_a_ping_address_may_end_in_a_slash(home: Path) -> None:
+    url = f'game_day_pulse_url = "https://hc-ping.com/{GAME_DAY_ID}/"'
+    assert with_settings(home, "[healthchecks]", MORNING, url, API_KEY)["healthchecks"].status is Status.OK
+
+
+@pytest.mark.parametrize(
+    ("lines", "said", "not_said"),
+    [
+        ((MORNING, GAME_DAY), ["api_key isn't set", "email every evening"], ["not set yet"]),
+        ((MORNING, API_KEY), ["not set yet: game_day_pulse_url,"], ["api_key"]),
+        ((MORNING,), ["not set yet: game_day_pulse_url,"], ["api_key"]),
+        ((GAME_DAY, API_KEY), ["not set yet: morning_chain_url,"], ["api_key"]),
+        ((GAME_DAY,), ["not set yet: morning_chain_url,", "api_key isn't set"], []),
+        ((API_KEY,), ["not set yet: morning_chain_url and game_day_pulse_url,"], ["api_key"]),
+    ],
+)
+def test_healthchecks_set_up_in_part_is_a_warning(
+    home: Path, lines: tuple[str, ...], said: list[str], not_said: list[str]
+) -> None:
+    check = with_settings(home, "[healthchecks]", *lines)["healthchecks"]
+    assert check.status is Status.WARN
+    assert all(words in check.detail for words in said), check.detail
+    assert not any(words in check.detail for words in not_said), check.detail
+    for secret in (MORNING_ID, GAME_DAY_ID, FAKE_KEY):
+        assert secret not in check.detail
+
+
+def test_the_command_ends_well_with_pushover_left_unset(home: Path, target: Path) -> None:
+    lines = ("[healthchecks]", MORNING, GAME_DAY, API_KEY, "[backup]", f'target = "{target}"')
+    with_settings(home, *lines)
+    ended = CliRunner().invoke(app, ["doctor"])
+    assert ended.exit_code == 0, ended.output
+    assert "not set yet: odds_api.key, pushover.app_token, pushover.user_key" in ended.output
+    assert MORNING_ID not in ended.output and FAKE_KEY not in ended.output
+
+
+def test_a_deploy_is_not_undone_by_an_unplugged_drive_or_a_wrong_address(home: Path, tmp_path: Path) -> None:
+    lines = (
+        "[healthchecks]",
+        'morning_chain_url = "https://hc-ping.com/key/slug"',
+        "[backup]",
+        f'target = "{tmp_path / "gone"}"',
+    )
+    by_hand = with_settings(home, *lines)
+    assert [by_hand[name].status for name in ("backup", "healthchecks")] == [Status.FAIL] * 2
+    deploying = with_settings(home, *lines, **{DEPLOY_VARIABLE: "1"})
+    assert [deploying[name].status for name in ("backup", "healthchecks")] == [Status.WARN] * 2
+    assert deploying["backup"].detail == by_hand["backup"].detail

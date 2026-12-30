@@ -1,5 +1,6 @@
-"""Copying a large file quickly, and how much room the disk has."""
+"""Copying a large file quickly, how much room the disk has, and files iCloud Drive took off it."""
 
+import os
 import shutil
 import subprocess
 import sys
@@ -25,3 +26,25 @@ def clone_file(source: Path, target: Path) -> None:
 def free_gb(folder: Path) -> float:
     """How many gigabytes are free on the disk that holds ``folder``."""
     return shutil.disk_usage(folder).free / 1e9
+
+
+_PLACEHOLDER = ".icloud"
+
+
+def icloud_placeholder(file: Path) -> Path:
+    """The hidden file that stands in for ``file`` while only iCloud holds its content.
+
+    With "Optimize Mac Storage" on, macOS takes files that haven't been used off the disk. Up to macOS
+    13 it leaves ``.name.icloud`` in place of ``name``. Later versions keep the name and the size, and
+    download the content when the file is read, so there no program has to know.
+    """
+    return file.with_name(f".{file.name}{_PLACEHOLDER}")
+
+
+def count_icloud_placeholders(folder: Path) -> int:
+    """How many files under ``folder`` are only in iCloud. None are in a folder that isn't there."""
+    return sum(
+        name.startswith(".") and name.endswith(_PLACEHOLDER)
+        for _, _, names in os.walk(folder)
+        for name in names
+    )

@@ -79,7 +79,7 @@ after days asleep and skipping are the rules every daily job has.
 - **The parse step is `swish parse daily`**, step 3, which waits for the collect step. It runs every
   parser over the files it hasn't read. A held game holds only itself. A file a parser can't read
   ends the step with an error once: the file is marked, so the second try has nothing left to read.
-  The check step waits for the collect, parse, update and score steps.
+  The check step waits for the collect, parse, update, score and back up steps.
 - **Pre-game files are read every minute** by `parse_timed` in the react lane, which is
   `swish parse pregame --limit 50`: it comes after the job that lists new files and before the watch.
 - **The collect step runs again at 1:00 PM**, as the `afternoon_collect` job, so a game file the NBA
@@ -160,6 +160,10 @@ the code:
 - **The target is never created.** `backup.missing` says why it can't be used. A step with no target
   reports itself as partial with `report_run`, so it is not retried and holds nothing back, and the
   health summary's `backups` item carries the warning.
+- **The back up step comes before the check step,** which waits for it, so the summary gives the age of
+  that morning's copy.
+- **A file iCloud Drive took off this Mac** leaves `.name.icloud` in its place up to macOS 13.
+  `swish.common.files` knows the name. The daily copy counts it as there, and a restore is refused.
 - **Only the archive, the exports, the seed files, `features/`, `models/` and a bundle of the
   repository are copied.** A new folder under the data folder that can't be rebuilt needs a line in
   `backup.py` and in `docs/restoring.md`.
@@ -199,6 +203,8 @@ code:
 - **The health summary is `swish health DAY`,** the chain's check step. A new item is a function in
   `health.ITEMS`. The morning message, a daily job in the react lane at 7:30 AM Eastern, reads the
   summary's file, so it goes out even when the database can't be opened.
+- **`status.healthchecks_lines` shows the outside watcher** from `state/pulse.json`: the last signal to
+  each check and the day the game-day check is paused for. The doctor checks the addresses themselves.
 - **Keys and addresses never reach a log.** `web.py` raises errors that name the service and nothing
   else, and the messages file holds each message's words and whether it went.
 - **No test reaches Pushover or healthchecks.io.** `tests/conftest.py` blocks the network, and a test

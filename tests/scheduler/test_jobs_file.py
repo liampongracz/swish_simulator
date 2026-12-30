@@ -38,9 +38,21 @@ def test_the_parsers_jobs_stand_where_the_design_puts_them(home: Path) -> None:
         "morning_chain.parse",
         "morning_chain.update",
         "morning_chain.score",
+        "morning_chain.back_up",
     ]
     assert jobs["afternoon_parse"].waits_for == ["afternoon_collect"]
     assert jobs["afternoon_parse"].catch_up is False
+
+
+def test_the_health_summary_follows_the_back_up_step(home: Path) -> None:
+    jobs = load_settings(repo_paths(home)).jobs.jobs
+
+    # The summary then gives the age of this morning's copy, and a copy that breaks holds it back.
+    bulk = [name for name, job in jobs.items() if job.lane == "bulk"]
+    assert bulk.index("morning_chain.back_up") < bulk.index("morning_chain.check")
+    assert bulk.index("morning_chain.check") < bulk.index("morning_chain.signal")
+    assert jobs["morning_chain.back_up"].waits_for == ["morning_chain.collect"]
+    assert jobs["morning_chain.signal"].waits_for == ["morning_chain.check"]
 
 
 def test_the_run_queues_jobs_stand_where_the_design_puts_them(home: Path) -> None:

@@ -160,7 +160,7 @@ def test_run_says_when_a_job_does_not_exist_or_fails(swish: CliRunner, home: Pat
         "There is no job called morning_chain. The jobs are: keep_awake, timed_pulls, pulse, load_logs, "
         "parse_timed, price_odds, request_runs, load_run_log, watch, morning_message, projection_runs, "
         "morning_chain.collect, morning_chain.parse, morning_chain.update, morning_chain.score, "
-        "morning_chain.check, morning_chain.back_up, morning_chain.signal, afternoon_collect, "
+        "morning_chain.back_up, morning_chain.check, morning_chain.signal, afternoon_collect, "
         "afternoon_parse, monday_chain.refit, monday_chain.export, monday_chain.tidy."
     ) in str(unknown.exception)
 
@@ -244,13 +244,15 @@ def test_status_shows_the_lanes_and_todays_runs(swish: CliRunner, clock: FakeClo
         "  morning_chain.parse for 2026-11-19: waits for morning_chain.collect\n"
         "  morning_chain.update for 2026-11-19: waits for morning_chain.parse\n"
         "  morning_chain.score for 2026-11-19: waits for morning_chain.parse\n"
-        "  morning_chain.check for 2026-11-19: waits for morning_chain.collect\n"
         "  morning_chain.back_up for 2026-11-19: waits for morning_chain.collect\n"
+        "  morning_chain.check for 2026-11-19: waits for morning_chain.collect\n"
         "  morning_chain.signal for 2026-11-19: waits for morning_chain.check\n"
         "\n"
         "Open problems\n"
         "  none\n"
-        "  Pushover is not set up, so nothing reaches the phone."
+        "  Pushover is not set up, so nothing reaches the phone.\n"
+        "\n"
+        "Healthchecks: not set up."
     )
 
     swish.invoke(app, ["lane", "bulk"])

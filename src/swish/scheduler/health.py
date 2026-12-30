@@ -586,7 +586,14 @@ def backups(runtime: Runtime, day: date, now: datetime) -> Item:
         # A week without a copy is more than a drive left unplugged over a weekend.
         status: Status = "fail" if age > timedelta(days=7) else "warn"
         return Item("backups", status, value, f"The newest backup of the archive is {old} old.")
-    if state.export_at is not None and now - state.export_at > timedelta(days=9):
+    if state.export_at is None:
+        return Item(
+            "backups",
+            "warn",
+            value,
+            "No weekly export has been copied to the backup yet. Run `uv run swish live backup weekly`.",
+        )
+    if now - state.export_at > timedelta(days=9):
         weeks = (now - state.export_at).days
         return Item("backups", "warn", value, f"The last weekly export in the backup is {weeks} days old.")
     return Item("backups", "ok", value)
