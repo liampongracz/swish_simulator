@@ -20,6 +20,7 @@ from swish.db import (
     connection,
     migrate,
     read_copy,
+    read_snapshot,
     refresh_working_copy,
     visit,
     visit_log,
@@ -166,6 +167,43 @@ def test_the_copy_is_not_made_inside_a_visit(home: Path) -> None:
 
 
 # The commands.
+
+
+def test_a_snapshot_is_the_database_as_it_is_and_keeps_nobody_waiting(home: Path) -> None:
+    paths = with_things(home, 3)
+    refresh_working_copy(paths)
+    add_things(paths, range(3, 5))
+
+    with read_snapshot(paths) as snapshot:
+        assert things(snapshot) == 5
+        # The database is free, and what is written to it now isn't in the snapshot.
+        with visit(paths, timeout=0) as db:
+            db.execute("INSERT INTO ref.things VALUES (5)")
+        assert things(snapshot) == 5
+        with pytest.raises(duckdb.InvalidInputException, match="read-only"):
+            snapshot.execute("INSERT INTO ref.things VALUES (6)")
+
+    assert not paths.database_snapshot_file.exists()
+    with read_snapshot(paths) as snapshot:
+        assert things(snapshot) == 6
+
+
+def test_a_snapshot_a_stopped_program_left_behind_is_replaced(home: Path) -> None:
+    paths = with_things(home, 3)
+    paths.database_snapshot_file.write_bytes(b"half a file")
+    wal = paths.db / "swish.snapshot.duckdb.wal"
+    wal.write_bytes(b"and its changes")
+    with read_snapshot(paths) as snapshot:
+        assert things(snapshot) == 3
+    assert not paths.database_snapshot_file.exists() and not wal.exists()
+
+
+def test_a_snapshot_of_a_database_behind_the_code_is_refused_and_deleted(home: Path) -> None:
+    paths = with_things(home, 3)
+    (paths.migrations_dir / "0003_more.sql").write_text("CREATE TABLE ref.more (more_id INTEGER);")
+    with pytest.raises(MigrationError, match="0003_more"), read_snapshot(paths):
+        pass
+    assert not paths.database_snapshot_file.exists()
 
 
 def test_db_copy_makes_the_copy_and_db_status_shows_it(home: Path) -> None:

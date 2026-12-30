@@ -4,6 +4,9 @@
 is the one long readers use: backtests, model fits, the UI's history pages and notebooks open it
 read-only, as many at once as they like, for as long as they like. DuckDB lets a program that only reads
 shut out every writer, so none of them may open the live file itself.
+
+A **snapshot** is a copy for one reader that needs the database as it is this minute: the run lane, which
+reads for seconds to build a game's features.
 """
 
 import fcntl
@@ -18,7 +21,7 @@ from swish.common import Paths, clone_file
 from swish.db import queries
 from swish.db.connection import config, take_turn
 from swish.db.errors import DatabaseError, MigrationError
-from swish.db.migrations import applied_migrations, pending_migrations, read_migrations
+from swish.db.migrations import applied_migrations, check_current, pending_migrations, read_migrations
 
 
 def _wal(file: Path) -> Path:
@@ -64,6 +67,24 @@ def _remove(file: Path) -> None:
     _wal(file).unlink(missing_ok=True)
 
 
+def _copy_in_turn(paths: Paths, target: Path) -> None:
+    """Copy this environment's database to ``target`` in one turn at the lock file, as a file that can
+    be opened only for reading."""
+    if not paths.database_file.is_file():
+        raise DatabaseError(
+            f"There is no {paths.environment.value} database at {paths.database_file} yet. "
+            "Run `swish db migrate`."
+        )
+    _remove(target)
+    with take_turn(paths.database_lock_file):
+        _copy(paths.database_file, target)
+    if _wal(target).is_file():
+        # A program that stopped part way left changes beside the database. A copy opened only for
+        # reading can't fold them in, so that is done once here.
+        duckdb.connect(str(target), config=config()).close()
+        _wal(target).unlink(missing_ok=True)
+
+
 def refresh_working_copy(paths: Paths) -> Path:
     """Replace this environment's working copy with a copy of the database as it is now.
 
@@ -71,26 +92,36 @@ def refresh_working_copy(paths: Paths) -> Path:
     whatever the size, and then swapped in whole. A reader that has the old copy open keeps reading
     it undisturbed, and the next one to open gets the new copy. Don't call this inside a visit.
     """
-    source = paths.database_file
     target = paths.writable(paths.database_working_file)
-    if not source.is_file():
-        raise DatabaseError(
-            f"There is no {paths.environment.value} database at {source} yet. Run `swish db migrate`."
-        )
     temporary = target.with_name(f"{target.name}.{os.getpid()}.tmp")
-    _remove(temporary)
     try:
-        with take_turn(paths.database_lock_file):
-            _copy(source, temporary)
-        if _wal(temporary).is_file():
-            # A program that stopped part way left changes beside the database. A copy opened only
-            # for reading can't fold them in, so that is done once here.
-            duckdb.connect(str(temporary), config=config()).close()
-            _wal(temporary).unlink(missing_ok=True)
+        _copy_in_turn(paths, temporary)
         temporary.replace(target)
     finally:
         _remove(temporary)
     return target
+
+
+@contextmanager
+def read_snapshot(paths: Paths) -> Iterator[duckdb.DuckDBPyConnection]:
+    """Open a copy of the database as it is now for reading, for as long as the block lasts.
+
+    It takes one turn at the lock file, for the moments a clone takes, and keeps nobody waiting while
+    it is read. The copy is deleted at the end of the block. It is made under one name, so that what a
+    program that was stopped left behind is cleared by the next, and only one program at a time may
+    call this: the run queue's job, which holds the queue's lock. Don't call it inside a visit.
+
+    Like a visit, it is refused if the database hasn't had exactly this checkout's migrations applied.
+    """
+    target = paths.writable(paths.database_snapshot_file)
+    try:
+        _copy_in_turn(paths, target)
+        with duckdb.connect(str(target), read_only=True, config=config()) as connection:
+            connection.execute(queries.SET_UTC)
+            check_current(connection, paths)
+            yield connection
+    finally:
+        _remove(target)
 
 
 @contextmanager

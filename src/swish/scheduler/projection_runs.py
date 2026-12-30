@@ -9,10 +9,11 @@ queue's order until none is waiting or it has worked as long as it may. Each goe
 steps. The job itself does all but the simulation, one thing at a time, while a crew of processes
 plays up to ``games_at_once`` games (``swish.scheduler.crew``):
 
-1. **Two visits to the database.** The request is taken and marked running. Between the visits
-   the league's rates are read from their file, or counted from the working copy, which never
-   holds the live database. Then the game's features are built at the request's cutoff with the
-   week's kept fits, and the overrides in force and the game's last run are read.
+1. **Two short visits to the database, and the work between them.** The request is taken and marked
+   running. Then, with the database closed, the league's rates are read from their file, or counted
+   from the working copy, and the game's features are built at the request's cutoff with the week's
+   kept fits. The features and the overrides in force are read from a snapshot, a copy made that
+   moment (``swish.db.read_snapshot``). The second visit reads the game's last run.
 2. **Changed or not.** A news run of a game whose inputs are those of its last run is skipped: the
    request is closed with a message, and nothing is simulated. A scored run is always made.
 3. **The simulation**, by the crew, which never opens the database, so the react lane and the UI
@@ -59,7 +60,7 @@ import duckdb
 
 from swish.collectors import planner
 from swish.common import Clock, Runtime, SwishError, held
-from swish.db import visit
+from swish.db import read_snapshot, visit
 from swish.features import Context, Registry, read_registry, record_feature_set
 from swish.features.builder import live_context
 from swish.features.known import refit_day
@@ -419,11 +420,11 @@ class _Shift:
         that hasn't changed. ``base`` is the run a what-if run is compared with."""
         commit = self.runtime.checkout.commit
         sims = self.settings.simulator.sims
-        ready: _Ready | None = None
-        with visit(self.paths) as db:
-            now = self.clock.now()
-            try:
-                record_feature_set(db, self.paths, self.registry, commit, now)
+        try:
+            # Building takes seconds, and many more on a busy laptop, so it reads a copy and keeps
+            # nobody waiting. The request was asked for before the copy is made, so all its cutoff sees
+            # is there.
+            with read_snapshot(self.paths) as db:
                 context = self.build(
                     db, self.paths, self.registry, request.game_id, request.cutoff_at,
                     stage=self._stage(base), alongside=queue.others_at_cutoff(db, request),
@@ -437,22 +438,25 @@ class _Shift:
                     unlike = _unlike(base, context.feature_set_id, commit, versions)
                     if unlike:
                         stale = {**(stale or {}), "compared_with": _UNLIKE.format(" and ".join(unlike))}
-                inputs = inputs_of(context, league, override_ids, sims, commit)
-                last_run, last_inputs = _last_inputs(db, request.game_id)
-                if request.kind == queue.NEWS and last_inputs == inputs:
-                    outcome = queue.SKIPPED
-                    words = f"Nothing the game depends on has changed since run {last_run}."
-                    queue.finish(db, request.request_id, outcome, now, message=words)
-                else:
-                    ready = _Ready(
-                        request, context, league, override_ids, versions, stale, inputs, base
-                    )  # fmt: skip
-            except SwishError as error:
-                outcome, words = queue.FAILED, f"Its features couldn't be built: {error}"
-                queue.finish(db, request.request_id, outcome, now, message=words)
-        if ready is None:
-            self._ended(request, outcome, words)
+            inputs = inputs_of(context, league, override_ids, sims, commit)
+        except SwishError as error:
+            words = f"Its features couldn't be built: {error}"
+            with visit(self.paths) as db:
+                queue.finish(db, request.request_id, queue.FAILED, self.clock.now(), message=words)
+            self._ended(request, queue.FAILED, words)
             return
+        with visit(self.paths) as db:
+            now = self.clock.now()
+            record_feature_set(db, self.paths, self.registry, commit, now)
+            last_run, last_inputs = _last_inputs(db, request.game_id)
+            unchanged = request.kind == queue.NEWS and last_inputs == inputs
+            if unchanged:
+                words = f"Nothing the game depends on has changed since run {last_run}."
+                queue.finish(db, request.request_id, queue.SKIPPED, now, message=words)
+        if unchanged:
+            self._ended(request, queue.SKIPPED, words)
+            return
+        ready = _Ready(request, context, league, override_ids, versions, stale, inputs, base)
         if base is not None:
             self._play_what_if(ready, base, first_look=True)
             return

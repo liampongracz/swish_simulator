@@ -73,12 +73,12 @@ need a core too. `games_at_once` in `config/jobs.toml` is the number, and 1 is t
 - **An idle job stands by.** From a minute before a scored cutoff until its runs are in the queue, a job
   that finds nothing to do doesn't end. It looks at the queue's file every two seconds, for
   `stand_by_seconds` at most, so it has ended before cron's next start. It holds no database meanwhile.
-- **The slate is built in one visit.** Most of a build reads the past games of every player rostered on the
+- **The slate is built through one reader.** Most of a build reads the past games of every player rostered on the
   date, which is the same for all of its games. The first scored run of a cutoff now builds the others'
   features too, through the same reader, as the backtests always have, and each is read back from its file
-  when its own run is taken. It goes on to other games for ten seconds at most, so the visit isn't much
-  longer than one build was. A build took 4 to 7 seconds on the laptop, and fifteen of them took
-  the database for over a minute.
+  when its own run is taken. It goes on to other games for ten seconds at most. A build took 4 to 7
+  seconds on the laptop, and fifteen of them took the database for over a minute. Since 2026-12-30 it
+  doesn't take the database at all: see [the last part](#a-build-reads-a-snapshot).
 - **Tomorrow's news waits for today's cutoffs.** News is taken by tip, so today's games already went
   first. But just before a cutoff, with nothing else to do, the job would start on tomorrow's and have its
   places full when the runs came due. Now a news run of a later day's game waits while a cutoff's runs are
@@ -111,3 +111,31 @@ The bulk lane's one long hold of the database, 49 to 58 seconds each morning, wa
 week's fits out. The update made the working copy when it was done. It now makes the copy first and builds
 from it, so the database is held for moments. The copy holds everything the update reads, and `--no-copy`
 still builds from the database itself.
+
+## A build reads a snapshot
+
+Added 2026-12-30, from the first day on live. The scored runs started on time, but a build now had up to
+three games playing beside it, and it held the database for as long as it took. That was 6.6 to 17.1
+seconds that day, and twice much more, when something else had the laptop busy:
+
+| Eastern | Who waited | How long | For |
+| --- | --- | --- | --- |
+| 12:03 PM | `request_runs` | 24.8 s | the build of one news run |
+| 12:58 PM | `price_odds` | 42.2 s | the build of one news run |
+
+The gate for live wants every wait under 30 seconds. Each had waited for that one visit, and at least 97%
+of the visit was the build.
+
+**So the job builds from a copy made that moment** (`swish.db.read_snapshot`), as the morning update and the
+backtests read the working copy. The laptop's file system clones the 3.25 GB file in 5 milliseconds and
+takes no space for it, and that is all the lock is held for. A build from a clone took 2.5 to 3
+seconds each time it was tried. However busy the laptop is, a slow build now keeps only its own game waiting.
+
+- **It reads what it read before.** The copy is made after the request is taken, and a request is made once
+  the files its cutoff sees have been read. What is loaded while it builds is for the next request.
+- **What is written or may have changed is left for a visit**: the feature set's row, the game's last run,
+  which a news run is held against, and the request's end.
+- **The working copy wouldn't do.** It is made in the morning, and a run after an injury report needs the
+  report.
+- **Pricing still holds the database**, for about 2 seconds as a rule. The longest that day were 8.1, and
+  12.6 while the laptop was busy. It reads and writes by turns, so it can't be moved out whole.

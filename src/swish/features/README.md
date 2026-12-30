@@ -255,7 +255,7 @@ dataclasses. A table with nothing in it isn't given.
 
 | Module | What it holds |
 | --- | --- |
-| `builder.py` | `build_context`, the entry point, and `live_context`, the same for a live run with the week's fits read from where the update kept them, which can build a cutoff's other games in the same visit. |
+| `builder.py` | `build_context`, the entry point, and `live_context`, the same for a live run with the week's fits read from where the update kept them, which can build a cutoff's other games through the same reader. |
 | `leaks.py` | The leak check: the scratch copy, what it forgets, and the values and the entries of tables that changed. |
 | `known.py` | `Known`, the reader, and the rule for when a game's result counts as known. |
 | `queries.py` | Every SQL statement: the reader's views, the statements the features run, and the leak check's rules for what each table learned after a cutoff. |
