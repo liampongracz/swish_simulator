@@ -17,9 +17,10 @@ docs/decisions/2026-12-30-the-residual-audit-and-the-drift-alarm.md.
   flagged only where the miss is 3 or more as well.
 - **Structural or shooting** (``_kind_of_player`` and ``_kind_of_game``). A miss of minutes, rebounds or
   assists is structural. A miss of points or threes is structural where the player's minutes or his
-  shots were off the same way, and shooting where he took about the shots he was expected to and they
-  fell or didn't. A game's margin or total is shooting where most of the miss is points made or lost on
-  the shots taken, and structural where it is the possessions, the turnovers and the rebounds.
+  shots (for his threes, the threes he took) were off the same way, and shooting where he took about the
+  shots he was expected to and they fell or didn't. A game's margin or total is shooting where most of
+  the miss is points made or lost on the shots taken, and structural where it is the possessions, the
+  turnovers and the rebounds.
 - **What a person wrote stays.** The last days are audited again each morning, so a box score corrected
   since changes a flag's numbers. The reviewed mark and the note are never written here. A flag that no
   longer holds is taken away, unless somebody has reviewed it or written a note on it.
@@ -77,7 +78,7 @@ MINUTES_OFF, SHOTS_OFF = 1.5, 0.35
 # The share of a game's miss that has to be shooting for the miss to be.
 MOSTLY = 0.5
 
-_SHOTS = "field_goals_attempted"
+_SHOTS, _THREES = "field_goals_attempted", "threes_attempted"
 
 
 @dataclass(frozen=True)
@@ -138,12 +139,13 @@ class _Shots:
     fgm: float = 0.0
     fga: float = 0.0
     fg3m: float = 0.0
+    fg3a: float = 0.0
     ftm: float = 0.0
     fta: float = 0.0
 
     def __add__(self, other: "_Shots") -> "_Shots":
         return _Shots(
-            self.fgm + other.fgm, self.fga + other.fga, self.fg3m + other.fg3m,
+            self.fgm + other.fgm, self.fga + other.fga, self.fg3m + other.fg3m, self.fg3a + other.fg3a,
             self.ftm + other.ftm, self.fta + other.fta,
         )  # fmt: skip
 
@@ -166,14 +168,16 @@ class _Game:
 # What a miss was of.
 
 
-def _shots_off(game: _Game, player_id: int, above: bool) -> bool:
+def _shots_off(game: _Game, player_id: int, stat: str, above: bool) -> bool:
     """Whether a player's shots were off by ``SHOTS_OFF`` on the same side as a miss: more than he was
-    expected to take where he scored more, and fewer where he scored less."""
-    expected = game.projected.get(("player", str(player_id), _SHOTS))
+    expected to take where he scored more, and fewer where he scored less. The shots behind his threes are
+    the threes he took, since he can take twice as many of those and no more shots."""
+    of_threes = stat == "threes_made"
+    expected = game.projected.get(("player", str(player_id), _THREES if of_threes else _SHOTS))
     _, taken = game.box.get(player_id, (0, None))
     if expected is None or expected.mean <= 0 or taken is None:
         return False
-    apart = taken.fga / expected.mean - 1
+    apart = (taken.fg3a if of_threes else taken.fga) / expected.mean - 1
     return apart >= SHOTS_OFF if above else apart <= -SHOTS_OFF
 
 
@@ -187,7 +191,7 @@ def _kind_of_player(
     expected = game.projected.get(("player", str(player_id), MINUTES))
     if expected is not None and expected.sd and abs(minutes - expected.mean) / expected.sd >= MINUTES_OFF:
         return STRUCTURAL
-    return STRUCTURAL if _shots_off(game, player_id, actual > projected.mean) else SHOOTING
+    return STRUCTURAL if _shots_off(game, player_id, stat, actual > projected.mean) else SHOOTING
 
 
 def _expected_shots(game: _Game, team_id: int) -> _Shots | None:

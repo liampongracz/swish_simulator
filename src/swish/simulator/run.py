@@ -22,7 +22,8 @@ It goes through the design's steps as far as they are built:
 4. **Simulate.** The games are played in blocks, each with random numbers of its own, so a short
    run is the first blocks of a long one.
 5. **Check.** Every simulated game is held to the rules of ``swish.simulator.checks``.
-6. **Hand over.** The arrays and the run's record. ``swish.simulator.files`` keeps them on disk.
+6. **Hand over.** The arrays, the run's record and what moved each projection
+   (``swish.simulator.adjustments``). ``swish.simulator.files`` keeps them on disk.
 
 **What each stage runs on today:**
 
@@ -50,6 +51,7 @@ from swish.common import Clock, SimulatorSettings, SystemClock
 from swish.features import Context
 from swish.models.laid_out import LaidOut
 from swish.simulator import anchor, loop, reconcile, seeds, stage1, stage2
+from swish.simulator.adjustments import adjustments_of
 from swish.simulator.checks import all_passed, check
 from swish.simulator.errors import SimulatorError
 from swish.simulator.output import Simulations, join
@@ -79,10 +81,12 @@ class Actual:
 
 @dataclass(frozen=True)
 class Run:
-    """What a run hands over: its simulated games and its record."""
+    """What a run hands over: its simulated games, its record and, where it was drawn from a game's
+    context, what moved each projection (``swish.simulator.adjustments``)."""
 
     simulations: Simulations
     record: RunRecord
+    adjustments: dict[str, object] | None = None
 
 
 def _blocks_of_stage_1(
@@ -283,7 +287,7 @@ def _blocks_of_a_drawn_game(
     league: LeagueRates | None,
     sizes: Sequence[int],
     seed: int,
-) -> tuple[list[Simulations], stage2.Prepared, reconcile.Reconciled | None, dict[str, object] | None]:
+) -> tuple[list[Simulations], stage2.Prepared, reconcile.Reconciled | None, anchor.Anchored | None]:
     if league is None:
         raise SimulatorError(
             f"Stage {settings.stage} of game {context.game.game_id} needs the league's rates, for "
@@ -311,7 +315,7 @@ def _blocks_of_a_drawn_game(
         stage2.draw(prepared, games, seed, block, traced=settings.traced if block == 0 else 0)
         for block, games in enumerate(sizes)
     ]
-    return blocks, prepared, reconciled, found.written() if found is not None else None
+    return blocks, prepared, reconciled, found
 
 
 def simulate(
@@ -340,13 +344,13 @@ def simulate(
     game = context.game
     seed = settings.seed if settings.seed is not None else seeds.run_seed(config.base_seed, game.game_id)
     sizes = seeds.block_sizes(settings.sims or config.sims, config.block_size)
-    prepared, reconciled, anchors = None, None, None
+    prepared, reconciled, anchored = None, None, None
     if settings.stage == 1:
         blocks = _blocks_of_stage_1(context, config, sizes, seed)
     elif settings.roster_mode == ACTUAL_ROTATION:
         blocks = _blocks_of_a_replay(context, settings, league, actual, sizes, seed)
     elif settings.roster_mode == DRAWN:
-        blocks, prepared, reconciled, anchors = _blocks_of_a_drawn_game(
+        blocks, prepared, reconciled, anchored = _blocks_of_a_drawn_game(
             context, settings, config, league, sizes, seed
         )
     else:
@@ -364,8 +368,8 @@ def simulate(
         measured["stock_rotation"] = sorted(prepared.stocked)
     if reconciled is not None:
         measured["reconciliation"] = reconciled.written(reconcile.bottom_up(simulations))
-    if anchors is not None:
-        measured["anchor"] = anchors
+    if anchored is not None:
+        measured["anchor"] = anchored.written()
     record = RunRecord(
         run_id=run_id_of(game.game_id, settings.stage, run_at, seed),
         game_id=game.game_id,
@@ -385,4 +389,7 @@ def simulate(
         code_commit=code_commit,
         cutoff_label=settings.cutoff_label,
     )
-    return Run(simulations, record)
+    if settings.stage > 1 and settings.roster_mode == ACTUAL_ROTATION:
+        return Run(simulations, record)
+    moved = adjustments_of(context, simulations, anchored, reconciled, settings.layers_off)
+    return Run(simulations, record, moved)

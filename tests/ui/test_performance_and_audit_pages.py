@@ -356,6 +356,19 @@ def test_the_result_on_the_slate_opens_that_games_audit(home: Path) -> None:
     assert words(app.title) == ["NYK at BOS"]
 
 
+@pytest.mark.parametrize(("column", "page"), [("Result", "views/audit.py"), ("Game", "views/game.py")])
+def test_a_click_on_the_slate_opens_one_page_and_no_other(
+    home: Path, monkeypatch: pytest.MonkeyPatch, column: str, page: str
+) -> None:
+    """Leaving for a page ends the run, which would hide a second one asked for behind it."""
+    past_days(home)
+    app = shown(open_app("slate", date=str(YESTERDAY)))
+    opened: list[str] = []
+    monkeypatch.setattr("streamlit.switch_page", lambda to, query_params: opened.append(to))
+    click(app, "slate_games", 0, column)
+    assert opened == [page]
+
+
 def test_a_game_from_the_address_that_is_not_of_the_day_is_no_filter(home: Path) -> None:
     past_days(home)
     app = shown(open_app("audit", date=str(YESTERDAY), game=TONIGHT))

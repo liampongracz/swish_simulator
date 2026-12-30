@@ -393,7 +393,12 @@ def fitted_model(runtime: Runtime, day: date, now: datetime) -> Item:
 
 # The drift file is a morning's. One this many days old means the scoring has stopped writing it.
 _DRIFT_OLD_DAYS = 3
-_DRIFT_WORDS = {"clv": "bets", "coverage_80": "player-games", "bias": "games"}
+_DRIFT_WORDS = {
+    "clv": "bets",
+    "coverage_50": "player-games",
+    "coverage_80": "player-games",
+    "bias": "games",
+}
 
 
 def drift(runtime: Runtime, day: date, now: datetime) -> Item:

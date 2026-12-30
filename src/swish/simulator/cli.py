@@ -140,7 +140,7 @@ def game_command(
     )
     typer.echo("  Every run check passed." if record.checks_passed else f"  Run checks failed: {broken}.")
     if keep:
-        typer.echo(f"  Kept at {files.keep(runtime.paths, simulations, record)}")
+        typer.echo(f"  Kept at {files.keep(runtime.paths, simulations, record, run.adjustments)}")
     if not record.checks_passed:
         raise typer.Exit(1)
 

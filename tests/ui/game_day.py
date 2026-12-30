@@ -18,6 +18,8 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 import tests.helpers
 from swish.backtest import drift
 from swish.backtest.audit import audit_days
@@ -110,17 +112,93 @@ def record(run_id: str, game_id: str, cutoff: datetime, label: str | None = None
     return replace(made, **more)
 
 
-def make_run(paths: Paths, asked: RunRecord) -> RunRecord:
+def make_run(
+    paths: Paths,
+    asked: RunRecord,
+    games: Simulations | None = None,
+    adjustments: dict[str, Any] | None = None,
+) -> RunRecord:
     """Keep a run's games in its folder and price it against the odds there are."""
     away, home = TEAMS[asked.game_id]
     sims = replace(
-        simulated(), game_id=asked.game_id, roster=roster_of(home, away, HOME_PLAYERS, AWAY_PLAYERS)
+        games or simulated(),
+        game_id=asked.game_id,
+        roster=roster_of(home, away, HOME_PLAYERS, AWAY_PLAYERS),
     )
-    kept = files.read_record(files.keep(paths, sims, asked))
+    kept = files.read_record(files.keep(paths, sims, asked, adjustments))
     with visit(paths) as db:
         priced = price_run(db, paths, MODEL_ALONE, sims, kept, asked.run_at, "abc1234def")
     assert priced.failed == []
     return kept
+
+
+# The run of tonight's game that says why its projections moved, and the teammate they turn on.
+TWO_CASES_RUN, IN_DOUBT = "tonight-two-cases", 104
+
+
+def in_two_cases() -> Simulations:
+    """The simulated games with a home player out of two in every five, in which the star plays eight
+    minutes more and scores the points that were his."""
+    sims = simulated()
+    lines, active, started = sims.lines.copy(), sims.active.copy(), sims.started.copy()
+    out = np.arange(sims.games) % 5 < 2
+    place, star = HOME_PLAYERS.index(IN_DOUBT), HOME_PLAYERS.index(STAR)
+    seconds, points = sims.stats.index("seconds"), sims.stats.index("points")
+    lines[out, 0, star, seconds] += 8 * 60
+    lines[out, 0, star, points] += lines[out, 0, place, points]
+    lines[out, 0, place], active[out, 0, place], started[out, 0, place] = 0, False, False
+    return replace(sims, lines=lines, active=active, started=started)
+
+
+def why_it_moved() -> dict[str, Any]:
+    """What a run of tonight's game says of it, in the form ``swish.simulator.adjustments`` writes."""
+
+    def steps(**by: float) -> list[dict[str, Any]]:
+        return [{"step": name, "by": number} for name, number in by.items()]
+
+    return {
+        "version": 1,
+        "stage": 3,
+        "players": [
+            {
+                "team_id": KNICKS, "player_id": STAR, "simulated": 33.2,
+                "minutes": steps(
+                    usual=34.1, teammates=2.6, share=0.0, override=-4.0, team_total=-0.62, game_kind=0.0,
+                    rotation=1.9, anchor=-0.9, played=0.12,
+                ),
+                "teammates": [{"player_id": IN_DOUBT, "by": 2.1}, {"player_id": 105, "by": 0.5}],
+            },
+            {
+                "team_id": CELTICS, "player_id": VISITING_STAR, "simulated": 35.0,
+                "minutes": steps(rotation=35.4, anchor=-0.4, played=0.0), "teammates": [],
+            },
+        ],
+        "scoring": [
+            {
+                "team_id": team_id, "ratings": ratings,
+                "steps": steps(
+                    offense=offense, opponent=opponent, lineup=lineup, opponent_lineup=0.0, conditions=0.0,
+                    opponent_conditions=0.0, home_edge=edge,
+                ),
+                "held": {"own": 112.9, "target": 114.1, "times": 1.0106, "landed": 114.0},
+            }
+            for team_id, ratings, offense, opponent, lineup, edge in (
+                (KNICKS, 115.2, 117.3, -2.6, -0.7, 1.2), (CELTICS, 114.0, 118.0, -2.8, 0.0, -1.2),
+            )
+        ],
+        "pace": {
+            "steps": steps(league=99.4, home=-1.8, away=-2.1, length=0.9), "ratings": 96.4, "times": 0.9698,
+            "held": {"own": 97.3, "target": 96.8, "times": 0.9949, "landed": 96.9},
+        },
+        "fouls": {"shooting": 1.0412, "other": 0.9871},
+        "overrides": [{"team_id": KNICKS, "player_id": STAR, "kind": "minutes_cap", "value": 24.0}],
+    }  # fmt: skip
+
+
+def two_cases_run(paths: Paths) -> RunRecord:
+    """Tonight's newest run: its star's projection turns on a teammate, and it says what moved it."""
+    asked = record(TWO_CASES_RUN, TONIGHT, at(18, 32))
+    return make_run(paths, asked, in_two_cases(), why_it_moved())
 
 
 def _write_odds(paths: Paths, game_id: str, first: int, *moments: tuple[datetime, float]) -> int:

@@ -5,24 +5,29 @@ keeps only their summaries. A chart of a whole distribution therefore reads the 
 player at a time, which takes a few milliseconds where the whole run would take seconds.
 
 The files are dropped after a while. Everything here that reads them gives None once they are gone, and
-``quantile_chart`` then draws the percentiles the database still has.
+``quantile_chart`` then draws the percentiles the database still has. A run also keeps two small files:
+who is on the floor through the game (``read_on_floor``), and what moved each projection
+(``read_adjustments``), which a run made before there was one doesn't have.
 
 The charts keep to the app's colors: blue is the model and grey is the market. A darker and a lighter
 blue are the two sides of a line, which the legend names with their shares, so the shades are never
 needed to tell them apart. Both blues read on a light and on a dark page.
 """
 
-from collections.abc import Iterable, Sequence
+import json
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import altair as alt
 import duckdb
 import numpy as np
 import pandas as pd
 
-from swish.common import EASTERN
-from swish.simulator.files import PLAYERS_FILE, TEAMS_FILE
+from swish.common import EASTERN, PricerSettings
+from swish.simulator.files import ADJUSTMENTS_FILE, ON_FLOOR_FILE, PLAYERS_FILE, TEAMS_FILE
 from swish.ui import format, queries
 from swish.ui.queries import OddsPoint, StatSummary
 
@@ -61,9 +66,14 @@ OVER, UNDER = format.MODEL_BLUE, "#6d97ee"
 # The best price's line, where a book posts another line than the market's.
 BEST = "#f47230"
 
-_HEIGHT = 260
+_HEIGHT, _CASE_HEIGHT = 260, 220
 # How wide a bar of the minutes chart is.
 _MINUTES_BIN = 2
+# The half minutes of regulation, and how many of a team's players the rotation chart shows.
+FLOOR_STEPS = 96
+ROTATION_PLAYERS = 10
+# The form of the adjustments file this reads (``swish.simulator.adjustments``).
+ADJUSTMENTS_VERSION = 1
 
 
 def _columns_of(there: Iterable[str], stat_name: str) -> list[str] | None:
@@ -78,7 +88,14 @@ def _columns_of(there: Iterable[str], stat_name: str) -> list[str] | None:
     return found
 
 
-def _read(statement: str, file: Path, *values: int) -> dict[str, np.ndarray]:
+def _file(sims_folder: str | Path | None, name: str) -> Path | None:
+    """One of a run's files, or None where it isn't there."""
+    if sims_folder is None or not (file := Path(sims_folder) / name).is_file():
+        return None
+    return file
+
+
+def _read(statement: str, file: Path, *values: float) -> dict[str, np.ndarray]:
     with duckdb.connect() as scratch:
         found: dict[str, np.ndarray] = scratch.execute(statement, [str(file), *values]).fetchnumpy()
     return found
@@ -90,24 +107,109 @@ def read_player_distribution(
     """One statistic of one player in each simulated game he took the floor in, which are the games his
     projection and his props are counted over. None where the files are gone, or the run has no such
     statistic of his."""
-    if sims_folder is None or not (file := Path(sims_folder) / PLAYERS_FILE).is_file():
-        return None
-    lines = _read(queries.SIMULATED_LINES, file, player_id)
+    file = _file(sims_folder, PLAYERS_FILE)
+    found = None if file is None else _counted(_read(queries.SIMULATED_LINES, file, player_id), stat_name)
+    return None if found is None or not found[1].any() else found[0][found[1]]
+
+
+def _counted(lines: Mapping[str, np.ndarray], stat_name: str) -> tuple[np.ndarray, np.ndarray] | None:
+    """One statistic of a player in each game he took the floor in, and which of those games have it. None
+    where the run hasn't the statistic."""
     if stat_name == MINUTES:
-        values: np.ndarray = lines["seconds"].astype(float) / 60
-        return values if len(values) else None
+        return lines["seconds"].astype(float) / 60, np.ones(len(lines["seconds"]), dtype=bool)
     columns = _columns_of(lines, stat_name)
     if columns is None:
         return None
     drawn = np.logical_and.reduce([lines[one] != _NOTHING_DRAWN for one in columns])
-    values = np.sum([lines[one].astype(np.int64) for one in columns], axis=0)[drawn]
-    return values if len(values) else None
+    return np.sum([lines[one].astype(np.int64) for one in columns], axis=0), drawn
+
+
+@dataclass(frozen=True)
+class TwoCases:
+    """A player's simulated games by whether one teammate was in uniform: the share of all of them the
+    teammate was in, and the player's minutes and his statistic in each game of either case."""
+
+    teammate_id: int
+    p_plays: float
+    minutes_with: np.ndarray
+    minutes_without: np.ndarray
+    with_him: np.ndarray
+    without_him: np.ndarray
+
+    @property
+    def shift(self) -> float:
+        """How far apart the two averages are."""
+        return abs(float(self.with_him.mean()) - float(self.without_him.mean()))
+
+
+def read_bimodal_split(
+    sims_folder: str | Path | None, player_id: int, stat_name: str, pricer_settings: PricerSettings
+) -> list[TwoCases]:
+    """The teammates one statistic of a player turns on, the one that moves it furthest first: each may or
+    may not play tonight, and the player's average differs between the two by more than the pricer's
+    threshold. A statistic has one exactly where the pricer stored it as having two cases, which
+    tests/ui/test_sim_charts.py holds the two to. None are found where the files are gone."""
+    file = _file(sims_folder, PLAYERS_FILE)
+    if file is None:
+        return []
+    lines = _read(queries.SIMULATED_LINES, file, player_id)
+    counted = _counted(lines, stat_name)
+    if counted is None or not counted[1].any():
+        return []
+    drawn = counted[1]
+    values, minutes, games = (
+        counted[0][drawn].astype(float),
+        lines["seconds"][drawn] / 60,
+        lines["sim"][drawn],
+    )
+    spread = float(values.std())
+    if spread <= 0:
+        return []
+    settings = pricer_settings
+    others = _read(
+        queries.SIMULATED_TEAMMATES, file, player_id, settings.uncertain_from, settings.uncertain_to
+    )
+    found = []
+    for teammate_id in dict.fromkeys(others["player_id"].tolist()):
+        his = others["player_id"] == teammate_id
+        # He has a row for every simulated game, in their order.
+        playing = others["active"][his][games]
+        if min(int(playing.sum()), int((~playing).sum())) < settings.bimodal_min_games:
+            continue
+        one = TwoCases(
+            teammate_id, float(others["p_active"][his][0]),
+            minutes[playing], minutes[~playing], values[playing], values[~playing],
+        )  # fmt: skip
+        if one.shift > settings.bimodal_shift * spread:
+            found.append(one)
+    return sorted(found, key=lambda one: -one.shift)
+
+
+def read_on_floor(sims_folder: str | Path | None) -> pd.DataFrame | None:
+    """Each player's share of the simulated games on the floor at each half minute of regulation, by team
+    (0 is the home team), player and step. None where the run has no such file."""
+    file = _file(sims_folder, ON_FLOOR_FILE)
+    return None if file is None else pd.DataFrame(_read(queries.SIMULATED_FLOOR, file, FLOOR_STEPS))
+
+
+def read_adjustments(sims_folder: str | Path | None) -> dict[str, Any] | None:
+    """What moved each projection of a run, as ``swish.simulator.adjustments`` wrote it. None where the
+    files are gone, the run was made before there was such a file, or the file isn't one this can read."""
+    file = _file(sims_folder, ADJUSTMENTS_FILE)
+    if file is None:
+        return None
+    try:
+        found = json.loads(file.read_text(encoding="utf-8"))
+    except ValueError:
+        return None
+    return found if isinstance(found, dict) and found.get("version") == ADJUSTMENTS_VERSION else None
 
 
 def read_game_distribution(sims_folder: str | Path | None) -> tuple[np.ndarray, np.ndarray] | None:
     """The home team's margin and both teams' points in every simulated game, or None where the files are
     gone."""
-    if sims_folder is None or not (file := Path(sims_folder) / TEAMS_FILE).is_file():
+    file = _file(sims_folder, TEAMS_FILE)
+    if file is None:
         return None
     scores = _read(queries.SIMULATED_SCORES, file)
     return scores["margin"], scores["total"]
@@ -153,10 +255,17 @@ def _rules(marks: Sequence[tuple[str, float, str]]) -> list[alt.Chart]:
 
 
 def _histogram(
-    counted: pd.DataFrame, x_title: str, marks: Sequence[tuple[str, float, str]], sides: dict[str, str]
+    counted: pd.DataFrame,
+    x_title: str,
+    marks: Sequence[tuple[str, float, str]],
+    sides: dict[str, str],
+    spans: tuple[tuple[float, float], float] | None = None,
 ) -> Chart:
     """The bars, their legend where there are two sides, and the lines over them. ``sides`` has each
-    side's name in the legend."""
+    side's name in the legend. ``spans`` is what both axes cover, for two charts read against each other:
+    the first number and the last, and the highest share."""
+    across = alt.Undefined if spans is None else list(spans[0])
+    up = alt.Undefined if spans is None else [0, spans[1]]
     counted = counted.assign(named=counted["side"].map(sides))
     colors = {"Over": OVER, "Under": UNDER, "On the line": format.MARKET_GREY, "All games": UNDER}
     present = [side for side in colors if (counted["side"] == side).any()]
@@ -171,10 +280,15 @@ def _histogram(
                 bin="binned",
                 title=x_title,
                 axis=alt.Axis(grid=False, tickMinStep=1),
-                scale=alt.Scale(nice=False),
+                scale=alt.Scale(nice=False, domain=across),
             ),
             x2="end:Q",
-            y=alt.Y("share:Q", title="Share of simulated games", axis=alt.Axis(format="%", tickCount=4)),
+            y=alt.Y(
+                "share:Q",
+                title="Share of simulated games",
+                axis=alt.Axis(format="%", tickCount=4),
+                scale=alt.Scale(domain=up),
+            ),
             color=alt.Color(
                 "named:N",
                 scale=alt.Scale(
@@ -198,19 +312,96 @@ def player_histogram_chart(
     """A player's simulated games by one statistic, a bar for each number or for every two minutes, split
     at the prop's line. The market's line is grey, and the best price's is drawn when it is another."""
     counted = bins_of(values, _MINUTES_BIN if stat_name == MINUTES else 1, prop_line)
-    shares = counted.groupby("side")["games"].sum() / len(values)
-    sides = {
-        side: side if side == "All games" else f"{side} {format.line(prop_line)}: {format.percent(share)}"
-        for side, share in shares.items()
-    }
-    if "On the line" in sides:
-        sides["On the line"] = f"Exactly {format.line(prop_line)}: {format.percent(shares['On the line'])}"
     marks = []
     if prop_line is not None:
         marks.append((f"Market {format.line(prop_line)}", prop_line, format.MARKET_GREY))
     if best_line is not None and best_line != prop_line:
         marks.append((f"Best price {format.line(best_line)}", best_line, BEST))
-    return _histogram(counted, format.stat(stat_name), marks, sides)
+    return _histogram(counted, format.stat(stat_name), marks, _side_names(counted, prop_line))
+
+
+def _side_names(counted: pd.DataFrame, prop_line: float | None) -> dict[str, str]:
+    """Each side of a prop's line as the legend names it, with its share of the games."""
+    shares = counted.groupby("side")["games"].sum() / counted["games"].sum()
+    said = {"Over": "Over", "Under": "Under", "On the line": "Exactly"}
+    return {
+        side: f"{said[side]} {format.line(prop_line)}: {format.percent(share)}" if side in said else side
+        for side, share in shares.items()
+    }
+
+
+def two_case_charts(case: TwoCases, stat_name: str, prop_line: float | None = None) -> tuple[Chart, Chart]:
+    """A player's simulated games with a teammate in uniform and those without him, each as its shares of
+    its own games, on the same axes."""
+    width = _MINUTES_BIN if stat_name == MINUTES else 1
+    both = [bins_of(values, width, prop_line) for values in (case.with_him, case.without_him)]
+    spans = (
+        (min(one["start"].min() for one in both), max(one["end"].max() for one in both)),
+        max(one.groupby("start")["share"].sum().max() for one in both),
+    )
+    marks = [] if prop_line is None else [(f"Market {format.line(prop_line)}", prop_line, format.MARKET_GREY)]
+    first, second = (
+        _histogram(one, format.stat(stat_name), marks, _side_names(one, prop_line), spans).properties(
+            height=_CASE_HEIGHT
+        )
+        for one in both
+    )
+    return first, second
+
+
+def rotation_chart(on_floor: pd.DataFrame, team: int, names: Mapping[int, str]) -> Chart | None:
+    """When each of a team's rotation players is on the floor: his share of the simulated games in each
+    minute of regulation, the stronger the more, for the players with the most minutes from the top down.
+    None where the team has nobody in it."""
+    mine = on_floor[on_floor["team"] == team]
+    minutes = mine.groupby("player_id", sort=False)["share"].sum() / 2
+    order = minutes[minutes > 0].sort_values(ascending=False, kind="stable").index[:ROTATION_PLAYERS]
+    if order.empty:
+        return None
+    frame = mine[mine["player_id"].isin(order)].assign(minute=mine["step"] // 2)
+    frame = frame.groupby(["player_id", "minute"], as_index=False)["share"].mean()
+    frame["player"] = [names.get(int(one), f"Player {one}") for one in frame["player_id"]]
+    frame["until"] = frame["minute"] + 1
+    frame["covers"] = [
+        f"Q{one // 12 + 1}, {12 - one % 12}:00 to {11 - one % 12}:00 left" for one in frame["minute"]
+    ]
+    cells = (
+        alt.Chart(frame)
+        .mark_rect(color=format.MODEL_BLUE)
+        .encode(
+            x=alt.X(
+                "minute:Q",
+                title="Minute of the game",
+                scale=alt.Scale(domain=[0, FLOOR_STEPS / 2], nice=False),
+                axis=alt.Axis(values=list(range(0, 49, 6)), grid=False),
+            ),
+            x2="until:Q",
+            y=alt.Y(
+                "player:N",
+                title=None,
+                sort=[names.get(int(one), f"Player {one}") for one in order],
+                scale=alt.Scale(paddingInner=0.12),
+                axis=alt.Axis(labelLimit=160, ticks=False, domain=False),
+            ),
+            opacity=alt.Opacity(
+                "share:Q",
+                title="On the floor",
+                scale=alt.Scale(domain=[0, 1], range=[0.04, 1]),
+                legend=alt.Legend(orient="top", format=".0%", values=[0.25, 0.5, 0.75, 1]),
+            ),
+            tooltip=[
+                alt.Tooltip("player:N", title="Player"),
+                alt.Tooltip("covers:N", title="When"),
+                alt.Tooltip("share:Q", title="On the floor", format=".0%"),
+            ],
+        )
+    )
+    quarters = (
+        alt.Chart(pd.DataFrame({"at": [12, 24, 36]}))
+        .mark_rule(color=format.INK, strokeWidth=1.5)
+        .encode(x="at:Q")
+    )
+    return alt.layer(cells, quarters).properties(height=26 * len(order) + 70)
 
 
 def game_market_chart(

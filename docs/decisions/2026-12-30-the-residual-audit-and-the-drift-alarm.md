@@ -25,7 +25,9 @@ source, and the Performance and Audit pages that show them. There is no migratio
   threes who makes two is three deviations off, and it means nothing.
 - **Structural or shooting, for a player.** Minutes, rebounds and assists are structural. A miss of points
   or threes is structural where his minutes were 1.5 standard deviations off, or his shots 35% off on the
-  same side as the miss. Otherwise he took about the shots he was expected to, and it is shooting.
+  same side as the miss. For his threes the shots are the threes he took: he can take twice as many of them
+  on his usual number of shots, and that is a change of role. Otherwise he took about the shots he was
+  expected to, and it is shooting.
 - **Structural or shooting, for a game.** Each team's points are set against what its own shots would have
   brought at the shares it was expected to make. Where at least half of the miss is points made or lost on
   those shots it is shooting. The rest is the shots themselves, which the pace, the turnovers, the rebounds
@@ -53,7 +55,8 @@ worked out once.
   misses of one game go together, and counting each would make the standard error far too small.
 - **The bets count from `live_test_from`**, as the live test does.
 - **Too few results is ok**, and says how many there are: "Gathering sample (12/30 bets, 85/200
-  player-games, 4/30 games)." The first weeks of a season would otherwise open with an alarm.
+  player-games, 4/30 games)." Of the checks that wait for the same thing, the one with the fewest is said.
+  The first weeks of a season would otherwise open with an alarm.
 - **It is an item of the health summary**, `drift`. It warns too when the file is three days old, since
   then the scoring has stopped.
 - **The points' coverage is read as the others are.** Points, rebounds and assists are whole numbers, and

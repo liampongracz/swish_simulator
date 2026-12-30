@@ -136,12 +136,13 @@ class Pilot:
 
 @dataclass(frozen=True)
 class Anchored:
-    """What the anchor worked out: each player's numbers, the minutes added to each player's in
-    tonight's templates by team and place, which players were held, by place in the models' one
-    list, and what each is aimed at, his count of each statistic of ``STATISTICS`` a game he
-    enters, by team, place and statistic (NaN where it isn't held)."""
+    """What the anchor worked out: each player's numbers, his minutes a game he entered in the pilot
+    and the minutes added to his in tonight's templates, both by team and place, which players were
+    held, by place in the models' one list, and what each is aimed at, his count of each statistic
+    of ``STATISTICS`` a game he enters, by team, place and statistic (NaN where it isn't held)."""
 
     anchors: Anchors
+    usual: np.ndarray
     more_minutes: np.ndarray
     held: np.ndarray
     aimed: np.ndarray
@@ -239,7 +240,7 @@ def anchors_of(
         known[..., at], points_weight * his + (1 - points_weight) * per_game[..., at], np.nan
     )
     return Anchored(
-        _numbers(pilot, per_game, stretched, pseudo), aimed - usual, held.reshape(2 * places), per_game
+        _numbers(pilot, per_game, stretched, pseudo), usual, aimed - usual, held.reshape(2 * places), per_game
     )
 
 

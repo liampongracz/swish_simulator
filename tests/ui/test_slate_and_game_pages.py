@@ -12,7 +12,7 @@ from streamlit.testing.v1 import AppTest
 
 from swish.common import Paths
 from swish.db import run_queue, visit
-from swish.ui import address, bets, data, format, queries
+from swish.ui import address, bets, data, format, queries, sim_charts
 from swish.ui.views import game
 from tests.helpers import seeded_database
 from tests.ui.game_day import (
@@ -28,10 +28,12 @@ from tests.ui.game_day import (
     STAR,
     STARTED,
     TONIGHT,
+    TWO_CASES_RUN,
     VISITING_STAR,
     YESTERDAY,
     at,
     game_day,
+    two_cases_run,
 )
 from tests.ui.helpers import CELTICS, DAY, NOW, beat, open_app, quiet_evening, rows, shown, words
 from tests.ui.test_data import busy
@@ -58,6 +60,11 @@ def titles(app: AppTest) -> list[str]:
         for layer in [chart["layer"][0]]
         if chart["layer"][0]["mark"]["type"] == "bar"
     ]
+
+
+def tables(app: AppTest) -> list[list[dict[str, Any]]]:
+    """Every table of a page, each as its rows."""
+    return [one.value.to_dict("records") for one in app.table]
 
 
 def links(app: AppTest) -> list[str]:
@@ -401,6 +408,72 @@ def test_a_run_whose_files_are_gone_has_its_percentiles(home: Path) -> None:
     assert any(one.startswith("As of 10:00 AM. Neither team is on an injury report yet") for one in said)
     # The three charts of the odds and the player's percentiles.
     assert titles(app).count("Points") == 1 and len(charts(app)) == 4
+
+
+def test_a_projection_that_turns_on_a_teammate_names_him_and_both_cases(home: Path) -> None:
+    paths = game_day(home)
+    two_cases_run(paths)
+    app = shown(open_app("game", game=TONIGHT, run=TWO_CASES_RUN, player=str(STAR), stat="points"))
+    assert "**Two cases.** This projection depends on **Karl-Anthony Towns**." in words(app.markdown)
+    folder, settings = paths.run_folder(TONIGHT, TWO_CASES_RUN), data.runtime().settings.pricer
+    [case] = sim_charts.read_bimodal_split(folder, STAR, "points", settings)
+    assert rows(app.table, "Case") == [
+        {
+            "Case": f"If Karl-Anthony Towns {word}", "Chance": chance,
+            "Minutes": format.average(float(minutes.mean())), "Points": format.average(float(points.mean())),
+        }
+        for word, chance, minutes, points in (
+            ("plays", "60.0%", case.minutes_with, case.with_him),
+            ("sits", "40.0%", case.minutes_without, case.without_him),
+        )
+    ]  # fmt: skip
+    # Both cases are drawn on request.
+    assert titles(app).count("Points") == 1
+    app.toggle(key="two_cases").set_value(True)
+    app = shown(app)
+    assert titles(app).count("Points") == 3
+    assert {"**If Karl-Anthony Towns plays**", "**If Karl-Anthony Towns sits**"} <= set(words(app.markdown))
+    # Of minutes there is one number to a case.
+    app = shown(open_app("game", game=TONIGHT, run=TWO_CASES_RUN, player=str(STAR), stat="minutes"))
+    assert set(rows(app.table, "Case")[0]) == {"Case", "Chance", "Minutes"}
+    # A player it doesn't move has none.
+    app = shown(open_app("game", game=TONIGHT, run=TWO_CASES_RUN, player=str(VISITING_STAR), stat="points"))
+    assert not any("Case" in found[0] for found in tables(app))
+
+
+def test_a_run_says_why_a_projection_moved(home: Path) -> None:
+    paths = game_day(home)
+    two_cases_run(paths)
+    app = shown(open_app("game", game=TONIGHT, run=TWO_CASES_RUN, player=str(STAR)))
+    assert "Why this projection moved" in [one.label for one in app.expander]
+    [minutes] = [found for found in tables(app) if "Minutes" in found[0] and len(found[0]) == 2]
+    assert minutes[0] == {
+        "Jalen Brunson's minutes": "Usual minutes, with everyone available", "Minutes": "34.1",
+    }  # fmt: skip
+    assert minutes[1]["Jalen Brunson's minutes"] == (
+        "Teammates who may sit (Karl-Anthony Towns +2.1, Josh Hart +0.5)"
+    )
+    assert minutes[-1]["Minutes"] == "33.2"
+    assert rows(app.table, "Points per 100")[0] == {"NYK's scoring": "NYK offense", "Points per 100": "117.3"}
+    assert rows(app.table, "Possessions")[-1] == {"Pace": "Simulated average", "Possessions": "96.9"}
+    assert "Your overrides in this run: Jalen Brunson at most 24 min." in words(app.caption)
+    # A run from before there was such a file, and one whose files are gone, say so.
+    app = shown(open_app("game", game=TONIGHT, run=NEWS_RUN))
+    assert any(one.startswith("This run was made before runs kept what moved") for one in words(app.caption))
+    app = shown(open_app("game", game=TONIGHT, run=MORNING_RUN))
+    assert "This run's files have been dropped, and this went with them." in words(app.caption)
+
+
+def test_the_rotation_of_both_teams_is_drawn_while_the_files_are_there(home: Path) -> None:
+    game_day(home)
+    app = shown(open_app("game", game=TONIGHT))
+    drawn = [chart for chart in charts(app) if chart["layer"][0]["mark"]["type"] == "rect"]
+    names = [chart["layer"][0]["encoding"]["y"]["sort"] for chart in drawn]
+    assert "Jaylen Brown" in names[0] and "Jalen Brunson" in names[1] and len(names) == 2
+    app = shown(open_app("game", game=TONIGHT, run=MORNING_RUN))
+    assert "This run's simulated games have been dropped, so there is no rotation to draw." in words(
+        app.caption
+    )
 
 
 def test_a_shadow_run_is_said_to_be_one(home: Path) -> None:

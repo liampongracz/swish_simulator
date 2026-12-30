@@ -17,7 +17,7 @@ import streamlit as st
 
 from swish.common import EASTERN, runs
 from swish.db import DatabaseBusyError, run_queue
-from swish.ui import address, bets, chrome, data, format, queries, sim_charts
+from swish.ui import address, adjustments, bets, chrome, data, format, queries, sim_charts
 from swish.ui.queries import (
     GameHeader,
     GameRun,
@@ -48,6 +48,8 @@ _CHARTED = (
 _REACHED = ("double_double", "triple_double")
 # Where the page keeps which box scores it has drawn.
 _TABLES = "box_scores"
+# How many of the teammates a projection turns on are shown.
+_TEAMMATES = 3
 _OPEN = (run_queue.WAITING, run_queue.RUNNING)
 
 
@@ -295,6 +297,22 @@ def _game_games(sims_folder: str | None) -> tuple[np.ndarray, np.ndarray] | None
 @st.cache_data(max_entries=200, show_spinner=False)
 def _player_games(sims_folder: str | None, player_id: int, stat: str) -> np.ndarray | None:
     return sim_charts.read_player_distribution(sims_folder, player_id, stat)
+
+
+@st.cache_data(max_entries=100, show_spinner=False)
+def _split(sims_folder: str | None, player_id: int, stat: str) -> list[sim_charts.TwoCases]:
+    settings = data.runtime().settings.pricer
+    return sim_charts.read_bimodal_split(sims_folder, player_id, stat, settings)
+
+
+@st.cache_data(max_entries=20, show_spinner=False)
+def _on_floor(sims_folder: str | None) -> pd.DataFrame | None:
+    return sim_charts.read_on_floor(sims_folder)
+
+
+@st.cache_data(max_entries=20, show_spinner=False)
+def _adjustments(sims_folder: str | None) -> dict[str, Any] | None:
+    return sim_charts.read_adjustments(sims_folder)
 
 
 def _folder(run: GameRun) -> str | None:
@@ -619,6 +637,7 @@ def player_chart(view: GameView) -> None:
             required=True, on_change=_follow_stat,
         )  # fmt: skip
         summary = line.stats[stat]
+        cases = _split(_shown_folder(view), line.player_id, stat) if summary.is_bimodal else []
         priced = line.bets.get(stat, [])
         main = [bet for bet in priced if bet.collect_group == "props_standard"]
         if stat in _REACHED:
@@ -632,7 +651,134 @@ def player_chart(view: GameView) -> None:
                 _distribution(view, line, stat, summary, main)
             with figures:
                 _figures(line, summary)
+            if summary.is_bimodal:
+                # In a container of its own, what is open below it stays open when its chart is switched on.
+                with st.container():
+                    two_cases(view, stat, cases, main[0].line if main else None)
         _priced(line, stat, main, [bet for bet in priced if bet not in main])
+        why_it_moved(view, line)
+
+
+def _names(view: GameView) -> dict[int, str]:
+    """Everyone on either roster or in the box score, by ID."""
+    names = {one.player_id: one.player for one in view.availability.players if one.player_id is not None}
+    return {**names, **{one.player_id: one.player for one in view.box_score}}
+
+
+def two_cases(
+    view: GameView, stat: str, cases: Sequence[sim_charts.TwoCases], prop_line: float | None
+) -> None:
+    """What a projection comes to with and without each teammate it turns on."""
+    if not cases:
+        st.caption("This projection has two cases: it moves with whether a teammate plays.")
+        return
+    names = _names(view)
+    shown = [(names.get(one.teammate_id, f"player {one.teammate_id}"), one) for one in cases[:_TEAMMATES]]
+    st.markdown(
+        f"**Two cases.** This projection depends {'most ' if len(shown) > 1 else ''}on **{shown[0][0]}**"
+        + (f", then on {' and '.join(name for name, _ in shown[1:])}" if len(shown) > 1 else "")
+        + "."
+    )
+    _table(
+        [
+            {
+                "Case": f"If {name} {'plays' if plays else 'sits'}",
+                "Chance": format.percent(one.p_plays if plays else 1 - one.p_plays),
+                "Minutes": format.average(float(minutes.mean())),
+                **({} if stat == "minutes" else {format.stat(stat): format.average(float(values.mean()))}),
+            }
+            for name, one in shown
+            for plays, minutes, values in (
+                (True, one.minutes_with, one.with_him),
+                (False, one.minutes_without, one.without_him),
+            )
+        ]
+    )
+    name, first = shown[0]
+    if st.toggle("Chart the two cases", key="two_cases"):
+        for column, said, chart in zip(
+            st.columns(2),
+            (f"If {name} plays", f"If {name} sits"),
+            sim_charts.two_case_charts(first, stat, prop_line),
+            strict=True,
+        ):
+            column.markdown(f"**{said}**")
+            column.altair_chart(chart)
+
+
+def why_it_moved(view: GameView, line: PlayerLine) -> None:
+    """What the run wrote of what moved a player's minutes and his team's scoring."""
+    if view.run is None:
+        return
+    header = view.header
+    with st.expander("Why this projection moved"):
+        folder = _shown_folder(view)
+        found = _adjustments(folder)
+        if found is None:
+            st.caption(
+                "This run's files have been dropped, and this went with them."
+                if _is_gone(folder)
+                else "This run was made before runs kept what moved them. The next one will have it."
+            )
+            return
+        names = _names(view)
+        teams = {header.away_team_id: header.away, header.home_team_id: header.home}
+        left, right = st.columns(2)
+        with left:
+            _steps_table(
+                f"{line.player}'s minutes", "Minutes", adjustments.minutes_rows(found, line.player_id, names)
+            )
+        with right:
+            _steps_table(
+                f"{teams.get(line.team_id or 0, 'The team')}'s scoring",
+                "Points per 100",
+                adjustments.scoring_rows(found, line.team_id, teams),
+            )
+            _steps_table("Pace", "Possessions", adjustments.pace_rows(found, header.home, header.away))
+        for said in adjustments.also_said(found, names):
+            st.caption(said)
+
+
+def _steps_table(title: str, unit: str, rows: adjustments.Rows) -> None:
+    if rows:
+        _table([{title: what, unit: figure} for what, figure in rows])
+
+
+def _shown_folder(view: GameView) -> str | None:
+    return None if view.run is None else _folder(view.run)
+
+
+def _is_gone(folder: str | None) -> bool:
+    return folder is None or not Path(folder).is_dir()
+
+
+def rotation(view: GameView) -> None:
+    """Who is on the floor through the game, by team."""
+    if view.run is None:
+        return
+    with st.expander("Rotation"):
+        folder = _shown_folder(view)
+        shares = _on_floor(folder)
+        if shares is None:
+            st.caption(
+                "This run's simulated games have been dropped, so there is no rotation to draw."
+                if _is_gone(folder)
+                else "This run played no game minute by minute, so it has no rotation to draw."
+            )
+            return
+        header, names = view.header, _names(view)
+        for column, team, name in zip(st.columns(2), (1, 0), (header.away, header.home), strict=True):
+            chart = sim_charts.rotation_chart(shares, team, names)
+            column.markdown(f"**{name}**")
+            if chart is None:
+                column.caption("Nobody of this team is in the file.")
+            else:
+                column.altair_chart(chart)
+        st.caption(
+            "The stronger the blue, the more of the simulated games a player is on the floor in at that "
+            f"minute. Each team's {sim_charts.ROTATION_PLAYERS} players with the most minutes, over every "
+            "game, those he sits out too. Overtime isn't drawn."
+        )
 
 
 def _distribution(
@@ -640,7 +786,7 @@ def _distribution(
 ) -> None:
     prop_line = main[0].line if main else None
     best = bets.worth_most(main)
-    folder = None if view.run is None else _folder(view.run)
+    folder = _shown_folder(view)
     values = _player_games(folder, line.player_id, stat)
     if values is not None:
         st.altair_chart(
@@ -649,10 +795,9 @@ def _distribution(
             )
         )
         return
-    gone = folder is None or not Path(folder).is_dir()
     st.caption(
         "This run's simulated games have been dropped. These are the percentiles that were kept."
-        if gone
+        if _is_gone(folder)
         else "The run's files have nothing on this player."
     )
     chart = sim_charts.quantile_chart(summary, stat, prop_line)
@@ -671,8 +816,6 @@ def _figures(line: PlayerLine, summary: StatSummary) -> None:
         "Plays": format.percent(line.p_plays),
     }
     _table([{line.player: name, "": figure} for name, figure in said.items()])
-    if summary.is_bimodal:
-        st.caption("This projection has two cases: it moves with whether a teammate plays.")
 
 
 def _priced(line: PlayerLine, stat: str, main: Sequence[PricedBet], others: Sequence[PricedBet]) -> None:
@@ -725,6 +868,7 @@ def render() -> None:
         run_details(view.run)
     game_markets(view)
     box_score(view)
+    rotation(view)
     odds_through_the_day(view)
     availability(view, now)
 

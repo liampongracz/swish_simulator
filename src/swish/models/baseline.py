@@ -194,7 +194,12 @@ def _worked_scores(context: Context, *, margin: bool) -> TeamScores | None:
 class PlayerMinutes:
     """The minutes one player is expected to play if he plays, with what they were made of: the
     minutes he started from before the team's were scaled, his ceiling, and his chance of entering
-    the game."""
+    the game.
+
+    The rest is how his start came about, for the account of a projection that a run keeps
+    (``swish.simulator.adjustments``): his full-strength minutes, the minutes he gains for each
+    teammate who may sit, the share of the two he is expected to play tonight, and his start before
+    the user's own word on his minutes. A player only the user's target puts in the game has none."""
 
     team_id: int
     player_id: int
@@ -202,6 +207,10 @@ class PlayerMinutes:
     start: float
     ceiling: float
     chance: float
+    level: float
+    gains: tuple[tuple[int, float], ...]
+    share: float
+    own_start: float
 
 
 def scale_to(
@@ -347,6 +356,13 @@ def _share(
     return (1.0 if own is None else own) * (1.0 if load is None else load) * apart
 
 
+def _start(level: float, gains: dict[int, float], share: float, high: float, with_him: int) -> float:
+    """The minutes a player starts from in a game the player ``with_him`` plays in: his share of his
+    full-strength minutes and of what he gains for the other teammates who may sit, up to ``high``."""
+    more = math.fsum(gain for regular, gain in gains.items() if regular != with_him)
+    return min(max(share * (level + more), LEAST_MINUTES), high)
+
+
 def _moved_by_margin(context: Context, worked: dict[tuple[str, int | None], float | None]) -> bool:
     """Whether the context has anything the margin moves: a deep reserve's chance of entering by
     the band of margin (B1's table of who enters), or a player's share of his minutes by it (B10)."""
@@ -402,6 +418,8 @@ def _worked_minutes(context: Context, *, full_strength: bool, margin: bool) -> t
     by_team: defaultdict[
         int, list[tuple[int, float, dict[int, float], float, float, float, float | None]]
     ] = defaultdict(list)
+    # The ceiling of each player who has minutes to start from, before the user's word on them.
+    own_ceilings: dict[int, float] = {}
     manual = {(value.name, value.player_id): value for value in context.of("B12")} if full_strength else {}
     # With full strength, a player's chance of entering is the league's for his rank tonight where the
     # context has it, and his role is the projected five's where the registry says to use them.
@@ -414,6 +432,7 @@ def _worked_minutes(context: Context, *, full_strength: bool, margin: bool) -> t
     posted = settled_fives(context) if full_strength else {}
     said = said_to_start(context) if full_strength else {}
     starting = _starts(context, full_strength)
+    with_minutes = set(starting)
     for (name, player_id), value in manual.items():
         if name == "target" and value.number is not None and player_id not in starting:
             assert value.team_id is not None and player_id is not None
@@ -429,6 +448,8 @@ def _worked_minutes(context: Context, *, full_strength: bool, margin: bool) -> t
         of_role = role.get(("starter_high_minutes" if started else "reserve_high_minutes", None))
         highs = (recent.get(("high_minutes", player_id)), of_role, level)
         ceiling = min(max(LEAST_MINUTES, *(high for high in highs if high is not None)), length)
+        if player_id in with_minutes:
+            own_ceilings[player_id] = ceiling
         cap, target = (
             None if (name, player_id) not in manual else manual[name, player_id].number
             for name in ("cap", "target")
@@ -460,28 +481,24 @@ def _worked_minutes(context: Context, *, full_strength: bool, margin: bool) -> t
         pool: Pool | None = None
         if full_strength and all(edge is not None for edge in (*edges[0], *edges[1])):
             pool = (tuple(edge or 0.0 for edge in edges[0]), tuple(edge or 0.0 for edge in edges[1]))
-        for place, (player_id, _, _, ceiling, chance, _, _) in enumerate(players):
+        for place, (player_id, level, gains, ceiling, chance, share, _) in enumerate(players):
             # His minutes are for a game he plays in. So he is counted as sure to enter it, and
             # nobody gains minutes from his absence.
             starts = [
-                held
-                if held is not None
-                else min(
-                    max(
-                        share
-                        * (
-                            level + math.fsum(gain for regular, gain in gains.items() if regular != player_id)
-                        ),
-                        LEAST_MINUTES,
-                    ),
-                    high,
-                )
-                for _, level, gains, high, _, share, held in players
+                held if held is not None else _start(usual_level, more, part, high, player_id)
+                for _, usual_level, more, high, _, part, held in players
             ]
             with_him = [*chances[:place], 1.0, *chances[place + 1 :]]
             total = PLAYERS_ON_THE_FLOOR * length
             scaled = _reconciled(starts, ceilings, with_him, total, scores, pool, fixed)[place]
+            own = own_ceilings.get(player_id)
             found.append(
-                PlayerMinutes(team_id, player_id, round(scaled, DECIMALS), starts[place], ceiling, chance)
-            )
+                PlayerMinutes(
+                    team_id, player_id, round(scaled, DECIMALS), starts[place], ceiling, chance,
+                    level=0.0 if own is None else level,
+                    gains=tuple(sorted(gains.items())),
+                    share=share,
+                    own_start=0.0 if own is None else _start(level, gains, share, own, player_id),
+                )
+            )  # fmt: skip
     return tuple(found)
