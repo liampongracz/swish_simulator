@@ -7,6 +7,8 @@ third is read each morning by ``swish backtest live``, whose rule this repeats, 
 backtest: tests/ui/test_edges_page.py holds the two together.
 """
 
+from dataclasses import dataclass
+
 from swish.ui.queries import LiveTest, LiveTests
 
 # The live part is read once this many flagged props have a close to be set against, on this many dates,
@@ -17,6 +19,26 @@ DEVELOPMENT = "Passed on the seasons the rule was made on, 2023 to 2025."
 HELD_BACK = (
     "Passed on the season held back, 2025-26: a closing line value of +1.86% over 12,295 flagged props, "
     "above zero in every resample, and a return of +1.59%."
+)
+
+
+@dataclass(frozen=True)
+class PastSeason:
+    """What the flag rule did on the flagged props of a past season."""
+
+    name: str
+    bets: int
+    clv: float
+    roi: float
+
+
+# The two seasons the live bets are read beside, as docs/decisions/2026-12-20-closing-line-value.md has them.
+# They are kept here because those backtests are recorded in the development database, which the live app
+# can't see. The rule was chosen on the first and only checked on the second, so the second is the one to
+# plan on.
+PAST_SEASONS = (
+    PastSeason("Development, 2024-25", 17_257, 0.0187, 0.0373),
+    PastSeason("Season held back, 2025-26", 12_295, 0.0186, 0.0159),
 )
 
 

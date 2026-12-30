@@ -15,7 +15,9 @@ the same games, against the same prices and the same close:
   did, which is nothing if he didn't play. The usual scores take the mean if he plays, of the players
   who did, and an override that rules a player out would then never be scored at all.
 
-Scores are written under ``overrides=with`` and ``overrides=without``. An override the lineups file had
+Scores are written under ``overrides=with`` and ``overrides=without``. How much each override helped is
+written by its type and by its source as well (``override_scores``), which the Overrides page shows. An
+override the lineups file had
 overtaken by the cutoff did nothing in either run and isn't scored, and a run with no other has no pair:
 its bets and its shadow's would be the same bets twice. A run whose inputs were out of date has its pair
 left out, as its bets are left out of everything but ``stale``.
@@ -30,7 +32,7 @@ import duckdb
 import numpy as np
 
 from swish.backtest import queries
-from swish.backtest.bets import GROUPS, Results, Score, Table, segment_scores
+from swish.backtest.bets import GROUPS, RESAMPLES, SEED, Results, Score, Table, resampled, segment_scores
 from swish.common.runs import RUNS
 from swish.overrides import ActiveOverride, for_game
 from swish.pricer.compare import FLAGGED
@@ -39,8 +41,10 @@ from swish.pricer.stats import PLAYER_STATS
 __all__ = [
     "GAME",
     "GAME_STATS",
+    "SCORED_STATS",
     "Pair",
     "bet_scores",
+    "override_scores",
     "pair_columns",
     "pair_rows",
     "projection_scores",
@@ -52,6 +56,8 @@ WITH, WITHOUT = "overrides=with", "overrides=without"
 GAME = "game"
 # The statistics of a game its projection is scored on, by their names in output.projections.
 GAME_STATS = ("margin", "total")
+# What an override is scored on: its player's line, and the game's margin and total.
+SCORED_STATS = ("minutes", "points", "rebounds", "assists", "threes_made", *GAME_STATS)
 
 # What each run expects: by a player's ID or ``GAME``, and by statistic.
 Expected = Mapping[tuple[str, str], float]
@@ -174,6 +180,51 @@ def projection_scores(rows: Mapping[str, np.ndarray]) -> list[Score]:
             if len(missed):
                 found.append(Score(f"{side}|stat={stat}", "mae", float(np.abs(missed).mean()), len(missed)))
                 found.append(Score(f"{side}|stat={stat}", "bias", float(missed.mean()), len(missed)))
+    return found
+
+
+def override_scores(
+    rows: Mapping[str, np.ndarray], *, resamples: int = RESAMPLES, seed: int = SEED
+) -> list[Score]:
+    """How much the overrides helped, all of them (``override=all``), by type (``override_type=...``) and by
+    source (``override_source=...``), each by statistic.
+
+    An override's gain is how much closer to what happened the run with it was than the run without, in
+    the statistic's own units and below zero where it was further off. ``scored`` is how many overrides
+    there are, ``gain`` the average with the middle 90 percent of it over resamples of the dates, and
+    ``win_rate`` the share of the overrides that moved the projection that moved it closer. A player's
+    game counts once, at the last cutoff an override was in, since a morning's override is in all three
+    runs, and so does a game's margin under two overrides. One until a date is scored in each game of
+    his it covered."""
+    if not rows or not len(rows["actual"]):
+        return []
+    gain = np.abs(rows["projected_without"] - rows["actual"]) - np.abs(
+        rows["projected_with"] - rows["actual"]
+    )
+    place = np.array([RUNS.index(cutoff) for cutoff in rows["cutoff"]])
+    named = [("override=all", np.ones(len(gain), dtype=bool))]
+    for column, word in (("override_type", "override_type"), ("source", "override_source")):
+        kinds = sorted({str(one) for one in rows[column]})
+        named += [(f"{word}={one}", rows[column] == one) for one in kinds]
+    found: list[Score] = []
+    for name, mine in named:
+        for stat in SCORED_STATS:
+            chosen = np.flatnonzero(mine & (rows["stat"] == stat))
+            if not len(chosen):
+                continue
+            last: dict[tuple[str, str], int] = {}
+            for at in sorted(chosen.tolist(), key=lambda one: int(place[one])):
+                last[str(rows["game_id"][at]), str(rows["entity"][at])] = at
+            once = np.array(sorted(last.values()), dtype=np.int64)
+            segment = f"{name}|stat={stat}"
+            scored = len(np.unique(rows["override_id"][chosen]))
+            found.append(Score(segment, "scored", float(scored), scored))
+            count, _, mean, low, high, _ = resampled(gain[once], rows["game_date"][once], resamples, seed)
+            assert mean is not None
+            found.append(Score(segment, "gain", mean, count, low, high))
+            moved = gain[once][gain[once] != 0]
+            if len(moved):
+                found.append(Score(segment, "win_rate", float(np.mean(moved > 0)), len(moved)))
     return found
 
 

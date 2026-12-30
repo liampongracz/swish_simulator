@@ -25,7 +25,8 @@ from typing import Annotated, Any
 import numpy as np
 import typer
 
-from swish.backtest import references
+from swish.backtest import drift, references
+from swish.backtest.audit import FLAG_AT, SHOOTING, STRUCTURAL, audit_days
 from swish.backtest.availability import chance_of_playing, league_rate, regulars, steps
 from swish.backtest.baseline import (
     LOPSIDED,
@@ -319,7 +320,7 @@ from swish.backtest.walk import (
     walk_each,
 )
 from swish.common import EASTERN, Paths, Runtime, SimulatorSettings, SwishError, report_run
-from swish.db import DatabaseError, read_copy, visit
+from swish.db import DatabaseError, read_copy, refresh_working_copy, visit
 from swish.features import read_registry
 from swish.features.box_rates import AT_A_TIME
 from swish.features.game_context import EFFECTS
@@ -5035,6 +5036,12 @@ def live_command(
     then scored as one, under the ID live: its flagged bets and their closing line value are the
     third part of the edge confirmation test, read once there are 200 of them. The bets of the
     days before live_test_from in config/pricer.toml are left out of it, as an earlier rule's.
+
+    Then the residual audit writes the misses of 2.5 standard deviations or more of the same days to
+    output.residual_flags, each structural or shooting, and leaves the reviewed marks and the notes on
+    them alone. The drift alarm works out the last 30 days' closing line value, coverage and bias
+    into state/drift.json, which the health summary reads. Last, the working copy is made again, so
+    that the Performance and Audit pages have all of it.
     """
     runtime: Runtime = context.obj
     if days < 1:
@@ -5066,6 +5073,10 @@ def live_command(
         for back in range(days, 0, -1)
     ]
     table, _ = score_to_date(paths, now, commit, pricer.live_test_from)
+    audited = audit_days(paths, today - timedelta(days=days), yesterday)
+    drifted = drift.update(paths, today, now, pricer.live_test_from)
+    # The history pages read the working copy, which the update step made before any of this was scored.
+    refresh_working_copy(paths)
     bets = 0
     for one in found:
         if not one.games:
@@ -5089,6 +5100,16 @@ def live_command(
             typer.echo(f"  {one.pairs:,} runs had an override, and are scored beside the same run without.")
         if one.unsettled:
             typer.echo(f"  {one.unsettled:,} games have no final score yet. They are scored again tomorrow.")
+    if audited.games:
+        kinds = ", ".join(f"{audited.kinds[kind]:,} {kind}" for kind in (STRUCTURAL, SHOOTING))
+        typer.echo(
+            f"Audited {audited.games:,} finished games: {len(audited.flagged):,} misses of {FLAG_AT} "
+            f"standard deviations or more. {kinds}."
+        )
+    typer.echo(f"The last {drift.DAYS} days, from {drifted.first} to {drifted.last}: {drifted.status}.")
+    for check in drifted.checks:
+        if check.status != "ok" or check.check == drift.CLV:
+            typer.echo(f"  {check.says}")
     if table is not None:
         typer.echo("")
         if pricer.live_test_from is None:

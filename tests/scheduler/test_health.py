@@ -10,6 +10,7 @@ import pytest
 from typer.testing import CliRunner
 
 from swish.archive import Archive
+from swish.backtest import drift
 from swish.cli import app
 from swish.collectors import gaps, plans
 from swish.collectors import watch as game_watch
@@ -85,6 +86,7 @@ def test_a_home_where_nothing_has_run_yet(runtime: Runtime) -> None:
         ("game_files", "ok", None),
         ("runs", "ok", None),
         ("model", "ok", None),
+        ("drift", "ok", "Not worked out yet. `swish backtest live` does it each morning."),
         ("backups", "warn", "No backup target is set, so the archive has only the copy on this laptop."),
         ("disk", "ok", None),
     ]
@@ -683,3 +685,65 @@ def test_the_model_item_says_whether_the_weeks_fits_passed_their_check(home: Pat
     assert health.fitted_model(runtime, date(2026, 12, 14), monday_morning).status == "ok"
     activate(date(2026, 12, 14))
     assert health.fitted_model(runtime, date(2026, 12, 18), at(7)).status == "ok"
+
+
+def _drift_file(runtime: Runtime, day: date, *checks: dict[str, Any]) -> None:
+    """What the scoring leaves each morning, written by its own code with some of its checks changed."""
+    drift.update(runtime.paths, day, SEVEN)
+    record = json.loads(runtime.paths.drift_file.read_text(encoding="utf-8"))
+    for changed in checks:
+        for one in record["checks"]:
+            if (one["check"], one["stat"]) == (changed["check"], changed.get("stat")):
+                one.update(changed)
+    runtime.paths.drift_file.write_text(json.dumps(record), encoding="utf-8")
+
+
+def test_the_drift_item_says_what_has_drifted_and_how_much_there_is_to_go_by(runtime: Runtime) -> None:
+    _drift_file(runtime, DAY)
+    item = health.drift(runtime, DAY, SEVEN)
+    assert (item.status, item.message) == (
+        "ok",
+        "Gathering sample (0/30 bets, 0/200 player-games, 0/30 games).",
+    )
+    assert item.value["day"] == str(DAY) and len(item.value["checks"]) == 12
+
+    # Enough bets and player-games, and games still to come: the fewest there are is what is said.
+    enough = {"gathering": False, "n": 400, "status": "ok"}
+    ranges = [
+        {"check": check, "stat": stat, **enough}
+        for check in ("coverage_50", "coverage_80")
+        for stat in ("minutes", "points", "rebounds", "assists")
+    ]
+    _drift_file(
+        runtime, DAY, {"check": "clv", **enough}, *ranges, {"check": "bias", "stat": "minutes", "n": 12},
+        {"check": "bias", "stat": "margin", "n": 14}, {"check": "bias", "stat": "total", "n": 14},
+    )  # fmt: skip
+    assert health.drift(runtime, DAY, SEVEN).message == "Gathering sample (12/30 games)."
+
+    warned = {
+        "check": "bias",
+        "stat": "total",
+        "status": "warn",
+        "gathering": False,
+        "says": "The total ran high.",
+    }
+    _drift_file(runtime, DAY, warned)
+    assert health.drift(runtime, DAY, SEVEN) == replace(
+        health.drift(runtime, DAY, SEVEN), status="warn", message="The total ran high."
+    )
+    failed = {"check": "clv", "status": "fail", "gathering": False, "says": "Below zero with 95% confidence."}
+    _drift_file(runtime, DAY, warned, failed)
+    item = health.drift(runtime, DAY, SEVEN)
+    assert (item.status, item.message) == ("fail", "Below zero with 95% confidence. The total ran high.")
+
+
+def test_the_drift_item_warns_of_a_file_nobody_has_written_for_days(runtime: Runtime) -> None:
+    _drift_file(runtime, DAY - timedelta(days=2))
+    assert health.drift(runtime, DAY, SEVEN).status == "ok"
+    _drift_file(runtime, DAY - timedelta(days=3))
+    item = health.drift(runtime, DAY, SEVEN)
+    assert (item.status, item.message) == ("warn", "The drift alarm was last worked out 3 days ago.")
+    # One that can't be read is a failed item, as any that can't be worked out is.
+    runtime.paths.drift_file.write_text("{", encoding="utf-8")
+    [broken] = [item for item in health.summarize(runtime, DAY, SEVEN) if item.item == "drift"]
+    assert broken.status == "fail"

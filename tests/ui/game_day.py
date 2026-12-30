@@ -19,8 +19,10 @@ from pathlib import Path
 from typing import Any
 
 import tests.helpers
+from swish.backtest import drift
+from swish.backtest.audit import audit_days
 from swish.common import Paths
-from swish.db import run_queue, visit
+from swish.db import refresh_working_copy, run_queue, visit
 from swish.pricer.model import Model
 from swish.pricer.price import price_run, reprice, update
 from swish.pricer.store import write_run
@@ -28,7 +30,9 @@ from swish.simulator import files
 from swish.simulator.output import Simulations
 from swish.simulator.record import RunRecord
 from swish.simulator.rotation import roster_of
+from swish.ui import queries
 from tests.features.helpers import (
+    add_box_line,
     add_game,
     add_injury_row,
     add_lineup_row,
@@ -299,3 +303,146 @@ def _built() -> Paths:
 def game_day(home: Path) -> Paths:
     """A copy of the day in ``home``, for one test to change as it likes."""
     return copy_of(_built(), home)
+
+
+# What the days before left, which the Performance and Audit pages show.
+
+DEVELOPMENT, REFERENCE = "2024-25-new", "2024-25-old"
+# The flagged props of each live day scored so far: how many, and their closing line value.
+LIVE_DAYS = ((10, 0.031), (6, -0.012), (12, 0.018), (8, 0.0125))
+# A game nobody has a run of, two days before.
+UNRUN = "0022500280"
+type Row = tuple[str, str, float, int, float | None, float | None]
+
+
+def _bet_scores(clv: float, bets: int) -> list[Row]:
+    """The segments of the flagged bets that a backtest of bets stores."""
+    segments = {
+        "rule=flagged|cutoff=pre_tip|group=props": 1.0, "rule=best_price|cutoff=pre_tip|group=props": 0.2,
+        "cutoff=pre_tip|status=flagged": 1.0, "cutoff=pre_tip|status=no_edge": -1.5,
+        "cutoff=pre_tip|status=large_gap": 0.4, "cutoff=pre_tip|market=player_points|status=flagged": 1.3,
+        "cutoff=pre_tip|market=player_rebounds|status=flagged": 0.7,
+    }  # fmt: skip
+    return [
+        row
+        for segment, times in segments.items()
+        for row in (
+            (segment, "clv", clv * times, bets, clv * times - 0.004, clv * times + 0.004),
+            (segment, "roi", 2 * clv * times, bets, None, None),
+            (segment, "win_rate", 0.53, bets, None, None),
+        )
+    ]
+
+
+def _projection_scores(miss: float) -> list[Row]:
+    """Those of the projections, which a backtest of whole games stores at each cutoff."""
+    return [
+        (f"cutoff={cutoff}|stat={stat}", metric, value, 1200, None, None)
+        for cutoff in ("morning", "pre_tip")
+        for stat, size in (("margin", 11.0), ("minutes", 4.6), ("points", 4.9))
+        for metric, value in (
+            ("mae", size + miss + (0.3 if cutoff == "morning" else 0)), ("bias", -0.21),
+            ("coverage_50", 0.51), ("coverage_80", 0.79),
+        )
+    ]  # fmt: skip
+
+
+def _override_scores() -> list[Row]:
+    """The scores of 34 overrides, of which the availability ones are enough to read and the caps aren't."""
+    made: list[Row] = []
+    for segment, count, gain in (
+        ("override=all", 34, 1.6), ("override_source=news_report", 34, 1.6),
+        ("override_type=availability", 31, 1.9), ("override_type=minutes_cap", 3, -1.4),
+    ):  # fmt: skip
+        for stat, size in (("minutes", 1.0), ("points", 0.4), ("margin", 0.1)):
+            made += [
+                (f"{segment}|stat={stat}", "scored", count, count, None, None),
+                (f"{segment}|stat={stat}", "gain", gain * size, count, gain * size - 0.8, gain * size + 0.8),
+                (f"{segment}|stat={stat}", "win_rate", 0.647, count, None, None),
+            ]
+    return made
+
+
+def _write_scores(paths: Paths, backtest_run_id: str, rows: list[Row], first: date, last: date, split: str,
+                  reference: str | None = None) -> None:  # fmt: skip
+    with visit(paths) as db:
+        db.execute(
+            """
+            INSERT INTO output.backtest_runs (
+                backtest_run_id, description, start_date, end_date, level, split, roster_mode, created_at,
+                reference_run_id
+            ) VALUES (?, ?, ?, ?, 'game', ?, 'as_of', ?, ?) ON CONFLICT DO NOTHING
+            """,
+            [backtest_run_id, f"What {backtest_run_id} did.", first, last, split, NOW, reference],
+        )
+        db.executemany(
+            "INSERT INTO output.backtest_scores VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [[backtest_run_id, *row] for row in rows],
+        )
+
+
+def _last_night(paths: Paths) -> None:
+    """The box score of the game that is over, and the audit of it. The star played nearly all of it, the
+    visitors' star made his shots, and everybody else did about what was projected."""
+    with visit(paths) as db:
+        projected = {
+            (int(player), stat): mean
+            for player, stat, mean in db.execute(
+                "SELECT entity_id, stat_name, mean FROM output.projections "
+                "WHERE run_id = ? AND entity_type = 'player' AND period = 'full_game'",
+                [FINISHED_RUN],
+            ).fetchall()
+        }
+    for player_id in (*HOME_PLAYERS, *AWAY_PLAYERS):
+        team = KNICKS if player_id in HOME_PLAYERS else CELTICS
+        minutes, points, rebounds, assists, threes = (
+            projected[player_id, stat] for stat in ("minutes", "points", "rebounds", "assists", "threes_made")
+        )
+        more = 28 if player_id in (STAR, VISITING_STAR) else 0
+        his = player_id == VISITING_STAR
+        played_for = 47 if player_id == STAR else max(round(minutes), 1)
+        add_box_line(
+            paths, FINISHED, player_id, team, played_for, points=round(points) + more,
+            rebounds=round(rebounds), assists=round(assists), threes=round(threes),
+            field_goals=22 if his else None, free_throws=6 if his else None,
+        )  # fmt: skip
+    audit_days(paths, YESTERDAY, YESTERDAY)
+
+
+@cache
+def _built_with_a_past() -> Paths:
+    folder = tests.helpers.seeded_database_folder
+    assert folder is not None
+    paths = copy_of(_built(), folder / "past_days")
+    with batch(paths):
+        add_game(paths, UNRUN, YESTERDAY - timedelta(days=1), HEAT, BULLS, score=(99, 90))
+    _last_night(paths)
+    first = SCORED_THROUGH - timedelta(days=len(LIVE_DAYS) - 1)
+    for number, (bets, clv) in enumerate(LIVE_DAYS):
+        day = first + timedelta(days=number)
+        _write_scores(
+            paths, f"live_{day}", [(queries.FLAGGED_PROPS, "clv", clv, bets, None, None)], day, day, "live"
+        )
+    live = [*_bet_scores(0.0124, 36), *_projection_scores(0.4), *_override_scores()]
+    _write_scores(paths, queries.LIVE, live, first, SCORED_THROUGH, "live")
+    season = (date(2024, 10, 22), date(2025, 4, 13))
+    for name, miss, reference in ((REFERENCE, 0.2, None), (DEVELOPMENT, 0.0, REFERENCE)):
+        rows: list[Row] = [
+            (queries.FLAGGED_PROPS, "clv", 0.0187 - miss / 100, 17257, 0.0177, 0.0197),
+            *_bet_scores(0.0187, 17257), *_projection_scores(miss),
+        ]  # fmt: skip
+        _write_scores(paths, name, rows, *season, "development", reference)
+    # The same player out again and again, and once more by mistake.
+    for back in (3, 5, 9):
+        entered = NOW - timedelta(days=back)
+        add_override(paths, entered, VISITING_STAR, 0.0)
+    add_override(paths, NOW - timedelta(days=4), VISITING_STAR, 0.0, withdrawn_at=NOW - timedelta(days=4))
+    drift.update(paths, DAY, at(7, 1))
+    refresh_working_copy(paths)
+    return paths
+
+
+def past_days(home: Path) -> Paths:
+    """The game day with the days before it: last night's game audited, the live days scored, two backtests
+    recorded and a player who is entered as out time after time."""
+    return copy_of(_built_with_a_past(), home)

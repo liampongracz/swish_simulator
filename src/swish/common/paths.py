@@ -353,6 +353,12 @@ class Paths:
         return self.state / "health" / f"{day.isoformat()}.json"
 
     @property
+    def drift_file(self) -> Path:
+        """The live results of the last 30 days and whether they have drifted, as the morning's scoring
+        left them. The health summary and the Performance page read it, so neither works it out again."""
+        return self.state / "drift.json"
+
+    @property
     def pulse_file(self) -> Path:
         """When the outside watcher last got each signal, and whether the game-day check is paused."""
         return self.state / "pulse.json"

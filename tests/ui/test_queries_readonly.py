@@ -20,7 +20,8 @@ from tests.ui import game_day
 from tests.ui.helpers import DAY, LAST_NIGHT, LATER_TONIGHT, NOW, TONIGHT, ago, busy_evening, summary
 
 DAY_START, DAY_END = eastern_day(DAY)
-# Every query of the Health page, and then of the pages of a game day, with arguments to call it by.
+# Every query of the Health page, of the pages of a game day, and of those of the days before it, with
+# arguments to call it by.
 OF_HEALTH: dict[Callable[..., Any], tuple[Any, ...]] = {
     queries.health_checks: (DAY,),
     queries.open_alerts: (),
@@ -48,14 +49,24 @@ OF_A_GAME_DAY: dict[Callable[..., Any], tuple[Any, ...]] = {
     queries.overrides_in_force_view: (NOW,),
     queries.scheduled_games_and_rosters: (NOW,),
     queries.recent_overrides_and_shadow_deltas: (),
-    queries.overrides_page: (NOW,),
+    queries.overrides_page: (NOW, 3),
     queries.books_posting: (DAY,),
     queries.snapshot_quotes_for_bet: (1, "spreads", None, "home"),
     queries.bettable_books: (),
     queries.edge_confirmation_progress: (None,),
     queries.edges_page: (DAY, queries.NEWEST, (queries.FLAGGED,), None),
 }
-QUERIES = {**OF_HEALTH, **OF_A_GAME_DAY}
+OF_THE_DAYS_BEFORE: dict[Callable[..., Any], tuple[Any, ...]] = {
+    queries.override_scores: (),
+    queries.repeated_overrides: (3,),
+    queries.recorded_backtests: (),
+    queries.backtest_scores: (queries.LIVE,),
+    queries.live_days: (None,),
+    queries.performance_page: (queries.LIVE, None),
+    queries.audited_day: (game_day.YESTERDAY,),
+    queries.flagged_misses: (game_day.YESTERDAY, NOW),
+}
+QUERIES = {**OF_HEALTH, **OF_A_GAME_DAY, **OF_THE_DAYS_BEFORE}
 
 
 @contextmanager
@@ -75,7 +86,10 @@ def test_every_query_of_the_module_is_tried_here() -> None:
 
 @pytest.mark.parametrize("query", QUERIES, ids=lambda query: query.__name__)
 def test_a_query_reads_and_never_writes(home: Path, query: Callable[..., Any]) -> None:
-    filled = busy_evening(home) if query in OF_HEALTH else game_day.game_day(home)
+    if query in OF_THE_DAYS_BEFORE:
+        filled = game_day.past_days(home)
+    else:
+        filled = busy_evening(home) if query in OF_HEALTH else game_day.game_day(home)
     with reading(filled) as db:
         found = query(db, *QUERIES[query])
     assert found

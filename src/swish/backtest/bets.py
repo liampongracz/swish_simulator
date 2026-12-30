@@ -74,9 +74,11 @@ __all__ = [
     "OUTCOMES",
     "PROPS",
     "PUSH",
+    "RESAMPLES",
     "RESULTS",
     "RULES",
     "SAME_LINE",
+    "SEED",
     "UNSETTLED",
     "VOID",
     "WIN",
@@ -95,6 +97,7 @@ __all__ = [
     "kin_of",
     "moved_chance",
     "player_line",
+    "resampled",
     "scored",
     "scores_of",
     "segment_scores",
@@ -752,7 +755,7 @@ def _drawn(dates: int, resamples: int, seed: int) -> np.ndarray:
     return np.random.default_rng(seed).integers(0, dates, size=(resamples, dates))
 
 
-def _resampled(
+def resampled(
     values: np.ndarray, dates: np.ndarray, resamples: int, seed: int
 ) -> tuple[int, int, float | None, float | None, float | None, float | None]:
     """How many of the values aren't NaN and on how many dates, their mean, the middle of it over
@@ -789,9 +792,9 @@ def summarize(
     void = rows.void
     kept = rows.where(~void)
     dates = kept.columns["game_date"]
-    closes, clv_dates, clv, clv_low, clv_high, clv_above = _resampled(kept.clv, dates, resamples, seed)
+    closes, clv_dates, clv, clv_low, clv_high, clv_above = resampled(kept.clv, dates, resamples, seed)
     profit = kept.profit
-    settled, roi_dates, roi, roi_low, roi_high, roi_above = _resampled(profit, dates, resamples, seed)
+    settled, roi_dates, roi, roi_low, roi_high, roi_above = resampled(profit, dates, resamples, seed)
     decided = int(np.sum(profit > 0) + np.sum(profit < 0))
     return Summary(
         bets=len(kept),

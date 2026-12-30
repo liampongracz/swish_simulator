@@ -434,6 +434,7 @@ def score_day(
         *projection_scores(scored_day.projections),
         *pairs.bet_scores(table, shadow),
         *pairs.projection_scores(scored_day.overridden),
+        *pairs.override_scores(scored_day.overridden),
     ]
     sims = {run.n_sims for run in read.runs}
     feature_sets = {run.feature_set_id for run in read.runs}
@@ -507,7 +508,8 @@ def score_to_date(
         scores += projection_scores(_together(projections))
     scores += pairs.bet_scores(table, joined(shadows) if shadows else None)
     if overridden:
-        scores += pairs.projection_scores(_together(overridden))
+        together = _together(overridden)
+        scores += pairs.projection_scores(together) + pairs.override_scores(together)
     row = BacktestRun(
         backtest_run_id=LIVE_ID,
         description="Every live day scored so far, as one: the third part of the edge confirmation test.",

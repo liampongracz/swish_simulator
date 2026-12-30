@@ -1,5 +1,5 @@
 """What the system's own small files say of its health: the lanes' heartbeats, the open alerts, the
-morning's summary, the credits left and the day's waits for the database.
+morning's summary, the drift alarm, the credits left and the day's waits for the database.
 
 Every page shows the health light and the asleep banner, so neither may cost a visit to the database.
 These files are also the ones that are right when the database can't be opened. Nothing here writes, and
@@ -7,7 +7,7 @@ Streamlit isn't used here.
 """
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import date, datetime, timedelta
 from typing import Any, Literal
 
@@ -144,6 +144,50 @@ class DiskHealth:
         """The visits that held the database for long, the longest first."""
         found = [note for note in self.visits if note.held_seconds > SLOW_VISIT_SECONDS]
         return tuple(sorted(found, key=lambda note: -note.held_seconds))
+
+
+@dataclass(frozen=True)
+class DriftCheck:
+    """One figure of the last 30 days, as ``swish.backtest.drift`` left it."""
+
+    check: str
+    stat: str | None
+    status: str
+    says: str
+    # What it is of, and how many of those it is read on.
+    n: int
+    needed: int
+    value: float | None
+    low: float | None
+    high: float | None
+
+
+@dataclass(frozen=True)
+class DriftAlarm:
+    """The drift alarm as the morning's scoring left it, over the days from ``first`` to ``last``."""
+
+    day: date
+    first: date
+    last: date
+    status: str
+    checks: tuple[DriftCheck, ...]
+
+
+def read_drift(paths: Paths) -> DriftAlarm | None:
+    """The drift alarm's file. None where the scoring hasn't written it, or it can't be read, which the
+    health summary says."""
+    try:
+        record = json.loads(paths.drift_file.read_text(encoding="utf-8"))
+        names = [one.name for one in fields(DriftCheck)]
+        return DriftAlarm(
+            day=date.fromisoformat(record["day"]),
+            first=date.fromisoformat(record["from"]),
+            last=date.fromisoformat(record["to"]),
+            status=str(record["status"]),
+            checks=tuple(DriftCheck(**{name: one[name] for name in names}) for one in record["checks"]),
+        )
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def _alerts(paths: Paths) -> tuple[Alert, ...] | None:

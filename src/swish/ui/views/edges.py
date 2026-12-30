@@ -13,7 +13,7 @@ import pandas as pd
 import streamlit as st
 
 from swish.ui import address, bets, chrome, confirmation, data, format, queries
-from swish.ui.queries import FLAGGED, NEWEST, RUN_MODES, BookQuote, EdgesPage, PricedBet
+from swish.ui.queries import FLAGGED, NEWEST, RUN_MODES, BookQuote, EdgesPage, LiveTests, PricedBet
 from swish.ui.views.slate import RUN_NAMES, has_tipped
 
 # How often the page draws itself again, in seconds. Its answers are kept for 30.
@@ -31,9 +31,9 @@ _NUMBERS = ("Model", "Market", "Edge", "Blend", "Value", "By model")
 # The test.
 
 
-def banner(page: EdgesPage, live_test_from: date | None) -> None:
-    """Said above everything until the three parts of the test have passed."""
-    test = page.test
+def banner(test: LiveTests, live_test_from: date | None) -> None:
+    """The three parts of the edge confirmation test and how far each has got, said above everything until
+    they have all passed."""
     if confirmation.passes(test.props):
         st.success(
             "**Edges are confirmed.** All three parts of the test have passed. "
@@ -379,7 +379,7 @@ def _edges(day: date, run_mode: str) -> None:
         books, mode = _my_books(page, my_books, which)
         found = _kept(page, books, mode, now, live, (game, group, value, marks))
     with above:
-        banner(page, live_test_from)
+        banner(page.test, live_test_from)
     if found:
         st.caption(
             f"{format.count(len(found), 'bet')}, the most valuable first. Click one to see every book's "

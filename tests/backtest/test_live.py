@@ -28,7 +28,7 @@ from swish.backtest.record import (
 )
 from swish.common import Paths, Settings
 from swish.common.settings import load_settings
-from swish.db import visit
+from swish.db import read_copy, visit
 from swish.pricer.model import Model
 from swish.pricer.price import price_run
 from swish.simulator.output import Simulations
@@ -406,6 +406,15 @@ def test_the_morning_command_scores_the_last_days_and_every_day_so_far(
         ("live",),
         ("live_2025-11-20",),
     ]
+    # The day's misses are audited, the last 30 days are looked over, and the pages' copy of the database
+    # is made again with all of it in.
+    assert any(line.startswith("Audited 1 finished games: ") for line in lines)
+    assert "The last 30 days, from 2025-10-22 to 2025-11-20: ok." in lines
+    assert json.loads(paths.drift_file.read_text(encoding="utf-8"))["day"] == "2025-11-21"
+    with read_copy(paths) as copy:
+        assert copy.execute("SELECT count(*) FROM output.backtest_runs").fetchone() == (2,)
+        flagged = copy.execute("SELECT count(*) FROM output.residual_flags").fetchall()
+    assert flagged == stored(paths, "SELECT count(*) FROM output.residual_flags") != [(0,)]
     assert "--days is 1 or more" in run("backtest", "live", "2025-11-21", "--days", "0", code=1)
     # A morning with nothing to score says so and ends well.
     assert run("backtest", "live", "2025-12-25").splitlines()[0] == (

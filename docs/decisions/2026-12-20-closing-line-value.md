@@ -364,8 +364,8 @@ Migration 0024 adds the three tables of the design's output schema.
   90 percent in `ci_low` and `ci_high`, `clv_dates`, `clv_above_zero` (on two dates or more), `roi`,
   `win_rate` (counted on the bets that didn't push), `model_edge` and `void`, and for projections
   `mae`, `bias`, `coverage_50` and `coverage_80`.
-- **output.residual_flags** is created and nothing writes it. The residual audit is step 6 of the
-  chain and is not built.
+- **output.residual_flags** is written by the residual audit, which was built on 2026-12-30 as the end of
+  the score step ([the residual audit](2026-12-30-the-residual-audit-and-the-drift-alarm.md)).
 
 ## The late close
 
@@ -417,7 +417,7 @@ The replay has not played a real game at stage 2 here: no database with real sea
 - **Store the blend at the best price's line.** Done on 2026-12-21, by migration 0025:
   output.market_edges has `best_blend_prob`, and the expected profit it gives as `blend_ev`. Rows
   written before it have neither, so the backtest still works the blend out with `blend_at`.
-- **The residual audit**, step 6 of the chain.
+- **The residual audit.** Done on 2026-12-30, as the end of the score step.
 - **Live coverage from the kept simulated games**, for the statistics with few values.
 - **Alternate spreads and totals** are not collected. With them a moved game line could be read from
   the close itself.

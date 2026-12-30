@@ -252,6 +252,7 @@ def test_health_prints_the_summary_and_keeps_it(runtime: Runtime) -> None:
         "  warn model          The fits of the week of 2026-11-16 haven't passed the Monday check, and "
         "each run says so in its record. None has yet. `uv run swish live run monday_chain.refit` checks "
         "them now.",
+        "  ok   drift          Not worked out yet. `swish backtest live` does it each morning.",
         "  warn backups        No backup target is set, so the archive has only the copy on this laptop.",
         "  ok   disk",
     ]
@@ -265,6 +266,7 @@ def test_health_prints_the_summary_and_keeps_it(runtime: Runtime) -> None:
         "game_files",
         "runs",
         "model",
+        "drift",
         "backups",
         "disk",
     ]
@@ -274,6 +276,7 @@ def test_health_prints_the_summary_and_keeps_it(runtime: Runtime) -> None:
         (DAY, "backups", "warn"),
         (DAY, "credits", "ok"),
         (DAY, "disk", "ok"),
+        (DAY, "drift", "ok"),
         (DAY, "game_files", "ok"),
         (DAY, "games", "ok"),
         (DAY, "lanes", "fail"),

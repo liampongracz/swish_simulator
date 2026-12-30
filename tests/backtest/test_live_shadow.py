@@ -11,7 +11,7 @@ import pytest
 
 from swish.backtest.bets import Around, Score
 from swish.backtest.live import LIVE_ID, LiveDay, score_day, score_to_date
-from swish.backtest.pairs import GAME, WITH, WITHOUT, projection_scores
+from swish.backtest.pairs import GAME, WITH, WITHOUT, override_scores, pair_columns, projection_scores
 from swish.backtest.record import read_rows
 from swish.common import Paths
 from swish.db import visit
@@ -167,7 +167,7 @@ def test_a_shadow_run_changes_none_of_the_other_scores(paths: Paths) -> None:
     alone = score(paths)
     assert (with_it.runs, with_it.games, with_it.unpriced) == (alone.runs, alone.games, alone.unpriced)
     assert alone.pairs == 0 and by_name(alone.scores) == {}
-    assert alone.scores == [one for one in with_it.scores if not one.segment.startswith("overrides=")]
+    assert alone.scores == [one for one in with_it.scores if not one.segment.startswith("override")]
     # Its files went with it.
     assert sorted(file.name for file in (paths.backtests / "live").iterdir()) == [
         "2025-11-20.bets.parquet", "2025-11-20.projections.parquet",
@@ -214,7 +214,7 @@ def test_a_run_whose_only_override_was_overtaken_has_no_pair_at_all(paths: Paths
     assert day.shadow is not None and not len(day.shadow)
     assert not len(day.overridden["actual"])
     # The live run is scored as ever, and the files of the pair there was are gone.
-    assert day.scores == [one for one in before.scores if not one.segment.startswith("overrides=")]
+    assert day.scores == [one for one in before.scores if not one.segment.startswith("override")]
     assert sorted(file.name for file in (paths.backtests / "live").iterdir()) == [
         "2025-11-20.bets.parquet", "2025-11-20.projections.parquet",
     ]  # fmt: skip
@@ -258,3 +258,56 @@ def test_a_projection_under_two_overrides_is_counted_once() -> None:
         (f"{WITHOUT}|stat=points", "mae"): (7.0, 2), (f"{WITHOUT}|stat=points", "bias"): (7.0, 2),
     }  # fmt: skip
     assert projection_scores({}) == []
+
+
+def test_an_overrides_gain_is_scored_by_its_type_and_by_its_source() -> None:
+    """Three overrides of two types over two dates. The first was in two runs of its game, and one game
+    has two of them."""
+    cap = ("minutes_cap", "news_report")
+    rows = [
+        # A morning's run and the pre-tip run it was still in, which is the one that counts.
+        ("2026-12-22", "g1", "morning", "1", "minutes", 1, *cap, 10.0, 30.0, 24.0),
+        ("2026-12-22", "g1", "pre_tip", "1", "minutes", 1, *cap, 25.0, 30.0, 24.0),
+        ("2026-12-22", "g1", "pre_tip", "game", "margin", 1, *cap, 4.0, 5.0, 1.0),
+        # Out by hand, and he did play a little.
+        ("2026-12-22", "g1", "pre_tip", "2", "minutes", 2, "availability", "team", 0.0, 3.0, 6.0),
+        ("2026-12-22", "g1", "pre_tip", "game", "margin", 2, "availability", "team", 4.0, 5.0, 1.0),
+        # Another date, and a cap that moved nothing.
+        ("2026-12-23", "g2", "afternoon", "1", "minutes", 3, *cap, 20.0, 20.0, 24.0),
+    ]
+    scores = {
+        (one.segment, one.metric): (one.value, one.n, one.low is not None)
+        for one in override_scores(pair_columns(rows))
+    }
+    assert scores["override_type=minutes_cap|stat=minutes", "scored"] == (2.0, 2, False)
+    # 5 minutes closer, and nothing.
+    assert scores["override_type=minutes_cap|stat=minutes", "gain"] == (2.5, 2, True)
+    assert scores["override_type=minutes_cap|stat=minutes", "win_rate"] == (1.0, 1, False)
+    assert scores["override_source=team|stat=minutes", "gain"] == (-3.0, 1, False)
+    assert scores["override_source=team|stat=minutes", "win_rate"] == (0.0, 1, False)
+    assert scores["override=all|stat=minutes", "scored"] == (3.0, 3, False)
+    assert scores["override=all|stat=minutes", "gain"] == pytest.approx((2 / 3, 3, True))
+    assert scores["override=all|stat=minutes", "win_rate"] == (0.5, 2, False)
+    # The game's margin moved a point the right way, once, however many overrides it was under.
+    assert scores["override=all|stat=margin", "gain"] == (1.0, 1, False)
+    assert scores["override=all|stat=margin", "scored"] == (2.0, 2, False)
+    assert override_scores({}) == []
+
+
+def test_the_scores_of_a_days_overrides_are_written_with_the_rest(paths: Paths) -> None:
+    pair_of(paths)
+    day = score(paths)
+    _, scores = score_to_date(paths, NOW)
+
+    def of_type(found: list[Score]) -> dict[tuple[str, str], float]:
+        return {
+            (one.segment, one.metric): one.value for one in found if one.segment.startswith("override_type")
+        }
+
+    assert of_type(scores) == of_type(day.scores)
+    rows = day.overridden
+    sat = (rows["entity"] == str(SAT)) & (rows["stat"] == "minutes")
+    # He sat, as the override said, so all that the run without it gave him is gained.
+    [without] = rows["projected_without"][sat]
+    assert without > 0
+    assert of_type(scores)["override_type=availability|stat=minutes", "gain"] == pytest.approx(without)

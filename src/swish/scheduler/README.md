@@ -34,7 +34,7 @@ J7): the morning, afternoon and pre-tip run of every game, and a news run when a
 | `alerts.py` | The alert rules: one alert for one problem, three messages an hour at most, quiet hours. The alerts file, and its copy in `ops.alerts`. |
 | `phone.py`, `web.py` | Sends a message through Pushover and writes down every message made. `web.py` is the one place a request to Pushover or healthchecks.io is made. |
 | `morning.py` | Builds the morning message from the open alerts and the health summary. |
-| `health.py` | The daily health summary: one item each for pulls, the games loaded and held, the names waiting for a match, credits, lanes, the morning chain, the audit of the last week's game files, yesterday's runs, the week's fits, backups and disk. Kept in a file and in `ops.health_checks`. |
+| `health.py` | The daily health summary: one item each for pulls, the games loaded and held, the names waiting for a match, credits, lanes, the morning chain, the audit of the last week's game files, yesterday's runs, the week's fits, the drift of the last 30 days' results, backups and disk. Kept in a file and in `ops.health_checks`. |
 | `pulse.py` | The two signals to healthchecks.io: the morning chain's, and the game-day pulse with its pause after the last tip. |
 | `backup.py` | The daily copy of new archive files to the backup target, the weekly export with the seed files, the kept features and models and a bundle of the repository, and the restore that builds a home folder from the backup and compares it with the original. |
 | `tidy.py` | The weekly tidy step: deletes old job logs, exports, what-if runs, news runs and draft overrides, and compares a sample of archive files with their hashes. |
@@ -97,7 +97,9 @@ after days asleep and skipping are the rules every daily job has.
   update step in the jobs file so that it reads the day's working copy, and doesn't wait for it. The
   check step waits for it, as for the update, so a try that failed is tried again before the summary
   and the signal go out. It holds the database only to read a day's rows and to write its scores.
-  The reasons are in `docs/decisions/2026-12-20-closing-line-value.md`.
+  It ends with the residual audit and the drift alarm, and makes the working copy again for the pages.
+  The reasons are in `docs/decisions/2026-12-20-closing-line-value.md` and
+  `docs/decisions/2026-12-30-the-residual-audit-and-the-drift-alarm.md`.
 - `tests/integration/test_morning_chain.py` runs the real collect step through the real bulk lane:
   two days asleep, and a morning without a network.
 

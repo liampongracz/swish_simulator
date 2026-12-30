@@ -150,3 +150,11 @@ REPLACE_WAITING_NEWS = """
     SET status = 'replaced', finished_at = ?, message = ?
     WHERE game_id = ? AND kind = 'news' AND status = 'waiting'
 """
+
+# What a person says of a flagged miss. Every other column of the row is the audit's.
+NOTE_FLAG = """
+    UPDATE output.residual_flags
+    SET is_reviewed = ?, note = ?
+    WHERE run_id = ? AND entity_id = ? AND stat_name = ?
+    RETURNING run_id
+"""

@@ -172,7 +172,8 @@ that can be deployed by itself. This note grows with them.
   counted on both sides as if one had been tried. A run with inputs out of date has its pair left out.
 - **Each day keeps two more files** beside its bets and projections: `shadow_bets`, and `overrides`, a
   row for each override and statistic with its type and source, for the scores by type and source that
-  the Overrides page will show once there are 30.
+  the Overrides page shows once there are 30
+  ([the residual audit and the drift alarm](2026-12-30-the-residual-audit-and-the-drift-alarm.md)).
 
 ## The app
 

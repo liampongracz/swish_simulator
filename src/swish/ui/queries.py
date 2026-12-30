@@ -1337,6 +1337,36 @@ class PastOverride:
 
 
 @dataclass(frozen=True)
+class StoredScore:
+    """One row of output.backtest_scores: a segment's metric, what it is of and, where it has one, the
+    middle 90 percent of it over resamples of the game dates."""
+
+    segment: str
+    metric: str
+    value: float
+    n: int
+    low: float | None
+    high: float | None
+
+
+@dataclass(frozen=True)
+class RepeatedOverride:
+    """A player or a team the same kind of override has been entered for again and again."""
+
+    who: str
+    # The player's team now, or None for a team's own.
+    team: str | None
+    override_type: str
+    times: int
+    first_at: datetime
+    last_at: datetime
+    # What the newest one said, and why.
+    value: float | None
+    value_text: str | None
+    reason: str
+
+
+@dataclass(frozen=True)
 class OverridesPage:
     """Everything the Overrides page reads."""
 
@@ -1347,6 +1377,9 @@ class OverridesPage:
     recent: list[PastOverride]
     # How many overrides have been scored with and without, of the 30 a score needs.
     scored: int
+    # What the overrides gained by their type and their source, as the morning's scoring has it.
+    scores: list[StoredScore]
+    repeats: list[RepeatedOverride]
 
 
 def overrides_in_force_view(db: duckdb.DuckDBPyConnection, now: datetime) -> list[InForceOverride]:
@@ -1496,7 +1529,53 @@ def recent_overrides_and_shadow_deltas(
     return found, int(scored)
 
 
-def overrides_page(db: duckdb.DuckDBPyConnection, now: datetime) -> OverridesPage:
+# What swish.backtest.pairs writes of the overrides of every live day so far: all of them, by type and by
+# source.
+_OVERRIDE_SCORES = """
+    SELECT segment, metric, value, n, ci_low, ci_high
+    FROM output.backtest_scores
+    WHERE backtest_run_id = 'live' AND regexp_matches(segment, '^override(_type|_source)?=')
+    ORDER BY segment, metric
+"""
+
+# An entry that was withdrawn, or replaced by another for the same game, isn't counted: it was a slip or a
+# change of mind and not another night of the same.
+_REPEATS = """
+    SELECT
+        coalesce(any_value(players.full_name), any_value(teams.abbreviation), 'nobody'),
+        any_value(own.abbreviation), saved.override_type, count(*), min(saved.entered_at),
+        max(saved.entered_at), arg_max(saved.value, saved.entered_at),
+        arg_max(saved.value_text, saved.entered_at), arg_max(saved.reason, saved.entered_at)
+    FROM model.overrides AS saved
+    LEFT JOIN ref.players AS players ON players.player_id = saved.player_id
+    LEFT JOIN ref.teams AS teams ON teams.team_id = saved.team_id
+    LEFT JOIN (
+        SELECT player_id, team_id
+        FROM ref.rosters
+        WHERE end_known_at IS NULL
+        QUALIFY row_number() OVER (PARTITION BY player_id ORDER BY known_at DESC, team_id) = 1
+    ) AS rosters ON rosters.player_id = saved.player_id
+    LEFT JOIN ref.teams AS own ON own.team_id = rosters.team_id
+    WHERE NOT saved.is_draft AND saved.withdrawn_at IS NULL
+    GROUP BY saved.player_id, saved.team_id, saved.override_type
+    HAVING count(*) >= ?
+    ORDER BY count(*) DESC, max(saved.entered_at) DESC, saved.player_id, saved.team_id, saved.override_type
+"""
+
+
+def override_scores(db: duckdb.DuckDBPyConnection) -> list[StoredScore]:
+    """What the overrides of every live day so far gained: how many there are, how often the run with them
+    was closer to what happened, and by how much."""
+    return [StoredScore(*row) for row in db.execute(_OVERRIDE_SCORES).fetchall()]
+
+
+def repeated_overrides(db: duckdb.DuckDBPyConnection, least: int) -> list[RepeatedOverride]:
+    """The players and teams the same kind of override has been saved for ``least`` times or more, the
+    most often first: what a model feature might take over."""
+    return [RepeatedOverride(*row) for row in db.execute(_REPEATS, [least]).fetchall()]
+
+
+def overrides_page(db: duckdb.DuckDBPyConnection, now: datetime, repeats_from: int) -> OverridesPage:
     """Everything the Overrides page reads, in one visit."""
     standing = overrides_in_force_view(db, now)
     covered = {game.game_id for one in standing for game in one.games}
@@ -1507,6 +1586,8 @@ def overrides_page(db: duckdb.DuckDBPyConnection, now: datetime) -> OverridesPag
         choices=scheduled_games_and_rosters(db, now),
         recent=recent,
         scored=scored,
+        scores=override_scores(db),
+        repeats=repeated_overrides(db, repeats_from),
     )
 
 
@@ -1744,6 +1825,289 @@ def edges_page(
         statuses=dict(db.execute(_EDGE_STATUSES).fetchall()),
         test=edge_confirmation_progress(db, live_test_from),
     )
+
+
+# How the model has done, which the Performance page shows (build step U7).
+
+# The backtest of every live day so far as one.
+LIVE = "live"
+# The bets the edge confirmation test is of, in output.backtest_scores.
+FLAGGED_PROPS = "rule=flagged|group=props"
+
+
+@dataclass(frozen=True)
+class BacktestRecord:
+    """A recorded backtest, or every live day so far as one, under the ID ``live``."""
+
+    backtest_run_id: str
+    description: str
+    start_date: date
+    end_date: date
+    # development, holdout or live.
+    split: str
+    level: str
+    cutoff_rule: str | None
+    hypothesis: str | None
+    verdict: str | None
+    n_sims: int | None
+    # The backtest it was set beside, if any.
+    reference_run_id: str | None
+    created_at: datetime
+
+
+@dataclass(frozen=True)
+class LiveDay:
+    """One live day's flagged props: how many have a close to be set against, their closing line value, and
+    the same of every day up to it."""
+
+    day: date
+    bets: int
+    clv: float
+    bets_so_far: int
+    clv_so_far: float
+
+
+@dataclass(frozen=True)
+class PerformancePage:
+    """Everything the Performance page reads for one backtest."""
+
+    record: BacktestRecord | None
+    scores: list[StoredScore]
+    # The backtest it was compared with, where that one is recorded too.
+    reference: BacktestRecord | None
+    reference_scores: list[StoredScore]
+    # The live days, whichever backtest is shown.
+    days: list[LiveDay]
+    test: LiveTests
+    # What the overrides of the live days gained, and the flagged bets with and without them.
+    override_scores: list[StoredScore]
+
+
+# The live days' own rows are left out: they are the points of the chart.
+_BACKTESTS = f"""
+    SELECT backtest_run_id, description, start_date, end_date, split, level, cutoff_rule, hypothesis,
+        verdict, n_sims, reference_run_id, created_at
+    FROM output.backtest_runs
+    WHERE backtest_run_id = '{LIVE}' OR split <> 'live'
+    ORDER BY backtest_run_id = '{LIVE}' DESC, created_at DESC, backtest_run_id
+"""
+
+_SCORES = """
+    SELECT segment, metric, value, n, ci_low, ci_high
+    FROM output.backtest_scores
+    WHERE backtest_run_id = ?
+    ORDER BY segment, metric
+"""
+
+# Each live day's row of its flagged props, with the average over every bet up to it.
+_LIVE_DAYS = f"""
+    SELECT runs.start_date, scores.n, scores.value, CAST(sum(scores.n) OVER so_far AS INTEGER),
+        sum(scores.n * scores.value) OVER so_far / sum(scores.n) OVER so_far
+    FROM output.backtest_runs AS runs
+    JOIN output.backtest_scores AS scores USING (backtest_run_id)
+    WHERE runs.split = 'live' AND runs.backtest_run_id <> '{LIVE}' AND scores.metric = 'clv'
+        AND scores.segment = '{FLAGGED_PROPS}' AND scores.n > 0
+        AND ($1 IS NULL OR runs.start_date >= $1)
+    WINDOW so_far AS (ORDER BY runs.start_date ROWS UNBOUNDED PRECEDING)
+    ORDER BY runs.start_date
+"""
+
+
+def recorded_backtests(db: duckdb.DuckDBPyConnection) -> list[BacktestRecord]:
+    """Every live day as one, where any has been scored, and then each recorded backtest, the newest first."""
+    return [BacktestRecord(*row) for row in db.execute(_BACKTESTS).fetchall()]
+
+
+def backtest_scores(db: duckdb.DuckDBPyConnection, backtest_run_id: str) -> list[StoredScore]:
+    """Every score of a backtest."""
+    return [StoredScore(*row) for row in db.execute(_SCORES, [backtest_run_id]).fetchall()]
+
+
+def live_days(db: duckdb.DuckDBPyConnection, live_test_from: date | None) -> list[LiveDay]:
+    """The closing line value of each live day's flagged props from ``live_test_from`` on, and of every
+    day up to it."""
+    return [LiveDay(*row) for row in db.execute(_LIVE_DAYS, [live_test_from]).fetchall()]
+
+
+def performance_page(
+    db: duckdb.DuckDBPyConnection, backtest_run_id: str, live_test_from: date | None
+) -> PerformancePage:
+    """Everything the Performance page reads for one backtest."""
+    known = {one.backtest_run_id: one for one in recorded_backtests(db)}
+    record = known.get(backtest_run_id)
+    reference = None if record is None else known.get(record.reference_run_id or "")
+    return PerformancePage(
+        record=record,
+        scores=[] if record is None else backtest_scores(db, record.backtest_run_id),
+        reference=reference,
+        reference_scores=[] if reference is None else backtest_scores(db, reference.backtest_run_id),
+        days=live_days(db, live_test_from),
+        test=edge_confirmation_progress(db, live_test_from),
+        override_scores=override_scores(db),
+    )
+
+
+# Where the projections missed, which the Audit page shows (build step U7).
+
+
+@dataclass(frozen=True)
+class AuditedGame:
+    """A finished game beside what the run it is audited on projected. A game with no such run has a
+    result alone."""
+
+    game_id: str
+    game: str
+    away: str
+    home: str
+    away_score: int
+    home_score: int
+    run_id: str | None
+    cutoff_label: str | None
+    # The home team's margin and both teams' points, projected.
+    margin: float | None
+    total: float | None
+
+    @property
+    def result(self) -> str:
+        return f"{self.away} {self.away_score}, {self.home} {self.home_score}"
+
+    @property
+    def real_margin(self) -> int:
+        return self.home_score - self.away_score
+
+    @property
+    def real_total(self) -> int:
+        return self.home_score + self.away_score
+
+
+@dataclass(frozen=True)
+class FlaggedMiss:
+    """A miss the nightly audit flagged, with what a person has said of it and, for a player, the next game
+    his team plays."""
+
+    run_id: str
+    game_id: str
+    game: str
+    # The player's ID, or ``game`` for the margin and the total.
+    entity_id: str
+    player: str | None
+    team: str | None
+    stat_name: str
+    projected: float
+    actual: float
+    z_score: float
+    # structural or shooting.
+    kind: str
+    is_reviewed: bool
+    note: str | None
+    next_game_id: str | None
+    next_game: str | None
+
+    @property
+    def player_id(self) -> int | None:
+        return int(self.entity_id) if self.entity_id.isdigit() else None
+
+
+@dataclass(frozen=True)
+class AuditDay:
+    """A day's finished games."""
+
+    # The day itself, or the last one before it that has a finished game.
+    day: date | None
+    games: list[AuditedGame]
+
+
+_SETTLED_DAY = """
+    SELECT max(game_date)
+    FROM core.games
+    WHERE game_date <= ? AND status = 'final' AND home_score IS NOT NULL AND away_score IS NOT NULL
+"""
+
+# Each finished game of a day beside the run swish.backtest.audit takes for it: its pre-tip run, or its
+# afternoon run, or its morning run, the newest that passed its checks and had its inputs up to date.
+# tests/ui/test_performance_and_audit_queries.py holds the two together.
+_AUDITED_GAMES = f"""
+    WITH chosen AS (
+        SELECT latest.game_id, latest.run_id, latest.cutoff_label
+        FROM api.latest_runs AS latest
+        JOIN core.games AS game ON game.game_id = latest.game_id
+        JOIN output.projection_runs AS runs ON runs.run_id = latest.run_id
+        WHERE game.game_date = $1 AND latest.cutoff_label IN (SELECT unnest($2))
+            AND coalesce(len(json_keys(runs.stale_inputs)), 0) = 0
+        QUALIFY row_number() OVER (
+            PARTITION BY latest.game_id
+            ORDER BY list_position($2, latest.cutoff_label), latest.cutoff_at DESC, latest.run_id DESC
+        ) = 1
+    ),
+    figures AS (
+        SELECT run_id,
+            any_value(mean) FILTER (WHERE stat_name = 'margin') AS margin,
+            any_value(mean) FILTER (WHERE stat_name = 'total') AS total
+        FROM output.projections
+        WHERE run_id IN (SELECT run_id FROM chosen) AND entity_type = 'game' AND period = 'full_game'
+        GROUP BY run_id
+    )
+    SELECT game.game_id, {_GAME}, away.abbreviation, home.abbreviation, game.away_score, game.home_score,
+        chosen.run_id, chosen.cutoff_label, figures.margin, figures.total
+    FROM core.games AS game
+    {_TEAMS}
+    LEFT JOIN chosen ON chosen.game_id = game.game_id
+    LEFT JOIN figures ON figures.run_id = chosen.run_id
+    WHERE game.game_date = $1 AND game.status = 'final' AND game.home_score IS NOT NULL
+        AND game.away_score IS NOT NULL
+    ORDER BY game.tip_at, game.game_id
+"""
+
+_FLAGGED_MISSES = f"""
+    WITH flags AS (
+        SELECT flag.*, TRY_CAST(flag.entity_id AS INTEGER) AS player_id
+        FROM output.residual_flags AS flag
+        JOIN core.games AS game ON game.game_id = flag.game_id
+        WHERE game.game_date = $1
+    ),
+    -- Each player's team now, which is whose next game an override would be for.
+    teams_now AS (
+        SELECT player_id, team_id
+        FROM ref.rosters
+        WHERE known_at <= $2 AND (end_known_at IS NULL OR end_known_at > $2)
+            AND player_id IN (SELECT player_id FROM flags)
+        QUALIFY row_number() OVER (PARTITION BY player_id ORDER BY known_at DESC, team_id) = 1
+    ),
+    ahead AS (
+        SELECT teams_now.player_id, game.game_id, {_GAME} AS game
+        FROM teams_now
+        JOIN core.games AS game ON teams_now.team_id IN (game.home_team_id, game.away_team_id)
+        {_TEAMS}
+        WHERE game.status = 'scheduled' AND game.tip_at > $2
+        QUALIFY row_number() OVER (PARTITION BY teams_now.player_id ORDER BY game.tip_at, game.game_id) = 1
+    )
+    SELECT flags.run_id, flags.game_id, {_GAME}, flags.entity_id, players.full_name, own.abbreviation,
+        flags.stat_name, flags.projected, flags.actual, flags.z_score, flags.kind, flags.is_reviewed,
+        flags.note, ahead.game_id, ahead.game
+    FROM flags
+    JOIN core.games AS game ON game.game_id = flags.game_id
+    {_TEAMS}
+    LEFT JOIN ref.players AS players ON players.player_id = flags.player_id
+    LEFT JOIN core.player_games AS box
+        ON box.game_id = flags.game_id AND box.player_id = flags.player_id
+    LEFT JOIN ref.teams AS own ON own.team_id = box.team_id
+    LEFT JOIN ahead ON ahead.player_id = flags.player_id
+    ORDER BY abs(flags.z_score) DESC, flags.game_id, flags.entity_id, flags.stat_name
+"""
+
+
+def audited_day(db: duckdb.DuckDBPyConnection, day: date) -> AuditDay:
+    """The finished games of a day beside what was projected, or of the last day before it that has any."""
+    ((settled,),) = db.execute(_SETTLED_DAY, [day]).fetchall()
+    if settled is None:
+        return AuditDay(None, [])
+    rows = db.execute(_AUDITED_GAMES, [settled, list(reversed(runs.RUNS))]).fetchall()
+    return AuditDay(settled, [AuditedGame(*row) for row in rows])
+
+
+def flagged_misses(db: duckdb.DuckDBPyConnection, day: date, now: datetime) -> list[FlaggedMiss]:
+    """The misses flagged in a day's games, the largest first."""
+    return [FlaggedMiss(*row) for row in db.execute(_FLAGGED_MISSES, [day, now]).fetchall()]
 
 
 # The run files, read through a connection to no database (``swish.ui.sim_charts``).
