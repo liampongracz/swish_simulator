@@ -102,3 +102,16 @@ def test_a_files_name_says_when_it_was_fetched() -> None:
                 assert fetched_in_name(name) == fetched_in_name(companion_name(name)) == FETCHED, name
     for name in ("README.txt", "gamerotation.json.gz", "gamerotation_20251399T110512Z.json.gz"):
         assert fetched_in_name(name) is None
+
+
+def test_digits_of_other_alphabets_name_no_season_and_no_fetch_time() -> None:
+    # Both are digits to Python, and neither is what a person would look for in a folder's name.
+    for season in ("\u0662\u0660\u0662\u0665-\u0662\u0666", "202\uff15-26"):
+        with pytest.raises(ArchiveError, match="is not a season"):
+            spot_for(season=season)
+    assert fetched_in_name("odds_\uff12025\u0661119T110512Z.json.gz") is None
+
+
+def test_an_empty_label_is_refused_and_not_taken_for_none() -> None:
+    with pytest.raises(ArchiveError, match='The label "" can\'t be part of a file name'):
+        spot_for(label="")

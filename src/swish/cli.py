@@ -57,7 +57,10 @@ def _start(
     Before a command runs, swish finds its paths, runs the environment guard and checks every setting.
     The command then reads them from ``context.obj``, a ``swish.common.Runtime``.
     """
-    if context.invoked_subcommand in _STARTS_ITSELF or "--help" in sys.argv[1:]:
+    # What follows a "--" is another command's, as in `swish live -- status --help`.
+    own = sys.argv[1:]
+    own = own[: own.index("--")] if "--" in own else own
+    if context.invoked_subcommand in _STARTS_ITSELF or "--help" in own:
         return
     if context.obj is not None:
         # A lane running a job hands the job's command the runtime it started with.

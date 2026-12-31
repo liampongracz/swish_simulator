@@ -1,6 +1,8 @@
 """Where everything sits on disk. No other module in swish joins folder names together."""
 
 import os
+import sys
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
@@ -29,6 +31,49 @@ DATA_FOLDERS = (
     "state",
     "logs",
 )
+
+# A Mac's disk takes DATA/live and data/live for the same folder, however it was first written.
+_ANY_CASE = sys.platform == "darwin"
+
+
+def _parts(path: Path) -> tuple[str, ...]:
+    """A path's folder names, in a form in which two names for one folder are equal."""
+    if not _ANY_CASE:
+        return path.parts
+    return tuple(unicodedata.normalize("NFC", part).casefold() for part in path.parts)
+
+
+def _on_disk(path: Path) -> tuple[int, int] | None:
+    """What the disk knows a file or folder by, whatever its name. None if it isn't there."""
+    try:
+        found = path.stat()
+    except OSError:
+        return None
+    return found.st_dev, found.st_ino
+
+
+def is_within(path: Path, folder: Path) -> bool:
+    """Whether ``path`` is ``folder`` or something below it, however either is written.
+
+    Symbolic links and ``..`` are followed first. Neither has to exist. On a Mac capital letters make no
+    difference, and where the folder exists it is also known by more than its name.
+    """
+    path, folder = path.expanduser().resolve(), folder.expanduser().resolve()
+    outer = _parts(folder)
+    if _parts(path)[: len(outer)] == outer:
+        return True
+    known = _on_disk(folder)
+    return known is not None and any(_on_disk(each) == known for each in (path, *path.parents))
+
+
+def is_same_folder(one: Path, other: Path) -> bool:
+    """Whether two paths lead to the same folder, however they are written."""
+    return is_within(one, other) and is_within(other, one)
+
+
+def user_home(environ: Mapping[str, str]) -> Path:
+    """The user's home directory, which ``~`` stands for."""
+    return Path(environ["HOME"]) if environ.get("HOME") else Path.home()
 
 
 @dataclass(frozen=True)
@@ -465,25 +510,22 @@ class Paths:
         """Return ``target`` if this environment may write there, and raise if it may not.
 
         A program writes data only below its own environment's data folder. Symbolic links and ``..``
-        are followed first, so a link from data/dev into data/live doesn't get around the rule.
-        Everything that writes a file calls this.
+        are followed first, so a link from data/dev into data/live doesn't get around the rule, and nor
+        does another way to write the same folder's name. Everything that writes a file calls this.
         """
         if self.read_only:
             raise WrongEnvironmentError(
                 f"These are the {self.environment.value} environment's paths as another environment "
                 f"reads them, so nothing may be written through them: {target}."
             )
-        resolved = target.expanduser().resolve()
         others = [self.data_root / env.value for env in Environment if env is not self.environment]
         for other in others:
-            if resolved.is_relative_to(other.resolve()):
+            if is_within(target, other):
                 raise WrongEnvironmentError(
                     f"A program in the {self.environment.value} environment can't write to {target}, "
                     f"which is under {other}."
                 )
-        if resolved.is_relative_to(self.data_root.resolve()) and not resolved.is_relative_to(
-            self.data.resolve()
-        ):
+        if is_within(target, self.data_root) and not is_within(target, self.data):
             raise WrongEnvironmentError(
                 f"A program in the {self.environment.value} environment can't write to {target}. "
                 f"It writes data only below {self.data}."
@@ -522,7 +564,10 @@ def resolve_paths(environ: Mapping[str, str] | None = None) -> Paths:
             f"{ENV_VARIABLE}=test needs {HOME_VARIABLE} set to a temporary folder, "
             "so a test can never write under the real home folder."
         )
-    home = Path(home_value).expanduser() if home_value else DEFAULT_HOME.expanduser()
+    home = Path(home_value) if home_value else DEFAULT_HOME
+    if home.parts[:1] == ("~",):
+        home = user_home(environ).joinpath(*home.parts[1:])
+    home = home.expanduser()
     if not home.is_absolute():
         raise StartupError(f'{HOME_VARIABLE} is "{home_value}". It must be a full path.')
     return Paths(environment=environment, home=home, checkout=find_checkout())

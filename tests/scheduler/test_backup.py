@@ -207,6 +207,22 @@ def test_an_old_export_that_is_only_in_icloud_does_not_stop_a_restore(
     assert backup.restore(runtime, tmp_path / "restored").export.folder == exports / str(DAY)
 
 
+def test_an_export_only_in_icloud_is_noticed_when_the_one_it_replaced_is_found(
+    runtime: Runtime, target: Path, tmp_path: Path
+) -> None:
+    """The new one is missing a file, so the search falls back to the one of the same day it replaced."""
+    for command in ("daily", "weekly"):
+        assert swish(runtime, "backup", command).exit_code == 0
+    new = target / "test" / "exports" / str(DAY)
+    shutil.copytree(new, new.with_name(f"{new.name}.old"))
+    evict(new / "ops.source_files.parquet")
+
+    with pytest.raises(BackupError, match="1 files of the backup are only in iCloud"):
+        backup.restore(runtime, tmp_path / "restored")
+
+    assert not (tmp_path / "restored").exists()
+
+
 def test_a_target_that_is_not_there_is_never_created(
     home: Path, tmp_path: Path, repository: Path, clock: FakeClock
 ) -> None:

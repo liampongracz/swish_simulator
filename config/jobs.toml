@@ -356,7 +356,8 @@ command = ["backup", "weekly"]
 waits_for = ["morning_chain.back_up"]
 
 # Step 5. Deletes job logs, exports, what-if runs, news runs and draft overrides that have had their
-# time, and compares a sample of archive files with their hashes. What it keeps is under [tidy].
+# time, compares a sample of archive files with their hashes, and adds any archive file the database's
+# list lacks. What it keeps is under [tidy].
 [jobs."monday_chain.tidy"]
 lane = "bulk"
 due = "daily"

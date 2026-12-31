@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 
 import pytest
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from swish.common import Environment, Settings, SettingsError, SettingsModel
 from swish.common.settings import EXAMPLE_FILE, load_settings
@@ -164,6 +164,43 @@ def test_a_settings_file_swish_does_not_know_stops_the_program(home: Path) -> No
     write_config(home, EXAMPLE_FILE, "# the example is not a settings file\n")
     [problem] = problems(home)
     assert "pricr.toml: not a settings file swish knows" in problem
+
+
+def test_the_file_with_the_keys_is_refused_inside_the_repository(home: Path) -> None:
+    write_config(home, "config.toml", f'[odds_api]\nkey = "{A_KEY}"\n')
+    [problem] = problems(home)
+    assert "belongs outside the repository" in problem and str(home / "settings" / "config.toml") in problem
+    assert A_KEY not in problem
+
+
+def test_an_outside_file_that_cant_be_read_isnt_taken_for_a_missing_one(home: Path) -> None:
+    file = make_paths(home, Environment.DEV).settings_file
+    file.mkdir(parents=True)
+    [problem] = problems(home)
+    assert f"{file}: is not a file" in problem
+    file.rmdir()
+    file.symlink_to(home / "keys on a drive that is unplugged.toml")
+    [problem] = problems(home)
+    assert f"{file}: is not a file, or is a link to one that isn't there" in problem
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf"])
+def test_a_number_that_isnt_finite_stops_the_program(home: Path, value: str) -> None:
+    file = make_paths(home, Environment.DEV).config_dir / "simulator.toml"
+    text, count = re.subn(r"(?m)^total_spread = .*$", f"total_spread = {value}", file.read_text())
+    assert count == 1
+    file.write_text(text)
+    [problem] = problems(home)
+    assert "simulator.toml: total_spread: " in problem and "finite number" in problem
+
+
+def test_a_rule_about_all_the_files_together_is_reported_too(home: Path) -> None:
+    class Fussy(Settings):
+        @model_validator(mode="after")
+        def _never(self) -> "Fussy":
+            raise ValueError("nothing will do")
+
+    assert problems(home, Fussy) == ["The settings files don't fit together: Value error, nothing will do."]
 
 
 def test_the_repositorys_own_settings_files_load(home: Path) -> None:

@@ -1,6 +1,7 @@
 """The weekly tidy step: old job logs and exports go, and a sample of the archive is checked."""
 
 import gzip
+import os
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -8,10 +9,10 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from swish.archive import Archive, Saved
+from swish.archive import Archive, Saved, load_pending
 from swish.cli import app
-from swish.common import Runtime
-from swish.db import visit
+from swish.common import Environment, Runtime
+from swish.db import migrate, visit
 from swish.pricer import store
 from swish.scheduler import cli as scheduler_cli
 from swish.scheduler import tidy
@@ -28,7 +29,7 @@ from tests.features.helpers import (
     add_override,
     database,
 )
-from tests.helpers import FakeClock
+from tests.helpers import FakeClock, repo_paths
 from tests.pricer.helpers import played
 from tests.scheduler.helpers import CHAIN, DAY, eastern, runtime_with
 
@@ -91,6 +92,61 @@ def test_the_command_fails_when_an_archive_file_no_longer_matches_its_hash(runti
 
     assert damaged.exit_code == 1
     assert "1 problems in the archive. `uv run swish live archive check` lists them." in damaged.output
+
+
+def test_a_file_the_database_was_never_told_of_is_listed_and_leftovers_go(runtime: Runtime) -> None:
+    paths = runtime.paths
+    migrate(paths)
+    archive = Archive(paths, FakeClock())
+    for endpoint in ("playbyplayv3", "gamerotation"):
+        archive.save(game_pull(endpoint), json_reply({"endpoint": endpoint}))
+    # What a save leaves that is killed at its last step, and one that is killed at its first.
+    (paths.archive_pending / "000000000002.meta.json").unlink()
+    assert load_pending(paths) == 1
+    half = paths.archive_staging / "killed.data"
+    half.write_bytes(b"half")
+    os.utime(half, (0, 0))
+
+    done = CliRunner().invoke(app, ["tidy"], obj=runtime)
+
+    assert done.exit_code == 0, done.output
+    assert "Added 1 archive files to the database's list, which lacked them, and deleted 1" in done.output
+    assert not half.exists()
+    with visit(paths) as db:
+        assert db.execute("SELECT count(*) FROM ops.source_files").fetchall() == [(2,)]
+    assert tidy.tidy(runtime, NOW) == tidy.Tidied(files_checked=2)
+
+
+def test_what_the_check_and_the_list_both_find_wrong_is_said_once(runtime: Runtime) -> None:
+    paths = runtime.paths
+    migrate(paths)
+    archive = Archive(paths, FakeClock())
+    saved = [archive.save(game_pull(name), json_reply({"name": name})) for name in ("a", "b", "c")]
+    load_pending(paths)
+    first, second, third = (each for each in saved if isinstance(each, Saved))
+    first.companion_file.chmod(0o644)
+    first.companion_file.write_text("{ not json")
+    second.file.unlink()
+    third.file.unlink()
+    third.companion_file.unlink()
+
+    problems = tidy.tidy(runtime, NOW).problems
+
+    assert len(problems) == 3
+    assert "can't be read" in problems[0]
+    assert problems[1:] == [
+        f"{second.companion.path}: the file is missing, though its companion is there.",
+        f"in the manifest, not in the archive: archive/{third.companion.path}",
+    ]
+
+
+def test_tidy_in_dev_leaves_the_live_archive_to_live(home: Path) -> None:
+    dev = repo_paths(home, Environment.DEV)
+    migrate(dev)
+    live = Archive(repo_paths(home, Environment.LIVE), FakeClock())
+    live.save(game_pull(), json_reply())
+    runtime = replace(runtime_with(home, CHAIN), paths=dev)
+    assert tidy.tidy(runtime, NOW) == tidy.Tidied()
 
 
 def kept_run(

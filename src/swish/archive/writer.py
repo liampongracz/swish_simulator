@@ -6,6 +6,8 @@ How a file is saved:
 2. Each is given its name in the archive with a hard link, which either happens or doesn't. The file
    comes first and the companion second, so a companion always has its file.
 3. The companion is also linked into the pending folder, which is the manifest loader's work list.
+   Killed before this step, a save leaves a file the loader isn't told of. The weekly tidy step runs
+   ``manifest.sync``, which finds it.
 
 A program killed at any point leaves no partly written file under an archive name. Killed in the
 instant between the two links of step 2, it leaves a whole file with no companion: the pull was never
@@ -32,6 +34,9 @@ from datetime import UTC, date, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from pydantic import ValidationError
+from pydantic_core import PydanticSerializationError
+
 from swish.archive import layout
 from swish.archive.companion import Companion, read_companion
 from swish.archive.errors import ArchiveError
@@ -41,6 +46,10 @@ HASH_PREFIX = "sha256:"
 # A staged file older than this was left by a program that was killed, and is cleared away.
 STALE_STAGING_SECONDS = 3600.0
 _MOST_COPIES = 50
+# How far the file IDs jump when the counter is lost and a companion's ID can't be read either. The IDs
+# needn't follow one another, and one given to a second file would be far worse than a gap.
+_ID_GAP = 1000
+_ID_IN_TEXT = re.compile(rb'"file_id"\s*:\s*([0-9]{1,15})\b')
 _READ_ONLY = 0o444
 # The request and the kept headers are saved in the companion file, so a key must never be part of them.
 # "key" counts only as a word of its own, so that a name such as "keypad" is let through.
@@ -218,7 +227,12 @@ class Archive:
         is kept for inspection under ``_rejected`` and never parsed, whether or not it has changed.
         """
         _check_no_secret(pull, reply)
-        fetched_at = (reply.fetched_at or self._clock.now()).astimezone(UTC)
+        fetched_at = reply.fetched_at or self._clock.now()
+        if fetched_at.tzinfo is None:
+            raise ArchiveError(
+                f"The fetch time of {pull.source}/{pull.endpoint}, {fetched_at}, doesn't say its time zone."
+            )
+        fetched_at = fetched_at.astimezone(UTC)
         spot = layout.place(
             source=pull.source,
             endpoint=pull.endpoint,
@@ -237,6 +251,39 @@ class Archive:
                 return Unchanged(same_as=last)
 
         compressed = layout.is_compressed(reply.extension)
+        # The companion is made before a file ID is taken, so one that can't be made uses none up. Its ID
+        # and its path are filled in below.
+        try:
+            draft = Companion(
+                file_id=1,
+                path=(spot.folder / spot.name()).as_posix(),
+                source=pull.source,
+                endpoint=pull.endpoint,
+                params=dict(pull.params),
+                url=pull.url,
+                season=pull.season,
+                game_date=pull.game_date,
+                game_id=pull.game_id,
+                label=pull.label,
+                fetched_at=fetched_at,
+                slot_at=pull.slot_at,
+                reason=pull.reason,
+                is_backfill=pull.is_backfill,
+                pull_id=pull.pull_id,
+                http_status=reply.http_status,
+                headers={name.lower(): value for name, value in reply.headers.items()},
+                content_hash=digest,
+                content_bytes=len(reply.content),
+                compression="gzip" if compressed else "none",
+                rejected=rejected,
+                written_by=self._written_by,
+            )
+            draft.to_json()
+        except (ValidationError, PydanticSerializationError) as error:
+            raise ArchiveError(
+                f"What is known of the {pull.source}/{pull.endpoint} pull can't be written in a companion "
+                f"file, so nothing was saved: {error}"
+            ) from error
         stored = gzip.compress(reply.content, compresslevel=6, mtime=0) if compressed else reply.content
         if not self._root.is_dir():
             raise ArchiveError(f"The folder {self._root} doesn't exist. Run `swish doctor` to create it.")
@@ -252,29 +299,12 @@ class Archive:
             _write_whole(staged_file, stored)
             for copy in range(1, _MOST_COPIES + 1):
                 file = folder / spot.name(copy)
-                companion = Companion(
-                    file_id=file_id,
-                    path=(spot.folder / file.name).as_posix(),
-                    source=pull.source,
-                    endpoint=pull.endpoint,
-                    params=dict(pull.params),
-                    url=pull.url,
-                    season=pull.season,
-                    game_date=pull.game_date,
-                    game_id=pull.game_id,
-                    label=pull.label,
-                    fetched_at=fetched_at,
-                    slot_at=pull.slot_at,
-                    reason=pull.reason,
-                    is_backfill=pull.is_backfill,
-                    pull_id=pull.pull_id,
-                    http_status=reply.http_status,
-                    headers={name.lower(): value for name, value in reply.headers.items()},
-                    content_hash=digest,
-                    content_bytes=len(reply.content),
-                    compression="gzip" if compressed else "none",
-                    rejected=rejected,
-                    written_by=self._written_by,
+                companion_file = folder / layout.companion_name(file.name)
+                if companion_file.exists():
+                    # Its file was deleted, or it would hold this name. The companion is that file's.
+                    continue
+                companion = draft.model_copy(
+                    update={"file_id": file_id, "path": (spot.folder / file.name).as_posix()}
                 )
                 # The companion is staged before the file gets its name, so the two links that put
                 # them in the archive happen one straight after the other.
@@ -284,7 +314,6 @@ class Archive:
                 staged_companion.unlink()
             else:
                 raise ArchiveError(f"{folder} already holds {_MOST_COPIES} files named like {spot.name()}.")
-            companion_file = folder / layout.companion_name(file.name)
             try:
                 os.link(staged_companion, companion_file)
             except FileExistsError:
@@ -309,10 +338,10 @@ class Archive:
 
         ``companion`` is the file's companion as it is to be here, with its new file ID. ``stored`` is the
         file exactly as the other archive keeps it, compressed or not. It is written whole to the staging
-        folder and given its name with a hard link, as ``save`` does, so it is never seen half written.
-        Run again for the same file, it finishes what an earlier run left undone. A name already taken
-        by a different file, or a companion that says something else, is an error, and nothing is
-        overwritten.
+        folder, read back, and only then given its name with a hard link, as ``save`` does. So it is never
+        seen half written, and one that reached the disk damaged never gets its name. Run again for the
+        same file, it finishes what an earlier run left undone. A name already taken by a different file,
+        or a companion that says something else, is an error, and nothing is overwritten.
         """
         file = self._inside(companion.path)
         companion_file = file.with_name(layout.companion_name(file.name))
@@ -323,8 +352,19 @@ class Archive:
         staged_file = self._paths.archive_staging / f"{token}.data"
         staged_companion = self._paths.archive_staging / f"{token}.meta"
         try:
+            finished = companion_file.is_file()
+            if finished and (there := read_companion(companion_file)) != companion:
+                raise ArchiveError(
+                    f"{companion.path} already has a companion here, with file ID {there.file_id}, "
+                    "which doesn't match. It is left as it is, and nothing was copied."
+                )
             if not file.is_file():
                 _write_whole(staged_file, stored)
+                if staged_file.read_bytes() != stored:
+                    raise ArchiveError(
+                        f"{companion.path} isn't the same once it is written to this disk, so it wasn't "
+                        "copied. Run it again, and look at the disk if this goes on."
+                    )
                 if not self._give_name(staged_file, file):
                     raise ArchiveError(f"{file} appeared while it was being copied in. Run it again.")
             elif file.read_bytes() != stored:
@@ -332,21 +372,16 @@ class Archive:
                     f"{companion.path} is already in this archive and is a different file, so it is left "
                     "as it is and nothing was copied."
                 )
-            if companion_file.is_file():
-                there = read_companion(companion_file)
-                if there != companion:
-                    raise ArchiveError(
-                        f"{companion.path} already has a companion here, with file ID {there.file_id}, "
-                        "which doesn't match. It is left as it is."
-                    )
-            else:
+            if not finished:
                 _write_whole(staged_companion, companion.to_json().encode("utf-8"))
                 try:
                     os.link(staged_companion, companion_file)
                 except FileExistsError:
                     raise ArchiveError(f"{companion_file} appeared while it was being copied in.") from None
+            if self._paths.keeps_the_record:
+                # Linked from the companion itself, which an earlier run may have left without this link.
                 with suppress(FileExistsError):
-                    os.link(staged_companion, self._paths.archive_pending / pending_name(companion.file_id))
+                    os.link(companion_file, self._paths.archive_pending / pending_name(companion.file_id))
         finally:
             for staged in (staged_file, staged_companion):
                 staged.unlink(missing_ok=True)
@@ -362,11 +397,14 @@ class Archive:
         """Where a path below the archive folder points, refusing one that would lead out of it or into
         the archive's own folders."""
         relative = PurePosixPath(path)
-        if relative.is_absolute() or ".." in relative.parts or len(relative.parts) < 5:
+        if relative.is_absolute() or ".." in relative.parts or not relative.parts:
             raise ArchiveError(f'"{path}" is not a place in the archive.')
         top = relative.parts[0]
         if top.startswith("_") and top != layout.REJECTED:
             raise ArchiveError(f'"{path}" is in one of the archive\'s own folders.')
+        # Its source, endpoint, season and date folders, and its name, all one deeper if it was rejected.
+        if len(relative.parts) != (6 if top == layout.REJECTED else 5):
+            raise ArchiveError(f'"{path}" is not a place in the archive.')
         return self._paths.writable(self._root / relative)
 
     def last_saved(self, pull: Pull, folder: Path) -> Companion | None:
@@ -510,6 +548,34 @@ def companion_files(paths: Paths) -> Iterator[Path]:
                 yield Path(folder, name)
 
 
+def pending_file_id(name: str) -> int | None:
+    """The file ID a name in the pending folder gives. None for a file that isn't an entry."""
+    digits = name.removesuffix(layout.COMPANION_SUFFIX)
+    return int(digits) if digits.isascii() and digits.isdigit() else None
+
+
 def highest_file_id(paths: Paths) -> int:
-    """The highest file ID any companion file carries, or 0 for an empty archive."""
-    return max((read_companion(file).file_id for file in companion_files(paths)), default=0)
+    """The highest file ID that may have been given to a file, or 0 for an empty archive.
+
+    A companion that can't be read doesn't stop this, because nothing could be saved until somebody had
+    mended it. The ID is then looked for in its text, and if it isn't there either the answer is well
+    past every ID that is known.
+    """
+    highest = 0
+    unknown = False
+    for file in companion_files(paths):
+        try:
+            file_id = read_companion(file).file_id
+        except ArchiveError:
+            found = None
+            with suppress(OSError):
+                found = _ID_IN_TEXT.search(file.read_bytes())
+            if found is None:
+                unknown = True
+                continue
+            file_id = int(found[1])
+        highest = max(highest, file_id)
+    if paths.archive_pending.is_dir():
+        for entry in paths.archive_pending.iterdir():
+            highest = max(highest, pending_file_id(entry.name) or 0)
+    return highest + _ID_GAP if unknown else highest

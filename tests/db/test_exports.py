@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -100,6 +101,36 @@ def test_an_export_brought_into_a_new_database_matches_the_original(home: Path, 
     ]
 
 
+def test_values_and_tables_that_are_easily_lost_come_back_as_they_were(home: Path, tmp_path: Path) -> None:
+    """Lists, numbers that aren't numbers, and a table whose index is worked out from its columns."""
+    first, second = database(home), repo_paths(tmp_path / "second")
+    migrate(second)
+    load_seeds(second)
+    for paths in (first, second):
+        with visit(paths) as db, transaction(db):
+            db.execute(
+                "CREATE TABLE output.odd (id INTEGER, players BIGINT[], share DOUBLE, seen_at TIMESTAMPTZ, "
+                "word VARCHAR)"
+            )
+            db.execute("CREATE UNIQUE INDEX odd_words ON output.odd (id, (coalesce(word, '')))")
+    with visit(first) as db, transaction(db):
+        db.execute(
+            "INSERT INTO output.odd VALUES "
+            "(1, [9007199254740993, NULL], 'nan', '2026-11-01 05:30:00+00', NULL), "
+            "(1, [], '-inf', '2026-11-01 06:30:00+00', ''' ; \u00e9'), "
+            "(2, NULL, -0.0, NULL, 'x')"
+        )
+        rows = db.execute("SELECT * FROM output.odd ORDER BY ALL").fetchall()
+    made = export_schemas(first, first.exports / "2026-11-16", NOW)
+    assert differences(first, made) == []
+
+    for _ in range(2):  # The second time there are rows to replace, which the index already has.
+        import_schemas(second, made)
+        assert differences(second, made) == []
+        with visit(second) as db:
+            assert repr(db.execute("SELECT * FROM output.odd ORDER BY ALL").fetchall()) == repr(rows)
+
+
 def test_an_export_from_another_set_of_migrations_is_turned_down(home: Path, tmp_path: Path) -> None:
     folder = home / "data" / "test" / "exports" / "2026-11-16"
     export_schemas(database(home), folder, NOW, "0123abc")
@@ -160,6 +191,29 @@ def test_the_database_is_free_while_an_export_is_written_and_compared(
     assert not list(paths.db.glob("swish.snapshot.*"))
 
 
+def test_two_exports_of_one_day_can_be_written_at_once_by_one_program(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = database(home)
+    folder = paths.exports / "2026-11-16"
+    read = exports.table_states
+    others: list[exports.Export] = []
+
+    def while_another_is_made(connection: duckdb.DuckDBPyConnection) -> list[exports.TableState]:
+        monkeypatch.setattr(exports, "table_states", read)
+        with ThreadPoolExecutor(1) as pool:
+            others.append(pool.submit(export_schemas, paths, folder, NOW, "other").result(timeout=60))
+        return read(connection)
+
+    monkeypatch.setattr(exports, "table_states", while_another_is_made)
+
+    made = export_schemas(paths, folder, NOW, "0123abc")
+
+    assert [each.code_commit for each in others] == ["other"]
+    assert read_export(folder) == made
+    assert [each.name for each in paths.exports.iterdir()] == ["2026-11-16"]
+
+
 def test_an_export_that_fails_leaves_the_last_one_and_nothing_half_written(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -168,8 +222,10 @@ def test_an_export_that_fails_leaves_the_last_one_and_nothing_half_written(
     first = export_schemas(paths, folder, NOW)
     gone = subprocess.Popen([sys.executable, "-c", ""])
     gone.wait(timeout=30)
+    # The process ID comes before the export's own number. An older version of this code gave it none.
     (paths.exports / f".2026-11-09.{gone.pid}.tmp").mkdir()
-    being_written = paths.exports / f".2026-11-16.{os.getppid()}.tmp"
+    (paths.exports / f".2026-11-09.{gone.pid}.{os.getppid()}.tmp").mkdir()
+    being_written = paths.exports / f".2026-11-16.{os.getppid()}.{gone.pid}.tmp"
     being_written.mkdir()
 
     with monkeypatch.context() as patched:

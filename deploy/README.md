@@ -149,8 +149,7 @@ day. Pre-game files can't be fetched again, so this is worth doing before the fi
 
    A folder in iCloud Drive must also stay on this Mac: in Finder, right-click it and choose **Keep
    Downloaded**. Otherwise macOS takes files that haven't been used off the disk when it runs short of
-   room. A restore then has to download each one, and up to macOS 13, where a hidden `.name.icloud` file
-   is left in its place, it is refused until they are all back.
+   room. A restore is then refused until they are all back. `swish doctor` says how many are missing.
 
    A folder on this Mac's own disk works too, such as `~/projects/NBA_SIM_backup`. It covers a deleted or
    damaged file, and not a lost laptop or a failed disk. It must be outside `~/projects/NBA_SIM`.

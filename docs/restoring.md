@@ -47,10 +47,10 @@ and when no weekly export has been copied yet or the last is over nine days old.
 
 A backup in iCloud Drive needs **Keep Downloaded** set on its folder: right-click it in Finder. Without
 it macOS may take files off this Mac that haven't been used lately. Up to macOS 13 a hidden
-`.name.icloud` file then stands in for each one. The daily copy knows them and doesn't copy those files
-again, and a restore stops before it copies anything, since it would leave them out. Later versions of
-macOS keep the file's name and size and download it when it is read, so there a restore works but waits
-for each download.
+`.name.icloud` file then stands in for each one. Later versions keep the file's name and size, and
+download it when it is read, which needs the network. swish knows both. The daily copy doesn't copy
+those files again, and `swish doctor` counts them. A restore stops before it copies anything, since it
+would leave them out or wait for the network at each one.
 
 ## The restore drill
 
@@ -117,4 +117,4 @@ rm -rf ~/projects/NBA_SIM_restore_drill
 | `N files of the backup are only in iCloud` from a restore, or a warning like it from the daily copy or the doctor | macOS took files of the backup off this Mac to save room | In Finder, right-click the backup folder, choose Keep Downloaded and wait for the download |
 | `No weekly export has been copied to the backup yet` in the health summary | The target was set after the last Monday chain ran | `uv run swish live backup weekly`, or wait for Monday |
 | `... holds no export yet` from a restore | No Monday has passed with a target set | `uv run swish live backup weekly` |
-| `N problems in the archive` from the tidy step | A sampled archive file no longer matches the hash written when it was saved | `uv run swish live archive check` lists them. Copy the good file back from the backup's `archive/` |
+| `N problems in the archive` from the tidy step | A sampled archive file no longer matches the hash written when it was saved, or a file, its companion and the database's list of files don't agree | `uv run swish live archive check` lists them. Copy the good file back from the backup's `archive/` |

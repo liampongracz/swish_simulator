@@ -9,6 +9,7 @@ import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -419,3 +420,104 @@ def test_old_staged_files_are_cleared_and_new_ones_are_left(home: Path) -> None:
     assert archive.clear_stale_staging() == 1
     assert not old.exists()
     assert new.exists()
+
+
+# What can't be saved is refused before it uses anything up.
+
+
+@pytest.mark.parametrize(
+    ("pull", "reply", "words"),
+    [
+        ({}, {"fetched_at": datetime(2025, 11, 19, 6, 5)}, "doesn't say its time zone"),
+        ({"slot_at": datetime(2025, 11, 19, 6, 5)}, {}, "a time must carry its time zone"),
+        ({"params": {"day": object()}}, {}, "can't be written in a companion file"),
+        ({}, {"http_status": "OK"}, "http_status"),
+    ],
+)
+def test_a_save_that_cant_have_a_companion_takes_no_file_id(
+    home: Path, pull: dict[str, Any], reply: dict[str, Any], words: str
+) -> None:
+    paths = repo_paths(home)
+    archive = Archive(paths, FakeClock())
+    with pytest.raises(ArchiveError, match=words):
+        archive.save(game_pull(**pull), json_reply(**reply))
+    assert saved(archive.save(game_pull(), json_reply())).companion.file_id == 1
+    assert list(paths.archive_staging.iterdir()) == []
+
+
+def test_a_companion_whose_file_was_deleted_keeps_its_name(home: Path) -> None:
+    """A save in the same second gets the next name, and not the one beside another file's companion."""
+    archive = Archive(repo_paths(home), FakeClock())
+    first = saved(archive.save(game_pull(), json_reply({"number": 1})))
+    before = first.companion_file.read_bytes()
+    first.file.unlink()
+
+    second = saved(archive.save(game_pull(), json_reply({"number": 2})))
+
+    assert second.file.name == "BOS-at-PHI_0022500123_20251119T110512Z-2.json.gz"
+    assert not first.file.exists() and first.companion_file.read_bytes() == before
+    assert read_companion(second.companion_file) == second.companion
+
+
+# The counter, when some of the files that would give it back can't be read.
+
+
+def test_a_companion_that_cant_be_read_stops_no_save_when_the_counter_is_lost(home: Path) -> None:
+    paths = repo_paths(home)
+    archive = Archive(paths, FakeClock())
+    newest = [saved(archive.save(game_pull(name), json_reply())) for name in ("a", "b", "c")][-1]
+    for entry in paths.archive_pending.iterdir():
+        entry.unlink()
+    text = newest.companion_file.read_text()
+    newest.companion_file.chmod(0o644)
+
+    # Its ID can still be made out.
+    newest.companion_file.write_text(text[: text.index("source")])
+    paths.archive_file_id_file.unlink()
+    assert saved(archive.save(game_pull("d"), json_reply())).companion.file_id == 4
+
+    # It can't, so the IDs jump past any it can have had.
+    newest.companion_file.write_text("")
+    paths.archive_file_id_file.unlink()
+    assert saved(archive.save(game_pull("e"), json_reply())).companion.file_id == 1005
+
+
+def test_a_waiting_entry_gives_back_the_id_of_a_file_whose_companion_cant_be_read(home: Path) -> None:
+    paths = repo_paths(home)
+    archive = Archive(paths, FakeClock())
+    for name in ("a", "b"):
+        archive.save(game_pull(name), json_reply())
+    (paths.archive_pending / "000000000007.meta.json").write_text("")
+    (paths.archive_pending / "\u00b2.meta.json").write_text("not an entry")
+    paths.archive_file_id_file.unlink()
+    assert highest_file_id(paths) == 7
+
+
+# Copying a file in.
+
+
+def test_a_scratch_archive_gets_no_waiting_entry_for_a_file_copied_in(home: Path) -> None:
+    test, dev = repo_paths(home), repo_paths(home, Environment.DEV)
+    file = saved(Archive(test, FakeClock()).save(game_pull(), json_reply()))
+    copied = Archive(dev, FakeClock()).copy_in(file.companion, file.file.read_bytes())
+    assert copied.file.read_bytes() == file.file.read_bytes()
+    assert list(dev.archive_pending.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "_rejected/nba_stats/gamerotation/2025-26/file.json.gz",  # No date folder.
+        "_rejected/nba_stats/gamerotation/2025-26/2025-11-18/more/file.json.gz",
+        "nba_stats/gamerotation/2025-26/2025-11-18/more/file.json.gz",
+        "nba_stats/gamerotation/2025-26/file.json.gz",
+        "_pending/a/b/c/file.json.gz",
+        "/nba_stats/gamerotation/2025-26/2025-11-18/file.json.gz",
+        "",
+    ],
+)
+def test_a_file_is_copied_in_only_to_a_place_the_layout_has(home: Path, path: str) -> None:
+    archive = Archive(repo_paths(home), FakeClock())
+    companion = saved(archive.save(game_pull(), json_reply())).companion
+    with pytest.raises(ArchiveError, match=r"is not a place in the archive|archive's own folders"):
+        archive.copy_in(companion.model_copy(update={"path": path}), b"")

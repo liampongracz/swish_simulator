@@ -14,7 +14,7 @@ import streamlit as st
 
 from swish.common import Environment, Paths, read_checkout
 from swish.common.paths import LIVE_COPY
-from swish.db import DatabaseBusyError, DatabaseError, refresh_working_copy, visit
+from swish.db import DatabaseBusyError, DatabaseError, read_copy, refresh_working_copy, visit
 from swish.db.connection import take_turn
 from swish.ui import data
 from tests.helpers import git, make_paths, repo_paths, seeded_database
@@ -113,6 +113,19 @@ def test_history_comes_from_the_working_copy_until_the_copy_is_made_again(
     os.utime(refresh_working_copy(paths), (NOW.timestamp() + 60, NOW.timestamp() + 60))
     answer = data.history_query(paths, teams)
     assert (answer.value, answer.read_at) == (29, NOW + MINUTE)
+
+
+def test_an_answer_from_an_older_copy_is_not_kept_as_the_new_ones(home: Path) -> None:
+    """While one page still reads the old copy, DuckDB gives the next page that copy too."""
+    paths = seeded_database(home)
+    os.utime(refresh_working_copy(paths), (NOW.timestamp(), NOW.timestamp()))
+    remove_the_celtics(paths)
+    with read_copy(paths):
+        os.utime(refresh_working_copy(paths), (NOW.timestamp() + 60, NOW.timestamp() + 60))
+        old = data.history_query(paths, teams)
+        assert (old.value, old.read_at) == (30, NOW)
+    fresh = data.history_query(paths, teams)
+    assert (fresh.value, fresh.read_at) == (29, NOW + MINUTE)
 
 
 def test_only_so_many_last_answers_are_kept() -> None:

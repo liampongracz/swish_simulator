@@ -157,17 +157,59 @@ def test_a_number_used_twice_is_refused(home: Path) -> None:
         read_migrations(paths.migrations_dir)
 
 
+def test_a_database_that_never_had_one_in_the_middle_is_refused(home: Path) -> None:
+    later = {f"000{number}_t{number}.sql": f"CREATE TABLE t{number} (n INTEGER);" for number in (2, 3, 4)}
+    paths = scratch_paths(home, {"0001_log.sql": LOG_MIGRATION, **later})
+    migrate(paths)
+    with connect(paths) as db:
+        db.execute("DELETE FROM ops.schema_migrations WHERE version IN (2, 4)")
+
+    wanted = "has had 0003_t3.sql applied and never 0002_t2.sql"
+    with pytest.raises(MigrationError, match=wanted):
+        migrate(paths)
+    with pytest.raises(MigrationError, match=wanted), visit(paths):
+        pass
+
+
 def test_an_empty_file_is_refused(home: Path) -> None:
     paths = scratch_paths(home, {"0001_log.sql": "\n  \n"})
     with pytest.raises(MigrationError, match="is empty"):
         read_migrations(paths.migrations_dir)
 
 
-@pytest.mark.parametrize("statement", ["BEGIN;", "commit;", "  ROLLBACK;", "START TRANSACTION;"])
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "BEGIN;",
+        "commit;",
+        "  ROLLBACK;",
+        "START TRANSACTION;",
+        "SELECT 1; COMMIT;",
+        "SELECT 1;end;",
+        "SELECT ';' ; -- done\n ABORT;",
+        "/* all of it */ BEGIN;",
+    ],
+)
 def test_a_file_that_manages_its_own_transaction_is_refused(home: Path, statement: str) -> None:
     paths = scratch_paths(home, {"0001_log.sql": f"{statement}\n{LOG_MIGRATION}"})
     with pytest.raises(MigrationError, match="starts or ends a transaction"):
         read_migrations(paths.migrations_dir)
+
+
+def test_a_word_that_only_looks_like_a_transactions_is_let_through(home: Path) -> None:
+    text = """
+        -- BEGIN with the log.
+        CREATE VIEW ops.words AS
+        SELECT CASE WHEN true THEN '; COMMIT;'
+        END AS said, 'it''s; END' AS "; ROLLBACK";
+        /* ; ABORT; */
+        CREATE TABLE ops.ends (
+            begin_at INTEGER,
+            end_at INTEGER
+        );
+    """
+    paths = scratch_paths(home, {"0001_log.sql": LOG_MIGRATION, "0002_words.sql": text})
+    assert len(migrate(paths)) == 2
 
 
 def test_the_repositorys_own_migrations_are_well_formed() -> None:

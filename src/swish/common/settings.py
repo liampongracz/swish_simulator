@@ -9,6 +9,7 @@ Each file has a model here that names every key, its type and its range. A key w
 model stops the program when it starts, so a typing mistake fails at once and not at 5:00 PM.
 """
 
+import os
 import tomllib
 from datetime import date
 from pathlib import Path
@@ -27,9 +28,11 @@ Secret = Annotated[SecretStr, Field(min_length=1)]
 
 
 class SettingsModel(BaseModel):
-    """The base of every settings model: unknown keys are refused, and types are never guessed."""
+    """The base of every settings model: unknown keys are refused, types are never guessed, and a number
+    is a finite one."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    # TOML can write nan and inf, and a range such as "at least 0" lets both through.
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
 
 
 class OddsApiSettings(SettingsModel):
@@ -458,6 +461,16 @@ class RunsSettings(SettingsModel):
     stand_by_seconds: Annotated[int, Field(ge=0, le=300)] = 0
 
 
+def _stage_asked_for(command: list[str]) -> str | None:
+    """The stage a job's command names with ``--stage 2`` or ``--stage=2``, or None if it names none."""
+    for word, after in zip(command, [*command[1:], ""], strict=True):
+        if word == "--stage":
+            return after
+        if word.startswith("--stage="):
+            return word.removeprefix("--stage=")
+    return None
+
+
 class JobsSettings(SettingsModel):
     """``config/jobs.toml``: the four lanes and the scheduler's list of jobs."""
 
@@ -490,6 +503,17 @@ class JobsSettings(SettingsModel):
                     raise ValueError(f"{name} waits for {other}, which isn't a daily job")
                 if self.jobs[other].on not in (None, job.on):
                     raise ValueError(f"{name} waits for {other}, which runs only on {self.jobs[other].on}s")
+                if job.catch_up and not self.jobs[other].catch_up:
+                    raise ValueError(
+                        f"{name} catches up on missed days and waits for {other}, which doesn't, so it "
+                        "would wait for ever"
+                    )
+            stage = _stage_asked_for(job.command)
+            if stage is not None and stage != str(self.runs.stage):
+                raise ValueError(
+                    f"{name} is run with --stage {stage}, and runs.stage is {self.runs.stage}. The two "
+                    "change together"
+                )
             seen.add(name)
         return self
 
@@ -736,13 +760,14 @@ class PricerSettings(SettingsModel):
     # logit(market). A market without one has no blend, and no flag. The backtest's market weight
     # test fits them.
     blend: dict[Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]*$")], _Share] = {}
-    # The same for the runs of stage 2, where ``blend`` is stage 3's. Without it the two share one.
+    # The same for the runs of stage 2, where ``blend`` is stage 3's. Stage 1's runs, which had none of
+    # their own, were priced with them too. Without it every stage shares one.
     blend_stage_2: dict[Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]*$")], _Share] | None = None
 
     def at_stage(self, stage: int) -> "PricerSettings":
         """The settings a run made at ``stage`` is priced with: these, with stage 2's own blend in
-        place where there is one and the run is at stage 2."""
-        if stage != 2 or self.blend_stage_2 is None:
+        place where there is one and the run is at stage 2 or stage 1."""
+        if stage > 2 or self.blend_stage_2 is None:
             return self
         return self.model_copy(update={"blend": self.blend_stage_2})
 
@@ -787,6 +812,9 @@ def load_settings(paths: Paths, model: type[Settings] = Settings) -> Settings:
             if name != _LOCAL:
                 problems.append(f"{file}: the file is missing.")
                 unread.add(name)
+            elif os.path.lexists(file):
+                problems.append(f"{file}: is not a file, or is a link to one that isn't there.")
+                unread.add(name)
             continue
         try:
             raw[name] = tomllib.loads(file.read_text(encoding="utf-8"))
@@ -794,19 +822,25 @@ def load_settings(paths: Paths, model: type[Settings] = Settings) -> Settings:
             problems.append(f"{file}: can't be read as TOML: {error}")
             unread.add(name)
 
-    known = {file.name for file in files.values()} | {EXAMPLE_FILE}
+    known = {file.name for name, file in files.items() if name != _LOCAL} | {EXAMPLE_FILE}
     if paths.config_dir.is_dir():
-        problems.extend(
-            f"{file}: not a settings file swish knows."
-            for file in sorted(paths.config_dir.glob("*.toml"))
-            if file.name not in known
-        )
+        for file in sorted(paths.config_dir.glob("*.toml")):
+            if file.name == paths.settings_file.name:
+                problems.append(
+                    f"{file}: the file with the keys belongs outside the repository, at "
+                    f"{paths.settings_file}. Move it there, so that it is never committed."
+                )
+            elif file.name not in known:
+                problems.append(f"{file}: not a settings file swish knows.")
 
     try:
         settings = model.model_validate(raw)
     except ValidationError as error:
         # Only the place and the reason are reported. The value is left out, because it may be a key.
         for detail in error.errors(include_input=False, include_url=False):
+            if not detail["loc"]:
+                problems.append(f"The settings files don't fit together: {detail['msg']}.")
+                continue
             name, *keys = (str(part) for part in detail["loc"])
             if name in unread and not keys:
                 continue  # Already reported: the file is missing or can't be read.

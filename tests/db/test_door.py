@@ -8,6 +8,7 @@ import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import duckdb
 import pytest
@@ -20,6 +21,7 @@ from swish.db import (
     connection,
     copies,
     migrate,
+    transaction,
     visit,
     visit_log,
 )
@@ -389,3 +391,88 @@ def test_duckdb_still_needs_its_shared_subplan_step_switched_off() -> None:
             ("2", 11, 101),
             ("2", 21, 101),
         ]
+
+
+# What goes wrong is told as it went wrong.
+
+
+def test_the_error_that_ended_a_transaction_is_the_one_raised(home: Path) -> None:
+    paths = repo_paths(home)
+    migrate(paths)
+    with visit(paths) as db:
+        with pytest.raises(ValueError, match="the first thing"), transaction(db):
+            # DuckDB has given the transaction up already, so there is nothing to roll back.
+            db.rollback()
+            raise ValueError("the first thing")
+        # The connection goes on working.
+        with transaction(db):
+            db.execute("CREATE TABLE ref.things (thing_id INTEGER)")
+        assert db.execute("SELECT count(*) FROM ref.things").fetchall() == [(0,)]
+
+
+class _WontClose:
+    """A connection whose file can't be closed, as on a disk that has filled up."""
+
+    def __init__(self, real: duckdb.DuckDBPyConnection) -> None:
+        self.real = real
+
+    def execute(self, *what: Any) -> duckdb.DuckDBPyConnection:
+        return self.real.execute(*what)
+
+    def close(self) -> None:
+        self.real.close()
+        raise duckdb.IOException("Could not write file: No space left on device")
+
+
+def test_an_error_in_a_visit_is_not_hidden_by_one_in_closing_the_file(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = repo_paths(home)
+    migrate(paths)
+    monkeypatch.setattr(connection, "SLOW_VISIT_SECONDS", 0.0)
+    real = duckdb.connect
+    monkeypatch.setattr(duckdb, "connect", lambda *a, **k: _WontClose(real(*a, **k)))
+
+    with pytest.raises(ValueError, match="the first thing"), visit(paths):
+        raise ValueError("the first thing")
+    with pytest.raises(duckdb.IOException, match="No space left"), visit(paths):
+        pass
+
+    # Both are written down, and the turn was given back both times.
+    assert len(visit_log.read(paths, datetime.now(EASTERN).date())) == 2
+    monkeypatch.undo()
+    with visit(paths, timeout=0):
+        pass
+
+
+def test_a_long_wait_for_a_database_that_then_cant_be_opened_is_written_down(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = repo_paths(home)
+    migrate(paths)
+    monkeypatch.setattr(connection, "RECORD_WAIT_SECONDS", 0.0)
+    paths.database_file.write_bytes(b"not a database, though it is long enough to be read as one" * 400)
+
+    with pytest.raises((DatabaseError, duckdb.Error)), visit(paths):
+        pass
+
+    [note] = visit_log.read(paths, datetime.now(EASTERN).date())
+    assert note.waited_seconds >= 0 and note.where is not None
+
+
+def test_the_lock_file_names_a_program_only_while_it_has_the_database(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = repo_paths(home)
+    migrate(paths)
+    with visit(paths):
+        assert f"(process {os.getpid()})" in paths.database_lock_file.read_text()
+    assert paths.database_lock_file.read_text() == ""
+
+    # A full disk has no room for the name, and the visit goes on without it.
+    def full(handle: int, data: bytes) -> int:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(os, "write", full)
+    with visit(paths) as db:
+        assert db.execute("SELECT 1").fetchall() == [(1,)]

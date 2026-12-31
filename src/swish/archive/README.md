@@ -117,6 +117,10 @@ whole file with no companion: the pull was never recorded as done, so it is fetc
 `swish archive check` notes the leftover. The archive needs a disk that allows hard links, which the Mac's
 internal disk does.
 
+The link in `_pending` comes last. Killed just before it, a save leaves a whole file with its companion
+that `load_pending` isn't told of. The weekly tidy step runs `sync`, which finds it. That step also
+deletes what killed saves left in `_staging`.
+
 ## The manifest and file IDs
 
 `ops.source_files` has one row for each archive file, and every parsed row points back to one through its
@@ -126,6 +130,11 @@ the files. Everything in a manifest row except the parse status comes from the c
 `swish archive sync` on an empty table rebuilds the manifest exactly, IDs included. A rebuilt row starts
 again as `pending`, which is right for a database that is being rebuilt. A companion that can't be read
 is reported, and every other file still gets its row.
+
+A save whose companion can't be made, such as one with a fetch time that has no time zone, is refused
+before it takes an ID. If the counter is lost, the next save works it out from the companion files and the
+links in `_pending`. One companion that can't be read doesn't stop that: where its ID can't be made out,
+the IDs jump by a thousand, because a gap does no harm and one ID for two files would.
 
 Each environment's archive has its own counter, so a file copied from the dev archive into the live one
 needs a new ID. The import below gives it one. If the counter is ever lost or behind the files,
@@ -170,20 +179,23 @@ uv run swish live archive import --from dev               # copy, check and reco
   Its companion is written again with a new live file ID, and the IDs keep the order the files were first
   saved in. The pull ID, which pointed at dev's plans, moves into `imported_from` with the dev file ID,
   when it was copied and by which commit. Everything else in the companion is as it was.
-- **Checked twice.** Each file is compared with its hash before it is copied, and its copy after. A dev
-  file that no longer matches is left out and named.
+- **Checked twice.** Each file is compared with its hash before it is copied, and its copy is read back
+  before it gets its name. A dev file that no longer matches is left out and named. A copy that isn't
+  the same is deleted, the import stops, and the next run copies the file again.
 - **A record of every file.** `_imports/from_dev.jsonl` gets a line for each file, pairing its dev ID with
   its live ID. The line is written before the file is copied, so a run that is stopped is finished by the
   next one with the same ID.
 - **No duplicates.** A file live already holds for the same request, with the same content, isn't copied
   again, and its line points at live's copy. A different file already at the same place is left alone
-  and named.
+  and named. So are a companion whose file is missing, a companion that can't be read and two dev files
+  with one ID, and the import goes on with the rest.
 - **Rejected files come too**, under `_rejected`, so the games collector in live sees what dev saw: a box
   score the NBA turned down is fetched from its stand-in, not asked for again.
 - **What stays in dev:** its plan files and its pull log. Dev's pulls aren't live's, and a live plan for a
   past day would set the daily run working on it. The record and `imported_from` keep the dev pull IDs,
   so a file can still be matched with its dev plan.
-- **The manifest** gets a row for each copy at the end of the run.
+- **The manifest** gets a row for each copy at the end of the run, and for any that an earlier run was
+  stopped before it could list.
 
 ## Commands
 
@@ -196,7 +208,7 @@ archive it runs in.
 | `uv run swish archive ls` | Lists files. Narrow with `--source`, `--endpoint`, `--season`, `--date` and `--game` |
 | `uv run swish archive show <id or path>` | Prints what the companion says and then the content, unzipped and laid out. `--lines 0` prints it all |
 | `uv run swish archive sync` | Adds a manifest row for every file that lacks one. `--dry-run` says what it would add. In dev it reads the live archive, and `--rebuild` first empties dev's list of files |
-| `uv run swish archive check` | Every file has its companion and its row, and a sample matches its hash. `--all` compares every file |
+| `uv run swish archive check` | Every file has its companion, its row and an ID of its own, and a sample matches its hash. `--all` compares every file. It notes files that can be written to |
 | `uv run swish live archive import --from dev` | Copies the dev archive's files into the live archive, with new file IDs. `--dry-run` writes nothing |
 
 To read a file without swish: `gunzip -c <file> | less`, or `gunzip -c <file> | python -m json.tool | less`

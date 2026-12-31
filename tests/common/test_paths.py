@@ -5,8 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from swish.common import Environment, StartupError, WrongEnvironmentError
-from swish.common.paths import DATA_FOLDERS, resolve_paths
+from swish.common import Environment, StartupError, WrongEnvironmentError, is_within
+from swish.common import paths as paths_module
+from swish.common.paths import DATA_FOLDERS, is_same_folder, resolve_paths
 from tests.helpers import REPO_ROOT, make_paths
 
 
@@ -96,6 +97,47 @@ def test_a_dev_folder_that_is_a_link_to_live_is_refused(home: Path) -> None:
     dev.data.symlink_to(live.data)
     with pytest.raises(WrongEnvironmentError):
         dev.writable(dev.database_file)
+
+
+def test_another_way_to_write_a_folders_name_does_not_get_around_the_guard(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Mac's disk takes DATA/Live and data/live for one folder, whether or not it is there yet."""
+    dev = make_paths(home, Environment.DEV)
+    targets = [home / "DATA" / "live" / "db" / "swish.duckdb", home / "data" / "Live" / "archive"]
+    # On a disk that tells the two apart they are different folders, and not the guard's business.
+    monkeypatch.setattr(paths_module, "_ANY_CASE", False)
+    assert not is_within(targets[0], home / "data")
+
+    monkeypatch.setattr(paths_module, "_ANY_CASE", True)
+    for target in targets:
+        with pytest.raises(WrongEnvironmentError, match="can't write"):
+            dev.writable(target)
+    own = home / "Data" / "DEV" / "runs"
+    assert dev.writable(own) == own
+    # An accent can be written in two ways that look the same.
+    assert is_within(home / "Jose\u0301" / "x", home / "Jos\u00e9")
+    assert not is_within(home / "data" / "live2", home / "data" / "live")
+
+
+def test_a_folder_is_known_by_more_than_its_name(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Mac has a second name for the whole of the user's disk, which no link shows."""
+    live = home / "data" / "live"
+    other_name = home / "system" / "data" / "live"
+    for folder in (live, other_name):
+        folder.mkdir(parents=True)
+    known = paths_module._on_disk
+    monkeypatch.setattr(paths_module, "_on_disk", lambda path: known(live if path == other_name else path))
+
+    assert is_within(other_name / "db" / "new.duckdb", live) and is_same_folder(other_name, live)
+    with pytest.raises(WrongEnvironmentError, match="can't write"):
+        make_paths(home, Environment.DEV).writable(other_name / "db" / "new.duckdb")
+
+
+def test_the_home_directory_mark_is_the_users_own(tmp_path: Path) -> None:
+    environ = {"HOME": str(tmp_path), "SWISH_HOME": "~/sims"}
+    assert resolve_paths(environ).home == tmp_path / "sims"
+    assert resolve_paths({"HOME": str(tmp_path)}).home == tmp_path / "projects" / "NBA_SIM"
 
 
 def test_data_outside_any_environment_folder_is_refused(home: Path) -> None:

@@ -1,10 +1,14 @@
 """The swish archive commands: look at the archive by hand, and keep the manifest in step."""
 
+import os
+import shutil
+from collections.abc import Iterator
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
-from swish.archive import Archive, Pull, Reply, companion_files
+from swish.archive import Archive, Companion, Pull, Reply, companion_files, read_companion
 from swish.cli import app
 from swish.common import SwishError
 from tests.archive.helpers import GAME_DAY, game_pull, json_reply
@@ -133,3 +137,56 @@ def test_check_and_sync_go_on_past_a_companion_that_cant_be_read(home: Path) -> 
 
     synced = run("sync", code=1)
     assert "3 added." in synced and f"The companion file {broken} can't be read" in synced
+
+
+def test_ls_opens_only_the_folders_it_is_asked_for(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    a_small_archive(home)
+    root = repo_paths(home).archive
+    walked: list[str] = []
+    walk = os.walk
+
+    def noted(top: Path) -> Iterator[tuple[str, list[str], list[str]]]:
+        for step in walk(top):
+            walked.append(Path(step[0]).relative_to(root).as_posix())
+            yield step
+
+    monkeypatch.setattr("swish.archive.cli.os.walk", noted)
+    only = "nba_stats/playbyplayv3/2025-26/2025-11-18"
+    [line] = run("ls", "--source", "nba_stats", "--endpoint", "playbyplayv3").splitlines()
+    assert line.startswith(f"{only}/")
+    assert walked == [".", "nba_stats", "nba_stats/playbyplayv3", "nba_stats/playbyplayv3/2025-26", only]
+    # An endpoint is looked for under every source.
+    assert run("ls", "--endpoint", "injury_report").startswith("nba_injury/injury_report/")
+    assert run("ls", "--rejected", "--season", "2025-26").startswith("_rejected/nba_stats/gamerotation/")
+
+
+def test_counts_below_nothing_are_refused(home: Path) -> None:
+    for arguments in (("ls", "--limit", "-1"), ("check", "--sample", "-1"), ("show", "1", "--lines", "-1")):
+        assert CliRunner().invoke(app, ["archive", *arguments]).exit_code == 2
+
+
+def test_check_reads_each_companion_once(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    a_small_archive(home)
+    run("sync")
+    read: list[Path] = []
+
+    def noted(file: Path) -> Companion:
+        read.append(file)
+        return read_companion(file)
+
+    monkeypatch.setattr("swish.archive.cli.read_companion", noted)
+    assert "Nothing is wrong." in run("check")
+    assert sorted(read) == sorted(companion_files(repo_paths(home)))
+
+
+def test_show_refuses_a_file_that_isnt_in_the_archive_it_looks_in(home: Path) -> None:
+    a_small_archive(home)
+    file = next(iter(companion_files(repo_paths(home))))
+    elsewhere = home / "copies"
+    elsewhere.mkdir()
+    for name in (file.name, file.name.removesuffix(".meta.json")):
+        shutil.copyfile(file.with_name(name), elsewhere / name)
+    refused = run("show", str(elsewhere / file.name), code=1)
+    assert "isn't in the archive at" in refused and "Only a file in the archive can be shown." in refused
+    # A digit of another kind is no file ID.
+    assert "There is no archive file at \u00b2" in run("show", "\u00b2", code=1)

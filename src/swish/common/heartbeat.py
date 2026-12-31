@@ -31,15 +31,16 @@ def read_heartbeat(paths: Paths, lane: Lane) -> Heartbeat | None:
     """The lane's last heartbeat, or None if it has never started here."""
     try:
         record = json.loads(paths.lane_heartbeat_file(lane).read_text(encoding="utf-8"))
-        return Heartbeat(
+        found = Heartbeat(
             lane=lane,
             at=datetime.fromisoformat(record["at"]),
             state=str(record["state"]),
             pid=record.get("pid"),
             commit=record.get("commit"),
         )
-    except (OSError, ValueError, KeyError):
-        return None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None  # It isn't there, or doesn't hold a whole heartbeat.
+    return found if found.at.tzinfo is not None else None
 
 
 def is_paused(paths: Paths, lane: Lane) -> bool:

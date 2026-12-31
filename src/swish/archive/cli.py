@@ -6,7 +6,9 @@ None of these fetch anything, and none changes or removes an archive file.
 import json
 import os
 from collections import defaultdict
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from typing import Annotated
 
@@ -16,10 +18,10 @@ from swish.archive import importer, layout, queries
 from swish.archive.check import check_files
 from swish.archive.companion import Companion, read_companion
 from swish.archive.errors import ArchiveError
-from swish.archive.manifest import SyncReport, forget_all, load_pending, sync
+from swish.archive.manifest import SyncReport, forget_all, pending_entries, sync
 from swish.archive.reader import read_content
 from swish.archive.writer import Archive
-from swish.common import Clock, Environment, Paths, Runtime, SystemClock
+from swish.common import Clock, Environment, Paths, Runtime, SystemClock, is_within
 from swish.db import visit
 
 app = typer.Typer(
@@ -52,19 +54,26 @@ class _Tally:
         self.last = max(self.last, day)
 
 
-def _data_files(root: Path) -> list[Path]:
-    """The archive files below ``root``, without their companions, in name order."""
-    found: list[Path] = []
-    if not root.is_dir():
-        return found
+def _data_files(root: Path, wanted: Sequence[str | None] = ()) -> Iterator[Path]:
+    """The archive files below ``root``, without their companions, in name order.
+
+    ``wanted`` names the source, endpoint, season and date to look in, with None for all of them. No
+    other folder is opened.
+    """
     for folder, folders, files in os.walk(root):
-        folders[:] = sorted(name for name in folders if not name.startswith("_"))
-        found.extend(
+        depth = len(Path(folder).relative_to(root).parts)
+        only = wanted[depth] if depth < len(wanted) else None
+        folders[:] = sorted(
+            name for name in folders if not name.startswith("_") and (only is None or name == only)
+        )
+        if any(want is not None for want in wanted[depth:]):
+            continue  # A file here is above the folders that are looked for.
+        there = set(files)
+        yield from (
             Path(folder, name)
             for name in sorted(files)
-            if layout.companion_name(name) in files and not name.endswith(layout.COMPANION_SUFFIX)
+            if layout.companion_name(name) in there and not name.endswith(layout.COMPANION_SUFFIX)
         )
-    return found
 
 
 Scratch = Annotated[
@@ -102,10 +111,18 @@ def status_command(context: typer.Context, scratch: Scratch = False) -> None:
     for file in _data_files(paths.archive):
         source, endpoint, _season, day = file.relative_to(paths.archive).parts[:4]
         tallies[source, endpoint].add(file.stat().st_size, day)
-    rejected = len(_data_files(paths.archive_rejected))
-    waiting = len(list(paths.archive_pending.glob("*"))) if paths.archive_pending.is_dir() else 0
-    with visit(runtime.paths) as db:
-        [(in_manifest,)] = db.execute(queries.COUNT_FILES).fetchall()
+    rejected = sum(1 for _ in _data_files(paths.archive_rejected))
+    if paths is runtime.paths and not paths.keeps_the_record:
+        manifest = "none: a scratch archive's files are never listed in the database"
+    else:
+        with visit(runtime.paths) as db:
+            [(in_manifest,)] = db.execute(queries.COUNT_FILES).fetchall()
+        if paths is runtime.paths:
+            waiting = len(pending_entries(paths))
+            manifest = f"{in_manifest:,} rows, {waiting:,} files waiting to be loaded"
+        else:
+            # What waits in the live archive waits for the live database, and says nothing of this one.
+            manifest = f"{in_manifest:,} rows in this database. `swish archive sync` catches it up"
 
     total = sum(tally.files for tally in tallies.values())
     typer.echo(f"environment  {runtime.environment.value}")
@@ -113,12 +130,7 @@ def status_command(context: typer.Context, scratch: Scratch = False) -> None:
     typer.echo(
         f"files        {total:,} kept, {rejected:,} rejected, {_size(sum(t.size for t in tallies.values()))}"
     )
-    if paths.keeps_the_record:
-        typer.echo(f"manifest     {in_manifest:,} rows, {waiting:,} files waiting to be loaded")
-    elif paths is runtime.paths:
-        typer.echo("manifest     none: a scratch archive's files are never listed in the database")
-    else:
-        typer.echo(f"manifest     {in_manifest:,} rows in this database. `swish archive sync` catches it up")
+    typer.echo(f"manifest     {manifest}")
     if not tallies:
         typer.echo("Nothing has been saved yet.")
         return
@@ -144,7 +156,7 @@ def ls_command(
         typer.Option(help="Only files whose name holds this, such as BOS-at-PHI, BOS or a game ID."),
     ] = None,
     rejected: Annotated[bool, typer.Option("--rejected", help="List the rejected files instead.")] = False,
-    limit: Annotated[int, typer.Option(help="The most files to list. 0 lists them all.")] = 200,
+    limit: Annotated[int, typer.Option(help="The most files to list. 0 lists them all.", min=0)] = 200,
     scratch: Scratch = False,
 ) -> None:
     """List archive files, with every pull of a game side by side. Paths are below the archive folder.
@@ -153,13 +165,10 @@ def ls_command(
     """
     runtime: Runtime = context.obj
     paths = _archive(runtime, scratch)
-    wanted = (source, endpoint, season, date)
     listed = 0
     matched = 0
-    for file in _data_files(paths.archive_rejected if rejected else paths.archive):
-        parts = file.relative_to(paths.archive_rejected if rejected else paths.archive).parts
-        if any(want is not None and want != part for want, part in zip(wanted, parts, strict=False)):
-            continue
+    root = paths.archive_rejected if rejected else paths.archive
+    for file in _data_files(root, (source, endpoint, season, date)):
         if game is not None and game not in file.name:
             continue
         matched += 1
@@ -176,7 +185,7 @@ def ls_command(
 def _find(runtime: Runtime, paths: Paths, target: str) -> Companion:
     """The companion for a file ID, or for a path to a file or its companion, in the archive of
     ``paths``. An ID is looked up in this environment's manifest."""
-    if target.isdigit():
+    if target.isascii() and target.isdigit():
         if not paths.keeps_the_record:
             raise ArchiveError("A scratch archive's files aren't in the manifest. Give the file's path.")
         with visit(runtime.paths) as db:
@@ -195,6 +204,17 @@ def _find(runtime: Runtime, paths: Paths, target: str) -> Companion:
         file = file.with_name(layout.companion_name(file.name))
     if not file.is_file():
         raise ArchiveError(f"There is no archive file at {target}. `swish archive ls` lists what is there.")
+    if not is_within(file, paths.archive):
+        # Its companion would be this file's, and the content that of the file at its place in the archive.
+        scratch = not runtime.paths.keeps_the_record and is_within(file, runtime.paths.archive)
+        raise ArchiveError(
+            f"{target} isn't in the archive at {paths.archive}. "
+            + (
+                f"It is in {runtime.environment.value}'s own, which `--scratch` looks in."
+                if scratch and paths is not runtime.paths
+                else "Only a file in the archive can be shown."
+            )
+        )
     return read_companion(file)
 
 
@@ -202,7 +222,9 @@ def _find(runtime: Runtime, paths: Paths, target: str) -> Companion:
 def show_command(
     context: typer.Context,
     target: Annotated[str, typer.Argument(help="A file ID, or the path of an archive file.")],
-    lines: Annotated[int, typer.Option(help="The most lines of content to print. 0 prints it all.")] = 40,
+    lines: Annotated[
+        int, typer.Option(help="The most lines of content to print. 0 prints it all.", min=0)
+    ] = 40,
     meta: Annotated[bool, typer.Option("--meta", help="Print only the companion file.")] = False,
     scratch: Scratch = False,
 ) -> None:
@@ -278,18 +300,16 @@ def sync_command(
         typer.echo(f"{report.added:,} added.")
     if report.counter_raised:
         typer.echo("The file ID counter was behind the files, and has been moved past them.")
-    for path in report.missing:
-        typer.echo(f"in the manifest, not in the archive: {path}")
-    for problem in report.problems:
+    for problem in report.wrong:
         typer.echo(problem)
-    if report.missing or report.problems:
+    if report.wrong:
         raise typer.Exit(1)
 
 
 @app.command("check")
 def check_command(
     context: typer.Context,
-    sample: Annotated[int, typer.Option(help="How many files to compare with their hashes.")] = 200,
+    sample: Annotated[int, typer.Option(help="How many files to compare with their hashes.", min=0)] = 200,
     every: Annotated[
         bool, typer.Option("--all", help="Compare every file with its hash. This reads the whole archive.")
     ] = False,
@@ -302,19 +322,17 @@ def check_command(
     """
     runtime: Runtime = context.obj
     paths = _archive(runtime, scratch)
-    files = check_files(paths, sample=None if every else sample)
-    manifest = sync(runtime.paths, dry_run=True) if paths.keeps_the_record or not scratch else SyncReport()
+    read = cache(read_companion)
+    files = check_files(paths, sample=None if every else sample, read=read)
+    listed = paths.keeps_the_record or not scratch
+    manifest = sync(runtime.paths, dry_run=True, read=read) if listed else SyncReport()
     typer.echo(f"{paths.archive} ({_which(runtime, paths)})")
     typer.echo(f"{files.files:,} files with companions, {files.hashed:,} compared with their hashes.")
     for note in files.notes:
         typer.echo(f"note  {note}")
     if manifest.added:
         typer.echo(f"note  {manifest.added:,} files aren't in the manifest yet. Run `swish archive sync`.")
-    problems = [
-        *files.problems,
-        *manifest.problems,
-        *(f"in the manifest, not in the archive: {path}" for path in manifest.missing),
-    ]
+    problems = [*files.problems, *manifest.wrong]
     for problem in dict.fromkeys(problems):
         typer.echo(f"FAIL  {problem}")
     if problems:
@@ -441,9 +459,12 @@ def import_command(
         typer.echo(f"The record of old and new IDs is {record}.")
     for problem in report.damaged:
         typer.echo(f"Not copied, because it no longer matches its hash: {problem}")
-    if handled:
-        loaded = load_pending(target)
-        typer.echo(f"Added {loaded:,} files to the manifest.")
+    # An earlier run may have been stopped before its files had their rows, so every file is looked at.
+    manifest = sync(target)
+    if manifest.added:
+        typer.echo(f"Added {manifest.added:,} files to the manifest.")
+    for problem in manifest.wrong:
+        typer.echo(problem)
     typer.echo(f"Nothing in the {from_.value} archive was changed.")
-    if report.damaged or found.problems:
+    if report.damaged or found.problems or manifest.wrong:
         raise typer.Exit(1)

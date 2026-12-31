@@ -9,6 +9,7 @@ their values, all read in the same moment as the files were written. A database 
 is compared with that note, which is how a restore is known to match the original.
 """
 
+import itertools
 import json
 import os
 import re
@@ -31,8 +32,11 @@ from swish.db.migrations import applied_migrations
 # The schemas the archive and the seed files can't give back.
 EXPORTED_SCHEMAS = ("ops", "model", "output")
 MANIFEST = "manifest.json"
-# The folder an export is written in until it is whole, by the program that writes it.
-_STAGED = re.compile(r"\..+\.(?P<pid>\d+)\.tmp")
+# The folder an export is written in until it is whole, by the program that writes it. One made before
+# each had a number of its own ends in the process ID.
+_STAGED = re.compile(r"\..+?\.(?P<pid>\d+)\.(?:\d+\.)?tmp")
+# The number of each export this program makes.
+_numbers = itertools.count(1)
 
 
 class ExportError(DatabaseError):
@@ -100,7 +104,7 @@ def export_schemas(paths: Paths, folder: Path, now: datetime, code_commit: str |
     paths.writable(folder)
     folder.parent.mkdir(parents=True, exist_ok=True)
     _clear_left_over(folder.parent)
-    staged = folder.with_name(f".{folder.name}.{os.getpid()}.tmp")
+    staged = folder.with_name(f".{folder.name}.{os.getpid()}.{next(_numbers)}.tmp")
     staged.mkdir()
     try:
         tables = []

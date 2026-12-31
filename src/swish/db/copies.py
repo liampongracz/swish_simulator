@@ -14,6 +14,8 @@ import itertools
 import os
 import re
 import shutil
+import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -22,15 +24,26 @@ import duckdb
 
 from swish.common import Paths, clone_file, is_running
 from swish.db import queries
-from swish.db.connection import config, take_turn
+from swish.db.connection import config, record_turn, refuse_a_second_turn, take_turn
 from swish.db.errors import DatabaseError, MigrationError
 from swish.db.migrations import applied_migrations, check_current, pending_migrations, read_migrations
 
-# A snapshot, or what DuckDB keeps beside one, by its name. One made before each had a name of its own
-# has no process ID in it.
-_SNAPSHOT = re.compile(r"swish\.snapshot\.(?:(?P<pid>\d+)\.\d+\.)?duckdb(?:\.wal|\.tmp)?")
-# The number of each snapshot this program makes.
+# A snapshot or a working copy that isn't finished, by its name, or what is kept beside one while it is
+# made and read. A snapshot made before each had a name of its own has no process ID in it.
+_LEFT_OVER = re.compile(
+    r"(?:swish\.snapshot\.(?:(?P<reader>\d+)\.\d+\.)?duckdb|swish\.working\.duckdb\.(?P<maker>\d+)\.(?:\d+\.)?tmp)"
+    r"(?:\.wal|\.tmp)?(?:\.[0-9a-f]+\.part)?"
+)
+# The number of each copy this program makes.
 _numbers = itertools.count(1)
+
+# Which file a path led to: when it was made, in nanoseconds, and what the disk knows it by.
+type Version = tuple[int, int]
+
+# The working copies this program has open: which file it was when the first of its readers opened it, and
+# how many readers have it now. Each is under its path with any links followed, as DuckDB keeps them.
+_open_copies: dict[Path, tuple[Version, int]] = {}
+_opening = threading.Lock()
 
 
 def _wal(file: Path) -> Path:
@@ -60,15 +73,18 @@ def copy_database(source: Paths, target: Path) -> bool:
         return False
     if target.exists() and target.samefile(source.database_file):
         raise DatabaseError(f"{target} is the database itself, so it can't be replaced with a copy of it.")
+    # The lock below is this function's own, so it can't tell that this very thread has the database open.
+    refuse_a_second_turn(source.database_lock_file)
     remove_copy(target)
-    try:
-        # The lock is taken on a file opened for reading, so nothing is written on the source's side.
-        handle = source.database_lock_file.open("r")
-    except FileNotFoundError:
+    if not source.database_lock_file.exists():
         # No program has opened this database through swish, so none can be part way through a write.
         _copy(source.database_file, target)
-        return True
-    with handle:
+        if not source.database_lock_file.exists():
+            return True
+        # One opened it for the first time meanwhile, so the copy may be of half a write.
+        remove_copy(target)
+    # The lock is taken on a file opened for reading, so nothing is written on the source's side.
+    with source.database_lock_file.open("r") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         try:
             _copy(source.database_file, target)
@@ -92,12 +108,20 @@ def copy_in_turn(paths: Paths, target: Path) -> None:
             "Run `swish db migrate`."
         )
     remove_copy(target)
-    with take_turn(paths.database_lock_file):
+    with take_turn(paths.database_lock_file) as turn:
+        began = time.monotonic()
         _copy(paths.database_file, target)
+        held = time.monotonic() - began
+    record_turn(paths, turn, held)
     if _wal(target).is_file():
         # A program that stopped part way left changes beside the database. A copy opened only for
-        # reading can't fold them in, so that is done once here.
-        duckdb.connect(str(target), config=config()).close()
+        # reading can't fold them in, so that is done once here. Closing the file would do it too, but
+        # says nothing if it can't.
+        try:
+            with duckdb.connect(str(target), config=config()) as connection:
+                connection.execute(queries.CHECKPOINT)
+        except duckdb.Error as error:
+            raise DatabaseError(f"The changes kept beside the database can't be read: {error}") from error
         _wal(target).unlink(missing_ok=True)
 
 
@@ -109,9 +133,12 @@ def refresh_working_copy(paths: Paths) -> Path:
     it undisturbed, and the next one to open gets the new copy. Don't call this inside a visit.
     """
     target = paths.writable(paths.database_working_file)
-    temporary = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+    temporary = target.with_name(f"{target.name}.{os.getpid()}.{next(_numbers)}.tmp")
+    _clear_left_over(paths)
     try:
         copy_in_turn(paths, temporary)
+        # A clone has the time of the file it was made from. This one is to say when it was made.
+        os.utime(temporary)
         temporary.replace(target)
     finally:
         remove_copy(temporary)
@@ -119,10 +146,13 @@ def refresh_working_copy(paths: Paths) -> Path:
 
 
 def _clear_left_over(paths: Paths) -> None:
-    """Delete the snapshots of programs that were stopped before they could delete their own."""
-    for each in paths.db.glob("swish.snapshot.*"):
-        name = _SNAPSHOT.fullmatch(each.name)
-        if name is None or (name["pid"] is not None and is_running(int(name["pid"]))):
+    """Delete the unfinished copies and the snapshots of programs that were stopped before they could."""
+    for each in paths.db.glob("swish.*.duckdb*"):
+        name = _LEFT_OVER.fullmatch(each.name)
+        if name is None:
+            continue
+        pid = name["reader"] or name["maker"]
+        if pid is not None and is_running(int(pid)):
             continue
         if each.is_dir():
             shutil.rmtree(each, ignore_errors=True)
@@ -145,12 +175,62 @@ def read_snapshot(paths: Paths) -> Iterator[duckdb.DuckDBPyConnection]:
     _clear_left_over(paths)
     try:
         copy_in_turn(paths, target)
-        with duckdb.connect(str(target), read_only=True, config=config()) as connection:
+        try:
+            connection = duckdb.connect(str(target), read_only=True, config=config())
+        except duckdb.IOException as error:
+            raise DatabaseError(f"The copy of the database at {target} can't be opened. {error}") from error
+        with connection:
             connection.execute(queries.SET_UTC)
             check_current(connection, paths)
             yield connection
     finally:
         remove_copy(target)
+
+
+def _version(file: Path) -> Version | None:
+    try:
+        found = file.stat()
+    except FileNotFoundError:
+        return None
+    return found.st_mtime_ns, found.st_ino
+
+
+def newest_copy(paths: Paths) -> Version | None:
+    """Which working copy is there now. None if there is none yet."""
+    return _version(paths.database_working_file)
+
+
+def copy_being_read(paths: Paths) -> Version | None:
+    """Which working copy this program's readers have, which can be an older one than is there now. None
+    if it has none open. Asked inside ``read_copy``, it says which copy that reader was given."""
+    with _opening:
+        found = _open_copies.get(paths.database_working_file.resolve())
+    return None if found is None else found[0]
+
+
+def _open_copy(file: Path) -> duckdb.DuckDBPyConnection:
+    """Open the working copy, and note which file that is if this program has no other reader of it."""
+    with _opening:
+        while True:
+            version, readers = _open_copies.get(file, (_version(file), 0))
+            connection = duckdb.connect(str(file), read_only=True, config=config())
+            if version is not None and (readers or _version(file) == version):
+                _open_copies[file] = (version, readers + 1)
+                return connection
+            # A fresh copy was swapped in between the look at the file and its opening.
+            connection.close()
+
+
+def _close_copy(file: Path, connection: duckdb.DuckDBPyConnection) -> None:
+    """Close a reader of the working copy. It isn't counted any more, even if closing it fails: counted for
+    ever, it would have every later reader taken for one of the old copy."""
+    with _opening:
+        try:
+            connection.close()
+        finally:
+            version, readers = _open_copies.pop(file)
+            if readers > 1:
+                _open_copies[file] = (version, readers - 1)
 
 
 @contextmanager
@@ -163,7 +243,8 @@ def read_copy(paths: Paths) -> Iterator[duckdb.DuckDBPyConnection]:
 
     DuckDB keeps one open file for each path in a program. A program that opens the copy again while it
     still has a reader open is given the copy that reader has, even if a fresh one has been swapped in.
-    A program that runs for days, such as the UI, closes its readers to pick up the new copy.
+    A program that runs for days, such as the UI, closes its readers to pick up the new copy, and
+    ``copy_being_read`` says which one a reader was given.
     """
     file = paths.database_working_file
     if not file.is_file():
@@ -171,8 +252,9 @@ def read_copy(paths: Paths) -> Iterator[duckdb.DuckDBPyConnection]:
             f"There is no working copy of the {paths.environment.value} database at {file} yet. "
             "Run `swish db copy` to make one."
         )
+    opened = file.resolve()
     try:
-        connection = duckdb.connect(str(file), read_only=True, config=config())
+        connection = _open_copy(opened)
     except duckdb.IOException as error:
         raise DatabaseError(f"The working copy at {file} can't be opened. {error}") from error
     try:
@@ -186,4 +268,4 @@ def read_copy(paths: Paths) -> Iterator[duckdb.DuckDBPyConnection]:
             )
         yield connection
     finally:
-        connection.close()
+        _close_copy(opened, connection)

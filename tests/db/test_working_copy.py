@@ -6,8 +6,11 @@ import sys
 import textwrap
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 import duckdb
 import pytest
@@ -19,7 +22,9 @@ from swish.db import (
     DatabaseError,
     MigrationError,
     connection,
+    copy_being_read,
     migrate,
+    newest_copy,
     read_copy,
     read_snapshot,
     refresh_working_copy,
@@ -100,6 +105,112 @@ def test_readers_and_a_writer_never_wait_for_each_other(home: Path) -> None:
             assert (things(db), things(one), things(two), things(three)) == (6, 3, 3, 3)
     with read_copy(paths) as fresh:
         assert things(fresh) == 6
+
+
+def test_a_program_can_tell_which_copy_its_readers_were_given(home: Path) -> None:
+    paths = with_things(home, 3)
+    assert newest_copy(paths) is None and copy_being_read(paths) is None
+    refresh_working_copy(paths)
+    old = newest_copy(paths)
+
+    with read_copy(paths) as first:
+        assert copy_being_read(paths) == old is not None
+        add_things(paths, range(3, 6))
+        refresh_working_copy(paths)
+        with read_copy(paths) as second:
+            # DuckDB gives this reader the copy the first one has.
+            assert (things(first), things(second)) == (3, 3)
+            assert copy_being_read(paths) == old != newest_copy(paths)
+        assert copy_being_read(paths) == old
+    assert copy_being_read(paths) is None
+    with read_copy(paths) as fresh:
+        assert things(fresh) == 6 and copy_being_read(paths) == newest_copy(paths)
+
+
+def test_readers_that_come_by_a_link_are_counted_with_the_others(home: Path, tmp_path: Path) -> None:
+    paths = with_things(home, 3)
+    refresh_working_copy(paths)
+    old = newest_copy(paths)
+    (tmp_path / "link").symlink_to(home, target_is_directory=True)
+    linked = replace(paths, home=tmp_path / "link")
+
+    with read_copy(paths):
+        add_things(paths, range(3, 6))
+        refresh_working_copy(paths)
+        with read_copy(linked) as second:
+            # DuckDB follows the link, and gives this reader the copy the first one has.
+            assert things(second) == 3
+            assert copy_being_read(linked) == copy_being_read(paths) == old != newest_copy(paths)
+    assert copy_being_read(paths) is None and copy_being_read(linked) is None
+
+
+def test_a_reader_that_fails_to_close_is_not_counted_for_ever(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = with_things(home, 3)
+    refresh_working_copy(paths)
+    connect = duckdb.connect
+
+    class FailsToClose:
+        def __init__(self, real: duckdb.DuckDBPyConnection) -> None:
+            self.real = real
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self.real, name)
+
+        def close(self) -> None:
+            self.real.close()
+            raise duckdb.IOException("The disk went away.")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(duckdb, "connect", lambda *args, **how: FailsToClose(connect(*args, **how)))
+        with pytest.raises(duckdb.IOException, match="went away"), read_copy(paths):
+            assert copy_being_read(paths) == newest_copy(paths)
+
+    assert copy_being_read(paths) is None
+    add_things(paths, range(3, 6))
+    refresh_working_copy(paths)
+    with read_copy(paths) as fresh:
+        assert things(fresh) == 6 and copy_being_read(paths) == newest_copy(paths)
+
+
+def test_a_copy_swapped_in_as_it_is_opened_is_opened_again(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = with_things(home, 3)
+    refresh_working_copy(paths)
+    connect, opened = duckdb.connect, 0
+
+    def swapped_before(file: str, **how: Any) -> duckdb.DuckDBPyConnection:
+        nonlocal opened
+        if file == str(paths.database_working_file):
+            opened += 1
+            if opened == 1:
+                add_things(paths, range(3, 6))
+                refresh_working_copy(paths)
+        return connect(file, **how)
+
+    monkeypatch.setattr(duckdb, "connect", swapped_before)
+    with read_copy(paths) as reader:
+        assert things(reader) == 6 and copy_being_read(paths) == newest_copy(paths)
+    assert opened == 2
+
+
+def test_two_threads_make_the_copy_at_once_and_neither_spoils_it(home: Path) -> None:
+    paths = with_things(home, 3)
+    with ThreadPoolExecutor(4) as pool:
+        made = list(pool.map(lambda _: refresh_working_copy(paths), range(8)))
+    assert set(made) == {paths.database_working_file}
+    with read_copy(paths) as copy:
+        assert things(copy) == 3
+    assert [each.name for each in paths.db.glob("swish.working.*")] == ["swish.working.duckdb"]
+
+
+def test_the_copy_has_the_time_it_was_made(home: Path) -> None:
+    paths = with_things(home, 3)
+    os.utime(paths.database_file, (0, 0))
+    before = time.time()
+    assert refresh_working_copy(paths).stat().st_mtime >= before - 1
 
 
 def test_the_copy_can_only_be_read(home: Path) -> None:
@@ -220,6 +331,11 @@ def test_a_snapshot_a_stopped_program_left_behind_is_deleted_and_a_running_ones_
     for file in left:
         file.write_bytes(b"half a file")
     (paths.db / f"swish.snapshot.{gone.pid}.2.duckdb.tmp").mkdir()
+    # Working copies that were never finished, by names given then and now, one of them half cloned.
+    unfinished = [f"{gone.pid}.tmp", f"{gone.pid}.3.tmp", f"{gone.pid}.4.tmp.0a1b.part"]
+    for name in unfinished:
+        (paths.db / f"swish.working.duckdb.{name}").write_bytes(b"half a file")
+    paths.database_working_file.write_bytes(b"the working copy")
     in_use = paths.database_snapshot_file(os.getppid(), 1)
     in_use.write_bytes(b"another program's")
 
@@ -227,6 +343,30 @@ def test_a_snapshot_a_stopped_program_left_behind_is_deleted_and_a_running_ones_
         assert things(snapshot) == 3
 
     assert snapshots(paths) == [in_use.name]
+    assert [each.name for each in paths.db.glob("swish.working.*")] == ["swish.working.duckdb"]
+
+
+def test_a_snapshot_that_cant_be_opened_is_said_in_words(home: Path) -> None:
+    paths = with_things(home, 3)
+    paths.database_file.write_bytes(b"\0" * 20_000)
+    with pytest.raises(DatabaseError, match="can't be opened"), read_snapshot(paths):
+        pass
+    assert snapshots(paths) == []
+
+
+def test_changes_beside_the_database_that_cant_be_read_are_not_dropped(home: Path) -> None:
+    paths = with_things(home, 3)
+    # The changes of another database, where DuckDB would look for this one's.
+    with duckdb.connect(str(paths.db / "another.duckdb")) as another:
+        another.execute("CREATE TABLE things (thing_id INTEGER)")
+        another.execute("CHECKPOINT")
+        another.execute("PRAGMA disable_checkpoint_on_shutdown")
+        another.execute("INSERT INTO things VALUES (1)")
+    (paths.db / "another.duckdb.wal").replace(paths.db / "swish.duckdb.wal")
+    refused = pytest.raises(DatabaseError, match="changes kept beside the database can't be read")
+    with refused, read_snapshot(paths):
+        pass
+    assert snapshots(paths) == []
 
 
 def test_a_snapshot_of_a_database_behind_the_code_is_refused_and_deleted(home: Path) -> None:
@@ -345,6 +485,14 @@ def test_a_long_wait_names_the_program_that_was_waited_for(
     (note,) = notes(paths)
     assert note.waited_seconds >= 0.1
     assert note.waited_for == f"swish {home} nightly-load (process {program.pid})"
+
+
+def test_a_long_wait_to_make_a_copy_is_written_down_too(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    paths = with_things(home, 3)
+    monkeypatch.setattr(connection, "RECORD_WAIT_SECONDS", 0.0)
+    refresh_working_copy(paths)
+    [note] = notes(paths)
+    assert note.where is not None and "test_a_long_wait_to_make_a_copy" in note.where
 
 
 def test_half_a_line_in_the_record_is_passed_over(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:

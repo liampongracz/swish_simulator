@@ -3,6 +3,7 @@
 import os
 import random
 import time
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,14 +28,28 @@ class CheckReport:
     notes: list[str] = field(default_factory=list)
 
 
-def check_files(paths: Paths, sample: int | None = 200, seed: int | None = None) -> CheckReport:
+def _can_be_written(file: Path) -> bool:
+    return bool(file.stat().st_mode & 0o222)
+
+
+def check_files(
+    paths: Paths,
+    sample: int | None = 200,
+    seed: int | None = None,
+    read: Callable[[Path], Companion] = read_companion,
+) -> CheckReport:
     """Look at every file in the archive, and compare ``sample`` of them with their hashes.
 
-    ``sample`` of None compares every file, which reads the whole archive.
+    ``sample`` of None compares every file, which reads the whole archive. ``read`` reads one companion
+    file, as in ``manifest.sync``.
     """
+    if sample is not None and sample < 0:
+        raise ArchiveError(f"{sample} files can't be compared with their hashes. Give 0 or more.")
     problems: list[str] = []
     notes: list[str] = []
     companions: list[Companion] = []
+    seen: dict[int, str] = {}
+    writable: list[str] = []
     own = {paths.archive_staging.name, paths.archive_pending.name, paths.archive_imports.name}
     if paths.archive.is_dir():
         for folder, folders, files in os.walk(paths.archive):
@@ -49,23 +64,41 @@ def check_files(paths: Paths, sample: int | None = 200, seed: int | None = None)
                     continue
                 if name.endswith(layout.COMPANION_SUFFIX):
                     try:
-                        companion = read_companion(Path(folder, name))
+                        companion = read(Path(folder, name))
                     except ArchiveError as error:
                         problems.append(str(error))
                         continue
                     if here != layout.companion_name(companion.path):
-                        problems.append(f"{here}: its companion says the file is at {companion.path}.")
-                    elif not (paths.archive / companion.path).is_file():
+                        problems.append(
+                            f"{here}: its companion says the file is at {companion.path}. Was it moved?"
+                        )
+                        continue
+                    first = seen.setdefault(companion.file_id, companion.path)
+                    if first != companion.path:
+                        # In the words the manifest's sync has for it, so that it is said once.
+                        problems.append(
+                            f"{companion.path}: has file ID {companion.file_id}, which {first} has too."
+                        )
+                    if not (paths.archive / companion.path).is_file():
                         problems.append(
                             f"{companion.path}: the file is missing, though its companion is there."
                         )
-                    else:
-                        companions.append(companion)
+                        continue
+                    companions.append(companion)
+                    data_file = paths.archive / companion.path
+                    if _can_be_written(data_file) or _can_be_written(Path(folder, name)):
+                        writable.append(companion.path)
                 elif layout.companion_name(name) not in names:
                     notes.append(
                         f"{here}: has no companion file. Either a save was stopped before it finished, "
                         "or the file was put here by hand. It is not in the manifest and is never parsed."
                     )
+
+    if writable:
+        notes.append(
+            f"{len(writable):,} file(s) can be written to, and files are saved so that they can only be "
+            f"read. The first is {writable[0]}. `chmod a-w` on it and its companion puts that right."
+        )
 
     chosen = companions
     if sample is not None and sample < len(companions):
@@ -82,6 +115,11 @@ def check_files(paths: Paths, sample: int | None = 200, seed: int | None = None)
         if stale:
             notes.append(
                 f"{stale} unfinished file(s) in {paths.archive_staging.name}, left by a program that was "
-                "stopped. `swish archive sync` clears them."
+                "stopped. "
+                + (
+                    f"The {paths.environment.value} system's weekly tidy step clears them."
+                    if paths.read_only
+                    else "`swish archive sync` clears them."
+                )
             )
     return CheckReport(files=len(companions), hashed=len(chosen), problems=problems, notes=notes)

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from swish.common.paths import Paths
+from swish.common.paths import Paths, is_same_folder
 
 CheckoutKind = Literal["live copy", "working clone", "other checkout"]
 
@@ -34,11 +34,17 @@ class Checkout:
 
 MAIN = "refs/remotes/origin/main"
 
+# Git sets these for the hooks it runs, and each has it look at another repository than the folder's own.
+_ANOTHER_REPOSITORY = frozenset(
+    {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_NAMESPACE"}
+)
+
 
 def _run_git(root: Path, *arguments: str) -> subprocess.CompletedProcess[str] | None:
     # These calls only ask questions. Without this, `git status` briefly locks the index to tidy it,
     # and four lanes starting each minute would now and then make someone's own git command fail.
-    environ = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
+    environ = {name: value for name, value in os.environ.items() if name not in _ANOTHER_REPOSITORY}
+    environ["GIT_OPTIONAL_LOCKS"] = "0"
     try:
         return subprocess.run(
             ["git", "-C", str(root), *arguments],
@@ -71,16 +77,17 @@ def read_checkout(paths: Paths) -> Checkout:
     """Ask git about the checkout this code runs from."""
     root = paths.checkout.resolve()
     kind: CheckoutKind = "other checkout"
-    if root == paths.live_copy.resolve():
+    if is_same_folder(root, paths.live_copy):
         kind = "live copy"
-    elif root == paths.working_clone.resolve():
+    elif is_same_folder(root, paths.working_clone):
         kind = "working clone"
 
     top = _git(root, "rev-parse", "--show-toplevel")
-    if top is None or Path(top.strip()).resolve() != root:
+    if top is None or not is_same_folder(Path(top.strip()), root):
         return Checkout(root=root, kind=kind, commit=None, changes=None)
     commit = _git(root, "rev-parse", "HEAD")
-    status = _git(root, "status", "--porcelain")
+    # A person's own git settings may leave untracked files out, so they are asked for by name.
+    status = _git(root, "status", "--porcelain", "--untracked-files=normal")
     return Checkout(
         root=root,
         kind=kind,

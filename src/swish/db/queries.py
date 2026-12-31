@@ -15,6 +15,9 @@ START_UI = "CALL start_ui()"
 
 # The migration log.
 
+# Fold what DuckDB keeps beside the file into it.
+CHECKPOINT = "CHECKPOINT"
+
 APPLIED_MIGRATIONS = """
     SELECT version, name, checksum, applied_at FROM ops.schema_migrations ORDER BY version
 """

@@ -7,7 +7,7 @@ from pathlib import Path
 import duckdb
 import pytest
 
-from swish.common import Environment
+from swish.common import Environment, clone_file
 from swish.db import DatabaseError, copy_database, migrate, visit
 from swish.db.connection import take_turn
 from tests.helpers import LOG_MIGRATION, scratch_paths
@@ -64,6 +64,43 @@ def test_a_database_is_never_copied_over_itself(home: Path, tmp_path: Path) -> N
 
     with visit(paths) as db:
         assert db.execute("SELECT count(*) FROM ops.schema_migrations").fetchall() == [(1,)]
+
+
+def test_a_copy_asked_for_inside_a_visit_is_refused_and_does_not_wait_for_ever(
+    home: Path, tmp_path: Path
+) -> None:
+    paths = scratch_paths(home, {"0001_create_log.sql": LOG_MIGRATION})
+    migrate(paths)
+    with visit(paths), pytest.raises(DatabaseError, match="already open in this program"):
+        copy_database(paths, tmp_path / "copy.duckdb")
+    assert copy_database(paths, tmp_path / "copy.duckdb") is True
+
+
+def test_a_copy_is_made_again_if_the_database_is_first_opened_meanwhile(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without a lock file no program has opened the database, until one does while it is copied."""
+    paths = scratch_paths(home, {"0001_create_log.sql": LOG_MIGRATION})
+    migrate(paths)
+    paths.database_lock_file.unlink()
+    clone = clone_file
+    copied = 0
+
+    def opened_meanwhile(source: Path, target: Path) -> None:
+        nonlocal copied
+        copied += 1
+        clone(source, target)
+        if copied == 1:
+            with visit(paths) as db:
+                db.execute("CREATE TABLE ops.written_meanwhile (n INTEGER)")
+
+    monkeypatch.setattr("swish.db.copies.clone_file", opened_meanwhile)
+
+    assert copy_database(paths, tmp_path / "copy.duckdb") is True
+
+    assert copied == 2
+    with duckdb.connect(str(tmp_path / "copy.duckdb"), read_only=True) as copy:
+        assert copy.execute("SELECT count(*) FROM ops.written_meanwhile").fetchall() == [(0,)]
 
 
 def test_the_copy_waits_for_a_visit_to_end(home: Path, tmp_path: Path) -> None:

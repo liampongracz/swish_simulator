@@ -1,10 +1,11 @@
-"""The weekly tidy step: delete what has had its time, and check a sample of the archive.
+"""The weekly tidy step: delete what has had its time, and check the archive and the list of its files.
 
 - **Job logs** are kept for 30 days. Each day's folder under ``logs`` is deleted whole once it is older.
 - **Weekly exports** beyond the newest eight are deleted, here and in the backup.
 - **A sample of archive files** is compared with the hashes written down when they were saved. A file
   that no longer matches is a failed step, and the alert names how many.
-
+- **A saved file that isn't in the database's list** is added to it, so that it is parsed. A save that is
+  killed at its last step leaves one. The files such a save was still writing are deleted.
 - **What-if runs** older than a week are deleted, with the draft overrides of that age.
 - **News runs** older than two days are deleted once their game has tipped or has been run again.
   A news run is there to show what is current, and the run that follows it does that. The three
@@ -17,9 +18,10 @@ with no path, and so do its projections and its edges.
 import shutil
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+from functools import cache
 from pathlib import Path
 
-from swish.archive import check_files
+from swish.archive import Archive, check_files, read_companion, sync
 from swish.common import EASTERN, Runtime
 from swish.db import transaction, visit
 from swish.scheduler import backup, queries
@@ -35,6 +37,9 @@ class Tidied:
     problems: list[str] = field(default_factory=list)
     runs_deleted: int = 0
     drafts_deleted: int = 0
+    # Archive files that the database's list lacked and now has.
+    files_listed: int = 0
+    unfinished_deleted: int = 0
 
 
 def old_log_days(runtime: Runtime, now: datetime) -> list[date]:
@@ -128,12 +133,24 @@ def tidy(runtime: Runtime, now: datetime) -> Tidied:
     runs_deleted, drafts_deleted = _delete_runs(runtime, now)
     exports = backup.prune_exports(runtime)
     sample = runtime.settings.jobs.tidy.check_files
-    report = check_files(paths, sample=sample) if sample else None
+    # The check and the list both read every companion, and need to only once between them.
+    read = cache(read_companion)
+    report = check_files(paths, sample=sample, read=read) if sample else None
+    problems = list(report.problems) if report else []
+    listed = 0
+    # In dev the archive of record is live's, and `swish archive sync` reads it when a person asks.
+    if paths.keeps_the_record and paths.database_file.exists():
+        found = sync(paths, read=read)
+        listed = found.added
+        # Some of what is wrong is found by both, in the same words.
+        problems = list(dict.fromkeys([*problems, *found.wrong]))
     return Tidied(
         log_days_deleted=len(days),
         exports_deleted=exports,
         files_checked=report.hashed if report else 0,
-        problems=list(report.problems) if report else [],
+        problems=problems,
         runs_deleted=runs_deleted,
         drafts_deleted=drafts_deleted,
+        files_listed=listed,
+        unfinished_deleted=Archive(paths).clear_stale_staging(),
     )
