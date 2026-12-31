@@ -1,15 +1,17 @@
 """The react lane's request_runs job: the scored runs asked for at their cutoffs, and a news run
 asked for when something a game depends on changes."""
 
+import threading
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from swish.collectors import plans
 from swish.collectors.plans import Attempt, PlannedPull
 from swish.common import Runtime
-from swish.db import transaction, visit
+from swish.db import DatabaseBusyError, transaction, visit
 from swish.parsers import worklist
 from swish.parsers.sources import injury_reports
 from swish.scheduler import queue, request_runs, run_log
@@ -301,3 +303,28 @@ def test_the_queue_is_written_down_for_the_watch_job(runtime: Runtime) -> None:
     found = queue.read_summary(runtime.paths)
     assert found is not None and found["today"] == {"waiting": 2}
     assert [(one["game_id"], one["kind"]) for one in found["open"]] == [(EARLY, "morning"), (LATE, "morning")]
+
+
+def test_the_queue_is_written_down_before_the_run_lane_can_change_it(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Written after the visit, it could take the place of what the run lane wrote since."""
+    write_summary = queue.write_summary
+    turned_away: list[bool] = []
+
+    def run_lane() -> None:
+        try:
+            with visit(runtime.paths, timeout=0):
+                turned_away.append(False)
+        except DatabaseBusyError:
+            turned_away.append(True)
+
+    def write(*what: Any) -> None:
+        other = threading.Thread(target=run_lane)
+        other.start()
+        other.join()
+        write_summary(*what)
+
+    monkeypatch.setattr(queue, "write_summary", write)
+    look(runtime, 10)
+    assert turned_away == [True]

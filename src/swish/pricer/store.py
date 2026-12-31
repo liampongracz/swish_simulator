@@ -1,8 +1,9 @@
 """What the pricer reads from the database and writes to it.
 
 Everything here takes an open connection, so a caller keeps its visit short and does the arithmetic
-outside it (``swish.pricer.price``). Each write replaces what it writes whole, inside one
-transaction: a snapshot's consensus, a run's summaries, a run's edges against some snapshots.
+outside it (``swish.pricer.price``). Each write replaces what it writes whole: a snapshot's consensus, a
+run's summaries, a run's edges against some snapshots. None opens a transaction. The caller holds one
+around all that belongs together, so that a run is never found with its row and without its prices.
 """
 
 import hashlib
@@ -16,7 +17,6 @@ from typing import Any
 import duckdb
 
 from swish.common import Paths, PricerSettings
-from swish.db import transaction
 from swish.pricer import queries
 from swish.pricer.compare import Edge
 from swish.pricer.consensus import Book, ConsensusRow, Price
@@ -181,12 +181,11 @@ def write_consensus(
         )
         for row in rows
     ]  # fmt: skip
-    with transaction(db):
-        db.execute(queries.DELETE_CONSENSUS, [list(snapshot_ids)])
-        if values:
-            db.execute(queries.INSERT_CONSENSUS, _columns(values, 12))
-        db.execute(queries.DELETE_READS, [list(snapshot_ids)])
-        db.execute(queries.INSERT_READS, [code_commit, list(snapshot_ids)])
+    db.execute(queries.DELETE_CONSENSUS, [list(snapshot_ids)])
+    if values:
+        db.execute(queries.INSERT_CONSENSUS, _columns(values, 12))
+    db.execute(queries.DELETE_READS, [list(snapshot_ids)])
+    db.execute(queries.INSERT_READS, [code_commit, list(snapshot_ids)])
 
 
 def already_read(db: duckdb.DuckDBPyConnection, snapshot_ids: Iterable[int]) -> set[int]:
@@ -242,9 +241,8 @@ def write_run(db: duckdb.DuckDBPyConnection, paths: Paths, record: RunRecord) ->
         record.checks_passed, json.dumps(record.checks, sort_keys=True, default=str), record.cutoff_label,
         record.request_id, _json(record.stale_inputs),
     )  # fmt: skip
-    with transaction(db):
-        db.execute(queries.DELETE_RUN, [record.run_id])
-        db.execute(queries.INSERT_RUN, list(values))
+    db.execute(queries.DELETE_RUN, [record.run_id])
+    db.execute(queries.INSERT_RUN, list(values))
 
 
 def read_run(db: duckdb.DuckDBPyConnection, run_id: str) -> RunRecord | None:
@@ -272,10 +270,9 @@ def write_projections(db: duckdb.DuckDBPyConnection, run_id: str, rows: Sequence
         )
         for row in rows
     ]  # fmt: skip
-    with transaction(db):
-        db.execute(queries.DELETE_PROJECTIONS, [run_id])
-        if values:
-            db.execute(queries.INSERT_PROJECTIONS, _columns(values, 14))
+    db.execute(queries.DELETE_PROJECTIONS, [run_id])
+    if values:
+        db.execute(queries.INSERT_PROJECTIONS, _columns(values, 14))
 
 
 def stored_lines(
@@ -309,11 +306,10 @@ def write_market_projections(
         for one in lines
         if (one.market_key, one.player_id, one.outcome, one.line) not in held
     ]  # fmt: skip
-    with transaction(db):
-        if replace:
-            db.execute(queries.DELETE_MARKET_PROJECTIONS, [run_id])
-        if values:
-            db.execute(queries.INSERT_MARKET_PROJECTIONS, _columns(values, 9))
+    if replace:
+        db.execute(queries.DELETE_MARKET_PROJECTIONS, [run_id])
+    if values:
+        db.execute(queries.INSERT_MARKET_PROJECTIONS, _columns(values, 9))
 
 
 def priced_snapshots(db: duckdb.DuckDBPyConnection, run_id: str) -> set[int]:
@@ -339,10 +335,9 @@ def write_edges(
         )
         for edge in edges
     ]  # fmt: skip
-    with transaction(db):
-        db.execute(queries.DELETE_EDGES, [run_id, list(snapshot_ids)])
-        if values:
-            db.execute(queries.INSERT_EDGES, _columns(values, 22))
+    db.execute(queries.DELETE_EDGES, [run_id, list(snapshot_ids)])
+    if values:
+        db.execute(queries.INSERT_EDGES, _columns(values, 22))
 
 
 def pricer_version(config: PricerSettings) -> str:

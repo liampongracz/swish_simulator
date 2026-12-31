@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from swish.common import clone_file, files
+from swish.common import clone_file, files, write_whole
 
 
 def a_cp(folder: Path, monkeypatch: pytest.MonkeyPatch, script: str) -> None:
@@ -69,6 +69,43 @@ def test_a_copy_that_fails_is_an_error_and_leaves_the_old_file(
 
     assert (tmp_path / "target").read_bytes() == b"old"
     assert sorted(each.name for each in tmp_path.iterdir()) == ["bin", "source", "target"]
+
+
+def test_two_programs_that_write_a_file_at_once_leave_one_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = tmp_path / "state" / "queue.json"
+    write_whole(file, "first")
+    replace = Path.replace
+
+    def while_another_writes(staged: Path, target: Path) -> Path:
+        """Another program writes the whole file between this one's write and its move."""
+        monkeypatch.setattr(Path, "replace", replace)
+        write_whole(file, "second")
+        assert file.read_text() == "second"
+        return replace(staged, target)
+
+    monkeypatch.setattr(Path, "replace", while_another_writes)
+    write_whole(file, "third")
+    assert file.read_text() == "third"
+    assert [each.name for each in file.parent.iterdir()] == ["queue.json"]
+
+
+def test_a_write_that_fails_leaves_the_file_as_it_was(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = tmp_path / "queue.json"
+    write_whole(file, "first")
+
+    def full(*_: object, **__: object) -> int:
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "replace", full)
+        with pytest.raises(OSError, match="space"):
+            write_whole(file, "second")
+    assert file.read_text() == "first"
+    assert [each.name for each in tmp_path.iterdir()] == ["queue.json"]
 
 
 def test_a_new_folder_takes_the_place_of_the_last_one(tmp_path: Path) -> None:

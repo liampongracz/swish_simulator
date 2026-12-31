@@ -59,7 +59,8 @@ choices made while building. For someone changing the code:
 - **A run with no end belongs to a lane that died.** Only the holder of the lane's lock may close such
   runs, which is why `close_unfinished` is called after the lock is taken and nowhere else.
 - **The time limit ends the whole program** with `os._exit`, after writing the job's end as timed out.
-  The lock is held by the program, so it is freed with it.
+  The lock is held by the program, so it is freed with it. Nothing may keep the program from ending: the
+  end is written in a thread that gets ten seconds, and a write that fails or hangs is left.
 
 ## The morning chain
 
@@ -143,7 +144,12 @@ after days asleep and skipping are the rules every daily job has.
 - **Scored runs are never late.** One not started `late_after_minutes` after its cutoff is closed as
   missed and a news run takes its place, so a label always means its cutoff.
 - **Failed requests don't fail the job.** It ends partial. The watch's `run_went_wrong` and
-  `queue_waiting` read `state/run_queue.json`, which the two jobs write when the queue changes.
+  `queue_waiting` read `state/run_queue.json`, which the two jobs write when the queue changes. Write it
+  inside the visit that read the queue, so that an older look never takes the place of a newer one.
+- **A start of the job first deals with what the last one left running** (`queue.recover`). A request
+  whose run is in `output.projection_runs` is done. The pricer writes a run's row, projections and prices
+  in one transaction, so a run with a row is a run that was priced, or one that failed its own checks and
+  says so.
 - `tests/integration/test_run_queue_day.py` replays a game day through the real react and run
   lanes.
 

@@ -1,13 +1,15 @@
 """The lanes: a replayed day starts every job once and in order, and a job killed halfway is run again."""
 
 import fcntl
+import io
 import os
 import signal
 import subprocess
 import sys
 import textwrap
+import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import timedelta
 from pathlib import Path
 from typing import IO
@@ -239,6 +241,83 @@ def test_the_time_limit_writes_one_end_for_the_job_it_stops(home: Path) -> None:
     assert told(run) == ("morning_chain.collect", DAY.isoformat(), "timed_out", 1, "schedule")
     assert run.message == "The bulk lane reached its time limit of 180 minutes."
     assert run.finished_at == eastern(9, 0)
+
+
+def stops_at_its_limit(
+    runtime: Runtime,
+    meanwhile: Callable[[lanes.LaneWork, pytest.MonkeyPatch], None],
+    at_the_end: Callable[[], None] = lambda: None,
+) -> list[int]:
+    """Run the bulk lane until its time limit passes under the first job. ``meanwhile`` is what goes
+    wrong while the program is being ended, and ``at_the_end`` is called once it is. Gives the codes it
+    was ended with."""
+    clock = FakeClock(eastern(6, 0))
+    ended: list[int] = []
+    work = lanes.LaneWork(runtime, clock, "bulk", Commands(clock), None, ended.append)
+
+    def out_of_time(runtime: Runtime, command: Sequence[str], log: IO[str]) -> int:
+        clock.advance(3 * 3600)
+        with pytest.MonkeyPatch.context() as patched:
+            meanwhile(work, patched)
+            work.time_out()
+        at_the_end()
+        return 0
+
+    work.runner = out_of_time
+    assert work.work() == "out_of_time"
+    return ended
+
+
+@pytest.mark.parametrize("fault", [OSError(28, "No space left on device"), ValueError("a closed file")])
+def test_the_time_limit_ends_the_program_though_the_log_cannot_be_written(
+    home: Path, fault: Exception, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The lane would keep its lock for good, and each minute's start would call it busy."""
+
+    def full(*_: object, **__: object) -> None:
+        raise fault
+
+    ended = stops_at_its_limit(
+        runtime_with(home, CHAIN), lambda _, patched: patched.setattr(run_log, "finish", full)
+    )
+    assert ended == [lanes.TIMED_OUT_CODE]
+    assert "The end of morning_chain.collect couldn't be logged." in caplog.text
+
+
+def test_the_time_limit_ends_the_program_though_its_log_file_is_stuck(home: Path) -> None:
+    runtime = runtime_with(home, CHAIN)
+    never = threading.Event()
+
+    class Stuck(io.StringIO):
+        """A log file whose lock the job's own thread holds while it waits to write."""
+
+        def flush(self) -> None:
+            never.wait(20)
+
+    def stuck(work: lanes.LaneWork, patched: pytest.MonkeyPatch) -> None:
+        patched.setattr(lanes, "LOG_TIME_OUT_WITHIN", 0.5)
+        assert work.current is not None
+        work.current.log = Stuck()
+
+    began = time.monotonic()
+    ended = stops_at_its_limit(runtime, stuck, never.set)
+
+    assert ended == [lanes.TIMED_OUT_CODE] and time.monotonic() - began < 10
+    # What matters was written first.
+    (run,) = runs(runtime)
+    assert told(run)[2] == "timed_out"
+
+
+def test_the_time_limit_ends_the_program_though_the_job_is_stuck_writing_its_end(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(eastern(6, 0))
+    ended: list[int] = []
+    work = lanes.LaneWork(runtime_with(home, CHAIN), clock, "bulk", Commands(clock), None, ended.append)
+    monkeypatch.setattr(lanes, "LOG_TIME_OUT_WITHIN", 0.05)
+    with work.ending:
+        work.time_out()
+    assert ended == [lanes.TIMED_OUT_CODE]
 
 
 def test_a_lane_that_is_working_is_left_alone(home: Path) -> None:

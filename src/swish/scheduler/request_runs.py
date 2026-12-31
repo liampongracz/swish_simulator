@@ -31,7 +31,7 @@ import duckdb
 
 from swish.archive.manifest import path_in_manifest
 from swish.collectors import planner, plans
-from swish.common import Paths, Settings, runs
+from swish.common import Paths, Settings, runs, write_whole
 from swish.db import visit
 from swish.scheduler import queries, queue, run_log
 from swish.scheduler.queue import Request
@@ -102,10 +102,7 @@ def read_state(paths: Paths) -> dict[str, Any]:
 
 def write_state(paths: Paths, state: dict[str, Any]) -> None:
     file = paths.writable(paths.request_runs_file)
-    file.parent.mkdir(parents=True, exist_ok=True)
-    staged = file.with_name(f"{file.name}.new")
-    staged.write_text(json.dumps(state, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-    staged.replace(file)
+    write_whole(file, json.dumps(state, indent=1, sort_keys=True) + "\n")
 
 
 # The scored runs.
@@ -287,7 +284,6 @@ def request(paths: Paths, settings: Settings, now: datetime) -> Requested:
         missed = queue.expire_late_scored(db, now, timedelta(minutes=rules.late_after_minutes))
         scored = [one for one in scored if one.request_id not in {late.request_id for late in missed}]
         news = _ask_for_news(db, paths, settings, games, state, now)
-        summary = queue.summary(db, now)
+        queue.write_summary(paths, queue.summary(db, now))
     write_state(paths, state)
-    queue.write_summary(paths, summary)
     return Requested(tuple(scored), tuple(news), tuple(missed), tuple(dropped))

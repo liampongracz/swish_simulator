@@ -262,16 +262,35 @@ def test_a_request_left_running_is_taken_up_again_once(paths: Paths) -> None:
         queue.enqueue_scored(db, EARLY, "morning", at(10), at(10), at(10))
         assert queue.claim_next(db, at(10)) is not None
         # The run lane is stopped here. The next one finds the request still running.
-        again = queue.recover(db, at(10, 2))
-        assert [one.request_id for one in again] == [1]
+        left = queue.recover(db, at(10, 2))
+        assert [one.request_id for one in left.again] == [1] and left.closed == ()
         taken = queue.claim_next(db, at(10, 2))
         assert taken is not None and taken.request_id == 1 and taken.message == queue.TAKEN_UP_AGAIN
         # Stopped a second time: the request is what stops the lane.
-        assert queue.recover(db, at(10, 4)) == []
+        left = queue.recover(db, at(10, 4))
         failed = queue.read(db, 1)
 
     assert failed is not None and failed.status == queue.FAILED
     assert failed.message == "The run lane stopped twice while it ran."
+    assert left == queue.Recovered(closed=(failed,))
+
+
+def test_news_left_running_gives_way_to_newer_news_of_its_game(paths: Paths) -> None:
+    with visit(paths) as db:
+        for game_id in (EARLY, LATE):
+            queue.enqueue_news(db, game_id, queue.LINEUPS, at(12))
+            assert queue.claim_next(db, at(12)) is not None
+        # The run lane is stopped, and one of the two games changes again before the next start.
+        queue.enqueue_news(db, EARLY, queue.INJURY_REPORT, at(12, 1))
+        left = queue.recover(db, at(12, 2))
+
+    assert [one.game_id for one in left.again] == [LATE]
+    [closed] = left.closed
+    assert (closed.game_id, closed.status) == (EARLY, queue.REPLACED)
+    assert closed.message == "A newer request, for injury report, took its place."
+    assert sorted(statuses(paths)) == [
+        (EARLY, "news", "replaced"), (EARLY, "news", "waiting"), (LATE, "news", "waiting"),
+    ]  # fmt: skip
 
 
 def test_the_summary_tells_what_waits_and_what_went_wrong(paths: Paths, home: Path) -> None:

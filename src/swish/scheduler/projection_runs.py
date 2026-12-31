@@ -25,7 +25,8 @@ plays up to ``games_at_once`` games (``swish.scheduler.crew``):
    same features and the same seed, with what the user entered by hand left out. The two are scored
    side by side the next morning, which is how it is known whether the overrides help. It is never
    shown as the game's projection. One that can't be made is said so and fails nothing. It waits
-   until every scored run that is due has started, and the request stays open until it is priced.
+   until every scored run that is due has started, and the request stays open until it is priced. A
+   job that may start no more, as while a deploy waits, gives up the shadow runs it still owes.
 
 A what-if request goes before every other, since somebody waits for it on the Game page. It names a
 live run and some draft overrides, and the game is played again as that run was, at its stage, from the
@@ -41,7 +42,8 @@ do doesn't end at once: it stands by for ``stand_by_seconds``, since cron would 
 only at the next minute.
 
 A request that fails is closed as failed with the reason, and the next one is taken. A request the
-lane was stopped on is taken up again by the next start, once.
+lane was stopped on is taken up again by the next start, once, unless its run was made and priced
+before the stop. Then it is closed as done.
 """
 
 import fcntl
@@ -329,8 +331,14 @@ class _Shift:
                 break
         if self.changed:
             with visit(self.paths) as db:
+                self._give_up_shadows(db)
                 queue.write_summary(self.paths, queue.summary(db, self.clock.now()))
         return self.worked
+
+    def _may_start_more(self) -> bool:
+        """Whether the job may start anything more: nothing holds this copy, and it hasn't worked as long
+        as it may."""
+        return not held(self.paths) and _seconds() - self.began < self.rules.stop_after_seconds
 
     def _ended(self, request: Request, outcome: str, words: str) -> None:
         self.worked.ended[outcome] += 1
@@ -341,7 +349,7 @@ class _Shift:
     def _take(self) -> bool:
         """Take the next request, and hand its game to the crew if it is to be simulated. False where
         there is none to take, or the job may take no more."""
-        if held(self.paths) or _seconds() - self.began >= self.rules.stop_after_seconds:
+        if not self._may_start_more():
             self.cutoff_near = False
             return False
         failed: str | None = None
@@ -351,11 +359,14 @@ class _Shift:
             now = self.clock.now()
             if self.first:
                 self.first = False
-                for again in queue.recover(db, now):
-                    self.changed = True
+                left = queue.recover(db, now)
+                self.changed = bool(left.again or left.closed)
+                for again in left.again:
                     self.worked.lines.append(
                         f"Taking up {again.words} again: the run lane stopped while it ran."
                     )
+                for closed in left.closed:
+                    self._ended(closed, closed.status, _words_of_recovered(closed))
             if queue.expire_late_scored(db, now, timedelta(minutes=self.rules.late_after_minutes)):
                 self.changed = True
             self.cutoff_near = queue.scored_to_come(
@@ -512,8 +523,8 @@ class _Shift:
     def _play_shadow(self) -> bool:
         """Play the next shadow run that is owed: the scored run made again with its overrides left
         out, from the same features and with the same seed, so that what differs between the two is
-        the overrides and not the draws. False where none is owed."""
-        if not self.shadows:
+        the overrides and not the draws. False where none is owed, or the job may start no more."""
+        if not self.shadows or not self._may_start_more():
             return False
         ready, base = self.shadows.popleft()
         context = ready.context.without_overrides()
@@ -534,6 +545,15 @@ class _Shift:
         )
         self._play(without, how, base)
         return True
+
+    def _give_up_shadows(self, db: duckdb.DuckDBPyConnection) -> None:
+        """Close the requests whose shadow run is still owed when the job stops. The run each was asked
+        for is made and priced, and stands."""
+        lacking = f"{queue.NO_SHADOW}: the run lane had to stop first."
+        while self.shadows:
+            ready, base = self.shadows.popleft()
+            self._close(db, ready.request, base, None, lacking)
+            self._ended(ready.request, queue.DONE, f"made, but {_lower(lacking)}")
 
     # Once it has been played.
 
@@ -574,7 +594,8 @@ class _Shift:
 
     def _land_run(self, one: _UnderWay) -> None:
         """Keep and price a request's run and close the request, or leave it open for its shadow
-        run."""
+        run, with the run it has. A run that couldn't be priced is in its folder and has no row, so the
+        request names it only in its message."""
         ready, request = one.ready, one.ready.request
         record: RunRecord | None = None
         problem: str | None = None
@@ -591,8 +612,10 @@ class _Shift:
                 )  # fmt: skip
                 problem = _failed_checks(record, priced)
                 owes_shadow = problem is None and request.scored and bool(ready.override_ids)
-                if not owes_shadow:
-                    self._close(db, request, record, problem)
+                if owes_shadow:
+                    queue.note_run(db, request.request_id, record.run_id)
+                else:
+                    self._close(db, request, None if priced.failed else record, problem)
                     closed = True
         except SwishError as error:
             problem = f"It couldn't be run: {error}"
@@ -607,7 +630,7 @@ class _Shift:
             return
         if not closed:
             with visit(self.paths) as db:
-                self._close(db, request, record, problem)
+                self._close(db, request, None, problem)
         self._ended(request, queue.FAILED if problem else queue.DONE, problem or "made")
 
     def _land_shadow(self, one: _UnderWay, base: RunRecord) -> None:
@@ -623,10 +646,10 @@ class _Shift:
                 return
             kept = run, self._keep(one.ready, run)
         except SwishError as error:
-            lacking = f"{_NO_SHADOW}: {error}"
+            lacking = f"{queue.NO_SHADOW}: {error}"
         except Exception as error:
             log.exception("The shadow run of %s broke.", base.run_id)
-            lacking = f"{_NO_SHADOW}: {type(error).__name__}: {error}"
+            lacking = f"{queue.NO_SHADOW}: {type(error).__name__}: {error}"
         self.under_way.remove(one)
         with visit(self.paths) as db:
             if kept is not None:
@@ -670,6 +693,14 @@ def _lower(sentence: str) -> str:
     return sentence[0].lower() + sentence[1:].rstrip(".")
 
 
+def _words_of_recovered(request: Request) -> str:
+    """What the job says of a request it closed because the run lane had stopped on it."""
+    if request.status != queue.DONE:
+        return _lower(request.message or request.status)
+    made = "made before the run lane stopped"
+    return made if request.message is None else f"{made}, but {_lower(request.message)}"
+
+
 def _failed_checks(record: RunRecord, priced: Priced) -> str | None:
     """What a run says of the checks it fails, its own or the pricer's. None for one that passes."""
     if not record.checks_passed:
@@ -687,25 +718,23 @@ _UNLIKE = (
     "comes from the change."
 )
 
-# What a scored request says where its shadow run couldn't be made. The run itself stands.
-_NO_SHADOW = "The run without its overrides couldn't be made"
-
 
 def _price_shadow(
     runtime: Runtime, clock: Clock, db: duckdb.DuckDBPyConnection, run: Run, record: RunRecord
 ) -> str | None:
     """Write a shadow run's row and its projections, and price it against the snapshots of the run it
-    is compared with. Gives what went wrong, or None. The pricer writes in one transaction, so one
-    that breaks leaves nothing behind, and the request can still be closed in the same visit."""
+    is compared with. Gives what went wrong, or None. The pricer writes in one transaction, so one that
+    breaks or fails the pricing checks leaves nothing behind, and the request can still be closed in the
+    same visit."""
     try:
         priced = price_run(
             db, runtime.paths, runtime.settings.pricer, run.simulations, record, clock.now(),
             record.code_commit,
         )  # fmt: skip
     except SwishError as error:
-        return f"{_NO_SHADOW}: {error}"
+        return f"{queue.NO_SHADOW}: {error}"
     except Exception as error:
         log.exception("Pricing the shadow run %s broke.", record.run_id)
-        return f"{_NO_SHADOW}: {type(error).__name__}: {error}"
+        return f"{queue.NO_SHADOW}: {type(error).__name__}: {error}"
     failed = _failed_checks(record, priced)
-    return None if failed is None else f"{_NO_SHADOW}: {failed}"
+    return None if failed is None else f"{queue.NO_SHADOW}: {failed}"

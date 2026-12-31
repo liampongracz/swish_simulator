@@ -231,7 +231,8 @@ def _compared(view: GameView, one: WhatIf) -> GameRun | None:
     run = next((each for each in view.runs if each.run_id == one.run_id), None)
     if run is None or not run.checks_passed:
         return None
-    # A whole run whose prices failed theirs passed its own, and its request says that it failed.
+    # A whole run whose prices fail their checks has no row. One made before that was so has a row that
+    # says it passed, and its request says that it failed.
     return run if run.is_first_look or one.status != run_queue.FAILED else None
 
 

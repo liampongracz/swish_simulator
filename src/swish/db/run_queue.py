@@ -51,6 +51,7 @@ __all__ = [
     "add_what_if",
     "enqueue_news",
     "enqueue_what_if",
+    "overtaken_by",
     "request_of",
 ]
 
@@ -139,13 +140,17 @@ def add(
     return new
 
 
+def overtaken_by(reason: str) -> str:
+    """What a news request is told that gave way to a newer one, asked for because of ``reason``."""
+    return f"A newer request, for {reason.replace('_', ' ')}, took its place."
+
+
 def add_news(
     db: duckdb.DuckDBPyConnection, game_id: str, reason: str, now: datetime, requested_by: str = SCHEDULER
 ) -> Request:
     """Ask for a game to be run again, inside the caller's transaction. A news request already
     waiting for the game is replaced, so a game never has two."""
-    words = reason.replace("_", " ")
-    db.execute(queries.REPLACE_WAITING_NEWS, [now, f"A newer request, for {words}, took its place.", game_id])
+    db.execute(queries.REPLACE_WAITING_NEWS, [now, overtaken_by(reason), game_id])
     return add(db, game_id, NEWS, reason, now, now, now, requested_by)
 
 

@@ -5,7 +5,8 @@ The design is in the Pricer tab, under "When it runs", and the Backtest and scor
 
 ``price_run`` is the last step of a projection run, and the backtest calls it too:
 
-1. The run's row goes in output.projection_runs, from its record.
+1. **A run that failed its own checks** gets its row in output.projection_runs, from its record, and
+   nothing else.
 2. **Which snapshots.** A morning or afternoon run is priced against the pull of each market set
    made ``price_lag_minutes`` after its cutoff, or where there is none, the first made within
    ``stand_in_minutes`` after it, and that pricing decides its flags. The snapshots made for the
@@ -18,10 +19,12 @@ The design is in the Pricer tab, under "When it runs", and the Backtest and scor
    has started.
 3. **Summaries.** Part 1 (``swish.pricer.summarize``) on the simulated games, with the lines every
    snapshot posts, checked (``swish.pricer.checks``) with the market's view. A pricing that fails a
-   check is logged and nothing of it is written, market.consensus included.
+   check is logged and nothing of it is written, the run's row and market.consensus included.
 4. **Edges.** Part 3 (``swish.pricer.compare``) for each snapshot. A pre-tip run whose starters
    weren't confirmed at its cutoff holds its flags back, and so does a what-if run compared with one.
    A stage 1 run flags no prop, and nor does a run with no props read at its time.
+5. **All of it is written in one transaction**, the run's row with it. A run found in the database has
+   its prices, so the newest run of a game is never one that nobody could price.
 
 ``reprice`` is part 3 again for a stored run and later snapshots, from the simulated games kept in
 its folder: nothing is simulated (build step P4). A snapshot after the one the run was priced against
@@ -39,6 +42,7 @@ from datetime import datetime, timedelta
 import duckdb
 
 from swish.common import Paths, PricerSettings
+from swish.db import transaction
 from swish.pricer import queries, store
 from swish.pricer.checks import PricingCheck, check_market, check_projections, check_shares, failed
 from swish.pricer.compare import Edge, Held, compare
@@ -77,7 +81,8 @@ PRE_TIP = "pre_tip"
 @dataclass
 class Priced:
     """What one pricing of a run wrote: how many summaries and lines, and its edges by snapshot and
-    status. ``failed`` holds the checks it failed, in which case nothing was written."""
+    status. ``failed`` holds the checks it failed, in which case nothing was written, the run's row
+    included."""
 
     run_id: str
     projections: int = 0
@@ -133,7 +138,8 @@ def build_consensus(
             raise PricerError(
                 f"The market of snapshots {some[0]} to {some[-1]} fails its check: {broken[0].broken[:3]}"
             )
-        store.write_consensus(db, some, read.rows, code_commit)
+        with transaction(db):
+            store.write_consensus(db, some, read.rows, code_commit)
         report.merge(read.report)
         if progress is not None:
             progress(start + len(some), len(snapshot_ids))
@@ -345,14 +351,16 @@ def price_run(
     code_commit: str | None = None,
     only_posted: bool = False,
 ) -> Priced:
-    """Price a run against its snapshots and write what it makes. A run that failed its own checks
-    is skipped, as the design has it: its row is written and nothing else."""
-    version = store.register_pricer(db, config, code_commit, now)
-    record = _with_pricer(record, version)
-    store.write_run(db, paths, record)
+    """Price a run against its snapshots and write what it makes, all of it or none. A run that failed
+    its own checks is skipped, as the design has it: its row is written and nothing else. Of a run whose
+    pricing fails a check nothing is written, its row neither."""
+    record = _with_pricer(record, store.pricer_version(config))
     priced = Priced(record.run_id)
     if not record.checks_passed:
         log.warning("Run %s failed its own checks, so it isn't priced.", record.run_id)
+        with transaction(db):
+            store.register_pricer(db, config, code_commit, now)
+            store.write_run(db, paths, record)
         return priced
     data = store.market_data(db)
     chosen = _chosen(db, record, config)
@@ -368,13 +376,17 @@ def price_run(
                 "Run %s fails the pricing check %s: %s", record.run_id, one.name, ", ".join(one.broken[:5])
             )
         return priced
-    _keep_consensus(db, read, found, code_commit)
-    store.write_projections(db, record.run_id, rows)
-    store.write_market_projections(db, record.run_id, lines)
+    edges = _edges(db, record, model, read, found, chosen, data, config)
+    with transaction(db):
+        store.register_pricer(db, config, code_commit, now)
+        store.write_run(db, paths, record)
+        _keep_consensus(db, read, found, code_commit)
+        store.write_projections(db, record.run_id, rows)
+        store.write_market_projections(db, record.run_id, lines)
+        for snapshot_id, some in edges.items():
+            store.write_edges(db, record.run_id, [snapshot_id], some, now, code_commit)
     priced.projections, priced.lines = len(rows), len(lines)
-    for snapshot_id, edges in _edges(db, record, model, read, found, chosen, data, config).items():
-        store.write_edges(db, record.run_id, [snapshot_id], edges, now, code_commit)
-        priced.edges[snapshot_id] = Counter(edge.status for edge in edges)
+    priced.edges = {snapshot_id: Counter(edge.status for edge in some) for snapshot_id, some in edges.items()}
     return priced
 
 
@@ -404,7 +416,8 @@ def reprice(
     code_commit: str | None = None,
     sims: Simulations | None = None,
 ) -> Priced:
-    """Price a stored run against some snapshots, from the simulated games kept in its folder.
+    """Price a stored run against some snapshots, from the simulated games kept in its folder. What it
+    writes is written in one transaction, and a pricing that fails a check writes nothing.
 
     Raises PricerError for a run with no row or no kept games."""
     record = store.read_run(db, run_id)
@@ -430,11 +443,13 @@ def reprice(
         for one in priced.failed:
             log.error("Run %s fails the pricing check %s: %s", run_id, one.name, ", ".join(one.broken[:5]))
         return priced
-    _keep_consensus(db, read, found, code_commit)
-    store.write_market_projections(db, run_id, lines, replace=False)
-    for snapshot_id, edges in _edges(db, record, model, read, found, chosen, data, config).items():
-        store.write_edges(db, run_id, [snapshot_id], edges, now, code_commit)
-        priced.edges[snapshot_id] = Counter(edge.status for edge in edges)
+    edges = _edges(db, record, model, read, found, chosen, data, config)
+    with transaction(db):
+        _keep_consensus(db, read, found, code_commit)
+        store.write_market_projections(db, run_id, lines, replace=False)
+        for snapshot_id, some in edges.items():
+            store.write_edges(db, run_id, [snapshot_id], some, now, code_commit)
+    priced.edges = {snapshot_id: Counter(edge.status for edge in some) for snapshot_id, some in edges.items()}
     return priced
 
 

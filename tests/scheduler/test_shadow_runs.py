@@ -13,6 +13,7 @@ from swish.common import Runtime, SwishError
 from swish.db import visit
 from swish.features import Context, Value
 from swish.overrides import OverrideInput, for_game, save_override, withdraw_override
+from swish.pricer.checks import PricingCheck
 from swish.pricer.model import Model
 from swish.pricer.price import price_run, update
 from swish.pricer.store import read_run
@@ -31,7 +32,7 @@ from tests.features.helpers import (
 from tests.helpers import FakeClock
 from tests.pricer.helpers import MARKETS, US_BOOKS, two_sided, write_snapshot
 from tests.scheduler.run_helpers import EARLY, EARLY_TEAMS, StandIns, at, game_day, requests
-from tests.scheduler.test_projection_runs import ask, work
+from tests.scheduler.test_projection_runs import Killed, ask, work
 from tests.simulator.helpers import stage_2_context
 
 KNICKS, CELTICS = EARLY_TEAMS
@@ -290,6 +291,94 @@ def test_a_shadow_run_that_cannot_be_priced_leaves_no_row_and_the_request_is_clo
         request = queue.read(db, 1)
     assert request is not None and request.status == queue.DONE
     assert request.message == "The run without its overrides couldn't be made: The markets are gone."
+
+
+def test_a_shadow_run_that_fails_the_pricing_checks_leaves_no_row(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock(at(10, 1))
+    enter(runtime, 9)
+    ask(runtime, EARLY, "morning", at(10))
+    checked: list[object] = []
+
+    def broken(*_: object) -> list[PricingCheck]:
+        """The second pricing, which is the shadow run's, fails."""
+        checked.append(None)
+        return [PricingCheck("made up", ("broken",) if len(checked) == 2 else ())]
+
+    monkeypatch.setattr("swish.pricer.price.check_projections", broken)
+    assert work(runtime, clock, StandIns(clock)).message == "1 made"
+    [live] = records(runtime)
+    with visit(runtime.paths) as db:
+        request = queue.read(db, 1)
+    assert live.run_type == "live" and request is not None
+    assert (request.status, request.run_id) == (queue.DONE, live.run_id)
+    assert request.message is not None and "fails the pricing checks: made up" in request.message
+
+
+def test_a_scored_run_stands_though_the_lane_stops_before_its_shadow(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At its time limit the lane ends with a word to nobody. The next start called the run missed, sent
+    an alert and made a news run in its place, or made it a second time."""
+    clock = FakeClock(at(10, 1))
+    pieces = StandIns(clock)
+    enter(runtime, 9)
+    ask(runtime, EARLY, "morning", at(10))
+
+    def killed(*_: object) -> None:
+        # The request has the run it was asked for while the shadow run is still to come.
+        with visit(runtime.paths) as db:
+            request = queue.read(db, 1)
+        assert request is not None and request.status == queue.RUNNING
+        assert request.run_id == records(runtime)[0].run_id
+        raise Killed
+
+    with monkeypatch.context() as patched, pytest.raises(Killed):
+        patched.setattr(projection_runs._Shift, "_play_shadow", killed)
+        work(runtime, clock, pieces)
+    [live] = records(runtime)
+
+    clock.time = at(10, 21)
+    done = work(runtime, clock, pieces)
+    assert done.message == "1 made"
+    assert [record.run_id for record in records(runtime)] == [live.run_id] and len(pieces.simulated) == 1
+    assert requests(runtime.paths) == [(EARLY, "morning", "done")]
+    with visit(runtime.paths) as db:
+        request = queue.read(db, 1)
+    assert request is not None and request.run_id == live.run_id
+    assert request.message == "The run without its overrides couldn't be made: the run lane stopped first."
+
+
+@pytest.mark.parametrize("why", ["it is held", "it has worked long enough"])
+def test_a_job_that_may_start_no_more_gives_up_the_shadow_runs_it_owes(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    clock = FakeClock(at(10, 1))
+    pieces = StandIns(clock)
+    enter(runtime, 9)
+    ask(runtime, EARLY, "morning", at(10))
+    simulate = pieces.simulate
+
+    def until_then(*what: Any, **more: Any) -> Any:
+        """While the scored run is played, a deploy asks for the live copy, or the time runs out."""
+        if why == "it is held":
+            monkeypatch.setattr(projection_runs, "held", lambda _: True)
+        else:
+            monkeypatch.setattr(projection_runs, "_seconds", lambda: float("inf"))
+        return simulate(*what, **more)
+
+    pieces.simulate = until_then  # type: ignore[method-assign]
+    done = work(runtime, clock, pieces)
+
+    [live] = records(runtime)
+    assert live.run_type == "live" and len(pieces.simulated) == 1 and done.message == "1 made"
+    with visit(runtime.paths) as db:
+        request = queue.read(db, 1)
+    assert request is not None and (request.status, request.run_id) == (queue.DONE, live.run_id)
+    assert request.message == f"{queue.NO_SHADOW}: the run lane had to stop first."
+    summary = queue.read_summary(runtime.paths)
+    assert summary is not None and summary["open"] == []
 
 
 def test_a_scored_run_that_fails_its_checks_has_no_shadow(runtime: Runtime) -> None:

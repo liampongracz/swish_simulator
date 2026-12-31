@@ -1,5 +1,5 @@
-"""Copying a large file quickly, putting a whole new folder in place of an old one, how much room the disk
-has, and files iCloud Drive took off it."""
+"""Copying a large file quickly, writing a small one whole, putting a whole new folder in place of an old
+one, how much room the disk has, and files iCloud Drive took off it."""
 
 import errno
 import os
@@ -51,6 +51,22 @@ def clone_file(source: Path, target: Path) -> None:
         if not _cloned(source, staged):
             shutil.copyfile(source, staged)
         staged.replace(target)
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def write_whole(file: Path, text: str) -> None:
+    """Put ``text`` in ``file``, whole or not at all, in place of what it held. A reader never sees half of
+    it, and a write that fails, as on a full disk, leaves the file as it was and raises OSError.
+
+    It is written beside the file first, under a name of its own, so two programs that write the same file
+    at once never write into each other's. The caller checks ``file`` with ``Paths.writable`` first.
+    """
+    file.parent.mkdir(parents=True, exist_ok=True)
+    staged = file.with_name(f"{file.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        staged.write_text(text, encoding="utf-8")
+        staged.replace(file)
     finally:
         staged.unlink(missing_ok=True)
 

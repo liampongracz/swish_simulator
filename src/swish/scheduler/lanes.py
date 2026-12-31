@@ -13,7 +13,8 @@ One start of a lane, in order:
    at its time limit.
 
 A lane that works past its time limit ends itself. The job it was running is logged as timed out and is
-due again at the lane's next start.
+due again at the lane's next start. The program ends even where that can't be logged, as on a full disk: a
+lane that lived on would hold its lock for good, and each minute's start would call it busy.
 
 Each job's command runs inside the lane's own program, through the same ``swish`` command a person
 types. Nothing is started in a second program, so a test can hand a lane a clock it sets and replay a
@@ -25,6 +26,7 @@ import fcntl
 import functools
 import io
 import json
+import logging
 import os
 import threading
 import time
@@ -55,8 +57,12 @@ from swish.db import visit_log
 from swish.scheduler import awake, due, run_log
 from swish.scheduler.run_log import Run, Status, Trigger
 
+log = logging.getLogger(__name__)
+
 # What a lane's program ends with when it reaches its time limit.
 TIMED_OUT_CODE = 124
+# How long a lane at its time limit may take to log the job it stops. Then it ends without.
+LOG_TIME_OUT_WITHIN = 10.0
 
 LaneState = Literal["worked", "busy", "paused", "held", "out_of_time"]
 
@@ -254,17 +260,34 @@ class LaneWork:
                 timer.cancel()
 
     def time_out(self) -> None:
-        """Log the job that is running as timed out, then end the program where it stands."""
-        with self.ending:
-            job = self.current
-            if job is not None:
-                minutes = self.limit.total_seconds() / 60
-                self._end(
-                    job,
-                    "timed_out",
-                    message=f"The {self.lane} lane reached its time limit of {minutes:g} minutes.",
-                )
+        """Log the job that is running as timed out, then end the program where it stands.
+
+        The program ends whatever becomes of the log. The disk may be full. Or what stopped the job may
+        stop this too: the job's own thread can hold the lock on its log file while it waits to write to
+        it. So the log is written in a thread of its own, which gets ``LOG_TIME_OUT_WITHIN`` seconds. A
+        job with no end in the log is closed by the lane's next start.
+        """
+        mine = False
+        try:
+            # Still held while the program ends, so the job's own thread writes and starts nothing more.
+            mine = self.ending.acquire(timeout=LOG_TIME_OUT_WITHIN)
+            if mine and self.current is not None:
+                writing = threading.Thread(target=self._log_time_out, args=(self.current,), daemon=True)
+                writing.start()
+                writing.join(LOG_TIME_OUT_WITHIN)
+        finally:
             self.end_program(TIMED_OUT_CODE)
+            # Only a test's program is still here.
+            if mine:
+                self.ending.release()
+
+    def _log_time_out(self, job: _Job) -> None:
+        minutes = self.limit.total_seconds() / 60
+        message = f"The {self.lane} lane reached its time limit of {minutes:g} minutes."
+        try:
+            self._end(job, "timed_out", message=message)
+        except Exception:
+            log.exception("%s The end of %s couldn't be logged.", message, job.name)
 
     def out_of_time(self) -> bool:
         return self.clock.now() - self.began >= self.limit
@@ -311,8 +334,8 @@ class LaneWork:
         """Write the job's end. A job that ended badly and gave no message gets the last line it printed,
         or ``otherwise`` if it printed nothing."""
         run = self._start(job)
-        job.log.flush()
         if message is None and status != "success":
+            job.log.flush()
             file = self.paths.data / (run.log_path or "")
             printed = file.read_text(encoding="utf-8", errors="replace").split("\n\n", 1)[-1]
             message = _last_line(printed) or otherwise
@@ -321,6 +344,8 @@ class LaneWork:
         )
         self.written.append(ended)
         self.current = None
+        # Last, since it is only the job's own words, and it can wait on a thread that is stuck writing.
+        job.log.flush()
         return ended
 
     # Running jobs.
