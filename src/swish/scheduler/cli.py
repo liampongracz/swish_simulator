@@ -230,13 +230,14 @@ def cron_install(
     if not cron.missing_lanes(crontab, runtime.paths):
         typer.echo("The crontab already has the four lines. Nothing to do.")
         return
+    changed = cron.with_block(crontab, runtime.paths)
     typer.echo("These lines go into your crontab:\n")
     typer.echo(cron.block(runtime.paths))
     typer.echo("\nFrom the next minute cron starts the four lanes from the live copy.")
     if not yes and not typer.confirm("Change the crontab?"):
         typer.echo("Nothing was changed.")
         raise typer.Exit(1)
-    cron.write_crontab(cron.with_block(crontab, runtime.paths))
+    cron.write_crontab(changed)
     typer.echo("Done. `uv run swish live status` shows the lanes starting.")
     typer.echo("To stop them: `uv run swish live pause --all`, or `uv run swish cron remove`.")
     wake = check_wake(runtime.settings.jobs.laptop.wake_at, cron.read_wake_schedule())

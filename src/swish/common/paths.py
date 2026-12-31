@@ -114,11 +114,10 @@ class Paths:
         """The working copy of the database, which long readers open read-only. It is replaced whole."""
         return self.db / "swish.working.duckdb"
 
-    @property
-    def database_snapshot_file(self) -> Path:
-        """The run lane's own copy of the database, which it builds a game's features from. It is there
-        only while it is read."""
-        return self.db / "swish.snapshot.duckdb"
+    def database_snapshot_file(self, pid: int, number: int) -> Path:
+        """One reader's own copy of the database, which is there only while it is read. It is named after
+        the program that made it, with a number for each it makes."""
+        return self.db / f"swish.snapshot.{pid}.{number}.duckdb"
 
     def database_visits_file(self, day: date) -> Path:
         """The day's long waits for the database and slow visits to it, a line for each."""

@@ -10,17 +10,20 @@ is compared with that note, which is how a restore is known to match the origina
 """
 
 import json
+import os
+import re
 import shutil
 from collections.abc import Collection
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import duckdb
 
-from swish.common import Paths
+from swish.common import Paths, files, is_running
 from swish.db import queries
 from swish.db.connection import transaction
+from swish.db.copies import read_snapshot
 from swish.db.door import visit
 from swish.db.errors import DatabaseError
 from swish.db.migrations import applied_migrations
@@ -28,6 +31,8 @@ from swish.db.migrations import applied_migrations
 # The schemas the archive and the seed files can't give back.
 EXPORTED_SCHEMAS = ("ops", "model", "output")
 MANIFEST = "manifest.json"
+# The folder an export is written in until it is whole, by the program that writes it.
+_STAGED = re.compile(r"\..+\.(?P<pid>\d+)\.tmp")
 
 
 class ExportError(DatabaseError):
@@ -76,37 +81,47 @@ def table_states(connection: duckdb.DuckDBPyConnection) -> list[TableState]:
     return states
 
 
+def _clear_left_over(folder: Path) -> None:
+    """Delete the half-written exports of programs that were stopped."""
+    for each in folder.glob(".*.tmp"):
+        name = _STAGED.fullmatch(each.name)
+        if name is not None and not is_running(int(name["pid"])):
+            shutil.rmtree(each, ignore_errors=True)
+
+
 def export_schemas(paths: Paths, folder: Path, now: datetime, code_commit: str | None = None) -> Export:
     """Write every table of the ops, model and output schemas to ``folder``, with a manifest.
 
-    The tables are read in one transaction, so the files and the fingerprints are of the same moment.
-    The folder is written under another name and renamed when it is whole. An export already there is
-    replaced.
+    Every table is read from one snapshot of the database, so the files and the fingerprints are of the
+    same moment. Reading them all takes a while, and nobody waits for the database meanwhile. The folder
+    is written under another name and renamed when it is whole. An export already there is replaced, and
+    stays until then.
     """
     paths.writable(folder)
-    staged = folder.with_name(f"{folder.name}.new")
-    if staged.exists():
-        shutil.rmtree(staged)
-    staged.mkdir(parents=True)
-    tables = []
-    with visit(paths) as connection, transaction(connection):
-        migrations = [(row.version, row.name, row.checksum) for row in applied_migrations(connection)]
-        for state in table_states(connection):
-            if state.schema in EXPORTED_SCHEMAS:
-                name = f"{state.name}.parquet"
-                connection.execute(queries.export_table(state.schema, state.table, str(staged / name)))
-                state = TableState(state.schema, state.table, state.rows, state.fingerprint, name)
-            tables.append(state)
-    manifest = {
-        "exported_at": now.isoformat(),
-        "code_commit": code_commit,
-        "migrations": migrations,
-        "tables": [asdict(table) for table in tables],
-    }
-    (staged / MANIFEST).write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
-    if folder.exists():
-        shutil.rmtree(folder)
-    staged.replace(folder)
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    _clear_left_over(folder.parent)
+    staged = folder.with_name(f".{folder.name}.{os.getpid()}.tmp")
+    staged.mkdir()
+    try:
+        tables = []
+        with read_snapshot(paths) as connection:
+            migrations = [(row.version, row.name, row.checksum) for row in applied_migrations(connection)]
+            for state in table_states(connection):
+                if state.schema in EXPORTED_SCHEMAS:
+                    name = f"{state.name}.parquet"
+                    connection.execute(queries.export_table(state.schema, state.table, str(staged / name)))
+                    state = TableState(state.schema, state.table, state.rows, state.fingerprint, name)
+                tables.append(state)
+        manifest = {
+            "exported_at": now.isoformat(),
+            "code_commit": code_commit,
+            "migrations": migrations,
+            "tables": [asdict(table) for table in tables],
+        }
+        (staged / MANIFEST).write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
+        files.put_in_place(staged, folder)
+    finally:
+        shutil.rmtree(staged, ignore_errors=True)
     return Export(folder, now, code_commit, migrations, tables)
 
 
@@ -131,11 +146,27 @@ def read_export(folder: Path) -> Export:
     return export
 
 
+def _filed_under(folder: Path) -> tuple[date, bool] | None:
+    """The day an export's folder is named after, and whether it is in its place. False means it was
+    moved aside for a new one. None for a folder that isn't an export's, or is still being written."""
+    name = folder.name.removesuffix(files.ASIDE)
+    try:
+        day = date.fromisoformat(name)
+    except ValueError:
+        return None
+    return (day, name == folder.name) if day.isoformat() == name else None
+
+
 def newest_export(folder: Path) -> Export | None:
-    """The newest whole export among the dated folders in ``folder``. None if there is none."""
+    """The newest whole export among the dated folders in ``folder``. None if there is none.
+
+    An export that was moved aside for a new one counts too, after the new one. It is the only one of
+    its day if the program was stopped before the new one was in place.
+    """
     if not folder.is_dir():
         return None
-    for dated in sorted((each for each in folder.iterdir() if each.is_dir()), reverse=True):
+    found = [(day, each) for each in folder.iterdir() if each.is_dir() and (day := _filed_under(each))]
+    for _, dated in sorted(found, reverse=True):
         try:
             return read_export(dated)
         except ExportError:
@@ -181,7 +212,7 @@ def differences(paths: Paths, export: Export, seeded: Collection[str] | None = N
     exported tables and of those are compared: the rest are built from the archive, and a database
     that has just been restored doesn't hold them yet. ``built_from_the_archive`` lists them.
     """
-    with visit(paths) as connection:
+    with read_snapshot(paths) as connection:
         now = {state.name: state for state in table_states(connection)}
     then = {state.name: state for state in export.tables}
     found = []

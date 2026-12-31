@@ -97,11 +97,13 @@ load_pending(runtime.paths)  # after a batch of saves, and never needed for a sa
   somebody looks, which sends an alert, and what it loads is loaded all the same. `swish archive sync` names
   them too. It clears an entry only once its file has its row.
 - **A polled page passes `only_if_changed=True`.** When the content is the same as the last saved copy of
-  the same request for the same date, `save` returns `Unchanged` and writes nothing.
+  the same request for the same date, `save` returns `Unchanged` and writes nothing. A copy whose file has
+  been deleted doesn't count, so the page is saved again.
 - **A response that fails the collector's check passes `rejected="the reason"`.** It is kept under
   `_rejected`, in the same layout, and its manifest row is marked `skipped` so that it is never parsed.
-- **A key never goes in.** `save` refuses a request whose parameters or address hold a key, because the
-  request is written to the companion file.
+- **A key never goes in.** `save` refuses a request whose parameters or address hold a key, and a response
+  whose headers do, because all of them are written to the companion file. It looks inside nested
+  parameters and at the values too, such as an address with `apiKey=` in it.
 - **A backfill pull passes `is_backfill=True`**, so no parser uses its fetch time as the time its content
   was known.
 
@@ -122,11 +124,12 @@ file ID. The writer hands out the ID, from a counter kept in the archive, and wr
 file. The counter is flushed to the disk before the ID is used, so after a power cut it is never behind
 the files. Everything in a manifest row except the parse status comes from the companion file, so
 `swish archive sync` on an empty table rebuilds the manifest exactly, IDs included. A rebuilt row starts
-again as `pending`, which is right for a database that is being rebuilt.
+again as `pending`, which is right for a database that is being rebuilt. A companion that can't be read
+is reported, and every other file still gets its row.
 
 Each environment's archive has its own counter, so a file copied from the dev archive into the live one
 needs a new ID. The import below gives it one. If the counter is ever lost or behind the files,
-`swish archive sync` moves it past the highest ID on disk.
+`swish archive sync` moves it past the highest ID on disk and in the manifest.
 
 ## The archive of record
 

@@ -6,22 +6,31 @@ read-only, as many at once as they like, for as long as they like. DuckDB lets a
 shut out every writer, so none of them may open the live file itself.
 
 A **snapshot** is a copy for one reader that needs the database as it is this minute: the run lane, which
-reads for seconds to build a game's features.
+reads for seconds to build a game's features, and the weekly export, which reads every table.
 """
 
 import fcntl
+import itertools
 import os
+import re
+import shutil
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
 import duckdb
 
-from swish.common import Paths, clone_file
+from swish.common import Paths, clone_file, is_running
 from swish.db import queries
 from swish.db.connection import config, take_turn
 from swish.db.errors import DatabaseError, MigrationError
 from swish.db.migrations import applied_migrations, check_current, pending_migrations, read_migrations
+
+# A snapshot, or what DuckDB keeps beside one, by its name. One made before each had a name of its own
+# has no process ID in it.
+_SNAPSHOT = re.compile(r"swish\.snapshot\.(?:(?P<pid>\d+)\.\d+\.)?duckdb(?:\.wal|\.tmp)?")
+# The number of each snapshot this program makes.
+_numbers = itertools.count(1)
 
 
 def _wal(file: Path) -> Path:
@@ -43,9 +52,15 @@ def copy_database(source: Paths, target: Path) -> bool:
     reads there. It waits its turn at the lock file like any visit, so the copy is never taken part way
     through a write, and it holds the lock only while the file is cloned. The caller checks ``target``
     with its own ``Paths.writable``.
+
+    A database already at ``target`` is replaced, with the changes DuckDB kept beside it: left there, they
+    would be folded into the new copy, which they don't belong to.
     """
     if not source.database_file.is_file():
         return False
+    if target.exists() and target.samefile(source.database_file):
+        raise DatabaseError(f"{target} is the database itself, so it can't be replaced with a copy of it.")
+    remove_copy(target)
     try:
         # The lock is taken on a file opened for reading, so nothing is written on the source's side.
         handle = source.database_lock_file.open("r")
@@ -62,12 +77,13 @@ def copy_database(source: Paths, target: Path) -> bool:
     return True
 
 
-def _remove(file: Path) -> None:
+def remove_copy(file: Path) -> None:
+    """Delete a copy of the database, with the changes DuckDB kept beside it."""
     file.unlink(missing_ok=True)
     _wal(file).unlink(missing_ok=True)
 
 
-def _copy_in_turn(paths: Paths, target: Path) -> None:
+def copy_in_turn(paths: Paths, target: Path) -> None:
     """Copy this environment's database to ``target`` in one turn at the lock file, as a file that can
     be opened only for reading."""
     if not paths.database_file.is_file():
@@ -75,7 +91,7 @@ def _copy_in_turn(paths: Paths, target: Path) -> None:
             f"There is no {paths.environment.value} database at {paths.database_file} yet. "
             "Run `swish db migrate`."
         )
-    _remove(target)
+    remove_copy(target)
     with take_turn(paths.database_lock_file):
         _copy(paths.database_file, target)
     if _wal(target).is_file():
@@ -95,11 +111,23 @@ def refresh_working_copy(paths: Paths) -> Path:
     target = paths.writable(paths.database_working_file)
     temporary = target.with_name(f"{target.name}.{os.getpid()}.tmp")
     try:
-        _copy_in_turn(paths, temporary)
+        copy_in_turn(paths, temporary)
         temporary.replace(target)
     finally:
-        _remove(temporary)
+        remove_copy(temporary)
     return target
+
+
+def _clear_left_over(paths: Paths) -> None:
+    """Delete the snapshots of programs that were stopped before they could delete their own."""
+    for each in paths.db.glob("swish.snapshot.*"):
+        name = _SNAPSHOT.fullmatch(each.name)
+        if name is None or (name["pid"] is not None and is_running(int(name["pid"]))):
+            continue
+        if each.is_dir():
+            shutil.rmtree(each, ignore_errors=True)
+        else:
+            each.unlink(missing_ok=True)
 
 
 @contextmanager
@@ -107,21 +135,22 @@ def read_snapshot(paths: Paths) -> Iterator[duckdb.DuckDBPyConnection]:
     """Open a copy of the database as it is now for reading, for as long as the block lasts.
 
     It takes one turn at the lock file, for the moments a clone takes, and keeps nobody waiting while
-    it is read. The copy is deleted at the end of the block. It is made under one name, so that what a
-    program that was stopped left behind is cleared by the next, and only one program at a time may
-    call this: the run queue's job, which holds the queue's lock. Don't call it inside a visit.
+    it is read. Every call makes a copy of its own, so any number of them may be open at once. The copy
+    is deleted at the end of the block, and one that a stopped program left behind is deleted by the
+    next call. Don't call this inside a visit.
 
     Like a visit, it is refused if the database hasn't had exactly this checkout's migrations applied.
     """
-    target = paths.writable(paths.database_snapshot_file)
+    target = paths.writable(paths.database_snapshot_file(os.getpid(), next(_numbers)))
+    _clear_left_over(paths)
     try:
-        _copy_in_turn(paths, target)
+        copy_in_turn(paths, target)
         with duckdb.connect(str(target), read_only=True, config=config()) as connection:
             connection.execute(queries.SET_UTC)
             check_current(connection, paths)
             yield connection
     finally:
-        _remove(target)
+        remove_copy(target)
 
 
 @contextmanager

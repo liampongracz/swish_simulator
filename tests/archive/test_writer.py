@@ -152,6 +152,30 @@ def test_a_polled_page_is_saved_only_when_it_changes(home: Path) -> None:
     assert len(list(companion_files(paths))) == 3
 
 
+def test_a_polled_page_whose_file_was_deleted_is_saved_again(home: Path) -> None:
+    clock = FakeClock()
+    archive = Archive(repo_paths(home), clock)
+    first = saved(archive.save(lineups_pull(), json_reply({"games": []}), only_if_changed=True))
+    first.file.unlink()
+    clock.advance(60)
+
+    again = saved(archive.save(lineups_pull(), json_reply({"games": []}), only_if_changed=True))
+
+    assert again.file.is_file()
+    assert archive.save(lineups_pull(), json_reply({"games": []}), only_if_changed=True) == Unchanged(
+        again.companion
+    )
+
+
+def test_a_response_that_was_turned_down_is_kept_even_if_it_has_not_changed(home: Path) -> None:
+    archive = Archive(repo_paths(home), FakeClock())
+    first, second = (
+        saved(archive.save(lineups_pull(), json_reply({}), only_if_changed=True, rejected="it is empty"))
+        for _ in range(2)
+    )
+    assert first.file != second.file and second.file.is_file()
+
+
 def test_a_different_request_in_the_same_folder_is_not_the_same_page(home: Path) -> None:
     paths = repo_paths(home)
     archive = Archive(paths, FakeClock())
@@ -191,6 +215,63 @@ def test_a_key_is_never_written_to_a_companion_file(home: Path) -> None:
     with pytest.raises(ArchiveError, match="carries a key in the address"):
         archive.save(Pull("odds_api", "odds", url="https://example.com/v4/odds?apiKey=x"), json_reply())
     assert list(companion_files(paths)) == []
+
+
+@pytest.mark.parametrize(
+    ("params", "where"),
+    [
+        ({"key": "hunter2"}, "the parameter key"),
+        ({"access_key": "hunter2"}, "the parameter access_key"),
+        ({"Cookie": "hunter2"}, "the parameter Cookie"),
+        ({"filters": {"auth": [{"token": "hunter2"}]}}, "the parameter filters auth token"),
+        ({"next": "/v4/odds?regions=us&apiKey=hunter2"}, "the value of the parameter next"),
+        ({"pages": ["/a", ("/b?key=hunter2",)]}, "the value of the parameter pages"),
+        ({"sent": {"as": "Bearer hunter2"}}, "the value of the parameter sent as"),
+        ({"body": '{"password": "hunter2"}'}, "the value of the parameter body"),
+    ],
+)
+def test_a_key_is_found_wherever_in_the_request_it_is(
+    home: Path, params: dict[str, object], where: str
+) -> None:
+    paths = repo_paths(home)
+    with pytest.raises(ArchiveError, match=f"carries a key in {where}\\. ") as refused:
+        Archive(paths, FakeClock()).save(Pull("odds_api", "odds", params), json_reply())
+    assert "hunter2" not in str(refused.value)
+    assert list(companion_files(paths)) == []
+
+
+@pytest.mark.parametrize(
+    ("headers", "where"),
+    [
+        ({"Set-Cookie": "session=hunter2"}, "the header Set-Cookie"),
+        ({"X-Api-Key": "hunter2"}, "the header X-Api-Key"),
+        ({"Link": "<https://example.com/v4?apiKey=hunter2>; rel=next"}, "the value of the header Link"),
+    ],
+)
+def test_a_key_in_the_responses_headers_is_never_written_either(
+    home: Path, headers: dict[str, str], where: str
+) -> None:
+    paths = repo_paths(home)
+    with pytest.raises(ArchiveError, match=f"carries a key in {where}\\. ") as refused:
+        Archive(paths, FakeClock()).save(game_pull(), json_reply(headers=headers))
+    assert "hunter2" not in str(refused.value)
+    assert list(companion_files(paths)) == []
+
+
+def test_a_request_that_only_has_a_word_like_key_in_it_is_saved(home: Path) -> None:
+    """A pull at a set minute can't be made again, so nothing may be refused that holds no key."""
+    params = {"markets": "player_points,h2h", "keypad": "1", "note": "key games", "monkey": ["key", 7, None]}
+    headers = {
+        "Content-Type": "text/html; charset=utf-8",
+        "ETag": 'W/"5f3-key"',
+        "X-Requests-Remaining": "419",
+        "Date": "Wed, 19 Nov 2025 11:05:12 GMT",
+    }
+    pull = game_pull(params=params, url="https://example.com/key-games/keynote?day=2025-11-18")
+
+    kept = saved(Archive(repo_paths(home), FakeClock()).save(pull, json_reply(headers=headers)))
+
+    assert kept.companion.params == params and len(kept.companion.headers) == 4
 
 
 def test_dev_cannot_write_to_the_live_archive(home: Path) -> None:

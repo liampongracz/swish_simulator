@@ -1,9 +1,12 @@
 """The crontab lines that start the lanes, the wake time, and the doctor's checks of both."""
 
+import re
 from pathlib import Path
 
-from swish.common import LANES, Environment, cron
-from swish.common.doctor import Status, check_cron, check_wake
+import pytest
+
+from swish.common import LANES, Environment, SwishError, cron
+from swish.common.doctor import Status, check_cron, check_wake, run_doctor
 from tests.helpers import make_paths
 
 # What `pmset -g sched` prints on a Mac with the wake set, and with a one-off wake besides.
@@ -58,6 +61,17 @@ def test_the_lines_go_in_after_whatever_else_the_crontab_holds(home: Path) -> No
     assert cron.without_block(crontab) == mine.rstrip("\n")
     assert cron.with_block("", paths) == cron.block(paths) + "\n"
     assert cron.without_block(cron.block(paths)) == ""
+
+
+def test_a_crontab_whose_end_mark_is_gone_is_left_alone(home: Path) -> None:
+    paths = make_paths(home, Environment.DEV)
+    whole = cron.with_block("MAILTO=me\n", paths) + "0 3 * * * /usr/local/bin/backup\n"
+    broken = whole.replace(cron.END + "\n", "")
+
+    for change in (cron.without_block, lambda crontab: cron.with_block(crontab, paths)):
+        with pytest.raises(SwishError, match=re.escape(f"after the last of swish's lines: {cron.END}")):
+            change(broken)
+    assert cron.without_block(whole) == "MAILTO=me\n\n0 3 * * * /usr/local/bin/backup"
 
 
 def test_lines_written_for_another_home_folder_are_replaced(home: Path, tmp_path: Path) -> None:
@@ -120,3 +134,73 @@ def test_the_doctor_gives_the_command_that_sets_the_wake_time() -> None:
     assert missing is not None and missing.status is Status.WARN
     assert "no daily wake at 05:55 is set, so a sleeping laptop misses the morning" in missing.detail
     assert "Run `sudo pmset repeat wakeorpoweron MTWRFSU 05:55:00`" in missing.detail
+
+
+# The Mac's own tools. The names are looked up before `tests/conftest.py` puts its stand-ins over them.
+READ_CRONTAB, WRITE_CRONTAB, READ_WAKE_SCHEDULE = (
+    cron.read_crontab,
+    cron.write_crontab,
+    cron.read_wake_schedule,
+)
+
+
+def a_tool(folder: Path, monkeypatch: pytest.MonkeyPatch, name: str, script: str) -> None:
+    """Put a stand-in for one of the system's tools first on the PATH."""
+    tool = folder / name
+    tool.write_text(f"#!/bin/sh\n{script}\n")
+    tool.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}:/usr/bin:/bin")
+
+
+def test_only_a_crontab_that_is_not_there_counts_as_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a_tool(tmp_path, monkeypatch, "crontab", 'echo "0 3 * * * backup"')
+    assert READ_CRONTAB() == "0 3 * * * backup\n"
+
+    a_tool(tmp_path, monkeypatch, "crontab", 'echo "crontab: no crontab for someone" >&2; exit 1')
+    assert READ_CRONTAB() == ""
+
+    a_tool(tmp_path, monkeypatch, "crontab", 'echo "crontab: Operation not permitted" >&2; exit 1')
+    with pytest.raises(SwishError, match="could not be read: crontab: Operation not permitted"):
+        READ_CRONTAB()
+
+    a_tool(tmp_path, monkeypatch, "crontab", "exit 2")
+    with pytest.raises(SwishError, match="could not be read: it ended with code 2 and said nothing"):
+        READ_CRONTAB()
+
+
+def test_a_crontab_that_can_not_be_changed_is_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a_tool(tmp_path, monkeypatch, "crontab", f'cat > "{tmp_path}/written"')
+    WRITE_CRONTAB("0 3 * * * backup\n")
+    assert (tmp_path / "written").read_text() == "0 3 * * * backup\n"
+
+    a_tool(tmp_path, monkeypatch, "crontab", 'echo "crontab: Operation not permitted" >&2; exit 1')
+    with pytest.raises(SwishError, match="could not be changed: crontab: Operation not permitted"):
+        WRITE_CRONTAB("")
+
+
+def test_a_tool_that_does_not_end_is_given_up_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cron, "_READ_SECONDS", 0.2)
+    for name, read in (("crontab", READ_CRONTAB), ("pmset", READ_WAKE_SCHEDULE)):
+        a_tool(tmp_path, monkeypatch, name, "exec sleep 30")
+        with pytest.raises(SwishError, match="had not ended after"):
+            read()
+
+
+def test_the_doctor_goes_on_when_the_crontab_can_not_be_read(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refused() -> str:
+        raise SwishError("The crontab could not be read: Operation not permitted")
+
+    monkeypatch.setattr(cron, "read_crontab", refused)
+    monkeypatch.setattr(cron, "read_wake_schedule", lambda: WAKE_SET)
+
+    found = {check.name: check for check in run_doctor()}
+
+    assert found["cron"].status is Status.WARN
+    assert "could not be read: Operation not permitted" in found["cron"].detail
+    assert found["wake"].status is Status.OK

@@ -45,6 +45,7 @@ _EXTENSION = re.compile(r"[a-z0-9]{1,8}")
 _TRICODE = re.compile(r"[A-Z]{2,4}")
 _GAME_ID = re.compile(r"[0-9]{10}")
 _STAMP = "%Y%m%dT%H%M%SZ"
+_STAMPED = re.compile(r".*_(\d{8}T\d{6}Z)(?:-\d+)?\.")
 
 
 @dataclass(frozen=True)
@@ -141,6 +142,18 @@ def place(
     return Place(
         folder=folder, stem=stem, suffix=f".{extension}.gz" if is_compressed(extension) else f".{extension}"
     )
+
+
+def fetched_in_name(file_name: str) -> datetime | None:
+    """When a file was fetched, to the second, by its name or its companion's. None if the name says
+    nothing of it, so isn't one this module gave."""
+    found = _STAMPED.match(file_name)
+    if found is None:
+        return None
+    try:
+        return datetime.strptime(found[1], _STAMP).replace(tzinfo=UTC)
+    except ValueError:
+        return None
 
 
 def companion_name(file_name: str) -> str:

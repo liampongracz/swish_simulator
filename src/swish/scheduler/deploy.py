@@ -416,7 +416,7 @@ def _wait_for_programs(deploy: _Deploy, wait_seconds: int) -> list[str]:
     deadline = deploy.clock.now() + timedelta(seconds=wait_seconds)
     told: set[int] = set()
     while True:
-        programs = running(live)
+        programs = running(live, deploy.clock)
         if not programs:
             return []
         for program in programs:

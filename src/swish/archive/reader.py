@@ -4,6 +4,7 @@ matches its companion."""
 import gzip
 import zlib
 from datetime import UTC, date, datetime
+from itertools import groupby
 from pathlib import Path
 
 from swish.archive import layout
@@ -61,18 +62,27 @@ def seasons(paths: Paths, source: str, endpoint: str) -> list[str]:
     return sorted(entry.name for entry in folder.iterdir() if entry.is_dir())
 
 
+def _by_name(file: Path) -> datetime:
+    return layout.fetched_in_name(file.name) or datetime.min.replace(tzinfo=UTC)
+
+
 def newest(paths: Paths, source: str, endpoint: str, season: str | None) -> Companion | None:
-    """The newest good file of an endpoint for a season, whichever date it is filed under, or None."""
+    """The good file of an endpoint for a season that was fetched last, whichever date it is filed under,
+    or None. A companion whose file has been deleted doesn't count."""
     folder = paths.archive / layout.check_folder_name("source", source)
     folder = folder / layout.check_folder_name("endpoint", endpoint) / layout.check_season(season)
     if not folder.is_dir():
         return None
-    # A file with no date of its own is filed under the day it was fetched, so the last folder that
-    # holds anything holds the newest file.
-    for day in sorted((entry for entry in folder.iterdir() if entry.is_dir()), reverse=True):
-        found = [read_companion(file) for file in day.glob(f"*{layout.COMPANION_SUFFIX}")]
-        if found:
-            return max(found, key=lambda companion: (companion.fetched_at, companion.file_id))
+    # A file's name gives the second it was fetched, so only the newest companions are opened.
+    files = folder.glob(f"*/*{layout.COMPANION_SUFFIX}")
+    for _, same_second in groupby(sorted(files, key=_by_name, reverse=True), key=_by_name):
+        whole = [
+            read_companion(file)
+            for file in same_second
+            if file.with_name(file.name.removesuffix(layout.COMPANION_SUFFIX)).is_file()
+        ]
+        if whole:
+            return max(whole, key=lambda companion: (companion.fetched_at, companion.file_id))
     return None
 
 

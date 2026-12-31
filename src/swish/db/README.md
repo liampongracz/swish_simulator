@@ -19,7 +19,7 @@ The one door to the database, the migration runner and the seed loader.
 | `schema.py` | `schema_snapshot`: everything a database defines, for comparing two databases. |
 | `copies.py` | `copy_database`: a copy made while no program is part way through a write. It can read another environment's database. Also the working copy: `refresh_working_copy` makes it and `read_copy` opens it read-only. And the snapshot: `read_snapshot` opens a copy of the database as it is that moment, and deletes it after. |
 | `visit_log.py` | The record of long waits for the database and slow visits to it, under `logs/<day>/database.jsonl`. |
-| `exports.py` | The weekly export: the ops, model and output schemas as Parquet with a manifest of every table's row count and fingerprint. Also loading one into a new database and comparing the two. |
+| `exports.py` | The weekly export: the ops, model and output schemas as Parquet with a manifest of every table's row count and fingerprint. Also loading one into a new database and comparing the two. Every table is read from a snapshot, so an export and a comparison keep nobody waiting. |
 | `viewer.py` | Copies the database between two visits and opens DuckDB's browser UI on the copy. |
 | `queries.py` | Every SQL statement this folder runs. |
 | `cli.py` | The `swish db` commands: `migrate`, `seed`, `status`, `copy`, `export` and `view`. |
@@ -80,12 +80,12 @@ with read_copy(runtime.paths) as db:
 **A snapshot** is for a program that reads for seconds and needs the database as it is this minute, which
 the working copy isn't. `read_snapshot(runtime.paths)` makes a clone of its own in one turn at the lock,
 which took 5 milliseconds for 3.25 GB on the laptop, and deletes it at the end of the block. The run
-lane's job builds every game's features from one. Only one program at a time may use it, which the run
-queue's lock sees to.
+lane's job builds every game's features from one, and the weekly export reads every table from one. Each
+call makes a copy named after its program, so any number may be open at once, and a copy that a stopped
+program left behind is deleted by the next call.
 
 The test for scheduler step J3 is `tests/integration/test_database_beside_lanes.py`: 1,000 game loads
 beside three lanes that visit the database at every start, with no failed open, no wait over 5 seconds
 and a reader on the working copy throughout.
 
-`swish db view` still makes its own copy. It copies the whole file while it holds the lock, which takes
-moments now and will be worth changing to a clone once the database is large.
+`swish db view` makes a clone of its own too, which it deletes when the viewer closes.

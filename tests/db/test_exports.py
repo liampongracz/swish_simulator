@@ -1,9 +1,14 @@
 """The weekly export of the tables that can't be rebuilt, and bringing one back into a new database."""
 
 import json
+import os
+import shutil
+import subprocess
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+import duckdb
 import pytest
 
 from swish.common import Paths
@@ -12,10 +17,12 @@ from swish.db import (
     built_from_the_archive,
     differences,
     export_schemas,
+    exports,
     import_schemas,
     load_seeds,
     migrate,
     newest_export,
+    queries,
     read_export,
     transaction,
     visit,
@@ -114,7 +121,8 @@ def test_an_export_replaces_the_one_in_its_folder_and_the_newest_whole_one_is_fo
         db.execute(ADD_RUN, ["2026-11-10", "disk", "{}", NOW])
     second = export_schemas(paths, paths.exports / "2026-11-16", NOW)
     again = export_schemas(paths, paths.exports / "2026-11-16", NOW)
-    assert again == second and not (paths.exports / "2026-11-16.new").exists()
+    assert again == second
+    assert sorted(each.name for each in paths.exports.iterdir()) == ["2026-11-09", "2026-11-16"]
 
     # A folder that was only half written, or lost a file, is passed over.
     (paths.exports / "2026-11-23").mkdir()
@@ -125,6 +133,73 @@ def test_an_export_replaces_the_one_in_its_folder_and_the_newest_whole_one_is_fo
         read_export(paths.exports / "2026-11-16")
     newest = newest_export(paths.exports)
     assert newest is not None and newest == first
+
+
+def test_the_database_is_free_while_an_export_is_written_and_compared(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = database(home)
+    folder = paths.exports / "2026-11-16"
+    read = exports.table_states
+    visited = 0
+
+    def while_another_writes(connection: duckdb.DuckDBPyConnection) -> list[exports.TableState]:
+        nonlocal visited
+        with visit(paths, timeout=0) as db:
+            db.execute(ADD_RUN, [f"2026-12-{visited + 1:02d}", "disk", "{}", NOW])
+        visited += 1
+        return read(connection)
+
+    monkeypatch.setattr(exports, "table_states", while_another_writes)
+
+    made = export_schemas(paths, folder, NOW)
+    # What was written meanwhile isn't in the export, and is there when the two are compared.
+    assert {table.name: table.rows for table in made.tables}["ops.health_checks"] == 3
+    assert differences(paths, made) == ["ops.health_checks has 4 rows here and had 3 in the original."]
+    assert visited == 2
+    assert not list(paths.db.glob("swish.snapshot.*"))
+
+
+def test_an_export_that_fails_leaves_the_last_one_and_nothing_half_written(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = database(home)
+    folder = paths.exports / "2026-11-16"
+    first = export_schemas(paths, folder, NOW)
+    gone = subprocess.Popen([sys.executable, "-c", ""])
+    gone.wait(timeout=30)
+    (paths.exports / f".2026-11-09.{gone.pid}.tmp").mkdir()
+    being_written = paths.exports / f".2026-11-16.{os.getppid()}.tmp"
+    being_written.mkdir()
+
+    with monkeypatch.context() as patched:
+        patched.setattr(queries, "export_table", lambda *_: "SELECT no_such_column")
+        with pytest.raises(duckdb.Error):
+            export_schemas(paths, folder, NOW)
+
+    assert read_export(folder) == first
+    # The half-written export of a program that has gone is deleted, and one still being written is not.
+    assert sorted(each.name for each in paths.exports.iterdir()) == [being_written.name, "2026-11-16"]
+
+
+def test_only_an_export_in_its_place_or_the_one_it_was_to_replace_is_the_newest(home: Path) -> None:
+    paths = database(home)
+    older = export_schemas(paths, paths.exports / "2026-11-09", NOW)
+    whole = export_schemas(paths, paths.exports / "2026-11-16", NOW)
+
+    # Whole as they are, these are under names no finished export has.
+    for name in ("2026-11-16.new", ".2026-11-16.1.tmp", "20261123", "zz"):
+        shutil.copytree(whole.folder, paths.exports / name)
+    assert newest_export(paths.exports) == whole
+
+    # Stopped just after the new one was put in place, and then just before.
+    shutil.copytree(older.folder, paths.exports / "2026-11-16.old")
+    assert newest_export(paths.exports) == whole
+    shutil.rmtree(whole.folder)
+    newest = newest_export(paths.exports)
+    assert newest is not None and newest.folder.name == "2026-11-16.old"
+    export_schemas(paths, whole.folder, NOW)
+    assert not (paths.exports / "2026-11-16.old").exists()
 
 
 def test_a_table_built_from_the_archive_is_set_apart_and_not_called_a_difference(

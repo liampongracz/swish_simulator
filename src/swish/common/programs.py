@@ -18,10 +18,11 @@ import os
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO
 
+from swish.common.clock import Clock, SystemClock
 from swish.common.environment import Environment
 from swish.common.errors import StartupError
 from swish.common.paths import Paths
@@ -31,6 +32,11 @@ DEPLOY_VARIABLE = "SWISH_DEPLOYING"
 
 # A file this new may belong to a program that has made it and not yet locked it.
 _SETTLED_AFTER_SECONDS = 60.0
+
+# How often, and how long apart, a locked file is read again when it doesn't say whose it is. Its program
+# writes it in the moment after it has locked it.
+_READS = 5
+_READ_AGAIN_AFTER_SECONDS = 0.05
 
 # The file this program holds locked. It is never closed, so the lock lasts until the program ends.
 _announced: dict[Path, IO[str]] = {}
@@ -45,6 +51,17 @@ class Program:
     started_at: datetime
 
 
+def is_running(pid: int) -> bool:
+    """Whether a program with this process ID is running on this computer, whoever started it."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 def _try_lock(handle: IO[str], kind: int) -> bool:
     try:
         fcntl.flock(handle, kind | fcntl.LOCK_NB)
@@ -53,13 +70,26 @@ def _try_lock(handle: IO[str], kind: int) -> bool:
     return True
 
 
+def _still_there(handle: IO[str], file: Path) -> bool:
+    """Whether the open file is still the one under its name, and not one that has been replaced."""
+    try:
+        return os.fstat(handle.fileno()).st_ino == file.stat().st_ino
+    except FileNotFoundError:
+        return False
+
+
 def _clear_left_over(folder: Path, now: datetime) -> None:
-    """Remove the files of programs that have gone. A dead program's lock ended with it."""
+    """Remove the files of programs that have gone. A dead program's lock ended with it.
+
+    Another program may clear up at the same time, and a new one with the same process ID may then have
+    made its own file under the name. That file is a different one and isn't touched.
+    """
     for file in folder.glob("*.json"):
         try:
             with file.open("r") as handle:
                 age = now.timestamp() - os.fstat(handle.fileno()).st_mtime
-                if age > _SETTLED_AFTER_SECONDS and _try_lock(handle, fcntl.LOCK_EX):
+                settled = age > _SETTLED_AFTER_SECONDS
+                if settled and _try_lock(handle, fcntl.LOCK_EX) and _still_there(handle, file):
                     file.unlink(missing_ok=True)
         except OSError:
             continue
@@ -74,11 +104,8 @@ def _open_locked(file: Path) -> IO[str]:
     while True:
         handle = file.open("a")
         fcntl.flock(handle, fcntl.LOCK_EX)
-        try:
-            if os.fstat(handle.fileno()).st_ino == file.stat().st_ino:
-                return handle
-        except FileNotFoundError:
-            pass
+        if _still_there(handle, file):
+            return handle
         handle.close()
 
 
@@ -110,7 +137,46 @@ def announce(paths: Paths, now: datetime, command: str | None = None) -> None:
     _announced[file] = handle
 
 
-def running(paths: Paths) -> list[Program]:
+def _as_announced(text: str) -> Program | None:
+    """The program a file describes, or None if it doesn't hold a whole announcement."""
+    try:
+        record = json.loads(text)
+        program = Program(
+            pid=int(record["pid"]),
+            command=str(record["command"]),
+            started_at=datetime.fromisoformat(record["started_at"]),
+        )
+    except (ValueError, KeyError, TypeError):
+        return None
+    return program if program.started_at.tzinfo is not None else None
+
+
+def _holder(file: Path, clock: Clock) -> Program | None:
+    """The program that holds this file locked, or None if no program does.
+
+    The lock alone proves that a program is running. So a file that doesn't say whose it is, even when
+    it is read again, still counts: the deploy has to wait for that program like for any other.
+    """
+    for attempt in range(_READS):
+        if attempt:
+            clock.sleep(_READ_AGAIN_AFTER_SECONDS)
+        try:
+            with file.open("r") as handle:
+                if _try_lock(handle, fcntl.LOCK_SH):
+                    return None  # Nobody holds it, so its program has gone.
+                made_at = os.fstat(handle.fileno()).st_mtime
+                program = _as_announced(handle.read())
+        except FileNotFoundError:
+            return None  # Removed as we looked.
+        if program is not None:
+            return program
+    pid = int(file.stem) if file.stem.isdecimal() else 0
+    return Program(
+        pid, f"a program that hasn't said what it is in {file.name}", datetime.fromtimestamp(made_at, UTC)
+    )
+
+
+def running(paths: Paths, clock: Clock | None = None) -> list[Program]:
     """The programs running in this environment, oldest first. This program itself is left out.
 
     It only reads, so the deploy command can ask about the live environment from outside it.
@@ -119,19 +185,8 @@ def running(paths: Paths) -> list[Program]:
     if not paths.running.is_dir():
         return programs
     for file in paths.running.glob("*.json"):
-        try:
-            with file.open("r") as handle:
-                if _try_lock(handle, fcntl.LOCK_SH):
-                    continue  # Nobody holds it, so its program has gone.
-                record = json.loads(handle.read())
-            program = Program(
-                pid=int(record["pid"]),
-                command=str(record["command"]),
-                started_at=datetime.fromisoformat(record["started_at"]),
-            )
-        except (OSError, ValueError, KeyError):
-            continue  # Removed as we looked, or held by a program that hasn't written it yet.
-        if program.pid != os.getpid():
+        program = _holder(file, clock or SystemClock())
+        if program is not None and program.pid != os.getpid():
             programs.append(program)
     return sorted(programs, key=lambda program: program.started_at)
 

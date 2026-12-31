@@ -3,7 +3,7 @@
 Only this folder knows where anything sits on disk. Other components may call what is listed here.
 """
 
-from swish.common import cron, runs
+from swish.common import cron, files, runs
 from swish.common.checkout import Checkout, read_checkout
 from swish.common.clock import EASTERN, Clock, SystemClock
 from swish.common.environment import Environment
@@ -14,7 +14,7 @@ from swish.common.jobs import JobReport, collecting_report, report_run
 from swish.common.names import first_name_first
 from swish.common.odds import american_of
 from swish.common.paths import Paths, resolve_paths
-from swish.common.programs import DEPLOY_VARIABLE, Program, held, running
+from swish.common.programs import DEPLOY_VARIABLE, Program, held, is_running, running
 from swish.common.runtime import Runtime, start
 from swish.common.settings import (
     LANES,
@@ -106,9 +106,11 @@ __all__ = [
     "clone_file",
     "collecting_report",
     "cron",
+    "files",
     "first_name_first",
     "held",
     "is_paused",
+    "is_running",
     "read_checkout",
     "read_heartbeat",
     "report_run",

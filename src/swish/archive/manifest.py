@@ -8,7 +8,7 @@ all of them come from its companion file.
 """
 
 import json
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from itertools import batched
@@ -169,14 +169,10 @@ def load_pending(paths: Paths, batch_rows: int = BATCH_ROWS) -> int:
     return handled
 
 
-def _read_all(paths: Paths) -> Iterator[tuple[Path, Companion]]:
-    for file in companion_files(paths):
-        yield file, read_companion(file)
-
-
 def sync(paths: Paths, *, dry_run: bool = False, batch_rows: int = BATCH_ROWS) -> SyncReport:
     """Read every companion file of the archive of record and add the files the manifest lacks. No row
-    is ever removed. The pending entry of a file that has its row is cleared. One of a file that can't be
+    is ever removed. A companion that can't be read is one of the problems, and the others still get
+    their rows. The pending entry of a file that has its row is cleared. One of a file that can't be
     given its row stays, so ``load_pending`` goes on naming it until a person has looked.
 
     With an empty ops.source_files this rebuilds the manifest. ``dry_run`` reports what would be added
@@ -191,12 +187,18 @@ def sync(paths: Paths, *, dry_run: bool = False, batch_rows: int = BATCH_ROWS) -
 
     paths_known = {path: file_id for file_id, (path, _) in known.items()}
     problems: list[str] = []
+    unreadable: dict[str, str] = {}
     seen: dict[int, str] = {}
     # The IDs of files that disagree with each other or with the manifest.
     refused: set[int] = set()
     to_add: list[Companion] = []
-    for file, companion in _read_all(record):
+    for file in companion_files(record):
         here = file.relative_to(record.archive).as_posix()
+        try:
+            companion = read_companion(file)
+        except ArchiveError as error:
+            unreadable[path_in_manifest(record, here.removesuffix(layout.COMPANION_SUFFIX))] = str(error)
+            continue
         if here != layout.companion_name(companion.path):
             problems.append(f"{here}: its companion says the file is at {companion.path}. Was it moved?")
             continue
@@ -225,7 +227,10 @@ def sync(paths: Paths, *, dry_run: bool = False, batch_rows: int = BATCH_ROWS) -
             )
             refused.add(companion.file_id)
 
-    missing = sorted(path for file_id, (path, _) in known.items() if file_id not in seen)
+    # A file whose companion can't be read is still there, so it isn't called missing as well.
+    missing = sorted(
+        path for file_id, (path, _) in known.items() if file_id not in seen and path not in unreadable
+    )
     if not paths.keeps_the_record and (problems or missing):
         problems.append(
             "This database's list of files doesn't match the live archive. It may still hold the files "
@@ -251,14 +256,15 @@ def sync(paths: Paths, *, dry_run: bool = False, batch_rows: int = BATCH_ROWS) -
                 if _pending_file_id(entry) in done:
                     with suppress(FileNotFoundError):
                         entry.unlink()
-            if seen:
-                counter_raised = Archive(paths).raise_next_file_id(max(seen))
+            # The manifest may know the ID of a file whose companion can't be read.
+            if used := seen.keys() | known.keys():
+                counter_raised = Archive(paths).raise_next_file_id(max(used))
     return SyncReport(
         on_disk=len(seen),
         in_manifest=len(known),
         added=added,
         missing=missing,
-        problems=problems,
+        problems=[*unreadable.values(), *problems],
         counter_raised=counter_raised,
     )
 

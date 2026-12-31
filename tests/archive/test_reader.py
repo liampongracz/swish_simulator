@@ -103,6 +103,28 @@ def test_the_newest_file_of_an_endpoint_is_found_across_its_date_folders(home: P
     assert newest(paths, "nba_stats", "scheduleleaguev2", "2025-26") is None
 
 
+def test_the_newest_file_is_the_last_one_fetched_that_is_still_there(home: Path) -> None:
+    paths, clock = repo_paths(home), FakeClock()
+    archive = Archive(paths, clock)
+
+    def save(day: date) -> Saved:
+        clock.advance(60)
+        result = archive.save(game_pull(game_date=day), json_reply({"about": str(day)}))
+        assert isinstance(result, Saved)
+        return result
+
+    # Fetched in another order than the dates the files are about.
+    first, second, third = save(date(2025, 11, 20)), save(date(2025, 11, 18)), save(date(2025, 11, 19))
+    # Two in one second, of which the later has the higher file ID.
+    clock.advance(-60)
+    fourth = save(date(2025, 11, 17))
+
+    for expected in (fourth, third, second, first):
+        assert newest(paths, "nba_stats", "boxscoretraditionalv3", "2025-26") == expected.companion
+        expected.file.unlink()
+    assert newest(paths, "nba_stats", "boxscoretraditionalv3", "2025-26") is None
+
+
 def test_every_good_file_of_a_season_is_listed_whichever_day_it_was_fetched_on(home: Path) -> None:
     paths, clock = repo_paths(home), FakeClock()
     archive = Archive(paths, clock)
