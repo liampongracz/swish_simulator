@@ -10,13 +10,13 @@ import textwrap
 import threading
 import time
 from collections.abc import Callable, Sequence
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from typing import IO
 
 import pytest
 
-from swish.common import LANES, Environment, Runtime, report_run
+from swish.common import LANES, Environment, Paths, Runtime, report_run
 from swish.common.paths import LIVE_COPY
 from swish.scheduler import lanes, run_log
 from tests.helpers import REPO_ROOT, FakeClock, make_paths
@@ -282,6 +282,29 @@ def test_the_time_limit_ends_the_program_though_the_log_cannot_be_written(
     )
     assert ended == [lanes.TIMED_OUT_CODE]
     assert "The end of morning_chain.collect couldn't be logged." in caplog.text
+
+
+def test_a_job_due_every_minute_that_reaches_the_time_limit_is_logged(home: Path) -> None:
+    """It has no start line until it has something to say, and running out of time is that."""
+    runtime = runtime_with(home, jobs_of({"load": minute("react", "load")}))
+    clock = FakeClock(eastern(12, 0))
+    ended: list[int] = []
+    work = lanes.LaneWork(runtime, clock, "react", Commands(clock), None, ended.append)
+
+    def out_of_time(runtime: Runtime, command: Sequence[str], log: IO[str]) -> int:
+        print("half of the files", file=log)
+        clock.advance(3600)
+        work.time_out()
+        return 0
+
+    work.runner = out_of_time
+    work.work()
+    assert ended == [lanes.TIMED_OUT_CODE]
+    (run,) = runs(runtime)
+    assert (run.job_name, run.status) == ("load", "timed_out")
+    assert "reached its time limit" in (run.message or "")
+    log = lanes.log_file(runtime.paths, run)
+    assert log is not None and "half of the files" in log.read_text()
 
 
 def test_the_time_limit_ends_the_program_though_its_log_file_is_stuck(home: Path) -> None:
@@ -697,6 +720,68 @@ def test_a_lane_out_of_time_starts_no_new_job(home: Path) -> None:
 
     assert lanes.run_lane(runtime, clock, "bulk", runner=commands).state == "worked"
     assert [text.split()[0] for text in commands.texts] == CHAIN_STEPS
+
+
+def test_a_job_killed_before_a_long_time_asleep_is_still_closed(home: Path) -> None:
+    """The lanes read only the days a job may be due for. A killed run older than that would stay open
+    for good, and be shown as running."""
+    runtime = runtime_with(home, CHAIN)
+    clock = FakeClock(eastern(6, 0))
+    commands = Commands(clock)
+
+    def killed(log: IO[str]) -> int:
+        raise Killed
+
+    commands.ends["collect"] = killed
+    with pytest.raises(Killed):
+        lanes.run_lane(runtime, clock, "bulk", runner=commands)
+
+    clock.advance(20 * 86400)
+    a_minute(runtime, clock, commands := Commands(clock))
+
+    first = runs(runtime)[0]
+    assert (first.job_name, first.status, first.interrupted) == ("morning_chain.collect", "failed", True)
+    assert first.finished_at == eastern(6, 0, day=DAY + timedelta(days=20))
+    # Once closed it isn't closed again.
+    clock.advance(60)
+    assert lanes.run_lane(runtime, clock, "bulk", runner=commands).runs == []
+
+
+def test_a_job_that_is_over_leaves_its_log_file_closed(home: Path) -> None:
+    runtime = runtime_with(home, CHAIN)
+    clock = FakeClock(eastern(6, 0))
+    commands = Commands(clock)
+    logs: list[IO[str]] = []
+
+    def kept(runtime: Runtime, command: Sequence[str], log: IO[str]) -> int:
+        logs.append(log)
+        if command[0] == "parse":
+            raise Killed
+        return commands(runtime, command, log)
+
+    with pytest.raises(Killed):
+        lanes.run_lane(runtime, clock, "bulk", runner=kept)
+
+    assert len(logs) == 3 and all(log.closed for log in logs)
+
+
+def test_a_minute_job_started_by_hand_does_not_read_the_whole_run_log(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime = runtime_with(home, CHAIN)
+    clock = FakeClock(eastern(12, 0))
+    # The first run of all has no counter to take its ID from, so it does read the log.
+    lanes.run_by_hand(runtime, clock, "timed_pulls", runner=Commands(clock))
+    since: list[object] = []
+    read = run_log.read
+
+    def noted(paths: Paths, day: date | None = None) -> list[run_log.Run]:
+        since.append(day)
+        return read(paths, day)
+
+    monkeypatch.setattr(run_log, "read", noted)
+    lanes.run_by_hand(runtime, clock, "timed_pulls", runner=Commands(clock))
+    assert since and None not in since
 
 
 def test_run_ids_carry_on_from_the_files_when_the_counter_is_lost(home: Path) -> None:

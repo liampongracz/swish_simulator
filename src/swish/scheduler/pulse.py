@@ -23,7 +23,7 @@ from datetime import date, datetime, timedelta
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from swish.collectors import planner
-from swish.common import EASTERN, Paths, Runtime, write_whole
+from swish.common import EASTERN, Paths, Runtime, SwishError, write_whole
 from swish.scheduler import awake
 from swish.scheduler.due import clock_time
 from swish.scheduler.web import Web, WebError
@@ -36,13 +36,18 @@ NOT_SET_UP = "healthchecks.io is not set up"
 _SLACK = timedelta(seconds=20)
 
 
+class SignalError(SwishError):
+    """healthchecks.io couldn't be told something. The message says what, and never the address."""
+
+
 class PulseState(BaseModel):
     """What the laptop remembers about its signals."""
 
     model_config = ConfigDict(extra="forbid")
 
     pulse_at: datetime | None = None
-    # The collecting day whose pulse check has been paused after its last tip.
+    # The collecting day whose pulse check has been paused after its last tip. None once a signal has
+    # gone since, which starts the check again.
     paused_for: date | None = None
     morning_chain_at: datetime | None = None
 
@@ -54,7 +59,7 @@ def read(paths: Paths) -> PulseState:
         return PulseState()
 
 
-def _note(paths: Paths, **changed: datetime | date) -> None:
+def _note(paths: Paths, **changed: datetime | date | None) -> None:
     """Write down what has just been done, and leave the rest of the file as it stands.
 
     The fetch lane and the bulk lane both write here, and each sends its signal first, which may take
@@ -89,7 +94,10 @@ def window(runtime: Runtime, now: datetime) -> tuple[datetime, datetime] | None:
 
 def game_day_pulse(runtime: Runtime, now: datetime, web: Web) -> str | None:
     """What the fetch lane does for the pulse check at this minute. Returns what it did, in words, or
-    None when there was nothing to do. Raises nothing: a signal that didn't arrive is said in words.
+    None when there was nothing to do.
+
+    Raises SignalError when a signal didn't arrive or the check wasn't paused. Either is tried again at
+    the next minute.
     """
     checks = runtime.settings.local.healthchecks
     if checks.game_day_pulse_url is None:
@@ -107,15 +115,17 @@ def game_day_pulse(runtime: Runtime, now: datetime, web: Web) -> str | None:
             return None
         failed = _ping(url, web)
         if failed is not None:
-            return f"The game-day signal didn't arrive: {failed}."
-        _note(runtime.paths, pulse_at=now)
+            raise SignalError(f"The game-day signal didn't arrive: {failed}.")
+        # The signal starts a check that was paused, as when a tip is moved to after the last one of the
+        # day has passed. It is then paused again after that tip.
+        _note(runtime.paths, pulse_at=now, paused_for=None)
         return "Sent the game-day signal."
     if now > end and state.paused_for != day and state.pulse_at is not None and state.pulse_at >= start:
         if checks.api_key is None:
             return None
         failed = _pause(runtime, web)
         if failed is not None:
-            return f"The game-day check wasn't paused: {failed}."
+            raise SignalError(f"The game-day check wasn't paused: {failed}.")
         _note(runtime.paths, paused_for=day)
         return "The last tip has passed, so the game-day check is paused until tomorrow's first signal."
     return None

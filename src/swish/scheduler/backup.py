@@ -19,6 +19,7 @@ own disk. Inside it there is one folder for each environment, and the lanes back
 import os
 import shutil
 import subprocess
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
@@ -31,6 +32,7 @@ from swish.db import (
     Export,
     TableState,
     built_from_the_archive,
+    delete_old_exports,
     differences,
     export_schemas,
     import_schemas,
@@ -86,6 +88,8 @@ class Target:
     root: Path
     # This environment's folder inside it.
     folder: Path
+    # The home folder it is the backup of.
+    home: Path
 
     @property
     def archive(self) -> Path:
@@ -118,7 +122,7 @@ def target(runtime: Runtime) -> Target | None:
     if root is None:
         return None
     root = root.expanduser()
-    return Target(root, root / runtime.paths.environment.value)
+    return Target(root, root / runtime.paths.environment.value, runtime.paths.home)
 
 
 def missing(place: Target) -> str | None:
@@ -128,16 +132,31 @@ def missing(place: Target) -> str | None:
             f"the backup folder {place.root} isn't there. If it is on an external drive, plug the drive "
             "in. If it is new, create the folder once by hand"
         )
+    if is_within(place.root, place.home):
+        return (
+            f"the backup folder {place.root} is inside {place.home}, so losing one would lose both. Name a "
+            "folder outside it"
+        )
     return None
 
 
 def _copy(source: Path, to: Path) -> None:
-    """Copy one file so that it appears under its name only when it is whole."""
+    """Copy one file so that it appears under its name only when it is whole.
+
+    What a stopped copy left is deleted first and not written over. An archive file is read-only, and so
+    is a copy of one that was stopped just before it got its name, which would refuse every later try."""
     to.parent.mkdir(parents=True, exist_ok=True)
     staged = to.with_name(to.name + _PARTIAL)
-    shutil.copyfile(source, staged)
-    shutil.copystat(source, staged)
-    staged.replace(to)
+    staged.unlink(missing_ok=True)
+    try:
+        shutil.copyfile(source, staged)
+        shutil.copystat(source, staged)
+        staged.replace(to)
+    except BaseException:
+        # The drive may be gone, which is then what is said.
+        with suppress(OSError):
+            staged.unlink(missing_ok=True)
+        raise
 
 
 @dataclass(frozen=True)
@@ -298,8 +317,9 @@ def copy_weekly(runtime: Runtime, made: Export, now: datetime) -> WeeklyCopy:
     copy_archive(runtime, now)
     there = place.exports / made.folder.name
     staged = there.with_name(there.name + ".new")
-    if staged.exists():
-        shutil.rmtree(staged)
+    # Also what the copy of another week left when it was stopped.
+    for left in place.exports.glob("*.new"):
+        shutil.rmtree(left)
     shutil.copytree(made.folder, staged)
     files.put_in_place(staged, there)
     seeds = sorted(paths.seeds_dir.glob("*.csv"))
@@ -315,32 +335,15 @@ def copy_weekly(runtime: Runtime, made: Export, now: datetime) -> WeeklyCopy:
     return WeeklyCopy(len(list(there.iterdir())), len(seeds), fitted, problem)
 
 
-def _dated(folder: Path) -> list[Path]:
-    """The dated folders in a folder, oldest first."""
-    found = []
-    for each in folder.iterdir() if folder.is_dir() else ():
-        try:
-            date.fromisoformat(each.name)
-        except ValueError:
-            continue
-        if each.is_dir():
-            found.append(each)
-    return sorted(found)
-
-
 def prune_exports(runtime: Runtime) -> int:
-    """Delete all but the newest exports, here and in the backup. Returns how many were deleted."""
+    """Delete all but the newest exports, here and in the backup. Returns how many were deleted. One that
+    isn't whole doesn't count as one of those kept."""
     keep = runtime.settings.jobs.tidy.keep_exports
     folders = [runtime.paths.writable(runtime.paths.exports)]
     place = target(runtime)
     if place is not None and missing(place) is None:
         folders.append(place.exports)
-    deleted = 0
-    for folder in folders:
-        for old in _dated(folder)[:-keep]:
-            shutil.rmtree(old)
-            deleted += 1
-    return deleted
+    return sum(delete_old_exports(folder, keep) for folder in folders)
 
 
 @dataclass(frozen=True)
@@ -402,6 +405,10 @@ def restore(runtime: Runtime, home: Path, sample: int | None = 200) -> Restored:
     home = home.expanduser().resolve()
     if is_within(home, runtime.paths.home):
         raise BackupError(f"{home} is inside {runtime.paths.home}. A restore goes to a folder of its own.")
+    if is_within(home, place.root):
+        raise BackupError(f"{home} is inside the backup itself. A restore goes to a folder of its own.")
+    if home.exists() and not home.is_dir():
+        raise BackupError(f"{home} is a file. A restore goes to a new or empty folder.")
     if home.exists() and any(home.iterdir()):
         raise BackupError(f"{home} is not empty. A restore goes to a new or empty folder.")
     made = newest_export(place.exports)

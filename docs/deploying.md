@@ -27,8 +27,8 @@ fresh copy. A deploy takes a few minutes, nearly all of it the tests.
 | 6. Move | `git checkout` of the commit in the live copy, then `uv sync --locked --no-dev` there. | The live copy is put back at its old commit and let go, unless it was held before this deploy. |
 | 7. Doctor | The live copy runs `swish doctor`, which also makes any missing folder under `data/live`. | The live copy is put back at its old commit and let go, unless it was held before this deploy. |
 | 8. Migrate, seed and copy | The live copy runs `swish db migrate` and `swish db seed` on the live database, then `swish db copy`, which makes a fresh working copy for the long readers. | The live copy stays held at the new commit. See below. |
-| 9. Tag | The commit is tagged with the Eastern date and time, such as `deploy-2026-11-19-2032`, and the tag is pushed. | The deploy still counts. The message gives the command that pushes the tag. |
-| 10. Let go | The hold file is removed. | |
+| 9. Let go | The hold file is removed. | |
+| 10. Tag | The commit is tagged with the Eastern date and time, such as `deploy-2026-11-19-2032`, and the tag is pushed. | The deploy still counts. The message gives the command that pushes the tag. |
 
 Steps 7 and 8 are the only ones that write under `data/live`, and they are the live copy's own program,
 started with `SWISH_ENV=live`. The deploy command itself runs in dev and never writes there.

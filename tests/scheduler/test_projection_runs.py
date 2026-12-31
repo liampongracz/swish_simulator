@@ -615,6 +615,31 @@ def test_an_idle_job_by_a_cutoff_stands_by_for_its_runs(
     assert clock.slept == []
 
 
+def test_a_job_that_stands_by_after_its_work_leaves_the_database_alone(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The queue's file still had the run it made as waiting, which sent it to the database every two
+    seconds."""
+    clock = FakeClock(at(10, 2))
+    pieces = StandIns(clock)
+    ask(runtime, EARLY, "morning", at(10))
+    with visit(runtime.paths) as db:
+        queue.write_summary(runtime.paths, queue.summary(db, at(10, 1)))
+    looks, claim = [], queue.claim_next
+
+    def looked(*given: Any, **more: Any) -> queue.Request | None:
+        looks.append(clock.now())
+        return claim(*given, **more)
+
+    monkeypatch.setattr(queue, "claim_next", looked)
+    # The late game's run is still to be asked for, so the job stands by for it.
+    crew = OneAtATime(2, pieces)
+    assert work_with(runtime, clock, pieces, crew, stand_by_seconds=50).message == "1 made"
+    assert clock.now() == at(10, 2, 50) and len(looks) <= 3
+    summary = queue.read_summary(runtime.paths)
+    assert summary is not None and summary["open"] == [] and summary["today"] == {"done": 1}
+
+
 def test_a_job_stands_by_no_longer_than_it_may(runtime: Runtime, monkeypatch: pytest.MonkeyPatch) -> None:
     clock = FakeClock(at(10, 2))
     pieces = StandIns(clock)

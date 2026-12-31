@@ -63,9 +63,7 @@ import duckdb
 from swish.collectors import planner
 from swish.common import Clock, Runtime, SwishError, held
 from swish.db import read_snapshot, visit
-from swish.features import Context, Registry, read_registry, record_feature_set
-from swish.features.builder import live_context
-from swish.features.known import refit_day
+from swish.features import Context, Registry, live_context, read_registry, record_feature_set, refit_day
 from swish.overrides import MODEL_TYPES, Override, for_game, open_drafts
 from swish.pricer.price import Priced, price_run
 from swish.pricer.store import read_run
@@ -337,11 +335,16 @@ class _Shift:
                 self.crew.wait([one.playing for one in self.under_way], LOOK_AGAIN_SECONDS)
             elif not self._stand_by():
                 break
-        if self.changed:
+        if self.changed or self.shadows:
             with visit(self.paths) as db:
                 self._give_up_shadows(db)
-                queue.write_summary(self.paths, queue.summary(db, self.clock.now()))
+                self._write_down(db)
         return self.worked
+
+    def _write_down(self, db: duckdb.DuckDBPyConnection) -> None:
+        """Write the queue's file as the queue stands now."""
+        queue.write_summary(self.paths, queue.summary(db, self.clock.now()))
+        self.changed = False
 
     def _may_start_more(self) -> bool:
         """Whether the job may start anything more: nothing holds this copy, and it hasn't worked as long
@@ -466,6 +469,15 @@ class _Shift:
             return
         with visit(self.paths) as db:
             now = self.clock.now()
+            if base is not None:
+                # Looked at when the request was taken as well. The user may have saved or dropped the
+                # changes while the features were built, and a run of what was left of them would be shown
+                # as a run of them all.
+                cannot = _cannot_try(request, base, open_drafts(db, request.override_ids))
+                if cannot is not None:
+                    queue.finish(db, request.request_id, cannot[0], now, message=cannot[1])
+                    self._ended(request, *cannot)
+                    return
             record_feature_set(db, self.paths, self.registry, commit, now)
             last_run, last_inputs = _last_inputs(db, request.game_id)
             unchanged = request.kind == queue.NEWS and last_inputs == inputs
@@ -486,6 +498,11 @@ class _Shift:
         """Wait, with nothing else to do, for the runs of a cutoff that is near to be asked for. True
         once the queue's file has a scored or a what-if request waiting, and False where there is no
         such cutoff or the job has stood by long enough. The next minute's start then takes over."""
+        if self.cutoff_near and self.changed:
+            # The file may still have the requests this job took as waiting. Read like that it would send
+            # the job to the database every two seconds, for requests that aren't there.
+            with visit(self.paths) as db:
+                self._write_down(db)
         until = self.started_at + timedelta(seconds=self.rules.stand_by_seconds)
         while self.cutoff_near and self.clock.now() < until:
             self.clock.sleep(STAND_BY_LOOK_SECONDS)

@@ -18,7 +18,7 @@ from swish.common import EASTERN, Runtime, files
 from swish.common.checkout import Checkout
 from swish.common.settings import HealthchecksSettings, load_settings
 from swish.db import migrate, visit
-from swish.scheduler import alerts, awake, health, pulse, queries
+from swish.scheduler import alerts, awake, health, lanes, pulse, queries
 from swish.scheduler import cli as scheduler_cli
 from tests.helpers import REPO_ROOT, FakeClock, repo_paths
 from tests.scheduler.helpers import (
@@ -28,6 +28,8 @@ from tests.scheduler.helpers import (
     PULSE_URL,
     FakeWeb,
     eastern,
+    jobs_of,
+    minute,
     with_keys,
 )
 
@@ -420,6 +422,68 @@ def test_alerts_test_works_with_pushover_left_unset(plain: Runtime, web: FakeWeb
             {"X-Api-Key": API_KEY},
         )
     ]
+
+
+def test_a_signal_or_a_pause_that_fails_is_in_the_run_log(
+    runtime: Runtime, web: FakeWeb, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An API key that was taken back answers 401 every evening. Nothing but the run log would say why
+    healthchecks.io goes on sending its email."""
+    monkeypatch.setattr(awake, "last_timed_pull", lambda runtime, now: eastern(22, 40))
+    jobs = jobs_of({"pulse": minute("fetch", "pulse")})
+    runtime = replace(runtime, settings=runtime.settings.model_copy(update={"jobs": jobs}))
+    clock.time = eastern(22, 40)
+    assert lanes.run_lane(runtime, clock, "fetch").runs == []
+    web.answers["/pause"] = 401
+    clock.advance(120)
+    (run,) = lanes.run_lane(runtime, clock, "fetch").runs
+    assert (run.status, run.message) == (
+        "failed",
+        "The game-day check wasn't paused: healthchecks.io answered 401.",
+    )
+    web.answers.clear()
+    clock.advance(60)
+    assert lanes.run_lane(runtime, clock, "fetch").runs == []
+
+
+def test_a_day_that_cannot_be_read_is_said_so(runtime: Runtime) -> None:
+    for command in ("health", "morning-message"):
+        done = swish(runtime, command, "yesterday")
+        assert done.exit_code == 1
+        assert str(done.exception) == '"yesterday" isn\'t a day swish can read. Write it like 2026-12-08.'
+
+
+def test_status_shows_a_queue_file_that_cannot_be_read_as_that(runtime: Runtime) -> None:
+    file = runtime.paths.run_queue_file
+    file.parent.mkdir(parents=True, exist_ok=True)
+    brief = {
+        "request_id": 1, "game_id": "0022600201", "kind": "news", "reason": None, "status": "waiting",
+        "cutoff_at": NOON.isoformat(), "due_at": NOON.isoformat(), "finished_at": None, "message": None,
+    }  # fmt: skip
+    whole = {"written_at": NOON.isoformat(), "open": [brief], "today": {"waiting": 1}, "gone_wrong": []}
+    file.write_text(json.dumps(whole))
+    assert "the news run of game 0022600201" in swish(runtime, "status").output
+    for broken in (
+        json.dumps(whole)[:80],
+        "[]",
+        json.dumps({"open": []}),
+        json.dumps({**whole, "written_at": "noon"}),
+        json.dumps({**whole, "open": [{"status": "waiting"}]}),
+    ):
+        file.write_text(broken)
+        shown = swish(runtime, "status")
+        assert shown.exit_code == 0, broken
+        assert "Its file can't be read. The react lane writes it again each minute." in shown.output
+
+
+def test_status_calls_a_lane_stopped_when_the_settings_do(runtime: Runtime, clock: FakeClock) -> None:
+    runtime.paths.lanes.mkdir(parents=True, exist_ok=True)
+    lanes._beat(runtime, "fetch", clock.now() - timedelta(minutes=8), "worked")
+    assert "last started 8 minutes ago, NOT BEING STARTED" in swish(runtime, "status").output
+    jobs = runtime.settings.jobs
+    slower = jobs.model_copy(update={"alerts": jobs.alerts.model_copy(update={"lane_stopped_minutes": 10})})
+    runtime = replace(runtime, settings=runtime.settings.model_copy(update={"jobs": slower}))
+    assert "NOT BEING STARTED" not in swish(runtime, "status").output
 
 
 def outside_watcher(runtime: Runtime) -> list[str]:

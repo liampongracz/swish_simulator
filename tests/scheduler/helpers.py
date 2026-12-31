@@ -1,6 +1,7 @@
 """What the scheduler's tests share: a runtime with a jobs file of the test's own, and a runner that
 stands in for the jobs' commands."""
 
+import json
 from collections.abc import Callable, Mapping, Sequence
 from datetime import date, datetime
 from pathlib import Path
@@ -93,6 +94,19 @@ class Commands:
     def of(self, word: str) -> list[str]:
         """The commands started so far that begin with this word."""
         return [text for text in self.texts if text.split()[0] == word]
+
+
+def an_export(folder: Path, whole: bool = True) -> Path:
+    """A dated folder with an export of no tables in it, or with one that lost what its manifest says."""
+    folder.mkdir(parents=True)
+    manifest: dict[str, Any] = {
+        "exported_at": eastern(7).isoformat(),
+        "code_commit": None,
+        "migrations": [],
+        "tables": [],
+    }
+    (folder / "manifest.json").write_text(json.dumps(manifest if whole else {}))
+    return folder
 
 
 def runs(runtime: Runtime) -> list[Run]:

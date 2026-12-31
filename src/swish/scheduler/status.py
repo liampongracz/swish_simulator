@@ -8,8 +8,7 @@ database.
 from collections import Counter
 from datetime import datetime, timedelta
 
-from swish.collectors import planner
-from swish.common import EASTERN, LANE_SILENT_AFTER, LANES, Runtime, held
+from swish.common import EASTERN, LANES, Runtime, held
 from swish.db import RECORD_WAIT_SECONDS, SLOW_VISIT_SECONDS, visit_log
 from swish.scheduler import alerts, due, lanes, phone, pulse, queue, run_log
 from swish.scheduler.run_log import Run
@@ -40,6 +39,7 @@ def _took(run: Run, now: datetime) -> str:
 
 def _lane_lines(runtime: Runtime, runs: list[Run], now: datetime) -> list[str]:
     lines = ["Lanes"]
+    stopped_after = timedelta(minutes=runtime.settings.jobs.alerts.lane_stopped_minutes)
     for lane in LANES:
         notes: list[str] = []
         beat = lanes.heartbeat(runtime.paths, lane)
@@ -47,7 +47,7 @@ def _lane_lines(runtime: Runtime, runs: list[Run], now: datetime) -> list[str]:
             notes.append("never started here")
         else:
             notes.append(f"last started {_ago(now - beat.at)}")
-            if now - beat.at > LANE_SILENT_AFTER:
+            if now - beat.at > stopped_after:
                 notes.append("NOT BEING STARTED")
         if lanes.paused(runtime.paths, lane):
             notes.append("paused")
@@ -137,7 +137,9 @@ def queue_lines(runtime: Runtime, now: datetime) -> list[str]:
     request."""
     summary = queue.read_summary(runtime.paths)
     if summary is None:
-        return []
+        if not runtime.paths.run_queue_file.exists():
+            return []
+        return ["", "Run queue", "  Its file can't be read. The react lane writes it again each minute."]
     written = datetime.fromisoformat(summary["written_at"])
     lines = ["", f"Run queue, as of {_ago(now - written)}"]
     for found in summary["open"]:
@@ -194,14 +196,7 @@ def healthchecks_lines(runtime: Runtime, now: datetime) -> list[str]:
         game_day = "not set up"
     else:
         game_day = signaled(state.pulse_at)
-        # The next game day's first signal starts the check again, and the day it was paused for stays
-        # written down.
-        daily = runtime.settings.collectors.daily
-        if (
-            state.paused_for is not None
-            and state.pulse_at is not None
-            and planner.collecting_day(state.pulse_at, daily) <= state.paused_for
-        ):
+        if state.paused_for is not None:
             game_day += f", paused for {state.paused_for.isoformat()}"
     found = ["Healthchecks", f"  morning chain  {morning}", f"  game day       {game_day}"]
     if checks.game_day_pulse_url is not None and checks.api_key is None:

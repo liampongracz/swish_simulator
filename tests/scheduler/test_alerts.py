@@ -52,6 +52,15 @@ def test_a_problem_opens_an_alert_and_closes_it_when_it_clears() -> None:
     ]
 
 
+def test_a_problem_found_twice_in_one_look_is_one_alert() -> None:
+    book = Book()
+    for minutes in range(2):
+        found = [problem("run_went_wrong/7", "morning"), problem("run_went_wrong/7")]
+        alerts.record(book, found, {"run_went_wrong"}, eastern(12, minutes))
+        (alert,) = book.open_alerts()
+        assert (alert.alert_id, alert.level) == (1, "now")
+
+
 def test_an_alert_whose_check_did_not_run_is_left_open() -> None:
     book = Book()
     alerts.record(book, [problem("disk_low"), problem("credits_low")], {"disk_low", "credits_low"}, NOON)

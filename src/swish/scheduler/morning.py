@@ -28,6 +28,12 @@ def _good_day(runtime: Runtime, day: date, items: list[health.Item]) -> str:
     return " ".join(parts)
 
 
+def _words_of(item: health.Item) -> str:
+    """What an item that isn't ok says. One with no words of its own is named, so that it is looked at."""
+    judged = "failed" if item.status == "fail" else "warns"
+    return item.message or f"The {item.item} check {judged} and says no more. `uv run swish health` shows it."
+
+
 def build(runtime: Runtime, book: Book, now: datetime) -> Message:
     """The message for this morning."""
     day = health.eastern_day(now)
@@ -36,8 +42,10 @@ def build(runtime: Runtime, book: Book, now: datetime) -> Message:
     items = health.read(runtime.paths, day)
     if items is None:
         lines.append("The morning chain's check step hasn't run today, so there is no health summary.")
+    elif not items:
+        lines.append("Today's health summary has nothing in it, so nothing says that all is well.")
     else:
-        lines.extend(item.message for item in items if item.status != "ok" and item.message)
+        lines.extend(_words_of(item) for item in items if item.status != "ok")
     title = f"swish: {now.astimezone(EASTERN):%a %b %-d}"
     if not lines:
         return Message(title, _good_day(runtime, day, items or []))

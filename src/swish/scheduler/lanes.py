@@ -380,11 +380,18 @@ class LaneWork:
             # A daily job can take hours, and the laptop must not sleep under it. A job due every
             # minute is over in a moment.
             awake.hold_while_running()
+        try:
+            return self._run(job, always_logged)
+        finally:
+            job.log.close()
+
+    def _run(self, job: _Job, always_logged: bool) -> Run | None:
+        """Run a job's command and write down how it went, as ``run_job`` says."""
         with self.ending:
             self.current = job
             if always_logged:
                 self._start(job)
-        with collecting_report() as report, visit_log.working_on(name):
+        with collecting_report() as report, visit_log.working_on(job.name):
             code = self.runner(self.runtime, job.command, job.log)
         with self.ending:
             if code != 0:
@@ -432,7 +439,14 @@ class LaneWork:
         return None
 
     def close_unfinished(self) -> None:
-        runs = run_log.read(self.paths, due.earliest_day(self.jobs, self.began))
+        """Close the run a killed start of this lane left open. A lane runs one job at a time and closes
+        what it finds before it starts another, so that run is the lane's last. It is in the lane's newest
+        file, which is older than the days read here after a long time asleep or paused."""
+        since = due.earliest_day(self.jobs, self.began)
+        runs = run_log.read(self.paths, since)
+        last = run_log.last_file(self.paths, self.lane)
+        if last is not None and last not in run_log.files(self.paths, since):
+            runs = run_log.read_file(last) + runs
         self.written.extend(run_log.close_unfinished(runs, self.lane, self.began))
 
     def work(self) -> LaneState:
@@ -539,9 +553,10 @@ def run_by_hand(
             fcntl.flock(lock, fcntl.LOCK_EX)
         work = LaneWork(runtime, clock, lane, runner, None, end_program)
         work.close_unfinished()
+        # Only a daily job's tries are counted, so for any other the run log isn't read.
         earlier = [
             run
-            for run in run_log.read(paths, target)
+            for run in (run_log.read(paths, target) if target is not None else ())
             if run.job_name == job_name and run.target == target and run.status != "skipped"
         ]
         with work.time_limit():
@@ -549,7 +564,7 @@ def run_by_hand(
                 job_name,
                 target,
                 due_at=None,
-                attempt=len(earlier) + 1 if target is not None else 1,
+                attempt=len(earlier) + 1,
                 trigger="manual",
                 always_logged=True,
             )

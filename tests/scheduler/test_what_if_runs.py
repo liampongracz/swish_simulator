@@ -2,9 +2,10 @@
 page."""
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
+from functools import partial
 from typing import Any
 
 import numpy as np
@@ -164,6 +165,33 @@ def test_a_what_if_run_that_has_nothing_to_try_or_to_compare_with_is_closed(
     assert [one.status for one in ends] == [queue.FAILED, queue.FAILED, queue.SKIPPED, queue.SKIPPED]
     assert "no live run run_that_was_deleted" in (ends[0].message or "")
     assert {one.message for one in ends[2:]} == {"Its changes were saved or dropped before it was run."}
+    assert len(records(runtime)) == 2
+
+
+@pytest.mark.parametrize("end", [drop_drafts, partial(promote_drafts, news_days=0)])
+def test_changes_saved_or_dropped_while_their_run_is_made_ready_are_not_played(
+    made: tuple[Runtime, StandIns, Ticking], end: Callable[..., object]
+) -> None:
+    runtime, pieces, clock = made
+    base = records(runtime)[0]
+    asked = try_out(runtime, base.run_id, base.cutoff_at, at(12))
+    clock.time = at(12, 1)
+    build = pieces.build
+
+    def building(*given: Any, **more: Any) -> Any:
+        context = build(*given, **more)
+        with visit(runtime.paths) as db:
+            end(db, request_of_db(db, asked), clock.now())
+            db.execute("DELETE FROM ops.run_requests WHERE kind = 'news'")
+        return context
+
+    pieces.build = building  # type: ignore[method-assign]
+    assert work(runtime, clock, pieces).message == "1 unchanged"
+    ended = request_of(runtime, asked)
+    assert (ended.status, ended.message) == (
+        queue.SKIPPED,
+        "Its changes were saved or dropped before it was run.",
+    )
     assert len(records(runtime)) == 2
 
 

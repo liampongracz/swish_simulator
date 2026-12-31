@@ -35,13 +35,17 @@ import duckdb
 
 from swish.common import Paths, Runtime, SwishError
 from swish.db import DatabaseError, read_copy, read_snapshot, transaction, visit
-from swish.features import Context, read_registry, record_feature_set
-from swish.features.builder import live_context
-from swish.features.kept import week_folder
-from swish.features.known import refit_day
+from swish.features import (
+    Context,
+    live_context,
+    read_registry,
+    record_feature_set,
+    refit_day,
+    week_folder,
+)
 from swish.scheduler import queries
 from swish.simulator import LeagueRates, Run, RunSettings, simulate
-from swish.simulator.league import kept_rates
+from swish.simulator.league import kept_rates, rates_on_file
 
 COMPONENT = "fitted_features"
 # The Monday chain's step that runs this.
@@ -62,11 +66,14 @@ def league_rates(paths: Paths, rates: Rates, season: int, *, afresh: bool = Fals
     """The league's rates over one finished season's regular season, the ones stage 2 is run with
     everywhere: in the backtests, from the command line, by the run queue and here.
 
-    Kept rates are read from their file. Rates that have to be counted are counted from the working
+    Kept rates are read from their file, with no database opened. Rates that have to be counted are
+    counted from the working
     copy, which holds every game of a season that has ended, so the live database is never held for
     the seconds a season's count takes. Only where there is no working copy yet, or it is behind
     this checkout's migrations, are they counted on a visit of their own.
     """
+    if not afresh and (kept := rates_on_file(paths, season)) is not None:
+        return kept
     with ExitStack() as opened:
         try:
             db = opened.enter_context(read_copy(paths))

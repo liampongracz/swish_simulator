@@ -76,6 +76,7 @@ def load(paths: Paths, everything: bool = False) -> int:
         values = [value for run in batch for value in row_of(run)]
         with visit(paths) as db, transaction(db):
             db.execute(queries.upsert_job_runs(len(batch)), values)
-    if runs or everything:
+    # A file whose new lines can't be read gives no run, and is still written down as read.
+    if everything or sizes != loaded:
         write_whole(paths.writable(paths.job_runs_loaded_file), json.dumps(sizes, indent=1) + "\n")
     return len(runs)

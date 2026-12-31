@@ -7,23 +7,24 @@ uv, pytest and each copy's own swish are stood in for, and the test says how eac
 import fcntl
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import IO
+from typing import IO, Any
 
 import pytest
 
-from swish.common import DEPLOY_VARIABLE, Environment, Paths, Runtime
+from swish.common import DEPLOY_VARIABLE, Environment, Paths, Runtime, SwishError
 from swish.common.checkout import read_checkout
 from swish.common.guard import check_start
 from swish.common.paths import LIVE_COPY
 from swish.common.settings import load_settings
-from swish.db import THREADS_VARIABLE
+from swish.db import THREADS_VARIABLE, migrate
 from swish.scheduler import deploy
 from swish.scheduler.deploy import STAGE_VARIABLE, DeployError, Done, run_command
 from tests.helpers import REPO_ROOT, FakeClock, git, make_paths
@@ -359,6 +360,35 @@ def test_the_rehearsal_runs_on_a_copy_of_the_live_database(
     assert sorted(file.name for file in live.db.iterdir()) == ["swish.duckdb", "swish.duckdb.lock"]
 
 
+def test_going_back_across_a_migration_is_refused_before_anything_moves(
+    staged: tuple[Runtime, str], shell: FakeShell, said: list[str], home: Path, live_copy: Path
+) -> None:
+    """The live database has a migration that the commit being deployed doesn't have. No code of that commit
+    could open it, so the lanes would do nothing until it was put right by hand."""
+    runtime, _ = staged
+    live = make_paths(home, Environment.LIVE, LIVE_COPY)
+    live.db.mkdir(parents=True)
+    migrate(replace(live, checkout=REPO_ROOT))
+    older = runtime.paths.checkout / "database" / "migrations"
+    shutil.copytree(REPO_ROOT / "database" / "migrations", older, dirs_exist_ok=True)
+    sorted(older.glob("*.sql"))[-1].unlink()
+
+    def rehearse(call: Call) -> None:
+        # The real step, as the commit's own swish would run it on the copy.
+        rehearsal = Paths(Environment.TEST, Path(call.env["SWISH_HOME"]), runtime.paths.checkout)
+        try:
+            migrate(rehearsal)
+        except SwishError as error:
+            shell.ends[call.name] = Done(1, str(error))
+
+    shell.during["rehearsal swish db migrate"] = rehearse
+    before = head(live_copy)
+    with pytest.raises(DeployError, match="on a copy of the live database, so nothing was changed") as why:
+        finish(staged, shell, said)
+    assert sorted((REPO_ROOT / "database" / "migrations").glob("*.sql"))[-1].stem in str(why.value)
+    assert head(live_copy) == before and not (home / "swish_sim_live.hold").exists()
+
+
 def test_check_stops_before_the_live_copy_is_touched(
     staged: tuple[Runtime, str], shell: FakeShell, said: list[str], home: Path, live_copy: Path
 ) -> None:
@@ -488,11 +518,17 @@ def test_a_failed_doctor_puts_the_live_copy_back(
     assert not (home / "swish_sim_live.hold").exists()
 
 
-def test_a_failed_live_migration_leaves_the_live_copy_held(
-    staged: tuple[Runtime, str], shell: FakeShell, said: list[str], home: Path, live_copy: Path
+@pytest.mark.parametrize("fails", ["db migrate", "db seed", "db copy"])
+def test_a_step_that_fails_on_the_live_database_leaves_the_live_copy_held(
+    staged: tuple[Runtime, str],
+    shell: FakeShell,
+    said: list[str],
+    home: Path,
+    live_copy: Path,
+    fails: str,
 ) -> None:
     _, target = staged
-    shell.ends["live swish db migrate"] = Done(1, "0005_add_job_runs.sql failed")
+    shell.ends[f"live swish {fails}"] = Done(1, "The disk is full.")
     with pytest.raises(DeployError, match="it stays held and nothing starts from it"):
         finish(staged, shell, said)
     assert head(live_copy) == target
@@ -500,7 +536,7 @@ def test_a_failed_live_migration_leaves_the_live_copy_held(
     assert tags(live_copy) == []
 
     # Running the deploy again, once the cause is fixed, finishes the move and lets the live copy go.
-    del shell.ends["live swish db migrate"]
+    del shell.ends[f"live swish {fails}"]
     finish(staged, shell, said)
     assert "An earlier deploy stopped part way" in "\n".join(said)
     assert not (home / "swish_sim_live.hold").exists()
@@ -539,6 +575,22 @@ def test_a_tag_that_cannot_be_pushed_does_not_fail_the_deploy(
     assert tags(live_copy) == ["deploy-2025-11-19-0605"] and tags(origin) == []
     assert f"git -C {live_copy} push origin deploy-2025-11-19-0605" in "\n".join(said)
     assert not (home / "swish_sim_live.hold").exists()
+
+
+def test_the_live_copy_is_let_go_before_the_tag_is_pushed(
+    staged: tuple[Runtime, str], said: list[str], home: Path, live_copy: Path
+) -> None:
+    """GitHub may take two minutes to answer, and the lanes miss timed pulls while the copy is held."""
+    held: list[bool] = []
+
+    class Slow(FakeShell):
+        def __call__(self, arguments: Sequence[str], **how: Any) -> Done:
+            if "push" in arguments:
+                held.append((home / "swish_sim_live.hold").exists())
+            return super().__call__(arguments, **how)
+
+    finish(staged, Slow(), said)
+    assert held == [False] and tags(live_copy) == ["deploy-2025-11-19-0605"]
 
 
 def test_a_second_deploy_in_the_same_minute_gets_its_own_tag(

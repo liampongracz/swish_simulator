@@ -208,6 +208,10 @@ def minute_jobs(jobs: JobsSettings, lane: Lane) -> list[str]:
 
 
 def earliest_day(jobs: JobsSettings, now: datetime) -> date:
-    """The oldest day whose runs ``daily_steps`` needs."""
+    """The oldest day whose runs ``daily_steps`` needs. A weekly job is due for the last time its day
+    came, which can be a week ago whatever the catch-up days say."""
     today = now.astimezone(EASTERN).date()
-    return today - timedelta(days=jobs.daily.catch_up_days + 1)
+    days = jobs.daily.catch_up_days + 1
+    if any(job.on is not None for job in jobs.jobs.values()):
+        days = max(days, len(WEEKDAYS))
+    return today - timedelta(days=days)

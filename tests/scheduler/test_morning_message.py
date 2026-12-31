@@ -87,6 +87,25 @@ def test_a_morning_without_a_health_summary_says_so(runtime: Runtime) -> None:
     )
 
 
+def test_a_health_summary_with_nothing_in_it_is_not_a_good_day(runtime: Runtime) -> None:
+    health.write(runtime.paths, DAY, [], eastern(6, 30))
+    message = morning.build(runtime, Book(), HALF_PAST_SEVEN)
+    assert message.text == (
+        "1 thing to look at.\n- Today's health summary has nothing in it, so nothing says that all is well."
+    )
+
+
+def test_an_item_that_is_not_ok_is_named_even_with_no_words_of_its_own(runtime: Runtime) -> None:
+    items = [*OK, Item("disk", "fail", {}), Item("backups", "warn", {}, "")]
+    health.write(runtime.paths, DAY, items, eastern(6, 30))
+    message = morning.build(runtime, Book(), HALF_PAST_SEVEN)
+    assert message.text == (
+        "2 things to look at.\n"
+        "- The disk check failed and says no more. `uv run swish health` shows it.\n"
+        "- The backups check warns and says no more. `uv run swish health` shows it."
+    )
+
+
 def test_a_long_list_is_cut_with_a_count(runtime: Runtime) -> None:
     book = Book()
     found = [

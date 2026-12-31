@@ -514,6 +514,12 @@ class JobsSettings(SettingsModel):
                         f"{name} catches up on missed days and waits for {other}, which doesn't, so it "
                         "would wait for ever"
                     )
+                if job.on and job.catch_up and not self.jobs[other].on and self.daily.catch_up_days < 6:
+                    # It is due until its day comes round again, and what it waits for no longer would be.
+                    raise ValueError(
+                        f"{name} is due on {job.on}s and waits for {other}, which runs every day, so "
+                        "daily.catch_up_days must be 6 or more"
+                    )
             stage = _stage_asked_for(job.command)
             if stage is not None and stage != str(self.runs.stage):
                 raise ValueError(

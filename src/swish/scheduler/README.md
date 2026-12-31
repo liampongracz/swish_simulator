@@ -57,7 +57,8 @@ choices made while building. For someone changing the code:
 - **A job's command runs inside the lane's program**, through `swish.cli`, with the lane's `Runtime` as
   `context.obj`. A test passes its own runner in its place.
 - **A run with no end belongs to a lane that died.** Only the holder of the lane's lock may close such
-  runs, which is why `close_unfinished` is called after the lock is taken and nowhere else.
+  runs, which is why `close_unfinished` is called after the lock is taken and nowhere else. It is always
+  the lane's last run, so its newest file is read however long ago the lane last ran.
 - **The time limit ends the whole program** with `os._exit`, after writing the job's end as timed out.
   The lock is held by the program, so it is freed with it. Nothing may keep the program from ending: the
   end is written in a thread that gets ten seconds, and a write that fails or hangs is left.
@@ -137,9 +138,9 @@ after days asleep and skipping are the rules every daily job has.
 - **Which overrides a run applied** is read from `swish.overrides.for_game`, the notes left out. The
   shadow run is given `Context.without_overrides()` and the scored run's seed.
 - **A what-if request is played twice**: its first block of games, which the page shows at once, and then
-  all of them. `queue.note_run` points the request at the first while it is still running. It has the base run's
-  cutoff, stage and seed, and the builder is given its drafts. `docs/decisions/2026-12-30-what-if-runs.md`
-  gives the reasons.
+  all of them. `queue.note_run` points the request at the first while it is still running. It has the
+  base run's cutoff, stage and seed, and the builder is given its drafts.
+  `docs/decisions/2026-12-30-what-if-runs.md` gives the reasons.
 - **The builder, the league's rates and the simulator are handed in**, so a test replays a day
   with stand-ins for the three. `tests/scheduler/run_helpers.py` has them.
 - **Scored runs are never late.** One not started `late_after_minutes` after its cutoff is closed as
@@ -163,7 +164,8 @@ the code:
 - **A weekly job is a daily job with `on = "monday"`.** It is due for the last Monday that has come,
   so after a Monday asleep it runs once on the next morning awake, after the jobs it waits for have
   run for that Monday. It gets fresh tries each morning until it is done. A job that runs every day
-  can't wait for one, and the jobs file is refused if it tries.
+  can't wait for one, and the jobs file is refused if it tries. One that waits for a job that runs every
+  day needs `catch_up_days` to reach back the week, and the file is refused with fewer than 6.
 - **The Monday chain** is the jobs named `monday_chain.<step>`. The refit step waits for the morning
   chain's update, the export step for its back up step, and the tidy step for the export.
 - **The refit step is `swish refit {date}`**, a check and not a fit: the morning's update has made the
@@ -172,7 +174,8 @@ the code:
   every game in view. If the check fails nothing is made active and the runs say so in their records.
 - **The weekly reference files are not a step here.** They are in Monday's plan, so the morning
   chain's collect step fetches them, and a Monday slept through is made up the next morning.
-- **The target is never created.** `backup.missing` says why it can't be used. A step with no target
+- **The target is never created.** `backup.missing` says why it can't be used. A folder
+  inside the home it is a copy of can't be. A step with no target
   reports itself as partial with `report_run`, so it is not retried and holds nothing back, and the
   health summary's `backups` item carries the warning.
 - **The back up step comes before the check step,** which waits for it, so the summary gives the age of
@@ -187,7 +190,9 @@ the code:
   lists the tables from the database. A new schema that can't be rebuilt is added to
   `EXPORTED_SCHEMAS`.
 - **The tidy step deletes dated folders under `logs` and `exports`, run folders and draft
-  overrides.** A game's three scored runs are always kept, and so is its newest run until it tips.
+  overrides.** A game's three scored runs are always kept, and so is its newest run until it tips. Only
+  whole exports count as the ones to keep. A folder that can't be deleted is a line in the step's problems
+  and stops nothing else. The kept runs are read between two short visits to the database.
   Anything else it should delete is added to `tidy.tidy` with a setting under `[tidy]` for how long
   it is kept.
 - **The tidy step also runs the archive's `sync`** in live, which adds any saved file the database's list
@@ -207,11 +212,13 @@ code:
   `watch.CHECKS`, hands what they found to `alerts.record`, and sends what `alerts.to_send` returns.
   A check that breaks is reported and leaves its alerts as they are.
 - **Adding a check** is a function that takes the runtime, the time and the alerts file and returns
-  `Problem`s, added to `CHECKS` under its family name. The part of a problem's key before the first
-  slash is its family, and `record` closes an open alert of a family that was checked and not found
-  again. A check reads files only, so the watch works when the database doesn't. The `parse_failed`
-  check reads the list the parse commands keep in `state/parse_failures.json` for that reason, and
-  `pricing_failed` the run log, where the pricer's job ends partial when a run fails its checks.
+  `Problem`s, added to `CHECKS` under its family name. The part of a problem's key before the first slash
+  is its family, and `record` closes an open alert of a family that was checked and not found again. A
+  message that names a time names when the problem began: one that changes each minute would send the
+  alert to the database each minute. A check reads files only, so the watch works when the database
+  doesn't. The `parse_failed` check reads the list the parse commands keep in `state/parse_failures.json`
+  for that reason, and `pricing_failed` the run log, where the pricer's job ends partial when a run fails
+  its checks.
 - **A problem has a level:** `now` goes to the phone, `morning` waits for the morning message, `log`
   is only shown. A check may raise or lower the level of a problem that is still open.
 - **The alerts file is the truth** and `ops.alerts` is a copy, loaded when an alert changes.
@@ -223,14 +230,18 @@ code:
 - **The alerts file is saved before each message goes,** with `alerts.save`, so that what was sent is
   known whatever stops the program, and nothing is sent that couldn't be remembered.
 - **The health summary is `swish health DAY`,** the chain's check step. A new item is a function in
-  `health.ITEMS`. The morning message, a daily job in the react lane at 7:30 AM Eastern, reads the
+  `health.ITEMS`. The items read one copy of the database between them, through `health._reading`. The
+  morning message, a daily job in the react lane at 7:30 AM Eastern, reads the
   summary's file, so it goes out even when the database can't be opened.
 - **`status.healthchecks_lines` shows the outside watcher** from `state/pulse.json`: the last signal to
-  each check and the day the game-day check is paused for. The fetch and bulk lanes both write it, each
-  through `pulse._note`, which reads the file again under its lock once the signal has gone. The doctor
-  checks the addresses themselves.
+  each check and the day the game-day check is paused for, which the next signal clears. The fetch and
+  bulk lanes both write it, each through `pulse._note`, which reads the file again under its lock once
+  the signal has gone. The doctor checks the addresses themselves.
+- **A signal that fails, or a pause, fails the `pulse` job,** so the run log has it, and `job_failing`
+  after 15 minutes. While nothing can be reached that alert stays at `morning`, as the timed pulls' does.
 - **Keys and addresses never reach a log.** `web.py` raises errors that name the service and nothing
-  else, and the messages file holds each message's words and whether it went.
+  else, and follows no redirect, which would take the keys along, and the messages file holds each
+  message's words and whether it went.
 - **No test reaches Pushover or healthchecks.io.** `tests/conftest.py` blocks the network, and a test
   puts `FakeWeb` over `scheduler.cli.web`. `tests/integration/test_an_hour_without_a_network.py`
   replays a game day with an hour's outage through the real fetch and react lanes.
