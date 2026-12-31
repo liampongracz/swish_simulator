@@ -111,6 +111,13 @@ def test_a_price_that_has_no_american_odds_is_refused(decimal: float) -> None:
         ("Smith , Jabari , III", "Jabari Smith, III"),
         ("Jabari Smith, Jr.", "Jabari Smith, Jr."),
         ("", ""),
+        # What a report cut short may hold.
+        ("Jr.", "Jr."),
+        ("Smith,", "Smith"),
+        (", John", "John"),
+        ("Smith, , John", "John Smith"),
+        ("Smith, , Jr.", "Smith, Jr."),
+        (", Jr.", ", Jr."),
     ],
 )
 def test_a_name_printed_last_name_first_is_turned_around(printed: str, name: str) -> None:

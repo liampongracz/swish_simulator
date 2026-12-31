@@ -7,6 +7,7 @@ import textwrap
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -122,6 +123,53 @@ def test_a_program_can_tell_which_copy_its_readers_were_given(home: Path) -> Non
             assert copy_being_read(paths) == old != newest_copy(paths)
         assert copy_being_read(paths) == old
     assert copy_being_read(paths) is None
+    with read_copy(paths) as fresh:
+        assert things(fresh) == 6 and copy_being_read(paths) == newest_copy(paths)
+
+
+def test_readers_that_come_by_a_link_are_counted_with_the_others(home: Path, tmp_path: Path) -> None:
+    paths = with_things(home, 3)
+    refresh_working_copy(paths)
+    old = newest_copy(paths)
+    (tmp_path / "link").symlink_to(home, target_is_directory=True)
+    linked = replace(paths, home=tmp_path / "link")
+
+    with read_copy(paths):
+        add_things(paths, range(3, 6))
+        refresh_working_copy(paths)
+        with read_copy(linked) as second:
+            # DuckDB follows the link, and gives this reader the copy the first one has.
+            assert things(second) == 3
+            assert copy_being_read(linked) == copy_being_read(paths) == old != newest_copy(paths)
+    assert copy_being_read(paths) is None and copy_being_read(linked) is None
+
+
+def test_a_reader_that_fails_to_close_is_not_counted_for_ever(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = with_things(home, 3)
+    refresh_working_copy(paths)
+    connect = duckdb.connect
+
+    class FailsToClose:
+        def __init__(self, real: duckdb.DuckDBPyConnection) -> None:
+            self.real = real
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self.real, name)
+
+        def close(self) -> None:
+            self.real.close()
+            raise duckdb.IOException("The disk went away.")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(duckdb, "connect", lambda *args, **how: FailsToClose(connect(*args, **how)))
+        with pytest.raises(duckdb.IOException, match="went away"), read_copy(paths):
+            assert copy_being_read(paths) == newest_copy(paths)
+
+    assert copy_being_read(paths) is None
+    add_things(paths, range(3, 6))
+    refresh_working_copy(paths)
     with read_copy(paths) as fresh:
         assert things(fresh) == 6 and copy_being_read(paths) == newest_copy(paths)
 

@@ -41,7 +41,7 @@ _numbers = itertools.count(1)
 type Version = tuple[int, int]
 
 # The working copies this program has open: which file it was when the first of its readers opened it, and
-# how many readers have it now.
+# how many readers have it now. Each is under its path with any links followed, as DuckDB keeps them.
 _open_copies: dict[Path, tuple[Version, int]] = {}
 _opening = threading.Lock()
 
@@ -204,7 +204,7 @@ def copy_being_read(paths: Paths) -> Version | None:
     """Which working copy this program's readers have, which can be an older one than is there now. None
     if it has none open. Asked inside ``read_copy``, it says which copy that reader was given."""
     with _opening:
-        found = _open_copies.get(paths.database_working_file)
+        found = _open_copies.get(paths.database_working_file.resolve())
     return None if found is None else found[0]
 
 
@@ -222,11 +222,15 @@ def _open_copy(file: Path) -> duckdb.DuckDBPyConnection:
 
 
 def _close_copy(file: Path, connection: duckdb.DuckDBPyConnection) -> None:
+    """Close a reader of the working copy. It isn't counted any more, even if closing it fails: counted for
+    ever, it would have every later reader taken for one of the old copy."""
     with _opening:
-        connection.close()
-        version, readers = _open_copies.pop(file)
-        if readers > 1:
-            _open_copies[file] = (version, readers - 1)
+        try:
+            connection.close()
+        finally:
+            version, readers = _open_copies.pop(file)
+            if readers > 1:
+                _open_copies[file] = (version, readers - 1)
 
 
 @contextmanager
@@ -248,8 +252,9 @@ def read_copy(paths: Paths) -> Iterator[duckdb.DuckDBPyConnection]:
             f"There is no working copy of the {paths.environment.value} database at {file} yet. "
             "Run `swish db copy` to make one."
         )
+    opened = file.resolve()
     try:
-        connection = _open_copy(file)
+        connection = _open_copy(opened)
     except duckdb.IOException as error:
         raise DatabaseError(f"The working copy at {file} can't be opened. {error}") from error
     try:
@@ -263,4 +268,4 @@ def read_copy(paths: Paths) -> Iterator[duckdb.DuckDBPyConnection]:
             )
         yield connection
     finally:
-        _close_copy(file, connection)
+        _close_copy(opened, connection)

@@ -9,8 +9,10 @@ import sys
 import uuid
 from pathlib import Path
 
-# What `cp` says where the file system can't make a clone. Anything else it says is a real failure.
-_NO_CLONES = tuple(os.strerror(code) for code in (errno.ENOTSUP, errno.EXDEV))
+# What `cp` says where the file system can't make a clone. Anything else it says is a real failure. Some
+# disks that aren't the Mac's own kind may call it an invalid argument. If the files are what is wrong, the
+# ordinary copy fails as well, and says why.
+_NO_CLONES = tuple(os.strerror(code) for code in (errno.ENOTSUP, errno.EXDEV, errno.EINVAL))
 
 
 def _cloned(source: Path, target: Path) -> bool:

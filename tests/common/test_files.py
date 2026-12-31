@@ -43,7 +43,7 @@ def test_a_folder_is_never_copied_into(tmp_path: Path) -> None:
     assert list((tmp_path / "folder").iterdir()) == []
 
 
-@pytest.mark.parametrize("why", [errno.ENOTSUP, errno.EXDEV])
+@pytest.mark.parametrize("why", [errno.ENOTSUP, errno.EXDEV, errno.EINVAL])
 def test_where_no_clone_can_be_made_the_file_is_copied(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, why: int
 ) -> None:
