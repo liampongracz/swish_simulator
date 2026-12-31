@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -190,6 +191,29 @@ def test_the_database_is_free_while_an_export_is_written_and_compared(
     assert not list(paths.db.glob("swish.snapshot.*"))
 
 
+def test_two_exports_of_one_day_can_be_written_at_once_by_one_program(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = database(home)
+    folder = paths.exports / "2026-11-16"
+    read = exports.table_states
+    others: list[exports.Export] = []
+
+    def while_another_is_made(connection: duckdb.DuckDBPyConnection) -> list[exports.TableState]:
+        monkeypatch.setattr(exports, "table_states", read)
+        with ThreadPoolExecutor(1) as pool:
+            others.append(pool.submit(export_schemas, paths, folder, NOW, "other").result(timeout=60))
+        return read(connection)
+
+    monkeypatch.setattr(exports, "table_states", while_another_is_made)
+
+    made = export_schemas(paths, folder, NOW, "0123abc")
+
+    assert [each.code_commit for each in others] == ["other"]
+    assert read_export(folder) == made
+    assert [each.name for each in paths.exports.iterdir()] == ["2026-11-16"]
+
+
 def test_an_export_that_fails_leaves_the_last_one_and_nothing_half_written(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -198,8 +222,10 @@ def test_an_export_that_fails_leaves_the_last_one_and_nothing_half_written(
     first = export_schemas(paths, folder, NOW)
     gone = subprocess.Popen([sys.executable, "-c", ""])
     gone.wait(timeout=30)
+    # The process ID comes before the export's own number. An older version of this code gave it none.
     (paths.exports / f".2026-11-09.{gone.pid}.tmp").mkdir()
-    being_written = paths.exports / f".2026-11-16.{os.getppid()}.tmp"
+    (paths.exports / f".2026-11-09.{gone.pid}.{os.getppid()}.tmp").mkdir()
+    being_written = paths.exports / f".2026-11-16.{os.getppid()}.{gone.pid}.tmp"
     being_written.mkdir()
 
     with monkeypatch.context() as patched:

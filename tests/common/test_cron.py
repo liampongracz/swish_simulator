@@ -177,8 +177,9 @@ def test_only_a_crontab_that_is_not_there_counts_as_empty(
     a_tool(tmp_path, monkeypatch, "crontab", 'echo "0 3 * * * backup"')
     assert READ_CRONTAB() == "0 3 * * * backup\n"
 
-    a_tool(tmp_path, monkeypatch, "crontab", 'echo "crontab: no crontab for someone" >&2; exit 1')
-    assert READ_CRONTAB() == ""
+    for said in ("crontab: no crontab for someone", "No crontab for someone"):
+        a_tool(tmp_path, monkeypatch, "crontab", f'echo "{said}" >&2; exit 1')
+        assert READ_CRONTAB() == ""
 
     a_tool(tmp_path, monkeypatch, "crontab", 'echo "crontab: Operation not permitted" >&2; exit 1')
     with pytest.raises(SwishError, match="could not be read: crontab: Operation not permitted"):

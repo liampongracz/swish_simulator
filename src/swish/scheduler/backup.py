@@ -368,14 +368,16 @@ def _only_in_icloud(place: Target, made: Export | None) -> int:
     """How many of the files a restore would read are only in iCloud and not on this Mac.
 
     An export with a file missing is passed over for an older one, so every export newer than the one
-    that was found is looked through too, and all of them when none was.
+    that was found is looked through too, and all of them when none was. One that was moved aside is
+    found only when the new one of its day isn't whole, so that day's new one is looked through as well.
     """
     exports = [each for each in place.exports.iterdir() if each.is_dir()] if place.exports.is_dir() else []
+    since = "" if made is None else made.folder.name.removesuffix(files.ASIDE)
     return sum(
         files.count_only_in_icloud(folder)
         for folder in (
             place.archive,
-            *(each for each in exports if made is None or each.name >= made.folder.name),
+            *(each for each in exports if each.name >= since),
             _held(place.features),
             _held(place.models),
         )

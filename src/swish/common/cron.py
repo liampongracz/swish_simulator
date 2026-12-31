@@ -117,7 +117,7 @@ def read_crontab() -> str | None:
     done = _run([tool, "-l"], _READ_SECONDS)
     if done.returncode == 0:
         return done.stdout
-    if "no crontab for" in done.stderr:
+    if "no crontab for" in done.stderr.lower():
         return ""
     raise SwishError(f"The crontab could not be read: {_said(done)}")
 

@@ -61,6 +61,11 @@ def cutoff_of(run: str, game_date: date, tip_at: datetime) -> datetime:
 
 def next_run(game_date: date, tip_at: datetime, now: datetime) -> tuple[str, datetime] | None:
     """The next of a game's scored runs whose moment hasn't come, with that moment. None once the
-    pre-tip run's has."""
+    pre-tip run's has.
+
+    Raises SwishError for a tip or a ``now`` without a time zone.
+    """
+    if now.tzinfo is None:
+        raise SwishError(f"The time {now} has no time zone, so the next run can't be told from it.")
     coming = [(run, cutoff_of(run, game_date, tip_at)) for run in RUNS]
-    return next(((run, cutoff) for run, cutoff in coming if cutoff > now), None)
+    return next(((run, cutoff) for run, cutoff in coming if _in_utc(cutoff) > _in_utc(now)), None)
