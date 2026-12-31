@@ -6,7 +6,7 @@ a parser reads one with ``read_content``.
 
 from swish.archive.check import CheckReport, check_files
 from swish.archive.companion import Companion, read_companion
-from swish.archive.errors import ArchiveError
+from swish.archive.errors import ArchiveError, PendingError
 from swish.archive.layout import game_label
 from swish.archive.manifest import SyncReport, load_pending, sync
 from swish.archive.reader import (
@@ -28,6 +28,7 @@ __all__ = [
     "ArchiveError",
     "CheckReport",
     "Companion",
+    "PendingError",
     "Pull",
     "Reply",
     "Saved",

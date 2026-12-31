@@ -11,7 +11,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
 
-from swish.archive.errors import ArchiveError
+from swish.archive.errors import ArchiveError, CompanionMissingError
 
 VERSION: Literal[1] = 1
 
@@ -90,8 +90,11 @@ class Companion(BaseModel):
 
 
 def read_companion(file: Path) -> Companion:
-    """Read one companion file. Raises ArchiveError, naming the file, if it can't be read."""
+    """Read one companion file. Raises ArchiveError, naming the file, if it can't be read, and
+    CompanionMissingError, which is one, if it isn't there."""
     try:
         return Companion.model_validate_json(file.read_bytes())
+    except FileNotFoundError as error:
+        raise CompanionMissingError(f"The companion file {file} can't be read: {error}") from error
     except (OSError, ValidationError) as error:
         raise ArchiveError(f"The companion file {file} can't be read: {error}") from error

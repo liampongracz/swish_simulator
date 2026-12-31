@@ -3,7 +3,10 @@
 import gzip
 import os
 import time
+from collections.abc import Iterator
 from pathlib import Path
+
+import pytest
 
 from swish.archive import Archive, Saved, check_files
 from tests.archive.helpers import game_pull, json_reply
@@ -68,3 +71,25 @@ def test_leftovers_are_noted_and_are_not_problems(home: Path) -> None:
     assert len(report.notes) == 2
     assert "has no companion file" in report.notes[0]
     assert "1 unfinished file(s) in _staging" in report.notes[1]
+
+
+def test_a_staged_file_that_goes_as_it_is_looked_at_is_no_matter(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = repo_paths(home)
+    three_files(home)
+    stale = paths.archive_staging / "killed.data"
+    stale.write_bytes(b"half")
+    long_ago = time.time() - 7200
+    os.utime(stale, (long_ago, long_ago))
+    listed = Path.iterdir
+
+    def with_one_just_gone(folder: Path) -> Iterator[Path]:
+        # What a collector saving at the same moment does: the file is listed, and then it is gone.
+        yield folder / "just-saved.data"
+        yield from listed(folder)
+
+    monkeypatch.setattr(Path, "iterdir", with_one_just_gone)
+    report = check_files(paths, sample=None)
+    assert report.problems == []
+    assert [note.split(",")[0] for note in report.notes] == ["1 unfinished file(s) in _staging"]

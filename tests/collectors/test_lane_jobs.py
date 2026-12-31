@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from swish.archive import queries
+from swish.archive import PendingError, queries
 from swish.cli import app
 from swish.collectors import cli, plans, pull_log
 from swish.collectors.fetcher import NoAnswerError
@@ -71,6 +71,26 @@ def test_a_timed_run_that_does_not_load_never_opens_the_database(
         "1 new file added to the list of archive files.\n289 pulls brought up to date in the pull log.\n"
     )
     assert manifest_rows(home) == before + 1
+
+
+def test_a_saved_file_that_cant_be_listed_fails_the_load_once_the_rest_is_loaded(
+    home: Path, friday: tuple[SavedResponses, FakeClock]
+) -> None:
+    paths = repo_paths(home)
+    before = manifest_rows(home)
+    run("timed", "--no-load")
+    damaged = paths.archive_pending / "000000000000.meta.json"
+    damaged.write_text("{ not json")
+
+    result = CliRunner().invoke(app, ["collect", "load-logs", "--changed"])
+    assert result.exit_code == 1
+    assert isinstance(result.exception, PendingError)
+    assert "000000000000.meta.json can't be read" in str(result.exception)
+    # The injury report has its row, and the pull log is up to date.
+    assert manifest_rows(home) == before + 1
+    assert result.output == (
+        "1 new file added to the list of archive files.\n289 pulls brought up to date in the pull log.\n"
+    )
 
 
 def test_the_changed_load_touches_only_the_days_whose_files_changed(

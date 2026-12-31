@@ -91,6 +91,10 @@ load_pending(runtime.paths)  # after a batch of saves, and never needed for a sa
 - **`save` never touches the database.** A pull that must happen at a set minute is saved even while
   another job holds the database. Each save leaves a link in `_pending`, and `load_pending` turns those into
   manifest rows in short visits.
+- **One bad entry keeps no other file waiting.** An entry `load_pending` can't read, or whose ID or path
+  another file's row has, stays in `_pending`. Every other file gets its row, and then `PendingError` names
+  the ones left. The react lane's `load_logs` job fails each minute until somebody looks, which sends an
+  alert, and what it loads is loaded all the same.
 - **A polled page passes `only_if_changed=True`.** When the content is the same as the last saved copy of
   the same request for the same date, `save` returns `Unchanged` and writes nothing.
 - **A response that fails the collector's check passes `rejected="the reason"`.** It is kept under
@@ -114,7 +118,8 @@ internal disk does.
 
 `ops.source_files` has one row for each archive file, and every parsed row points back to one through its
 file ID. The writer hands out the ID, from a counter kept in the archive, and writes it in the companion
-file. Everything in a manifest row except the parse status comes from the companion file, so
+file. The counter is flushed to the disk before the ID is used, so after a power cut it is never behind
+the files. Everything in a manifest row except the parse status comes from the companion file, so
 `swish archive sync` on an empty table rebuilds the manifest exactly, IDs included. A rebuilt row starts
 again as `pending`, which is right for a database that is being rebuilt.
 

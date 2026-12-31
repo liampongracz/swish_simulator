@@ -22,6 +22,7 @@ import gzip
 import hashlib
 import os
 import re
+import sys
 import time
 import uuid
 from collections.abc import Iterator, Mapping
@@ -119,9 +120,9 @@ def content_hash(content: bytes) -> str:
     return HASH_PREFIX + hashlib.sha256(content).hexdigest()
 
 
-def _write_whole(file: Path, data: bytes) -> None:
-    """Write a new read-only file and flush it to disk before returning."""
-    handle = os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, _READ_ONLY)
+def _write_whole(file: Path, data: bytes, mode: int = _READ_ONLY) -> None:
+    """Write a new file, read-only unless ``mode`` says otherwise, and flush it to disk before returning."""
+    handle = os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
     try:
         view = memoryview(data)
         while view:
@@ -131,12 +132,19 @@ def _write_whole(file: Path, data: bytes) -> None:
         os.close(handle)
 
 
-def _flush_folder(folder: Path) -> None:
-    """Flush a folder's list of names to disk. Not every file system allows it, and it is only a help."""
+def _flush_folder(folder: Path, *, drive_too: bool = False) -> None:
+    """Flush a folder's list of names to disk. Not every file system allows it, and it is only a help.
+
+    On a Mac this hands the data to the drive, which may still write it in an order of its own. With
+    ``drive_too`` the drive is asked to write down everything it was handed so far, so nothing written
+    after this can outlive what came before it. That takes some milliseconds more.
+    """
     with suppress(OSError):
         handle = os.open(folder, os.O_RDONLY)
         try:
             os.fsync(handle)
+            if drive_too and sys.platform == "darwin":
+                fcntl.fcntl(handle, fcntl.F_FULLFSYNC)
         finally:
             os.close(handle)
 
@@ -413,10 +421,16 @@ class Archive:
             return highest_file_id(self._paths) + 1
 
     def _write_next_file_id(self, value: int) -> None:
+        """Move the counter, and flush it to disk before the ID below it is used.
+
+        A companion is flushed as it is saved. Were the counter not, a Mac that lost power could come
+        back with a file that has an ID and a counter that hands the same ID out again.
+        """
         self._paths.archive_staging.mkdir(parents=True, exist_ok=True)
         staged = self._paths.archive_staging / f"{uuid.uuid4().hex}.counter"
-        staged.write_text(f"{value}\n")
+        _write_whole(staged, f"{value}\n".encode(), mode=0o644)
         staged.replace(self._paths.archive_file_id_file)
+        _flush_folder(self._root, drive_too=True)
 
 
 def newest_in_folder(pull: Pull, folder: Path, only_whole: bool = False) -> Companion | None:

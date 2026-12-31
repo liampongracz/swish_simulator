@@ -19,6 +19,13 @@ def insert_source_files(rows: int) -> str:
     return _INSERT_SOURCE_FILES.format(rows=", ".join([_ONE_ROW] * rows))
 
 
+# The rows that have one of these file IDs or one of these paths. Takes the two as lists.
+ROWS_LIKE = """
+    SELECT file_id, path FROM ops.source_files
+    WHERE file_id IN (SELECT unnest(?::BIGINT[])) OR path IN (SELECT unnest(?::VARCHAR[]))
+"""
+
+
 KNOWN_FILES = "SELECT file_id, path, content_hash FROM ops.source_files"
 
 COUNT_FILES = "SELECT count(*) FROM ops.source_files"

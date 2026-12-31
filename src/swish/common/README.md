@@ -45,7 +45,8 @@ Logging arrives with the first component that needs it.
   `config/collectors.toml`. A key without a place in a model stops the program, and so does a `.toml` file
   in `config/` without a field.
 - **Another environment's data is read through `paths.for_reading(environment)`.** It gives that
-  environment's paths, and refuses every write made through them.
+  environment's paths, and refuses every write made through them. Asking those paths for any environment
+  again gives paths for reading only.
 - **Code that needs the time takes a `Clock`.** It never calls `datetime.now` or `time.sleep` itself, so a
   test can plan any day and never waits.
 - **A key is a `Secret`.** Its value is never shown when settings are printed, logged or reported in an

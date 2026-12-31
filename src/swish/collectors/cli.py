@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Annotated
 
 import typer
 
-from swish.archive import Archive, load_pending
+from swish.archive import Archive, PendingError, load_pending
 from swish.collectors.errors import CollectorError
 from swish.collectors.fetcher import Fetcher, Job, Outcome, Result, Retry, Transport, WebTransport
 from swish.collectors.plans import PlannedPull
@@ -763,7 +763,10 @@ def _load_logs(runtime: Runtime, clock: Clock, days: list[date] | None = None) -
     from swish.collectors import pull_log
 
     try:
-        load_pending(runtime.paths)
+        try:
+            load_pending(runtime.paths)
+        except PendingError as error:
+            typer.echo(str(error))  # The pull log is loaded all the same.
         pull_log.load(runtime.paths, runtime.settings.collectors.daily, clock.now(), days)
     except SwishError as error:
         typer.echo(
@@ -1432,23 +1435,30 @@ def load_logs_command(
     """Bring the database's two logs up to date: the list of archive files and the pull log.
 
     The collectors write files, never the database, so this is what makes their work show up there.
-    Safe to run at any time. `swish collect daily` runs it when it finishes.
+    Safe to run at any time. `swish collect daily` runs it when it finishes. If a saved file can't be
+    listed, everything else is loaded first, and then the command fails and names it.
     """
     from swish.collectors import pull_log, queries
     from swish.db import visit
 
     runtime: Runtime = context.obj
-    files = load_pending(runtime.paths)
+    left_out: PendingError | None = None
+    try:
+        files = load_pending(runtime.paths)
+    except PendingError as error:
+        files, left_out = error.handled, error
     if changed:
         pulls = pull_log.load_changed(runtime.paths, runtime.settings.collectors.daily, new_clock().now())
         typer.echo(f"{_many(files, 'new file')} added to the list of archive files.")
         typer.echo(f"{_many(pulls, 'pull')} brought up to date in the pull log.")
-        return
-    pulls = pull_log.load(runtime.paths, runtime.settings.collectors.daily, new_clock().now())
-    typer.echo(f"{_many(files, 'new file')} added to the list of archive files.")
-    with visit(runtime.paths) as db:
-        counts = Counter(dict(db.execute(queries.COUNT_PULLS_BY_STATUS).fetchall()))
-    typer.echo(f"{_many(pulls, 'pull')} in the pull log: {_status_counts(counts) or 'none yet'}.")
+    else:
+        pulls = pull_log.load(runtime.paths, runtime.settings.collectors.daily, new_clock().now())
+        typer.echo(f"{_many(files, 'new file')} added to the list of archive files.")
+        with visit(runtime.paths) as db:
+            counts = Counter(dict(db.execute(queries.COUNT_PULLS_BY_STATUS).fetchall()))
+        typer.echo(f"{_many(pulls, 'pull')} in the pull log: {_status_counts(counts) or 'none yet'}.")
+    if left_out is not None:
+        raise left_out
 
 
 backfill_app = typer.Typer(help="Fetch what past seasons hold, long after the fact.", no_args_is_help=True)

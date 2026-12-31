@@ -17,7 +17,7 @@ from typing import Any
 
 from swish.archive import layout, queries
 from swish.archive.companion import Companion, read_companion
-from swish.archive.errors import ArchiveError
+from swish.archive.errors import ArchiveError, CompanionMissingError, PendingError
 from swish.archive.writer import Archive, companion_files
 from swish.common import Paths
 from swish.db import transaction, visit
@@ -73,11 +73,43 @@ def row_of(paths: Paths, companion: Companion) -> tuple[Any, ...]:
     )
 
 
-def _add(paths: Paths, companions: Sequence[Companion], record: Paths | None = None) -> None:
-    """Add rows to the database of ``paths``, for files in the archive of ``record``."""
-    values = [value for companion in companions for value in row_of(record or paths, companion)]
+def _add(paths: Paths, companions: Sequence[Companion], record: Paths | None = None) -> dict[int, str]:
+    """Add rows to the database of ``paths``, for files in the archive of ``record``.
+
+    A file that already has its row is left as it is. One whose ID or path belongs to another file's
+    row can't have one of its own. Returns what is wrong with each of those, by its place in
+    ``companions``, and adds the others.
+    """
+    record = record or paths
+    problems: dict[int, str] = {}
+    values: list[Any] = []
+    count = 0
     with visit(paths) as db, transaction(db):
-        db.execute(queries.insert_source_files(len(companions)), values)
+        places = [manifest_path(record, companion) for companion in companions]
+        rows = db.execute(queries.ROWS_LIKE, [[each.file_id for each in companions], places]).fetchall()
+        path_of = dict(rows)
+        id_of = {path: file_id for file_id, path in rows}
+        for index, (companion, path) in enumerate(zip(companions, places, strict=True)):
+            file_id = companion.file_id
+            if path_of.get(file_id) == path:
+                continue
+            if file_id in path_of:
+                problems[index] = (
+                    f"{companion.path}: has file ID {file_id}, which the manifest gives to "
+                    f"{path_of[file_id]}."
+                )
+            elif path in id_of:
+                problems[index] = (
+                    f"{companion.path}: has file ID {file_id}, and the manifest has that path under file "
+                    f"ID {id_of[path]}."
+                )
+            else:
+                path_of[file_id], id_of[path] = path, file_id
+                values.extend(row_of(record, companion))
+                count += 1
+        if count:
+            db.execute(queries.insert_source_files(count), values)
+    return problems
 
 
 def _pending(paths: Paths) -> list[Path]:
@@ -94,20 +126,40 @@ def _pending_file_id(entry: Path) -> int | None:
 def load_pending(paths: Paths, batch_rows: int = BATCH_ROWS) -> int:
     """Add a manifest row for each file saved since the last load. Returns how many were handled.
 
-    Safe to run at any time and as often as you like: a file that already has its row is left as it is.
-    In dev it does nothing: dev's own archive is a scratch space, and its manifest comes from the live
-    archive through ``sync``.
+    Safe to run at any time and as often as you like, and beside another load or a sync: a file that
+    already has its row is left as it is. In dev it does nothing: dev's own archive is a scratch space,
+    and its manifest comes from the live archive through ``sync``.
+
+    An entry that can't be read, or whose ID or path another file has, never keeps the others waiting.
+    It stays where it is, every other file gets its row, and then PendingError names it. So the job that
+    loads them fails until a person has looked, and nothing else waits for that.
     """
     if not paths.keeps_the_record:
         return 0
     handled = 0
+    problems: list[str] = []
     for entries in batched(_pending(paths), batch_rows):
-        _add(paths, [read_companion(entry) for entry in entries])
-        # The rows are in the database, so the entries have done their work.
+        found: list[tuple[Path, Companion]] = []
         for entry in entries:
+            try:
+                found.append((entry, read_companion(entry)))
+            except CompanionMissingError:
+                continue  # Another load or a sync gave the file its row since the entries were listed.
+            except ArchiveError as error:
+                problems.append(f"{error} `swish archive check` looks at the file it belongs to.")
+        if not found:
+            continue
+        refused = _add(paths, [companion for _, companion in found])
+        problems.extend(refused.values())
+        for index, (entry, _) in enumerate(found):
+            if index in refused:
+                continue
+            # The row is in the database, so the entry has done its work.
             with suppress(FileNotFoundError):
                 entry.unlink()
-        handled += len(entries)
+            handled += 1
+    if problems:
+        raise PendingError(handled, problems)
     return handled
 
 
@@ -169,10 +221,14 @@ def sync(paths: Paths, *, dry_run: bool = False, batch_rows: int = BATCH_ROWS) -
             "loads it again from the live archive."
         )
     counter_raised = False
+    refused = 0
     if not dry_run:
         to_add.sort(key=lambda companion: companion.file_id)
         for companions in batched(to_add, batch_rows):
-            _add(paths, companions, record)
+            # Rows another program added since the manifest was read above are compared too.
+            found = _add(paths, companions, record)
+            problems.extend(found.values())
+            refused += len(found)
         # Every file that was read now has its row, so its pending entry has no work left. An entry for
         # a file saved while this ran is left for the next load. The archive of record read from dev is
         # live's to look after, and is left as it is.
@@ -186,7 +242,7 @@ def sync(paths: Paths, *, dry_run: bool = False, batch_rows: int = BATCH_ROWS) -
     return SyncReport(
         on_disk=len(seen),
         in_manifest=len(known),
-        added=len(to_add),
+        added=len(to_add) - refused,
         missing=missing,
         problems=problems,
         counter_raised=counter_raised,
