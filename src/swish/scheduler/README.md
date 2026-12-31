@@ -37,7 +37,7 @@ J7): the morning, afternoon and pre-tip run of every game, and a news run when a
 | `health.py` | The daily health summary: one item each for pulls, the games loaded and held, the names waiting for a match, credits, lanes, the morning chain, the audit of the last week's game files, yesterday's runs, the week's fits, the drift of the last 30 days' results, backups and disk. Kept in a file and in `ops.health_checks`. |
 | `pulse.py` | The two signals to healthchecks.io: the morning chain's, and the game-day pulse with its pause after the last tip. |
 | `backup.py` | The daily copy of new archive files to the backup target, the weekly export with the seed files, the kept features and models and a bundle of the repository, and the restore that builds a home folder from the backup and compares it with the original. |
-| `tidy.py` | The weekly tidy step: deletes old job logs, exports, what-if runs, news runs and draft overrides, and compares a sample of archive files with their hashes. |
+| `tidy.py` | The weekly tidy step: deletes old job logs, exports, what-if runs, news runs and draft overrides, compares a sample of archive files with their hashes, and lists the archive files the database lacks. |
 | `deploy.py` | `swish deploy`: tests a commit in a test copy, rehearses its migrations, then holds, moves and migrates the live copy. |
 | `cli.py` | The scheduler's commands. |
 
@@ -170,8 +170,9 @@ the code:
   health summary's `backups` item carries the warning.
 - **The back up step comes before the check step,** which waits for it, so the summary gives the age of
   that morning's copy.
-- **A file iCloud Drive took off this Mac** leaves `.name.icloud` in its place up to macOS 13.
-  `swish.common.files` knows the name. The daily copy counts it as there, and a restore is refused.
+- **A file iCloud Drive took off this Mac** leaves `.name.icloud` in its place up to macOS 13, and its
+  own name with a mark on it later. `swish.common.files` knows both. The daily copy counts such a file
+  as there, and a restore is refused.
 - **Only the archive, the exports, the seed files, `features/`, `models/` and a bundle of the
   repository are copied.** A new folder under the data folder that can't be rebuilt needs a line in
   `backup.py` and in `docs/restoring.md`.
@@ -182,6 +183,9 @@ the code:
   overrides.** A game's three scored runs are always kept, and so is its newest run until it tips.
   Anything else it should delete is added to `tidy.tidy` with a setting under `[tidy]` for how long
   it is kept.
+- **The tidy step also runs the archive's `sync`** in live, which adds any saved file the database's list
+  lacks. A save killed between its last two steps leaves one, and no other job would find it. Files the
+  list has and the archive hasn't fail the step, like a file that no longer matches its hash.
 - `tests/scheduler/test_backup.py` restores a home folder from a backup and compares every table,
   and `tests/scheduler/test_weekly_jobs.py` holds the rules for a weekly job.
 

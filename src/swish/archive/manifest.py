@@ -8,7 +8,7 @@ all of them come from its companion file.
 """
 
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from itertools import batched
@@ -18,7 +18,7 @@ from typing import Any
 from swish.archive import layout, queries
 from swish.archive.companion import Companion, read_companion
 from swish.archive.errors import ArchiveError, CompanionMissingError, PendingError
-from swish.archive.writer import Archive, companion_files
+from swish.archive.writer import Archive, companion_files, pending_file_id
 from swish.common import Paths
 from swish.db import transaction, visit
 
@@ -39,6 +39,11 @@ class SyncReport:
     # Companion files that disagree with their place, with each other or with the manifest.
     problems: list[str] = field(default_factory=list)
     counter_raised: bool = False
+
+    @property
+    def wrong(self) -> list[str]:
+        """Everything a person should look at, a line for each."""
+        return [*self.problems, *(f"in the manifest, not in the archive: {path}" for path in self.missing)]
 
 
 def manifest_path(paths: Paths, companion: Companion) -> str:
@@ -117,15 +122,11 @@ def _add(paths: Paths, companions: Sequence[Companion], record: Paths | None = N
     return problems
 
 
-def _pending(paths: Paths) -> list[Path]:
+def pending_entries(paths: Paths) -> list[Path]:
+    """The links to the companions of files that wait for their row, in the order of their IDs."""
     if not paths.archive_pending.is_dir():
         return []
     return sorted(paths.archive_pending.glob(f"*{layout.COMPANION_SUFFIX}"))
-
-
-def _pending_file_id(entry: Path) -> int | None:
-    digits = entry.name.removesuffix(layout.COMPANION_SUFFIX)
-    return int(digits) if digits.isdigit() else None
 
 
 def load_pending(paths: Paths, batch_rows: int = BATCH_ROWS) -> int:
@@ -144,7 +145,7 @@ def load_pending(paths: Paths, batch_rows: int = BATCH_ROWS) -> int:
         return 0
     handled = 0
     problems: list[str] = []
-    for entries in batched(_pending(paths), batch_rows):
+    for entries in batched(pending_entries(paths), batch_rows):
         found: list[tuple[Path, Companion]] = []
         for entry in entries:
             try:
@@ -169,7 +170,13 @@ def load_pending(paths: Paths, batch_rows: int = BATCH_ROWS) -> int:
     return handled
 
 
-def sync(paths: Paths, *, dry_run: bool = False, batch_rows: int = BATCH_ROWS) -> SyncReport:
+def sync(
+    paths: Paths,
+    *,
+    dry_run: bool = False,
+    batch_rows: int = BATCH_ROWS,
+    read: Callable[[Path], Companion] = read_companion,
+) -> SyncReport:
     """Read every companion file of the archive of record and add the files the manifest lacks. No row
     is ever removed. A companion that can't be read is one of the problems, and the others still get
     their rows. The pending entry of a file that has its row is cleared. One of a file that can't be
@@ -178,6 +185,9 @@ def sync(paths: Paths, *, dry_run: bool = False, batch_rows: int = BATCH_ROWS) -
     With an empty ops.source_files this rebuilds the manifest. ``dry_run`` reports what would be added
     and changes nothing. In dev the files are read from the live archive, which is never written to,
     and the rows go into dev's database.
+
+    ``read`` reads one companion file. A caller that has just read them all, as ``check_files`` does, can
+    give both the same ``functools.cache(read_companion)``, so that each is read once.
     """
     record = paths.of_record()
     with visit(paths) as db:
@@ -195,7 +205,7 @@ def sync(paths: Paths, *, dry_run: bool = False, batch_rows: int = BATCH_ROWS) -
     for file in companion_files(record):
         here = file.relative_to(record.archive).as_posix()
         try:
-            companion = read_companion(file)
+            companion = read(file)
         except ArchiveError as error:
             unreadable[path_in_manifest(record, here.removesuffix(layout.COMPANION_SUFFIX))] = str(error)
             continue
@@ -252,8 +262,8 @@ def sync(paths: Paths, *, dry_run: bool = False, batch_rows: int = BATCH_ROWS) -
         # is live's to look after, and is left as it is.
         if record is paths:
             done = seen.keys() - refused
-            for entry in _pending(paths):
-                if _pending_file_id(entry) in done:
+            for entry in pending_entries(paths):
+                if pending_file_id(entry.name) in done:
                     with suppress(FileNotFoundError):
                         entry.unlink()
             # The manifest may know the ID of a file whose companion can't be read.

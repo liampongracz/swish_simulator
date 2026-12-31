@@ -100,6 +100,36 @@ def test_an_export_brought_into_a_new_database_matches_the_original(home: Path, 
     ]
 
 
+def test_values_and_tables_that_are_easily_lost_come_back_as_they_were(home: Path, tmp_path: Path) -> None:
+    """Lists, numbers that aren't numbers, and a table whose index is worked out from its columns."""
+    first, second = database(home), repo_paths(tmp_path / "second")
+    migrate(second)
+    load_seeds(second)
+    for paths in (first, second):
+        with visit(paths) as db, transaction(db):
+            db.execute(
+                "CREATE TABLE output.odd (id INTEGER, players BIGINT[], share DOUBLE, seen_at TIMESTAMPTZ, "
+                "word VARCHAR)"
+            )
+            db.execute("CREATE UNIQUE INDEX odd_words ON output.odd (id, (coalesce(word, '')))")
+    with visit(first) as db, transaction(db):
+        db.execute(
+            "INSERT INTO output.odd VALUES "
+            "(1, [9007199254740993, NULL], 'nan', '2026-11-01 05:30:00+00', NULL), "
+            "(1, [], '-inf', '2026-11-01 06:30:00+00', ''' ; \u00e9'), "
+            "(2, NULL, -0.0, NULL, 'x')"
+        )
+        rows = db.execute("SELECT * FROM output.odd ORDER BY ALL").fetchall()
+    made = export_schemas(first, first.exports / "2026-11-16", NOW)
+    assert differences(first, made) == []
+
+    for _ in range(2):  # The second time there are rows to replace, which the index already has.
+        import_schemas(second, made)
+        assert differences(second, made) == []
+        with visit(second) as db:
+            assert repr(db.execute("SELECT * FROM output.odd ORDER BY ALL").fetchall()) == repr(rows)
+
+
 def test_an_export_from_another_set_of_migrations_is_turned_down(home: Path, tmp_path: Path) -> None:
     folder = home / "data" / "test" / "exports" / "2026-11-16"
     export_schemas(database(home), folder, NOW, "0123abc")

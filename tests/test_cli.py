@@ -93,6 +93,14 @@ def test_help_for_a_command_works_when_the_setup_is_broken(monkeypatch: pytest.M
     assert "Usage" in result.output
 
 
+def test_help_asked_of_another_command_still_starts_this_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`swish live -- status --help` runs `status --help` in the live copy, and needs its own settings."""
+    monkeypatch.setattr(sys, "argv", ["swish", "probe", "--", "status", "--help"])
+    probe_app, started = app_with_probe()
+    result = CliRunner().invoke(probe_app, ["probe"])
+    assert result.exit_code == 0 and len(started) == 1
+
+
 # The database commands.
 
 
@@ -124,6 +132,17 @@ def test_the_db_commands_build_and_report_on_a_database(home: Path) -> None:
     assert "market.books" in seeded.output and "market.markets" in seeded.output
     # The list of known gaps, which the games collector reads from the same file.
     assert "ops.source_gaps" in seeded.output
+
+
+def test_db_export_writes_the_tables_that_cant_be_rebuilt(home: Path) -> None:
+    runner = CliRunner()
+    assert runner.invoke(app, ["doctor"]).exit_code == 0
+    assert runner.invoke(app, ["db", "migrate"]).exit_code == 0
+    exported = runner.invoke(app, ["db", "export"])
+    assert exported.exit_code == 0, exported.output
+    [folder] = (home / "data" / "test" / "exports").iterdir()
+    count = len(list(folder.glob("*.parquet")))
+    assert count > 0 and f"Exported {count} tables to {folder}." in exported.output
 
 
 def test_db_view_shows_a_copy_and_removes_it_when_closed(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:

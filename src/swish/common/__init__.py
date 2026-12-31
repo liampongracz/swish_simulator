@@ -13,7 +13,7 @@ from swish.common.heartbeat import LANE_SILENT_AFTER, Heartbeat, is_paused, read
 from swish.common.jobs import JobReport, collecting_report, report_run
 from swish.common.names import first_name_first
 from swish.common.odds import american_of
-from swish.common.paths import Paths, resolve_paths
+from swish.common.paths import Paths, is_within, resolve_paths
 from swish.common.programs import DEPLOY_VARIABLE, Program, held, is_running, running
 from swish.common.runtime import Runtime, start
 from swish.common.settings import (
@@ -111,6 +111,7 @@ __all__ = [
     "held",
     "is_paused",
     "is_running",
+    "is_within",
     "read_checkout",
     "read_heartbeat",
     "report_run",

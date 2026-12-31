@@ -564,8 +564,9 @@ def backup_restore(
 
 
 def tidy_command(context: typer.Context) -> None:
-    """Delete old job logs, old exports, old what-if and news runs and old draft overrides, and
-    compare a sample of archive files with their hashes. The Monday chain's tidy step."""
+    """Delete old job logs, old exports, old what-if and news runs and old draft overrides, compare a
+    sample of archive files with their hashes, and list the files the database lacks. The Monday
+    chain's tidy step."""
     runtime: Runtime = context.obj
     done = tidy.tidy(runtime, new_clock().now())
     typer.echo(
@@ -579,6 +580,12 @@ def tidy_command(context: typer.Context) -> None:
             "overrides."
         )
         words += f", {done.runs_deleted} runs and {done.drafts_deleted} drafts deleted"
+    if done.files_listed or done.unfinished_deleted:
+        typer.echo(
+            f"Added {done.files_listed:,} archive files to the database's list, which lacked them, and "
+            f"deleted {done.unfinished_deleted:,} unfinished files, left by saves that were stopped."
+        )
+        words += f", {done.files_listed} archive files listed"
     if done.problems:
         for problem in done.problems:
             typer.echo(problem, err=True)

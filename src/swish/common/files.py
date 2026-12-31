@@ -1,11 +1,37 @@
 """Copying a large file quickly, putting a whole new folder in place of an old one, how much room the disk
 has, and files iCloud Drive took off it."""
 
+import errno
 import os
 import shutil
 import subprocess
 import sys
+import uuid
 from pathlib import Path
+
+# What `cp` says where the file system can't make a clone. Anything else it says is a real failure.
+_NO_CLONES = tuple(os.strerror(code) for code in (errno.ENOTSUP, errno.EXDEV))
+
+
+def _cloned(source: Path, target: Path) -> bool:
+    """Clone one file. Returns False where a clone can't be made here, and raises OSError if it failed."""
+    command = ["cp", "-c"] if sys.platform == "darwin" else ["cp", "--reflink=auto"]
+    try:
+        done = subprocess.run(
+            [*command, "--", str(source), str(target)],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={**os.environ, "LC_ALL": "C"},
+        )
+    except OSError:
+        return False
+    if done.returncode == 0:
+        return True
+    if any(words in done.stderr for words in _NO_CLONES):
+        return False
+    said = done.stderr.strip() or f"cp ended with code {done.returncode}"
+    raise OSError(f"{source} can't be copied to {target}: {said}")
 
 
 def clone_file(source: Path, target: Path) -> None:
@@ -13,15 +39,18 @@ def clone_file(source: Path, target: Path) -> None:
 
     On the Mac's file system a clone takes moments and no extra space until the two files differ, however
     large the file is. Where a clone can't be made, such as across two disks, this is an ordinary copy.
-    The caller checks ``target`` with ``Paths.writable`` first.
+    A file already at ``target`` is replaced once the copy is whole, and stays if it fails. Raises OSError
+    if it does, as on a full disk. The caller checks ``target`` with ``Paths.writable`` first.
     """
-    command = ["cp", "-c"] if sys.platform == "darwin" else ["cp", "--reflink=auto"]
+    if target.is_dir():
+        raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(target))
+    staged = target.with_name(f"{target.name}.{uuid.uuid4().hex}.part")
     try:
-        done = subprocess.run([*command, str(source), str(target)], capture_output=True, check=False)
-    except OSError:
-        done = None
-    if done is None or done.returncode != 0:
-        shutil.copyfile(source, target)
+        if not _cloned(source, staged):
+            shutil.copyfile(source, staged)
+        staged.replace(target)
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 # What the name of a folder ends in while a new one takes its place.
@@ -55,6 +84,8 @@ def free_gb(folder: Path) -> float:
 
 
 _PLACEHOLDER = ".icloud"
+# The mark macOS puts on a file whose content isn't on the disk. Python's `stat` has no name for it.
+_DATALESS = 0x40000000
 
 
 def icloud_placeholder(file: Path) -> Path:
@@ -62,15 +93,38 @@ def icloud_placeholder(file: Path) -> Path:
 
     With "Optimize Mac Storage" on, macOS takes files that haven't been used off the disk. Up to macOS
     13 it leaves ``.name.icloud`` in place of ``name``. Later versions keep the name and the size, and
-    download the content when the file is read, so there no program has to know.
+    download the content when the file is read. ``is_dataless`` tells those apart.
     """
     return file.with_name(f".{file.name}{_PLACEHOLDER}")
 
 
-def count_icloud_placeholders(folder: Path) -> int:
+def is_dataless(found: os.stat_result) -> bool:
+    """Whether a file's content is only in iCloud, though its name and its size are here. That is how
+    macOS 14 and later take a file off the disk. Reading it downloads it, which needs the network."""
+    return bool(getattr(found, "st_flags", 0) & _DATALESS)
+
+
+def _only_in_icloud(entry: "os.DirEntry[str]") -> bool:
+    if entry.name.startswith(".") and entry.name.endswith(_PLACEHOLDER):
+        return True
+    try:
+        return is_dataless(entry.stat(follow_symlinks=False))
+    except FileNotFoundError:
+        return False
+
+
+def count_only_in_icloud(folder: Path) -> int:
     """How many files under ``folder`` are only in iCloud. None are in a folder that isn't there."""
-    return sum(
-        name.startswith(".") and name.endswith(_PLACEHOLDER)
-        for _, _, names in os.walk(folder)
-        for name in names
-    )
+    count = 0
+    waiting = [folder]
+    while waiting:
+        try:
+            with os.scandir(waiting.pop()) as entries:
+                for entry in entries:
+                    if entry.is_dir(follow_symlinks=False):
+                        waiting.append(Path(entry.path))
+                    else:
+                        count += _only_in_icloud(entry)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+    return count

@@ -18,8 +18,11 @@ from swish.db.connection import connect, transaction
 from swish.db.errors import MigrationError
 
 _FILE_NAME = re.compile(r"(\d{4})_[a-z0-9_]+\.sql")
+# What a statement can hold that isn't its own words: comments, text and quoted names.
+_NOT_WORDS = re.compile(r"""--[^\n]*|/\*.*?\*/|'(?:[^']|'')*'|"(?:[^"]|"")*\"""", re.DOTALL)
+# Looked for only where a statement begins, since a CASE ends with END too.
 _TRANSACTION_STATEMENT = re.compile(
-    r"^\s*(BEGIN|COMMIT|ROLLBACK|START\s+TRANSACTION)\b", re.IGNORECASE | re.MULTILINE
+    r"(?:^|;)\s*(BEGIN|COMMIT|END|ROLLBACK|ABORT|START\s+TRANSACTION)\b", re.IGNORECASE
 )
 
 
@@ -57,7 +60,7 @@ def read_migrations(folder: Path) -> list[Migration]:
         sql = content.decode("utf-8")
         if not sql.strip():
             raise MigrationError(f"{file} is empty.")
-        if _TRANSACTION_STATEMENT.search(sql):
+        if _TRANSACTION_STATEMENT.search(_NOT_WORDS.sub(" ", sql)):
             raise MigrationError(
                 f"{file} starts or ends a transaction. The runner already applies each file as one."
             )
@@ -105,6 +108,15 @@ def pending_migrations(migrations: list[Migration], applied: list[AppliedMigrati
                 f"(it was applied as {row.name}). An applied migration is never edited; "
                 "a correction is a new file."
             )
+    versions = [row.version for row in applied]
+    lacking = sorted(set(range(1, max(versions, default=0) + 1)) - set(versions))
+    if lacking:
+        names = ", ".join(on_disk[version].name for version in lacking)
+        raise MigrationError(
+            f"The database has had {applied[-1].name} applied and never {names}, which comes before it. "
+            "Migrations are applied in order, so its record of them is damaged. Restore the database from "
+            "a backup, or find out what happened to the record before anything else is applied."
+        )
     return [migration for migration in migrations if migration.version > len(applied)]
 
 

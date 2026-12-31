@@ -10,7 +10,7 @@ import os
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO
@@ -117,23 +117,36 @@ def _try_flock(handle: IO[str]) -> bool:
     return True
 
 
+def refuse_a_second_turn(lock_file: Path) -> None:
+    """Raise if this thread already has its turn at the lock file. Waiting for another would never end."""
+    if _owners.get(lock_file.resolve()) == threading.get_ident():
+        raise DatabaseError(
+            "The database is already open in this program. Finish one visit before starting another."
+        )
+
+
+def _write_note(handle: IO[str], text: str) -> None:
+    """Put a note in the lock file, in place of the last one. It only helps a program that waits, so a
+    disk without room for it stops nobody."""
+    with suppress(OSError):
+        os.ftruncate(handle.fileno(), 0)
+        os.write(handle.fileno(), text.encode("utf-8"))
+
+
 @contextmanager
 def take_turn(lock_file: Path, timeout: float | None = None) -> Iterator[Turn]:
     """Hold the lock file until the block ends. A second program or thread waits here.
 
-    The program that gets the lock writes in the file who it is. A program that has to wait reads
-    that first, so a long wait can name the program that caused it.
+    The program that gets the lock writes in the file who it is, and takes that out at the end. A program
+    that has to wait reads it first, so a long wait can name the program that caused it.
 
     With no ``timeout`` it waits for as long as it takes, which is what a job wants. A page someone is
     looking at gives the seconds it can wait, for another thread and another program together, and
     gets DatabaseBusyError once they have passed.
     """
+    refuse_a_second_turn(lock_file)
     key = lock_file.resolve()
     me = threading.get_ident()
-    if _owners.get(key) == me:
-        raise DatabaseError(
-            "The database is already open in this program. Finish one visit before starting another."
-        )
     with _registry:
         thread_lock = _thread_locks.setdefault(key, threading.Lock())
     turn = Turn()
@@ -153,14 +166,13 @@ def take_turn(lock_file: Path, timeout: float | None = None) -> Iterator[Turn]:
                     # the one to name.
                     raise DatabaseBusyError(time.monotonic() - started, _holder_note(lock_file))
             turn.waited = time.monotonic() - started
-            handle.truncate(0)
-            handle.write(f"{visit_log.this_visitor()} (process {os.getpid()})\n")
-            handle.flush()
+            _write_note(handle, f"{visit_log.this_visitor()} (process {os.getpid()})\n")
             _owners[key] = me
             try:
                 yield turn
             finally:
                 del _owners[key]
+                _write_note(handle, "")
                 fcntl.flock(handle, fcntl.LOCK_UN)
     finally:
         thread_lock.release()
@@ -183,6 +195,12 @@ def connect(paths: Paths, timeout: float | None = None) -> Iterator[duckdb.DuckD
         raise
 
 
+def record_turn(paths: Paths, turn: Turn, held: float, *, opening: float = 0.0, closing: float = 0.0) -> None:
+    """Write down a turn that waited long, or that then kept the others waiting."""
+    if held > SLOW_VISIT_SECONDS or turn.waited >= RECORD_WAIT_SECONDS:
+        visit_log.record(paths, turn.waited, held, turn.waited_for, opening=opening, closing=closing)
+
+
 @contextmanager
 def _opened(paths: Paths, file: Path, turn: Turn) -> Iterator[duckdb.DuckDBPyConnection]:
     """The file opened for the one whose turn it is, and closed at the end of the block."""
@@ -196,27 +214,38 @@ def _opened(paths: Paths, file: Path, turn: Turn) -> Iterator[duckdb.DuckDBPyCon
     opened = time.monotonic()
     try:
         connection = duckdb.connect(str(file), config=config())
-    except duckdb.IOException as error:
+    except duckdb.Error as error:
+        record_turn(paths, turn, time.monotonic() - opened)
+        if not isinstance(error, duckdb.IOException):
+            raise
         raise DatabaseError(
             f"The database at {file} can't be opened. Another program may have it open without going "
             "through swish, such as the DuckDB shell or a database viewer. Close it and try again. "
             f"To look at the database, use `swish db view`, which opens a copy. {error}"
         ) from error
     opening = time.monotonic() - opened
+    failed = False
     try:
         connection.execute(queries.SET_UTC)
         yield connection
+    except BaseException:
+        failed = True
+        raise
     finally:
         done = time.monotonic()
-        connection.close()
-        closed = time.monotonic()
-        held = closed - opened
-        if held > SLOW_VISIT_SECONDS:
-            _log.warning("A visit to the database at %s took %.1f seconds.", file, held)
-        if held > SLOW_VISIT_SECONDS or turn.waited >= RECORD_WAIT_SECONDS:
-            visit_log.record(
-                paths, turn.waited, held, turn.waited_for, opening=opening, closing=closed - done
-            )
+        try:
+            connection.close()
+        except duckdb.Error:
+            # What went wrong in the visit says more than that closing the file then failed as well.
+            if not failed:
+                raise
+            _log.exception("The database at %s could not be closed after an error.", file)
+        finally:
+            closed = time.monotonic()
+            held = closed - opened
+            if held > SLOW_VISIT_SECONDS:
+                _log.warning("A visit to the database at %s took %.1f seconds.", file, held)
+            record_turn(paths, turn, held, opening=opening, closing=closed - done)
 
 
 @contextmanager
@@ -226,6 +255,10 @@ def transaction(connection: duckdb.DuckDBPyConnection) -> Iterator[None]:
     try:
         yield
     except BaseException:
-        connection.rollback()
+        try:
+            connection.rollback()
+        except duckdb.Error:
+            # DuckDB has already given the transaction up. The error to raise is the one that caused it.
+            _log.debug("The transaction could not be rolled back.", exc_info=True)
         raise
     connection.commit()

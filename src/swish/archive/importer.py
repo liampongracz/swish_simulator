@@ -5,7 +5,9 @@ ID, and its companion is written again with that ID. Everything else in the comp
 apart from the pull ID, which pointed at dev's plans: it moves into ``imported_from`` with the dev file ID.
 
 - **Copy, never move.** The other archive is only read, through paths that refuse every write.
-- **Checked twice.** A file is compared with its hash before it is copied, and its copy after.
+- **Checked twice.** A file is compared with its hash before it is copied, and its copy is read back
+  before it is given its name. So a file with its name here is a good copy, and a run that comes after
+  one that was stopped needn't read it again.
 - **A record of every file.** ``_imports/from_<environment>.jsonl`` gets a line for each file, which
   pairs its ID there with its ID here. The line is written before the file is copied, so a run that is
   stopped is finished by the next one, with the same ID, and never makes a second copy.
@@ -28,7 +30,6 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from swish.archive import layout
 from swish.archive.companion import Companion, ImportedFrom, UtcTime, read_companion
 from swish.archive.errors import ArchiveError
-from swish.archive.reader import problem_with
 from swish.archive.writer import Archive, companion_files, content_hash
 from swish.common import Clock, Environment, Paths, files
 
@@ -140,13 +141,19 @@ def _append(record: Path, line: Line) -> None:
 
 def _same_here(target: Paths, companion: Companion) -> int | None:
     """The ID of a file this archive holds for the same request, in the same folder, with the same
-    content, or None."""
+    content, or None. The oldest, if there are several. Raises ArchiveError if there seems to be none and
+    a companion that may be its can't be read."""
     folder = (target.archive / companion.path).parent
     if not folder.is_dir():
         return None
     named = f"{companion.label or companion.endpoint}_*{layout.COMPANION_SUFFIX}"
-    for file in folder.glob(named):
-        here = read_companion(file)
+    unreadable: ArchiveError | None = None
+    for file in sorted(folder.glob(named)):
+        try:
+            here = read_companion(file)
+        except ArchiveError as error:
+            unreadable = unreadable or error
+            continue
         if (
             here.content_hash == companion.content_hash
             and here.params == companion.params
@@ -156,6 +163,8 @@ def _same_here(target: Paths, companion: Companion) -> int | None:
             and (target.archive / here.path).is_file()
         ):
             return here.file_id
+    if unreadable is not None:
+        raise unreadable
     return None
 
 
@@ -205,14 +214,18 @@ def survey(
     """Find what an import from ``source`` into ``target`` would copy. Nothing is written."""
     record = read_record(target.archive_import_record(source.environment))
     found = Survey(no_companion=_without_companion(source))
+    there = source.environment.value
+    seen: dict[int, str] = {}
     for file, companion, error in _companions(source):
         if companion is None:
             found.problems.append(f"Not copied: {error}")
             continue
+        here = file.relative_to(source.archive).as_posix()
+        moved = here != layout.companion_name(companion.path)
+        first = companion.path if moved else seen.setdefault(companion.file_id, companion.path)
         if not _chosen(companion, only_source, only_endpoint, only_season):
             continue
-        here = file.relative_to(source.archive).as_posix()
-        if here != layout.companion_name(companion.path):
+        if moved:
             found.problems.append(f"Not copied: {here} says its file is at {companion.path}. Was it moved?")
             continue
         data_file = source.archive / companion.path
@@ -220,18 +233,33 @@ def survey(
             found.problems.append(f"Not copied: {companion.path} is missing, though its companion is there.")
             continue
         line = record.get(companion.file_id)
-        if line is not None:
-            if line.path != companion.path or line.content_hash != companion.content_hash:
-                found.problems.append(
-                    f"Not copied: the record pairs {source.environment.value} file ID {companion.file_id} "
-                    f"with {line.path}, but that ID is now {companion.path}."
-                )
-            elif line.how == "same_as" or _whole(target, line):
-                found.imported += 1
-            else:
-                found.unfinished.append((companion, data_file, line))
+        recorded = line is not None and (line.path, line.content_hash) == (
+            companion.path,
+            companion.content_hash,
+        )
+        if first != companion.path and not recorded:
+            # The record pairs files by their IDs there, so it can hold only one of the two.
+            found.problems.append(
+                f"Not copied: {companion.path} has {there} file ID {companion.file_id}, which "
+                f"{first} has too."
+            )
             continue
-        same = _same_here(target, companion)
+        try:
+            if line is not None:
+                if not recorded:
+                    found.problems.append(
+                        f"Not copied: the record pairs {there} file ID {companion.file_id} with {line.path}, "
+                        f"but that ID is now {companion.path}."
+                    )
+                elif line.how == "same_as" or _whole(target, line):
+                    found.imported += 1
+                else:
+                    found.unfinished.append((companion, data_file, line))
+                continue
+            same = _same_here(target, companion)
+        except ArchiveError as error:
+            found.problems.append(f"Not copied: {companion.path}. {error}")
+            continue
         if same is not None:
             found.same.append((companion, same))
             continue
@@ -239,6 +267,12 @@ def survey(
             found.problems.append(
                 f"Not copied: {companion.path} is already here and is a different file. Both are left as "
                 "they are."
+            )
+            continue
+        if (target.archive / layout.companion_name(companion.path)).exists():
+            found.problems.append(
+                f"Not copied: {companion.path} has a companion here already, for a file that is missing. "
+                "Both are left as they are."
             )
             continue
         found.to_copy.append((companion, data_file))
@@ -255,11 +289,18 @@ def survey(
 
 
 def _whole(target: Paths, line: Line) -> bool:
-    """Whether the file a record line names is here with its companion, under the ID the line gives."""
+    """Whether the file a record line names is here with its companion, under the ID the line gives.
+    Raises ArchiveError if the companion is another file's or can't be read, so that this file can't be
+    finished."""
     companion_file = target.archive / layout.companion_name(line.path)
-    if not (target.archive / line.path).is_file() or not companion_file.is_file():
+    if not companion_file.is_file():
         return False
-    return read_companion(companion_file).file_id == line.to_id
+    file_id = read_companion(companion_file).file_id
+    if file_id != line.to_id:
+        raise ArchiveImportError(
+            f"The record gives it file ID {line.to_id} here, and its companion here has file ID {file_id}."
+        )
+    return (target.archive / line.path).is_file()
 
 
 def _as_here(companion: Companion, line: Line, source: Environment, commit: str | None) -> Companion:
@@ -356,7 +397,7 @@ def run(
                     f"{problem} An earlier run gave it file ID {line.to_id} and was stopped before it was "
                     "copied. Nothing was copied this time."
                 )
-            _place(archive, target, companion, stored, line, source.environment, commit)
+            archive.copy_in(_as_here(companion, line, source.environment, commit), stored)
             report.finished += 1
             track(line.to_id)
 
@@ -389,7 +430,7 @@ def run(
                 at=clock.now(),
             )
             _append(record, line)
-            _place(archive, target, companion, stored, line, source.environment, commit)
+            archive.copy_in(_as_here(companion, line, source.environment, commit), stored)
             report.copied += 1
             track(line.to_id)
         return report
@@ -404,25 +445,6 @@ def _problem(companion: Companion, stored: bytes) -> str | None:
     if len(content) != companion.content_bytes or content_hash(content) != companion.content_hash:
         return f"{companion.path}: the content no longer matches the hash in its companion."
     return None
-
-
-def _place(
-    archive: Archive,
-    target: Paths,
-    companion: Companion,
-    stored: bytes,
-    line: Line,
-    source: Environment,
-    commit: str | None,
-) -> None:
-    here = _as_here(companion, line, source, commit)
-    archive.copy_in(here, stored)
-    problem = problem_with(target, here)
-    if problem is not None:
-        raise ArchiveImportError(
-            f"The copy of {companion.path} doesn't match its hash: {problem} The import stopped. Nothing "
-            "was removed, and running it again carries on from here."
-        )
 
 
 @contextmanager

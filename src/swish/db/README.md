@@ -39,8 +39,10 @@ with visit(runtime.paths) as db:
   DuckDB lets one program hold the file, so every other program waits at the lock file until the visit
   ends. A visit over 5 seconds or a wait of a second or more is written down in `logs/<day>/database.jsonl`,
   with the program that was waited for, the lane's job and the function that opened it, and how much of
-  the time went on opening and closing the file. `swish status` shows the day's worst.
-- **One visit at a time in a program.** A visit opened inside another is refused. A second thread waits.
+  the time went on opening and closing the file. `swish status` shows the day's worst. A wait to copy the
+  database is written down with the others, and so is one that ended in a database that couldn't be opened.
+- **One visit at a time in a program.** A visit opened inside another is refused, and so is a copy of the
+  database asked for inside one, which would wait for ever. A second thread waits.
 - **A page can't wait for ever.** `visit(paths, timeout=5.0)` raises `DatabaseBusyError` if its turn
   hasn't come in that many seconds, naming the program that has the database. A job gives no timeout and
   waits its turn. A visit that gave up is written down with the long waits.
@@ -72,6 +74,9 @@ with read_copy(runtime.paths) as db:
   a deploy makes one after it migrates, and `swish db copy` makes one on demand.
 - **It is replaced whole.** A reader that has the old copy open keeps reading it. A program picks up the
   new copy once it has closed every reader it had, because DuckDB keeps one open file for each path.
+  Until then every reader in that program is given the old one. `copy_being_read(paths)` says which copy
+  that is and `newest_copy(paths)` which one is there now, which is how the UI never keeps an old copy's
+  answer as the new copy's.
 - **Reading the live system from dev.** `read_copy(paths.for_reading(Environment.LIVE))` opens the live
   working copy and writes nothing on that side. This is how a backtest in the working clone reads live
   history.

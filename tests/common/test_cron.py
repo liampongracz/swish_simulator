@@ -121,6 +121,25 @@ def test_the_wake_time_is_read_from_what_pmset_prints() -> None:
     assert cron.wake_command("05:55") == "sudo pmset repeat wakeorpoweron MTWRFSU 05:55:00"
 
 
+def test_a_wake_time_is_read_on_the_24_hour_clock_too() -> None:
+    for shown in ("5:55", "05:55", "05:55:00", "5:55 AM"):
+        schedule = f"Repeating power events:\n  wakepoweron at {shown} every day\n"
+        assert cron.wakes_at(schedule, "05:55"), shown
+        assert not cron.wakes_at(schedule, "17:55") and not cron.wakes_at(schedule, "05:05"), shown
+    evening = "Repeating power events:\n  wakepoweron at 17:55 every day\n"
+    assert cron.wakes_at(evening, "17:55") and not cron.wakes_at(evening, "07:55")
+    assert not cron.wakes_at("Repeating power events:\n  wakepoweron at 5:55PM every day\n", "05:55")
+
+
+def test_only_the_repeating_wakes_count() -> None:
+    line = "  wakepoweron at 5:55AM every day\n"
+    assert not cron.wakes_at(f"Repeating power events:\nScheduled power events:\n{line}", "05:55")
+    assert not cron.wakes_at(line, "05:55")
+    assert cron.wakes_at(
+        f"Scheduled power events:\n [0]  wake at 1\nRepeating power events:\n{line}", "05:55"
+    )
+
+
 def test_the_doctor_gives_the_command_that_sets_the_wake_time() -> None:
     assert check_wake("05:55", None) is None
 

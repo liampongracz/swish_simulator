@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from swish.archive import Archive, load_pending, sync
+from swish.archive import Archive, companion_files, load_pending, sync
 from swish.archive.errors import ArchiveError
 from swish.archive.manifest import forget_all
 from swish.cli import app
@@ -102,7 +102,7 @@ def test_a_dev_manifest_from_before_is_named_and_rebuilt(home: Path) -> None:
 def test_the_archive_commands_in_dev_look_at_live_unless_asked_for_scratch(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    both(home)
+    _live, dev = both(home)
     monkeypatch.setenv("SWISH_ENV", "dev")
     runner = CliRunner()
 
@@ -110,11 +110,18 @@ def test_the_archive_commands_in_dev_look_at_live_unless_asked_for_scratch(
     assert status.exit_code == 0, status.output
     assert "the archive of record, read from dev" in status.output
     assert "files        2 kept" in status.output
+    # How many of live's files wait is about live's database, and the rows are those of dev's.
+    assert "manifest     0 rows in this database. `swish archive sync` catches it up" in status.output
+    assert "waiting" not in status.output
 
-    scratch = runner.invoke(app, ["archive", "status", "--scratch"])
+    # A scratch archive has no manifest, so a job that has dev's database isn't waited for.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("swish.archive.cli.visit", None)
+        scratch = runner.invoke(app, ["archive", "status", "--scratch"])
     assert scratch.exit_code == 0, scratch.output
     assert "dev's scratch archive, which is never parsed" in scratch.output
     assert "files        1 kept" in scratch.output
+    assert "manifest     none: a scratch archive's files are never listed" in scratch.output
 
     listed = runner.invoke(app, ["archive", "ls"])
     assert "playbyplayv3" in listed.output and "gamerotation" not in listed.output
@@ -125,6 +132,13 @@ def test_the_archive_commands_in_dev_look_at_live_unless_asked_for_scratch(
     shown = runner.invoke(app, ["archive", "show", "1", "--meta"])
     assert shown.exit_code == 0, shown.output
     assert "data/live/archive" in shown.output
+
+    # A path to a file of dev's own isn't answered with the live file at the same place.
+    [own] = [file for file in companion_files(dev) if "gamerotation" in file.parts]
+    refused = runner.invoke(app, ["archive", "show", str(own)])
+    assert refused.exit_code == 1
+    assert "It is in dev's own, which `--scratch` looks in." in str(refused.exception)
+    assert runner.invoke(app, ["archive", "show", str(own), "--scratch"]).exit_code == 0
 
     checked = runner.invoke(app, ["archive", "check", "--all"])
     assert checked.exit_code == 0, checked.output

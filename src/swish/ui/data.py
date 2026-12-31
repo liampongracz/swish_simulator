@@ -19,7 +19,15 @@ from typing import Any
 import streamlit as st
 
 from swish.common import Environment, Paths, Runtime, SystemClock, read_checkout, resolve_paths, start
-from swish.db import DatabaseBusyError, DatabaseError, read_copy, visit
+from swish.db import (
+    DatabaseBusyError,
+    DatabaseError,
+    Version,
+    copy_being_read,
+    newest_copy,
+    read_copy,
+    visit,
+)
 
 # How long an answer from the live database is kept, in seconds.
 LIVE_SECONDS = 30
@@ -164,19 +172,39 @@ def change[T](paths: Paths, write: Callable[..., T], *args: Any, **how: Any) -> 
     return done
 
 
+class _AnotherCopyError(Exception):
+    """An answer that isn't from the copy it was asked of. Raised, because what is raised isn't kept."""
+
+    def __init__(self, answer: Answer[Any]) -> None:
+        super().__init__()
+        self.answer = answer
+
+
 @st.cache_data(max_entries=KEPT_ANSWERS, show_spinner=False)
-def _copied(name: str, copy: str, made: int, args: tuple[Any, ...], _paths: Paths, _ask: Any) -> Answer[Any]:
+def _copied(
+    name: str, copy: str, version: Version, args: tuple[Any, ...], _paths: Paths, _ask: Any
+) -> Answer[Any]:
     with read_copy(_paths) as db:
-        return Answer(_ask(db, *args), datetime.fromtimestamp(made / 1e9, UTC))
+        given = copy_being_read(_paths) or version
+        answer = Answer(_ask(db, *args), datetime.fromtimestamp(given[0] / 1e9, UTC))
+    if given != version:
+        raise _AnotherCopyError(answer)
+    return answer
 
 
 def history_query[T](paths: Paths, ask: Callable[..., T], *args: Any) -> Answer[T]:
     """Ask the working copy, or give the answer kept since it was last made. ``read_at`` is when the
-    copy was made. Where there is no copy yet, it asks the live database as ``live_query`` does."""
-    copy = paths.database_working_file
-    try:
-        made = copy.stat().st_mtime_ns
-    except FileNotFoundError:
+    copy was made. Where there is no copy yet, it asks the live database as ``live_query`` does.
+
+    While another page still reads an older copy, DuckDB gives this one that copy too. Its answer is
+    shown with the time that copy was made, and isn't kept as the new copy's.
+    """
+    version = newest_copy(paths)
+    if version is None:
         return live_query(paths, ask, *args)
-    answer: Answer[T] = _copied(_name(ask), str(copy), made, args, paths, ask)
+    answer: Answer[T]
+    try:
+        answer = _copied(_name(ask), str(paths.database_working_file), version, args, paths, ask)
+    except _AnotherCopyError as other:
+        answer = other.answer
     return answer

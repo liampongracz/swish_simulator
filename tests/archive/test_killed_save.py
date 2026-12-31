@@ -1,6 +1,7 @@
 """Step C2's first pass condition: a process killed in the middle of a pull leaves no partial file."""
 
 import gzip
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -13,6 +14,7 @@ from swish.archive import (
     load_pending,
     problem_with,
     read_companion,
+    sync,
 )
 from swish.archive.layout import COMPANION_SUFFIX
 from swish.common import Environment, Paths
@@ -50,7 +52,14 @@ def test_a_save_killed_at_any_step_leaves_no_partial_file(tmp_path: Path) -> Non
     # The save makes a few dozen calls, and the run was killed before each one of them in turn.
     assert survived > 20
 
+    # One empty database, copied to each home, because making one takes longer than all the rest.
+    template = Paths(environment=Environment.TEST, home=tmp_path / "template", checkout=REPO_ROOT)
+    for folder in template.data_folders:
+        folder.mkdir(parents=True, exist_ok=True)
+    migrate(template)
+
     left_without_companion = 0
+    left_off_the_list = 0
     for count in range(1, survived + 1):
         paths = Paths(environment=Environment.TEST, home=base / str(count), checkout=REPO_ROOT)
         companions = [read_companion(file) for file in companion_files(paths)]
@@ -79,13 +88,18 @@ def test_a_save_killed_at_any_step_leaves_no_partial_file(tmp_path: Path) -> Non
         assert isinstance(again, Saved)
         assert again.companion.file_id not in {companion.file_id for companion in companions}
         assert check_files(paths, sample=None).problems == []
-        if count % 10 == 0 or count == survived:
-            migrate(paths)
-            load_pending(paths)
-            with visit(paths) as db:
-                [(rows,)] = db.execute("SELECT count(*) FROM ops.source_files").fetchall()
-            assert rows == len(list(companion_files(paths)))
+        shutil.copyfile(template.database_file, paths.database_file)
+        load_pending(paths)
+        with visit(paths) as db:
+            [(rows,)] = db.execute("SELECT count(*) FROM ops.source_files").fetchall()
+        everything = len(list(companion_files(paths)))
+        left_off_the_list += everything - rows
+        # The weekly tidy step's sync finds whatever the loader wasn't told of.
+        found = sync(paths)
+        assert (found.added, found.wrong) == (everything - rows, []), f"killed at call {count}"
 
     # A kill between the two links leaves a whole file with no companion. That is one step of them all.
     # The manifest never sees such a file, and `swish archive check` reports it.
     assert left_without_companion == 1
+    # A kill between the companion's two links leaves a whole file the loader isn't told of: one step too.
+    assert left_off_the_list == 1

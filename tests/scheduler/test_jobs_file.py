@@ -113,6 +113,18 @@ def test_jobs_keep_the_order_of_the_file() -> None:
             {"b": minute("react", "b"), "a": daily("bulk", "06:00", "a", waits_for=["b"])},
             "a waits for b, which isn't a daily job",
         ),
+        (
+            {
+                "b": {**daily("bulk", "06:00", "b"), "catch_up": False},
+                "a": daily("bulk", "06:00", "a", waits_for=["b"]),
+            },
+            "a catches up on missed days and waits for b, which doesn't",
+        ),
+        (
+            {"a": daily("bulk", "06:00", "features", "update", "--stage", "3")},
+            "a is run with --stage 3, and runs.stage is 2",
+        ),
+        ({"a": minute("react", "a", "--stage=1")}, "a is run with --stage 1, and runs.stage is 2"),
         ({"Morning Chain": minute("react", "a")}, "String should match pattern"),
         ({"a": {**minute("react", "a"), "time_limit": 5}}, "Extra inputs are not permitted"),
     ],

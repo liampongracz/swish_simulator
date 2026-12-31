@@ -24,6 +24,14 @@ def test_the_morning_run_is_at_ten_eastern_or_an_hour_before_a_tip_earlier_than_
     assert all(cutoff_of(run, DAY, overseas) < overseas for run in RUNS)
 
 
+def test_a_game_that_tips_by_eleven_has_both_day_runs_at_one_moment() -> None:
+    """The design's own rule, an hour before the tip for each. The game still has its three runs."""
+    tip_at = datetime(2026, 1, 19, 10, 30, tzinfo=EASTERN)
+    assert cutoff_of(MORNING, DAY, tip_at) == cutoff_of(AFTERNOON, DAY, tip_at) == tip_at - timedelta(hours=1)
+    assert next_run(DAY, tip_at, tip_at - timedelta(hours=2)) == (MORNING, tip_at - timedelta(hours=1))
+    assert next_run(DAY, tip_at, tip_at - timedelta(hours=1)) == (PRE_TIP, tip_at - timedelta(minutes=15))
+
+
 def test_the_afternoon_run_is_at_five_or_an_hour_before_an_early_tip() -> None:
     assert cutoff_of(AFTERNOON, DAY, EVENING_TIP) == datetime(2026, 1, 19, 17, tzinfo=EASTERN)
     assert cutoff_of(AFTERNOON, DAY, MATINEE_TIP) == MATINEE_TIP - timedelta(hours=1)

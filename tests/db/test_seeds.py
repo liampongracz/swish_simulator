@@ -78,6 +78,33 @@ def test_one_bad_row_changes_no_table(home: Path) -> None:
     assert [code for _, code, _ in rows(paths, "ref.codes")] == ["out", "questionable"]
 
 
+def test_the_line_named_is_the_one_in_the_file(home: Path) -> None:
+    """A blank line and a value with a line break in it move the rows after them down the file."""
+    head = 'venue_id,name\n1,"Ball Arena,\nDenver"\n\n2,TD Garden\n'
+    paths = seeded(home, {"ref.venues.csv": head + "three,Chase Center\n"})
+    with pytest.raises(SeedError, match=r"ref\.venues\.csv, line 6: "):
+        load_seeds(paths)
+    (paths.seeds_dir / "ref.venues.csv").write_text(head + "3\n")
+    with pytest.raises(SeedError, match=r"ref\.venues\.csv, line 6: has 1 values for 2 columns"):
+        load_seeds(paths)
+    (paths.seeds_dir / "ref.venues.csv").write_text(head)
+    load_seeds(paths)
+    assert [row[:2] for row in rows(paths, "ref.venues")] == [(1, "Ball Arena,\nDenver"), (2, "TD Garden")]
+
+
+def test_rows_that_another_table_needs_name_the_file_that_would_replace_them(home: Path) -> None:
+    paths = seeded(home, {"ref.venues.csv": VENUES})
+    load_seeds(paths)
+    with visit(paths) as db:
+        db.execute("CREATE TABLE ref.games (venue_id INTEGER REFERENCES ref.venues (venue_id))")
+        db.execute("INSERT INTO ref.games VALUES (1)")
+    with pytest.raises(
+        SeedError, match=r"ref\.venues\.csv: the rows ref\.venues has now can't be replaced: "
+    ):
+        load_seeds(paths)
+    assert len(rows(paths, "ref.venues")) == 2
+
+
 def test_a_repeated_key_is_refused(home: Path) -> None:
     paths = seeded(home, {"ref.codes.csv": CODES + "injury_status,out,Out again\n"})
     with pytest.raises(SeedError, match="line 4"):

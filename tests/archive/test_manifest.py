@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
@@ -405,3 +406,20 @@ def test_sync_moves_the_counter_past_the_files(home: Path) -> None:
     assert sync(paths).counter_raised is True
     assert paths.archive_file_id_file.read_text() == "10\n"
     assert sync(paths).counter_raised is False
+
+
+def test_loads_and_a_sync_that_run_at_once_give_each_file_one_row(home: Path) -> None:
+    paths = repo_paths(home)
+    migrate(paths)
+    a_day_of_pulls(paths)
+    ids = sorted(read_companion(file).file_id for file in companion_files(paths))
+
+    with ThreadPoolExecutor(4) as pool:
+        loads = [pool.submit(load_pending, paths, 2) for _ in range(3)]
+        synced = pool.submit(sync, paths, batch_rows=2)
+        # None of them trips over an entry that another has finished with.
+        assert all(load.result() <= len(ids) for load in loads)
+        assert synced.result().wrong == []
+
+    assert [row[0] for row in rows(paths)] == ids
+    assert list(paths.archive_pending.iterdir()) == []

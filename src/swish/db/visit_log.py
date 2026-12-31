@@ -56,7 +56,7 @@ class VisitNote:
 # The lane's job this program is working on.
 _job: ContextVar[str | None] = ContextVar("swish_visit_job", default=None)
 # The modules a visit goes through on its way in and out, which aren't who asked for it.
-_DOOR = ("contextlib", "swish.db.connection", "swish.db.door", __name__)
+_DOOR = ("contextlib", "swish.db.connection", "swish.db.copies", "swish.db.door", __name__)
 
 
 @contextmanager

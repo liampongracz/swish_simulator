@@ -146,12 +146,19 @@ def read_wake_schedule() -> str | None:
 def wakes_at(schedule: str, wake_at: str) -> bool:
     """Whether a repeating wake at this time, every day, is in what ``pmset -g sched`` printed.
 
-    The line looks like ``wakepoweron at 5:55AM every day``.
+    The line looks like ``wakepoweron at 5:55AM every day``, below the heading ``Repeating power
+    events:``. A Mac set to the 24-hour clock may write ``5:55`` or ``05:55``.
     """
     hour, minute = (int(part) for part in wake_at.split(":"))
-    shown = f"{(hour - 1) % 12 + 1}:{minute:02d}{'AM' if hour < 12 else 'PM'}"
-    repeating = schedule.split("Repeating power events:", 1)[-1] if "Repeating" in schedule else ""
-    return any(
-        re.search(rf"\bwake\w* at {re.escape(shown)}\b", line) and "every day" in line
-        for line in repeating.splitlines()
+    by_twelve = f"{(hour - 1) % 12 + 1}:{minute:02d}\\s?{'AM' if hour < 12 else 'PM'}"
+    by_twenty_four = f"0?{hour}:{minute:02d}(?::00)?(?!\\s?[AP]M)"
+    wanted = re.compile(
+        rf"\bwake\w* at (?:{by_twelve}|{by_twenty_four})(?![\w:]).*\bevery day\b", re.IGNORECASE
     )
+    repeating = False
+    for line in schedule.splitlines():
+        if line.rstrip().endswith("events:"):
+            repeating = line.strip().startswith("Repeating")
+        elif repeating and wanted.search(line):
+            return True
+    return False

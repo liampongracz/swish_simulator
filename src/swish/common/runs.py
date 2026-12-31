@@ -39,6 +39,10 @@ def cutoff_of(run: str, game_date: date, tip_at: datetime) -> datetime:
     Each is 60 minutes before the tip if that is earlier: a game played overseas can tip before
     10:00 AM Eastern. The pre-tip run is 15 minutes before the tip.
 
+    A game that tips by 11:00 AM therefore has its morning and its afternoon run at one moment. Both are
+    made all the same, so that every game has its three scored runs, and what is kept by a cutoff is kept
+    by the run as well.
+
     Raises SwishError for a run there isn't, and for a tip without a time zone, which could be any of
     several moments.
     """

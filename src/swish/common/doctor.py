@@ -6,9 +6,9 @@ Once the settings file names a backup folder or the checks at healthchecks.io, i
 sends nothing, and never prints an address or a key.
 """
 
+import math
 import os
 import platform
-import shutil
 import stat
 import sys
 import tempfile
@@ -22,17 +22,22 @@ from swish.common import cron, files
 from swish.common.checkout import Checkout, read_checkout
 from swish.common.errors import SettingsError, StartupError, SwishError
 from swish.common.guard import check_start
-from swish.common.paths import DATA_FOLDERS, Paths, resolve_paths
+from swish.common.paths import DATA_FOLDERS, Paths, is_within, resolve_paths, user_home
 from swish.common.programs import DEPLOY_VARIABLE
-from swish.common.settings import EXAMPLE_FILE, LANES, HealthchecksSettings, load_settings
-
-# Below this much free disk, the scheduler will send an alert.
-MIN_FREE_GB = 20
+from swish.common.settings import (
+    EXAMPLE_FILE,
+    LANES,
+    AlertSettings,
+    HealthchecksSettings,
+    Settings,
+    load_settings,
+)
 
 # macOS can refuse cron access to these folders in the user's home.
 _NO_CRON_ACCESS = ("Desktop", "Documents", "Downloads")
 # A folder that a sync service uploads would be read while the database is being written.
-_SYNCED = ("Mobile Documents", "CloudStorage", "iCloud Drive", "Dropbox", "OneDrive", "Google Drive")
+# The names are in small letters, since a Mac takes any.
+_SYNCED = ("mobile documents", "cloudstorage", "icloud drive", "dropbox", "onedrive", "google drive")
 
 
 class Status(StrEnum):
@@ -90,17 +95,18 @@ def _python(paths: Paths) -> Check:
     )
 
 
-def check_location(home: Path, user_home: Path) -> Check:
-    """The rules for where the home folder may sit, from the Repository layout tab."""
+def check_location(home: Path, of_user: Path) -> Check:
+    """The rules for where the home folder may sit, from the Repository layout tab. ``of_user`` is the
+    user's own home directory."""
     resolved = home.resolve()
     for name in _NO_CRON_ACCESS:
-        if resolved.is_relative_to((user_home / name).resolve()):
+        if is_within(home, of_user / name):
             return Check(
                 Status.FAIL,
                 "location",
                 f"{_short(home)} is inside {name}, where macOS can refuse cron access.",
             )
-    synced = [part for part in resolved.parts if part in _SYNCED]
+    synced = [part for part in resolved.parts if part.casefold() in _SYNCED]
     if synced:
         return Check(
             Status.FAIL,
@@ -108,7 +114,7 @@ def check_location(home: Path, user_home: Path) -> Check:
             f"{_short(home)} is inside a synced folder ({synced[0]}), which can damage the database.",
         )
     try:
-        same_disk = _existing(resolved).stat().st_dev == user_home.stat().st_dev
+        same_disk = _existing(resolved).stat().st_dev == of_user.stat().st_dev
     except OSError:
         same_disk = True
     if not same_disk:
@@ -146,9 +152,19 @@ def _folders(paths: Paths) -> Check:
     return Check(Status.OK, "folders", where)
 
 
-def _settings(paths: Paths) -> list[Check]:
+def _settings(paths: Paths) -> tuple[list[Check], Settings | None]:
+    """What there is to say of the settings, and the settings themselves if they can be read."""
     checks: list[Check] = []
     file = paths.settings_file
+    folder = paths.settings_dir
+    if folder.is_dir() and stat.S_IMODE(folder.stat().st_mode) & 0o077:
+        checks.append(
+            Check(
+                Status.WARN,
+                "settings folder",
+                f"{_short(folder)} can be opened by other users. Run: chmod 700 {_short(folder)}",
+            )
+        )
     if file.is_file():
         if stat.S_IMODE(file.stat().st_mode) & 0o077:
             checks.append(
@@ -173,22 +189,21 @@ def _settings(paths: Paths) -> list[Check]:
         settings = load_settings(paths)
     except SettingsError as error:
         checks.extend(Check(Status.FAIL, "settings", problem) for problem in error.problems)
-        return checks
+        return checks, None
     checks.append(Check(Status.OK, "settings", "every setting is known and has a valid value"))
     unset = settings.local.unset()
     if file.is_file() and unset:
         checks.append(Check(Status.WARN, "keys", f"not set yet: {', '.join(unset)}"))
     elif file.is_file():
         checks.append(Check(Status.OK, "keys", "every key and address is set"))
-    return checks
+    return checks, settings
 
 
 def check_backup(paths: Paths, target: Path) -> Check:
     """Whether the backup folder the settings file names can be copied to."""
     root = target.expanduser()
     shown = _short(root)
-    resolved, home = root.resolve(), paths.home.resolve()
-    if resolved == home or resolved.is_relative_to(home):
+    if is_within(root, paths.home):
         return Check(
             Status.FAIL,
             "backup",
@@ -207,13 +222,17 @@ def check_backup(paths: Paths, target: Path) -> Check:
             pass
     except OSError as error:
         return Check(Status.FAIL, "backup", f"{shown} can't be written to: {error.strerror or error}")
-    # The layout inside the target is swish.scheduler.backup's, which can't be imported from here.
-    evicted = files.count_icloud_placeholders(root / paths.environment.value / "archive")
+    # The layout inside the target is swish.scheduler.backup's, which can't be imported from here. These
+    # are the folders a restore copies back.
+    evicted = sum(
+        files.count_only_in_icloud(root / paths.environment.value / name)
+        for name in ("archive", "exports", "features", "models")
+    )
     if evicted:
         return Check(
             Status.WARN,
             "backup",
-            f"{evicted:,} archive files in {shown} are only in iCloud, and a restore needs them on this "
+            f"{evicted:,} files in {shown} are only in iCloud, and a restore needs them on this "
             "Mac. In Finder, right-click the folder and choose Keep Downloaded.",
         )
     return Check(Status.OK, "backup", f"{shown} is there and can be written to")
@@ -264,12 +283,9 @@ def check_healthchecks(checks: HealthchecksSettings) -> Check:
     return Check(Status.OK, "healthchecks", "both checks have their address, and the API key is set")
 
 
-def _safeguards(paths: Paths, environ: Mapping[str, str]) -> list[Check]:
+def _safeguards(paths: Paths, settings: Settings, environ: Mapping[str, str]) -> list[Check]:
     """The backup folder and healthchecks.io, each once the settings file says anything of it."""
-    try:
-        local = load_settings(paths).local
-    except SwishError:
-        return []  # The settings check above has already said what is wrong.
+    local = settings.local
     checks = []
     if local.backup.target is not None:
         checks.append(check_backup(paths, local.backup.target))
@@ -284,11 +300,18 @@ def _safeguards(paths: Paths, environ: Mapping[str, str]) -> list[Check]:
     return checks
 
 
-def _disk(paths: Paths) -> Check:
-    free_gb = shutil.disk_usage(_existing(paths.home)).free / 1e9
-    if free_gb < MIN_FREE_GB:
-        return Check(Status.WARN, "disk", f"{free_gb:.0f} GB free, which is below {MIN_FREE_GB} GB")
-    return Check(Status.OK, "disk", f"{free_gb:.0f} GB free")
+def _disk(paths: Paths, alerts: AlertSettings) -> Check:
+    """Whether the disk has the room below which the scheduler sends an alert."""
+    least = alerts.min_free_gb
+    try:
+        free_gb = files.free_gb(_existing(paths.home))
+    except OSError as error:
+        return Check(Status.WARN, "disk", f"how much is free can't be read: {error.strerror or error}")
+    # Rounded down, so that a disk just short of the limit isn't shown as having that much.
+    shown = f"{math.floor(free_gb * 10) / 10:.1f} GB free"
+    if free_gb < least:
+        return Check(Status.WARN, "disk", f"{shown}, which is below {least} GB")
+    return Check(Status.OK, "disk", shown)
 
 
 def check_cron(paths: Paths, crontab: str | None) -> Check | None:
@@ -327,11 +350,7 @@ def check_wake(wake_at: str, schedule: str | None) -> Check | None:
     )
 
 
-def _laptop(paths: Paths) -> list[Check]:
-    try:
-        wake_at = load_settings(paths).jobs.laptop.wake_at
-    except SwishError:
-        return []  # The settings check above has already said what is wrong.
+def _laptop(paths: Paths, wake_at: str) -> list[Check]:
     checks: list[Check | None] = []
     try:
         checks.append(check_cron(paths, cron.read_crontab()))
@@ -360,8 +379,7 @@ def run_doctor(environ: Mapping[str, str] | None = None) -> list[Check]:
     except StartupError as error:
         checks.append(Check(Status.FAIL, "guard", str(error)))
         may_create = False
-    user_home = Path(environ["HOME"]) if environ.get("HOME") else Path.home()
-    location = check_location(paths.home, user_home)
+    location = check_location(paths.home, user_home(environ))
     checks.append(location)
     may_create = may_create and location.status is not Status.FAIL
 
@@ -369,8 +387,11 @@ def run_doctor(environ: Mapping[str, str] | None = None) -> list[Check]:
         checks.append(_folders(paths))
     else:
         checks.append(Check(Status.WARN, "folders", "not checked or created, because of the failure above"))
-    checks.extend(_settings(paths))
-    checks.extend(_safeguards(paths, environ))
-    checks.append(_disk(paths))
-    checks.extend(_laptop(paths))
+    said, settings = _settings(paths)
+    checks.extend(said)
+    if settings is not None:
+        checks.extend(_safeguards(paths, settings, environ))
+    checks.append(_disk(paths, settings.jobs.alerts if settings is not None else AlertSettings()))
+    if settings is not None:
+        checks.extend(_laptop(paths, settings.jobs.laptop.wake_at))
     return checks

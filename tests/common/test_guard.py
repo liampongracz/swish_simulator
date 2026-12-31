@@ -7,7 +7,7 @@ import pytest
 from swish.common import Environment, StartupError
 from swish.common.checkout import read_checkout
 from swish.common.guard import check_start
-from swish.common.paths import LIVE_COPY
+from swish.common.paths import LIVE_COPY, Paths
 from tests.helpers import git, make_paths
 
 
@@ -51,6 +51,34 @@ def test_live_refuses_to_start_from_the_working_clone(home: Path, live_copy: Pat
     paths = make_paths(home, Environment.LIVE)
     with pytest.raises(StartupError, match="runs only from the live copy"):
         check_start(paths, read_checkout(paths))
+
+
+def test_git_settings_and_hooks_dont_change_what_is_seen(
+    home: Path, live_copy: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Inside a hook git's own variables name another repository, and a person may hide untracked files."""
+    git(live_copy, "config", "status.showUntrackedFiles", "no")
+    (live_copy / "left_behind.py").write_text("x = 1\n")
+    other = tmp_path / "other"
+    git(tmp_path, "init", "--quiet", str(other))
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(other / ".git" / "index"))
+
+    checkout = read_checkout(make_paths(home, Environment.LIVE, LIVE_COPY))
+
+    assert checkout.commit is not None and checkout.on_main is True
+    assert checkout.changes == ("?? left_behind.py",)
+
+
+def test_the_live_copy_is_known_however_its_name_is_written(
+    home: Path, live_copy: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("swish.common.paths._ANY_CASE", True)
+    # The home folder as someone typed it, which the Mac's disk takes for the same one.
+    typed = Paths(Environment.LIVE, home.with_name(home.name.lower()), live_copy)
+    checkout = read_checkout(typed)
+    assert checkout.kind == "live copy" and checkout.is_clean
 
 
 def test_live_refuses_an_edited_file(home: Path, live_copy: Path) -> None:

@@ -30,6 +30,9 @@ class Seed:
     table: str
     columns: list[str]
     rows: list[list[str | None]]
+    # The line of the file each row begins on. A blank line is passed over, and a row whose text has a
+    # line break in it takes up several.
+    lines: list[int]
 
     @property
     def table_name(self) -> str:
@@ -43,21 +46,30 @@ def read_seed(file: Path) -> Seed:
         raise SeedError(
             f"{file} isn't named for a table. A seed file is named schema.table.csv, such as ref.venues.csv."
         )
+    read: list[tuple[int, list[str]]] = []
     with file.open(newline="", encoding="utf-8-sig") as handle:
-        lines = list(csv.reader(handle))
-    if not lines or not any(lines[0]):
+        reader = csv.reader(handle)
+        begins = 1
+        for line in reader:
+            read.append((begins, line))
+            begins = reader.line_num + 1
+    if not read or not any(read[0][1]):
         raise SeedError(f"{file} has no header line naming its columns.")
-    columns = lines[0]
+    columns = read[0][1]
     if len(set(columns)) != len(columns):
         raise SeedError(f"{file} names a column twice in its header.")
     rows: list[list[str | None]] = []
-    for number, line in enumerate(lines[1:], start=2):
+    lines: list[int] = []
+    for number, line in read[1:]:
         if not line:
             continue
         if len(line) != len(columns):
             raise SeedError(f"{file}, line {number}: has {len(line)} values for {len(columns)} columns.")
         rows.append([value if value != "" else None for value in line])
-    return Seed(file=file, schema=match.group(1), table=match.group(2), columns=columns, rows=rows)
+        lines.append(number)
+    return Seed(
+        file=file, schema=match.group(1), table=match.group(2), columns=columns, rows=rows, lines=lines
+    )
 
 
 def _load(connection: duckdb.DuckDBPyConnection, seed: Seed, *, row_by_row: bool) -> None:
@@ -69,13 +81,18 @@ def _load(connection: duckdb.DuckDBPyConnection, seed: Seed, *, row_by_row: bool
     unknown = [column for column in seed.columns if column not in table_columns]
     if unknown:
         raise SeedError(f"{seed.file}: {seed.table_name} has no column named {', '.join(unknown)}.")
-    connection.execute(queries.delete_all_rows(seed.schema, seed.table))
+    try:
+        connection.execute(queries.delete_all_rows(seed.schema, seed.table))
+    except duckdb.Error as error:
+        raise SeedError(
+            f"{seed.file}: the rows {seed.table_name} has now can't be replaced: {error}"
+        ) from error
     insert = queries.insert_row(seed.schema, seed.table, seed.columns)
     if not row_by_row:
         if seed.rows:
             connection.executemany(insert, seed.rows)
         return
-    for number, row in enumerate(seed.rows, start=2):
+    for number, row in zip(seed.lines, seed.rows, strict=True):
         try:
             connection.execute(insert, row)
         except duckdb.Error as error:

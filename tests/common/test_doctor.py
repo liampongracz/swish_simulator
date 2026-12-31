@@ -7,10 +7,10 @@ import pytest
 from typer.testing import CliRunner
 
 from swish.cli import app
-from swish.common import DEPLOY_VARIABLE
+from swish.common import DEPLOY_VARIABLE, Environment, files
 from swish.common.doctor import Check, Status, check_location, run_doctor
 from swish.common.paths import DATA_FOLDERS
-from tests.helpers import FAKE_KEY
+from tests.helpers import FAKE_KEY, REPO_ROOT, copy_component_settings, make_paths
 
 
 def by_name(checks: list[Check]) -> dict[str, Check]:
@@ -100,6 +100,49 @@ def test_an_unknown_setting_fails(home: Path) -> None:
     assert "unknown setting odds_api.kee" in checks["settings"].detail
 
 
+def test_a_settings_folder_others_can_open_is_a_warning(home: Path) -> None:
+    assert "settings folder" not in by_name(run_doctor(environ(home)))
+    (home / "settings").chmod(0o755)
+    check = by_name(run_doctor(environ(home)))["settings folder"]
+    assert check.status is Status.WARN and "Run: chmod 700 " in check.detail
+
+
+# The disk.
+
+
+@pytest.mark.parametrize(
+    ("free", "status", "detail"),
+    [
+        (250.0, Status.OK, "250.0 GB free"),
+        (20.0, Status.OK, "20.0 GB free"),
+        (19.97, Status.WARN, "19.9 GB free, which is below 20 GB"),
+    ],
+)
+def test_the_room_on_the_disk_is_held_to_the_limit_the_alerts_use(
+    home: Path, monkeypatch: pytest.MonkeyPatch, free: float, status: Status, detail: str
+) -> None:
+    monkeypatch.setattr(files, "free_gb", lambda folder: free)
+    check = by_name(run_doctor(environ(home)))["disk"]
+    assert (check.status, check.detail) == (status, detail)
+
+
+def test_the_disks_limit_is_the_one_in_the_jobs_file(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    text = (REPO_ROOT / "config" / "jobs.toml").read_text().replace("min_free_gb = 20", "min_free_gb = 300")
+    copy_component_settings(make_paths(home, Environment.DEV))
+    (home / "swish_sim" / "config" / "jobs.toml").write_text(text)
+    monkeypatch.setattr("swish.common.paths.find_checkout", lambda: home / "swish_sim")
+    assert by_name(run_doctor(environ(home)))["disk"].detail == "250.0 GB free, which is below 300 GB"
+
+
+def test_a_disk_that_cant_be_asked_is_a_warning(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def refused(folder: Path) -> float:
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(files, "free_gb", refused)
+    check = by_name(run_doctor(environ(home)))["disk"]
+    assert check.status is Status.WARN and "Input/output error" in check.detail
+
+
 # Where the home folder may sit.
 
 
@@ -116,6 +159,16 @@ def test_a_home_folder_in_a_synced_folder_fails(tmp_path: Path) -> None:
     user_home.mkdir()
     for synced in ["Library/Mobile Documents/com~apple~CloudDocs/NBA_SIM", "Dropbox/NBA_SIM"]:
         assert check_location(user_home / synced, user_home).status is Status.FAIL
+
+
+def test_where_the_home_folder_is_doesnt_depend_on_capital_letters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("swish.common.paths._ANY_CASE", True)
+    user_home = tmp_path / "liam"
+    user_home.mkdir()
+    for refused in ("desktop/NBA_SIM", "DROPBOX/NBA_SIM"):
+        assert check_location(user_home / refused, user_home).status is Status.FAIL
 
 
 def test_a_home_folder_in_projects_is_fine(tmp_path: Path) -> None:
@@ -237,8 +290,14 @@ def test_archive_files_that_are_only_in_icloud_are_a_warning(home: Path, target:
     (target / "dev" / "archive" / "2026-11-19" / ".one.json.gz.icloud").write_bytes(b"")
     check = backup_check(home, target)
     assert check.status is Status.WARN
-    assert check.detail.startswith(f"1 archive files in {target} are only in iCloud")
+    assert check.detail.startswith(f"1 files in {target} are only in iCloud")
     assert "Keep Downloaded" in check.detail
+
+    # A restore reads the other folders too.
+    for name in ("exports/2026-11-16", "features", "models"):
+        (target / "dev" / name).mkdir(parents=True)
+        (target / "dev" / name / ".two.icloud").write_bytes(b"")
+    assert backup_check(home, target).detail.startswith("4 files in ")
 
 
 def test_healthchecks_with_both_addresses_and_the_key_is_fine(home: Path) -> None:

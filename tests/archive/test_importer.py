@@ -11,14 +11,17 @@ from typer.testing import CliRunner
 
 from swish.archive import (
     Archive,
+    ArchiveError,
     Companion,
     Pull,
     Reply,
     Saved,
+    check_files,
     companion_files,
     problem_with,
     read_companion,
     read_content,
+    writer,
 )
 from swish.archive.importer import ArchiveImportError, read_record, run, survey
 from swish.archive.writer import highest_file_id
@@ -318,3 +321,154 @@ def test_the_command_runs_only_where_the_archive_of_record_is(
     refused = runner.invoke(app, ["archive", "import", "--from", "live"])
     assert refused.exit_code == 2
     assert "only the live copy writes it" in refused.output
+
+
+# What an import that was stopped, or an archive with something wrong in it, leaves for the next one.
+
+
+def rewrite(file: Path, companion: Companion) -> None:
+    file.chmod(0o644)
+    file.write_text(companion.to_json())
+
+
+def test_a_copy_that_reached_the_disk_damaged_never_gets_its_name(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock()
+    dev = dev_archive(home, clock)
+    live = live_archive(home, clock)
+    write = writer._write_whole
+
+    def damaged(file: Path, data: bytes, mode: int = 0o444) -> None:
+        write(file, data[:-1] if file.suffix == ".data" else data, mode)
+
+    monkeypatch.setattr(writer, "_write_whole", damaged)
+    with pytest.raises(ArchiveError, match="isn't the same once it is written to this disk"):
+        run(_reading(dev), live, clock)
+    monkeypatch.undo()
+    assert not [companion for companion in every(live) if companion.imported_from is not None]
+    assert list(live.archive_staging.iterdir()) == []
+
+    # The next run finds nothing in its way, and nothing is taken for copied that isn't.
+    again = run(_reading(dev), live, clock)
+    assert (again.finished, again.copied, again.survey.problems) == (1, 5, [])
+    assert check_files(live, sample=None).problems == []
+
+
+def test_a_full_disk_stops_an_import_and_the_next_finishes_it(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FakeClock()
+    dev = dev_archive(home, clock)
+    live = live_archive(home, clock)
+    write = os.write
+
+    def full(handle: int, data: bytes) -> int:
+        if len(data) > 100 and b'"from_id"' not in bytes(data):
+            raise OSError(28, "No space left on device")
+        return write(handle, data)
+
+    monkeypatch.setattr(os, "write", full)
+    with pytest.raises(OSError, match="No space left"):
+        run(_reading(dev), live, clock)
+    monkeypatch.undo()
+    assert list(live.archive_staging.iterdir()) == []
+    again = run(_reading(dev), live, clock)
+    assert again.finished + again.copied == 6 and check_files(live, sample=None).problems == []
+
+
+def test_a_companion_without_its_file_is_named_and_the_rest_are_copied(home: Path) -> None:
+    clock = FakeClock()
+    dev = dev_archive(home, clock)
+    live = live_archive(home, clock)
+    taken = next(c for c in every(dev) if c.endpoint == "playbyplayv3")
+    there = live.archive / f"{taken.path}.meta.json"
+    there.parent.mkdir(parents=True, exist_ok=True)
+    there.write_text(taken.model_copy(update={"file_id": 900}).to_json())
+
+    report = run(_reading(dev), live, clock)
+
+    assert report.copied == 5
+    [problem] = report.survey.problems
+    assert problem.startswith(f"Not copied: {taken.path} has a companion here already")
+    assert not (live.archive / taken.path).exists()
+    assert taken.file_id not in read_record(live.archive_import_record(Environment.DEV))
+
+
+def test_two_files_there_with_one_id_are_named_and_only_the_first_is_copied(home: Path) -> None:
+    clock = FakeClock()
+    dev = dev_archive(home, clock)
+    live = live_archive(home, clock)
+    first, second = (
+        next(file for file in companion_files(dev) if endpoint in file.parts)
+        for endpoint in ("gamerotation", "playbyplayv3")
+    )
+    one, other = read_companion(first), read_companion(second)
+    rewrite(second, other.model_copy(update={"file_id": one.file_id}))
+
+    report = run(_reading(dev), live, clock)
+
+    assert report.copied == 5
+    [problem] = report.survey.problems
+    assert problem == f"Not copied: {other.path} has dev file ID {one.file_id}, which {one.path} has too."
+    # The same after the first has been imported.
+    again = run(_reading(dev), live, clock)
+    assert (again.survey.imported, again.survey.problems) == (5, [problem])
+
+
+def test_a_companion_here_that_cant_be_read_doesnt_end_the_survey(home: Path) -> None:
+    clock = FakeClock()
+    dev = dev_archive(home, clock)
+    live = live_archive(home, clock)
+    run(_reading(dev), live, clock)
+    # One that was imported, and one in a folder where a new file might already be.
+    imported = next(file for file in companion_files(live) if "playbyplayv3" in file.parts)
+    imported.chmod(0o644)
+    imported.write_text("{ not json")
+    beside = next(file for file in companion_files(live) if "gamerotation" in file.parts)
+    beside.chmod(0o644)
+    beside.write_text("{ not json")
+    clock.advance(60)
+    Archive(dev, clock).save(game_pull("gamerotation"), json_reply({"another": "pull"}))
+
+    found = survey(_reading(dev), live)
+
+    assert found.imported == 4 and not found.to_copy
+    assert len(found.problems) == 3
+    assert all(each.startswith("Not copied: ") and "can't be read" in each for each in found.problems)
+
+
+def test_a_file_under_another_id_than_the_record_gives_is_named(home: Path) -> None:
+    clock = FakeClock()
+    dev = dev_archive(home, clock)
+    live = live_archive(home, clock)
+    run(_reading(dev), live, clock)
+    changed = next(file for file in companion_files(live) if "playbyplayv3" in file.parts)
+    here = read_companion(changed)
+    rewrite(changed, here.model_copy(update={"file_id": 900}))
+    [problem] = survey(_reading(dev), live).problems
+    assert (
+        f"The record gives it file ID {here.file_id} here, and its companion here has file ID 900" in problem
+    )
+
+
+def test_an_import_run_again_lists_the_files_a_stopped_one_left_off_the_manifest(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = CliRunner()
+    assert runner.invoke(app, ["doctor"]).exit_code == 0
+    assert runner.invoke(app, ["db", "migrate"]).exit_code == 0
+    clock = FakeClock()
+    dev = dev_archive(home, clock)
+    here = repo_paths(home)
+    monkeypatch.setattr("swish.archive.cli.new_clock", lambda: clock)
+    # Killed once every file was copied: five wait for their rows, and one was never put in the queue.
+    run(_reading(dev), here, clock)
+    next(here.archive_pending.iterdir()).unlink()
+
+    again = runner.invoke(app, ["archive", "import", "--from", "dev"])
+
+    assert again.exit_code == 0, again.output
+    assert "Nothing to copy." in again.output and "Added 6 files to the manifest." in again.output
+    assert list(here.archive_pending.iterdir()) == []
+    assert "to the manifest" not in runner.invoke(app, ["archive", "import", "--from", "dev"]).output

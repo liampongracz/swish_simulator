@@ -39,13 +39,13 @@ REJECTED = "_rejected"
 STORED_AS_RECEIVED = frozenset({"pdf", "png", "jpg", "jpeg", "gz", "zip"})
 
 _FOLDER = re.compile(r"[a-z][a-z0-9_]{0,59}")
-_SEASON = re.compile(r"(\d{4})-(\d{2})")
+_SEASON = re.compile(r"([0-9]{4})-([0-9]{2})")
 _LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 _EXTENSION = re.compile(r"[a-z0-9]{1,8}")
 _TRICODE = re.compile(r"[A-Z]{2,4}")
 _GAME_ID = re.compile(r"[0-9]{10}")
 _STAMP = "%Y%m%dT%H%M%SZ"
-_STAMPED = re.compile(r".*_(\d{8}T\d{6}Z)(?:-\d+)?\.")
+_STAMPED = re.compile(r".*_([0-9]{8}T[0-9]{6}Z)(?:-[0-9]+)?\.")
 
 
 @dataclass(frozen=True)
@@ -137,7 +137,9 @@ def place(
     )
     if rejected:
         folder = PurePosixPath(REJECTED) / folder
-    stem = f"{check_label(label) if label else endpoint}_{fetched_at.astimezone(UTC).strftime(_STAMP)}"
+    stem = (
+        f"{endpoint if label is None else check_label(label)}_{fetched_at.astimezone(UTC).strftime(_STAMP)}"
+    )
     check_extension(extension)
     return Place(
         folder=folder, stem=stem, suffix=f".{extension}.gz" if is_compressed(extension) else f".{extension}"

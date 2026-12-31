@@ -198,6 +198,8 @@ def test_stage_2_keeps_what_it_was_signed_off_with(home: Path) -> None:
 
     third_blend, second_blend = settings.pricer.blend, settings.pricer.at_stage(2).blend
     assert settings.pricer.at_stage(3) == settings.pricer and set(second_blend) == set(third_blend)
+    # Stage 1 never had weights of its own. Its runs were priced with these.
+    assert settings.pricer.at_stage(1).blend == second_blend
     assert (second_blend["player_points"], second_blend["player_steals"]) == (0.16, 0.30)
     assert (third_blend["player_points"], third_blend["player_steals"]) == (0.13, 0.34)
 
