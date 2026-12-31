@@ -495,9 +495,11 @@ class Paths:
         """Another environment's paths, to read its data. Nothing can be written through them.
 
         Development reads the live archive this way, and the deploy command reads the live database
-        to rehearse a migration on a copy.
+        to rehearse a migration on a copy. Paths that are for reading only stay so, whichever
+        environment is asked for: no second call gives back the right to write.
         """
-        return replace(self, environment=environment, read_only=environment is not self.environment)
+        read_only = self.read_only or environment is not self.environment
+        return replace(self, environment=environment, read_only=read_only)
 
 
 def find_checkout() -> Path:

@@ -3,6 +3,7 @@
 import os
 import random
 import time
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -73,7 +74,11 @@ def check_files(paths: Paths, sample: int | None = 200, seed: int | None = None)
 
     if paths.archive_staging.is_dir():
         cutoff = time.time() - STALE_STAGING_SECONDS
-        stale = sum(1 for file in paths.archive_staging.iterdir() if file.stat().st_mtime < cutoff)
+        stale = 0
+        for file in paths.archive_staging.iterdir():
+            # The collectors save every minute, so a file listed here can be gone a moment later.
+            with suppress(FileNotFoundError):
+                stale += file.stat().st_mtime < cutoff
         if stale:
             notes.append(
                 f"{stale} unfinished file(s) in {paths.archive_staging.name}, left by a program that was "

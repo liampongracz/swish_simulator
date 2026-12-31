@@ -122,6 +122,21 @@ def test_another_environments_paths_are_for_reading_only(home: Path) -> None:
     assert dev.for_reading(Environment.DEV).writable(dev.database_file) == dev.database_file
 
 
+def test_paths_for_reading_never_become_writable_by_asking_again(home: Path) -> None:
+    dev = make_paths(home, Environment.DEV)
+    live = make_paths(home, Environment.LIVE)
+    for reading in [
+        dev.for_reading(Environment.LIVE).for_reading(Environment.LIVE),
+        dev.of_record().for_reading(Environment.LIVE),
+        dev.for_reading(Environment.LIVE).for_reading(Environment.DEV),
+        dev.for_reading(Environment.DEV).for_reading(Environment.LIVE).of_record(),
+        live.for_reading(Environment.DEV).for_reading(Environment.DEV),
+    ]:
+        for target in [reading.database_file, live.database_file, dev.database_file]:
+            with pytest.raises(WrongEnvironmentError, match="nothing may be written through them"):
+                reading.writable(target)
+
+
 def test_a_feature_file_is_named_for_its_feature_set_game_cutoff_and_stage(home: Path) -> None:
     paths = make_paths(home, Environment.DEV)
     cutoff = datetime(2026, 1, 20, 17, tzinfo=timezone(timedelta(hours=-5)))

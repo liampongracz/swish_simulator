@@ -230,6 +230,61 @@ def test_file_ids_carry_on_from_the_files_when_the_counter_is_lost(home: Path) -
     assert highest_file_id(paths) == 5
 
 
+def test_the_counter_is_on_the_disk_before_its_file_id_is_used(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = repo_paths(home)
+    archive = Archive(paths, FakeClock())
+    archive.save(game_pull("playbyplayv3"), json_reply())
+    steps: list[str] = []
+    fsync, replace = os.fsync, os.replace
+
+    def flushed(handle: int) -> None:
+        there = os.fstat(handle)
+        if stat.S_ISDIR(there.st_mode):
+            steps.append("flush the folder" if there.st_ino == paths.archive.stat().st_ino else "elsewhere")
+        else:
+            steps.append("flush a file")
+        fsync(handle)
+
+    def replaced(source: Path, target: Path) -> None:
+        steps.append(f"put {target.name} in place")
+        replace(source, target)
+
+    monkeypatch.setattr(os, "fsync", flushed)
+    monkeypatch.setattr(os, "replace", replaced)
+    assert archive.take_file_id() == 2
+    # A counter that came back from a power cut behind its files would hand out the same ID twice.
+    assert steps == ["flush a file", "put _next_file_id in place", "flush the folder"]
+    assert paths.archive_file_id_file.read_text() == "3\n"
+    assert os.access(paths.archive_file_id_file, os.W_OK)
+    assert list(paths.archive_staging.iterdir()) == []
+
+
+def test_a_full_disk_leaves_nothing_of_the_counter_behind(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = repo_paths(home)
+    archive = Archive(paths, FakeClock())
+    archive.save(game_pull(), json_reply())
+
+    def full(*_: object) -> int:
+        raise OSError(28, "No space left on device")
+
+    for step in ("write", "fsync", "replace"):
+        with monkeypatch.context() as patch, pytest.raises(OSError, match="No space left"):
+            patch.setattr(os, step, full)
+            archive.take_file_id()
+        assert list(paths.archive_staging.iterdir()) == [], step
+    # The note on the layout is staged the same way.
+    paths.archive_readme.unlink()
+    with monkeypatch.context() as patch, pytest.raises(OSError, match="No space left"):
+        patch.setattr(os, "write", full)
+        archive.save(game_pull("gamerotation"), json_reply())
+    assert list(paths.archive_staging.iterdir()) == []
+    assert archive.take_file_id() == 2
+
+
 def test_a_counter_behind_the_files_can_be_moved_past_them(home: Path) -> None:
     paths = repo_paths(home)
     archive = Archive(paths, FakeClock())
