@@ -389,10 +389,12 @@ class Archive:
         if readme.exists():
             return
         staged = self._paths.archive_staging / f"{uuid.uuid4().hex}.readme"
-        _write_whole(staged, README_TEXT.encode("utf-8"))
-        with suppress(FileExistsError):
-            os.link(staged, readme)
-        staged.unlink()
+        try:
+            _write_whole(staged, README_TEXT.encode("utf-8"))
+            with suppress(FileExistsError):
+                os.link(staged, readme)
+        finally:
+            staged.unlink(missing_ok=True)
 
     # File IDs. They are handed out here and written into the companion files, never by the database,
     # so a manifest rebuilt from the companion files gives every file the ID it had before.
@@ -428,8 +430,11 @@ class Archive:
         """
         self._paths.archive_staging.mkdir(parents=True, exist_ok=True)
         staged = self._paths.archive_staging / f"{uuid.uuid4().hex}.counter"
-        _write_whole(staged, f"{value}\n".encode(), mode=0o644)
-        staged.replace(self._paths.archive_file_id_file)
+        try:
+            _write_whole(staged, f"{value}\n".encode(), mode=0o644)
+            staged.replace(self._paths.archive_file_id_file)
+        finally:
+            staged.unlink(missing_ok=True)
         _flush_folder(self._root, drive_too=True)
 
 

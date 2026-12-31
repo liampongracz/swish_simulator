@@ -261,6 +261,30 @@ def test_the_counter_is_on_the_disk_before_its_file_id_is_used(
     assert list(paths.archive_staging.iterdir()) == []
 
 
+def test_a_full_disk_leaves_nothing_of_the_counter_behind(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = repo_paths(home)
+    archive = Archive(paths, FakeClock())
+    archive.save(game_pull(), json_reply())
+
+    def full(*_: object) -> int:
+        raise OSError(28, "No space left on device")
+
+    for step in ("write", "fsync", "replace"):
+        with monkeypatch.context() as patch, pytest.raises(OSError, match="No space left"):
+            patch.setattr(os, step, full)
+            archive.take_file_id()
+        assert list(paths.archive_staging.iterdir()) == [], step
+    # The note on the layout is staged the same way.
+    paths.archive_readme.unlink()
+    with monkeypatch.context() as patch, pytest.raises(OSError, match="No space left"):
+        patch.setattr(os, "write", full)
+        archive.save(game_pull("gamerotation"), json_reply())
+    assert list(paths.archive_staging.iterdir()) == []
+    assert archive.take_file_id() == 2
+
+
 def test_a_counter_behind_the_files_can_be_moved_past_them(home: Path) -> None:
     paths = repo_paths(home)
     archive = Archive(paths, FakeClock())

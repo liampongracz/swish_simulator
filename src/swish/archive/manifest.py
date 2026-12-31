@@ -77,8 +77,8 @@ def _add(paths: Paths, companions: Sequence[Companion], record: Paths | None = N
     """Add rows to the database of ``paths``, for files in the archive of ``record``.
 
     A file that already has its row is left as it is. One whose ID or path belongs to another file's
-    row can't have one of its own. Returns what is wrong with each of those, by its place in
-    ``companions``, and adds the others.
+    row can't have one of its own, and nor can one whose row was written for other content. Returns what
+    is wrong with each of those, by its place in ``companions``, and adds the others.
     """
     record = record or paths
     problems: dict[int, str] = {}
@@ -87,16 +87,21 @@ def _add(paths: Paths, companions: Sequence[Companion], record: Paths | None = N
     with visit(paths) as db, transaction(db):
         places = [manifest_path(record, companion) for companion in companions]
         rows = db.execute(queries.ROWS_LIKE, [[each.file_id for each in companions], places]).fetchall()
-        path_of = dict(rows)
-        id_of = {path: file_id for file_id, path in rows}
+        row_with = {file_id: (path, digest) for file_id, path, digest in rows}
+        id_of = {path: file_id for file_id, path, _ in rows}
         for index, (companion, path) in enumerate(zip(companions, places, strict=True)):
             file_id = companion.file_id
-            if path_of.get(file_id) == path:
+            row = row_with.get(file_id)
+            if row == (path, companion.content_hash):
                 continue
-            if file_id in path_of:
+            if row is not None and row[0] == path:
                 problems[index] = (
-                    f"{companion.path}: has file ID {file_id}, which the manifest gives to "
-                    f"{path_of[file_id]}."
+                    f"{companion.path}: the manifest has file ID {file_id} at that path, with a different "
+                    "hash."
+                )
+            elif row is not None:
+                problems[index] = (
+                    f"{companion.path}: has file ID {file_id}, which the manifest gives to {row[0]}."
                 )
             elif path in id_of:
                 problems[index] = (
@@ -104,7 +109,7 @@ def _add(paths: Paths, companions: Sequence[Companion], record: Paths | None = N
                     f"ID {id_of[path]}."
                 )
             else:
-                path_of[file_id], id_of[path] = path, file_id
+                row_with[file_id], id_of[path] = (path, companion.content_hash), file_id
                 values.extend(row_of(record, companion))
                 count += 1
         if count:
@@ -130,7 +135,8 @@ def load_pending(paths: Paths, batch_rows: int = BATCH_ROWS) -> int:
     already has its row is left as it is. In dev it does nothing: dev's own archive is a scratch space,
     and its manifest comes from the live archive through ``sync``.
 
-    An entry that can't be read, or whose ID or path another file has, never keeps the others waiting.
+    An entry that can't be read, or that disagrees with a row the manifest has, never keeps the others
+    waiting.
     It stays where it is, every other file gets its row, and then PendingError names it. So the job that
     loads them fails until a person has looked, and nothing else waits for that.
     """
@@ -169,8 +175,9 @@ def _read_all(paths: Paths) -> Iterator[tuple[Path, Companion]]:
 
 
 def sync(paths: Paths, *, dry_run: bool = False, batch_rows: int = BATCH_ROWS) -> SyncReport:
-    """Read every companion file of the archive of record and add the files the manifest lacks. Nothing
-    is ever removed.
+    """Read every companion file of the archive of record and add the files the manifest lacks. No row
+    is ever removed. The pending entry of a file that has its row is cleared. One of a file that can't be
+    given its row stays, so ``load_pending`` goes on naming it until a person has looked.
 
     With an empty ops.source_files this rebuilds the manifest. ``dry_run`` reports what would be added
     and changes nothing. In dev the files are read from the live archive, which is never written to,
@@ -185,6 +192,8 @@ def sync(paths: Paths, *, dry_run: bool = False, batch_rows: int = BATCH_ROWS) -
     paths_known = {path: file_id for file_id, (path, _) in known.items()}
     problems: list[str] = []
     seen: dict[int, str] = {}
+    # The IDs of files that disagree with each other or with the manifest.
+    refused: set[int] = set()
     to_add: list[Companion] = []
     for file, companion in _read_all(record):
         here = file.relative_to(record.archive).as_posix()
@@ -195,6 +204,7 @@ def sync(paths: Paths, *, dry_run: bool = False, batch_rows: int = BATCH_ROWS) -
             problems.append(
                 f"{companion.path}: has file ID {companion.file_id}, which {seen[companion.file_id]} has too."
             )
+            refused.add(companion.file_id)
             continue
         seen[companion.file_id] = companion.path
         row = known.get(companion.file_id)
@@ -205,6 +215,7 @@ def sync(paths: Paths, *, dry_run: bool = False, batch_rows: int = BATCH_ROWS) -
                     f"{companion.path}: has file ID {companion.file_id}, and the manifest has that path "
                     f"under file ID {other}."
                 )
+                refused.add(companion.file_id)
                 continue
             to_add.append(companion)
         elif row != (manifest_path(record, companion), companion.content_hash):
@@ -212,6 +223,7 @@ def sync(paths: Paths, *, dry_run: bool = False, batch_rows: int = BATCH_ROWS) -
                 f"{companion.path}: the manifest has file ID {companion.file_id} as {row[0]}, "
                 "with a different path or hash."
             )
+            refused.add(companion.file_id)
 
     missing = sorted(path for file_id, (path, _) in known.items() if file_id not in seen)
     if not paths.keeps_the_record and (problems or missing):
@@ -221,20 +233,22 @@ def sync(paths: Paths, *, dry_run: bool = False, batch_rows: int = BATCH_ROWS) -
             "loads it again from the live archive."
         )
     counter_raised = False
-    refused = 0
+    added = len(to_add)
     if not dry_run:
         to_add.sort(key=lambda companion: companion.file_id)
         for companions in batched(to_add, batch_rows):
             # Rows another program added since the manifest was read above are compared too.
             found = _add(paths, companions, record)
             problems.extend(found.values())
-            refused += len(found)
-        # Every file that was read now has its row, so its pending entry has no work left. An entry for
-        # a file saved while this ran is left for the next load. The archive of record read from dev is
-        # live's to look after, and is left as it is.
+            refused.update(companions[index].file_id for index in found)
+            added -= len(found)
+        # Every other file that was read now has its row, so its pending entry has no work left. An entry
+        # for a file saved while this ran is left for the next load. The archive of record read from dev
+        # is live's to look after, and is left as it is.
         if record is paths:
+            done = seen.keys() - refused
             for entry in _pending(paths):
-                if _pending_file_id(entry) in seen:
+                if _pending_file_id(entry) in done:
                     with suppress(FileNotFoundError):
                         entry.unlink()
             if seen:
@@ -242,7 +256,7 @@ def sync(paths: Paths, *, dry_run: bool = False, batch_rows: int = BATCH_ROWS) -
     return SyncReport(
         on_disk=len(seen),
         in_manifest=len(known),
-        added=len(to_add) - refused,
+        added=added,
         missing=missing,
         problems=problems,
         counter_raised=counter_raised,

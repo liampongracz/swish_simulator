@@ -91,10 +91,11 @@ load_pending(runtime.paths)  # after a batch of saves, and never needed for a sa
 - **`save` never touches the database.** A pull that must happen at a set minute is saved even while
   another job holds the database. Each save leaves a link in `_pending`, and `load_pending` turns those into
   manifest rows in short visits.
-- **One bad entry keeps no other file waiting.** An entry `load_pending` can't read, or whose ID or path
-  another file's row has, stays in `_pending`. Every other file gets its row, and then `PendingError` names
-  the ones left. The react lane's `load_logs` job fails each minute until somebody looks, which sends an
-  alert, and what it loads is loaded all the same.
+- **One bad entry keeps no other file waiting.** An entry `load_pending` can't read, or that disagrees with
+  a row the manifest has on a file's ID, path or hash, stays in `_pending`. Every other file gets its row,
+  and then `PendingError` names the ones left. The react lane's `load_logs` job fails each minute until
+  somebody looks, which sends an alert, and what it loads is loaded all the same. `swish archive sync` names
+  them too. It clears an entry only once its file has its row.
 - **A polled page passes `only_if_changed=True`.** When the content is the same as the last saved copy of
   the same request for the same date, `save` returns `Unchanged` and writes nothing.
 - **A response that fails the collector's check passes `rejected="the reason"`.** It is kept under

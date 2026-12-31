@@ -1,10 +1,12 @@
 """The manifest is loaded from the companion files, and a rebuilt one matches the original."""
 
 import json
+from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
+import duckdb
 import pytest
 
 from swish.archive import (
@@ -159,6 +161,18 @@ def test_sync_adds_only_what_is_missing_and_can_be_run_again(home: Path) -> None
     assert (again.on_disk, again.in_manifest, again.added) == (10, 10, 0)
 
 
+def add_row(db: duckdb.DuckDBPyConnection, file_id: int, path: str) -> None:
+    db.execute(
+        "INSERT INTO ops.source_files (file_id, source, endpoint, fetched_at, path, content_hash) "
+        "VALUES (?, 'nba_stats', 'gamerotation', now(), ?, 'sha256:another')",
+        [file_id, path],
+    )
+
+
+def manifest_path(paths: Paths, archive_path: str) -> str:
+    return (paths.archive / archive_path).relative_to(paths.data).as_posix()
+
+
 def pending_entry(paths: Paths, file_id: int) -> Path:
     return paths.archive_pending / f"{file_id:012d}.meta.json"
 
@@ -238,6 +252,93 @@ def test_a_file_whose_id_or_path_is_taken_is_named_and_not_dropped(home: Path) -
     with pytest.raises(PendingError) as raised:
         load_pending(paths)
     assert raised.value.problems == [by_path, by_id]
+
+
+def test_a_row_written_for_other_content_is_not_taken_for_the_files_own(home: Path) -> None:
+    paths = repo_paths(home)
+    migrate(paths)
+    a_day_of_pulls(paths)
+    with visit(paths) as db:
+        add_row(db, 3, manifest_path(paths, json.loads(pending_entry(paths, 3).read_text())["path"]))
+    with pytest.raises(PendingError) as raised:
+        load_pending(paths)
+    [problem] = raised.value.problems
+    assert "the manifest has file ID 3 at that path, with a different hash." in problem
+    assert list(paths.archive_pending.iterdir()) == [pending_entry(paths, 3)]
+
+
+# What a sync does with the entry of a file that something is wrong with.
+
+
+def path_taken(paths: Paths) -> None:
+    """The manifest has file 3's path under another ID."""
+    with visit(paths) as db:
+        add_row(db, 99, manifest_path(paths, json.loads(pending_entry(paths, 3).read_text())["path"]))
+
+
+def id_taken(paths: Paths) -> None:
+    """The manifest has another path under file 3's ID."""
+    with visit(paths) as db:
+        add_row(db, 3, "archive/another/file.json.gz")
+
+
+def other_content(paths: Paths) -> None:
+    """The manifest has file 3 with another hash."""
+    with visit(paths) as db:
+        add_row(db, 3, manifest_path(paths, json.loads(pending_entry(paths, 3).read_text())["path"]))
+
+
+@pytest.mark.parametrize("conflict", [path_taken, id_taken, other_content])
+@pytest.mark.parametrize("meanwhile", [False, True])
+def test_a_sync_keeps_the_entry_of_a_file_that_cant_have_its_row(
+    home: Path, monkeypatch: pytest.MonkeyPatch, conflict: Callable[[Paths], None], meanwhile: bool
+) -> None:
+    paths = repo_paths(home)
+    migrate(paths)
+    a_day_of_pulls(paths)
+    waiting = pending_entry(paths, 3)
+
+    def once_the_manifest_was_read(record: Paths) -> Iterator[Path]:
+        conflict(paths)
+        yield from companion_files(record)
+
+    if meanwhile:
+        monkeypatch.setattr("swish.archive.manifest.companion_files", once_the_manifest_was_read)
+    else:
+        conflict(paths)
+    report = sync(paths)
+    monkeypatch.undo()
+
+    # It is said, every other file has its row, and the load goes on saying it.
+    assert (report.added, len(report.problems)) == (8, 1)
+    assert list(paths.archive_pending.iterdir()) == [waiting]
+    for _ in range(2):
+        with pytest.raises(PendingError, match="1 saved file can't be added"):
+            load_pending(paths)
+        assert len(sync(paths).problems) == 1
+    assert list(paths.archive_pending.iterdir()) == [waiting]
+
+    # Once a person has put it right, the file gets its row and the entry goes.
+    with visit(paths) as db:
+        db.execute("DELETE FROM ops.source_files WHERE file_id IN (3, 99)")
+    assert (sync(paths).added, load_pending(paths)) == (1, 0)
+    assert list(paths.archive_pending.iterdir()) == []
+
+
+def test_a_sync_keeps_the_entry_of_an_id_that_two_files_have(home: Path) -> None:
+    paths = repo_paths(home)
+    migrate(paths)
+    a_day_of_pulls(paths)
+    # The first in the order of the folders is the one that counts as having the ID.
+    first, second = list(companion_files(paths))[1:3]
+    file_id = read_companion(first).file_id
+    pending_entry(paths, read_companion(second).file_id).unlink()
+    rewrite(second, file_id=file_id)
+
+    [problem] = sync(paths).problems
+
+    assert f"has file ID {file_id}, which" in problem
+    assert list(paths.archive_pending.iterdir()) == [pending_entry(paths, file_id)]
 
 
 def test_sync_reports_what_does_not_add_up(home: Path) -> None:
