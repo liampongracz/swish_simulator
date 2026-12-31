@@ -7,7 +7,16 @@ from pathlib import Path
 import duckdb
 import pytest
 
-from swish.db import DatabaseError, migrate, open_viewer, queries, schema_snapshot, viewing_copy, visit
+from swish.db import (
+    DatabaseError,
+    connection,
+    migrate,
+    open_viewer,
+    queries,
+    schema_snapshot,
+    viewing_copy,
+    visit,
+)
 from tests.helpers import repo_paths
 
 
@@ -114,6 +123,9 @@ def test_the_viewer_holds_a_copy_while_it_is_open_and_removes_it_after(home: Pat
         assert file.is_file()
         with visit(paths):  # The database itself stays free for jobs.
             pass
+        # It is opened as swish opens every database. DuckDB refuses a second connection to a file it has
+        # open if that one is set up in another way.
+        duckdb.connect(str(file), config=connection.config()).close()
     assert not paths.database_view_file.exists()
 
 

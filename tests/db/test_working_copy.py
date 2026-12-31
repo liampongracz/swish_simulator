@@ -1,5 +1,6 @@
 """The working copy: long readers open it read-only, and neither wait for a writer nor keep one waiting."""
 
+import os
 import subprocess
 import sys
 import textwrap
@@ -47,6 +48,11 @@ def add_things(paths: Paths, numbers: range) -> None:
 def things(db: duckdb.DuckDBPyConnection) -> int:
     [(count,)] = db.execute("SELECT count(*) FROM ref.things").fetchall()
     return int(count)
+
+
+def snapshots(paths: Paths) -> list[str]:
+    """The names of the snapshots there are now, with what DuckDB keeps beside them."""
+    return sorted(each.name for each in paths.db.glob("swish.snapshot.*"))
 
 
 def test_the_working_copy_holds_the_database_as_it_was_when_copied(home: Path) -> None:
@@ -183,19 +189,44 @@ def test_a_snapshot_is_the_database_as_it_is_and_keeps_nobody_waiting(home: Path
         with pytest.raises(duckdb.InvalidInputException, match="read-only"):
             snapshot.execute("INSERT INTO ref.things VALUES (6)")
 
-    assert not paths.database_snapshot_file.exists()
+    assert snapshots(paths) == []
     with read_snapshot(paths) as snapshot:
         assert things(snapshot) == 6
 
 
-def test_a_snapshot_a_stopped_program_left_behind_is_replaced(home: Path) -> None:
+def test_every_reader_has_a_snapshot_of_its_own(home: Path) -> None:
     paths = with_things(home, 3)
-    paths.database_snapshot_file.write_bytes(b"half a file")
-    wal = paths.db / "swish.snapshot.duckdb.wal"
-    wal.write_bytes(b"and its changes")
+
+    with read_snapshot(paths) as first:
+        add_things(paths, range(3, 5))
+        with read_snapshot(paths) as second:
+            assert (things(first), things(second)) == (3, 5)
+            assert len(snapshots(paths)) == 2
+        # The one that ended took only its own copy with it.
+        assert things(first) == 3 and len(snapshots(paths)) == 1
+    assert snapshots(paths) == []
+
+
+def test_a_snapshot_a_stopped_program_left_behind_is_deleted_and_a_running_ones_is_kept(home: Path) -> None:
+    paths = with_things(home, 3)
+    gone = subprocess.Popen([sys.executable, "-c", ""])
+    gone.wait(timeout=30)
+    left = [
+        paths.database_snapshot_file(gone.pid, 1),
+        paths.db / f"swish.snapshot.{gone.pid}.1.duckdb.wal",
+        # The one name every snapshot had before each had its own.
+        paths.db / "swish.snapshot.duckdb",
+    ]
+    for file in left:
+        file.write_bytes(b"half a file")
+    (paths.db / f"swish.snapshot.{gone.pid}.2.duckdb.tmp").mkdir()
+    in_use = paths.database_snapshot_file(os.getppid(), 1)
+    in_use.write_bytes(b"another program's")
+
     with read_snapshot(paths) as snapshot:
         assert things(snapshot) == 3
-    assert not paths.database_snapshot_file.exists() and not wal.exists()
+
+    assert snapshots(paths) == [in_use.name]
 
 
 def test_a_snapshot_of_a_database_behind_the_code_is_refused_and_deleted(home: Path) -> None:
@@ -203,7 +234,7 @@ def test_a_snapshot_of_a_database_behind_the_code_is_refused_and_deleted(home: P
     (paths.migrations_dir / "0003_more.sql").write_text("CREATE TABLE ref.more (more_id INTEGER);")
     with pytest.raises(MigrationError, match="0003_more"), read_snapshot(paths):
         pass
-    assert not paths.database_snapshot_file.exists()
+    assert snapshots(paths) == []
 
 
 def test_db_copy_makes_the_copy_and_db_status_shows_it(home: Path) -> None:

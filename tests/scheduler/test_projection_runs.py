@@ -156,7 +156,7 @@ def test_the_database_is_free_while_a_games_features_are_built(runtime: Runtime)
     pieces.build = while_another_writes  # type: ignore[method-assign]
     ask(runtime, EARLY, queue.NEWS, at(11))
     assert work(runtime, clock, pieces).message == "1 made"
-    assert not runtime.paths.database_snapshot_file.exists()
+    assert not list(runtime.paths.db.glob("swish.snapshot.*"))
 
 
 def test_every_kind_of_game_reads_the_regular_season_before_it_from_the_working_copy(

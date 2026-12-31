@@ -370,6 +370,33 @@ def test_sync_reports_what_does_not_add_up(home: Path) -> None:
     assert len(report.problems) == 3
 
 
+def test_a_companion_that_cant_be_read_is_a_problem_and_the_rest_are_synced(home: Path) -> None:
+    paths = repo_paths(home)
+    migrate(paths)
+    a_day_of_pulls(paths)
+    companions = list(companion_files(paths))
+    broken = max(companions, key=lambda file: read_companion(file).file_id)
+    whole = broken.read_text()
+    broken.chmod(0o644)
+    broken.write_text(whole[:40])
+
+    for report in (sync(paths, dry_run=True), sync(paths)):
+        assert report.added == len(companions) - 1
+        [problem] = report.problems
+        assert str(broken) in problem and "can't be read" in problem
+    assert len(rows(paths)) == len(companions) - 1
+
+    # Once the manifest has its row, the file isn't called missing: only its companion can't be read. And
+    # its ID isn't handed out again, though no companion that can be read has it.
+    broken.write_text(whole)
+    assert sync(paths).added == 1
+    broken.write_text(whole[:40])
+    paths.archive_file_id_file.write_text("1\n")
+    report = sync(paths)
+    assert (report.missing, len(report.problems), report.counter_raised) == ([], 1, True)
+    assert paths.archive_file_id_file.read_text() == f"{len(companions) + 1}\n"
+
+
 def test_sync_moves_the_counter_past_the_files(home: Path) -> None:
     paths = repo_paths(home)
     migrate(paths)

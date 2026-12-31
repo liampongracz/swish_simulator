@@ -4,8 +4,11 @@ import threading
 import time
 from pathlib import Path
 
+import duckdb
+import pytest
+
 from swish.common import Environment
-from swish.db import copy_database, migrate, visit
+from swish.db import DatabaseError, copy_database, migrate, visit
 from swish.db.connection import take_turn
 from tests.helpers import LOG_MIGRATION, scratch_paths
 
@@ -28,6 +31,39 @@ def test_there_is_nothing_to_copy_before_a_database_exists(home: Path, tmp_path:
     live = scratch_paths(home, environment=Environment.LIVE)
     assert copy_database(live, tmp_path / "copy.duckdb") is False
     assert not (tmp_path / "copy.duckdb").exists()
+
+
+def test_a_copy_replaces_an_older_one_with_the_changes_kept_beside_it(home: Path, tmp_path: Path) -> None:
+    """DuckDB would fold a file of changes it finds beside the new copy into it."""
+    paths = scratch_paths(home, {"0001_create_log.sql": LOG_MIGRATION})
+    migrate(paths)
+    target = tmp_path / "copy.duckdb"
+    assert copy_database(paths, target) is True
+    wal = target.with_name("copy.duckdb.wal")
+    wal.write_bytes(b"changes to the older copy")
+    inode = target.stat().st_ino
+    kept = target.with_name("kept")
+    kept.hardlink_to(target)
+
+    assert copy_database(paths, target) is True
+
+    assert not wal.exists() and target.stat().st_ino != inode
+    with duckdb.connect(str(target), read_only=True) as copy:
+        assert copy.execute("SELECT count(*) FROM ops.schema_migrations").fetchall() == [(1,)]
+
+
+def test_a_database_is_never_copied_over_itself(home: Path, tmp_path: Path) -> None:
+    paths = scratch_paths(home, {"0001_create_log.sql": LOG_MIGRATION})
+    migrate(paths)
+    link = tmp_path / "link.duckdb"
+    link.symlink_to(paths.database_file)
+
+    for target in (paths.database_file, link):
+        with pytest.raises(DatabaseError, match="is the database itself"):
+            copy_database(paths, target)
+
+    with visit(paths) as db:
+        assert db.execute("SELECT count(*) FROM ops.schema_migrations").fetchall() == [(1,)]
 
 
 def test_the_copy_waits_for_a_visit_to_end(home: Path, tmp_path: Path) -> None:

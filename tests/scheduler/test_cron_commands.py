@@ -6,7 +6,7 @@ import pytest
 from typer.testing import CliRunner
 
 from swish.cli import app
-from swish.common import cron, start
+from swish.common import SwishError, cron, start
 from tests.common.test_cron import OTHER_WAKES, WAKE_SET
 
 MINE = "MAILTO=me\n0 3 * * * /usr/local/bin/backup\n"
@@ -150,3 +150,19 @@ def test_live_says_when_there_is_no_live_copy(home: Path) -> None:
     assert CliRunner().invoke(app, ["doctor"]).exit_code == 0
     code, output = swish("live", "status")
     assert code == 1 and "There is no live copy with an environment at" in output
+
+
+def test_a_crontab_that_can_not_be_read_or_understood_is_never_written(
+    crontab: Crontab, live_swish: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    crontab.text = f"{MINE}{cron.BEGIN}\n0 4 * * * /usr/local/bin/another\n"
+    for command in (["cron", "install", "--yes"], ["cron", "remove"]):
+        assert "not the one that ends them" in str(CliRunner().invoke(app, command).exception)
+
+    def refused() -> str:
+        raise SwishError("The crontab could not be read: Operation not permitted")
+
+    monkeypatch.setattr(cron, "read_crontab", refused)
+    for command in (["cron", "install", "--yes"], ["cron", "remove"], ["cron", "show"]):
+        assert "Operation not permitted" in str(CliRunner().invoke(app, command).exception)
+    assert crontab.written == 0

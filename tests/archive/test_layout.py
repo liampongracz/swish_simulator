@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 
 from swish.archive import ArchiveError, game_label
-from swish.archive.layout import companion_name, place
+from swish.archive.layout import companion_name, fetched_in_name, place
 
 FETCHED = datetime(2025, 11, 19, 11, 5, 12, tzinfo=UTC)
 
@@ -92,3 +92,13 @@ def test_a_game_label_needs_team_codes_and_a_game_id() -> None:
         game_label("Celtics", "PHI", "0022500123")
     with pytest.raises(ArchiveError, match="ten digits"):
         game_label("BOS", "PHI", "123")
+
+
+def test_a_files_name_says_when_it_was_fetched() -> None:
+    for label in (None, "BOS-at-PHI_0022500123", "a_20200101T000000Z.b"):
+        for extension in ("json", "pdf"):
+            for copy in (1, 2, 12):
+                name = spot_for(label=label, extension=extension).name(copy)
+                assert fetched_in_name(name) == fetched_in_name(companion_name(name)) == FETCHED, name
+    for name in ("README.txt", "gamerotation.json.gz", "gamerotation_20251399T110512Z.json.gz"):
+        assert fetched_in_name(name) is None

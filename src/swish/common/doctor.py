@@ -332,7 +332,15 @@ def _laptop(paths: Paths) -> list[Check]:
         wake_at = load_settings(paths).jobs.laptop.wake_at
     except SwishError:
         return []  # The settings check above has already said what is wrong.
-    checks = [check_cron(paths, cron.read_crontab()), check_wake(wake_at, cron.read_wake_schedule())]
+    checks: list[Check | None] = []
+    try:
+        checks.append(check_cron(paths, cron.read_crontab()))
+    except SwishError as error:
+        checks.append(Check(Status.WARN, "cron", str(error)))
+    try:
+        checks.append(check_wake(wake_at, cron.read_wake_schedule()))
+    except SwishError as error:
+        checks.append(Check(Status.WARN, "wake", str(error)))
     return [check for check in checks if check is not None]
 
 

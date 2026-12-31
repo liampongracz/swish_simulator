@@ -13,6 +13,7 @@ import shutil
 import subprocess
 
 from swish.common.environment import Environment
+from swish.common.errors import SwishError
 from swish.common.paths import Paths
 from swish.common.settings import LANES
 
@@ -21,6 +22,11 @@ END = "# <<< swish lanes <<<"
 
 # Cron gives a program almost no PATH. The lanes need git, and on a game day caffeinate.
 CRON_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+# Reading the crontab or the wake schedule takes no time at all, so a longer wait means a stuck tool.
+_READ_SECONDS = 30.0
+# macOS can ask the person whether the terminal may change the crontab, and waits for the answer.
+_WRITE_SECONDS = 120.0
 
 
 def cron_log(paths: Paths) -> str:
@@ -48,7 +54,11 @@ def block(paths: Paths) -> str:
 
 
 def without_block(crontab: str) -> str:
-    """A crontab with swish's lines taken out and everything else as it was."""
+    """A crontab with swish's lines taken out and everything else as it was.
+
+    Raises SwishError if the mark that ends swish's lines is missing. Nothing then says where they stop
+    and the person's own lines go on.
+    """
     kept: list[str] = []
     inside = False
     for line in crontab.splitlines():
@@ -58,6 +68,12 @@ def without_block(crontab: str) -> str:
             inside = False
         elif not inside:
             kept.append(line)
+    if inside:
+        raise SwishError(
+            f"The crontab has the line that begins swish's lines but not the one that ends them, so the "
+            f"lines after it can't be told apart. Run `crontab -e` and put this line after the last of "
+            f"swish's lines: {END}"
+        )
     return "\n".join(kept).strip("\n")
 
 
@@ -73,18 +89,44 @@ def missing_lanes(crontab: str, paths: Paths) -> list[str]:
     return [lane for lane in LANES if lane_line(paths, lane) not in lines]
 
 
+def _run(command: list[str], seconds: float, text: str | None = None) -> "subprocess.CompletedProcess[str]":
+    """Run one of the system's own tools. Raises SwishError if it can't be started or doesn't end."""
+    try:
+        return subprocess.run(
+            command, input=text, capture_output=True, text=True, check=False, timeout=seconds
+        )
+    except subprocess.TimeoutExpired:
+        raise SwishError(f"`{shlex.join(command)}` had not ended after {seconds:.0f} seconds.") from None
+    except OSError as error:
+        raise SwishError(f"`{shlex.join(command)}` could not be run: {error}") from error
+
+
+def _said(done: "subprocess.CompletedProcess[str]") -> str:
+    return done.stderr.strip() or f"it ended with code {done.returncode} and said nothing"
+
+
 def read_crontab() -> str | None:
-    """This user's crontab. Empty if there is none, and None on a computer without the crontab tool."""
+    """This user's crontab. Empty if there is none, and None on a computer without the crontab tool.
+
+    Raises SwishError if there may be one that can't be read, as when macOS doesn't let the terminal see
+    it. Taking that for an empty crontab would have an install write over the person's own lines.
+    """
     tool = shutil.which("crontab")
     if tool is None:
         return None
-    done = subprocess.run([tool, "-l"], capture_output=True, text=True, check=False)
-    return done.stdout if done.returncode == 0 else ""
+    done = _run([tool, "-l"], _READ_SECONDS)
+    if done.returncode == 0:
+        return done.stdout
+    if "no crontab for" in done.stderr:
+        return ""
+    raise SwishError(f"The crontab could not be read: {_said(done)}")
 
 
 def write_crontab(text: str) -> None:
     """Replace this user's crontab."""
-    subprocess.run(["crontab", "-"], input=text, text=True, check=True)
+    done = _run(["crontab", "-"], _WRITE_SECONDS, text)
+    if done.returncode != 0:
+        raise SwishError(f"The crontab could not be changed: {_said(done)}")
 
 
 def wake_command(wake_at: str) -> str:
@@ -97,7 +139,7 @@ def read_wake_schedule() -> str | None:
     tool = shutil.which("pmset")
     if tool is None:
         return None
-    done = subprocess.run([tool, "-g", "sched"], capture_output=True, text=True, check=False)
+    done = _run([tool, "-g", "sched"], _READ_SECONDS)
     return done.stdout if done.returncode == 0 else ""
 
 

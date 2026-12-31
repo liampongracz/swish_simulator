@@ -4,7 +4,7 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
-from swish.archive import Archive, Pull, Reply
+from swish.archive import Archive, Pull, Reply, companion_files
 from swish.cli import app
 from swish.common import SwishError
 from tests.archive.helpers import GAME_DAY, game_pull, json_reply
@@ -116,3 +116,20 @@ def test_check_passes_a_sound_archive_and_fails_a_changed_file(home: Path) -> No
     after = run("check", "--all", code=1)
     assert "FAIL  nba_injury/injury_report/2025-26/2025-11-18/report-0515PM_20251119T110512Z.pdf" in after
     assert "Nothing is wrong." not in after
+
+
+def test_check_and_sync_go_on_past_a_companion_that_cant_be_read(home: Path) -> None:
+    paths = repo_paths(home)
+    a_small_archive(home)
+    broken = next(iter(companion_files(paths)))
+    broken.chmod(0o644)
+    broken.write_text("{ not json")
+
+    checked = run("check", code=1)
+    assert "3 files with companions, 3 compared with their hashes." in checked
+    assert "note  3 files aren't in the manifest yet" in checked
+    # Both the check of the files and that of the manifest come upon it, and it is said once.
+    assert checked.count("FAIL  ") == 1 and f"FAIL  The companion file {broken} can't be read" in checked
+
+    synced = run("sync", code=1)
+    assert "3 added." in synced and f"The companion file {broken} can't be read" in synced

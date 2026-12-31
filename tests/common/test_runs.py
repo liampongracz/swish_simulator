@@ -1,7 +1,7 @@
 """The three runs of a game day and the moment each projects a game from."""
 
 import re
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
@@ -49,3 +49,26 @@ def test_every_run_has_a_cutoff_and_a_run_there_isnt_is_refused() -> None:
     assert all(cutoff_of(run, DAY, EVENING_TIP) < EVENING_TIP for run in RUNS)
     with pytest.raises(SwishError, match=re.escape("There is no midnight run")):
         cutoff_of("midnight", DAY, EVENING_TIP)
+
+
+@pytest.mark.parametrize(
+    "tip_at",
+    [
+        datetime(2026, 3, 8, 3, 10, tzinfo=EASTERN),  # Ten minutes after the clocks went forward.
+        datetime(2026, 11, 1, 1, 30, fold=1, tzinfo=EASTERN),  # The second 1:30 AM of the night.
+    ],
+)
+def test_a_change_of_the_clocks_just_before_the_tip_does_not_move_a_run(tip_at: datetime) -> None:
+    day = tip_at.date()
+    in_utc = tip_at.astimezone(UTC)
+
+    for run, minutes in ((MORNING, 60), (AFTERNOON, 60), (PRE_TIP, 15)):
+        cutoff = cutoff_of(run, day, tip_at)
+        assert in_utc - cutoff.astimezone(UTC) == timedelta(minutes=minutes), run
+        assert cutoff_of(run, day, in_utc).astimezone(UTC) == cutoff.astimezone(UTC), run
+
+
+@pytest.mark.parametrize("run", RUNS)
+def test_a_tip_without_a_time_zone_is_refused(run: str) -> None:
+    with pytest.raises(SwishError, match="has no time zone"):
+        cutoff_of(run, DAY, datetime(2026, 1, 19, 19, 30))

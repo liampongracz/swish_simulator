@@ -1,4 +1,5 @@
-"""Copying a large file quickly, how much room the disk has, and files iCloud Drive took off it."""
+"""Copying a large file quickly, putting a whole new folder in place of an old one, how much room the disk
+has, and files iCloud Drive took off it."""
 
 import os
 import shutil
@@ -21,6 +22,31 @@ def clone_file(source: Path, target: Path) -> None:
         done = None
     if done is None or done.returncode != 0:
         shutil.copyfile(source, target)
+
+
+# What the name of a folder ends in while a new one takes its place.
+ASIDE = ".old"
+
+
+def aside(folder: Path) -> Path:
+    """Where the last copy of a folder waits while a new one takes its place."""
+    return folder.with_name(f"{folder.name}{ASIDE}")
+
+
+def put_in_place(staged: Path, to: Path) -> None:
+    """Move a whole new copy of a folder to where the last one is. The last one is deleted only once the
+    new one is there, so a stop in the middle leaves one or the other.
+
+    The caller checks ``to`` with ``Paths.writable`` first.
+    """
+    last = aside(to)
+    if to.exists():
+        if last.exists():
+            shutil.rmtree(last)
+        to.replace(last)
+    staged.replace(to)
+    if last.exists():
+        shutil.rmtree(last)
 
 
 def free_gb(folder: Path) -> float:

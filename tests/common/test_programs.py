@@ -1,11 +1,13 @@
 """A live program announces itself while it runs, and none starts while the live copy is held."""
 
+import fcntl
 import os
 import subprocess
 import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import IO
 
 import pytest
 
@@ -15,7 +17,7 @@ from swish.common.checkout import read_checkout
 from swish.common.guard import check_start
 from swish.common.paths import LIVE_COPY
 from swish.common.programs import announce, check_hold
-from tests.helpers import copy_component_settings, git, make_paths
+from tests.helpers import FakeClock, copy_component_settings, git, make_paths
 
 NOW = datetime(2026, 11, 19, 23, 5, tzinfo=UTC)
 
@@ -100,6 +102,82 @@ def test_a_program_that_is_killed_is_no_longer_listed(home: Path) -> None:
     os.utime(paths.running / f"{program.pid}.json", (old, old))
     announce(paths, datetime.now(UTC))
     assert [file.name for file in paths.running.iterdir()] == [f"{os.getpid()}.json"]
+
+
+def test_clearing_up_never_removes_the_file_of_a_new_program_with_the_same_process_id(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another program clears the old file and a new one makes its own, just as this one has looked."""
+    paths = live(home)
+    paths.running.mkdir()
+    file = paths.running / "4321.json"
+    file.write_text("{}")
+    old = time.time() - 3600
+    os.utime(file, (old, old))
+    held_by_the_new_one: list[IO[str]] = []
+    try_lock = programs_module._try_lock
+
+    def lock_after_the_file_was_replaced(handle: IO[str], kind: int) -> bool:
+        if not held_by_the_new_one:
+            # The old file is kept under another name, so that its inode can't be used again.
+            file.rename(paths.running / "4321.old")
+            held_by_the_new_one.append(file.open("w"))
+            fcntl.flock(held_by_the_new_one[0], fcntl.LOCK_EX)
+        return try_lock(handle, kind)
+
+    monkeypatch.setattr(programs_module, "_try_lock", lock_after_the_file_was_replaced)
+
+    announce(paths, datetime.now(UTC))
+
+    assert held_by_the_new_one and file.exists()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        '{"pid": 4321, "comm',
+        "[1, 2]",
+        '{"pid": null, "command": "swish lane run", "started_at": null}',
+        '{"pid": 4321, "command": "swish lane run", "started_at": "2026-11-19T23:00:00"}',
+    ],
+)
+def test_a_locked_file_counts_as_a_running_program_whatever_it_says(home: Path, text: str) -> None:
+    paths, clock = live(home), FakeClock()
+    paths.running.mkdir()
+    file = paths.running / "4321.json"
+    file.write_text(text)
+    program = start_program(home)
+    try:
+        with file.open("r") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            found = {each.pid: each.command for each in running(paths, clock)}
+        assert found == {
+            4321: "a program that hasn't said what it is in 4321.json",
+            program.pid: "swish collect daily",
+        }
+        assert len(clock.slept) == 4
+        assert [each.pid for each in running(paths, clock)] == [program.pid]
+    finally:
+        program.communicate("")
+
+
+def test_a_program_caught_as_it_writes_its_file_is_read_a_moment_later(home: Path) -> None:
+    paths = live(home)
+    paths.running.mkdir()
+    file = paths.running / "4321.json"
+    record = '{"pid": 4321, "command": "swish lane run", "started_at": "2026-11-19T23:00:00+00:00"}'
+
+    class Writes(FakeClock):
+        def sleep(self, seconds: float) -> None:
+            super().sleep(seconds)
+            file.write_text(record)
+
+    with file.open("w") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        [found] = running(paths, Writes())
+
+    assert (found.pid, found.command) == (4321, "swish lane run")
 
 
 def test_the_list_can_be_read_from_another_environment(home: Path) -> None:

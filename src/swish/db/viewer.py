@@ -6,7 +6,6 @@ part way through a write, and it is removed when the viewer closes.
 """
 
 import fcntl
-import shutil
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -15,21 +14,12 @@ import duckdb
 
 from swish.common import Paths
 from swish.db import queries
-from swish.db.connection import take_turn
+from swish.db.connection import config
+from swish.db.copies import copy_in_turn, remove_copy
 from swish.db.errors import DatabaseError
 
 # Where DuckDB's UI extension serves the viewer.
 VIEWER_URL = "http://localhost:4213"
-
-
-def _wal(file: Path) -> Path:
-    """The file beside a database where DuckDB keeps changes it hasn't yet folded into it."""
-    return file.with_name(f"{file.name}.wal")
-
-
-def _remove(file: Path) -> None:
-    file.unlink(missing_ok=True)
-    _wal(file).unlink(missing_ok=True)
 
 
 @contextmanager
@@ -53,15 +43,10 @@ def viewing_copy(paths: Paths) -> Iterator[Path]:
                 "Close it before opening another."
             ) from None
         try:
-            _remove(target)
-            with take_turn(paths.database_lock_file):
-                shutil.copyfile(source, target)
-                # A program that stopped part way leaves its last changes here, so they come too.
-                if _wal(source).is_file():
-                    shutil.copyfile(_wal(source), _wal(target))
+            copy_in_turn(paths, target)
             yield target
         finally:
-            _remove(target)
+            remove_copy(target)
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
@@ -69,7 +54,7 @@ def viewing_copy(paths: Paths) -> Iterator[Path]:
 def open_viewer(paths: Paths) -> Iterator[Path]:
     """Serve a copy of this environment's database at ``VIEWER_URL`` until the block ends."""
     with viewing_copy(paths) as file:
-        connection = duckdb.connect(str(file))
+        connection = duckdb.connect(str(file), config=config())
         try:
             try:
                 connection.execute(queries.INSTALL_UI)

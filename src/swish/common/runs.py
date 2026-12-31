@@ -4,7 +4,7 @@ The scheduler starts them, the backtest walks past dates at the same moments, an
 past games reads those games as they stood at these moments.
 """
 
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 
 from swish.common.clock import EASTERN
 from swish.common.errors import SwishError
@@ -19,6 +19,19 @@ AFTERNOON_BEFORE_TIP = timedelta(minutes=60)
 PRE_TIP_BEFORE_TIP = timedelta(minutes=15)
 
 
+def _in_utc(at: datetime) -> datetime:
+    return at.astimezone(UTC)
+
+
+def _before(tip_at: datetime, by: timedelta) -> datetime:
+    """The moment this long before a tip, in the tip's own time zone.
+
+    It is worked out in UTC. Python subtracts from a time in one zone by the clock on the wall, which is
+    an hour out when the clocks change in between.
+    """
+    return (tip_at.astimezone(UTC) - by).astimezone(tip_at.tzinfo)
+
+
 def cutoff_of(run: str, game_date: date, tip_at: datetime) -> datetime:
     """The moment a run projects a game from.
 
@@ -26,14 +39,19 @@ def cutoff_of(run: str, game_date: date, tip_at: datetime) -> datetime:
     Each is 60 minutes before the tip if that is earlier: a game played overseas can tip before
     10:00 AM Eastern. The pre-tip run is 15 minutes before the tip.
 
-    Raises SwishError for a run there isn't.
+    Raises SwishError for a run there isn't, and for a tip without a time zone, which could be any of
+    several moments.
     """
+    if tip_at.tzinfo is None:
+        raise SwishError(f"The tip at {tip_at} has no time zone, so no run's moment can be told from it.")
     if run == MORNING:
-        return min(datetime.combine(game_date, MORNING_AT, tzinfo=EASTERN), tip_at - MORNING_BEFORE_TIP)
+        by_the_clock = datetime.combine(game_date, MORNING_AT, tzinfo=EASTERN)
+        return min(by_the_clock, _before(tip_at, MORNING_BEFORE_TIP), key=_in_utc)
     if run == AFTERNOON:
-        return min(datetime.combine(game_date, AFTERNOON_AT, tzinfo=EASTERN), tip_at - AFTERNOON_BEFORE_TIP)
+        by_the_clock = datetime.combine(game_date, AFTERNOON_AT, tzinfo=EASTERN)
+        return min(by_the_clock, _before(tip_at, AFTERNOON_BEFORE_TIP), key=_in_utc)
     if run == PRE_TIP:
-        return tip_at - PRE_TIP_BEFORE_TIP
+        return _before(tip_at, PRE_TIP_BEFORE_TIP)
     raise SwishError(f"There is no {run} run. The runs are {', '.join(RUNS)}.")
 
 

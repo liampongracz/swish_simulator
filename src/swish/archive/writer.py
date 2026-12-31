@@ -25,7 +25,7 @@ import re
 import sys
 import time
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
@@ -42,8 +42,17 @@ HASH_PREFIX = "sha256:"
 STALE_STAGING_SECONDS = 3600.0
 _MOST_COPIES = 50
 _READ_ONLY = 0o444
-# A request is saved in the companion file, so a key must never be part of it.
-_SECRET_NAME = re.compile(r"api[-_]?key|token|secret|password|authorization", re.IGNORECASE)
+# The request and the kept headers are saved in the companion file, so a key must never be part of them.
+# "key" counts only as a word of its own, so that a name such as "keypad" is let through.
+_SECRET_WORDS = r"api[-_]?key|token|secret|password|authorization|cookie|bearer"
+_SECRET_NAME = re.compile(rf"{_SECRET_WORDS}|(?<![a-z0-9])key(?![a-z0-9])", re.IGNORECASE)
+# An address with a "key" that is given nothing, such as a page about key players, is let through too.
+_SECRET_IN_ADDRESS = re.compile(rf"{_SECRET_WORDS}|(?<![a-z0-9])key=", re.IGNORECASE)
+# In a value, a secret's name matters only where something is given to it, as in an address with
+# ?apiKey=... in it, and after the word that begins a header's key.
+_SECRET_GIVEN = re.compile(
+    rf"""(?:{_SECRET_WORDS}|(?<![a-z0-9])key)["']?\s*[=:]\s*[^\s&]|\bbearer\s+\S""", re.IGNORECASE
+)
 
 README_TEXT = """\
 The raw archive: every response swish has fetched, exactly as it arrived.
@@ -149,13 +158,37 @@ def _flush_folder(folder: Path, *, drive_too: bool = False) -> None:
             os.close(handle)
 
 
-def _check_no_secret(pull: Pull) -> None:
-    named = [name for name in pull.params if _SECRET_NAME.search(str(name))]
-    if named or (pull.url and _SECRET_NAME.search(pull.url)):
-        what = f"the parameter {named[0]}" if named else "the address"
+def _secret_in(what: str, value: Any) -> str | None:
+    """Where a parameter or a header, or anything inside it, holds a key, in words. None if it doesn't.
+    The words never repeat the value."""
+    if isinstance(value, Mapping):
+        for name, inner in value.items():
+            if _SECRET_NAME.search(str(name)):
+                return f"{what} {name}"
+            if (found := _secret_in(f"{what} {name}", inner)) is not None:
+                return found
+        return None
+    if isinstance(value, Iterable) and not isinstance(value, str | bytes):
+        return next((found for inner in value if (found := _secret_in(what, inner)) is not None), None)
+    text = value.decode("utf-8", "replace") if isinstance(value, bytes) else str(value)
+    return f"the value of {what}" if _SECRET_GIVEN.search(text) else None
+
+
+def _check_no_secret(pull: Pull, reply: Reply) -> None:
+    """Raise if anything that goes into the companion file holds a key."""
+    asked = _secret_in("the parameter", pull.params)
+    if asked is None and pull.url and _SECRET_IN_ADDRESS.search(pull.url):
+        asked = "the address"
+    if asked is not None:
         raise ArchiveError(
-            f"The request for {pull.source}/{pull.endpoint} carries a key in {what}. "
+            f"The request for {pull.source}/{pull.endpoint} carries a key in {asked}. "
             "Take the key out before the request is handed to the archive, which writes it to disk."
+        )
+    answered = _secret_in("the header", reply.headers)
+    if answered is not None:
+        raise ArchiveError(
+            f"The response of {pull.source}/{pull.endpoint} carries a key in {answered}. "
+            "Leave the header out before the response is handed to the archive, which writes it to disk."
         )
 
 
@@ -180,11 +213,11 @@ class Archive:
         """Save one response and its companion file.
 
         ``only_if_changed`` is for a page that is polled: when the content is the same as the last saved
-        copy of the same request for the same date, nothing is saved. ``rejected`` is the reason a
-        collector's check turned the response down: the file is kept for inspection under ``_rejected``
-        and never parsed.
+        copy of the same request for the same date, nothing is saved. A copy whose file has been deleted
+        doesn't count. ``rejected`` is the reason a collector's check turned the response down: the file
+        is kept for inspection under ``_rejected`` and never parsed, whether or not it has changed.
         """
-        _check_no_secret(pull)
+        _check_no_secret(pull, reply)
         fetched_at = (reply.fetched_at or self._clock.now()).astimezone(UTC)
         spot = layout.place(
             source=pull.source,
@@ -198,7 +231,7 @@ class Archive:
         )
         folder = self._root / spot.folder
         digest = content_hash(reply.content)
-        if only_if_changed:
+        if only_if_changed and rejected is None:
             last = self.last_saved(pull, folder)
             if last is not None and last.content_hash == digest:
                 return Unchanged(same_as=last)
@@ -337,8 +370,8 @@ class Archive:
         return self._paths.writable(self._root / relative)
 
     def last_saved(self, pull: Pull, folder: Path) -> Companion | None:
-        """The newest copy of the same request in ``folder``, or None if there is none."""
-        return newest_in_folder(pull, folder)
+        """The newest copy of the same request in ``folder`` whose file is there, or None."""
+        return newest_in_folder(pull, folder, only_whole=True)
 
     def clear_stale_staging(self) -> int:
         """Remove staged files that a killed program left behind. Returns how many were removed."""
