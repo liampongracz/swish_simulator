@@ -1,5 +1,7 @@
 """Backups: the daily copy of the archive, the weekly export, and a restore that matches the original."""
 
+import errno
+import os
 import shutil
 from datetime import timedelta
 from pathlib import Path
@@ -138,6 +140,28 @@ def evict(file: Path) -> None:
     """Take a file off this Mac as iCloud Drive does up to macOS 13, leaving a placeholder."""
     file.with_name(f".{file.name}.icloud").write_bytes(b"placeholder")
     file.unlink()
+
+
+def test_a_state_that_cannot_be_saved_leaves_the_last_one_and_nothing_beside_it(
+    runtime: Runtime, target: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    save(runtime)
+    backup.copy_archive(runtime, SEVEN)
+    kept, file, replace = backup.read_state(runtime.paths), runtime.paths.backup_state_file, Path.replace
+    beside = set(file.parent.iterdir())
+
+    def stopped(self: Path, to: Path) -> Path:
+        if to == file:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        return replace(self, to)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "replace", stopped)
+        with pytest.raises(OSError, match="No space left"):
+            backup.copy_archive(runtime, SEVEN + timedelta(days=1))
+
+    assert backup.read_state(runtime.paths) == kept
+    assert set(file.parent.iterdir()) == beside
 
 
 def test_a_file_that_icloud_took_off_this_mac_is_not_copied_again(runtime: Runtime, target: Path) -> None:

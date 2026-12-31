@@ -147,6 +147,22 @@ def test_half_a_line_left_by_a_power_cut_is_passed_over_and_stops_nothing(runtim
     assert job_runs.load(runtime.paths) == 7
 
 
+def test_the_first_day_is_written_whole_or_not_at_all(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Half a date would make a later day the first, and the days before it would never be caught up."""
+    paths = runtime_with(home, ONE_TRY).paths
+
+    def stopped(*_: object) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "replace", stopped)
+        with pytest.raises(OSError, match="No space left"):
+            run_log.first_day(paths, DAY)
+    assert not paths.job_runs_first_day_file.exists()
+    assert run_log.first_day(paths, DAY) == DAY
+    assert run_log.first_day(paths, eastern(6, 0, day=DAY).date()) == DAY
+
+
 def test_a_jobs_command_runs_inside_the_lane_through_the_swish_command(runtime: Runtime) -> None:
     a_morning(runtime)
     log = io.StringIO()

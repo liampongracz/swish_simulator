@@ -1,6 +1,8 @@
 """The daily health summary: each item, the file it is kept in and its rows in the database."""
 
+import errno
 import json
+import os
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -286,6 +288,27 @@ def test_an_item_that_cannot_be_worked_out_is_a_failed_item(
 
     assert items[0] == Item("credits", "fail", {}, "The credits check broke: ValueError: a file is damaged")
     assert items[1].item == "disk"
+
+
+def test_a_summary_that_cannot_be_saved_leaves_the_last_one_and_nothing_beside_it(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file left beside it had one name for every program that wrote the summary, so the check step and
+    ``swish health`` typed by a person could write into each other's."""
+    kept = [Item("disk", "ok", {"free_gb": 212.5})]
+    health.write(runtime.paths, DAY, kept, SEVEN)
+
+    def stopped(*_: object) -> None:
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "replace", stopped)
+        with pytest.raises(OSError, match="No space left"):
+            health.write(runtime.paths, DAY, [Item("disk", "fail", {})], SEVEN + MINUTE)
+
+    assert health.read(runtime.paths, DAY) == kept
+    file = runtime.paths.health_file(DAY)
+    assert list(file.parent.iterdir()) == [file]
 
 
 def test_the_summary_is_kept_in_a_file_and_in_the_database(runtime: Runtime) -> None:

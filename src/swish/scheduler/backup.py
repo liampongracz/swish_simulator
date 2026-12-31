@@ -26,7 +26,7 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from swish.archive import check_files, sync
-from swish.common import EASTERN, Paths, Runtime, SwishError, files, is_within
+from swish.common import EASTERN, Paths, Runtime, SwishError, files, is_within, write_whole
 from swish.db import (
     Export,
     TableState,
@@ -75,11 +75,7 @@ def read_state(paths: Paths) -> BackupState:
 
 
 def _write_state(paths: Paths, state: BackupState) -> None:
-    file = paths.writable(paths.backup_state_file)
-    file.parent.mkdir(parents=True, exist_ok=True)
-    staged = file.with_suffix(".json.new")
-    staged.write_text(state.model_dump_json() + "\n", encoding="utf-8")
-    staged.replace(file)
+    write_whole(paths.writable(paths.backup_state_file), state.model_dump_json() + "\n")
 
 
 @dataclass(frozen=True)

@@ -249,9 +249,9 @@ def first_day(paths: Paths, today: date, record: bool = True) -> date:
         return date.fromisoformat(paths.job_runs_first_day_file.read_text().strip())
     except (FileNotFoundError, ValueError):
         if record:
-            file = paths.writable(paths.job_runs_first_day_file)
-            file.parent.mkdir(parents=True, exist_ok=True)
-            file.write_text(f"{today.isoformat()}\n")
+            # Whole or not at all: half a date would make a later day the first, and the days between
+            # would never be caught up.
+            write_whole(paths.writable(paths.job_runs_first_day_file), f"{today.isoformat()}\n")
         return today
 
 
