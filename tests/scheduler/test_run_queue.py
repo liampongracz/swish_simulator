@@ -318,14 +318,16 @@ def test_the_summary_tells_what_waits_and_what_went_wrong(paths: Paths, home: Pa
     assert queue.read_summary(paths) == found
 
 
-def test_a_failure_is_told_of_for_twelve_hours(paths: Paths) -> None:
+def test_a_failure_is_told_of_until_the_next_morning_message_has_gone(paths: Paths) -> None:
     with visit(paths) as db:
         queue.enqueue_news(db, EARLY, queue.LINEUPS, at(1))
         taken = queue.claim_next(db, at(1))
         assert taken is not None
-        queue.finish(db, taken.request_id, queue.FAILED, at(1, 5), message="No.")
-        assert len(queue.summary(db, at(13))["gone_wrong"]) == 1
-        assert queue.summary(db, at(13, 6))["gone_wrong"] == []
+        # Just after one morning's message has gone, so the next morning's is the first to name it.
+        failed = at(7, 32)
+        queue.finish(db, taken.request_id, queue.FAILED, failed, message="No.")
+        assert len(queue.summary(db, failed + timedelta(hours=24))["gone_wrong"]) == 1
+        assert queue.summary(db, failed + timedelta(hours=25, minutes=1))["gone_wrong"] == []
 
 
 @pytest.mark.parametrize(

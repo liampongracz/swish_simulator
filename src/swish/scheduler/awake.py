@@ -1,17 +1,22 @@
 """Keeping the laptop awake when there is work that can't wait.
 
 macOS allows one repeating wake time, so a laptop that went back to sleep after the morning would have
-nothing to wake it for the day's timed pulls. Three things hold it awake, all through the ``caffeinate``
+nothing to wake it for the day's timed pulls. Five things hold it awake, all through the ``caffeinate``
 tool, and all only on power with the lid open:
 
 - **After the wake.** For a while after the wake time, so the morning chain and the day's plan can
   start.
 - **On a game day.** From then until just after the day's last timed pull, which is around the last tip.
+- **While a daily job waits for its turn.** One that is due, and one that failed and is tried again
+  later. The morning's first pulls fail when the Wi-Fi is slow to come back after the wake, and a laptop
+  that slept before the next try would miss the whole day.
+- **Until the jobs it is told to stay for.** Those named under ``awake_for`` in the jobs file, from the
+  wake to their time. They are how the morning message goes out on a day without games.
 - **While a daily job runs.** A lane that is running one holds the laptop for as long as its program
   lives.
 
-The first two are the fetch lane's ``keep_awake`` job, which runs every minute and each time asks for a
-little over two minutes. Nothing has to be tracked or stopped: when the job stops asking, the laptop is
+All but the last are the fetch lane's ``keep_awake`` job, which runs every minute and each time asks for
+a little over two minutes. Nothing has to be tracked or stopped: when the job stops asking, the laptop is
 free to sleep. On a computer without ``caffeinate`` none of this does anything.
 """
 
@@ -21,7 +26,8 @@ import subprocess
 from datetime import datetime, time, timedelta
 
 from swish.collectors import planner, plans
-from swish.common import Runtime
+from swish.common import EASTERN, Runtime, is_paused
+from swish.scheduler import due, run_log
 
 # How long one start of the job holds the laptop. The next minute's start renews it.
 HOLD_SECONDS = 150
@@ -52,11 +58,33 @@ def reason_to_hold(runtime: Runtime, now: datetime) -> str | None:
         return f"it woke at {laptop.wake_at} for the morning's work"
 
     last = last_timed_pull(runtime, now)
-    if last is None:
-        return None  # A day without games.
-    until = last + timedelta(minutes=laptop.awake_after_last_pull_minutes)
-    if now < until:
-        return f"today has games, and the last timed pull runs out at {until.astimezone():%H:%M}"
+    if last is not None:  # None is a day without games.
+        until = last + timedelta(minutes=laptop.awake_after_last_pull_minutes)
+        if now < until:
+            return f"today has games, and the last timed pull runs out at {until.astimezone():%H:%M}"
+    return _turn_to_come(runtime, now, woke)
+
+
+def _turn_to_come(runtime: Runtime, now: datetime, woke: datetime) -> str | None:
+    """The daily job the laptop has to be awake for next, in words. None when there is none.
+
+    A paused lane's jobs hold nothing, since they aren't started however long the laptop waits."""
+    jobs = runtime.settings.jobs
+    today = now.astimezone(EASTERN).date()
+    runs = run_log.read(runtime.paths, due.earliest_day(jobs, now))
+    first_day = run_log.first_day(runtime.paths, today, record=False)
+    for step in due.daily_steps(jobs, runs, now, first_day):
+        if is_paused(runtime.paths, step.job.lane):
+            continue
+        if step.standing == "due":
+            return f"{step.job_name} is due"
+        if step.standing == "waiting" and step.retry_at is not None:
+            return f"{step.job_name} is tried again at {step.retry_at.astimezone():%H:%M}"
+    for name in jobs.laptop.awake_for:
+        job = jobs.jobs[name]
+        due_at = due.due_time(job, today)
+        if woke <= now < due_at and due.runs_on(job, today) and not is_paused(runtime.paths, job.lane):
+            return f"{name} is due at {due_at.astimezone():%H:%M}"
     return None
 
 

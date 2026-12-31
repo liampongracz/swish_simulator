@@ -3,6 +3,7 @@
 import errno
 import os
 import shutil
+import stat
 import sys
 from pathlib import Path
 
@@ -106,6 +107,28 @@ def test_a_write_that_fails_leaves_the_file_as_it_was(
             write_whole(file, "second")
     assert file.read_text() == "first"
     assert [each.name for each in tmp_path.iterdir()] == ["queue.json"]
+
+
+def test_a_flushed_file_is_on_the_disk_before_it_takes_the_place_of_the_last_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = tmp_path / "counter"
+    write_whole(file, "1")
+    done: list[str] = []
+    fsync, replace = os.fsync, Path.replace
+
+    def flushed(handle: int) -> None:
+        done.append("folder" if stat.S_ISDIR(os.fstat(handle).st_mode) else "file")
+        fsync(handle)
+
+    def replaced(staged: Path, target: Path) -> Path:
+        done.append("replaced")
+        return replace(staged, target)
+
+    monkeypatch.setattr(os, "fsync", flushed)
+    monkeypatch.setattr(Path, "replace", replaced)
+    write_whole(file, "2", flushed=True)
+    assert (file.read_text(), done) == ("2", ["file", "replaced", "folder"])
 
 
 def test_a_new_folder_takes_the_place_of_the_last_one(tmp_path: Path) -> None:

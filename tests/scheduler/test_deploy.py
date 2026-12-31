@@ -7,6 +7,10 @@ uv, pytest and each copy's own swish are stood in for, and the test says how eac
 import fcntl
 import json
 import os
+import signal
+import subprocess
+import sys
+import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -162,6 +166,65 @@ def a_running_program(home: Path) -> Iterator[IO[str]]:
     handle.flush()
     yield handle
     handle.close()
+
+
+# A command that has something to put right before it ends, as a deploy has its hold file, and a live
+# command the database it was writing to. It takes longer over it than ``subprocess.run`` would wait.
+ENDS_IN_ITS_OWN_WAY = """
+import signal, sys, time
+from pathlib import Path
+
+signal.signal(signal.SIGINT, signal.default_int_handler)
+folder = Path(sys.argv[1])
+(folder / "began").touch()
+try:
+    time.sleep(60)
+except KeyboardInterrupt:
+    time.sleep(1.0)
+    (folder / "let_go").touch()
+"""
+RUNS_IT = """
+import signal, sys
+from pathlib import Path
+from swish.scheduler.deploy import run_command
+
+signal.signal(signal.SIGINT, signal.default_int_handler)
+folder = Path(sys.argv[1])
+try:
+    command = [sys.executable, str(folder / "command.py"), str(folder)]
+    run_command(command, cwd=folder, show=sys.argv[2] == "show")
+except KeyboardInterrupt:
+    sys.exit(3 if (folder / "let_go").exists() else 4)
+"""
+
+
+@pytest.mark.parametrize("show", ["show", "keep"])
+def test_ctrl_c_lets_the_command_that_is_running_end_in_its_own_way(tmp_path: Path, show: str) -> None:
+    (tmp_path / "command.py").write_text(ENDS_IN_ITS_OWN_WAY)
+    (tmp_path / "runs_it.py").write_text(RUNS_IT)
+    folders = [str(REPO_ROOT / "src"), *filter(None, [os.environ.get("PYTHONPATH")])]
+    program = subprocess.Popen(
+        [sys.executable, str(tmp_path / "runs_it.py"), str(tmp_path), show],
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(folders)},
+        start_new_session=True,
+    )
+    until = time.monotonic() + 60
+    while not (tmp_path / "began").exists():
+        assert time.monotonic() < until and program.poll() is None, "The command never began."
+        time.sleep(0.02)
+    # A terminal sends Ctrl-C to every program in the foreground, and this person presses it twice. The
+    # command is a fifth of a second into its own ending by the second, which breaks that off, as it would
+    # in a terminal, so only the program that waits for it is told again.
+    os.killpg(program.pid, signal.SIGINT)
+    time.sleep(0.2)
+    os.kill(program.pid, signal.SIGINT)
+    assert program.wait(timeout=60) == 3
+
+
+def test_a_command_that_takes_too_long_is_stopped(tmp_path: Path) -> None:
+    done = run_command([sys.executable, "-c", "import time; time.sleep(60)"], cwd=tmp_path, timeout=0.3)
+    assert done.code == 124 and "didn't finish in" in done.output
+    assert run_command([str(tmp_path / "none")], cwd=tmp_path).code == 127
 
 
 # The rest of a deploy, run from the test copy.
@@ -442,6 +505,30 @@ def test_a_failed_live_migration_leaves_the_live_copy_held(
     assert "An earlier deploy stopped part way" in "\n".join(said)
     assert not (home / "swish_sim_live.hold").exists()
     assert len(tags(live_copy)) == 1
+
+
+@pytest.mark.parametrize("fails", ["uv sync --locked in the live copy", "live swish doctor"])
+def test_a_live_copy_that_was_held_before_the_deploy_stays_held_when_it_goes_back(
+    staged: tuple[Runtime, str],
+    shell: FakeShell,
+    said: list[str],
+    home: Path,
+    live_copy: Path,
+    fails: str,
+) -> None:
+    _, target = staged
+    shell.ends["live swish db migrate"] = Done(1, "0005_add_job_runs.sql failed")
+    with pytest.raises(DeployError, match="it stays held and nothing starts from it"):
+        finish(staged, shell, said)
+
+    # The next deploy stops before it gets as far as the database, which is still part way.
+    ends = iter([Done(1, "the network is down"), Done(0)])
+    shell.during[fails] = lambda call: shell.ends.update({call.name: next(ends)})
+    with pytest.raises(DeployError, match=r"The live copy is back at \w+, and stays held") as stopped:
+        finish(staged, shell, said)
+    assert "the network is down" in str(stopped.value) and "running again" not in str(stopped.value)
+    assert head(live_copy) == target
+    assert (home / "swish_sim_live.hold").is_file()
 
 
 def test_a_tag_that_cannot_be_pushed_does_not_fail_the_deploy(

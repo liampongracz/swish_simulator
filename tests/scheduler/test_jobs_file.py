@@ -134,6 +134,16 @@ def test_a_jobs_file_that_makes_no_sense_is_turned_down(jobs: dict[str, Any], pr
         jobs_of(jobs)
 
 
+@pytest.mark.parametrize("name", ["b", "c"])
+def test_the_laptop_stays_awake_only_for_a_daily_job(name: str) -> None:
+    jobs = {"a": daily("bulk", "06:00", "a"), "b": minute("react", "b")}
+    laptop = {"awake_for": ["a"]}
+    assert JobsSettings.model_validate({"jobs": jobs, "laptop": laptop}).laptop.awake_for == ["a"]
+    laptop["awake_for"].append(name)
+    with pytest.raises(ValidationError, match=f"laptop.awake_for names {name}, which isn't a daily job"):
+        JobsSettings.model_validate({"jobs": jobs, "laptop": laptop})
+
+
 def test_every_lane_needs_its_time_limit() -> None:
     with pytest.raises(
         ValidationError, match="every lane needs a table under \\[lanes\\]; missing: run, bulk"

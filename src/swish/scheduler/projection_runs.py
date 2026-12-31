@@ -52,7 +52,7 @@ import json
 import logging
 import time
 from collections import Counter, deque
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -183,16 +183,24 @@ def inputs_of(
     override_ids: tuple[int, ...],
     sims: int,
     code_commit: str | None,
+    versions: Mapping[str, str],
+    stale: Mapping[str, Any] | None,
 ) -> str:
     """A name for everything a run's simulated games come from: what the context gives it, whatever
     the cutoff, the league's rates, the overrides in force, the number of games and the code. Two
-    runs of a game with the same name would draw the same games."""
+    runs of a game with the same name would draw the same games.
+
+    The fitted models' versions and the names of what was out of date are in it as well. They change no
+    draw, but the run's record holds them. So a run made with fits that weren't checked yet is made
+    again once they pass, and the game's newest run stops saying that they haven't."""
     whole = {
         "context": context.inputs_hash,
         "league": hashlib.sha256(league.written().encode("utf-8")).hexdigest() if league else None,
         "override_ids": list(override_ids),
         "sims": sims,
         "code_commit": code_commit,
+        "versions": dict(versions),
+        "stale": sorted(stale or ()),
     }
     return hashlib.sha256(json.dumps(whole, sort_keys=True).encode("utf-8")).hexdigest()[:32]
 
@@ -449,7 +457,7 @@ class _Shift:
                     unlike = _unlike(base, context.feature_set_id, commit, versions)
                     if unlike:
                         stale = {**(stale or {}), "compared_with": _UNLIKE.format(" and ".join(unlike))}
-            inputs = inputs_of(context, league, override_ids, sims, commit)
+            inputs = inputs_of(context, league, override_ids, sims, commit, versions, stale)
         except SwishError as error:
             words = f"Its features couldn't be built: {error}"
             with visit(self.paths) as db:
@@ -533,7 +541,13 @@ class _Shift:
             context=context,
             override_ids=(),
             inputs=inputs_of(
-                context, ready.league, (), self.settings.simulator.sims, self.runtime.checkout.commit
+                context,
+                ready.league,
+                (),
+                self.settings.simulator.sims,
+                self.runtime.checkout.commit,
+                ready.model_versions,
+                ready.stale_inputs,
             ),
         )
         how = RunSettings(

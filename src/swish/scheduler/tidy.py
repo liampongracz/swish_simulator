@@ -8,8 +8,9 @@
   killed at its last step leaves one. The files such a save was still writing are deleted.
 - **What-if runs** older than a week are deleted, with the draft overrides of that age.
 - **News runs** older than two days are deleted once their game has tipped or has been run again.
-  A news run is there to show what is current, and the run that follows it does that. The three
-  scored runs of a game are kept: they are what live scoring counts.
+  A news run is there to show what is current, and the run that follows it does that. One that failed
+  its checks shows nothing, so it takes no run's place. The three scored runs of a game are kept: they
+  are what live scoring counts.
 
 A run that is deleted loses its folder of simulated games. Its row in output.projection_runs stays,
 with no path, and so do its projections and its edges.
@@ -74,17 +75,24 @@ def _kept_runs(runtime: Runtime) -> list[tuple[Path, RunRecord]]:
     return found
 
 
-def old_runs(runtime: Runtime, now: datetime, to_play: set[str]) -> list[tuple[Path, RunRecord]]:
+def old_runs(
+    runtime: Runtime, now: datetime, to_play: set[str], passed: set[str]
+) -> list[tuple[Path, RunRecord]]:
     """The kept runs that have had their time: a what-if run older than a week, and a news run
     older than two days whose game isn't in ``to_play``, the games still to tip, or has a later live
-    run. A news run that a what-if run still kept is compared with stays."""
+    run. A news run that a what-if run still kept is compared with stays.
+
+    ``passed`` are the live runs the database has as priced and past every check. Only one of those
+    counts as a later run: until there is one, each new snapshot of the odds is priced against the run
+    before it, from the games in its folder. The folder's own record doesn't tell, since a run can pass
+    its checks there and fail the pricer's."""
     rules = runtime.settings.jobs.tidy
     kept = _kept_runs(runtime)
     what_if_before = now - timedelta(days=rules.keep_what_if_days)
     news_before = now - timedelta(days=rules.keep_news_days)
     newest_live: dict[str, datetime] = {}
     for _, record in kept:
-        if record.run_type == LIVE:
+        if record.run_type == LIVE and record.run_id in passed:
             newest_live[record.game_id] = max(record.run_at, newest_live.get(record.game_id, record.run_at))
     compared_with = {
         record.base_run_id
@@ -96,7 +104,7 @@ def old_runs(runtime: Runtime, now: datetime, to_play: set[str]) -> list[tuple[P
         if record.run_type == WHAT_IF and record.run_at < what_if_before:
             old.append((folder, record))
         elif record.run_type == LIVE and record.cutoff_label is None and record.run_at < news_before:
-            run_again = newest_live[record.game_id] > record.run_at
+            run_again = newest_live.get(record.game_id, record.run_at) > record.run_at
             if (run_again or record.game_id not in to_play) and record.run_id not in compared_with:
                 old.append((folder, record))
     return old
@@ -111,7 +119,8 @@ def _delete_runs(runtime: Runtime, now: datetime) -> tuple[int, int]:
     before = now - timedelta(days=runtime.settings.jobs.tidy.keep_what_if_days)
     with visit(paths) as db:
         to_play = {str(game_id) for (game_id,) in db.execute(queries.GAMES_TO_PLAY, [now]).fetchall()}
-        old = old_runs(runtime, now, to_play)
+        passed = {str(run_id) for (run_id,) in db.execute(queries.LIVE_RUNS_THAT_PASSED).fetchall()}
+        old = old_runs(runtime, now, to_play, passed)
         with transaction(db):
             # The rows first: a run with a path and no folder couldn't be priced again.
             db.execute(queries.FORGET_RUN_FOLDERS, [[record.run_id for _, record in old]])

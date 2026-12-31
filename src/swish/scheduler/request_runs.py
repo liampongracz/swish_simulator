@@ -31,7 +31,7 @@ import duckdb
 
 from swish.archive.manifest import path_in_manifest
 from swish.collectors import planner, plans
-from swish.common import Paths, Settings, runs, write_whole
+from swish.common import EASTERN, Paths, Settings, runs, write_whole
 from swish.db import visit
 from swish.scheduler import queries, queue, run_log
 from swish.scheduler.queue import Request
@@ -170,14 +170,19 @@ def _ask_for_scored(
     a day of runs it was never there to make."""
     earliest = min((game.tip_at for game in games), default=now) - timedelta(days=1)
     have = {
-        (str(game), str(kind))
-        for game, kind in db.execute(queries.SCORED_REQUESTS_SINCE, [earliest]).fetchall()
+        (str(game), str(kind), asked_for.astimezone(EASTERN).date())
+        for game, kind, asked_for in db.execute(queries.SCORED_REQUESTS_SINCE, [earliest]).fetchall()
     }
     asked: list[Request] = []
     for game in games:
         for kind in queue.SCORED:
             cutoff = runs.cutoff_of(kind, game.game_date, game.tip_at)
-            if cutoff > now or cutoff < since or (game.game_id, kind) in have:
+            # By the day too: a postponed game has the first day's requests, and its own runs to come.
+            if (
+                cutoff > now
+                or cutoff < since
+                or (game.game_id, kind, cutoff.astimezone(EASTERN).date()) in have
+            ):
                 continue
             if not _ready(db, paths, settings, cutoff, game.game_id, now):
                 continue

@@ -700,6 +700,11 @@ def test_a_run_says_which_of_its_inputs_were_out_of_date(home: Path) -> None:
         ),
     }
 
+    # Asked for again while nothing has changed, the game keeps the run it has.
+    clock.time = at(10, 2)
+    ask(runtime, EARLY, queue.NEWS, at(10, 2))
+    assert work(runtime, clock, pieces).message == "1 unchanged"
+
     # The update finishes and the week's fits pass their check.
     update_ran(runtime, (10, 2), (10, 5))
     feature_set = read_registry(runtime.settings.features).feature_set_id
@@ -709,11 +714,13 @@ def test_a_run_says_which_of_its_inputs_were_out_of_date(home: Path) -> None:
             " VALUES (?, 'fitted_features', 'active', ?)",
             [refit.version_of(feature_set, date(2026, 12, 14)), at(10, 5)],
         )
-    clock.time = at(17, 1)
-    ask(runtime, EARLY, "afternoon", at(17))
-    work(runtime, clock, pieces)
+    # The features come out the same, as the first run had the week's new fits already. The run is made
+    # again all the same, so that the game's newest run doesn't go on saying what is no longer so.
+    clock.time = at(10, 6)
+    ask(runtime, EARLY, queue.NEWS, at(10, 6), queue.MODEL_VERSION)
+    assert work(runtime, clock, pieces).message == "1 made"
     with visit(runtime.paths) as db:
-        second = read_run(db, run_of(db, 2))
+        second = read_run(db, run_of(db, 3))
     assert second is not None and second.stale_inputs is None
     assert second.model_versions["fitted_features"].startswith("ff_")
     assert request_runs.UPDATE_JOB in runtime.settings.jobs.jobs

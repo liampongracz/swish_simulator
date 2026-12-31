@@ -42,8 +42,16 @@ wake a laptop that went back to sleep for the evening's pulls, so on a game day 
 sleeping instead.
 
 - The fetch lane's first job each minute asks `caffeinate` for 150 seconds awake when there is a
-  reason: the wake was less than 20 minutes ago, or today's plan has timed pulls that haven't run out.
-  When the reason ends, the job stops asking and the laptop sleeps as it normally would.
+  reason: the wake was less than 20 minutes ago, today's plan has timed pulls that haven't run out, a
+  daily job is due or waits to be tried again, or a job named under `awake_for` in `config/jobs.toml`
+  is still to come today. When the reason ends, the job stops asking and the laptop sleeps as it
+  normally would.
+- The last two came later (after review: at first only the wake and the plan held it). When the
+  morning's collect run failed twice, as it does while the Wi-Fi comes back after a wake, the laptop
+  slept before the third try and no plan was ever made, so the whole game day was missed. And on a day
+  without games it slept before the morning message of 7:30, which is always meant to be sent.
+  `awake_for` names that message and the afternoon's collect run. With the second, the laptop stays
+  awake until about 1 PM on a day without games.
 - Nothing is left running to be stopped, and a crash can't leave the laptop awake for good.
 - A lane that is running a daily job holds the laptop until its program ends, so the morning chain
   isn't cut off when the 20 minutes are up.

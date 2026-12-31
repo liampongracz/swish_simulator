@@ -1,12 +1,14 @@
 """The database's copy of the run log is loaded from the lanes' files, and a rebuilt one matches."""
 
+import errno
 import io
+import os
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from swish.common import Runtime
+from swish.common import Lane, Runtime
 from swish.db import migrate, visit
 from swish.scheduler import job_runs, lanes, queries, run_log
 from tests.helpers import FakeClock
@@ -175,3 +177,58 @@ def test_the_real_lane_runs_the_real_job_that_loads_the_log(runtime: Runtime) ->
     assert len(rows(real)) == 6
     # The load says nothing about itself, so it leaves no line and never loads its own run.
     assert len(runs(real)) == 6
+
+
+def started(runtime: Runtime, name: str, minutes: int, lane: Lane = "bulk") -> run_log.Run:
+    return run_log.start(
+        runtime.paths,
+        job_name=name,
+        lane=lane,
+        target=DAY,
+        due_at=eastern(6, 0),
+        attempt=1,
+        trigger="schedule",
+        started_at=eastern(6, minutes),
+        code_commit=COMMIT,
+        with_log=False,
+    )
+
+
+def test_a_run_id_is_not_used_before_the_counter_has_moved_on(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert started(runtime, "morning_chain.collect", 0).run_id == 1
+
+    def full(*_: object) -> Path:
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "replace", full)
+        with pytest.raises(OSError, match="space"):
+            started(runtime, "morning_chain.parse", 1)
+    # The counter is whole and nothing says that a second run began.
+    assert runtime.paths.job_runs_id_file.read_text() == "2\n"
+    assert [run.run_id for run in run_log.read(runtime.paths)] == [1]
+    assert started(runtime, "morning_chain.parse", 2).run_id == 2
+
+
+def test_two_runs_with_one_id_do_not_stop_the_log_from_loading(
+    runtime: Runtime, caplog: pytest.LogCaptureFixture
+) -> None:
+    for name, minutes in (("morning_chain.collect", 0), ("morning_chain.parse", 1)):
+        run_log.finish(started(runtime, name, minutes), finished_at=eastern(6, minutes, 30), status="success")
+    # The Mac lost its power before the counter reached the drive, and another lane is given an ID again.
+    runtime.paths.job_runs_id_file.write_text("2\n")
+    run_log.finish(
+        started(runtime, "morning_message", 2, "react"),
+        finished_at=eastern(6, 3),
+        status="failed",
+        message="No.",
+    )
+
+    assert job_runs.load(runtime.paths) == 2
+    assert [(row[0], row[1], row[9]) for row in rows(runtime)] == [
+        (1, "morning_chain.collect", "success"),
+        (2, "morning_message", "failed"),
+    ]
+    assert "Two runs in the run log have the ID 2. The later one is kept." in caplog.text

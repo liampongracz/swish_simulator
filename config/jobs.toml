@@ -25,10 +25,18 @@ time_limit_seconds = 10800
 #                                   the morning chain and the day's plan
 #   awake_after_last_pull_minutes   on a game day it is held awake until this long after the last
 #                                   timed pull, which is around the last tip
+#   awake_for                       the daily jobs it is held awake for from the wake on, every day.
+#                                   Without the morning message a day without games would send none,
+#                                   and with the afternoon's collect run such a day keeps the laptop
+#                                   awake until about 1 PM. Take that one out to let it sleep from
+#                                   7:30 AM
+#
+# A daily job that is due, or failed and waits to be tried again, always holds the laptop awake.
 [laptop]
 wake_at = "05:55"
 awake_after_wake_minutes = 20
 awake_after_last_pull_minutes = 10
+awake_for = ["morning_message", "afternoon_collect"]
 
 # Alerts. The scheduler's watch job looks for problems every minute, and these say when one goes to the
 # phone. The Pushover and healthchecks.io keys are in the settings file outside the repository.

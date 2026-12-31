@@ -170,15 +170,15 @@ def scored_to_come(db: duckdb.DuckDBPyConnection, now: datetime, start_within: t
     are read, ``start_within`` after the cutoff at the latest, and a minute's grace is given on top."""
     games = db.execute(queries.GAMES_IN_VIEW, [now, now + timedelta(days=1)]).fetchall()
     near = {
-        (str(game_id), kind)
+        (str(game_id), kind, cutoff.astimezone(EASTERN).date())
         for game_id, game_date, tip_at in games
         for kind in SCORED
-        if now - start_within - _GRACE <= runs.cutoff_of(kind, game_date, tip_at) <= now + _GRACE
+        if now - start_within - _GRACE <= (cutoff := runs.cutoff_of(kind, game_date, tip_at)) <= now + _GRACE
     }
     if not near:
         return False
     asked = db.execute(queries.SCORED_REQUESTS_SINCE, [now - start_within - _GRACE]).fetchall()
-    return bool(near - {(str(game_id), str(kind)) for game_id, kind in asked})
+    return bool(near - {(str(game), str(kind), at.astimezone(EASTERN).date()) for game, kind, at in asked})
 
 
 def claim_next(
@@ -332,8 +332,9 @@ def recover(db: duckdb.DuckDBPyConnection, now: datetime) -> Recovered:
 
 # The queue's file.
 
-# A request that was missed or failed is told of for this long.
-TOLD_FOR = timedelta(hours=12)
+# A request that was missed or failed is told of for this long: a day, so that one from just after a
+# morning message is still told of in the next, and an hour more for the day the clocks go back.
+TOLD_FOR = timedelta(hours=25)
 
 
 def _brief(request: Request) -> dict[str, Any]:

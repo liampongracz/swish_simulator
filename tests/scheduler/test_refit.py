@@ -4,7 +4,9 @@ the active version."""
 import pickle
 from datetime import date
 from pathlib import Path
+from typing import Any
 
+import duckdb
 import pytest
 from typer.testing import CliRunner
 
@@ -89,6 +91,24 @@ def test_the_league_is_counted_afresh_from_the_working_copy_after_the_visit(runt
     check(runtime, pieces)
 
     assert pieces.counted == [(2025, "regular", True, str(runtime.paths.database_working_file))]
+
+
+def test_the_database_is_free_while_the_weeks_fits_are_worked_out(runtime: Runtime) -> None:
+    """On a Monday whose morning update had no game to build, the build fits the whole league."""
+    pieces = StandIns(FakeClock(at(6, 30)))
+    build = pieces.build
+
+    def while_another_writes(db: duckdb.DuckDBPyConnection, *what: Any, **more: Any) -> Any:
+        # The react lane reads a report meanwhile, and won't wait for the database.
+        with visit(runtime.paths, timeout=0) as other:
+            other.execute("UPDATE core.games SET season = season WHERE game_id = ?", [EARLY])
+        return build(db, *what, **more)
+
+    pieces.build = while_another_writes  # type: ignore[method-assign]
+    a_fit(runtime)
+    assert check(runtime, pieces).game_id == EARLY
+    assert [status for _, status in versions(runtime)] == ["active"]
+    assert not list(runtime.paths.db.glob("swish.snapshot.*"))
 
 
 def test_a_new_weeks_fits_retire_the_last_weeks_and_every_game_run_is_run_again(runtime: Runtime) -> None:

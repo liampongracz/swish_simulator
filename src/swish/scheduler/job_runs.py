@@ -7,13 +7,16 @@ the files at any time.
 """
 
 import json
+import logging
 from itertools import batched
 from typing import Any
 
-from swish.common import Paths
+from swish.common import Paths, write_whole
 from swish.db import transaction, visit
 from swish.scheduler import queries, run_log
 from swish.scheduler.run_log import Run
+
+log = logging.getLogger(__name__)
 
 # Rows written in one visit to the database. A visit stays short, so other jobs are never kept waiting.
 BATCH_ROWS = 500
@@ -62,12 +65,17 @@ def load(paths: Paths, everything: bool = False) -> int:
         sizes[file.name] = size
         if loaded.get(file.name) != size:
             runs.extend(run_log.read_file(file))
+    newest: dict[int, Run] = {}
+    for run in sorted(runs, key=lambda run: run.started_at):
+        if run.run_id in newest:
+            log.warning("Two runs in the run log have the ID %d. The later one is kept.", run.run_id)
+        newest[run.run_id] = run
+    # One statement can't write a row twice, and the whole load would fail each minute until a person came.
+    runs = list(newest.values())
     for batch in batched(runs, BATCH_ROWS):
         values = [value for run in batch for value in row_of(run)]
         with visit(paths) as db, transaction(db):
             db.execute(queries.upsert_job_runs(len(batch)), values)
     if runs or everything:
-        file = paths.writable(paths.job_runs_loaded_file)
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text(json.dumps(sizes, indent=1) + "\n", encoding="utf-8")
+        write_whole(paths.writable(paths.job_runs_loaded_file), json.dumps(sizes, indent=1) + "\n")
     return len(runs)

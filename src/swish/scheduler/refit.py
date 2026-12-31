@@ -34,7 +34,7 @@ from typing import Any
 import duckdb
 
 from swish.common import Paths, Runtime, SwishError
-from swish.db import DatabaseError, read_copy, transaction, visit
+from swish.db import DatabaseError, read_copy, read_snapshot, transaction, visit
 from swish.features import Context, read_registry, record_feature_set
 from swish.features.builder import live_context
 from swish.features.kept import week_folder
@@ -134,12 +134,16 @@ def refit(
             return Refit(monday, None, 0, None, time.monotonic() - began)
         game_id, season = str(game[0]), int(game[1])
         record_feature_set(db, paths, registry, runtime.checkout.commit, now)
-        try:
+    # The features are built from a snapshot, as a live run's are. On a Monday whose morning update had
+    # no game to build, this is what fits the whole week, which takes minutes, and the react lane and the
+    # UI need the database meanwhile.
+    try:
+        with read_snapshot(paths) as db:
             context = build(db, paths, registry, game_id, now, stage=stage)
-        except SwishError as error:
-            raise RefitError(
-                f"The features of game {game_id} can't be built with the week's fits: {error}"
-            ) from error
+    except SwishError as error:
+        raise RefitError(
+            f"The features of game {game_id} can't be built with the week's fits: {error}"
+        ) from error
     # Counted again, after the visit: last week's corrections reach them, and the count never holds
     # the live database.
     try:

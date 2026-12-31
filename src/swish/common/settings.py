@@ -385,6 +385,9 @@ class LaptopSettings(SettingsModel):
     awake_after_wake_minutes: Annotated[int, Field(ge=0, le=240)] = 20
     # On a game day it is held this long past the last timed pull, for the closing snapshots to land.
     awake_after_last_pull_minutes: Annotated[int, Field(ge=0, le=240)] = 10
+    # Daily jobs it stays awake for from the wake on, on every day, until each has had its turn. A daily
+    # job that is due or waits to be tried again always holds it, named here or not.
+    awake_for: list[str] = []
 
 
 class AlertSettings(SettingsModel):
@@ -492,6 +495,9 @@ class JobsSettings(SettingsModel):
             raise ValueError("runs.stop_after_seconds must be below the run lane's time limit")
         if self.runs.start_within_minutes >= self.runs.late_after_minutes:
             raise ValueError("runs.start_within_minutes must be below runs.late_after_minutes")
+        for name in self.laptop.awake_for:
+            if name not in self.jobs or self.jobs[name].due != "daily":
+                raise ValueError(f"laptop.awake_for names {name}, which isn't a daily job")
         seen: set[str] = set()
         for name, job in self.jobs.items():
             for other in job.waits_for:

@@ -3,12 +3,13 @@
 - **Every morning** the chain's back up step copies the archive files the backup doesn't have yet.
   Pre-game files can't be fetched again, so this is daily.
 - **Every Monday** the export step writes the ops, model and output schemas to Parquet, and copies
-  them to the backup with the seed files, the kept features and models, and a bundle of the
-  repository.
+  them to the backup with the archive files saved since the morning, the seed files, the kept
+  features and models, and a bundle of the repository.
 - **A restore** builds a home folder from the backup: the archive is copied back, and the database
-  is built from the migrations, the seed files and the newest export, then compared with what the
-  export says the original held. The features and models are copied back, so the restored machine
-  can simulate once its archive is parsed, without fitting the league again.
+  is built from the migrations, the seed files and the newest export. The tables are compared with
+  what the export says the original held, and the list of archive files with the files that came back.
+  The features and models are copied back, so the restored machine can simulate once its archive is
+  parsed, without fitting the league again.
 
 The backup target is a folder named in the outside settings file. It must exist already: an external
 drive that isn't plugged in is then a folder that isn't there, and never a new folder on the laptop's
@@ -287,13 +288,18 @@ class WeeklyCopy:
 
 def copy_weekly(runtime: Runtime, made: Export, now: datetime) -> WeeklyCopy:
     """Copy an export to the backup, with the seed files, the kept features and models, and a bundle
-    of the repository."""
+    of the repository.
+
+    The archive files the backup lacks are copied first. The export lists every file saved until it was
+    made, and the pulls go on between the morning's copy and this one, so without them a restore would
+    say that files are missing."""
     place = target(runtime)
     if place is None:
         raise BackupError(NOT_SET)
     if (why := missing(place)) is not None:
         raise BackupError(why)
     paths = runtime.paths
+    copy_archive(runtime, now)
     there = place.exports / made.folder.name
     staged = there.with_name(there.name + ".new")
     if staged.exists():
@@ -357,7 +363,8 @@ class Restored:
     differences: list[str] = field(default_factory=list)
     # Archive files saved after the export, which were added to the manifest once it had been compared.
     newer_files: int = 0
-    # What the check of the restored archive's files found wrong.
+    # What is wrong with the restored archive: a file the exported manifest lists that isn't there, or that
+    # disagrees with it, and what the check of the files themselves found.
     archive_problems: list[str] = field(default_factory=list)
     archive_hashed: int = 0
     # The kept features and models. None were in a backup made before they were part of it.
@@ -425,10 +432,18 @@ def restore(runtime: Runtime, home: Path, sample: int | None = 200) -> Restored:
     import_schemas(paths, made)
     seeded = {seed.table_name for seed in seeds}
     differ = differences(paths, made, seeded)
-    # The archive is copied every morning and the export is made once a week, so the backup can hold
-    # files the exported manifest has no row for. They are added after the comparison.
-    added = sync(paths).added if not differ else 0
     report = check_files(paths, sample=sample)
+    problems = list(report.problems)
+    added = 0
+    # Dev's manifest lists the live archive's files, which aren't in dev's backup.
+    if paths.keeps_the_record:
+        # The archive is copied every morning and the export is made once a week, so the backup can hold
+        # files the exported manifest has no row for. They are added after the comparison, and only to a
+        # database that matches. The files it lists and the backup lacks are looked for either way.
+        synced = sync(paths, dry_run=bool(differ))
+        added = 0 if differ else synced.added
+        # Some of what is wrong is found by both, in the same words.
+        problems = list(dict.fromkeys([*problems, *synced.wrong]))
     return Restored(
         home=home,
         archive=archive,
@@ -438,7 +453,7 @@ def restore(runtime: Runtime, home: Path, sample: int | None = 200) -> Restored:
         to_build=built_from_the_archive(made, seeded),
         differences=differ,
         newer_files=added,
-        archive_problems=report.problems,
+        archive_problems=problems,
         archive_hashed=report.hashed,
         fitted=Copied(sum(each.copied for each in kept), sum(each.megabytes for each in kept)),
     )

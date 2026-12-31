@@ -2,7 +2,7 @@
 asked for when something a game depends on changes."""
 
 import threading
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +15,7 @@ from swish.db import DatabaseBusyError, transaction, visit
 from swish.parsers import worklist
 from swish.parsers.sources import injury_reports
 from swish.scheduler import queue, request_runs, run_log
-from tests.features.helpers import add_injury_row, add_lineup_row, add_referee
+from tests.features.helpers import add_game, add_injury_row, add_lineup_row, add_referee
 from tests.scheduler.run_helpers import DAY, EARLY, EARLY_TEAMS, LATE, LATE_TEAMS, at, game_day, requests
 
 KNICKS, CELTICS = EARLY_TEAMS
@@ -186,6 +186,26 @@ def test_a_change_in_the_injury_listings_asks_for_a_news_run_of_that_game(runtim
     assert look(runtime, 11, 32).news == ()
 
 
+def test_a_report_that_clears_a_games_last_listed_player_is_news_of_that_game(runtime: Runtime) -> None:
+    add_injury_row(runtime.paths, at(11), EARLY, KNICKS, "Brunson, Jalen", "questionable")
+    add_injury_row(runtime.paths, at(11), LATE, LAKERS, "Doncic, Luka", "out")
+    look(runtime, 11, 1)
+    # A report on another day's game says nothing about today's.
+    tomorrow = "0022600409"
+    add_game(
+        runtime.paths, tomorrow, DAY + timedelta(days=1), KNICKS, NUGGETS, status="scheduled", score=None
+    )
+    look(runtime, 11, 2)
+    add_injury_row(runtime.paths, at(11, 15), tomorrow, KNICKS, "Hart, Josh", "out")
+    assert [one.game_id for one in look(runtime, 11, 16).news] == [tomorrow]
+
+    # The next report of the day has nobody of the early game on it any more. The late game's row is the same.
+    add_injury_row(runtime.paths, at(11, 30), LATE, LAKERS, "Doncic, Luka", "out")
+    news = look(runtime, 11, 31).news
+    assert [(one.game_id, one.reason) for one in news] == [(EARLY, "injury_report")]
+    assert look(runtime, 11, 32).news == ()
+
+
 def test_lineups_referees_and_a_moved_tip_are_news(runtime: Runtime) -> None:
     look(runtime, 11)
     add_lineup_row(runtime.paths, at(11, 5), EARLY, KNICKS, 1628973)
@@ -222,6 +242,33 @@ def test_a_postponed_game_loses_its_requests_and_gets_no_more(runtime: Runtime) 
     assert [(one.game_id, one.kind) for one in gone.dropped] == [(EARLY, "morning")]
     assert requests(runtime.paths) == [(EARLY, "morning", "skipped"), (LATE, "morning", "waiting")]
     assert [one.game_id for one in look(runtime, 17).scored] == [LATE]
+
+
+def test_a_game_played_the_day_after_it_was_postponed_has_its_scored_runs_that_day(runtime: Runtime) -> None:
+    for hour, minute in ((10, 0), (17, 0), (19, 15)):
+        look(runtime, hour, minute)
+    # Fifteen minutes before the tip it is put off to one o'clock the next afternoon.
+    tip = at(13) + timedelta(days=1)
+    with visit(runtime.paths) as db:
+        db.execute(
+            "UPDATE core.games SET game_date = ?, tip_at = ? WHERE game_id = ?",
+            [DAY + timedelta(days=1), tip, EARLY],
+        )
+
+    def asked(moment: datetime) -> list[tuple[str, str]]:
+        done = request_runs.request(runtime.paths, runtime.settings, moment)
+        return [(one.game_id, one.kind) for one in done.scored]
+
+    assert asked(tip - timedelta(hours=3)) == [(EARLY, "morning")]
+    # The run lane is told that a cutoff's runs are still to come, and then that they have been asked for.
+    within = timedelta(minutes=runtime.settings.jobs.runs.start_within_minutes)
+    with visit(runtime.paths) as db:
+        assert queue.scored_to_come(db, tip - timedelta(minutes=60), within)
+    assert asked(tip - timedelta(minutes=60)) == [(EARLY, "afternoon")]
+    with visit(runtime.paths) as db:
+        assert not queue.scored_to_come(db, tip - timedelta(minutes=59), within)
+    assert asked(tip - timedelta(minutes=15)) == [(EARLY, "pre_tip")]
+    assert asked(tip - timedelta(minutes=14)) == []
 
 
 def test_nothing_is_asked_of_a_game_that_has_tipped(runtime: Runtime) -> None:

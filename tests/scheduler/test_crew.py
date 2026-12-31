@@ -21,7 +21,7 @@ from swish.simulator.errors import SimulatorError
 from swish.simulator.rates import stand_in
 from swish.simulator.record import ANCHOR, RECONCILIATION
 from tests.helpers import REPO_ROOT, repo_paths
-from tests.scheduler.crew_helpers import LONG, Game, is_stopped, refuses, task, who_played
+from tests.scheduler.crew_helpers import LONG, Game, is_stopped, refuses, sleeps, task, who_played
 from tests.simulator.helpers import STAGE_3_VALUES, stage_2_context
 
 
@@ -127,6 +127,21 @@ def test_no_process_outlives_a_job_that_is_stopped(tmp_path: Path) -> None:
     while _is_running(process):
         assert time.monotonic() < until, "The process that played the game is still there."
         time.sleep(0.05)
+
+
+def test_a_job_that_breaks_leaves_no_game_being_played(tmp_path: Path) -> None:
+    """The lane and the queue are let go next, and the next minute's job starts a crew of its own."""
+    began = time.monotonic()
+    with pytest.raises(RuntimeError, match="The database is gone"), Crew(2, sleeps) as crew:
+        for name in ("a", "b"):
+            crew.play(task(Game(name, tmp_path)))
+        while not all((tmp_path / name).exists() and (tmp_path / name).read_text() for name in ("a", "b")):
+            assert time.monotonic() - began < LONG / 2, "The games never began."
+            time.sleep(0.01)
+        raise RuntimeError("The database is gone.")
+    # Neither game was waited for, and neither process is left to play on.
+    assert time.monotonic() - began < LONG
+    assert not [name for name in ("a", "b") if _is_running(int((tmp_path / name).read_text()))]
 
 
 def _is_running(process: int) -> bool:

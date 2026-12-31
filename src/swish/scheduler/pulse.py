@@ -16,13 +16,14 @@ Only the fact that a signal arrived leaves the laptop. The addresses are secrets
 printed or logged.
 """
 
+import fcntl
 import json
 from datetime import date, datetime, timedelta
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from swish.collectors import planner
-from swish.common import EASTERN, Paths, Runtime
+from swish.common import EASTERN, Paths, Runtime, write_whole
 from swish.scheduler import awake
 from swish.scheduler.due import clock_time
 from swish.scheduler.web import Web, WebError
@@ -53,12 +54,18 @@ def read(paths: Paths) -> PulseState:
         return PulseState()
 
 
-def _write(paths: Paths, state: PulseState) -> None:
-    file = paths.writable(paths.pulse_file)
-    file.parent.mkdir(parents=True, exist_ok=True)
-    staged = file.with_suffix(".json.new")
-    staged.write_text(json.dumps(state.model_dump(mode="json")) + "\n", encoding="utf-8")
-    staged.replace(file)
+def _note(paths: Paths, **changed: datetime | date) -> None:
+    """Write down what has just been done, and leave the rest of the file as it stands.
+
+    The fetch lane and the bulk lane both write here, and each sends its signal first, which may take
+    seconds. So the file is read again under its lock. Written back from what was read before the signal,
+    it would lose what the other lane wrote meanwhile."""
+    lock = paths.writable(paths.pulse_lock_file)
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with lock.open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        state = read(paths).model_copy(update=changed)
+        write_whole(paths.writable(paths.pulse_file), json.dumps(state.model_dump(mode="json")) + "\n")
 
 
 def _ping(url: str, web: Web) -> str | None:
@@ -101,7 +108,7 @@ def game_day_pulse(runtime: Runtime, now: datetime, web: Web) -> str | None:
         failed = _ping(url, web)
         if failed is not None:
             return f"The game-day signal didn't arrive: {failed}."
-        _write(runtime.paths, state.model_copy(update={"pulse_at": now}))
+        _note(runtime.paths, pulse_at=now)
         return "Sent the game-day signal."
     if now > end and state.paused_for != day and state.pulse_at is not None and state.pulse_at >= start:
         if checks.api_key is None:
@@ -109,7 +116,7 @@ def game_day_pulse(runtime: Runtime, now: datetime, web: Web) -> str | None:
         failed = _pause(runtime, web)
         if failed is not None:
             return f"The game-day check wasn't paused: {failed}."
-        _write(runtime.paths, state.model_copy(update={"paused_for": day}))
+        _note(runtime.paths, paused_for=day)
         return "The last tip has passed, so the game-day check is paused until tomorrow's first signal."
     return None
 
@@ -169,5 +176,5 @@ def morning_chain_signal(runtime: Runtime, now: datetime, web: Web) -> str | Non
         return NOT_SET_UP
     failed = _ping(url.get_secret_value(), web)
     if failed is None:
-        _write(runtime.paths, read(runtime.paths).model_copy(update={"morning_chain_at": now}))
+        _note(runtime.paths, morning_chain_at=now)
     return failed

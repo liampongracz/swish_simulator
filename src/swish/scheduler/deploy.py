@@ -112,23 +112,48 @@ def run_command(
     show: bool = False,
     timeout: float | None = None,
 ) -> Done:
-    """Run a command and wait for it. With ``show`` its output goes to the terminal as it comes."""
+    """Run a command and wait for it. With ``show`` its output goes to the terminal as it comes.
+
+    Ctrl-C at the terminal reaches the command as well as this program. The command is left to end in its
+    own way, and KeyboardInterrupt goes on once it has. ``subprocess.run`` would kill it after a quarter
+    of a second: the rest of a deploy before it lets the live copy go, or a live command before it rolls
+    back what it was writing.
+    """
     try:
-        done = subprocess.run(
+        process = subprocess.Popen(
             list(arguments),
             cwd=cwd,
             env=dict(env) if env is not None else None,
             stdout=None if show else subprocess.PIPE,
             stderr=None if show else subprocess.STDOUT,
             text=True,
-            timeout=timeout,
-            check=False,
         )
     except FileNotFoundError:
         return Done(127, f"{arguments[0]} isn't installed, or isn't on the PATH.")
-    except subprocess.TimeoutExpired:
-        return Done(124, f"{arguments[0]} didn't finish in {timeout:.0f} seconds.")
-    return Done(done.returncode, (done.stdout or "").strip())
+    with process:
+        try:
+            output, _ = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+            return Done(124, f"{arguments[0]} didn't finish in {timeout:.0f} seconds.")
+        except KeyboardInterrupt:
+            _wait_for_its_end(process)
+            raise
+        except BaseException:
+            process.kill()
+            raise
+    return Done(process.returncode, (output or "").strip())
+
+
+def _wait_for_its_end(process: "subprocess.Popen[str]") -> None:
+    """Wait for a command that was told to stop. A second Ctrl-C reaches it too, and changes nothing here."""
+    while True:
+        try:
+            process.communicate()
+            return
+        except KeyboardInterrupt:
+            continue
 
 
 Say = Callable[[str], None]
@@ -442,9 +467,18 @@ def _move(deploy: _Deploy, commit: str) -> Done:
     )
 
 
-def _move_back(deploy: _Deploy, previous: str, why: str) -> DeployError:
-    """Put the live copy back where it was. Returns the error to raise, which says how that went."""
+def _move_back(deploy: _Deploy, previous: str, why: str, left_over: bool) -> DeployError:
+    """Put the live copy back where it was. Returns the error to raise, which says how that went.
+
+    ``left_over`` says that the live copy was held before this deploy began. Its database may then be part
+    way to a schema that the code it goes back to doesn't have, so it stays held."""
     back = _move(deploy, previous)
+    if back.ok and left_over:
+        return DeployError(
+            f"{why}\nThe live copy is back at {_short(previous)}, and stays held: an earlier deploy stopped "
+            "part way, so its database may not fit that code. Nothing starts from it. Once the cause is "
+            "fixed, run the deploy again."
+        )
     if back.ok:
         deploy.paths.live_hold_file.unlink(missing_ok=True)
         return DeployError(
@@ -538,7 +572,8 @@ def finish(
     say(f"Moving the live copy to {_short(commit)} and rebuilding its environment.")
     moved = _move(deploy, commit)
     if not moved.ok:
-        raise _move_back(deploy, current, f"The live copy couldn't be moved:\n{_indented(moved.output)}")
+        why = f"The live copy couldn't be moved:\n{_indented(moved.output)}"
+        raise _move_back(deploy, current, why, left_over)
 
     live_swish = str(deploy.live / ".venv" / "bin" / "swish")
     live_env = deploy.env(SWISH_ENV=Environment.LIVE.value, **{DEPLOY_VARIABLE: "1"})
@@ -550,7 +585,7 @@ def finish(
         why = f"`swish {' '.join(step)}` failed in the live copy:\n{_indented(done.output)}"
         if step == _LIVE_STEPS[0]:
             # The doctor only looks, and makes missing folders, so the code can simply go back.
-            raise _move_back(deploy, current, why)
+            raise _move_back(deploy, current, why, left_over)
         raise DeployError(
             f"{why}\nThe live copy is at {_short(commit)} and its database may be part way to the new "
             "schema, so it stays held and nothing starts from it. Once the cause is fixed, run the "

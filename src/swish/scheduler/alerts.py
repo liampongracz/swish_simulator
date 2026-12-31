@@ -26,7 +26,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
 
-from swish.common import EASTERN, AlertSettings, Paths
+from swish.common import EASTERN, AlertSettings, Paths, write_whole
 from swish.db import transaction, visit
 from swish.scheduler import queries
 
@@ -147,13 +147,16 @@ def changing(paths: Paths) -> Iterator[Book]:
     with lock.open("a") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         book = read(paths)
-        before = _content(book)
         yield book
-        if _content(book) != before:
-            book.loaded = False
-        staged = paths.alerts_file.with_suffix(".json.new")
-        staged.write_text(book.model_dump_json(indent=1) + "\n", encoding="utf-8")
-        staged.replace(paths.alerts_file)
+        save(paths, book)
+
+
+def save(paths: Paths, book: Book) -> None:
+    """Write the book as it stands. ``changing`` does it at the end, and whoever has the book from it may
+    before that, so that what was done by then is kept whatever happens next."""
+    if _content(book) != _content(read(paths)):
+        book.loaded = False
+    write_whole(paths.writable(paths.alerts_file), book.model_dump_json(indent=1) + "\n")
 
 
 def _content(book: Book) -> str:
@@ -188,7 +191,10 @@ def record(book: Book, problems: Sequence[Problem], checked: Collection[str], no
             )
             book.next_id += 1
         else:
+            # Its message may name another job or day by now, as when a second one fails behind the first,
+            # and the job and the day beside it are of the same problem.
             alert.level, alert.message, alert.last_seen_at = problem.level, problem.message, now
+            alert.job_name, alert.target = problem.job_name, problem.target
     for alert in book.open_alerts():
         if alert.key not in found and alert.family in checked:
             alert.closed_at = now

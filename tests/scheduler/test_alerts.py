@@ -62,6 +62,26 @@ def test_an_alert_whose_check_did_not_run_is_left_open() -> None:
     assert [(alert.key, alert.open) for alert in book.alerts] == [("disk_low", True), ("credits_low", False)]
 
 
+def test_an_open_alert_follows_its_problem_in_the_file_and_in_the_database(home: Path) -> None:
+    paths = repo_paths(home)
+    migrate(paths)
+    began, ended = "2026-11-19T16:00:00-05:00", "2026-11-19T17:06:00-05:00"
+    with alerts.changing(paths) as book:
+        alerts.record(book, [Problem("gone", "now", "Gone.", target=began)], {"gone"}, NOON)
+    assert alerts.load(paths) == 1
+
+    with alerts.changing(paths) as book:
+        over = Problem("gone", "now", "Over.", job_name="timed_pulls", target=f"{began}/{ended}")
+        alerts.record(book, [over], {"gone"}, NOON + MINUTE)
+    assert alerts.load(paths) == 1
+
+    (alert,) = alerts.read(paths).alerts
+    assert (alert.message, alert.job_name, alert.target) == ("Over.", "timed_pulls", f"{began}/{ended}")
+    with visit(paths) as db:
+        rows = db.execute("SELECT message, job_name, target FROM ops.alerts").fetchall()
+    assert rows == [("Over.", "timed_pulls", f"{began}/{ended}")]
+
+
 def test_an_open_alert_goes_to_the_phone_once_and_again_a_day_later() -> None:
     book = Book()
     alerts.record(book, [problem("disk_low")], {"disk_low"}, NOON)

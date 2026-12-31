@@ -304,10 +304,13 @@ def test_the_weekly_step_exports_and_copies_the_export_the_seeds_and_the_reposit
     state = backup.read_state(runtime.paths)
     assert (state.export_at, state.export_day) == (SEVEN, DAY)
 
+    # The archive files the export lists come with it, whether or not the daily step has run.
+    assert files_in(there / "archive") == backed_up(runtime.paths.archive)
     status = swish(runtime, "backup", "status").output.splitlines()
     assert status == [
         f"Target: {there}",
-        "Archive last copied: never",
+        "Archive last copied: Nov 19 at 7:00 AM Eastern, 0 hours ago",
+        "  The backup then held 8 archive files.",
         "Export last copied: Nov 19 at 7:00 AM Eastern, 0 hours ago",
     ]
 
@@ -441,6 +444,55 @@ def test_a_restore_that_does_not_match_says_which_table_and_fails(
     assert restored.exit_code == 1
     assert "  Database: ops.health_checks has 24 rows here and had 12 in the original." in restored.output
     assert "The restored copy does not match the original." in restored.output
+
+
+def test_a_file_saved_between_the_mornings_copy_and_the_export_is_in_the_backup(
+    runtime: Runtime, target: Path, tmp_path: Path
+) -> None:
+    assert swish(runtime, "backup", "daily").exit_code == 0
+    save(runtime, "boxscoreadvancedv3")
+    assert swish(runtime, "backup", "weekly").exit_code == 0
+
+    restored = swish(runtime, "backup", "restore", "--to", str(tmp_path / "restored"))
+    assert restored.exit_code == 0, restored.output
+    assert "    ops.source_files                     4 rows" in restored.output
+
+
+@pytest.mark.parametrize("and_a_table", [False, True])
+def test_a_restore_whose_archive_lacks_files_says_which_and_fails(
+    runtime: Runtime, target: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, and_a_table: bool
+) -> None:
+    (first, *_) = save(runtime, "boxscoreadvancedv3", "boxscorehustlev2")
+    assert swish(runtime, "backup", "weekly").exit_code == 0
+    there = target / "test"
+    lost = there / "archive" / first.companion.path
+    lost.unlink()
+    lost.with_name(first.companion_file.name).unlink()
+    if and_a_table:
+        exported = there / "exports" / str(DAY) / "ops.health_checks.parquet"
+        with visit(runtime.paths) as db:
+            db.execute(
+                "INSERT INTO ops.health_checks (check_date, item, status, computed_at)"
+                " VALUES (?, 'disk', 'ok', ?)",
+                [DAY, SEVEN],
+            )
+            db.execute(f"COPY ops.health_checks TO '{exported}' (FORMAT PARQUET)")
+
+    restored = swish(runtime, "backup", "restore", "--to", str(tmp_path / "restored"))
+
+    assert restored.exit_code == 1
+    missing = f"  Archive: in the manifest, not in the archive: archive/{first.companion.path}"
+    assert restored.output.splitlines().count(missing) == 1
+    assert ("  Database: ops.health_checks has 1 rows here" in restored.output) is and_a_table
+    assert "The restored copy does not match the original." in restored.output
+
+    # A backup with no archive in it at all has a line for each file, up to a point.
+    shutil.rmtree(there / "archive")
+    monkeypatch.setattr(scheduler_cli, "MOST_PROBLEMS", 2)
+    empty = swish(runtime, "backup", "restore", "--to", str(tmp_path / "empty"))
+    assert empty.exit_code == 1
+    assert empty.output.count("in the manifest, not in the archive") == 2
+    assert "  Archive: and 3 more." in empty.output
 
 
 def test_a_restore_goes_only_to_a_new_or_empty_folder_outside_the_home(

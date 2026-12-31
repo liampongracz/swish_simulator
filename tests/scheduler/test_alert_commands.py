@@ -1,17 +1,20 @@
 """The commands behind the alerts: `swish watch`, `morning-message`, `health`, `pulse`, `signal` and
 `alerts`."""
 
+import errno
 import json
+import os
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic import SecretStr
 from typer.testing import CliRunner, Result
 
 from swish.cli import app
-from swish.common import Runtime
+from swish.common import EASTERN, Runtime, files
 from swish.common.checkout import Checkout
 from swish.common.settings import HealthchecksSettings, load_settings
 from swish.db import migrate, visit
@@ -104,6 +107,56 @@ def test_watch_opens_an_alert_sends_it_once_and_closes_it(
     clock.advance(60)
     assert swish(runtime, "watch").output == "0 opened, 1 closed, 0 sent to the phone, 0 open.\n"
     assert alert_rows(runtime) == [("credits_low", "now", True, 1)]
+
+
+def test_a_message_that_cant_be_written_down_is_sent_once_and_not_every_minute(
+    runtime: Runtime, clock: FakeClock, web: FakeWeb
+) -> None:
+    credits(runtime, 1200)
+    runtime.paths.messages_file(clock.now().astimezone(EASTERN).date()).mkdir(parents=True)
+    for _ in range(3):
+        assert swish(runtime, "watch").exit_code == 0
+        clock.advance(60)
+    assert len(web.messages) == 1
+
+
+def test_nothing_is_sent_while_nothing_could_remember_that_it_was(
+    runtime: Runtime, clock: FakeClock, web: FakeWeb, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    credits(runtime, 1200)
+
+    def full(*_: object, **__: object) -> None:
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    with monkeypatch.context() as patched:
+        patched.setattr(alerts, "write_whole", full)
+        assert swish(runtime, "watch").exit_code != 0
+        assert swish(runtime, "morning-message", str(DAY)).exit_code != 0
+    assert web.messages == []
+    # Once there is room again it goes.
+    clock.advance(60)
+    assert swish(runtime, "watch").exit_code == 0
+    assert len(web.messages) == 1
+
+
+def test_a_watch_that_breaks_over_one_message_still_knows_that_the_one_before_it_went(
+    runtime: Runtime, clock: FakeClock, web: FakeWeb, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    credits(runtime, 1200)
+    monkeypatch.setattr(files, "free_gb", lambda folder: 5.0)
+    post = web.post
+
+    def breaks_at_the_second(*what: Any, **more: Any) -> int:
+        if web.messages:
+            raise RuntimeError("The program was stopped.")
+        return post(*what, **more)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(web, "post", breaks_at_the_second)
+        assert swish(runtime, "watch").exit_code != 0
+    clock.advance(60)
+    assert swish(runtime, "watch").exit_code == 0
+    assert [title for title, _ in web.messages] == ["swish: credits low", "swish: disk low"]
 
 
 def test_an_alert_in_the_night_waits_and_goes_with_the_morning_message(

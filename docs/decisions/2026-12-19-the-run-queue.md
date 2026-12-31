@@ -38,7 +38,7 @@ additions to `watch`, `health`, `status` and `tidy`. Outside the scheduler: `Con
   and a second start says the queue is busy and ends. The lane's own lock already gives this for
   cron. The file is for a job started by hand.
 - **The queue's state for the files-only readers** is `state/run_queue.json`: what is waiting, what
-  is running, and the requests that went wrong in the last twelve hours. The watch and `swish
+  is running, and the requests that went wrong in the last 25 hours. The watch and `swish
   status` read it and never open the database. The plan named it `run_queue_status.json`. It is
   written only when it changes.
 
@@ -82,10 +82,17 @@ additions to `watch`, `health`, `status` and `tidy`. Outside the scheduler: `Con
   in hours, moves with the clock, so the two hashes never match and nothing would ever be skipped.
   `Context.inputs_hash` is the same hash without the cutoff and without the values listed in
   `CLOCK_VALUES`. A run stores a signature under `inputs` in its record's checks: the inputs hash,
-  the league's rates, the overrides in force, the simulation count and the code's commit. A news
-  request whose signature equals the game's newest run's is closed as skipped and names that run.
+  the league's rates, the overrides in force, the simulation count, the code's commit, the versions of
+  the fitted models, and the names of what was out of date. The last two were added after review: a run
+  made on a Monday before the fits had passed their check already reads the new fits, so the run asked
+  for once they passed had the same signature, was skipped, and the game's newest run went on saying
+  that its fits weren't checked. A news request whose signature equals the game's newest run's is
+  closed as skipped and names that run.
   A test holds the real builder to this: the same inputs hash at two cutoffs, a different one when
   a status changes.
+- **A game's injury listings are those of the newest report of its day,** and not of the newest report
+  that lists the game (after review). When the last player listed for a game is cleared, the next report
+  has no row for it at all, and by the older rule nothing seemed to have changed.
 - **The skip costs a build and no simulation.** The features are built to know whether they
   changed. That is a second or two with the week's fits on disk.
 
@@ -168,10 +175,11 @@ around a cutoff are as [several games at once](2026-12-29-several-games-at-once.
 ## Watching it
 
 - **Two checks in the watch.** `run_went_wrong` raises one alert for each request that failed or
-  was missed in the last twelve hours: a scored run goes to the phone now and a news run waits for
-  the morning message. `queue_waiting` goes to the phone when a request has waited longer than
-  `queue_wait_minutes` past the time it was due to start. (Since 2026-12-29 a scored run has a limit of
-  its own, `scored_wait_minutes`.)
+  was missed in the last 25 hours: a scored run goes to the phone now and a news run waits for the
+  morning message. (It was twelve hours before the review, so a news run that failed before 7:30
+  PM was closed before the message that should have named it.) `queue_waiting` goes to the phone
+  when a request has waited longer than `queue_wait_minutes` past the time it was due to start.
+  (Since 2026-12-29 a scored run has a limit of its own, `scored_wait_minutes`.)
 - **Two items in the health summary.** `runs` counts yesterday's scored runs made, missed and
   failed, and fails on any missed or failed. It warns on a failed news run, on a run that waited
   too long, and on a request of yesterday still waiting or running in the morning (after review).
@@ -183,10 +191,11 @@ around a cutoff are as [several games at once](2026-12-29-several-games-at-once.
 ## Tidy
 
 The three scored runs of every game are kept for the season. A news run's folder is deleted two
-days after it ran, once its game has tipped or a later run has overtaken it. A what-if run's folder
-and a draft override are deleted after seven days. A news run that a kept what-if run is compared
-with is kept as long as the what-if is. The rows in output.projection_runs stay, with their folder
-marked as gone.
+days after it ran, once its game has tipped or a later run has overtaken it. Only a run that was
+priced and passed its checks overtakes one (after review): until then the pricer goes on pricing
+the run before it, from the games in its folder. A what-if run's folder and a draft override are
+deleted after seven days. A news run that a kept what-if run is compared with is kept as long as
+the what-if is. The rows in output.projection_runs stay, with their folder marked as gone.
 
 ## What is tested
 

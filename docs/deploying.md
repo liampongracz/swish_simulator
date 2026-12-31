@@ -24,8 +24,8 @@ fresh copy. A deploy takes a few minutes, nearly all of it the tests.
 | 3. Tests | The fast tests, on every core at once, then the slow tests, one at a time, in the test copy. | Nothing has changed. |
 | 4. Rehearsal | The commit's migrations and seed files are applied to a copy of the live database, in a temporary folder. | Nothing has changed. |
 | 5. Hold | The file `~/projects/NBA_SIM/swish_sim_live.hold` is made. While it exists, no live program starts. The deploy then waits for the live programs that are running to end, for two minutes unless `--wait` says otherwise. | The hold is removed. Nothing has changed. |
-| 6. Move | `git checkout` of the commit in the live copy, then `uv sync --locked --no-dev` there. | The live copy is put back at its old commit and let go. |
-| 7. Doctor | The live copy runs `swish doctor`, which also makes any missing folder under `data/live`. | The live copy is put back at its old commit and let go. |
+| 6. Move | `git checkout` of the commit in the live copy, then `uv sync --locked --no-dev` there. | The live copy is put back at its old commit and let go, unless it was held before this deploy. |
+| 7. Doctor | The live copy runs `swish doctor`, which also makes any missing folder under `data/live`. | The live copy is put back at its old commit and let go, unless it was held before this deploy. |
 | 8. Migrate, seed and copy | The live copy runs `swish db migrate` and `swish db seed` on the live database, then `swish db copy`, which makes a fresh working copy for the long readers. | The live copy stays held at the new commit. See below. |
 | 9. Tag | The commit is tagged with the Eastern date and time, such as `deploy-2026-11-19-2032`, and the tag is pushed. | The deploy still counts. The message gives the command that pushes the tag. |
 | 10. Let go | The hold file is removed. | |
@@ -46,14 +46,18 @@ Every message says what state the live copy is in. The common ones:
 - **"The live copy has files changed by hand ..."** Someone edited the live copy. The message lists the
   files and gives the command that sets them aside.
 - **"The live copy is back at ... and running again."** The move or the doctor failed and was undone.
+- **"The live copy is back at ..., and stays held ..."** The same, in a deploy that carried on from one
+  that had stopped part way. The live database may still be part way too, so nothing starts from the live
+  copy until a deploy has finished.
 - **"... it stays held and nothing starts from it."** A migration or a seed file failed on the live
   database after passing its rehearsal, which should not happen. The live copy is at the new commit and
   the hold file is still there, so cron starts nothing. Running the deploy again once the cause is fixed
   finishes the job and removes the hold.
 
-A deploy that is interrupted, with Ctrl-C or a closed lid, may also leave the hold file behind. Run the
-deploy again: it says it found the hold, carries on and removes it. Don't delete the hold file by hand
-unless you know the live copy's code, environment and database belong together.
+Ctrl-C ends a deploy in its own time: it waits for the command it is running to stop, and lets the live copy
+go if nothing has moved. A deploy interrupted later than that, or by a closed lid, may leave the hold file
+behind. Run the deploy again: it says it found the hold, carries on and removes it. Don't delete the hold
+file by hand unless you know the live copy's code, environment and database belong together.
 
 ## Rolling back
 

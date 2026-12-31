@@ -6,12 +6,15 @@ from pathlib import Path
 
 import pytest
 
+from swish.collectors import plans
 from swish.collectors.hosts import HostState
-from swish.common import LANES, Runtime, files, report_run
+from swish.collectors.plans import PlannedPull
+from swish.collectors.sources import odds
+from swish.common import LANES, AlertSettings, Runtime, files, report_run
 from swish.db import run_queue, visit
 from swish.parsers import standing
 from swish.parsers.standing import FailedFiles
-from swish.scheduler import alerts, awake, lanes, queue, watch
+from swish.scheduler import alerts, awake, lanes, morning, queue, watch
 from swish.scheduler.alerts import Book, Problem
 from tests.helpers import FakeClock
 from tests.scheduler import run_helpers
@@ -49,6 +52,10 @@ def watched(runtime: Runtime, book: Book, now: datetime) -> list[tuple[str, str]
     assert not broke
     alerts.record(book, found, checked, now)
     return [(problem.key, problem.level) for problem in found]
+
+
+def rules_of(runtime: Runtime) -> AlertSettings:
+    return runtime.settings.jobs.alerts
 
 
 def game_day(monkeypatch: pytest.MonkeyPatch, last_tip: datetime | None = LAST_TIP) -> None:
@@ -180,16 +187,36 @@ def test_two_hosts_that_failed_since_anything_answered_mean_no_network(
     host(runtime, REPORTS, eastern(16, 0), failures=1)
     assert watched(runtime, book, eastern(16, 1)) == []
 
-    # A second one does. Nothing has answered since 3:45 PM.
-    host(runtime, ODDS, eastern(16, 0), failures=4)
-    assert watched(runtime, book, eastern(16, 1)) == [("sources_unreachable", "morning")]
+    # A second one does. The first of the two failed at 4:00 PM.
+    host(runtime, ODDS, eastern(16, 1), failures=4)
+    assert watched(runtime, book, eastern(16, 2)) == [("sources_unreachable", "morning")]
     (alert,) = book.open_alerts()
-    assert alert.message.startswith("No source has answered since 3:45 PM, so nothing is being collected.")
+    assert alert.message.startswith("No source has answered since 4:00 PM, so nothing is being collected.")
 
-    # On a game day it goes to the phone once an hour has passed since the last answer.
-    assert watched(runtime, book, eastern(16, 44)) == [("sources_unreachable", "morning")]
-    assert watched(runtime, book, eastern(16, 45)) == [("sources_unreachable", "now")]
+    # On a game day it goes to the phone an hour after that, however often the hosts are asked again.
+    host(runtime, REPORTS, eastern(16, 30), failures=2)
+    host(runtime, ODDS, eastern(16, 30), failures=5)
+    assert watched(runtime, book, eastern(16, 59)) == [("sources_unreachable", "morning")]
+    assert watched(runtime, book, eastern(17, 0)) == [("sources_unreachable", "now")]
     assert book.open_alerts()[0].alert_id == 1
+
+
+def test_a_minute_without_a_network_after_a_quiet_morning_is_not_an_hour(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    game_day(monkeypatch)
+    book = Book()
+    # The morning's collect run ends at 6:10, and nothing is asked for until the first pulls of 9 AM.
+    for name in (STATS, REPORTS, ODDS):
+        host(runtime, name, eastern(6, 10))
+    assert watched(runtime, book, eastern(6, 11)) == []
+    host(runtime, REPORTS, eastern(9, 0, 2), failures=1)
+    host(runtime, ODDS, eastern(9, 0, 5), failures=1)
+
+    assert watched(runtime, book, eastern(9, 1)) == [("sources_unreachable", "morning")]
+    host(runtime, ODDS, eastern(9, 1, 5))
+    assert watched(runtime, book, eastern(9, 2)) == []
+    assert book.open_alerts() == [] and alerts.waiting(book, eastern(9, 2), rules_of(runtime)) == []
 
 
 def test_no_network_on_a_day_without_games_waits_for_the_morning_message(
@@ -214,7 +241,7 @@ def test_an_hour_without_a_network_is_told_once_when_it_is_over(
     host(runtime, REPORTS, eastern(16, 0), failures=1)
     host(runtime, ODDS, eastern(16, 0), failures=4)
     watched(runtime, book, eastern(16, 1))
-    assert watched(runtime, book, eastern(16, 58)) == [("sources_unreachable", "now")]
+    assert watched(runtime, book, eastern(17, 0)) == [("sources_unreachable", "now")]
     # Nothing can be sent while it lasts, so the alert has not gone.
     (alert,) = book.open_alerts()
     assert alert.sent_at is None
@@ -223,8 +250,8 @@ def test_an_hour_without_a_network_is_told_once_when_it_is_over(
     host(runtime, REPORTS, eastern(17, 5))
     assert watched(runtime, book, eastern(17, 6)) == [("sources_unreachable", "now")]
     said = (
-        "No source answered from 3:58 PM to 5:06 PM, so the pulls due then were not made. The morning "
-        "message lists what was missed, and tomorrow morning's collect step buys the game lines back "
+        "No source answered from 4:00 PM to 5:06 PM, so the pulls due then were not made. The morning "
+        "message lists what was missed, and the next morning's collect step buys the game lines back "
         "where it can."
     )
     (message,) = alerts.to_send(book, eastern(17, 6), rules)
@@ -236,6 +263,74 @@ def test_an_hour_without_a_network_is_told_once_when_it_is_over(
     alerts.sent(book, message, eastern(17, 7))
     assert watched(runtime, book, eastern(17, 8)) == []
     assert book.open_alerts() == [] and book.alerts[0].send_count == 1
+
+
+def labeled(*times: tuple[datetime, datetime]) -> list[PlannedPull]:
+    """The labeled odds snapshots of a day's plan: when each is due, and when it can't be made any more."""
+    return [
+        PlannedPull(
+            collector="odds",
+            source=odds.SOURCE,
+            endpoint=odds.GAME_LINES,
+            slot_at=due_at,
+            reason="scheduled",
+            due_at=due_at,
+            expires_at=expires_at,
+            timed=True,
+            labeled=True,
+        )
+        for due_at, expires_at in times
+    ]
+
+
+def test_a_snapshot_missed_after_the_network_came_back_is_an_alert_of_its_own(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    game_day(monkeypatch)
+    book = Book()
+    # One snapshot is due as the network goes, and another once it has been back for a while.
+    during, after = (eastern(16, 0), eastern(16, 10)), (eastern(17, 30), eastern(17, 40))
+    plans.write_plan(runtime.paths, DAY, labeled(during, after), True, eastern(6))
+    host(runtime, CDN, eastern(15, 58))
+    assert watched(runtime, book, eastern(15, 59)) == []
+    # The snapshot's own try is the first that fails, a moment after it was due.
+    host(runtime, ODDS, eastern(16, 0, 3), failures=1)
+    host(runtime, REPORTS, eastern(16, 0, 9), failures=1)
+    watched(runtime, book, eastern(16, 1))
+    first = ("snapshot_missed/2026-11-19/1", "morning")
+    assert watched(runtime, book, eastern(17, 1)) == [("sources_unreachable", "now"), first]
+
+    # It is back at 5:05 PM, and Pushover can't be reached until after the second snapshot was due.
+    host(runtime, REPORTS, eastern(17, 5))
+    assert watched(runtime, book, eastern(17, 6)) == [("sources_unreachable", "now"), first]
+    (over, _) = book.open_alerts()
+    began, ended = (datetime.fromisoformat(part) for part in (over.target or "").split("/"))
+    assert (began, ended) == (eastern(16, 0, 3), eastern(17, 6))
+    assert watched(runtime, book, eastern(17, 41)) == [
+        ("sources_unreachable", "now"),
+        first,
+        ("snapshot_missed/2026-11-19/2", "now"),
+    ]
+
+
+def test_a_snapshot_missed_yesterday_is_in_this_mornings_message(runtime: Runtime) -> None:
+    book = Book()
+    plans.write_plan(runtime.paths, DAY, labeled((eastern(22, 50), eastern(23, 0))), True, eastern(6))
+    found = [("snapshot_missed/2026-11-19/1", "now")]
+    assert watched(runtime, book, eastern(23, 1)) == found
+
+    # The next day begins at 6 AM with a plan of its own, and the message goes at 7:30.
+    tomorrow = DAY + timedelta(days=1)
+    later = [eastern(hour, minute, day=tomorrow) for hour, minute in ((5, 59), (6, 0), (7, 30), (7, 31))]
+    assert watched(runtime, book, later[0]) == found
+    due = (eastern(17, 0, day=tomorrow), eastern(17, 10, day=tomorrow))
+    plans.write_plan(runtime.paths, tomorrow, labeled(due), True, later[1])
+    assert watched(runtime, book, later[1]) == found
+    message = morning.build(runtime, book, later[2])
+    assert "- The labeled odds snapshot due at 10:50 PM was missed." in message.text
+
+    book.morning_message_for = tomorrow
+    assert watched(runtime, book, later[3]) == [] and book.open_alerts() == []
 
 
 def test_a_short_time_without_a_network_is_not_told(
@@ -440,10 +535,13 @@ def test_a_scored_run_missed_or_failed_is_told_of_at_once_and_a_news_run_in_the_
         f"The morning run of game {LATE} was missed. Not started by 20 minutes after its cutoff, so it is "
         "left out of live scoring. It is left out of live scoring, and a news run shows what is current."
     )
-    # Twelve hours on the queue's file no longer tells of them, and the alerts close.
-    with visit(runtime.paths) as db:
-        queue.write_summary(runtime.paths, queue.summary(db, at(22, 30)))
-    assert watch.run_went_wrong(runtime, at(22, 30), book) == []
+    # They are still told of in the next morning's message. After that day the queue's file has them no
+    # more, and the alerts close.
+    for hours, count in ((21.5, 3), (25.5, 0)):
+        then = at(10, 21) + timedelta(hours=hours)
+        with visit(runtime.paths) as db:
+            queue.write_summary(runtime.paths, queue.summary(db, then))
+        assert len(watch.run_went_wrong(runtime, then, book)) == count
 
 
 def test_a_what_if_run_that_failed_is_told_to_nobody_but_who_asked_for_it(home: Path) -> None:

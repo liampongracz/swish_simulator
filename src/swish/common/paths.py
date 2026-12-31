@@ -414,6 +414,11 @@ class Paths:
         return self.state / "pulse.json"
 
     @property
+    def pulse_lock_file(self) -> Path:
+        """The file a program locks while it changes the pulse file, since two lanes write to it."""
+        return self.state / "pulse.lock"
+
+    @property
     def backup_state_file(self) -> Path:
         """When the archive was last copied to the backup, and when the last weekly export went."""
         return self.state / "backup.json"

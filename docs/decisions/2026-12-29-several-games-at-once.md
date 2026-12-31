@@ -60,6 +60,9 @@ need a core too. `games_at_once` in `config/jobs.toml` is the number, and 1 is t
   time, and the order of the queue holds.
 - **A game with a run under way isn't taken again until that has ended.** Its next news run is skipped if
   nothing has changed since its last run, and that can't be told while the last run is being made.
+- **A job that breaks stops the games under way** (after review). It lets go of the queue and the lane
+  next, and the next minute's job starts a crew of its own, so games left to play to their end would share
+  the processor with the new ones and keep the old program, and a deploy, waiting for them.
 - **A shadow run waits until every scored run that is due has started.** Before, it was played right after
   its own run, and a few overrides on a full slate would have pushed the last games past five minutes. News
   waits for the shadow runs in turn. The request stays open until its shadow run is priced, and has its
