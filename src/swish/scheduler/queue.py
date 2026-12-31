@@ -20,21 +20,26 @@ lives by are in one place:
   scoring, and a news request is made in its place, so that what is shown is current.
 - **A game that is postponed, or has tipped, loses its waiting requests.**
 - **A request left running by a run lane that was stopped** is taken up again once. Left running a
-  second time, it has failed.
+  second time, it has failed. One whose run was made and priced before the stop is done, and isn't run
+  again. A scored request stays open for its shadow run after its own is priced, so that is where a stop
+  is most likely to fall.
 
 Each function here is given a connection from ``swish.db.visit`` and writes in one transaction. The
 queue as it last stood is also kept in a file, which the watch job and ``swish status`` read, since
-neither opens the database.
+neither opens the database. The react lane and the run lane both write that file, each inside the visit
+it read the queue in. Only one of them can have the database at a time, so an older look at the queue
+never takes the place of a newer one.
 """
 
 import json
 from collections.abc import Collection, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
 import duckdb
 
-from swish.common import EASTERN, Paths, runs
+from swish.common import EASTERN, Paths, runs, write_whole
 from swish.db import run_queue, transaction
 from swish.db.run_queue import (
     DONE,
@@ -75,6 +80,7 @@ __all__ = [
     "MISSED",
     "MODEL_VERSION",
     "NEWS",
+    "NO_SHADOW",
     "OVERRIDE",
     "REFEREES",
     "REPLACED",
@@ -88,6 +94,7 @@ __all__ = [
     "UI",
     "WAITING",
     "WHAT_IF",
+    "Recovered",
     "Request",
     "claim_next",
     "drop_for_game",
@@ -113,6 +120,9 @@ _GRACE = timedelta(minutes=1)
 # What a request taken up again after its run lane stopped is told. One that is found running with
 # this message has stopped its lane twice.
 TAKEN_UP_AGAIN = "Taken up again: the run lane stopped while it ran."
+
+# What a scored request says where its shadow run couldn't be made. The run itself stands.
+NO_SHADOW = "The run without its overrides couldn't be made"
 
 
 def _requests(db: duckdb.DuckDBPyConnection, statement: str, parameters: Sequence[Any] = ()) -> list[Request]:
@@ -206,7 +216,8 @@ def others_at_cutoff(db: duckdb.DuckDBPyConnection, request: Request) -> list[st
 
 
 def note_run(db: duckdb.DuckDBPyConnection, request_id: int, run_id: str) -> None:
-    """Give a request that is still running the run its first look is in."""
+    """Give a request that is still running the run it has so far: the one its first look is in, or a
+    scored run whose shadow run is still to be made."""
     with transaction(db):
         db.execute(queries.NOTE_RUN, [run_id, request_id])
 
@@ -273,21 +284,50 @@ def drop_for_games_gone(db: duckdb.DuckDBPyConnection, now: datetime) -> list[Re
     return [request_of(row) for row in rows]
 
 
-def recover(db: duckdb.DuckDBPyConnection, now: datetime) -> list[Request]:
-    """Put back every request a stopped run lane left running, to be taken again. One that was put
-    back before has stopped its lane twice, and has failed. Returns the ones put back.
+@dataclass(frozen=True)
+class Recovered:
+    """The requests a stopped run lane left running: those put back in the queue, and those closed, as
+    they stand now."""
+
+    again: tuple[Request, ...] = ()
+    closed: tuple[Request, ...] = ()
+
+
+def recover(db: duckdb.DuckDBPyConnection, now: datetime) -> Recovered:
+    """Put back every request a stopped run lane left running, to be taken again, unless there is no
+    more to do for it:
+
+    - One whose run was made and priced is done. It isn't run a second time, nor called missed. If its
+      shadow run was still owed, it says that there is none.
+    - One that was put back before has stopped its lane twice, and has failed.
+    - A news request whose game has a newer one waiting gives way to that, so a game never has two.
 
     Only the holder of the queue's lock may call this, since only it knows no run is under way."""
     again: list[Request] = []
+    closed: list[int] = []
     with transaction(db):
         for request in _requests(db, queries.RUNNING_REQUESTS):
-            if request.message == TAKEN_UP_AGAIN:
-                message = "The run lane stopped twice while it ran."
-                db.execute(queries.FINISH_REQUEST, [FAILED, now, None, message, request.request_id])
+            made = db.execute(queries.RUN_MADE, [request.request_id]).fetchone()
+            waiting = _requests(db, queries.WAITING_OF_GAME, [request.game_id])
+            newer = next((one for one in waiting if one.kind == NEWS), None)
+            run_id: str | None = None
+            message: str | None = None
+            if made is not None:
+                outcome, run_id = DONE, str(made[0])
+                if request.scored and made[1]:
+                    message = f"{NO_SHADOW}: the run lane stopped first."
+            elif request.message == TAKEN_UP_AGAIN:
+                outcome, message = FAILED, "The run lane stopped twice while it ran."
+            elif request.kind == NEWS and newer is not None:
+                outcome, message = REPLACED, run_queue.overtaken_by(newer.reason or NEWS)
             else:
                 db.execute(queries.RETURN_REQUEST, [TAKEN_UP_AGAIN, request.request_id])
                 again.append(request)
-    return again
+                continue
+            db.execute(queries.FINISH_REQUEST, [outcome, now, run_id, message, request.request_id])
+            closed.append(request.request_id)
+    ended = (read(db, request_id) for request_id in closed)
+    return Recovered(tuple(again), tuple(one for one in ended if one is not None))
 
 
 # The queue's file.
@@ -327,15 +367,14 @@ def summary(db: duckdb.DuckDBPyConnection, now: datetime) -> dict[str, Any]:
 
 def write_summary(paths: Paths, found: dict[str, Any]) -> None:
     """Keep the queue's summary in its file, whole or not at all. A summary that says what the file
-    already says, but for when it was written, is not written again."""
+    already says, but for when it was written, is not written again.
+
+    The caller is still in the visit it made the summary in, so that the file moves only forwards."""
     file = paths.writable(paths.run_queue_file)
     before = read_summary(paths)
     if before is not None and {**before, "written_at": None} == {**found, "written_at": None}:
         return
-    file.parent.mkdir(parents=True, exist_ok=True)
-    staged = file.with_name(f"{file.name}.new")
-    staged.write_text(json.dumps(found, indent=1) + "\n", encoding="utf-8")
-    staged.replace(file)
+    write_whole(file, json.dumps(found, indent=1) + "\n")
 
 
 def read_summary(paths: Paths) -> dict[str, Any] | None:

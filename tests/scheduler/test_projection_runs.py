@@ -16,6 +16,7 @@ import pytest
 from swish.common import Runtime
 from swish.db import refresh_working_copy, visit
 from swish.features import read_registry
+from swish.pricer.checks import PricingCheck
 from swish.pricer.store import read_run
 from swish.scheduler import projection_runs, queue, refit, request_runs
 from swish.scheduler.crew import Crew, Playing, Task
@@ -295,6 +296,35 @@ def test_a_run_that_fails_its_checks_is_kept_and_its_request_fails(runtime: Runt
     assert runtime.paths.run_folder(EARLY, failed.run_id).is_dir()
 
 
+def test_a_run_that_nobody_can_price_is_not_its_games_newest(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its row said that it passed, so the pages showed a run with no numbers, and news that changed
+    nothing since was skipped."""
+    clock = FakeClock(at(10, 1))
+    pieces = StandIns(clock)
+    ask(runtime, EARLY, "morning", at(10))
+    work(runtime, clock, pieces)
+    ask(runtime, EARLY, "afternoon", at(17))
+    clock.time = at(17, 1)
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            "swish.pricer.price.check_projections", lambda *_: [PricingCheck("made up", ("broken",))]
+        )
+        assert work(runtime, clock, pieces).message == "1 failed"
+
+    assert runs_of(runtime) == [(EARLY, "morning", 1)]
+    with visit(runtime.paths) as db:
+        newest = db.execute("SELECT run_id FROM api.latest_runs WHERE is_newest").fetchall()
+        assert newest == [(run_of(db, 1),)]
+        failed = queue.read(db, 2)
+    assert failed is not None and (failed.status, failed.run_id) == (queue.FAILED, None)
+    # The message names the run, whose folder is kept for whoever looks into it.
+    assert failed.message is not None and "fails the pricing checks: made up" in failed.message
+    run_id = failed.message.split()[1]
+    assert files.read_record(runtime.paths.run_folder(EARLY, run_id)).request_id == 2
+
+
 def test_a_simulator_that_breaks_fails_the_request_and_the_queue_moves_on(runtime: Runtime) -> None:
     clock = FakeClock(at(10, 1))
     pieces = StandIns(clock)
@@ -375,6 +405,37 @@ def test_a_request_the_lane_was_stopped_on_is_taken_up_again(runtime: Runtime) -
     done = work(runtime, clock, pieces)
     assert done.message == "1 made" and done.lines[0].startswith("Taking up the morning run of game")
     assert requests(runtime.paths) == [(EARLY, "morning", "done")]
+
+
+class Killed(BaseException):
+    """Stands in for the run lane's program being ended where it stands, as at its time limit."""
+
+
+@pytest.mark.parametrize("kind", ["morning", queue.NEWS])
+def test_a_run_that_was_priced_before_the_lane_stopped_is_not_made_again(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    clock = FakeClock(at(10, 1))
+    pieces = StandIns(clock)
+    ask(runtime, EARLY, kind, at(10))
+
+    def killed(*_: object) -> None:
+        raise Killed
+
+    with monkeypatch.context() as patched, pytest.raises(Killed):
+        patched.setattr(projection_runs._Shift, "_close", killed)
+        work(runtime, clock, pieces)
+    assert requests(runtime.paths) == [(EARLY, kind, "running")]
+    [run] = runs_of(runtime)
+
+    # Long enough for a scored run that hadn't been made to be called missed.
+    clock.time = at(10, 21)
+    done = work(runtime, clock, pieces)
+    assert done.message == "1 made" and "made before the run lane stopped." in done.lines[0]
+    assert requests(runtime.paths) == [(EARLY, kind, "done")]
+    assert runs_of(runtime) == [run] and len(pieces.simulated) == 1
+    summary = queue.read_summary(runtime.paths)
+    assert summary is not None and (summary["open"], summary["gone_wrong"]) == ([], [])
 
 
 def slate(runtime: Runtime, games: int, day: date = DAY, first: int = 501) -> list[str]:

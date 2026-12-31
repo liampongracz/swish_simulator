@@ -1,6 +1,7 @@
 """A run priced through the database, and priced again against later snapshots from its kept games."""
 
 import time
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -283,23 +284,80 @@ def test_the_latest_edges_show_each_market_from_the_newest_snapshot_that_priced_
     }
 
 
-def test_a_pricing_that_fails_its_checks_writes_nothing_of_the_market_either(
+_WRITTEN = (
+    "output.projection_runs", "output.projections", "output.market_projections", "output.market_edges",
+    "market.consensus", "market.consensus_reads",
+)  # fmt: skip
+
+
+def written(paths: Paths) -> dict[str, int]:
+    """How many rows each table a pricing writes to has."""
+    with visit(paths) as db:
+        rows = {table: db.execute(f"SELECT count(*) FROM {table}").fetchone() for table in _WRITTEN}
+    return {table: int(count[0]) for table, count in rows.items() if count is not None}
+
+
+def broken_check(*_: object) -> list[PricingCheck]:
+    return [PricingCheck("made up", ("broken",))]
+
+
+def test_a_pricing_that_fails_its_checks_writes_nothing_and_the_run_has_no_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With a row that says it passed, a run nobody could price was its game's newest."""
+    paths = seeded_database(tmp_path)
+    sims = played(400)
+    record = setup(paths, sims, record_of(sims))
+    with monkeypatch.context() as patched, visit(paths) as db:
+        patched.setattr("swish.pricer.price.check_projections", broken_check)
+        priced = price_run(db, paths, MODEL_ALONE, sims, record, NOW)
+    assert [one.name for one in priced.failed] == ["made up"]
+    assert set(written(paths).values()) == {0}
+
+    # Once the fault is mended, the run is priced from its folder.
+    with visit(paths) as db:
+        assert price_run(db, paths, MODEL_ALONE, sims, record, NOW).failed == []
+    first = written(paths)
+    assert min(first.values()) > 0 and first["output.projection_runs"] == 1
+    # And one that is priced again and fails keeps the prices it had.
+    with monkeypatch.context() as patched, visit(paths) as db:
+        patched.setattr("swish.pricer.price.check_projections", broken_check)
+        assert price_run(db, paths, MODEL_ALONE, sims, record, LATER).failed != []
+    assert written(paths) == first
+
+
+def test_a_pricing_that_breaks_off_leaves_nothing_behind(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     paths = seeded_database(tmp_path)
     sims = played(400)
     record = setup(paths, sims, record_of(sims))
+    write_edges = store.write_edges
+    asked: list[Sequence[int]] = []
 
-    def broken(*_: object) -> list[PricingCheck]:
-        return [PricingCheck("made up", ("broken",))]
+    def stopped(db: Any, run_id: str, snapshot_ids: Sequence[int], *more: Any) -> None:
+        """The second snapshot's edges can't be written."""
+        asked.append(snapshot_ids)
+        if len(asked) == 2:
+            raise OSError("No space left on device")
+        write_edges(db, run_id, snapshot_ids, *more)
 
-    monkeypatch.setattr("swish.pricer.price.check_projections", broken)
+    with monkeypatch.context() as patched, visit(paths) as db:
+        patched.setattr(store, "write_edges", stopped)
+        with pytest.raises(OSError, match="No space"):
+            price_run(db, paths, MODEL_ALONE, sims, record, NOW)
+    assert len(asked) == 2 and set(written(paths).values()) == {0}
+
+    # Nor does pricing a stored run again.
     with visit(paths) as db:
-        priced = price_run(db, paths, MODEL_ALONE, sims, record, NOW)
-        counts = db.execute(
-            "SELECT (SELECT count(*) FROM market.consensus), (SELECT count(*) FROM market.consensus_reads)"
-        ).fetchone()
-    assert [one.name for one in priced.failed] == ["made up"] and counts == (0, 0)
+        price_run(db, paths, MODEL_ALONE, sims, record, NOW)
+    first = written(paths)
+    asked.clear()
+    with monkeypatch.context() as patched, visit(paths) as db:
+        patched.setattr(store, "write_edges", stopped)
+        with pytest.raises(OSError, match="No space"):
+            reprice(db, paths, MODEL_ALONE, record.run_id, [3, 4], NOW)
+    assert written(paths) == first
 
 
 def test_a_news_run_is_priced_against_the_newest_snapshots_at_its_cutoff(tmp_path: Path) -> None:

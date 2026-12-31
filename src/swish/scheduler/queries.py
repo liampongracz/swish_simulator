@@ -132,7 +132,8 @@ NEXT_REQUEST = f"""
 
 TAKE_REQUEST = "UPDATE ops.run_requests SET status = 'running', cutoff_at = ? WHERE request_id = ?"
 
-# A what-if run's first look, while the rest of its games are played.
+# The run a request has so far: a what-if run's first look while the rest of its games are played, or a
+# scored run whose shadow run is still to be made.
 NOTE_RUN = "UPDATE ops.run_requests SET run_id = ? WHERE request_id = ?"
 
 FINISH_REQUEST = """
@@ -183,6 +184,22 @@ RUNNING_REQUESTS = f"""
     FROM ops.run_requests AS requests
     WHERE requests.status = 'running'
     ORDER BY requests.request_id
+"""
+
+# The live run a request made, if it was made and priced, and whether its shadow run is still owed: it had
+# an override in it, and no run without them stands beside it.
+RUN_MADE = """
+    SELECT
+        made.run_id,
+        len(coalesce(made.override_ids, [])) > 0 AND NOT EXISTS (
+            SELECT 1
+            FROM output.projection_runs AS shadow
+            WHERE shadow.run_type = 'shadow' AND shadow.checks_passed AND shadow.base_run_id = made.run_id
+        )
+    FROM output.projection_runs AS made
+    WHERE made.request_id = ? AND made.run_type = 'live' AND made.checks_passed
+    ORDER BY made.run_at DESC, made.run_id DESC
+    LIMIT 1
 """
 
 RETURN_REQUEST = "UPDATE ops.run_requests SET status = 'waiting', message = ? WHERE request_id = ?"

@@ -113,6 +113,12 @@ around a cutoff are as [several games at once](2026-12-29-several-games-at-once.
 - **A run that fails its checks is kept and its request fails.** The folder stays for whoever looks
   into it, nothing of it is priced, and the queue moves on to the next request. A game whose
   features can't be built fails alone in the same way.
+- **A run whose pricing fails a check has no row.** Its folder stays and the request's message names it.
+  Everything the pricer writes of a run goes in one transaction, after the checks (after review: the row
+  went first and said that the run had passed, so a run without a price became its game's newest).
+- **A request whose run was priced is done**, though the lane stopped before it was closed. The next start
+  closes it and doesn't make the run again (after review: a scored run whose shadow run was still to come
+  was made twice, or called missed after fifteen minutes with a news run in its place).
 - **The job stops taking requests after `stop_after_seconds`**, fifteen minutes, so the run it is
   on ends before the run lane's time limit. The next minute's start goes on from there.
 - **Failed requests don't fail the job.** The job ends as partial and says how many failed. A job

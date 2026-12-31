@@ -62,7 +62,10 @@ need a core too. `games_at_once` in `config/jobs.toml` is the number, and 1 is t
   nothing has changed since its last run, and that can't be told while the last run is being made.
 - **A shadow run waits until every scored run that is due has started.** Before, it was played right after
   its own run, and a few overrides on a full slate would have pushed the last games past five minutes. News
-  waits for the shadow runs in turn. The request stays open until its shadow run is priced.
+  waits for the shadow runs in turn. The request stays open until its shadow run is priced, and has its
+  own run meanwhile. Shadow runs aren't worth a lane that is stopped at its time limit, so a job that has
+  worked `stop_after_seconds`, or that a deploy waits for, starts no more of them (after review). Their
+  requests are closed as done and say that there is none.
 - **The processes start afresh and end with the job.** They start with the first game, so a minute with
   nothing to run starts none. A lane at its time limit ends at once and tells nobody, so each process
   watches for the job's end by itself. A process that is stopped from outside, as when memory runs out,
